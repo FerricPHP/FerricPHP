@@ -47,6 +47,12 @@ const FILE_CHUNK: usize = 256 << 10;
 /// Pieces of a large static file read ahead of the client.
 const FILE_CHUNKS: usize = 4;
 
+/// The PHP threads: one. Several PHP threads in one process need the
+/// engine to keep no state process-wide (the working directory, the
+/// environment, the locale, timeouts: `SERVER_PLAN.md` step 1), which is
+/// out of scope for this server (`todo.md`).
+const PHP_THREADS: usize = 1;
+
 /// What every connection shares.
 #[derive(Debug)]
 struct State {
@@ -64,7 +70,7 @@ pub fn run(cfg: Config, extensions: ExtensionFactory) -> i32 {
         max_requests: cfg.max_requests,
     });
     let Some(pool) = Pool::start(
-        cfg.php_threads,
+        PHP_THREADS,
         cfg.queue,
         &cfg.document_root,
         &cfg.ini,
@@ -103,10 +109,9 @@ async fn accept_loop(state: Arc<State>) -> i32 {
         }
     };
     eprintln!(
-        "php-server: listening on http://{} (document root {}, {} PHP threads{}, {} network threads)",
+        "php-server: listening on http://{} (document root {}, one PHP thread{}, {} network threads)",
         state.cfg.listen,
         state.cfg.document_root.to_string_lossy(),
-        state.pool.threads(),
         state.cfg.worker.as_ref().map_or_else(String::new, |w| format!(
             ", worker {}",
             w.to_string_lossy()

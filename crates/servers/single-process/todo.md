@@ -41,23 +41,22 @@ output buffer is the second, as every row above that echoes is slow.
 
 ## PHP execution in the server
 
-- **Several PHP threads: what is still shared.** `--php-threads N` runs N
-  VMs at once, each with its own allocator, `memory_limit` and
-  `memory_get_usage()` (`php_memlimit::attach_thread`). Still process-wide,
-  so one request can affect another running at the same time: the working
-  directory (`chdir()`, relative paths), the environment (`putenv()`), the
-  locale (`setlocale()`), `umask()`, the default timezone and
+- **Several PHP threads in one process: out of scope, not implemented.**
+  The server runs one PHP thread, so PHP throughput is one core's. More
+  than one needs the engine to keep no state process-wide, since one
+  request would otherwise change another's: the working directory
+  (`chdir()`, relative paths), the environment (`putenv()`), the locale
+  (`setlocale()`), `umask()`, the default timezone and
   `intl.default_locale`, the interrupt flag and the `max_execution_time`
-  timer, module startup per VM, libmagic's stderr capture. git001's ports
-  of these (`SERVER_PLAN.md` step 1) are on four local branches
-  (`t3/port-*`), not merged or built yet; then the plan's stress harness
-  (scripts on many threads match their single-thread runs).
+  timer, module startup per VM, libmagic's stderr capture
+  (`SERVER_PLAN.md` step 1). Done of it: an allocator per PHP thread
+  (`php_memlimit::attach_thread`, which the one PHP thread uses already).
+  git001's ports of the rest are on four local branches (`t3/port-*`),
+  written but never built; then the plan's stress harness.
 - **opcache tuned for the server:** `validate_timestamps=0` with the file
   watcher invalidating changed scripts, so no `stat` per included file;
   `opcache.preload` at startup. Compiled scripts are already kept across
   requests.
-- **Shared compiled code:** with several PHP threads, each compiles and keeps
-  its own copy until immutable code moves behind `Arc` (plan step 4).
 - **Response cache** in the network threads for responses PHP marks
   cacheable (`Cache-Control: public`, `s-maxage`, `Vary`), served without
   queuing for PHP (plan step 4).
