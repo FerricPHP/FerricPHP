@@ -14,7 +14,7 @@ thread_local! {
     /// The function table the last full pass of [`Vm::request_reset`] on
     /// this thread left: its VM (by the VM's own `empty_code`, which the
     /// `Weak` keeps from being reused by another VM) and its length.
-    static CLEAN_FUNCTIONS: RefCell<Option<(Weak<crate::opcode::OpArray>, usize)>> =
+    static CLEAN_FUNCTIONS: RefCell<Option<(Weak<crate::opcode::Code>, usize)>> =
         const { RefCell::new(None) };
     /// The same for the class table: what the last full pass left.
     static CLEAN_CLASSES: RefCell<Option<(Weak<crate::opcode::OpArray>, usize)>> =

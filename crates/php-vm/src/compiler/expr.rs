@@ -4414,11 +4414,11 @@ mod match_tests {
     //! `zend_compile_match`: jump-table selection and layout, and what the
     //! optimizer makes of it.
     use crate::compiler::{compile, optimizer, CompileOptions};
-    use crate::opcode::{BinKind, MatchKey, Op, OpArray, Operand};
+    use crate::opcode::{BinKind, Code, MatchKey, Op, OpArray, Operand};
     use std::rc::Rc;
 
     /// The first declared function's code, optimized at `level`.
-    fn function_code(src: &str, level: u32) -> Rc<OpArray> {
+    fn function_code(src: &str, level: u32) -> Rc<Code> {
         let program =
             php_parser::parse(src.as_bytes(), &php_parser::ParseOptions::default()).expect("parse");
         let opts = CompileOptions {

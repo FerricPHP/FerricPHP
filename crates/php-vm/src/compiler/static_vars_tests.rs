@@ -6,6 +6,7 @@
 
 use super::optimizer::DEFAULT_OPTIMIZATION_LEVEL;
 use super::{compile, CompileOptions, CompiledUnit};
+use crate::opcode::Code;
 use crate::opcode::{Op, OpArray};
 use php_runtime::Value;
 use std::rc::Rc;
@@ -21,7 +22,7 @@ fn compile_src(src: &str, level: u32) -> CompiledUnit {
     compile(&program, Rc::from(src.as_bytes()), opts).expect("compile")
 }
 
-fn function_code(unit: &CompiledUnit, name: &[u8]) -> Rc<OpArray> {
+fn function_code(unit: &CompiledUnit, name: &[u8]) -> Rc<Code> {
     unit.decls
         .functions
         .borrow()

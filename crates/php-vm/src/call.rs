@@ -7531,7 +7531,7 @@ pub(crate) fn init_method_call_in(frame: &mut Frame, obj: Operand, lit: u32, slo
 /// ([`MethodCallCacheEntry::accessor`](crate::opcode::MethodCallCacheEntry::accessor);
 /// 0 for an unfilled site).
 #[inline]
-pub(crate) fn method_site_kind(code: &crate::opcode::OpArray, slot: usize) -> (bool, u8) {
+pub(crate) fn method_site_kind(code: &crate::opcode::Code, slot: usize) -> (bool, u8) {
     match code.method_cache.try_borrow() {
         Ok(cache) => match cache.get(slot) {
             Some(Some(e)) => (
@@ -7554,7 +7554,7 @@ pub(crate) fn method_site_kind(code: &crate::opcode::OpArray, slot: usize) -> (b
 #[inline(always)]
 #[allow(clippy::inline_always)] // the frameless getters' lookup, one caller
 pub(crate) fn method_site_user(
-    code: &crate::opcode::OpArray,
+    code: &crate::opcode::Code,
     slot: usize,
     cls_addr: usize,
     scope_addr: usize,
@@ -7579,7 +7579,7 @@ pub(crate) fn method_site_user(
 /// Marks call site `slot`'s current entry as calling an accessor (2) or
 /// not (1), for [`method_site_kind`].
 #[inline]
-pub(crate) fn mark_method_site(code: &crate::opcode::OpArray, slot: usize, accessor: bool) {
+pub(crate) fn mark_method_site(code: &crate::opcode::Code, slot: usize, accessor: bool) {
     if let Ok(cache) = code.method_cache.try_borrow() {
         if let Some(Some(e)) = cache.get(slot) {
             e.accessor.set(if accessor { 2 } else { 1 });
@@ -7600,7 +7600,7 @@ pub(crate) fn mark_method_site(code: &crate::opcode::OpArray, slot: usize, acces
 #[inline(always)]
 #[allow(clippy::inline_always)] // the method call start's cache probe
 pub(crate) fn method_entry_hit(
-    code: &crate::opcode::OpArray,
+    code: &crate::opcode::Code,
     slot: usize,
     cls_addr: usize,
     scope_addr: usize,
@@ -7655,7 +7655,7 @@ fn second_method_slot(code: &crate::opcode::OpArray, slot: usize) -> usize {
 /// Swaps call site `slot`'s two method cache entries when the second one
 /// was filled for the class at `cls_addr` (see [`method_entry_hit`]).
 #[inline(never)]
-fn promote_method_entry(code: &crate::opcode::OpArray, slot: usize, cls_addr: usize) -> bool {
+fn promote_method_entry(code: &crate::opcode::Code, slot: usize, cls_addr: usize) -> bool {
     let Ok(mut cache) = code.method_cache.try_borrow_mut() else {
         return false;
     };

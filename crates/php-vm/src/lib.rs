@@ -242,7 +242,7 @@ impl Vm {
     /// The executor state before start-up: every field at its initial
     /// value, with the ini registry and the output sink installed.
     fn with_ini(ini: IniRegistry, stdout: Box<dyn Write>) -> Vm {
-        let empty_code = Rc::new(opcode::OpArray::default());
+        let empty_code = opcode::Code::new(opcode::OpArray::default());
         Vm {
             frames: vm::FrameStack::new(),
             functions: class::NameMap::default(),

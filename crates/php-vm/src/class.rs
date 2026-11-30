@@ -3,7 +3,7 @@
 //! Classes: compiled declarations and linked runtime class entries.
 
 use crate::func::{Func, Method, UserFunction};
-use crate::opcode::OpArray;
+use crate::opcode::Code;
 use crate::types::TypeDecl;
 use php_runtime::{Value, ZStr};
 use std::cell::{Cell, RefCell};
@@ -143,7 +143,7 @@ pub enum ConstExpr {
     /// Already a value.
     Value(Value),
     /// Code computing the value (ends with `Return`).
-    Code(Rc<OpArray>),
+    Code(Rc<Code>),
 }
 
 impl fmt::Debug for ConstExpr {

@@ -8,6 +8,7 @@
 use super::{lower, Inst, TOp};
 use crate::compiler::{compile, CompileOptions};
 use crate::exec::hot;
+use crate::opcode::Code;
 use crate::opcode::{Op, OpArray};
 use crate::{Vm, VmOptions};
 use std::cell::RefCell;
@@ -37,7 +38,7 @@ fn run(src: &str) -> String {
 }
 
 /// The op arrays of `src`: its main code and every function it declares.
-fn op_arrays(src: &str) -> Vec<Rc<OpArray>> {
+fn op_arrays(src: &str) -> Vec<Rc<Code>> {
     let program =
         php_parser::parse(src.as_bytes(), &php_parser::ParseOptions::default()).expect("parse");
     // As the VM compiles: the builtins are registered, so the special
@@ -1376,7 +1377,7 @@ fn user_call_insts(code: &OpArray, tape: &[Inst]) -> Vec<(&'static str, TOp)> {
 }
 
 /// The op array among `arrays` whose compiled variables include `name`.
-fn with_cv<'a>(arrays: &'a [Rc<OpArray>], name: &str) -> &'a OpArray {
+fn with_cv<'a>(arrays: &'a [Rc<Code>], name: &str) -> &'a OpArray {
     arrays
         .iter()
         .find(|c| c.cv_names.iter().any(|n| n.as_bytes() == name.as_bytes()))

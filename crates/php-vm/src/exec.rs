@@ -1182,7 +1182,7 @@ impl Vm {
         // The base frame's plain return may end the execution on the
         // tape (`Vm::return_plain`), without `Vm::return_at_base`.
         let outer = std::mem::replace(&mut self.tape_base, base + 1);
-        let (next, last) = tape::run_tape(self, base, code, ip);
+        let (next, last) = tape::run_tape(self, base, ip);
         self.tape_base = outer;
         if last == hot::BASE_RETURNED {
             let v = std::mem::take(&mut self.tape_base_value);
@@ -1660,7 +1660,7 @@ impl Vm {
                             }
                             ip
                         };
-                        let (mut next, last) = tape::run_tape(self, base, code, start);
+                        let (mut next, last) = tape::run_tape(self, base, start);
                         if last == hot::BASE_RETURNED {
                             // The base frame returned on the tape (as the
                             // `Return` arm's `Flow::Done` below).

@@ -26,6 +26,7 @@ pub use dump::dump_op_array;
 
 use crate::compiler::specialise;
 use crate::compiler::CompiledUnit;
+use crate::opcode::Code;
 use crate::opcode::{ArgSrc, ClassSpec, Label, Op, OpArray, Operand, Place, PlaceBase, Seg};
 use php_runtime::Value;
 use std::rc::Rc;
@@ -617,7 +618,7 @@ pub fn optimize_unit(unit: &mut CompiledUnit, level: u32) {
         // so `get_mut` succeeding proves nothing about frames. This runs
         // before any frame can borrow the unit's code.
         debug_assert!(!crate::vm::code_is_borrowed(Rc::as_ptr(&user_fn.code)));
-        if let Some(code) = Rc::get_mut(&mut user_fn.code) {
+        if let Some(code) = Rc::get_mut(&mut user_fn.code).and_then(Code::data_mut) {
             let ctx = OptContext {
                 is_main: true,
                 bound_cvs: &[],
@@ -1400,7 +1401,7 @@ mod tests {
     fn find_code(
         unit: &CompiledUnit,
         pick: impl Fn(&crate::func::UserFunction) -> bool,
-    ) -> Rc<OpArray> {
+    ) -> Rc<Code> {
         unit.decls
             .functions
             .borrow()

@@ -722,7 +722,7 @@ pub(super) fn number_plan_sites(tape: &mut [Inst]) -> usize {
 /// The slot of plan site `site` of `code`'s tape.
 #[inline(always)]
 #[allow(clippy::inline_always)] // two loads
-fn plan_slot(code: &OpArray, site: usize) -> Option<&PlanSlot> {
+fn plan_slot(code: &crate::opcode::Code, site: usize) -> Option<&PlanSlot> {
     code.tape.plans.get()?.get(site)
 }
 
@@ -731,14 +731,14 @@ fn plan_slot(code: &OpArray, site: usize) -> Option<&PlanSlot> {
 /// accessor's, a builtin's) pays three loads and not a call.
 #[inline(always)]
 #[allow(clippy::inline_always)] // one test per call exit
-pub(super) fn has_plan(code: &OpArray, site: usize) -> bool {
+pub(super) fn has_plan(code: &crate::opcode::Code, site: usize) -> bool {
     plan_slot(code, site)
         .is_some_and(|slot| slot.try_borrow().is_ok_and(|p| matches!(*p, Some(Some(_)))))
 }
 
 /// Whether plan site `site` has not been looked at for a plan yet.
 #[inline]
-pub(super) fn plan_missing(code: &OpArray, site: usize) -> bool {
+pub(super) fn plan_missing(code: &crate::opcode::Code, site: usize) -> bool {
     plan_slot(code, site).is_some_and(|slot| slot.try_borrow().is_ok_and(|p| p.is_none()))
 }
 
@@ -755,7 +755,7 @@ fn set_plan(slot: &PlanSlot, plan: Option<Box<Plan>>) {
 /// that the site gets none.
 #[cold]
 #[inline(never)]
-fn plan_store(code: &OpArray, at: usize, site: usize, callee: Option<PlanCallee>) {
+fn plan_store(code: &crate::opcode::Code, at: usize, site: usize, callee: Option<PlanCallee>) {
     let Some(slot) = plan_slot(code, site) else {
         return;
     };
@@ -876,7 +876,7 @@ fn plan_store(code: &OpArray, at: usize, site: usize, callee: Option<PlanCallee>
 /// way).
 #[cold]
 #[inline(never)]
-pub(super) fn plan_build_fcall(code: &OpArray, at: usize, site: usize) {
+pub(super) fn plan_build_fcall(code: &crate::opcode::Code, at: usize, site: usize) {
     let Some(&Op::InitFCall { name, fallback, .. }) = code.ops.get(at) else {
         return;
     };
@@ -928,7 +928,7 @@ pub(super) fn plan_build_fcall(code: &OpArray, at: usize, site: usize) {
 #[cold]
 #[inline(never)]
 pub(super) fn plan_build_method(
-    code: &OpArray,
+    code: &crate::opcode::Code,
     at: usize,
     site: usize,
     obj: Operand,
@@ -962,7 +962,7 @@ pub(super) fn plan_build_method(
 /// its method cache entry ([`prepare_relative_static`]'s).
 #[cold]
 #[inline(never)]
-pub(super) fn plan_build_static(code: &OpArray, at: usize, site: usize) {
+pub(super) fn plan_build_static(code: &crate::opcode::Code, at: usize, site: usize) {
     let Some(Op::InitStaticCall {
         class,
         name: Operand::Lit(_),
@@ -1020,7 +1020,7 @@ pub(super) fn plan_build_static(code: &OpArray, at: usize, site: usize) {
 /// took, or a class whose method (the site's method cache hit for it) is
 /// the plan's, which then becomes one of them while there is room.
 #[inline(never)]
-fn plan_takes_class(plan: &Plan, code: &OpArray, at: usize, cls_addr: usize) -> bool {
+fn plan_takes_class(plan: &Plan, code: &crate::opcode::Code, at: usize, cls_addr: usize) -> bool {
     let Some(&Op::InitMethodCall {
         name: Operand::Lit(lit),
         ..
@@ -1124,7 +1124,7 @@ fn plan_static_handles(plan: &Plan, caller: &crate::vm::Frame) -> Option<PlanHan
 /// class is not the plan's, or an argument is not a defined value its
 /// parameter takes as it is: the call is then made the usual way.
 #[inline(never)]
-pub(super) fn call_plain(vm: &mut Vm, code: &OpArray, at: usize, site: usize) -> bool {
+pub(super) fn call_plain(vm: &mut Vm, code: &crate::opcode::Code, at: usize, site: usize) -> bool {
     let Some(slot) = plan_slot(code, site) else {
         return false;
     };
@@ -1289,7 +1289,8 @@ fn call_planned(
             let scope_addr = caller.scope().map_or(0, |s| Rc::as_ptr(s) as usize);
             if plan.scope_addr != scope_addr
                 || cls.hooks.as_ref().and_then(|h| h.get_method).is_some()
-                || (plan.class_addr != cls_addr && !plan_takes_class(plan, code, at, cls_addr))
+                || (plan.class_addr != cls_addr
+                    && !plan_takes_class(plan, caller.code(), at, cls_addr))
             {
                 return false;
             }

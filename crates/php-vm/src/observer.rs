@@ -5,7 +5,8 @@
 
 use crate::fiber::FiberState;
 use crate::func::Func;
-use crate::opcode::{Op, OpArray};
+use crate::opcode::Code;
+use crate::opcode::Op;
 use crate::vm::{Frame, FrameKind, Throw, Vm};
 use php_runtime::{Obj, Value, ZStr};
 use std::collections::HashMap;
@@ -119,7 +120,7 @@ pub struct ObserverHooks {
 
 enum Identity {
     Function(Func),
-    File(Rc<OpArray>),
+    File(Rc<Code>),
 }
 
 impl Identity {

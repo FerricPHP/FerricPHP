@@ -5,7 +5,7 @@
 use crate::class::{Class, NameMap};
 use crate::compiler::CompiledUnit;
 use crate::func::{Func, UserFunction};
-use crate::opcode::OpArray;
+use crate::opcode::{Code, OpArray};
 use php_runtime::{HashTable, Obj, PhpRef, Value, ZStr};
 use php_support::ini::IniRegistry;
 use php_support::output::OutputStack;
@@ -43,7 +43,7 @@ pub type VmResult<T> = Result<T, Throw>;
 pub struct VarNames {
     /// The op array whose compiled-variable names are the slots' names,
     /// while none was added at run time.
-    shared: Option<Rc<OpArray>>,
+    shared: Option<Rc<Code>>,
     /// The table's own names, once a variable was added at run time
     /// (empty while `shared` is set).
     owned: Vec<ZStr>,
@@ -52,7 +52,7 @@ pub struct VarNames {
 impl VarNames {
     /// The compiled-variable names of `code`, shared with it.
     #[must_use]
-    pub fn shared(code: &Rc<OpArray>) -> Self {
+    pub fn shared(code: &Rc<Code>) -> Self {
         VarNames {
             shared: Some(code.clone()),
             owned: Vec::new(),
@@ -61,7 +61,7 @@ impl VarNames {
 
     /// Makes the names those of `code`'s compiled variables again, keeping
     /// a small owned buffer for the next run-time copy.
-    fn share(&mut self, code: &Rc<OpArray>) {
+    fn share(&mut self, code: &Rc<Code>) {
         // A recycled frame of the same function still shares them
         // (`Frame::clear_for_reuse`): no reference count to move.
         if !self.shared.as_ref().is_some_and(|c| Rc::ptr_eq(c, code)) {
@@ -206,7 +206,7 @@ impl VarStore {
     /// A store for the compiled variables of `code`, sharing their names
     /// with the op array (a php-src frame reads `op_array->vars`).
     #[must_use]
-    pub fn for_code(code: &Rc<OpArray>) -> Self {
+    pub fn for_code(code: &Rc<Code>) -> Self {
         VarStore {
             slots: vec![None; code.cv_names.len()],
             names: VarNames::shared(code),
@@ -217,7 +217,7 @@ impl VarStore {
     /// Empties the table and gives it the compiled-variable names of
     /// `code` (a private table reused for the next walk, see
     /// `Vm::with_cv_symtab`).
-    pub(crate) fn reset_for(&mut self, code: &Rc<OpArray>) {
+    pub(crate) fn reset_for(&mut self, code: &Rc<Code>) {
         self.names.share(code);
         self.index = None;
         self.slots.clear();
@@ -496,7 +496,7 @@ impl CallBufs {
     /// Pools pre-filled at startup so that reaching steady state does not
     /// allocate while user code runs (`memory_get_usage()` deltas, e.g.
     /// Zend/tests/bug79514.phpt, must not see the pools grow).
-    pub(crate) fn prewarmed(empty_code: &Rc<OpArray>) -> Self {
+    pub(crate) fn prewarmed(empty_code: &Rc<Code>) -> Self {
         let mut b = CallBufs {
             args: Vec::with_capacity(128),
             values: Vec::with_capacity(16),
@@ -1105,7 +1105,7 @@ impl FrameStack {
     pub(crate) fn pop_boxed(
         &mut self,
         spare: Option<Box<Frame>>,
-        empty_code: &Rc<OpArray>,
+        empty_code: &Rc<Code>,
         empty_vars: &Rc<RefCell<VarStore>>,
     ) -> Option<Box<Frame>> {
         let top = self.live.checked_sub(1)?;
@@ -1164,7 +1164,7 @@ impl FrameStack {
 
     /// Reinitializes and advances the callee frame at `self.live` in place.
     #[inline]
-    pub fn push_in_place(&mut self, code: &Rc<OpArray>, kind: FrameKind) -> usize {
+    pub fn push_in_place(&mut self, code: &Rc<Code>, kind: FrameKind) -> usize {
         if crate::callstats::enabled() {
             crate::callstats::note_frame(code, kind);
         }
@@ -1200,7 +1200,7 @@ impl FrameStack {
     #[inline]
     pub(crate) fn push_builtin(
         &mut self,
-        empty_code: &Rc<OpArray>,
+        empty_code: &Rc<Code>,
         empty_vars: &Rc<RefCell<VarStore>>,
     ) -> &mut Frame {
         let idx = self.live;
@@ -1224,7 +1224,7 @@ impl FrameStack {
     #[allow(clippy::inline_always)] // one length test per prepared call
     pub(crate) fn ensure_pooled(
         &mut self,
-        empty_code: &Rc<OpArray>,
+        empty_code: &Rc<Code>,
         empty_vars: &Rc<RefCell<VarStore>>,
     ) {
         if self.vec.len() <= self.live {
@@ -1235,7 +1235,7 @@ impl FrameStack {
     /// [`FrameStack::ensure_pooled`]'s append, out of line.
     #[cold]
     #[inline(never)]
-    fn grow_pool(&mut self, empty_code: &Rc<OpArray>, empty_vars: &Rc<RefCell<VarStore>>) {
+    fn grow_pool(&mut self, empty_code: &Rc<Code>, empty_vars: &Rc<RefCell<VarStore>>) {
         self.vec
             .push(Box::new(Frame::empty_builtin(empty_code, empty_vars)));
     }
@@ -1245,7 +1245,7 @@ impl FrameStack {
     #[inline]
     pub(crate) fn release_builtin_top(
         &mut self,
-        empty_code: &Rc<OpArray>,
+        empty_code: &Rc<Code>,
         empty_vars: &Rc<RefCell<VarStore>>,
     ) {
         if self.live > 0 {
@@ -1256,7 +1256,7 @@ impl FrameStack {
 
     /// Releases the topmost frame in place (retaining it in `vec[live..]` for pool reuse).
     #[inline]
-    pub fn release_top(&mut self, empty_code: &Rc<OpArray>) {
+    pub fn release_top(&mut self, empty_code: &Rc<Code>) {
         if self.live > 0 {
             let last_idx = self.live - 1;
             self.vec[last_idx].clear_for_reuse(empty_code);
@@ -1268,7 +1268,7 @@ impl FrameStack {
     /// [`crate::gc::frame_released`] records first, the calling frame's
     /// `$this` taken from the frame below ([`Frame::release_returning`]).
     #[inline]
-    pub(crate) fn release_top_returning(&mut self, empty_code: &Rc<OpArray>) {
+    pub(crate) fn release_top_returning(&mut self, empty_code: &Rc<Code>) {
         if self.live > 0 {
             let (callers, rest) = self.vec.split_at_mut(self.live - 1);
             if let Some(frame) = rest.first_mut() {
@@ -2352,7 +2352,7 @@ pub(crate) fn move_last_frame(from: &mut Vec<Frame>, to: &mut Vec<Frame>) -> boo
 /// op array a function holds once it is declared (the optimizer's
 /// `Rc::get_mut` runs on a freshly compiled unit, before any frame can
 /// borrow its code; [`code_is_borrowed`] asserts it in debug builds).
-pub struct CodeHandle(ManuallyDrop<Rc<OpArray>>);
+pub struct CodeHandle(ManuallyDrop<Rc<Code>>);
 
 #[cfg(debug_assertions)]
 thread_local! {
@@ -2366,7 +2366,7 @@ thread_local! {
 /// builds.
 #[inline(always)]
 #[allow(clippy::inline_always)] // nothing in a release build
-fn note_borrow(code: &Rc<OpArray>, taken: bool) {
+fn note_borrow(code: &Rc<Code>, taken: bool) {
     #[cfg(debug_assertions)]
     BORROWED_CODE.with(|b| {
         let mut b = b.borrow_mut();
@@ -2389,7 +2389,7 @@ fn note_borrow(code: &Rc<OpArray>, taken: bool) {
 /// in a release build, where it is not tracked. For the debug assertion of
 /// code that mutates an op array in place.
 #[must_use]
-pub fn code_is_borrowed(code: *const OpArray) -> bool {
+pub fn code_is_borrowed(code: *const Code) -> bool {
     #[cfg(debug_assertions)]
     {
         BORROWED_CODE.with(|b| b.borrow().contains_key(&(code as usize)))
@@ -2404,16 +2404,16 @@ pub fn code_is_borrowed(code: *const OpArray) -> bool {
 impl CodeHandle {
     #[inline(always)]
     #[allow(clippy::inline_always)] // a move
-    fn new(code: Rc<OpArray>) -> Self {
+    fn new(code: Rc<Code>) -> Self {
         CodeHandle(ManuallyDrop::new(code))
     }
 }
 
 impl std::ops::Deref for CodeHandle {
-    type Target = Rc<OpArray>;
+    type Target = Rc<Code>;
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field read
-    fn deref(&self) -> &Rc<OpArray> {
+    fn deref(&self) -> &Rc<Code> {
         &self.0
     }
 }
@@ -2984,7 +2984,7 @@ impl Drop for Frame {
 impl Frame {
     /// Makes `code` the frame's code, owned (counted).
     #[inline]
-    pub fn set_code(&mut self, code: Rc<OpArray>) {
+    pub fn set_code(&mut self, code: Rc<Code>) {
         let old = std::mem::replace(&mut self.code, CodeHandle::new(code));
         if std::mem::replace(&mut self.code_borrowed, false) {
             // Borrowed: forgotten, never counted.
@@ -3165,7 +3165,7 @@ impl Frame {
     }
 
     /// Creates a pre-allocated empty frame for the pool.
-    pub fn new_pooled(empty_code: Rc<OpArray>) -> Self {
+    pub fn new_pooled(empty_code: Rc<Code>) -> Self {
         Frame {
             slots: FrameSlots::from_vecs(Vec::with_capacity(16), Vec::with_capacity(8)),
             iters: Vec::with_capacity(4),
@@ -3220,7 +3220,7 @@ impl Frame {
     /// ordinary buffers keep their capacity, oversized ones are released,
     /// and a variable store shared with another frame is left to that
     /// frame and replaced.
-    pub fn clear_for_pool(&mut self, empty_code: &Rc<OpArray>) {
+    pub fn clear_for_pool(&mut self, empty_code: &Rc<Code>) {
         self.slots.clear_tmps_buffer();
         clear_frame_buffer(&mut self.iters);
         clear_frame_buffer(&mut self.fins);
@@ -3282,7 +3282,7 @@ impl Frame {
     /// their destructors (no user code runs), and the frame's code is
     /// replaced only after its names are dealt with.
     #[inline]
-    pub fn clear_for_reuse(&mut self, empty_code: &Rc<OpArray>) {
+    pub fn clear_for_reuse(&mut self, empty_code: &Rc<Code>) {
         self.clear_slots_for_reuse();
         let shared = if let Some(rc_mut) = Rc::get_mut(&mut self.vars_store) {
             let vs = rc_mut.get_mut();
@@ -3318,7 +3318,7 @@ impl Frame {
     /// instructions for each call whose argument started another call:
     /// `f(g($x))`).
     #[inline]
-    pub(crate) fn release_unentered(&mut self, empty_code: &Rc<OpArray>) {
+    pub(crate) fn release_unentered(&mut self, empty_code: &Rc<Code>) {
         if self.kind == FrameKind::Function
             && !self.direct
             && self.ip == 0
@@ -3352,7 +3352,7 @@ impl Frame {
     #[inline]
     pub(crate) fn clear_builtin_for_reuse(
         &mut self,
-        empty_code: &Rc<OpArray>,
+        empty_code: &Rc<Code>,
         empty_vars: &Rc<RefCell<VarStore>>,
     ) {
         // Empty unless the handler used them: nothing to loop over.
@@ -3380,7 +3380,7 @@ impl Frame {
     /// instructions.
     #[inline(always)]
     #[allow(clippy::inline_always)]
-    pub(crate) fn reinit_for_builtin(&mut self, empty_code: &Rc<OpArray>) {
+    pub(crate) fn reinit_for_builtin(&mut self, empty_code: &Rc<Code>) {
         debug_assert!(self.slots_released());
         self.released_direct = false;
         self.kind = FrameKind::Builtin;
@@ -3408,7 +3408,7 @@ impl Frame {
     /// The frame [`FrameStack::push_builtin`] appends when no pooled frame
     /// is left: the frame `Frame::with_vars` makes for the empty op array,
     /// built without allocating.
-    fn empty_builtin(empty_code: &Rc<OpArray>, empty_vars: &Rc<RefCell<VarStore>>) -> Self {
+    fn empty_builtin(empty_code: &Rc<Code>, empty_vars: &Rc<RefCell<VarStore>>) -> Self {
         Frame {
             slots: FrameSlots::default(),
             iters: Vec::new(),
@@ -3509,7 +3509,7 @@ impl Frame {
     /// looked ([`SharedNames`]).
     #[inline(always)]
     #[allow(clippy::inline_always)] // part of every return
-    fn clear_rest_for_reuse(&mut self, empty_code: &Rc<OpArray>, shared: SharedNames) {
+    fn clear_rest_for_reuse(&mut self, empty_code: &Rc<Code>, shared: SharedNames) {
         if self.cold_used {
             self.clear_cold_named();
         }
@@ -3826,11 +3826,7 @@ impl Frame {
     /// values), then the release.
     #[inline(always)]
     #[allow(clippy::inline_always)] // part of every return
-    pub(crate) fn release_returning(
-        &mut self,
-        caller_this: Option<&Obj>,
-        empty_code: &Rc<OpArray>,
-    ) {
+    pub(crate) fn release_returning(&mut self, caller_this: Option<&Obj>, empty_code: &Rc<Code>) {
         if self.direct_releasable() {
             self.release_direct_tmps();
             for slot in self.slots.cvs_mut() {
@@ -4040,7 +4036,7 @@ impl Frame {
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field read
     #[must_use]
-    pub fn code(&self) -> &Rc<OpArray> {
+    pub fn code(&self) -> &Rc<Code> {
         &self.code
     }
 
@@ -4048,7 +4044,7 @@ impl Frame {
     /// code while it writes a slot).
     #[inline(always)]
     #[allow(clippy::inline_always)] // two field accesses
-    pub fn slots_code_mut(&mut self) -> (&mut FrameSlots, &Rc<OpArray>) {
+    pub fn slots_code_mut(&mut self) -> (&mut FrameSlots, &Rc<Code>) {
         (&mut self.slots, &self.code)
     }
 
@@ -4219,7 +4215,7 @@ impl Frame {
 
     /// Re-initializes an existing frame when `cvs` and `tmps` already have the right lengths.
     #[inline(always)]
-    pub(crate) fn reinit_same_call(&mut self, code: &Rc<OpArray>, kind: FrameKind) {
+    pub(crate) fn reinit_same_call(&mut self, code: &Rc<Code>, kind: FrameKind) {
         self.released_direct = false;
         self.kind = kind;
         self.ip = 0;
@@ -4279,7 +4275,7 @@ impl Frame {
     /// temporary). The rest is [`Frame::reinit_same_call`]'s, which leaves
     /// the variable names to the first attach of a symbol table instead of
     /// sharing them on every call (`VarNames::share`).
-    pub(crate) fn reinit_for_call(&mut self, code: &Rc<OpArray>, kind: FrameKind) {
+    pub(crate) fn reinit_for_call(&mut self, code: &Rc<Code>, kind: FrameKind) {
         debug_assert!(self.slots_released());
         self.slots.fit_tmps(code.num_tmps as usize);
         fit_released(&mut self.iters, code.num_iters as usize, || None);
@@ -4304,7 +4300,7 @@ impl Frame {
 
     /// Re-initializes a pooled frame for a new user function call, with
     /// every compiled variable undefined.
-    pub fn reinit_for_user(&mut self, code: Rc<OpArray>, kind: FrameKind) {
+    pub fn reinit_for_user(&mut self, code: Rc<Code>, kind: FrameKind) {
         self.reinit_for_call(&code, kind);
         let ncv = self.code.cv_names.len();
         if let Some(rc_mut) = Rc::get_mut(&mut self.vars_store) {
@@ -4324,14 +4320,14 @@ impl Frame {
 
     /// Creates a frame for `code` with its own variable store, whose
     /// compiled-variable names are shared with the op array.
-    pub fn new(code: Rc<OpArray>, kind: FrameKind) -> Self {
+    pub fn new(code: Rc<Code>, kind: FrameKind) -> Self {
         let vars = Rc::new(RefCell::new(VarStore::for_code(&code)));
         Frame::with_vars(code, kind, vars, None)
     }
 
     /// Creates a frame sharing an existing variable store.
     pub fn with_vars(
-        code: Rc<OpArray>,
+        code: Rc<Code>,
         kind: FrameKind,
         vars: Rc<RefCell<VarStore>>,
         _cv_map: Option<Rc<[u32]>>,
@@ -5159,7 +5155,7 @@ pub struct Vm {
     /// Off by default, as in php-src.
     pub compile_no_builtins: bool,
     /// Shared empty code for builtin frames.
-    pub empty_code: Rc<OpArray>,
+    pub empty_code: Rc<Code>,
     /// Shared empty variable store for builtin frames.
     pub empty_vars: Rc<RefCell<VarStore>>,
     /// Active `__get`/`__set`/`__isset`/`__unset` guards and the
@@ -5511,7 +5507,7 @@ impl Vm {
 #[cfg(test)]
 mod tests {
     use super::{Frame, FrameKind};
-    use crate::opcode::OpArray;
+    use crate::opcode::{Code, OpArray};
     use php_runtime::{Obj, PhpRef, Value, ZStr};
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -5521,7 +5517,7 @@ mod tests {
             cv_names: names.iter().map(|n| ZStr::from(*n)).collect(),
             ..OpArray::default()
         };
-        Frame::new(Rc::new(code), FrameKind::Function)
+        Frame::new(Code::new(code), FrameKind::Function)
     }
 
     fn as_int(s: Option<&Value>) -> Option<i64> {
@@ -5594,7 +5590,7 @@ mod tests {
 
     #[test]
     fn drop_pool_frees_released_frames_and_keeps_live_ones() {
-        let empty = Rc::new(OpArray::default());
+        let empty = Code::new(OpArray::default());
         let mut stack = super::FrameStack::new();
         stack.push(frame_with(&["a"]));
         stack.push(frame_with(&["b"]));
@@ -5624,7 +5620,7 @@ mod tests {
         f.args.push(Some(Value::Str(s.clone())));
         f.magic_name = Some(s.clone());
         assert_eq!(s.refcount(), 5);
-        let empty = Rc::new(OpArray::default());
+        let empty = Code::new(OpArray::default());
         f.clear_for_reuse(&empty);
         assert_eq!(s.refcount(), 1);
         assert_eq!(f.slots.cvs().len(), 2);
@@ -5646,7 +5642,7 @@ mod tests {
     /// `release_top_returning` for the top frame, leaving the one below.
     #[test]
     fn release_returning_releases_like_clear_for_reuse() {
-        let empty = Rc::new(OpArray::default());
+        let empty = Code::new(OpArray::default());
         let s = ZStr::from("a string held by the frame");
         let arr = php_runtime::ZArray::from_values(vec![Value::Int(1), Value::Str(s.clone())]);
         let mut f = frame_with(&["a", "b", "c"]);
@@ -5715,7 +5711,7 @@ mod tests {
         }
     }
 
-    fn user_function(code: Rc<OpArray>) -> Rc<crate::func::UserFunction> {
+    fn user_function(code: Rc<Code>) -> Rc<crate::func::UserFunction> {
         Rc::new(crate::func::UserFunction {
             name: ZStr::from("f"),
             params: Vec::new(),
@@ -5741,10 +5737,10 @@ mod tests {
     /// release clears the mark.
     #[test]
     fn release_direct_marks_the_frame_ready_for_the_same_function() {
-        let empty = Rc::new(OpArray::default());
-        let code = Rc::new(OpArray::default());
+        let empty = Code::new(OpArray::default());
+        let code = Code::new(OpArray::default());
         let uf = user_function(code.clone());
-        let other = user_function(Rc::new(OpArray::default()));
+        let other = user_function(Code::new(OpArray::default()));
         let mut f = Frame::new_pooled(empty.clone());
         f.reinit_for_call(&code, FrameKind::Function);
         drop(f.set_func(Some(crate::func::Func::User(uf.clone()))));
@@ -5786,8 +5782,8 @@ mod tests {
     /// state `release_direct` leaves (`is_released_for`).
     #[test]
     fn release_returning_releases_a_direct_frame_in_one_pass() {
-        let empty = Rc::new(OpArray::default());
-        let code = Rc::new(OpArray {
+        let empty = Code::new(OpArray::default());
+        let code = crate::opcode::Code::new(OpArray {
             cv_names: ["i", "f", "s", "a", "r", "u"]
                 .iter()
                 .map(|n| ZStr::from(*n))
@@ -5835,8 +5831,8 @@ mod tests {
     /// function nothing else holds, it is released in full.
     #[test]
     fn release_unentered_marks_a_readied_frame_released_for_its_function() {
-        let empty = Rc::new(OpArray::default());
-        let code = Rc::new(OpArray {
+        let empty = Code::new(OpArray::default());
+        let code = crate::opcode::Code::new(OpArray {
             cv_names: vec![ZStr::from("a"), ZStr::from("b")],
             num_tmps: 2,
             ..OpArray::default()
@@ -5872,8 +5868,8 @@ mod tests {
 
     #[test]
     fn clear_for_reuse_keeps_the_handles_of_a_function_held_elsewhere() {
-        let empty = Rc::new(OpArray::default());
-        let code = Rc::new(OpArray::default());
+        let empty = Code::new(OpArray::default());
+        let code = Code::new(OpArray::default());
         let uf = user_function(code.clone());
         let mut f = Frame::new_pooled(empty.clone());
         f.reinit_for_call(&code, FrameKind::Function);
@@ -5897,9 +5893,9 @@ mod tests {
 
     #[test]
     fn a_kept_function_keeps_its_shared_names_and_another_code_replaces_them() {
-        let empty = Rc::new(OpArray::default());
+        let empty = Code::new(OpArray::default());
         let named = |n: &str| {
-            Rc::new(OpArray {
+            crate::opcode::Code::new(OpArray {
                 cv_names: vec![ZStr::from(n)],
                 ..OpArray::default()
             })
@@ -5934,7 +5930,7 @@ mod tests {
 
     #[test]
     fn argument_records_are_lent_whole_and_the_pool_keeps_eight() {
-        let code = Rc::new(OpArray::default());
+        let code = Code::new(OpArray::default());
         let mut bufs = super::CallBufs::prewarmed(&code);
         let prewarmed = bufs.args_pool.len();
         assert_eq!(prewarmed, 4);
@@ -5962,7 +5958,7 @@ mod tests {
 
     #[test]
     fn lent_call_buffers_go_home_and_nested_calls_take_pooled_ones() {
-        let code = Rc::new(OpArray::default());
+        let code = Code::new(OpArray::default());
         let mut bufs = super::CallBufs::prewarmed(&code);
         let pooled = bufs.values.len();
         // The first call borrows the lent pair.
@@ -6044,7 +6040,7 @@ mod tests {
 
     #[test]
     fn frame_stack_reuses_frames_in_place() {
-        let code = Rc::new(OpArray::default());
+        let code = Code::new(OpArray::default());
         let mut stack = super::FrameStack::new();
         let idx0 = stack.push_in_place(&code, FrameKind::Function);
         assert_eq!(idx0, 0);
@@ -6058,9 +6054,9 @@ mod tests {
 
     #[test]
     fn builtin_frames_reuse_pooled_frames_and_keep_the_pool_above() {
-        let empty = Rc::new(OpArray::default());
+        let empty = Code::new(OpArray::default());
         let empty_vars = Rc::new(RefCell::new(super::VarStore::default()));
-        let code = Rc::new(OpArray {
+        let code = crate::opcode::Code::new(OpArray {
             cv_names: vec![ZStr::from("a"), ZStr::from("b")],
             num_tmps: 3,
             ..OpArray::default()
@@ -6096,7 +6092,7 @@ mod tests {
 
     #[test]
     fn a_frame_released_by_a_builtin_gets_its_own_variable_store() {
-        let empty = Rc::new(OpArray::default());
+        let empty = Code::new(OpArray::default());
         let empty_vars = Rc::new(RefCell::new(super::VarStore::default()));
         let mut stack = super::FrameStack::new();
         // A fresh builtin frame shares `empty_vars`.
@@ -6108,7 +6104,7 @@ mod tests {
         assert!(Rc::ptr_eq(&stack.vec[0].vars_store, &empty_vars));
         // A function without variables or temporaries passes the size
         // checks of `push_in_place` and must not write into the shared store.
-        let code = Rc::new(OpArray::default());
+        let code = Code::new(OpArray::default());
         stack.push_in_place(&code, FrameKind::Function);
         assert!(!Rc::ptr_eq(&stack.vec[0].vars_store, &empty_vars));
         assert_eq!(Rc::strong_count(&stack.vec[0].vars_store), 1);
@@ -6116,9 +6112,9 @@ mod tests {
 
     #[test]
     fn drop_pool_gives_back_what_a_live_builtin_frame_kept() {
-        let empty = Rc::new(OpArray::default());
+        let empty = Code::new(OpArray::default());
         let empty_vars = Rc::new(RefCell::new(super::VarStore::default()));
-        let code = Rc::new(OpArray {
+        let code = crate::opcode::Code::new(OpArray {
             cv_names: vec![ZStr::from("a")],
             num_tmps: 2,
             ..OpArray::default()
@@ -6137,7 +6133,7 @@ mod tests {
 
     #[test]
     fn move_last_frame_transfers_ownership_once() {
-        let code = Rc::new(OpArray::default());
+        let code = Code::new(OpArray::default());
         let mut pool = vec![
             Frame::new_pooled(code.clone()),
             Frame::new_pooled(code.clone()),
@@ -6196,15 +6192,15 @@ mod tests {
     /// the code that attaches a table.
     #[test]
     fn reinit_for_call_fits_the_slots_of_alternating_functions() {
-        let empty = Rc::new(OpArray::default());
-        let big = Rc::new(OpArray {
+        let empty = Code::new(OpArray::default());
+        let big = crate::opcode::Code::new(OpArray {
             cv_names: ["a", "b", "c", "d"].map(ZStr::from).to_vec(),
             num_tmps: 6,
             num_iters: 2,
             num_finally: 1,
             ..OpArray::default()
         });
-        let small = Rc::new(OpArray {
+        let small = crate::opcode::Code::new(OpArray {
             cv_names: vec![ZStr::from("x")],
             num_tmps: 2,
             ..OpArray::default()
@@ -6279,9 +6275,9 @@ mod tests {
     /// dropped with a borrowed code releases nothing of it.
     #[test]
     fn borrowed_code_follows_the_function() {
-        let empty = Rc::new(OpArray::default());
-        let code_a = Rc::new(OpArray::default());
-        let code_b = Rc::new(OpArray::default());
+        let empty = Code::new(OpArray::default());
+        let code_a = Code::new(OpArray::default());
+        let code_b = Code::new(OpArray::default());
         let ua = user_function(code_a.clone());
         let ub = user_function(code_b.clone());
         let mut f = Frame::new_pooled(empty.clone());
@@ -6316,15 +6312,15 @@ mod tests {
 
     #[test]
     fn ready_released_for_readies_a_frame_for_another_function() {
-        let empty = Rc::new(OpArray::default());
-        let big = Rc::new(OpArray {
+        let empty = Code::new(OpArray::default());
+        let big = crate::opcode::Code::new(OpArray {
             cv_names: ["a", "b", "c"].map(ZStr::from).to_vec(),
             num_tmps: 5,
             num_iters: 1,
             num_finally: 1,
             ..OpArray::default()
         });
-        let small = Rc::new(OpArray {
+        let small = crate::opcode::Code::new(OpArray {
             cv_names: vec![ZStr::from("x")],
             num_tmps: 2,
             ..OpArray::default()
@@ -6389,8 +6385,8 @@ mod tests {
 
     #[test]
     fn reinit_for_call_leaves_the_compiled_variables_to_the_caller() {
-        let empty = Rc::new(OpArray::default());
-        let code = Rc::new(OpArray {
+        let empty = Code::new(OpArray::default());
+        let code = crate::opcode::Code::new(OpArray {
             cv_names: vec![ZStr::from("a"), ZStr::from("b")],
             num_tmps: 3,
             num_iters: 1,
@@ -6422,8 +6418,8 @@ mod tests {
 
     #[test]
     fn clear_for_pool_releases_every_handle() {
-        let empty = Rc::new(OpArray::default());
-        let code = Rc::new(OpArray {
+        let empty = Code::new(OpArray::default());
+        let code = crate::opcode::Code::new(OpArray {
             cv_names: vec![ZStr::from("a")],
             num_tmps: 1,
             ..OpArray::default()

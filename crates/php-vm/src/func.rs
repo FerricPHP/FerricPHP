@@ -3,6 +3,7 @@
 //! Functions: user functions (compiled op arrays) and builtins.
 
 use crate::class::Class;
+use crate::opcode::Code;
 use crate::opcode::{OpArray, ParamInfo};
 use crate::types::TypeDecl;
 use crate::vm::{Vm, VmResult};
@@ -181,7 +182,7 @@ pub struct UserFunction {
     /// `ZEND_ACC_*` flags (visibility etc. for methods).
     pub flags: u32,
     /// The code.
-    pub code: Rc<OpArray>,
+    pub code: Rc<Code>,
     /// First line.
     pub line_start: u32,
     /// Last line.

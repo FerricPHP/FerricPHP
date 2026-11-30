@@ -28,7 +28,7 @@ use crate::class::{
 };
 use crate::compiler::CompiledUnit;
 use crate::func::{ClosureUse, UserFunction};
-use crate::opcode::{DeclTable, OpArray, ParamInfo};
+use crate::opcode::{Code, DeclTable, OpArray, ParamInfo};
 use crate::persistence::{PersistentDeclarations, PreloadInfo};
 use crate::types::{TypeDecl, TypeMember};
 use std::cell::RefCell;
@@ -192,7 +192,7 @@ impl<'w> Encoder<'w> {
         Ok(())
     }
 
-    fn code(&mut self, code: &Rc<OpArray>) -> EResult {
+    fn code(&mut self, code: &Rc<Code>) -> EResult {
         let (id, new) = self.code.get(Rc::as_ptr(code));
         self.w.u32(id);
         if !new {
@@ -200,6 +200,8 @@ impl<'w> Encoder<'w> {
         }
         // Every field, so a new one is a compile error here until it is
         // encoded (or named as a run-time cache, rebuilt empty on decode).
+        // The run-time caches are the thread's (`Code`), not encoded.
+        let data: &OpArray = code;
         let OpArray {
             ops,
             lines,
@@ -217,14 +219,9 @@ impl<'w> Encoder<'w> {
             strict_types,
             decls,
             dropped_tmps,
-            fcall_cache: _,
-            class_cache: _,
-            rt_cache: _,
-            prop_cache: _,
-            method_cache: _,
-            tape: _,
+            lowered: _,
             cv_index: _,
-        } = &**code;
+        } = data;
         ops.encode(self.w)?;
         lines.encode(self.w)?;
         literals.encode(self.w)?;
@@ -456,7 +453,7 @@ impl<T> Slots<T> {
 struct Decoder<'r, 'a> {
     r: &'r mut Reader<'a>,
     functions: Slots<UserFunction>,
-    code: Slots<OpArray>,
+    code: Slots<Code>,
     classes: Slots<ClassDecl>,
     hooks: Slots<PropHooks>,
     attr_lists: Slots<Vec<AttributeInfo>>,
@@ -608,7 +605,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
         Ok(out)
     }
 
-    fn code(&mut self) -> DResult<Rc<OpArray>> {
+    fn code(&mut self) -> DResult<Rc<Code>> {
         let id = self.r.u32()?;
         if let Some(c) = self.code.lookup(id)? {
             return Ok(c);
@@ -630,12 +627,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             strict_types: self.r.bool()?,
             decls: self.table()?,
             dropped_tmps: Vec::decode(self.r)?,
-            fcall_cache: RefCell::new(Vec::new()),
-            class_cache: RefCell::new(Vec::new()),
-            rt_cache: crate::rtcache::RuntimeCache::default(),
-            prop_cache: RefCell::new(Vec::new()),
-            method_cache: RefCell::new(Vec::new()),
-            tape: crate::exec::tape::Tape::default(),
+            lowered: crate::exec::tape::Lowered::default(),
             cv_index: std::cell::OnceCell::new(),
         };
         if code.lines.len() != code.ops.len() {
@@ -644,7 +636,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
         if !references_in_range(&mut code) {
             return Err(DecodeError("operand or jump target out of range"));
         }
-        Ok(self.code.fill(id, Rc::new(code)))
+        Ok(self.code.fill(id, Code::new(code)))
     }
 
     fn function(&mut self) -> DResult<Rc<UserFunction>> {

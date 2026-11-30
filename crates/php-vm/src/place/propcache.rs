@@ -163,7 +163,7 @@ impl Key {
     /// The key of entry `idx` of `code`'s cache (`None`: the cache is not
     /// that large yet, or is being filled).
     #[inline(always)]
-    fn of(code: &OpArray, idx: usize) -> Option<Key> {
+    fn of(code: &crate::opcode::Code, idx: usize) -> Option<Key> {
         let cache = code.prop_cache.try_borrow().ok()?;
         let key = cache.get(idx).map(Key::from_entry);
         drop(cache);
@@ -225,7 +225,7 @@ fn tail_index(code: &OpArray, pid: PlaceId) -> Option<usize> {
 
 /// Stores `entry` at `idx` of `code`'s cache, sized to at least `len`
 /// entries first. Returns whether it was stored.
-fn store_entry(code: &OpArray, idx: usize, len: usize, entry: PropCacheEntry) -> bool {
+fn store_entry(code: &crate::opcode::Code, idx: usize, len: usize, entry: PropCacheEntry) -> bool {
     let Ok(mut cache) = code.prop_cache.try_borrow_mut() else {
         return false;
     };
@@ -373,7 +373,7 @@ pub(crate) fn single_class_name(ty: &TypeDecl) -> Option<ZStr> {
 /// object is remembered, so the next object of that class passes with one
 /// comparison (php-src resolves the type's class once instead of by name).
 #[inline(always)]
-fn class_accepts(code: &OpArray, idx: usize, key: &Key, value: &Value) -> bool {
+fn class_accepts(code: &crate::opcode::Code, idx: usize, key: &Key, value: &Value) -> bool {
     let Value::Object(obj) = value else {
         return false;
     };
@@ -388,7 +388,7 @@ fn class_accepts(code: &OpArray, idx: usize, key: &Key, value: &Value) -> bool {
 /// next write of an object of that class passes the entry's one test.
 #[cold]
 #[inline(never)]
-pub(crate) fn learn_accepted_class(code: &OpArray, idx: usize, value: &Value) -> bool {
+pub(crate) fn learn_accepted_class(code: &crate::opcode::Code, idx: usize, value: &Value) -> bool {
     let Value::Object(obj) = value else {
         return false;
     };
@@ -399,7 +399,12 @@ pub(crate) fn learn_accepted_class(code: &OpArray, idx: usize, value: &Value) ->
 /// [`class_accepts`] by name, remembering an accepted class.
 #[cold]
 #[inline(never)]
-fn class_accepts_slow(code: &OpArray, idx: usize, cls: &Rc<Class>, addr: usize) -> bool {
+fn class_accepts_slow(
+    code: &crate::opcode::Code,
+    idx: usize,
+    cls: &Rc<Class>,
+    addr: usize,
+) -> bool {
     let named = code
         .prop_cache
         .try_borrow()
@@ -891,13 +896,13 @@ impl Vm {
         &self,
         pid: PlaceId,
         need: u16,
-        access: impl FnOnce(&Key, &Obj, &ObjectData, &OpArray) -> Probe<T>,
+        access: impl FnOnce(&Key, &Obj, &ObjectData, &crate::opcode::Code) -> Probe<T>,
     ) -> Probe<T> {
         let frame = self.frame();
         if frame.kind() == FrameKind::Builtin {
             return Probe::Slow;
         }
-        let code: &OpArray = frame.code();
+        let code: &crate::opcode::Code = frame.code();
         let Some(key) = Key::of(code, pid as usize) else {
             return Probe::Miss;
         };
@@ -925,7 +930,7 @@ impl Vm {
         &self,
         pid: PlaceId,
         need: u16,
-        access: impl Fn(&Key, &Obj, &ObjectData, &OpArray) -> Probe<T>,
+        access: impl Fn(&Key, &Obj, &ObjectData, &crate::opcode::Code) -> Probe<T>,
     ) -> Option<T> {
         match self.probe(pid, need, &access) {
             Probe::Hit(res) => Some(res),
@@ -942,7 +947,7 @@ impl Vm {
         &self,
         pid: PlaceId,
         need: u16,
-        access: &dyn Fn(&Key, &Obj, &ObjectData, &OpArray) -> Probe<T>,
+        access: &dyn Fn(&Key, &Obj, &ObjectData, &crate::opcode::Code) -> Probe<T>,
     ) -> Option<T> {
         if !self.prop_cache_fill(pid) {
             return None;
@@ -1093,7 +1098,7 @@ impl Vm {
         if frame.kind() == FrameKind::Builtin {
             return false;
         }
-        let code: &OpArray = frame.code();
+        let code: &crate::opcode::Code = frame.code();
         let Some(place) = code.places.get(pid as usize) else {
             return false;
         };
@@ -1145,7 +1150,7 @@ impl Vm {
     #[inline]
     fn nested(&self, pid: PlaceId) -> Option<Nested> {
         let frame = self.frame();
-        let code: &OpArray = frame.code();
+        let code: &crate::opcode::Code = frame.code();
         match code.places.get(pid as usize)?.segs.as_slice() {
             [Seg::Prop(Operand::Lit(_)), Seg::Dim(op)] => match *op {
                 Operand::Lit(lit) => code.literals.get(lit as usize).and_then(simple_key),
@@ -1374,13 +1379,13 @@ impl Vm {
         obj: &Obj,
         lit: u32,
         need: u16,
-        access: impl FnOnce(&Key, &ObjectData, &OpArray, usize) -> Probe<T>,
+        access: impl FnOnce(&Key, &ObjectData, &crate::opcode::Code, usize) -> Probe<T>,
     ) -> Option<T> {
         let frame = self.frame();
         if frame.kind() == FrameKind::Builtin {
             return None;
         }
-        let code: &OpArray = frame.code();
+        let code: &crate::opcode::Code = frame.code();
         let idx = tail_index(code, pid)?;
         let data = object::data(obj);
         let key = match Key::of(code, idx) {
@@ -1402,7 +1407,7 @@ impl Vm {
     #[inline(never)]
     fn prop_cache_fill_tail(&self, pid: PlaceId, idx: usize, obj: &Obj, lit: u32) -> Option<Key> {
         let frame = self.frame();
-        let code: &OpArray = frame.code();
+        let code: &crate::opcode::Code = frame.code();
         let place = code.places.get(pid as usize)?;
         // A one-segment head place has its own entry: its generic read
         // only runs when that entry declined.

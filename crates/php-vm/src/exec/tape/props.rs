@@ -13,7 +13,7 @@
 //! cache hit `prop_op_in` runs for it (`read_hit`, then
 //! `store_fetched_in`). Any other property instruction carries the op
 //! index in `d`; its handler borrows the op from its own handle on the
-//! frame's `Rc<OpArray>` and runs `prop_op_in` on it — the exact entry
+//! frame's `Rc<Code>` and runs `prop_op_in` on it — the exact entry
 //! point `hot::step` uses, so the family cannot diverge from the generic
 //! path. `prop_op_in` covers the prop cache, typed-property checks and
 //! `__get`/`__set` (it declines when object handlers must run). Every

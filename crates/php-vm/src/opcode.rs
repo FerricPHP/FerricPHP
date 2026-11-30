@@ -1570,6 +1570,98 @@ pub struct StaticVarDecl {
     pub init: Option<Value>,
 }
 
+/// Compiled code as one thread runs it: the [`OpArray`] it shares with
+/// every other thread that runs the same code, read only, and (once they
+/// move here) the run-time caches that are this thread's own, as a
+/// thread's worker owns its state while the configuration it reads is
+/// shared.
+///
+/// It dereferences to the [`OpArray`], so code that reads the compiled
+/// code reads it as before.
+#[derive(Debug, Default)]
+pub struct Code {
+    /// The compiled code.
+    data: Rc<OpArray>,
+    /// Per-call-site cache of `InitFCall` resolutions, indexed by the
+    /// name literal (like php-src's runtime cache slot: once a call site
+    /// resolved a function it keeps calling it).
+    pub fcall_cache: RefCell<Vec<Option<CachedFunc>>>,
+    /// Per-literal cache of resolved `ClassSpec::Named` classes (classes
+    /// are never unregistered once declared). Weak: a method's op array
+    /// naming its own class would otherwise form an `Rc` cycle.
+    pub class_cache: RefCell<Vec<std::rc::Weak<crate::class::Class>>>,
+    /// Run-time cache of constant, class constant, static property and
+    /// static method lookups (php-src's `run_time_cache`; see
+    /// [`crate::rtcache`]).
+    pub rt_cache: crate::rtcache::RuntimeCache,
+    /// Per-place cache of property lookups (php-src's `CACHE_ADDR` slot of
+    /// `FETCH_OBJ_*`/`ASSIGN_OBJ` & co., filled by
+    /// `zend_fetch_property_address`), sized on first use: entry `pid`
+    /// describes the first segment of place `pid` when that is a
+    /// `$cv->name` / `$this->name` head, otherwise its last `->name`
+    /// segment; entry `places.len() + pid` the last segment of a place
+    /// that has both (`$this->a->b`). See `place::propcache`.
+    pub prop_cache: RefCell<Vec<PropCacheEntry>>,
+    /// Monomorphic call-site cache of method calls (`InitMethodCall`),
+    /// indexed by instruction pointer (op index).
+    pub method_cache: RefCell<Vec<Option<MethodCallCacheEntry>>>,
+    /// This thread's state for the instructions the op array's tape holds:
+    /// call plans, `new` sites, the trace JIT's tables.
+    pub(crate) tape: crate::exec::tape::Tape,
+}
+
+impl Code {
+    /// `data` as this thread's code.
+    #[must_use]
+    pub fn new(data: OpArray) -> Rc<Self> {
+        Self::shared(Rc::new(data))
+    }
+
+    /// `data`, already shared, as this thread's code.
+    #[must_use]
+    pub fn shared(data: Rc<OpArray>) -> Rc<Self> {
+        Rc::new(Self {
+            data,
+            fcall_cache: RefCell::default(),
+            class_cache: RefCell::default(),
+            rt_cache: crate::rtcache::RuntimeCache::default(),
+            prop_cache: RefCell::default(),
+            method_cache: RefCell::default(),
+            tape: crate::exec::tape::Tape::default(),
+        })
+    }
+
+    /// Clears the run-time caches, this thread's and those the compiled
+    /// code still holds, so the code carries no request state.
+    pub fn clear_runtime_caches(&self) {
+        self.data.clear_runtime_caches();
+        clear_if_used(&self.fcall_cache);
+        clear_if_used(&self.class_cache);
+        self.rt_cache.clear();
+        clear_if_used(&self.prop_cache);
+        clear_if_used(&self.method_cache);
+        // The call plans name classes and functions by address, as the
+        // method cache does.
+        self.tape.clear_plans();
+    }
+
+    /// The compiled code to change, while nothing else holds it (the
+    /// optimizer on a freshly compiled unit).
+    pub fn data_mut(&mut self) -> Option<&mut OpArray> {
+        Rc::get_mut(&mut self.data)
+    }
+}
+
+impl std::ops::Deref for Code {
+    type Target = OpArray;
+
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field read
+    fn deref(&self) -> &OpArray {
+        &self.data
+    }
+}
+
 /// A compiled function body (also used for files and `eval`).
 #[derive(Debug, Default)]
 pub struct OpArray {
@@ -1612,33 +1704,11 @@ pub struct OpArray {
     /// which also lists every declaration nested deeper
     /// ([`crate::compiler::CompiledUnit::decls`]).
     pub decls: Rc<DeclTable>,
-    /// Per-call-site cache of `InitFCall` resolutions, indexed by the
-    /// name literal (like php-src's runtime cache slot: once a call site
-    /// resolved a function it keeps calling it).
-    pub fcall_cache: RefCell<Vec<Option<CachedFunc>>>,
-    /// Per-literal cache of resolved `ClassSpec::Named` classes (classes
-    /// are never unregistered once declared). Weak: a method's op array
-    /// naming its own class would otherwise form an `Rc` cycle.
-    pub class_cache: RefCell<Vec<std::rc::Weak<crate::class::Class>>>,
-    /// Run-time cache of constant, class constant, static property and
-    /// static method lookups (php-src's `run_time_cache`; see
-    /// [`crate::rtcache`]).
-    pub rt_cache: crate::rtcache::RuntimeCache,
-    /// Per-place cache of property lookups (php-src's `CACHE_ADDR` slot of
-    /// `FETCH_OBJ_*`/`ASSIGN_OBJ` & co., filled by
-    /// `zend_fetch_property_address`), sized on first use: entry `pid`
-    /// describes the first segment of place `pid` when that is a
-    /// `$cv->name` / `$this->name` head, otherwise its last `->name`
-    /// segment; entry `places.len() + pid` the last segment of a place
-    /// that has both (`$this->a->b`). See `place::propcache`.
-    pub prop_cache: RefCell<Vec<PropCacheEntry>>,
-    /// Monomorphic call-site cache of method calls (`InitMethodCall`),
-    /// indexed by instruction pointer (op index).
-    pub method_cache: RefCell<Vec<Option<MethodCallCacheEntry>>>,
     /// The instructions pre-decoded for the frame-local loop, built when
     /// the op array first runs there (`exec/tape.rs`). `ops` must not
-    /// change once it exists.
-    pub(crate) tape: crate::exec::tape::Tape,
+    /// change once it exists. What a thread keeps beside them is
+    /// [`Code::tape`].
+    pub(crate) lowered: crate::exec::tape::Lowered,
     /// The instructions an optimizer pass dropped while their result
     /// temporary keeps its number in php-src (a `BOOL_NOT` the block pass
     /// folds into a jump): without pass 9 the dump counts them where they
@@ -1897,14 +1967,6 @@ impl OpArray {
         // run of the same site can resolve to something else, and the
         // trace checks this version (see `jit.rs`).
         crate::func::bump_func_table_version();
-        clear_if_used(&self.fcall_cache);
-        clear_if_used(&self.class_cache);
-        self.rt_cache.clear();
-        clear_if_used(&self.prop_cache);
-        clear_if_used(&self.method_cache);
-        // The call plans name classes and functions by address, as the
-        // method cache does.
-        self.tape.clear_plans();
     }
 }
 

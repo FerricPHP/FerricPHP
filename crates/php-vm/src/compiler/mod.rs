@@ -27,7 +27,7 @@ use crate::ast::{self, Name, NameKind};
 use crate::class::{AttributeInfo, ClassDecl, ConstExpr};
 use crate::func::UserFunction;
 use crate::opcode::{
-    ClassSpec, DeclTable, Label, Op, OpArray, Operand, Place, PlaceBase, PlaceId, TryEntry,
+    ClassSpec, Code, DeclTable, Label, Op, OpArray, Operand, Place, PlaceBase, PlaceId, TryEntry,
 };
 use crate::types::TypeDecl;
 use php_runtime::{Value, ZStr};
@@ -1017,7 +1017,7 @@ impl<'f> Compiler<'f> {
             required: 0,
             return_type: None,
             flags: 0,
-            code,
+            code: crate::opcode::Code::shared(code),
             line_start: 1,
             line_end: 0,
             doc_comment: None,
@@ -1340,12 +1340,7 @@ impl Compiler<'_> {
             filename: self.filename.clone(),
             strict_types: self.strict_types,
             decls: f.decls.unwrap_or_else(|| self.empty_decls.clone()),
-            fcall_cache: std::cell::RefCell::default(),
-            class_cache: std::cell::RefCell::default(),
-            rt_cache: crate::rtcache::RuntimeCache::default(),
-            prop_cache: std::cell::RefCell::default(),
-            method_cache: std::cell::RefCell::default(),
-            tape: crate::exec::tape::Tape::default(),
+            lowered: crate::exec::tape::Lowered::default(),
             cv_index: std::cell::OnceCell::new(),
         };
         // Optimizer passes run when opcache.optimization_level is nonzero
@@ -1756,7 +1751,7 @@ impl Compiler<'_> {
         let f = self.fns.pop().expect("const expr ctx");
         r?;
         let code = self.finish_fn(f)?;
-        Ok(ConstExpr::Code(code))
+        Ok(ConstExpr::Code(Code::shared(code)))
     }
 
     /// The declaration table of the op array being compiled, created on

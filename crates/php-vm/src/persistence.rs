@@ -9,7 +9,7 @@
 use crate::class::{cflags, AttributeInfo, ClassDecl, ConstExpr, PropHooks};
 use crate::compiler::CompiledUnit;
 use crate::func::{Func, UserFunction};
-use crate::opcode::{DeclTable, OpArray, ParamInfo};
+use crate::opcode::{Code, DeclTable, OpArray, ParamInfo};
 use crate::{Throw, Vm, VmResult};
 use php_runtime::{Value, ZStr};
 use std::cell::{Cell, RefCell};
@@ -135,7 +135,7 @@ impl std::fmt::Debug for PersistentDeclarations {
 #[derive(Default)]
 struct ImageBuilder {
     functions: HashMap<usize, Rc<UserFunction>>,
-    code: HashMap<usize, Rc<OpArray>>,
+    code: HashMap<usize, Rc<Code>>,
     classes: HashMap<usize, Rc<ClassDecl>>,
     tables: HashMap<usize, Rc<DeclTable>>,
     pending: Vec<(Rc<DeclTable>, Rc<DeclTable>)>,
@@ -190,12 +190,12 @@ impl ImageBuilder {
             .collect()
     }
 
-    fn code(&mut self, original: &Rc<OpArray>) -> Rc<OpArray> {
+    fn code(&mut self, original: &Rc<Code>) -> Rc<Code> {
         let key = Rc::as_ptr(original) as usize;
         if let Some(code) = self.code.get(&key) {
             return code.clone();
         }
-        let code = Rc::new(OpArray {
+        let code = crate::opcode::Code::new(OpArray {
             ops: original.ops.clone(),
             lines: original.lines.clone(),
             literals: original.literals.clone(),
@@ -212,12 +212,7 @@ impl ImageBuilder {
             filename: original.filename.clone(),
             strict_types: original.strict_types,
             decls: self.table(&original.decls),
-            fcall_cache: RefCell::new(Vec::new()),
-            class_cache: RefCell::new(Vec::new()),
-            rt_cache: crate::rtcache::RuntimeCache::default(),
-            prop_cache: RefCell::new(Vec::new()),
-            method_cache: RefCell::new(Vec::new()),
-            tape: crate::exec::tape::Tape::default(),
+            lowered: crate::exec::tape::Lowered::default(),
             cv_index: std::cell::OnceCell::new(),
         });
         self.code.insert(key, code.clone());

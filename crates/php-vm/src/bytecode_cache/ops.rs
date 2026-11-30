@@ -423,7 +423,7 @@ mod tests {
     use crate::compiler::optimizer::DEFAULT_OPTIMIZATION_LEVEL;
     use crate::compiler::{compile, CompileOptions, CompiledUnit};
     use crate::func::UserFunction;
-    use crate::opcode::OpArray;
+    use crate::opcode::{Code, OpArray};
     use php_runtime::{Value, ZStr};
     use std::collections::BTreeSet;
     use std::rc::Rc;
@@ -442,7 +442,7 @@ mod tests {
 
     /// Every op array reachable from `f`: its own, its declared functions
     /// and closures, and its classes' methods and property hooks.
-    fn collect(f: &Rc<UserFunction>, seen: &mut Vec<Rc<OpArray>>) {
+    fn collect(f: &Rc<UserFunction>, seen: &mut Vec<Rc<Code>>) {
         if seen.iter().any(|c| Rc::ptr_eq(c, &f.code)) {
             return;
         }
@@ -450,7 +450,7 @@ mod tests {
         collect_decls(&f.code.decls, seen);
     }
 
-    fn collect_decls(decls: &crate::opcode::DeclTable, seen: &mut Vec<Rc<OpArray>>) {
+    fn collect_decls(decls: &crate::opcode::DeclTable, seen: &mut Vec<Rc<Code>>) {
         for g in decls.functions.borrow().iter() {
             collect(g, seen);
         }

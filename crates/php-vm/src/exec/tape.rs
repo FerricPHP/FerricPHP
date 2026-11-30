@@ -73,7 +73,7 @@
 
 use super::hot::{self, DECLINED, LEFT, NO_SAFE_POINT, SWITCHED};
 use super::Num;
-use crate::opcode::{BinKind, ClassSpec, FetchMode, Op, OpArray, Operand};
+use crate::opcode::{BinKind, ClassSpec, Code, FetchMode, Op, OpArray, Operand};
 use crate::vm::{CvSlot, Frame, Vm};
 use php_runtime::{BinaryOp, Value};
 use std::cell::OnceCell;
@@ -106,8 +106,51 @@ const _: () = {
 /// compiler allocated; decoding on first use must not show as memory the
 /// script allocated between two readings).
 #[derive(Default)]
-pub(crate) struct Tape {
+pub(crate) struct Lowered {
     insts: OnceCell<Box<[Inst]>>,
+}
+
+impl Lowered {
+    /// The instructions of `code` (whose they are), decoded on first use.
+    #[inline]
+    pub(crate) fn insts<'a>(&'a self, code: &OpArray) -> &'a [Inst] {
+        self.insts
+            .get_or_init(|| php_memlimit::persistent(|| lower(code)))
+    }
+
+    /// The instructions, if they are decoded yet.
+    #[inline]
+    pub(crate) fn get(&self) -> Option<&[Inst]> {
+        self.insts.get().map(|t| &**t)
+    }
+}
+
+impl Drop for Lowered {
+    fn drop(&mut self) {
+        if let Some(buf) = self.insts.take() {
+            php_memlimit::persistent(|| drop(buf));
+        }
+    }
+}
+
+impl std::fmt::Debug for Lowered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.insts.get() {
+            Some(t) => write!(f, "Lowered({} instructions)", t.len()),
+            None => f.write_str("Lowered(not decoded)"),
+        }
+    }
+}
+
+/// What one thread keeps for an op array's tape ([`crate::opcode::Code`]):
+/// the call plans, what `new` sites learned and the trace JIT's tables.
+/// They name classes, functions and compiled traces of this thread, so
+/// they are not shared with the instructions ([`Lowered`]).
+#[derive(Default)]
+pub(crate) struct Tape {
+    /// Set once this thread made the plan slots and the JIT's tables for
+    /// the instructions.
+    prepared: OnceCell<()>,
     /// The trace JIT's per-instruction hot-loop tables (see [`jit`]),
     /// created when the tape is decoded with the JIT enabled. Their raw
     /// pointers sit beside the cell so [`run_tape`] reads them with two
@@ -147,7 +190,7 @@ impl Tape {
     /// code, much of an application's bootstrap) the general way.
     #[inline]
     pub(crate) fn ready(&self, code: &OpArray) -> bool {
-        if self.insts.get().is_some() {
+        if code.lowered.get().is_some() && self.prepared.get().is_some() {
             return true;
         }
         // An op array with a loop (a backward jump) is taped at once: its
@@ -160,12 +203,14 @@ impl Tape {
         n as usize > code.ops.len()
     }
 
-    /// The instructions, decoded from `code` on first use.
+    /// The instructions, decoded from `code` on first use (by whichever
+    /// thread runs it first), with this thread's plan slots and JIT tables
+    /// made the first time this thread runs them.
     #[inline]
-    fn get(&self, code: &OpArray) -> &[Inst] {
-        self.insts.get_or_init(|| {
+    pub(crate) fn get<'a>(&self, code: &'a OpArray) -> &'a [Inst] {
+        let tape: &'a [Inst] = code.lowered.insts(code);
+        self.prepared.get_or_init(|| {
             php_memlimit::persistent(|| {
-                let tape = lower(code);
                 // A slot per call site that may get a plan.
                 let sites = tape
                     .iter()
@@ -179,12 +224,12 @@ impl Tape {
                 // Tables only for a tape that has a loop the JIT could
                 // ever compile: without them `run_tape` picks the core
                 // without the back-edge hook for every frame of it.
-                if jit::enabled() && jit::has_loop_close(&tape) {
-                    self.jit_init(&tape);
+                if jit::enabled() && jit::has_loop_close(tape) {
+                    self.jit_init(tape);
                 }
-                tape
-            })
-        })
+            });
+        });
+        tape
     }
 
     /// Empties the call plans (see [`calls::PlanSlot`]): with the op
@@ -250,9 +295,6 @@ impl Tape {
 
 impl Drop for Tape {
     fn drop(&mut self) {
-        if let Some(buf) = self.insts.take() {
-            php_memlimit::persistent(|| drop(buf));
-        }
         let sites = self.new_sites.get_mut();
         if sites.capacity() != 0 {
             // The class handles go as the counted memory they pin, the
@@ -266,9 +308,10 @@ impl Drop for Tape {
 
 impl std::fmt::Debug for Tape {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.insts.get() {
-            Some(t) => write!(f, "Tape({} instructions)", t.len()),
-            None => f.write_str("Tape(not decoded)"),
+        if self.prepared.get().is_some() {
+            f.write_str("Tape(ready)")
+        } else {
+            f.write_str("Tape(not run on this thread)")
         }
     }
 }
@@ -2145,7 +2188,7 @@ fn has_backward_jump(code: &OpArray) -> bool {
     })
 }
 
-pub(super) fn worth_entering(code: &OpArray, at: usize) -> bool {
+pub(super) fn worth_entering(code: &Code, at: usize) -> bool {
     code.tape.ready(code) && code.tape.get(code).get(at).is_some_and(|inst| inst.enter)
 }
 
@@ -2201,9 +2244,11 @@ fn usable(f: &Frame, code: &OpArray) -> bool {
 /// in its own registers, which is also why it is one function.
 #[inline(never)]
 #[allow(clippy::too_many_lines)]
-pub(super) fn run_tape(vm: &mut Vm, base: usize, code: &OpArray, ip: usize) -> (usize, usize) {
+pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
     let mut switched = 0;
-    let mut code: *const OpArray = code;
+    // The current frame's code: taken from the frame on the first round,
+    // which looks the frame up anyway.
+    let mut code: *const Code = std::ptr::null();
     let mut ip = ip;
     // The call `calls::prepare` readied in the current frame, until its
     // `DoCall` enters it. Turned back into the generic pending call
@@ -2234,7 +2279,9 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, code: &OpArray, ip: usize) -> (
         if reload {
             reload = false;
             ip = f.ip();
-            code = Rc::as_ptr(f.code());
+            code = std::rc::Rc::as_ptr(f.code());
+        } else if code.is_null() {
+            code = std::rc::Rc::as_ptr(f.code());
         }
         // SAFETY: as in `Vm::run`: the op array is owned by `Rc`s, one of
         // them held by the current frame, so its heap block stays where it
@@ -2243,7 +2290,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, code: &OpArray, ip: usize) -> (
         // only hot ops run, which neither push nor pop frames nor replace
         // a frame's `code`; and `Vm::run`, which gets this frame's `ip`
         // back with `SWITCHED`, reloads the op array from the frame itself.
-        let mut c: &OpArray = unsafe { &*code };
+        let mut c: &Code = unsafe { &*code };
         let mut ops: &[Op] = &c.ops;
         let mut lits: &[Value] = &c.literals;
         // (A frame entered by a call or return here whose op array has no
@@ -2691,15 +2738,17 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, code: &OpArray, ip: usize) -> (
 /// stays current, as `run_tape`'s `code` is.
 #[inline(always)]
 #[allow(clippy::inline_always)] // twice in `run_tape`, a few loads
-unsafe fn take_up(vm: &mut Vm) -> Option<(*const OpArray, *mut Frame, *const Inst, *const Inst)> {
+unsafe fn take_up(vm: &mut Vm) -> Option<(*const Code, *mut Frame, *const Inst, *const Inst)> {
     if crate::interrupt::safe_point_due() {
         return None;
     }
     let f = vm.frames.last_mut()?;
-    let code = Rc::as_ptr(f.code());
+    let code = std::rc::Rc::as_ptr(f.code());
     // SAFETY: held by the frame.
-    let c: &OpArray = unsafe { &*code };
-    let tape = c.tape.insts.get()?;
+    let c: &Code = unsafe { &*code };
+    let tape = c.lowered.get()?;
+    // This thread's tape state exists once it ran the tape here.
+    c.tape.prepared.get()?;
     if !c
         .tape
         .jit_cnt
@@ -2869,7 +2918,7 @@ fn flush_cold(vm: &mut Vm, prep: &mut Option<calls::Prepared>) {
 fn run_call(
     vm: &mut Vm,
     prep: &mut Option<calls::Prepared>,
-    code: &OpArray,
+    code: &Code,
     ops: &[Op],
     lits: &[Value],
     at: usize,
@@ -2987,7 +3036,7 @@ fn run_call(
             {
                 // A site that may get a call plan (a user method that is
                 // no accessor): worked out for this object's class.
-                plan_method_site(vm, code, obj, lit, at, inst.p);
+                plan_method_site(vm, obj, lit, at, inst.p);
             }
             if let Some(call) = calls::prepare_method(vm, obj, lit, at, resolved) {
                 return send_and_enter(vm, prep, call, ops, at);
@@ -3143,7 +3192,7 @@ fn run_call(
 /// ([`calls::plan_build_method`]).
 #[cold]
 #[inline(never)]
-fn plan_method_site(vm: &Vm, code: &OpArray, obj: Operand, lit: u32, at: usize, site: usize) {
+fn plan_method_site(vm: &Vm, obj: Operand, lit: u32, at: usize, site: usize) {
     let Some(f) = vm.frames.last() else {
         return;
     };
@@ -3166,7 +3215,7 @@ fn plan_method_site(vm: &Vm, code: &OpArray, obj: Operand, lit: u32, at: usize, 
     };
     let cls_addr = Rc::as_ptr(crate::object::class_of(o)) as usize;
     let scope_addr = f.scope().map_or(0, |s| Rc::as_ptr(s) as usize);
-    calls::plan_build_method(code, at, site, obj, cls_addr, scope_addr, lit);
+    calls::plan_build_method(f.code(), at, site, obj, cls_addr, scope_addr, lit);
 }
 
 /// `$obj->$name()` (`Op::InitMethodCall` with a variable or temporary

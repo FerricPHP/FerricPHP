@@ -3149,7 +3149,7 @@ fn is_callee_prop(c: u16) -> bool {
 /// and `roff` are the receiver as the caller holds it (`KTHIS`, or `KC`
 /// and its slot).
 fn plan_callee_prop(
-    code: &crate::opcode::OpArray,
+    code: &crate::opcode::Code,
     row: &Inst,
     scope: usize,
     class_addr: usize,
@@ -3191,7 +3191,7 @@ fn plan_callee_prop(
 /// entry only *proved* those once, so none of them may be assumed. A
 /// `None` meta rejects the trace instead: the interpreted row re-runs
 /// the full lookup, which is always correct.
-fn plan_prop(scope: usize, code: &crate::opcode::OpArray, inst: &Inst) -> Option<JitMeta> {
+fn plan_prop(scope: usize, code: &crate::opcode::Code, inst: &Inst) -> Option<JitMeta> {
     let e = code
         .prop_cache
         .try_borrow()
@@ -3268,7 +3268,7 @@ fn plan_prop(scope: usize, code: &crate::opcode::OpArray, inst: &Inst) -> Option
 /// checks. The *source* is guarded `Int` exactly like an arithmetic
 /// read (`KT` sources re-checked per row, so a source an earlier row
 /// fully stored passes the check on its fresh value).
-fn plan_prop_write(scope: usize, code: &crate::opcode::OpArray, inst: &Inst) -> Option<JitMeta> {
+fn plan_prop_write(scope: usize, code: &crate::opcode::Code, inst: &Inst) -> Option<JitMeta> {
     let Some(Op::AssignObjProp { place, val, dst }) = code.ops.get(inst.d as usize) else {
         return None;
     };
@@ -3356,7 +3356,7 @@ fn plan_prop_write(scope: usize, code: &crate::opcode::OpArray, inst: &Inst) -> 
 /// `want` is the entry flag the op's interpreted hit requires.
 fn prop_common(
     scope: usize,
-    code: &crate::opcode::OpArray,
+    code: &crate::opcode::Code,
     inst: &Inst,
     want: u16,
 ) -> Option<JitMeta> {
@@ -3425,7 +3425,7 @@ fn prop_dst(code: &crate::opcode::OpArray, dst: Option<u32>) -> Option<u32> {
 /// any store, and the interpreted row then converts to `Float` or
 /// declines exactly as its own `accept` check decides. `inc` carries
 /// the direction and `kc` the post-ness of the `IncDecKind`.
-fn plan_prop_incdec(scope: usize, code: &crate::opcode::OpArray, inst: &Inst) -> Option<JitMeta> {
+fn plan_prop_incdec(scope: usize, code: &crate::opcode::Code, inst: &Inst) -> Option<JitMeta> {
     let Some(Op::IncDecObjProp { place, kind, dst }) = code.ops.get(inst.d as usize) else {
         return None;
     };
@@ -3446,7 +3446,7 @@ fn plan_prop_incdec(scope: usize, code: &crate::opcode::OpArray, inst: &Inst) ->
 /// hits, which the JIT leaves to it), and the emitted code answers
 /// `Int`/`Null`/`Bool` slots inline and exits to the interpreted row
 /// for anything else. `inc` carries `empty`.
-fn plan_prop_isset(scope: usize, code: &crate::opcode::OpArray, inst: &Inst) -> Option<JitMeta> {
+fn plan_prop_isset(scope: usize, code: &crate::opcode::Code, inst: &Inst) -> Option<JitMeta> {
     let Some(Op::IssetObjProp { place, dst, empty }) = code.ops.get(inst.d as usize) else {
         return None;
     };
@@ -3468,7 +3468,7 @@ fn plan_prop_isset(scope: usize, code: &crate::opcode::OpArray, inst: &Inst) -> 
 /// `plan_prop_write` resolves them. Only int-int operators inline:
 /// `+`/`-`/`*` (which exit `jo` on overflow, leaving the interpreted
 /// row to decide the `Float` conversion) and the three bitwise ops.
-fn plan_prop_opa(scope: usize, code: &crate::opcode::OpArray, inst: &Inst) -> Option<JitMeta> {
+fn plan_prop_opa(scope: usize, code: &crate::opcode::Code, inst: &Inst) -> Option<JitMeta> {
     let Some(Op::AssignOpObjProp {
         place,
         op,
@@ -4714,7 +4714,7 @@ fn jump_target(tape: &[Inst], i: usize) -> usize {
 /// with that row split into its step and the compare row.
 fn plan(
     st: &St,
-    code: &crate::opcode::OpArray,
+    code: &crate::opcode::Code,
     tape: &[Inst],
     head: usize,
     close: usize,
@@ -5695,7 +5695,7 @@ fn plan_scan(
 /// call; the trace's function-table guard keeps it so), and the op after
 /// the call returns its result. Gives the builtin's id, the argument's
 /// temporary and the `Return`'s operand.
-fn quick_tail(code: &crate::opcode::OpArray, bc: usize, row: &Inst) -> Option<(u8, u32, Operand)> {
+fn quick_tail(code: &crate::opcode::Code, bc: usize, row: &Inst) -> Option<(u8, u32, Operand)> {
     use super::strs::{Q_CACHE_SHIFT, Q_CLASS_SHIFT, Q_ONE_TMP};
     let Op::FramelessICall(fc) = code.ops.get(bc)? else {
         return None;
@@ -5743,7 +5743,7 @@ fn quick_tail(code: &crate::opcode::OpArray, bc: usize, row: &Inst) -> Option<(u
 /// assumption is plan-time or guarded by the trace's function-table
 /// version check; `None` refuses the inlining (and with it the whole
 /// region).
-fn plan_call(st: &St, code: &crate::opcode::OpArray, init: usize) -> Option<CallPlan> {
+fn plan_call(st: &St, code: &crate::opcode::Code, init: usize) -> Option<CallPlan> {
     macro_rules! rj {
         ($($a:tt)*) => {{
             if debug_on() {
@@ -9674,7 +9674,7 @@ fn native_arg(code: &crate::opcode::OpArray, cst: &St, o: Operand) -> Option<Arg
 /// address), with its parameter count. `None` for anything else.
 fn native_callee(
     uf: &Rc<crate::func::UserFunction>,
-    code: &crate::opcode::OpArray,
+    code: &crate::opcode::Code,
     name: u32,
 ) -> Option<(usize, usize)> {
     let cache = code.fcall_cache.try_borrow().ok()?;

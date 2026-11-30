@@ -4,7 +4,7 @@
 //! frame copies the compiled-variable names only when a variable is created
 //! at run time. Expected PHP outputs are php-src's (`/usr/bin/php8.5 -n`).
 use php_runtime::{Value, ZStr};
-use php_vm::opcode::OpArray;
+use php_vm::opcode::{Code, OpArray};
 use php_vm::vm::{Frame, FrameKind, VarStore};
 use php_vm::{Vm, VmOptions};
 use std::cell::RefCell;
@@ -35,12 +35,12 @@ fn run(source: &str) -> String {
     output
 }
 
-fn code(names: &[&str]) -> Rc<OpArray> {
+fn code(names: &[&str]) -> Rc<Code> {
     // Set the field on a default: the functional-update syntax cannot name
     // the crate-private fields (`tape` and the caches) from outside.
     let mut code = OpArray::default();
     code.cv_names = names.iter().map(|n| ZStr::from(*n)).collect();
-    Rc::new(code)
+    Code::new(code)
 }
 
 #[test]
