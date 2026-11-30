@@ -197,7 +197,7 @@ pub fn unescape_single_quoted(body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len());
     let mut i = 0;
     // Copy each run up to the next backslash in one piece.
-    while let Some(k) = body[i..].iter().position(|&c| c == b'\\') {
+    while let Some(k) = memchr::memchr(b'\\', &body[i..]) {
         let bs = i + k;
         out.extend_from_slice(&body[i..bs]);
         match body.get(bs + 1) {

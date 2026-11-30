@@ -1475,10 +1475,10 @@ impl<'a> Lexer<'a> {
         let src: &[u8] = &src_in;
         let mut q = p + bprefix + 1;
         loop {
-            // Skip to the next quote or backslash in one scan.
+            // Skip to the next quote or backslash in one (vectorised) scan.
             if let Some(k) = src
                 .get(q..)
-                .and_then(|rest| rest.iter().position(|&c| c == b'\'' || c == b'\\'))
+                .and_then(|rest| memchr::memchr2(b'\'', b'\\', rest))
             {
                 q += k;
                 let c = src[q];
@@ -1497,7 +1497,11 @@ impl<'a> Lexer<'a> {
             }
         }
         self.pos = q;
-        self.handle_newlines(p, q);
+        // Most literals span no line: one scan for a break of either kind
+        // instead of `count_newlines`' two.
+        if memchr::memchr2(b'\n', b'\r', &src[p..q]).is_some() {
+            self.handle_newlines(p, q);
+        }
         if self.parser_mode() {
             let body = &src[p + bprefix + 1..q - 1];
             self.value = Some(TokenValue::Str(unescape_single_quoted(body)));
@@ -1535,28 +1539,35 @@ impl<'a> Lexer<'a> {
         let src: &[u8] = &src_in;
         let body_start = p + bprefix + 1;
         let mut q = body_start;
-        while q < src.len() {
-            let c = src[q];
-            q += 1;
+        // The next `"`, `$` or backslash (a `{$` is found at its `$`).
+        while let Some(k) = src
+            .get(q..)
+            .and_then(|rest| memchr::memchr3(b'"', b'$', b'\\', rest))
+        {
+            let at_c = q + k;
+            let c = src[at_c];
             match c {
                 b'"' => {
-                    self.pos = q;
-                    let ok = self.escape_value(body_start, q - 1, b'"');
+                    self.pos = at_c + 1;
+                    let ok = self.escape_value(body_start, at_c, b'"');
                     if ok || !self.parser_mode() {
                         return TokenKind::ConstantEncapsedString;
                     }
                     return TokenKind::Error;
                 }
-                b'$' if (is_label_start(at(src, q)) || at(src, q) == b'{') => {
-                    break;
+                b'$' => {
+                    let next = at(src, at_c + 1);
+                    // `$name`, `${`, or a `{$` whose `{` no escape consumed
+                    // (an escaped one lies before `q`).
+                    if is_label_start(next) || next == b'{' || (at_c > q && src[at_c - 1] == b'{') {
+                        break;
+                    }
+                    q = at_c + 1;
                 }
-                b'{' if at(src, q) == b'$' => {
-                    break;
+                _ => {
+                    // A backslash escapes the byte after it, if any.
+                    q = (at_c + 2).min(src.len());
                 }
-                b'\\' if q < src.len() => {
-                    q += 1;
-                }
-                _ => {}
             }
         }
         self.pos = body_start;
