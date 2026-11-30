@@ -158,9 +158,11 @@ fn do_match(vm: &mut Vm, a: &Args, global: bool) -> VmResult<Value> {
     // built straight from the offsets; everything else goes through
     // `php-pcre`'s general array model.
     let (result, last_error, warning, valid_utf8, matches) =
-        if capture && !global && re.name_count() == 0 {
+        if !global && (!capture || re.name_count() == 0) {
+            // Read in place: no array (`$matches` not passed) or an
+            // unnamed single match built straight from its offsets.
             let result = spans.result();
-            let matches = (result != Err(MatchFailure::InvalidOffset)).then(|| {
+            let matches = (capture && result != Err(MatchFailure::InvalidOffset)).then(|| {
                 spans.matches().next().map_or_else(
                     || ZArray::from(HashTable::new()),
                     |m| unnamed_subpats(m, re.capture_count() + 1, flags, re.is_utf()),
