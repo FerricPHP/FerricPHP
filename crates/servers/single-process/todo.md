@@ -1,0 +1,133 @@
+# Performance work not done yet
+
+What `php-server` does not do yet to be as fast as `SERVER_PLAN.md` asks,
+roughly by how much it would matter. Measured with `../bench/compare.py`
+(nginx with C's `php-cgi8.5` as the reference) unless said otherwise.
+Numbers are from 30 Nov 2026, on a loaded box (load average 7–11), one
+network thread and one PHP thread against one nginx worker and one
+`php-cgi` process, pinned to the same two CPUs. "CPU" is the server's CPU
+time per request, which the box's load moves less than requests per second.
+
+Where it stands (ours / nginx; > 1 favours ours):
+
+| Page | req/s | CPU |
+|---|---|---|
+| `index.html`, 10 KB static | 0.87–0.96× | 0.84–0.96× |
+| `big.bin`, 4 MiB static (`sendfile`) | 0.96–1.21× | 0.93–0.95× |
+| `huge.bin`, 32 MiB static (`sendfile`) | 0.81–1.02× | 0.92–1.00× |
+| `hello.php` | 0.60–0.63× | 0.56–0.63× |
+| `page.php`, 200-row table | 0.37–0.43× | 0.41× |
+
+## The engine (the biggest gap for PHP pages)
+
+`page.php` (build, sort and render a 200-row table) costs 2.1 ms of CPU per
+request through the server against C's 0.85 ms, and most of that is the
+engine: in the CLI, the same page run in a loop takes 1.0 ms with ours
+against 0.34 ms with C, compiling excluded. By part, per call (`scratchpad` timing, ours / C):
+
+| Part | Ours | C | Ratio |
+|---|---|---|---|
+| `usort()` with a closure comparator, 200 rows | 565 µs | 104 µs | 5.4× |
+| `implode()` in a loop of echoes | 79 µs | 17 µs | 4.6× |
+| `htmlspecialchars()` in a loop of echoes | 103 µs | 34 µs | 3.1× |
+| `echo` of ints and inline HTML into `ob_start()` | 31 µs | 15 µs | 2.0× |
+| `number_format()` in a loop of echoes | 106 µs | 70 µs | 1.5× |
+| building the 200 rows (arrays of arrays, interpolation) | 69 µs | 58 µs | 1.2× |
+
+The acceptance workloads do not cover these: add them (`perf/bench`) and fix
+them there. A user callback called from an internal function (`usort`,
+`array_map`, `preg_replace_callback`) is the first suspect; output into an
+output buffer is the second, as every row above that echoes is slow.
+
+## PHP execution in the server
+
+- **One PHP thread.** `--php-threads` above 1 is refused until the engine runs
+  a VM per thread (`SERVER_PLAN.md` step 1: process statics sorted into
+  thread-locals or locks, a per-thread memory heap in `php-memlimit`, the
+  working directory and environment per request). Until then PHP throughput
+  is one core's.
+- **opcache tuned for the server:** `validate_timestamps=0` with the file
+  watcher invalidating changed scripts, so no `stat` per included file;
+  `opcache.preload` at startup. Compiled scripts are already kept across
+  requests.
+- **Shared compiled code:** with several PHP threads, each compiles and keeps
+  its own copy until immutable code moves behind `Arc` (plan step 4).
+- **Response cache** in the network threads for responses PHP marks
+  cacheable (`Cache-Control: public`, `s-maxage`, `Vary`), served without
+  queuing for PHP (plan step 4).
+- **Worker mode** (a script that stays loaded and handles requests in a
+  loop, as FrankenPHP's), which skips the framework's bootstrap per request.
+- **Per-request overhead:** `hello.php` costs 270 µs of CPU per request
+  against 170 µs for nginx and `php-cgi` together, so about 100 µs more is
+  spent around a request that does nothing. Not profiled yet: `run_request`,
+  `request_reset`, building `$_SERVER`, the hop to the PHP thread and back,
+  hyper's request and response handling. (Output is already collected into
+  8 KiB records, as php-fpm's FastCGI layer does: that halved `page.php`'s
+  CPU per request.)
+
+## Static files
+
+Done:
+
+- Files of 64 KiB and more go to the socket with `sendfile` on HTTP/1.x
+  (`src/sendfile.rs`): the body is the file mapped into memory, and the
+  connection's stream turns hyper's write of it into `sendfile` from the
+  page cache, with the head sent `MSG_MORE` so it shares a packet with the
+  file's start. No copy into user space, as nginx's `sendfile on`.
+- Smaller files, and every file on HTTP/2, are served from memory: up to
+  16 MiB a file within a 128 MiB budget that drops the least recently served
+  file. One write with the head (one copy into the kernel; `sendfile` would
+  cost a second system call for a small file). HTTP/2 files over 16 MiB
+  stream from disk in 256 KiB pieces read ahead of the client.
+- One `stat` for routing and one for freshness per request, on the network
+  thread (no hop to tokio's blocking pool).
+
+Not done:
+
+- **The file watcher** (`notify`): drops a changed file from the cache, so a
+  request makes no `stat` at all. nginx with `open_file_cache` makes none
+  either (it trusts its cache for 60 s).
+- **One `stat` instead of two:** the route's `stat` could carry the size and
+  modification time to the cache's check (moot once the watcher lands).
+- **Keeping the mapping:** each large-file response maps and unmaps the file
+  (two system calls, a few microseconds); a mapping per file, kept with the
+  cache entry, would avoid them.
+- **`sendfile` over TLS** needs kTLS (the kernel encrypting), once TLS exists.
+- **HTTP/2 large files** copy into hyper's DATA frames: two copies with the
+  read. A file read once into memory (up to 16 MiB) saves the read.
+- **Precompressed variants** (brotli, zstd, gzip) made ahead of time or on
+  first request and chosen by `Accept-Encoding`: fewer bytes for text
+  assets. Not served at all yet, compressed or otherwise chosen.
+- **`Range` (206)** and **`If-Modified-Since` / `Last-Modified`**: a client
+  resuming a download, or one revalidating by date, gets the whole file.
+- **`Cache-Control` / `Expires` rules** from the config, so browsers do not
+  ask again at all.
+
+## The network side
+
+- **HTTP/1.0 clients** (ab, nginx's `proxy_pass` by default) get PHP
+  responses of up to 1 MiB collected to send their length, so the
+  connection stays open; larger ones close it. HTTP/1.1 streams chunked.
+- **Small PHP responses with a length:** when the script has ended before the
+  head is sent, the whole body is known and could go with `Content-Length`
+  instead of chunked, in one write.
+- **TLS** (`rustls`, `tokio-rustls`) is not built, so its cost is not
+  measured; session resumption and kTLS come with it.
+- **Accept:** one listener on the runtime; `SO_REUSEPORT` with one listener
+  per network thread spreads accepts with many threads.
+- **HTTP/2 tuning** (window sizes, max concurrent streams) is hyper's
+  defaults.
+
+## Measuring
+
+- `ab` speaks HTTP/1.0, so nginx's PHP responses close the connection (no
+  length) while ours keep it: the PHP rows compare slightly different things.
+  A keep-alive HTTP/1.1 load generator (wrk, oha, h2load; none installed)
+  would compare like with like and add HTTP/2.
+- php-fpm is not installed; `php-cgi8.5` with one process stands in for one
+  FPM worker. FrankenPHP, the plan's yardstick for the single-process
+  design, is not installed either.
+- The application pages of `perf/bench/timing.py` (the plan's ruler) are not
+  run through the server yet, only the three-page site.
+- `perf` is not allowed on this box (`perf_event_paranoid` is 4), so the
+  server has not been profiled.

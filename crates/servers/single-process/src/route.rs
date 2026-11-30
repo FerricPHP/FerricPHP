@@ -90,7 +90,12 @@ pub fn resolve(root: &Path, path: &str, front_controller: Option<&str>) -> Targe
             };
         }
     }
-    if fs.is_dir() {
+    // One `stat` tells a file from a directory.
+    let meta = fs.metadata().ok();
+    if meta.as_ref().is_some_and(std::fs::Metadata::is_file) {
+        return Target::Static(fs);
+    }
+    if meta.as_ref().is_some_and(std::fs::Metadata::is_dir) {
         for index in ["index.php", "index.html"] {
             let candidate = fs.join(index);
             if candidate.is_file() {
@@ -110,8 +115,6 @@ pub fn resolve(root: &Path, path: &str, front_controller: Option<&str>) -> Targe
                 };
             }
         }
-    } else if fs.is_file() {
-        return Target::Static(fs);
     }
     match front_controller {
         Some(fc) if root.join(fc).is_file() => Target::Script {

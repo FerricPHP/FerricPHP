@@ -5,12 +5,13 @@
 //! static files answered here, PHP requests queued for the PHP threads and
 //! their output streamed back.
 
-use crate::body::PhpBody;
+use crate::body::ChannelBody;
 use crate::cgi::{self, RequestFacts};
 use crate::config::Config;
 use crate::php::{Job, Pool, Refused};
 use crate::route::{self, Target};
-use crate::statics::StaticCache;
+use crate::sendfile::{self, Registry};
+use crate::statics::{Served, StaticCache};
 use bytes::Bytes;
 use http::{header, HeaderName, HeaderValue, Method as HttpMethod, Response, StatusCode, Version};
 use http_body_util::combinators::BoxBody;
@@ -22,6 +23,7 @@ use php_cli_server::parser::Method;
 use php_cli_server::request::Request;
 use php_cli_server::ExtensionFactory;
 use std::convert::Infallible;
+use std::io::Read;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -34,6 +36,16 @@ type Body = BoxBody<Bytes, Infallible>;
 /// Chunks of a PHP response that may wait for the client before the PHP
 /// thread blocks on the next write.
 const OUTPUT_CHUNKS: usize = 16;
+
+/// The largest PHP response to an HTTP/1.0 request that is collected to
+/// send its length (see `serve_php`).
+const HTTP10_BUFFER: usize = 1 << 20;
+
+/// The piece of a large static file read at a time.
+const FILE_CHUNK: usize = 256 << 10;
+
+/// Pieces of a large static file read ahead of the client.
+const FILE_CHUNKS: usize = 4;
 
 /// What every connection shares.
 #[derive(Debug)]
@@ -74,7 +86,7 @@ pub fn run(cfg: Config, extensions: ExtensionFactory) -> i32 {
         }
     };
     let state = Arc::new(State {
-        statics: StaticCache::new(cfg.static_max),
+        statics: StaticCache::new(cfg.static_max, cfg.static_cache),
         cfg,
         pool,
     });
@@ -114,10 +126,16 @@ async fn accept_loop(state: Arc<State>) -> i32 {
         let _ = stream.set_nodelay(true);
         let state = state.clone();
         tokio::spawn(async move {
-            let svc = service_fn(move |req| handle(state.clone(), peer, local, req));
-            let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
-                .serve_connection(TokioIo::new(stream), svc)
-                .await;
+            // The mappings this connection's large files are sent from.
+            let registry = Arc::new(Registry::default());
+            let io = sendfile::Stream::new(stream, registry.clone());
+            let svc =
+                service_fn(move |req| handle(state.clone(), registry.clone(), peer, local, req));
+            let mut builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+            // Body buffers are written as they are (no copy into hyper's
+            // buffer), which `sendfile` needs to see them.
+            builder.http1().writev(true);
+            let _ = builder.serve_connection(TokioIo::new(io), svc).await;
         });
     }
 }
@@ -142,6 +160,7 @@ fn simple(status: StatusCode) -> Response<Body> {
 
 async fn handle(
     state: Arc<State>,
+    registry: Arc<Registry>,
     peer: SocketAddr,
     local: SocketAddr,
     req: http::Request<Incoming>,
@@ -157,22 +176,30 @@ async fn handle(
     Ok(match target {
         Target::BadRequest => simple(StatusCode::BAD_REQUEST),
         Target::NotFound => simple(StatusCode::NOT_FOUND),
-        Target::Static(file) => serve_static(&state, &req, &file).await,
+        Target::Static(file) => serve_static(&state, &registry, &req, &file).await,
         Target::Script { .. } => serve_php(&state, peer, local, &path, target, req).await,
     })
 }
 
-async fn serve_static(state: &State, req: &http::Request<Incoming>, file: &Path) -> Response<Body> {
+async fn serve_static(
+    state: &State,
+    registry: &Arc<Registry>,
+    req: &http::Request<Incoming>,
+    file: &Path,
+) -> Response<Body> {
     if req.method() != HttpMethod::GET && req.method() != HttpMethod::HEAD {
         let mut r = simple(StatusCode::METHOD_NOT_ALLOWED);
         r.headers_mut()
             .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
         return r;
     }
-    let Some(entry) = state.statics.get(file).await else {
+    // HTTP/2 frames the body itself: no `sendfile` there.
+    let zero_copy = req.version() <= Version::HTTP_11;
+    let Some(served) = state.statics.get(file, zero_copy).await else {
         return simple(StatusCode::NOT_FOUND);
     };
-    let etag = HeaderValue::from_str(&entry.etag).ok();
+    let mime = served.mime();
+    let etag = HeaderValue::from_str(served.etag()).ok();
     let not_modified = req
         .headers()
         .get(header::IF_NONE_MATCH)
@@ -183,14 +210,57 @@ async fn serve_static(state: &State, req: &http::Request<Incoming>, file: &Path)
         *r.status_mut() = StatusCode::NOT_MODIFIED;
         r
     } else {
-        Response::new(Full::new(entry.bytes.clone()).boxed())
+        match served {
+            // One write from memory: hyper sends the head and the body
+            // together (a vectored write).
+            Served::Memory(entry) => Response::new(Full::new(entry.bytes.clone()).boxed()),
+            Served::Disk(disk) => {
+                let size = disk.size;
+                let mut r = if req.method() == HttpMethod::HEAD {
+                    Response::new(Full::new(Bytes::new()).boxed())
+                } else if zero_copy {
+                    match sendfile::mapped(disk.file, size, registry) {
+                        Some(body) => Response::new(Full::new(body).boxed()),
+                        None => return simple(StatusCode::INTERNAL_SERVER_ERROR),
+                    }
+                } else {
+                    Response::new(stream_file(disk.file, size).boxed())
+                };
+                r.headers_mut()
+                    .insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+                r
+            }
+        }
     };
     r.headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(entry.mime));
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     if let Some(etag) = etag {
         r.headers_mut().insert(header::ETAG, etag);
     }
     r
+}
+
+/// A file's first `size` bytes, read in `FILE_CHUNK` pieces off the
+/// network threads while the client takes the previous ones. A file cut
+/// shorter meanwhile ends the body early, and hyper closes the connection
+/// (the length was already sent), as nginx does.
+fn stream_file(file: std::fs::File, size: u64) -> ChannelBody {
+    let (tx, rx) = mpsc::channel::<Bytes>(FILE_CHUNKS);
+    tokio::task::spawn_blocking(move || {
+        let mut file = file.take(size);
+        loop {
+            let mut buf = Vec::with_capacity(FILE_CHUNK);
+            match (&mut file).take(FILE_CHUNK as u64).read_to_end(&mut buf) {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {
+                    if tx.blocking_send(Bytes::from(buf)).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    ChannelBody::new(Bytes::new(), rx)
 }
 
 /// The request as the SAPI layer reads it: what `php-fpm` builds from a
@@ -330,7 +400,7 @@ async fn serve_php(
     let vars = cgi::variables(&facts, &target);
     let php_self = format!("{name}{}", path_info.as_deref().unwrap_or_default()).into_bytes();
     let request = sapi_request(&parts, &headers, filename, content);
-    let (tx, mut rx) = mpsc::channel::<Bytes>(OUTPUT_CHUNKS);
+    let (tx, rx) = mpsc::channel::<Bytes>(OUTPUT_CHUNKS);
     let job = Job {
         request,
         vars,
@@ -347,6 +417,12 @@ async fn serve_php(
         }
         Err(Refused::Gone) => return simple(StatusCode::INTERNAL_SERVER_ERROR),
     }
+    php_response(rx, parts.version).await
+}
+
+/// The PHP thread's CGI output as the HTTP response: its head parsed,
+/// then the body as it comes.
+async fn php_response(mut rx: mpsc::Receiver<Bytes>, version: Version) -> Response<Body> {
     // The head of the CGI response, then the rest streams.
     let mut buf = Vec::new();
     let (head, rest) = loop {
@@ -365,7 +441,36 @@ async fn serve_php(
         }
     };
     let head = cgi::parse_head(&head);
-    let mut r = Response::new(PhpBody::new(rest, rx).boxed());
+    let sized = head
+        .headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("content-length"));
+    let mut close = false;
+    let body = if version == Version::HTTP_10 && !sized {
+        // HTTP/1.0 has no chunked encoding: a body of unknown length can
+        // only end with the connection. A response up to `HTTP10_BUFFER`
+        // is collected and sent with its length, so a keep-alive client
+        // keeps its connection; a larger one streams and the connection
+        // closes after it (as nginx does for either).
+        let mut all = rest.to_vec();
+        loop {
+            if all.len() > HTTP10_BUFFER {
+                close = true;
+                break ChannelBody::new(Bytes::from(all), rx).boxed();
+            }
+            match rx.recv().await {
+                Some(chunk) => all.extend_from_slice(&chunk),
+                None => break Full::new(Bytes::from(all)).boxed(),
+            }
+        }
+    } else {
+        ChannelBody::new(rest, rx).boxed()
+    };
+    let mut r = Response::new(body);
+    if close {
+        r.headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
     *r.status_mut() = StatusCode::from_u16(head.status).unwrap_or(StatusCode::OK);
     for (k, v) in head.headers {
         if let (Ok(k), Ok(v)) = (

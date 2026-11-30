@@ -38,6 +38,7 @@ pub mod config;
 pub mod http;
 pub mod php;
 pub mod route;
+pub mod sendfile;
 pub mod statics;
 
 pub use php_cli_server::ExtensionFactory;

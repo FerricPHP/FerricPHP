@@ -21,7 +21,9 @@ usage: php-server [options]
       --network-threads N   network threads (default: available CPUs / 8, at least 1)
       --queue N             requests waiting for a PHP thread before 503 (default 64)
       --max-body BYTES      largest request body (default 64 MiB; 413 above it)
-      --static-max BYTES    largest file kept in the static cache (default 1 MiB)
+      --static-max BYTES    largest file kept in memory (default 16 MiB; larger
+                            ones stream from disk)
+      --static-cache BYTES  memory for static files in all (default 128 MiB)
   -h, --help                this text
 ";
 
@@ -48,6 +50,8 @@ pub struct Config {
     pub max_body: usize,
     /// The largest file the static cache keeps in memory.
     pub static_max: u64,
+    /// The bytes the static cache keeps in all.
+    pub static_cache: u64,
     /// `-d` settings, after the SAPI's defaults.
     pub ini: Vec<(String, String)>,
 }
@@ -77,7 +81,8 @@ impl Default for Config {
             network_threads: (cpus() / 8).max(1),
             queue: 64,
             max_body: 64 << 20,
-            static_max: 1 << 20,
+            static_max: 16 << 20,
+            static_cache: 128 << 20,
             ini: Vec::new(),
         }
     }
@@ -116,6 +121,10 @@ impl Config {
                 "--max-body" => cfg.max_body = count(&arg, &value(&arg)?)?,
                 "--static-max" => {
                     cfg.static_max = u64::try_from(count(&arg, &value(&arg)?)?).unwrap_or(u64::MAX);
+                }
+                "--static-cache" => {
+                    cfg.static_cache =
+                        u64::try_from(count(&arg, &value(&arg)?)?).unwrap_or(u64::MAX);
                 }
                 other => return Err(format!("unknown option: {other}")),
             }
@@ -163,6 +172,8 @@ mod tests {
             "8",
             "--front-controller",
             "none",
+            "--static-cache",
+            "1000",
         ])) else {
             panic!("not parsed");
         };
@@ -177,6 +188,8 @@ mod tests {
         );
         assert_eq!(cfg.queue, 8);
         assert_eq!(cfg.front_controller, None);
+        assert_eq!(cfg.static_cache, 1000);
+        assert_eq!(cfg.static_max, 16 << 20);
     }
 
     #[test]

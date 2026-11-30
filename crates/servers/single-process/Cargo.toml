@@ -9,13 +9,17 @@ description = "A single-process PHP application server: tokio and hyper on the n
 [dependencies]
 php-cli-server = { path = "../../php-cli-server" }
 php-vm = { path = "../../php-vm" }
-bytes = "1"
+bytes = "1.9"
 http = "1"
 http-body = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
+libc = "0.2"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "signal", "fs", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util"] }
 
 [lints]
 workspace = true

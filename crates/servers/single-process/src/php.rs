@@ -45,6 +45,12 @@ pub struct Job {
     pub out: mpsc::Sender<Bytes>,
 }
 
+/// Output collected before it goes to the network thread: `php-fpm`'s
+/// `FastCGI` layer fills 8 KiB records the same way (`fcgi_write`), and a
+/// page of many small `echo`s would otherwise cost a handoff between
+/// threads for each one.
+const OUTPUT_RECORD: usize = 8 << 10;
+
 /// The request's output channel as the SAPI layer writes to it. The PHP
 /// thread closes it when the request is done ([`Channel::close`]): the
 /// response must end then, not once the last holder of the request's
@@ -54,26 +60,59 @@ pub struct Job {
 struct Channel {
     tx: RefCell<Option<mpsc::Sender<Bytes>>>,
     gone: Cell<bool>,
+    /// Output not sent yet: up to [`OUTPUT_RECORD`] bytes, until a
+    /// `flush()` or the end of the request.
+    pending: RefCell<Vec<u8>>,
 }
 
 impl Channel {
-    /// Ends the response.
+    fn new(tx: mpsc::Sender<Bytes>) -> Self {
+        Channel {
+            tx: RefCell::new(Some(tx)),
+            gone: Cell::new(false),
+            pending: RefCell::new(Vec::with_capacity(OUTPUT_RECORD)),
+        }
+    }
+
+    /// Sends what is pending. Waits while the client is behind (the
+    /// channel is bounded); fails once the network side dropped the
+    /// response.
+    fn send_pending(&self) -> bool {
+        let mut pending = self.pending.borrow_mut();
+        if pending.is_empty() {
+            return !self.gone.get();
+        }
+        let tx = self.tx.borrow();
+        let Some(tx) = tx.as_ref().filter(|_| !self.gone.get()) else {
+            pending.clear();
+            return false;
+        };
+        let chunk = Bytes::from(std::mem::replace(
+            &mut *pending,
+            Vec::with_capacity(OUTPUT_RECORD),
+        ));
+        if tx.blocking_send(chunk).is_err() {
+            self.gone.set(true);
+            return false;
+        }
+        true
+    }
+
+    /// Ends the response, after what is pending.
     fn close(&self) {
+        self.send_pending();
         drop(self.tx.borrow_mut().take());
     }
 }
 
 impl FastCgiStreams for Channel {
     fn stdout(&self, data: &[u8]) -> bool {
-        let tx = self.tx.borrow();
-        let Some(tx) = tx.as_ref().filter(|_| !self.gone.get()) else {
+        if self.gone.get() || self.tx.borrow().is_none() {
             return false;
-        };
-        // Waits while the client is behind (the channel is bounded); fails
-        // once the network side dropped the response.
-        if tx.blocking_send(Bytes::copy_from_slice(data)).is_err() {
-            self.gone.set(true);
-            return false;
+        }
+        self.pending.borrow_mut().extend_from_slice(data);
+        if self.pending.borrow().len() >= OUTPUT_RECORD {
+            return self.send_pending();
         }
         true
     }
@@ -83,7 +122,7 @@ impl FastCgiStreams for Channel {
     }
 
     fn flush(&self) -> bool {
-        !self.gone.get()
+        self.send_pending()
     }
 
     fn peer_gone(&self) -> bool {
@@ -215,10 +254,7 @@ fn serve(
             fcgi_env: Some(job.vars),
             ..CgiInfo::default()
         };
-        let channel = Rc::new(Channel {
-            tx: RefCell::new(Some(job.out)),
-            gone: Cell::new(false),
-        });
+        let channel = Rc::new(Channel::new(job.out));
         let streams: Rc<dyn FastCgiStreams> = channel.clone();
         let ctx = Rc::new(RequestCtx::new_cgi(job.request, cgi).with_fastcgi(streams));
         let (_, mut vm) = run_request(prepared, &ctx, cfg, false);
@@ -232,5 +268,39 @@ fn serve(
             vm,
             slot: slot.clone(),
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_goes_in_records_until_a_flush_or_the_end() {
+        let (tx, mut rx) = mpsc::channel::<Bytes>(16);
+        let ch = Channel::new(tx);
+        assert!(ch.stdout(b"Status: 200\r\n\r\n"));
+        assert!(ch.stdout(b"<p>"));
+        assert!(rx.try_recv().is_err(), "small writes wait");
+        assert!(ch.flush());
+        assert_eq!(&rx.try_recv().unwrap()[..], b"Status: 200\r\n\r\n<p>");
+        assert!(ch.stdout(&[b'x'; OUTPUT_RECORD]));
+        assert_eq!(rx.try_recv().unwrap().len(), OUTPUT_RECORD);
+        assert!(ch.stdout(b"</p>"));
+        ch.close();
+        assert_eq!(&rx.try_recv().unwrap()[..], b"</p>");
+        assert!(rx.try_recv().is_err());
+        assert!(!ch.stdout(b"late"), "nothing after the end");
+    }
+
+    #[test]
+    fn a_gone_client_is_reported() {
+        let (tx, rx) = mpsc::channel::<Bytes>(16);
+        let ch = Channel::new(tx);
+        drop(rx);
+        assert!(ch.stdout(b"a"), "pending until sent");
+        assert!(!ch.flush());
+        assert!(ch.peer_gone());
+        assert!(!ch.stdout(b"b"));
     }
 }
