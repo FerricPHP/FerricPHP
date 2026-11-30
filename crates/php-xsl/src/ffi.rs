@@ -208,7 +208,10 @@ extern "C" {
 
 #[link(name = "xml2")]
 extern "C" {
+    // libxml2 2.12 renamed these (`xmlXPathValuePop`/`Push`); 2.14 dropped the old names.
+    #[link_name = "xmlXPathValuePop"]
     pub fn valuePop(ctxt: *mut xmlXPathParserContext) -> *mut xmlXPathObject;
+    #[link_name = "xmlXPathValuePush"]
     pub fn valuePush(ctxt: *mut xmlXPathParserContext, value: *mut xmlXPathObject) -> c_int;
     pub fn xmlXPathFreeObject(obj: *mut xmlXPathObject);
     pub fn xmlXPathNewNodeSet(val: *mut xmlNode) -> *mut xmlXPathObject;

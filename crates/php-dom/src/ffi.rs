@@ -710,7 +710,10 @@ extern "C" {
     pub fn xmlXPathNewBoolean(val: c_int) -> *mut xmlXPathObject;
     pub fn xmlXPathCastToString(val: *mut xmlXPathObject) -> *mut xmlChar;
     pub fn xmlXPathCastNodeToString(node: *mut xmlNode) -> *mut xmlChar;
+    // libxml2 2.12 renamed these (`xmlXPathValuePop`/`Push`); 2.14 dropped the old names.
+    #[link_name = "xmlXPathValuePop"]
     pub fn valuePop(ctxt: *mut xmlXPathParserContext) -> *mut xmlXPathObject;
+    #[link_name = "xmlXPathValuePush"]
     pub fn valuePush(ctxt: *mut xmlXPathParserContext, value: *mut xmlXPathObject) -> c_int;
     pub fn xmlXPathErr(ctxt: *mut xmlXPathParserContext, error: c_int);
     pub fn xmlXPathRegisteredNsCleanup(ctxt: *mut xmlXPathContext);
