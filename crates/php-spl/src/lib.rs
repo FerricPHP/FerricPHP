@@ -119,12 +119,15 @@ pub fn call_method_canonical(
     this: Option<&Obj>,
     args: &[Value],
 ) -> RtResult<Value> {
+    let mut buf = [0u8; 64];
     let lowered;
-    let m: &str = if method.bytes().any(|b| b.is_ascii_uppercase()) {
+    let m: &str = if !method.bytes().any(|b| b.is_ascii_uppercase()) {
+        method
+    } else if let Some(m) = lower_in(&mut buf, method) {
+        m
+    } else {
         lowered = method.to_ascii_lowercase();
         &lowered
-    } else {
-        method
     };
     let r = match class {
         "SplFixedArray" => fixedarray::call(host, m, this, args),

@@ -330,6 +330,9 @@ fn register_class(vm: &mut Vm, idx: usize, c: &'static ClassDef) {
         if matches!(c.name, "IteratorIterator" | "RecursiveIteratorIterator") {
             hooks.forward_methods_to = Some(forward_methods_to);
         }
+        if owns_stream(c) || extends_spl(c, "RecursiveIteratorIterator") {
+            crate::hooks::add_method_check(&mut hooks);
+        }
         b = b.hooks(hooks);
     }
     if matches!(c.name, "IteratorIterator" | "RecursiveIteratorIterator") {

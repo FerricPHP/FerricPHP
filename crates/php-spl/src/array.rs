@@ -1024,7 +1024,7 @@ fn class_arg(host: &mut dyn SplHost, a: &Args<'_>, i: usize) -> RtResult<ZStr> {
 #[allow(clippy::too_many_lines)]
 pub(crate) fn call(
     host: &mut dyn SplHost,
-    class: &str,
+    class: &'static str,
     method: &str,
     this: Option<&Obj>,
     args: &[Value],
@@ -1033,11 +1033,11 @@ pub(crate) fn call(
         Ok(t) => t,
         Err(e) => return Some(Err(e)),
     };
-    let name = crate::classes::find_method(class, method)
+    let name = crate::classes::find_method_static(class, method)
         .filter(|(decl, _)| *decl == class)
         .map(|(_, m)| m.name)?;
-    let func = format!("{class}::{name}");
-    let func = func.as_str();
+    let func = crate::classes::func_name(class, name);
+    let func = &*func;
     Some((|| -> RtResult<Value> {
         let st = state_of(host, this)?;
         match method {

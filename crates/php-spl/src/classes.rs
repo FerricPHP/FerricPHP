@@ -162,6 +162,56 @@ pub fn find_method(class: &str, method: &str) -> Option<(&'static str, &'static 
     None
 }
 
+thread_local! {
+    /// [`find_method_static`]'s answers, by the address of the class name
+    /// (a `'static` string: its address names its text for good), then by
+    /// the method name as given.
+    #[allow(clippy::type_complexity)]
+    static METHOD_MEMO: std::cell::RefCell<
+        rustc_hash::FxHashMap<(usize, usize), rustc_hash::FxHashMap<Box<str>, Option<(&'static str, &'static MethodDef)>>>,
+    > = std::cell::RefCell::default();
+    /// [`func_name`]'s strings, by the addresses of the two names.
+    static FUNC_NAMES: std::cell::RefCell<rustc_hash::FxHashMap<(usize, usize), std::rc::Rc<str>>> =
+        std::cell::RefCell::default();
+}
+
+/// [`find_method`] for a class named by a `'static` string, remembered:
+/// the search scans every SPL class and its methods case-insensitively,
+/// which each SPL method call paid (~600 instructions of an
+/// `ArrayIterator::current()` call).
+#[must_use]
+pub fn find_method_static(
+    class: &'static str,
+    method: &str,
+) -> Option<(&'static str, &'static MethodDef)> {
+    let key = (class.as_ptr() as usize, class.len());
+    let hit = METHOD_MEMO.with(|m| m.borrow().get(&key).and_then(|t| t.get(method).copied()));
+    if let Some(r) = hit {
+        return r;
+    }
+    let r = find_method(class, method);
+    METHOD_MEMO.with(|m| {
+        m.borrow_mut()
+            .entry(key)
+            .or_default()
+            .insert(method.into(), r);
+    });
+    r
+}
+
+/// `Class::method`, the name argument errors show, made once per method
+/// (it was formatted on every call, for messages that are rarely raised).
+#[must_use]
+pub fn func_name(class: &'static str, method: &'static str) -> std::rc::Rc<str> {
+    let key = (class.as_ptr() as usize, method.as_ptr() as usize);
+    FUNC_NAMES.with(|m| {
+        m.borrow_mut()
+            .entry(key)
+            .or_insert_with(|| format!("{class}::{method}").into())
+            .clone()
+    })
+}
+
 /// The `E_DEPRECATED` message PHP emits when calling a method marked
 /// `#[\Deprecated]` (`zend_deprecated_function`), e.g. "Method
 /// `SplObjectStorage::attach()` is deprecated since 8.5, use method

@@ -35,9 +35,19 @@ pub fn class_hooks() -> ClassHooks {
         unset_dimension: Some(unset_dimension),
         get_iterator: Some(get_iterator),
         unserialize: Some(unserialize),
-        get_method: Some(get_method),
         ..ClassHooks::default()
     }
+}
+
+/// Adds the `get_method` check to `hooks`, for the classes whose php-src
+/// handlers override `get_method` with one ([`get_method`]): the stream
+/// owning file classes and `RecursiveIteratorIterator`. Installed on every
+/// SPL class, it made the VM look each method up anew on every call of
+/// any SPL object (`ArrayIterator::current()` too), as a class with a
+/// `get_method` handler cannot use the call site's method cache.
+#[must_use]
+pub fn add_method_check(hooks: &mut ClassHooks) {
+    hooks.get_method = Some(get_method);
 }
 
 /// The hooks of the classes whose objects own a directory or file stream

@@ -756,12 +756,11 @@ pub fn is_file_class(class: &str) -> bool {
     )
 }
 
-fn method_name(class: &str, method: &str) -> Option<&'static str> {
-    crate::classes::find_class(class)?
-        .methods
-        .iter()
-        .find(|m| m.name.eq_ignore_ascii_case(method))
-        .map(|m| m.name)
+fn method_name(class: &'static str, method: &str) -> Option<&'static str> {
+    // The class's own methods only (not its parents').
+    crate::classes::find_method_static(class, method)
+        .filter(|(decl, _)| *decl == class)
+        .map(|(_, m)| m.name)
 }
 
 fn class_arg(
@@ -827,7 +826,7 @@ fn class_arg(
 #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
 pub(crate) fn call(
     host: &mut dyn SplHost,
-    class: &str,
+    class: &'static str,
     method: &str,
     this: Option<&Obj>,
     args: &[Value],
@@ -837,8 +836,8 @@ pub(crate) fn call(
         Err(e) => return Some(Err(e)),
     };
     let name = method_name(class, method)?;
-    let func = format!("{class}::{name}");
-    let func = func.as_str();
+    let func = crate::classes::func_name(class, name);
+    let func = &*func;
     Some((|| -> RtResult<Value> {
         let st = state_of(host, this)?;
         match (class, method) {

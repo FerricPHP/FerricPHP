@@ -13,6 +13,7 @@ php-stdarr = { path = "../php-stdarr" }
 php-pcre = { path = "../php-pcre" }
 php-streams = { path = "../php-streams", default-features = false }
 php-stdstr = { path = "../php-stdstr" }
+rustc-hash = "2"
 
 [lints]
 workspace = true

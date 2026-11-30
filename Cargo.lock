@@ -1606,6 +1606,7 @@ dependencies = [
  "php-stdstr",
  "php-streams",
  "php-support",
+ "rustc-hash",
 ]
 
 [[package]]
