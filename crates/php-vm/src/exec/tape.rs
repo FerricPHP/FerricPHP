@@ -1760,7 +1760,11 @@ fn lower_place(code: &OpArray, i: usize) -> Option<Inst> {
         }
         Op::Isset { place, dst } | Op::Empty { place, dst } => {
             let p = place_of(place)?;
-            dst < code.num_tmps && (nested_place(p, false, true) || static_dims_place(p))
+            dst < code.num_tmps
+                && (nested_place(p, false, true)
+                    || static_dims_place(p)
+                    || (matches!(code.ops.get(i)?, Op::Isset { .. })
+                        && global_name_place(p, &in_range)))
         }
         Op::Unset { place } => nested_place(place_of(place)?, true, false),
         // `function () use (...) {...}` / `fn() => ...`
@@ -1787,6 +1791,14 @@ fn lower_place(code: &OpArray, i: usize) -> Option<Inst> {
         _ => false,
     };
     ok.then(|| Inst::plain(TOp::VmOp))
+}
+
+/// `$GLOBALS[$name]` / `$GLOBALS['name']` compiled to a global variable
+/// by name (`ZEND_ISSET_ISEMPTY_VAR` on the global symbol table), whose
+/// `isset()` [`Vm::isset_global_fast`] answers (`run_vm_op`).
+fn global_name_place(p: &crate::opcode::Place, in_range: &dyn Fn(Operand) -> bool) -> bool {
+    matches!(p.base, crate::opcode::PlaceBase::Global(n @ (Operand::Cv(_) | Operand::Lit(_))) if in_range(n))
+        && p.segs.is_empty()
 }
 
 /// The numeric instruction ([`tape_ops!`]'s generated families) of the op
@@ -3580,9 +3592,13 @@ fn run_vm_op(vm: &mut Vm, ops: &[Op], at: usize) -> usize {
             }
         }
         // `isset()` / `empty()` of `$this->p[$k][$j]` & co. (`lower_place`).
-        Some(&Op::Isset { place, dst }) => match static_base(vm, place)
-            .then(|| super::spec::isset_static_dims_in(vm.frame_mut(), place, false))
-            .flatten()
+        Some(&Op::Isset { place, dst }) => match vm
+            .isset_global_fast(place, false)
+            .or_else(|| {
+                static_base(vm, place)
+                    .then(|| super::spec::isset_static_dims_in(vm.frame_mut(), place, false))
+                    .flatten()
+            })
             .or_else(|| vm.isset_prop_dims_fast(place, false))
             .or_else(|| super::spec::isset_static_dims_in(vm.frame_mut(), place, false))
         {

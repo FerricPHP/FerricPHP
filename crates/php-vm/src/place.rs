@@ -5783,7 +5783,7 @@ impl Vm {
     /// (`MediaWiki`'s `GlobalVarConfig` asks this for every setting it
     /// reads). `None` for `empty()`, any other place or name, and the
     /// name of an auto-global.
-    fn isset_global_fast(&mut self, pid: PlaceId, empty: bool) -> Option<bool> {
+    pub(crate) fn isset_global_fast(&mut self, pid: PlaceId, empty: bool) -> Option<bool> {
         if empty {
             return None;
         }
