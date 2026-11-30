@@ -1795,7 +1795,7 @@ impl Compiler<'_> {
                             fl,
                             ty.is_some(),
                             &cname,
-                            &p.name.as_str_lossy(),
+                            &p.name.name,
                             p.span.line,
                         )?;
                         let hooks = match &p.hooks {
@@ -1968,7 +1968,8 @@ impl Compiler<'_> {
                 }
                 ClassMemberKind::Method(md) => {
                     let mut fl = modifiers_to_flags(md.modifiers);
-                    let mname = md.name.as_str_lossy().into_owned();
+                    // Formatted only into an error message.
+                    let mname = Lossy(&md.name.name);
                     if methods
                         .iter()
                         .any(|q| q.name.eq_ignore_ascii_case(&md.name.name))
@@ -2123,7 +2124,7 @@ impl Compiler<'_> {
                                 pfl,
                                 ty.is_some(),
                                 &cname,
-                                &p.name.as_str_lossy(),
+                                &p.name.name,
                                 p.span.line,
                             )?;
                             // Hooks on a promoted property.
@@ -2187,7 +2188,15 @@ impl Compiler<'_> {
                     };
                     let mut uf = self.compile_body(&spec, body)?;
                     uf.flags |= fl;
-                    self.check_magic_method(&cname, &md.name.as_str_lossy(), &uf, md.span.line)?;
+                    // (Magic methods' names start with `__`: no other is checked.)
+                    if md.name.name.starts_with(b"__") {
+                        self.check_magic_method(
+                            &cname,
+                            &md.name.as_str_lossy(),
+                            &uf,
+                            md.span.line,
+                        )?;
+                    }
                     if md.name.eq_ignore_case("__tostring") && uf.return_type.is_none() {
                         uf.return_type =
                             Some(crate::types::TypeDecl::simple(crate::types::mask::STRING));
@@ -2858,9 +2867,11 @@ fn normalize_set_visibility(
     fl: u32,
     has_type: bool,
     cname: &str,
-    pname: &str,
+    pname: &[u8],
     line: u32,
 ) -> CResult<u32> {
+    // Formatted only into the errors below.
+    let pname = Lossy(pname);
     let mut fl = fl;
     if fl & flags::PUBLIC != 0 && fl & flags::READONLY != 0 && fl & flags::SET_MASK == 0 {
         fl |= flags::SET_PROTECTED;
@@ -2978,4 +2989,15 @@ fn is_scalar_only(t: &crate::types::TypeDecl) -> bool {
     use crate::types::mask;
     let scalars = mask::NULL | mask::BOOL | mask::LONG | mask::DOUBLE | mask::STRING;
     t.mask != 0 && t.mask & !scalars == 0 && t.classes.is_empty() && t.intersections.is_empty()
+}
+
+/// Bytes shown as `String::from_utf8_lossy` shows them, converted only when
+/// formatted (names kept for compile errors that are rarely raised).
+#[derive(Clone, Copy)]
+struct Lossy<'a>(&'a [u8]);
+
+impl std::fmt::Display for Lossy<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&String::from_utf8_lossy(self.0))
+    }
 }
