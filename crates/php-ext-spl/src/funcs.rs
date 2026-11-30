@@ -227,9 +227,15 @@ pub fn register(m: &mut ModuleBuilder<'_>) {
 fn spl_object_hash(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     match a.at(0) {
         Value::Object(o) if a.values.len() == 1 => {
-            // (Deprecated since 8.6, as the generic call reports.)
-            if let Some(msg) = php_spl::classes::function_deprecation_message("spl_object_hash") {
-                vm.raise(8192, &msg)?;
+            // (Deprecated since 8.6, as the generic call reports.) The
+            // message is made once: the function is called per object in
+            // loops, with the deprecation usually not shown.
+            thread_local! {
+                static MSG: Option<String> =
+                    php_spl::classes::function_deprecation_message("spl_object_hash");
+            }
+            if let Some(r) = MSG.with(|m| m.as_deref().map(|msg| vm.raise(8192, msg))) {
+                r?;
             }
             Ok(Value::Str(php_spl::observer::object_hash(&o)))
         }
