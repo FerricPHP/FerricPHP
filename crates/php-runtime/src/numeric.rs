@@ -198,7 +198,55 @@ pub fn is_numeric_string(s: &[u8], allow_errors: bool) -> Option<Number> {
 /// (fully numeric, whitespace allowed around).
 #[must_use]
 pub fn is_numeric(s: &[u8]) -> bool {
-    is_numeric_string_ex(s, false).is_some()
+    // `_is_numeric_string_ex(str, len, NULL, NULL, false, NULL, NULL)`:
+    // with no `dval` wanted the digits of a double are only scanned (one
+    // `.`, then one exponent), never converted by `zend_strtod`.
+    let mut ptr = 0;
+    while is_ws(byte_at(s, ptr)) && ptr < s.len() {
+        ptr += 1;
+    }
+    if matches!(byte_at(s, ptr), b'-' | b'+') {
+        ptr += 1;
+    }
+    // `dp_or_e`: 0 before a `.` or exponent, 1 after a `.`, 2 after an
+    // exponent.
+    let mut dp_or_e = 0u8;
+    let c = byte_at(s, ptr);
+    if c == b'.' {
+        if !byte_at(s, ptr + 1).is_ascii_digit() {
+            return false;
+        }
+        dp_or_e = 1;
+        ptr += 1;
+    } else if !c.is_ascii_digit() {
+        return false;
+    }
+    loop {
+        let c = byte_at(s, ptr);
+        if c.is_ascii_digit() {
+            ptr += 1;
+        } else if c == b'.' && dp_or_e < 1 {
+            dp_or_e = 1;
+            ptr += 1;
+        } else if (c == b'e' || c == b'E') && dp_or_e < 2 {
+            let mut e = ptr + 1;
+            if matches!(byte_at(s, e), b'-' | b'+') {
+                ptr = e;
+                e += 1;
+            }
+            if !byte_at(s, e).is_ascii_digit() {
+                break;
+            }
+            dp_or_e = 2;
+            ptr += 1;
+        } else {
+            break;
+        }
+    }
+    while ptr < s.len() && is_ws(s[ptr]) {
+        ptr += 1;
+    }
+    ptr == s.len()
 }
 
 /// Port of `zend_strtod`: parses the longest valid decimal float prefix of `s`
@@ -406,6 +454,47 @@ pub fn long_to_bytes(n: i64) -> Vec<u8> {
 #[allow(clippy::float_cmp)]
 mod tests {
     use super::*;
+
+    /// `is_numeric()` scans where the value-computing parse converts: both
+    /// accept the same strings (every string of up to five bytes from an
+    /// alphabet of the bytes that matter), and the cases from
+    /// `/usr/bin/php8.5`.
+    #[test]
+    fn is_numeric_scan_agrees_with_the_parse() {
+        const ALPHA: &[u8] = b" 019.eE+-x\t\0";
+        let mut buf = Vec::new();
+        for len in 0..=5u32 {
+            let total = ALPHA.len().pow(len);
+            for mut k in 0..total {
+                buf.clear();
+                for _ in 0..len {
+                    buf.push(ALPHA[k % ALPHA.len()]);
+                    k /= ALPHA.len();
+                }
+                assert_eq!(
+                    is_numeric(&buf),
+                    is_numeric_string_ex(&buf, false).is_some(),
+                    "{:?}",
+                    String::from_utf8_lossy(&buf)
+                );
+            }
+        }
+        for (s, want) in [
+            (&b"1.e5"[..], true),
+            (b" .5 ", true),
+            (b"1e+5", true),
+            (b"1e5.5", false),
+            (b"1e", false),
+            (b"1e+", false),
+            (b".", false),
+            (b"-.5e-3", true),
+            (b"123456789012345678901234567890", true),
+            (b"1_000", false),
+            (b"\x0b1\x0c", true),
+        ] {
+            assert_eq!(is_numeric(s), want, "{:?}", String::from_utf8_lossy(s));
+        }
+    }
 
     fn num(s: &str, allow: bool) -> Option<(Number, i8, bool)> {
         is_numeric_string_ex(s.as_bytes(), allow).map(|n| (n.value, n.overflow, n.trailing_data))

@@ -4382,9 +4382,7 @@ pub(crate) fn fast_eval(id: u8, val: &Value) -> Option<Value> {
         ))),
         fe::IS_NUMERIC => Some(Value::Bool(match val {
             Value::Int(_) | Value::Float(_) => true,
-            Value::Str(s) => {
-                php_runtime::numeric::is_numeric_string_ex(s.as_bytes(), false).is_some()
-            }
+            Value::Str(s) => php_runtime::numeric::is_numeric(s.as_bytes()),
             _ => false,
         })),
         fe::STRLEN => match val {

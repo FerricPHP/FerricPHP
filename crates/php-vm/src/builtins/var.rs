@@ -303,7 +303,7 @@ fn is_resource(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn is_numeric(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Bool(match a.at(0) {
         Value::Int(_) | Value::Float(_) => true,
-        Value::Str(s) => php_runtime::numeric::is_numeric_string_ex(s.as_bytes(), false).is_some(),
+        Value::Str(s) => php_runtime::numeric::is_numeric(s.as_bytes()),
         _ => false,
     }))
 }
