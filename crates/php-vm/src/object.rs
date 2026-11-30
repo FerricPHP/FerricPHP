@@ -1937,6 +1937,12 @@ pub fn has_internal<T: 'static>(o: &Obj) -> bool {
 /// A class name as PHP prints it with `%s` (anonymous class names are cut
 /// at the NUL byte).
 pub fn display_name(name: &ZStr) -> ZStr {
+    // Only an anonymous class's name holds a NUL: the test is core's
+    // `memchr` (a word at a time) rather than a byte loop, as class
+    // linking names both classes of every method it checks.
+    if !name.as_bytes().contains(&0) {
+        return name.clone();
+    }
     match name.as_bytes().iter().position(|&c| c == 0) {
         Some(p) => ZStr::from(&name.as_bytes()[..p]),
         None => name.clone(),
