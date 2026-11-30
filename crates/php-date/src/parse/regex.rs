@@ -11,6 +11,7 @@
 //! mirroring re2c's NUL-padded buffer.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Mutex;
 
 /// A set of bytes.
@@ -48,12 +49,16 @@ pub(crate) enum Node {
     Seq(Vec<Node>),
     Alt(Vec<Node>),
     Rep(Box<Node>, u32, Option<u32>),
+    /// A use of a definition: the definition's expression, shared (a copy
+    /// at each use made the rules' trees hundreds of times larger, ~5M
+    /// instructions to drop once the scanner was built).
+    Ref(Rc<Node>),
 }
 
 struct ExprParser<'a> {
     s: &'a [u8],
     p: usize,
-    defs: &'a HashMap<String, Node>,
+    defs: &'a HashMap<String, Rc<Node>>,
 }
 
 impl ExprParser<'_> {
@@ -258,16 +263,15 @@ impl ExprParser<'_> {
                 }
                 self.defs
                     .get(name)
-                    .cloned()
-                    .unwrap_or(Node::Seq(Vec::new()))
+                    .map_or(Node::Seq(Vec::new()), |d| Node::Ref(Rc::clone(d)))
             }
         }
     }
 }
 
 /// Parses `name = expr;` definitions (C comments allowed).
-pub(crate) fn parse_defs(src: &str) -> HashMap<String, Node> {
-    let mut defs: HashMap<String, Node> = HashMap::new();
+pub(crate) fn parse_defs(src: &str) -> HashMap<String, Rc<Node>> {
+    let mut defs: HashMap<String, Rc<Node>> = HashMap::new();
     let bytes = src.as_bytes();
     let mut p = 0;
     loop {
@@ -300,13 +304,13 @@ pub(crate) fn parse_defs(src: &str) -> HashMap<String, Node> {
         if ep.peek() == b';' {
             p = ep.p + 1;
         }
-        defs.insert(name, node);
+        defs.insert(name, Rc::new(node));
     }
     defs
 }
 
 /// Parses a single expression in terms of `defs`.
-pub(crate) fn parse_expr(src: &str, defs: &HashMap<String, Node>) -> Node {
+pub(crate) fn parse_expr(src: &str, defs: &HashMap<String, Rc<Node>>) -> Node {
     let mut ep = ExprParser {
         s: src.as_bytes(),
         p: 0,
@@ -381,6 +385,7 @@ impl Scanner {
     fn compile(&mut self, node: &Node, next: usize) -> usize {
         match node {
             Node::Set(set) => self.push(State::Byte(*set, next)),
+            Node::Ref(def) => self.compile(def, next),
             Node::Seq(items) => {
                 let mut n = next;
                 for it in items.iter().rev() {
