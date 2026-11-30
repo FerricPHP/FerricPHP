@@ -2317,7 +2317,7 @@ impl Vm {
                     }
                     return Ok(false);
                 }
-                if let Some(r) = self.call_builtin_pooled(&b, &mut call, dst) {
+                if let Some(r) = self.call_builtin_pooled(&b, &mut call, dst, true) {
                     let v = r?;
                     release_spent_call(call);
                     if let Some(d) = dst {
@@ -3682,6 +3682,7 @@ impl Vm {
         b: &Rc<Builtin>,
         call: &mut PendingCall,
         dst: Option<u32>,
+        frameless_elsewhere: bool,
     ) -> Option<VmResult<Value>> {
         if call.has_named
             || call.dynamic
@@ -3723,7 +3724,7 @@ impl Vm {
             call.inline_args.get(..n)?
         };
         let class = (b.flags & flags::FRAMELESS) >> flags::FRAMELESS_SHIFT;
-        if class != 0 && crate::special::frameless_args(class, sent) {
+        if frameless_elsewhere && class != 0 && crate::special::frameless_args(class, sent) {
             return None;
         }
         let table = b.accepts();
@@ -6206,6 +6207,11 @@ impl Vm {
     ///
     /// [`Vm::resolve_callable`]: crate::Vm::resolve_callable
     pub fn call_prepared(&mut self, template: &PendingCall, args: &mut [Value]) -> VmResult<Value> {
+        if let Func::Builtin(b) = &template.func {
+            if let Some(r) = self.call_prepared_builtin(b, template, args) {
+                return r;
+            }
+        }
         let n = args.len();
         let clean = n <= template.inline_args.len()
             && template.args.is_empty()
@@ -6317,6 +6323,77 @@ impl Vm {
             Err(Throw::Exception(old)) => self.interrupt_after_throw(old),
             r => r,
         }
+    }
+
+    /// [`Vm::call_prepared`] of a builtin callback named by a string
+    /// (`array_map('trim', $a)`, `array_filter($keys, 'is_string')`), made
+    /// as `zend_call_function` makes an internal call: the arguments in a
+    /// pending call built here (the template is a bare handle: copying it
+    /// whole moved six empty argument slots and two vectors per call), then
+    /// the paths a direct call takes, [`Vm::fast_builtin_call`] and
+    /// [`Vm::call_builtin_pooled`] (no frameless form applies to a call made
+    /// from native code). The general way there (`call_pending`,
+    /// `call_builtin_framed`, `call_builtin_impl`) cost ~2,000 instructions
+    /// a call. `None`, having changed nothing, for a template with `$this`,
+    /// scopes, a closure or a `__call` name, a deprecated or
+    /// `#[\NoDiscard]` function, a reference argument or more than six,
+    /// and while observers are enabled.
+    fn call_prepared_builtin(
+        &mut self,
+        b: &Rc<Builtin>,
+        template: &PendingCall,
+        args: &mut [Value],
+    ) -> Option<VmResult<Value>> {
+        let n = args.len();
+        if n > template.inline_args.len()
+            || self.observer.enabled
+            || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
+            || template.inline_count != 0
+            || !template.args.is_empty()
+            || !template.named.is_empty()
+            || template.has_named
+            || template.pfa.is_some()
+            || template.magic_name.is_some()
+            || template.this.is_some()
+            || template.scope.is_some()
+            || template.called.is_some()
+            || template.closure.is_some()
+            || template.is_ctor
+            || template.dynamic
+            || args.iter().any(Value::is_reference)
+        {
+            return None;
+        }
+        // `zend_call_function` services pending interrupts first, as
+        // `call_pending_ex` does.
+        if let Err(e) = self.check_interrupt() {
+            return Some(Err(e));
+        }
+        let mut call = PendingCall {
+            strict: template.strict,
+            ..PendingCall::new(template.func.clone())
+        };
+        for (slot, a) in call.inline_args.iter_mut().zip(args.iter_mut()) {
+            *slot = Some(std::mem::take(a));
+        }
+        #[allow(clippy::cast_possible_truncation)] // n <= 6
+        let count = n as u8;
+        call.inline_count = count;
+        if let Some(r) = self.fast_builtin_call(b, &mut call) {
+            return Some(r);
+        }
+        if let Some(r) = self.call_builtin_pooled(b, &mut call, None, false) {
+            release_spent_call(call);
+            return Some(r);
+        }
+        // Declined: the arguments go back where the caller keeps them, and
+        // the general path makes the call.
+        for (a, slot) in args.iter_mut().zip(call.inline_args.iter_mut()) {
+            if let Some(v) = slot.take() {
+                *a = v;
+            }
+        }
+        None
     }
 
     /// [`Vm::call_prepared`] of a plain user callee (`usort()`'s comparator,
