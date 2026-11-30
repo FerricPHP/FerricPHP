@@ -10830,8 +10830,10 @@ pub(super) unsafe fn back_edge(
 }
 
 /// How many hot limits a refused loop runs on before its tape is given up
-/// ([`refused_edge`]).
-const GIVE_UP: i32 = 8;
+/// ([`refused_edge`]). One: on MediaWiki's tests, where the JIT compiles
+/// no loop at all (every region is refused), the eight it was cost 0.13%
+/// in back edges counted for nothing.
+const GIVE_UP: i32 = 1;
 
 /// A refused loop has run [`GIVE_UP`] more hot limits ([`back_edge`]): when
 /// no trace of its tape has paid off by now, the tape is given up
