@@ -1552,7 +1552,10 @@ impl Parser<'_> {
             }
             let value = self.parse_expr()?;
             return Ok(Arg {
-                kind: ArgKind::Named { name, value },
+                kind: ArgKind::Named {
+                    name: Box::new(name),
+                    value,
+                },
                 span: self.span_from(start),
             });
         }

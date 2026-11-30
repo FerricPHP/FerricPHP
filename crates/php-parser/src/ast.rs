@@ -1341,8 +1341,9 @@ pub enum ArgKind {
     Unpack(Expr),
     /// `name: expr`
     Named {
-        /// Parameter name.
-        name: Ident,
+        /// Parameter name. (Boxed: a named argument is rare, and inline
+        /// its name made every argument of every call 32 bytes larger.)
+        name: Box<Ident>,
         /// Value.
         value: Expr,
     },
