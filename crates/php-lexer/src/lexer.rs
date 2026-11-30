@@ -202,6 +202,15 @@ fn keyword(label: &[u8]) -> Option<TokenKind> {
 ///
 /// Doc comments put a `*` on every line, so this looks for the rarer `/`,
 /// eight bytes at a time, and then checks the byte before it.
+/// The byte at `i`, or 0 past the end (`Lexer::at` on a slice the caller
+/// already holds: the scanner's input is an enum, and indexing through its
+/// `Deref` tested the variant on every byte read).
+#[inline(always)]
+#[allow(clippy::inline_always)] // several times per token
+fn at(src: &[u8], i: usize) -> u8 {
+    src.get(i).copied().unwrap_or(0)
+}
+
 fn find_comment_close(src: &[u8], from: usize) -> Option<usize> {
     const LO: u64 = 0x0101_0101_0101_0101;
     const HI: u64 = 0x8080_8080_8080_8080;
@@ -594,7 +603,8 @@ impl<'a> Lexer<'a> {
     /// normal rules handle (the `/**` forms that are ordinary comments then
     /// come back as `Comment` and are skipped by [`Self::next_token`]).
     fn skip_plain_trivia(&mut self) {
-        let src = self.src.clone();
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
         let len = src.len();
         let mut p = self.pos;
         while p < len {
@@ -606,16 +616,16 @@ impl<'a> Lexer<'a> {
                 }
                 b'\r' => {
                     // A lone `\r` is a line break (see `count_newlines`).
-                    if self.at(p + 1) != b'\n' {
+                    if at(src, p + 1) != b'\n' {
                         self.line += 1;
                     }
                     p += 1;
                 }
-                b'#' if self.at(p + 1) != b'[' => p = self.line_comment_end(p + 1),
-                b'/' if self.at(p + 1) == b'/' => p = self.line_comment_end(p + 2),
-                b'/' if self.at(p + 1) == b'*' && self.at(p + 2) != b'*' => {
+                b'#' if at(src, p + 1) != b'[' => p = self.line_comment_end(p + 1),
+                b'/' if at(src, p + 1) == b'/' => p = self.line_comment_end(p + 2),
+                b'/' if at(src, p + 1) == b'*' && at(src, p + 2) != b'*' => {
                     // The first `*/` after the opening `/*`.
-                    let Some(end) = find_comment_close(&src, p + 2) else {
+                    let Some(end) = find_comment_close(src, p + 2) else {
                         break;
                     };
                     self.handle_newlines(p, end);
@@ -693,13 +703,14 @@ impl<'a> Lexer<'a> {
     // ---- INITIAL -----------------------------------------------------------
 
     fn scan_initial(&mut self) -> TokenKind {
-        let src = self.src.clone();
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
         let p = self.pos;
         if p >= src.len() {
             return self.end_token();
         }
-        if src[p] == b'<' && self.at(p + 1) == b'?' {
-            if self.at(p + 2) == b'=' {
+        if src[p] == b'<' && at(src, p + 1) == b'?' {
+            if at(src, p + 2) == b'=' {
                 self.pos = p + 3;
                 self.state = State::InScripting;
                 return if self.parser_mode() {
@@ -709,10 +720,10 @@ impl<'a> Lexer<'a> {
                 };
             }
             if src.len() >= p + 5 && src[p + 2..p + 5].eq_ignore_ascii_case(b"php") {
-                let c = self.at(p + 5);
+                let c = at(src, p + 5);
                 if p + 5 < src.len() && matches!(c, b' ' | b'\t' | b'\n' | b'\r') {
                     let mut end = p + 6;
-                    if c == b'\r' && self.at(p + 6) == b'\n' {
+                    if c == b'\r' && at(src, p + 6) == b'\n' {
                         end += 1;
                     }
                     self.pos = end;
@@ -748,7 +759,8 @@ impl<'a> Lexer<'a> {
     }
 
     fn inline_html(&mut self, start: usize) -> TokenKind {
-        let src = self.src.clone();
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
         let limit = src.len();
         let mut cur = self.pos;
         loop {
@@ -800,15 +812,16 @@ impl<'a> Lexer<'a> {
     /// Matches `{WHITESPACE_OR_COMMENTS}` (one or more) starting at `p`,
     /// returning the end position.
     fn match_ws_or_comments(&self, mut p: usize, at_least_one: bool) -> Option<usize> {
-        let src = self.src.clone();
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
         let start = p;
         loop {
-            let c = self.at(p);
+            let c = at(src, p);
             if p < src.len() && matches!(c, b' ' | b'\n' | b'\r' | b'\t') {
                 p += 1;
                 continue;
             }
-            if c == b'/' && self.at(p + 1) == b'*' {
+            if c == b'/' && at(src, p + 1) == b'*' {
                 // MULTI_LINE_COMMENT: "/*" ... "*/" without NUL bytes
                 let mut q = p + 2;
                 let mut ok = false;
@@ -816,7 +829,7 @@ impl<'a> Lexer<'a> {
                     if src[q] == 0 {
                         break;
                     }
-                    if src[q] == b'*' && self.at(q + 1) == b'/' {
+                    if src[q] == b'*' && at(src, q + 1) == b'/' {
                         ok = true;
                         q += 2;
                         break;
@@ -829,7 +842,7 @@ impl<'a> Lexer<'a> {
                 }
                 break;
             }
-            if c == b'/' && self.at(p + 1) == b'/' {
+            if c == b'/' && at(src, p + 1) == b'/' {
                 let mut q = p + 2;
                 while q < src.len() && !matches!(src[q], b'\n' | b'\r' | 0) {
                     q += 1;
@@ -841,7 +854,7 @@ impl<'a> Lexer<'a> {
                 break;
             }
             if c == b'#' && p < src.len() {
-                let n = self.at(p + 1);
+                let n = at(src, p + 1);
                 if p + 1 < src.len() && (n == b'\n' || n == b'\r') {
                     p += 2;
                     continue;
@@ -876,14 +889,15 @@ impl<'a> Lexer<'a> {
     #[allow(clippy::too_many_lines)]
     fn scan_scripting(&mut self) -> TokenKind {
         use TokenKind as T;
-        let src = self.src.clone();
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
         let p = self.pos;
         if p >= src.len() {
             return self.end_token();
         }
         let c = src[p];
-        let n1 = self.at(p + 1);
-        let n2 = self.at(p + 2);
+        let n1 = at(src, p + 1);
+        let n2 = at(src, p + 2);
         macro_rules! tok {
             ($len:expr, $kind:expr) => {{
                 self.pos = p + $len;
@@ -967,11 +981,11 @@ impl<'a> Lexer<'a> {
                 }
                 if n1 == b'>' {
                     let mut e = p + 2;
-                    if self.at(e) == b'\n' && e < src.len() {
+                    if at(src, e) == b'\n' && e < src.len() {
                         e += 1;
-                    } else if self.at(e) == b'\r' && e < src.len() {
+                    } else if at(src, e) == b'\r' && e < src.len() {
                         e += 1;
-                        if self.at(e) == b'\n' && e < src.len() {
+                        if at(src, e) == b'\n' && e < src.len() {
                             e += 1;
                         }
                     }
@@ -1093,8 +1107,8 @@ impl<'a> Lexer<'a> {
                     tok!(2, T::AndEqual)
                 }
                 if let Some(q) = self.match_ws_or_comments(p + 1, false) {
-                    if self.at(q) == b'$' && q < src.len()
-                        || (self.at(q) == b'.' && self.at(q + 1) == b'.' && self.at(q + 2) == b'.')
+                    if at(src, q) == b'$' && q < src.len()
+                        || (at(src, q) == b'.' && at(src, q + 1) == b'.' && at(src, q + 2) == b'.')
                     {
                         tok!(1, T::AmpersandFollowedByVarOrVararg)
                     }
@@ -1178,16 +1192,17 @@ impl<'a> Lexer<'a> {
 
     fn scan_label(&mut self, p: usize) -> TokenKind {
         use TokenKind as T;
-        let src = self.src.clone();
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
         let label_end = self.scan_label_end(p);
         let label = &src[p..label_end];
 
         // b-prefixed strings
         if label.len() == 1 && (label[0] == b'b' || label[0] == b'B') {
-            match self.at(p + 1) {
+            match at(src, p + 1) {
                 b'\'' if p + 1 < src.len() => return self.scan_single_quoted(p, 1),
                 b'"' if p + 1 < src.len() => return self.scan_double_quoted_start(p, 1),
-                b'<' if self.at(p + 2) == b'<' && self.at(p + 3) == b'<' => {
+                b'<' if at(src, p + 2) == b'<' && at(src, p + 3) == b'<' => {
                     if let Some(k) = self.try_heredoc_start(p, 1) {
                         return k;
                     }
@@ -1199,8 +1214,8 @@ impl<'a> Lexer<'a> {
         // namespaced names (`scan_qualified_end(p)`, resuming after the
         // first segment that was just scanned)
         let mut qual_end = label_end;
-        while self.at(qual_end) == b'\\'
-            && is_label_start(self.at(qual_end + 1))
+        while at(src, qual_end) == b'\\'
+            && is_label_start(at(src, qual_end + 1))
             && qual_end + 1 < src.len()
         {
             qual_end = self.scan_label_end(qual_end + 1);
@@ -1218,7 +1233,7 @@ impl<'a> Lexer<'a> {
         match kw {
             Some(T::Yield) => {
                 if let Some(q) = self.match_ws_or_comments(label_end, true) {
-                    if self.eq_ci(q, b"from") && !is_label_char(self.at(q + 4)) {
+                    if self.eq_ci(q, b"from") && !is_label_char(at(src, q + 4)) {
                         self.pos = q + 4;
                         self.handle_newlines(p, self.pos);
                         return T::YieldFrom;
@@ -1241,7 +1256,7 @@ impl<'a> Lexer<'a> {
                 if self.eq_ci(q, b"extends") || self.eq_ci(q, b"implements") {
                     return T::String;
                 }
-                if is_label_start(self.at(q)) && q < src.len() && !self.at(q).is_ascii_digit() {
+                if is_label_start(at(src, q)) && q < src.len() && !at(src, q).is_ascii_digit() {
                     return T::Enum;
                 }
             }
@@ -1254,7 +1269,8 @@ impl<'a> Lexer<'a> {
 
     fn try_cast(&mut self, p: usize) -> Option<TokenKind> {
         use TokenKind as T;
-        let src = self.src.clone();
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
         let mut q = p + 1;
         while q < src.len() && (src[q] == b' ' || src[q] == b'\t') {
             q += 1;
@@ -1270,13 +1286,16 @@ impl<'a> Lexer<'a> {
         while q < src.len() && (src[q] == b' ' || src[q] == b'\t') {
             q += 1;
         }
-        if self.at(q) != b')' || q >= src.len() {
+        if at(src, q) != b')' || q >= src.len() {
             return None;
         }
-        let mut lower = word.to_vec();
+        // At most seven bytes (tested above): lower-cased on the stack.
+        let mut buf = [0u8; 7];
+        let lower = &mut buf[..word.len()];
+        lower.copy_from_slice(word);
         lower.make_ascii_lowercase();
         let line = self.line;
-        let (kind, deprecated) = match &lower[..] {
+        let (kind, deprecated) = match &*lower {
             b"int" => (T::IntCast, None),
             b"integer" => (T::IntCast, Some(("integer", "int"))),
             b"float" => (T::DoubleCast, None),
@@ -1329,13 +1348,14 @@ impl<'a> Lexer<'a> {
 
     fn scan_number(&mut self) -> TokenKind {
         use TokenKind as T;
-        let src = self.src.clone();
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
         let p = self.pos;
         let dec = |c: u8| c.is_ascii_digit();
 
         // Prefixed integers.
         if src[p] == b'0' {
-            let x = self.at(p + 1) | 0x20;
+            let x = at(src, p + 1) | 0x20;
             let (radix, pred): (u32, fn(u8) -> bool) = match x {
                 b'x' => (16, |c: u8| c.is_ascii_hexdigit()),
                 b'b' => (2, |c: u8| c == b'0' || c == b'1'),
@@ -1366,7 +1386,7 @@ impl<'a> Lexer<'a> {
         let mut end = int_end;
         let mut is_float = false;
         // DNUM: LNUM? "." LNUM | LNUM "." LNUM?
-        if self.at(end) == b'.' && end < src.len() {
+        if at(src, end) == b'.' && end < src.len() {
             let frac_end = self.scan_digits(end + 1, dec);
             if frac_end > end + 1 {
                 end = frac_end;
@@ -1382,9 +1402,9 @@ impl<'a> Lexer<'a> {
             return T::BadCharacter;
         }
         // exponent
-        if matches!(self.at(end), b'e' | b'E') {
+        if matches!(at(src, end), b'e' | b'E') {
             let mut q = end + 1;
-            if matches!(self.at(q), b'+' | b'-') {
+            if matches!(at(src, q), b'+' | b'-') {
                 q += 1;
             }
             let exp_end = self.scan_digits(q, dec);
@@ -1423,12 +1443,13 @@ impl<'a> Lexer<'a> {
     }
 
     fn scan_block_comment(&mut self, p: usize) -> TokenKind {
-        let src = self.src.clone();
-        let is_doc = self.at(p + 2) == b'*'
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
+        let is_doc = at(src, p + 2) == b'*'
             && p + 3 < src.len()
-            && matches!(self.at(p + 3), b' ' | b'\n' | b'\r' | b'\t');
+            && matches!(at(src, p + 3), b' ' | b'\n' | b'\r' | b'\t');
         let from = if is_doc { p + 4 } else { p + 2 };
-        let q = if let Some(end) = find_comment_close(&src, from) {
+        let q = if let Some(end) = find_comment_close(src, from) {
             end
         } else {
             let q = src.len();
@@ -1450,7 +1471,8 @@ impl<'a> Lexer<'a> {
     }
 
     fn scan_single_quoted(&mut self, p: usize, bprefix: usize) -> TokenKind {
-        let src = self.src.clone();
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
         let mut q = p + bprefix + 1;
         loop {
             // Skip to the next quote or backslash in one scan.
@@ -1509,7 +1531,8 @@ impl<'a> Lexer<'a> {
     }
 
     fn scan_double_quoted_start(&mut self, p: usize, bprefix: usize) -> TokenKind {
-        let src = self.src.clone();
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
         let body_start = p + bprefix + 1;
         let mut q = body_start;
         while q < src.len() {
@@ -1524,10 +1547,10 @@ impl<'a> Lexer<'a> {
                     }
                     return TokenKind::Error;
                 }
-                b'$' if (is_label_start(self.at(q)) || self.at(q) == b'{') => {
+                b'$' if (is_label_start(at(src, q)) || at(src, q) == b'{') => {
                     break;
                 }
-                b'{' if self.at(q) == b'$' => {
+                b'{' if at(src, q) == b'$' => {
                     break;
                 }
                 b'\\' if q < src.len() => {
@@ -1543,12 +1566,13 @@ impl<'a> Lexer<'a> {
 
     #[allow(clippy::too_many_lines)]
     fn try_heredoc_start(&mut self, p: usize, bprefix: usize) -> Option<TokenKind> {
-        let src = self.src.clone();
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
         let mut q = p + bprefix + 3;
         while q < src.len() && (src[q] == b' ' || src[q] == b'\t') {
             q += 1;
         }
-        let quote = match self.at(q) {
+        let quote = match at(src, q) {
             b'\'' => Some(b'\''),
             b'"' => Some(b'"'),
             _ => None,
@@ -1556,24 +1580,24 @@ impl<'a> Lexer<'a> {
         if quote.is_some() {
             q += 1;
         }
-        if !is_label_start(self.at(q)) || q >= src.len() {
+        if !is_label_start(at(src, q)) || q >= src.len() {
             return None;
         }
         let label_start = q;
         let label_end = self.scan_label_end(q);
         q = label_end;
         if let Some(qc) = quote {
-            if self.at(q) != qc || q >= src.len() {
+            if at(src, q) != qc || q >= src.len() {
                 return None;
             }
             q += 1;
         }
         // NEWLINE
-        match self.at(q) {
+        match at(src, q) {
             b'\n' if q < src.len() => q += 1,
             b'\r' if q < src.len() => {
                 q += 1;
-                if self.at(q) == b'\n' && q < src.len() {
+                if at(src, q) == b'\n' && q < src.len() {
                     q += 1;
                 }
             }
@@ -1715,9 +1739,10 @@ impl<'a> Lexer<'a> {
     // ---- ST_LOOKING_FOR_PROPERTY -------------------------------------------
 
     fn scan_looking_for_property(&mut self) -> Option<TokenKind> {
-        let src = self.src.clone();
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
         let p = self.pos;
-        let c = self.at(p);
+        let c = at(src, p);
         if p < src.len() {
             match c {
                 b' ' | b'\n' | b'\r' | b'\t' => {
@@ -1729,17 +1754,17 @@ impl<'a> Lexer<'a> {
                     self.handle_newlines(p, q);
                     return Some(TokenKind::Whitespace);
                 }
-                b'-' if self.at(p + 1) == b'>' => {
+                b'-' if at(src, p + 1) == b'>' => {
                     self.pos = p + 2;
                     return Some(TokenKind::ObjectOperator);
                 }
-                b'?' if self.at(p + 1) == b'-' && self.at(p + 2) == b'>' => {
+                b'?' if at(src, p + 1) == b'-' && at(src, p + 2) == b'>' => {
                     self.pos = p + 3;
                     return Some(TokenKind::NullsafeObjectOperator);
                 }
                 b'#' => return Some(self.scan_line_comment(p, 1)),
-                b'/' if self.at(p + 1) == b'/' => return Some(self.scan_line_comment(p, 2)),
-                b'/' if self.at(p + 1) == b'*' => return Some(self.scan_block_comment(p)),
+                b'/' if at(src, p + 1) == b'/' => return Some(self.scan_line_comment(p, 2)),
+                b'/' if at(src, p + 1) == b'*' => return Some(self.scan_block_comment(p)),
                 c if is_label_start(c) => {
                     self.pos = self.scan_label_end(p);
                     self.pop_state();
@@ -1774,7 +1799,8 @@ impl<'a> Lexer<'a> {
 
     fn scan_var_offset(&mut self) -> TokenKind {
         use TokenKind as T;
-        let src = self.src.clone();
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
         let p = self.pos;
         if p >= src.len() {
             return self.end_token();
@@ -1795,7 +1821,7 @@ impl<'a> Lexer<'a> {
                 };
                 let mut long_end = self.scan_digits(p, dec);
                 if c == b'0' {
-                    let x = self.at(p + 1) | 0x20;
+                    let x = at(src, p + 1) | 0x20;
                     let pred: Option<fn(u8) -> bool> = match x {
                         b'x' => Some(|c: u8| c.is_ascii_hexdigit()),
                         b'b' => Some(|c: u8| c == b'0' || c == b'1'),
@@ -1827,7 +1853,7 @@ impl<'a> Lexer<'a> {
                 }
                 T::NumString
             }
-            b'$' if is_label_start(self.at(p + 1)) && p + 1 < src.len() => {
+            b'$' if is_label_start(at(src, p + 1)) && p + 1 < src.len() => {
                 self.pos = self.scan_label_end(p + 1);
                 T::Variable
             }
@@ -1861,15 +1887,16 @@ impl<'a> Lexer<'a> {
     /// Rules shared by double quotes, backquotes and heredocs. Returns `None`
     /// if none matched.
     fn scan_interpolation_start(&mut self) -> Option<TokenKind> {
-        let src = self.src.clone();
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
         let p = self.pos;
-        let c = self.at(p);
+        let c = at(src, p);
         if c == b'$' && p < src.len() {
-            let n = self.at(p + 1);
+            let n = at(src, p + 1);
             if is_label_start(n) && p + 1 < src.len() {
                 let e = self.scan_label_end(p + 1);
                 self.pos = e;
-                let next = [self.at(e), self.at(e + 1), self.at(e + 2), self.at(e + 3)];
+                let next = [at(src, e), at(src, e + 1), at(src, e + 2), at(src, e + 3)];
                 let arrow = next[0] == b'-'
                     && next[1] == b'>'
                     && is_label_start(next[2])
@@ -1893,7 +1920,7 @@ impl<'a> Lexer<'a> {
                 return Some(TokenKind::DollarOpenCurlyBraces);
             }
         }
-        if c == b'{' && self.at(p + 1) == b'$' {
+        if c == b'{' && at(src, p + 1) == b'$' {
             self.pos = p + 1;
             self.push_state(State::InScripting);
             self.enter_nesting(b'{');
@@ -1906,7 +1933,8 @@ impl<'a> Lexer<'a> {
         if let Some(k) = self.scan_interpolation_start() {
             return k;
         }
-        let src = self.src.clone();
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
         let p = self.pos;
         if p >= src.len() {
             return self.end_token();
@@ -1928,11 +1956,11 @@ impl<'a> Lexer<'a> {
                     q -= 1;
                     break;
                 }
-                b'$' if is_label_start(self.at(q)) || self.at(q) == b'{' => {
+                b'$' if is_label_start(at(src, q)) || at(src, q) == b'{' => {
                     q -= 1;
                     break;
                 }
-                b'{' if self.at(q) == b'$' => {
+                b'{' if at(src, q) == b'$' => {
                     q -= 1;
                     break;
                 }
@@ -1953,7 +1981,8 @@ impl<'a> Lexer<'a> {
         if let Some(k) = self.scan_interpolation_start() {
             return k;
         }
-        let src = self.src.clone();
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
         let p = self.pos;
         if p >= src.len() {
             return self.end_token();
@@ -1975,11 +2004,11 @@ impl<'a> Lexer<'a> {
                     q -= 1;
                     break;
                 }
-                b'$' if is_label_start(self.at(q)) || self.at(q) == b'{' => {
+                b'$' if is_label_start(at(src, q)) || at(src, q) == b'{' => {
                     q -= 1;
                     break;
                 }
-                b'{' if self.at(q) == b'$' => {
+                b'{' if at(src, q) == b'$' => {
                     q -= 1;
                     break;
                 }
@@ -2001,7 +2030,8 @@ impl<'a> Lexer<'a> {
         if let Some(k) = self.scan_interpolation_start() {
             return k;
         }
-        let src = self.src.clone();
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
         let p = self.pos;
         if p >= src.len() {
             return self.end_token();
@@ -2018,7 +2048,7 @@ impl<'a> Lexer<'a> {
             q += 1;
             match c {
                 b'\r' | b'\n' => {
-                    if c == b'\r' && self.at(q) == b'\n' && q < src.len() {
+                    if c == b'\r' && at(src, q) == b'\n' && q < src.len() {
                         q += 1;
                     }
                     let mut indentation = 0usize;
@@ -2071,11 +2101,11 @@ impl<'a> Lexer<'a> {
                         break;
                     }
                 }
-                b'$' if is_label_start(self.at(q)) || self.at(q) == b'{' => {
+                b'$' if is_label_start(at(src, q)) || at(src, q) == b'{' => {
                     q -= 1;
                     break;
                 }
-                b'{' if self.at(q) == b'$' => {
+                b'{' if at(src, q) == b'$' => {
                     q -= 1;
                     break;
                 }
@@ -2126,7 +2156,8 @@ impl<'a> Lexer<'a> {
     }
 
     fn scan_nowdoc(&mut self) -> TokenKind {
-        let src = self.src.clone();
+        let src_in = self.src.clone();
+        let src: &[u8] = &src_in;
         let p = self.pos;
         if p >= src.len() {
             return self.end_token();
@@ -2143,7 +2174,7 @@ impl<'a> Lexer<'a> {
             let c = src[q];
             q += 1;
             if c == b'\r' || c == b'\n' {
-                if c == b'\r' && self.at(q) == b'\n' && q < src.len() {
+                if c == b'\r' && at(src, q) == b'\n' && q < src.len() {
                     q += 1;
                 }
                 indentation = 0;

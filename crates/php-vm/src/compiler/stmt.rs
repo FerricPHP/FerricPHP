@@ -529,14 +529,7 @@ impl Compiler<'_> {
     }
 
     pub(crate) fn ns_prefixed_pub(&self, name: &[u8]) -> Vec<u8> {
-        if self.namespace.is_empty() {
-            name.to_vec()
-        } else {
-            let mut v = self.namespace.clone();
-            v.push(b'\\');
-            v.extend_from_slice(name);
-            v
-        }
+        super::ns_join(&self.namespace, name)
     }
 
     /// `zend_compile_const_decl` (`Zend/zend_compile.c)`: `true`/`false`/`null`

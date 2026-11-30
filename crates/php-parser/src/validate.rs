@@ -17,7 +17,7 @@ use crate::ast::{
     TraitAdaptation, Type, TypeKind, VarName,
 };
 use crate::error::ParseError;
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 /// Runs the compile-time checks on a parsed program. Returns the first
 /// error in compilation order; compile warnings are appended to
@@ -72,6 +72,17 @@ enum FnKind {
     Function,
     Method,
     Closure,
+}
+
+/// Bytes shown as `String::from_utf8_lossy` shows them, converted only
+/// when formatted (names kept for error messages that are rarely raised).
+#[derive(Clone, Copy)]
+struct Lossy<'a>(&'a [u8]);
+
+impl std::fmt::Display for Lossy<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&String::from_utf8_lossy(self.0))
+    }
 }
 
 struct FnCtx {
@@ -255,7 +266,7 @@ impl Validator {
                 kind: FnKind::Main,
                 by_ref: false,
                 loops: Vec::new(),
-                statics: HashSet::new(),
+                statics: HashSet::default(),
                 method: None,
                 in_finally: 0,
             });
@@ -303,7 +314,7 @@ impl Validator {
             kind: FnKind::Main,
             by_ref: false,
             loops: Vec::new(),
-            statics: HashSet::new(),
+            statics: HashSet::default(),
             method: None,
             in_finally: 0,
         });
@@ -673,7 +684,7 @@ impl Validator {
                     kind: FnKind::Function,
                     by_ref: f.by_ref,
                     loops: Vec::new(),
-                    statics: HashSet::new(),
+                    statics: HashSet::default(),
                     method: None,
                     in_finally: 0,
                 });
@@ -800,7 +811,7 @@ impl Validator {
     /// method when compiling a method: (is constructor, is abstract or in
     /// an interface).
     fn params(&mut self, params: &[Param], ctor: Option<(bool, bool)>) -> VResult {
-        let mut seen: HashSet<&[u8]> = HashSet::new();
+        let mut seen: HashSet<&[u8]> = HashSet::default();
         let mut variadic = false;
         for p in params {
             let line = p.span.line;
@@ -919,7 +930,7 @@ impl Validator {
             kind: FnKind::Closure,
             by_ref,
             loops: Vec::new(),
-            statics: HashSet::new(),
+            statics: HashSet::default(),
             method: None,
             in_finally: 0,
         });
@@ -981,7 +992,7 @@ impl Validator {
             kind: FnKind::Main,
             by_ref: false,
             loops: Vec::new(),
-            statics: HashSet::new(),
+            statics: HashSet::default(),
             method: None,
             in_finally: 0,
         });
@@ -993,10 +1004,11 @@ impl Validator {
 
     #[allow(clippy::too_many_lines)]
     fn class_members(&mut self, c: &ClassDecl, class_name: &[u8]) -> VResult {
-        let cname = String::from_utf8_lossy(class_name).into_owned();
-        let mut methods: HashSet<Vec<u8>> = HashSet::new();
-        let mut props: HashSet<Vec<u8>> = HashSet::new();
-        let mut consts: HashSet<Vec<u8>> = HashSet::new();
+        // Formatted only into an error message.
+        let cname = Lossy(class_name);
+        let mut methods: HashSet<Vec<u8>> = HashSet::default();
+        let mut props: HashSet<&[u8]> = HashSet::default();
+        let mut consts: HashSet<&[u8]> = HashSet::default();
         let in_interface = c.kind == ClassKind::Interface;
         for m in &c.members {
             let line = m.span.line;
@@ -1012,7 +1024,7 @@ impl Validator {
                     }
                     for p in &g.props {
                         let pline = p.span.line;
-                        if !props.insert(p.name.name.clone()) {
+                        if !props.insert(&p.name.name) {
                             return err(
                                 format!(
                                     "Cannot redeclare {cname}::${}",
@@ -1031,7 +1043,7 @@ impl Validator {
                 }
                 ClassMemberKind::Const(g) => {
                     for k in &g.consts {
-                        if !consts.insert(k.name.name.clone()) {
+                        if !consts.insert(&k.name.name) {
                             return err(
                                 format!(
                                     "Cannot redefine class constant {cname}::{}",
@@ -1044,7 +1056,7 @@ impl Validator {
                     }
                 }
                 ClassMemberKind::Method(md) => {
-                    let name = String::from_utf8_lossy(&md.name.name).into_owned();
+                    let name = Lossy(&md.name.name);
                     let mut flags = md.modifiers;
                     if in_interface {
                         if flags.intersects(Modifiers::PROTECTED | Modifiers::PRIVATE) {
@@ -1128,7 +1140,7 @@ impl Validator {
                         kind: FnKind::Method,
                         by_ref: md.by_ref,
                         loops: Vec::new(),
-                        statics: HashSet::new(),
+                        statics: HashSet::default(),
                         method: Some(md.name.name.to_ascii_lowercase()),
                         in_finally: 0,
                     });
@@ -1137,7 +1149,7 @@ impl Validator {
                         if is_ctor {
                             for p in &md.params {
                                 if (!p.modifiers.is_empty() || p.hooks.is_some())
-                                    && !props.insert(p.name.name.clone())
+                                    && !props.insert(&p.name.name)
                                 {
                                     return err(
                                         format!(
@@ -1281,7 +1293,7 @@ impl Validator {
                 kind: FnKind::Method,
                 by_ref: h.by_ref,
                 loops: Vec::new(),
-                statics: HashSet::new(),
+                statics: HashSet::default(),
                 method: None,
                 in_finally: 0,
             });
@@ -1867,7 +1879,7 @@ impl Validator {
                 Ok(())
             }
             ExprKind::Closure(c) => {
-                let mut seen: HashSet<&[u8]> = HashSet::new();
+                let mut seen: HashSet<&[u8]> = HashSet::default();
                 for u in &c.uses {
                     if u.name.name == b"this" {
                         return err("Cannot use $this as lexical variable", u.span.line);

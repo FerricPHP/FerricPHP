@@ -41,6 +41,32 @@ use std::rc::Rc;
 /// start-up went to hashing them).
 pub type FxMap<K, V> = HashMap<K, V, rustc_hash::FxBuildHasher>;
 
+/// `ns\\name` (`name` alone in the global namespace), allocated once at its
+/// final size: a clone of the namespace grown by the push reallocated on
+/// every name the compiler resolved.
+pub(crate) fn ns_join(ns: &[u8], name: &[u8]) -> Vec<u8> {
+    if ns.is_empty() {
+        return name.to_vec();
+    }
+    let mut v = Vec::with_capacity(ns.len() + 1 + name.len());
+    v.extend_from_slice(ns);
+    v.push(b'\\');
+    v.extend_from_slice(name);
+    v
+}
+
+/// `f` of the ASCII lower-case form of `name` (a key of the `use` import
+/// maps), lowered on the stack when it is short.
+pub(crate) fn with_lower<R>(name: &[u8], f: impl FnOnce(&[u8]) -> R) -> R {
+    let mut buf = [0u8; 64];
+    if let Some(dst) = buf.get_mut(..name.len()) {
+        dst.copy_from_slice(name);
+        dst.make_ascii_lowercase();
+        return f(dst);
+    }
+    f(&name.to_ascii_lowercase())
+}
+
 /// A fatal error raised while compiling.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompileError {
@@ -555,7 +581,10 @@ pub(crate) struct Compiler<'f> {
     pub decls: Rc<DeclTable>,
     /// The table of the op arrays that declare nothing.
     empty_decls: Rc<DeclTable>,
-    pub fns: Vec<FnCtx>,
+    /// Boxed: a context is a few hundred bytes, and pushing, popping and
+    /// finishing one moved it whole each time (~1.5% of a compile).
+    #[allow(clippy::vec_box)] // moved by pointer, see above
+    pub fns: Vec<Box<FnCtx>>,
     pub classes: Vec<ClassCtx>,
     pub hoisted_functions: Vec<u32>,
     pub hoisted_classes: Vec<u32>,
@@ -883,7 +912,7 @@ impl<'f> Compiler<'f> {
                 ct_consts: Vec::new(),
             });
         }
-        let mut f = FnCtx::new(FnKind::Main);
+        let mut f = Box::new(FnCtx::new(FnKind::Main));
         f.line = program.statements.first().map_or(1, |s| s.span.line);
         f.decls = Some(c.decls.clone());
         c.fns.push(f);
@@ -1129,7 +1158,8 @@ impl Compiler<'_> {
     }
 
     /// Finalises a function context into an op array.
-    pub(crate) fn finish_fn(&mut self, mut f: FnCtx) -> CResult<OpArray> {
+    #[allow(clippy::too_many_lines)] // the steps of `pass_two`, in its order
+    pub(crate) fn finish_fn(&mut self, mut f: Box<FnCtx>) -> CResult<OpArray> {
         let is_main = f.kind == FnKind::Main;
         // Resolve gotos.
         for PendingGoto {
@@ -1334,14 +1364,7 @@ impl Compiler<'_> {
     // ------------------------------------------------------------------
 
     fn ns_prefixed(&self, name: &[u8]) -> Vec<u8> {
-        if self.namespace.is_empty() {
-            name.to_vec()
-        } else {
-            let mut v = self.namespace.clone();
-            v.push(b'\\');
-            v.extend_from_slice(name);
-            v
-        }
+        ns_join(&self.namespace, name)
     }
 
     /// `zend_resolve_class_name`.
@@ -1354,11 +1377,11 @@ impl Compiler<'_> {
                     Some(p) => (&name.name[..p], Some(&name.name[p..])),
                     None => (&name.name[..], None),
                 };
-                if let Some(imp) = self.class_uses.get(&first.to_ascii_lowercase()) {
-                    let mut v = imp.clone();
-                    if let Some(r) = rest {
-                        v.extend_from_slice(r);
-                    }
+                if let Some(imp) = with_lower(first, |k| self.class_uses.get(k)) {
+                    let rest = rest.unwrap_or_default();
+                    let mut v = Vec::with_capacity(imp.len() + rest.len());
+                    v.extend_from_slice(imp);
+                    v.extend_from_slice(rest);
                     return v;
                 }
                 self.ns_prefixed(&name.name)
@@ -1373,7 +1396,7 @@ impl Compiler<'_> {
             NameKind::Relative => (self.ns_prefixed(&name.name), None),
             NameKind::Qualified => (self.resolve_class_name(name), None),
             NameKind::Unqualified => {
-                if let Some(imp) = self.fn_uses.get(&name.name.to_ascii_lowercase()) {
+                if let Some(imp) = with_lower(&name.name, |k| self.fn_uses.get(k)) {
                     return (imp.clone(), None);
                 }
                 if self.namespace.is_empty() {
@@ -1610,7 +1633,7 @@ impl Compiler<'_> {
             };
             return Ok(ConstExpr::Value(v));
         }
-        let mut f = FnCtx::new(FnKind::ConstExpr);
+        let mut f = Box::new(FnCtx::new(FnKind::ConstExpr));
         f.line = e.span.line;
         self.fns.push(f);
         let r = self.compile_expr(e);

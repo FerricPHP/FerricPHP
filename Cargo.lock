@@ -1435,6 +1435,7 @@ dependencies = [
  "php-lexer",
  "php-mbstring",
  "php-memlimit",
+ "rustc-hash",
 ]
 
 [[package]]

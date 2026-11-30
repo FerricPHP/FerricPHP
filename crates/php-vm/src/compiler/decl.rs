@@ -444,7 +444,9 @@ impl Compiler<'_> {
             None
         };
         // Attributes first (`zend_compile_func_decl`).
+        // The owner names closures in the attributes' arguments only.
         let owner = match spec.kind {
+            _ if spec.attributes.is_empty() => None,
             FnKind::Function => Some(format!("{}()", spec.name)),
             FnKind::Method => self
                 .current_class()
@@ -489,7 +491,7 @@ impl Compiler<'_> {
             }
         }
         let _ = delayed;
-        let mut f = FnCtx::new(spec.kind);
+        let mut f = Box::new(FnCtx::new(spec.kind));
         f.line = spec.line_start;
         f.func_name = spec.name.clone();
         f.method_name = spec.method_name.clone();
