@@ -241,6 +241,13 @@ pub fn set_in_user_include(v: bool) -> bool {
     GLOBALS.with(|g| std::mem::replace(&mut g.borrow_mut().in_user_include, v))
 }
 
+/// Forgets the request body `php://input` read and cached, without the
+/// rest of [`reset_request`]: a worker-mode script handles its next request
+/// inside the same PHP request, whose stream wrappers and filters stay.
+pub fn forget_request_body() {
+    GLOBALS.with(|g| g.borrow_mut().request_body = None);
+}
+
 /// Resets per-request state (stat cache, request body, recursion guards,
 /// volatile wrapper/filter registrations).
 pub fn reset_request() {

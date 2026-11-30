@@ -16,8 +16,13 @@ usage: php-server [options]
   -d NAME=VALUE             an INI setting (repeatable)
       --front-controller F  script for paths that are no file (default index.php;
                             'none' answers 404 instead)
-      --php-threads N       PHP threads (default: available CPUs - 1; one until
-                            the engine runs a VM per thread)
+      --php-threads N       PHP threads (default: available CPUs - 1)
+      --worker FILE         worker mode: FILE (under the document root, or
+                            absolute) boots the application once per PHP
+                            thread and handles requests with
+                            php_server_handle_request()
+      --max-requests N      requests a worker handles before its VM is
+                            replaced (default 0: no limit)
       --network-threads N   network threads (default: available CPUs / 8, at least 1)
       --queue N             requests waiting for a PHP thread before 503 (default 64)
       --max-body BYTES      largest request body (default 64 MiB; 413 above it)
@@ -37,11 +42,12 @@ pub struct Config {
     /// The script, relative to the document root, for a path that is no
     /// file (`try_files $uri /index.php` in an nginx site); `None` for 404.
     pub front_controller: Option<String>,
-    /// The PHP threads asked for. The server starts one until the engine
-    /// runs a VM per thread (`SERVER_PLAN.md` step 1): two VMs at once would
-    /// share process-wide state (the working directory, the environment,
-    /// the request heap of `php-memlimit`).
+    /// The PHP threads, each with its own VM and allocator.
     pub php_threads: usize,
+    /// Worker mode's script, absolute (`--worker`).
+    pub worker: Option<PathBuf>,
+    /// Requests a worker handles before its VM is replaced (0: no limit).
+    pub max_requests: usize,
     /// The tokio runtime's worker threads.
     pub network_threads: usize,
     /// Requests that may wait for a PHP thread; one more is answered 503.
@@ -78,6 +84,8 @@ impl Default for Config {
             document_root: PathBuf::from("."),
             front_controller: Some("index.php".to_string()),
             php_threads: cpus().saturating_sub(1).max(1),
+            worker: None,
+            max_requests: 0,
             network_threads: (cpus() / 8).max(1),
             queue: 64,
             max_body: 64 << 20,
@@ -116,6 +124,13 @@ impl Config {
                     cfg.front_controller = (v != "none").then_some(v);
                 }
                 "--php-threads" => cfg.php_threads = count(&arg, &value(&arg)?)?,
+                "--worker" => cfg.worker = Some(PathBuf::from(value(&arg)?)),
+                "--max-requests" => {
+                    let v = value(&arg)?;
+                    cfg.max_requests = v
+                        .parse()
+                        .map_err(|_| format!("{arg} needs a number, got {v}"))?;
+                }
                 "--network-threads" => cfg.network_threads = count(&arg, &value(&arg)?)?,
                 "--queue" => cfg.queue = count(&arg, &value(&arg)?)?,
                 "--max-body" => cfg.max_body = count(&arg, &value(&arg)?)?,
@@ -137,7 +152,26 @@ impl Config {
                 cfg.document_root.to_string_lossy()
             ));
         }
+        if let Some(w) = cfg.worker.take() {
+            let w = std::fs::canonicalize(cfg.document_root.join(&w))
+                .map_err(|e| format!("worker script {}: {e}", w.to_string_lossy()))?;
+            cfg.worker = Some(w);
+        }
+        cfg.php_threads = cfg.php_threads.min(php_memlimit::MAX_THREADS);
         Ok(Parsed::Run(cfg))
+    }
+}
+
+impl Config {
+    /// `SCRIPT_NAME` of the worker script: its path under the document
+    /// root (or its absolute path when it lies outside).
+    pub fn worker_name(&self) -> Option<String> {
+        self.worker.as_ref().map(|script| {
+            script.strip_prefix(&self.document_root).map_or_else(
+                |_| script.to_string_lossy().into_owned(),
+                |rel| format!("/{}", rel.to_string_lossy()),
+            )
+        })
     }
 }
 
@@ -189,6 +223,8 @@ mod tests {
         assert_eq!(cfg.queue, 8);
         assert_eq!(cfg.front_controller, None);
         assert_eq!(cfg.static_cache, 1000);
+        assert_eq!(cfg.worker, None);
+        assert_eq!(cfg.max_requests, 0);
         assert_eq!(cfg.static_max, 16 << 20);
     }
 
@@ -199,6 +235,8 @@ mod tests {
         assert!(Config::from_args(&args(&["-l", "nowhere"])).is_err());
         assert!(Config::from_args(&args(&["-t"])).is_err());
         assert!(Config::from_args(&args(&["-t", "/no/such/dir/here"])).is_err());
+        assert!(Config::from_args(&args(&["--worker", "/no/such/worker.php"])).is_err());
+        assert!(Config::from_args(&args(&["--max-requests", "x"])).is_err());
         assert!(matches!(
             Config::from_args(&args(&["--help"])),
             Ok(Parsed::Help)

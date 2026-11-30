@@ -132,6 +132,33 @@ impl Vm {
         }
     }
 
+    /// Worker mode (an application server's script that keeps running and
+    /// handles one request after another, as FrankenPHP's
+    /// `frankenphp_worker_request_startup()`): what the next request handled
+    /// inside the running script starts afresh. The headers and response
+    /// code, the output layer and `error_get_last()`; the script's
+    /// functions, classes, objects, globals and INI values stay, as the
+    /// script is one long PHP request. The SAPI repopulates the
+    /// superglobals for the new request.
+    pub fn worker_request_reset(&mut self) {
+        self.headers_sent = false;
+        self.response_mimetype = None;
+        self.send_default_content_type = true;
+        crate::builtins::headers::reset();
+        self.output = php_support::output::OutputStack::new();
+        self.output_handler_threw = false;
+        self.last_error = None;
+        self.error_msg_html_ready = false;
+    }
+
+    /// `sapi_send_headers()`: sends the response headers unless they went
+    /// out with the first output (a SAPI ending a worker-mode request,
+    /// which has no request shutdown to do it). `false` when output is
+    /// refused (a HEAD request).
+    pub fn send_headers(&mut self) -> bool {
+        crate::builtins::headers::send_headers(self)
+    }
+
     /// Restores clean start-of-request state on a persistent VM instance:
     /// drops user functions, classes and constants, resets superglobals,
     /// statics, autoloaders, error handlers, output buffers, headers, INI,

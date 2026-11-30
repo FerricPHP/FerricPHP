@@ -8,7 +8,7 @@
 use crate::body::ChannelBody;
 use crate::cgi::{self, RequestFacts};
 use crate::config::Config;
-use crate::php::{Job, Pool, Refused};
+use crate::php::{Job, Pool, Refused, WorkerConfig};
 use crate::route::{self, Target};
 use crate::sendfile::{self, Registry};
 use crate::statics::{Served, StaticCache};
@@ -58,18 +58,19 @@ struct State {
 /// Starts the PHP threads, then serves on a runtime of
 /// `cfg.network_threads` threads until interrupted (Ctrl-C).
 pub fn run(cfg: Config, extensions: ExtensionFactory) -> i32 {
-    // SERVER_PLAN.md step 1 (a VM per thread) is not done: two VMs at once
-    // would share the working directory, the environment and the request
-    // heap. One PHP thread is correct, only not parallel.
-    let threads = 1;
-    if cfg.php_threads > threads {
-        eprintln!(
-            "php-server: {threads} PHP thread (asked for {}): the engine does not run a VM per thread yet",
-            cfg.php_threads
-        );
-    }
-    let Some(pool) = Pool::start(threads, cfg.queue, &cfg.document_root, &cfg.ini, extensions)
-    else {
+    let worker = cfg.worker.as_ref().map(|script| WorkerConfig {
+        script_name: cfg.worker_name().unwrap_or_default(),
+        script: script.clone(),
+        max_requests: cfg.max_requests,
+    });
+    let Some(pool) = Pool::start(
+        cfg.php_threads,
+        cfg.queue,
+        &cfg.document_root,
+        &cfg.ini,
+        extensions,
+        worker,
+    ) else {
         eprintln!("php-server: the PHP threads did not start");
         return 1;
     };
@@ -102,10 +103,14 @@ async fn accept_loop(state: Arc<State>) -> i32 {
         }
     };
     eprintln!(
-        "php-server: listening on http://{} (document root {}, {} PHP thread, {} network threads)",
+        "php-server: listening on http://{} (document root {}, {} PHP threads{}, {} network threads)",
         state.cfg.listen,
         state.cfg.document_root.to_string_lossy(),
         state.pool.threads(),
+        state.cfg.worker.as_ref().map_or_else(String::new, |w| format!(
+            ", worker {}",
+            w.to_string_lossy()
+        )),
         state.cfg.network_threads,
     );
     loop {
@@ -168,11 +173,20 @@ async fn handle(
     let Some(path) = route::percent_decode(req.uri().path()) else {
         return Ok(simple(StatusCode::BAD_REQUEST));
     };
-    let target = route::resolve(
+    let target = match route::resolve(
         &state.cfg.document_root,
         &path,
         state.cfg.front_controller.as_deref(),
-    );
+    ) {
+        // In worker mode the worker is the front controller: a path that
+        // is no file is the application's.
+        Target::NotFound if state.cfg.worker.is_some() => Target::Script {
+            filename: state.cfg.worker.clone().unwrap_or_default(),
+            name: state.cfg.worker_name().unwrap_or_default(),
+            path_info: None,
+        },
+        t => t,
+    };
     Ok(match target {
         Target::BadRequest => simple(StatusCode::BAD_REQUEST),
         Target::NotFound => simple(StatusCode::NOT_FOUND),

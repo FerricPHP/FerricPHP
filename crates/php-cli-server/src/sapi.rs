@@ -1342,6 +1342,111 @@ pub fn run_request(
     (outcome, machine)
 }
 
+/// `SG(request_info)` for `ctx`: `php_cli_server_client_populate_request_info()`,
+/// `php_handle_auth_data()` and `sapi_activate()` (`cookie_data`,
+/// `headers_only`).
+fn request_info(ctx: &RequestCtx, auth: &crate::vars::AuthData) -> php_sapi::RequestInfo {
+    let req = &ctx.request;
+    let method = req.method.as_str().as_bytes().to_vec();
+    php_sapi::RequestInfo {
+        headers_only: php_sapi::RequestInfo::is_head(Some(&method)),
+        request_method: Some(method),
+        query_string: req.query_string.clone(),
+        cookie_data: req.header(b"cookie").map(<[u8]>::to_vec),
+        content_length: crate::vars::content_length(ctx),
+        path_translated: req.path_translated.clone(),
+        request_uri: req.request_uri.clone(),
+        content_type: req.header(b"content-type").map(<[u8]>::to_vec),
+        auth_user: auth.0.clone(),
+        auth_password: auth.1.clone(),
+        auth_digest: auth.2.clone(),
+        proto_num: req.protocol_version,
+        ..php_sapi::RequestInfo::default()
+    }
+}
+
+/// `php_output_activate()` with the request's `output_buffering` and
+/// `implicit_flush`.
+fn output_startup(vm: &mut Vm) {
+    let ob = vm.ini.get_long("output_buffering");
+    let implicit_flush = vm.ini.get_bool("implicit_flush");
+    php_support::output::request_startup(vm, None, ob, implicit_flush);
+}
+
+/// The VM's output slot ([`PreparedVm::slot`]).
+pub type OutputSlot = Rc<RefCell<Option<Rc<RequestCtx>>>>;
+
+/// Worker mode, the request half of `frankenphp_handle_request()`: the
+/// running script's VM takes `ctx` as its request, without a request
+/// startup (the script, its classes, objects and globals stay). Its
+/// headers, response code and output layer start afresh
+/// ([`Vm::worker_request_reset`]), `$_SERVER`, `$_GET`, `$_POST`,
+/// `$_COOKIE`, `$_FILES` and `$_REQUEST` are the request's, and
+/// `php://input` reads its body. [`worker_request_end`] ends it.
+pub fn worker_request_begin(
+    vm: &mut Vm,
+    slot: &OutputSlot,
+    ctx: &Rc<RequestCtx>,
+    cfg: &ServerConfig,
+) {
+    CURRENT.with(|c| *c.borrow_mut() = Some(ctx.clone()));
+    *slot.borrow_mut() = Some(ctx.clone());
+    vm.worker_request_reset();
+    ctx.refresh_facts(vm);
+    // `php://input` caches the body it read: the previous request's.
+    php_streams::state::forget_request_body();
+    let auth = crate::vars::auth_data(ctx.request.header(b"authorization"));
+    vm.request_info = request_info(ctx, &auth);
+    output_startup(vm);
+    crate::vars::read_post_data(vm, ctx);
+    if vm.ini_bool("expose_php") && !ctx.headers_sent() {
+        let line = format!("X-Powered-By: PHP/{}", php_vm::PHP_VERSION);
+        let _ = ctx.header_op(HeaderOp::Replace(line.as_bytes(), 0));
+    }
+    let facts = crate::vars::ServerFacts {
+        document_root: &cfg.document_root,
+        host: cfg.host.as_bytes(),
+        port: cfg.port,
+        router: cfg.router.as_deref(),
+        client_addr: &ctx.client_addr,
+    };
+    crate::vars::populate(vm, ctx, &facts, &auth);
+    // The just-in-time ones are created when code naming them compiles,
+    // and the worker's code compiled before its first request: create
+    // them now, for this request (`zend_is_auto_global()`).
+    for name in [&b"_SERVER"[..], b"_REQUEST"] {
+        vm.is_auto_global(name);
+    }
+    install_input_hook(ctx);
+}
+
+/// Ends a [worker-mode request](worker_request_begin): its output buffers
+/// are flushed to it (`php_output_end_all()`), its headers sent if no
+/// output sent them, the uploads it did not move deleted, and the VM goes
+/// back to `boot`, the worker script's own context (its output and
+/// `php://input`).
+pub fn worker_request_end(
+    vm: &mut Vm,
+    slot: &OutputSlot,
+    ctx: &Rc<RequestCtx>,
+    boot: &Rc<RequestCtx>,
+) {
+    apply_fatal_status(vm, ctx);
+    php_support::output::end_all(vm);
+    php_support::output::deactivate(vm);
+    vm.send_headers();
+    call_header_callback(vm, ctx);
+    ctx.send_headers();
+    vm.flush_stdout();
+    cleanup_uploads(vm);
+    crate::vars::drop_armed();
+    CURRENT.with(|c| *c.borrow_mut() = Some(boot.clone()));
+    *slot.borrow_mut() = Some(boot.clone());
+    vm.worker_request_reset();
+    output_startup(vm);
+    install_input_hook(boot);
+}
+
 fn run_request_inner(
     vm: &mut Vm,
     ctx: &Rc<RequestCtx>,
@@ -1357,28 +1462,8 @@ fn run_request_inner(
     // requests on this thread.
     php_streams::state::reset_request();
     let auth = crate::vars::auth_data(ctx.request.header(b"authorization"));
-    // php_cli_server_client_populate_request_info(), php_handle_auth_data()
-    // and sapi_activate() (cookie_data, headers_only).
-    let req = &ctx.request;
-    let method = req.method.as_str().as_bytes().to_vec();
-    vm.request_info = php_sapi::RequestInfo {
-        headers_only: php_sapi::RequestInfo::is_head(Some(&method)),
-        request_method: Some(method),
-        query_string: req.query_string.clone(),
-        cookie_data: req.header(b"cookie").map(<[u8]>::to_vec),
-        content_length: crate::vars::content_length(ctx),
-        path_translated: req.path_translated.clone(),
-        request_uri: req.request_uri.clone(),
-        content_type: req.header(b"content-type").map(<[u8]>::to_vec),
-        auth_user: auth.0.clone(),
-        auth_password: auth.1.clone(),
-        auth_digest: auth.2.clone(),
-        proto_num: req.protocol_version,
-        ..php_sapi::RequestInfo::default()
-    };
-    let ob = vm.ini.get_long("output_buffering");
-    let implicit_flush = vm.ini.get_bool("implicit_flush");
-    php_support::output::request_startup(vm, None, ob, implicit_flush);
+    vm.request_info = request_info(ctx, &auth);
+    output_startup(vm);
     // zend_activate() and zend_set_timeout(): the collector's clock and
     // the execution timer start with every request.
     vm.activate();
@@ -1389,7 +1474,7 @@ fn run_request_inner(
     }
     let limit = u64::try_from(vm.ini.get_long("memory_limit")).unwrap_or(u64::MAX);
     if php_memlimit::request_start(php_memlimit::limit_from_ini(limit)).is_err() {
-        php_memlimit::GLOBAL.force_limit(Some(php_memlimit::DEFAULT_LIMIT));
+        php_memlimit::current().force_limit(Some(php_memlimit::DEFAULT_LIMIT));
     }
     let facts = crate::vars::ServerFacts {
         document_root: &cfg.document_root,

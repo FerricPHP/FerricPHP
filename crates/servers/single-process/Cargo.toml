@@ -9,6 +9,8 @@ description = "A single-process PHP application server: tokio and hyper on the n
 [dependencies]
 php-cli-server = { path = "../../php-cli-server" }
 php-vm = { path = "../../php-vm" }
+php-runtime = { path = "../../php-runtime" }
+php-memlimit = { path = "../../php-memlimit" }
 bytes = "1.9"
 http = "1"
 http-body = "1"

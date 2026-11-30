@@ -41,11 +41,17 @@ output buffer is the second, as every row above that echoes is slow.
 
 ## PHP execution in the server
 
-- **One PHP thread.** `--php-threads` above 1 is refused until the engine runs
-  a VM per thread (`SERVER_PLAN.md` step 1: process statics sorted into
-  thread-locals or locks, a per-thread memory heap in `php-memlimit`, the
-  working directory and environment per request). Until then PHP throughput
-  is one core's.
+- **Several PHP threads: what is still shared.** `--php-threads N` runs N
+  VMs at once, each with its own allocator, `memory_limit` and
+  `memory_get_usage()` (`php_memlimit::attach_thread`). Still process-wide,
+  so one request can affect another running at the same time: the working
+  directory (`chdir()`, relative paths), the environment (`putenv()`), the
+  locale (`setlocale()`), `umask()`, the default timezone and
+  `intl.default_locale`, the interrupt flag and the `max_execution_time`
+  timer, module startup per VM, libmagic's stderr capture. git001's ports
+  of these (`SERVER_PLAN.md` step 1) are on four local branches
+  (`t3/port-*`), not merged or built yet; then the plan's stress harness
+  (scripts on many threads match their single-thread runs).
 - **opcache tuned for the server:** `validate_timestamps=0` with the file
   watcher invalidating changed scripts, so no `stat` per included file;
   `opcache.preload` at startup. Compiled scripts are already kept across
@@ -55,8 +61,12 @@ output buffer is the second, as every row above that echoes is slow.
 - **Response cache** in the network threads for responses PHP marks
   cacheable (`Cache-Control: public`, `s-maxage`, `Vary`), served without
   queuing for PHP (plan step 4).
-- **Worker mode** (a script that stays loaded and handles requests in a
-  loop, as FrankenPHP's), which skips the framework's bootstrap per request.
+- **Worker mode** is in (`--worker FILE`, `--max-requests N`,
+  `php_server_handle_request(callable)`; `examples/worker.php`). Not done:
+  sessions are not closed between handler calls (no `RSHUTDOWN` runs), INI
+  values a handler changes stay for the next request, uploads beyond the
+  basics are untested, and it is not measured yet (against per-request mode
+  and FrankenPHP's worker mode).
 - **Per-request overhead:** `hello.php` costs 270 µs of CPU per request
   against 170 µs for nginx and `php-cgi` together, so about 100 µs more is
   spent around a request that does nothing. Not profiled yet: `run_request`,
