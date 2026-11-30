@@ -213,6 +213,43 @@ fn check(st: &SplObject) -> RtResult<()> {
     Ok(())
 }
 
+/// A parameter-less `IteratorIterator` method that only reads the
+/// iterator's state ([`dual_read`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DualRead {
+    /// `current()`.
+    Current,
+    /// `key()`.
+    Key,
+    /// `valid()`.
+    Valid,
+    /// `getInnerIterator()`.
+    Inner,
+}
+
+/// `IteratorIterator::current()`, `key()`, `valid()` and
+/// `getInnerIterator()` (inherited by `FilterIterator` & co.) of an
+/// initialized iterator, as [`call_named`] answers them, for the VM's
+/// direct dispatch of these steps of every `foreach` over a wrapped
+/// iterator. `None` when the iterator is not initialized (the general
+/// call reports it) or its state is in use.
+#[must_use]
+pub fn dual_read(st: &SplObject, what: DualRead) -> Option<Value> {
+    st.dual(|d| {
+        if matches!(d.kind, DualKind::Unknown) {
+            return None;
+        }
+        Some(match what {
+            DualRead::Current => d.data.clone().map_or(Value::Null, |v| v.deref()),
+            DualRead::Key => d.key.clone().map_or(Value::Null, |v| v.deref()),
+            DualRead::Valid => Value::Bool(d.data.is_some()),
+            DualRead::Inner => d.inner.clone().map_or(Value::Null, Value::Object),
+        })
+    })
+    .ok()
+    .flatten()
+}
+
 fn inner_it(st: &SplObject) -> RtResult<Option<ItRef>> {
     st.dual(|d| d.inner_it.clone())
 }
