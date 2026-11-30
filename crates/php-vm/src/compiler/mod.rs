@@ -41,6 +41,10 @@ use std::rc::Rc;
 /// start-up went to hashing them).
 pub type FxMap<K, V> = HashMap<K, V, rustc_hash::FxBuildHasher>;
 
+/// How many compiled variables [`FnCtx::find_cv`] scans before a map is
+/// made of them.
+const CV_SCAN: usize = 16;
+
 /// The string literals of an op array being compiled, by text, for
 /// `zend_add_literal`'s reuse of an equal string. A function has a few
 /// (Laravel and Symfony average six): the first ones are found by
@@ -492,7 +496,9 @@ pub(crate) struct FnCtx {
     /// [`Compiler::fetch_place`], which splits a read across lines.
     pub place_lines: Option<(Place, Vec<u32>)>,
     pub cv_names: Vec<ZStr>,
-    cv_map: FxMap<Vec<u8>, u32>,
+    /// The variables by name, once there are more than [`CV_SCAN`]
+    /// (fewer are found by scanning `cv_names`).
+    cv_map: Option<FxMap<Vec<u8>, u32>>,
     pub num_tmps: u32,
     pub num_iters: u32,
     pub num_finally: u32,
@@ -560,6 +566,20 @@ impl FnCtx {
         &mut self.fast_calls
     }
 
+    /// The variable named `name` (`lookup_cv`): a function has a few
+    /// (five on average in Laravel and Symfony), compared in order as
+    /// php-src compares them, past [`CV_SCAN`] found in a map.
+    fn find_cv(&self, name: &[u8]) -> Option<u32> {
+        match &self.cv_map {
+            Some(m) => m.get(name).copied(),
+            None => self
+                .cv_names
+                .iter()
+                .position(|n| n.as_bytes() == name)
+                .and_then(|i| u32::try_from(i).ok()),
+        }
+    }
+
     pub(crate) fn new(kind: FnKind) -> Self {
         FnCtx {
             kind,
@@ -570,7 +590,7 @@ impl FnCtx {
             places: Vec::new(),
             place_lines: None,
             cv_names: Vec::new(),
-            cv_map: FxMap::default(),
+            cv_map: None,
             num_tmps: 0,
             num_iters: 0,
             num_finally: 0,
@@ -1089,12 +1109,26 @@ impl Compiler<'_> {
 
     pub(crate) fn cv(&mut self, name: &[u8]) -> u32 {
         let f = self.f();
-        if let Some(&i) = f.cv_map.get(name) {
+        if let Some(i) = f.find_cv(name) {
             return i;
         }
         let i = u32::try_from(f.cv_names.len()).unwrap_or(u32::MAX);
         f.cv_names.push(ZStr::from(name));
-        f.cv_map.insert(name.to_vec(), i);
+        match &mut f.cv_map {
+            Some(m) => {
+                m.insert(name.to_vec(), i);
+            }
+            None if f.cv_names.len() > CV_SCAN => {
+                let m = f
+                    .cv_names
+                    .iter()
+                    .zip(0u32..)
+                    .map(|(n, j)| (n.as_bytes().to_vec(), j))
+                    .collect();
+                f.cv_map = Some(m);
+            }
+            None => {}
+        }
         i
     }
 
@@ -1162,7 +1196,7 @@ impl Compiler<'_> {
 
     #[allow(dead_code)]
     pub(crate) fn has_cv(&self, name: &[u8]) -> bool {
-        self.fref().cv_map.contains_key(name)
+        self.fref().find_cv(name).is_some()
     }
 
     pub(crate) fn place(&mut self, p: Place) -> PlaceId {
