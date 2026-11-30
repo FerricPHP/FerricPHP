@@ -4145,8 +4145,16 @@ impl Vm {
             return Ok(None);
         };
         // `do_implement_interface`'s hooks, as linking runs them: with the
-        // class unlinked (not found by name, not autoloaded).
-        if !cls.is_interface() {
+        // class unlinked (not found by name, not autoloaded). Without a
+        // hook there is nothing to run, and the guard's clones of the
+        // declaration would write its count (copying its page into a
+        // php-fpm worker that inherited the kept link).
+        let hooked = cls.interfaces.iter().any(|i| {
+            i.hooks
+                .as_ref()
+                .is_some_and(|h| h.interface_gets_implemented.is_some())
+        });
+        if hooked && !cls.is_interface() {
             let _guard = LinkingGuard::enter(decl);
             for iface in cls.interfaces.clone() {
                 if let Some(f) = iface

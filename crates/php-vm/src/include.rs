@@ -825,14 +825,19 @@ impl Vm {
         while progress {
             progress = false;
             for &i in &unit.hoisted_classes {
-                let d = unit.decls.classes.borrow()[i as usize].clone();
+                // Borrowed, not cloned: a clone writes the declaration's
+                // count, which copies its page into a php-fpm worker that
+                // inherited the compiled file. Only the compiler of this
+                // file adds to its table, and it is done.
+                let decls = unit.decls.classes.borrow();
+                let d = &decls[i as usize];
                 if class_declared(&self.classes, d.name.as_bytes()) {
                     continue;
                 }
-                if self.can_early_bind(&d) {
+                if self.can_early_bind(d) {
                     // Early binding; errors surface when the declaration runs.
                     let saved = self.frames.len();
-                    let r = self.declare_class(&d, false);
+                    let r = self.declare_class(d, false);
                     self.frames
                         .truncate(saved.max(self.frames.len().min(saved)));
                     if let Err(e) = r {
