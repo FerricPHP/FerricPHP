@@ -85,6 +85,36 @@ impl std::fmt::Display for Lossy<'_> {
     }
 }
 
+/// A name hashed and compared ASCII-case-insensitively (method names).
+#[derive(Clone, Copy)]
+struct Caseless<'a>(&'a [u8]);
+
+impl PartialEq for Caseless<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(other.0)
+    }
+}
+
+impl Eq for Caseless<'_> {}
+
+impl std::hash::Hash for Caseless<'_> {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        // The length and the lower-cased first and last eight bytes: names
+        // that agree on those are told apart by `eq`.
+        let word = |bytes: &[u8]| {
+            let mut w = [0u8; 8];
+            for (d, b) in w.iter_mut().zip(bytes) {
+                *d = b.to_ascii_lowercase();
+            }
+            u64::from_le_bytes(w)
+        };
+        let n = self.0.len();
+        h.write_usize(n);
+        h.write_u64(word(&self.0[..n.min(8)]));
+        h.write_u64(word(&self.0[n.saturating_sub(8)..]));
+    }
+}
+
 struct FnCtx {
     kind: FnKind,
     /// Returns by reference.
@@ -811,7 +841,8 @@ impl Validator {
     /// method when compiling a method: (is constructor, is abstract or in
     /// an interface).
     fn params(&mut self, params: &[Param], ctor: Option<(bool, bool)>) -> VResult {
-        let mut seen: HashSet<&[u8]> = HashSet::default();
+        // Few names: a scan beats hashing them into a new set.
+        let mut seen: Vec<&[u8]> = Vec::new();
         let mut variadic = false;
         for p in params {
             let line = p.span.line;
@@ -824,7 +855,7 @@ impl Validator {
                     line,
                 );
             }
-            if !seen.insert(&p.name.name) {
+            if seen.contains(&p.name.name.as_slice()) {
                 return err(
                     format!(
                         "Redefinition of parameter ${}",
@@ -833,6 +864,7 @@ impl Validator {
                     line,
                 );
             }
+            seen.push(&p.name.name);
             if p.name.name == b"this" {
                 return err("Cannot use $this as parameter", line);
             }
@@ -1006,9 +1038,15 @@ impl Validator {
     fn class_members(&mut self, c: &ClassDecl, class_name: &[u8]) -> VResult {
         // Formatted only into an error message.
         let cname = Lossy(class_name);
-        let mut methods: HashSet<Vec<u8>> = HashSet::default();
-        let mut props: HashSet<&[u8]> = HashSet::default();
-        let mut consts: HashSet<&[u8]> = HashSet::default();
+        // Sized for the members up front (growing them rehashed), the
+        // method names compared without lower-cased copies.
+        let n = c.members.len();
+        let mut methods: HashSet<Caseless<'_>> =
+            HashSet::with_capacity_and_hasher(n, rustc_hash::FxBuildHasher);
+        let mut props: HashSet<&[u8]> =
+            HashSet::with_capacity_and_hasher(n, rustc_hash::FxBuildHasher);
+        let mut consts: HashSet<&[u8]> =
+            HashSet::with_capacity_and_hasher(n, rustc_hash::FxBuildHasher);
         let in_interface = c.kind == ClassKind::Interface;
         for m in &c.members {
             let line = m.span.line;
@@ -1131,7 +1169,7 @@ impl Validator {
                             md.span.line,
                         );
                     }
-                    if !methods.insert(md.name.name.to_ascii_lowercase()) {
+                    if !methods.insert(Caseless(&md.name.name)) {
                         return err(format!("Cannot redeclare {cname}::{name}()"), md.span.line);
                     }
                     let is_ctor = md.name.eq_ignore_case("__construct");
@@ -1879,7 +1917,8 @@ impl Validator {
                 Ok(())
             }
             ExprKind::Closure(c) => {
-                let mut seen: HashSet<&[u8]> = HashSet::default();
+                // Few names: a scan beats hashing them into a new set.
+                let mut seen: Vec<&[u8]> = Vec::new();
                 for u in &c.uses {
                     if u.name.name == b"this" {
                         return err("Cannot use $this as lexical variable", u.span.line);
@@ -1887,7 +1926,7 @@ impl Validator {
                     if AUTO_GLOBALS.contains(&u.name.name.as_slice()) {
                         return err("Cannot use auto-global as lexical variable", u.span.line);
                     }
-                    if !seen.insert(&u.name.name) {
+                    if seen.contains(&u.name.name.as_slice()) {
                         return err(
                             format!(
                                 "Cannot use variable ${} twice",
@@ -1896,6 +1935,7 @@ impl Validator {
                             u.span.line,
                         );
                     }
+                    seen.push(&u.name.name);
                 }
                 for u in &c.uses {
                     if c.params.iter().any(|p| p.name.name == u.name.name) {
