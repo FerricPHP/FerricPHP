@@ -216,6 +216,9 @@ impl Vm {
         };
         let o = self.new_closure_object(data);
         if cacheable && cached.is_none() {
+            // Static variables set without a run: cleared with the code's
+            // caches only when marked (`Code::was_used`).
+            f.code.mark_used();
             let mut st = f.statics.borrow_mut();
             if st.is_empty() {
                 st.push(Some(PhpRef::new(Value::Object(o.clone()))));
@@ -539,6 +542,7 @@ impl Vm {
         }
         if self.frame().statics().is_none() {
             if let Some(uf) = self.frame().ufunc().cloned() {
+                uf.code.mark_used();
                 return put(&mut uf.statics.borrow_mut(), idx as usize, v);
             }
         }

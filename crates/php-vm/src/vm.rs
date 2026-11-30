@@ -2403,8 +2403,11 @@ pub fn code_is_borrowed(code: *const Code) -> bool {
 
 impl CodeHandle {
     #[inline(always)]
-    #[allow(clippy::inline_always)] // a move
+    #[allow(clippy::inline_always)] // a move and a flag test
     fn new(code: Rc<Code>) -> Self {
+        // Every frame takes its code here: what runs is marked, so that
+        // clearing the caches skips the rest (`Code::clear_runtime_caches`).
+        code.mark_used();
         CodeHandle(ManuallyDrop::new(code))
     }
 }

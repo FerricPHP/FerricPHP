@@ -16,7 +16,7 @@
 
 use crate::types::TypeDecl;
 use php_runtime::{BinaryOp, Value, ZStr};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// An index into [`OpArray::ops`].
@@ -1608,6 +1608,14 @@ pub struct Code {
     /// This thread's state for the instructions the op array's tape holds:
     /// call plans, `new` sites, the trace JIT's tables.
     pub(crate) tape: crate::exec::tape::Tape,
+    /// Whether a frame ran this code (or its function's static variables
+    /// were set) since its caches were last cleared. Clearing reads it and
+    /// leaves code that did not run untouched: a `RefCell` borrow, even to
+    /// see that a cache is empty, writes the cell's borrow counter, and in a
+    /// php-fpm worker every such write copies a page it shares with the
+    /// master (the warmed opcache). Set only when clear, so a frame of code
+    /// already marked writes nothing.
+    used: Cell<bool>,
 }
 
 impl Code {
@@ -1628,13 +1636,36 @@ impl Code {
             prop_cache: RefCell::default(),
             method_cache: RefCell::default(),
             tape: crate::exec::tape::Tape::default(),
+            used: Cell::new(false),
         })
     }
 
+    /// Marks the code as run (see `used`): a frame takes it, or its
+    /// function's static variables change.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a load and a rarely taken store
+    pub(crate) fn mark_used(&self) {
+        if !self.used.get() {
+            self.used.set(true);
+        }
+    }
+
+    /// Whether the code ran since its caches were last cleared: when not,
+    /// its caches and its function's static variables are empty.
+    #[inline]
+    pub(crate) fn was_used(&self) -> bool {
+        self.used.get()
+    }
+
     /// Clears the run-time caches, this thread's and those the compiled
-    /// code still holds, so the code carries no request state.
+    /// code still holds, so the code carries no request state. Code that
+    /// did not run since the last clear is left alone (only read).
     pub fn clear_runtime_caches(&self) {
         self.data.clear_runtime_caches();
+        if !self.used.get() {
+            return;
+        }
+        self.used.set(false);
         clear_if_used(&self.fcall_cache);
         clear_if_used(&self.class_cache);
         self.rt_cache.clear();
