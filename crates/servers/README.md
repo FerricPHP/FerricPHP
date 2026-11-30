@@ -18,3 +18,9 @@ Ground rules:
   reference points.
 - Correctness first: every page answers byte for byte as C's php-fpm behind
   nginx does.
+
+`bench/compare.py` is the quick ruler: a small site (a static page, a
+minimal script, a page that does some work) served by `php-server` and by
+nginx with C's `php-cgi8.5`, pinned to the same CPUs, checked for identical
+bodies, then measured with `ab`. `--server` points it at another design's
+binary.
