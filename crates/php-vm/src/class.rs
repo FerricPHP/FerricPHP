@@ -593,6 +593,12 @@ pub struct Class {
     /// was otherwise worked out again, the parents' included, for each
     /// `ReflectionClass::getMethods()`.
     pub reflection_methods: std::cell::OnceCell<Rc<[Rc<Method>]>>,
+    /// Whether an abstract method or abstract property hook makes the
+    /// class abstract (`ZEND_ACC_IMPLICIT_ABSTRACT_CLASS`), worked out on
+    /// first use: php-src keeps it as a flag set while linking, and
+    /// `ReflectionClass::isAbstract()` scanned every method of the class
+    /// (its parents' included) on each call.
+    pub implicit_abstract: std::cell::OnceCell<bool>,
     /// Magic methods.
     pub magic: Magic,
     /// Default slot values, resolved on first instantiation.

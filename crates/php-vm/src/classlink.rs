@@ -3801,6 +3801,7 @@ fn build_class(
         methods,
         method_order,
         reflection_methods: std::cell::OnceCell::new(),
+        implicit_abstract: std::cell::OnceCell::new(),
         magic,
         defaults: RefCell::new(None),
         backing: decl.backing,

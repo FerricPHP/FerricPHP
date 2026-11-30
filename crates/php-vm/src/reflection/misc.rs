@@ -1474,6 +1474,7 @@ pub(crate) fn register_hook_type(vm: &mut Vm) {
             methods,
             method_order: order,
             reflection_methods: std::cell::OnceCell::new(),
+            implicit_abstract: std::cell::OnceCell::new(),
             magic,
             defaults: RefCell::new(None),
             backing: Some(mask::STRING),
