@@ -59,6 +59,7 @@ members = [
     "crates/php-memlimit",
     "crates/php-ext-tokenizer",
     "crates/php-cli-server",
+    "crates/servers/single-process",
     "crates/php-curl",
     "crates/php-ext-curl",
     "crates/php-ftp",

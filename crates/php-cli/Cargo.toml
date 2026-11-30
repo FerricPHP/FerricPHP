@@ -29,7 +29,12 @@ zts = [
     "php-cli-server/zts",
 ]
 
+[[bin]]
+name = "php-server"
+path = "src/server/main.rs"
+
 [dependencies]
+php-server-single = { path = "../servers/single-process" }
 php-vm = { path = "../php-vm" }
 php-parser = { path = "../php-parser" }
 php-memlimit = { path = "../php-memlimit" }

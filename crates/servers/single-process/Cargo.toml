@@ -1,0 +1,21 @@
+[package]
+name = "php-server-single"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "A single-process PHP application server: tokio and hyper on the network threads, PHP threads with one VM each (SERVER_PLAN.md)"
+
+[dependencies]
+php-cli-server = { path = "../../php-cli-server" }
+php-vm = { path = "../../php-vm" }
+bytes = "1"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "signal", "fs", "macros"] }
+
+[lints]
+workspace = true

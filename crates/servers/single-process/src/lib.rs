@@ -1,0 +1,61 @@
+// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+//! A single-process PHP application server ([`SERVER_PLAN.md`]): the
+//! network side runs on tokio and hyper, PHP runs on threads of its own
+//! with one VM each, and nothing sits between them but a bounded queue.
+//!
+//! ```text
+//!  network threads (tokio)                      PHP threads (std)
+//!  accept → HTTP/1.1, HTTP/2 (hyper)
+//!   ├─ static file: served here (statics)
+//!   └─ PHP request → bounded queue ─────────────→ take a request, run it,
+//!        503 when full                               stream the output back,
+//!      ← response headers, body chunks ←──────────  request_reset, next
+//! ```
+//!
+//! A PHP thread runs a request as our php-fpm runs one behind nginx: the
+//! CGI SAPI's request path of `php-cli-server` with the variables nginx's
+//! `fastcgi_params` give ([`cgi`]), its output a CGI response the network
+//! side turns into the HTTP response ([`cgi::parse_head`]).
+//!
+//! What this first cut has and has not, against the plan's steps:
+//! - Step 2 (skeleton): listeners, routing with a front controller,
+//!   `PATH_INFO`, request bodies, streamed responses, keep-alive (hyper),
+//!   503 with `Retry-After`. Not yet: TLS, unix sockets, uploads beyond the
+//!   body limit, `request_terminate_timeout`, config reload, php.ini.
+//! - Step 3 (static files): an in-memory cache validated by size and
+//!   modification time, `ETag` and 304. Not yet: precompressed variants,
+//!   `Range`, the file watcher.
+//! - Step 1 (a VM per thread) is engine work and not done, so the server
+//!   runs one PHP thread whatever the configuration asks for
+//!   ([`config::Config::php_threads`]).
+//!
+//! [`SERVER_PLAN.md`]: https://github.com/davidbuzz/buzzs-rust-php-project/blob/master/crates/servers/single-process/SERVER_PLAN.md
+
+pub mod body;
+pub mod cgi;
+pub mod config;
+pub mod http;
+pub mod php;
+pub mod route;
+pub mod statics;
+
+pub use php_cli_server::ExtensionFactory;
+
+/// The server's entry point: parses `args` (without the program name),
+/// starts the PHP threads (module startup first, as php-fpm does before it
+/// serves), then serves until interrupted. Returns the exit status.
+pub fn main(args: &[std::ffi::OsString], extensions: ExtensionFactory) -> i32 {
+    let cfg = match config::Config::from_args(args) {
+        Ok(config::Parsed::Run(cfg)) => cfg,
+        Ok(config::Parsed::Help) => {
+            print!("{}", config::USAGE);
+            return 0;
+        }
+        Err(e) => {
+            eprintln!("php-server: {e}\n\n{}", config::USAGE);
+            return 64;
+        }
+    };
+    http::run(cfg, extensions)
+}
