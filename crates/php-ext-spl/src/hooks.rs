@@ -45,7 +45,6 @@ pub fn class_hooks() -> ClassHooks {
 /// SPL class, it made the VM look each method up anew on every call of
 /// any SPL object (`ArrayIterator::current()` too), as a class with a
 /// `get_method` handler cannot use the call site's method cache.
-#[must_use]
 pub fn add_method_check(hooks: &mut ClassHooks) {
     hooks.get_method = Some(get_method);
 }
