@@ -139,6 +139,32 @@ pub(crate) struct Parser<'a> {
     /// Start offset of a keyword that began a call argument (see
     /// `parse_argument`).
     pub colon_hint: Option<usize>,
+    /// Scratch lists ([`scratch`], [`exact`]) for argument lists, statement
+    /// lists and array items.
+    pub(crate) scratch_args: Vec<Vec<crate::ast::Arg>>,
+    pub(crate) scratch_stmts: Vec<Vec<crate::ast::Stmt>>,
+    pub(crate) scratch_items: Vec<Vec<Option<crate::ast::ArrayItem>>>,
+}
+
+/// A scratch list from `pool` for a list being parsed, to be finished by
+/// [`exact`].
+pub(crate) fn scratch<T>(pool: &mut Vec<Vec<T>>) -> Vec<T> {
+    pool.pop().unwrap_or_default()
+}
+
+/// The list in `buf` moved into one allocation of exactly its length,
+/// `buf` back to `pool` (unless it grew large). The AST of a large file is
+/// held whole while it compiles, so its lists keep no spare room; parsed
+/// into a `Vec` and shrunk, each list was allocated twice (a `Vec`'s first
+/// allocation holds four elements, `shrink_to_fit` reallocated it).
+pub(crate) fn exact<T>(pool: &mut Vec<Vec<T>>, mut buf: Vec<T>) -> Vec<T> {
+    // Collected, not taken: the new list is allocated at its length.
+    #[allow(clippy::drain_collect)]
+    let out: Vec<T> = buf.drain(..).collect();
+    if buf.capacity() <= 64 {
+        pool.push(buf);
+    }
+    out
 }
 
 /// Bison's `YYMAXDEPTH`, approximated as a recursion limit.
@@ -178,6 +204,9 @@ impl<'a> Parser<'a> {
             stack_limit: None,
             stack_exhausted: false,
             colon_hint: None,
+            scratch_args: Vec::new(),
+            scratch_stmts: Vec::new(),
+            scratch_items: Vec::new(),
             multibyte: opts.multibyte,
             encoding_precision: encoding.precision,
         }

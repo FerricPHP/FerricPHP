@@ -1462,7 +1462,7 @@ impl Parser<'_> {
     /// `argument_list`: `(` args `)`.
     pub(crate) fn parse_argument_list(&mut self) -> PResult<ArgList> {
         let start = self.expect1(T::LParen)?.span;
-        let mut args = Vec::new();
+        let mut args = super::scratch(&mut self.scratch_args);
         if self.peek() != T::RParen {
             if !(starts_expr(self.peek())
                 || matches!(self.peek(), T::Ellipsis | T::Question)
@@ -1476,7 +1476,7 @@ impl Parser<'_> {
             return Err(self.unexpected(&[T::RParen]));
         }
         self.advance();
-        args.shrink_to_fit();
+        let args = super::exact(&mut self.scratch_args, args);
         Ok(ArgList {
             args,
             span: self.span_from(start),
@@ -1604,7 +1604,7 @@ impl Parser<'_> {
 
     /// `array_pair_list` up to (not including) `close`.
     pub(crate) fn parse_array_pair_list(&mut self, close: T) -> PResult<Vec<Option<ArrayItem>>> {
-        let mut items = Vec::new();
+        let mut items = super::scratch(&mut self.scratch_items);
         loop {
             let k = self.peek();
             if k == T::Comma {
@@ -1642,8 +1642,7 @@ impl Parser<'_> {
         // the final comma, which this loop never pushes: `[1, 2, ,]` keeps
         // its explicit hole and `[,]` its empty element (zend_language_parser.y
         // `array_pair_list`; "Cannot use empty array elements in arrays").
-        items.shrink_to_fit();
-        Ok(items)
+        Ok(super::exact(&mut self.scratch_items, items))
     }
 
     fn parse_array_pair(&mut self) -> PResult<ArrayItem> {

@@ -114,15 +114,13 @@ impl Parser<'_> {
         terminators: &[T],
         on_bad: &[T],
     ) -> PResult<Vec<Stmt>> {
-        let mut stmts = Vec::new();
+        let mut stmts = super::scratch(&mut self.scratch_stmts);
         loop {
             let k = self.peek();
             if terminators.contains(&k) {
-                // Most lists are short: `Vec`'s first allocation holds four
-                // statements, and the AST of a large file is held whole
-                // while it compiles.
-                stmts.shrink_to_fit();
-                return Ok(stmts);
+                // Most lists are short, and the AST of a large file is held
+                // whole while it compiles: allocated at its length.
+                return Ok(super::exact(&mut self.scratch_stmts, stmts));
             }
             if !starts_inner_statement(k) {
                 return Err(self.unexpected(on_bad));

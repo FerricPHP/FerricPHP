@@ -498,6 +498,16 @@ impl Compiler<'_> {
         f.is_generator = spec.is_generator;
         f.returns_ref = spec.by_ref;
         f.is_static = spec.is_static;
+        // Sized from the body's source length (Laravel and Symfony average
+        // ~12 bytes of source per op, ~33 per literal): grown from empty,
+        // each vector was reallocated three or four times per function.
+        if let BodyKind::Stmts([first, .., last] | [first @ last]) = body {
+            let bytes = last.span.end.saturating_sub(first.span.start);
+            let ops = (bytes / 12).clamp(4, 8192);
+            f.ops.reserve_exact(ops);
+            f.lines.reserve_exact(ops);
+            f.literals.reserve_exact((bytes / 40).clamp(2, 4096));
+        }
         self.fns.push(f);
         let r = self.compile_body_inner(spec, body);
         let f = self.fns.pop().expect("fn ctx");
