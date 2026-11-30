@@ -247,7 +247,7 @@ impl Compiler<'_> {
                 required,
                 fd.params.iter().map(|p| (p.by_ref, p.variadic)),
             )
-            .with_names(fd.params.iter().map(|p| ZStr::from(p.name.name.as_slice())));
+            .with_names(fd.params.iter().map(|p| ZStr::from(p.name.name.as_ref())));
             self.known_functions.insert(known_key, info);
         } else {
             self.f().line = fd.span.line;
@@ -288,7 +288,7 @@ impl Compiler<'_> {
     pub(crate) fn compile_closure(&mut self, c: &ast::Closure) -> CResult<Operand> {
         let mut uses = Vec::new();
         for u in &c.uses {
-            if u.name.name == b"this" {
+            if *u.name.name == *b"this" {
                 return self.err("Cannot use $this as lexical variable", u.span.line);
             }
             if is_superglobal_or_globals(&u.name.name) {
@@ -297,9 +297,10 @@ impl Compiler<'_> {
                     u.span.line,
                 );
             }
-            if uses.iter().any(|(n, _, _, _): &(ZStr, bool, u32, bool)| {
-                n.as_bytes() == u.name.name.as_slice()
-            }) {
+            if uses
+                .iter()
+                .any(|(n, _, _, _): &(ZStr, bool, u32, bool)| n.as_bytes() == u.name.name.as_ref())
+            {
                 return self.err(
                     format!("Cannot use variable ${} twice", u.name.as_str_lossy()),
                     u.span.line,
@@ -315,7 +316,7 @@ impl Compiler<'_> {
                 );
             }
             let pcv = self.cv(&u.name.name);
-            uses.push((ZStr::from(u.name.name.as_slice()), u.by_ref, pcv, false));
+            uses.push((ZStr::from(u.name.name.as_ref()), u.by_ref, pcv, false));
         }
         let name = self.closure_name(c.span.line);
         let spec = BodySpec {
@@ -583,19 +584,19 @@ impl Compiler<'_> {
             }
         }
         for (i, p) in spec.params.iter().enumerate() {
-            if p.name.name == b"this" {
+            if *p.name.name == *b"this" {
                 return self.err("Cannot use $this as parameter", p.span.line);
             }
             if params
                 .iter()
-                .any(|q: &ParamInfo| q.name.as_bytes() == p.name.name.as_slice())
+                .any(|q: &ParamInfo| q.name.as_bytes() == p.name.name.as_ref())
             {
                 return self.err(
                     format!("Redefinition of parameter ${}", p.name.as_str_lossy()),
                     p.span.line,
                 );
             }
-            if is_superglobal_or_globals(&p.name.name) && p.name.name != b"GLOBALS" {
+            if is_superglobal_or_globals(&p.name.name) && *p.name.name != *b"GLOBALS" {
                 return self.err(
                     format!(
                         "Cannot re-assign auto-global variable ${}",
@@ -740,7 +741,7 @@ impl Compiler<'_> {
                 None => None,
             };
             params.push(ParamInfo {
-                name: ZStr::from(p.name.name.as_slice()),
+                name: ZStr::from(p.name.name.as_ref()),
                 by_ref: p.by_ref,
                 variadic: p.variadic,
                 ty,
@@ -842,7 +843,7 @@ impl Compiler<'_> {
             for (i, p) in spec.params.iter().enumerate() {
                 if !p.modifiers.is_empty() || p.hooks.is_some() {
                     self.f().line = p.span.line;
-                    let name = self.lit(Value::Str(ZStr::from(p.name.name.as_slice())));
+                    let name = self.lit(Value::Str(ZStr::from(p.name.name.as_ref())));
                     let cv = u32::try_from(i).unwrap_or(0);
                     let place = self.place(Place {
                         base: PlaceBase::This,
@@ -1436,7 +1437,7 @@ impl Compiler<'_> {
                 ClassKind::Enum => "an enum name",
                 ClassKind::Class => "a class name",
             };
-            if n.as_slice() == b"_" {
+            if n.as_ref() == b"_" {
                 self.warnings.push((
                     8192,
                     format!("Using \"_\" as {ty} is deprecated since 8.4"),
@@ -1718,7 +1719,7 @@ impl Compiler<'_> {
                     // `zend_compile_prop_decl` compiles the default and the
                     // attributes with `active_property_info_name` set
                     // (`__PROPERTY__`).
-                    let first = pg.props.first().map(|p| p.name.name.clone());
+                    let first = pg.props.first().map(|p| p.name.name.to_vec());
                     let saved_prop = std::mem::replace(&mut self.hook_prop, first);
                     let attrs = self.attributes(&pg.attributes);
                     self.hook_prop = saved_prop;
@@ -1734,7 +1735,7 @@ impl Compiler<'_> {
                         self.f().line = p.span.line;
                         if props
                             .iter()
-                            .any(|q| q.name.as_bytes() == p.name.name.as_slice())
+                            .any(|q| q.name.as_bytes() == p.name.name.as_ref())
                         {
                             return self.err(
                                 format!("Cannot redeclare {cname}::${}", p.name.as_str_lossy()),
@@ -1764,7 +1765,7 @@ impl Compiler<'_> {
                         let default = match &p.default {
                             Some(d) => {
                                 self.check_const_expr(d, false)?;
-                                let saved_prop = self.hook_prop.replace(p.name.name.clone());
+                                let saved_prop = self.hook_prop.replace(p.name.name.to_vec());
                                 let v = self.const_expr(d);
                                 self.hook_prop = saved_prop;
                                 Some(v?)
@@ -1824,13 +1825,13 @@ impl Compiler<'_> {
                         let attributes = if pi == 0 || pg.attributes.is_empty() {
                             attrs.clone()
                         } else {
-                            let saved_prop = self.hook_prop.replace(p.name.name.clone());
+                            let saved_prop = self.hook_prop.replace(p.name.name.to_vec());
                             let a = self.attributes(&pg.attributes);
                             self.hook_prop = saved_prop;
                             a?
                         };
                         props.push(PropDecl {
-                            name: ZStr::from(p.name.name.as_slice()),
+                            name: ZStr::from(p.name.name.as_ref()),
                             default,
                             flags: fl,
                             ty: ty.clone(),
@@ -1886,7 +1887,7 @@ impl Compiler<'_> {
                         }
                         if consts
                             .iter()
-                            .any(|q: &ConstDecl| q.name.as_bytes() == c.name.name.as_slice())
+                            .any(|q: &ConstDecl| q.name.as_bytes() == c.name.name.as_ref())
                         {
                             return self.err(
                                 format!(
@@ -1950,12 +1951,12 @@ impl Compiler<'_> {
                             {
                                 if let Some(cls) = self.classes.last_mut() {
                                     cls.ct_consts
-                                        .push((ZStr::from(c.name.name.as_slice()), v.clone()));
+                                        .push((ZStr::from(c.name.name.as_ref()), v.clone()));
                                 }
                             }
                         }
                         consts.push(ConstDecl {
-                            name: ZStr::from(c.name.name.as_slice()),
+                            name: ZStr::from(c.name.name.as_ref()),
                             value,
                             flags: fl,
                             ty: ty.clone(),
@@ -2085,7 +2086,7 @@ impl Compiler<'_> {
                             }
                             if props
                                 .iter()
-                                .any(|q| q.name.as_bytes() == p.name.name.as_slice())
+                                .any(|q| q.name.as_bytes() == p.name.name.as_ref())
                             {
                                 return self.err(
                                     format!("Cannot redeclare {cname}::${}", p.name.as_str_lossy()),
@@ -2147,7 +2148,7 @@ impl Compiler<'_> {
                                 None => None,
                             };
                             props.push(PropDecl {
-                                name: ZStr::from(p.name.name.as_slice()),
+                                name: ZStr::from(p.name.name.as_ref()),
                                 default: if ty.is_none() && pfl & flags::VIRTUAL == 0 {
                                     Some(ConstExpr::Value(Value::Null))
                                 } else {
@@ -2167,8 +2168,8 @@ impl Compiler<'_> {
                     }
                     let spec = BodySpec {
                         kind: FnKind::Method,
-                        name: ZStr::from(md.name.name.as_slice()),
-                        method_name: ZStr::from(md.name.name.as_slice()),
+                        name: ZStr::from(md.name.name.as_ref()),
+                        method_name: ZStr::from(md.name.name.as_ref()),
                         params: &md.params,
                         return_type: md.return_type.as_ref(),
                         by_ref: md.by_ref,
@@ -2205,7 +2206,7 @@ impl Compiler<'_> {
                         uf.flags |= flags::CTOR;
                     }
                     methods.push(MethodDecl {
-                        name: ZStr::from(md.name.name.as_slice()),
+                        name: ZStr::from(md.name.name.as_ref()),
                         func: Rc::new(uf),
                         flags: fl,
                     });
@@ -2238,7 +2239,7 @@ impl Compiler<'_> {
                                     .collect::<CResult<Vec<ZStr>>>()?;
                                 rules.push(TraitRule::Precedence {
                                     trait_name: tn,
-                                    method: ZStr::from(method.method.name.as_slice()),
+                                    method: ZStr::from(method.method.name.as_ref()),
                                     insteadof,
                                 });
                             }
@@ -2263,9 +2264,9 @@ impl Compiler<'_> {
                                 };
                                 rules.push(TraitRule::Alias {
                                     trait_name,
-                                    method: ZStr::from(method.method.name.as_slice()),
+                                    method: ZStr::from(method.method.name.as_ref()),
                                     flags: f,
-                                    alias: alias.as_ref().map(|a| ZStr::from(a.name.as_slice())),
+                                    alias: alias.as_ref().map(|a| ZStr::from(a.name.as_ref())),
                                 });
                             }
                         }
@@ -2314,11 +2315,11 @@ impl Compiler<'_> {
                     if cases
                         .iter()
                         .any(|(n, _, _): &(ZStr, Option<ConstExpr>, u32)| {
-                            n.as_bytes() == ec.name.name.as_slice()
+                            n.as_bytes() == ec.name.name.as_ref()
                         })
                         || consts
                             .iter()
-                            .any(|c: &ConstDecl| c.name.as_bytes() == ec.name.name.as_slice())
+                            .any(|c: &ConstDecl| c.name.as_bytes() == ec.name.name.as_ref())
                     {
                         return self.err(
                             format!(
@@ -2338,7 +2339,7 @@ impl Compiler<'_> {
                     )?;
                     case_attrs.push(attrs);
                     case_docs.push(ec.doc_comment.as_ref().map(|d| ZStr::from(d.as_slice())));
-                    cases.push((ZStr::from(ec.name.name.as_slice()), v, m.span.line));
+                    cases.push((ZStr::from(ec.name.name.as_ref()), v, m.span.line));
                 }
             }
         }

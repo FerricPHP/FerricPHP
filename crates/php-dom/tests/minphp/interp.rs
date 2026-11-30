@@ -254,7 +254,7 @@ impl Interp {
         self.functions.borrow_mut().insert(
             f.name.name.to_ascii_lowercase(),
             Rc::new(UserFunc {
-                name: f.name.name.clone(),
+                name: f.name.name.to_vec(),
                 params: f.params.clone(),
                 body: f.body.clone(),
                 is_static: false,
@@ -282,7 +282,7 @@ impl Interp {
                             lc(&String::from_utf8_lossy(&md.name.name)),
                             (
                                 Rc::new(UserFunc {
-                                    name: md.name.name.clone(),
+                                    name: md.name.name.to_vec(),
                                     params: md.params.clone(),
                                     body: body.clone(),
                                     is_static: md.modifiers.contains(Modifiers::STATIC),
@@ -295,7 +295,7 @@ impl Interp {
                 ClassMemberKind::Property(pg) => {
                     for p in &pg.props {
                         props.push((
-                            p.name.name.clone(),
+                            p.name.name.to_vec(),
                             p.default.clone(),
                             pg.modifiers.contains(Modifiers::STATIC),
                         ));
@@ -303,7 +303,7 @@ impl Interp {
                 }
                 ClassMemberKind::Const(cg) => {
                     for cc in &cg.consts {
-                        consts.push((cc.name.name.clone(), cc.value.clone()));
+                        consts.push((cc.name.name.to_vec(), cc.value.clone()));
                     }
                 }
                 _ => {}
@@ -313,7 +313,7 @@ impl Interp {
                 if md.name.name.eq_ignore_ascii_case(b"__construct") {
                     for p in &md.params {
                         if p.modifiers.0 != 0 {
-                            props.push((p.name.name.clone(), None, false));
+                            props.push((p.name.name.to_vec(), None, false));
                         }
                     }
                 }
@@ -519,14 +519,14 @@ impl Interp {
 
     fn var_name(&self, vn: &VarName) -> R<Vec<u8>> {
         match vn {
-            VarName::Name(i) => Ok(i.name.clone()),
+            VarName::Name(i) => Ok(i.name.to_vec()),
             VarName::Expr(e) => Ok(to_bytes(&self.eval(e)?)),
         }
     }
 
     fn member_name(&self, m: &MemberName) -> R<Vec<u8>> {
         match m {
-            MemberName::Ident(i) => Ok(i.name.clone()),
+            MemberName::Ident(i) => Ok(i.name.to_vec()),
             MemberName::Expr(e) => Ok(to_bytes(&self.eval(e)?)),
         }
     }
@@ -780,7 +780,7 @@ impl Interp {
                     if let ExprKind::Var(VarName::Name(n)) = &v.kind {
                         let g = self.frames.borrow()[0]
                             .vars
-                            .get(&n.name)
+                            .get(&n.name[..])
                             .cloned()
                             .unwrap_or(V::Null);
                         self.set_var(&n.name, g);
@@ -799,7 +799,7 @@ impl Interp {
                     s.span.start
                 );
                 for sv in vars {
-                    let key = (fkey.clone(), sv.name.name.clone());
+                    let key = (fkey.clone(), sv.name.name.to_vec());
                     let exists = self.statics.borrow().contains_key(&key);
                     if !exists {
                         let v = match &sv.default {
@@ -862,7 +862,7 @@ impl Interp {
             StmtKind::Const { consts, .. } => {
                 for c in consts {
                     let v = self.eval(&c.value)?;
-                    self.constants.borrow_mut().insert(c.name.name.clone(), v);
+                    self.constants.borrow_mut().insert(c.name.name.to_vec(), v);
                 }
                 Ok(())
             }
@@ -1667,7 +1667,7 @@ impl Interp {
             ExprKind::Closure(c) => {
                 let mut bound = Vec::new();
                 for u in &c.uses {
-                    bound.push((u.name.name.clone(), self.get_var(&u.name.name)));
+                    bound.push((u.name.name.to_vec(), self.get_var(&u.name.name)));
                 }
                 let (this, scope) = {
                     let f = self.frames.borrow();
@@ -2443,7 +2443,7 @@ impl Interp {
                     _ => {}
                 },
                 ArgKind::Named { name, value } => {
-                    named.push((name.name.clone(), self.eval(value)?))
+                    named.push((name.name.to_vec(), self.eval(value)?))
                 }
                 _ => {}
             }
@@ -2624,7 +2624,7 @@ impl Interp {
             }
             let v = if i < nargs {
                 args[i].clone()
-            } else if let Some((_, v)) = named.iter().find(|(k, _)| *k == p.name.name) {
+            } else if let Some((_, v)) = named.iter().find(|(k, _)| k[..] == p.name.name[..]) {
                 v.clone()
             } else if let Some(d) = &p.default {
                 self.eval(d)?

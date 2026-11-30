@@ -96,7 +96,7 @@ pub(crate) fn prop_default(
     for m in &c.members {
         if let ClassMemberKind::Property(g) = &m.kind {
             for p in &g.props {
-                if p.name.name == name {
+                if *p.name.name == *name {
                     return p.default.clone().map(|e| (e, ns.clone()));
                 }
             }
@@ -113,12 +113,12 @@ pub(crate) fn const_value(vm: &Vm, file: &[u8], line: u32, name: &[u8]) -> Optio
         match &m.kind {
             ClassMemberKind::Const(g) => {
                 for k in &g.consts {
-                    if k.name.name == name {
+                    if *k.name.name == *name {
                         return Some((k.value.clone(), ns.clone()));
                     }
                 }
             }
-            ClassMemberKind::EnumCase(ec) if ec.name.name == name => {
+            ClassMemberKind::EnumCase(ec) if *ec.name.name == *name => {
                 return ec.value.clone().map(|e| (e, ns.clone()));
             }
             _ => {}
@@ -131,7 +131,7 @@ pub(crate) fn const_value(vm: &Vm, file: &[u8], line: u32, name: &[u8]) -> Optio
 pub(crate) fn case_doc_comment(vm: &Vm, file: &[u8], line: u32, name: &[u8]) -> Option<Vec<u8>> {
     let (c, _) = class_ast(vm, file, line)?;
     c.members.iter().find_map(|m| match &m.kind {
-        ClassMemberKind::EnumCase(ec) if ec.name.name == name => ec.doc_comment.clone(),
+        ClassMemberKind::EnumCase(ec) if *ec.name.name == *name => ec.doc_comment.clone(),
         _ => None,
     })
 }
@@ -247,7 +247,7 @@ pub(crate) fn case_attributes(
 ) -> Option<(ast::Attributes, Vec<u8>)> {
     let (c, ns) = class_ast(vm, file, line)?;
     c.members.iter().find_map(|m| match &m.kind {
-        ClassMemberKind::EnumCase(ec) if ec.name.name == name => {
+        ClassMemberKind::EnumCase(ec) if *ec.name.name == *name => {
             Some((ec.attributes.clone(), ns.clone()))
         }
         _ => None,
@@ -367,8 +367,8 @@ impl php_parser::visit::Visitor for StaticInits {
             if s.span.line >= self.start && s.span.line <= self.end {
                 for v in vars {
                     if let Some(e) = &v.default {
-                        if !self.found.iter().any(|(n, _)| *n == v.name.name) {
-                            self.found.push((v.name.name.clone(), e.clone()));
+                        if !self.found.iter().any(|(n, _)| n[..] == v.name.name[..]) {
+                            self.found.push((v.name.name.to_vec(), e.clone()));
                         }
                     }
                 }

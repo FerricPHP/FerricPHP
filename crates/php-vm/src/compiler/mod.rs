@@ -1663,7 +1663,7 @@ impl Compiler<'_> {
                             }
                             ast::ArgKind::Named { name, value } => {
                                 uses_named = true;
-                                let n = ZStr::from(name.name.as_slice());
+                                let n = ZStr::from(name.name.as_ref());
                                 if args.iter().any(|(k, _)| k.as_ref() == Some(&n)) {
                                     return self.err(
                                         format!(

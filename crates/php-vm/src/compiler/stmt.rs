@@ -178,7 +178,7 @@ impl Compiler<'_> {
                     self.add_use(
                         *kind,
                         &u.name.name,
-                        u.alias.as_ref().map(|a| a.name.as_slice()),
+                        u.alias.as_ref().map(|a| a.name.as_ref()),
                         u.span.line,
                     )?;
                 }
@@ -192,7 +192,7 @@ impl Compiler<'_> {
                     self.add_use(
                         k,
                         &full,
-                        u.alias.as_ref().map(|a| a.name.as_slice()),
+                        u.alias.as_ref().map(|a| a.name.as_ref()),
                         u.span.line,
                     )?;
                 }
@@ -207,7 +207,7 @@ impl Compiler<'_> {
         for v in vars {
             self.f().line = v.span.line;
             if let ExprKind::Var(VarName::Name(id)) = &v.kind {
-                if id.name == b"this" {
+                if *id.name == *b"this" {
                     return self.err("Cannot unset $this", v.span.line);
                 }
             }
@@ -229,7 +229,7 @@ impl Compiler<'_> {
         let loops = self.f().loop_ids.clone();
         self.f().gotos.push(PendingGoto {
             at,
-            label: label.name.clone(),
+            label: label.name.to_vec(),
             line,
             loops,
             unwind,
@@ -240,13 +240,13 @@ impl Compiler<'_> {
     fn compile_label(&mut self, label: &ast::Ident, line: u32) -> CResult<()> {
         let here = self.here();
         let loops = self.f().loop_ids.clone();
-        if self.f().labels.contains_key(&label.name) {
+        if self.f().labels.contains_key(&label.name[..]) {
             return self.err(
                 format!("Label '{}' already defined", label.as_str_lossy()),
                 line,
             );
         }
-        self.f().labels.insert(label.name.clone(), (here, loops));
+        self.f().labels.insert(label.name.to_vec(), (here, loops));
         Ok(())
     }
 
@@ -358,7 +358,7 @@ impl Compiler<'_> {
         for v in vars {
             match &v.kind {
                 ExprKind::Var(VarName::Name(id)) => {
-                    if id.name == b"this" {
+                    if *id.name == *b"this" {
                         return self.err("Cannot use $this as global variable", v.span.line);
                     }
                     // `global $_ENV` names the auto-global too.
@@ -405,7 +405,7 @@ impl Compiler<'_> {
     fn compile_static(&mut self, vars: &[ast::StaticVar]) -> CResult<()> {
         for sv in vars {
             self.f().line = sv.span.line;
-            if sv.name.name == b"this" {
+            if *sv.name.name == *b"this" {
                 return self.err("Cannot use $this as static variable", sv.span.line);
             }
             let cv = self.cv(&sv.name.name);
@@ -1057,7 +1057,7 @@ impl Compiler<'_> {
             }
         }
         if let ExprKind::Var(VarName::Name(id)) = &value.kind {
-            if id.name == b"this" {
+            if *id.name == *b"this" {
                 return self.err("Cannot re-assign $this", value.span.line);
             }
         }
@@ -1293,7 +1293,7 @@ impl Compiler<'_> {
             }
             let cv = match &c.var {
                 Some(v) => {
-                    if v.name == b"this" {
+                    if *v.name == *b"this" {
                         return self.err("Cannot re-assign $this", c.span.line);
                     }
                     Some(self.cv(&v.name))
@@ -1421,7 +1421,7 @@ impl Compiler<'_> {
         dst: Option<u32>,
     ) -> CResult<()> {
         if let ExprKind::Var(VarName::Name(id)) = &target.kind {
-            if id.name == b"this" {
+            if *id.name == *b"this" {
                 return self.err("Cannot re-assign $this", target.span.line);
             }
             // zend_try_compile_cv fails for auto-globals: they are assigned

@@ -164,11 +164,11 @@ struct Validator {
 }
 
 fn is_this(e: &Expr) -> bool {
-    matches!(&e.kind, ExprKind::Var(VarName::Name(id)) if id.name == b"this")
+    matches!(&e.kind, ExprKind::Var(VarName::Name(id)) if *id.name == *b"this")
 }
 
 fn is_globals(e: &Expr) -> bool {
-    matches!(&e.kind, ExprKind::Var(VarName::Name(id)) if id.name == b"GLOBALS")
+    matches!(&e.kind, ExprKind::Var(VarName::Name(id)) if *id.name == *b"GLOBALS")
 }
 
 /// `$GLOBALS[]`: `is_global_var_fetch` without a dimension.
@@ -323,7 +323,7 @@ impl Validator {
                     v.extend_from_slice(&n.name);
                     v
                 }
-                _ => n.name.clone(),
+                _ => n.name.to_vec(),
             },
         }
     }
@@ -652,13 +652,13 @@ impl Validator {
             }
             StmtKind::Static(vars) => {
                 for v in vars {
-                    if v.name.name == b"this" {
+                    if *v.name.name == *b"this" {
                         return err("Cannot use $this as static variable", v.span.line);
                     }
                     if let Some(d) = &v.default {
                         self.expr(d)?;
                     }
-                    if !self.func().statics.insert(v.name.name.clone()) {
+                    if !self.func().statics.insert(v.name.name.to_vec()) {
                         return err(
                             format!(
                                 "Duplicate declaration of static variable ${}",
@@ -695,7 +695,7 @@ impl Validator {
                 self.stmts(body)?;
                 for c in catches {
                     if let Some(v) = &c.var {
-                        if v.name == b"this" {
+                        if *v.name == *b"this" {
                             return err("Cannot re-assign $this", c.span.line);
                         }
                     }
@@ -846,7 +846,7 @@ impl Validator {
         let mut variadic = false;
         for p in params {
             let line = p.span.line;
-            if AUTO_GLOBALS.contains(&p.name.name.as_slice()) {
+            if AUTO_GLOBALS.contains(&&*p.name.name) {
                 return err(
                     format!(
                         "Cannot re-assign auto-global variable {}",
@@ -855,7 +855,7 @@ impl Validator {
                     line,
                 );
             }
-            if seen.contains(&p.name.name.as_slice()) {
+            if seen.contains(&&*p.name.name) {
                 return err(
                     format!(
                         "Redefinition of parameter ${}",
@@ -865,7 +865,7 @@ impl Validator {
                 );
             }
             seen.push(&p.name.name);
-            if p.name.name == b"this" {
+            if *p.name.name == *b"this" {
                 return err("Cannot use $this as parameter", line);
             }
             if variadic {
@@ -1000,7 +1000,7 @@ impl Validator {
             }
             // `zend_assert_valid_class_name()` identifier deprecations; the
             // compiler raises them again when validation succeeds.
-            let dep = if n.name.as_slice() == b"_" {
+            let dep = if *n.name == *b"_" {
                 Some("Using \"_\" as {ty} is deprecated since 8.4")
             } else if n.name.eq_ignore_ascii_case(b"let") {
                 Some("Using \"let\" as {ty} is deprecated since 8.6")
@@ -1305,7 +1305,7 @@ impl Validator {
                 format!("Must not use parent::${p}::{h}() outside a property hook"),
                 line,
             ),
-            Some((active_prop, _)) if *active_prop != prop.name => err(
+            Some((active_prop, _)) if active_prop[..] != prop.name[..] => err(
                 format!(
                     "Must not use parent::${p}::{h}() in a different property (${})",
                     String::from_utf8_lossy(active_prop)
@@ -1326,7 +1326,7 @@ impl Validator {
     /// Property hook bodies.
     fn hooks(&mut self, prop: &[u8], hooks: &[crate::ast::PropertyHook]) -> VResult {
         for h in hooks {
-            let saved = self.hook.replace((prop.to_vec(), h.name.name.clone()));
+            let saved = self.hook.replace((prop.to_vec(), h.name.name.to_vec()));
             self.fns.push(FnCtx {
                 kind: FnKind::Method,
                 by_ref: h.by_ref,
@@ -1920,13 +1920,13 @@ impl Validator {
                 // Few names: a scan beats hashing them into a new set.
                 let mut seen: Vec<&[u8]> = Vec::new();
                 for u in &c.uses {
-                    if u.name.name == b"this" {
+                    if *u.name.name == *b"this" {
                         return err("Cannot use $this as lexical variable", u.span.line);
                     }
-                    if AUTO_GLOBALS.contains(&u.name.name.as_slice()) {
+                    if AUTO_GLOBALS.contains(&&*u.name.name) {
                         return err("Cannot use auto-global as lexical variable", u.span.line);
                     }
-                    if seen.contains(&u.name.name.as_slice()) {
+                    if seen.contains(&&*u.name.name) {
                         return err(
                             format!(
                                 "Cannot use variable ${} twice",
@@ -1957,7 +1957,7 @@ impl Validator {
                     // later `static $x` of the same name is a duplicate.
                     v.func()
                         .statics
-                        .extend(c.uses.iter().map(|u| u.name.name.clone()));
+                        .extend(c.uses.iter().map(|u| u.name.name.to_vec()));
                     v.stmts(&c.body)
                 })
             }

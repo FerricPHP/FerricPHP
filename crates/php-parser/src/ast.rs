@@ -66,8 +66,10 @@ pub enum DiagnosticLevel {
 /// name without the `$`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ident {
-    /// The identifier bytes, as written.
-    pub name: Vec<u8>,
+    /// The identifier bytes, as written. (Boxed, not a vector: an
+    /// identifier never grows, and sixteen bytes instead of twenty-four in
+    /// the expressions that name something keep every expression smaller.)
+    pub name: Box<[u8]>,
     /// Location.
     pub span: Span,
 }
@@ -76,7 +78,7 @@ impl Ident {
     /// Creates an identifier.
     pub fn new(name: impl Into<Vec<u8>>, span: Span) -> Self {
         Self {
-            name: name.into(),
+            name: name.into().into_boxed_slice(),
             span,
         }
     }

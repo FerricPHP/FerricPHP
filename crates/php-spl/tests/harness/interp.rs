@@ -1193,13 +1193,13 @@ impl Interp {
                     if let ExprKind::Var(VarName::Name(id)) = &n.kind {
                         let r = {
                             let g = &mut self.frames[0].vars;
-                            g.entry(id.name.clone()).or_insert(Value::Null).make_ref()
+                            g.entry(id.name.to_vec()).or_insert(Value::Null).make_ref()
                         };
                         self.frames
                             .last_mut()
                             .unwrap()
                             .vars
-                            .insert(id.name.clone(), Value::Reference(r));
+                            .insert(id.name.to_vec(), Value::Reference(r));
                     }
                 }
                 Ok(Flow::Normal)
@@ -1212,7 +1212,7 @@ impl Interp {
                 for v in vars {
                     let r = match &statics {
                         Some(st) => {
-                            let existing = st.borrow().get(&v.name.name).cloned();
+                            let existing = st.borrow().get(&v.name.name[..]).cloned();
                             match existing {
                                 Some(r) => r,
                                 None => {
@@ -1221,7 +1221,7 @@ impl Interp {
                                         None => Value::Null,
                                     };
                                     let r = PhpRef::new(init);
-                                    st.borrow_mut().insert(v.name.name.clone(), r.clone());
+                                    st.borrow_mut().insert(v.name.name.to_vec(), r.clone());
                                     r
                                 }
                             }
@@ -1235,7 +1235,7 @@ impl Interp {
                         .last_mut()
                         .unwrap()
                         .vars
-                        .insert(v.name.name.clone(), Value::Reference(r));
+                        .insert(v.name.name.to_vec(), Value::Reference(r));
                 }
                 Ok(Flow::Normal)
             }
@@ -1557,7 +1557,7 @@ impl Interp {
 
     pub fn var_name(&mut self, v: &VarName) -> RtResult<Vec<u8>> {
         match v {
-            VarName::Name(id) => Ok(id.name.clone()),
+            VarName::Name(id) => Ok(id.name.to_vec()),
             VarName::Expr(e) => {
                 let v = self.eval(e)?;
                 Ok(v.to_zstr(self)?.as_bytes().to_vec())

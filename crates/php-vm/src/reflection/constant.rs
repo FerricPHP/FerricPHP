@@ -203,7 +203,7 @@ fn case_attributes(vm: &Vm, c: &Class, cc: &ClassConst) -> Vec<crate::class::Att
                 let (name, e) = match &arg.kind {
                     php_parser::ast::ArgKind::Positional(e) => (None, e),
                     php_parser::ast::ArgKind::Named { name, value } => {
-                        (Some(ZStr::from(name.name.as_slice())), value)
+                        (Some(ZStr::from(name.name.as_ref())), value)
                     }
                     _ => {
                         ok = false;

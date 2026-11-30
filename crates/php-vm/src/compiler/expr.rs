@@ -30,7 +30,7 @@ pub(crate) fn is_superglobal(name: &[u8]) -> bool {
 /// `$GLOBALS` or a possible superglobal).
 fn is_plain_cv_part(expr: &Expr) -> bool {
     matches!(&expr.kind, ExprKind::Var(VarName::Name(id))
-        if id.name != b"this" && id.name != b"GLOBALS" && id.name.first() != Some(&b'_'))
+        if *id.name != *b"this" && *id.name != *b"GLOBALS" && id.name.first() != Some(&b'_'))
 }
 
 pub(crate) fn map_binop(op: AB) -> Option<BinaryOp> {
@@ -86,7 +86,7 @@ impl Compiler<'_> {
             return None;
         }
         match prop {
-            VarName::Name(prop) => Some(ZStr::from(prop.name.as_slice())),
+            VarName::Name(prop) => Some(ZStr::from(prop.name.as_ref())),
             VarName::Expr(expr) => {
                 if !matches!(
                     expr.kind,
@@ -372,12 +372,12 @@ impl Compiler<'_> {
                 Operand::Tmp(t)
             }
             ExprKind::Var(VarName::Name(id)) => {
-                if id.name == b"this" {
+                if *id.name == *b"this" {
                     let t = self.tmp();
                     self.emit(Op::FetchThis { dst: t });
                     Operand::Tmp(t)
                 } else if is_superglobal(&id.name) {
-                    let n = self.lit(Value::Str(ZStr::from(id.name.as_slice())));
+                    let n = self.lit(Value::Str(ZStr::from(id.name.as_ref())));
                     self.fetch_place(
                         Place {
                             base: PlaceBase::Global(n),
@@ -385,7 +385,7 @@ impl Compiler<'_> {
                         },
                         FetchMode::Read,
                     )
-                } else if id.name == b"GLOBALS" {
+                } else if *id.name == *b"GLOBALS" {
                     self.fetch_place(
                         Place {
                             base: PlaceBase::GlobalsArray,
@@ -404,7 +404,7 @@ impl Compiler<'_> {
             | ExprKind::StaticProp { .. } => {
                 if let ExprKind::Dim { base, index: None } = &e.kind {
                     // zend_delayed_compile_dim checks `$GLOBALS[]` first.
-                    if matches!(&base.kind, ExprKind::Var(VarName::Name(id)) if id.name == b"GLOBALS")
+                    if matches!(&base.kind, ExprKind::Var(VarName::Name(id)) if *id.name == *b"GLOBALS")
                     {
                         return self.err("Cannot append to $GLOBALS", line);
                     }
@@ -537,7 +537,7 @@ impl Compiler<'_> {
             ExprKind::Empty(inner) => {
                 let t = self.tmp();
                 if is_ref_expr(inner)
-                    && !matches!(inner.kind, ExprKind::Var(VarName::Name(ref id)) if id.name == b"this")
+                    && !matches!(inner.kind, ExprKind::Var(VarName::Name(ref id)) if *id.name == *b"this")
                 {
                     let (p, jumps) = self.compile_is_place(inner)?;
                     let pid = self.place(p);
@@ -1050,7 +1050,7 @@ impl Compiler<'_> {
         Ok(match n {
             MemberName::Ident(id) => {
                 self.f().line = id.span.line;
-                self.lit(Value::Str(ZStr::from(id.name.as_slice())))
+                self.lit(Value::Str(ZStr::from(id.name.as_ref())))
             }
             MemberName::Expr(e) => self.compile_expr(e)?,
         })
@@ -1163,18 +1163,18 @@ impl Compiler<'_> {
         self.f().line = e.span.line;
         Ok(match &e.kind {
             ExprKind::Var(VarName::Name(id)) => {
-                if id.name == b"this" {
+                if *id.name == *b"this" {
                     Place {
                         base: PlaceBase::This,
                         segs: Vec::new(),
                     }
                 } else if is_superglobal(&id.name) {
-                    let n = self.lit(Value::Str(ZStr::from(id.name.as_slice())));
+                    let n = self.lit(Value::Str(ZStr::from(id.name.as_ref())));
                     Place {
                         base: PlaceBase::Global(n),
                         segs: Vec::new(),
                     }
-                } else if id.name == b"GLOBALS" {
+                } else if *id.name == *b"GLOBALS" {
                     Place {
                         base: PlaceBase::GlobalsArray,
                         segs: Vec::new(),
@@ -1209,7 +1209,7 @@ impl Compiler<'_> {
             }
             ExprKind::Dim { base, index } => {
                 if let ExprKind::Var(VarName::Name(id)) = &base.kind {
-                    if id.name == b"GLOBALS" {
+                    if *id.name == *b"GLOBALS" {
                         // zend_delayed_compile_dim: `$GLOBALS[$name]` is a
                         // global variable fetch; `$GLOBALS[]` never compiles.
                         let Some(idx) = index else {
@@ -1311,7 +1311,7 @@ impl Compiler<'_> {
             ExprKind::StaticProp { class, name, .. } => {
                 let spec = self.chain_class_spec(class)?;
                 let n = match name {
-                    VarName::Name(id) => self.lit(Value::Str(ZStr::from(id.name.as_slice()))),
+                    VarName::Name(id) => self.lit(Value::Str(ZStr::from(id.name.as_ref()))),
                     VarName::Expr(ex) => self.compile_expr(ex)?,
                 };
                 Place {
@@ -1363,7 +1363,7 @@ impl Compiler<'_> {
     /// at run time); everything else is a write place.
     fn compile_incdec_place(&mut self, var: &Expr) -> CResult<Place> {
         if let ExprKind::Var(VarName::Name(id)) = &var.kind {
-            if id.name == b"this" {
+            if *id.name == *b"this" {
                 self.f().line = var.span.line;
                 return Ok(Place {
                     base: PlaceBase::This,
@@ -1398,10 +1398,10 @@ impl Compiler<'_> {
             }
         }
         if let ExprKind::Var(VarName::Name(id)) = &e.kind {
-            if id.name == b"this" {
+            if *id.name == *b"this" {
                 return self.err("Cannot re-assign $this", e.span.line);
             }
-            if id.name == b"GLOBALS" {
+            if *id.name == *b"GLOBALS" {
                 return self.err(
                     "$GLOBALS can only be modified using the $GLOBALS[$name] = $value syntax",
                     e.span.line,
@@ -1486,7 +1486,7 @@ impl Compiler<'_> {
         }
         let t = self.tmp();
         if let ExprKind::Var(VarName::Name(id)) = &v.kind {
-            if id.name == b"this" {
+            if *id.name == *b"this" {
                 let pid = self.place(Place {
                     base: PlaceBase::This,
                     segs: Vec::new(),
@@ -1582,7 +1582,7 @@ impl Compiler<'_> {
             AB::Coalesce => {
                 let l = if is_ref_expr(left) {
                     if let ExprKind::Var(VarName::Name(id)) = &left.kind {
-                        if id.name == b"this" {
+                        if *id.name == *b"this" {
                             self.compile_expr(left)?
                         } else if !is_superglobal_or_globals(&id.name) {
                             // `ZEND_COALESCE` of the CV itself, read
@@ -1692,9 +1692,9 @@ impl Compiler<'_> {
     ) -> CResult<Option<Operand>> {
         match &target.kind {
             ExprKind::Var(VarName::Name(id))
-                if id.name != b"GLOBALS" && !is_superglobal(&id.name) =>
+                if *id.name != *b"GLOBALS" && !is_superglobal(&id.name) =>
             {
-                if id.name == b"this" {
+                if *id.name == *b"this" {
                     return self.err("Cannot re-assign $this", line);
                 }
                 self.note_cv_write(&id.name);
@@ -2071,7 +2071,7 @@ impl Compiler<'_> {
             // variable for `BP_VAR_IS`, which is the CV operand), and
             // written as `=` writes it.
             if let ExprKind::Var(VarName::Name(id)) = &target.kind {
-                if id.name != b"this" && id.name != b"GLOBALS" && !is_superglobal(&id.name) {
+                if *id.name != *b"this" && *id.name != *b"GLOBALS" && !is_superglobal(&id.name) {
                     self.note_cv_write(&id.name);
                     let cv = self.cv(&id.name);
                     let t = self.tmp();
@@ -2952,7 +2952,7 @@ impl Compiler<'_> {
                         ClassSpec::Dyn(self.array_map_operand(c, &mut owned_tmps))
                     }
                 };
-                Target::Static(spec, ZStr::from(id.name.as_slice()))
+                Target::Static(spec, ZStr::from(id.name.as_ref()))
             }
             _ => return Ok(None),
         };
@@ -3952,7 +3952,7 @@ impl Compiler<'_> {
         }
         cls.ct_consts
             .iter()
-            .find(|(k, _)| k.as_bytes() == id.name.as_slice())
+            .find(|(k, _)| k.as_bytes() == id.name.as_ref())
             .map(|(_, v)| v.clone())
     }
 
@@ -4221,7 +4221,7 @@ fn list_from_array_values<'a>(
 
 /// `is_this_fetch` (`Zend/zend_compile.c`): the plain variable `$this`.
 pub(crate) fn is_this_var(e: &Expr) -> bool {
-    matches!(&e.kind, ExprKind::Var(VarName::Name(id)) if id.name == b"this")
+    matches!(&e.kind, ExprKind::Var(VarName::Name(id)) if *id.name == *b"this")
 }
 
 /// `zend_is_call` (`Zend/zend_compile.c`).

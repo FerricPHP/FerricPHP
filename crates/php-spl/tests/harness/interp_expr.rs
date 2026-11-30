@@ -367,13 +367,13 @@ impl Interp {
                     let v = if u.by_ref {
                         let r = {
                             let vars = &mut self.frame().vars;
-                            vars.entry(u.name.name.clone())
+                            vars.entry(u.name.name.to_vec())
                                 .or_insert(Value::Null)
                                 .make_ref()
                         };
                         Value::Reference(r)
                     } else {
-                        match self.frame().vars.get(&u.name.name) {
+                        match self.frame().vars.get(&u.name.name[..]) {
                             Some(v) => v.deref(),
                             None => {
                                 self.emit(
@@ -384,7 +384,7 @@ impl Interp {
                             }
                         }
                     };
-                    bound.push((u.name.name.clone(), v));
+                    bound.push((u.name.name.to_vec(), v));
                 }
                 let def = FuncDef {
                     return_type: None,
@@ -1172,7 +1172,7 @@ impl Interp {
             }
             ExprKind::Prop { object, name, .. } => {
                 let o = match &object.kind {
-                    ExprKind::Var(VarName::Name(id)) if id.name == b"this" => self
+                    ExprKind::Var(VarName::Name(id)) if *id.name == *b"this" => self
                         .frame()
                         .this
                         .clone()
@@ -2212,13 +2212,13 @@ impl Interp {
                         None => Value::Null,
                     }
                 };
-                self.frame().vars.insert(p.name.name.clone(), v);
+                self.frame().vars.insert(p.name.name.to_vec(), v);
                 if !p.modifiers.is_empty() {
                     if let Some(t) = self.frame().this.clone() {
                         let val = self
                             .frame()
                             .vars
-                            .get(&p.name.name)
+                            .get(&p.name.name[..])
                             .map(Value::deref)
                             .unwrap_or_default();
                         self.prop_set_raw(&t, &s(&p.name.name), val);
