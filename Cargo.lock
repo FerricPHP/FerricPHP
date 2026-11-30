@@ -1479,6 +1479,8 @@ dependencies = [
  "hyper-util",
  "libc",
  "php-cli-server",
+ "php-memlimit",
+ "php-runtime",
  "php-vm",
  "tokio",
 ]
