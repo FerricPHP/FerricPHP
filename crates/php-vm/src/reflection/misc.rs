@@ -1395,7 +1395,7 @@ pub(crate) fn register_hook_type(vm: &mut Vm) {
         let mk_const = |n: &str, v: &str| {
             Rc::new(ClassConst {
                 name: ZStr::from(n),
-                value: RefCell::new(None),
+                value: crate::class::ResetCell::new(None),
                 expr: ConstExpr::Value(zs(v)),
                 flags: flags::PUBLIC,
                 class: name.clone(),
@@ -1476,9 +1476,9 @@ pub(crate) fn register_hook_type(vm: &mut Vm) {
             reflection_methods: std::cell::OnceCell::new(),
             implicit_abstract: std::cell::OnceCell::new(),
             magic,
-            defaults: RefCell::new(None),
+            defaults: crate::class::ResetCell::new(None),
             backing: Some(mask::STRING),
-            enum_cases: RefCell::new(NameMap::default()),
+            enum_cases: crate::class::ResetCell::new(NameMap::default()),
             decl: None,
             internal: InternalKind::None,
             attributes: Vec::new(),

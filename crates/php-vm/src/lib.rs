@@ -53,6 +53,7 @@ mod place;
 mod props;
 mod reflection;
 pub mod reset;
+pub mod resetcell;
 pub mod rtcache;
 mod special;
 mod typecheck;

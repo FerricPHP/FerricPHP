@@ -4,6 +4,7 @@
 
 use crate::func::{Func, Method, UserFunction};
 use crate::opcode::Code;
+pub use crate::resetcell::ResetCell;
 use crate::types::TypeDecl;
 use php_runtime::{Value, ZStr};
 use std::cell::{Cell, RefCell};
@@ -408,7 +409,7 @@ pub struct ClassConst {
     /// Name.
     pub name: ZStr,
     /// The value once evaluated.
-    pub value: RefCell<Option<Value>>,
+    pub value: ResetCell<Option<Value>>,
     /// The expression.
     pub expr: ConstExpr,
     /// Flags (visibility, final).
@@ -602,11 +603,11 @@ pub struct Class {
     /// Magic methods.
     pub magic: Magic,
     /// Default slot values, resolved on first instantiation.
-    pub defaults: RefCell<Option<Vec<Option<Value>>>>,
+    pub defaults: ResetCell<Option<Vec<Option<Value>>>>,
     /// Enum backing type mask.
     pub backing: Option<u32>,
     /// Enum case objects by name.
-    pub enum_cases: RefCell<NameMap<Value>>,
+    pub enum_cases: ResetCell<NameMap<Value>>,
     /// The compiled declaration (user classes).
     pub decl: Option<Rc<ClassDecl>>,
     /// Internal class kind.

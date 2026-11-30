@@ -10,7 +10,7 @@ use php_runtime::ZStr;
 use php_vm::class::{Class, Magic, NameMap};
 use php_vm::func::{flags, Builtin, Func, Method};
 use php_vm::Vm;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::{Rc, Weak};
 
 /// Replaces the native function `name` with an edited copy.
@@ -123,9 +123,9 @@ pub(crate) fn rebuild_class(
             method_order: cls.method_order.clone(),
             reflection_methods: std::cell::OnceCell::new(),
             implicit_abstract: std::cell::OnceCell::new(),
-            defaults: RefCell::new(cls.defaults.borrow().clone()),
+            defaults: php_vm::class::ResetCell::new(cls.defaults.borrow().clone()),
             backing: cls.backing,
-            enum_cases: RefCell::new(cls.enum_cases.borrow().clone()),
+            enum_cases: php_vm::class::ResetCell::new(cls.enum_cases.borrow().clone()),
             decl: cls.decl.clone(),
             internal: cls.internal,
             attributes: cls.attributes.clone(),

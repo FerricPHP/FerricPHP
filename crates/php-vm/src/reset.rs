@@ -50,11 +50,13 @@ fn clear_user_class(c: &crate::class::Class) {
     for p in &c.static_props {
         *p.cell.borrow_mut() = Value::Null;
     }
+    // Only what the request wrote: an untouched class keeps its pages
+    // shared with the php-fpm master (see `ResetCell`).
     for k in &c.consts {
-        *k.value.borrow_mut() = None;
+        k.value.clear_with(|| None);
     }
-    *c.defaults.borrow_mut() = None;
-    c.enum_cases.borrow_mut().clear();
+    c.defaults.clear_with(|| None);
+    c.enum_cases.clear_with(Default::default);
 }
 
 /// An internal class at the end of a request: its static properties go
@@ -70,13 +72,15 @@ fn reset_internal_class(c: &crate::class::Class) {
         } else {
             *p.cell.borrow_mut() = Value::Null;
         }
-        p.initialized.set(true);
+        if !p.initialized.get() {
+            p.initialized.set(true);
+        }
     }
     for k in &c.consts {
-        *k.value.borrow_mut() = None;
+        k.value.clear_with(|| None);
     }
-    *c.defaults.borrow_mut() = None;
-    c.enum_cases.borrow_mut().clear();
+    c.defaults.clear_with(|| None);
+    c.enum_cases.clear_with(Default::default);
 }
 
 impl Vm {
