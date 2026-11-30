@@ -51,8 +51,9 @@ output buffer is the second, as every row above that echoes is slow.
   timer, module startup per VM, libmagic's stderr capture
   (`SERVER_PLAN.md` step 1). Done of it: an allocator per PHP thread
   (`php_memlimit::attach_thread`, which the one PHP thread uses already).
-  git001's ports of the rest are on four local branches (`t3/port-*`),
-  written but never built; then the plan's stress harness.
+  Prior work for the rest: git001's `vm-threads` branch on their fork
+  (github.com/git001/buzzs-rust-php-project), on a base 1,044 commits
+  older; then the plan's stress harness.
 - **opcache tuned for the server:** `validate_timestamps=0` with the file
   watcher invalidating changed scripts, so no `stat` per included file;
   `opcache.preload` at startup. Compiled scripts are already kept across
