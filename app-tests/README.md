@@ -137,3 +137,7 @@ curl, dom/xml, gd, intl, mbstring, mysql, sqlite3, zip, bcmath, gmp).
   installed (a library has no lock file). They stay as installed until `vendor/` is removed.
 - There is no list of known failures yet: every run reports all that fails only here.
 - MediaWiki's own PHPUnit and parser suites are not run yet, only its installation and pages.
+  For performance only, `perf/bench/apps.sh` fetches MediaWiki core (with its test suites),
+  the `laravel/laravel` skeleton and `laravel/livewire-starter-kit` into `apps/` under its own
+  names, and counts the instructions of their test and `artisan route:list` runs under each
+  binary (issue #45). It compares counts, not results.

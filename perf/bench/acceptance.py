@@ -45,19 +45,45 @@ OPS = ['empty_loop', 'int_add', 'float_mul', 'is_smaller_jmp', 'concat_assign', 
        'userfunc', 'userfunc_typed', 'method', 'static_method', 'closure', 'new_obj']
 
 
+# On a hybrid CPU (performance and efficiency cores) perf has one instructions counter per
+# core type and scales each by the share of time the process ran on it, so a run that touched an
+# efficiency core briefly reads a count multiplied up from a sliver. Runs are pinned to the
+# performance cores and count only their event.
+EVENT = 'instructions:u'
+PIN = []
+if os.path.exists('/sys/devices/cpu_core/cpus'):
+    with open('/sys/devices/cpu_core/cpus', encoding='ascii') as _f:
+        EVENT = 'cpu_core/instructions/u'
+        PIN = ['taskset', '-c', _f.read().strip()]
+
+# perf as the user when kernel.perf_event_paranoid allows it (<= 2), else through `sudo -n`.
+SUDO = None
+
+
+def perf_works(prefix):
+    try:
+        p = subprocess.run(PIN + prefix + ['perf', 'stat', '-x', ',', '-e', EVENT, 'true'],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    except OSError:
+        return False
+    return p.returncode == 0 and re.search(rb'^\d+,', p.stderr, re.M) is not None
+
+
 def backend():
+    global SUDO
     b = os.environ.get('BACKEND')
     if b:
+        SUDO = not perf_works([]) if b == 'perf' else None
         return b
-    try:
-        subprocess.run(['sudo', '-n', 'perf', '--version'], check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if perf_works([]):
+        SUDO = False
         return 'perf'
-    except (OSError, subprocess.CalledProcessError):
-        pass
+    if perf_works(['sudo', '-n']):
+        SUDO = True
+        return 'perf'
     if shutil.which('valgrind'):
         return 'callgrind'
-    sys.exit('acceptance.py: need `sudo -n perf` or valgrind')
+    sys.exit('acceptance.py: need perf (kernel.perf_event_paranoid <= 2, or `sudo -n perf`) or valgrind')
 
 
 BACKEND = None
@@ -70,24 +96,28 @@ def count(binary, args, timeout=None):
     cmd = [binary] + COMMON + args
     timeout_cmd = ['timeout', '--kill-after=0.5s', f'{timeout:.1f}s']
     if BACKEND == 'perf':
-        # sudo resets the environment: BUZZS_JIT* (the JIT-off run, the hot
-        # threshold) are handed on by env(1), inside.
-        keep = [f'{k}={v}' for k, v in os.environ.items() if k.startswith('BUZZS_')]
-        full = ['sudo', '-n', 'perf', 'stat', '-x', ',', '-e', 'instructions:u', '--',
-                'setpriv', f'--reuid={os.getuid()}', f'--regid={os.getgid()}', '--init-groups',
-                'env'] + keep + timeout_cmd + cmd
+        if SUDO:
+            # sudo resets the environment: BUZZS_JIT* (the JIT-off run, the hot
+            # threshold) are handed on by env(1), inside.
+            keep = [f'{k}={v}' for k, v in os.environ.items() if k.startswith('BUZZS_')]
+            full = PIN + ['sudo', '-n', 'perf', 'stat', '-x', ',', '-e', EVENT, '--',
+                          'setpriv', f'--reuid={os.getuid()}', f'--regid={os.getgid()}',
+                          '--init-groups', 'env'] + keep + timeout_cmd + cmd
+        else:
+            full = PIN + ['perf', 'stat', '-x', ',', '-e', EVENT, '--'] + timeout_cmd + cmd
         try:
             p = subprocess.run(full, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd=ZEND,
                                timeout=timeout + 1.0)
         except subprocess.TimeoutExpired:
-            subprocess.run(['sudo', '-n', 'pkill', '-9', '-f', os.path.basename(binary)],
+            subprocess.run((['sudo', '-n'] if SUDO else []) +
+                           ['pkill', '-9', '-f', os.path.basename(binary)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             raise RuntimeError(f'timed out after {timeout}s (hard kill)')
         if p.returncode in (124, 137):
             raise RuntimeError(f'timed out after {timeout}s (exit {p.returncode})')
         for line in p.stderr.decode(errors='replace').splitlines():
             f = line.split(',')
-            if len(f) > 2 and 'instructions' in f[2]:
+            if len(f) > 2 and 'instructions' in f[2] and f[0].isdigit():
                 return int(f[0]), p.returncode
         raise RuntimeError(f'no instruction count for {cmd}: {p.stderr[-500:]!r}')
     full = ['valgrind', '--tool=callgrind', '--callgrind-out-file=/dev/null'] + timeout_cmd + cmd
