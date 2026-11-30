@@ -41,7 +41,7 @@ pub const INT_MASK: i64 = 0xFFFF_0000;
 pub const CLONE_MASK: i64 = 0x0100_FFFF;
 
 /// The internal state of an array object (`spl_array_object`).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ArrayObject {
     /// The storage: an array, an object (wrapped object or, with
     /// `USE_OTHER`, another array object) or `null` (`IS_SELF`).
@@ -68,6 +68,26 @@ impl ArrayObject {
             apply_count: 0,
             iterator_class: ZStr::from("ArrayIterator"),
         }
+    }
+}
+
+impl ArrayObject {
+    /// Releases the registered iterator (`zend_hash_iterator_del`), as
+    /// `spl_array_set_array()` does when the storage changes.
+    fn release_ht_iter(&mut self) {
+        if let Some(id) = self.ht_iter.take() {
+            php_runtime::array::iterator_del(id);
+        }
+    }
+}
+
+/// `spl_array_object_free_storage`: the iterator position registered in
+/// the global iterator table is released with the object. Kept, its slot
+/// would never be reused, and every later `zend_hash_iterator_add` (and
+/// every destroyed table's iterator sweep) would scan past it.
+impl Drop for ArrayObject {
+    fn drop(&mut self) {
+        self.release_ht_iter();
     }
 }
 
@@ -961,7 +981,7 @@ fn set_array(
         let old = std::mem::replace(&mut a.array, new_array);
         a.flags &= !IS_SELF & !USE_OTHER;
         a.flags |= ar_flags;
-        a.ht_iter = None;
+        a.release_ht_iter();
         old
     })?;
     drop(garbage);
@@ -1467,7 +1487,7 @@ fn legacy_unserialize(
         if let Value::Array(_) = array {
             st.array(|s| {
                 s.array = array;
-                s.ht_iter = None;
+                s.release_ht_iter();
             })?;
         } else if let Err(e) = set_array(host, func, this, st, &array, 0, true) {
             // `spl_array_set_array()` leaves its exception pending and
@@ -1503,4 +1523,39 @@ fn legacy_unserialize(
 #[must_use]
 pub fn given(v: &Value) -> String {
     value_name(v)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A dropped array object gives its registered iterator slot back
+    /// (`spl_array_object_free_storage`), so the next registration reuses it
+    /// instead of growing the global iterator table on every
+    /// `new ArrayIterator(...)` that is iterated.
+    #[test]
+    fn dropping_the_state_releases_its_iterator_slot() {
+        let mut table = HashTable::new();
+        table.insert(ArrayKey::Int(0), Value::Int(1));
+        let first = table.iterator_add(0);
+        let mut state = ArrayObject::new("ArrayIterator");
+        state.ht_iter = Some(first);
+        drop(state);
+        let again = table.iterator_add(0);
+        assert_eq!(again, first);
+        table.iterator_del(again);
+    }
+
+    /// Replacing the storage releases the old position too (`spl_array_set_array`).
+    #[test]
+    fn releasing_the_iterator_clears_it() {
+        let mut table = HashTable::new();
+        table.insert(ArrayKey::Int(0), Value::Int(1));
+        let mut state = ArrayObject::new("ArrayIterator");
+        let id = table.iterator_add(0);
+        state.ht_iter = Some(id);
+        state.release_ht_iter();
+        assert_eq!(state.ht_iter, None);
+        assert_eq!(table.iterator_add(0), id);
+    }
 }
