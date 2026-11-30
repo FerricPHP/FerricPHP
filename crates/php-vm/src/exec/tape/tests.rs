@@ -2309,3 +2309,63 @@ echo $y[0], "\n";"#;
         "got t0\ngot t1\ngot t2\nd0\nd1\nafter rows\nd2\nend\n1\n9\n"
     );
 }
+
+/// A function that can never run as machine code (it calls a method, it
+/// handles a string) is settled when its call site is first planned
+/// (`jit::settle_early`), not after the hundred calls the count takes, so
+/// that the site gets its plan at once; one that calls a function by name
+/// stays undecided (what the call resolves to decides), and one made of
+/// int rows only is still compiled whole once hot. Expected output from
+/// `php8.5 -n`.
+#[test]
+fn functions_that_cannot_run_natively_are_settled_at_once() {
+    use crate::exec::tape::jit;
+    if !jit::enabled() {
+        return;
+    }
+    let sink = Sink::default();
+    let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+    vm.run_script(
+        b"<?php class P { public $a = 3; function get() { return $this->a; }\n\
+          function twice() { return $this->get() * 2; } }\n\
+          function name($p, $x) { return $p->get() . $x; }\n\
+          function fib($n) { return $n < 2 ? $n : fib($n - 1) + fib($n - 2); }\n\
+          function add($a, $b) { return $a + $b; }\n\
+          function t() { $p = new P; for ($i = 0; $i < 3; $i++) {\n\
+          echo $p->twice(), name($p, $i), fib(10), add(1, 2), \"\\n\"; }\n\
+          $s = 0; for ($i = 0; $i < 300; $i++) { $s = add($s, $i); } echo $s, \"\\n\"; }\n\
+          t();\n",
+        "t.php",
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&sink.0.borrow()),
+        "630553\n631553\n632553\n44850\n"
+    );
+    let state = |name: &str| match vm.functions.get(name.as_bytes()) {
+        Some(crate::func::Func::User(u)) => u.call_shape.native.get(),
+        _ => panic!("no function {name}"),
+    };
+    assert_eq!(
+        state("name"),
+        jit::NATIVE_REFUSED,
+        "a method call, a string"
+    );
+    assert_ne!(
+        state("fib"),
+        jit::NATIVE_REFUSED,
+        "a call by name decides later"
+    );
+    assert!(
+        state("add") > jit::NATIVE_REFUSED,
+        "an int function compiled whole"
+    );
+    let twice = vm
+        .classes
+        .get(&php_runtime::ZStr::from("p"))
+        .and_then(|c| c.find_method(b"twice"))
+        .and_then(|m| match &m.func {
+            crate::func::Func::User(u) => Some(u.call_shape.native.get()),
+            crate::func::Func::Builtin(_) => None,
+        });
+    assert_eq!(twice, Some(jit::NATIVE_REFUSED), "a method call");
+}

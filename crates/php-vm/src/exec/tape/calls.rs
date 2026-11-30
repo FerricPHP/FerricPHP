@@ -743,11 +743,16 @@ fn plan_store(code: &OpArray, at: usize, site: usize, callee: Option<PlanCallee>
         // settles it: `compiled` declines it without refusing it. Waiting
         // for it left the site unplanned for good, its plan attempted on
         // every call.)
+        // (One that can never be compiled whole is settled here and now,
+        // `jit::settle_early`: one that reads a property or handles a
+        // string, called fewer than the hundred times the count takes, had
+        // its sites never planned.)
         if native == 0
             && super::jit::enabled()
             && n == c.uf.params.len()
             && n <= super::jit::NATIVE_MAX_ARGS
             && c.uf.flags & flags::VARIADIC == 0
+            && !super::jit::settle_early(&c.uf)
         {
             return;
         }
@@ -6346,9 +6351,14 @@ const NATIVE_TRY_CALLS: u32 = 100;
 /// of a refused function's call). Whether a function runs as native code
 /// is not observable.
 #[inline(never)]
-fn not_int_argument(uf: &UserFunction) {
+fn not_int_argument(uf: &Rc<UserFunction>) {
     let shape = &uf.call_shape;
     if shape.native.get() != 0 {
+        return;
+    }
+    // (A function that can never run as machine code is settled at its
+    // first call, see `jit::settle_early`.)
+    if shape.native_count.get() == 0 && super::jit::settle_early(uf) {
         return;
     }
     let n = shape.native_count.get() + 1;
