@@ -59,7 +59,7 @@ fn unicode_boms_precede_script_encoding() {
             assert_eq!(open.kind, TokenKind::InlineHtml);
             assert_eq!(lexer.token_text(open).as_ref(), bom);
             open = lexer.next_token().unwrap();
-            assert_eq!(open.span.start, bom.len());
+            assert_eq!(open.span.lo(), bom.len());
         } else {
             assert_eq!(open.span.start, 0);
         }

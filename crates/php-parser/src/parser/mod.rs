@@ -436,8 +436,8 @@ impl<'a> Parser<'a> {
                 return ParseError::parse(e.message.clone(), e.line);
             }
         }
-        let text = &self.lexer.source()[tok.span.start..tok.span.end];
-        let expected = if self.colon_hint.is_some_and(|s| s == self.prev_span.start) {
+        let text = &self.lexer.source()[tok.span.lo()..tok.span.hi()];
+        let expected = if self.colon_hint.is_some_and(|s| s == self.prev_span.lo()) {
             &[TokenKind::Colon][..]
         } else {
             expected
@@ -449,7 +449,7 @@ impl<'a> Parser<'a> {
 
     /// Span from `start` to the end of the last consumed token.
     pub fn span_from(&self, start: Span) -> Span {
-        Span::new(start.start, self.prev_span.end.max(start.start), start.line)
+        Span::new(start.lo(), self.prev_span.hi().max(start.lo()), start.line)
     }
 
     /// Takes the pending doc comment (`backup_doc_comment`).
@@ -473,7 +473,7 @@ impl<'a> Parser<'a> {
             ));
         }
         if tok.kind != TokenKind::String {
-            self.record_identifier(tok.span.start);
+            self.record_identifier(tok.span.lo());
         }
         Ok(self.ident_of(tok))
     }

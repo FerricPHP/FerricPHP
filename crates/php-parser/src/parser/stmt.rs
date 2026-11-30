@@ -233,7 +233,7 @@ impl Parser<'_> {
         self.expect_semicolon_after_expr()?;
         Ok(Stmt {
             kind: StmtKind::Expr(e),
-            span: Span::new(span.start, self.prev_span.end, span.line),
+            span: Span::new(span.lo(), self.prev_span.hi(), span.line),
         })
     }
 
@@ -466,7 +466,7 @@ impl Parser<'_> {
                 let line = e.span.line;
                 return Ok(Stmt {
                     kind: StmtKind::Expr(e),
-                    span: Span::new(start.start, self.prev_span.end, line),
+                    span: Span::new(start.lo(), self.prev_span.hi(), line),
                 });
             }
         };
@@ -659,7 +659,7 @@ impl Parser<'_> {
         let (key, value, by_ref) = if self.eat_kind(T::DoubleArrow) {
             if first_ref {
                 // Rejected by the compiler (see `validate`), not the grammar.
-                self.foreach_ref_keys.push(start.start);
+                self.foreach_ref_keys.push(start.lo());
             }
             let (v, r) = self.parse_foreach_variable()?;
             if self.peek() != T::RParen {
@@ -941,7 +941,7 @@ impl Parser<'_> {
         self.peek();
         let doc_comment = self.take_doc_comment();
         Ok(ConstElem {
-            span: Span::new(t.span.start, self.prev_span.end, t.span.line),
+            span: Span::new(t.span.lo(), self.prev_span.hi(), t.span.line),
             name,
             value,
             doc_comment,

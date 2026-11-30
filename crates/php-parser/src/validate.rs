@@ -562,7 +562,7 @@ impl Validator {
                 if let Some(k) = key {
                     // CG(zend_lineno) is the statement's line: its first child.
                     let line = subject.span.line;
-                    if self.foreach_ref_keys.contains(&s.span.start) {
+                    if self.foreach_ref_keys.contains(&s.span.lo()) {
                         return err("Key element cannot be a reference", line);
                     }
                     if matches!(k.kind, ExprKind::Array { .. }) {

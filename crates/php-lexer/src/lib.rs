@@ -126,7 +126,7 @@ pub fn token_get_all_with(src: &[u8], opts: LexerOptions) -> Vec<TokenInfo<'_>> 
             kind: tok.kind,
             text: tok.text(src),
             line: tok.span.line,
-            pos: tok.span.start,
+            pos: tok.span.lo(),
         });
         if let Some(n) = need_tokens.as_mut() {
             if !tok.kind.is_trivia() {

@@ -17,8 +17,8 @@ use std::rc::Rc;
 
 /// Source text of an expression (used for `assert()` messages).
 pub(crate) fn export_expr_text(source: &[u8], e: &Expr) -> String {
-    let s = e.span.start.min(source.len());
-    let end = e.span.end.min(source.len()).max(s);
+    let s = e.span.lo().min(source.len());
+    let end = e.span.hi().min(source.len()).max(s);
     String::from_utf8_lossy(&source[s..end]).into_owned()
 }
 
@@ -46,7 +46,7 @@ impl ImportedNames<'_, '_> {
         }
         let r = self.c.resolve_class_name(n);
         if r != self.c.ns_prefixed(&n.name) {
-            self.out.push((n.span.start, n.span.end, r));
+            self.out.push((n.span.lo(), n.span.hi(), r));
         }
     }
 
@@ -65,7 +65,7 @@ impl ImportedNames<'_, '_> {
             }
             _ => return,
         };
-        self.out.push((n.span.start, n.span.end, r));
+        self.out.push((n.span.lo(), n.span.hi(), r));
     }
 }
 
@@ -418,8 +418,8 @@ impl Compiler<'_> {
         if names.out.is_empty() {
             return export_expr_text(&self.source, d);
         }
-        let s = d.span.start.min(self.source.len());
-        let end = d.span.end.min(self.source.len()).max(s);
+        let s = d.span.lo().min(self.source.len());
+        let end = d.span.hi().min(self.source.len()).max(s);
         names.out.sort_by_key(|r| r.0);
         let mut text = Vec::with_capacity(end - s + 16);
         let mut at = s;
@@ -502,7 +502,7 @@ impl Compiler<'_> {
         // ~12 bytes of source per op, ~33 per literal): grown from empty,
         // each vector was reallocated three or four times per function.
         if let BodyKind::Stmts([first, .., last] | [first @ last]) = body {
-            let bytes = last.span.end.saturating_sub(first.span.start);
+            let bytes = last.span.hi().saturating_sub(first.span.lo());
             let ops = (bytes / 12).clamp(4, 8192);
             f.ops.reserve_exact(ops);
             f.lines.reserve_exact(ops);

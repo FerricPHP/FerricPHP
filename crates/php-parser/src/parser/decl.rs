@@ -517,7 +517,7 @@ impl Parser<'_> {
             return Err(self.unexpected(&[T::LBrace]));
         }
         let (body, is_generator) = self.parse_body_block()?;
-        let span = Span::new(start.start, self.prev_span.end, kw.end_line);
+        let span = Span::new(start.lo(), self.prev_span.hi(), kw.end_line);
         Ok(Stmt {
             kind: crate::ast::StmtKind::Function(Box::new(FunctionDecl {
                 attributes,
@@ -568,7 +568,7 @@ impl Parser<'_> {
             let body = self.parse_expr_bp(prec::ARROW_FN + 1);
             let is_generator = self.generator_stack.pop().unwrap_or(false);
             let body = body?;
-            let span = Span::new(start.start, self.prev_span.end, kw.end_line);
+            let span = Span::new(start.lo(), self.prev_span.hi(), kw.end_line);
             return Ok(Expr::new(
                 ExprKind::ArrowFn(Box::new(ArrowFn {
                     attributes,
@@ -632,7 +632,7 @@ impl Parser<'_> {
             return Err(self.unexpected(&[T::LBrace]));
         }
         let (body, is_generator) = self.parse_body_block()?;
-        let span = Span::new(start.start, self.prev_span.end, kw.end_line);
+        let span = Span::new(start.lo(), self.prev_span.hi(), kw.end_line);
         Ok(Expr::new(
             ExprKind::Closure(Box::new(Closure {
                 attributes,
@@ -723,7 +723,7 @@ impl Parser<'_> {
             return Err(self.unexpected(&[T::LBrace]));
         }
         let members = self.parse_class_body()?;
-        let span = Span::new(start.start, self.prev_span.end, line);
+        let span = Span::new(start.lo(), self.prev_span.hi(), line);
         Ok(Stmt {
             kind: crate::ast::StmtKind::Class(Box::new(ClassDecl {
                 attributes,
@@ -763,7 +763,7 @@ impl Parser<'_> {
         } else {
             ArgList {
                 args: Vec::new(),
-                span: Span::new(kw.span.end, kw.span.end, kw.end_line),
+                span: Span::new(kw.span.hi(), kw.span.hi(), kw.end_line),
             }
         };
         let extends = if self.eat_kind(T::Extends) {
@@ -782,7 +782,7 @@ impl Parser<'_> {
             return Err(self.unexpected(&[T::LBrace]));
         }
         let members = self.parse_class_body()?;
-        let span = Span::new(start.start, self.prev_span.end, kw.end_line);
+        let span = Span::new(start.lo(), self.prev_span.hi(), kw.end_line);
         Ok((
             ClassDecl {
                 attributes,
@@ -949,7 +949,7 @@ impl Parser<'_> {
             self.peek();
             let doc_comment = self.take_doc_comment();
             consts.push(ConstElem {
-                span: Span::new(t.span.start, self.prev_span.end, t.span.line),
+                span: Span::new(t.span.lo(), self.prev_span.hi(), t.span.line),
                 name,
                 value,
                 doc_comment,
@@ -1144,7 +1144,7 @@ impl Parser<'_> {
             }
             _ => return Err(self.unexpected(&[T::Semicolon, T::LBrace])),
         };
-        let span = Span::new(start.start, self.prev_span.end, kw.end_line);
+        let span = Span::new(start.lo(), self.prev_span.hi(), kw.end_line);
         Ok(MethodDecl {
             attributes,
             modifiers,

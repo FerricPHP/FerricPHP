@@ -14,22 +14,52 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Span {
     /// Byte offset of the first byte.
-    pub start: usize,
+    pub start: u32,
     /// Byte offset one past the last byte.
-    pub end: usize,
+    pub end: u32,
     /// 1-based line number of the first byte (PHP's notion of the line).
     pub line: u32,
 }
 
+/// A byte offset in 32 bits, saturated (see [`Span::new`]).
+#[allow(clippy::cast_possible_truncation)] // saturated just before
+const fn offset32(x: usize) -> u32 {
+    if x > u32::MAX as usize {
+        u32::MAX
+    } else {
+        x as u32
+    }
+}
+
 impl Span {
-    /// Creates a new span.
+    /// Creates a new span. (Offsets are kept in 32 bits: a span is in
+    /// every token and syntax tree node, and twelve bytes instead of
+    /// twenty-four make every node smaller to build and to move. A source
+    /// of 4 GiB or more cannot be held under any memory limit; its
+    /// offsets past that would saturate.)
     pub const fn new(start: usize, end: usize, line: u32) -> Self {
-        Self { start, end, line }
+        Self {
+            start: offset32(start),
+            end: offset32(end),
+            line,
+        }
+    }
+
+    /// Byte offset of the first byte.
+    #[inline]
+    pub const fn lo(&self) -> usize {
+        self.start as usize
+    }
+
+    /// Byte offset one past the last byte.
+    #[inline]
+    pub const fn hi(&self) -> usize {
+        self.end as usize
     }
 
     /// Length of the span in bytes.
     pub const fn len(&self) -> usize {
-        self.end - self.start
+        (self.end - self.start) as usize
     }
 
     /// Whether the span is empty.
@@ -64,7 +94,7 @@ pub struct Token {
 impl Token {
     /// The raw source text of the token.
     pub fn text<'s>(&self, src: &'s [u8]) -> &'s [u8] {
-        &src[self.span.start..self.span.end]
+        &src[self.span.lo()..self.span.hi()]
     }
 }
 

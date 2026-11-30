@@ -776,7 +776,7 @@ impl Parser<'_> {
                 if self.peek() != T::LParen {
                     return Err(self.unexpected(&[T::LParen]));
                 }
-                self.record_identifier(t.span.start);
+                self.record_identifier(t.span.lo());
                 let name = Name {
                     kind: NameKind::Unqualified,
                     name: t.text().to_vec(),
@@ -891,7 +891,7 @@ impl Parser<'_> {
                 } else {
                     ArgList {
                         args: Vec::new(),
-                        span: Span::new(t.span.end, t.span.end, t.end_line),
+                        span: Span::new(t.span.hi(), t.span.hi(), t.end_line),
                     }
                 };
                 let name = Name {
@@ -1371,7 +1371,7 @@ impl Parser<'_> {
                     class: Box::new(class),
                     args: Box::new(ArgList {
                         args: Vec::new(),
-                        span: Span::new(end.end, end.end, self.prev_end_line),
+                        span: Span::new(end.hi(), end.hi(), self.prev_end_line),
                     }),
                 },
                 span,
@@ -1529,7 +1529,7 @@ impl Parser<'_> {
                 | T::Static
                 | T::Readonly
         ) {
-            self.colon_hint = Some(self.cur_span().start);
+            self.colon_hint = Some(self.cur_span().lo());
         }
         let r = self.parse_argument_inner();
         self.colon_hint = saved;
@@ -1911,7 +1911,7 @@ impl Parser<'_> {
             T::Minus => {
                 let m = self.bump();
                 let t = self.expect1(T::NumString)?;
-                let span = Span::new(m.span.start, t.span.end, m.span.line);
+                let span = Span::new(m.span.lo(), t.span.hi(), m.span.line);
                 let kind = match t.value {
                     Some(TokenValue::Int(0)) => ExprKind::String(b"-0".to_vec()),
                     Some(TokenValue::Int(i)) => ExprKind::Int(-i),

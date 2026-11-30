@@ -435,7 +435,7 @@ fn spans_and_lines() {
         panic!("class expected")
     };
     assert_eq!((c.span.line, c.end_line), (8, 9));
-    assert_eq!(&src[c.span.start..c.span.end], b"class C {\n}");
+    assert_eq!(&src[c.span.lo()..c.span.hi()], b"class C {\n}");
 }
 
 #[test]
