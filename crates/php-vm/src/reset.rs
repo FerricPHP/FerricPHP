@@ -350,6 +350,7 @@ impl Vm {
         // Clear bound class declarations, units, parsed sources, anonymous counter.
         self.bound_decls.clear();
         self.units.clear();
+        crate::include::clear_reused_units();
         self.parsed_sources.borrow_mut().clear();
         self.anon_counter = 0;
         // The linked classes kept for the next requests may be handed out

@@ -9,6 +9,13 @@ use crate::vm::{Frame, FrameKind, RetTarget, Throw, Vm, VmResult};
 use php_runtime::{Value, ZStr};
 use std::rc::Rc;
 
+mod reuse;
+
+/// Forgets the units kept for reuse by later includes (request shutdown).
+pub(crate) fn clear_reused_units() {
+    reuse::clear();
+}
+
 /// Outcome of compiling source code.
 #[derive(Clone, Debug)]
 pub enum CompileOutcome {
@@ -389,6 +396,18 @@ impl Vm {
         if NUMBER_ON_COMPILE.with(|c| c.replace(false)) && !is_eval {
             let _ = php_runtime::Resource::take_number();
         }
+        // A file compiled before in this request, from the same bytes and
+        // with the same compiler inputs, is not compiled again (see
+        // `reuse`). opcache, when it caches the request's scripts, is the
+        // cache instead.
+        let ignore_other_files = !is_eval && IGNORE_OTHER_FILES.with(std::cell::Cell::get);
+        let reuse =
+            !is_eval && reuse::compiled_before(filename.as_bytes()) && !self.opcache_optimizes();
+        if reuse {
+            if let Some(unit) = self.reuse_unit(&src, filename, skip_shebang, ignore_other_files) {
+                return Ok(CompileOutcome::Ok(unit));
+            }
+        }
         // Each string this parse-compile interns is recorded under a
         // generation, so its literals can be made permanent when the unit
         // is registered with the VM (see the `Vm::units` push below and
@@ -467,35 +486,35 @@ impl Vm {
         // diagnostics; any other is released statement by statement while
         // it compiles. The compiler sees the function table as it stands
         // (`CG(function_table)`), for the `fbc` of calls by name.
-        let functions = &self.functions;
-        let ignore_other_files = !is_eval && IGNORE_OTHER_FILES.with(std::cell::Cell::get);
+        // `ZEND_COMPILE_IGNORE_OTHER_FILES`: a user function is seen only
+        // if this file declared it (`zend_compile_ignore_function`). A file
+        // that may be reused has its lookups recorded.
+        let this: &Vm = self;
         let table = compiler::TableWithPreloaded(
             |lc: &[u8]| {
-                functions
-                    .get(lc)
-                    .filter(|f| match f {
-                        // `ZEND_COMPILE_IGNORE_OTHER_FILES`: a user function
-                        // is seen only if this file declared it
-                        // (`zend_compile_ignore_function`).
-                        crate::func::Func::User(u) if ignore_other_files => {
-                            u.code.filename.as_bytes() == filename.as_bytes()
-                        }
-                        _ => true,
-                    })
+                reuse::visible(this, lc, filename.as_bytes(), ignore_other_files)
                     .map(compiler::FunctionInfo::of)
             },
-            |lc: &[u8]| match functions.get(lc) {
+            |lc: &[u8]| match this.functions.get(lc) {
                 Some(crate::func::Func::User(u)) if Vm::is_preloaded_name(lc) => Some(u.clone()),
                 _ => None,
             },
         );
+        let recording =
+            reuse.then(|| reuse::Recording::new(this, filename.as_bytes(), ignore_other_files));
+        let functions: &dyn compiler::FunctionTable = match &recording {
+            Some(r) => r,
+            None => &table,
+        };
+        let kept_src = reuse.then(|| src.clone());
         let (compiled, kept) = if program.multibyte {
-            let unit = compiler::compile_with_functions(&program, src, opts, &table);
+            let unit = compiler::compile_with_functions(&program, src, opts, functions);
             (unit, Some(program))
         } else {
-            let unit = compiler::compile_program_with_functions(program, src, opts, &table);
+            let unit = compiler::compile_program_with_functions(program, src, opts, functions);
             (unit, None)
         };
+        let lookups = recording.map(|r| r.lookups.into_inner());
         let auto_globals = self.activate_compiled_auto_globals();
         let unit = match compiled {
             Ok(mut u) => {
@@ -547,6 +566,16 @@ impl Vm {
             // to the permanent table before anything can free them.
             ZStr::permanentize_literals(gen);
             self.units.push(unit.clone());
+        }
+        if let (Some(src), Some(lookups)) = (kept_src, lookups) {
+            self.keep_unit(
+                &src,
+                filename,
+                skip_shebang,
+                ignore_other_files,
+                &unit,
+                lookups,
+            );
         }
         if is_eval {
             for (level, msg, line) in &unit.warnings {
