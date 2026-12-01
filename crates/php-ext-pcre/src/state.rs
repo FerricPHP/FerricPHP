@@ -20,6 +20,22 @@ thread_local! {
     /// Whether the `pcre.*` INI values must be re-read (set by the
     /// on-modify handlers and at request boundaries).
     static CONFIG_STALE: Cell<bool> = const { Cell::new(true) };
+    /// The last interned pattern [`compile`] found in the cache under the C locale,
+    /// by its string handle, and what it found: the next use of the same
+    /// handle (a literal pattern in a loop, the common case) compares one
+    /// word instead of hashing and comparing the pattern's bytes. The memo
+    /// holds the handle, so an equal handle has the same bytes. Emptied
+    /// with the settings it was found under ([`invalidate_config`]).
+    static LAST: RefCell<Option<(ZStr, Regex)>> = const { RefCell::new(None) };
+}
+
+/// [`LAST`]'s regex for `pattern`, when it is the handle remembered.
+#[inline]
+fn last_hit(pattern: &ZStr) -> Option<Regex> {
+    LAST.with(|l| match &*l.borrow() {
+        Some((p, re)) if ZStr::ptr_eq(p, pattern) => Some(re.clone()),
+        _ => None,
+    })
 }
 
 /// Whether `s` is known to be valid UTF-8: the string's
@@ -48,6 +64,7 @@ pub(crate) fn config_for(subject: &ZStr) -> MatchConfig {
 /// start).
 pub(crate) fn invalidate_config() {
     CONFIG_STALE.with(|c| c.set(true));
+    LAST.with(|l| l.borrow_mut().take());
 }
 
 /// Runs `f` with the request's [`Pcre`] state.
@@ -194,6 +211,12 @@ pub(crate) fn compile(vm: &mut Vm, pattern: &ZStr) -> VmResult<Option<Regex>> {
         let bytes = pattern.as_bytes();
         let hash = pattern.hash_value();
         if let Some(re) = with(|p| p.cached(bytes, hash)) {
+            // (An interned pattern only, a literal its code holds anyway:
+            // a built one kept alive here would show in
+            // `memory_get_usage()`.)
+            if pattern.is_interned() {
+                LAST.with(|l| *l.borrow_mut() = Some((pattern.clone(), re.clone())));
+            }
             return Ok(Some(re));
         }
         return compile_slow(vm, bytes, None);
