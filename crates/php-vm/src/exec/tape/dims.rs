@@ -851,6 +851,10 @@ fn fetch_str_lean(f: &mut Frame, inst: &Inst) -> bool {
 /// As [`fetch_dim`].
 #[inline(never)]
 unsafe fn fetch_dim_key_any(frame: *mut Frame, inst: &Inst) -> Br {
+    // SAFETY: the caller's contract; `frame` is the current frame.
+    if let Some(br) = fetch_ref_lean(unsafe { &mut *frame }, inst) {
+        return br;
+    }
     // The operand of `??` into its temporary and the read into a folded
     // variable have steps of their own (the row's fields alone are looked
     // at, before anything is touched).
@@ -864,6 +868,38 @@ unsafe fn fetch_dim_key_any(frame: *mut Frame, inst: &Inst) -> Br {
     }
     // SAFETY: the caller's contract, passed on.
     unsafe { fetch_dim_key_general(frame, inst) }
+}
+
+/// `$cv[$key]` into the row's temporary when the variable holds a
+/// reference to an array (a `global` or `static` variable, a by-reference
+/// parameter), as `ZEND_FETCH_DIM_R` reads it after `ZVAL_DEREF`: one
+/// lookup ([`fetch_str_lean`]'s), the element copied ([`elem_copy`]), a
+/// consumed key temporary released. The general path ([`fetch_key`])
+/// came after two more calls and the symbol-table lookup. `None`,
+/// nothing changed, for anything else (a missing key warns there).
+fn fetch_ref_lean(f: &mut Frame, inst: &Inst) -> Option<Br> {
+    if inst.d != NO_TO {
+        return None;
+    }
+    let kind = dim_kind(inst);
+    let v = {
+        let key = key_str(f, kind, inst.b)?;
+        let Value::Reference(r) = f.slots.cvs().get(inst.a as usize)?.get()? else {
+            return None;
+        };
+        let held = r.try_borrow()?;
+        let Value::Array(arr) = &*held else {
+            return None;
+        };
+        let el = match ArrayKey::small_int(key.as_bytes()) {
+            Some(i) => arr.lean_get_int(i),
+            None => arr.lean_find(key, key.hash_now()),
+        };
+        elem_copy(el?)?
+    };
+    let br = store_into_tmp(f, inst.p, v)?;
+    release_key(f, kind, inst.b);
+    Some(br)
 }
 
 /// `$v = $cv[$key]` ([`fetch_to_lean`]), else [`fetch_dim_key_general`].

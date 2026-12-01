@@ -5392,7 +5392,19 @@ impl Vm {
             } else if main_slots.is_empty() {
                 (idx < names.len()).then_some(idx)
             } else {
-                match main.code.cv_named(bytes) {
+                // The name's variable in this code, as found last time
+                // (`global_main_cv`), else by name.
+                let entry = &self.global_main_cv[crate::place::global_slot_entry(addr)];
+                let cached =
+                    if entry.0 == addr && std::ptr::eq(entry.1.as_ptr(), Rc::as_ptr(&main.code)) {
+                        (entry.2 != u32::MAX).then_some(entry.2)
+                    } else {
+                        let found = main.code.cv_named(bytes);
+                        self.global_main_cv[crate::place::global_slot_entry(addr)] =
+                            (addr, Rc::downgrade(&main.code), found.unwrap_or(u32::MAX));
+                        found
+                    };
+                match cached {
                     Some(i)
                         if main_slots
                             .get(i as usize)
