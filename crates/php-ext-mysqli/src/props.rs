@@ -367,7 +367,7 @@ pub fn write_property(vm: &mut Vm, o: &Obj, name: &ZStr, v: &Value) -> VmResult<
             .iter()
             .rev()
             .find(|f| f.kind() != php_vm::vm::FrameKind::Builtin)
-            .is_some_and(|f| f.code.strict_types);
+            .is_some_and(|f| f.code().strict_types);
         let mode = match v.deref() {
             Value::Int(i) => i,
             other if strict => {

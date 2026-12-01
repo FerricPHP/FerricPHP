@@ -1754,7 +1754,8 @@ fn assign_str_lean(f: &mut Frame, inst: &Inst) -> bool {
     if dim_kind(inst) != KIND_TMP || f.symtab_attached() {
         return false;
     }
-    let (cvs, tmps) = f.slots.split_mut();
+    let (slots, code) = f.slots_code_mut();
+    let (cvs, tmps) = slots.split_mut();
     let Some(Value::Str(key)) = tmps.get(inst.b as usize) else {
         return false;
     };
@@ -1763,7 +1764,7 @@ fn assign_str_lean(f: &mut Frame, inst: &Inst) -> bool {
     let int_key = ArrayKey::small_int(key.as_bytes());
     let v = match val_kind(inst) {
         KIND_CV => cvs.get(inst.p).and_then(CvSlot::get),
-        KIND_LIT => f.code.literals.get(inst.p),
+        KIND_LIT => code.literals.get(inst.p),
         _ => return false,
     };
     let v = match v {
@@ -1910,15 +1911,16 @@ fn assign_lit_lean(f: &mut Frame, inst: &Inst) -> bool {
     if f.symtab_attached() {
         return false;
     }
-    let Some(Value::Str(key)) = f.code.literals.get(inst.b as usize) else {
+    let (slots, code) = f.slots_code_mut();
+    let Some(Value::Str(key)) = code.literals.get(inst.b as usize) else {
         return false;
     };
     if !ArrayKey::surely_str(key.as_bytes()) {
         return false;
     }
     let v = match val_kind(inst) {
-        KIND_CV => f.slots.cvs().get(inst.p).and_then(CvSlot::get),
-        KIND_LIT => f.code.literals.get(inst.p),
+        KIND_CV => slots.cvs().get(inst.p).and_then(CvSlot::get),
+        KIND_LIT => code.literals.get(inst.p),
         _ => return false,
     };
     let v = match v {
@@ -1930,11 +1932,8 @@ fn assign_lit_lean(f: &mut Frame, inst: &Inst) -> bool {
         Some(Value::Str(s)) => Value::Str(s.clone()),
         _ => return false,
     };
-    let Some(Some(Value::Array(arr))) = f
-        .slots
-        .cvs_mut()
-        .get_mut(inst.a as usize)
-        .map(CvSlot::as_mut)
+    let Some(Some(Value::Array(arr))) =
+        slots.cvs_mut().get_mut(inst.a as usize).map(CvSlot::as_mut)
     else {
         return false;
     };
@@ -2345,9 +2344,10 @@ fn assign_op_int(f: &mut Frame, inst: &Inst) -> Option<()> {
             element(table(cvs.get_mut(inst.a as usize)?.as_mut())?, key)?
         }
         KIND_LIT => {
-            let key = f.code.literals.get(inst.b as usize)?;
+            let (slots, code) = f.slots_code_mut();
+            let key = code.literals.get(inst.b as usize)?;
             element(
-                table(f.slots.cvs_mut().get_mut(inst.a as usize)?.as_mut())?,
+                table(slots.cvs_mut().get_mut(inst.a as usize)?.as_mut())?,
                 key,
             )?
         }

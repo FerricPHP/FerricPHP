@@ -194,7 +194,7 @@ pub fn used_ret(vm: &Vm) -> bool {
     match caller
         .ip()
         .checked_sub(1)
-        .and_then(|i| caller.code.ops.get(i))
+        .and_then(|i| caller.code().ops.get(i))
     {
         Some(php_vm::opcode::Op::DoCall { dst }) => dst.is_some(),
         _ => true,

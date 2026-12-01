@@ -108,7 +108,7 @@ fn show_init_backtrace(vm: &mut Vm) {
             }
             (FrameKind::ConstExpr, _) => {}
             _ => {
-                let _ = writeln!(s, "{pad}{{main}} {}", fr.code.filename.to_string_lossy());
+                let _ = writeln!(s, "{pad}{{main}} {}", fr.code().filename.to_string_lossy());
             }
         }
         if fiber_bases.contains(&i) {

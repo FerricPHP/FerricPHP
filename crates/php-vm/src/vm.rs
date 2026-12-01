@@ -1855,7 +1855,7 @@ pub struct Frame {
     /// `perf/REDESIGN-FRAMES.md`): `func` keeps it alive. Written through
     /// [`Frame::set_code`] and [`Frame::borrow_user_code`]; the frame's
     /// drop releases it only when owned.
-    pub code: CodeHandle,
+    code: CodeHandle,
     /// Whether `code` is borrowed from the function `func` holds (not
     /// counted).
     code_borrowed: bool,
@@ -3941,6 +3941,22 @@ impl Frame {
     #[must_use]
     pub fn code(&self) -> &Rc<OpArray> {
         &self.code
+    }
+
+    /// The slots and the code at once (an op's operands are read from the
+    /// code while it writes a slot).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // two field accesses
+    pub fn slots_code_mut(&mut self) -> (&mut FrameSlots, &Rc<OpArray>) {
+        (&mut self.slots, &self.code)
+    }
+
+    /// The frame's code handle, writable (see `perf/REDESIGN-FRAMES.md`,
+    /// header view).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field access
+    pub fn code_mut(&mut self) -> &mut CodeHandle {
+        &mut self.code
     }
 
     /// The user function of a user frame: the one `func` holds (stage

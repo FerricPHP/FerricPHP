@@ -21,7 +21,7 @@ pub(crate) fn caller_strict(vm: &Vm) -> bool {
         return false;
     }
     let caller = &vm.frames[n - 2];
-    caller.kind() != FrameKind::Builtin && caller.code.strict_types
+    caller.kind() != FrameKind::Builtin && caller.code().strict_types
 }
 
 /// `zend_zval_type_name`.

@@ -35,7 +35,7 @@ pub struct CallerSymbols {
 
 /// The index of compiled variable `name` of the frame.
 fn cv_of(f: &Frame, name: &[u8]) -> Option<usize> {
-    f.code.cv_names.iter().position(|n| n.as_bytes() == name)
+    f.code().cv_names.iter().position(|n| n.as_bytes() == name)
 }
 
 impl CallerSymbols {

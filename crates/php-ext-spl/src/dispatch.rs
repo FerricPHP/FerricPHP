@@ -729,7 +729,7 @@ fn pending_method_name(vm: &Vm) -> Option<ZStr> {
         .iter()
         .rev()
         .find(|f| f.kind() != FrameKind::Builtin)?;
-    let ops = &f.code.ops;
+    let ops = &f.code().ops;
     // The interpreter advances `ip` before executing an instruction.
     let mut i = f.ip().checked_sub(1)?;
     if !matches!(ops.get(i)?, Op::DoCall { .. }) {
@@ -745,7 +745,7 @@ fn pending_method_name(vm: &Vm) -> Option<ZStr> {
                 depth -= 1;
                 if depth == 0 {
                     return match name {
-                        Operand::Lit(n) => match f.code.literals.get(*n as usize) {
+                        Operand::Lit(n) => match f.code().literals.get(*n as usize) {
                             Some(Value::Str(s)) => Some(s.clone()),
                             _ => None,
                         },

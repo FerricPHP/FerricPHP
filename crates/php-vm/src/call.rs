@@ -2723,7 +2723,7 @@ impl Vm {
                     }
                     _ => return self.return_generic::<false>(val, base, ip),
                 },
-                Operand::Lit(l) => match frame.code.literals.get(l as usize) {
+                Operand::Lit(l) => match frame.code().literals.get(l as usize) {
                     Some(lit)
                         if !matches!(lit, Value::Reference(_))
                             && (rt.is_none() || return_accepts(rt, lit)) =>
@@ -3532,8 +3532,9 @@ impl Vm {
                 let n = inline_count as usize;
                 f.args_mut().clear();
                 f.args_mut().resize(n, None);
-                let ncv = f.code.cv_names.len();
-                let ops = &f.code.ops;
+                let (slots, code) = f.slots_code_mut();
+                let ncv = code.cv_names.len();
+                let ops = &code.ops;
                 let mut skipping = true;
                 let mut first_op = 0;
                 let mut bound_count = 0;
@@ -3546,7 +3547,7 @@ impl Vm {
                             None => true,
                             Some(ty) => ty.is_mixed() || accepts_without_coercion(ty.mask, &v),
                         };
-                        if let Some(slot) = f.slots.cvs_mut().get_mut(i) {
+                        if let Some(slot) = slots.cvs_mut().get_mut(i) {
                             slot.set(Some(v));
                         }
                         bound_count = i + 1;
@@ -8919,7 +8920,7 @@ mod buffer_tests {
     /// the pool's buffers (`before` are the pool's capacities then): the
     /// pooled frame keeps that buffer, emptied, and the pool has the rest.
     fn assert_kept_buffer(vm: &Vm, before: &[usize]) {
-        let kept = &vm.frames.pooled_at(0).args;
+        let kept = &vm.frames.pooled_at(0).args();
         assert!(kept.is_empty());
         assert_eq!(kept.capacity(), 8);
         assert_eq!(capacities(vm), before[1..]);
@@ -8956,8 +8957,8 @@ restore_error_handler();
             vm.empty_vars.clone(),
             None,
         );
-        frame.args = vm.call_bufs.args.pop().expect("prewarmed buffer");
-        frame.args.push(Some(Value::Str(held.clone())));
+        *frame.args_mut() = vm.call_bufs.args.pop().expect("prewarmed buffer");
+        frame.args_mut().push(Some(Value::Str(held.clone())));
         vm.frames.push(frame);
         let depth = vm.frames.len();
         vm.pop_frames_to(depth);
@@ -8994,8 +8995,8 @@ restore_error_handler();
             vm.empty_vars.clone(),
             None,
         );
-        frame.args = vm.call_bufs.args.pop().expect("prewarmed buffer");
-        frame.args.push(Some(Value::Str(arg.clone())));
+        *frame.args_mut() = vm.call_bufs.args.pop().expect("prewarmed buffer");
+        frame.args_mut().push(Some(Value::Str(arg.clone())));
         frame
             .slots
             .edit_tmps_storage(|t| t.push(Value::Str(tmp.clone())));

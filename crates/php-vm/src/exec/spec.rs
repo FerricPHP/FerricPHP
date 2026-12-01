@@ -663,12 +663,13 @@ fn write_keys_in(f: &Frame, place: PlaceId) -> Option<([Option<ArrayKey>; MAX_WR
 /// Releases the consumed string temporaries among the offsets of `place`
 /// of frame `f` (see [`release_str_tmp_in`]).
 fn release_place_str_tmps(f: &mut Frame, place: PlaceId) {
-    let Some(p) = f.code.places.get(place as usize) else {
+    let (slots, code) = f.slots_code_mut();
+    let Some(p) = code.places.get(place as usize) else {
         return;
     };
     for seg in &p.segs {
         if let Seg::Dim(Operand::Tmp(t)) = seg {
-            if let Some(slot) = f.slots.tmps_mut().get_mut(*t as usize) {
+            if let Some(slot) = slots.tmps_mut().get_mut(*t as usize) {
                 if matches!(slot, Value::Str(_)) {
                     *slot = Value::Null;
                 }

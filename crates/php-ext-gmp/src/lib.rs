@@ -84,9 +84,9 @@ pub(crate) fn caller_strict(vm: &Vm) -> bool {
     let top = frames.next();
     match top {
         Some(f) if matches!(f.kind(), php_vm::vm::FrameKind::Builtin) => {
-            frames.next().is_some_and(|f| f.code.strict_types)
+            frames.next().is_some_and(|f| f.code().strict_types)
         }
-        Some(f) => f.code.strict_types,
+        Some(f) => f.code().strict_types,
         None => false,
     }
 }

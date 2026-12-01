@@ -525,7 +525,7 @@ pub(crate) fn caller_strict(vm: &Vm) -> bool {
         .iter()
         .rev()
         .find(|f| f.kind() != FrameKind::Builtin)
-        .is_some_and(|f| f.code.strict_types)
+        .is_some_and(|f| f.code().strict_types)
 }
 
 /// The declared name of parameter `n` (0-based) of the running builtin.

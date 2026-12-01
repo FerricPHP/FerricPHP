@@ -1002,7 +1002,7 @@ fn is_dynamic_call(vm: &Vm) -> bool {
     }
     // The caller is executing the `DoCall` at `ip - 1`: find its `Init*`,
     // skipping the nested calls of its arguments.
-    let ops = &caller.code.ops;
+    let ops = &caller.code().ops;
     let mut nested = 0_usize;
     let mut i = caller.ip().saturating_sub(1).min(ops.len());
     while i > 0 {

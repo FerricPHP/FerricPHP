@@ -390,9 +390,10 @@ fn assign_ref(f: &mut Frame, cv: u32, val: Operand, dst: Option<u32>) -> bool {
     }
     // The variables, the temporaries and the literals are borrowed apart:
     // the reference stays at hand while a temporary operand is moved out.
-    let (cvs, tmps) = f.slots.split_mut();
+    let (slots, code) = f.slots_code_mut();
+    let (cvs, tmps) = slots.split_mut();
     let cvs: &[CvSlot] = cvs;
-    let lits = &f.code.literals;
+    let lits = &code.literals;
     let Some(Value::Reference(r)) = cvs.get(cv as usize).and_then(CvSlot::get) else {
         return false;
     };
