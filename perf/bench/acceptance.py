@@ -120,7 +120,9 @@ def count(binary, args, timeout=None):
             if len(f) > 2 and 'instructions' in f[2] and f[0].isdigit():
                 return int(f[0]), p.returncode
         raise RuntimeError(f'no instruction count for {cmd}: {p.stderr[-500:]!r}')
-    full = ['valgrind', '--tool=callgrind', '--callgrind-out-file=/dev/null'] + timeout_cmd + cmd
+    # `timeout` outside valgrind: inside, valgrind traced `timeout` itself (it does not
+    # follow children), and the count was that of `timeout`, not of php.
+    full = timeout_cmd + ['valgrind', '--tool=callgrind', '--callgrind-out-file=/dev/null'] + cmd
     try:
         p = subprocess.run(full, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd=ZEND,
                            timeout=timeout + 2.0)
