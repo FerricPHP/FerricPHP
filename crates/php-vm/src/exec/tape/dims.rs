@@ -757,6 +757,13 @@ unsafe fn fetch_int_any(frame: *mut Frame, inst: &Inst) -> Br {
 /// As [`fetch_dim`].
 #[inline(never)]
 pub(super) unsafe fn fetch_dim_key(frame: *mut Frame, inst: &Inst) -> Br {
+    // `$a['literal'] ?? x`: the silent read's own path, which takes a
+    // literal key (the lean head and the reference path below do not; each
+    // was a call and a decline first).
+    if inst.e != 0 && inst.d == NO_TO && dim_kind(inst) == KIND_LIT {
+        // SAFETY: the caller's contract, passed on.
+        return unsafe { fetch_dim_is(frame, inst) };
+    }
     // SAFETY: the caller's contract; `frame` is the current frame.
     if fetch_str_lean(unsafe { &mut *frame }, inst) {
         return Br::Fall;
@@ -803,12 +810,32 @@ fn fetch_str_lean(f: &mut Frame, inst: &Inst) -> bool {
     };
     // An integer in digits is the int key (`ZEND_HANDLE_NUMERIC_STR`);
     // anything else, a key that starts with a digit included, is the string.
-    let found = match ArrayKey::small_int(key.as_bytes()) {
+    let int_key = ArrayKey::small_int(key.as_bytes());
+    let found = match int_key {
         Some(i) => arr.lean_get_int(i),
         None => arr.lean_find(key, key.hash_now()),
     };
     let Some(found) = found else {
-        return false;
+        // `ZEND_FETCH_DIM_IS` (the operand of `??`, `inst.e`) of a key
+        // the array lacks: null, no diagnostic, as `fetch_is_lean` answers
+        // it (an int key, or a string surely none), without the two more
+        // lookups of the handlers after this one.
+        if inst.e == 0 || (int_key.is_none() && !ArrayKey::surely_str(key.as_bytes())) {
+            return false;
+        }
+        let Some(slot) = tmps.get_mut(inst.p) else {
+            return false;
+        };
+        // The slot holds a scalar (seen above): nothing to release.
+        std::mem::forget(std::mem::replace(slot, Value::Null));
+        if kind == KIND_TMP {
+            if let Some(slot) = tmps.get_mut(inst.b as usize) {
+                if let Value::Str(key) = std::mem::take(slot) {
+                    drop(key);
+                }
+            }
+        }
+        return true;
     };
     if !found.is_plain() {
         return false;
