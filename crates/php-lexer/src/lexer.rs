@@ -349,6 +349,20 @@ impl<'a> Lexer<'a> {
         true
     }
 
+    /// The input itself when no script encoding filter applies and it is
+    /// the caller's borrowed slice: then every token's text is the slice
+    /// of it its span covers ([`Self::token_text`]'s common case, for a
+    /// caller that keeps it while the encoding cannot change). `None`
+    /// otherwise.
+    #[inline]
+    #[must_use]
+    pub fn plain_source(&self) -> Option<&'a [u8]> {
+        match (&self.encoding, &self.src) {
+            (None, Input::Borrowed(src)) => Some(src),
+            _ => None,
+        }
+    }
+
     /// Token bytes after the scanner's output filter, for AST semantic names
     /// and inline HTML. Lexical prefixes (`$`, `\`, `namespace\`) are retained
     /// unconverted so a parser can strip them before storing the semantic name.

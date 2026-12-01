@@ -828,6 +828,7 @@ impl Parser<'_> {
                     };
                     if let Some(encoding) = php_mbstring::encoding::by_cname(&name) {
                         self.lexer.set_script_encoding(encoding);
+                        self.plain_src = self.lexer.plain_source();
                     } else {
                         let end = name
                             .iter()

@@ -14,11 +14,10 @@ mod stmt;
 use crate::ast::{Diagnostic, DiagnosticLevel, Ident, Name, NameKind, Program, Span};
 use crate::error::{syntax_error_message, ParseError};
 use php_lexer::{
-    LexError, LexMode, Lexer, LexerOptions, ScriptEncodingOptions, TokenKind, TokenValue,
+    LexError, LexMode, Lexer, LexerOptions, ScriptEncodingOptions, Token, TokenKind, TokenValue,
     WarningKind,
 };
 use std::borrow::Cow;
-use std::collections::VecDeque;
 
 /// Parser configuration.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -103,11 +102,145 @@ impl<'a> Tok<'a> {
     }
 }
 
+/// Slots of the lookahead buffer: the parser looks at most two tokens
+/// past the current one (`peek_nth(2)`).
+const LOOKAHEAD: usize = 8;
+
+/// The lookahead buffer: a ring of [`LOOKAHEAD`] token slots. Every token
+/// passes through it once, so its push and pop are a store and an index
+/// step (a `VecDeque`'s tested its capacity and wrapped both ways).
+struct Lookahead<'a> {
+    slots: [Option<Tok<'a>>; LOOKAHEAD],
+    head: usize,
+    len: usize,
+}
+
+#[allow(clippy::inline_always)] // every token passes through the ring
+impl<'a> Lookahead<'a> {
+    fn new() -> Self {
+        Lookahead {
+            slots: Default::default(),
+            head: 0,
+            len: 0,
+        }
+    }
+
+    #[inline(always)]
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline(always)]
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Appends a token. The parser fills at most `LOOKAHEAD` slots (a
+    /// fixed lookahead of the grammar's), so a full ring is a bug.
+    #[inline(always)]
+    fn push_back(&mut self, tok: Tok<'a>) {
+        assert!(
+            self.len < LOOKAHEAD,
+            "parser lookahead past {LOOKAHEAD} tokens"
+        );
+        let slot = &mut self.slots[(self.head + self.len) % LOOKAHEAD];
+        debug_assert!(slot.is_none());
+        // (A free slot holds `None`: storing over it drops nothing.)
+        *slot = Some(tok);
+        self.len += 1;
+    }
+
+    /// Takes the first token out.
+    #[inline(always)]
+    fn pop_front(&mut self) -> Option<Tok<'a>> {
+        if self.len == 0 {
+            return None;
+        }
+        let tok = self.slots[self.head].take();
+        self.head = (self.head + 1) % LOOKAHEAD;
+        self.len -= 1;
+        tok
+    }
+
+    /// Drops the first token where it lies: one that owns nothing (no
+    /// value, doc comment or owned text, most tokens) without the drop
+    /// glue's call.
+    #[inline(always)]
+    fn discard_front(&mut self) {
+        if self.len == 0 {
+            return;
+        }
+        let slot = &mut self.slots[self.head];
+        if slot
+            .as_ref()
+            .is_some_and(|t| t.value.is_some() || t.extra.is_some())
+        {
+            *slot = None;
+        } else {
+            std::mem::forget(slot.take());
+        }
+        self.head = (self.head + 1) % LOOKAHEAD;
+        self.len -= 1;
+    }
+
+    fn clear(&mut self) {
+        while self.pop_front().is_some() {}
+        self.head = 0;
+    }
+
+    /// The `i`th token (0 = the first); `None` past the filled ones.
+    #[inline(always)]
+    fn get(&self, i: usize) -> Option<&Tok<'a>> {
+        if i < self.len {
+            self.slots[(self.head + i) % LOOKAHEAD].as_ref()
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    fn get_mut(&mut self, i: usize) -> Option<&mut Tok<'a>> {
+        if i < self.len {
+            self.slots[(self.head + i) % LOOKAHEAD].as_mut()
+        } else {
+            None
+        }
+    }
+}
+
+#[allow(clippy::inline_always)] // every token passes through the ring
+impl<'a> std::ops::Index<usize> for Lookahead<'a> {
+    type Output = Tok<'a>;
+
+    #[inline(always)]
+    fn index(&self, i: usize) -> &Tok<'a> {
+        match self.get(i) {
+            Some(t) => t,
+            None => panic!("lookahead token {i} not scanned"),
+        }
+    }
+}
+
+#[allow(clippy::inline_always)] // every token passes through the ring
+impl<'a> std::ops::IndexMut<usize> for Lookahead<'a> {
+    #[inline(always)]
+    fn index_mut(&mut self, i: usize) -> &mut Tok<'a> {
+        match self.get_mut(i) {
+            Some(t) => t,
+            None => panic!("lookahead token {i} not scanned"),
+        }
+    }
+}
+
 /// The parser state.
 #[allow(clippy::struct_excessive_bools)] // parser state flags
 pub(crate) struct Parser<'a> {
     lexer: Lexer<'a>,
-    buf: VecDeque<Tok<'a>>,
+    /// [`Lexer::plain_source`], kept while the script encoding cannot
+    /// change (refreshed after `declare(encoding=...)` changes it): each
+    /// token's text is then sliced from it directly.
+    pub(crate) plain_src: Option<&'a [u8]>,
+    buf: Lookahead<'a>,
     /// Whether the doc-comment effects of `buf[0]` have been applied.
     front_applied: bool,
     lex_error: Option<LexError>,
@@ -188,8 +321,9 @@ impl<'a> Parser<'a> {
         // the lexer skips them without building tokens.
         lexer.set_skip_trivia(true);
         Self {
+            plain_src: lexer.plain_source(),
             lexer,
-            buf: VecDeque::new(),
+            buf: Lookahead::new(),
             front_applied: false,
             lex_error: None,
             lexer_stopped: false,
@@ -214,10 +348,58 @@ impl<'a> Parser<'a> {
 
     // ---- token stream ----------------------------------------------------
 
+    /// Scans the next token onto the end of the lookahead buffer. The
+    /// common token (unfiltered input, no warning, not trivia, a doc
+    /// comment or an error) is built in its buffer slot: through
+    /// [`Self::lex_one`] it was built, returned and moved in (two copies of
+    /// its 80 bytes a token).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // once per token, in `front_slow` and `fill_slow`
+    fn push_lexed(&mut self) {
+        if let (false, Some(src)) = (self.lexer_stopped, self.plain_src) {
+            let t = self.lexer.next_token_or_end();
+            if self.lexer.warnings().is_empty()
+                && !matches!(
+                    t.kind,
+                    TokenKind::Whitespace
+                        | TokenKind::Comment
+                        | TokenKind::OpenTag
+                        | TokenKind::DocComment
+                        | TokenKind::Error
+                )
+            {
+                if let Some(text) = src.get(t.span.lo()..t.span.hi()) {
+                    let value = self.lexer.take_value();
+                    self.buf.push_back(Tok {
+                        kind: t.kind,
+                        end_line: t.end_line,
+                        span: t.span,
+                        value,
+                        text,
+                        extra: None,
+                    });
+                    return;
+                }
+            }
+            let tok = self.lex_from(Some(t));
+            self.buf.push_back(tok);
+            return;
+        }
+        let tok = self.lex_one();
+        self.buf.push_back(tok);
+    }
+
     fn lex_one(&mut self) -> Tok<'a> {
+        self.lex_from(None)
+    }
+
+    /// [`Self::lex_one`], from `first` when the lexer has scanned it
+    /// already.
+    #[inline(never)]
+    fn lex_from(&mut self, mut first: Option<Token>) -> Tok<'a> {
         let mut doc = None;
         loop {
-            if self.lexer_stopped {
+            if first.is_none() && self.lexer_stopped {
                 let len = self.lexer.source().len();
                 let line = self.lexer.line();
                 let mut tok = Tok::plain(TokenKind::End, Span::new(len, len, line), line, b"");
@@ -226,7 +408,10 @@ impl<'a> Parser<'a> {
                 }
                 return tok;
             }
-            let t = self.lexer.next_token_or_end();
+            let t = match first.take() {
+                Some(t) => t,
+                None => self.lexer.next_token_or_end(),
+            };
             self.collect_lexer_warnings();
             match t.kind {
                 // Not returned with `set_skip_trivia`; kept for safety.
@@ -242,6 +427,16 @@ impl<'a> Parser<'a> {
             }
             let mut tok = Tok::plain(t.kind, t.span, t.end_line, b"");
             tok.value = self.lexer.take_value();
+            // Unfiltered input: the text is the span's slice of it.
+            if let Some(src) = self.plain_src {
+                if let Some(text) = src.get(t.span.lo()..t.span.hi()) {
+                    tok.text = text;
+                    if doc.is_some() {
+                        tok.extra = Some(Box::new(TokExtra { text: None, doc }));
+                    }
+                    return tok;
+                }
+            }
             match self.lexer.token_text(t) {
                 Cow::Borrowed(text) if doc.is_none() => tok.text = text,
                 Cow::Borrowed(text) => {
@@ -285,8 +480,7 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     fn fill_slow(&mut self, n: usize) {
         while self.buf.len() <= n {
-            let t = self.lex_one();
-            self.buf.push_back(t);
+            self.push_lexed();
         }
     }
 
@@ -306,7 +500,11 @@ impl<'a> Parser<'a> {
 
     #[inline(never)]
     fn front_slow(&mut self) {
-        self.fill(0);
+        // The next token scanned here (the common case, nothing looked
+        // ahead), not through `fill_slow`: one call less per token.
+        if self.buf.is_empty() {
+            self.push_lexed();
+        }
         if !self.front_applied {
             self.front_applied = true;
             let tok = &mut self.buf[0];
@@ -368,7 +566,7 @@ impl<'a> Parser<'a> {
         self.prev_span = span;
         self.prev_end_line = end_line;
         self.front_applied = false;
-        self.buf.pop_front();
+        self.buf.discard_front();
     }
 
     /// Consumes the current token and returns its span.
