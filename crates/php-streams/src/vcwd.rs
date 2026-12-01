@@ -404,7 +404,13 @@ pub fn virtual_file_ex(cwd: &[u8], path: &[u8], mode: Resolve) -> Option<Vec<u8>
     if path.is_empty() || path.len() >= MAXPATHLEN - 1 {
         return None;
     }
-    let mut buf = vec![0u8; MAXPATHLEN + 8];
+    // php-src resolves in a `char[MAXPATHLEN]` on the stack, never
+    // cleared; a zeroed vector per call cost ~5,500 instructions (one
+    // resolution per include). Only the bytes written are read.
+    let mut buf = PATH_SCRATCH.take();
+    if buf.len() != MAXPATHLEN + 8 {
+        buf = php_memlimit::persistent(|| vec![0u8; MAXPATHLEN + 8]);
+    }
     let mut start = 1;
     let mut len = path.len();
     if is_absolute(path) {
@@ -427,6 +433,11 @@ pub fn virtual_file_ex(cwd: &[u8], path: &[u8], mode: Resolve) -> Option<Vec<u8>
             len += cwd.len() + 1;
         }
     }
+    // The walk looks a few bytes past a component (`p[j + 1..j + 4]`):
+    // what an earlier resolution left after the input reads as before,
+    // zero.
+    let tail = (len + 8).min(buf.len());
+    buf[len..tail].fill(0);
     let add_slash = mode != Resolve::RealPath && len > 0 && buf[len - 1] == b'/';
     let settings = state::settings();
     let mut walk = Walk {
@@ -440,8 +451,12 @@ pub fn virtual_file_ex(cwd: &[u8], path: &[u8], mode: Resolve) -> Option<Vec<u8>
         ttl: settings.realpath_cache_ttl,
         limit: settings.realpath_cache_size_limit,
     };
-    let mut n = walk.resolve(start, len, mode, false, None)?;
+    let resolved = walk.resolve(start, len, mode, false, None);
     let mut out = walk.path;
+    let Some(mut n) = resolved else {
+        PATH_SCRATCH.set(out);
+        return None;
+    };
     if start == 0 && n == 0 {
         out[0] = b'.';
         n = 1;
@@ -453,8 +468,16 @@ pub fn virtual_file_ex(cwd: &[u8], path: &[u8], mode: Resolve) -> Option<Vec<u8>
         out[n] = b'/';
         n += 1;
     }
-    out.truncate(n);
-    Some(out)
+    let resolved = out.get(..n).map(<[u8]>::to_vec);
+    PATH_SCRATCH.set(out);
+    resolved
+}
+
+thread_local! {
+    /// [`virtual_file_ex`]'s work buffer, kept between calls (taken while
+    /// in use, so a nested resolution makes its own). Outside the
+    /// request's memory accounting, as php-src's stack buffer is.
+    static PATH_SCRATCH: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
 }
 
 /// `tsrm_realpath()`: the canonical path of an existing file; `""` means
