@@ -3067,7 +3067,7 @@ impl Vm {
                 }
             }
         };
-        self.frame_mut().calls.push(call);
+        self.frame_mut().calls_mut().push(call);
         Ok(())
     }
 }

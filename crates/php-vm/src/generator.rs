@@ -235,7 +235,7 @@ pub(crate) fn close_on_release(g: &Obj) -> bool {
             && d.children.is_empty()
             && d.frame.as_ref().is_none_or(|f| {
                 let ip = u32::try_from(f.ip().saturating_sub(1)).unwrap_or(u32::MAX);
-                f.calls.is_empty()
+                f.calls().is_empty()
                     && !f.code().try_table.iter().any(|e| {
                         e.finally
                             .is_some_and(|(_, fs, _)| ip >= e.try_start && ip < fs)
@@ -306,7 +306,7 @@ impl Vm {
             (Some(f), None) => f.name().clone(),
             _ => ZStr::from(""),
         };
-        let closure = frame.closure.clone();
+        let closure = frame.closure().clone();
         let cls = self.find_class(b"Generator").expect("Generator class");
         let g = object::new_object(cls, Vec::new());
         object::set_internal(
@@ -1120,7 +1120,7 @@ impl Vm {
         // argument evaluation is never destructed (gh9750-008).
         with(g, |d| {
             if let Some(f) = &d.frame {
-                crate::exec::ctor_failed_unfinished(&f.calls);
+                crate::exec::ctor_failed_unfinished(&f.calls());
             }
         });
         let in_finally_scope = with(g, |d| {
@@ -1149,7 +1149,7 @@ impl Vm {
             d.pending_exc = Some(ge.clone());
             d.frame.as_mut().map(|f| {
                 (
-                    std::mem::take(&mut f.calls),
+                    std::mem::take(f.calls_mut()),
                     f.iters_mut()
                         .iter_mut()
                         .map(Option::take)

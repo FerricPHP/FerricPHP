@@ -2683,7 +2683,7 @@ pub(super) fn prepare(vm: &mut Vm, name: u32) -> Option<Prepared> {
         callee: target,
         limit,
         n: 0,
-        calls_len: caller.calls.len(),
+        calls_len: caller.calls().len(),
         fcall: true,
         by_name: true,
         closure: false,
@@ -2736,7 +2736,7 @@ pub(super) fn prepare_ns(vm: &mut Vm, name: u32, site: usize) -> Option<Prepared
                 limit,
                 callee: Callee::User(uf),
                 n: 0,
-                calls_len: caller.calls.len(),
+                calls_len: caller.calls().len(),
                 fcall: false,
                 by_name: false,
                 closure: false,
@@ -2755,7 +2755,7 @@ pub(super) fn prepare_ns(vm: &mut Vm, name: u32, site: usize) -> Option<Prepared
         callee: Callee::Native(b, PlainCall::Named),
         limit,
         n: 0,
-        calls_len: caller.calls.len(),
+        calls_len: caller.calls().len(),
         fcall: false,
         by_name: true,
         closure: false,
@@ -2810,7 +2810,7 @@ pub(super) fn prepare_quick(
         callee: Callee::Quick(id, u32::try_from(at).ok()?),
         n: 0,
         limit: 1,
-        calls_len: caller.calls.len(),
+        calls_len: caller.calls().len(),
         fcall: true,
         by_name: true,
         closure: false,
@@ -2949,8 +2949,8 @@ fn ready_frame_cold(frame: &mut crate::vm::Frame, uf: &Rc<UserFunction>) {
         frame.this().is_none()
             && frame.scope().is_none()
             && frame.called().is_none()
-            && frame.closure.is_none()
-            && frame.calls.is_empty()
+            && frame.closure().is_none()
+            && frame.calls().is_empty()
     );
     let code = &uf.code;
     // (A released frame's iterators and finally states hold nothing:
@@ -3125,7 +3125,7 @@ pub(crate) fn push_callback_from_native(
             .extend(args[bound..].iter_mut().map(|a| Some(std::mem::take(a))));
     }
     if let (Some(c), Some(d)) = (closure, cdata) {
-        fill(&mut frame.closure, Some(c.clone()));
+        fill(frame.closure_mut(), Some(c.clone()));
         if frame.this().is_none() && d.this.is_some() {
             frame.this_mut().clone_from(&d.this);
         }
@@ -3233,7 +3233,7 @@ pub(super) fn prepare_method(
     fill(frame.this_mut(), this);
     fill(frame.scope_mut(), scope);
     fill(frame.called_mut(), Some(called_class));
-    let calls_len = caller.calls.len();
+    let calls_len = caller.calls().len();
     drop(released);
     Some(Prepared {
         limit,
@@ -5221,7 +5221,7 @@ pub(super) fn prepare_static(vm: &mut Vm, at: usize) -> Option<Prepared> {
         limit,
         callee: Callee::User(uf),
         n: 0,
-        calls_len: caller.calls.len(),
+        calls_len: caller.calls().len(),
         fcall: false,
         by_name: false,
         closure: false,
@@ -5283,7 +5283,7 @@ fn prepare_native_method(
     *frame.this_mut() = this;
     *frame.scope_mut() = scope;
     *frame.called_mut() = Some(called_class);
-    let calls_len = caller.calls.len();
+    let calls_len = caller.calls().len();
     drop(released);
     Some(Prepared {
         limit,
@@ -5372,7 +5372,7 @@ pub(super) fn prepare_relative_static(
         limit,
         callee: Callee::User(uf),
         n: 0,
-        calls_len: caller.calls.len(),
+        calls_len: caller.calls().len(),
         fcall: false,
         by_name: false,
         closure: false,
@@ -5442,7 +5442,7 @@ pub(super) fn prepare_closure(vm: &mut Vm, cv: u32) -> Option<Prepared> {
     fill(frame.scope_mut(), d.scope.clone());
     fill(frame.called_mut(), d.called.clone());
     fill(
-        &mut frame.closure,
+        frame.closure_mut(),
         if d.fake { None } else { Some(o.clone()) },
     );
     // A closure without `use`s (or a fake one, which `enter` would not
@@ -5453,7 +5453,7 @@ pub(super) fn prepare_closure(vm: &mut Vm, cv: u32) -> Option<Prepared> {
         limit,
         callee: Callee::User(uf),
         n: 0,
-        calls_len: caller.calls.len(),
+        calls_len: caller.calls().len(),
         fcall: false,
         by_name: false,
         closure: true,
@@ -5520,7 +5520,7 @@ pub(super) fn new_object(vm: &mut Vm, lit: u32, dst: u32, skip: u32) -> Option<N
         _ => None,
     };
     let Some((uf, scope, frame)) = direct else {
-        let o = crate::props::new_with_ctor(cls, &mut caller.calls)?;
+        let o = crate::props::new_with_ctor(cls, caller.calls_mut())?;
         crate::exec::spec::put_tmp(&mut caller.slots.tmps_mut()[dst as usize], Value::Object(o));
         return Some(NewDone::Pending);
     };
@@ -5534,7 +5534,7 @@ pub(super) fn new_object(vm: &mut Vm, lit: u32, dst: u32, skip: u32) -> Option<N
         limit: uf.params.len().min(MAX_ARGS),
         callee: Callee::User(uf),
         n: 0,
-        calls_len: caller.calls.len(),
+        calls_len: caller.calls().len(),
         fcall: false,
         by_name: false,
         closure: false,
@@ -5559,7 +5559,7 @@ pub(super) fn send(vm: &mut Vm, prep: &mut Prepared, src: &ArgSrc) -> bool {
     let Some((caller, frame)) = vm.frames.both_mut(live) else {
         return false;
     };
-    if caller.calls.len() != prep.calls_len {
+    if caller.calls().len() != prep.calls_len {
         return false;
     }
     send_in(caller, frame, prep, src)
@@ -5583,7 +5583,7 @@ pub(super) fn send_run(vm: &mut Vm, prep: &mut Prepared, ops: &[Op], at: usize) 
             let Some((caller, frame)) = vm.frames.both_mut(live) else {
                 return next;
             };
-            if caller.calls.len() != prep.calls_len {
+            if caller.calls().len() != prep.calls_len {
                 return next;
             }
             while let Some(Op::Send { src }) = ops.get(next) {
@@ -5705,7 +5705,7 @@ pub(super) fn send_native_run(vm: &mut Vm, prep: &mut Prepared, ops: &[Op], star
     let mut next = start;
     let live = vm.frames.len();
     if let Some((caller, frame)) = vm.frames.both_mut(live) {
-        if matches!(prep.callee, Callee::Native(..)) && caller.calls.len() == prep.calls_len {
+        if matches!(prep.callee, Callee::Native(..)) && caller.calls().len() == prep.calls_len {
             while let Some(Op::Send { src }) = ops.get(next) {
                 if prep.n >= prep.limit {
                     break;
@@ -5892,7 +5892,7 @@ fn send_ref_user(vm: &mut Vm, prep: &mut Prepared, src: &ArgSrc) -> bool {
     let Some((caller, frame)) = vm.frames.both_mut(live) else {
         return false;
     };
-    if caller.calls.len() != prep.calls_len
+    if caller.calls().len() != prep.calls_len
         || caller.symtab_attached()
         || !matches!(caller.kind(), FrameKind::Main | FrameKind::Function)
     {
@@ -5980,7 +5980,7 @@ fn send_ref_native(vm: &mut Vm, prep: &mut Prepared, src: &ArgSrc) -> bool {
     let caller = live.checked_sub(1).and_then(|i| vm.frames.pooled(i));
     match (caller, vm.frames.pooled(live)) {
         (Some(caller), Some(frame))
-            if caller.calls.len() == prep.calls_len && frame.args.len() == n => {}
+            if caller.calls().len() == prep.calls_len && frame.args.len() == n => {}
         _ => return false,
     }
     // The current frame is the caller (the prepared one is above it).
@@ -6113,7 +6113,7 @@ pub(super) fn enter(
     let Some((caller, frame)) = vm.frames.both_mut(live) else {
         return Err(prep);
     };
-    if caller.calls.len() != prep.calls_len {
+    if caller.calls().len() != prep.calls_len {
         return Err(prep);
     }
     let shape = uf.call_shape();
@@ -6293,7 +6293,7 @@ pub(super) fn compiled(vm: &mut Vm, prep: &Prepared, dst: Option<u32>) -> bool {
     let Some((caller, frame)) = vm.frames.both_mut(live) else {
         return false;
     };
-    if caller.calls.len() != prep.calls_len {
+    if caller.calls().len() != prep.calls_len {
         return false;
     }
     let mut args = [0i64; super::jit::NATIVE_MAX_ARGS];
@@ -6327,7 +6327,7 @@ pub(super) fn compiled(vm: &mut Vm, prep: &Prepared, dst: Option<u32>) -> bool {
         *frame.this_mut() = None;
         *frame.scope_mut() = None;
         *frame.called_mut() = None;
-        frame.closure = None;
+        *frame.closure_mut() = None;
     }
     if let Some(slot) = dst.and_then(|d| caller.slots.tmps_mut().get_mut(d as usize)) {
         crate::exec::spec::put_tmp(slot, r);
@@ -6506,7 +6506,7 @@ pub(super) fn call_native(
         let Some((caller, frame)) = vm.frames.both(live) else {
             return Err(prep);
         };
-        if caller.calls.len() != prep.calls_len || frame.args.len() != n {
+        if caller.calls().len() != prep.calls_len || frame.args.len() != n {
             return Err(prep);
         }
         // The types zpp accepts as they are (`call_builtin_impl`'s
@@ -6886,7 +6886,7 @@ fn call_pure(
             vm.put_bool_vec(passed);
             return None;
         };
-        if caller.calls.len() != calls_len || frame.args.len() != n {
+        if caller.calls().len() != calls_len || frame.args.len() != n {
             vm.put_val_vec(values);
             vm.put_bool_vec(passed);
             return None;
@@ -6965,7 +6965,8 @@ fn call_pure(
 #[inline(always)]
 #[allow(clippy::inline_always)]
 fn bind_closure_vars(frame: &mut crate::vm::Frame) {
-    let Some(c) = frame.closure.as_ref() else {
+    let (closure, slots) = frame.closure_slots_mut();
+    let Some(c) = closure.as_ref() else {
         return;
     };
     let internal = crate::object::data(c).internal.borrow();
@@ -6976,7 +6977,7 @@ fn bind_closure_vars(frame: &mut crate::vm::Frame) {
         return;
     };
     for (cv, v) in &d.vars {
-        if let Some(slot) = frame.slots.cvs_mut().get_mut(*cv as usize) {
+        if let Some(slot) = slots.cvs_mut().get_mut(*cv as usize) {
             if let Some(old) = slot.as_mut().replace(v.clone()) {
                 drop(old);
             }
@@ -7037,8 +7038,8 @@ pub(super) fn materialize(vm: &mut Vm, prep: Prepared) {
             {
                 call.inline_count = prep.n as u8;
             }
-            let at = prep.calls_len.min(caller.calls.len());
-            caller.calls.insert(at, call);
+            let at = prep.calls_len.min(caller.calls().len());
+            caller.calls_mut().insert(at, call);
             return;
         }
     };
@@ -7049,7 +7050,7 @@ pub(super) fn materialize(vm: &mut Vm, prep: Prepared) {
         this: frame.this_mut().take(),
         scope: frame.scope_mut().take(),
         called: frame.called_mut().take(),
-        closure: frame.closure.take(),
+        closure: frame.closure_mut().take(),
         ..PendingCall::new(Func::User(uf))
     };
     let in_cvs = prep.n.min(frame.slots.cvs().len());
@@ -7073,8 +7074,8 @@ pub(super) fn materialize(vm: &mut Vm, prep: Prepared) {
     {
         call.inline_count = prep.n as u8;
     }
-    let at = prep.calls_len.min(caller.calls.len());
-    caller.calls.insert(at, call);
+    let at = prep.calls_len.min(caller.calls().len());
+    caller.calls_mut().insert(at, call);
     frame.release_unentered(&vm.empty_code);
 }
 
@@ -7335,13 +7336,13 @@ pub(super) fn prepare_pending(vm: &mut Vm, call: PendingCall) -> Result<Prepared
         *frame.this_mut() = this;
         *frame.scope_mut() = scope;
         *frame.called_mut() = called;
-        frame.closure = closure;
+        *frame.closure_mut() = closure;
     }
     Ok(Prepared {
         callee,
         limit,
         n: 0,
-        calls_len: caller.calls.len(),
+        calls_len: caller.calls().len(),
         fcall: false,
         by_name: false,
         closure: true,
@@ -7412,7 +7413,7 @@ fn user_call_static(
         limit,
         callee: Callee::User(uf),
         n: 0,
-        calls_len: caller.calls.len(),
+        calls_len: caller.calls().len(),
         fcall: false,
         by_name: false,
         closure: true,
@@ -7472,7 +7473,7 @@ fn user_call_function(
         callee,
         limit,
         n: 0,
-        calls_len: caller.calls.len(),
+        calls_len: caller.calls().len(),
         fcall: false,
         by_name: false,
         closure: true,
@@ -7533,7 +7534,7 @@ fn user_call_method(
         limit,
         callee: Callee::User(uf),
         n: 0,
-        calls_len: caller.calls.len(),
+        calls_len: caller.calls().len(),
         fcall: false,
         by_name: false,
         closure: true,
@@ -7555,7 +7556,7 @@ fn user_call_object(
     o: &Obj,
 ) -> Option<Prepared> {
     let data = crate::object::data(o);
-    let calls_len = caller.calls.len();
+    let calls_len = caller.calls().len();
     if data.class.lc_name.as_bytes() == b"closure" {
         let internal = data.internal.try_borrow().ok()?;
         let d = internal
@@ -7572,7 +7573,7 @@ fn user_call_object(
         frame.this_mut().clone_from(&d.this);
         frame.scope_mut().clone_from(&d.scope);
         frame.called_mut().clone_from(&d.called);
-        frame.closure = if d.fake { None } else { Some(o.clone()) };
+        *frame.closure_mut() = if d.fake { None } else { Some(o.clone()) };
         drop(internal);
         return Some(Prepared {
             limit: uf.params.len().min(MAX_ARGS),
@@ -7645,7 +7646,7 @@ pub(super) fn send_array(vm: &mut Vm, prep: &mut Prepared, src: Operand) -> bool
     let Some((caller, frame)) = vm.frames.both_mut(live) else {
         return false;
     };
-    if caller.calls.len() != prep.calls_len {
+    if caller.calls().len() != prep.calls_len {
         return false;
     }
     let n = {
@@ -7734,7 +7735,7 @@ pub(super) fn send_array_slice(
     let Some((caller, frame)) = vm.frames.both_mut(live) else {
         return false;
     };
-    if caller.calls.len() != prep.calls_len {
+    if caller.calls().len() != prep.calls_len {
         return false;
     }
     let n = {
@@ -7853,7 +7854,7 @@ pub(super) fn init_dyn_call_named(vm: &mut Vm, cv: u32) -> bool {
             None => return false,
         }
     };
-    vm.frame_mut().calls.push(call);
+    vm.frame_mut().calls_mut().push(call);
     true
 }
 
@@ -7916,7 +7917,7 @@ pub(super) fn init_dyn_static_call(vm: &mut Vm, class: Operand, lit: u32) -> boo
             drop(std::mem::take(slot));
         }
     }
-    vm.frame_mut().calls.push(PendingCall {
+    vm.frame_mut().calls_mut().push(PendingCall {
         scope: Some(m.scope()),
         called: Some(cls),
         ..PendingCall::new(m.func.clone())

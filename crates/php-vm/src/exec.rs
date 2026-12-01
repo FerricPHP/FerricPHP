@@ -1293,8 +1293,8 @@ impl Vm {
                         };
                         let f = self.frame_mut();
                         f.set_ip(cs as usize);
-                        ctor_failed_unfinished(&f.calls);
-                        f.calls.clear();
+                        ctor_failed_unfinished(&f.calls());
+                        f.calls_mut().clear();
                         // `cleanup_live_vars`: the try body's temporaries
                         // (e.g. the left operand of `new A + new B()`) are
                         // released, and destructed, before the catch runs.
@@ -1323,8 +1323,8 @@ impl Vm {
                         let f = self.frame_mut();
                         f.fins_mut()[fin as usize] = FinState::Exception(exc);
                         f.set_ip(fs as usize);
-                        ctor_failed_unfinished(&f.calls);
-                        f.calls.clear();
+                        ctor_failed_unfinished(&f.calls());
+                        f.calls_mut().clear();
                         return Ok(());
                     }
                     if throw_ip >= fs && throw_ip < fe {
@@ -1448,7 +1448,7 @@ impl Vm {
         // `cleanup_unfinished_calls` first, innermost call first, each
         // releasing its arguments before `$this`; then `cleanup_live_vars`.
         // (The order decides which object handles are reused first.)
-        let mut calls = std::mem::take(&mut self.frame_mut().calls);
+        let mut calls = std::mem::take(self.frame_mut().calls_mut());
         // An abandoned `new` is not destructed (`zend_object_store_ctor_failed`).
         ctor_failed_unfinished(&calls);
         while let Some(mut call) = calls.pop() {
@@ -2471,14 +2471,14 @@ impl Vm {
                         const_args,
                         name,
                     } => {
-                        let call = self.frame_mut().calls.pop().expect("pending call");
+                        let call = self.frame_mut().calls_mut().pop().expect("pending call");
                         let n = self.lit_str(*name);
                         let c = self.make_partial(call, *variadic, *const_args, n)?;
                         self.set_tmp(*dst, c);
                         Flow::Next
                     }
                     Op::CallableConvert { dst, const_expr } => {
-                        let call = self.frame_mut().calls.pop().expect("pending call");
+                        let call = self.frame_mut().calls_mut().pop().expect("pending call");
                         if *const_expr && call.magic_name.is_some() {
                             return Err(self.make_throw(
                                 "Error",

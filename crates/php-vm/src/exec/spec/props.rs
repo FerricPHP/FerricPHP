@@ -1752,7 +1752,7 @@ pub(in crate::exec) fn prop_op_in(f: &mut Frame, op: &Op, ip: &mut usize) -> boo
             } else {
                 // `new C(...)` of a class with a constructor: the object
                 // and the constructor call on it (`DoCall` runs it).
-                let Some(o) = crate::props::new_with_ctor(cls, &mut f.calls) else {
+                let Some(o) = crate::props::new_with_ctor(cls, f.calls_mut()) else {
                     return false;
                 };
                 o

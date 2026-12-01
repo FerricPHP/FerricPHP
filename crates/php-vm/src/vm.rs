@@ -1819,7 +1819,7 @@ pub struct Frame {
     /// Finally states.
     fins: Vec<FinState>,
     /// Pending calls.
-    pub calls: Vec<PendingCall>,
+    calls: Vec<PendingCall>,
     /// Whether a symbol table has been attached.
     symtab_attached: bool,
     /// Variables / attached symbol table. Reached through [`Frame::vars`],
@@ -1838,9 +1838,9 @@ pub struct Frame {
     /// `$this`.
     this: Option<Obj>,
     /// The closure being executed.
-    pub closure: Option<Obj>,
+    closure: Option<Obj>,
     /// Static variable storage for this call (closures have their own).
-    pub statics: Option<Rc<RefCell<Vec<Option<PhpRef>>>>>,
+    statics: Option<Rc<RefCell<Vec<Option<PhpRef>>>>>,
     /// The function (None for top-level code). Written through
     /// [`Frame::set_func`] and [`Frame::take_func`] only, which keep `ufn`
     /// in step.
@@ -2440,6 +2440,66 @@ pub(crate) const FRAME_CALLED_OFFSET: usize = std::mem::offset_of!(Frame, called
 // these, so that a later stage can move them into a block header on the
 // VM stack.
 impl Frame {
+    /// The pending calls, the slots and the code at once (an argument is
+    /// sent from a slot or a literal into the pending call).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // three field accesses
+    pub fn calls_slots_code_mut(
+        &mut self,
+    ) -> (&mut Vec<PendingCall>, &mut FrameSlots, &CodeHandle) {
+        (&mut self.calls, &mut self.slots, &self.code)
+    }
+
+    /// The closure and the slots at once (a closure's bound variables are
+    /// copied into the slots).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // two field accesses
+    pub fn closure_slots_mut(&mut self) -> (&Option<Obj>, &mut FrameSlots) {
+        (&self.closure, &mut self.slots)
+    }
+
+    /// `calls` (see `perf/REDESIGN-FRAMES.md`, header view).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field access
+    pub fn calls(&self) -> &Vec<PendingCall> {
+        &self.calls
+    }
+
+    /// `calls`, writable.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field access
+    pub fn calls_mut(&mut self) -> &mut Vec<PendingCall> {
+        &mut self.calls
+    }
+
+    /// `closure` (see `perf/REDESIGN-FRAMES.md`, header view).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field access
+    pub fn closure(&self) -> &Option<Obj> {
+        &self.closure
+    }
+
+    /// `closure`, writable.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field access
+    pub fn closure_mut(&mut self) -> &mut Option<Obj> {
+        &mut self.closure
+    }
+
+    /// `statics` (see `perf/REDESIGN-FRAMES.md`, header view).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field access
+    pub fn statics(&self) -> &Option<Rc<RefCell<Vec<Option<PhpRef>>>>> {
+        &self.statics
+    }
+
+    /// `statics`, writable.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field access
+    pub fn statics_mut(&mut self) -> &mut Option<Rc<RefCell<Vec<Option<PhpRef>>>>> {
+        &mut self.statics
+    }
+
     /// `symtab_attached` (a frame flag; see `perf/REDESIGN-FRAMES.md`, header view).
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field read

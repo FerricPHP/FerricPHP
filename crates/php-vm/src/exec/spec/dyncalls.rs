@@ -114,7 +114,7 @@ pub(in crate::exec) fn init_dyn_method_call_in(
             }
         }
     }
-    f.calls.push(PendingCall {
+    f.calls_mut().push(PendingCall {
         this: (!is_static).then_some(o),
         scope,
         called: Some(called),

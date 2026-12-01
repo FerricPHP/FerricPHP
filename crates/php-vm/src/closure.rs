@@ -463,22 +463,22 @@ impl Vm {
             }
         }
         if has_statics(&d.func) {
-            f.statics = Some(d.statics.clone());
+            *f.statics_mut() = Some(d.statics.clone());
         }
     }
 
     fn statics_store(&mut self) -> Rc<RefCell<Vec<Option<PhpRef>>>> {
-        if let Some(s) = &self.frame().statics {
+        if let Some(s) = &self.frame().statics() {
             return s.clone();
         }
         let s = Rc::new(RefCell::new(Vec::new()));
-        self.frame_mut().statics = Some(s.clone());
+        *self.frame_mut().statics_mut() = Some(s.clone());
         s
     }
 
     /// Static variable slot `idx`, if initialized.
     pub(crate) fn static_slot(&mut self, idx: u32) -> Option<PhpRef> {
-        if self.frame().statics.is_none() {
+        if self.frame().statics().is_none() {
             if let Some(uf) = self.frame().ufunc().cloned() {
                 return uf.statics.borrow().get(idx as usize).cloned().flatten();
             }
@@ -499,7 +499,7 @@ impl Vm {
             }
             b[idx].get_or_insert_with(|| PhpRef::new(v)).clone()
         }
-        if self.frame().statics.is_none() {
+        if self.frame().statics().is_none() {
             if let Some(uf) = self.frame().ufunc().cloned() {
                 return put(&mut uf.statics.borrow_mut(), idx as usize, v);
             }
@@ -808,7 +808,7 @@ fn closure_get_current(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
         .checked_sub(2)
         .and_then(|i| vm.frames.get(i))
         .filter(|f| f.kind() == FrameKind::Function)
-        .and_then(|f| f.closure.clone());
+        .and_then(|f| f.closure().clone());
     match cur {
         Some(c) => Ok(Value::Object(c)),
         None => Err(vm.make_throw("Error", "Current function is not a closure")),

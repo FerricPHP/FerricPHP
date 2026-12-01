@@ -332,7 +332,7 @@ impl GenFrame {
             line: f.line(),
             func: f.func_ref().clone(),
             this: f.this().cloned(),
-            closure: f.closure.clone(),
+            closure: f.closure().clone(),
             scope: f.scope().cloned(),
             args: f
                 .args

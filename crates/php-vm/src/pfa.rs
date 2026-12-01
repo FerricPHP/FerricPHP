@@ -107,9 +107,13 @@ impl Vm {
         self.pooled_args();
         let pos = match &name {
             Some(n) => self.arg_position(n)?,
-            None => Some(self.frame().calls.last().map_or(0, |c| c.args.len())),
+            None => Some(self.frame().calls().last().map_or(0, |c| c.args.len())),
         };
-        let call = self.frame_mut().calls.last_mut().expect("pending call");
+        let call = self
+            .frame_mut()
+            .calls_mut()
+            .last_mut()
+            .expect("pending call");
         let pfa = call.pfa.get_or_insert_with(Box::default);
         match pos {
             Some(p) => {

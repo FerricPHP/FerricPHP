@@ -194,14 +194,14 @@ impl Vm {
         let name = func.name().as_bytes();
         self.autoloaders.iter().any(|l| match l.callable.deref() {
             Value::Object(o) => {
-                f.closure.as_ref().is_some_and(|c| Obj::ptr_eq(c, &o))
+                f.closure().as_ref().is_some_and(|c| Obj::ptr_eq(c, &o))
                     || f.this().is_some_and(|t| Obj::ptr_eq(t, &o))
             }
             Value::Str(s) => {
                 let s = s.as_bytes();
                 let s = s.strip_prefix(b"\\").unwrap_or(s);
                 let method = s.rsplit(|&b| b == b':').next().unwrap_or(s);
-                f.closure.is_none() && method.eq_ignore_ascii_case(name)
+                f.closure().is_none() && method.eq_ignore_ascii_case(name)
             }
             Value::Array(a) => matches!(
                 a.get(&ArrayKey::Int(1)).map(Value::deref),

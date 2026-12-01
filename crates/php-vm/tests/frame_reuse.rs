@@ -71,7 +71,7 @@ fn oversized_frame_buffers_are_released_and_values_dropped() {
         .resize(1024, (value.clone(), Value::Str(value.clone())));
     frame.iters_mut().resize_with(1024, || None);
     frame.fins_mut().resize(1024, php_vm::vm::FinState::None);
-    frame.calls.reserve(1024);
+    frame.calls_mut().reserve(1024);
     frame.cold_mut().silence_saved.resize(1024, 1);
     {
         let mut vars = frame.vars().borrow_mut();
@@ -81,7 +81,7 @@ fn oversized_frame_buffers_are_released_and_values_dropped() {
     let class = vm.classes[&ZStr::from("stdclass")].clone();
     let object = php_vm::object::new_object(class, Vec::new());
     *frame.this_mut() = Some(object.clone());
-    frame.closure = Some(object.clone());
+    *frame.closure_mut() = Some(object.clone());
     frame.cold_mut().generator = Some(object.clone());
     frame.cold_mut().pending_exc = Some(object.clone());
     frame
@@ -106,7 +106,7 @@ fn oversized_frame_buffers_are_released_and_values_dropped() {
     assert!(!frame.has_cold());
     assert_eq!(frame.iters().capacity(), 0);
     assert_eq!(frame.fins().capacity(), 0);
-    assert_eq!(frame.calls.capacity(), 0);
+    assert_eq!(frame.calls().capacity(), 0);
     assert_eq!(frame.vars().borrow().slots.capacity(), 0);
     assert_eq!(frame.vars().borrow().names.capacity(), 0);
     frame.reinit_for_user(vm.empty_code.clone(), FrameKind::Function);

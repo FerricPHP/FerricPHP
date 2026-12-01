@@ -129,7 +129,7 @@ impl Vm {
     #[inline(always)]
     #[allow(clippy::inline_always)] // see above: one copy of the call less per INIT
     fn push_pending(&mut self, call: PendingCall) {
-        self.frame_mut().calls.push(call);
+        self.frame_mut().calls_mut().push(call);
     }
 
     /// Pushes the pending call `make` builds, built in place in the
@@ -142,7 +142,7 @@ impl Vm {
     #[inline(always)]
     #[allow(clippy::inline_always)] // the point is building in place
     fn push_pending_with(&mut self, make: impl FnOnce() -> PendingCall) {
-        push_call_in_place(&mut self.frame_mut().calls, make);
+        push_call_in_place(self.frame_mut().calls_mut(), make);
     }
 
     /// Installs a pooled argument buffer into the pending call before its
@@ -154,7 +154,7 @@ impl Vm {
         let Some(frame) = self.frames.last_mut() else {
             return;
         };
-        let Some(call) = frame.calls.last_mut() else {
+        let Some(call) = frame.calls_mut().last_mut() else {
             return;
         };
         if call.inline_count > 0 {
@@ -255,7 +255,7 @@ impl Vm {
             .and_then(|c| c.as_ref().and_then(crate::opcode::CachedFunc::get));
         if let Some(func) = cached {
             let direct = fallback.is_none();
-            push_call_in_place(&mut frame.calls, move || PendingCall {
+            push_call_in_place(frame.calls_mut(), move || PendingCall {
                 direct,
                 ..PendingCall::new(func)
             });
@@ -400,8 +400,8 @@ impl Vm {
         }
         // The variable's object is borrowed, not copied: the call takes
         // its own handle (`closure`) from it.
-        match frame
-            .slots
+        let (calls, slots, _) = frame.calls_slots_code_mut();
+        match slots
             .cvs()
             .get(cv as usize)
             .and_then(crate::vm::CvSlot::get)
@@ -428,7 +428,7 @@ impl Vm {
     /// is not a closure of a user function.
     #[inline]
     fn push_closure_user_call(&mut self, o: &Obj) -> bool {
-        push_closure_user_call_in(&mut self.frame_mut().calls, o)
+        push_closure_user_call_in(self.frame_mut().calls_mut(), o)
     }
 
     /// `zend_init_dynamic_call_string` / `_array`: like
@@ -1543,7 +1543,7 @@ impl Vm {
     // ------------------------------------------------------------------
 
     pub(crate) fn arg_position(&mut self, name: &ZStr) -> VmResult<Option<usize>> {
-        let call = self.frame().calls.last().expect("pending call");
+        let call = self.frame().calls().last().expect("pending call");
         if call.is_magic_trampoline() {
             return Ok(None);
         }
@@ -1564,7 +1564,7 @@ impl Vm {
     #[allow(dead_code)]
     pub(crate) fn op_send_val(&mut self, v: Value) -> VmResult<()> {
         let frame = self.frames.last_mut().expect("active frame");
-        let call = frame.calls.last_mut().expect("pending call");
+        let call = frame.calls_mut().last_mut().expect("pending call");
         let arg_idx = call.arg_count();
         let by_val =
             !call.is_magic_trampoline() && !call.has_named && !call.func.arg_by_ref(arg_idx);
@@ -1628,7 +1628,8 @@ impl Vm {
             let by_val = {
                 let frame = self.frames.last_mut().expect("active frame");
                 let symtab_attached = frame.symtab_attached();
-                let call = frame.calls.last_mut().expect("pending call");
+                let (calls, slots, code) = frame.calls_slots_code_mut();
+                let call = calls.last_mut().expect("pending call");
                 let arg_idx = call.arg_count();
                 let by_val = !call.is_magic_trampoline()
                     && !call.has_named
@@ -1639,15 +1640,13 @@ impl Vm {
                         let idx = call.inline_count as usize;
                         match src {
                             ArgSrc::Val(Operand::Lit(i)) => {
-                                let v = frame.code.literals[*i as usize].clone();
+                                let v = code.literals[*i as usize].clone();
                                 call.inline_args[idx] = Some(v);
                                 call.inline_count += 1;
                                 return Ok(());
                             }
                             ArgSrc::Val(Operand::Tmp(t)) => {
-                                let v = match std::mem::take(
-                                    &mut frame.slots.tmps_mut()[*t as usize],
-                                ) {
+                                let v = match std::mem::take(&mut slots.tmps_mut()[*t as usize]) {
                                     Value::Reference(r) => r.get(),
                                     v => v,
                                 };
@@ -1657,8 +1656,7 @@ impl Vm {
                             }
                             ArgSrc::Val(Operand::Cv(cv)) => {
                                 if !symtab_attached {
-                                    if let Some(val) = frame
-                                        .slots
+                                    if let Some(val) = slots
                                         .cvs()
                                         .get(*cv as usize)
                                         .and_then(crate::vm::CvSlot::get)
@@ -1675,7 +1673,7 @@ impl Vm {
                             }
                             ArgSrc::Place(pid) => {
                                 if let Some(cv) =
-                                    frame.code.places.get(*pid as usize).and_then(|p| {
+                                    code.places.get(*pid as usize).and_then(|p| {
                                         match (&p.base, p.segs.is_empty()) {
                                             (crate::opcode::PlaceBase::Cv(cv), true) => Some(*cv),
                                             _ => None,
@@ -1683,8 +1681,7 @@ impl Vm {
                                     })
                                 {
                                     if !symtab_attached {
-                                        if let Some(val) = frame
-                                            .slots
+                                        if let Some(val) = slots
                                             .cvs()
                                             .get(cv as usize)
                                             .and_then(crate::vm::CvSlot::get)
@@ -1701,9 +1698,7 @@ impl Vm {
                                 }
                             }
                             ArgSrc::CallResult(Operand::Tmp(t)) => {
-                                let v = match std::mem::take(
-                                    &mut frame.slots.tmps_mut()[*t as usize],
-                                ) {
+                                let v = match std::mem::take(&mut slots.tmps_mut()[*t as usize]) {
                                     Value::Reference(r) => r.get(),
                                     v => v,
                                 };
@@ -1731,14 +1726,12 @@ impl Vm {
                         }
                         match src {
                             ArgSrc::Val(Operand::Lit(i)) => {
-                                let v = frame.code.literals[*i as usize].clone();
+                                let v = code.literals[*i as usize].clone();
                                 call.args.push(Some(v));
                                 return Ok(());
                             }
                             ArgSrc::Val(Operand::Tmp(t)) => {
-                                let v = match std::mem::take(
-                                    &mut frame.slots.tmps_mut()[*t as usize],
-                                ) {
+                                let v = match std::mem::take(&mut slots.tmps_mut()[*t as usize]) {
                                     Value::Reference(r) => r.get(),
                                     v => v,
                                 };
@@ -1747,8 +1740,7 @@ impl Vm {
                             }
                             ArgSrc::Val(Operand::Cv(cv)) => {
                                 if !symtab_attached {
-                                    if let Some(val) = frame
-                                        .slots
+                                    if let Some(val) = slots
                                         .cvs()
                                         .get(*cv as usize)
                                         .and_then(crate::vm::CvSlot::get)
@@ -1764,7 +1756,7 @@ impl Vm {
                             }
                             ArgSrc::Place(pid) => {
                                 if let Some(cv) =
-                                    frame.code.places.get(*pid as usize).and_then(|p| {
+                                    code.places.get(*pid as usize).and_then(|p| {
                                         match (&p.base, p.segs.is_empty()) {
                                             (crate::opcode::PlaceBase::Cv(cv), true) => Some(*cv),
                                             _ => None,
@@ -1772,8 +1764,7 @@ impl Vm {
                                     })
                                 {
                                     if !symtab_attached {
-                                        if let Some(val) = frame
-                                            .slots
+                                        if let Some(val) = slots
                                             .cvs()
                                             .get(cv as usize)
                                             .and_then(crate::vm::CvSlot::get)
@@ -1807,7 +1798,7 @@ impl Vm {
                     ArgSrc::TempPlace(pid) => self.send_place_read(*pid)?,
                 };
                 let frame = self.frames.last_mut().expect("active frame");
-                let call = frame.calls.last_mut().expect("pending call");
+                let call = frame.calls_mut().last_mut().expect("pending call");
                 if call.args.is_empty() && (call.inline_count as usize) < call.inline_args.len() {
                     let idx = call.inline_count as usize;
                     call.inline_args[idx] = Some(v);
@@ -1832,10 +1823,16 @@ impl Vm {
         self.pooled_args();
         let pos = match &name {
             Some(n) => self.arg_position(n)?,
-            None => Some(self.frame().calls.last().expect("pending call").arg_count()),
+            None => Some(
+                self.frame()
+                    .calls()
+                    .last()
+                    .expect("pending call")
+                    .arg_count(),
+            ),
         };
         let by_ref = {
-            let call = self.frame().calls.last().expect("pending call");
+            let call = self.frame().calls().last().expect("pending call");
             let magic = call.is_magic_trampoline();
             !magic && pos.is_some_and(|p| call.func.arg_by_ref(p))
                 || (!magic && pos.is_none() && call.func.arg_by_ref(call.func.params().len()))
@@ -1843,7 +1840,7 @@ impl Vm {
         // ZEND_ARG_SEND_PREFER_REF: by reference when possible, else by
         // value without complaint.
         let prefer_ref = by_ref && {
-            let call = self.frame().calls.last().expect("pending call");
+            let call = self.frame().calls().last().expect("pending call");
             let ps = call.func.params();
             pos.and_then(|p| ps.get(p).or_else(|| ps.last().filter(|l| l.variadic)))
                 .is_some_and(|x| x.promote & crate::opcode::PREFER_REF != 0)
@@ -1954,7 +1951,7 @@ impl Vm {
     /// pending call.
     #[cold]
     fn not_passable_by_reference(&mut self, pos: Option<usize>) -> Throw {
-        let Some(call) = self.frames.last().and_then(|f| f.calls.last()).cloned() else {
+        let Some(call) = self.frames.last().and_then(|f| f.calls().last()).cloned() else {
             return Throw::Fatal;
         };
         let p = pos.unwrap_or_else(|| call.func.params().len().saturating_sub(1));
@@ -1991,7 +1988,7 @@ impl Vm {
         unpacked: bool,
     ) -> VmResult<()> {
         let frame = self.frames.last_mut().expect("active frame");
-        let call = frame.calls.last_mut().expect("pending call");
+        let call = frame.calls_mut().last_mut().expect("pending call");
         if call.inline_count > 0 {
             let n = call.inline_count as usize;
             if let Some(buf) = self.call_bufs.args.pop() {
@@ -2094,7 +2091,7 @@ impl Vm {
             _ => return false,
         };
         let n = arr.len();
-        let Some(call) = f.calls.last_mut() else {
+        let Some(call) = f.calls_mut().last_mut() else {
             return false;
         };
         let start = call.inline_count as usize;
@@ -2224,7 +2221,7 @@ impl Vm {
                         "Cannot use positional argument after named argument during unpacking",
                     ));
                 }
-                let call = self.frame().calls.last().expect("pending call");
+                let call = self.frame().calls().last().expect("pending call");
                 (Some(call.arg_count()), None)
             }
             _ => {
@@ -2235,7 +2232,7 @@ impl Vm {
             }
         };
         let (by_ref, n, prefer_ref) = {
-            let call = self.frame().calls.last().expect("pending call");
+            let call = self.frame().calls().last().expect("pending call");
             let params = call.func.params();
             let n = pos.unwrap_or_else(|| params.len().saturating_sub(1));
             let param = params.get(n).or_else(|| params.last());
@@ -2262,7 +2259,7 @@ impl Vm {
             }
             value
         } else if by_ref && !prefer_ref {
-            let call = self.frame().calls.last().expect("pending call");
+            let call = self.frame().calls().last().expect("pending call");
             let fname = self.func_display(&call.func, call.scope.as_ref());
             self.warning(&format!(
                 "Cannot pass by-reference argument {} of {fname}() by unpacking a Traversable, passing by-value instead", n + 1
@@ -2295,7 +2292,7 @@ impl Vm {
         }
         let frame = self.frames.last_mut().expect("active frame");
         let strict = frame.code().strict_types;
-        let mut call = frame.calls.pop().expect("pending call");
+        let mut call = frame.calls_mut().pop().expect("pending call");
         // `ZEND_DO_UCALL`: a user function that is neither deprecated, nor
         // `#[\NoDiscard]`, nor a body-less constructor. The call's parts
         // move into the frame (no copy of the call, no husk to drop).
@@ -2396,8 +2393,8 @@ impl Vm {
                 return false;
             };
             let caller_strict = caller.code().strict_types;
-            let pending = caller.calls.len();
-            let Some(call) = caller.calls.last_mut() else {
+            let pending = caller.calls().len();
+            let Some(call) = caller.calls_mut().last_mut() else {
                 return false;
             };
             let Func::User(uf) = &call.func else {
@@ -2542,7 +2539,7 @@ impl Vm {
                 || matches!(&func, Func::User(f) if (frame.ufn_addr() == Rc::as_ptr(f) as usize));
             // SAFETY: as above: `call` was the last element and its handle
             // was read out, so the shorter vector never drops it again.
-            unsafe { caller.calls.set_len(pending - 1) };
+            unsafe { caller.calls_mut().set_len(pending - 1) };
             caller.set_ip(caller_ip);
             if same_func {
                 // The frame holds this function already: the call's handle
@@ -2564,7 +2561,7 @@ impl Vm {
         }
         if let Some(c) = closure {
             self.bind_closure_vars(live, &c);
-            self.frames.pooled_at_mut(live).closure = Some(c);
+            *self.frames.pooled_at_mut(live).closure_mut() = Some(c);
         }
         true
     }
@@ -3194,7 +3191,7 @@ impl Vm {
     /// Avoids native argument snapshots only for the float-key lifetime case.
     pub(crate) fn op_array_key_exists(&mut self, src: &ArgSrc, dst: Option<u32>) -> VmResult<bool> {
         let key = {
-            let call = self.frame().calls.last().expect("pending call");
+            let call = self.frame().calls().last().expect("pending call");
             let first_arg = if call.inline_count == 1 && call.args.is_empty() {
                 call.inline_args[0].as_ref()
             } else if call.inline_count == 0 && call.args.len() == 1 {
@@ -3227,7 +3224,7 @@ impl Vm {
             self.cv_get(*cv).map(|v| v.deref())
         });
         if let (Some(f), Some(Value::Array(a))) = (key, array) {
-            let mut call = self.frame_mut().calls.pop().expect("pending call");
+            let mut call = self.frame_mut().calls_mut().pop().expect("pending call");
             for slot in &mut call.inline_args[..call.inline_count as usize] {
                 *slot = None;
             }
@@ -3514,7 +3511,7 @@ impl Vm {
             // binds its captured variables after the arguments, as below.
             if let Some(c) = closure {
                 self.bind_closure_vars(idx, &c);
-                self.frames[idx].closure = Some(c);
+                *self.frames[idx].closure_mut() = Some(c);
             }
             return Ok(());
         }
@@ -3623,7 +3620,7 @@ impl Vm {
         }
         if let Some(c) = closure {
             self.bind_closure_vars(idx, &c);
-            self.frames[idx].closure = Some(c);
+            *self.frames[idx].closure_mut() = Some(c);
         }
         if self.observer.enabled && !is_generator {
             self.observer_begin_top();
@@ -4075,7 +4072,7 @@ impl Vm {
                 frame.cold_mut().named.clear();
             }
             set_opt(frame.this_mut(), Some(o.clone()));
-            set_opt(&mut frame.closure, None);
+            set_opt(frame.closure_mut(), None);
             set_opt(frame.scope_mut(), Some(m.scope()));
             set_opt(frame.called_mut(), Some(Rc::clone(object::class_of(o))));
             set_opt(frame.magic_name_mut(), None);
@@ -4210,7 +4207,7 @@ impl Vm {
         let id = b.fast_eval_id();
         let live = self.frames.len();
         let (caller, frame) = self.frames.both_mut(live)?;
-        if caller.calls.len() != calls_len || frame.args.len() != 1 {
+        if caller.calls().len() != calls_len || frame.args.len() != 1 {
             return None;
         }
         // The names are global functions': a method of the same name
@@ -4753,7 +4750,7 @@ impl Vm {
         }
         let spare_args = std::mem::replace(&mut frame.args, pushed_args);
         set_opt(frame.this_mut(), call.this.clone());
-        set_opt(&mut frame.closure, call.closure.clone());
+        set_opt(frame.closure_mut(), call.closure.clone());
         drop(frame.set_func(Some(call.func.clone())));
         set_opt(frame.scope_mut(), call.scope.clone());
         set_opt(frame.called_mut(), call.called.clone());
@@ -5381,7 +5378,7 @@ impl Vm {
                     matches!(name.as_bytes(), b"call_user_func" | b"call_user_func_array")
                 })
         });
-        let is_closure = f.closure.is_some() || uf.is_closure();
+        let is_closure = f.closure().is_some() || uf.is_closure();
         let is_closure_invoke = is_closure
             && ((*f.magic_name_ref())
                 .as_deref()
@@ -6594,7 +6591,7 @@ impl Vm {
         drop(frame.set_func(Some(Func::User(Rc::clone(uf)))));
         if let Some(c) = closure {
             self.bind_closure_vars(idx, c);
-            self.frames[idx].closure = Some(c.clone());
+            *self.frames[idx].closure_mut() = Some(c.clone());
         }
         let base = self.frames.len() - 1;
         Some(match self.execute(base) {
@@ -7445,7 +7442,7 @@ pub(crate) fn init_relative_static_in(
         }
         (Some(this.clone()), Rc::clone(called))
     };
-    push_call_in_place(&mut f.calls, move || PendingCall {
+    push_call_in_place(f.calls_mut(), move || PendingCall {
         this,
         scope: Some(scope),
         called: Some(called),
@@ -7517,7 +7514,7 @@ pub(crate) fn init_method_call_in(frame: &mut Frame, obj: Operand, lit: u32, slo
         _ if is_static => (None, None),
         _ => (Some(o.clone()), None),
     };
-    push_call_in_place(&mut frame.calls, move || PendingCall {
+    push_call_in_place(frame.calls_mut(), move || PendingCall {
         this,
         scope,
         called: Some(called),
@@ -7702,7 +7699,7 @@ pub(crate) fn init_ns_fcall_in(frame: &mut Frame, name: u32, site: usize) -> boo
     let Some(func) = cached else {
         return false;
     };
-    push_call_in_place(&mut frame.calls, move || PendingCall::new(func));
+    push_call_in_place(frame.calls_mut(), move || PendingCall::new(func));
     true
 }
 
@@ -7723,7 +7720,7 @@ pub(crate) fn init_fcall_in(frame: &mut Frame, name: u32) -> bool {
     let Some(func) = cached else {
         return false;
     };
-    push_call_in_place(&mut frame.calls, move || PendingCall {
+    push_call_in_place(frame.calls_mut(), move || PendingCall {
         direct: true,
         ..PendingCall::new(func)
     });
@@ -7740,7 +7737,8 @@ pub(crate) fn init_fcall_in(frame: &mut Frame, name: u32) -> bool {
 #[allow(clippy::inline_always)] // one SEND per argument of every call
 pub(crate) fn send_in(frame: &mut Frame, src: &ArgSrc) -> bool {
     let symtab_attached = frame.symtab_attached();
-    let Some(call) = frame.calls.last_mut() else {
+    let (calls, slots, code) = frame.calls_slots_code_mut();
+    let Some(call) = calls.last_mut() else {
         return false;
     };
     let idx = call.inline_count as usize;
@@ -7754,7 +7752,7 @@ pub(crate) fn send_in(frame: &mut Frame, src: &ArgSrc) -> bool {
     }
     let cv = match src {
         ArgSrc::Val(Operand::Lit(i)) => {
-            let Some(v) = frame.code.literals.get(*i as usize) else {
+            let Some(v) = code.literals.get(*i as usize) else {
                 return false;
             };
             call.inline_args[idx] = Some(clone_value(v));
@@ -7762,7 +7760,7 @@ pub(crate) fn send_in(frame: &mut Frame, src: &ArgSrc) -> bool {
             return true;
         }
         ArgSrc::Val(Operand::Tmp(t)) | ArgSrc::CallResult(Operand::Tmp(t)) => {
-            let Some(slot) = frame.slots.tmps_mut().get_mut(*t as usize) else {
+            let Some(slot) = slots.tmps_mut().get_mut(*t as usize) else {
                 return false;
             };
             let v = match std::mem::take(slot) {
@@ -7775,12 +7773,13 @@ pub(crate) fn send_in(frame: &mut Frame, src: &ArgSrc) -> bool {
         }
         ArgSrc::Val(Operand::Cv(cv)) => *cv,
         ArgSrc::Place(pid) => {
-            let plain = frame.code.places.get(*pid as usize).and_then(|p| {
-                match (&p.base, p.segs.is_empty()) {
-                    (crate::opcode::PlaceBase::Cv(cv), true) => Some(*cv),
-                    _ => None,
-                }
-            });
+            let plain =
+                code.places
+                    .get(*pid as usize)
+                    .and_then(|p| match (&p.base, p.segs.is_empty()) {
+                        (crate::opcode::PlaceBase::Cv(cv), true) => Some(*cv),
+                        _ => None,
+                    });
             match plain {
                 Some(cv) => cv,
                 // (A place without segments that is not a variable is no
@@ -7794,8 +7793,7 @@ pub(crate) fn send_in(frame: &mut Frame, src: &ArgSrc) -> bool {
     if symtab_attached {
         return false;
     }
-    let v = match frame
-        .slots
+    let v = match slots
         .cvs()
         .get(cv as usize)
         .and_then(crate::vm::CvSlot::get)
@@ -7822,7 +7820,7 @@ fn send_place_in(frame: &mut Frame, pid: crate::opcode::PlaceId, idx: usize) -> 
     };
     // `send_in` checked the call and its slot; reading the place changes
     // no pending call.
-    let Some(call) = frame.calls.last_mut() else {
+    let Some(call) = frame.calls_mut().last_mut() else {
         return false;
     };
     call.inline_args[idx] = Some(v);
@@ -8516,7 +8514,7 @@ impl Vm {
         let v = self.read(src)?;
         let i = (n as usize).saturating_sub(1);
         let (by_ref, must) = {
-            let call = self.frame().calls.last().expect("pending call");
+            let call = self.frame().calls().last().expect("pending call");
             let by_ref = !call.is_magic_trampoline() && call.func.arg_by_ref(i);
             (by_ref, by_ref && !prefers_ref(&call.func, i))
         };
@@ -8577,12 +8575,12 @@ impl Vm {
                             "Cannot use positional argument after named argument",
                         ));
                     }
-                    let call = self.frame().calls.last().expect("pending call");
+                    let call = self.frame().calls().last().expect("pending call");
                     (Some(call.arg_count()), None)
                 }
             };
             let i = pos.unwrap_or_else(|| {
-                let call = self.frame().calls.last().expect("pending call");
+                let call = self.frame().calls().last().expect("pending call");
                 call.func.params().len().saturating_sub(1)
             });
             let (v, by_ref) = self.send_array_value(arg, i)?;
@@ -8655,7 +8653,7 @@ impl Vm {
     /// trampoline).
     fn send_array_value(&mut self, arg: &Value, i: usize) -> VmResult<(Value, bool)> {
         let (trampoline, by_ref, prefer) = {
-            let call = self.frame().calls.last().expect("pending call");
+            let call = self.frame().calls().last().expect("pending call");
             (
                 call.is_magic_trampoline(),
                 call.func.arg_by_ref(i),
@@ -8683,7 +8681,7 @@ impl Vm {
     #[cold]
     fn param_must_be_ref(&mut self, i: usize) -> VmResult<()> {
         let msg = {
-            let call = self.frame().calls.last().expect("pending call");
+            let call = self.frame().calls().last().expect("pending call");
             self.must_be_ref_message(call, i)
         };
         self.warning(&msg)
