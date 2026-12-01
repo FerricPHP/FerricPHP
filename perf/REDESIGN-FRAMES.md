@@ -701,6 +701,26 @@ the GC's frame scan) takes one to two weeks more. There is no small cut
 that measures it: a mixed stack needs every frame consumer to accept both
 kinds of frame, which is the header view itself.
 
+### The header view, done (1 Dec 2026, branch `perf/frame-header-view`)
+
+Every `Frame` field but `slots` is private, reached through accessors
+(e8128998 iterators and finally states, 45e8294d the flags, 57da5b45
+pending calls, closure and statics, ea2dbf61 the argument buffer,
+1b9db3e4 the code, 744fa70b the rest). Where a user needs two fields at
+once, a split accessor lends them apart (`slots_iters_mut`,
+`calls_slots_code_mut`, `closure_slots_mut`, `slots_args_mut`,
+`slots_code_mut`). `slots` stays a public field on purpose: `FrameSlots`
+already hides its storage behind raw bases (`cvs()`, `tmps_mut()`,
+`split_mut()`), so 3.4 repoints those bases into the block and its ~990
+users do not change.
+
+Every step measured neutral against its parent: laravel-routes and
+kit-routes within 0.01%, MW Api +0.03% (layout), JIT-off per call
+identical. One defect was caught by PHPT and fixed (d15e9cc3): turning a
+bool field into a getter makes `std::mem::take(&mut f.flag())` take from
+a temporary, which compiles. The converted flags were searched for that
+pattern; ext/zend_test and ext/opcache are now part of the gate.
+
 ## Calls by name, class constants and call plans (29 Nov 2026)
 
 Measured with the usual ruler: user-space instructions, two alternating
