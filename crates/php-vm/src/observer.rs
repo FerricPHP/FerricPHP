@@ -333,7 +333,9 @@ impl Vm {
         let Some(frame) = self.frames.get_mut(index) else {
             return;
         };
-        if !std::mem::take(&mut frame.observed()) {
+        let observed = frame.observed();
+        frame.set_observed(false);
+        if !observed {
             return;
         }
         let info = ObservedFrame::from_frame(frame, true);
