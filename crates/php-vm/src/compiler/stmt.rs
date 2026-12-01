@@ -602,10 +602,16 @@ impl Compiler<'_> {
                 }
             }
         };
+        // The lower-cased name (constants: the name), computed once: the
+        // checks below and the lookup key both use it.
+        let lookup = match kind {
+            ast::UseKind::Const => short.clone(),
+            _ => short.to_ascii_lowercase(),
+        };
         match kind {
             ast::UseKind::Class => {
-                let lc = short.to_ascii_lowercase();
-                if super::decl::is_reserved_class_name(&lc) {
+                let lc = &lookup;
+                if super::decl::is_reserved_class_name(lc) {
                     return self.err(
                         format!(
                             "Cannot use {} as {} because '{}' is a special class name",
@@ -628,8 +634,7 @@ impl Compiler<'_> {
                 }
             }
             ast::UseKind::Function => {
-                let lc = short.to_ascii_lowercase();
-                if matches!(lc.as_slice(), b"let" | b"is") {
+                if matches!(lookup.as_slice(), b"let" | b"is") {
                     self.warnings.push((
                         8192,
                         format!(
@@ -641,7 +646,9 @@ impl Compiler<'_> {
                 }
             }
             ast::UseKind::Const => {
-                if matches!(short.to_ascii_lowercase().as_slice(), b"_" | b"let" | b"is") {
+                if short.len() <= 3
+                    && matches!(short.to_ascii_lowercase().as_slice(), b"_" | b"let" | b"is")
+                {
                     self.warnings.push((
                         8192,
                         format!(
@@ -654,17 +661,18 @@ impl Compiler<'_> {
             }
         }
         // Constant imports are case-sensitive.
-        let (lookup, symbol, type_str) = match kind {
-            ast::UseKind::Class => (short.to_ascii_lowercase(), SYMBOL_CLASS, ""),
-            ast::UseKind::Function => (short.to_ascii_lowercase(), SYMBOL_FUNCTION, " function"),
-            ast::UseKind::Const => (short.clone(), SYMBOL_CONST, " const"),
+        let (symbol, type_str) = match kind {
+            ast::UseKind::Class => (SYMBOL_CLASS, ""),
+            ast::UseKind::Function => (SYMBOL_FUNCTION, " function"),
+            ast::UseKind::Const => (SYMBOL_CONST, " const"),
         };
         // `zend_check_already_in_use`: a symbol of that name declared
         // earlier in the file (in the current namespace).
         let check = if self.namespace.is_empty() {
             lookup.clone()
         } else {
-            let mut v = self.namespace.to_ascii_lowercase();
+            let mut v = Vec::with_capacity(self.namespace.len() + 1 + lookup.len());
+            v.extend(self.namespace.iter().map(u8::to_ascii_lowercase));
             v.push(b'\\');
             v.extend_from_slice(&lookup);
             v
