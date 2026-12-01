@@ -53,8 +53,10 @@ const CV_SCAN: usize = 16;
 /// cost ~3% of a compile).
 #[derive(Debug, Default)]
 pub(crate) struct LitStrs {
-    /// Indexes of the string literals into the literal table, while few.
-    small: Vec<u32>,
+    /// Lengths and indexes of the string literals in the literal table,
+    /// while few (the length rejects most strings without reading the
+    /// literal).
+    small: Vec<(u32, u32)>,
     /// All of them, once there are more than [`LitStrs::SMALL`].
     map: Option<crate::class::NameMap<u32>>,
 }
@@ -67,10 +69,12 @@ impl LitStrs {
         if let Some(m) = &self.map {
             return m.get(s).copied();
         }
-        self.small
-            .iter()
-            .copied()
-            .find(|&i| matches!(literals.get(i as usize), Some(Value::Str(l)) if l.as_bytes() == s))
+        let len = u32::try_from(s.len()).ok()?;
+        self.small.iter().find_map(|&(n, i)| {
+            (n == len
+                && matches!(literals.get(i as usize), Some(Value::Str(l)) if l.as_bytes() == s))
+            .then_some(i)
+        })
     }
 
     /// Records that literal `i` holds the string `s`.
@@ -80,12 +84,14 @@ impl LitStrs {
             return;
         }
         if self.small.len() < Self::SMALL {
-            self.small.push(i);
-            return;
+            if let Ok(len) = u32::try_from(s.len()) {
+                self.small.push((len, i));
+                return;
+            }
         }
         let mut m = crate::class::NameMap::default();
         m.reserve(Self::SMALL * 2);
-        for &j in &self.small {
+        for &(_, j) in &self.small {
             if let Some(Value::Str(l)) = literals.get(j as usize) {
                 m.insert(l.clone(), j);
             }
