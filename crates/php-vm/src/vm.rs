@@ -4092,7 +4092,11 @@ impl Frame {
             // (The frame's own handle is one count: another holds it.)
             Some(Func::User(u)) => {
                 Rc::ptr_eq(&u.code, &self.code)
-                    && u.code.num_statics == 0
+                    // (A named function's or a method's static variables
+                    // live with the function, which its table holds: the
+                    // pool keeps none alive. A closure's are in `statics`.)
+                    && (u.code.num_statics == 0
+                        || (u.flags & crate::func::flags::CLOSURE == 0 && self.statics.is_none()))
                     && Rc::strong_count(u) > 1
             }
             _ => false,

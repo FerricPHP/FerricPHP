@@ -63,7 +63,7 @@ pub(super) use props::{
     assign_prop_dim_in, concat_prop_in, fetch_prop_dim_lean, fetch_prop_dim_rest, fetch_prop_lean,
     is_miss_hit, isset_prop_dim_in, prop_op_in, read_hit,
 };
-pub(super) use refs::step_ref;
+pub(super) use refs::{incdec_through, step_ref};
 pub(super) use static_dims::{assign_static_dims_in, fetch_static_dims_in, isset_static_dims_in};
 pub(super) use statics::{
     assign_static_prop_in, fetch_class_const_in, fetch_const_in, fetch_static_prop_in,

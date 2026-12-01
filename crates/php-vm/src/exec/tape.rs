@@ -1046,7 +1046,13 @@ macro_rules! tape_ops {
                                 *i = n;
                             }
                             Some(Value::Float(x)) => *x += 1.0,
-                            _ => return step_out(ip),
+                            // A `static` or `global` variable's reference.
+                            _ => {
+                                let s = st.cvs.add(inst.a as usize).cast::<Option<Value>>();
+                                if !super::spec::incdec_through(s, true, false, std::ptr::null_mut()) {
+                                    return step_out(ip);
+                                }
+                            }
                         }
                         ip = ip.add(1);
                     }
@@ -1059,7 +1065,13 @@ macro_rules! tape_ops {
                                 *i = n;
                             }
                             Some(Value::Float(x)) => *x -= 1.0,
-                            _ => return step_out(ip),
+                            // A `static` or `global` variable's reference.
+                            _ => {
+                                let s = st.cvs.add(inst.a as usize).cast::<Option<Value>>();
+                                if !super::spec::incdec_through(s, false, false, std::ptr::null_mut()) {
+                                    return step_out(ip);
+                                }
+                            }
                         }
                         ip = ip.add(1);
                     }
@@ -1088,7 +1100,14 @@ macro_rules! tape_ops {
                                 *x = n;
                                 std::ptr::write(d, Value::Float(if post { old } else { n }));
                             }
-                            _ => return step_out(ip),
+                            // A `static` or `global` variable's reference
+                            // (`d` holds a scalar: overwritten as it is).
+                            _ => {
+                                let s = st.cvs.add(inst.a as usize).cast::<Option<Value>>();
+                                if !super::spec::incdec_through(s, inc, post, d) {
+                                    return step_out(ip);
+                                }
+                            }
                         }
                         ip = ip.add(1);
                     }

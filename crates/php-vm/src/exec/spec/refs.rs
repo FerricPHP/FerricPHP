@@ -261,6 +261,48 @@ fn incdec_value(v: &Value, inc: bool) -> Option<Value> {
     })
 }
 
+/// `++`/`--` through the untyped reference `r` a variable holds, to a
+/// number (or null, incremented): the tape's `IncC`, `DecC` and
+/// `Pre/PostInc/DecT` arms for a `static` or `global` variable, which
+/// [`step_ref`] reached through the tape's exit and a second dispatch on
+/// the op (~100 instructions). The result (the old value for `post`) is
+/// written to `out` unless it is null. `false`, nothing changed, for
+/// anything but such a reference.
+///
+/// # Safety
+/// `slot` is a compiled-variable slot of the running frame; `out`, if not
+/// null, a temporary slot of it holding a scalar (which owns nothing, so
+/// it is overwritten without a release), distinct from `slot`.
+#[cold]
+#[inline(never)]
+pub(in crate::exec) unsafe fn incdec_through(
+    slot: *const Option<Value>,
+    inc: bool,
+    post: bool,
+    out: *mut Value,
+) -> bool {
+    // SAFETY: the caller's contract.
+    let Some(Value::Reference(r)) = (unsafe { &*slot }) else {
+        return false;
+    };
+    if r.meta().is_some() {
+        return false;
+    }
+    let Some(mut v) = r.try_borrow_mut() else {
+        return false;
+    };
+    let Some(new) = incdec_value(&v, inc) else {
+        return false;
+    };
+    // The old value is a number or null: nothing to release.
+    let old = std::mem::replace(&mut *v, scalar(&new));
+    if !out.is_null() {
+        // SAFETY: the caller's contract: a scalar is there, owning nothing.
+        unsafe { std::ptr::write(out, if post { old } else { new }) };
+    }
+    true
+}
+
 /// [`Op::IncDecCv`] of a variable holding an untyped reference to a
 /// number (or null, incremented): `ZEND_PRE_INC_SPEC_CV` & co. after
 /// `ZVAL_DEREF`, the result (old value for the post forms) written to

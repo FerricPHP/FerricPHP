@@ -1141,3 +1141,32 @@ App\typed(): Argument #1 ($a) must be of type int, string given, called in t.php
 "#
     );
 }
+
+#[test]
+fn functions_with_static_variables_take_the_plain_calls() {
+    // A named function's and a method's static variables live with the
+    // function, so their calls take the planned call and the plain return;
+    // `++`/`--` through the bound reference stay on the tape. Destructors
+    // of objects kept in a static run at shutdown, after the output.
+    let out = run(r#"<?php
+class D { function __construct(public $n) {} function __destruct() { echo "d{$this->n} "; } }
+function counter() { static $n = 0; return ++$n; }
+function keep($o) { static $all = []; $all[] = $o; return count($all); }
+function typed(int $a): int { static $c = 0; $c += $a; return $c; }
+class P { function m($x) { static $s = 0; $s += $x; return $s; } }
+class C extends P {}
+function g() { global $gi; $gi++; ++$gi; $gi--; $a = $gi++; $b = --$gi; return "$a,$b,$gi"; }
+function big() { static $m = PHP_INT_MAX - 1; $a = $m++; $b = $m++; return var_export([$a, $b, $m], true); }
+for ($i = 0; $i < 3; $i++) { $r = counter(); } echo $r, "\n";
+for ($i = 0; $i < 3; $i++) { echo keep(new D($i)), " "; } echo "\n";
+for ($i = 1; $i < 4; $i++) { echo typed($i), " "; } echo "\n";
+$p = new P; $c = new C; for ($i = 0; $i < 3; $i++) { echo $p->m(1), $c->m(10), " "; } echo "\n";
+$gi = 5; for ($i = 0; $i < 3; $i++) { echo g(), " "; } echo "\n";
+echo big(), "\n";
+echo "end\n";
+"#);
+    assert_eq!(
+        out,
+        "3\n1 2 3 \n1 3 6 \n111 1222 2333 \n6,6,6 7,7,7 8,8,8 \narray (\n  0 => 9223372036854775806,\n  1 => 9223372036854775807,\n  2 => 9.223372036854776E+18,\n)\nend\nd0 d1 d2 "
+    );
+}

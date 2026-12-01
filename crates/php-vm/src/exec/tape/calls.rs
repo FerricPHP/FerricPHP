@@ -620,8 +620,9 @@ fn plan_reads_place(code: &OpArray, pid: u32) -> bool {
 }
 
 /// Whether a plan can call `uf` with `n` arguments: a plain declaration
-/// (typed or not) without static variables, every required parameter
-/// passed and none past the declared ones.
+/// (typed or not), every required parameter passed and none past the
+/// declared ones. Static variables are no reason, except a closure's
+/// ([`statics_bar_plain`]).
 fn plan_takes(uf: &UserFunction, n: usize) -> bool {
     let shape_ok = match uf.call_shape() {
         CallShape::UNTYPED | CallShape::TYPED => true,
@@ -635,7 +636,7 @@ fn plan_takes(uf: &UserFunction, n: usize) -> bool {
         _ => false,
     };
     shape_ok
-        && uf.code.num_statics == 0
+        && !statics_bar_plain(uf)
         && uf.flags & (flags::RETURN_REF | flags::GENERATOR) == 0
         && n >= uf.required as usize
         && (n <= uf.params.len() || uf.flags & flags::VARIADIC != 0)
@@ -643,6 +644,19 @@ fn plan_takes(uf: &UserFunction, n: usize) -> bool {
         // (A variadic call's extras pass through the compiled variables
         // after the bound ones: `variadic_extras_of`.)
         && uf.code.cv_names.len() >= n
+}
+
+/// Whether `uf`'s static variables keep its calls off the plain paths (a
+/// plan's, the prepared call's plain mark): only a closure's, whose
+/// store is the closure object's and is put into the frame
+/// (`Frame::statics`), which the plain release does not empty. A named
+/// function's or a method's live with the function (`UserFunction::
+/// statics`, as php-src keeps them in the op array's `static_variables`),
+/// and `ZEND_BIND_STATIC` binds them as the body runs: the frame holds
+/// nothing of them.
+#[inline]
+pub(crate) fn statics_bar_plain(uf: &UserFunction) -> bool {
+    uf.code.num_statics != 0 && uf.flags & flags::CLOSURE != 0
 }
 
 /// A [`PLAN_CCONST`] argument: the value the `FetchClassConst` at op
@@ -6183,7 +6197,10 @@ pub(super) fn enter(
     // extra arguments are released after the compiled variables.
     frame.set_plain(
         (matches!(shape, CallShape::UNTYPED | CallShape::TYPED) || uf.flags & flags::VARIADIC != 0)
-            && uf.code.num_statics == 0
+            && !statics_bar_plain(uf)
+            // (A fake closure of a function with static variables has a
+            // store in the frame too: `bind_closure_vars`.)
+            && (uf.code.num_statics == 0 || frame.statics().is_none())
             && uf.flags & (flags::RETURN_REF | flags::GENERATOR) == 0,
     );
     caller.set_ip(caller_ip);
