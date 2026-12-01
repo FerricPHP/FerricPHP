@@ -109,7 +109,7 @@ pub(in crate::exec) fn fetch_class_const_in(
         // and mirrored in no symbol table: one bounds check, the old value
         // forgotten (a scalar) or released (a string).
         if let Some(to) = to {
-            if !f.symtab_attached {
+            if !f.symtab_attached() {
                 if let Some(slot) = f.slots.cvs_mut().get_mut(to as usize) {
                     if super::is_plain_slot(slot.get()) {
                         let old = slot.set(Some(super::copy_value(v)));

@@ -47,7 +47,7 @@ use php_runtime::{BinaryOp, PhpRef, Value, ZStr};
 /// stays as it was.
 #[inline(never)]
 pub(in crate::exec) fn step_ref(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usize {
-    if f.symtab_attached {
+    if f.symtab_attached() {
         return DECLINED;
     }
     let Some(op) = ops.get(at) else {

@@ -352,7 +352,7 @@ fn frame(v: &mut GcVisitor<'_>, f: &Frame) {
             v.value(val);
         }
     }
-    if f.symtab_attached {
+    if f.symtab_attached() {
         var_store(v, &f.vars_store);
     }
     v.values(f.slots.tmps());

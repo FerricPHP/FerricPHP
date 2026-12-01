@@ -725,7 +725,7 @@ impl Vm {
 
         // Run it with the bound values as variables.
         let mut f = Frame::new(unit.main.code.clone(), FrameKind::Eval);
-        f.observer_hidden = true;
+        f.set_observer_hidden(true);
         {
             let set = |f: &mut Frame, name: &str, v: Value| {
                 if let Some(idx) = f

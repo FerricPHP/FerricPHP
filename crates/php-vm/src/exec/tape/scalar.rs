@@ -496,7 +496,7 @@ pub(super) unsafe fn instance_of(frame: *mut Frame, inst: &Inst) -> bool {
         // SAFETY: the caller's contract.
         return unsafe { instance_of_any(frame, inst) };
     };
-    if !f.symtab_attached && is_cached_class(f, cv, lit) {
+    if !f.symtab_attached() && is_cached_class(f, cv, lit) {
         hot::set_tmp_in(f, dst, Value::Bool(true));
         return true;
     }

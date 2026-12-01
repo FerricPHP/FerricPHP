@@ -1320,7 +1320,7 @@ fn call_planned(
         fill(frame.called_mut(), called);
     }
     frame.set_ret(plan.dst.map_or(RetTarget::Discard, RetTarget::Tmp));
-    frame.caller_strict = code.strict_types;
+    frame.set_caller_strict(code.strict_types);
     frame.set_direct_argc(u32::from(plan.n));
     frame.set_ip(plan.first_op);
     if plan.defaults {
@@ -1328,8 +1328,8 @@ fn call_planned(
             bind_literal_defaults(frame, &uf, n);
         }
     }
-    frame.direct = true;
-    frame.plain = true;
+    frame.set_direct(true);
+    frame.set_plain(true);
     // A variadic call's extras, put into the compiled variables after the
     // bound ones by the loop above, go to the argument buffer.
     if plan.bound < plan.n {
@@ -3020,9 +3020,9 @@ pub(crate) fn push_method_from_native(
         }
     }
     frame.set_ret(RetTarget::Discard);
-    frame.caller_strict = false;
-    frame.called_from_internal = true;
-    frame.is_ctor = false;
+    frame.set_caller_strict(false);
+    frame.set_called_from_internal(true);
+    frame.set_is_ctor(false);
     #[allow(clippy::cast_possible_truncation)] // at most the parameter count
     {
         frame.set_direct_argc(n as u32);
@@ -3031,10 +3031,10 @@ pub(crate) fn push_method_from_native(
     if n < uf.params.len() {
         bind_literal_defaults(frame, uf, n);
     }
-    frame.direct = true;
+    frame.set_direct(true);
     // A plain declaration (the caller's test): its return, the nested
     // execution's end, is the short one (`Vm::return_plain` at the base).
-    frame.plain = uf.flags & flags::RETURN_REF == 0;
+    frame.set_plain(uf.flags & flags::RETURN_REF == 0);
     vm.frames.enter_pooled(live);
     Some(live)
 }
@@ -3103,9 +3103,9 @@ pub(crate) fn push_callback_from_native(
         }
     }
     frame.set_ret(RetTarget::Discard);
-    frame.caller_strict = strict;
-    frame.called_from_internal = true;
-    frame.is_ctor = false;
+    frame.set_caller_strict(strict);
+    frame.set_called_from_internal(true);
+    frame.set_is_ctor(false);
     #[allow(clippy::cast_possible_truncation)] // at most the parameter count
     {
         frame.set_direct_argc(bound as u32);
@@ -3143,8 +3143,8 @@ pub(crate) fn push_callback_from_native(
             }
         }
     }
-    frame.direct = true;
-    frame.plain = uf.flags & flags::RETURN_REF == 0;
+    frame.set_direct(true);
+    frame.set_plain(uf.flags & flags::RETURN_REF == 0);
     vm.frames.enter_pooled(live);
     Some(live)
 }
@@ -3174,7 +3174,7 @@ pub(super) fn prepare_method(
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
     let (caller, frame) = vm.frames.both_mut(live)?;
     let o = match obj {
-        Operand::Cv(cv) if !caller.symtab_attached => {
+        Operand::Cv(cv) if !caller.symtab_attached() => {
             match caller
                 .slots
                 .cvs()
@@ -3324,7 +3324,7 @@ pub(super) fn pure_method_now(
     let picked = {
         let caller = vm.frames.last()?;
         let o = match obj {
-            Operand::Cv(cv) if !caller.symtab_attached => {
+            Operand::Cv(cv) if !caller.symtab_attached() => {
                 match caller
                     .slots
                     .cvs()
@@ -3404,7 +3404,7 @@ pub(super) fn pure_method_now(
             } else {
                 match *op {
                     Operand::Lit(l) => caller.code().literals.get(l as usize).map(clone_value),
-                    Operand::Cv(cv) if !caller.symtab_attached => cv_value(caller, cv),
+                    Operand::Cv(cv) if !caller.symtab_attached() => cv_value(caller, cv),
                     _ => None,
                 }
             };
@@ -4930,7 +4930,7 @@ fn accessor_with_args(
     cls_addr: usize,
     scope: usize,
 ) -> Option<Value> {
-    if caller.symtab_attached {
+    if caller.symtab_attached() {
         return None;
     }
     let mut args = [Value::Null, Value::Null, Value::Null];
@@ -5055,7 +5055,7 @@ fn accessor_call(
             return MethodNow::Unknown;
         };
         let o = match obj {
-            Operand::Cv(cv) if !caller.symtab_attached => {
+            Operand::Cv(cv) if !caller.symtab_attached() => {
                 match caller
                     .slots
                     .cvs()
@@ -5398,7 +5398,7 @@ pub(super) fn prepare_closure(vm: &mut Vm, cv: u32) -> Option<Prepared> {
     }
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
     let (caller, frame) = vm.frames.both_mut(live)?;
-    if caller.symtab_attached {
+    if caller.symtab_attached() {
         return None;
     }
     let Some(cv) = caller
@@ -5893,7 +5893,7 @@ fn send_ref_user(vm: &mut Vm, prep: &mut Prepared, src: &ArgSrc) -> bool {
         return false;
     };
     if caller.calls.len() != prep.calls_len
-        || caller.symtab_attached
+        || caller.symtab_attached()
         || !matches!(caller.kind(), FrameKind::Main | FrameKind::Function)
     {
         return false;
@@ -6136,9 +6136,9 @@ pub(super) fn enter(
         }
     }
     frame.set_ret(dst.map_or(RetTarget::Discard, RetTarget::Tmp));
-    frame.caller_strict = caller.code().strict_types;
-    frame.called_from_internal = false;
-    frame.is_ctor = prep.ctor;
+    frame.set_caller_strict(caller.code().strict_types);
+    frame.set_called_from_internal(false);
+    frame.set_is_ctor(prep.ctor);
     // The passed-argument count (`ZEND_CALL_NUM_ARGS`): each argument is
     // already in its compiled variable, so the buffer stays empty and the
     // count is kept instead (`Frame::num_args`).
@@ -6175,16 +6175,17 @@ pub(super) fn enter(
         bind_closure_vars(frame);
     }
     // Released by `Frame::release_direct` at its return.
-    frame.direct = true;
+    frame.set_direct(true);
     // A plain declaration, a closure's too (its object and bound
     // variables are released by `Frame::release_plain`): its return is
     // the short one (`Vm::return_plain`), whatever started the call.
     // A variadic one too (near-plain, as its preparation required): its
     // extra arguments are released after the compiled variables.
-    frame.plain = (matches!(shape, CallShape::UNTYPED | CallShape::TYPED)
-        || uf.flags & flags::VARIADIC != 0)
-        && uf.code.num_statics == 0
-        && uf.flags & (flags::RETURN_REF | flags::GENERATOR) == 0;
+    frame.set_plain(
+        (matches!(shape, CallShape::UNTYPED | CallShape::TYPED) || uf.flags & flags::VARIADIC != 0)
+            && uf.code.num_statics == 0
+            && uf.flags & (flags::RETURN_REF | flags::GENERATOR) == 0,
+    );
     caller.set_ip(caller_ip);
     vm.frames.enter_pooled(live);
     Ok(())
@@ -6812,7 +6813,7 @@ fn unwrap_sent_refs(vm: &mut Vm, live: usize, held: &[Value]) {
     };
     // A handler that attached the caller's symbol table (`extract()`)
     // leaves the variables to it.
-    if caller.symtab_attached {
+    if caller.symtab_attached() {
         return;
     }
     for (i, arg) in frame.args.iter().enumerate() {
@@ -7109,7 +7110,7 @@ pub(super) fn prepare_user_call(vm: &mut Vm, callee: Operand, at: usize) -> Opti
     let (calling, frame) = vm.frames.both_mut(live)?;
     let prepared = {
         let cb = match callee {
-            Operand::Cv(cv) if !calling.symtab_attached => calling
+            Operand::Cv(cv) if !calling.symtab_attached() => calling
                 .slots
                 .cvs()
                 .get(cv as usize)
@@ -7156,7 +7157,7 @@ pub(super) fn user_call_quick(vm: &mut Vm, callee: Operand, at: usize) -> Option
     let (cb, call) = {
         let f = vm.frames.pooled(vm.frames.len().checked_sub(1)?)?;
         let cb = match callee {
-            Operand::Cv(cv) if !f.symtab_attached => f
+            Operand::Cv(cv) if !f.symtab_attached() => f
                 .slots
                 .cvs()
                 .get(cv as usize)
@@ -7651,7 +7652,7 @@ pub(super) fn send_array(vm: &mut Vm, prep: &mut Prepared, src: Operand) -> bool
         let v = match src {
             Operand::Lit(l) => caller.code().literals.get(l as usize),
             Operand::Tmp(t) => caller.slots.tmps().get(t as usize),
-            Operand::Cv(cv) if !caller.symtab_attached => caller
+            Operand::Cv(cv) if !caller.symtab_attached() => caller
                 .slots
                 .cvs()
                 .get(cv as usize)
@@ -7740,7 +7741,7 @@ pub(super) fn send_array_slice(
         let read = |o: Operand| match o {
             Operand::Lit(l) => caller.code().literals.get(l as usize),
             Operand::Tmp(t) => caller.slots.tmps().get(t as usize),
-            Operand::Cv(cv) if !caller.symtab_attached => caller
+            Operand::Cv(cv) if !caller.symtab_attached() => caller
                 .slots
                 .cvs()
                 .get(cv as usize)
@@ -7836,7 +7837,7 @@ pub(super) fn init_dyn_call_named(vm: &mut Vm, cv: u32) -> bool {
         let Some(f) = vm.frames.pooled(vm.frames.len().wrapping_sub(1)) else {
             return false;
         };
-        if f.symtab_attached {
+        if f.symtab_attached() {
             return false;
         }
         let Some(Value::Str(s)) = f
@@ -7876,7 +7877,7 @@ pub(super) fn init_dyn_static_call(vm: &mut Vm, class: Operand, lit: u32) -> boo
             return false;
         };
         let v = match class {
-            Operand::Cv(cv) if !f.symtab_attached => f
+            Operand::Cv(cv) if !f.symtab_attached() => f
                 .slots
                 .cvs()
                 .get(cv as usize)

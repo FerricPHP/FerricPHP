@@ -607,7 +607,7 @@ fn class_handles(vm: &Vm) -> ClassHandles {
         }
     }
     for f in vm.frames.iter() {
-        if !f.symtab_attached {
+        if !f.symtab_attached() {
             continue;
         }
         let Ok(mut st) = f.vars().try_borrow_mut() else {

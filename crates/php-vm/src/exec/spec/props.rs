@@ -452,7 +452,7 @@ unsafe fn store_copy_lean(
     v: &Value,
 ) -> Option<bool> {
     if let Some(cv) = to {
-        if f.symtab_attached {
+        if f.symtab_attached() {
             // The store mirrors the variable in the symbol table.
             return None;
         }

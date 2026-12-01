@@ -268,7 +268,7 @@ impl Vm {
         // name. Anything else (a string, null, an undefined variable: the
         // generic op's TypeError or warning) is declined.
         if let ClassSpec::Dyn(crate::opcode::Operand::Cv(cv)) = spec {
-            if f.symtab_attached {
+            if f.symtab_attached() {
                 return None;
             }
             return match f
@@ -362,7 +362,7 @@ impl Vm {
     /// its warning and errors).
     pub(crate) fn instanceof_cv_fast(&self, a: u32, b: u32) -> Option<bool> {
         let f = self.frames.last()?;
-        if f.symtab_attached {
+        if f.symtab_attached() {
             return None;
         }
         let v = f.slots.cvs().get(a as usize)?.get()?;

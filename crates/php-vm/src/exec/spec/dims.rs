@@ -182,7 +182,7 @@ pub(in crate::exec) fn assign_op_dim_cv_in(
     // The variable's own table (no other handle, no symbol-table mirror):
     // `SEPARATE_ARRAY` is a no-op, so the element is looked up once and
     // updated in place.
-    if !f.symtab_attached {
+    if !f.symtab_attached() {
         if let Some(tbl) = arr.get_mut_unshared() {
             let Some(el) = table_dim_mut(tbl, key) else {
                 return false;
@@ -211,14 +211,14 @@ pub(in crate::exec) fn assign_op_dim_cv_in(
     };
     f.unsync_cv_from_symtab(cv);
     let Some(slot) = table_dim_mut(arr.make_mut(), key) else {
-        if f.symtab_attached {
+        if f.symtab_attached() {
             f.sync_cv_to_symtab(cv, &Value::Array(arr.clone()));
         }
         return false;
     };
     // A number replaces a number: no drop glue to run.
     std::mem::forget(std::mem::replace(slot, r));
-    if f.symtab_attached {
+    if f.symtab_attached() {
         f.sync_cv_to_symtab(cv, &Value::Array(arr.clone()));
     }
     release_str_tmp_in(f, dim);
@@ -259,7 +259,7 @@ fn concat_dim_cv_in(f: &mut Frame, cv: u32, dim: Operand, val: Operand) -> bool 
     }
     f.unsync_cv_from_symtab(cv);
     let Some(Value::Str(s)) = arr.make_mut().get_mut(&key) else {
-        if f.symtab_attached {
+        if f.symtab_attached() {
             f.sync_cv_to_symtab(cv, &Value::Array(arr.clone()));
         }
         return false;
@@ -270,7 +270,7 @@ fn concat_dim_cv_in(f: &mut Frame, cv: u32, dim: Operand, val: Operand) -> bool 
         // `add` is a string or an int (checked above).
         _ => {}
     }
-    if f.symtab_attached {
+    if f.symtab_attached() {
         f.sync_cv_to_symtab(cv, &Value::Array(arr.clone()));
     }
     drop(add);
@@ -327,7 +327,7 @@ pub(in crate::exec) fn incdec_dim_cv_in(
     };
     // The variable's own table: one lookup, updated in place (see
     // `assign_op_dim_cv_in`).
-    if !f.symtab_attached {
+    if !f.symtab_attached() {
         if let Some(tbl) = arr.get_mut_unshared() {
             let el = table_dim_mut(tbl, key)?;
             let (old, new) = step(&*el)?;
@@ -340,14 +340,14 @@ pub(in crate::exec) fn incdec_dim_cv_in(
     let (old, new) = step(table_dim(arr, key)?)?;
     f.unsync_cv_from_symtab(cv);
     let Some(slot) = table_dim_mut(arr.make_mut(), key) else {
-        if f.symtab_attached {
+        if f.symtab_attached() {
             f.sync_cv_to_symtab(cv, &Value::Array(arr.clone()));
         }
         return None;
     };
     // A number replaces a number: no drop glue to run.
     std::mem::forget(std::mem::replace(slot, new.clone()));
-    if f.symtab_attached {
+    if f.symtab_attached() {
         f.sync_cv_to_symtab(cv, &Value::Array(arr.clone()));
     }
     release_str_tmp_in(f, dim);
@@ -603,7 +603,7 @@ pub(in crate::exec) fn assign_dim_cv_in(
     let val_mut = unsafe { slot.get_mut_unchecked() };
     let ok = match val_mut {
         Some(Value::Array(arr)) => {
-            if f.symtab_attached {
+            if f.symtab_attached() {
                 f.unsync_cv_from_symtab(cv);
                 let ok = assign_write_dim(arr.make_mut(), wd, v);
                 f.sync_cv_to_symtab(cv, &Value::Array(arr.clone()));
@@ -711,7 +711,7 @@ fn assign_dims_plain_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) ->
 /// arrays the generic write repeats as no-ops (it would create them too).
 #[inline(never)]
 fn assign_dims_wide_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) -> bool {
-    if f.symtab_attached {
+    if f.symtab_attached() {
         return false;
     }
     let Some((mut keys, n)) = write_keys_in(f, place) else {
@@ -818,7 +818,7 @@ pub(in crate::exec) fn assign_op_dims_cv_in(
     };
     f.unsync_cv_from_symtab(cv);
     let ok = assign_op_dims(arr.make_mut(), &keys[..n], op, y);
-    if f.symtab_attached {
+    if f.symtab_attached() {
         f.sync_cv_to_symtab(cv, &Value::Array(arr.clone()));
     }
     if !ok {
@@ -903,7 +903,7 @@ pub(in crate::exec) fn concat_cv_in(
         // Only strings and ints were let through above.
         Some(_) => {}
     }
-    if f.symtab_attached || dst.is_some() {
+    if f.symtab_attached() || dst.is_some() {
         let r = Value::Str(s.clone());
         f.sync_cv_to_symtab(cv, &r);
         if let Some(d) = dst {
@@ -1041,7 +1041,7 @@ pub(super) fn unset_dims(arr: &mut ZArray, keys: &[Option<ArrayKey>]) -> Option<
 /// there, a string throws, `false` raises its deprecation).
 #[inline(never)]
 pub(in crate::exec) fn unset_dims_cv_in(f: &mut Frame, cv: u32, place: PlaceId) -> bool {
-    if f.symtab_attached {
+    if f.symtab_attached() {
         return false;
     }
     let Some((keys, n)) = write_keys_in(f, place) else {
@@ -1092,7 +1092,7 @@ pub(super) fn assign_cv_dims_in(
     pid: PlaceId,
     v: &mut Option<Value>,
 ) -> Option<Value> {
-    if f.symtab_attached {
+    if f.symtab_attached() {
         return None;
     }
     let p = f.code().places.get(pid as usize)?;
@@ -1459,7 +1459,7 @@ pub(in crate::exec) fn fetch_dim_is_miss_in(
         return None;
     }
     let cur = f.slots.cvs().get(cv as usize)?.get();
-    if cur.is_none() && f.symtab_attached {
+    if cur.is_none() && f.symtab_attached() {
         return None;
     }
     let v = is_dims_value(f, cur, &segs)?;
@@ -1484,7 +1484,7 @@ pub(in crate::exec) fn fetch_dims_is_miss_in(
         return None;
     }
     let cur = f.slots.cvs().get(cv as usize)?.get();
-    if cur.is_none() && f.symtab_attached {
+    if cur.is_none() && f.symtab_attached() {
         return None;
     }
     let v = is_dims_value(f, cur, segs)?;
@@ -1677,7 +1677,7 @@ pub(in crate::exec) fn isset_cv_dims_in(
     place: PlaceId,
     empty: bool,
 ) -> Option<bool> {
-    if f.symtab_attached {
+    if f.symtab_attached() {
         return None;
     }
     let r = {

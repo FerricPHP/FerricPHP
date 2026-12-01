@@ -509,7 +509,7 @@ impl ArgPlace {
         let cv_base = matches!(p.base, PlaceBase::Cv(_));
         // A variable of a frame with an attached symbol table is left to
         // the walk, as the plain variable sends leave it (`send_in`).
-        if cv_base && f.symtab_attached {
+        if cv_base && f.symtab_attached() {
             return None;
         }
         Some(match (&p.base, p.segs.as_slice()) {
@@ -1378,11 +1378,11 @@ impl Vm {
         if !dims_has_str(arr, &keys[..n]) {
             return false;
         }
-        if f.symtab_attached {
+        if f.symtab_attached() {
             f.unsync_cv_from_symtab(cv);
         }
         let ok = concat_dims(arr.make_mut(), &keys[..n], &add);
-        if f.symtab_attached {
+        if f.symtab_attached() {
             f.sync_cv_to_symtab(cv, &Value::Array(arr.clone()));
         }
         drop(add);

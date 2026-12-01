@@ -2442,7 +2442,7 @@ impl Vm {
             return None;
         }
         let frame = self.frames.last_mut()?;
-        if frame.symtab_attached {
+        if frame.symtab_attached() {
             return None;
         }
         // The builtin's handle straight from its cache entry, tested

@@ -273,7 +273,7 @@ impl Vm {
         let Some(frame) = self.frames.last() else {
             return;
         };
-        if frame.observer_hidden || frame.observed || frame.kind() == FrameKind::ConstExpr {
+        if frame.observer_hidden() || frame.observed() || frame.kind() == FrameKind::ConstExpr {
             return;
         }
         let identity = frame.func_ref().as_ref().map_or_else(
@@ -301,7 +301,7 @@ impl Vm {
             }
         };
         if selected {
-            self.frame_mut().observed = true;
+            self.frame_mut().set_observed(true);
             if let Some(begin) = hooks.begin {
                 begin(self, &info);
             }
@@ -333,7 +333,7 @@ impl Vm {
         let Some(frame) = self.frames.get_mut(index) else {
             return;
         };
-        if !std::mem::take(&mut frame.observed) {
+        if !std::mem::take(&mut frame.observed()) {
             return;
         }
         let info = ObservedFrame::from_frame(frame, true);
@@ -385,7 +385,7 @@ impl Vm {
         let Some(hooks) = self.observer.hooks.filter(|_| !self.observer.in_hook) else {
             return;
         };
-        let Some(frame) = self.frames.get(index).filter(|f| !f.observer_hidden) else {
+        let Some(frame) = self.frames.get(index).filter(|f| !f.observer_hidden()) else {
             return;
         };
         let info = ObservedFrame::from_frame(frame, false);

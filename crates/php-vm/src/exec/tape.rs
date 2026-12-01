@@ -2083,7 +2083,7 @@ pub(super) fn worth_entering(code: &OpArray, at: usize) -> bool {
 #[inline(always)]
 #[allow(clippy::inline_always)] // three tests on the way into the loop
 fn usable(f: &Frame, code: &OpArray) -> bool {
-    !f.symtab_attached
+    !f.symtab_attached()
         && f.slots.cvs().len() >= code.cv_names.len()
         && f.slots.tmps().len() >= code.num_tmps as usize
 }
@@ -2369,7 +2369,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, code: &OpArray, ip: usize) -> (
                     // caller's tape taken up right here (`ZEND_VM_LEAVE`).
                     WHY_EXIT
                         if jctx.is_none()
-                            && f.plain
+                            && f.plain()
                             && prep.is_none()
                             && matches!(ops.get(at), Some(Op::Return { .. })) =>
                     {
@@ -2433,7 +2433,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, code: &OpArray, ip: usize) -> (
                     return (next | switched, at);
                 }
                 // SAFETY: as above; `fp` is current.
-                if unsafe { (*fp).symtab_attached } {
+                if unsafe { (*fp).symtab_attached() } {
                     // The op attached a symbol table: the frame leaves the
                     // tape.
                     flush(vm, &mut prep);
@@ -2562,7 +2562,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, code: &OpArray, ip: usize) -> (
                 fresh = false;
                 // (The mark is tested here: a frame without it pays no
                 // call for the attempt.)
-                let plain = vm.frames.last().is_some_and(|f| f.plain);
+                let plain = vm.frames.last().is_some_and(|f| f.plain());
                 // (Declined in the loop just now: not tried again.)
                 let tried = std::mem::take(&mut ret_declined);
                 (plain && !tried && vm.return_plain::<false>(val, base, at + 1)) || {
@@ -3095,7 +3095,7 @@ fn init_dyn_method_call_vm(vm: &mut Vm, obj: Operand, name: Operand, at: usize) 
     let Some(f) = vm.frames.last() else {
         return DECLINED;
     };
-    if f.symtab_attached {
+    if f.symtab_attached() {
         return DECLINED;
     }
     let peek = |o: Operand| match o {
@@ -3371,7 +3371,7 @@ fn declined_cast_object(
             let Some(f) = vm.frames.last() else {
                 return DECLINED;
             };
-            !f.symtab_attached
+            !f.symtab_attached()
                 && match a {
                     Operand::Cv(cv) => matches!(
                         f.slots
@@ -3634,7 +3634,7 @@ fn run_vm_op(vm: &mut Vm, ops: &[Op], at: usize) -> usize {
         // table. A throw is the op's ([`CALL_THREW`]).
         Some(&Op::MakeClosure { idx, dst }) => {
             let f = vm.frame();
-            if f.symtab_attached {
+            if f.symtab_attached() {
                 return DECLINED;
             }
             let Some(func) = f.code().decls.functions.borrow().get(idx as usize).cloned() else {

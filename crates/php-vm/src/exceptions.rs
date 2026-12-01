@@ -599,7 +599,7 @@ impl Vm {
                         .iter()
                         .position(|n| n.as_bytes() == name.as_bytes())
                 })?;
-            if f.symtab_attached {
+            if f.symtab_attached() {
                 Some(st.slots.get(idx).cloned().flatten().unwrap_or(Value::Null))
             } else {
                 st.slots.get(idx).cloned().flatten()

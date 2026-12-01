@@ -56,7 +56,7 @@ fn func_get_args(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 /// parameter, then an insert of each): ~940 instructions for two
 /// arguments, C's whole call ~500.
 pub(crate) fn plain_frame_args(f: &crate::vm::Frame) -> Option<ZArray> {
-    if f.symtab_attached || f.kind() != FrameKind::Function {
+    if f.symtab_attached() || f.kind() != FrameKind::Function {
         return None;
     }
     let uf = f.ufunc()?;

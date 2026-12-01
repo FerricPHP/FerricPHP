@@ -41,7 +41,7 @@ pub(in crate::exec) fn init_dyn_method_call_in(
 ) -> bool {
     let hit = {
         let o = match obj {
-            Operand::Cv(cv) if !f.symtab_attached => {
+            Operand::Cv(cv) if !f.symtab_attached() => {
                 match f.slots.cvs().get(cv as usize).and_then(CvSlot::get) {
                     Some(Value::Object(o)) => o,
                     _ => return false,
@@ -58,7 +58,7 @@ pub(in crate::exec) fn init_dyn_method_call_in(
             _ => return false,
         };
         let n = match name {
-            Operand::Cv(cv) if !f.symtab_attached => {
+            Operand::Cv(cv) if !f.symtab_attached() => {
                 match f.slots.cvs().get(cv as usize).and_then(CvSlot::get) {
                     Some(Value::Str(s)) => s,
                     _ => return false,

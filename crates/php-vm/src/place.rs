@@ -1450,20 +1450,20 @@ fn concat_cv_in_place(
     match rhs {
         Value::Str(add) if ZStr::ptr_eq(s, add) => return None,
         Value::Str(add) => {
-            if f.symtab_attached {
+            if f.symtab_attached() {
                 f.unsync_cv_from_symtab(*cv);
             }
             s.append_str(add);
         }
         Value::Int(i) => {
-            if f.symtab_attached {
+            if f.symtab_attached() {
                 f.unsync_cv_from_symtab(*cv);
             }
             s.append_long(*i);
         }
         _ => return None,
     }
-    if f.symtab_attached {
+    if f.symtab_attached() {
         f.sync_cv_to_symtab(*cv, &Value::Str(s.clone()));
     }
     Some(if want_result {
@@ -1763,7 +1763,7 @@ impl Vm {
     #[inline]
     fn cv_symtab_frame(&self, pid: PlaceId) -> Option<(usize, *const RefCell<VarStore>)> {
         let f = self.frames.last()?;
-        if f.symtab_attached
+        if f.symtab_attached()
             || !matches!(
                 f.kind(),
                 crate::vm::FrameKind::Main | crate::vm::FrameKind::Function
@@ -1788,7 +1788,7 @@ impl Vm {
             return None;
         };
         let f = self.frame();
-        if f.symtab_attached {
+        if f.symtab_attached() {
             return None;
         }
         let cv = *cv as usize;
@@ -1893,7 +1893,7 @@ impl Vm {
         self.frame_mut().clear_cv_for_symtab_slot(store, idx);
         if !Rc::ptr_eq(store, &self.globals) {
             if let Some(main) = self.frames.get_mut(0) {
-                if main.symtab_attached {
+                if main.symtab_attached() {
                     main.clear_cv_for_symtab_slot(store, idx);
                 }
             }
@@ -1903,7 +1903,7 @@ impl Vm {
         for f in self.frames.iter_mut().take(running).take_while(|f| {
             f.kind() == crate::vm::FrameKind::Main || Rc::ptr_eq(&f.vars_store, store)
         }) {
-            if f.symtab_attached {
+            if f.symtab_attached() {
                 f.clear_cv_for_symtab_slot(store, idx);
             }
         }
@@ -1980,7 +1980,7 @@ impl Vm {
     /// Starts a [`CvWalk`] of compiled variable `cv` of frame `fidx`.
     fn enter_cv_walk(&mut self, fidx: usize, cv: u32, wrap: bool) -> Option<CvWalk> {
         let f = self.frames.get_mut(fidx)?;
-        if f.symtab_attached {
+        if f.symtab_attached() {
             return None;
         }
         let code = f.code().clone();
@@ -2098,7 +2098,7 @@ impl Vm {
         let Some(f) = self.frames.last_mut() else {
             return;
         };
-        if f.symtab_attached || f.kind() != crate::vm::FrameKind::Function {
+        if f.symtab_attached() || f.kind() != crate::vm::FrameKind::Function {
             return;
         }
         let Some(p) = f.code().places.get(pid as usize) else {
@@ -2157,7 +2157,7 @@ impl Vm {
         };
         // Not the main script's frame: the global table may still hold its
         // own handle of the old value ([`Vm::bare_cv_slot`]).
-        if f.symtab_attached || f.kind() != crate::vm::FrameKind::Function {
+        if f.symtab_attached() || f.kind() != crate::vm::FrameKind::Function {
             return Err(Value::Reference(r));
         }
         let cv = match f.code().places.get(pid as usize) {
@@ -2198,7 +2198,7 @@ impl Vm {
     #[inline]
     pub(crate) fn cv_make_ref_fast(&mut self, pid: PlaceId) -> Option<PhpRef> {
         let f = self.frames.last_mut()?;
-        if f.symtab_attached
+        if f.symtab_attached()
             || !matches!(
                 f.kind(),
                 crate::vm::FrameKind::Main | crate::vm::FrameKind::Function
@@ -2237,7 +2237,7 @@ impl Vm {
         }
         let shape = {
             let f = self.frames.last()?;
-            if f.symtab_attached
+            if f.symtab_attached()
                 || !matches!(
                     f.kind(),
                     crate::vm::FrameKind::Main | crate::vm::FrameKind::Function
@@ -2311,7 +2311,7 @@ impl Vm {
     #[inline]
     fn bare_cv_slot(&self, pid: PlaceId) -> Option<u32> {
         let f = self.frames.last()?;
-        if f.symtab_attached || f.kind() != crate::vm::FrameKind::Function {
+        if f.symtab_attached() || f.kind() != crate::vm::FrameKind::Function {
             return None;
         }
         let p = f.code().places.get(pid as usize)?;
@@ -2475,7 +2475,7 @@ impl Vm {
     ) -> Option<VmResult<Value>> {
         use BinaryOp::{Add, BitAnd, BitOr, BitXor, Div, Mod, Mul, ShiftLeft, ShiftRight, Sub};
         let f = self.frames.last()?;
-        if f.symtab_attached {
+        if f.symtab_attached() {
             return None;
         }
         let p = f.code().places.get(pid as usize)?;
@@ -2637,7 +2637,7 @@ impl Vm {
                 // entry points undo that afterwards, see
                 // [`Vm::with_cv_symtab`]) or bring it up to date.
                 let f = self.frame_mut();
-                if f.symtab_attached {
+                if f.symtab_attached() {
                     f.sync_cvs_to_symtab();
                 } else {
                     f.attach_symbol_table();
@@ -2813,7 +2813,7 @@ impl Vm {
             // table's older values back into them.
             let table = Rc::clone(&self.globals);
             let f = self.frame_mut();
-            if f.symtab_attached && Rc::ptr_eq(&f.vars_store, &table) {
+            if f.symtab_attached() && Rc::ptr_eq(&f.vars_store, &table) {
                 f.sync_cvs_to_symtab();
             }
         }
@@ -3390,7 +3390,7 @@ impl Vm {
         let holds =
             |v: Option<&Value>| matches!(v, Some(Value::Array(a)) if ZArray::ptr_eq(a, arr));
         let mut n = 0;
-        for f in self.frames.iter().filter(|f| f.symtab_attached) {
+        for f in self.frames.iter().filter(|f| f.symtab_attached()) {
             let Ok(mut st) = f.vars().try_borrow_mut() else {
                 continue;
             };

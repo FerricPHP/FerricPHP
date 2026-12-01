@@ -1821,7 +1821,7 @@ pub struct Frame {
     /// Pending calls.
     pub calls: Vec<PendingCall>,
     /// Whether a symbol table has been attached.
-    pub symtab_attached: bool,
+    symtab_attached: bool,
     /// Variables / attached symbol table. Reached through [`Frame::vars`],
     /// which marks the store as looked at (`vars_used`); only the frame's
     /// own readying and release read the field itself.
@@ -1870,7 +1870,7 @@ pub struct Frame {
     /// Frame kind.
     kind: FrameKind,
     /// Whether this is a constructor call (`new` result is the object).
-    pub is_ctor: bool,
+    is_ctor: bool,
     /// The state only rare frames have ([`FrameCold`]): `None` in a plain
     /// call's frame, so readying, testing and releasing one touch a single
     /// word for all of it (php-src keeps the like in `call_info` flags and
@@ -1891,18 +1891,18 @@ pub struct Frame {
     /// Original method name for `__call` frames.
     magic_name: Option<ZStr>,
     /// Whether arguments were passed from strict-types code.
-    pub caller_strict: bool,
+    caller_strict: bool,
     /// Whether the call came from internal code (no "called in" suffix).
-    pub called_from_internal: bool,
+    called_from_internal: bool,
     /// Whether this invocation has an active begin/end observation.
-    pub(crate) observed: bool,
+    observed: bool,
     /// VM implementation frames must not be exposed as PHP calls.
-    pub(crate) observer_hidden: bool,
+    observer_hidden: bool,
     /// Made current by the tape's call protocol (`exec::tape::calls`),
     /// which leaves every field but the slots, the passed arguments and the
     /// resume state as [`Frame::clear_for_reuse`] leaves them: released by
     /// [`Frame::release_returning`].
-    pub(crate) direct: bool,
+    direct: bool,
     /// The passed-argument count of a frame the tape's call protocol made
     /// current (`ZEND_CALL_NUM_ARGS`): its arguments are all in their
     /// compiled variables, so `args` stays empty instead of holding a
@@ -1922,7 +1922,7 @@ pub struct Frame {
     /// method's `$this` and scopes to release. Its return is
     /// `Vm::return_plain`, which releases it through
     /// [`Frame::release_plain`]. Cleared by every release.
-    pub(crate) plain: bool,
+    plain: bool,
 }
 
 /// The user function a frame's `func` holds ([`Frame::ufunc`]), from the
@@ -2440,6 +2440,126 @@ pub(crate) const FRAME_CALLED_OFFSET: usize = std::mem::offset_of!(Frame, called
 // these, so that a later stage can move them into a block header on the
 // VM stack.
 impl Frame {
+    /// `symtab_attached` (a frame flag; see `perf/REDESIGN-FRAMES.md`, header view).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field read
+    #[must_use]
+    pub fn symtab_attached(&self) -> bool {
+        self.symtab_attached
+    }
+
+    /// Sets `symtab_attached`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field write
+    pub fn set_symtab_attached(&mut self, v: bool) {
+        self.symtab_attached = v;
+    }
+
+    /// `is_ctor` (a frame flag; see `perf/REDESIGN-FRAMES.md`, header view).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field read
+    #[must_use]
+    pub fn is_ctor(&self) -> bool {
+        self.is_ctor
+    }
+
+    /// Sets `is_ctor`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field write
+    pub fn set_is_ctor(&mut self, v: bool) {
+        self.is_ctor = v;
+    }
+
+    /// `caller_strict` (a frame flag; see `perf/REDESIGN-FRAMES.md`, header view).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field read
+    #[must_use]
+    pub fn caller_strict(&self) -> bool {
+        self.caller_strict
+    }
+
+    /// Sets `caller_strict`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field write
+    pub fn set_caller_strict(&mut self, v: bool) {
+        self.caller_strict = v;
+    }
+
+    /// `called_from_internal` (a frame flag; see `perf/REDESIGN-FRAMES.md`, header view).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field read
+    #[must_use]
+    pub fn called_from_internal(&self) -> bool {
+        self.called_from_internal
+    }
+
+    /// Sets `called_from_internal`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field write
+    pub fn set_called_from_internal(&mut self, v: bool) {
+        self.called_from_internal = v;
+    }
+
+    /// `observed` (a frame flag; see `perf/REDESIGN-FRAMES.md`, header view).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field read
+    #[must_use]
+    pub(crate) fn observed(&self) -> bool {
+        self.observed
+    }
+
+    /// Sets `observed`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field write
+    pub(crate) fn set_observed(&mut self, v: bool) {
+        self.observed = v;
+    }
+
+    /// `observer_hidden` (a frame flag; see `perf/REDESIGN-FRAMES.md`, header view).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field read
+    #[must_use]
+    pub(crate) fn observer_hidden(&self) -> bool {
+        self.observer_hidden
+    }
+
+    /// Sets `observer_hidden`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field write
+    pub(crate) fn set_observer_hidden(&mut self, v: bool) {
+        self.observer_hidden = v;
+    }
+
+    /// `direct` (a frame flag; see `perf/REDESIGN-FRAMES.md`, header view).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field read
+    #[must_use]
+    pub(crate) fn direct(&self) -> bool {
+        self.direct
+    }
+
+    /// Sets `direct`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field write
+    pub(crate) fn set_direct(&mut self, v: bool) {
+        self.direct = v;
+    }
+
+    /// `plain` (a frame flag; see `perf/REDESIGN-FRAMES.md`, header view).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field read
+    #[must_use]
+    pub(crate) fn plain(&self) -> bool {
+        self.plain
+    }
+
+    /// Sets `plain`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field write
+    pub(crate) fn set_plain(&mut self, v: bool) {
+        self.plain = v;
+    }
+
     /// The foreach iterators.
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field access (see `perf/REDESIGN-FRAMES.md`, header view)

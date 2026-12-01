@@ -693,7 +693,7 @@ impl Vm {
         let f = self.frame_mut();
         let idx = cv as usize;
         let is_ref = matches!(f.slots.cvs().get(idx)?.get(), Some(Value::Reference(_)));
-        if !is_ref && f.symtab_attached {
+        if !is_ref && f.symtab_attached() {
             f.unsync_cv_from_symtab(cv);
         }
         let old = match f.slots.cvs().get(idx)?.get() {
@@ -726,7 +726,7 @@ impl Vm {
         let Some(f) = self.frames.last_mut() else {
             return false;
         };
-        if f.symtab_attached {
+        if f.symtab_attached() {
             return false;
         }
         let other = match val {
@@ -789,7 +789,7 @@ impl Vm {
         else {
             return None;
         };
-        if f.symtab_attached {
+        if f.symtab_attached() {
             return None;
         }
         let dim = *dim;
@@ -1369,7 +1369,7 @@ impl Vm {
                 }
                 // `zend_object_store_ctor_failed`: an object whose
                 // constructor threw is never destructed.
-                if p.is_ctor {
+                if p.is_ctor() {
                     if let Some(t) = p.this_ref() {
                         let d = object::data(t);
                         d.flags.set(d.flags.get() | object::oflags::DESTRUCTED);
@@ -2780,7 +2780,7 @@ impl Vm {
                         let r = match a {
                             Operand::Cv(cv) => {
                                 let f = self.frame();
-                                if !f.symtab_attached {
+                                if !f.symtab_attached() {
                                     f.slots
                                         .cvs()
                                         .get(*cv as usize)
@@ -3850,10 +3850,10 @@ impl Vm {
         if is_main && fidx <= base {
             self.frames[fidx].attach_symbol_table();
             self.frames[fidx].sync_cvs_to_symtab();
-        } else if self.frames[fidx].symtab_attached {
+        } else if self.frames[fidx].symtab_attached() {
             self.frames[fidx].sync_cvs_to_symtab();
             if let Some(prev) = fidx.checked_sub(1) {
-                if self.frames[prev].symtab_attached {
+                if self.frames[prev].symtab_attached() {
                     self.frames[prev].sync_from_symbol_table();
                     self.frames[prev].sync_cvs_to_symtab();
                 }
