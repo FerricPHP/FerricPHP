@@ -1355,7 +1355,7 @@ fn call_planned(
 fn variadic_extras_of(plan: &Plan, frame: &mut crate::vm::Frame) {
     let bound = usize::from(plan.bound);
     for _ in 0..bound {
-        frame.args.push(None);
+        frame.args_mut().push(None);
     }
     for i in bound..usize::from(plan.n) {
         let v = frame
@@ -1363,7 +1363,7 @@ fn variadic_extras_of(plan: &Plan, frame: &mut crate::vm::Frame) {
             .cvs_mut()
             .get_mut(i)
             .and_then(|slot| slot.as_mut().take());
-        frame.args.push(v);
+        frame.args_mut().push(v);
     }
 }
 
@@ -2672,7 +2672,7 @@ pub(super) fn prepare(vm: &mut Vm, name: u32) -> Option<Prepared> {
             // (Worked out by the test above: read from its two cells.)
             let (kind, first_ref) = b.plain_call_known();
             // A pooled frame's argument buffer is empty.
-            if kind == PlainCall::No || !frame.args.is_empty() {
+            if kind == PlainCall::No || !frame.args().is_empty() {
                 return None;
             }
             let limit = native_limit(&b).min(first_ref);
@@ -2711,7 +2711,7 @@ pub(super) fn prepare_ns(vm: &mut Vm, name: u32, site: usize) -> Option<Prepared
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
     let (caller, frame) = vm.frames.both_mut(live)?;
     // A pooled frame's argument buffer is empty.
-    if !frame.args.is_empty() {
+    if !frame.args().is_empty() {
         return None;
     }
     let func = {
@@ -3002,7 +3002,7 @@ pub(crate) fn push_method_from_native(
     }
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
     let frame = vm.frames.pooled_mut(live)?;
-    if !frame.args.is_empty() {
+    if !frame.args().is_empty() {
         return None;
     }
     let n = args.len();
@@ -3082,7 +3082,7 @@ pub(crate) fn push_callback_from_native(
     };
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
     let frame = vm.frames.pooled_mut(live)?;
-    if !frame.args.is_empty() {
+    if !frame.args().is_empty() {
         return None;
     }
     let n = args.len();
@@ -5250,7 +5250,7 @@ fn prepare_native_method(
     // `NumberFormatter::parse()`, `SplFileObject::fscanf()`), which
     // `send_ref` then takes.
     let (kind, first_ref) = b.plain_call_upto();
-    if kind != PlainCall::Named || !frame.args.is_empty() {
+    if kind != PlainCall::Named || !frame.args().is_empty() {
         return None;
     }
     let (this, released) = match obj {
@@ -5674,14 +5674,14 @@ fn send_in(
                 // emptied at the first one, until [`enter`] puts the
                 // buffer together.
                 if n == frame.slots.cvs().len() {
-                    frame.args.clear();
+                    frame.args_mut().clear();
                 }
-                frame.args.push(Some(v));
+                frame.args_mut().push(Some(v));
             }
         }
         // `ZEND_SEND_VAL` / `ZEND_SEND_VAR` into the call frame's argument
         // slot.
-        Callee::Native(..) => frame.args.push(Some(v)),
+        Callee::Native(..) => frame.args_mut().push(Some(v)),
         // (Its `Send` is `quick_send`'s.)
         Callee::Quick(..) => return false,
     }
@@ -5980,7 +5980,7 @@ fn send_ref_native(vm: &mut Vm, prep: &mut Prepared, src: &ArgSrc) -> bool {
     let caller = live.checked_sub(1).and_then(|i| vm.frames.pooled(i));
     match (caller, vm.frames.pooled(live)) {
         (Some(caller), Some(frame))
-            if caller.calls().len() == prep.calls_len && frame.args.len() == n => {}
+            if caller.calls().len() == prep.calls_len && frame.args().len() == n => {}
         _ => return false,
     }
     // The current frame is the caller (the prepared one is above it).
@@ -5993,7 +5993,7 @@ fn send_ref_native(vm: &mut Vm, prep: &mut Prepared, src: &ArgSrc) -> bool {
     let Some(frame) = vm.frames.pooled_mut(live) else {
         return false;
     };
-    frame.args.push(Some(Value::Reference(r)));
+    frame.args_mut().push(Some(Value::Reference(r)));
     prep.n = n + 1;
     prep.limit = next;
     true
@@ -6150,15 +6150,15 @@ pub(super) fn enter(
     let cvs = frame.slots.cvs().len();
     if uf.flags & flags::VARIADIC != 0 && n >= uf.params.len() {
         if n > cvs {
-            let spilled = std::mem::take(&mut frame.args);
+            let spilled = std::mem::take(frame.args_mut());
             variadic_extras(frame, uf.params.len() - 1, cvs);
-            frame.args.extend(spilled);
+            frame.args_mut().extend(spilled);
         } else {
-            frame.args.clear();
+            frame.args_mut().clear();
             variadic_extras(frame, uf.params.len() - 1, n);
         }
-    } else if !frame.args.is_empty() {
-        frame.args.clear();
+    } else if !frame.args().is_empty() {
+        frame.args_mut().clear();
     }
     #[allow(clippy::cast_possible_truncation)] // at most `MAX_ARGS`
     {
@@ -6250,7 +6250,7 @@ fn bind_literal_defaults(frame: &mut crate::vm::Frame, uf: &UserFunction, n: usi
 #[inline(never)]
 fn variadic_extras(frame: &mut crate::vm::Frame, v: usize, n: usize) {
     for _ in 0..v {
-        frame.args.push(None);
+        frame.args_mut().push(None);
     }
     for i in v..n {
         let arg = frame
@@ -6258,7 +6258,7 @@ fn variadic_extras(frame: &mut crate::vm::Frame, v: usize, n: usize) {
             .cvs_mut()
             .get_mut(i)
             .and_then(|slot| slot.as_mut().take());
-        frame.args.push(arg);
+        frame.args_mut().push(arg);
     }
 }
 
@@ -6506,7 +6506,7 @@ pub(super) fn call_native(
         let Some((caller, frame)) = vm.frames.both(live) else {
             return Err(prep);
         };
-        if caller.calls().len() != prep.calls_len || frame.args.len() != n {
+        if caller.calls().len() != prep.calls_len || frame.args().len() != n {
             return Err(prep);
         }
         // The types zpp accepts as they are (`call_builtin_impl`'s
@@ -6542,8 +6542,8 @@ pub(super) fn call_native(
     {
         let frame = vm.frames.pooled_at(live);
         let mut sent: [&Value; LEAF_ARGS] = [&Value::Null; LEAF_ARGS];
-        let mut plain = frame.args.len() <= LEAF_ARGS;
-        for (slot, arg) in sent.iter_mut().zip(&frame.args) {
+        let mut plain = frame.args().len() <= LEAF_ARGS;
+        for (slot, arg) in sent.iter_mut().zip(frame.args()) {
             match arg {
                 Some(v) => *slot = v,
                 None => plain = false,
@@ -6681,7 +6681,7 @@ fn native_call_tail(
     if sent_ref {
         // The handler's handles of the sent references are kept until the
         // variables are unwrapped below (`release_copies_but_refs`).
-        release_copies_but_refs(&mut args.values, &vm.frames.pooled_at(live).args);
+        release_copies_but_refs(&mut args.values, &vm.frames.pooled_at(live).args());
     } else {
         args.release_in_place();
     }
@@ -6816,7 +6816,7 @@ fn unwrap_sent_refs(vm: &mut Vm, live: usize, held: &[Value]) {
     if caller.symtab_attached() {
         return;
     }
-    for (i, arg) in frame.args.iter().enumerate() {
+    for (i, arg) in frame.args().iter().enumerate() {
         let Some(Value::Reference(r)) = arg else {
             continue;
         };
@@ -6886,12 +6886,12 @@ fn call_pure(
             vm.put_bool_vec(passed);
             return None;
         };
-        if caller.calls().len() != calls_len || frame.args.len() != n {
+        if caller.calls().len() != calls_len || frame.args().len() != n {
             vm.put_val_vec(values);
             vm.put_bool_vec(passed);
             return None;
         }
-        for (i, arg) in frame.args.iter().enumerate() {
+        for (i, arg) in frame.args().iter().enumerate() {
             let ok = match (arg, sig.params.get(i).or(sig.params.last())) {
                 (Some(v), Some(p)) => p.ty.as_ref().is_none_or(|ty| {
                     !p.by_ref
@@ -6938,7 +6938,7 @@ fn call_pure(
     let v = r.ok()?;
     {
         let frame = vm.frames.pooled_at_mut(live);
-        frame.args.clear();
+        frame.args_mut().clear();
         *frame.this_mut() = None;
         *frame.scope_mut() = None;
         *frame.called_mut() = None;
@@ -7031,7 +7031,7 @@ pub(super) fn materialize(vm: &mut Vm, prep: Prepared) {
                 called: frame.called_mut().take(),
                 ..PendingCall::new(Func::Builtin(b))
             };
-            for (arg, sent) in call.inline_args.iter_mut().zip(frame.args.drain(..)) {
+            for (arg, sent) in call.inline_args.iter_mut().zip(frame.args_mut().drain(..)) {
                 *arg = sent;
             }
             #[allow(clippy::cast_possible_truncation)] // at most `MAX_ARGS`
@@ -7065,7 +7065,7 @@ pub(super) fn materialize(vm: &mut Vm, prep: Prepared) {
     if prep.n > in_cvs {
         for (arg, sent) in call.inline_args[in_cvs..]
             .iter_mut()
-            .zip(frame.args.drain(..))
+            .zip(frame.args_mut().drain(..))
         {
             *arg = sent;
         }
@@ -7312,7 +7312,7 @@ pub(super) fn prepare_pending(vm: &mut Vm, call: PendingCall) -> Result<Prepared
                 || call.closure.is_some()
                 || b.plain_call() != PlainCall::Named
                 || forbids_dynamic_call(b)
-                || !frame.args.is_empty()
+                || !frame.args().is_empty()
             {
                 return Err(call);
             }
@@ -7456,7 +7456,7 @@ fn user_call_function(
         }
         Func::Builtin(b) => {
             // A pooled frame's argument buffer is empty.
-            if !frame.args.is_empty() {
+            if !frame.args().is_empty() {
                 return None;
             }
             // Past the declared parameters only into a variadic one (else
@@ -7692,7 +7692,7 @@ pub(super) fn send_array(vm: &mut Vm, prep: &mut Prepared, src: Operand) -> bool
             // `ZEND_SEND_ARRAY` into the call frame's argument slots.
             Callee::Native(..) => {
                 for (_, v) in ht.iter() {
-                    frame.args.push(Some(clone_value(v)));
+                    frame.args_mut().push(Some(clone_value(v)));
                 }
             }
             Callee::Quick(..) => return false,
@@ -7778,7 +7778,7 @@ pub(super) fn send_array_slice(
             }
             Callee::Native(..) => {
                 for (_, v) in ht.iter().skip(start).take(n) {
-                    frame.args.push(Some(clone_value(v)));
+                    frame.args_mut().push(Some(clone_value(v)));
                 }
             }
             Callee::Quick(..) => return false,

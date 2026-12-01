@@ -318,7 +318,7 @@ pub(crate) fn client_call(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         // Backtraces show the trampoline as `__call('name', Array)`.
         if let Some(f) = vm.frames.last_mut() {
             if f.kind() == FrameKind::Builtin {
-                f.args = vec![
+                *f.args_mut() = vec![
                     Some(Value::Str(n.clone())),
                     Some(Value::Array(args.clone())),
                 ];

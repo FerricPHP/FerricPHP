@@ -73,14 +73,14 @@ pub(crate) fn plain_frame_args(f: &crate::vm::Frame) -> Option<ZArray> {
         match f.slots.cvs().get(i).and_then(crate::vm::CvSlot::get) {
             Some(v) => v.deref(),
             None => f
-                .args
+                .args()
                 .get(i)
                 .and_then(Option::as_ref)
                 .map(Value::deref)
                 .unwrap_or_default(),
         }
     });
-    let extra = f.args.iter().skip(nparams).flatten().map(Value::deref);
+    let extra = f.args().iter().skip(nparams).flatten().map(Value::deref);
     Some(ZArray::from_list_sized(passed, declared.chain(extra)))
 }
 

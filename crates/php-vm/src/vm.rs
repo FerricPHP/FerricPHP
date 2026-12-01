@@ -1834,7 +1834,7 @@ pub struct Frame {
     pub(crate) vars_used: std::cell::Cell<bool>,
     /// Arguments as passed (positional; `None` = skipped, or already moved
     /// into its compiled variable when the frame was pushed).
-    pub args: Vec<Option<Value>>,
+    args: Vec<Option<Value>>,
     /// `$this`.
     this: Option<Obj>,
     /// The closure being executed.
@@ -2440,6 +2440,29 @@ pub(crate) const FRAME_CALLED_OFFSET: usize = std::mem::offset_of!(Frame, called
 // these, so that a later stage can move them into a block header on the
 // VM stack.
 impl Frame {
+    /// The slots and the argument buffer at once (arguments are moved
+    /// from the buffer into the compiled variables).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // two field accesses
+    pub fn slots_args_mut(&mut self) -> (&mut FrameSlots, &mut Vec<Option<Value>>) {
+        (&mut self.slots, &mut self.args)
+    }
+
+    /// The argument buffer (extra arguments; see `perf/REDESIGN-FRAMES.md`,
+    /// header view).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field access
+    pub fn args(&self) -> &Vec<Option<Value>> {
+        &self.args
+    }
+
+    /// The argument buffer, writable.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field access
+    pub fn args_mut(&mut self) -> &mut Vec<Option<Value>> {
+        &mut self.args
+    }
+
     /// The pending calls, the slots and the code at once (an argument is
     /// sent from a slot or a literal into the pending call).
     #[inline(always)]

@@ -1925,20 +1925,20 @@ impl Vm {
         let live = self.frames.len();
         let (caller, frame) = self.frames.both_mut(live)?;
         if caller.calls().len() != calls_len
-            || frame.args.len() != n
-            || !frameless_args(class, &frame.args)
+            || frame.args().len() != n
+            || !frameless_args(class, &frame.args())
         {
             return None;
         }
         caller.set_ip(caller_ip);
         let quick = if n == 1 {
-            frameless_inline(b.name.as_bytes(), class, frame.args[0].as_ref())
+            frameless_inline(b.name.as_bytes(), class, frame.args()[0].as_ref())
         } else {
             None
         };
         if let Some(v) = quick {
             // The argument: a number or a string (no side effect).
-            frame.args.clear();
+            frame.args_mut().clear();
             if let Err(e) = self.check_interrupt() {
                 return Some(Err(e));
             }
@@ -1951,7 +1951,7 @@ impl Vm {
         // frame, as the handler's call would leave it.
         if matches!(class, fl::IN_ARRAY | fl::STR_TEST | fl::KEY_EXISTS) && (2..=3).contains(&n) {
             let mut sent: [Option<Value>; 3] = [None, None, None];
-            for (slot, arg) in sent.iter_mut().zip(frame.args.drain(..)) {
+            for (slot, arg) in sent.iter_mut().zip(frame.args_mut().drain(..)) {
                 *slot = arg;
             }
             let refs = [sent[0].as_ref(), sent[1].as_ref(), sent[2].as_ref()];
@@ -2029,11 +2029,11 @@ impl Vm {
         {
             let caller = self.frames.pooled(live.checked_sub(1)?)?;
             let frame = self.frames.pooled(live)?;
-            if caller.calls().len() != calls_len || frame.args.len() != n {
+            if caller.calls().len() != calls_len || frame.args().len() != n {
                 return None;
             }
             let mut sent: [&Value; MAX] = [&Value::Null; MAX];
-            for (slot, arg) in sent.iter_mut().zip(&frame.args) {
+            for (slot, arg) in sent.iter_mut().zip(frame.args()) {
                 *slot = arg.as_ref()?;
             }
             if !self.leaf_args(id, &sent[..n]) {
@@ -2067,7 +2067,7 @@ impl Vm {
         let mut args = self.call_bufs.take_args();
         args.values.reserve(b.signature().params.len().max(n));
         {
-            let sent = &mut self.frames.pooled_at_mut(live).args;
+            let sent = self.frames.pooled_at_mut(live).args_mut();
             args.values
                 .extend(sent.iter_mut().map(|arg| arg.take().unwrap_or_default()));
             sent.clear();

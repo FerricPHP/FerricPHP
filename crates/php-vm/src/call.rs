@@ -2448,8 +2448,8 @@ impl Vm {
             // of the tape's prepared call (`exec::tape::calls::enter`),
             // whose readers (`Frame::num_args`) take both. The recycled
             // buffer is empty (`Frame::clear_for_reuse`).
-            if !frame.args.is_empty() {
-                frame.args.clear();
+            if !frame.args().is_empty() {
+                frame.args_mut().clear();
             }
             // A variadic function's arguments past its declared parameters
             // go to the buffer for its `RECV_VARIADIC`, after an empty
@@ -2478,9 +2478,9 @@ impl Vm {
                 // out-of-line `Vec::extend_trusted` call of ~30
                 // instructions per call.
                 for _ in 0..bound {
-                    frame.args.push(None);
+                    frame.args_mut().push(None);
                 }
-                variadic_extras(&mut frame.args, &mut call.inline_args[bound..n]);
+                variadic_extras(frame.args_mut(), &mut call.inline_args[bound..n]);
             }
             #[allow(clippy::cast_possible_truncation)] // at most the inline buffer's length
             {
@@ -3485,8 +3485,8 @@ impl Vm {
             f.set_called_from_internal(from_internal);
             f.set_is_ctor(is_ctor);
 
-            f.args.clear();
-            f.args.resize(passed_argc, None);
+            f.args_mut().clear();
+            f.args_mut().resize(passed_argc, None);
 
             for i in 0..passed_argc {
                 if let Some(slot) = f.slots.cvs_mut().get_mut(i) {
@@ -3530,8 +3530,8 @@ impl Vm {
             f.magic_name_mut().clone_from(&magic_name);
             let spare = if inline_count > 0 {
                 let n = inline_count as usize;
-                f.args.clear();
-                f.args.resize(n, None);
+                f.args_mut().clear();
+                f.args_mut().resize(n, None);
                 let ncv = f.code.cv_names.len();
                 let ops = &f.code.ops;
                 let mut skipping = true;
@@ -3566,7 +3566,7 @@ impl Vm {
                     }
                 }
                 for j in bound_count..n {
-                    f.args[j] = inline_args[j].take();
+                    f.args_mut()[j] = inline_args[j].take();
                 }
                 f.set_ip(first_op);
                 None
@@ -3584,9 +3584,10 @@ impl Vm {
                         for (k, v) in named {
                             arr.insert(ArrayKey::Str(k), v);
                         }
-                        f.args.clear();
-                        f.args.push(Some(Value::Str(name)));
-                        f.args.push(Some(Value::Array(ZArray::from_table(arr))));
+                        f.args_mut().clear();
+                        f.args_mut().push(Some(Value::Str(name)));
+                        f.args_mut()
+                            .push(Some(Value::Array(ZArray::from_table(arr))));
                         args
                     }
                     _ => {
@@ -3596,7 +3597,7 @@ impl Vm {
                         // The frame takes the call's argument buffer (the
                         // extra arguments stay in it); its own goes back to
                         // the pool.
-                        std::mem::replace(&mut f.args, args)
+                        std::mem::replace(f.args_mut(), args)
                     }
                 };
                 let first = init_cvs(&uf, f);
@@ -3758,19 +3759,19 @@ impl Vm {
         let live = self.frames.len();
         let spare = {
             let frame = self.frames.push_builtin(&self.empty_code, &self.empty_vars);
-            if !frame.args.is_empty() {
-                frame.args.clear();
+            if !frame.args().is_empty() {
+                frame.args_mut().clear();
             }
             // The frame takes an argument vector as it is (as
             // `call_builtin_impl` does), and the inline arguments one by one.
             let spare = if from_vec {
                 Some(std::mem::replace(
-                    &mut frame.args,
+                    frame.args_mut(),
                     std::mem::take(&mut call.args),
                 ))
             } else {
                 for arg in call.inline_args.iter_mut().take(n) {
-                    frame.args.push(arg.take());
+                    frame.args_mut().push(arg.take());
                 }
                 None
             };
@@ -4063,11 +4064,11 @@ impl Vm {
         let live = self.frames.len();
         {
             let frame = self.frames.push_builtin(&self.empty_code, &self.empty_vars);
-            if !frame.args.is_empty() {
-                frame.args.clear();
+            if !frame.args().is_empty() {
+                frame.args_mut().clear();
             }
             hargs.values.extend(args.iter().map(crate::func::copy_arg));
-            frame.args.extend(args.drain(..).map(Some));
+            frame.args_mut().extend(args.drain(..).map(Some));
             if !frame.named().is_empty() {
                 frame.cold_mut().named.clear();
             }
@@ -4130,7 +4131,7 @@ impl Vm {
             }
         }
         if let Some(f) = self.frames.get(live) {
-            root_released_args(&f.args);
+            root_released_args(&f.args());
         }
         self.pop_frames_to(live + 1);
         Ok(match r {
@@ -4207,7 +4208,7 @@ impl Vm {
         let id = b.fast_eval_id();
         let live = self.frames.len();
         let (caller, frame) = self.frames.both_mut(live)?;
-        if caller.calls().len() != calls_len || frame.args.len() != 1 {
+        if caller.calls().len() != calls_len || frame.args().len() != 1 {
             return None;
         }
         // The names are global functions': a method of the same name
@@ -4216,12 +4217,12 @@ impl Vm {
         if frame.this().is_some() || frame.called().is_some() || frame.scope().is_some() {
             return None;
         }
-        let v = match frame.args[0].as_ref()? {
+        let v = match frame.args()[0].as_ref()? {
             Value::Reference(r) => fast_eval(id, &*r.try_borrow()?)?,
             val => fast_eval(id, val)?,
         };
         caller.set_ip(caller_ip);
-        frame.args.clear();
+        frame.args_mut().clear();
         if let Err(e) = self.check_interrupt() {
             return Some(Err(e));
         }
@@ -4748,7 +4749,7 @@ impl Vm {
         if !call.named.is_empty() {
             frame.cold_mut().named.clone_from(&call.named);
         }
-        let spare_args = std::mem::replace(&mut frame.args, pushed_args);
+        let spare_args = std::mem::replace(frame.args_mut(), pushed_args);
         set_opt(frame.this_mut(), call.this.clone());
         set_opt(frame.closure_mut(), call.closure.clone());
         drop(frame.set_func(Some(call.func.clone())));
@@ -4790,7 +4791,7 @@ impl Vm {
                 } else {
                     &b.params[nparams - 1]
                 };
-                let mut v = self.frames[depth - 1].args[i].as_ref().unwrap().clone();
+                let mut v = self.frames[depth - 1].args()[i].as_ref().unwrap().clone();
                 let accepted = match &p.ty {
                     None => true,
                     Some(ty) => {
@@ -4829,7 +4830,7 @@ impl Vm {
             }
         } else {
             for i in 0..npassed {
-                match self.frames[depth - 1].args[i].clone() {
+                match self.frames[depth - 1].args()[i].clone() {
                     Some(v) => {
                         values.push(v);
                         passed.push(true);
@@ -4883,7 +4884,7 @@ impl Vm {
             // Only named-argument gaps (`None`s, now filled with defaults) can
             // make `values` differ from the copy taken when the frame was pushed.
             if let Some(f) = self.frames.get_mut(depth - 1) {
-                frame_args(&values[..nframe_args], &mut f.args);
+                frame_args(&values[..nframe_args], f.args_mut());
             }
             // Array variadics use Z_PARAM_VARIADIC, not Z_PARAM_VARIADIC_WITH_NAMED.
             if !call.named.is_empty() && b.name.as_bytes().starts_with(b"array_") {
@@ -4974,7 +4975,7 @@ impl Vm {
             }
         }
         if let Some(f) = self.frames.get(depth - 1) {
-            root_released_args(&f.args);
+            root_released_args(&f.args());
         }
         self.pop_frames_to(depth);
         if let Some(t) = &ctor_this {
@@ -5103,7 +5104,7 @@ impl Vm {
             if let Some(slot) = self
                 .frames
                 .get_mut(depth - 1)
-                .and_then(|f| f.args.get_mut(i))
+                .and_then(|f| f.args_mut().get_mut(i))
             {
                 *slot = Some(v.clone());
             }
@@ -5222,7 +5223,7 @@ impl Vm {
             return;
         }
         if self.frames.len() >= depth {
-            let mut args = std::mem::take(&mut self.frames[depth - 1].args);
+            let mut args = std::mem::take(self.frames[depth - 1].args_mut());
             // Frames left above the builtin's (none, normally) go; the
             // builtin frame itself is released into the pool, as php-src
             // pops its call frame off the VM stack without touching the
@@ -5254,7 +5255,7 @@ impl Vm {
             // application).
             if args.capacity() <= 256 {
                 if let Some(frame) = self.frames.pooled_mut(depth - 1) {
-                    frame.args = args;
+                    *frame.args_mut() = args;
                 }
             }
         }
@@ -5426,7 +5427,7 @@ impl Vm {
         if !self.recv_verify(n, &mut v)? {
             // php-src already holds the rejected value in the CV, so
             // the TypeError's trace shows it: keep it visible.
-            if let Some(slot) = self.frame_mut().args.get_mut(n as usize) {
+            if let Some(slot) = self.frame_mut().args_mut().get_mut(n as usize) {
                 if slot.is_none() {
                     *slot = Some(v.clone());
                 }
@@ -5515,7 +5516,7 @@ impl Vm {
     pub(crate) fn op_recv(&mut self, n: u32, cv: u32) -> VmResult<()> {
         let f = self.frame_mut();
         let n_idx = n as usize;
-        if let Some(slot) = f.args.get_mut(n_idx) {
+        if let Some(slot) = f.args_mut().get_mut(n_idx) {
             if slot.is_none() {
                 // Bound by init_cvs
                 let c_idx = cv as usize;
@@ -5614,7 +5615,7 @@ impl Vm {
     pub(crate) fn op_recv_init(&mut self, n: u32, cv: u32) -> VmResult<bool> {
         let f = self.frame_mut();
         let n_idx = n as usize;
-        if let Some(slot) = f.args.get_mut(n_idx) {
+        if let Some(slot) = f.args_mut().get_mut(n_idx) {
             if slot.is_none() {
                 // Bound by init_cvs, or a named-argument gap (default).
                 let c_idx = cv as usize;
@@ -5649,14 +5650,14 @@ impl Vm {
     }
 
     pub(crate) fn op_recv_variadic(&mut self, n: u32, cv: u32) -> VmResult<()> {
-        let passed = self.frame().args.len();
+        let passed = self.frame().args().len();
         let mut arr = HashTable::new();
         for i in n as usize..passed {
-            let Some(v) = self.frame().args[i].clone() else {
+            let Some(v) = self.frame().args()[i].clone() else {
                 continue;
             };
             let v = self.recv_check(u32::try_from(i).unwrap_or(n), v)?;
-            self.frame_mut().args[i] = Some(v.clone());
+            self.frame_mut().args_mut()[i] = Some(v.clone());
             let _ = arr.push(v);
         }
         for i in 0..self.frame().named().len() {
@@ -5690,7 +5691,7 @@ impl Vm {
         if !f.named().is_empty() || !p.variadic {
             return false;
         }
-        let extra = f.args.iter().skip(n as usize).flatten();
+        let extra = f.args().iter().skip(n as usize).flatten();
         // A typed variadic parameter (`string ...$ids`): each argument
         // its type takes as it is (no coercion, so the same value in
         // strict and coercive mode); anything else is the generic op's to
@@ -5705,7 +5706,7 @@ impl Vm {
         }
         // The list built in one step (`ZEND_HASH_FILL_PACKED`, sized for
         // the arguments).
-        let count = f.args.len().saturating_sub(n as usize);
+        let count = f.args().len().saturating_sub(n as usize);
         let arr = if count == 0 {
             ZArray::new()
         } else {
@@ -7980,7 +7981,8 @@ fn init_cvs(uf: &UserFunction, f: &mut Frame) -> usize {
     let ops = &uf.code.ops;
     let mut skipping = true;
     let mut first_op = 0;
-    for (i, (arg, p)) in f.args.iter_mut().zip(&uf.params).enumerate() {
+    let (slots, args) = f.slots_args_mut();
+    for (i, (arg, p)) in args.iter_mut().zip(&uf.params).enumerate() {
         if p.variadic || i == ncv {
             break;
         }
@@ -7990,7 +7992,7 @@ fn init_cvs(uf: &UserFunction, f: &mut Frame) -> usize {
                     None => true,
                     Some(ty) => ty.is_mixed() || accepts_without_coercion(ty.mask, &v),
                 };
-                if let Some(slot) = f.slots.cvs_mut().get_mut(i) {
+                if let Some(slot) = slots.cvs_mut().get_mut(i) {
                     slot.set(Some(v));
                 }
                 if skipping && ok {

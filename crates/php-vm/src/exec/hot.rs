@@ -1152,7 +1152,7 @@ fn recv_literal_default_in(
     else {
         return None;
     };
-    if dn != n || dcv != cv || f.symtab_attached() || (n as usize) < f.args.len() {
+    if dn != n || dcv != cv || f.symtab_attached() || (n as usize) < f.args().len() {
         return None;
     }
     let value = lits.get(lit as usize)?;

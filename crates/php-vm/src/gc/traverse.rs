@@ -385,7 +385,7 @@ fn frame(v: &mut GcVisitor<'_>, f: &Frame) {
     {
         v.obj(o);
     }
-    v.values(f.args.iter().flatten());
+    v.values(f.args().iter().flatten());
     v.values(f.named().iter().map(|(_, x)| x));
     if let Some(s) = &f.statics() {
         statics(v, s);

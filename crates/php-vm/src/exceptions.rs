@@ -566,7 +566,7 @@ impl Vm {
                 .as_ref()
                 .map(|func| func.params().to_vec())
                 .unwrap_or_default();
-            for (i, a) in f.args.iter().enumerate() {
+            for (i, a) in f.args().iter().enumerate() {
                 let Some(a) = a else { continue };
                 let sensitive = params
                     .get(i)
@@ -607,7 +607,7 @@ impl Vm {
         };
         for (i, p) in uf.params.iter().enumerate() {
             if p.variadic {
-                for a in f.args.iter().skip(i).flatten() {
+                for a in f.args().iter().skip(i).flatten() {
                     out.push((None, a.deref(), p.sensitive));
                 }
                 for (key, value) in f.named() {
@@ -621,13 +621,13 @@ impl Vm {
             // Not yet received (RECV pending): the passed value.
             let v = from_vars(i, &p.name)
                 .or_else(|| cv(i))
-                .or_else(|| f.args.get(i).cloned().flatten())
+                .or_else(|| f.args().get(i).cloned().flatten())
                 .map(|v| v.deref())
                 .unwrap_or_default();
             out.push((None, v, p.sensitive));
         }
         // Extra args beyond the declared parameters.
-        for a in f.args.iter().skip(nparams).flatten() {
+        for a in f.args().iter().skip(nparams).flatten() {
             out.push((None, a.deref(), false));
         }
         out

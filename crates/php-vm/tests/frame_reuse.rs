@@ -64,7 +64,9 @@ fn oversized_frame_buffers_are_released_and_values_dropped() {
     frame
         .slots
         .edit_tmps_storage(|t| t.resize(1024, Value::Str(value.clone())));
-    frame.args.resize(1024, Some(Value::Str(value.clone())));
+    frame
+        .args_mut()
+        .resize(1024, Some(Value::Str(value.clone())));
     frame
         .cold_mut()
         .named
@@ -87,7 +89,7 @@ fn oversized_frame_buffers_are_released_and_values_dropped() {
     frame
         .slots
         .edit_tmps_storage(|t| t.push(Value::Object(object.clone())));
-    frame.args.push(Some(Value::Object(object.clone())));
+    frame.args_mut().push(Some(Value::Object(object.clone())));
     frame
         .cold_mut()
         .named
@@ -101,7 +103,7 @@ fn oversized_frame_buffers_are_released_and_values_dropped() {
     frame.clear_for_pool(&vm.empty_code);
     assert_eq!(object.refcount(), 1);
     assert_eq!(frame.slots.edit_tmps_storage(|t| t.capacity()), 0);
-    assert_eq!(frame.args.capacity(), 0);
+    assert_eq!(frame.args().capacity(), 0);
     // The named arguments and the `@` masks went with the rare state.
     assert!(!frame.has_cold());
     assert_eq!(frame.iters().capacity(), 0);
@@ -110,7 +112,7 @@ fn oversized_frame_buffers_are_released_and_values_dropped() {
     assert_eq!(frame.vars().borrow().slots.capacity(), 0);
     assert_eq!(frame.vars().borrow().names.capacity(), 0);
     frame.reinit_for_user(vm.empty_code.clone(), FrameKind::Function);
-    assert!(frame.args.is_empty());
+    assert!(frame.args().is_empty());
 }
 
 #[test]

@@ -335,7 +335,7 @@ impl GenFrame {
             closure: f.closure().clone(),
             scope: f.scope().cloned(),
             args: f
-                .args
+                .args()
                 .iter()
                 .map(|a| a.clone().map(|v| v.deref()).unwrap_or_default())
                 .collect(),
