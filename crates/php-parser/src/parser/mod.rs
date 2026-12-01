@@ -75,6 +75,11 @@ struct TokExtra {
 }
 
 impl<'a> Tok<'a> {
+    /// The token a free lookahead slot holds: it owns nothing.
+    fn empty() -> Self {
+        Tok::plain(TokenKind::End, Span::new(0, 0, 0), 0, b"")
+    }
+
     /// A token without semantic value, doc comment or owned text.
     fn plain(kind: TokenKind, span: Span, end_line: u32, text: &'a [u8]) -> Self {
         Tok {
@@ -108,18 +113,24 @@ const LOOKAHEAD: usize = 8;
 
 /// The lookahead buffer: a ring of [`LOOKAHEAD`] token slots. Every token
 /// passes through it once, so its push and pop are a store and an index
-/// step (a `VecDeque`'s tested its capacity and wrapped both ways).
+/// step (a `VecDeque`'s tested its capacity and wrapped both ways). A free
+/// slot holds an empty token ([`Tok::empty`], owning nothing), so a slot
+/// is read without an `Option` test.
 struct Lookahead<'a> {
-    slots: [Option<Tok<'a>>; LOOKAHEAD],
+    slots: [Tok<'a>; LOOKAHEAD],
     head: usize,
     len: usize,
 }
+
+/// The ring index of slot `i`.
+const RING: usize = LOOKAHEAD - 1;
+const _: () = assert!(LOOKAHEAD.is_power_of_two());
 
 #[allow(clippy::inline_always)] // every token passes through the ring
 impl<'a> Lookahead<'a> {
     fn new() -> Self {
         Lookahead {
-            slots: Default::default(),
+            slots: std::array::from_fn(|_| Tok::empty()),
             head: 0,
             len: 0,
         }
@@ -143,10 +154,10 @@ impl<'a> Lookahead<'a> {
             self.len < LOOKAHEAD,
             "parser lookahead past {LOOKAHEAD} tokens"
         );
-        let slot = &mut self.slots[(self.head + self.len) % LOOKAHEAD];
-        debug_assert!(slot.is_none());
-        // (A free slot holds `None`: storing over it drops nothing.)
-        *slot = Some(tok);
+        let slot = &mut self.slots[(self.head + self.len) & RING];
+        // A free slot holds an empty token, which owns nothing: replaced
+        // without the drop glue.
+        std::mem::forget(std::mem::replace(slot, tok));
         self.len += 1;
     }
 
@@ -156,10 +167,10 @@ impl<'a> Lookahead<'a> {
         if self.len == 0 {
             return None;
         }
-        let tok = self.slots[self.head].take();
-        self.head = (self.head + 1) % LOOKAHEAD;
+        let tok = std::mem::replace(&mut self.slots[self.head], Tok::empty());
+        self.head = (self.head + 1) & RING;
         self.len -= 1;
-        tok
+        Some(tok)
     }
 
     /// Drops the first token where it lies: one that owns nothing (no
@@ -171,15 +182,12 @@ impl<'a> Lookahead<'a> {
             return;
         }
         let slot = &mut self.slots[self.head];
-        if slot
-            .as_ref()
-            .is_some_and(|t| t.value.is_some() || t.extra.is_some())
-        {
-            *slot = None;
-        } else {
-            std::mem::forget(slot.take());
+        if slot.value.is_some() || slot.extra.is_some() {
+            *slot = Tok::empty();
         }
-        self.head = (self.head + 1) % LOOKAHEAD;
+        // (Else it owns nothing and stays as it is: a free slot's content
+        // is never read.)
+        self.head = (self.head + 1) & RING;
         self.len -= 1;
     }
 
@@ -188,23 +196,21 @@ impl<'a> Lookahead<'a> {
         self.head = 0;
     }
 
+    /// The first token's slot: the token when the ring is not empty.
+    #[inline(always)]
+    fn first(&self) -> &Tok<'a> {
+        &self.slots[self.head]
+    }
+
     /// The `i`th token (0 = the first); `None` past the filled ones.
     #[inline(always)]
     fn get(&self, i: usize) -> Option<&Tok<'a>> {
-        if i < self.len {
-            self.slots[(self.head + i) % LOOKAHEAD].as_ref()
-        } else {
-            None
-        }
+        (i < self.len).then(|| &self.slots[(self.head + i) & RING])
     }
 
     #[inline(always)]
     fn get_mut(&mut self, i: usize) -> Option<&mut Tok<'a>> {
-        if i < self.len {
-            self.slots[(self.head + i) % LOOKAHEAD].as_mut()
-        } else {
-            None
-        }
+        (i < self.len).then(|| &mut self.slots[(self.head + i) & RING])
     }
 }
 
@@ -492,10 +498,13 @@ impl<'a> Parser<'a> {
     /// in [`Self::front_slow`].
     #[inline(always)]
     fn front(&mut self) -> &Tok<'a> {
-        if !self.front_applied || self.buf.is_empty() {
+        // `front_applied` is set only with a token in the buffer
+        // (`front_slow`), and cleared by whatever takes it out.
+        if !self.front_applied {
             self.front_slow();
         }
-        &self.buf[0]
+        debug_assert!(!self.buf.is_empty());
+        self.buf.first()
     }
 
     #[inline(never)]
