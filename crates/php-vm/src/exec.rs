@@ -1321,7 +1321,7 @@ impl Vm {
                             Err(t) => return Err(self.abandon_unwinding(t, base)),
                         };
                         let f = self.frame_mut();
-                        f.fins[fin as usize] = FinState::Exception(exc);
+                        f.fins_mut()[fin as usize] = FinState::Exception(exc);
                         f.set_ip(fs as usize);
                         ctor_failed_unfinished(&f.calls);
                         f.calls.clear();
@@ -1329,7 +1329,7 @@ impl Vm {
                     }
                     if throw_ip >= fs && throw_ip < fe {
                         let f = self.frame_mut();
-                        let prev = std::mem::take(&mut f.fins[fin as usize]);
+                        let prev = std::mem::take(&mut f.fins_mut()[fin as usize]);
                         if let FinState::Exception(p) = prev {
                             if crate::fiber::is_graceful_exit(&exc)
                                 && crate::generator::is_close_marker(&exc)
@@ -1427,7 +1427,7 @@ impl Vm {
         target: u32,
         exc: php_runtime::Obj,
     ) -> Result<php_runtime::Obj, Throw> {
-        if self.frame().iters.iter().any(Option::is_some) {
+        if self.frame().iters().iter().any(Option::is_some) {
             for (at, op) in code.ops.iter().enumerate() {
                 if let Op::FeReset { iter, end, .. } = op {
                     // Live from after FE_RESET up to (excluding) the FE_FREE.
@@ -1460,7 +1460,7 @@ impl Vm {
             call.named.clear();
             drop(call);
         }
-        let n = u32::try_from(self.frame().iters.len()).unwrap_or(u32::MAX);
+        let n = u32::try_from(self.frame().iters().len()).unwrap_or(u32::MAX);
         for i in 0..n {
             self.op_fe_free(i);
         }
@@ -2942,12 +2942,12 @@ impl Vm {
                         }
                     }
                     Op::FastCall { fin, target } => {
-                        self.frame_mut().fins[*fin as usize] = FinState::Return(ip);
+                        self.frame_mut().fins_mut()[*fin as usize] = FinState::Return(ip);
                         ip = *target as usize;
                         Flow::Next
                     }
                     Op::FastRet { fin } => {
-                        let st = std::mem::take(&mut self.frame_mut().fins[*fin as usize]);
+                        let st = std::mem::take(&mut self.frame_mut().fins_mut()[*fin as usize]);
                         match st {
                             FinState::Return(ret) => {
                                 ip = ret;
@@ -2958,7 +2958,7 @@ impl Vm {
                         }
                     }
                     Op::DiscardFinally { fin } => {
-                        self.frame_mut().fins[*fin as usize] = FinState::None;
+                        self.frame_mut().fins_mut()[*fin as usize] = FinState::None;
                         Flow::Next
                     }
                     Op::BeginSilence { dst } => {

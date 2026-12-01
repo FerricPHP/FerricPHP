@@ -202,7 +202,7 @@ impl Vm {
         if let ForeachIter::Empty = it {
             return Ok(false);
         }
-        self.frame_mut().iters[iter as usize] = Some(it);
+        self.frame_mut().iters_mut()[iter as usize] = Some(it);
         Ok(true)
     }
 
@@ -436,7 +436,7 @@ impl Vm {
 
     #[allow(clippy::too_many_lines)]
     pub(crate) fn op_fe_fetch(&mut self, iter: u32, val: u32, key: Option<u32>) -> VmResult<bool> {
-        let it = self.frame_mut().iters[iter as usize].take();
+        let it = self.frame_mut().iters_mut()[iter as usize].take();
         let Some(mut it) = it else {
             return Ok(false);
         };
@@ -585,7 +585,7 @@ impl Vm {
             }
             ForeachIter::Empty => Ok(false),
         };
-        if let Some(slot) = self.frame_mut().iters.get_mut(iter as usize) {
+        if let Some(slot) = self.frame_mut().iters_mut().get_mut(iter as usize) {
             if slot.is_none() {
                 *slot = Some(it);
             }
@@ -723,7 +723,7 @@ impl Vm {
     fn fe_take(&mut self, iter: u32) -> Option<ForeachIter> {
         let it = self
             .frame_mut()
-            .iters
+            .iters_mut()
             .get_mut(iter as usize)
             .and_then(Option::take);
         match it {
@@ -1057,8 +1057,9 @@ pub(crate) fn fe_fetch_ref_in(
         return None;
     }
     // The iterators and the temporaries are borrowed apart.
-    let tmps = f.slots.tmps_mut();
-    let Some(Some(ForeachIter::ArrayRef { r, id })) = f.iters.get(iter as usize) else {
+    let (slots, iters) = f.slots_iters_mut();
+    let tmps = slots.tmps_mut();
+    let Some(Some(ForeachIter::ArrayRef { r, id })) = iters.get(iter as usize) else {
         return None;
     };
     let (k, rf) = {

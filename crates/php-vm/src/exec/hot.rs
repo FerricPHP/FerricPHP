@@ -1085,7 +1085,7 @@ pub(super) fn fe_reset_array_in(
     subject: Operand,
     iter: u32,
 ) -> Option<bool> {
-    if f.iters.get(iter as usize)?.is_some() {
+    if f.iters().get(iter as usize)?.is_some() {
         return None;
     }
     let arr = match subject {
@@ -1120,7 +1120,7 @@ pub(super) fn fe_reset_array_in(
         drop(arr);
         return Some(false);
     }
-    if let Some(slot) = f.iters.get_mut(iter as usize) {
+    if let Some(slot) = f.iters_mut().get_mut(iter as usize) {
         *slot = Some(crate::vm::ForeachIter::Array { arr, pos: 0 });
     }
     Some(true)
@@ -1227,7 +1227,7 @@ fn recv_computed_default_in(f: &mut Frame, n: u32, cv: u32, t: u32) -> bool {
 /// releases nothing else for it); `false` for any other iterator.
 #[inline]
 pub(super) fn fe_free_array_in(f: &mut Frame, iter: u32) -> bool {
-    let Some(slot) = f.iters.get_mut(iter as usize) else {
+    let Some(slot) = f.iters_mut().get_mut(iter as usize) else {
         return false;
     };
     match slot {

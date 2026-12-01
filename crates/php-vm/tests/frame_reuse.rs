@@ -69,8 +69,8 @@ fn oversized_frame_buffers_are_released_and_values_dropped() {
         .cold_mut()
         .named
         .resize(1024, (value.clone(), Value::Str(value.clone())));
-    frame.iters.resize_with(1024, || None);
-    frame.fins.resize(1024, php_vm::vm::FinState::None);
+    frame.iters_mut().resize_with(1024, || None);
+    frame.fins_mut().resize(1024, php_vm::vm::FinState::None);
     frame.calls.reserve(1024);
     frame.cold_mut().silence_saved.resize(1024, 1);
     {
@@ -104,8 +104,8 @@ fn oversized_frame_buffers_are_released_and_values_dropped() {
     assert_eq!(frame.args.capacity(), 0);
     // The named arguments and the `@` masks went with the rare state.
     assert!(!frame.has_cold());
-    assert_eq!(frame.iters.capacity(), 0);
-    assert_eq!(frame.fins.capacity(), 0);
+    assert_eq!(frame.iters().capacity(), 0);
+    assert_eq!(frame.fins().capacity(), 0);
     assert_eq!(frame.calls.capacity(), 0);
     assert_eq!(frame.vars().borrow().slots.capacity(), 0);
     assert_eq!(frame.vars().borrow().names.capacity(), 0);

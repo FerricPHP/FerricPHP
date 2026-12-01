@@ -3280,7 +3280,7 @@ unsafe fn fe_fetch_kv_any(frame: *mut Frame, inst: &Inst) -> Br {
 #[allow(clippy::inline_always)] // two loads and a compare in the miss handlers
 fn fe_at_end(f: &Frame, iter: u32) -> bool {
     matches!(
-        f.iters.get(iter as usize),
+        f.iters().get(iter as usize),
         Some(Some(ForeachIter::Array { arr, pos })) if *pos >= arr.used()
     )
 }
@@ -3321,14 +3321,15 @@ fn fe_step_plain(f: &mut Frame, inst: &Inst, with_key: bool) -> bool {
     if f.symtab_attached {
         return false;
     }
+    let (slots, iters) = f.slots_iters_mut();
     let (to, key_to) = if with_key {
-        let Some((to, key_to)) = two_slots_mut(f.slots.cvs_mut(), inst.b as usize, inst.d as usize)
+        let Some((to, key_to)) = two_slots_mut(slots.cvs_mut(), inst.b as usize, inst.d as usize)
         else {
             return false;
         };
         (to.as_mut(), Some(key_to.as_mut()))
     } else {
-        let Some(to) = f.slots.cvs_mut().get_mut(inst.b as usize) else {
+        let Some(to) = slots.cvs_mut().get_mut(inst.b as usize) else {
             return false;
         };
         (to.as_mut(), None)
@@ -3336,7 +3337,7 @@ fn fe_step_plain(f: &mut Frame, inst: &Inst, with_key: bool) -> bool {
     if !plain_cell(to.as_ref()) || key_to.as_ref().is_some_and(|k| !plain_cell(k.as_ref())) {
         return false;
     }
-    let Some(Some(ForeachIter::Array { arr, pos })) = f.iters.get_mut(inst.a as usize) else {
+    let Some(Some(ForeachIter::Array { arr, pos })) = iters.get_mut(inst.a as usize) else {
         return false;
     };
     let at = *pos;
@@ -3419,14 +3420,15 @@ fn fe_step_counted(f: &mut Frame, inst: &Inst, with_key: bool) -> bool {
     if f.symtab_attached {
         return false;
     }
+    let (slots, iters) = f.slots_iters_mut();
     let (to, key_to) = if with_key {
-        let Some((to, key_to)) = two_slots_mut(f.slots.cvs_mut(), inst.b as usize, inst.d as usize)
+        let Some((to, key_to)) = two_slots_mut(slots.cvs_mut(), inst.b as usize, inst.d as usize)
         else {
             return false;
         };
         (to.as_mut(), Some(key_to.as_mut()))
     } else {
-        let Some(to) = f.slots.cvs_mut().get_mut(inst.b as usize) else {
+        let Some(to) = slots.cvs_mut().get_mut(inst.b as usize) else {
             return false;
         };
         (to.as_mut(), None)
@@ -3436,7 +3438,7 @@ fn fe_step_counted(f: &mut Frame, inst: &Inst, with_key: bool) -> bool {
     {
         return false;
     }
-    let Some(Some(ForeachIter::Array { arr, pos })) = f.iters.get_mut(inst.a as usize) else {
+    let Some(Some(ForeachIter::Array { arr, pos })) = iters.get_mut(inst.a as usize) else {
         return false;
     };
     let at = *pos;
@@ -3499,7 +3501,7 @@ fn fe_fetch_into(f: &mut Frame, inst: &Inst, with_key: bool) -> Br {
     if f.symtab_attached || is_ref(f, inst.b) || (with_key && is_ref(f, inst.d)) {
         return Br::Decline;
     }
-    let Some(Some(ForeachIter::Array { arr, pos })) = f.iters.get_mut(inst.a as usize) else {
+    let Some(Some(ForeachIter::Array { arr, pos })) = f.iters_mut().get_mut(inst.a as usize) else {
         return Br::Decline;
     };
     let (v, k) = if with_key {

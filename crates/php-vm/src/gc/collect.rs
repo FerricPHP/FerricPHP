@@ -199,7 +199,7 @@ impl Vm {
             for v in f.slots.tmps() {
                 super::root_live_value(v);
             }
-            for it in f.iters.iter().flatten() {
+            for it in f.iters().iter().flatten() {
                 match it {
                     ForeachIter::ArrayRef { r, .. } => {
                         php_runtime::ref_roots::check_possible_root(r);

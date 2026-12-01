@@ -1150,7 +1150,10 @@ impl Vm {
             d.frame.as_mut().map(|f| {
                 (
                     std::mem::take(&mut f.calls),
-                    f.iters.iter_mut().map(Option::take).collect::<Vec<_>>(),
+                    f.iters_mut()
+                        .iter_mut()
+                        .map(Option::take)
+                        .collect::<Vec<_>>(),
                 )
             })
         })

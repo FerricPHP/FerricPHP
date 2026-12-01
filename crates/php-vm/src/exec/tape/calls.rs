@@ -2957,8 +2957,8 @@ fn ready_frame_cold(frame: &mut crate::vm::Frame, uf: &Rc<UserFunction>) {
     // `Frame::clear_for_reuse`.)
     if frame.slots.cvs().len() == code.cv_names.len()
         && frame.slots.tmps().len() == code.num_tmps as usize
-        && frame.iters.len() == code.num_iters as usize
-        && frame.fins.len() == code.num_finally as usize
+        && frame.iters().len() == code.num_iters as usize
+        && frame.fins().len() == code.num_finally as usize
     {
         frame.reinit_same_call(code, FrameKind::Function);
     } else {

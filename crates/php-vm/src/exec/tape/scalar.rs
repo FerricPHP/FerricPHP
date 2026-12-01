@@ -576,15 +576,15 @@ pub(super) unsafe fn fe_reset(frame: *mut Frame, inst: &Inst) -> Br {
         // SAFETY: as above.
         return unsafe { fe_reset_any(frame, inst) };
     }
-    let Some(slot) = f.iters.get_mut(iter as usize) else {
+    let (slots, iters) = f.slots_iters_mut();
+    let Some(slot) = iters.get_mut(iter as usize) else {
         return Br::Decline;
     };
     if slot.is_some() {
         // An occupied iterator: the generic op.
         return Br::Decline;
     }
-    let Some(Value::Array(a)) = f
-        .slots
+    let Some(Value::Array(a)) = slots
         .cvs()
         .get(cv as usize)
         .and_then(crate::vm::CvSlot::get)
@@ -675,7 +675,7 @@ pub(super) unsafe fn fe_free(frame: *mut Frame, inst: &Inst) -> bool {
     // `hot::fe_free_array_in` with the array's handle released by itself:
     // the iterator moved out whole went through the general drop of every
     // kind of iterator, a call and a jump table (29 instructions).
-    let Some(slot) = f.iters.get_mut(iter as usize) else {
+    let Some(slot) = f.iters_mut().get_mut(iter as usize) else {
         return false;
     };
     match slot {
@@ -710,7 +710,7 @@ pub(super) unsafe fn fe_free_on_return(frame: *mut Frame, inst: &Inst) -> bool {
     if crate::object::has_pending_destructors() {
         return false;
     }
-    let Some(slot) = f.iters.get_mut(iter as usize) else {
+    let Some(slot) = f.iters_mut().get_mut(iter as usize) else {
         return false;
     };
     match slot {

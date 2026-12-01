@@ -930,7 +930,7 @@ pub(in crate::exec) fn fe_fetch_array_in(
     val: u32,
     key: Option<u32>,
 ) -> Option<bool> {
-    let Some(Some(ForeachIter::Array { arr, pos })) = f.iters.get_mut(iter as usize) else {
+    let Some(Some(ForeachIter::Array { arr, pos })) = f.iters_mut().get_mut(iter as usize) else {
         return None;
     };
     // One pass over the slots for the value and, when the loop has a key

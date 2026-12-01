@@ -1815,9 +1815,9 @@ pub struct Frame {
     /// The compiled variables and temporaries ([`FrameSlots`]).
     pub slots: FrameSlots,
     /// Foreach iterators.
-    pub iters: Vec<Option<ForeachIter>>,
+    iters: Vec<Option<ForeachIter>>,
     /// Finally states.
-    pub fins: Vec<FinState>,
+    fins: Vec<FinState>,
     /// Pending calls.
     pub calls: Vec<PendingCall>,
     /// Whether a symbol table has been attached.
@@ -2440,6 +2440,42 @@ pub(crate) const FRAME_CALLED_OFFSET: usize = std::mem::offset_of!(Frame, called
 // these, so that a later stage can move them into a block header on the
 // VM stack.
 impl Frame {
+    /// The foreach iterators.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field access (see `perf/REDESIGN-FRAMES.md`, header view)
+    pub fn iters(&self) -> &Vec<Option<ForeachIter>> {
+        &self.iters
+    }
+
+    /// The foreach iterators, writable.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field access
+    pub fn iters_mut(&mut self) -> &mut Vec<Option<ForeachIter>> {
+        &mut self.iters
+    }
+
+    /// The slots and the foreach iterators at once (the foreach steps
+    /// write a variable while they hold the iterator).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // two field accesses
+    pub fn slots_iters_mut(&mut self) -> (&mut FrameSlots, &mut Vec<Option<ForeachIter>>) {
+        (&mut self.slots, &mut self.iters)
+    }
+
+    /// The finally states.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field access
+    pub fn fins(&self) -> &Vec<FinState> {
+        &self.fins
+    }
+
+    /// The finally states, writable.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field access
+    pub fn fins_mut(&mut self) -> &mut Vec<FinState> {
+        &mut self.fins
+    }
+
     /// The function, the scopes, the slots and the code apart: for code that
     /// changes a slot while it tests a value against the scopes (a
     /// declared return type).
