@@ -2657,11 +2657,14 @@ fn plan_row(code: &crate::opcode::OpArray, i: usize, inst: &Inst) -> Option<(u16
             // Done, it jumps to the op after the call, which is where its
             // row in a trace ends: only a decline is told apart.
             m.mask = ROW_BR_RET;
-            (
-                C_ROW,
-                super::strs::frameless_quick as *const (),
-                1 + fc.tail(),
-            )
+            // A call site resolved by now: the handler without the test of
+            // its cache (the plan's version guard then covers it).
+            let handler = if super::strs::frameless_site_known(code, inst) {
+                super::strs::frameless_quick_known as *const ()
+            } else {
+                super::strs::frameless_quick as *const ()
+            };
+            (C_ROW, handler, 1 + fc.tail())
         }
         _ => return None,
     };

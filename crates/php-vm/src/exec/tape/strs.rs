@@ -285,35 +285,80 @@ pub(super) unsafe extern "C" fn count_cv(frame: *mut Frame, inst: *const Inst) -
 /// # Safety
 /// As [`strlen_cv`].
 #[inline(never)]
-#[allow(clippy::cast_ptr_alignment)] // a slot offset from the literal table's base
 pub(super) unsafe extern "C" fn frameless_quick(frame: *mut Frame, inst: *const Inst) -> Br {
     // SAFETY: the caller's contract: a row of the frame's tape.
     let inst = unsafe { &*inst };
     if super::jit::OBSERVER_ON.load(std::sync::atomic::Ordering::Relaxed) {
         return Br::Decline;
     }
-    let p = inst.p as u64;
     // SAFETY: the caller's contract: `frame` is the current frame.
-    let code = unsafe { &(*frame).code() };
-    {
-        let Ok(cache) = code.fcall_cache.try_borrow() else {
-            return Br::Decline;
-        };
-        let slot = usize::try_from(p >> Q_CACHE_SHIFT).unwrap_or(usize::MAX);
-        let Some(Some(entry)) = cache.get(slot) else {
-            return Br::Decline;
-        };
-        let CachedFuncKind::Builtin(b) = &entry.func else {
-            return Br::Decline;
-        };
-        let class = u32::try_from((p >> Q_CLASS_SHIFT) & 31).unwrap_or(0);
-        if !crate::special::frameless_class_is(b.flags, class) {
-            return Br::Decline;
-        }
+    if !frameless_site_known(unsafe { (*frame).code() }, inst) {
+        return Br::Decline;
     }
+    // SAFETY: the caller's contract.
+    unsafe { quick_body(frame, inst) }
+}
+
+/// Whether the call site's cache of the `FramelessQ` row `inst` (of the
+/// code `code`) holds the builtin of the frameless class the row was
+/// decoded for: [`frameless_quick`]'s test. Once it does, it does until the
+/// run-time caches are cleared (a call site resolves once; a clear bumps
+/// `FUNC_TABLE_VERSION`), so a JIT trace planned after it held, which
+/// checks that version, calls [`frameless_quick_known`] without it.
+#[inline]
+pub(super) fn frameless_site_known(code: &crate::opcode::OpArray, inst: &Inst) -> bool {
+    let p = inst.p as u64;
+    let Ok(cache) = code.fcall_cache.try_borrow() else {
+        return false;
+    };
+    let slot = usize::try_from(p >> Q_CACHE_SHIFT).unwrap_or(usize::MAX);
+    let Some(Some(entry)) = cache.get(slot) else {
+        return false;
+    };
+    let CachedFuncKind::Builtin(b) = &entry.func else {
+        return false;
+    };
+    let class = u32::try_from((p >> Q_CLASS_SHIFT) & 31).unwrap_or(0);
+    crate::special::frameless_class_is(b.flags, class)
+}
+
+/// [`frameless_quick`] of a row whose call site [`frameless_site_known`]
+/// found resolved when the JIT trace calling this was planned (the trace's
+/// version guard keeps that so).
+///
+/// # Safety
+/// As [`strlen_cv`]; the call site's cache holds what
+/// [`frameless_site_known`] tests for.
+#[inline(never)]
+pub(super) unsafe extern "C" fn frameless_quick_known(frame: *mut Frame, inst: *const Inst) -> Br {
+    // SAFETY: the caller's contract: a row of the frame's tape.
+    let inst = unsafe { &*inst };
+    if super::jit::OBSERVER_ON.load(std::sync::atomic::Ordering::Relaxed) {
+        return Br::Decline;
+    }
+    // SAFETY: the caller's contract.
+    debug_assert!(frameless_site_known(unsafe { (*frame).code() }, inst));
+    // SAFETY: the caller's contract.
+    unsafe { quick_body(frame, inst) }
+}
+
+/// [`frameless_quick`] past its tests of the observer and the call site.
+///
+/// # Safety
+/// As [`frameless_quick_known`].
+#[inline(always)]
+#[allow(clippy::inline_always, clippy::cast_ptr_alignment)] // in both handlers; a literal slot offset
+unsafe fn quick_body(frame: *mut Frame, inst: &Inst) -> Br {
+    let p = inst.p as u64;
     if inst.k != Q_ONE_CV && inst.k != Q_ONE_LIT && inst.k != Q_ONE_TMP {
         // SAFETY: the caller's contract.
-        return unsafe { frameless_quick_n(frame, inst) };
+        return unsafe {
+            match inst.k >> 6 {
+                1 => frameless_quick_n::<1>(frame, inst),
+                2 => frameless_quick_n::<2>(frame, inst),
+                _ => frameless_quick_n::<3>(frame, inst),
+            }
+        };
     }
     let dst = u32::try_from(p & 0xffff_ffff).unwrap_or(NO_DST);
     // SAFETY: the caller's contract: `frame` is the current frame.
@@ -422,11 +467,14 @@ unsafe fn q_consume(st: St, kind: u8, off: u32) {
 /// # Safety
 /// As [`strlen_cv`].
 #[inline(never)]
-unsafe fn frameless_quick_n(frame: *mut Frame, inst: &Inst) -> Br {
+unsafe fn frameless_quick_n<const COUNT: u8>(frame: *mut Frame, inst: &Inst) -> Br {
     // SAFETY: the caller's contract: `frame` is the current frame.
     let st = unsafe { frame_st(frame) };
     let dst = u32::try_from(inst.p as u64 & 0xffff_ffff).unwrap_or(NO_DST);
-    let count = inst.k >> 6;
+    // (The count is the instance's: `frameless_quick` dispatched on
+    // `inst.k >> 6`, so each instance has no tests of it.)
+    let count = COUNT;
+    debug_assert!(COUNT == 3 || inst.k >> 6 == COUNT);
     let (ka, kb, kc) = (inst.k & 3, (inst.k >> 2) & 3, (inst.k >> 4) & 3);
     // A result slot holding a value to release is the generic op's, unless
     // it is where an argument the call consumes lies.

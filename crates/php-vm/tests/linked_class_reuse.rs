@@ -229,3 +229,50 @@ fn constant_expressions_of_a_cached_script_resolve_classes_every_request() {
         vm.request_reset();
     }
 }
+
+/// A hot loop of a cached script calls `strpos()` in a namespace: the
+/// global function in a request that does not declare `N\strpos`, the
+/// namespaced one in a request that does. The compiled loop (the JIT's
+/// frameless call row, which trusts the call site it was planned with) must
+/// not keep the first request's answer. Expected outputs from
+/// `/usr/bin/php8.5`, a request at a time.
+#[test]
+fn a_compiled_loops_builtin_call_resolves_again_every_request() {
+    Vm::set_compile_hook(compile_and_keep);
+    Vm::set_precompiled_hook(kept_unit);
+    let t = tree(
+        "frameless",
+        &[
+            (
+                "loop.php",
+                "<?php\nnamespace N;\nfunction run() { $n = 0; for ($i = 0; $i < 20000; $i++) { $n += strpos('abcW', 'W'); } return $n; }\n",
+            ),
+            (
+                "shadow.php",
+                "<?php\nnamespace N;\nfunction strpos($h, $n) { return 1; }\n",
+            ),
+        ],
+    );
+    let plain = format!(
+        "<?php\nrequire_once '{}/loop.php';\necho \\N\\run(), \"\\n\";\n",
+        t.0.display()
+    );
+    let shadowed = format!(
+        "<?php\nrequire_once '{0}/shadow.php';\nrequire_once '{0}/loop.php';\necho \\N\\run(), \"\\n\";\n",
+        t.0.display()
+    );
+    let sink = Sink::default();
+    let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+    for (main, want) in [
+        (&plain, "60000\n"),
+        (&shadowed, "20000\n"),
+        (&plain, "60000\n"),
+        (&plain, "60000\n"),
+        (&shadowed, "20000\n"),
+    ] {
+        sink.0.borrow_mut().clear();
+        vm.run_script(main.as_bytes(), "index.php");
+        assert_eq!(String::from_utf8_lossy(&sink.0.borrow()), want);
+        vm.request_reset();
+    }
+}
