@@ -38,6 +38,30 @@ const NUM_OPS: [BinKind; 14] = [
     BinKind::Spaceship,
 ];
 
+/// The index of `op` in [`NUM_OPS`] (a `match`: the search through the
+/// derived `PartialEq` cost ~290 instructions per lowered op).
+fn num_op_index(op: BinKind) -> Option<usize> {
+    let i = match op {
+        BinKind::Arith(BinaryOp::Div) => 0,
+        BinKind::Arith(BinaryOp::Mod) => 1,
+        BinKind::Arith(BinaryOp::ShiftLeft) => 2,
+        BinKind::Arith(BinaryOp::ShiftRight) => 3,
+        BinKind::Arith(BinaryOp::BitOr) => 4,
+        BinKind::Arith(BinaryOp::BitAnd) => 5,
+        BinKind::Arith(BinaryOp::BitXor) => 6,
+        BinKind::Less => 7,
+        BinKind::LessEqual => 8,
+        BinKind::Equal => 9,
+        BinKind::NotEqual => 10,
+        BinKind::Identical => 11,
+        BinKind::NotIdentical => 12,
+        BinKind::Spaceship => 13,
+        _ => return None,
+    };
+    debug_assert_eq!(NUM_OPS.get(i), Some(&op));
+    Some(i)
+}
+
 /// The specialised instruction of the op at `i` when this family has one.
 #[allow(clippy::too_many_lines)] // one arm per op, like the other families' `lower`
 pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
@@ -122,7 +146,7 @@ pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
         // variable is in `d`.
         // (and its form fused with the `CmpJmp` after it: see `lower_numeric`)
         Op::BinAssignCv { op, a, b, cv, .. } | Op::BinAssignCvCmpJmp { op, a, b, cv, .. } => {
-            let e = NUM_OPS.iter().position(|&o| o == op)?;
+            let e = num_op_index(op)?;
             let (ka, fa) = src(code, a)?;
             let (kb, fb) = src(code, b)?;
             Inst {
@@ -143,7 +167,7 @@ pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
             ..
         }
         | Op::AssignOpCvCmpJmp { cv, op, val, .. } => {
-            let e = NUM_OPS.iter().position(|&o| o == BinKind::Arith(op))?;
+            let e = num_op_index(BinKind::Arith(op))?;
             let (kb, fb) = src(code, val)?;
             Inst {
                 k: (KC << 4) | kb,
@@ -176,7 +200,7 @@ pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
             }
         }
         Op::Bin { op, a, b, dst } => {
-            let e = NUM_OPS.iter().position(|&o| o == op)?;
+            let e = num_op_index(op)?;
             let (ka, fa) = src(code, a)?;
             let (kb, fb) = src(code, b)?;
             Inst {
