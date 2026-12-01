@@ -606,6 +606,21 @@ fn hash_slice_soft(bytes: &[u8]) -> u64 {
     hash_finish(unsafe { slice_crc(bytes.as_ptr(), bytes.len(), crc::word_soft) })
 }
 
+/// `dst.copy_from_slice(src)` through [`copy_bytes`], for the short pieces
+/// strings are mostly built of (a one-byte piece through `memcpy` was a
+/// call of ~15 instructions).
+///
+/// # Panics
+/// When `dst` and `src` differ in length, as `copy_from_slice` does.
+#[inline(always)]
+#[allow(clippy::inline_always)] // once per piece of a joined string
+pub fn copy_short(dst: &mut [u8], src: &[u8]) {
+    assert_eq!(dst.len(), src.len(), "copy_short: lengths differ");
+    // SAFETY: both slices hold `src.len()` bytes, and a shared and a
+    // mutable borrow never overlap.
+    unsafe { copy_bytes(src.as_ptr(), dst.as_mut_ptr(), src.len()) };
+}
+
 /// Word `i` of the area a block holding `bytes` has.
 const fn const_word(bytes: &[u8], i: usize) -> u64 {
     let mut w = [0u8; 8];
