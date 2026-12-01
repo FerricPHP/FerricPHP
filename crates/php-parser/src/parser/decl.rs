@@ -24,6 +24,53 @@ pub(crate) enum ModifierTarget {
     PropertyHook,
 }
 
+/// A member's modifier tokens, read as a slice: up to eight in place (a
+/// valid list has at most five), longer lists (repeated modifiers, which
+/// are errors) in a vector. Most members have one or two, and a `Vec`
+/// allocated for each was ~90 instructions per member.
+struct ModTokens {
+    /// The first `len` are the tokens while `spill` is empty.
+    inline: [T; 8],
+    len: usize,
+    spill: Vec<T>,
+}
+
+impl Default for ModTokens {
+    fn default() -> Self {
+        Self {
+            inline: [T::Public; 8],
+            len: 0,
+            spill: Vec::new(),
+        }
+    }
+}
+
+impl ModTokens {
+    fn push(&mut self, k: T) {
+        if self.spill.is_empty() {
+            if self.len < self.inline.len() {
+                self.inline[self.len] = k;
+                self.len += 1;
+                return;
+            }
+            self.spill = self.inline.to_vec();
+        }
+        self.spill.push(k);
+    }
+}
+
+impl std::ops::Deref for ModTokens {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        if self.spill.is_empty() {
+            &self.inline[..self.len]
+        } else {
+            &self.spill
+        }
+    }
+}
+
 fn is_member_modifier(k: T) -> bool {
     matches!(
         k,
@@ -425,8 +472,8 @@ impl Parser<'_> {
         Ok(params)
     }
 
-    fn parse_member_modifier_tokens(&mut self) -> Vec<T> {
-        let mut mods = Vec::new();
+    fn parse_member_modifier_tokens(&mut self) -> ModTokens {
+        let mut mods = ModTokens::default();
         while is_member_modifier(self.peek()) {
             mods.push(self.bump().kind);
         }
