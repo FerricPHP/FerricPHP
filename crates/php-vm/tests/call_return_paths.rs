@@ -1170,3 +1170,19 @@ echo "end\n";
         "3\n1 2 3 \n1 3 6 \n111 1222 2333 \n6,6,6 7,7,7 8,8,8 \narray (\n  0 => 9223372036854775806,\n  1 => 9223372036854775807,\n  2 => 9.223372036854776E+18,\n)\nend\nd0 d1 d2 "
     );
 }
+
+#[test]
+fn a_cloned_closure_copies_its_static_variables() {
+    // `zend_closure_clone` duplicates the static variables as
+    // `zend_array_dup` does: one only the closure holds is copied, one a
+    // running call of it has bound stays shared (php8.5: "3 4 5 6").
+    let out = run(r#"<?php
+$c = function ($self = null) { static $k = 0; $k++; if ($self) { $d = clone $self; return [$k, $d]; } return $k; };
+$c(); $c();
+[$k, $d] = $c($c);
+echo $k, " ", $d(), " ", $d(), " ", $c(), "\n";
+$e = clone $c; echo $e(), $c(), $e(), "\n";
+$f = $c->bindTo(null); echo $f(), $c(), "\n";
+"#);
+    assert_eq!(out, "3 4 5 6\n789\n1011\n");
+}

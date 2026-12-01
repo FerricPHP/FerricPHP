@@ -68,6 +68,44 @@ fn closure_statics(func: &Func, fake: bool, slots: Vec<Option<PhpRef>>) -> Stati
     }
 }
 
+/// A real closure's static variables as a new closure of it starts with
+/// them (`zend_create_closure` duplicates `static_variables` with
+/// `zend_array_dup`): a reference only the store holds is copied into one
+/// of its own (`zend_array_dup_element` unwraps a reference of count 1),
+/// one held elsewhere too (bound in a running call of the closure, or
+/// shared with another copy already) stays shared. Empty for a fake
+/// closure or a function without static variables.
+fn statics_snapshot(d: &ClosureData) -> Vec<Option<PhpRef>> {
+    if !d.fake && has_statics(&d.func) {
+        d.statics
+            .borrow()
+            .iter()
+            .map(|s| {
+                s.as_ref().map(|r| {
+                    if r.refcount() > 1 {
+                        r.clone()
+                    } else {
+                        PhpRef::new(r.get())
+                    }
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The data of a `clone` of a closure (`zend_closure_clone`, which makes
+/// the new closure with `zend_create_closure_ex`): its own copy of the
+/// static variables, not the original's store.
+pub(crate) fn cloned_closure_data(d: &ClosureData) -> ClosureData {
+    let mut c = d.clone();
+    if !d.fake && has_statics(&d.func) {
+        c.statics = closure_statics(&d.func, false, statics_snapshot(d));
+    }
+    c
+}
+
 /// Allocates the shared empty static-variable store at startup (the
 /// `Closure` class registration), so that it is not counted against the
 /// first request's memory usage when its first closure is created.
@@ -595,15 +633,7 @@ impl Vm {
         }
         // Real closures get a snapshot of the static variables; fake ones
         // keep sharing the function's.
-        let statics = if !d.fake && has_statics(&d.func) {
-            d.statics
-                .borrow()
-                .iter()
-                .map(|s| s.as_ref().map(|r| PhpRef::new(r.get())))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let statics = statics_snapshot(d);
         let mut vars = d.vars.clone();
         if let Some(inner_cv) = d.partial_inner {
             if let Some((_, Value::Object(inner))) = vars.iter_mut().find(|(cv, _)| *cv == inner_cv)

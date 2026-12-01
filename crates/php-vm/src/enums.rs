@@ -397,7 +397,7 @@ impl Vm {
     #[allow(clippy::unnecessary_wraps)] // fallible hook signature used by the object handlers
     pub(crate) fn clone_internal(&mut self, old: &Obj, new: &Obj) -> VmResult<()> {
         if let Some(d) = self.closure_data(old) {
-            object::set_internal(new, d);
+            object::set_internal(new, crate::closure::cloned_closure_data(&d));
         }
         Ok(())
     }
