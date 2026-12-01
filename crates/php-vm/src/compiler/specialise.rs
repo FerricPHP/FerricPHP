@@ -120,10 +120,20 @@ fn result_leads_to(ops: &[Op], mut at: u32, mut tmp: u32, mut value: bool) -> Op
 /// jump changed.
 pub(crate) fn thread_short_circuits(ops: &mut [Op]) -> bool {
     let mut changed = false;
+    // (Whether a `Bool`/`Not` is left for the second pass is noted as the
+    // first goes, rather than in a scan of its own.)
+    let mut has_bool = false;
     // From the last op to the first: the test a jump is sent through has
     // then been sent on itself.
     for i in (0..ops.len()).rev() {
         let sent = match ops[i] {
+            Op::Unary {
+                op: UnKind::Bool | UnKind::Not,
+                ..
+            } => {
+                has_bool = true;
+                None
+            }
             Op::JmpZEx { a, dst, target } => {
                 result_leads_to(ops, target, dst, false).map(|to| Op::JmpZ(a, to))
             }
@@ -137,15 +147,7 @@ pub(crate) fn thread_short_circuits(ops: &mut [Op]) -> bool {
             changed = true;
         }
     }
-    if !ops.iter().any(|op| {
-        matches!(
-            op,
-            Op::Unary {
-                op: UnKind::Bool | UnKind::Not,
-                ..
-            }
-        )
-    }) {
+    if !has_bool {
         return changed;
     }
     // The ops a jump lands on now.

@@ -1011,7 +1011,7 @@ impl<'f> Compiler<'f> {
             required: 0,
             return_type: None,
             flags: 0,
-            code: Rc::new(code),
+            code,
             line_start: 1,
             line_end: 0,
             doc_comment: None,
@@ -1251,7 +1251,7 @@ impl Compiler<'_> {
 
     /// Finalises a function context into an op array.
     #[allow(clippy::too_many_lines)] // the steps of `pass_two`, in its order
-    pub(crate) fn finish_fn(&mut self, mut f: Box<FnCtx>) -> CResult<OpArray> {
+    pub(crate) fn finish_fn(&mut self, mut f: Box<FnCtx>) -> CResult<Rc<OpArray>> {
         let is_main = f.kind == FnKind::Main;
         // Resolve gotos.
         for PendingGoto {
@@ -1448,7 +1448,9 @@ impl Compiler<'_> {
         trim(&mut op_array.cv_names);
         trim(&mut op_array.live_tmps);
         trim(&mut op_array.static_vars);
-        Ok(op_array)
+        // (Shared here: returned by value, the 760-byte op array was moved
+        // once more on its way into the `Rc` each caller made.)
+        Ok(Rc::new(op_array))
     }
 
     // ------------------------------------------------------------------
@@ -1748,7 +1750,7 @@ impl Compiler<'_> {
         let f = self.fns.pop().expect("const expr ctx");
         r?;
         let code = self.finish_fn(f)?;
-        Ok(ConstExpr::Code(Rc::new(code)))
+        Ok(ConstExpr::Code(code))
     }
 
     /// The declaration table of the op array being compiled, created on
