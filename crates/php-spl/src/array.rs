@@ -74,9 +74,22 @@ impl ArrayObject {
 impl ArrayObject {
     /// Releases the registered iterator (`zend_hash_iterator_del`), as
     /// `spl_array_set_array()` does when the storage changes.
+    ///
+    /// `zend_hash_iterator_del` also lowers the iterator count of the table
+    /// the iterator is registered with: the array held here, when the
+    /// object holds one (its table may be shared: the count is lowered in
+    /// place, see [`ZArray::iterator_del_in_place`]). Call it before the
+    /// array is replaced. Without that, each `ArrayIterator` made over one
+    /// shared array raised the count for good, until it saturated and every
+    /// write to the array scanned the global iterator table. An object's
+    /// property table (`IS_SELF`, `USE_OTHER`) is not at hand here: its
+    /// iterator is released without the count.
     fn release_ht_iter(&mut self) {
         if let Some(id) = self.ht_iter.take() {
-            php_runtime::array::iterator_del(id);
+            match &self.array {
+                Value::Array(z) => z.iterator_del_in_place(id),
+                _ => php_runtime::array::iterator_del(id),
+            }
         }
     }
 }
@@ -978,10 +991,10 @@ fn set_array(
         _ => return Ok(()),
     };
     let garbage = st.array(|a| {
+        a.release_ht_iter();
         let old = std::mem::replace(&mut a.array, new_array);
         a.flags &= !IS_SELF & !USE_OTHER;
         a.flags |= ar_flags;
-        a.release_ht_iter();
         old
     })?;
     drop(garbage);
@@ -1486,8 +1499,8 @@ fn legacy_unserialize(
         })?;
         if let Value::Array(_) = array {
             st.array(|s| {
-                s.array = array;
                 s.release_ht_iter();
+                s.array = array;
             })?;
         } else if let Err(e) = set_array(host, func, this, st, &array, 0, true) {
             // `spl_array_set_array()` leaves its exception pending and
@@ -1557,5 +1570,33 @@ mod tests {
         state.release_ht_iter();
         assert_eq!(state.ht_iter, None);
         assert_eq!(table.iterator_add(0), id);
+    }
+
+    /// An array object over a shared array gives back the count its
+    /// iterator added to that array's table (`zend_hash_iterator_del`), so
+    /// that hundreds of `ArrayIterator`s over one array do not saturate it
+    /// (review of #48).
+    #[test]
+    fn released_iterators_lower_the_shared_tables_count() {
+        let shared = php_runtime::ZArray::from_list_sized(2, [Value::Int(1), Value::Int(2)]);
+        for _ in 0..300 {
+            let mut state = ArrayObject::new("ArrayIterator");
+            let mut held = shared.clone();
+            // Registered as `with_pos` registers it: on the held table,
+            // separated from `shared` (the object writes to its own copy).
+            state.ht_iter = Some(held.make_mut().iterator_add(0));
+            assert!(held.has_iterators());
+            state.array = Value::Array(held.clone());
+            drop(held);
+            // A second holder of the object's table, as `getArrayCopy()`
+            // makes one: the table stays shared while the object goes.
+            let copy = match &state.array {
+                Value::Array(z) => z.clone(),
+                _ => unreachable!(),
+            };
+            drop(state);
+            assert!(!copy.has_iterators(), "count kept after release");
+        }
+        assert!(!shared.has_iterators());
     }
 }

@@ -3979,6 +3979,25 @@ impl ZArray {
         }
     }
 
+    /// `zend_hash_iterator_del(id)` of an iterator registered with this
+    /// array's table: the table's iterator count is lowered in place,
+    /// whoever else holds the table, as php-src lowers `nIteratorsCount`
+    /// of a shared `HashTable` (separating it would copy the whole array
+    /// to change one counter). An iterator of another table is released
+    /// and no count changes ([`HashTable::iterator_del`]).
+    pub fn iterator_del_in_place(&self, id: IterId) {
+        if self.is_empty_handle() {
+            iterator_del(id);
+            return;
+        }
+        // SAFETY: the block lives while this handle does. The VM is single
+        // threaded and the other handles of a shared table hold the block
+        // by pointer: no reference into the table is live while its
+        // iterator count (and the global iterator table, which is not in
+        // the block) is updated; nothing else of the table is touched.
+        unsafe { (*self.0.as_ptr()).table.iterator_del(id) }
+    }
+
     #[cold]
     #[inline(never)]
     fn separate(&mut self) -> &mut HashTable {
@@ -4518,6 +4537,33 @@ mod tests {
             assert_eq!(*p, K_STR as u8);
             assert_eq!(p.add(8).cast::<usize>().read(), s.identity().0);
         }
+    }
+
+    /// An iterator released through a shared handle lowers the shared
+    /// table's count (`zend_hash_iterator_del`): many register/release
+    /// cycles leave it at zero rather than saturated (`HT_ITERATORS_OVERFLOW`,
+    /// after which every write scans the global iterator table).
+    #[test]
+    fn iterator_del_in_place_lowers_a_shared_tables_count() {
+        let mut a = ZArray::from_list_sized(2, [Value::Int(1), Value::Int(2)]);
+        for _ in 0..300 {
+            let id = a.make_mut().iterator_add(0);
+            let shared = a.clone();
+            assert!(shared.has_iterators());
+            shared.iterator_del_in_place(id);
+            assert!(!a.has_iterators());
+            drop(shared);
+        }
+        assert!(!a.has_iterators());
+        // An iterator of another table leaves this one's count alone.
+        let mut other = ZArray::from_list_sized(1, [Value::Int(3)]);
+        let mine = a.make_mut().iterator_add(0);
+        let theirs = other.make_mut().iterator_add(0);
+        a.iterator_del_in_place(theirs);
+        assert!(a.has_iterators());
+        a.iterator_del_in_place(mine);
+        assert!(!a.has_iterators());
+        other.make_mut().iterator_del(theirs);
     }
 
     #[test]
