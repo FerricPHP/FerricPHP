@@ -134,6 +134,18 @@ pub fn xslt_libxml_version() -> c_int {
     xslt_int_global(c"xsltLibxmlVersion")
 }
 
+// `valuePop`/`valuePush`, through the C glue (`csrc/glue.c`): libxml2's
+// header picks the symbol of the installed release (the functions
+// themselves in older releases, macros for `xmlXPathValuePop` and
+// `xmlXPathValuePush` in newer ones), as it does for php-src; an `extern`
+// block naming either one fails to link with the other kind of release.
+extern "C" {
+    #[link_name = "php_xsl_xpath_value_pop"]
+    pub fn valuePop(ctxt: *mut xmlXPathParserContext) -> *mut xmlXPathObject;
+    #[link_name = "php_xsl_xpath_value_push"]
+    pub fn valuePush(ctxt: *mut xmlXPathParserContext, value: *mut xmlXPathObject) -> c_int;
+}
+
 extern "C" {
     pub fn xsltParseStylesheetDoc(doc: *mut xmlDoc) -> *mut xsltStylesheet;
     pub fn xsltFreeStylesheet(style: *mut xsltStylesheet);
@@ -208,11 +220,6 @@ extern "C" {
 
 #[link(name = "xml2")]
 extern "C" {
-    // libxml2 2.12 renamed these (`xmlXPathValuePop`/`Push`); 2.14 dropped the old names.
-    #[link_name = "xmlXPathValuePop"]
-    pub fn valuePop(ctxt: *mut xmlXPathParserContext) -> *mut xmlXPathObject;
-    #[link_name = "xmlXPathValuePush"]
-    pub fn valuePush(ctxt: *mut xmlXPathParserContext, value: *mut xmlXPathObject) -> c_int;
     pub fn xmlXPathFreeObject(obj: *mut xmlXPathObject);
     pub fn xmlXPathNewNodeSet(val: *mut xmlNode) -> *mut xmlXPathObject;
     pub fn xmlXPathNewString(val: *const xmlChar) -> *mut xmlXPathObject;

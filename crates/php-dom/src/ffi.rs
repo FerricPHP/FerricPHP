@@ -303,6 +303,18 @@ pub const XML_SCHEMA_VAL_VC_I_CREATE: c_int = 1;
 pub const XML_C14N_1_0: c_int = 0;
 pub const XML_C14N_EXCLUSIVE_1_0: c_int = 1;
 
+// `valuePop`/`valuePush`, through the C glue (`csrc/glue.c`): libxml2's
+// header picks the symbol of the installed release (the functions
+// themselves in older releases, macros for `xmlXPathValuePop` and
+// `xmlXPathValuePush` in newer ones), as it does for php-src; an `extern`
+// block naming either one fails to link with the other kind of release.
+extern "C" {
+    #[link_name = "phpdom_xpath_value_pop"]
+    pub fn valuePop(ctxt: *mut xmlXPathParserContext) -> *mut xmlXPathObject;
+    #[link_name = "phpdom_xpath_value_push"]
+    pub fn valuePush(ctxt: *mut xmlXPathParserContext, value: *mut xmlXPathObject) -> c_int;
+}
+
 #[link(name = "xml2")]
 extern "C" {
     pub static xmlMalloc: xmlMallocFunc;
@@ -710,11 +722,6 @@ extern "C" {
     pub fn xmlXPathNewBoolean(val: c_int) -> *mut xmlXPathObject;
     pub fn xmlXPathCastToString(val: *mut xmlXPathObject) -> *mut xmlChar;
     pub fn xmlXPathCastNodeToString(node: *mut xmlNode) -> *mut xmlChar;
-    // libxml2 2.12 renamed these (`xmlXPathValuePop`/`Push`); 2.14 dropped the old names.
-    #[link_name = "xmlXPathValuePop"]
-    pub fn valuePop(ctxt: *mut xmlXPathParserContext) -> *mut xmlXPathObject;
-    #[link_name = "xmlXPathValuePush"]
-    pub fn valuePush(ctxt: *mut xmlXPathParserContext, value: *mut xmlXPathObject) -> c_int;
     pub fn xmlXPathErr(ctxt: *mut xmlXPathParserContext, error: c_int);
     pub fn xmlXPathRegisteredNsCleanup(ctxt: *mut xmlXPathContext);
 

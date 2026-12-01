@@ -1156,3 +1156,24 @@ void phpdom_work_list_destroy(lexbor_array_obj_t *list)
 {
 	lexbor_array_obj_destroy(list, true);
 }
+
+/* ---------------------------------------------------------------------------
+ * XPath value stack. `valuePop`/`valuePush` are called as php-src calls them
+ * (ext/dom/xpath_callbacks.c): through libxml2's own header, which names
+ * whichever symbol the installed release exports (the functions themselves
+ * in older releases, macros for `xmlXPathValuePop`/`xmlXPathValuePush` in
+ * newer ones), so
+ * the crate links against every libxml2 php-src supports (2.9.4 and up). A
+ * Rust `extern` block cannot see that header choice.
+ * ------------------------------------------------------------------------- */
+#include <libxml/xpathInternals.h>
+
+xmlXPathObjectPtr phpdom_xpath_value_pop(xmlXPathParserContextPtr ctxt)
+{
+	return valuePop(ctxt);
+}
+
+int phpdom_xpath_value_push(xmlXPathParserContextPtr ctxt, xmlXPathObjectPtr value)
+{
+	return valuePush(ctxt, value);
+}

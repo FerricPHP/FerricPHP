@@ -395,3 +395,17 @@ void php_xsl_glue_ctxt_stop(xsltTransformContextPtr ctxt)
 		ctxt->state = XSLT_STATE_STOPPED;
 	}
 }
+
+/* XPath value stack, through libxml2's header as php-src calls it: the
+ * functions themselves in older libxml2 releases, macros for
+ * `xmlXPathValuePop`/`Push` in newer ones; a Rust `extern` block cannot see
+ * which (see php-dom's glue). */
+xmlXPathObjectPtr php_xsl_xpath_value_pop(xmlXPathParserContextPtr ctxt)
+{
+	return valuePop(ctxt);
+}
+
+int php_xsl_xpath_value_push(xmlXPathParserContextPtr ctxt, xmlXPathObjectPtr value)
+{
+	return valuePush(ctxt, value);
+}

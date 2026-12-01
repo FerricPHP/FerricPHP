@@ -11,6 +11,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
     println!("cargo:rerun-if-env-changed=LIBXML2_LIB_DIR");
 
+    check_minimum_version();
+
     if let Ok(dir) = std::env::var("LIBXML2_LIB_DIR") {
         println!("cargo:rustc-link-search=native={dir}");
         println!("cargo:rustc-link-lib=xml2");
@@ -37,4 +39,35 @@ fn main() {
     if !linked {
         println!("cargo:rustc-link-lib=xml2");
     }
+}
+
+/// php-src's minimum (`build/php.m4`: `libxml-2.0 >= 2.9.4`).
+const MINIMUM: &str = "2.9.4";
+
+/// Fails the build, with a message that says why, on a libxml2 older than
+/// php-src supports (when `pkg-config` knows the installed version; without
+/// it the link is the only check). Version-dependent choices are left to
+/// libxml2's own headers, read by the crates' C glue (`valuePop` in
+/// php-dom and php-xsl), as php-src leaves them: nothing here hard-codes the
+/// release that renamed a function.
+fn check_minimum_version() {
+    let Ok(out) = Command::new("pkg-config")
+        .args(["--modversion", "libxml-2.0"])
+        .output()
+    else {
+        return;
+    };
+    if !out.status.success() {
+        return;
+    }
+    let found = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let ok = Command::new("pkg-config")
+        .args(["--atleast-version", MINIMUM, "libxml-2.0"])
+        .status()
+        .is_ok_and(|s| s.success());
+    assert!(
+        ok,
+        "libxml2 {found} is older than {MINIMUM}, the oldest php-src supports; \
+         install libxml2 {MINIMUM} or later (or point PKG_CONFIG_PATH at one)"
+    );
 }
