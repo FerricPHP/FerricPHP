@@ -1655,7 +1655,7 @@ impl OpArray {
     /// call (outside the request's memory accounting, as the run-time
     /// caches are). `cv_names` must not change once it is asked.
     #[must_use]
-    pub(crate) fn cv_named(&self, name: &[u8]) -> Option<u32> {
+    pub fn cv_named(&self, name: &[u8]) -> Option<u32> {
         if self.cv_names.len() <= 8 {
             return self
                 .cv_names
