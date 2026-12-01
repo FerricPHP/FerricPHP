@@ -155,9 +155,11 @@ impl<'a> Lookahead<'a> {
             "parser lookahead past {LOOKAHEAD} tokens"
         );
         let slot = &mut self.slots[(self.head + self.len) & RING];
-        // A free slot holds an empty token, which owns nothing: replaced
-        // without the drop glue.
-        std::mem::forget(std::mem::replace(slot, tok));
+        // SAFETY: `slot` is a valid, exclusively borrowed slot. A free slot
+        // owns nothing (an empty token, or one moved out whose owning
+        // fields `pop_front` cleared), so overwriting it without dropping
+        // leaks nothing; `mem::replace` read the old 80 bytes first.
+        unsafe { std::ptr::write(slot, tok) };
         self.len += 1;
     }
 
@@ -167,7 +169,17 @@ impl<'a> Lookahead<'a> {
         if self.len == 0 {
             return None;
         }
-        let tok = std::mem::replace(&mut self.slots[self.head], Tok::empty());
+        let slot = &mut self.slots[self.head];
+        // SAFETY: a live slot holds a valid token, moved out here; its
+        // owning fields are then cleared without a drop (the token owns
+        // them now), so the slot owns nothing, as a free slot must (it is
+        // dropped with the ring, and overwritten by `push_back`).
+        let tok = unsafe { std::ptr::read(slot) };
+        // SAFETY: valid fields of `slot`; their values were moved to `tok`.
+        unsafe {
+            std::ptr::write(&raw mut slot.value, None);
+            std::ptr::write(&raw mut slot.extra, None);
+        }
         self.head = (self.head + 1) & RING;
         self.len -= 1;
         Some(tok)

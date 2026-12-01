@@ -19,6 +19,9 @@ fn main() {
         eprintln!("usage: parse_files lex|parse|check <file-list>");
         std::process::exit(2);
     };
+    // As the `php` binary runs: the allocator bound to this thread (its
+    // fast paths), each parse in a region and its AST released with it.
+    php_memlimit::bind_to_current_thread();
     let list = std::fs::read_to_string(&list).unwrap_or_default();
     let srcs: Vec<Vec<u8>> = list.lines().filter_map(|p| std::fs::read(p).ok()).collect();
     let (mut bytes, mut tokens, mut failed) = (0usize, 0usize, 0usize);
@@ -50,9 +53,18 @@ fn main() {
                 println!("{toks:016x} {:016x}", h.finish());
             }
             _ => {
-                if php_parser::parse(src, &opts).is_err() {
+                let region = php_memlimit::region_begin();
+                let r = php_parser::parse(src, &opts);
+                php_memlimit::region_pause();
+                if r.is_err() {
                     failed += 1;
                 }
+                if region && !php_memlimit::region_overflowed() {
+                    std::mem::forget(r);
+                } else {
+                    drop(r);
+                }
+                php_memlimit::region_end();
             }
         }
     }
