@@ -415,6 +415,8 @@ impl Vm {
         // parse: an AST string is interned there, and the compiled pools
         // dedupe to the same blocks, so both need recording.
         let gen = ZStr::begin_literal_generation();
+        // (What the compile leaves allocated is what keeping its unit costs.)
+        let usage_before = reuse.then(php_memlimit::usage);
         let parsed = self.parse_source(&src, is_eval, skip_shebang);
         let program = match parsed {
             Ok(p) => p,
@@ -568,6 +570,7 @@ impl Vm {
             self.units.push(unit.clone());
         }
         if let (Some(src), Some(lookups)) = (kept_src, lookups) {
+            let compiled = usage_before.map_or(0, |u| php_memlimit::usage().saturating_sub(u));
             self.keep_unit(
                 &src,
                 filename,
@@ -575,6 +578,7 @@ impl Vm {
                 ignore_other_files,
                 &unit,
                 lookups,
+                compiled,
             );
         }
         if is_eval {

@@ -201,6 +201,8 @@ impl Vm {
     /// The symbol tables start with `room` for what start-up registers, so
     /// registration never rehashes them.
     pub(crate) fn new_core(opts: &VmOptions, stdout: Box<dyn Write>, room: SymbolRoom) -> Vm {
+        // The units another VM of this thread kept are not this one's.
+        crate::include::clear_reused_units();
         let mut config: Vec<(String, Vec<u8>)> = php_support::ini::CLI_OVERRIDES
             .iter()
             .map(|(k, v)| ((*k).to_string(), v.as_bytes().to_vec()))

@@ -25,6 +25,18 @@
 //! at every include (its bytes are compared), and the run-time caches a
 //! kept unit carries were filled in the same request, whose classes and
 //! functions are never removed.
+//!
+//! Memory: php-src frees an include's op array once it has run, and a kept
+//! unit stays allocated (counted toward `memory_limit`, shown by
+//! `memory_get_usage()`). So what the cache keeps is measured (the usage
+//! its compile left, plus the source) and held to a small budget, a
+//! sixteenth of `memory_limit` and at most [`MAX_BUDGET`]; past half of
+//! `memory_limit` the cache is emptied and keeps nothing, so a script near
+//! its limit runs with what php-src would have allocated.
+//!
+//! The cache is the thread's: each entry names the VM that compiled it
+//! (its global symbol table, new with each request), and a new VM empties
+//! it, so no VM runs a unit whose run-time caches name another's classes.
 
 use crate::compiler::{CompiledUnit, FunctionInfo, FunctionTable};
 use crate::func::{flags, Func, UserFunction};
@@ -34,11 +46,15 @@ use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// The most source bytes the kept units may have been compiled from.
-const MAX_BYTES: usize = 32 << 20;
+/// The most the kept units may cost, whatever `memory_limit` is.
+const MAX_BUDGET: usize = 4 << 20;
 
 /// A kept unit and what it was compiled from.
 struct Entry {
+    /// The VM that compiled it ([`owner`]).
+    owner: usize,
+    /// What keeping it costs: the usage its compile left, and the source.
+    cost: usize,
     src: Rc<[u8]>,
     unit: Rc<CompiledUnit>,
     /// [`Vm::compile_fingerprint`] when it was compiled.
@@ -53,6 +69,7 @@ struct Entry {
 struct Cache {
     /// By file name, as the include compiled it.
     entries: FxHashMap<Box<[u8]>, Entry>,
+    /// The cost of the entries.
     bytes: usize,
     /// The files compiled once (most files are compiled once a request: a
     /// unit is recorded and kept from a file's second compile on).
@@ -73,6 +90,24 @@ pub(crate) fn clear() {
         std::mem::take(&mut c.entries)
     });
     drop(entries);
+}
+
+/// The budget of the kept units under memory limit `limit`.
+fn budget(limit: Option<usize>) -> usize {
+    limit.map_or(MAX_BUDGET, |l| (l / 16).min(MAX_BUDGET))
+}
+
+/// Whether the request is past half of its memory limit: the cache is
+/// then emptied and keeps nothing.
+fn memory_tight() -> bool {
+    php_memlimit::limit().is_some_and(|l| php_memlimit::usage() > l / 2)
+}
+
+/// The VM an entry belongs to: the address of its global symbol table,
+/// which no other live VM shares (each request makes a new one; a new VM
+/// empties the cache, so a freed table's address cannot match).
+fn owner(vm: &Vm) -> usize {
+    Rc::as_ptr(&vm.globals) as usize
 }
 
 /// Whether file `filename` is compiled again in this request (the second
@@ -207,11 +242,17 @@ impl Vm {
         if !known {
             return None;
         }
+        if memory_tight() {
+            clear();
+            return None;
+        }
+        let me = owner(self);
         let fingerprint = self.compile_fingerprint()?;
         let unit = CACHE.with(|c| {
             let c = c.borrow();
             let e = c.entries.get(filename.as_bytes())?;
-            let same = e.fingerprint == fingerprint
+            let same = e.owner == me
+                && e.fingerprint == fingerprint
                 && e.skip_shebang == skip_shebang
                 && e.ignore_other_files == ignore_other_files
                 && (Rc::ptr_eq(&e.src, src) || *e.src == **src)
@@ -236,7 +277,9 @@ impl Vm {
     }
 
     /// Keeps `unit`, compiled from `src` of file `filename` with the
-    /// function lookups `lookups`, when it can be reused.
+    /// function lookups `lookups`, when it can be reused and fits the
+    /// budget; `compiled` is the usage its compile left.
+    #[allow(clippy::too_many_arguments)] // the inputs an entry is checked by
     pub(crate) fn keep_unit(
         &mut self,
         src: &Rc<[u8]>,
@@ -245,25 +288,36 @@ impl Vm {
         ignore_other_files: bool,
         unit: &Rc<CompiledUnit>,
         lookups: Vec<Lookup>,
+        compiled: usize,
     ) {
         if !reusable(unit) {
             return;
         }
+        if memory_tight() {
+            clear();
+            return;
+        }
+        let cost = compiled.saturating_add(src.len());
+        let cap = budget(php_memlimit::limit());
+        let me = owner(self);
         let Some(fingerprint) = self.compile_fingerprint() else {
             return;
         };
-        CACHE.with(|c| {
+        let old = CACHE.with(|c| {
             let mut c = c.borrow_mut();
-            if let Some(old) = c.entries.remove(filename.as_bytes()) {
-                c.bytes -= old.src.len();
+            let old = c.entries.remove(filename.as_bytes());
+            if let Some(o) = &old {
+                c.bytes -= o.cost;
             }
-            if c.bytes + src.len() > MAX_BYTES {
-                return;
+            if c.bytes.saturating_add(cost) > cap {
+                return old;
             }
-            c.bytes += src.len();
+            c.bytes += cost;
             c.entries.insert(
                 filename.as_bytes().into(),
                 Entry {
+                    owner: me,
+                    cost,
                     src: src.clone(),
                     unit: unit.clone(),
                     fingerprint,
@@ -272,7 +326,10 @@ impl Vm {
                     lookups: lookups.into_boxed_slice(),
                 },
             );
+            old
         });
+        // (Dropped outside the cache's borrow.)
+        drop(old);
     }
 }
 
@@ -381,6 +438,47 @@ mod tests {
         assert!(!kept(&dir.join("warn.php")), "a compile warning");
         vm.request_reset();
         assert!(!kept(&dir.join("cfg.php")), "kept past the request");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The kept units' budget: a sixteenth of `memory_limit`, at most
+    /// `MAX_BUDGET` (review of #48).
+    #[test]
+    fn the_budget_follows_the_memory_limit() {
+        assert_eq!(super::budget(None), super::MAX_BUDGET);
+        assert_eq!(super::budget(Some(16 << 20)), 1 << 20);
+        assert_eq!(super::budget(Some(1 << 30)), super::MAX_BUDGET);
+    }
+
+    /// A unit one VM kept is never run by another VM of the same thread
+    /// (whose classes and functions its run-time caches do not name): a
+    /// new VM empties the cache, and an entry names its VM (review of #48).
+    #[test]
+    fn a_vm_never_runs_a_unit_another_vm_kept() {
+        let dir = std::env::temp_dir().join(format!("php-vm-reuse-owner-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let file = dir.join("cfg.php");
+        std::fs::write(&file, "<?php return ['k' => 'v'];").expect("write");
+        let twice = format!(
+            "<?php $f = '{}'; echo (include $f)['k'], (include $f)['k'];",
+            file.display()
+        );
+        let owner_of_entry = || {
+            let name = file.to_string_lossy();
+            super::CACHE.with(|c| c.borrow().entries.get(name.as_bytes()).map(|e| e.owner))
+        };
+        let sink = Sink::default();
+        let mut a = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        a.run_script(twice.as_bytes(), "a.php");
+        assert_eq!(owner_of_entry(), Some(super::owner(&a)));
+        let mut b = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        assert_eq!(owner_of_entry(), None, "a new VM empties the cache");
+        a.run_script(twice.as_bytes(), "a.php");
+        assert_eq!(owner_of_entry(), Some(super::owner(&a)));
+        // `b` finds `a`'s entry, compiles the file itself and keeps its own.
+        b.run_script(twice.as_bytes(), "b.php");
+        assert_eq!(owner_of_entry(), Some(super::owner(&b)));
+        assert_eq!(String::from_utf8_lossy(&sink.0.borrow()), "vvvvvv");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
