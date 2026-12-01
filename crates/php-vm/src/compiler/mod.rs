@@ -589,13 +589,19 @@ impl FnCtx {
     pub(crate) fn new(kind: FnKind) -> Self {
         FnCtx {
             kind,
-            ops: Vec::new(),
-            lines: Vec::new(),
-            literals: Vec::new(),
-            lit_strs: LitStrs::default(),
+            // Sized for a usual function (a few variables and literals, a
+            // score of ops), so that they grow less often from empty:
+            // growing one step at a time was ~1% of compiling Laravel.
+            ops: Vec::with_capacity(16),
+            lines: Vec::with_capacity(16),
+            literals: Vec::with_capacity(8),
+            lit_strs: LitStrs {
+                small: Vec::with_capacity(LitStrs::SMALL),
+                map: None,
+            },
             places: Vec::new(),
             place_lines: None,
-            cv_names: Vec::new(),
+            cv_names: Vec::with_capacity(8),
             cv_map: None,
             num_tmps: 0,
             num_iters: 0,

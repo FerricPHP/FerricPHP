@@ -451,6 +451,8 @@ impl Parser<'_> {
         self.expect1_skip(T::LParen)?;
         let mut params = Vec::new();
         if self.peek() != T::RParen {
+            // (Most lists have one to four: no growth one at a time.)
+            params.reserve(4);
             loop {
                 if !starts_parameter(self.peek()) {
                     return Err(self.unexpected(&[T::Variable]));
@@ -474,8 +476,13 @@ impl Parser<'_> {
 
     fn parse_member_modifier_tokens(&mut self) -> ModTokens {
         let mut mods = ModTokens::default();
-        while is_member_modifier(self.peek()) {
-            mods.push(self.bump().kind);
+        loop {
+            let k = self.peek();
+            if !is_member_modifier(k) {
+                break;
+            }
+            mods.push(k);
+            self.advance();
         }
         mods
     }
@@ -851,7 +858,8 @@ impl Parser<'_> {
     /// `'{' class_statement_list '}'`
     fn parse_class_body(&mut self) -> PResult<Vec<ClassMember>> {
         self.advance(); // {
-        let mut members = Vec::new();
+                        // (A class has a few members: no growth from empty for them.)
+        let mut members = Vec::with_capacity(8);
         while self.peek() != T::RBrace {
             members.push(self.parse_class_member()?);
         }

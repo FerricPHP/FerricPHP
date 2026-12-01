@@ -575,7 +575,7 @@ impl Compiler<'_> {
         body: BodyKind<'_>,
     ) -> CResult<(Vec<ParamInfo>, u32, Option<TypeDecl>, Vec<ClosureUse>)> {
         // Parameters occupy the first CVs.
-        let mut params = Vec::new();
+        let mut params = Vec::with_capacity(spec.params.len());
         // Required count: up to the last required parameter.
         let mut required = 0u32;
         for (i, p) in spec.params.iter().enumerate() {

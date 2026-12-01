@@ -674,11 +674,17 @@ impl Parser<'_> {
         let start = self.cur_span();
         match self.peek() {
             T::Variable => {
-                let t = self.bump();
-                let text = t.text();
+                // The name copied from the token in its slot, which is then
+                // consumed there (`advance`): a variable token owns nothing,
+                // and moving it out cost the drop glue's call.
+                let (name, span) = {
+                    let t = self.front();
+                    (t.text().get(1..).unwrap_or_default().to_vec(), t.span)
+                };
+                self.advance();
                 Ok(Expr::new(
-                    ExprKind::Var(VarName::Name(Ident::new(text[1..].to_vec(), t.span))),
-                    t.span,
+                    ExprKind::Var(VarName::Name(Ident::new(name, span))),
+                    span,
                 ))
             }
             T::Dollar => {
@@ -1012,7 +1018,8 @@ impl Parser<'_> {
                     cat = Cat::Var;
                 }
                 T::ObjectOperator | T::NullsafeObjectOperator if cat.is_aod() => {
-                    let nullsafe = self.bump().kind == T::NullsafeObjectOperator;
+                    let nullsafe = self.peek() == T::NullsafeObjectOperator;
+                    self.advance();
                     let name = self.parse_property_name()?;
                     if self.peek() == T::LParen {
                         let args = self.parse_argument_list()?;
@@ -1288,7 +1295,8 @@ impl Parser<'_> {
                     );
                 }
                 T::ObjectOperator | T::NullsafeObjectOperator => {
-                    let nullsafe = self.bump().kind == T::NullsafeObjectOperator;
+                    let nullsafe = self.peek() == T::NullsafeObjectOperator;
+                    self.advance();
                     let name = self.parse_property_name()?;
                     let span = self.span_from(e.span);
                     e = Expr::new(
@@ -1825,7 +1833,8 @@ impl Parser<'_> {
                         })
                     }
                     T::ObjectOperator | T::NullsafeObjectOperator => {
-                        let nullsafe = self.bump().kind == T::NullsafeObjectOperator;
+                        let nullsafe = self.peek() == T::NullsafeObjectOperator;
+                        self.advance();
                         let t = self.expect1(T::String)?;
                         let name = MemberName::Ident(self.ident_checked(&t)?);
                         let span = self.span_from(start);

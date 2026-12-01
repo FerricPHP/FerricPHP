@@ -842,7 +842,7 @@ impl Validator {
     /// an interface).
     fn params(&mut self, params: &[Param], ctor: Option<(bool, bool)>) -> VResult {
         // Few names: a scan beats hashing them into a new set.
-        let mut seen: Vec<&[u8]> = Vec::new();
+        let mut seen: Vec<&[u8]> = Vec::with_capacity(params.len());
         let mut variadic = false;
         for p in params {
             let line = p.span.line;
