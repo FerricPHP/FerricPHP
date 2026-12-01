@@ -495,6 +495,12 @@ pub(super) struct Plan {
     /// Whether the call passes fewer arguments than the callee declares
     /// (the others take their defaults, [`bind_literal_defaults`]).
     defaults: bool,
+    /// The first of those defaults [`bind_literal_defaults`] would bind,
+    /// worked out once ([`planned_defaults`]): each one's compiled
+    /// variable and literal. `dflt_more`: it would bind more than these.
+    dflt: [(u32, u32); PLAN_DEFAULTS],
+    ndflt: u8,
+    dflt_more: bool,
     /// Whether the method is static (no `$this`).
     is_static: bool,
     /// Whether an argument is read from a place or is `$this`
@@ -787,6 +793,9 @@ fn plan_store(code: &OpArray, at: usize, site: usize, callee: Option<PlanCallee>
         bound: 0,
         typed: false,
         defaults: false,
+        dflt: [(0, 0); PLAN_DEFAULTS],
+        ndflt: 0,
+        dflt_more: false,
         is_static: false,
         fetches: kinds[..n]
             .iter()
@@ -828,6 +837,9 @@ fn plan_store(code: &OpArray, at: usize, site: usize, callee: Option<PlanCallee>
     plan.defaults = n < c.uf.params.len();
     plan.is_static = c.is_static;
     plan.first_op = c.uf.plain_first_op(n);
+    if plan.defaults {
+        (plan.dflt, plan.ndflt, plan.dflt_more) = planned_defaults(&c.uf, n, plan.first_op);
+    }
     plan.class_addr = c.class_addr;
     plan.scope_addr = c.scope_addr;
     plan.method_scope = c.method_scope;
@@ -1338,9 +1350,7 @@ fn call_planned(
     frame.set_direct_argc(u32::from(plan.n));
     frame.set_ip(plan.first_op);
     if plan.defaults {
-        if let Some(uf) = frame.ufunc().cloned() {
-            bind_literal_defaults(frame, &uf, n);
-        }
+        bind_planned_defaults(frame, plan, n);
     }
     frame.set_direct(true);
     frame.set_plain(true);
@@ -6216,6 +6226,88 @@ pub(super) fn enter(
 /// (a tape exit and a `step_ext` dispatch per default otherwise). The
 /// frame's resume point moves past the ones bound; the first that does not
 /// qualify runs as before.
+/// How many defaults a plan keeps ([`Plan::dflt`]).
+const PLAN_DEFAULTS: usize = 4;
+
+/// The defaults [`bind_literal_defaults`] binds for a call of `uf` with
+/// `n` arguments whose callee starts at op `ip`, as far as its tests do
+/// not depend on the frame (all but the slot's being unset): the first
+/// [`PLAN_DEFAULTS`] of them, and whether there are more.
+fn planned_defaults(
+    uf: &UserFunction,
+    n: usize,
+    mut ip: usize,
+) -> ([(u32, u32); PLAN_DEFAULTS], u8, bool) {
+    let code = &uf.code;
+    let mut out = [(0, 0); PLAN_DEFAULTS];
+    let mut k = 0;
+    for (i, p) in uf.params.iter().enumerate().skip(n) {
+        let (
+            Some(&Op::RecvInit { n: rn, cv, .. }),
+            Some(&Op::RecvDefault {
+                n: dn,
+                cv: dcv,
+                val: Operand::Lit(lit),
+            }),
+        ) = (code.ops.get(ip), code.ops.get(ip + 1))
+        else {
+            break;
+        };
+        if rn as usize != i || dn != rn || dcv != cv || p.by_ref || p.variadic {
+            break;
+        }
+        let Some(value) = code.literals.get(lit as usize) else {
+            break;
+        };
+        if matches!(value, Value::Reference(_))
+            || p.ty.as_ref().is_some_and(|ty| {
+                !(ty.is_mixed() || crate::call::accepts_without_coercion(ty.mask, value))
+            })
+            || (cv as usize) >= code.cv_names.len()
+        {
+            break;
+        }
+        if k == PLAN_DEFAULTS {
+            #[allow(clippy::cast_possible_truncation)] // a small constant
+            return (out, PLAN_DEFAULTS as u8, true);
+        }
+        out[k] = (cv, lit);
+        k += 1;
+        ip += 2;
+    }
+    #[allow(clippy::cast_possible_truncation)] // at most `PLAN_DEFAULTS`
+    (out, k as u8, false)
+}
+
+/// [`bind_literal_defaults`] from the plan's list ([`planned_defaults`]):
+/// each default copied into its unset variable, `ip` past its two ops.
+/// A variable found set ends the binding there, as there.
+fn bind_planned_defaults(frame: &mut crate::vm::Frame, plan: &Plan, n: usize) {
+    let mut ip = frame.ip();
+    for &(cv, lit) in &plan.dflt[..usize::from(plan.ndflt)] {
+        let Some(value) = frame.code().literals.get(lit as usize).map(clone_value) else {
+            frame.set_ip(ip);
+            return;
+        };
+        let Some(slot) = frame.slots.cvs_mut().get_mut(cv as usize) else {
+            frame.set_ip(ip);
+            return;
+        };
+        if slot.get().is_some() {
+            frame.set_ip(ip);
+            return;
+        }
+        drop(slot.set(Some(value)));
+        ip += 2;
+    }
+    frame.set_ip(ip);
+    if plan.dflt_more {
+        if let Some(uf) = frame.ufunc().cloned() {
+            bind_literal_defaults(frame, &uf, n + usize::from(plan.ndflt));
+        }
+    }
+}
+
 fn bind_literal_defaults(frame: &mut crate::vm::Frame, uf: &UserFunction, n: usize) {
     let code = &uf.code;
     let mut ip = frame.ip();

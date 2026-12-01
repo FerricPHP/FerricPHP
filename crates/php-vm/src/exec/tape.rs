@@ -1645,21 +1645,26 @@ const fn mirrored(mask: u8) -> u8 {
 /// wrong result comes from without a rebuild (every op of a family that is
 /// off runs through `hot::step`, as it did before the family existed).
 fn switched_off(name: &str) -> bool {
+    families_off().iter().any(|off| off == name || off == "all")
+}
+
+/// The families `PHPRUST_TAPE_OFF` lists (read once).
+fn families_off() -> &'static [String] {
     static OFF: OnceLock<Vec<String>> = OnceLock::new();
     OFF.get_or_init(|| {
         std::env::var("PHPRUST_TAPE_OFF")
             .map(|list| list.split(',').map(|n| n.trim().to_owned()).collect())
             .unwrap_or_default()
     })
-    .iter()
-    .any(|off| off == name || off == "all")
 }
 
 /// The specialised instruction of the op at `i`, if it has one: a numeric
 /// one of this module, else one of a family's.
 fn lower_op(code: &OpArray, i: usize) -> Option<Inst> {
+    // No family switched off (the rule): no list lookup per family.
+    let any_off = !families_off().is_empty();
     let family = |name: &str, lower: fn(&OpArray, usize) -> Option<Inst>| {
-        if switched_off(name) {
+        if any_off && switched_off(name) {
             None
         } else {
             lower(code, i)

@@ -1186,3 +1186,51 @@ $f = $c->bindTo(null); echo $f(), $c(), "\n";
 "#);
     assert_eq!(out, "3 4 5 6\n789\n1011\n");
 }
+
+#[test]
+fn planned_calls_bind_literal_defaults() {
+    // A call site's plan binds the literal defaults of the parameters left
+    // out from a list worked out once; typed, constant, by-reference and
+    // variadic parameters, methods, and a default array the callee changes.
+    // Expected output from php8.5.
+    let out = run(r#"<?php
+const K = 7;
+function d1($a, $b = null, $c = [], $d = 'x', $e = 1.5, $f = true, $g = 3) { return [$a, $b, $c, $d, $e, $f, $g]; }
+function d2($a, int $b = 5, ?string $c = null, float $d = 1) { return [$a, $b, $c, $d]; }
+function d3($a, $b = K, $c = 2) { return [$a, $b, $c]; }
+function d4($a, &$b = 1, $c = 2) { $b++; return [$a, $b, $c]; }
+function d5($a, $b = [1, 2], ...$rest) { return [$a, $b, $rest]; }
+function d6($a = 1, $b = 2) { $a .= 'x'; $b++; return [$a, $b]; }
+class M { function m($x, $y = 'yy', $z = [3]) { return [$x, $y, $z]; } static function s($x = 0, $y = 9) { return [$x, $y]; } }
+for ($i = 0; $i < 3; $i++) {
+    echo json_encode(d1($i)), json_encode(d1($i, 1)), json_encode(d1($i, 1, 2, 3, 4, 5)), "\n";
+    echo json_encode(d2($i)), json_encode(d2($i, 2, 'c')), "\n";
+    echo json_encode(d3($i)), json_encode(d4($i)), json_encode(d5($i)), json_encode(d5($i, 1, 2, 3)), "\n";
+    echo json_encode(d6()), json_encode(d6('q')), "\n";
+    $o = new M; echo json_encode($o->m($i)), json_encode(M::s()), json_encode(M::s($i)), "\n";
+    $c = d1($i)[2]; $c[] = $i; echo json_encode($c), json_encode(d1($i)[2]), "\n";
+}
+"#);
+    assert_eq!(
+        out,
+        r#"[0,null,[],"x",1.5,true,3][0,1,[],"x",1.5,true,3][0,1,2,3,4,5,3]
+[0,5,null,1][0,2,"c",1]
+[0,7,2][0,2,2][0,[1,2],[]][0,1,[2,3]]
+["1x",3]["qx",3]
+[0,"yy",[3]][0,9][0,9]
+[0][]
+[1,null,[],"x",1.5,true,3][1,1,[],"x",1.5,true,3][1,1,2,3,4,5,3]
+[1,5,null,1][1,2,"c",1]
+[1,7,2][1,2,2][1,[1,2],[]][1,1,[2,3]]
+["1x",3]["qx",3]
+[1,"yy",[3]][0,9][1,9]
+[1][]
+[2,null,[],"x",1.5,true,3][2,1,[],"x",1.5,true,3][2,1,2,3,4,5,3]
+[2,5,null,1][2,2,"c",1]
+[2,7,2][2,2,2][2,[1,2],[]][2,1,[2,3]]
+["1x",3]["qx",3]
+[2,"yy",[3]][0,9][2,9]
+[2][]
+"#
+    );
+}
