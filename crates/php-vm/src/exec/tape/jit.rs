@@ -473,7 +473,24 @@ pub fn enabled() -> bool {
 /// function with no loop, recursive ones included, pays nothing for the
 /// JIT being on).
 pub(crate) fn has_loop_close(tape: &[Inst]) -> bool {
-    tape.iter().any(is_loop_close)
+    tape.iter()
+        .enumerate()
+        .any(|(i, inst)| is_loop_close(inst) && !iterates(tape, i))
+}
+
+/// Whether the region a loop closing at row `close` would trace holds a
+/// `foreach` step (`FeFetch*`), which no trace can take (the planner has
+/// no row for it: such a region is always refused). A tape whose loops
+/// are all of this kind gets no tables, and its frames run without the
+/// back-edge hook (on MediaWiki's tests, where no loop is ever compiled,
+/// counting them cost ~0.25%).
+fn iterates(tape: &[Inst], close: usize) -> bool {
+    let head = jump_target(tape, close);
+    tape.get(head..=close).is_some_and(|region| {
+        region
+            .iter()
+            .any(|r| matches!(r.op, TOp::FeFetchA | TOp::FeFetchV | TOp::FeFetchKV))
+    })
 }
 
 /// Whether `inst` is a row a region could close with: of a jump class the
