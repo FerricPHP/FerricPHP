@@ -1347,7 +1347,15 @@ impl Vm {
                 }
             }
         }
-        let src = match std::fs::read(&path) {
+        // Read straight into the shared buffer the compiler keeps, unless
+        // the source filter (which takes a `Vec`) may rewrite it.
+        let filtered = self.source_filter_may_rewrite(&real_z);
+        let read = if filtered {
+            std::fs::read(&path).map(Ok)
+        } else {
+            read_shared(&path).map(Err)
+        };
+        let src = match read {
             Ok(s) => s,
             Err(e) => {
                 // strerror() text, without Rust's " (os error N)" suffix.
@@ -1364,8 +1372,11 @@ impl Vm {
         if self.included_set.insert(real_z.clone()) {
             self.included.push(real_z.clone());
         }
-        let src = self.filter_source(&real_z, src)?;
-        let unit = match self.compile_read_file(Rc::from(src), &real_z)? {
+        let src = match src {
+            Ok(v) => Rc::from(self.filter_source(&real_z, v)?),
+            Err(shared) => shared,
+        };
+        let unit = match self.compile_read_file(src, &real_z)? {
             CompileOutcome::Ok(u) => u,
             CompileOutcome::ParseError(e) => return Err(Throw::Exception(e)),
             CompileOutcome::Fatal => return Err(Throw::Fatal),
@@ -1577,6 +1588,70 @@ fn is_normalized_absolute(name: &[u8]) -> bool {
 /// file included again (`include_once` of an autoloaded class, a file in a
 /// directory already seen) costs a cache lookup instead of a `readlink`
 /// for every path component.
+/// `std::fs::read` of `path` into the shared buffer the compiler keeps,
+/// without the copy `Rc::from(Vec)` makes: a buffer of the file's size is
+/// filled in place. A file that turned out shorter or longer than its size
+/// said is read whole the general way.
+fn read_shared(path: &std::path::Path) -> std::io::Result<Rc<[u8]>> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let len = file
+        .metadata()
+        .ok()
+        .and_then(|m| usize::try_from(m.len()).ok())
+        .unwrap_or(0);
+    let mut head = Vec::new();
+    if len > 0 {
+        use std::os::fd::AsRawFd;
+        // Not zeroed first: zeroing a file-sized buffer cost as much as
+        // the copy this saves. `read(2)` writes the bytes in place.
+        let mut buf = Rc::<[u8]>::new_uninit_slice(len);
+        let Some(dst) = Rc::get_mut(&mut buf) else {
+            unreachable!("a new Rc is unshared")
+        };
+        let mut got = 0;
+        while got < len {
+            let rest = &mut dst[got..];
+            // SAFETY: `rest` is a live, exclusively borrowed buffer of
+            // `rest.len()` bytes; `read(2)` writes at most that many and
+            // never reads them, so uninitialised bytes are fine.
+            let k = unsafe { libc::read(file.as_raw_fd(), rest.as_mut_ptr().cast(), rest.len()) };
+            match k {
+                0 => break,
+                k if k > 0 => got += k.unsigned_abs(),
+                _ => {
+                    let e = std::io::Error::last_os_error();
+                    if e.kind() != std::io::ErrorKind::Interrupted {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        // SAFETY: the first `got` bytes were written by `read(2)`.
+        let filled = unsafe { &*(std::ptr::from_ref(&dst[..got]) as *const [u8]) };
+        if got < len {
+            return Ok(Rc::from(filled));
+        }
+        // SAFETY: all `len` bytes are written (`got == len`).
+        let buf = unsafe { buf.assume_init() };
+        let mut more = [0u8; 1];
+        if loop {
+            match file.read(&mut more) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                r => break r?,
+            }
+        } == 0
+        {
+            return Ok(buf);
+        }
+        head.reserve(len + 1 + 4096);
+        head.extend_from_slice(&buf);
+        head.push(more[0]);
+    }
+    file.read_to_end(&mut head)?;
+    Ok(Rc::from(head))
+}
+
 fn opened_path(path: &std::path::Path) -> std::path::PathBuf {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     if let Some(hook) = REALPATH_HOOK.with(std::cell::Cell::get) {
