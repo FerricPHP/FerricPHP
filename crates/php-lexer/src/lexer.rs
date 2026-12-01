@@ -197,11 +197,6 @@ fn keyword(label: &[u8]) -> Option<TokenKind> {
     }
 }
 
-/// The end (just past the `/`) of the first `*/` whose `*` is at or after
-/// `from`, or `None` if the comment is unterminated.
-///
-/// Doc comments put a `*` on every line, so this looks for the rarer `/`,
-/// eight bytes at a time, and then checks the byte before it.
 /// The byte at `i`, or 0 past the end (`Lexer::at` on a slice the caller
 /// already holds: the scanner's input is an enum, and indexing through its
 /// `Deref` tested the variant on every byte read).
@@ -211,6 +206,11 @@ fn at(src: &[u8], i: usize) -> u8 {
     src.get(i).copied().unwrap_or(0)
 }
 
+/// The end (just past the `/`) of the first `*/` whose `*` is at or after
+/// `from`, or `None` if the comment is unterminated.
+///
+/// Doc comments put a `*` on every line, so this looks for the rarer `/`,
+/// eight bytes at a time, and then checks the byte before it.
 fn find_comment_close(src: &[u8], from: usize) -> Option<usize> {
     const LO: u64 = 0x0101_0101_0101_0101;
     const HI: u64 = 0x8080_8080_8080_8080;
