@@ -2417,10 +2417,10 @@ impl Vm {
             // `FrameStack::push_in_place`; nothing to ready in a frame the
             // direct return of a call of this same function released
             // (`calls::ready_frame`'s test).
-            if same_func && frame.released_direct {
+            if same_func && frame.released_direct() {
                 debug_assert!(frame.is_released_for(uf));
-                frame.released_direct = false;
-            } else if frame.released_direct && frame.ready_released_for(uf) {
+                frame.set_released_direct(false);
+            } else if frame.released_direct() && frame.ready_released_for(uf) {
                 // Released by another function's direct return: the
                 // handles are this function's now (`same_func` below).
             } else if frame.slots.cvs().len() == code.cv_names.len()
@@ -2625,13 +2625,13 @@ impl Vm {
             if frame.kind() != FrameKind::Function
                 || frame.symtab_attached()
                 || frame.generator().is_some()
-                || Rc::ptr_eq(&frame.vars_store, &self.globals)
+                || Rc::ptr_eq(frame.vars_store(), &self.globals)
             {
                 return None;
             }
             // The user function, through the frame's uncounted address of
             // it (`Frame::ufn`): its slots change below while it is read.
-            let ufp = frame.ufn?;
+            let ufp = frame.ufn_ptr()?;
             // SAFETY: `ufn` is the function `func` holds (`set_func` and
             // `take_func` keep it in step), and nothing below changes
             // `func` before the last use of `uf` (only the slots and the
@@ -3012,7 +3012,7 @@ impl Vm {
             if frame.kind() != FrameKind::Function
                 || frame.symtab_attached()
                 || frame.generator().is_some()
-                || Rc::ptr_eq(&frame.vars_store, &self.globals)
+                || Rc::ptr_eq(frame.vars_store(), &self.globals)
             {
                 return None;
             }

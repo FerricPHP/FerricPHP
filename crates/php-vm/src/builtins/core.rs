@@ -63,7 +63,7 @@ pub(crate) fn plain_frame_args(f: &crate::vm::Frame) -> Option<ZArray> {
     if uf.params.iter().any(|p| p.variadic) {
         return None;
     }
-    if !f.vars_store.try_borrow().ok()?.slots.is_empty() {
+    if !f.vars_store().try_borrow().ok()?.slots.is_empty() {
         return None;
     }
     let nparams = uf.params.len();

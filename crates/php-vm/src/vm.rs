@@ -1825,13 +1825,13 @@ pub struct Frame {
     /// Variables / attached symbol table. Reached through [`Frame::vars`],
     /// which marks the store as looked at (`vars_used`); only the frame's
     /// own readying and release read the field itself.
-    pub(crate) vars_store: Rc<RefCell<VarStore>>,
+    vars_store: Rc<RefCell<VarStore>>,
     /// Whether anything has reached the variable store since the frame
     /// was readied ([`Frame::vars`], [`Frame::set_vars`]). Unset, the
     /// store is as the readying left it: this frame's alone, without
     /// values, own names or a name index, so a return has nothing to test
     /// or release there (three loads and a loop a call otherwise).
-    pub(crate) vars_used: std::cell::Cell<bool>,
+    vars_used: std::cell::Cell<bool>,
     /// Arguments as passed (positional; `None` = skipped, or already moved
     /// into its compiled variable when the frame was pushed).
     args: Vec<Option<Value>>,
@@ -1849,7 +1849,7 @@ pub struct Frame {
     /// `perf/REDESIGN-FRAMES.md`): `func`'s own handle keeps it alive, so
     /// the frame holds one counted handle, not two. Read by
     /// [`Frame::ufn_addr`] and [`ufn_of`].
-    pub(crate) ufn: Option<NonNull<UserFunction>>,
+    ufn: Option<NonNull<UserFunction>>,
     /// The code. In a user frame readied for a changed callee it is the
     /// function's own handle, uncounted (`code_borrowed`, stage 3.2,
     /// `perf/REDESIGN-FRAMES.md`): `func` keeps it alive. Written through
@@ -1883,9 +1883,9 @@ pub struct Frame {
     /// they were fields: an `@` in a loop's callee allocates once, and
     /// `memory_get_usage()` does not move), and `cold_used` says whether
     /// it holds anything. Not in use, it is empty.
-    pub(crate) cold: Option<Box<FrameCold>>,
+    cold: Option<Box<FrameCold>>,
     /// Whether `cold` is in use: the one test of the rare state.
-    pub(crate) cold_used: bool,
+    cold_used: bool,
     /// Builtin being executed (for backtraces).
     builtin_name: Option<ZStr>,
     /// Original method name for `__call` frames.
@@ -1915,7 +1915,7 @@ pub struct Frame {
     /// call of that same function readies it with nothing left to do
     /// (`exec::tape::calls::ready_frame`). Cleared by every other release
     /// and by every readying.
-    pub(crate) released_direct: bool,
+    released_direct: bool,
     /// A plain call's frame: entered through a call plan
     /// (`exec::tape::calls::call_plain`) or by the prepared call of a
     /// plain declaration (`calls::enter`), with nothing but its slots, a
@@ -2440,6 +2440,37 @@ pub(crate) const FRAME_CALLED_OFFSET: usize = std::mem::offset_of!(Frame, called
 // these, so that a later stage can move them into a block header on the
 // VM stack.
 impl Frame {
+    /// The frame's variable store (see `perf/REDESIGN-FRAMES.md`, header
+    /// view).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field access
+    pub(crate) fn vars_store(&self) -> &Rc<RefCell<VarStore>> {
+        &self.vars_store
+    }
+
+    /// The user function of a user frame, as the raw handle
+    /// (`perf/REDESIGN-FRAMES.md`, stage 3.1).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field access
+    pub(crate) fn ufn_ptr(&self) -> Option<NonNull<UserFunction>> {
+        self.ufn
+    }
+
+    /// `released_direct` (a frame flag; see `perf/REDESIGN-FRAMES.md`,
+    /// header view).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field access
+    pub(crate) fn released_direct(&self) -> bool {
+        self.released_direct
+    }
+
+    /// Sets `released_direct`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field access
+    pub(crate) fn set_released_direct(&mut self, v: bool) {
+        self.released_direct = v;
+    }
+
     /// The slots and the argument buffer at once (arguments are moved
     /// from the buffer into the compiled variables).
     #[inline(always)]

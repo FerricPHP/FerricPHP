@@ -353,7 +353,7 @@ fn frame(v: &mut GcVisitor<'_>, f: &Frame) {
         }
     }
     if f.symtab_attached() {
-        var_store(v, &f.vars_store);
+        var_store(v, f.vars_store());
     }
     v.values(f.slots.tmps());
     for it in f.iters().iter().flatten() {
