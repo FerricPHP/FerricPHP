@@ -1598,7 +1598,23 @@ fn in_array_identical(needle: &Value, haystack: &ZArray) -> Option<bool> {
     };
     match needle {
         Value::Str(n) => return in_array_str(n, haystack),
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => {}
+        // An int needle (the common case): its own loop, without the
+        // dispatch on the needle's type per element.
+        Value::Int(n) => {
+            for v in haystack.values() {
+                match v {
+                    Value::Int(x) if x == n => return Some(true),
+                    Value::Reference(r) => {
+                        if matches!(&*r.try_borrow()?, Value::Int(x) if x == n) {
+                            return Some(true);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return Some(false);
+        }
+        Value::Null | Value::Bool(_) | Value::Float(_) => {}
         _ => return None,
     }
     for v in haystack.values() {
