@@ -2268,8 +2268,20 @@ impl Compiler<'_> {
     pub(crate) fn emit_init_fcall(&mut self, n: &ast::Name) {
         let (name, fb) = self.resolve_function_name(n);
         let display = self.lit_str(&name);
-        let lname = self.lit_str(&name.to_ascii_lowercase());
-        let fbl = fb.map(|f| self.lit_str(&f.to_ascii_lowercase()));
+        // (A name written in lower case, as most are, is its own lower-case
+        // literal: no copy to make and look up again.)
+        let lname = if name.iter().any(u8::is_ascii_uppercase) {
+            self.lit_str(&name.to_ascii_lowercase())
+        } else {
+            display
+        };
+        let fbl = fb.map(|f| {
+            if f.iter().any(u8::is_ascii_uppercase) {
+                self.lit_str(&f.to_ascii_lowercase())
+            } else {
+                self.lit_str(&f)
+            }
+        });
         self.emit(Op::InitFCall {
             name: lname,
             fallback: fbl,
@@ -3179,7 +3191,7 @@ impl Compiler<'_> {
         need: bool,
     ) -> CResult<Option<Operand>> {
         let (resolved, fb) = self.resolve_function_name(n);
-        let lc = fb.as_ref().unwrap_or(&resolved).to_ascii_lowercase();
+        let lc = fb.unwrap_or(&resolved).to_ascii_lowercase();
         let is_global = fb.is_some() || !resolved.contains(&b'\\');
         if !is_global {
             return Ok(None);

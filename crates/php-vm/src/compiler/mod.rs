@@ -1475,20 +1475,29 @@ impl Compiler<'_> {
         }
     }
 
-    /// Resolves a function name: returns (name, fallback global name).
-    pub(crate) fn resolve_function_name(&self, name: &Name) -> (Vec<u8>, Option<Vec<u8>>) {
+    /// Resolves a function name: returns (name, fallback global name),
+    /// borrowed from `name` where it is the name as written (several checks
+    /// of one call site resolve its name: each allocated both before).
+    pub(crate) fn resolve_function_name<'n>(
+        &self,
+        name: &'n Name,
+    ) -> (std::borrow::Cow<'n, [u8]>, Option<&'n [u8]>) {
+        use std::borrow::Cow;
         match name.kind {
-            NameKind::FullyQualified => (name.name.clone(), None),
-            NameKind::Relative => (self.ns_prefixed(&name.name), None),
-            NameKind::Qualified => (self.resolve_class_name(name), None),
+            NameKind::FullyQualified => (Cow::Borrowed(&name.name), None),
+            NameKind::Relative => (Cow::Owned(self.ns_prefixed(&name.name)), None),
+            NameKind::Qualified => (Cow::Owned(self.resolve_class_name(name)), None),
             NameKind::Unqualified => {
                 if let Some(imp) = with_lower(&name.name, |k| self.fn_uses.get(k)) {
-                    return (imp.clone(), None);
+                    return (Cow::Owned(imp.clone()), None);
                 }
                 if self.namespace.is_empty() {
-                    (name.name.clone(), None)
+                    (Cow::Borrowed(&name.name), None)
                 } else {
-                    (self.ns_prefixed(&name.name), Some(name.name.clone()))
+                    (
+                        Cow::Owned(self.ns_prefixed(&name.name)),
+                        Some(name.name.as_slice()),
+                    )
                 }
             }
         }
