@@ -346,6 +346,24 @@ fn filter_input_array(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn filter_has_var(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (ty, name) = (a.int(0), a.str(1));
+    // GET, POST and COOKIE are the request's own: no auto-global to
+    // create or look for, and the stored arrays are read where they are.
+    if matches!(
+        ty,
+        php_filter::constants::INPUT_GET
+            | php_filter::constants::INPUT_POST
+            | php_filter::constants::INPUT_COOKIE
+    ) {
+        let found = INPUTS.with(|i| {
+            i.borrow()
+                .as_ref()
+                .map(|inputs| php_filter::filter_has_var(inputs, ty, name.as_bytes()))
+        });
+        return match found {
+            Some(r) => r.map(Value::Bool).map_err(|e| rt_throw(vm, e)),
+            None => Ok(Value::Bool(false)),
+        };
+    }
     let inputs = inputs(vm, ty);
     run(vm, |_| {
         php_filter::filter_has_var(&inputs, ty, name.as_bytes()).map(Value::Bool)

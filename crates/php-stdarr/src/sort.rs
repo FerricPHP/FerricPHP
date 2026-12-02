@@ -37,6 +37,10 @@ pub fn sort_table<C: ArrayContext + ?Sized>(
     if !by_key && kind == SortKind::Regular && renumber && ht.sort_ints(reverse) {
         return Ok(());
     }
+    // `asort()` / `arsort()` of ints: the buckets are ordered by number.
+    if !by_key && kind == SortKind::Regular && !renumber && ht.sort_ints_assoc(reverse) {
+        return Ok(());
+    }
     // The common comparisons get a copy of the sort with the comparison
     // fixed at compile time, so the closure carries no per-pair dispatch.
     match (by_key, reverse, kind) {

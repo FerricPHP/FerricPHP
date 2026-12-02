@@ -1539,3 +1539,48 @@ fn range_fill_and_key_set_ops_build_lists_directly() {
     .unwrap();
     assert_eq!(keys(&out), ["5"]);
 }
+
+#[test]
+fn merge_of_lists_copies_values_in_order() {
+    let mut ctx = Ctx::new();
+    let r = PhpRef::new(Value::Int(7));
+    let a = Value::Array(list([Value::Int(1), Value::Reference(r)]));
+    let b = ints(&[3, 4]);
+    let out = merge::array_merge(&mut ctx, &[a, b, ints(&[])]).unwrap();
+    assert!(out.is_packed());
+    assert_eq!(int_vals(&out), [1, 7, 3, 4]);
+    assert_eq!(out.next_free_element(), 4);
+}
+
+#[test]
+fn diff_assoc_plain_matches_general_path() {
+    let first = Value::Array(ZArray::from_pairs([
+        (ArrayKey::Int(0), Value::Int(1)),
+        (ArrayKey::Int(1), Value::Int(2)),
+        (ArrayKey::Str(ZStr::from("k")), Value::Int(3)),
+    ]));
+    let second = Value::Array(ZArray::from_pairs([
+        (ArrayKey::Int(1), Value::Int(2)),
+        (ArrayKey::Str(ZStr::from("k")), Value::Int(4)),
+    ]));
+    let out = setops::array_diff_assoc_plain(&[&first, &second]).unwrap();
+    assert_eq!(keys(&out), ["0", "'k'"]);
+    // A pair that is not two ints or two strings is left to the general call.
+    let mixed = Value::Array(ZArray::from_pairs([(ArrayKey::Int(0), Value::Bool(true))]));
+    assert!(setops::array_diff_assoc_plain(&[&first, &mixed]).is_none());
+}
+
+#[test]
+fn asort_ints_is_stable_and_keeps_keys() {
+    let mut t = HashTable::new();
+    for v in [3, 1, 3, 2] {
+        let _ = t.push(Value::Int(v));
+    }
+    let mut up = t.clone();
+    assert!(up.sort_ints_assoc(false));
+    assert_eq!(keys(&up), ["1", "3", "0", "2"]);
+    assert_eq!(int_vals(&up), [1, 2, 3, 3]);
+    assert_eq!(up.get(&ArrayKey::Int(3)).cloned(), Some(Value::Int(2)));
+    assert!(t.sort_ints_assoc(true));
+    assert_eq!(keys(&t), ["0", "2", "3", "1"]);
+}

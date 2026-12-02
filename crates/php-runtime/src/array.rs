@@ -1960,6 +1960,99 @@ impl HashTable {
                 -1
             }
         });
+        self.permute_buckets(idx);
+        true
+    }
+
+    /// The list of the values of `lists` in order, `n` of them in all, each
+    /// a list without holes or empty (`array_merge()` of lists: the result filled as
+    /// `ZEND_HASH_FILL_PACKED` does). A reference nobody else holds is
+    /// copied as its value.
+    #[must_use]
+    pub fn concat_lists<'a>(n: usize, lists: impl Iterator<Item = &'a HashTable>) -> HashTable {
+        let mut t = HashTable::new();
+        if n == 0 {
+            return t;
+        }
+        t.packed_resize(size_for(n));
+        let mut at = 0usize;
+        for src in lists {
+            if src.is_empty() {
+                continue;
+            }
+            assert!(src.is_packed() && src.used == src.count);
+            let len = src.used as usize;
+            assert!(at + len <= n);
+            // SAFETY: the block holds at least `n` slots, `len` more than
+            // `at` are in it, and `src` holds `len` live values; the copied
+            // bits take a count each (a lone reference is replaced, without
+            // a drop, by a copy of its value).
+            unsafe {
+                let dst = t.data.as_ptr().add(at * 16);
+                ptr::copy_nonoverlapping(src.data.as_ptr(), dst, len * 16);
+                for i in 0..len {
+                    let p = dst.add(i * 16);
+                    if let Some(Value::Reference(r)) = &*p.cast::<Option<Value>>() {
+                        if r.refcount() == 1 {
+                            let inner = (*r.as_ptr()).clone();
+                            p.cast::<Option<Value>>().write(Some(inner));
+                            continue;
+                        }
+                    }
+                    addref_raw(p);
+                }
+            }
+            at += len;
+        }
+        t.used = at as u32;
+        t.count = at as u32;
+        t.next_free = at as i64;
+        t
+    }
+
+    /// `asort()` / `arsort()` of a table of up to 64 integers without
+    /// holes: the buckets are ordered by value (equal values keep their
+    /// order) with each key staying with its value. `false`, nothing
+    /// changed, for any other table.
+    pub fn sort_ints_assoc(&mut self, reverse: bool) -> bool {
+        let n = self.used as usize;
+        if !(2..=64).contains(&n) || self.used != self.count {
+            return false;
+        }
+        let mut pairs = [(0i64, 0u32); 64];
+        let pairs = &mut pairs[..n];
+        for (i, pair) in pairs.iter_mut().enumerate() {
+            // SAFETY: below `used` of a table without holes.
+            match unsafe { &*self.value_at(i as u32) } {
+                Some(Value::Int(v)) => *pair = (*v, i as u32),
+                _ => return false,
+            }
+        }
+        // A total order (the position breaks ties), so the unstable sort
+        // gives the stable result.
+        if reverse {
+            pairs.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        } else {
+            pairs.sort_unstable();
+        }
+        let mut buf = [0u32; 64];
+        let idx = &mut buf[..n];
+        for (slot, p) in idx.iter_mut().zip(pairs.iter()) {
+            *slot = p.1;
+        }
+        // A list becomes a hash first, as in `zend_hash_sort_ex`
+        // (`zend_hash_packed_to_hash`).
+        if self.is_packed() {
+            self.packed_to_hash();
+        }
+        self.permute_buckets(idx);
+        self.pos = 0;
+        true
+    }
+
+    /// Moves the bucket at position `idx[i]` to position `i`, for every
+    /// `i`, of a table without holes, and links the chains again.
+    fn permute_buckets(&mut self, idx: &mut [u32]) {
         // Rotate each cycle of buckets through a temporary: key, hash
         // bits, chain link and value all move together.
         let mut pos = 0usize;
@@ -2002,7 +2095,6 @@ impl HashTable {
             }
             self.rechain();
         }
-        true
     }
 
     /// `zend_proptable_to_symtable`: integer-like string keys become
@@ -2878,44 +2970,51 @@ impl HashTable {
         // The table is a list: every slot below `used` holds a value, so
         // `count` equals `used` and follows it.
         debug_assert_eq!(self.count, used);
-        let removed = want_removed.then(|| HashTable::with_capacity(length as usize));
-        // Take the removed elements out (dropping them when they are not
-        // wanted), so the slide below moves into freed slots.
-        let removed = match removed {
-            Some(mut r) => {
-                // SAFETY: the range is below `used`.
+        // The removed elements move out as one block (the list a
+        // `ZEND_HASH_FILL` makes), or are dropped when not wanted; their
+        // slots are overwritten by the slide below or cleared after it.
+        let removed = if want_removed {
+            let mut r = HashTable::new();
+            if length > 0 {
+                r.packed_resize(size_for(length as usize));
+                // SAFETY: the range is below `used`; the block is large
+                // enough; the values are moved, and the slots they leave
+                // are overwritten before anything reads or drops them.
                 unsafe {
-                    for i in offset..offset + length {
-                        let v = (*self.slots().add(i as usize)).take();
-                        let _ = r.push(v.unwrap_or(Value::Null));
-                    }
+                    ptr::copy_nonoverlapping(
+                        self.slots().add(offset as usize),
+                        r.slots(),
+                        length as usize,
+                    );
                 }
-                Some(r)
+                r.used = length;
+                r.count = length;
+                r.next_free = i64::from(length);
             }
-            None => {
-                // SAFETY: the range is below `used`.
-                unsafe {
-                    for i in offset..offset + length {
-                        (*self.slots().add(i as usize)).take();
-                    }
+            Some(r)
+        } else {
+            // SAFETY: the range is below `used`.
+            unsafe {
+                for i in offset..offset + length {
+                    (*self.slots().add(i as usize)).take();
                 }
-                None
             }
+            None
         };
-        // The tail, without needing `removed`: slide down and clear the
-        // slots it leaves at the end.
-        // SAFETY: below `used`; a value moves down into a freed slot
-        // (`i - length` was freed by an earlier step or by the removal).
+        // SAFETY: below `used`; the tail moves down over the removed
+        // range, and the slots it leaves at the end are written empty
+        // without a drop (their values moved).
         unsafe {
-            for i in offset + length..used {
-                let v = (*self.slots().add(i as usize)).take();
-                self.slots()
-                    .add(usize::try_from(i - length).unwrap())
-                    .write(v);
-            }
+            let base = self.slots();
+            let tail = (used - offset - length) as usize;
+            ptr::copy(
+                base.add((offset + length) as usize),
+                base.add(offset as usize),
+                tail,
+            );
             let new_used = used - length;
             for i in new_used..used {
-                (*self.slots().add(i as usize)).take();
+                base.add(i as usize).write(None);
             }
             self.used = new_used;
             self.count = new_used;

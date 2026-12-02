@@ -782,6 +782,46 @@ pub fn array_diff_key<C: RuntimeContext + ?Sized>(ctx: &mut C, args: &[Value]) -
     key_based(ctx, "array_diff_key", args, DataCmp::None, false)
 }
 
+/// `array_diff_assoc()` of arrays, answered when no pair of values it
+/// compares is anything but two integers or two strings (`None` for any
+/// other pair, or an argument that is not an array: the general call
+/// converts, reports or throws then). Nothing is cloned or collected but
+/// the result.
+#[must_use]
+pub fn array_diff_assoc_plain(args: &[&Value]) -> Option<ZArray> {
+    let (Value::Array(first), others) = args.split_first()? else {
+        return None;
+    };
+    if !others.iter().all(|o| matches!(o, Value::Array(_))) {
+        return None;
+    }
+    let mut out = HashTable::with_capacity(first.len());
+    for (k, raw) in first.iter() {
+        let mut keep = true;
+        for other in others {
+            let Value::Array(other) = other else {
+                return None;
+            };
+            let Some(d) = other.get(k) else {
+                continue;
+            };
+            let same = match (raw, d) {
+                (Value::Str(a), Value::Str(b)) => a == b,
+                (Value::Int(a), Value::Int(b)) => a == b,
+                _ => return None,
+            };
+            if same {
+                keep = false;
+                break;
+            }
+        }
+        if keep {
+            add_new(&mut out, k, copy_elem(raw));
+        }
+    }
+    Some(ZArray::from_table(out))
+}
+
 /// `array_diff_assoc(array $array, array ...$arrays): array`.
 pub fn array_diff_assoc<C: RuntimeContext + ?Sized>(
     ctx: &mut C,

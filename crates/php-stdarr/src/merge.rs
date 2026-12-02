@@ -173,6 +173,12 @@ fn merge_wrapper<C: RuntimeContext + ?Sized>(
     // Lists only: every key is renumbered, so the result is their values
     // in order, the list filled to size (`ZEND_HASH_FILL_PACKED`).
     if tables().all(|t| t.is_packed()) {
+        if tables().all(|t| t.is_without_holes()) {
+            return Ok(ZArray::from_table(HashTable::concat_lists(
+                size,
+                tables().map(ZArray::table),
+            )));
+        }
         return Ok(ZArray::from_list_sized(
             size,
             tables().flat_map(|t| t.values()).map(copy_elem),

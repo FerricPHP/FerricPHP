@@ -270,6 +270,39 @@ fn range(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 fn array_merge(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    // Lists (or empty arrays) only: the values are copied straight from
+    // the arguments, whose handles are not cloned for the library.
+    let mut total = 0usize;
+    let mut lists = true;
+    for a in args {
+        let Value::Array(t) = a else {
+            return None;
+        };
+        if !t.is_empty() && !(t.is_packed() && t.is_without_holes()) {
+            lists = false;
+            break;
+        }
+        total += t.len();
+    }
+    if lists && (total as u64) < u64::from(sa::HT_MAX_SIZE) {
+        match args {
+            [] => return Some(Value::Array(ZArray::new())),
+            [Value::Array(a), Value::Array(b)] if a.is_empty() => {
+                return Some(Value::Array(b.clone()));
+            }
+            [Value::Array(a), Value::Array(b)] if b.is_empty() => {
+                return Some(Value::Array(a.clone()));
+            }
+            _ => {}
+        }
+        let tables = args.iter().filter_map(|a| match a {
+            Value::Array(t) => Some(t.table()),
+            _ => None,
+        });
+        return Some(Value::Array(ZArray::from_table(HashTable::concat_lists(
+            total, tables,
+        ))));
+    }
     let owned = owned_arrays(args)?;
     let mut ctx = CollectingContext::new();
     sa::merge::array_merge(&mut ctx, &owned[..args.len()])
@@ -361,7 +394,11 @@ macro_rules! by_value {
 by_key!(array_diff_key, sa::setops::array_diff_key);
 by_key!(array_intersect_key, sa::setops::array_intersect_key);
 by_value!(array_diff, sa::setops::array_diff);
-by_value!(array_diff_assoc, sa::setops::array_diff_assoc);
+
+fn array_diff_assoc(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    sa::setops::array_diff_assoc_plain(args).map(Value::Array)
+}
+
 by_value!(array_intersect_assoc, sa::setops::array_intersect_assoc);
 
 // ---------------------------------------------------------------------
