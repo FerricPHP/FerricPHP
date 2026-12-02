@@ -3749,23 +3749,139 @@ impl Vm {
             // The handler's copies (php-src's handler reads them in the
             // frame).
             crate::func::push_sent_args(&mut args, &frame.args);
-            if !frame.named().is_empty() {
-                frame.cold_mut().named.clear();
-            }
-            set_opt(frame.this_mut(), None);
-            set_opt(&mut frame.closure, None);
-            set_opt(frame.scope_mut(), None);
-            set_opt(frame.called_mut(), None);
-            set_opt(frame.magic_name_mut(), None);
-            drop(frame.set_func(Some(Func::Builtin(Rc::clone(b)))));
-            set_opt(frame.builtin_name_mut(), Some(b.name.clone()));
-            frame.observer_hidden = false;
+            ready_plain_builtin_frame(frame, b);
             spare
         };
         call.inline_count = 0;
         if let Some(buf) = spare.filter(|v| v.capacity() > 0) {
             self.put_arg_vec(buf);
         }
+        Some(self.run_pooled_builtin(b, args, live, dst))
+    }
+
+    /// [`Vm::call_prepared`] of a builtin function (`array_map('strtoupper',
+    /// $a)`, `usort($a, 'strcmp')`, `array_filter($a, 'is_int')`): the call
+    /// [`Vm::call_builtin_pooled`] makes for a pending call, made from the
+    /// argument slice (moved out, left `null`) without the pending call
+    /// that clones the template, is moved by value through `call_pending`,
+    /// `call_pending_ex`, `call_builtin`, `call_builtin_framed` and
+    /// `call_builtin_impl` (216 bytes a move) and takes its arguments
+    /// through a pooled vector, and with the
+    /// handler-less evaluation of the one-argument predicates
+    /// ([`Vm::fast_builtin_call`]). The interrupt check and the
+    /// exception's interruption are `call_pending_ex`'s.
+    ///
+    /// `None`, having changed nothing, for a template or arguments that
+    /// need the general call: a method, closure, named, spread or
+    /// partially applied callee, a deprecated or `#[\NoDiscard]` function,
+    /// a reference argument (dereferenced, or a by-reference parameter's
+    /// warning, by the general call), or an argument its parameter does not
+    /// take as it is.
+    #[inline(never)]
+    fn call_prepared_builtin(
+        &mut self,
+        template: &PendingCall,
+        b: &Rc<Builtin>,
+        args: &mut [Value],
+    ) -> Option<VmResult<Value>> {
+        if self.observer.enabled
+            || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
+            || template.has_named
+            || template.dynamic
+            || template.is_ctor
+            || template.magic_name.is_some()
+            || template.this.is_some()
+            || template.scope.is_some()
+            || template.called.is_some()
+            || template.closure.is_some()
+            || template.pfa.is_some()
+            || !template.named.is_empty()
+            || !template.args.is_empty()
+            || template.inline_count != 0
+        {
+            return None;
+        }
+        let n = args.len();
+        if args.iter().any(Value::is_reference) {
+            return None;
+        }
+        let id = b.fast_eval_id();
+        if id != fe::NONE && n == 1 {
+            if let Some(res) = fast_eval(id, &args[0]) {
+                if let Err(e) = self.check_interrupt() {
+                    return Some(Err(e));
+                }
+                args[0] = Value::Null;
+                return Some(Ok(res));
+            }
+        }
+        let (kind, upto) = b.plain_call_upto();
+        if kind != crate::func::PlainCall::Named {
+            return None;
+        }
+        let sig = b.signature();
+        let nparams = sig.params.len();
+        if n < sig.required as usize || (b.flags & flags::VARIADIC == 0 && n > nparams) {
+            return None;
+        }
+        let class = (b.flags & flags::FRAMELESS) >> flags::FRAMELESS_SHIFT;
+        if class != 0 && crate::special::frameless_values(class, args) {
+            return None;
+        }
+        let table = b.accepts();
+        let last = table.last().copied().unwrap_or(u32::MAX);
+        let taken = args.iter().enumerate().all(|(i, v)| {
+            if i >= upto {
+                let (by_ref, prefer) = b.param_ref_at(i);
+                if by_ref {
+                    return prefer;
+                }
+            }
+            crate::func::accepted(v, table.get(i).copied().unwrap_or(last))
+        });
+        if !taken {
+            return None;
+        }
+        if let Err(e) = self.check_interrupt() {
+            return Some(Err(e));
+        }
+        if self.checked_callable.is_some() {
+            self.checked_callable = None;
+        }
+        let mut hargs = self.call_bufs.take_args();
+        let live = self.frames.len();
+        {
+            let frame = self.frames.push_builtin(&self.empty_code, &self.empty_vars);
+            if !frame.args.is_empty() {
+                frame.args.clear();
+            }
+            for a in args.iter_mut() {
+                frame.args.push(Some(std::mem::take(a)));
+            }
+            crate::func::push_sent_args(&mut hargs, &frame.args);
+            ready_plain_builtin_frame(frame, b);
+        }
+        Some(match self.run_pooled_builtin(b, hargs, live, None) {
+            Err(Throw::Exception(old)) => self.interrupt_after_throw(old),
+            r => r,
+        })
+    }
+
+    /// The part of [`Vm::call_builtin_pooled`] after its builtin frame
+    /// (the pooled one at `live`) holds the arguments and `args` its
+    /// copies: the declared defaults of the omitted parameters, the handler,
+    /// the interrupt check, the record's return to the pool, the pending
+    /// destructors, and the frame's release.
+    fn run_pooled_builtin(
+        &mut self,
+        b: &Rc<Builtin>,
+        mut args: Box<crate::func::Args>,
+        live: usize,
+        dst: Option<u32>,
+    ) -> VmResult<Value> {
+        let sig = b.signature();
+        let nparams = sig.params.len();
+        let variadic = b.flags & flags::VARIADIC != 0;
         // The declared defaults of the omitted trailing parameters, not
         // marked as passed.
         let upto = if variadic {
@@ -3818,7 +3934,7 @@ impl Vm {
         } else {
             self.pop_frames_to(live + 1);
         }
-        Some(r)
+        r
     }
 
     /// An internal method called from native code (`zend_call_method`:
@@ -6033,12 +6149,39 @@ impl Vm {
                 }
                 Func::Builtin(_) => false,
             };
+        if let Func::Builtin(b) = &template.func {
+            if let Some(r) = self.call_prepared_builtin(template, b, args) {
+                return r;
+            }
+        }
         if !inline {
             let mut call_args = self.call_bufs.args.pop().unwrap_or_default();
             call_args.clear();
             call_args.reserve(n);
             call_args.extend(args.iter_mut().map(|a| Some(std::mem::take(a))));
-            let mut call = template.clone();
+            let mut call = if template.args.is_empty()
+                && template.inline_count == 0
+                && template.named.is_empty()
+                && !template.has_named
+                && template.pfa.is_none()
+                && template.magic_name.is_none()
+            {
+                // The template's handles only: a derived `clone` would copy
+                // six empty inline slots and two empty vectors per call.
+                PendingCall {
+                    this: template.this.clone(),
+                    scope: template.scope.clone(),
+                    called: template.called.clone(),
+                    closure: template.closure.clone(),
+                    direct: template.direct,
+                    is_ctor: template.is_ctor,
+                    strict: template.strict,
+                    dynamic: template.dynamic,
+                    ..PendingCall::new(template.func.clone())
+                }
+            } else {
+                template.clone()
+            };
             call.args = call_args;
             return self.call_pending(call);
         }
@@ -6924,6 +7067,25 @@ fn set_opt<T>(slot: &mut Option<T>, v: Option<T>) {
     if let Some(old) = std::mem::replace(slot, v) {
         drop(old);
     }
+}
+
+/// The builtin frame of a plain call of `b` ([`Vm::call_builtin_pooled`],
+/// [`Vm::call_prepared_builtin`]): no named arguments, `$this`, closure,
+/// scopes or `__call` name, the function and its name, the frame visible.
+#[inline(always)]
+#[allow(clippy::inline_always)] // once per builtin call
+fn ready_plain_builtin_frame(frame: &mut Frame, b: &Rc<Builtin>) {
+    if !frame.named().is_empty() {
+        frame.cold_mut().named.clear();
+    }
+    set_opt(frame.this_mut(), None);
+    set_opt(&mut frame.closure, None);
+    set_opt(frame.scope_mut(), None);
+    set_opt(frame.called_mut(), None);
+    set_opt(frame.magic_name_mut(), None);
+    drop(frame.set_func(Some(Func::Builtin(Rc::clone(b)))));
+    set_opt(frame.builtin_name_mut(), Some(b.name.clone()));
+    frame.observer_hidden = false;
 }
 
 /// [`Vm::push_closure_user_call`] into the pending calls `calls` of the

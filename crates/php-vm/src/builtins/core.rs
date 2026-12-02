@@ -2307,16 +2307,31 @@ fn iterator_apply(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         Some(Value::Array(x)) => x.iter().map(|(_, v)| v.clone()).collect(),
         _ => Vec::new(),
     };
+    // The callable is resolved once (`Z_PARAM_FUNC`'s `zend_fcall_info_cache`,
+    // which `spl_iterator_apply` calls each time), before the iterator's
+    // methods: any later builtin call discards the argument check's.
+    let prepared = match vm.take_checked_callable(&cb) {
+        Some(call) => Some(call),
+        None => vm.prepare_call_value(&cb)?,
+    };
     let it = vm.get_iterator(&o)?;
     vm.call_method_name(&it, "rewind", Vec::new())?;
     let mut n = 0;
+    let mut buf: Vec<Value> = Vec::with_capacity(args.len());
     loop {
         let valid = vm.call_method_name(&it, "valid", Vec::new())?;
         if !vm.to_bool(&valid)? {
             break;
         }
         n += 1;
-        let r = vm.call_value(&cb, args.clone())?;
+        let r = match &prepared {
+            Some(call) => {
+                buf.clear();
+                buf.extend(args.iter().cloned());
+                vm.call_prepared(call, &mut buf)?
+            }
+            None => vm.call_value(&cb, args.clone())?,
+        };
         if !vm.to_bool(&r)? {
             break;
         }

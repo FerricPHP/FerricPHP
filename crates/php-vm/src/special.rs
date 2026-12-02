@@ -852,7 +852,7 @@ pub(crate) fn frameless_args(class: u32, args: &[Option<Value>]) -> bool {
 /// (a loop over a zipped iterator into a zeroed array cost ~48
 /// instructions a call).
 #[inline]
-fn frameless_values(class: u32, args: &[Value]) -> bool {
+pub(crate) fn frameless_values(class: u32, args: &[Value]) -> bool {
     let refs = [args.first(), args.get(1), args.get(2)];
     refs.get(..args.len())
         .is_some_and(|sent| frameless_refs(class, sent))

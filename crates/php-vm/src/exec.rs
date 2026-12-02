@@ -4304,9 +4304,28 @@ impl Vm {
     /// `zend.reserved_stack_size`, or the thread's stack minus a safety
     /// margin for the interpreter's own frames).
     /// Extensions may use this check without raising the VM's stack error.
+    #[inline]
     pub fn native_stack_exhausted(&mut self) -> bool {
         let marker = 0u8;
         let here = std::ptr::addr_of!(marker) as usize;
+        // The steady state, tested in line (a nested execution per callback
+        // call): the base is known and not below this frame, and the
+        // budget is worked out for the stack's size.
+        if let Some((size, budget)) = self.stack_budget {
+            if size == self.native_stack_size
+                && self.native_stack_base != 0
+                && here <= self.native_stack_base
+            {
+                return self.native_stack_base - here > budget;
+            }
+        }
+        self.native_stack_exhausted_slow(here)
+    }
+
+    /// [`Vm::native_stack_exhausted`] for `here`, the address of a local of
+    /// the caller, when the base or the budget is yet to be worked out.
+    #[inline(never)]
+    fn native_stack_exhausted_slow(&mut self, here: usize) -> bool {
         if self.native_stack_base == 0 {
             if let Some((high, sz)) = os_thread_stack() {
                 // Only adopt the OS thread stack base when `here` is actually
