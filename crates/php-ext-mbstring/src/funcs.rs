@@ -297,15 +297,16 @@ fn strstr_common(vm: &mut Vm, a: &Args, variant: StrstrVariant) -> VmResult<Valu
         && n.check_valid_utf8()
     {
         let reverse = matches!(variant, StrstrVariant::Strrchr);
-        let hb = h.as_bytes();
-        let Some(p) = php_mbstring::strings::find_byte_offset_valid_utf8(hb, n.as_bytes(), reverse)
+        let hlen = h.as_bytes().len();
+        let Some(p) =
+            php_mbstring::strings::find_byte_offset_valid_utf8(h.as_bytes(), n.as_bytes(), reverse)
         else {
             return Ok(Value::Bool(false));
         };
         return Ok(if before {
             utf8_part(h, 0, p)
         } else {
-            utf8_part(h, p, hb.len())
+            utf8_part(h, p, hlen)
         });
     }
     call(vm, a, |st| {

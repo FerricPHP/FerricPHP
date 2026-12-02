@@ -2822,7 +2822,8 @@ impl Interner {
             self.req_arena.release();
         } else {
             self.kept.sort_unstable();
-            self.req_arena.release_except(&self.kept, &mut self.perm_arena.chunks);
+            self.req_arena
+                .release_except(&self.kept, &mut self.perm_arena.chunks);
             self.kept.clear();
         }
         self.gens.clear();
