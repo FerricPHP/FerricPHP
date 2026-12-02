@@ -809,3 +809,45 @@ calls through `run_call` instead: 10.3M / 2.4M (plus `new`).
   JIT wait, without a cost to Laravel.
 
 Measured apart on fa471d70 (29 Nov, evening): the class-constant argument kind alone gives Laravel unit 122.200G → 122.022G (−0.15%) and MW Api 238.401G → 237.604G (−0.33%), and it landed. Together with the polymorphic method plans the pair gave Laravel +0.013% and MW Api −0.18%, so the polymorphic plans cost both apps. They wait on `poly3b` (3276f783): find the cost first.
+
+## Stage 3.6 plan: fibers on their own frame stacks (2 Dec 2026)
+
+Measured on `perf/statics-plain` (1cbd4226, x86, callgrind, JIT off):
+`f2($x, $y)` 667 (C 169), `$o->m($x, $y)` 793 (C 221). Per call of `f2`:
+`call_plain` ~260, `run_tape`'s share ~114, `return_plain` ~173, the
+result store ~46. No source line of the three is above 9 instructions:
+the trims left (kind-free argument copy, done in 1cbd4226: −18) are worth
+a few each, as 3.4a found for the flags.
+
+The block stack (3.4/3.5) cannot start while fibers move frames: today a
+resumed fiber's frames are spliced into `vm.frames` at the index `base`
+they started at (`fiber_switch_in`), with filler frames or a stash of the
+resumer's frames (`fiber_install_prefix`) so that indices line up, and
+`ReflectionFiber` splits and re-joins the vector (`reflection/misc.rs`).
+A block stack has no middle to splice into. So this stage comes first:
+
+1. **A fiber owns a `FrameStack`.** Resuming swaps it in as `vm.frames`
+   (`std::mem::swap`, nothing moved) and keeps the resumer's stack in a
+   chain (`vm.resumers: Vec<FrameStack>`, php-src's
+   `stack_bottom->prev_execute_data = EG(current_execute_data)`).
+   Suspending swaps back. No fillers, no stash.
+2. **Indices become per stack.** The ~200 index sites in 34 files
+   (`frames.len()` 117, `frames[i]`/`get(i)` 77, 22 `base: usize`
+   parameters, `tape_base` 18, `running_fiber_bases`) fall in three
+   groups:
+   * the run loops' bottom frame (`base`, `tape_base`): an index into the
+     current stack, which is what they already are while their loop runs
+     (a loop below a fiber switch is suspended on its coroutine until the
+     switch back);
+   * walkers over every frame (backtraces, the GC's frame scan,
+     `func_get_args` of a caller, `debug_backtrace`, the observer): walk
+     the current stack, then each resumer's, newest first;
+   * fiber bookkeeping (`d.base`, `running_fiber_bases`): gone; a fiber's
+     frames are its whole stack.
+3. **Checks:** Zend/tests/fibers, ext/reflection (ReflectionFiber), the
+   GC tests with fibers, ext/zend_test's observer fiber tests, plus the
+   usual gate. Expected to be neutral on the apps (no fibers there) and
+   cheaper per fiber switch.
+
+Estimate: two to three days. Then 3.4: blocks on each stack, header and
+slots in one block, generators' frames in heap blocks.
