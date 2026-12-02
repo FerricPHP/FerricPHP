@@ -667,3 +667,38 @@ fn unresolved_variance_against_internal_parent_delays_binding() {
         "a\n\nFatal error: Could not check compatibility between R::getParentClass(): Wrong and ReflectionClass::getParentClass(): ReflectionClass|false, because class Wrong is not available in t.php on line 4\nStack trace:\n#0 {main}\n"
     );
 }
+
+/// Signature checks of builtin-only types, decided from the type masks
+/// alone, and of a class name compared with itself, which needs no
+/// lookup (the class may not exist). Expected results from php 8.5.
+#[test]
+fn builtin_and_same_name_return_types_follow_variance() {
+    for ok in [
+        "class A { function f(): object {} } class B extends A { function f(): static {} }",
+        "class A { function f(): int {} } class B extends A { function f(): never {} }",
+        "class A { function f(): ?int {} } class B extends A { function f(): int|null {} }",
+        "class A { function f(): mixed {} } class B extends A { function f(): int|false {} }",
+        "class A { function f(): Foo {} } class B extends A { function f(): Foo {} }",
+        "class A { function f(int $x) {} } class B extends A { function f(int|string $x) {} }",
+    ] {
+        assert_eq!(run(&format!("<?php {ok} echo 'ok';")), "ok", "{ok}");
+    }
+    for (bad, msg) in [
+        (
+            "class A { function f(): mixed {} } class B extends A { function f(): void {} }",
+            "Declaration of B::f(): void must be compatible with A::f(): mixed",
+        ),
+        (
+            "class A { function f(): int {} } class B extends A { function f(): static {} }",
+            "Declaration of B::f(): static must be compatible with A::f(): int",
+        ),
+        (
+            "class A { function f(int $x) {} } class B extends A { function f(string $x) {} }",
+            "Declaration of B::f(string $x) must be compatible with A::f(int $x)",
+        ),
+    ] {
+        let (status, out) = run_status(&format!("<?php {bad}"));
+        assert_eq!(status, 255, "{out}");
+        assert!(out.contains(msg), "{out}");
+    }
+}
