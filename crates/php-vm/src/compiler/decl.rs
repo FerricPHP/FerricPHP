@@ -1617,6 +1617,10 @@ impl Compiler<'_> {
         let mut consts = Vec::new();
         let mut props: Vec<PropDecl> = Vec::new();
         let mut methods: Vec<MethodDecl> = Vec::new();
+        // The lower-cased names of `methods`, for the redeclaration test
+        // (a scan of every earlier method per method was quadratic: a
+        // class of 200 methods compared 20,000 pairs).
+        let mut method_names: rustc_hash::FxHashSet<Vec<u8>> = rustc_hash::FxHashSet::default();
         let mut traits = Vec::new();
         let mut rules = Vec::new();
         let mut cases = Vec::new();
@@ -1971,10 +1975,7 @@ impl Compiler<'_> {
                     let mut fl = modifiers_to_flags(md.modifiers);
                     // Formatted only into an error message.
                     let mname = Lossy(&md.name.name);
-                    if methods
-                        .iter()
-                        .any(|q| q.name.eq_ignore_ascii_case(&md.name.name))
-                    {
+                    if !method_names.insert(md.name.name.to_ascii_lowercase()) {
                         return self
                             .err(format!("Cannot redeclare {cname}::{mname}()"), md.span.line);
                     }
@@ -2166,10 +2167,12 @@ impl Compiler<'_> {
                             });
                         }
                     }
+                    // The name as one string, shared (three copies before).
+                    let zname = ZStr::from(md.name.name.as_ref());
                     let spec = BodySpec {
                         kind: FnKind::Method,
-                        name: ZStr::from(md.name.name.as_ref()),
-                        method_name: ZStr::from(md.name.name.as_ref()),
+                        name: zname.clone(),
+                        method_name: zname.clone(),
                         params: &md.params,
                         return_type: md.return_type.as_ref(),
                         by_ref: md.by_ref,
@@ -2206,7 +2209,7 @@ impl Compiler<'_> {
                         uf.flags |= flags::CTOR;
                     }
                     methods.push(MethodDecl {
-                        name: ZStr::from(md.name.name.as_ref()),
+                        name: zname,
                         func: Rc::new(uf),
                         flags: fl,
                     });
