@@ -23,6 +23,7 @@
 //!   `PATH_INFO`, request bodies, streamed responses, keep-alive (hyper),
 //!   503 with `Retry-After`. Not yet: TLS, unix sockets, uploads beyond the
 //!   body limit, `request_terminate_timeout`, config reload, php.ini.
+//!   SIGINT and SIGTERM shut down gracefully (`--grace`).
 //! - Step 3 (static files): an in-memory cache validated by size and
 //!   modification time, `ETag` and 304. Not yet: precompressed variants,
 //!   `Range`, the file watcher.

@@ -18,7 +18,7 @@ use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use php_cli_server::parser::Method;
 use php_cli_server::request::Request;
 use php_cli_server::ExtensionFactory;
@@ -27,8 +27,10 @@ use std::io::Read;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::signal::unix::{signal, SignalKind};
+use tokio::sync::{mpsc, watch};
 
 /// A response body: a buffer or a PHP request's stream.
 type Body = BoxBody<Bytes, Infallible>;
@@ -116,24 +118,40 @@ async fn accept_loop(state: Arc<State>) -> i32 {
         )),
         state.cfg.network_threads,
     );
+    let (Ok(mut sigint), Ok(mut sigterm)) = (
+        signal(SignalKind::interrupt()),
+        signal(SignalKind::terminate()),
+    ) else {
+        eprintln!("php-server: cannot install the signal handlers");
+        return 1;
+    };
+    // `stop` tells the connections to finish their request and close; a
+    // connection holds a clone of `done` until it ends, so `done_rx` sees
+    // the last of them go.
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let (done_tx, mut done_rx) = mpsc::channel::<()>(1);
+    let header_timeout = Duration::from_secs(state.cfg.header_timeout);
     loop {
         let (stream, peer) = tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("php-server: accept: {e}");
+                    // A descriptor shortage would otherwise spin.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 }
             },
-            _ = tokio::signal::ctrl_c() => {
-                eprintln!("php-server: shutting down");
-                return 0;
-            }
+            _ = sigint.recv() => break,
+            _ = sigterm.recv() => break,
         };
         let local = stream.local_addr().unwrap_or(state.cfg.listen);
         let _ = stream.set_nodelay(true);
         let state = state.clone();
+        let mut stop = stop_rx.clone();
+        let done = done_tx.clone();
         tokio::spawn(async move {
+            let _done = done;
             // The mappings this connection's large files are sent from.
             let registry = Arc::new(Registry::default());
             let io = sendfile::Stream::new(stream, registry.clone());
@@ -141,11 +159,41 @@ async fn accept_loop(state: Arc<State>) -> i32 {
                 service_fn(move |req| handle(state.clone(), registry.clone(), peer, local, req));
             let mut builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
             // Body buffers are written as they are (no copy into hyper's
-            // buffer), which `sendfile` needs to see them.
-            builder.http1().writev(true);
-            let _ = builder.serve_connection(TokioIo::new(io), svc).await;
+            // buffer), which `sendfile` needs to see them. The timer lets a
+            // client that is slow to send its request head be dropped.
+            builder
+                .http1()
+                .timer(TokioTimer::new())
+                .header_read_timeout(header_timeout)
+                .writev(true);
+            builder
+                .http2()
+                .timer(TokioTimer::new())
+                .keep_alive_interval(Some(Duration::from_secs(30)));
+            let conn = builder.serve_connection(TokioIo::new(io), svc);
+            tokio::pin!(conn);
+            tokio::select! {
+                _ = conn.as_mut() => return,
+                _ = stop.changed() => conn.as_mut().graceful_shutdown(),
+            }
+            let _ = conn.await;
         });
     }
+    eprintln!("php-server: shutting down");
+    drop(listener);
+    drop(done_tx);
+    let _ = stop_tx.send(true);
+    let grace = Duration::from_secs(state.cfg.grace);
+    tokio::select! {
+        drained = tokio::time::timeout(grace, done_rx.recv()) => {
+            if drained.is_err() {
+                eprintln!("php-server: requests still running after {grace:?}; stopping them");
+            }
+        }
+        _ = sigint.recv() => {}
+        _ = sigterm.recv() => {}
+    }
+    0
 }
 
 /// A response with a short text body.
@@ -379,11 +427,13 @@ async fn serve_php(
         return simple(StatusCode::INTERNAL_SERVER_ERROR);
     };
     let (parts, incoming) = req.into_parts();
-    let headers: Vec<(String, Vec<u8>)> = parts
-        .headers
-        .iter()
-        .map(|(k, v)| (k.as_str().to_string(), v.as_bytes().to_vec()))
-        .collect();
+    let headers = cgi::merge_headers(
+        parts
+            .headers
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_bytes())),
+        parts.uri.authority().map(http::uri::Authority::as_str),
+    );
     let protocol = match parts.version {
         Version::HTTP_10 => "HTTP/1.0",
         Version::HTTP_2 => "HTTP/2.0",

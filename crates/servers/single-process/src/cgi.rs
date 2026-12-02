@@ -35,6 +35,31 @@ pub struct RequestFacts<'a> {
     pub document_root: &'a Path,
 }
 
+/// The request headers as one value per name: a repeated header's values
+/// are joined by ", " (cookies by "; ", as HTTP/2 clients send each cookie
+/// as its own header), and `host` is taken from the URI's `authority` when
+/// the request has none (HTTP/2 has `:authority` instead).
+pub fn merge_headers<'a>(
+    headers: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    authority: Option<&str>,
+) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+    for (k, v) in headers {
+        if let Some((_, existing)) = out.iter_mut().find(|(n, _)| n == k) {
+            existing.extend_from_slice(if k == "cookie" { b"; " } else { b", " });
+            existing.extend_from_slice(v);
+        } else {
+            out.push((k.to_string(), v.to_vec()));
+        }
+    }
+    if let Some(a) = authority.filter(|a| !a.is_empty()) {
+        if !out.iter().any(|(k, _)| k == "host") {
+            out.insert(0, ("host".to_string(), a.as_bytes().to_vec()));
+        }
+    }
+    out
+}
+
 /// The value `nginx` gives `$server_name` when none is configured: the
 /// `Host` header without its port, else the local address.
 fn server_name(f: &RequestFacts<'_>) -> Vec<u8> {
@@ -205,6 +230,29 @@ mod tests {
         assert_eq!(head_end(b"A: b\r\n\r\nbody"), Some(8));
         assert_eq!(head_end(b"A: b\n\nbody"), Some(6));
         assert_eq!(head_end(b"A: b\r\n"), None);
+    }
+
+    #[test]
+    fn headers_merge_by_name() {
+        let merged = merge_headers(
+            [
+                ("accept", &b"a"[..]),
+                ("cookie", &b"x=1"[..]),
+                ("accept", &b"b"[..]),
+                ("cookie", &b"y=2"[..]),
+            ],
+            Some("example.test:8080"),
+        );
+        assert_eq!(
+            merged,
+            vec![
+                ("host".to_string(), b"example.test:8080".to_vec()),
+                ("accept".to_string(), b"a, b".to_vec()),
+                ("cookie".to_string(), b"x=1; y=2".to_vec()),
+            ]
+        );
+        let with_host = merge_headers([("host", &b"h"[..])], Some("other"));
+        assert_eq!(with_host, vec![("host".to_string(), b"h".to_vec())]);
     }
 
     #[test]

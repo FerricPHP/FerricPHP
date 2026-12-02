@@ -27,6 +27,10 @@ usage: php-server [options]
       --network-threads N   network threads (default: available CPUs / 8, at least 1)
       --queue N             requests waiting for a PHP thread before 503 (default 64)
       --max-body BYTES      largest request body (default 64 MiB; 413 above it)
+      --header-timeout SEC  seconds a client has to send a request's head
+                            (default 30)
+      --grace SEC           seconds in-flight requests get to finish on SIGINT or
+                            SIGTERM (default 10)
       --static-max BYTES    largest file kept in memory (default 16 MiB; larger
                             ones stream from disk)
       --static-cache BYTES  memory for static files in all (default 128 MiB)
@@ -55,6 +59,10 @@ pub struct Config {
     pub queue: usize,
     /// The largest request body.
     pub max_body: usize,
+    /// The seconds a client has to send a request's head.
+    pub header_timeout: u64,
+    /// The seconds in-flight requests get to finish at shutdown.
+    pub grace: u64,
     /// The largest file the static cache keeps in memory.
     pub static_max: u64,
     /// The bytes the static cache keeps in all.
@@ -96,6 +104,8 @@ impl Default for Config {
             network_threads: (cpus() / 8).max(1),
             queue: 64,
             max_body: 64 << 20,
+            header_timeout: 30,
+            grace: 10,
             static_max: 16 << 20,
             static_cache: 128 << 20,
             ini: Vec::new(),
@@ -141,6 +151,16 @@ impl Config {
                 "--network-threads" => cfg.network_threads = count(&arg, &value(&arg)?)?,
                 "--queue" => cfg.queue = count(&arg, &value(&arg)?)?,
                 "--max-body" => cfg.max_body = count(&arg, &value(&arg)?)?,
+                "--header-timeout" => {
+                    cfg.header_timeout =
+                        u64::try_from(count(&arg, &value(&arg)?)?).unwrap_or(u64::MAX);
+                }
+                "--grace" => {
+                    let v = value(&arg)?;
+                    cfg.grace = v
+                        .parse()
+                        .map_err(|_| format!("{arg} needs a number, got {v}"))?;
+                }
                 "--static-max" => {
                     cfg.static_max = u64::try_from(count(&arg, &value(&arg)?)?).unwrap_or(u64::MAX);
                 }

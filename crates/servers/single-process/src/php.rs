@@ -253,6 +253,8 @@ impl Pool {
         worker: Option<WorkerConfig>,
     ) -> Result<Pool, String> {
         let threads = threads.max(1);
+        // Not the CLI: no STDIN/STDOUT/STDERR constants, php://fd refused.
+        php_cli_server::sapi_is_not_cli();
         let (tx, rx) = mpsc::channel::<Job>(queue);
         let mut all_ini: Vec<(String, String)> = SAPI_INI
             .iter()
@@ -600,6 +602,7 @@ fn worker_loop(
         }
         prepared = if recycle {
             drop(vm);
+            php_vm::reset::release_dropped_vm_objects();
             new_vm(&cfg.server)
         } else {
             PreparedVm { vm, slot }

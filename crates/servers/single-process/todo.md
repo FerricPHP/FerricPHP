@@ -18,6 +18,29 @@ Where it stands (ours / nginx; > 1 favours ours):
 | `hello.php` | 0.60–0.63× | 0.56–0.63× |
 | `page.php`, 200-row table | 0.37–0.43× | 0.41× |
 
+## Desk review (not compiled or run by the reviewer)
+
+Done in the review: SIGINT and SIGTERM both stop the listener, let
+in-flight requests finish for `--grace` seconds (default 10; a second
+signal stops at once), then exit; a header-read timeout
+(`--header-timeout`, default 30 s) and HTTP/2 keep-alive pings, so a
+client that stalls is dropped; HTTP/2 requests get `HTTP_HOST` and
+`SERVER_NAME` from `:authority`, and their separate `cookie` headers are
+joined by "; " (`cgi::merge_headers`); the engine's "not the CLI" switch
+(no `STDIN` constants) is set before the first VM; a recycled worker VM
+releases the dropped VM's objects as `php-cgi` does.
+
+Not done, differences from `php -S` and php-fpm:
+- No `--router` script and no `php -S` walk up the directories for
+  `index.php`: routing is nginx's `try_files` plus a front controller.
+- No body-read timeout: a slow upload ties up a connection (not a PHP
+  thread, as the whole body is collected before the request is queued).
+- `fastcgi.error_header` and the "Unable to open primary script" log line of
+  php-fpm are not produced (`CgiInfo.fpm_log` is `None`).
+- `Range`, `If-Modified-Since` and `Last-Modified` for static files.
+- Hop-by-hop headers a script sets (`Connection`, `Transfer-Encoding`) are
+  not filtered from the response.
+
 ## The engine (the biggest gap for PHP pages)
 
 `page.php` (build, sort and render a 200-row table) costs 2.1 ms of CPU per

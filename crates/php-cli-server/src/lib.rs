@@ -32,6 +32,7 @@ pub mod server;
 pub mod status;
 pub mod vars;
 
+pub use php_ext_streams::sapi_is_not_cli;
 pub use sapi::ExtensionFactory;
 
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
