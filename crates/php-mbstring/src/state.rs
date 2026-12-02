@@ -1131,8 +1131,13 @@ impl MbState {
 
     /// `mb_encoding_aliases($encoding)`.
     pub fn mb_encoding_aliases(&mut self, name: &[u8]) -> MbResult<Vec<&'static str>> {
+        Ok(self.encoding_aliases(name)?.to_vec())
+    }
+
+    /// [`Self::mb_encoding_aliases`] without the copy.
+    pub fn encoding_aliases(&mut self, name: &[u8]) -> MbResult<&'static [&'static str]> {
         let enc = self.get_encoding(Some(name), 1, "encoding")?;
-        Ok(enc.aliases.to_vec())
+        Ok(enc.aliases)
     }
 }
 

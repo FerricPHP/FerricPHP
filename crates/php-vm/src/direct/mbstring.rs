@@ -580,6 +580,57 @@ fn mb_detect_encoding(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     .map(|name| name.map_or(Value::Bool(false), Value::from))
 }
 
+/// `mb_strwidth($string, $encoding = null)` (listed with the last group,
+/// which has room).
+pub(super) fn mb_strwidth(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    if args.len() > 2 {
+        return None;
+    }
+    let s = str_at(args, 0)?;
+    let enc = opt_str(args, 1)?;
+    if s.is_ascii() && is_utf8(enc) {
+        return Some(Value::Int(to_i64(s.len())?));
+    }
+    state(enc, |st| st.mb_strwidth(s.as_bytes(), enc)).map(Value::Int)
+}
+
+/// `mb_encoding_aliases($encoding)`.
+pub(super) fn mb_encoding_aliases(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    if args.len() != 1 {
+        return None;
+    }
+    let name = str_at(args, 0)?;
+    let aliases = state(None, |st| st.encoding_aliases(name.as_bytes()))?;
+    Some(Value::Array(ZArray::from_list_sized(
+        aliases.len(),
+        aliases.iter().map(|a| Value::Str(ZStr::from(a.as_bytes()))),
+    )))
+}
+
+/// `mb_convert_kana($string, $mode = "KV", $encoding = null)` of ASCII text
+/// under a mode that only converts kana: the text itself.
+pub(super) fn mb_convert_kana(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    if args.is_empty() || args.len() > 3 {
+        return None;
+    }
+    let s = str_at(args, 0)?;
+    let mode = opt_str(args, 1)?;
+    let enc = opt_str(args, 2)?;
+    let kana_only = match mode {
+        None => true,
+        Some(m) => matches!(
+            m,
+            b"" | b"KV" | b"K" | b"V" | b"k" | b"h" | b"H" | b"c" | b"C"
+        ),
+    };
+    if !kana_only || !s.is_ascii() || !is_utf8(enc) {
+        return None;
+    }
+    // The encoding must be one the handler accepts without a diagnostic.
+    state(enc, |_| Ok(()))?;
+    Some(Value::Str(s.clone()))
+}
+
 pub(super) const ENTRIES: &[Entry] = &[
     (b"mb_strlen", mb_strlen),
     (b"mb_substr", mb_substr),

@@ -375,6 +375,27 @@ fn str_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     })))
 }
 
+/// `sscanf($string, $format)` (without variables; a malformed format is the
+/// handler's to report).
+fn sscanf(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    use php_stdstr::scanf::{self, ScanValue, SscanfResult};
+    let [Value::Str(s), Value::Str(f)] = args else {
+        return None;
+    };
+    match scanf::sscanf(s.as_bytes(), f.as_bytes(), 0).ok()? {
+        SscanfResult::Array(None) => Some(Value::Null),
+        SscanfResult::Array(Some(vals)) => Some(Value::Array(ZArray::from_values(
+            vals.into_iter().map(|v| match v {
+                None => Value::Null,
+                Some(ScanValue::Int(i)) => Value::Int(i),
+                Some(ScanValue::Float(x)) => Value::Float(x),
+                Some(ScanValue::Str(b)) => Value::Str(ZStr::from(b)),
+            }),
+        ))),
+        SscanfResult::Assigned { .. } => None,
+    }
+}
+
 pub(super) const ENTRIES: &[Entry] = &[
     (b"htmlspecialchars", htmlspecialchars),
     (b"htmlspecialchars_decode", htmlspecialchars_decode),
@@ -391,4 +412,8 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"str_replace", str_replace),
     (b"implode", implode),
     (b"join", implode),
+    (b"mb_strwidth", super::mbstring::mb_strwidth),
+    (b"mb_encoding_aliases", super::mbstring::mb_encoding_aliases),
+    (b"mb_convert_kana", super::mbstring::mb_convert_kana),
+    (b"sscanf", sscanf),
 ];

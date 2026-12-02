@@ -65,27 +65,26 @@ const UTF8_PREPASS_MAX_DEPTH: usize = 64;
 /// encoding. `open` holds the arrays being walked: an array reached again
 /// through a reference (`$a[] = &$a`) is a cycle the encoder reports as
 /// "Recursion detected", so it is not walked twice.
-fn check_value_utf8(v: &Value, open: &mut Vec<usize>) {
+fn check_value_utf8(v: &Value, open: &mut [usize; UTF8_PREPASS_MAX_DEPTH], depth: usize) {
     match v {
         Value::Str(s) => {
             check_and_mark_utf8(s);
         }
         Value::Array(arr) => {
             let addr = arr.addr();
-            if open.len() >= UTF8_PREPASS_MAX_DEPTH || open.contains(&addr) {
+            if depth >= UTF8_PREPASS_MAX_DEPTH || open[..depth].contains(&addr) {
                 return;
             }
-            open.push(addr);
+            open[depth] = addr;
             for (key, entry) in arr.iter() {
                 if let ArrayKey::Str(k) = key {
                     check_and_mark_utf8(k);
                 }
-                check_value_utf8(entry, open);
+                check_value_utf8(entry, open, depth + 1);
             }
-            open.pop();
         }
         Value::Reference(r) => {
-            check_value_utf8(&r.get(), open);
+            check_value_utf8(&r.get(), open, depth);
         }
         _ => {}
     }
@@ -125,7 +124,7 @@ fn mark_decoded_utf8(vm: &mut Vm, v: &Value) {
 
 fn json_encode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let value = a.at(0);
-    check_value_utf8(&value, &mut Vec::new());
+    check_value_utf8(&value, &mut [0; UTF8_PREPASS_MAX_DEPTH], 0);
     let flags = if a.has(1) { a.int(1) } else { 0 };
     let depth = if a.has(2) {
         a.int(2)
@@ -252,9 +251,7 @@ mod tests {
         let mut arr = php_runtime::ZArray::new();
         assert!(arr.make_mut().push(Value::Reference(r.clone())).is_ok());
         r.set(Value::Array(arr.clone()));
-        let mut open = Vec::new();
-        check_value_utf8(&Value::Array(arr), &mut open);
-        assert!(open.is_empty());
+        check_value_utf8(&Value::Array(arr), &mut [0; UTF8_PREPASS_MAX_DEPTH], 0);
         // Break the cycle so the test does not leak it.
         r.set(Value::Null);
     }

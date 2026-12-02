@@ -72,6 +72,9 @@ pub fn get_strlen(s: &[u8], enc: &'static Encoding) -> usize {
 
 /// `mb_get_strwidth`.
 pub fn get_strwidth(s: &[u8], enc: &'static Encoding) -> usize {
+    if enc.is_utf8() && s.is_ascii() {
+        return s.len();
+    }
     let mut buf = [0u32; 128];
     let mut state = 0;
     let mut rest = s;

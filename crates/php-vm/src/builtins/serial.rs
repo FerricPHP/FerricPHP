@@ -2224,6 +2224,223 @@ fn apply_options(vm: &mut Vm, d: &UnserRc, opts: &ZArray, func: &str) -> VmResul
     Ok(())
 }
 
+/// The deepest array nesting [`PlainParser`] takes.
+const PLAIN_MAX_DEPTH: u32 = 64;
+
+/// Parses data made only of `N;`, `b:`, `i:`, `d:`, `s:` and `a:` with
+/// well-formed, in-range payloads and no duplicate keys, straight into
+/// values: such data has no `R:`/`r:` back-reference, object or warning to
+/// serve, so no `var_hash` is kept. Anything else (an error, a warning, an
+/// object, a reference, trailing data) is `None` and the caller parses the
+/// whole text again with [`Unserializer`], which reports it.
+struct PlainParser<'a> {
+    data: &'a [u8],
+    pos: usize,
+    max_depth: u32,
+}
+
+impl<'a> PlainParser<'a> {
+    #[inline]
+    fn at(&self, i: usize) -> u8 {
+        self.data.get(i).copied().unwrap_or(0)
+    }
+
+    /// `[+-]? [0-9]+ ";"` of at most 18 digits, from `self.pos`.
+    fn int(&mut self) -> Option<i64> {
+        let mut j = self.pos;
+        let neg = self.at(j) == b'-';
+        if matches!(self.at(j), b'+' | b'-') {
+            j += 1;
+        }
+        let start = j;
+        let mut v: i64 = 0;
+        loop {
+            let d = self.at(j).wrapping_sub(b'0');
+            if d > 9 {
+                break;
+            }
+            if j - start == 18 {
+                return None;
+            }
+            v = v * 10 + i64::from(d);
+            j += 1;
+        }
+        if j == start || self.at(j) != b';' {
+            return None;
+        }
+        self.pos = j + 1;
+        Some(if neg { -v } else { v })
+    }
+
+    /// `uiv ":" ["]` payload of an `s:` entry, then the string and `";`.
+    fn string(&mut self) -> Option<&'a [u8]> {
+        let mut j = self.pos;
+        let start = j;
+        let mut len: usize = 0;
+        loop {
+            let d = self.at(j).wrapping_sub(b'0');
+            if d > 9 {
+                break;
+            }
+            if j - start == 9 {
+                return None;
+            }
+            len = len * 10 + usize::from(d);
+            j += 1;
+        }
+        if j == start || self.at(j) != b':' || self.at(j + 1) != b'"' {
+            return None;
+        }
+        let body = j + 2;
+        let end = body.checked_add(len)?;
+        let bytes = self.data.get(body..end)?;
+        if self.at(end) != b'"' || self.at(end + 1) != b';' {
+            return None;
+        }
+        self.pos = end + 2;
+        Some(bytes)
+    }
+
+    fn key(&mut self) -> Option<ArrayKey> {
+        if self.at(self.pos + 1) != b':' {
+            return None;
+        }
+        match self.at(self.pos) {
+            b'i' => {
+                self.pos += 2;
+                self.int().map(ArrayKey::Int)
+            }
+            b's' => {
+                self.pos += 2;
+                let b = self.string()?;
+                Some(match handle_numeric_str(b) {
+                    Some(i) => ArrayKey::Int(i),
+                    None => ArrayKey::Str(ZStr::from(b)),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn value(&mut self, depth: u32) -> Option<Value> {
+        let start = self.pos;
+        let tag = self.at(start);
+        if tag == b'N' {
+            if self.at(start + 1) != b';' {
+                return None;
+            }
+            self.pos = start + 2;
+            return Some(Value::Null);
+        }
+        if self.at(start + 1) != b':' {
+            return None;
+        }
+        self.pos = start + 2;
+        match tag {
+            b'i' => self.int().map(Value::Int),
+            b'b' => {
+                let c = self.at(start + 2);
+                if !matches!(c, b'0' | b'1') || self.at(start + 3) != b';' {
+                    return None;
+                }
+                self.pos = start + 4;
+                Some(Value::Bool(c == b'1'))
+            }
+            b'd' => {
+                let cur = Cursor {
+                    data: self.data,
+                    pos: 0,
+                };
+                let end = cur.float_end(start + 2)?;
+                if self.at(end) != b';' {
+                    return None;
+                }
+                self.pos = end + 1;
+                Some(Value::Float(strtod(&self.data[start + 2..end]).0))
+            }
+            b's' => {
+                let b = self.string()?;
+                Some(Value::Str(match b {
+                    [] => ZStr::empty(),
+                    [c] => ZStr::from_byte(*c),
+                    _ => ZStr::from(b),
+                }))
+            }
+            b'a' => self.array(depth),
+            _ => None,
+        }
+    }
+
+    /// `uiv ":{"` entries `"}"`, after `a:`.
+    fn array(&mut self, depth: u32) -> Option<Value> {
+        if depth >= self.max_depth {
+            return None;
+        }
+        let mut j = self.pos;
+        let start = j;
+        let mut n: usize = 0;
+        loop {
+            let d = self.at(j).wrapping_sub(b'0');
+            if d > 9 {
+                break;
+            }
+            if j - start == 9 {
+                return None;
+            }
+            n = n * 10 + usize::from(d);
+            j += 1;
+        }
+        if j == start || self.at(j) != b':' || self.at(j + 1) != b'{' {
+            return None;
+        }
+        self.pos = j + 2;
+        if n > (self.data.len() - self.pos.min(self.data.len())) / 2 {
+            return None;
+        }
+        if n == 0 {
+            if self.at(self.pos) != b'}' {
+                return None;
+            }
+            self.pos += 1;
+            return Some(Value::Array(ZArray::new()));
+        }
+        let mut t = HashTable::with_capacity_mixed(n);
+        for _ in 0..n {
+            let key = self.key()?;
+            let v = self.value(depth + 1)?;
+            if t.insert(key, v).is_some() {
+                return None;
+            }
+        }
+        if self.at(self.pos) != b'}' {
+            return None;
+        }
+        self.pos += 1;
+        Some(Value::Array(ZArray::from_table(t)))
+    }
+}
+
+/// [`PlainParser`] over the whole of `buf`, outside any `unserialize()`
+/// context.
+fn unserialize_plain(vm: &Vm, buf: &[u8]) -> Option<Value> {
+    if !matches!(buf.first(), Some(b'a' | b'i' | b's' | b'b' | b'd' | b'N')) {
+        return None;
+    }
+    let ini = vm.ini_long("unserialize_max_depth");
+    let max_depth = if ini > 0 {
+        u32::try_from(ini).map_or(PLAIN_MAX_DEPTH, |m| m.min(PLAIN_MAX_DEPTH))
+    } else {
+        PLAIN_MAX_DEPTH
+    };
+    let mut p = PlainParser {
+        data: buf,
+        pos: 0,
+        max_depth,
+    };
+    let v = p.value(0)?;
+    (p.pos == buf.len() && !php_memlimit::is_pending()).then_some(v)
+}
+
 /// `php_unserialize_with_options()`; `func` names the caller in option
 /// errors (diagnostics name the running builtin, like `php_error_docref`).
 fn unserialize_with_options(
@@ -2232,6 +2449,11 @@ fn unserialize_with_options(
     opts: Option<&ZArray>,
     func: &str,
 ) -> VmResult<Value> {
+    if opts.is_none() && !is_locked() && !vm.unserialize_context_active() {
+        if let Some(v) = unserialize_plain(vm, buf) {
+            return Ok(v);
+        }
+    }
     let (d, outermost) = unser_init(vm);
     let prev = {
         let b = d.borrow();
