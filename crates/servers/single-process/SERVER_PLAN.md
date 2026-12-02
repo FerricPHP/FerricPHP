@@ -153,7 +153,7 @@ HTTP/3 (quinn and h3), automatic TLS certificates (ACME), a Prometheus metrics e
 | 6. WebSockets | medium | 5 |
 | 7. Later | as needed | — |
 
-Until the VM-per-thread work lands, the server runs with one PHP thread: correct, only not parallel.
+Status of step 1: the engine now keeps its per-thread state (cwd, environment, locale, umask, interrupt flag, timers and allocator heaps; one shared opcache segment) and the server uses it: `--php-threads N` (default: CPUs − 1) runs N PHP threads, each with its own VM, on one bounded queue, with opcache preload per thread and a replacement thread after a panic. Build the binary with `cargo build -p php-cli --features fast` (`php-server`). This is written but not yet verified by a build or a stress harness (see `todo.md`).
 
 ## Considered and not used
 

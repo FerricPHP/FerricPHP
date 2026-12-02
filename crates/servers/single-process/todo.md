@@ -41,19 +41,32 @@ output buffer is the second, as every row above that echoes is slow.
 
 ## PHP execution in the server
 
-- **Several PHP threads in one process: out of scope, not implemented.**
-  The server runs one PHP thread, so PHP throughput is one core's. More
-  than one needs the engine to keep no state process-wide, since one
-  request would otherwise change another's: the working directory
-  (`chdir()`, relative paths), the environment (`putenv()`), the locale
-  (`setlocale()`), `umask()`, the default timezone and
-  `intl.default_locale`, the interrupt flag and the `max_execution_time`
-  timer, module startup per VM, libmagic's stderr capture
-  (`SERVER_PLAN.md` step 1). Done of it: an allocator per PHP thread
-  (`php_memlimit::attach_thread`, which the one PHP thread uses already).
-  Prior work for the rest: git001's `vm-threads` branch on their fork
-  (github.com/git001/buzzs-rust-php-project), on a base 1,044 commits
-  older; then the plan's stress harness.
+- **Several PHP threads in one process: implemented, not yet verified.**
+  Build with `cargo build -p php-cli --features fast` (the `php-server`
+  binary; the feature turns on the engine's per-thread state for it).
+  `--php-threads N` (default: CPUs − 1, at most `php_memlimit::MAX_THREADS`)
+  starts N std threads:
+  - each owns a VM (`prepare`, `run_request`, `request_reset`, as with one
+    thread) and an allocator (`php_memlimit::attach_thread`), so
+    `memory_limit` is per thread;
+  - one bounded request queue is shared by them; a full queue answers 503
+    with `Retry-After`;
+  - the first thread starts alone, so its module startup creates the shared
+    opcache segment before the others start;
+  - `opcache.preload` runs on every thread's own VM (its declarations are
+    `Rc`, not `Send`) and is reinstalled after every `request_reset`;
+  - worker mode runs per thread;
+  - a panic in a PHP thread answers its request 500 (when no output had
+    begun) and replaces the thread after 250 ms; five panics in a row
+    without a served request stop the replacing.
+  Not verified: nothing here was built or run when it was written. Still to
+  do: a stress harness for the server (many scripts, many threads, outputs
+  equal to a single-threaded run, `memory_limit` holding per thread);
+  concurrent per-thread preload; module startup per VM and libmagic's
+  stderr capture; worker mode with N threads; shared compiled code (each
+  thread keeps its own copy of the compiled scripts, step O6 of the opcache
+  plan under `perf/`); the default timezone and `intl.default_locale` per
+  thread.
 - **opcache tuned for the server:** `validate_timestamps=0` with the file
   watcher invalidating changed scripts, so no `stat` per included file;
   `opcache.preload` at startup. Compiled scripts are already kept across
