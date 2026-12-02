@@ -1436,9 +1436,9 @@ fn call_planned(
             // `$this` is held; the frame held neither (readied).
             unsafe { frame.set_borrowed_scopes(scope_ptr, cls_ptr) };
         } else {
-            let called = this.as_ref().map(|o| Rc::clone(crate::object::class_of(o)));
+            let called_cls = this.as_ref().map(|o| Rc::clone(crate::object::class_of(o)));
             let scope = plan.method_scope.as_ref().and_then(std::rc::Weak::upgrade);
-            handles = Some((this, scope, called));
+            handles = Some((this, scope, called_cls));
         }
     }
     if let Some((this, scope, called)) = handles {
