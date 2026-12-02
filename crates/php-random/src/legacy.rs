@@ -80,6 +80,7 @@ impl RandomGlobals {
     /// `php_random_default_engine()`: the global Mt19937, seeded from the
     /// CSPRNG on first use. `shuffle()`, `array_rand()`, `str_shuffle()` and
     /// `mt_rand()` all draw from it.
+    #[inline]
     pub fn default_engine(&mut self) -> &mut Mt19937 {
         if !self.mt_seeded {
             let seed = self.seed_default_u32();
@@ -120,12 +121,14 @@ impl RandomGlobals {
     }
 
     /// `php_mt_rand_range`: unbiased `[min, max]` from the global engine.
+    #[inline]
     pub fn mt_rand_range_unchecked(&mut self, min: i64, max: i64) -> i64 {
         crate::range::range(self.default_engine(), min, max).unwrap_or(min)
     }
 
     /// `php_mt_rand_common`: unbiased in `MT_RAND_MT19937` mode, legacy
     /// double scaling in `MT_RAND_PHP` mode.
+    #[inline]
     pub fn mt_rand_common(&mut self, min: i64, max: i64) -> i64 {
         if self.default_engine().mode() == Mt19937Mode::Mt19937 {
             return self.mt_rand_range_unchecked(min, max);
@@ -266,11 +269,14 @@ fn modmult(a: i32, b: i32, c: i32, m: i32, s: i32) -> i32 {
 /// entropy, `%.8F` of `bytes / UINT32_MAX * 10`.
 #[allow(clippy::cast_sign_loss)]
 pub fn format_uniqid(prefix: &[u8], sec: i32, usec: i32, entropy: Option<u32>) -> Vec<u8> {
-    let mut out = prefix.to_vec();
-    out.extend_from_slice(format!("{:08x}{:05x}", sec as u32, usec as u32).as_bytes());
+    use std::io::Write;
+    let mut out = Vec::with_capacity(prefix.len() + 13 + 11);
+    out.extend_from_slice(prefix);
+    // Writing to a Vec cannot fail.
+    let _ = write!(out, "{:08x}{:05x}", sec as u32, usec as u32);
     if let Some(bytes) = entropy {
         let seed = (f64::from(bytes) / f64::from(u32::MAX)) * 10.0;
-        out.extend_from_slice(format!("{seed:.8}").as_bytes());
+        let _ = write!(out, "{seed:.8}");
     }
     out
 }

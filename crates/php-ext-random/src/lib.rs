@@ -137,6 +137,13 @@ fn range_args(vm: &mut Vm, a: &Args) -> VmResult<Option<(i64, i64)>> {
 }
 
 fn mt_rand(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    match a.values.as_slice() {
+        [] => return Ok(Value::Int(globals(vm).mt_rand())),
+        [Value::Int(min), Value::Int(max)] if min <= max => {
+            return Ok(Value::Int(globals(vm).mt_rand_common(*min, *max)));
+        }
+        _ => {}
+    }
     let Some((min, max)) = range_args(vm, a)? else {
         return Ok(Value::Int(globals(vm).mt_rand()));
     };
@@ -147,6 +154,13 @@ fn mt_rand(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn rand(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    match a.values.as_slice() {
+        [] => return Ok(Value::Int(globals(vm).mt_rand())),
+        [Value::Int(min), Value::Int(max)] => {
+            return Ok(Value::Int(globals(vm).rand_range(*min, *max)));
+        }
+        _ => {}
+    }
     let Some((min, max)) = range_args(vm, a)? else {
         return Ok(Value::Int(globals(vm).mt_rand()));
     };

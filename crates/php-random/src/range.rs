@@ -10,6 +10,7 @@ use crate::RANGE_ATTEMPTS;
 /// `PHP_MT_RAND_MAX` (`mt_getrandmax()`).
 pub const MT_RAND_MAX: i64 = 0x7FFF_FFFF;
 
+#[inline]
 fn gather32<E: Engine + ?Sized>(engine: &mut E) -> Result<u32> {
     let mut result = 0u32;
     let mut total = 0usize;
@@ -36,6 +37,7 @@ fn gather64<E: Engine + ?Sized>(engine: &mut E) -> Result<u64> {
 
 /// `php_random_range32`: uniform integer in `[0, umax]` from 32 bits of
 /// engine output, rejecting values above the largest multiple of the range.
+#[inline]
 pub fn range32<E: Engine + ?Sized>(engine: &mut E, umax: u32) -> Result<u32> {
     let mut result = gather32(engine)?;
     if umax == u32::MAX {
@@ -83,6 +85,7 @@ pub fn range64<E: Engine + ?Sized>(engine: &mut E, umax: u64) -> Result<u64> {
 /// `php_random_range`: uniform integer in `[min, max]` (`min <= max`); uses
 /// [`range32`] when `max - min` fits in 32 bits, else [`range64`].
 #[allow(clippy::cast_sign_loss, clippy::cast_possible_wrap)]
+#[inline]
 pub fn range<E: Engine + ?Sized>(engine: &mut E, min: i64, max: i64) -> Result<i64> {
     let umax = (max as u64).wrapping_sub(min as u64);
     if let Ok(umax32) = u32::try_from(umax) {

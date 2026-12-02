@@ -384,8 +384,9 @@ fn put_int(out: &mut [u8], pos: usize, v: i64, size: usize, big: bool) {
 /// format errors are returned as `ValueError`s.
 pub fn pack<V: PackValue>(format: &[u8], args: &[V], notices: &mut Notices) -> StdResult<Vec<u8>> {
     let num_args = i64::try_from(args.len()).unwrap_or(i64::MAX);
-    let mut strings: Vec<Option<Vec<u8>>> = vec![None; args.len()];
-    let mut codes: Vec<(u8, i64, Endian)> = Vec::new();
+    // Filled only for a `*` string code, which converts its argument early.
+    let mut strings: Vec<Option<Vec<u8>>> = Vec::new();
+    let mut codes: Vec<(u8, i64, Endian)> = Vec::with_capacity(format.len().min(16));
     let mut currentarg: i64 = 0;
     let formatlen = format.len();
     let mut i = 0;
@@ -458,6 +459,9 @@ pub fn pack<V: PackValue>(format: &[u8], args: &[V], notices: &mut Notices) -> S
                     let idx = currentarg as usize;
                     let s = args[idx].to_bytes()?;
                     arg = i64::try_from(s.len()).unwrap_or(i64::MAX);
+                    if strings.is_empty() {
+                        strings.resize(args.len(), None);
+                    }
                     strings[idx] = Some(s);
                     if code == b'Z' {
                         arg += 1;
@@ -536,7 +540,7 @@ pub fn pack<V: PackValue>(format: &[u8], args: &[V], notices: &mut Notices) -> S
     let mut take_str = |cur: &mut usize| -> StdResult<Vec<u8>> {
         let idx = *cur;
         *cur += 1;
-        match strings[idx].take() {
+        match strings.get_mut(idx).and_then(Option::take) {
             Some(s) => Ok(s),
             None => args[idx].to_bytes(),
         }
@@ -707,18 +711,40 @@ pub fn symtable_key(s: &[u8]) -> UnpackKey {
 }
 
 /// Ordered map with PHP's "update keeps position" semantics.
+///
+/// Short results (the usual few named fields) are searched linearly; the
+/// hash index is built only once a result grows past [`LINEAR_LIMIT`].
 #[derive(Default)]
 struct OrderedMap {
     items: Vec<(UnpackKey, UnpackValue)>,
-    index: HashMap<UnpackKey, usize>,
+    index: Option<HashMap<UnpackKey, usize>>,
 }
+
+const LINEAR_LIMIT: usize = 8;
 
 impl OrderedMap {
     fn update(&mut self, k: UnpackKey, v: UnpackValue) {
-        if let Some(&i) = self.index.get(&k) {
+        let Some(index) = self.index.as_mut() else {
+            if let Some(item) = self.items.iter_mut().find(|(ik, _)| *ik == k) {
+                item.1 = v;
+                return;
+            }
+            self.items.push((k, v));
+            if self.items.len() > LINEAR_LIMIT {
+                self.index = Some(
+                    self.items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (ik, _))| (ik.clone(), i))
+                        .collect(),
+                );
+            }
+            return;
+        };
+        if let Some(&i) = index.get(&k) {
             self.items[i].1 = v;
         } else {
-            self.index.insert(k.clone(), self.items.len());
+            index.insert(k.clone(), self.items.len());
             self.items.push((k, v));
         }
     }
