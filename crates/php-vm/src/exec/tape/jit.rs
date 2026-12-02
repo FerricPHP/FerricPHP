@@ -675,6 +675,19 @@ const J_ASSIGN_OPS: u16 = 50;
 /// temporary holding a value): run by the tape's own handler for the row,
 /// which looks a string key up ([`jit_row_dim_keyed`]).
 const C_DIMKEY: u16 = 51;
+/// `a op b` (`+`, `-`, `*`) into a temporary, decided by the operands' tags
+/// where it runs ([`Emitter::emit_arithf`]): two ints as the int row does
+/// (an overflow leaves before the store), a float with a float or an int
+/// as doubles, the result stored with its own tag. Any other operand
+/// leaves the row to the interpreter.
+const J_ARITHF_T: u16 = 52;
+/// The same into a compiled variable, covering the `AssignCv` after it
+/// (as [`J_ARITH_CV`]); the variable is only guarded weakly (a scalar or
+/// nothing) and both its words are stored.
+const J_ARITHF_C: u16 = 53;
+/// `$cv = <float literal>`: the double's bits (`lit_b`) and the `Float`
+/// tag stored into a variable guarded weakly.
+const C_ASSIGN_F: u16 = 54;
 
 /// Whether rows of class `c` may jump (their target is the row's `c`
 /// field, as for every tape instruction that jumps).
@@ -707,7 +720,13 @@ const NO_DST: u32 = u32::MAX;
 /// The number of tape instructions one whitelisted class consumes
 /// (fused rows cover the ops they merge).
 pub(crate) fn c_step(c: u16) -> usize {
-    if c == J_CMP || c == J_CMPS || c == J_ARITH_CV || c == J_NUMBIN_D || c == C_ABS || c == C_ROWBR
+    if c == J_CMP
+        || c == J_CMPS
+        || c == J_ARITH_CV
+        || c == J_ARITHF_C
+        || c == J_NUMBIN_D
+        || c == C_ABS
+        || c == C_ROWBR
     {
         2
     } else if c == J_INCCMP {
@@ -802,6 +821,10 @@ pub(crate) struct JitMeta {
     /// row takes an array as well as a scalar (its truth is its element
     /// count; a copy of it is one more handle on it).
     pub(crate) arr: bool,
+    /// The float-literal operands of a row ([`classify_float`]): bit 0 for
+    /// `a`, bit 1 for `b`. Such an operand is a `KL` whose `lit_a`/`lit_b`
+    /// holds the double's bits, not an int.
+    pub(crate) lf: u8,
 }
 
 /// The arithmetic ids `C_PROPOPA` accepts in `arith`: `jit_arith_id!`
@@ -883,6 +906,7 @@ impl Default for JitMeta {
             ca: false,
             cb: false,
             arr: false,
+            lf: 0,
         }
     }
 }
@@ -2491,6 +2515,97 @@ fn resolved_lit(st: &St, off: u32) -> Option<i64> {
     }
 }
 
+/// The bits of the double a `KL` operand names, read from the frame's
+/// literal table. `None` when it is not a float.
+fn float_lit(st: &St, off: u32) -> Option<i64> {
+    // SAFETY: as `resolved_lit`.
+    unsafe {
+        let p = st.lits.add(off as usize);
+        if *p == TAG_FLOAT {
+            Some(std::ptr::read_unaligned(
+                p.add(PAYLOAD as usize).cast::<i64>(),
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+/// The class and meta of a row with a float literal operand (`$cv = 1.5`,
+/// `a * 0.5`, `$cv += 2.0`, `t < 4.0`), which [`classify`] leaves to the
+/// interpreter: the double's bits go in `lit_a`/`lit_b`, the meta's `lf`
+/// says which. `None` for any other row. `+`, `-`, `*` become
+/// [`J_ARITHF_T`] / [`J_ARITHF_C`] (decided by the operands' tags where they
+/// run); a comparison is [`J_CMPS`] when it jumps forward and is not an
+/// identity test (as the plan's other conversions); an `op=` needs a
+/// variable that holds a float now (else its row would leave on every
+/// turn).
+fn classify_float(st: &St, tape: &[Inst], i: usize) -> Option<(u16, JitMeta)> {
+    let inst = &tape[i];
+    if inst.op == TOp::AssignL {
+        let bits = float_lit(st, inst.b)?;
+        let m = JitMeta {
+            class: C_ASSIGN_F,
+            ka: KC,
+            kb: KL,
+            lit_b: bits,
+            lf: 2,
+            ..JitMeta::default()
+        };
+        return Some((C_ASSIGN_F, m));
+    }
+    let mut m = inst.op.jit_meta()?;
+    if !matches!(m.class, J_ARITH_TMP | J_ARITH_CV | J_CMP | J_ASSIGN_OP) {
+        return None;
+    }
+    if m.ka == KL {
+        match float_lit(st, inst.a) {
+            Some(bits) => {
+                m.lit_a = bits;
+                m.lf |= 1;
+            }
+            None => m.lit_a = resolved_lit(st, inst.a)?,
+        }
+    }
+    if m.kb == KL {
+        match float_lit(st, inst.b) {
+            Some(bits) => {
+                m.lit_b = bits;
+                m.lf |= 2;
+            }
+            None => m.lit_b = resolved_lit(st, inst.b)?,
+        }
+    }
+    if m.lf == 0 {
+        return None;
+    }
+    match m.class {
+        J_ARITH_TMP => {
+            m.class = J_ARITHF_T;
+            m.kc = KT;
+        }
+        J_ARITH_CV => {
+            m.class = J_ARITHF_C;
+            m.kc = KC;
+        }
+        J_CMP => {
+            if inst.k & crate::opcode::cmp_outcome::IDENTITY != 0 || jump_target(tape, i) <= i {
+                return None;
+            }
+            m.class = J_CMPS;
+            m.kc = KC;
+        }
+        _ => {
+            if m.arith > 2 || m.lf != 2 || !cv_holds_float(st, KC, inst.a) {
+                return None;
+            }
+            m.class = J_ASSIGN_OPS;
+            m.kc = KC;
+        }
+    }
+    Some((m.class, m))
+}
+
 /// The JIT's arithmetic id for a `NUM_OPS` index (`inst.e` of the generic
 /// numeric rows; `scalar.rs`'s table: 0 `/`, 1 `%`, 2 `<<`, 3 `>>`, 4 `|`,
 /// 5 `&`, 6 `^`, then the comparisons). `+`/`-`/`*` never reach this (the
@@ -2715,6 +2830,23 @@ fn add_class_guards(
             };
             number(m.ka, inst.a) && number(m.kb, inst.b)
         }
+        // `a op b` by the operands' tags: the destination is fully stored
+        // (tag and payload), a temporary as for any arithmetic, a variable
+        // only guarded weakly (a scalar or nothing: no value to release).
+        J_ARITHF_T | J_ARITHF_C => {
+            let number = |kind: u8, off: u32| {
+                kind != KT || !matches!(ts.kind(off), TmpKind::Bool | TmpKind::Null | TmpKind::Val)
+            };
+            number(m.ka, inst.a)
+                && number(m.kb, inst.b)
+                && if class == J_ARITHF_T {
+                    fresh_dst(inst.c, guards)
+                } else {
+                    add_slot(guards, KC, inst.c, false)
+                }
+        }
+        // `$cv = <float>`: fully stored, so the weak guard.
+        C_ASSIGN_F => add_slot(guards, KC, inst.a, false),
         // `abs(x)`: the operand is read as an int; a result temporary is
         // fully stored.
         C_ABS => {
@@ -4505,7 +4637,9 @@ fn plan(
         } else {
             // No code of the trace's own: the tape's handler, if the row
             // has a thin one.
-            if let Some((c, mut m)) = classify(st, &tape[i]) {
+            if let Some((c, m)) = classify_float(st, tape, i) {
+                (c, m, c_step(c), None)
+            } else if let Some((c, mut m)) = classify(st, &tape[i]) {
                 // A comparison of a variable that holds a float right now
                 // (not `===`: an int and a float differ there by type;
                 // not a loop's closing jump, which `emit` takes for an
@@ -4524,6 +4658,17 @@ fn plan(
                     // `$cv op= v` of a float, as the comparison.
                     m.class = J_ASSIGN_OPS;
                     J_ASSIGN_OPS
+                } else if matches!(c, J_ARITH_TMP | J_ARITH_CV)
+                    && (cv_holds_float(st, m.ka, tape[i].a) || cv_holds_float(st, m.kb, tape[i].b))
+                {
+                    // `a op b` of a float variable: by the operands' tags.
+                    let f = if c == J_ARITH_TMP {
+                        J_ARITHF_T
+                    } else {
+                        J_ARITHF_C
+                    };
+                    m.class = f;
+                    f
                 } else {
                     c
                 };
@@ -4772,6 +4917,21 @@ fn plan(
                 meta[j].class = J_ASSIGN_OPS;
             }
         }
+        // `a op b` with a temporary an earlier row left a scalar of unknown
+        // kind (a float, say) in likewise.
+        if matches!(class[j], J_ARITH_TMP | J_ARITH_CV) {
+            let inst = &tape[head + j];
+            let scalar = |kind: u8, off: u32| kind == KT && ts.kind(off) == TmpKind::Scalar;
+            if scalar(meta[j].ka, inst.a) || scalar(meta[j].kb, inst.b) {
+                let f = if class[j] == J_ARITH_TMP {
+                    J_ARITHF_T
+                } else {
+                    J_ARITHF_C
+                };
+                class[j] = f;
+                meta[j].class = f;
+            }
+        }
         if matches!(class[j], C_DIMR | C_DIMW | C_DIMOP) {
             let non_int = |kind: u8, off: u32| match kind {
                 KT => matches!(ts.kind(off), TmpKind::Bool | TmpKind::Null),
@@ -4922,6 +5082,22 @@ fn plan(
                 let c = tape[head + j].c;
                 if c != u32::MAX {
                     ts.set(c, TmpKind::Int);
+                }
+            }
+            // An int or a float, by the operands: a scalar of unknown
+            // kind in a temporary; in a variable, one no later row reads
+            // as an int.
+            J_ARITHF_T => ts.set(tape[head + j].c, TmpKind::Scalar),
+            J_ARITHF_C | C_ASSIGN_F => {
+                let d = if class[j] == C_ASSIGN_F {
+                    tape[head + j].a
+                } else {
+                    tape[head + j].c
+                };
+                for list in [&mut cvbools, &mut ever_nonint] {
+                    if !list.contains(&d) {
+                        list.push(d);
+                    }
                 }
             }
             // An array read stored an `Int` into its destination (or left
@@ -6810,6 +6986,13 @@ impl Emitter {
             }
             J_CMPS => self.emit_cmps(m, &inst, i, j),
             J_ASSIGN_OPS => self.emit_assign_ops(m, &inst, i),
+            J_ARITHF_T => self.emit_arithf(m, &inst, i, KT),
+            J_ARITHF_C => self.emit_arithf(m, &inst, i, KC),
+            C_ASSIGN_F => {
+                self.movabs_rax(m.lit_b);
+                self.store_int(KC, inst.a);
+                self.store_tag_base(KC, inst.a, TAG_FLOAT);
+            }
             J_INCCMP => {
                 // `b` is read *before* the increment (it may be the
                 // same slot as `a`).
@@ -8208,6 +8391,24 @@ impl Emitter {
     fn emit_assign_ops(&mut self, m: JitMeta, inst: &Inst, i: usize) {
         let side = Target::Side(i);
         let slot = |k: u8| k == KC || k == KT;
+        if m.lf != 0 {
+            // `$cv op= <float literal>` of a variable that is a float: the
+            // double in place (an int variable leaves the row to the
+            // interpreter, which turns it into a float).
+            self.cmpb(KC, inst.a, TAG_FLOAT);
+            self.jcc(0x85, side); // jne
+            self.movsd_slot(0, KC, inst.a);
+            self.load_dbl(1, m.kb, inst.b, m.lit_b, true, side);
+            self.put(&[
+                0xF2,
+                0x0F,
+                [0x58, 0x5C, 0x59][usize::from(m.arith.min(2))],
+                0xC1,
+            ]);
+            self.put(&[0xF2, 0x0F, 0x11, Self::rm3(KC, 0)]);
+            self.put(&inst.a.wrapping_add(PAYLOAD).to_le_bytes());
+            return;
+        }
         let (a_other, done) = (self.synth_label(), self.synth_label());
         // Two ints.
         self.cmpb(KC, inst.a, TAG_INT);
@@ -8259,6 +8460,89 @@ impl Emitter {
         self.set_label(done);
     }
 
+    /// `movq xmm<x>, rax` (`66 REX.W 0F 6E /r`).
+    fn movq_xmm_rax(&mut self, x: u8) {
+        self.put(&[0x66, REX_W, 0x0F, 0x6E, 0xC0 | (x << 3)]);
+    }
+
+    /// Operand (`kind`, `off`) as a double in `xmm<x>`, as PHP widens it for
+    /// an arithmetic or comparison with a float: a float literal (`lit`
+    /// holds its bits; `float_lit`), a slot that is a float (the payload)
+    /// or an int (`(double) lval`) by its tag, an int literal or inline
+    /// constant converted. Any other slot leaves to `side`, nothing stored.
+    /// Clobbers `rax`.
+    fn load_dbl(&mut self, x: u8, kind: u8, off: u32, lit: i64, float_lit: bool, side: Target) {
+        if float_lit {
+            self.movabs_rax(lit);
+            self.movq_xmm_rax(x);
+        } else if kind == KC || kind == KT {
+            let (is_int, op) = (self.synth_label(), self.synth_label());
+            self.cmpb(kind, off, TAG_FLOAT);
+            self.jcc(0x85, Target::Label(is_int)); // jne
+            self.movsd_slot(x, kind, off);
+            self.jmp(Target::Label(op));
+            self.set_label(is_int);
+            self.cmpb(kind, off, TAG_INT);
+            self.jcc(0x85, side); // jne: no number
+            self.cvtsi2sd_slot(x, kind, off);
+            self.set_label(op);
+        } else {
+            self.to_rax(kind, off, lit);
+            self.cvtsi2sd_rax(x);
+        }
+    }
+
+    /// Emit `a op b` (`+`, `-`, `*`: `m.arith` 0, 1, 2) into the slot `inst.c`
+    /// of base `kd` ([`J_ARITHF_T`], [`J_ARITHF_C`]) by the operands' tags:
+    /// two ints (no float literal in the row) as the int rows compute them,
+    /// an overflow leaving to the interpreter before any store (which
+    /// continues in floats); otherwise both widened to doubles
+    /// (`(double) lval` for an int) and the result stored with the `Float`
+    /// tag. An operand that is no int or float leaves the row to the
+    /// interpreter, nothing stored (every load precedes the stores).
+    fn emit_arithf(&mut self, m: JitMeta, inst: &Inst, i: usize, kd: u8) {
+        let side = Target::Side(i);
+        let slot = |k: u8| k == KC || k == KT;
+        let done = self.synth_label();
+        if m.lf == 0 {
+            let general = self.synth_label();
+            if slot(m.ka) {
+                self.cmpb(m.ka, inst.a, TAG_INT);
+                self.jcc(0x85, Target::Label(general)); // jne
+            }
+            if slot(m.kb) {
+                self.cmpb(m.kb, inst.b, TAG_INT);
+                self.jcc(0x85, Target::Label(general)); // jne
+            }
+            self.to_rax(m.ka, inst.a, m.lit_a);
+            self.to_r9(m.kb, inst.b, m.lit_b);
+            match m.arith {
+                0 => self.put(&[REX_W | REX_R, 0x01, 0xC8]), // add rax, r9
+                1 => self.put(&[REX_W | REX_R, 0x29, 0xC8]), // sub rax, r9
+                _ => self.put(&[REX_W | REX_B, 0x0F, 0xAF, 0xC1]), // imul rax, r9
+            }
+            self.jcc(0x80, side); // jo: overflow, before the store
+            self.store_int(kd, inst.c);
+            self.store_tag_base(kd, inst.c, TAG_INT);
+            self.jmp(Target::Label(done));
+            self.set_label(general);
+        }
+        self.load_dbl(0, m.ka, inst.a, m.lit_a, m.lf & 1 != 0, side);
+        self.load_dbl(1, m.kb, inst.b, m.lit_b, m.lf & 2 != 0, side);
+        // addsd / subsd / mulsd xmm0, xmm1 (`F2 0F 58 / 5C / 59 /r`).
+        self.put(&[
+            0xF2,
+            0x0F,
+            [0x58, 0x5C, 0x59][usize::from(m.arith.min(2))],
+            0xC1,
+        ]);
+        // movsd [destination's payload], xmm0 (`F2 0F 11 /r`).
+        self.put(&[0xF2, 0x0F, 0x11, Self::rm3(kd, 0)]);
+        self.put(&inst.c.wrapping_add(PAYLOAD).to_le_bytes());
+        self.store_tag_base(kd, inst.c, TAG_FLOAT);
+        self.set_label(done);
+    }
+
     /// Emit a comparison and its jump for operands the plan does not know
     /// to be ints ([`J_CMPS`]): by their tags, two ints are compared as
     /// ints (the row's int test, `m.mask`); a float with a float or an int
@@ -8266,12 +8550,19 @@ impl Emitter {
     /// (`inst.k`, as `hot::jump_of` decides it: a NaN operand is
     /// unordered); any other operand leaves the row to the interpreter.
     fn emit_cmps(&mut self, m: JitMeta, inst: &Inst, i: usize, j: usize) {
-        use crate::opcode::cmp_outcome::UNORDERED;
         let side = Target::Side(i);
         let tgt = self.jump_tgt(j);
         let slot = |k: u8| k == KC || k == KT;
         let (a_other, b_other) = (self.synth_label(), self.synth_label());
         let (floats, done) = (self.synth_label(), self.synth_label());
+        if m.lf != 0 {
+            // A float literal operand: both as doubles, no int test.
+            self.load_dbl(0, m.ka, inst.a, m.lit_a, m.lf & 1 != 0, side);
+            self.load_dbl(1, m.kb, inst.b, m.lit_b, m.lf & 2 != 0, side);
+            self.ucomisd_jump(inst.k, tgt, done);
+            self.set_label(done);
+            return;
+        }
         // Two ints.
         if slot(m.ka) {
             self.cmpb(m.ka, inst.a, TAG_INT);
@@ -8324,14 +8615,23 @@ impl Emitter {
             }
         }
         self.set_label(floats);
+        self.ucomisd_jump(inst.k, tgt, done);
+        self.set_label(done);
+    }
+
+    /// `ucomisd xmm0, xmm1`, then the jump to `tgt` when the outcome is in
+    /// the mask `k` (`hot::jump_of`: a NaN operand is unordered, taken only
+    /// by a mask that names it); not taken falls through (`done` is where
+    /// the caller sets it).
+    fn ucomisd_jump(&mut self, k: u8, tgt: Target, done: usize) {
+        use crate::opcode::cmp_outcome::UNORDERED;
         self.put(&[0x66, 0x0F, 0x2E, 0xC1]); // ucomisd xmm0, xmm1
-                                             // Unordered (a NaN): taken only by a mask that names it.
-        if inst.k & UNORDERED != 0 {
+        if k & UNORDERED != 0 {
             self.jcc(0x8A, tgt); // jp
         } else {
             self.jcc(0x8A, Target::Label(done)); // jp
         }
-        match inst.k & 7 {
+        match k & 7 {
             1 => self.jcc(0x82, tgt), // jb: less
             2 => self.jcc(0x84, tgt), // je
             3 => self.jcc(0x86, tgt), // jbe
@@ -8341,7 +8641,6 @@ impl Emitter {
             7 => self.jmp(tgt),
             _ => {}
         }
-        self.set_label(done);
     }
 
     /// The offset operand of an array row as a helper argument: a slot's

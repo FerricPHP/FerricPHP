@@ -130,11 +130,13 @@ pub(super) fn supports(p: &Plan) -> bool {
         .enumerate()
         .all(|(j, (&c, m))| match c {
             0 | C_JMP | J_CMP | J_INCCMP | C_JMPZ | C_JMPNZ | C_JMPSET | C_COALESCE | C_JMPZT
-            | C_JMPNZT | J_CMPS | C_MOVE | C_DIMR | C_DIMW | C_DIMOP | C_DIMSR | C_DIMKEY
-            | C_GREAD | C_VMREAD | C_ROW | C_ROWBR | C_PROP | C_PROPW | C_PROPINC | C_PROPISSET
+            | C_JMPNZT | C_MOVE | C_DIMR | C_DIMW | C_DIMOP | C_DIMSR | C_DIMKEY | C_GREAD
+            | C_VMREAD | C_ROW | C_ROWBR | C_PROP | C_PROPW | C_PROPINC | C_PROPISSET
             | C_PROPOPA | C_SPROP | C_SPROPW | C_SPROPISSET | C_SPROPINC | C_CONSTI
             | J_ASSIGN_T => true,
-            J_ASSIGN_OPS => m.arith <= 2,
+            // A float literal operand (`lf`) is the x86-64 emitter's alone.
+            J_CMPS => m.lf == 0,
+            J_ASSIGN_OPS => m.arith <= 2 && m.lf == 0,
             // An inlined call: its body's rows are property rows or rows
             // `emit_op` writes.
             C_CALL => p.calls.get(j).and_then(Option::as_ref).is_some_and(|cp| {
