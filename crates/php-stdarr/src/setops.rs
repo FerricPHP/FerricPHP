@@ -11,7 +11,7 @@
 use crate::compare::{
     compare_data_by, data_compare_string, key_compare_string, SortKind, UserCompare,
 };
-use crate::util::{copy_elem, not_array_error, ErrSlot};
+use crate::util::{add_new, copy_elem, not_array_error, ErrSlot};
 use crate::{ArrayContext, Callback, HT_MAX_SIZE, SORT_STRING};
 use php_runtime::sort::zend_sort;
 use php_runtime::{
@@ -69,7 +69,7 @@ pub fn array_unique<C: ArrayContext + ?Sized>(
                 other => other.to_zstr(ctx)?,
             };
             if seen.insert(s) {
-                let _ = out.add(k.clone(), copy_elem(v));
+                add_new(&mut out, k, copy_elem(v));
             }
         }
         return Ok(ZArray::from_table(out));
@@ -132,6 +132,27 @@ fn check_arrays<'a>(func: &str, args: &'a [Value]) -> RtResult<Vec<&'a ZArray>> 
         .collect()
 }
 
+/// [`check_arrays`] without collecting the tables: the first one.
+fn check_first_array<'a>(func: &str, args: &'a [Value]) -> RtResult<&'a ZArray> {
+    let mut first = None;
+    for (i, a) in args.iter().enumerate() {
+        match a {
+            Value::Array(t) => {
+                first.get_or_insert(t);
+            }
+            other => {
+                return Err(not_array_error(
+                    func,
+                    i + 1,
+                    if i == 0 { Some("array") } else { None },
+                    other,
+                ))
+            }
+        }
+    }
+    first.ok_or_else(|| RuntimeError::TypeError(format!("{func}(): requires at least one array")))
+}
+
 /// How data (values) are compared.
 enum DataCmp<'a, 'b, C: ?Sized> {
     /// Keys only (`*_key` functions).
@@ -151,11 +172,15 @@ fn key_based<C: RuntimeContext + ?Sized>(
     mut data: DataCmp<'_, '_, C>,
     intersect: bool,
 ) -> RtResult<ZArray> {
-    let tables = check_arrays(func, args)?;
-    let mut out = HashTable::with_capacity(tables[0].len());
-    for (k, raw) in tables[0].iter() {
+    let first = check_first_array(func, args)?;
+    let others = &args[1..];
+    let mut out = HashTable::with_capacity(first.len());
+    for (k, raw) in first.iter() {
         let mut ok = true;
-        for other in &tables[1..] {
+        for other in others {
+            let Value::Array(other) = other else {
+                continue;
+            };
             let matched = match other.get(k) {
                 None => false,
                 Some(d) => match &mut data {
@@ -182,7 +207,7 @@ fn key_based<C: RuntimeContext + ?Sized>(
             }
         }
         if ok {
-            let _ = out.add(k.clone(), copy_elem(raw));
+            add_new(&mut out, k, copy_elem(raw));
         }
     }
     Ok(ZArray::from_table(out))
@@ -730,7 +755,7 @@ pub fn array_diff<C: RuntimeContext + ?Sized>(ctx: &mut C, args: &[Value]) -> Rt
     for (k, v) in first.iter() {
         let s = v.to_zstr(ctx)?;
         if !exclude.contains(&s) {
-            let _ = out.add(k.clone(), copy_elem(v));
+            add_new(&mut out, k, copy_elem(v));
         }
     }
     Ok(ZArray::from_table(out))

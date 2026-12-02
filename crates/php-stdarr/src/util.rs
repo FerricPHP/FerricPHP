@@ -3,7 +3,7 @@
 //! Small helpers shared by the array functions.
 
 use php_runtime::{
-    ErrorLevel, HashTable, PhpRef, RtResult, RuntimeContext, RuntimeError, Value, ZArray,
+    ArrayKey, ErrorLevel, HashTable, PhpRef, RtResult, RuntimeContext, RuntimeError, Value, ZArray,
 };
 
 /// The value to store when copying an element into another array
@@ -276,5 +276,22 @@ impl Guard {
         if let Some(p) = self.0.iter().rposition(|&a| a == addr) {
             self.0.remove(p);
         }
+    }
+}
+
+/// `zend_hash_index_add_new` / `zend_hash_add_new` of a kept element: an
+/// integer key that is the next index is appended
+/// ([`HashTable::push`]); anything else takes the general add, which
+/// makes the table on the first element as php-src does.
+#[inline]
+pub(crate) fn add_new(out: &mut HashTable, k: &ArrayKey, v: Value) {
+    match k {
+        ArrayKey::Int(i) if *i == out.next_index() => {
+            let _ = out.push(v);
+        }
+        ArrayKey::Int(i) => {
+            out.insert_int(*i, v);
+        }
+        ArrayKey::Str(s) => out.add_new_str(s.clone(), v),
     }
 }

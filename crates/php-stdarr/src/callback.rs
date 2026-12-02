@@ -5,7 +5,8 @@
 //! `array_find_key`, `array_any`, `array_all`.
 
 use crate::util::{
-    arg_value_error, copy_elem, deprecated, deref, deref_owned, not_array_error, Guard,
+    add_new, arg_value_error, clone_val, copy_elem, deprecated, deref, deref_owned,
+    not_array_error, Guard,
 };
 use crate::{ArrayContext, Callback, PropertyRef};
 use crate::{ARRAY_FILTER_USE_BOTH, ARRAY_FILTER_USE_KEY, ARRAY_FILTER_USE_VALUE};
@@ -277,7 +278,7 @@ pub fn array_map<C: RuntimeContext + ?Sized>(
             out = HashTable::with_capacity(input.len());
             for (k, v) in input.iter() {
                 let r = cb.call_slice(ctx, &mut [v.clone()])?;
-                let _ = out.add(k.clone(), r);
+                add_new(&mut out, k, r);
             }
         }
         return Ok(ZArray::from_table(out));
@@ -356,8 +357,10 @@ pub fn array_filter<C: RuntimeContext + ?Sized>(
             Some(cb) => {
                 let r = match mode {
                     ARRAY_FILTER_USE_KEY => cb.call_slice(ctx, &mut [k.to_value()])?,
-                    ARRAY_FILTER_USE_BOTH => cb.call_slice(ctx, &mut [v.clone(), k.to_value()])?,
-                    _ => cb.call_slice(ctx, &mut [v.clone()])?,
+                    ARRAY_FILTER_USE_BOTH => {
+                        cb.call_slice(ctx, &mut [clone_val(v), k.to_value()])?
+                    }
+                    _ => cb.call_slice(ctx, &mut [clone_val(v)])?,
                 };
                 is_true(ctx, &r)?
             }
@@ -383,23 +386,6 @@ fn is_true<C: RuntimeContext + ?Sized>(ctx: &mut C, v: &Value) -> RtResult<bool>
     })
 }
 
-/// `zend_hash_index_add_new` / `zend_hash_add_new` of a kept element: an
-/// integer key that is the next index is appended
-/// ([`HashTable::push`]); anything else takes the general add, which
-/// makes the table on the first element as php-src does.
-#[inline]
-fn add_new(out: &mut HashTable, k: &ArrayKey, v: Value) {
-    match k {
-        ArrayKey::Int(i) if *i == out.next_index() => {
-            let _ = out.push(v);
-        }
-        ArrayKey::Int(i) => {
-            out.insert_int(*i, v);
-        }
-        ArrayKey::Str(s) => out.add_new_str(s.clone(), v),
-    }
-}
-
 /// `array_reduce(array $array, callable $callback, mixed $initial = null): mixed`.
 pub fn array_reduce<C: RuntimeContext + ?Sized>(
     ctx: &mut C,
@@ -419,6 +405,23 @@ pub fn array_reduce<C: RuntimeContext + ?Sized>(
 // array_find family
 // ---------------------------------------------------------------------------
 
+/// The first entry for which the callback's result (converted to bool, xor
+/// `negate`) is true.
+fn find_entry<'a, C: RuntimeContext + ?Sized>(
+    ctx: &mut C,
+    array: &'a HashTable,
+    callback: &mut Callback<'_, C>,
+    negate: bool,
+) -> RtResult<Option<(&'a ArrayKey, &'a Value)>> {
+    for (k, v) in array {
+        let r = callback.call_slice(ctx, &mut [clone_val(v), k.to_value()])?;
+        if is_true(ctx, &r)? ^ negate {
+            return Ok(Some((k, v)));
+        }
+    }
+    Ok(None)
+}
+
 /// `php_array_find`: the first `(key, value)` for which the callback's
 /// result (converted to bool, xor `negate`) is true.
 pub fn php_array_find<C: RuntimeContext + ?Sized>(
@@ -427,13 +430,7 @@ pub fn php_array_find<C: RuntimeContext + ?Sized>(
     callback: &mut Callback<'_, C>,
     negate: bool,
 ) -> RtResult<Option<(ArrayKey, Value)>> {
-    for (k, v) in array {
-        let r = callback.call_slice(ctx, &mut [v.clone(), k.to_value()])?;
-        if is_true(ctx, &r)? ^ negate {
-            return Ok(Some((k.clone(), deref(v))));
-        }
-    }
-    Ok(None)
+    Ok(find_entry(ctx, array, callback, negate)?.map(|(k, v)| (k.clone(), deref(v))))
 }
 
 /// `array_find(array $array, callable $callback): mixed`.
@@ -442,7 +439,7 @@ pub fn array_find<C: RuntimeContext + ?Sized>(
     array: &HashTable,
     callback: &mut Callback<'_, C>,
 ) -> RtResult<Value> {
-    Ok(php_array_find(ctx, array, callback, false)?.map_or(Value::Null, |(_, v)| v))
+    Ok(find_entry(ctx, array, callback, false)?.map_or(Value::Null, |(_, v)| deref(v)))
 }
 
 /// `array_find_key(array $array, callable $callback): mixed`.
@@ -451,7 +448,7 @@ pub fn array_find_key<C: RuntimeContext + ?Sized>(
     array: &HashTable,
     callback: &mut Callback<'_, C>,
 ) -> RtResult<Value> {
-    Ok(php_array_find(ctx, array, callback, false)?.map_or(Value::Null, |(k, _)| k.to_value()))
+    Ok(find_entry(ctx, array, callback, false)?.map_or(Value::Null, |(k, _)| k.to_value()))
 }
 
 /// `array_any(array $array, callable $callback): bool`.
@@ -460,7 +457,7 @@ pub fn array_any<C: RuntimeContext + ?Sized>(
     array: &HashTable,
     callback: &mut Callback<'_, C>,
 ) -> RtResult<bool> {
-    Ok(php_array_find(ctx, array, callback, false)?.is_some())
+    Ok(find_entry(ctx, array, callback, false)?.is_some())
 }
 
 /// `array_all(array $array, callable $callback): bool`.
@@ -469,5 +466,5 @@ pub fn array_all<C: RuntimeContext + ?Sized>(
     array: &HashTable,
     callback: &mut Callback<'_, C>,
 ) -> RtResult<bool> {
-    Ok(php_array_find(ctx, array, callback, true)?.is_none())
+    Ok(find_entry(ctx, array, callback, true)?.is_none())
 }

@@ -1435,3 +1435,76 @@ fn callbacks_use_call_slice() {
     assert!(cb.arities[..2].iter().all(|&n| n == 1));
     assert!(cb.arities[2..].iter().all(|&n| n == 2));
 }
+
+#[test]
+fn range_fill_and_key_set_ops_build_lists_directly() {
+    let mut ctx = Ctx::new();
+    let r = |s: Value, e: Value, st: Option<Value>| {
+        range::range(&mut Ctx::new(), &s, &e, st.as_ref()).unwrap()
+    };
+    let out = r(Value::Int(1), Value::Int(10), Some(Value::Int(3)));
+    assert_eq!(int_vals(&out), [1, 4, 7, 10]);
+    assert!(out.is_packed());
+    assert_eq!(out.next_free_element(), 4);
+    let out = r(Value::Int(10), Value::Int(1), Some(Value::Int(4)));
+    assert_eq!(int_vals(&out), [10, 6, 2]);
+    let out = r(Value::Int(5), Value::Int(5), None);
+    assert_eq!(int_vals(&out), [5]);
+    let strs = |a: &ZArray| {
+        a.values()
+            .map(|v| v.to_zstr(&mut Ctx::new()).unwrap().to_string_lossy())
+            .collect::<Vec<_>>()
+    };
+    let out = r(Value::from("a"), Value::from("e"), Some(Value::Int(2)));
+    assert_eq!(strs(&out), ["a", "c", "e"]);
+    let out = r(Value::from("e"), Value::from("a"), Some(Value::Int(2)));
+    assert_eq!(strs(&out), ["e", "c", "a"]);
+    let out = r(Value::from("c"), Value::from("c"), None);
+    assert_eq!(strs(&out), ["c"]);
+    let out = r(Value::Int(0), Value::Int(1), Some(Value::Float(0.25)));
+    assert_eq!(strs(&out), ["0", "0.25", "0.5", "0.75", "1"]);
+    let out = r(
+        Value::Float(1.5),
+        Value::Float(0.5),
+        Some(Value::Float(0.5)),
+    );
+    assert_eq!(strs(&out), ["1.5", "1", "0.5"]);
+
+    let out = basic::array_fill(0, 3, &Value::from("x")).unwrap();
+    assert_eq!(strs(&out), ["x", "x", "x"]);
+    assert!(out.is_packed());
+    let out = basic::array_fill(5, 2, &Value::Float(1.5)).unwrap();
+    assert_eq!(keys(&out), ["5", "6"]);
+    assert_eq!(strs(&out), ["1.5", "1.5"]);
+    let out = basic::array_fill(0, 2, &Value::Null).unwrap();
+    assert_eq!(out.len(), 2);
+
+    // array_diff_key / array_intersect_key keep the first array's keys.
+    let first = Value::Array(ZArray::from_pairs([
+        (ArrayKey::from("a"), Value::Int(1)),
+        (ArrayKey::from("b"), Value::Int(2)),
+        (ArrayKey::Int(0), Value::Int(3)),
+        (ArrayKey::Int(1), Value::Int(4)),
+    ]));
+    let second = Value::Array(ZArray::from_pairs([
+        (ArrayKey::from("b"), Value::Int(0)),
+        (ArrayKey::Int(1), Value::Int(0)),
+    ]));
+    let out = setops::array_diff_key(&mut ctx, &[first.clone(), second.clone()]).unwrap();
+    assert_eq!(keys(&out), ["'a'", "0"]);
+    assert_eq!(int_vals(&out), [1, 3]);
+    let out = setops::array_intersect_key(&mut ctx, &[first, second]).unwrap();
+    assert_eq!(keys(&out), ["'b'", "1"]);
+    let out = setops::array_diff_key(
+        &mut ctx,
+        &[
+            Value::Array(ZArray::from_pairs([
+                (ArrayKey::Int(5), Value::Int(1)),
+                (ArrayKey::Int(6), Value::Int(2)),
+            ])),
+            Value::Array(ZArray::from_pairs([(ArrayKey::Int(6), Value::Int(0))])),
+        ],
+    )
+    .unwrap();
+    assert_eq!(keys(&out), ["5"]);
+}

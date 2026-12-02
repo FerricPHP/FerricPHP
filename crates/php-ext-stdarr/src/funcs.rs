@@ -85,7 +85,7 @@ pub fn array_values(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 pub fn array_count_values(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let h = a.array(0);
+    let h = a.array_ref(0);
     let r = sa::basic::array_count_values(vm, &h);
     Ok(Value::Array(rt(vm, r)?))
 }

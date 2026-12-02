@@ -7,7 +7,7 @@ use crate::util::{arg_value_error, warn};
 use crate::HT_MAX_SIZE;
 use php_runtime::convert::{dval_to_lval_silent, is_long_compatible};
 use php_runtime::numeric::{is_numeric_string, Number};
-use php_runtime::{HashTable, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr};
+use php_runtime::{RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr};
 
 /// The interpretation of a `range()` bound (`php_range_process_input`).
 /// The order matters: it mirrors `IS_LONG < IS_DOUBLE < IS_STRING < IS_ARRAY`.
@@ -305,20 +305,22 @@ pub fn range<C: RuntimeContext + ?Sized>(
         } else {
             let mut low = i64::from(first_byte(start));
             let high = i64::from(first_byte(end));
-            let mut out: HashTable;
-            let push = |out: &mut HashTable, c: i64| {
-                let b = u8::try_from(c).unwrap_or(0);
-                let _ = out.push(Value::Str(ZStr::from_byte(b)));
-            };
+            let ch = |c: i64| Value::Str(ZStr::from_byte(u8::try_from(c).unwrap_or(0)));
             if low > high {
                 if low - high < step_long {
                     return Err(boundary_error());
                 }
-                out = HashTable::with_capacity_packed(char_count(low - high, step_long));
-                while low >= high {
-                    push(&mut out, low);
-                    low -= step_long;
-                }
+                let n = char_count(low - high, step_long);
+                return Ok(ZArray::from_list_sized(
+                    n,
+                    std::iter::from_fn(|| {
+                        (low >= high).then(|| {
+                            let c = low;
+                            low -= step_long;
+                            ch(c)
+                        })
+                    }),
+                ));
             } else if high > low {
                 if is_step_negative {
                     return Err(negative_step_error());
@@ -326,21 +328,23 @@ pub fn range<C: RuntimeContext + ?Sized>(
                 if high - low < step_long {
                     return Err(boundary_error());
                 }
-                out = HashTable::with_capacity_packed(char_count(high - low, step_long));
-                while low <= high {
-                    push(&mut out, low);
-                    low += step_long;
-                }
-            } else {
-                out = HashTable::with_capacity_packed(1);
-                push(&mut out, low);
+                let n = char_count(high - low, step_long);
+                return Ok(ZArray::from_list_sized(
+                    n,
+                    std::iter::from_fn(|| {
+                        (low <= high).then(|| {
+                            let c = low;
+                            low += step_long;
+                            ch(c)
+                        })
+                    }),
+                ));
             }
-            return Ok(ZArray::from_table(out));
+            return Ok(ZArray::from_list_sized(1, [ch(low)]));
         }
     }
 
     // handle_numeric_inputs
-    let mut out = HashTable::new();
     if s.kind == Kind::Double || e.kind == Kind::Double || is_step_double {
         let (sd, ed) = (s.dval, e.dval);
         if sd > ed {
@@ -348,14 +352,19 @@ pub fn range<C: RuntimeContext + ?Sized>(
                 return Err(boundary_error());
             }
             let size = double_size(sd, ed, step_double)?;
-            out = HashTable::with_capacity_packed(size as usize);
             let mut i = 0u32;
             let mut element = sd;
-            while i < size && element >= ed {
-                let _ = out.push(Value::Float(element));
-                i += 1;
-                element = sd - (f64::from(i) * step_double);
-            }
+            Ok(ZArray::from_list_sized(
+                size as usize,
+                std::iter::from_fn(|| {
+                    (i < size && element >= ed).then(|| {
+                        let v = Value::Float(element);
+                        i += 1;
+                        element = sd - (f64::from(i) * step_double);
+                        v
+                    })
+                }),
+            ))
         } else if ed > sd {
             if is_step_negative {
                 return Err(negative_step_error());
@@ -364,16 +373,21 @@ pub fn range<C: RuntimeContext + ?Sized>(
                 return Err(boundary_error());
             }
             let size = double_size(ed, sd, step_double)?;
-            out = HashTable::with_capacity_packed(size as usize);
             let mut i = 0u32;
             let mut element = sd;
-            while i < size && element <= ed {
-                let _ = out.push(Value::Float(element));
-                i += 1;
-                element = sd + (f64::from(i) * step_double);
-            }
+            Ok(ZArray::from_list_sized(
+                size as usize,
+                std::iter::from_fn(|| {
+                    (i < size && element <= ed).then(|| {
+                        let v = Value::Float(element);
+                        i += 1;
+                        element = sd + (f64::from(i) * step_double);
+                        v
+                    })
+                }),
+            ))
         } else {
-            let _ = out.push(Value::Float(sd));
+            Ok(ZArray::from_list_sized(1, [Value::Float(sd)]))
         }
     } else {
         let (sl, el) = (s.lval, e.lval);
@@ -383,12 +397,11 @@ pub fn range<C: RuntimeContext + ?Sized>(
                 return Err(boundary_error());
             }
             let size = long_size(sl, el, ustep)?;
-            out = HashTable::with_capacity_packed(size as usize);
-            for i in 0..u64::from(size) {
-                let _ = out.push(Value::Int(
-                    (sl as u64).wrapping_sub(i.wrapping_mul(ustep)) as i64
-                ));
-            }
+            Ok(ZArray::from_list_sized(
+                size as usize,
+                (0..u64::from(size))
+                    .map(|i| Value::Int((sl as u64).wrapping_sub(i.wrapping_mul(ustep)) as i64)),
+            ))
         } else if el > sl {
             if is_step_negative {
                 return Err(negative_step_error());
@@ -397,15 +410,13 @@ pub fn range<C: RuntimeContext + ?Sized>(
                 return Err(boundary_error());
             }
             let size = long_size(el, sl, ustep)?;
-            out = HashTable::with_capacity_packed(size as usize);
-            for i in 0..u64::from(size) {
-                let _ = out.push(Value::Int(
-                    (sl as u64).wrapping_add(i.wrapping_mul(ustep)) as i64
-                ));
-            }
+            Ok(ZArray::from_list_sized(
+                size as usize,
+                (0..u64::from(size))
+                    .map(|i| Value::Int((sl as u64).wrapping_add(i.wrapping_mul(ustep)) as i64)),
+            ))
         } else {
-            let _ = out.push(Value::Int(sl));
+            Ok(ZArray::from_list_sized(1, [Value::Int(sl)]))
         }
     }
-    Ok(ZArray::from_table(out))
 }
