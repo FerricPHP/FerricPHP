@@ -150,6 +150,9 @@ impl Plain<'_> {
             self.buf.push_bytes(b"\"\"");
             return true;
         }
+        if s.len() > MAX_OUTPUT {
+            return false;
+        }
         let buf = &mut *self.buf;
         buf.push(b'"');
         let mut pos = 0;
