@@ -1130,7 +1130,7 @@ impl Compiler<'_> {
         if let Some(i) = f.lit_strs.get(s, &f.literals) {
             return i;
         }
-        self.lit_idx(Value::Str(ZStr::from(s)))
+        self.lit_idx(Value::Str(ZStr::intern(s)))
     }
 
     pub(crate) fn cv(&mut self, name: &[u8]) -> u32 {
