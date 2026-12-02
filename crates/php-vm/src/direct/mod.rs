@@ -26,7 +26,7 @@ mod text;
 
 /// One direct function: the VM (read only: the sent values borrow its frame), the sent values, the result or `None` (not a shape
 /// it answers).
-pub(super) type DirectFn = fn(&Vm, &[&Value]) -> Option<Value>;
+pub(crate) type DirectFn = fn(&Vm, &[&Value]) -> Option<Value>;
 
 /// A group's entry: the function's lower-case name and its evaluation.
 pub(super) type Entry = (&'static [u8], DirectFn);
@@ -78,6 +78,15 @@ pub(crate) fn class_of(lc: &[u8]) -> Option<u8> {
         }
     }
     None
+}
+
+/// The direct function of leaf class `id`: what [`eval`] looks up on every
+/// call, for a call site that resolves it once.
+#[inline]
+pub(crate) fn lookup(id: u8) -> Option<DirectFn> {
+    let k = id.checked_sub(BASE)?;
+    let entries = GROUPS.get(usize::from(k / GROUP_SIZE))?;
+    entries.get(usize::from(k % GROUP_SIZE)).map(|&(_, f)| f)
 }
 
 /// The result of the direct function of leaf class `id` on `args`, `None`

@@ -1395,67 +1395,155 @@ unsafe extern "C" fn jit_row_new(frame: *mut crate::vm::Frame, inst: *const Inst
     unsafe { super::calls::new_plain(frame, &*inst) }
 }
 
-/// The call of the direct function of leaf class `leaf` ([`crate::direct`])
-/// at op `at`, for [`jit_row_builtin`]: the sent values are read in place
-/// (no `Args` record, no handler). `None` when the call is not one it
-/// answers (a send it cannot read in place, a reference, a shape the
-/// function declines): nothing has changed and the ordinary path runs.
-fn jit_row_direct(
+/// One sent value of a [`BuiltinSite`], resolved when the trace is planned.
+#[derive(Clone, Copy)]
+enum SiteArg {
+    /// A literal of the op array's table (alive as long as the tape the
+    /// trace belongs to).
+    Lit(*const php_runtime::Value),
+    /// A compiled variable (a `Place` of one included), by index.
+    Cv(u32),
+    /// A temporary the call consumes, by index.
+    Tmp(u32),
+}
+
+/// How [`jit_row_builtin`] runs a call site.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SiteKind {
+    /// The sent values are read in place: by the direct function if the
+    /// site has one, else through the handler.
+    Plain,
+    /// `array_pop`/`array_shift`/`array_push`/`array_unshift` of a
+    /// variable, done in place.
+    ArrMut,
+    /// A sort or splice of a variable, done in place.
+    ByRef0,
+    /// `preg_match($re, $s, $m)` of a plain `$m`, done in place.
+    PregMatch,
+}
+
+/// Everything about a builtin call site [`jit_row_builtin`] would work out
+/// from the op array on every call, worked out once when the trace is
+/// planned ([`plan_builtin_row`]): the builtin (the trace's function-table
+/// version guard keeps the call site's cache entry the same), its direct
+/// function, the sent values, the temporaries it consumes and the result's,
+/// the `accepts` bits of each argument and the literal defaults of the
+/// parameters not sent. Leaked with the trace, whose code holds its address
+/// and which is never freed either.
+struct BuiltinSite {
+    b: Rc<crate::func::Builtin>,
+    handler: crate::func::BuiltinFn,
+    /// The direct function (`crate::direct`) of a call of up to four
+    /// values.
+    direct: Option<crate::direct::DirectFn>,
+    kind: SiteKind,
+    /// The op index of the `InitFCall`.
+    at: usize,
+    /// The `ip` after the call (the op past its `DoCall`).
+    ip: usize,
+    n: usize,
+    args: [SiteArg; MAX_CALL_ARGS],
+    consumed: [u32; MAX_CALL_ARGS],
+    n_consumed: usize,
+    /// The result temporary (`u32::MAX`: the result is dropped).
+    dst: u32,
+    /// Per argument, the bits [`crate::func::accepted`] tests it with
+    /// (`u32::MAX`: any value, nothing to test).
+    bits: [u32; MAX_CALL_ARGS],
+    /// The literal defaults of the parameters from position `n` on, up to
+    /// the first one that is not a literal.
+    defaults: Vec<php_runtime::Value>,
+    /// Parameters past `defaults` that [`crate::vm::Vm::builtin_default`]
+    /// settles at run time (`upto` is the count the call fills up to,
+    /// `required` the number that may not be defaulted).
+    more_defaults: bool,
+    upto: usize,
+    required: usize,
+}
+
+impl BuiltinSite {
+    /// The value sent as argument `a` of the running frame `f`, `None`
+    /// when it is not one the trace passes on in place: an undefined
+    /// variable (its notice is the interpreter's), or a reference.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // once per argument of a builtin call
+    fn sent(a: SiteArg, f: &crate::vm::Frame) -> Option<&php_runtime::Value> {
+        let v = match a {
+            // SAFETY: a literal of the tape's op array, which outlives the
+            // frame running the trace.
+            SiteArg::Lit(p) => return Some(unsafe { &*p }),
+            SiteArg::Cv(cv) => f.slots.cvs().get(cv as usize)?.get()?,
+            SiteArg::Tmp(t) => f.slots.tmps().get(t as usize)?,
+        };
+        if matches!(v, php_runtime::Value::Reference(_)) {
+            return None;
+        }
+        Some(v)
+    }
+
+    /// The call is done: the temporaries it consumed are left null and
+    /// the result goes to its temporary (or is dropped, before the
+    /// destructors it may queue are run).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // once per builtin call
+    fn finish(&self, f: &mut crate::vm::Frame, v: php_runtime::Value) {
+        let tmps = f.slots.tmps_mut();
+        for &t in &self.consumed[..self.n_consumed] {
+            if let Some(slot) = tmps.get_mut(t as usize) {
+                put_tmp(slot, php_runtime::Value::Null);
+            }
+        }
+        if self.dst != u32::MAX {
+            if let Some(slot) = tmps.get_mut(self.dst as usize) {
+                put_tmp(slot, v);
+                return;
+            }
+        }
+        drop(v);
+    }
+}
+
+/// `*slot = v` for a temporary slot, without the out-of-line drop glue
+/// when the old value is a scalar (a result temporary mostly is one, and a
+/// consumed temporary of a number or a bool).
+#[inline(always)]
+#[allow(clippy::inline_always)] // once per consumed temporary and result
+fn put_tmp(slot: &mut php_runtime::Value, v: php_runtime::Value) {
+    use php_runtime::Value;
+    if matches!(
+        slot,
+        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+    ) {
+        // Owns nothing: a plain store.
+        std::mem::forget(std::mem::replace(slot, v));
+    } else {
+        *slot = v;
+    }
+}
+
+/// The call of the site's direct function ([`crate::direct`]) for
+/// [`jit_row_builtin`]: the sent values are read in place (no `Args`
+/// record, no handler). `None` when the call is not one it answers (an
+/// undefined variable, a reference, a shape the function declines):
+/// nothing has changed and the ordinary path runs.
+#[inline(always)]
+#[allow(clippy::inline_always)] // one caller
+fn jit_site_direct(
     vm: &mut crate::vm::Vm,
     f: &mut crate::vm::Frame,
-    code: &crate::opcode::OpArray,
-    at: usize,
-    leaf: u8,
+    s: &BuiltinSite,
+    direct: crate::direct::DirectFn,
 ) -> Option<bool> {
     const MAX: usize = 4;
-    let mut consumed = [u32::MAX; MAX];
-    let mut n = 0usize;
-    let mut ci = at + 1;
-    let (v, dst) = {
+    let v = {
         let mut sent: [&php_runtime::Value; MAX] = [&php_runtime::Value::Null; MAX];
-        let dst = loop {
-            match code.ops.get(ci)? {
-                Op::Send { src } => {
-                    if n == MAX {
-                        return None;
-                    }
-                    let v = match src {
-                        ArgSrc::Val(Operand::Lit(l)) => code.literals.get(*l as usize)?,
-                        ArgSrc::Val(Operand::Cv(cv)) => f.slots.cvs().get(*cv as usize)?.get()?,
-                        ArgSrc::Val(Operand::Tmp(t)) | ArgSrc::CallResult(Operand::Tmp(t)) => {
-                            consumed[n] = *t;
-                            f.slots.tmps().get(*t as usize)?
-                        }
-                        ArgSrc::Place(pid) => {
-                            let cv = super::calls::place_cv(code, *pid)?;
-                            f.slots.cvs().get(cv as usize)?.get()?
-                        }
-                        _ => return None,
-                    };
-                    if matches!(v, php_runtime::Value::Reference(_)) {
-                        return None;
-                    }
-                    sent[n] = v;
-                    n += 1;
-                    ci += 1;
-                }
-                Op::DoCall { dst } => break *dst,
-                _ => return None,
-            }
-        };
-        (crate::direct::eval(vm, leaf, &sent[..n])?, dst)
+        for (slot, &a) in sent.iter_mut().zip(&s.args[..s.n]) {
+            *slot = BuiltinSite::sent(a, f)?;
+        }
+        direct(vm, &sent[..s.n])?
     };
-    f.set_ip(ci + 1);
-    for &t in consumed.iter().filter(|&&t| t != u32::MAX) {
-        if let Some(slot) = f.slots.tmps_mut().get_mut(t as usize) {
-            *slot = php_runtime::Value::Null;
-        }
-    }
-    if let Some(d) = dst {
-        if let Some(slot) = f.slots.tmps_mut().get_mut(d as usize) {
-            *slot = v;
-        }
-    }
+    f.set_ip(s.ip);
+    s.finish(f, v);
     if crate::object::has_pending_destructors() && vm.run_pending_destructors().is_err() {
         return Some(false);
     }
@@ -1466,230 +1554,105 @@ fn jit_row_direct(
 /// ([`plan_builtin_row`]): reads 0..=6 arguments straight from the caller's
 /// slots/literals, verifies `b.accepts()`, invokes `b.handler` without
 /// pushing a builtin `Frame`, and writes the result to `dst` (or drops it).
-/// Returns `true` when completed, `false` to side-exit cleanly to the
-/// interpreter (on undefined CV, reference arg, ZPP coercion needed, active
-/// custom error handler, or thrown error/exception).
+/// Everything about the call site that does not change from one call to
+/// the next is in `site` ([`BuiltinSite`]). Returns `true` when completed,
+/// `false` to side-exit cleanly to the interpreter (on undefined CV,
+/// reference arg, ZPP coercion needed, active custom error handler, or
+/// thrown error/exception).
 ///
 /// # Safety
-/// `frame` is the running frame and `inst` is the `TOp::CallInit` row inside
-/// `frame.code.tape`.
-#[allow(clippy::too_many_lines)]
-unsafe extern "C" fn jit_row_builtin(frame: *mut crate::vm::Frame, inst: *const Inst) -> bool {
+/// `frame` is the running frame and `site` the [`BuiltinSite`]
+/// [`plan_builtin_row`] made for a `TOp::CallInit` row of its tape.
+unsafe extern "C" fn jit_row_builtin(
+    frame: *mut crate::vm::Frame,
+    _inst: *const Inst,
+    site: *const u8,
+) -> bool {
     let vm_ptr = TRACE_VM.with(Cell::get);
-    if vm_ptr.is_null() {
+    if vm_ptr.is_null() || site.is_null() {
         return false;
     }
     // SAFETY: `TRACE_VM` names the live VM running this trace; `frame` is its
-    // active boxed frame (pointer-stable) and `inst` points into `frame.code.tape`.
-    let (vm, f) = unsafe { (&mut *vm_ptr, &mut *frame) };
+    // active boxed frame (pointer-stable); `site` is leaked, so it lives on.
+    let (vm, f, s) = unsafe { (&mut *vm_ptr, &mut *frame, &*site.cast::<BuiltinSite>()) };
     if !vm.error_handlers.is_empty() {
         return false;
     }
-    // SAFETY: `f.code` is immutable and lives for the entire call to `f`.
-    let code: &crate::opcode::OpArray = unsafe { &*Rc::as_ptr(&f.code) };
-    let Some(tape) = code.tape.as_slice() else {
-        return false;
-    };
-    let at_isize = unsafe { inst.offset_from(tape.as_ptr()) };
-    let Ok(at) = usize::try_from(at_isize) else {
-        return false;
-    };
-    let Some(Op::InitFCall { name, .. }) = code.ops.get(at) else {
-        return false;
-    };
-    let b = {
-        let Ok(cache) = code.fcall_cache.try_borrow() else {
-            return false;
-        };
-        let Some(Some(cell)) = cache.get(*name as usize) else {
-            return false;
-        };
-        match cell.get() {
-            Some(Func::Builtin(b)) => b,
-            _ => return false,
+    match s.kind {
+        SiteKind::Plain => {}
+        // An array mutator (a by-reference first parameter) is done in
+        // place or left to the interpreter: its handler is never called
+        // with a copy.
+        SiteKind::ArrMut | SiteKind::ByRef0 | SiteKind::PregMatch => {
+            // SAFETY: `f.code` is immutable and lives for the entire call to `f`.
+            let code: &crate::opcode::OpArray = unsafe { &*Rc::as_ptr(&f.code) };
+            let done = match s.kind {
+                SiteKind::ArrMut => super::calls::arr_mut_plain(vm, &s.b, &code.ops, s.at),
+                SiteKind::ByRef0 => super::calls::by_ref0_plain(vm, &s.b, &code.ops, s.at),
+                _ => super::calls::preg_plain(vm, &s.b, &code.ops, s.at),
+            };
+            if done.is_none() {
+                return false;
+            }
+            return !(crate::object::has_pending_destructors()
+                && vm.run_pending_destructors().is_err());
         }
-    };
-    let leaf = b.leaf_id();
-    if leaf >= crate::direct::BASE {
-        if let Some(done) = jit_row_direct(vm, f, code, at, leaf) {
+    }
+    if let Some(direct) = s.direct {
+        if let Some(done) = jit_site_direct(vm, f, s, direct) {
             return done;
         }
         // These have a by-reference parameter the row does not send: the
         // generic handler below must not run them.
-        if jit_preg_direct(b.name.as_bytes()) {
+        if jit_preg_direct(s.b.name.as_bytes()) {
             return false;
         }
     }
-    // `preg_match($re, $s, $m)` / `preg_match_all(...)` of a plain `$m`,
-    // done in place or left to the interpreter.
-    if leaf == crate::special::leaf::PREG_MATCH {
-        if super::calls::preg_plain(vm, &b, &code.ops, at).is_none() {
-            return false;
-        }
-        return !(crate::object::has_pending_destructors()
-            && vm.run_pending_destructors().is_err());
-    }
-    // An array mutator (a by-reference first parameter) is done in place or
-    // left to the interpreter: its handler is never called with a copy.
-    if matches!(
-        leaf,
-        crate::special::leaf::ARR_POP | crate::special::leaf::ARR_PUSH
-    ) {
-        if super::calls::arr_mut_plain(vm, &b, &code.ops, at).is_none() {
-            return false;
-        }
-        return !(crate::object::has_pending_destructors()
-            && vm.run_pending_destructors().is_err());
-    }
-    if matches!(
-        leaf,
-        crate::special::leaf::ARR_SPLICE | crate::special::leaf::SORT_REF
-    ) {
-        if !super::calls::is_by_ref0_plain(&b)
-            || super::calls::by_ref0_plain(vm, &b, &code.ops, at).is_none()
-        {
-            return false;
-        }
-        return !(crate::object::has_pending_destructors()
-            && vm.run_pending_destructors().is_err());
-    }
-    let table = b.accepts();
-    let last_accept = table.last().copied().unwrap_or(u32::MAX);
+    jit_site_call(vm, f, s)
+}
+
+/// [`jit_row_builtin`] of a site that is no in-place mutator and whose
+/// direct function (if any) declined: the handler is run on copies of the
+/// sent values in a pooled `Args` record, without a builtin `Frame`.
+#[inline(never)]
+fn jit_site_call(vm: &mut crate::vm::Vm, f: &mut crate::vm::Frame, s: &BuiltinSite) -> bool {
     let mut args = vm.call_bufs.take_args();
-    let mut consumed_tmps: [u32; 6] = [u32::MAX; 6];
-    let mut n_consumed = 0usize;
-    let mut ci = at + 1;
-    let mut arg_idx = 0usize;
-    let dst = loop {
-        match code.ops.get(ci) {
-            Some(Op::Send { src }) => {
-                let (val_ref, tmp_to_clear): (&php_runtime::Value, Option<u32>) = match src {
-                    ArgSrc::Val(Operand::Lit(l)) => {
-                        let Some(v) = code.literals.get(*l as usize) else {
-                            args.release_in_place();
-                            vm.call_bufs.put_args(args);
-                            return false;
-                        };
-                        (v, None)
-                    }
-                    ArgSrc::Val(Operand::Cv(cv)) => {
-                        let Some(v) = f.slots.cvs().get(*cv as usize).and_then(|s| s.get()) else {
-                            args.release_in_place();
-                            vm.call_bufs.put_args(args);
-                            return false;
-                        };
-                        if matches!(v, php_runtime::Value::Reference(_)) {
-                            args.release_in_place();
-                            vm.call_bufs.put_args(args);
-                            return false;
-                        }
-                        (v, None)
-                    }
-                    ArgSrc::Val(Operand::Tmp(t)) | ArgSrc::CallResult(Operand::Tmp(t)) => {
-                        let Some(v) = f.slots.tmps().get(*t as usize) else {
-                            args.release_in_place();
-                            vm.call_bufs.put_args(args);
-                            return false;
-                        };
-                        if matches!(v, php_runtime::Value::Reference(_)) {
-                            args.release_in_place();
-                            vm.call_bufs.put_args(args);
-                            return false;
-                        }
-                        (v, Some(*t))
-                    }
-                    ArgSrc::Place(pid) => {
-                        let Some(cv) = super::calls::place_cv(&code, *pid) else {
-                            args.release_in_place();
-                            vm.call_bufs.put_args(args);
-                            return false;
-                        };
-                        let Some(v) = f.slots.cvs().get(cv as usize).and_then(|s| s.get()) else {
-                            args.release_in_place();
-                            vm.call_bufs.put_args(args);
-                            return false;
-                        };
-                        if matches!(v, php_runtime::Value::Reference(_)) {
-                            args.release_in_place();
-                            vm.call_bufs.put_args(args);
-                            return false;
-                        }
-                        (v, None)
-                    }
-                    _ => {
-                        args.release_in_place();
-                        vm.call_bufs.put_args(args);
-                        return false;
-                    }
-                };
-                if !table.is_empty() {
-                    let bits = table.get(arg_idx).copied().unwrap_or(last_accept);
-                    if !crate::func::accepted(val_ref, bits) {
-                        args.release_in_place();
-                        vm.call_bufs.put_args(args);
-                        return false;
-                    }
+    for (k, &a) in s.args[..s.n].iter().enumerate() {
+        let Some(v) = BuiltinSite::sent(a, f)
+            .filter(|v| s.bits[k] == u32::MAX || crate::func::accepted(v, s.bits[k]))
+        else {
+            args.release_in_place();
+            vm.call_bufs.put_args(args);
+            return false;
+        };
+        args.values.push(crate::func::copy_arg(v));
+        args.passed.push(true);
+    }
+    for d in &s.defaults {
+        args.values.push(crate::func::copy_arg(d));
+        args.passed.push(false);
+    }
+    if s.more_defaults {
+        while args.values.len() < s.upto {
+            let idx = args.values.len();
+            match vm.builtin_default(&s.b, idx) {
+                Some(d) if idx >= s.required => {
+                    args.values.push(d);
+                    args.passed.push(false);
                 }
-                args.values.push(crate::func::copy_arg(val_ref));
-                args.passed.push(true);
-                if let Some(t) = tmp_to_clear {
-                    if n_consumed < consumed_tmps.len() {
-                        consumed_tmps[n_consumed] = t;
-                        n_consumed += 1;
-                    }
-                }
-                arg_idx += 1;
-                ci += 1;
+                _ => break,
             }
-            Some(Op::DoCall { dst }) => break *dst,
-            _ => {
-                args.release_in_place();
-                vm.call_bufs.put_args(args);
-                return false;
-            }
-        }
-    };
-    let sig = b.signature();
-    let nparams = sig.params.len();
-    let upto = if b.flags & crate::func::flags::VARIADIC != 0 {
-        nparams.saturating_sub(1)
-    } else {
-        nparams
-    };
-    while args.values.len() < upto {
-        let idx = args.values.len();
-        match vm.builtin_default(&b, idx) {
-            Some(d) if idx >= sig.required as usize => {
-                args.values.push(d);
-                args.passed.push(false);
-            }
-            _ => break,
         }
     }
-    f.set_ip(ci + 1);
-    let handler = b.handler;
-    args.func = Some(b);
-    let r = handler(vm, &mut args);
+    f.set_ip(s.ip);
+    args.func = Some(Rc::clone(&s.b));
+    let r = (s.handler)(vm, &mut args);
     args.release_in_place();
     vm.call_bufs.put_args(args);
     match r {
         Ok(val) => {
-            for &t in &consumed_tmps[..n_consumed] {
-                if let Some(slot) = f.slots.tmps_mut().get_mut(t as usize) {
-                    *slot = php_runtime::Value::Null;
-                }
-            }
-            if let Some(d) = dst {
-                if let Some(slot) = f.slots.tmps_mut().get_mut(d as usize) {
-                    *slot = val;
-                }
-            }
-            if crate::object::has_pending_destructors() {
-                if vm.run_pending_destructors().is_err() {
-                    return false;
-                }
-            }
-            true
+            s.finish(f, val);
+            !(crate::object::has_pending_destructors() && vm.run_pending_destructors().is_err())
         }
         Err(_) => false,
     }
@@ -2036,26 +1999,33 @@ fn plan_builtin_row(code: &crate::opcode::OpArray, i: usize) -> Option<(JitMeta,
     let mut n_args = 0usize;
     let mut tmps = [NO_DST; 3];
     let mut n_tmps = 0usize;
+    let mut args = [SiteArg::Cv(0); MAX_CALL_ARGS];
+    let mut consumed = [u32::MAX; MAX_CALL_ARGS];
+    let mut n_consumed = 0usize;
     let dst = loop {
         match code.ops.get(ci) {
             Some(Op::Send { src }) => {
                 if n_args >= MAX_CALL_ARGS {
                     return None;
                 }
-                match src {
-                    ArgSrc::Val(Operand::Lit(_) | Operand::Cv(_)) => {}
+                args[n_args] = match src {
+                    ArgSrc::Val(Operand::Lit(l)) => {
+                        SiteArg::Lit(std::ptr::from_ref(code.literals.get(*l as usize)?))
+                    }
+                    ArgSrc::Val(Operand::Cv(cv)) => SiteArg::Cv(*cv),
                     ArgSrc::Val(Operand::Tmp(t)) | ArgSrc::CallResult(Operand::Tmp(t)) => {
                         if n_tmps >= tmps.len() {
                             return None;
                         }
                         tmps[n_tmps] = t.checked_shl(SLOT_SHIFT)?;
                         n_tmps += 1;
+                        consumed[n_consumed] = *t;
+                        n_consumed += 1;
+                        SiteArg::Tmp(*t)
                     }
-                    ArgSrc::Place(pid) => {
-                        super::calls::place_cv(code, *pid)?;
-                    }
+                    ArgSrc::Place(pid) => SiteArg::Cv(super::calls::place_cv(code, *pid)?),
                     _ => return None,
-                }
+                };
                 n_args += 1;
                 ci += 1;
             }
@@ -2092,6 +2062,65 @@ fn plan_builtin_row(code: &crate::opcode::OpArray, i: usize) -> Option<(JitMeta,
         Some(_) => return None,
         None => NO_DST,
     };
+    let leaf = b.leaf_id();
+    let kind = match leaf {
+        crate::special::leaf::ARR_POP | crate::special::leaf::ARR_PUSH => SiteKind::ArrMut,
+        crate::special::leaf::ARR_SPLICE | crate::special::leaf::SORT_REF => SiteKind::ByRef0,
+        crate::special::leaf::PREG_MATCH => SiteKind::PregMatch,
+        _ => SiteKind::Plain,
+    };
+    // What the call does with its arguments, from the builtin's signature.
+    let table = b.accepts();
+    let last_accept = table.last().copied().unwrap_or(u32::MAX);
+    let mut bits = [u32::MAX; MAX_CALL_ARGS];
+    if !table.is_empty() {
+        for (k, bit) in bits.iter_mut().enumerate().take(n_args) {
+            *bit = table.get(k).copied().unwrap_or(last_accept);
+        }
+    }
+    let nparams = b.signature().params.len();
+    let upto = if b.flags & crate::func::flags::VARIADIC != 0 {
+        nparams.saturating_sub(1)
+    } else {
+        nparams
+    };
+    let required = b.signature().required as usize;
+    let (defaults, idx) = php_memlimit::persistent(|| {
+        let mut defaults = Vec::new();
+        let mut idx = n_args;
+        while idx < upto {
+            match b.defaults.get(idx) {
+                Some(Some(d)) if idx >= required => defaults.push(crate::call::clone_value(d)),
+                _ => break,
+            }
+            idx += 1;
+        }
+        (defaults, idx)
+    });
+    let site = BuiltinSite {
+        handler: b.handler,
+        direct: if leaf >= crate::direct::BASE && n_args <= 4 {
+            crate::direct::lookup(leaf)
+        } else {
+            None
+        },
+        kind,
+        at: i,
+        ip: ci + 1,
+        n: n_args,
+        args,
+        consumed,
+        n_consumed,
+        dst: dst.unwrap_or(u32::MAX),
+        bits,
+        defaults,
+        more_defaults: idx < upto,
+        upto,
+        required,
+        b,
+    };
+    // Leaked: the trace's code holds the address and is never freed.
+    let site: &'static BuiltinSite = php_memlimit::persistent(|| Box::leak(Box::new(site)));
     let handler = jit_row_builtin as *const ();
     let m = JitMeta {
         class: C_ROW,
@@ -2105,6 +2134,7 @@ fn plan_builtin_row(code: &crate::opcode::OpArray, i: usize) -> Option<(JitMeta,
         lit_c: written,
         inc: true,
         lit_a: i64::try_from(handler as usize).ok()?,
+        lit_b: i64::try_from(std::ptr::from_ref(site) as usize).ok()?,
         ..JitMeta::default()
     };
     Some((m, (ci + 1) - i))
@@ -6503,10 +6533,16 @@ impl Emitter {
             C_ROW if m.mask == ROW_NEW_RET => self.emit_new_row(m, i, j),
             C_ROW => {
                 let row = self.row_arg(i);
+                // A builtin call's row carries its [`BuiltinSite`] in `lit_b`.
+                let third = if m.lit_b == 0 {
+                    HArg::Null
+                } else {
+                    HArg::Abs(m.lit_b)
+                };
                 self.emit_row(
                     usize::try_from(m.lit_a).unwrap_or(0),
                     m.mask == ROW_BR_RET,
-                    [HArg::Frame, row, HArg::Null],
+                    [HArg::Frame, row, third],
                     Target::Side(i),
                 );
                 if m.inc {
