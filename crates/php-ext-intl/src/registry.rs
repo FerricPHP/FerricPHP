@@ -6,12 +6,34 @@
 //! key (`"Class::method"` or the function name).
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use php_intl::constants::{self, ConstValue};
 use php_runtime::{Value, ZStr};
 use php_vm::ext::{acc, class_flags, ClassBuilder, ClassHooks, ModuleBuilder, NativeFn};
 
 use crate::core;
+
+/// A multiplicative hasher for the handler keys (short static strings; the
+/// table is built and read once per startup, so `SipHash`'s start-up and
+/// per-key cost is the larger part of it).
+#[derive(Default)]
+pub(crate) struct KeyHasher(u64);
+
+impl Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+}
+
+/// The handlers by stub key (`"Class::method"` or the function name).
+pub(crate) type Handlers = HashMap<&'static str, NativeFn, BuildHasherDefault<KeyHasher>>;
 
 /// The kind of a stub declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,7 +165,7 @@ fn sig_override(key: &str, sig: &'static str) -> &'static str {
 /// Registers everything.
 pub(crate) fn register(
     m: &mut ModuleBuilder<'_>,
-    handlers: &HashMap<&'static str, NativeFn>,
+    handlers: &Handlers,
     opts: &mut dyn FnMut(&str) -> ClassOpts,
 ) {
     let deprecated = |class: Option<&str>, name: &str| {

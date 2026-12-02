@@ -4216,12 +4216,31 @@ pub fn try_reserve_memory(bytes: usize) -> bool {
     php_memlimit::try_reserve(bytes).is_ok()
 }
 
+thread_local! {
+    /// The calling thread's stack as `(high, size)`, when its host already
+    /// knows it ([`set_thread_stack_hint`]).
+    static THREAD_STACK_HINT: std::cell::Cell<Option<(usize, usize)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Tells the VM the bounds of the calling thread's stack, `high` being the
+/// end of the mapping and `size` what `pthread_getattr_np` would report, so
+/// the first stack check does not probe them (`pthread_getattr_np` reads and
+/// parses `/proc/self/maps`: about 0.3 M instructions). Only for a host that
+/// has just read the stack mapping itself.
+pub fn set_thread_stack_hint(high: usize, size: usize) {
+    THREAD_STACK_HINT.with(|c| c.set(Some((high, size))));
+}
+
 /// `zend_call_stack_get_linux` (`Zend/zend_call_stack.c`): returns the
 /// current OS thread's `(stack_base_high_addr, stack_size)` via
 /// `pthread_getattr_np` + `pthread_attr_getstack` (clamped by
 /// `RLIMIT_STACK` when smaller).
 #[cfg(target_os = "linux")]
 fn os_thread_stack() -> Option<(usize, usize)> {
+    if let Some(known) = THREAD_STACK_HINT.with(std::cell::Cell::get) {
+        return Some(known);
+    }
     // SAFETY: POSIX pthread_getattr_np / pthread_attr_getstack / getrlimit
     // read the current thread's stack bounds into stack-local out-params.
     unsafe {

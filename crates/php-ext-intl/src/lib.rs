@@ -42,10 +42,8 @@ mod timezone;
 mod translit;
 mod vmbridge;
 
-use std::collections::HashMap;
-
 use php_support::ini::{Access, IniDirective, ModifyHandler};
-use php_vm::ext::{Extension, InfoItem, ModuleBuilder, NativeFn, VmResult};
+use php_vm::ext::{Extension, InfoItem, ModuleBuilder, VmResult};
 use php_vm::Vm;
 
 /// The `intl` extension.
@@ -115,7 +113,7 @@ fn module_info(_vm: &mut Vm) -> Vec<InfoItem> {
     ]
 }
 
-fn all_handlers() -> HashMap<&'static str, NativeFn> {
+fn all_handlers() -> registry::Handlers {
     let lists = [
         misc::handlers(),
         locale::handlers(),
@@ -137,7 +135,8 @@ fn all_handlers() -> HashMap<&'static str, NativeFn> {
     ];
     // Sized up front: growing the table through its rehashes costs more
     // than building it.
-    let mut h = HashMap::with_capacity(lists.iter().map(Vec::len).sum());
+    let mut h = registry::Handlers::default();
+    h.reserve(lists.iter().map(Vec::len).sum());
     for list in lists {
         for (k, f) in list {
             h.insert(k, f);

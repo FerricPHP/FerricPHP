@@ -190,6 +190,9 @@ impl ClassBuilder {
     /// Adds a constant.
     #[must_use]
     pub fn constant(mut self, name: &str, v: Value) -> Self {
+        if self.consts.capacity() == 0 {
+            self.consts.reserve_exact(8);
+        }
         self.consts
             .push((ZStr::from(name), v, flags::PUBLIC, Vec::new()));
         self
@@ -250,6 +253,10 @@ impl ClassBuilder {
     /// Adds a method with a stub signature.
     #[must_use]
     pub fn method(mut self, sig: &'static str, fl: u32, f: BuiltinFn) -> Self {
+        if self.methods.capacity() == 0 {
+            // Most classes have more than the 4 a first push makes room for.
+            self.methods.reserve_exact(8);
+        }
         self.methods.push((sig, fl, f));
         self
     }

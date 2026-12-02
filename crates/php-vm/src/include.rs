@@ -271,27 +271,16 @@ impl Vm {
                 return c.clone();
             }
         }
-        // Sized for every constant so the table never rehashes while it
-        // fills (2 700 internal constants rehashed eleven times before), and
-        // the few user-defined and deprecated names are removed afterwards
-        // instead of being looked up once per constant.
-        let mut table: crate::class::NameMap<Value> =
-            crate::class::name_map_with_capacity(self.constants.len());
-        table.extend(
-            self.constants
-                .iter()
-                .filter(|(_, v)| {
-                    matches!(
-                        v,
-                        Value::Null
-                            | Value::Bool(_)
-                            | Value::Int(_)
-                            | Value::Float(_)
-                            | Value::Str(_)
-                    )
-                })
-                .map(|(name, v)| (name.clone(), v.clone())),
-        );
+        // Cloning the table copies its layout without rehashing the 2 700
+        // internal constants one by one; the few non-scalar, user-defined
+        // and deprecated names are then removed.
+        let mut table = self.constants.clone();
+        table.retain(|_, v| {
+            matches!(
+                v,
+                Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
+            )
+        });
         for name in &self.user_constants {
             table.remove(name);
         }

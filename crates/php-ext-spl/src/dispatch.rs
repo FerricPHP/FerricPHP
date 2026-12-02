@@ -204,7 +204,9 @@ fn loose_type(method: &str, ty: &str) -> bool {
 
 /// The VM stub signature of a method.
 fn signature(d: &MethodDef) -> String {
-    let mut s = String::from(d.name);
+    // Room for the usual text, so it does not regrow on each push.
+    let mut s = String::with_capacity(d.name.len() + 24 + d.params.len() * 24);
+    s.push_str(d.name);
     s.push('(');
     for (i, p) in d.params.iter().enumerate() {
         if i > 0 {

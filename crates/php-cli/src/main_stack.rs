@@ -98,7 +98,9 @@ fn hand_stack_to_parser(top: u64) {
     ) {
         // False only when the bounds do not contain the stack pointer,
         // which the mapping that contains it rules out.
-        let _ = php_parser::set_thread_stack(low, high);
+        if php_parser::set_thread_stack(low, high) {
+            php_vm::set_thread_stack_hint(high, usize::try_from(VM_STACK).unwrap_or(usize::MAX));
+        }
     }
 }
 
