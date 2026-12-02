@@ -711,3 +711,116 @@ fn date_period_get_object_vars_visibility_and_uninitialized_state() {
          uninitialized\nvisible\n"
     );
 }
+
+/// The in-place direct leaves (`php_vm::ext::set_date_in_place_hook`) must apply
+/// each mutation once, and decline to the framed path for every error case.
+#[test]
+fn procedural_in_place_functions() {
+    assert_eq!(
+        run(r#"
+date_default_timezone_set('UTC');
+$d = date_create('2020-01-31 10:20:30');
+$i = new DateInterval('P1M');
+$tz = new DateTimeZone('Asia/Tokyo');
+echo date_format(date_add($d, $i), 'Y-m-d H:i:s'), "\n";
+echo date_format(date_sub($d, $i), 'Y-m-d H:i:s'), "\n";
+date_date_set($d, 2021, 14, 35);
+date_time_set($d, 25, 61, 61);
+echo date_format($d, 'c'), "\n";
+date_time_set($d, 1, 2, 3, 456789);
+echo date_format($d, 'Y-m-d H:i:s.u'), "\n";
+date_isodate_set($d, 2020, 53);
+echo date_format($d, 'Y-m-d'), "\n";
+date_isodate_set($d, 2020, 10, 3);
+echo date_format($d, 'Y-m-d'), "\n";
+date_timestamp_set($d, 86400 * 365);
+echo date_timestamp_get($d), ' ', date_offset_get($d), "\n";
+date_timezone_set($d, $tz);
+echo date_format($d, 'c T e'), ' ', date_offset_get($d), "\n";
+var_dump(date_modify($d, '+1 day') === $d, date_format($d, 'c'));
+var_dump(@date_modify($d, 'garbage words'));
+var_dump(date_get_last_errors()['error_count'] ?? null);
+date_modify($d, 'tomorrow');
+var_dump(date_get_last_errors());
+// framed fallbacks
+var_dump(date_date_set($d, '2020', 2.0, "3") === $d);
+echo date_format($d, 'c'), "\n";
+try { date_date_set($d, 1.5, 2, 3); } catch (Throwable $e) { echo get_class($e), $e->getMessage(), "\n"; }
+try { date_date_set($d, 1, 2); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+try { date_time_set($d); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+$im = new DateTimeImmutable('2000-01-01');
+try { date_add($im, $i); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+try { date_timestamp_set($im, 5); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+try { date_add($d, $d); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+try { date_timezone_set($d, $d); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+try { date_format($tz, 'Y'); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+echo date_format($im, 'Y'), ' ', date_timestamp_get($im), ' ', date_offset_get($im), "\n";
+$u = (new ReflectionClass('DateTime'))->newInstanceWithoutConstructor();
+foreach ([fn() => date_format($u, 'Y'), fn() => date_timestamp_get($u), fn() => date_offset_get($u), fn() => date_modify($u, 'now'), fn() => date_add($u, new DateInterval('P1D')), fn() => date_timestamp_set($u, 1), fn() => date_date_set($u, 1, 2, 3)] as $f) {
+    try { $f(); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+}
+$ui = (new ReflectionClass('DateInterval'))->newInstanceWithoutConstructor();
+try { date_add($d, $ui); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+$ut = (new ReflectionClass('DateTimeZone'))->newInstanceWithoutConstructor();
+try { date_timezone_set($d, $ut); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+$special = DateInterval::createFromDateString('next weekday');
+var_dump(date_sub($d, $special) === $d);
+class Sub extends DateTime {}
+class SubI extends DateTimeImmutable {}
+$s = new Sub('2001-02-03 04:05:06');
+date_add($s, $i);
+echo date_format($s, 'c'), ' ', date_timestamp_get($s), "\n";
+try { date_add(new SubI('now'), $i); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+class Unini extends DateTime { function __construct() {} }
+try { date_format(new Unini, 'Y'); } catch (Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+// loop
+$x = new DateTime('2000-01-01 00:00:00');
+$iv = new DateInterval('PT90M');
+for ($k = 0; $k < 5; $k++) { date_add($x, $iv); date_time_set($x, $k, 5); echo date_format($x, 'c'), ' '; }
+echo "\n";
+echo date_format(date_add(date_create('2000-01-01'), $iv), 'H:i'), "\n";
+"#),
+        r#"2020-03-02 10:20:30
+2020-02-02 10:20:30
+2022-03-08T02:02:01+00:00
+2022-03-08 01:02:03.456789
+2020-12-28
+2020-03-04
+31536000 0
+1971-01-01T09:00:00+09:00 JST Asia/Tokyo 32400
+bool(true)
+string(25) "1971-01-02T09:00:00+09:00"
+bool(false)
+int(2)
+bool(false)
+bool(true)
+2020-02-03T00:00:00+09:00
+
+Deprecated: Implicit conversion from float 1.5 to int loses precision in test.php on line 29
+ArgumentCountError: date_date_set() expects exactly 4 arguments, 3 given
+ArgumentCountError: date_time_set() expects at least 3 arguments, 1 given
+TypeError: date_add(): Argument #1 ($object) must be of type DateTime, DateTimeImmutable given
+TypeError: date_timestamp_set(): Argument #1 ($object) must be of type DateTime, DateTimeImmutable given
+TypeError: date_add(): Argument #2 ($interval) must be of type DateInterval, DateTime given
+TypeError: date_timezone_set(): Argument #2 ($timezone) must be of type DateTimeZone, DateTime given
+TypeError: date_format(): Argument #1 ($object) must be of type DateTimeInterface, DateTimeZone given
+2000 946684800 0
+DateObjectError: Object of type DateTime has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type DateTime has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type DateTime has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type DateTime has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type DateTime has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type DateTime has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type DateTime has not been correctly initialized by calling parent::__construct() in its constructor
+DateObjectError: Object of type DateInterval has not been correctly initialized by calling parent::__construct() in its constructor
+
+Warning: date_sub(): Only non-special relative time specifications are supported for subtraction in test.php on line 48
+bool(true)
+2001-03-03T04:05:06+00:00 983592306
+TypeError: date_add(): Argument #1 ($object) must be of type DateTime, SubI given
+DateObjectError: Object of type Unini (inheriting DateTime) has not been correctly initialized by calling parent::__construct() in its constructor
+2000-01-01T00:05:00+00:00 2000-01-01T01:05:00+00:00 2000-01-01T02:05:00+00:00 2000-01-01T03:05:00+00:00 2000-01-01T04:05:00+00:00 
+01:30
+"#
+    );
+}

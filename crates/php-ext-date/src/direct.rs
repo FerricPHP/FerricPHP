@@ -1,0 +1,128 @@
+// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+//! The procedural `date_*()` functions on date objects, run without a call
+//! frame (`php_vm::ext::DateInPlaceFn`).
+//!
+//! Each function answers only the calls the framed handler
+//! ([`crate::datetime`]) completes without a warning or an exception:
+//! every value has the exact type its parameter takes (anything to be
+//! coerced, rejected or counted is the framed call's), the objects are
+//! initialised instances of the classes the parameters name, and the
+//! operation succeeds. A call it cannot answer is declined before any
+//! change is made, so the framed call that follows sees the object as it
+//! was.
+//!
+//! ref: ext/date/php_date.c (`PHP_FUNCTION(date_format)`, `date_modify`,
+//! `date_add`, `date_sub`, `date_timezone_set`, `date_time_set`,
+//! `date_date_set`, `date_isodate_set`, `date_timestamp_set`,
+//! `date_timestamp_get`, `date_offset_get`)
+
+use php_date::api;
+use php_date::Time;
+use php_runtime::{Obj, Value, ZStr};
+use php_vm::ext::date_fn as op;
+use php_vm::object;
+
+use crate::common::update_errors;
+use crate::objects::{with_time_interval, DateObj, TzObj};
+
+/// Runs `f` on the time of `o`; `None` when `o` is not an initialised
+/// date object.
+fn with_date<R>(o: &Obj, f: impl FnOnce(&mut Time) -> R) -> Option<R> {
+    object::internal::<DateObj, _>(o, |d| d.time.as_mut().map(f)).flatten()
+}
+
+/// Whether `o` is a `DateTime` (or a subclass of it): what the mutating
+/// functions' `DateTime $object` takes, not a `DateTimeImmutable`.
+fn is_mutable(o: &Obj) -> bool {
+    object::class_of(o).instance_of_name(b"datetime")
+}
+
+/// `f` applied to the time of the `DateTime` `o`, which is the result.
+fn mutate(o: &Obj, f: impl FnOnce(&mut Time)) -> Option<Value> {
+    if !is_mutable(o) {
+        return None;
+    }
+    with_date(o, f)?;
+    Some(Value::Object(o.clone()))
+}
+
+/// [`php_vm::ext::DateInPlaceFn`].
+pub(crate) fn call(function: u8, args: &[&Value]) -> Option<Value> {
+    match (function, args) {
+        (op::FORMAT, [Value::Object(o), Value::Str(f)]) => {
+            let s = with_date(o, |t| api::format(t, f.as_bytes()))?;
+            Some(Value::Str(ZStr::from(s)))
+        }
+        (op::TIMESTAMP_GET, [Value::Object(o)]) => with_date(o, api::timestamp).map(Value::Int),
+        (op::OFFSET_GET, [Value::Object(o)]) => with_date(o, |t| api::offset(t)).map(Value::Int),
+        (op::MODIFY, [Value::Object(o), Value::Str(s)]) => {
+            if !is_mutable(o) {
+                return None;
+            }
+            // A parse error leaves the time as it was; the framed call
+            // warns.
+            match with_date(o, |t| api::modify(t, s.as_bytes()))? {
+                Ok(e) => {
+                    update_errors(&e);
+                    Some(Value::Object(o.clone()))
+                }
+                Err(_) => None,
+            }
+        }
+        (op::ADD, [Value::Object(o), Value::Object(iv)]) => {
+            if !is_mutable(o) {
+                return None;
+            }
+            with_time_interval(o, iv, |t, iv| api::add_assign(t, iv))?;
+            Some(Value::Object(o.clone()))
+        }
+        (op::SUB, [Value::Object(o), Value::Object(iv)]) => {
+            if !is_mutable(o) {
+                return None;
+            }
+            // Subtracting a special relative interval warns, with the
+            // time untouched (`sub_assign`): the framed call's.
+            with_time_interval(o, iv, |t, iv| api::sub_assign(t, iv))?.ok()?;
+            Some(Value::Object(o.clone()))
+        }
+        (op::TIMEZONE_SET, [Value::Object(o), Value::Object(z)]) => {
+            if !is_mutable(o) || Obj::ptr_eq(o, z) {
+                return None;
+            }
+            object::internal::<DateObj, _>(o, |d| {
+                let t = d.time.as_mut()?;
+                object::internal::<TzObj, _>(z, |s| {
+                    s.tz.as_ref().map(|zone| api::set_timezone(t, zone))
+                })
+                .flatten()
+            })
+            .flatten()?;
+            Some(Value::Object(o.clone()))
+        }
+        (op::TIME_SET, [Value::Object(o), Value::Int(h), Value::Int(i), rest @ ..]) => {
+            let (s, us) = match rest {
+                [] => (0, 0),
+                [Value::Int(s)] => (*s, 0),
+                [Value::Int(s), Value::Int(us)] => (*s, *us),
+                _ => return None,
+            };
+            mutate(o, |t| api::set_time(t, *h, *i, s, us))
+        }
+        (op::DATE_SET, [Value::Object(o), Value::Int(y), Value::Int(m), Value::Int(d)]) => {
+            mutate(o, |t| api::set_date(t, *y, *m, *d))
+        }
+        (op::ISODATE_SET, [Value::Object(o), Value::Int(y), Value::Int(w), rest @ ..]) => {
+            let d = match rest {
+                [] => 1,
+                [Value::Int(d)] => *d,
+                _ => return None,
+            };
+            mutate(o, |t| api::set_isodate(t, *y, *w, d))
+        }
+        (op::TIMESTAMP_SET, [Value::Object(o), Value::Int(ts)]) => {
+            mutate(o, |t| api::set_timestamp(t, *ts))
+        }
+        _ => None,
+    }
+}

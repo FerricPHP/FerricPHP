@@ -22,6 +22,7 @@
 
 mod common;
 mod datetime;
+mod direct;
 mod duration;
 mod functions;
 mod interval;
@@ -222,6 +223,9 @@ impl Extension for Date {
         // `gettimeofday()`'s (and the log formats') direct ask: the
         // local offset and DST flag, without a framed `date('Z I')`.
         php_vm::ext::set_localtime_offset_hook(localtime_offset);
+        // The procedural functions of the date objects, called without a
+        // frame (`direct::call`).
+        php_vm::ext::set_date_in_place_hook(direct::call);
 
         functions::register(m);
         datetime::register_functions(m);

@@ -343,4 +343,10 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"fpow", fpow),
     (b"hypot", hypot),
     (b"is_numeric", is_numeric),
+    (b"date_format", super::date::date_format),
+    (b"date_timestamp_get", super::date::date_timestamp_get),
+    (b"date_offset_get", super::date::date_offset_get),
+    (b"date_modify", super::date::date_modify),
+    (b"date_add", super::date::date_add),
+    (b"date_sub", super::date::date_sub),
 ];

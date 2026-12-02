@@ -461,4 +461,9 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"sscanf", sscanf),
     (b"preg_grep", preg_grep),
     (b"json_encode", json_encode),
+    (b"date_timezone_set", super::date::date_timezone_set),
+    (b"date_time_set", super::date::date_time_set),
+    (b"date_date_set", super::date::date_date_set),
+    (b"date_isodate_set", super::date::date_isodate_set),
+    (b"date_timestamp_set", super::date::date_timestamp_set),
 ];

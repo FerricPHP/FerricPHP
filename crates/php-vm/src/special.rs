@@ -598,9 +598,10 @@ pub(crate) mod leaf {
     /// `shuffle()` of a referenced array: sorts in place, reports nothing
     /// (a non-array is the handler's `TypeError`, as on the framed path).
     pub(crate) const SORT_REF: u8 = 26;
-    /// `date_timestamp_get()`, `date_offset_get()`, `date_timezone_get()`
-    /// of a `DateTime`/`DateTimeImmutable` (any other object is the
-    /// handler's `TypeError`, kept out by the argument gate).
+    /// `date_timezone_get()` of a `DateTime`/`DateTimeImmutable` (any
+    /// other object is the handler's `TypeError`, kept out by the argument
+    /// gate); `date_timestamp_get()` and `date_offset_get()` are direct
+    /// functions (`direct::date`).
     pub(crate) const DATE_OBJ1: u8 = 27;
     /// `timezone_name_get()` of a `DateTimeZone`.
     pub(crate) const DATE_TZ1: u8 = 28;
@@ -656,7 +657,7 @@ pub(crate) fn leaf_id(lc: &[u8]) -> u8 {
         b"array_splice" => leaf::ARR_SPLICE,
         b"sort" | b"rsort" | b"asort" | b"arsort" | b"ksort" | b"krsort" | b"natsort"
         | b"natcasesort" | b"shuffle" | b"array_multisort" => leaf::SORT_REF,
-        b"date_timestamp_get" | b"date_timezone_get" | b"date_offset_get" => leaf::DATE_OBJ1,
+        b"date_timezone_get" => leaf::DATE_OBJ1,
         b"timezone_name_get" => leaf::DATE_TZ1,
         b"timezone_offset_get" => leaf::DATE_TZ2,
         b"date_diff" => leaf::DATE_DIFF,

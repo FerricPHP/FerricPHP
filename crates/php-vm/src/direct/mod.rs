@@ -17,6 +17,7 @@ use crate::vm::Vm;
 use php_runtime::{Value, ZStr};
 
 mod arrays;
+mod date;
 mod extra;
 mod math;
 mod mbstring;
@@ -101,7 +102,18 @@ pub(crate) fn eval(vm: &Vm, id: u8, args: &[&Value]) -> Option<Value> {
 
 /// Whether `args` have a shape the direct function of leaf class `id`
 /// answers (it has no effect to evaluate it: the callers that run the
-/// handler instead only need the gate).
+/// handler instead only need the gate). A function that changes its
+/// arguments when it answers (`date_add()`) is no gate: it never says yes,
+/// and its call is the framed one's.
 pub(crate) fn shape_ok(vm: &Vm, id: u8, args: &[&Value]) -> bool {
-    eval(vm, id, args).is_some()
+    let Some(k) = id.checked_sub(BASE) else {
+        return false;
+    };
+    let Some(entries) = GROUPS.get(usize::from(k / GROUP_SIZE)) else {
+        return false;
+    };
+    let Some((name, f)) = entries.get(usize::from(k % GROUP_SIZE)) else {
+        return false;
+    };
+    !date::stateful(name) && f(vm, args).is_some()
 }

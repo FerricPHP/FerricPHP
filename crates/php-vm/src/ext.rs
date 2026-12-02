@@ -489,6 +489,60 @@ pub(crate) fn preg_split_in_place(
     f(pattern, subject, limit, flags)
 }
 
+/// The procedural date functions [`DateInPlaceFn`] runs (its first
+/// argument).
+pub mod date_fn {
+    /// `date_format(DateTimeInterface, string)`.
+    pub const FORMAT: u8 = 0;
+    /// `date_timestamp_get(DateTimeInterface)`.
+    pub const TIMESTAMP_GET: u8 = 1;
+    /// `date_offset_get(DateTimeInterface)`.
+    pub const OFFSET_GET: u8 = 2;
+    /// `date_modify(DateTime, string)`.
+    pub const MODIFY: u8 = 3;
+    /// `date_add(DateTime, DateInterval)`.
+    pub const ADD: u8 = 4;
+    /// `date_sub(DateTime, DateInterval)`.
+    pub const SUB: u8 = 5;
+    /// `date_timezone_set(DateTime, DateTimeZone)`.
+    pub const TIMEZONE_SET: u8 = 6;
+    /// `date_time_set(DateTime, int, int[, int[, int]])`.
+    pub const TIME_SET: u8 = 7;
+    /// `date_date_set(DateTime, int, int, int)`.
+    pub const DATE_SET: u8 = 8;
+    /// `date_isodate_set(DateTime, int, int[, int])`.
+    pub const ISODATE_SET: u8 = 9;
+    /// `date_timestamp_set(DateTime, int)`.
+    pub const TIMESTAMP_SET: u8 = 10;
+}
+
+/// A procedural date function ([`date_fn`]) on a date object and its
+/// sent values, run without a call frame, installed by the date
+/// extension (it alone sees the native state of the objects): the
+/// function's result, or `None` (declined, nothing changed) unless the
+/// values have the exact types its parameters take, the objects are
+/// initialised instances of the classes they must be, and the call
+/// reports nothing (no warning, no exception). The call then runs as the
+/// framed one, which settles the error.
+pub type DateInPlaceFn = fn(u8, &[&Value]) -> Option<Value>;
+
+thread_local! {
+    static DATE_HOOK: std::cell::Cell<Option<DateInPlaceFn>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Installs the date extension's [`DateInPlaceFn`].
+pub fn set_date_in_place_hook(f: DateInPlaceFn) {
+    DATE_HOOK.with(|h| h.set(Some(f)));
+}
+
+/// The installed [`DateInPlaceFn`]'s answer; `None` without one.
+#[inline]
+pub(crate) fn date_in_place(op: u8, args: &[&Value]) -> Option<Value> {
+    let f = DATE_HOOK.try_with(std::cell::Cell::get).ok().flatten()?;
+    f(op, args)
+}
+
 /// The local UTC offset (seconds east of UTC) and DST flag at a
 /// timestamp, installed by the date extension: `gettimeofday()` and the
 /// log formats then ask it directly instead of calling `date('Z I')`
