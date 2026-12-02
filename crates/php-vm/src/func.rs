@@ -909,6 +909,18 @@ pub(crate) fn accept_bit(v: &Value) -> u32 {
     }
 }
 
+/// Whether `v` passes a [`Builtin::accepts`] entry `bits`: its
+/// [`accept_bit`], or a Closure at a `callable` parameter (it needs no
+/// coercion).
+#[inline]
+pub(crate) fn accepted(v: &Value, bits: u32) -> bool {
+    if accept_bit(v) & bits != 0 {
+        return true;
+    }
+    bits & crate::types::mask::CALLABLE != 0
+        && matches!(v, Value::Object(o) if crate::typecheck::is_closure_class(crate::object::class_of(o)))
+}
+
 /// [`accept_bit`] of a reference: only a parameter that takes anything
 /// (untyped, `mixed`, by reference, unchecked) has it.
 const ACCEPT_REF: u32 = 1 << 31;
@@ -939,7 +951,7 @@ fn param_accepts(p: &ParamInfo) -> u32 {
             } else {
                 0
             };
-            (ty.mask & scalar) | iterable
+            (ty.mask & (scalar | mask::CALLABLE)) | iterable
         }
         _ => u32::MAX,
     }

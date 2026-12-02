@@ -3714,7 +3714,7 @@ impl Vm {
                     return prefer && !matches!(v, Value::Reference(_));
                 }
             }
-            crate::func::accept_bit(v) & table.get(i).copied().unwrap_or(last) != 0
+            crate::func::accepted(v, table.get(i).copied().unwrap_or(last))
         });
         if !taken {
             return None;
@@ -3882,7 +3882,7 @@ impl Vm {
         if !args
             .iter()
             .enumerate()
-            .all(|(i, v)| crate::func::accept_bit(v) & table.get(i).copied().unwrap_or(last) != 0)
+            .all(|(i, v)| crate::func::accepted(v, table.get(i).copied().unwrap_or(last)))
         {
             return Err(args);
         }
@@ -4859,6 +4859,13 @@ impl Vm {
             && ty.mask & !(crate::types::mask::CALLABLE | crate::types::mask::NULL) == 0
             && !(ty.allows_null() && v.is_null())
         {
+            // A Closure is always callable, and its resolution has no
+            // effect.
+            if let Value::Object(o) = v {
+                if object::class_of(o).lc_name.as_bytes() == b"closure" {
+                    return Ok(());
+                }
+            }
             let resolved = self.zend_is_callable(v, true)?;
             if let Ok(call) = resolved {
                 // `Z_PARAM_FUNC` hands the resolution to the function
@@ -6117,7 +6124,7 @@ impl Vm {
         if template.is_ctor
             || self.has_observers()
             || n < uf.required as usize
-            || n > uf.params.len()
+            || (n > uf.params.len() && !plain)
             || self.frames.len() > 50_000
             || (!plain
                 && (uf.flags & flags::DEPRECATED != 0
@@ -6138,6 +6145,9 @@ impl Vm {
                 if v.is_reference() || p.ty.as_ref().is_some_and(|ty| !param_accepts(ty, v)) {
                     return None;
                 }
+            }
+            if args.iter().skip(uf.params.len()).any(Value::is_reference) {
+                return None;
             }
         }
         if let Err(e) = self.check_interrupt() {
@@ -6163,6 +6173,11 @@ impl Vm {
                     r => r,
                 });
             }
+        }
+        // The compiled variables below take no argument past the
+        // declared parameters.
+        if n > uf.params.len() {
+            return None;
         }
         let idx = self.frames.push_in_place(&uf.code, FrameKind::Function);
         let frame = &mut self.frames[idx];
@@ -7679,7 +7694,13 @@ pub(crate) fn accepts_without_coercion(m: u32, v: &Value) -> bool {
         }
         Value::Null => m & mask::NULL != 0,
         Value::Array(_) => m & (mask::ARRAY | mask::ITERABLE) != 0,
-        Value::Object(_) => m & mask::OBJECT != 0,
+        // A Closure is callable as it is (`zend_is_callable` of a closure
+        // checks nothing and has no effect).
+        Value::Object(o) => {
+            m & mask::OBJECT != 0
+                || (m & mask::CALLABLE != 0
+                    && crate::typecheck::is_closure_class(object::class_of(o)))
+        }
         Value::Resource(_) => m & mask::RESOURCE != 0,
         Value::Reference(_) => false,
     }

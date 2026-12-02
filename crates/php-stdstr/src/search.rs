@@ -149,7 +149,21 @@ pub fn memnrstr(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         0 => Some(haystack.len()),
         1 => haystack.iter().rposition(|&c| c == needle[0]),
         n if n > haystack.len() => None,
-        n => haystack.windows(n).rposition(|w| w == needle),
+        n => {
+            // Scan back for the needle's last byte (memrchr), then compare
+            // the first byte and the whole needle only at those hits.
+            let (first, last) = (needle[0], needle[n - 1]);
+            let mut end = haystack.len();
+            while end >= n {
+                let at = haystack[n - 1..end].iter().rposition(|&c| c == last)?;
+                let start = at;
+                if haystack[start] == first && &haystack[start..start + n] == needle {
+                    return Some(start);
+                }
+                end = start + n - 1;
+            }
+            None
+        }
     }
 }
 

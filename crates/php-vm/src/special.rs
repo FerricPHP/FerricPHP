@@ -1222,7 +1222,7 @@ pub(crate) const QUICK_UPPER: u8 = 0x48;
 pub(crate) const QUICK_FAST: u8 = 0x60;
 const _: () = assert!(crate::call::ff::COUNT <= QUICK_ABS);
 const _: () = assert!(QUICK_UPPER < QUICK_STRPOS);
-const _: () = assert!(QUICK_KEY_EXISTS < QUICK_FAST);
+const _: () = assert!(QUICK_HYPOT < QUICK_FAST);
 const _: () = assert!(QUICK_FAST + crate::call::fe::LAST < 0x7f);
 
 /// The id of the builtin named `lc` (lower case) when its one-argument
@@ -1384,6 +1384,13 @@ pub(crate) const QUICK_STR_STARTS: u8 = 0x56;
 pub(crate) const QUICK_STR_ENDS: u8 = 0x57;
 /// [`quick_id_n`] of `array_key_exists()`.
 pub(crate) const QUICK_KEY_EXISTS: u8 = 0x58;
+/// `intdiv()` of two ints (not by zero, not `PHP_INT_MIN / -1`).
+pub(crate) const QUICK_INTDIV: u8 = 0x59;
+/// `fdiv()`, `fmod()`, `fpow()`, `hypot()` of ints and floats.
+pub(crate) const QUICK_FDIV: u8 = 0x5a;
+pub(crate) const QUICK_FMOD: u8 = 0x5b;
+pub(crate) const QUICK_FPOW: u8 = 0x5c;
+pub(crate) const QUICK_HYPOT: u8 = 0x5d;
 
 /// The id of the builtin named `lc` (lower case) when its call with `argc`
 /// arguments can be answered without its handler ([`quick_eval_n`]), with
@@ -1403,6 +1410,11 @@ pub(crate) fn quick_id_n(lc: &[u8], argc: usize) -> Option<(u8, u32)> {
         (b"str_starts_with", 2) => QUICK_STR_STARTS,
         (b"str_ends_with", 2) => QUICK_STR_ENDS,
         (b"array_key_exists", 2) => QUICK_KEY_EXISTS,
+        (b"intdiv", 2) => QUICK_INTDIV,
+        (b"fdiv", 2) => QUICK_FDIV,
+        (b"fmod", 2) => QUICK_FMOD,
+        (b"fpow", 2) => QUICK_FPOW,
+        (b"hypot", 2) => QUICK_HYPOT,
         // (Two arguments: a character list, `quick_eval_2`.)
         (b"trim", 2) => QUICK_TRIM,
         (b"ltrim", 2) => QUICK_LTRIM,
@@ -1486,6 +1498,16 @@ pub(crate) fn quick_eval_2(id: u8, a: &Value, b: &Value) -> Option<Value> {
         // `"1"` finding the int key.)
         (QUICK_KEY_EXISTS, Str(k), Value::Array(a)) => Bool(a.get_sym(k).is_some()),
         (QUICK_KEY_EXISTS, Int(k), Value::Array(a)) => Bool(a.get_int(*k).is_some()),
+        (QUICK_INTDIV, Int(l), Int(r)) => Int(l.checked_div(*r)?),
+        (QUICK_FDIV..=QUICK_HYPOT, Int(_) | Float(_), Int(_) | Float(_)) => {
+            let (x, y) = (quick_f64(a), quick_f64(b));
+            Float(match id {
+                QUICK_FDIV => x / y,
+                QUICK_FMOD => php_stdstr::math::fmod(x, y),
+                QUICK_FPOW => php_stdstr::math::fpow(x, y),
+                _ => php_stdstr::math::hypot(x, y),
+            })
+        }
         (QUICK_TRIM, Str(v), Str(chars)) if !has_char_range(chars.as_bytes()) => {
             Str(trim_chars(v, chars, TrimMode::Both))
         }
@@ -1497,6 +1519,16 @@ pub(crate) fn quick_eval_2(id: u8, a: &Value, b: &Value) -> Option<Value> {
         }
         _ => return None,
     })
+}
+
+/// The float of an int or float (`Z_PARAM_DOUBLE`, no coercion notice).
+#[allow(clippy::cast_precision_loss)]
+fn quick_f64(v: &Value) -> f64 {
+    match v {
+        Value::Int(i) => *i as f64,
+        Value::Float(f) => *f,
+        _ => 0.0,
+    }
 }
 
 /// [`quick_eval_2`] for three arguments: `None` as there, and for an offset
@@ -2202,6 +2234,10 @@ impl Vm {
                 (fl::IN_ARRAY, [needle, haystack] | [needle, haystack, Value::Bool(false)]) => {
                     Got::InArray((*needle).clone(), (*haystack).clone(), false)
                 }
+                // `intdiv()` and the float pairs, by their direct leaf.
+                (fl::INTDIV | fl::FLOAT2, _) => {
+                    Got::Done(crate::direct::eval(self, b.leaf_id(), args)?)
+                }
                 _ => {
                     let (id, _) = quick_id_n(name, n)?;
                     Got::Done(match args {
@@ -2420,6 +2456,7 @@ impl Vm {
         // (`strtr()`, `str_replace()`, `strstr()`, ...) neither is tried.
         let has_quick = n < 2
             || matches!(class, fl::STR_TEST | fl::KEY_EXISTS | fl::IN_ARRAY)
+            || (matches!(class, fl::INTDIV | fl::FLOAT2) && b.leaf_id() >= crate::direct::BASE)
             || quick_id_n(b.name.as_bytes(), n).is_some();
         if n >= 2 && has_quick {
             if let Some(r) = self.frameless_many(&b, class, fc, ip) {

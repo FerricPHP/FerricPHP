@@ -229,19 +229,28 @@ pub(crate) fn set_interval(o: &Obj, iv: Option<Interval>) {
             } else {
                 // `date_interval_object_to_hash()`, without the intermediate tree.
                 let r = &iv.rel;
-                for (k, v) in keys.iter().zip([r.y, r.m, r.d, r.h, r.i, r.s]) {
-                    write_table_key(o, k, Value::Int(v));
-                }
                 #[allow(clippy::cast_precision_loss)]
-                write_table_key(o, &keys[K_F], Value::Float(r.us as f64 / 1_000_000.0));
-                write_table_key(o, &keys[K_INVERT], Value::Int(i64::from(r.invert)));
-                let days = if r.days == php_date::UNSET {
-                    Value::Bool(false)
-                } else {
-                    Value::Int(r.days)
-                };
-                write_table_key(o, &keys[K_DAYS], days);
-                write_table_key(o, &keys[K_FROM_STRING], Value::Bool(false));
+                let vals = [
+                    Value::Int(r.y),
+                    Value::Int(r.m),
+                    Value::Int(r.d),
+                    Value::Int(r.h),
+                    Value::Int(r.i),
+                    Value::Int(r.s),
+                    Value::Float(r.us as f64 / 1_000_000.0),
+                    Value::Int(i64::from(r.invert)),
+                    if r.days == php_date::UNSET {
+                        Value::Bool(false)
+                    } else {
+                        Value::Int(r.days)
+                    },
+                    Value::Bool(false),
+                ];
+                if let Err(vals) = write_numeric_table(o, keys, vals) {
+                    for (k, v) in keys.iter().zip(vals) {
+                        write_table_key(o, k, v);
+                    }
+                }
             }
         });
     }
@@ -249,6 +258,47 @@ pub(crate) fn set_interval(o: &Obj, iv: Option<Interval>) {
     if object::internal::<IntervalObj, _>(o, |s| s.iv = slot.take().flatten()).is_none() {
         object::set_internal(o, IntervalObj { iv: slot.flatten() });
     }
+}
+
+thread_local! {
+    /// The ten numeric entries of an interval's table, all `null`: cloned
+    /// and filled instead of inserting each key (and its declared-slot
+    /// lookup) one by one.
+    static NUMERIC_TEMPLATE: HashTable = {
+        let mut t = HashTable::with_capacity_mixed(K_FROM_STRING + 1);
+        for k in &KEY_NAMES[..=K_FROM_STRING] {
+            t.insert_str_raw(ZStr::from(*k), Value::Null);
+        }
+        t
+    };
+}
+
+/// Fills the numeric entries of an object without declared properties: in
+/// place when its table already holds exactly them, from the template when
+/// it has no table yet. The values come back when the generic per-key path
+/// must run.
+fn write_numeric_table(o: &Obj, keys: &[ZStr; 11], vals: [Value; 10]) -> Result<(), [Value; 10]> {
+    let d = object::data(o);
+    if !d.class.props.is_empty() {
+        return Err(vals);
+    }
+    let mut dynamic = d.dynamic.borrow_mut();
+    match dynamic.as_mut() {
+        Some(t) if t.len() == vals.len() && t.get_str(&keys[0]).is_some() => {
+            for (slot, v) in t.values_mut().zip(vals) {
+                *slot = v;
+            }
+        }
+        None => {
+            let mut t = NUMERIC_TEMPLATE.with(|t| Box::new(t.clone()));
+            for (slot, v) in t.values_mut().zip(vals) {
+                *slot = v;
+            }
+            *dynamic = Some(t);
+        }
+        _ => return Err(vals),
+    }
+    Ok(())
 }
 
 /// `zend_hash_str_update()` on the object's property table: the declared

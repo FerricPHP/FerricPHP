@@ -3031,11 +3031,17 @@ pub(crate) fn push_callback_from_native(
         return None;
     }
     let n = args.len();
+    let bound = n.min(uf.params.len());
     ready_frame(frame, uf);
     fill(frame.this_mut(), this.cloned());
     fill(frame.scope_mut(), scope.cloned());
     fill(frame.called_mut(), called.cloned());
-    for (slot, a) in frame.slots.cvs_mut().iter_mut().zip(args.iter_mut()) {
+    for (slot, a) in frame
+        .slots
+        .cvs_mut()
+        .iter_mut()
+        .zip(args[..bound].iter_mut())
+    {
         // A readied frame's compiled variables are empty.
         if let Some(old) = slot.as_mut().replace(std::mem::take(a)) {
             drop(old);
@@ -3047,11 +3053,21 @@ pub(crate) fn push_callback_from_native(
     frame.is_ctor = false;
     #[allow(clippy::cast_possible_truncation)] // at most the parameter count
     {
-        frame.set_direct_argc(n as u32);
+        frame.set_direct_argc(bound as u32);
     }
-    frame.set_ip(uf.plain_first_op(n));
-    if n < uf.params.len() {
-        bind_literal_defaults(frame, uf, n);
+    frame.set_ip(uf.plain_first_op(bound));
+    if bound < uf.params.len() {
+        bind_literal_defaults(frame, uf, bound);
+    }
+    if n > bound {
+        // The arguments past the declared parameters stay in the argument
+        // buffer after an empty entry for each bound one, as the prepared
+        // call leaves a variadic's (`variadic_extras`): `func_get_args()`
+        // and backtraces read them there.
+        frame.args.resize_with(bound, || None);
+        frame
+            .args
+            .extend(args[bound..].iter_mut().map(|a| Some(std::mem::take(a))));
     }
     if let (Some(c), Some(d)) = (closure, cdata) {
         fill(&mut frame.closure, Some(c.clone()));
@@ -3782,12 +3798,14 @@ fn callable_name_fast(vm: &mut Vm, v: &Value) -> Option<bool> {
     if bytes.contains(&0) {
         return None;
     }
+    // A leading `\` names the global scope (`zend_is_callable_check_func`).
+    let bytes = bytes.strip_prefix(b"\\").unwrap_or(bytes);
     if matches!(bytes, b"self" | b"Self" | b"parent" | b"Parent") {
         return None;
     }
     let hit = if bytes.iter().any(u8::is_ascii_uppercase) {
-        let lc = name.to_ascii_lowercase();
-        vm.functions.get(lc.as_bytes()).is_some()
+        let lc = bytes.to_ascii_lowercase();
+        vm.functions.get(lc.as_slice()).is_some()
     } else {
         vm.functions.get(bytes).is_some()
     };
@@ -5539,7 +5557,7 @@ fn args_accepted(args: &[Option<Value>], table: &[u32], last: u32) -> bool {
     for (i, arg) in args.iter().enumerate() {
         let bits = table.get(i).copied().unwrap_or(last);
         match arg {
-            Some(v) if crate::func::accept_bit(v) & bits != 0 => {}
+            Some(v) if crate::func::accepted(v, bits) => {}
             _ => return false,
         }
     }

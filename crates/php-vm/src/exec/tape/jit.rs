@@ -1610,7 +1610,7 @@ unsafe extern "C" fn jit_row_builtin(frame: *mut crate::vm::Frame, inst: *const 
                 };
                 if !table.is_empty() {
                     let bits = table.get(arg_idx).copied().unwrap_or(last_accept);
-                    if crate::func::accept_bit(val_ref) & bits == 0 {
+                    if !crate::func::accepted(val_ref, bits) {
                         args.release_in_place();
                         vm.call_bufs.put_args(args);
                         return false;

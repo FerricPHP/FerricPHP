@@ -1111,9 +1111,6 @@ fn strip_tags_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// Results up to this many bytes are built on the stack by `str_repeat()`.
 const STR_REPEAT_STACK: usize = 256;
-/// Longer results are filled this many bytes at a time (a block of whole
-/// copies of the input).
-const STR_REPEAT_BLOCK: usize = 4096;
 
 fn str_repeat(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let s = a.str(0);
@@ -1144,25 +1141,23 @@ fn str_repeat(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         // (`zend_string_safe_alloc(len, mult, 0, 0)`): a vector wrapped
         // into a string costs a second, small allocation, which
         // `memory_get_usage()` shows (ext/pcre/tests/bug81243.phpt compares
-        // the usage around `str_repeat($s, 1)`). It is filled a block of
-        // whole copies at a time (php-src: `memset` for one byte, else
-        // copies doubling in size).
+        // the usage around `str_repeat($s, 1)`). It is filled as php-src
+        // does (`memset` for one byte, else copies doubling in size).
         let bytes = s.as_bytes();
-        let mut out = ZStrBuilder::with_capacity(total);
-        if bytes.len() >= STR_REPEAT_BLOCK {
-            for _ in 0..total / bytes.len() {
-                out.push_bytes(bytes);
+        let out = ZStr::build(total, |buf| {
+            if bytes.len() == 1 {
+                buf.fill(bytes[0]);
+                return;
             }
-        } else {
-            let block = bytes.repeat((STR_REPEAT_BLOCK / bytes.len()).min(total / bytes.len()));
-            let mut left = total;
-            while left >= block.len() {
-                out.push_bytes(&block);
-                left -= block.len();
+            // Copies doubling in size, as php-src's.
+            buf[..bytes.len()].copy_from_slice(bytes);
+            let mut done = bytes.len();
+            while done < total {
+                let n = done.min(total - done);
+                buf.copy_within(..n, done);
+                done += n;
             }
-            out.push_bytes(&block[..left]);
-        }
-        let out = out.finish();
+        });
         // `ZSTR_COPY_CONCAT_PROPERTIES(result, input_str)`.
         if s.is_valid_utf8() {
             out.mark_valid_utf8();

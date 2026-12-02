@@ -411,6 +411,15 @@ pub fn array_splice(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let arr = by_ref(a, 0);
     let len = a.opt(2).map(|_| a.int(2));
     let offset = a.int(1);
+    // `php_splice()` builds the new table before it frees the old one, so
+    // a big array can exhaust `memory_limit` here.
+    let in_len = match &*arr.borrow() {
+        Value::Array(z) => z.len() as u64,
+        _ => 0,
+    };
+    if in_len > 1024 && !memory::reserve(memory::packed_data(in_len)) {
+        return Ok(Value::Null);
+    }
     if used_ret {
         let rep = a.get(3);
         let r = sa::stack::array_splice(vm, &arr, offset, len, rep.as_ref());
