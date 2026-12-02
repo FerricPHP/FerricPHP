@@ -4330,6 +4330,23 @@ impl Vm {
             return false;
         }
         let used = self.native_stack_base - here;
+        // The budget depends on the INIs (read once) and the stack's size
+        // only: worked out once per size, not at every nested execution.
+        let budget = match self.stack_budget {
+            Some((size, budget)) if size == self.native_stack_size => budget,
+            _ => {
+                let budget = self.native_stack_budget();
+                self.stack_budget = Some((self.native_stack_size, budget));
+                budget
+            }
+        };
+        used > budget
+    }
+
+    /// The native stack bytes [`Vm::native_stack_exhausted`] allows
+    /// (`usize::MAX` for `zend.max_allowed_stack_size=-1`: no limit).
+    #[cold]
+    fn native_stack_budget(&mut self) -> usize {
         // Both INIs are INI_SYSTEM: read them once. A reservation of 0 is
         // php-src's default of 48 KiB (`OnUpdateReservedStackSize`:
         // `ZEND_ALLOCA_MAX_SIZE + 16K`).
@@ -4346,7 +4363,7 @@ impl Vm {
             }
         };
         if max < 0 {
-            return false;
+            return usize::MAX;
         }
         // The real thread stack must never be smashed, whatever the INI says.
         let hard = self
@@ -4362,7 +4379,7 @@ impl Vm {
         } else {
             hard.saturating_sub(reserved)
         };
-        used > budget.min(hard)
+        budget.min(hard)
     }
 
     /// Declares the native stack size of the thread running the VM (the

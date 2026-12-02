@@ -593,6 +593,10 @@ impl<'a, 'b, C: RuntimeContext + ?Sized> UserCompare<'a, 'b, C> {
     /// `false` is retried with swapped operands.
     pub fn compare(&mut self, ctx: &mut C, a: &Value, b: &Value) -> RtResult<i32> {
         let ret = self.callback.call_slice(ctx, &mut [a.clone(), b.clone()])?;
+        // The usual result: an int, normalised without the conversion.
+        if let Value::Int(n) = ret {
+            return Ok(crate::util::normalize(n));
+        }
         let ret = crate::util::deref(&ret);
         if let Value::Bool(bv) = ret {
             if !self.warned {
@@ -617,6 +621,9 @@ impl<'a, 'b, C: RuntimeContext + ?Sized> UserCompare<'a, 'b, C> {
     /// `array_uintersect_assoc`): no bool handling.
     pub fn compare_plain(&mut self, ctx: &mut C, a: &Value, b: &Value) -> RtResult<i32> {
         let ret = self.callback.call_slice(ctx, &mut [a.clone(), b.clone()])?;
+        if let Value::Int(n) = ret {
+            return Ok(crate::util::normalize(n));
+        }
         let n = ret.to_long(ctx)?;
         Ok(crate::util::normalize(n))
     }

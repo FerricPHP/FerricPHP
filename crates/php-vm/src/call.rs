@@ -6153,14 +6153,13 @@ impl Vm {
         if let Err(e) = self.check_interrupt() {
             return Some(Err(e));
         }
-        let uf = Rc::clone(uf);
         // A plain declaration: the pooled frame readied in one pass,
         // entered directly and returned plainly
         // (`calls::push_callback_from_native`).
         if plain {
             if let Some(base) = crate::exec::tape::calls::push_callback_from_native(
                 self,
-                &uf,
+                uf,
                 template.this.as_ref(),
                 template.scope.as_ref(),
                 template.called.as_ref(),
@@ -6206,7 +6205,7 @@ impl Vm {
             }
         }
         frame.set_ip(first_op);
-        drop(frame.set_func(Some(Func::User(Rc::clone(&uf)))));
+        drop(frame.set_func(Some(Func::User(Rc::clone(uf)))));
         if let Some(c) = &template.closure {
             self.bind_closure_vars(idx, c);
             self.frames[idx].closure = Some(c.clone());
