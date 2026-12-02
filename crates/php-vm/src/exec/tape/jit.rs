@@ -1670,6 +1670,21 @@ unsafe extern "C" fn jit_row_concat_tmp(frame: *mut crate::vm::Frame, inst: *con
     unsafe { super::dims::concat_tmp(frame, &*inst) }
 }
 
+/// The tape's `$cv = <string or array literal>` as a trace calls it
+/// ([`plan_row`]): `scalar::assign_lit_cv` behind the helper convention. It
+/// declines (nothing changed: the interpreter runs the row) when the
+/// variable holds an object, a resource or a reference, so that no
+/// destructor runs inside the trace; an array it releases is rooted, and
+/// the poll after the row runs what that queued.
+///
+/// # Safety
+/// `frame` is the running frame and `inst` a `TOp::AssignLitC` row of its
+/// tape.
+unsafe extern "C" fn jit_row_assign_lit(frame: *mut crate::vm::Frame, inst: *const Inst) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { super::scalar::assign_lit_cv(frame, &*inst) }
+}
+
 /// The tape's `??` of a temporary as a trace calls it ([`plan_row`]):
 /// `scalar::coalesce_tmp` behind the helper convention, as
 /// [`jit_row_new`].
@@ -2220,6 +2235,14 @@ fn plan_row(code: &crate::opcode::OpArray, i: usize, inst: &Inst) -> Option<(u16
             }
             m.inc = true;
             (C_ROW, jit_row_concat_tmp as *const (), 1)
+        }
+        // `$cv = <string or array literal>` (the variable's offset in
+        // `a`), result unused: the variable is written, and the poll after
+        // the row runs a destructor the release of an old array queued.
+        TOp::AssignLitC => {
+            m.lit_c = i64::from(inst.a);
+            m.inc = true;
+            (C_ROW, jit_row_assign_lit as *const (), 1)
         }
         // `??` of a temporary (`a`): what it holds, unless null, moves
         // into the result temporary (`b`) and the row jumps; the tested

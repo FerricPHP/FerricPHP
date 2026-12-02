@@ -2689,6 +2689,14 @@ fn run_call(
                     return at + 1;
                 }
             }
+            // A by-reference array function of a variable
+            // (`sort($a)`, `array_pop($a)`): done in place, with no call
+            // readied (`CALL_IN_PLACE`, set where the tape was built).
+            if inst.e == calls::CALL_IN_PLACE {
+                if let Some(next) = calls::in_place_now(vm, ops, name, at, CALLED) {
+                    return next;
+                }
+            }
             if let Some(call) = calls::prepare(vm, name) {
                 if call.is_native() {
                     if let Some(next) = calls::leaf_now(vm, ops, &call, at, CALLED, CALL_THREW) {

@@ -60,8 +60,27 @@ use std::rc::Rc;
 /// first ops of [`UserFunction::plain_first_op`].
 const MAX_ARGS: usize = 6;
 
+/// The `e` of a `CallInit` instruction whose call is of a by-reference
+/// leaf function done in place ([`in_place_site`], [`in_place_now`]).
+pub(super) const CALL_IN_PLACE: u8 = 1;
+
 /// The specialised instruction of the op at `i` when this family has one.
+/// (A call of a function [`in_place_now`] may do carries [`CALL_IN_PLACE`]
+/// in `e`, whatever its mark: no mark that uses `e` is given to such a
+/// call.)
 pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
+    let mut inst = lower_call(code, i)?;
+    if inst.op == TOp::CallInit
+        && inst.k != CALL_QUICK
+        && inst.k != CALL_NEW
+        && in_place_site(code, i)
+    {
+        inst.e = CALL_IN_PLACE;
+    }
+    Some(inst)
+}
+
+fn lower_call(code: &OpArray, i: usize) -> Option<Inst> {
     let plain = Inst::plain;
     match code.ops.get(i)? {
         // A builtin whose one-argument call needs no handler, called with
@@ -3578,6 +3597,99 @@ fn accessor_read(
     returns(&value).then_some(value)
 }
 
+/// The in-place forms of the by-reference leaf functions of leaf class
+/// `id` ([`arr_mut_plain`], [`by_ref0_plain`], [`preg_plain`]) at the
+/// call site `at`: the index of the `DoCall` when the call is done,
+/// `None`, nothing changed, for anything else.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the shared body of two call paths
+fn in_place_by_id(vm: &mut Vm, b: &Builtin, id: u8, ops: &[Op], at: usize) -> Option<usize> {
+    use crate::special::leaf;
+    match id {
+        leaf::ARR_POP | leaf::ARR_PUSH => arr_mut_plain(vm, b, ops, at),
+        leaf::ARR_SPLICE | leaf::SORT_REF if is_by_ref0_plain(b) => by_ref0_plain(vm, b, ops, at),
+        leaf::PREG_MATCH => preg_plain(vm, b, ops, at),
+        _ => None,
+    }
+}
+
+/// Whether the call at op `i` (an `InitFCall` of a global function) is
+/// of a by-reference leaf function [`in_place_now`] does in place: its
+/// leaf class is an array mutator's, a sort's or `preg_match`'s, and its
+/// argument that is by reference is a variable. Decided once, at
+/// tape-build time, so that the other builtin calls pay nothing for the
+/// attempt.
+fn in_place_site(code: &OpArray, i: usize) -> bool {
+    let Some(Op::InitFCall {
+        name,
+        fallback: None,
+        ..
+    }) = code.ops.get(i)
+    else {
+        return false;
+    };
+    let Some(Value::Str(lc)) = code.literals.get(*name as usize) else {
+        return false;
+    };
+    let by_place = |at: usize| {
+        matches!(
+            code.ops.get(at),
+            Some(Op::Send {
+                src: ArgSrc::Place(_)
+            })
+        )
+    };
+    match crate::special::leaf_id(lc.as_bytes()) {
+        crate::special::leaf::ARR_POP
+        | crate::special::leaf::ARR_PUSH
+        | crate::special::leaf::ARR_SPLICE
+        | crate::special::leaf::SORT_REF => by_place(i + 1),
+        // `preg_match($pattern, $subject, $matches)`.
+        crate::special::leaf::PREG_MATCH => by_place(i + 3),
+        _ => false,
+    }
+}
+
+/// The call at the `InitFCall` `at` that [`in_place_site`] marked, done
+/// in place with no call prepared: [`prepare`] and [`leaf_now`] do the
+/// same for a by-reference leaf function, after readying a pooled frame
+/// for a call that never uses it (~100 instructions). The conditions are
+/// those of `prepare` for a builtin (a plain call by name, no observer,
+/// the stack-depth backstop) and of `leaf_now`. `None`, nothing changed,
+/// for anything else: the call is then prepared as usual.
+pub(super) fn in_place_now(
+    vm: &mut Vm,
+    ops: &[Op],
+    name: u32,
+    at: usize,
+    done_flag: usize,
+) -> Option<usize> {
+    let live = vm.frames.len();
+    if vm.observer.enabled || live == 0 || live > 50_000 {
+        return None;
+    }
+    let b = match &vm
+        .frames
+        .last()?
+        .code()
+        .fcall_cache
+        .borrow()
+        .get(name as usize)?
+        .as_ref()?
+        .func
+    {
+        crate::opcode::CachedFuncKind::Builtin(b) => b.clone(),
+        crate::opcode::CachedFuncKind::User(_) => return None,
+    };
+    if b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
+        || b.plain_call_known().0 != PlainCall::Named
+    {
+        return None;
+    }
+    let id = b.leaf_id();
+    in_place_by_id(vm, &b, id, ops, at).map(|done| done | done_flag)
+}
+
 /// A method call site's cache hit (`call::method_entry_hit`): the method,
 /// its class scope, whether it is static.
 pub(super) type MethodEntry = (Func, Option<Rc<crate::class::Class>>, bool);
@@ -3631,19 +3743,8 @@ pub(super) fn leaf_now(
         id,
         crate::special::leaf::ARR_SPLICE | crate::special::leaf::SORT_REF
     );
-    // The array a plain variable holds, mutated in place.
-    if arr_mut {
-        if let Some(done) = arr_mut_plain(vm, b, ops, at) {
-            return Some(done | done_flag);
-        }
-    } else if by_ref0 && is_by_ref0_plain(b) {
-        if let Some(done) = by_ref0_plain(vm, b, ops, at) {
-            return Some(done | done_flag);
-        }
-    } else if id == crate::special::leaf::PREG_MATCH {
-        if let Some(done) = preg_plain(vm, b, ops, at) {
-            return Some(done | done_flag);
-        }
+    if let Some(done) = in_place_by_id(vm, b, id, ops, at) {
+        return Some(done | done_flag);
     }
     let caller = vm.frames.last()?;
     // The sent values, read where they are.
