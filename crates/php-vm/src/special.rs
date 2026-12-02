@@ -986,6 +986,17 @@ fn frameless_args_ref(class: u32, args: &[&Value]) -> bool {
     }
 }
 
+/// Whether a two- or three-argument call of frameless class `class` that
+/// has a direct function runs it in place: the classes with their own
+/// shape gate or rows are not among them.
+#[inline]
+fn direct_in_place(class: u32) -> bool {
+    !matches!(
+        class,
+        fl::STR_TEST | fl::KEY_EXISTS | fl::IN_ARRAY | fl::STR_REPLACE
+    )
+}
+
 /// The frameless classes whose one-argument call [`frameless_inline`]
 /// answers without a handler.
 #[inline]
@@ -2212,10 +2223,17 @@ impl Vm {
                 *slot = v;
             }
             let args = &refs[..n];
-            if !frameless_args_ref(class, args) {
+            // A direct function answers only shapes its handler reports
+            // nothing for, so it needs no frameless gate; a quick row keeps
+            // its own.
+            let direct = b.leaf_id() >= crate::direct::BASE
+                && direct_in_place(class)
+                && quick_id_n(name, n).is_none();
+            if !direct && !frameless_args_ref(class, args) {
                 return None;
             }
             match (class, args) {
+                _ if direct => Got::Done(crate::direct::eval(self, b.leaf_id(), args)?),
                 (fl::STR_TEST, [Value::Str(h), Value::Str(nd)]) => {
                     let (h, nd) = (h.as_bytes(), nd.as_bytes());
                     Got::Done(Value::Bool(match name {
@@ -2453,11 +2471,12 @@ impl Vm {
         let n = usize::from(fc.argc).min(3);
         // Whether a two- or three-argument call has an answer without its
         // handler (`frameless_two`, the quick rows); for the others
-        // (`strtr()`, `str_replace()`, `strstr()`, ...) neither is tried.
+        // (`strtr()`, `str_replace()`, ...: not `strstr()`, which has a direct
+        // function) neither is tried.
         let has_quick = n < 2
             || matches!(class, fl::STR_TEST | fl::KEY_EXISTS | fl::IN_ARRAY)
-            || (matches!(class, fl::INTDIV | fl::FLOAT2 | fl::STR_REPLACE)
-                && b.leaf_id() >= crate::direct::BASE)
+            || (b.leaf_id() >= crate::direct::BASE
+                && (direct_in_place(class) || matches!(class, fl::INTDIV | fl::FLOAT2 | fl::STR_REPLACE)))
             || b.has_quick(n);
         if n >= 2 && has_quick {
             if let Some(r) = self.frameless_many(&b, class, fc, ip) {

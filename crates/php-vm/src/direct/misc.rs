@@ -440,18 +440,43 @@ fn parse_url(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     })
 }
 
-/// `is_a()` / `is_subclass_of()` of an object (a class name is looked up,
-/// and autoloaded, by the framed call)
+/// `is_a()` / `is_subclass_of()` of an object, or of the name of a loaded
+/// class, or of a name no autoloader can answer (another name is looked up,
+/// and autoloaded, by the framed call; a string where `$allow_string` is
+/// false is its deprecation)
 /// (ref: `Zend/zend_builtin_functions.c` `is_a_impl()`).
 fn is_a_object(vm: &Vm, args: &[&Value], subclass_only: bool) -> Option<Value> {
-    let (Value::Object(o), Value::Str(target)) = (args.first().copied()?, args.get(1).copied()?)
-    else {
+    let (first, Value::Str(target)) = (args.first().copied()?, args.get(1).copied()?) else {
         return None;
     };
-    if args.len() > 3 || args.get(2).is_some_and(|a| !matches!(a, Value::Bool(_))) {
+    if args.len() > 3 {
         return None;
     }
-    let cls = crate::object::class_of(o);
+    let allow_string = match args.get(2) {
+        None => subclass_only,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return None,
+    };
+    let named;
+    let cls = match first {
+        Value::Object(o) => crate::object::class_of(o),
+        Value::Str(name) if allow_string => {
+            let Some(c) = vm.find_class(name.as_bytes()) else {
+                let bytes = name.as_bytes();
+                let bytes = bytes.strip_prefix(b"\\").unwrap_or(bytes);
+                if vm.autoloaders.is_empty()
+                    && Vm::installing_is_empty()
+                    && crate::classlink::unlinked_decl(bytes).is_none()
+                {
+                    return Some(Value::Bool(false));
+                }
+                return None;
+            };
+            named = c;
+            &named
+        }
+        _ => return None,
+    };
     let Some(t) = vm.find_class(target.as_bytes()) else {
         return Some(Value::Bool(false));
     };

@@ -43,7 +43,7 @@ fn long_of(v: &Value) -> Option<i64> {
 }
 
 /// `(kind) v` for the kinds and operand types this path takes; `None`
-/// for anything else (an object, a resource, a string to float, a NaN to
+/// for anything else (an object, a resource, a NaN to
 /// array: the generic `Vm::cast`).
 #[allow(clippy::cast_precision_loss)] // `(float)` of an int is `(double) lval`
 fn cast_of(kind: CastKind, v: &Value) -> Option<Value> {
@@ -54,6 +54,7 @@ fn cast_of(kind: CastKind, v: &Value) -> Option<Value> {
             Value::Bool(true) => 1.0,
             Value::Int(i) => *i as f64,
             Value::Float(d) => *d,
+            Value::Str(s) => php_runtime::numeric::str_to_f64(s.as_bytes()),
             _ => return None,
         }),
         CastKind::Bool => Value::Bool(plain_truth(v)?),

@@ -250,12 +250,80 @@ pub fn strtod(s: &[u8]) -> (f64, usize) {
             i = j;
         }
     }
+    if let Some(v) = exact_decimal(&s[int_start..i], negative) {
+        return (v, i);
+    }
     let text = &s[num_start..i];
     // The slice only contains ASCII sign/digits/./e characters.
     let parsed = std::str::from_utf8(text)
         .ok()
         .and_then(|t| parse_decimal(t, negative));
     (parsed.unwrap_or(0.0), i)
+}
+
+/// The powers of ten a double holds exactly.
+const EXACT_POW10: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+];
+
+/// The value of a validated unsigned decimal literal (digits, an optional
+/// fraction and exponent) when it is one exact operation away: a mantissa
+/// below 2^53 scaled by an exactly representable power of ten gives the
+/// correctly rounded result (Clinger's fast path). `None` for the rest,
+/// which the general parser settles.
+#[allow(clippy::cast_precision_loss)] // the mantissa is below 2^53
+fn exact_decimal(lit: &[u8], negative: bool) -> Option<f64> {
+    let mut mant: u64 = 0;
+    let mut frac: i32 = 0;
+    let mut in_frac = false;
+    let mut k = 0;
+    while k < lit.len() {
+        let c = lit[k];
+        match c {
+            b'0'..=b'9' => {
+                if mant > 900_000_000_000_000 {
+                    return None;
+                }
+                mant = mant * 10 + u64::from(c - b'0');
+                frac += i32::from(in_frac);
+            }
+            b'.' => in_frac = true,
+            _ => break,
+        }
+        k += 1;
+    }
+    let mut exp: i32 = 0;
+    if k < lit.len() {
+        // `e`/`E`, an optional sign and digits, as the caller validated.
+        k += 1;
+        let neg_exp = lit.get(k) == Some(&b'-');
+        if matches!(lit.get(k), Some(b'+' | b'-')) {
+            k += 1;
+        }
+        while k < lit.len() {
+            exp = exp * 10 + i32::from(lit[k] - b'0');
+            if exp > 1000 {
+                return None;
+            }
+            k += 1;
+        }
+        if neg_exp {
+            exp = -exp;
+        }
+    }
+    let scale = exp - frac;
+    let m = mant as f64;
+    let v = if mant == 0 {
+        0.0
+    } else if (0..=22).contains(&scale) {
+        m * EXACT_POW10[scale as usize]
+    } else if (-22..0).contains(&scale) {
+        m / EXACT_POW10[(-scale) as usize]
+    } else {
+        return None;
+    };
+    Some(if negative { -v } else { v })
 }
 
 /// Parses a validated decimal literal, guarding against pathological exponents.
@@ -401,6 +469,44 @@ mod tests {
             num("1e400", false),
             Some((Number::Float(f64::INFINITY), 0, false))
         );
+    }
+
+    #[test]
+    fn exact_decimal_agrees_with_the_general_parser() {
+        for lit in [
+            "0",
+            "1",
+            "123.45",
+            ".5",
+            "1.",
+            "0.1",
+            "1e3",
+            "1E-3",
+            "1.5e+3",
+            "0.000001",
+            "123456789012345",
+            "9007199254740993",
+            "1e22",
+            "1e23",
+            "1e-22",
+            "1e-23",
+            "3.14159265358979",
+            "0e999",
+            "00012.50",
+        ] {
+            for neg in [false, true] {
+                let text = if neg {
+                    format!("-{lit}")
+                } else {
+                    lit.to_string()
+                };
+                assert_eq!(
+                    strtod(text.as_bytes()).0,
+                    text.parse::<f64>().unwrap(),
+                    "{text}"
+                );
+            }
+        }
     }
 
     #[test]

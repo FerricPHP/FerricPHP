@@ -674,6 +674,12 @@ impl Vm {
         })
     }
 
+    /// Whether no startup declaration waits to be installed (the usual
+    /// state): a class lookup that missed has nothing to install.
+    pub(crate) fn installing_is_empty() -> bool {
+        INSTALLING.with(|m| m.borrow().is_empty())
+    }
+
     /// Declares the class of the preloaded image named `lc`, when the
     /// image is being installed and has not reached it yet: whether it
     /// did. A class installed before it needs it, e.g. to check a return

@@ -87,12 +87,17 @@ impl Vm {
         }) {
             return Ok(Some(c));
         }
-        let lc = ZStr::from(bytes.to_ascii_lowercase());
         // `zend_lookup_class_ex`: a class being linked sits unlinked in the
         // class table: it is not found, and not autoloaded either.
         if unlinked_decl(bytes).is_some() {
             return Ok(None);
         }
+        // No loader and nothing to install: the miss stands.
+        if self.autoloaders.is_empty() && Self::installing_is_empty() {
+            with_lc(bytes, |lc| note_lookup(lc, None));
+            return Ok(None);
+        }
+        let lc = ZStr::from(bytes.to_ascii_lowercase());
         if !self.declare_installing(&lc)? {
             self.autoload(&ZStr::from(bytes), &lc)?;
         }
