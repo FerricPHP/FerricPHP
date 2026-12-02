@@ -494,3 +494,29 @@ var_dump(function_exists('pf'), class_exists('Square', false), $s instanceof Sha
     // An alias is listed by its lowercase key, after the classes.
     assert_eq!(direct.1 .1.last().map(String::as_str), Some("box"));
 }
+
+/// A preload image cut short, or with a damaged byte, is refused (the
+/// loader then falls back to running the script) rather than panicking.
+#[test]
+fn a_damaged_preload_image_is_refused_without_panicking() {
+    let sink = Sink::default();
+    let mut startup = new_vm(&sink);
+    let result = startup.run_preload(
+        b"<?php function pf() { return 1; } class A { public $x = [1, 2]; } class_alias('A', 'B');",
+        &ZStr::from("/preload/pre.php"),
+    );
+    let image = startup.finish_preload(result).expect("preload request");
+    let bytes = php_vm::bytecode_cache::encode_declarations(&image).expect("encode");
+    for len in 0..bytes.len() {
+        assert!(
+            php_vm::bytecode_cache::decode_declarations(&bytes[..len]).is_err(),
+            "a {len}-byte prefix of {} decoded",
+            bytes.len()
+        );
+    }
+    for at in 0..bytes.len() {
+        let mut damaged = bytes.clone();
+        damaged[at] ^= 0xff;
+        let _ = php_vm::bytecode_cache::decode_declarations(&damaged);
+    }
+}

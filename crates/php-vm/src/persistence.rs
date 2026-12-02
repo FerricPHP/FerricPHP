@@ -695,6 +695,8 @@ impl Vm {
             .map(|(name, c)| (name.clone(), c.lc_name.clone()))
             .collect();
         others.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        // Only the aliases `class_alias()` made are listed as preloaded.
+        let made = aliases.len();
         aliases.extend(others);
         let units = self.units.iter().map(|unit| image.unit(unit)).collect();
         image.finish();
@@ -718,7 +720,7 @@ impl Vm {
                 .iter()
                 .filter(|c| c.flags & cflags::ANON == 0 && from_script(&c.filename))
                 .map(|c| c.name.clone())
-                .chain(aliases.iter().map(|(alias, _)| alias.clone()))
+                .chain(aliases[..made].iter().map(|(alias, _)| alias.clone()))
                 .collect(),
             scripts: scripts.clone(),
         };
