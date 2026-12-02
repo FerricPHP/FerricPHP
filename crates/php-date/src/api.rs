@@ -1248,13 +1248,16 @@ pub fn sub(t: &Time, iv: &Interval) -> Result<Time, &'static str> {
 /// `DateTime::setTimezone($tz)`.
 pub fn set_timezone(t: &mut Time, zone: &TimezoneSpec) {
     match zone {
+        TimezoneSpec::Id(tz) => {
+            t.set_timezone_local(tz);
+            return;
+        }
         TimezoneSpec::Offset(o) => t.set_timezone_from_offset(*o),
         TimezoneSpec::Abbr {
             abbr,
             utc_offset,
             dst,
         } => t.set_timezone_from_abbr(abbr, *utc_offset, i64::from(*dst)),
-        TimezoneSpec::Id(tz) => t.set_timezone(tz),
     }
     let sse = t.sse;
     t.unixtime2local(sse);

@@ -349,22 +349,21 @@ impl Time {
                 self.dst = dst;
             }
             ZoneType::Id => {
-                let z = self.tz_info.as_ref().and_then(|tz| tz.offset_dst_at(ts));
-                let Some((o, dst)) = z else {
+                // Detached so the abbreviation can be borrowed while `self` is written.
+                let tz = self.tz_info.take();
+                let Some((o, dst, abbr)) = tz.as_deref().and_then(|tz| tz.local_info(ts)) else {
+                    self.tz_info = tz;
                     self.is_localtime = false;
                     self.have_zone = 0;
                     return;
                 };
-                let (off, dst) = (i64::from(o), i64::from(dst));
+                let off = i64::from(o);
                 self.unixtime2gmt(ts.wrapping_add(off));
                 self.sse = ts;
-                self.dst = dst;
+                self.dst = i64::from(dst);
                 self.z = off;
-                let abbr = self
-                    .tz_info
-                    .as_ref()
-                    .map(|tz| tz.abbr_at_ts(ts).to_ascii_uppercase());
-                self.tz_abbr = abbr;
+                self.set_abbr_upper(abbr);
+                self.tz_info = tz;
             }
             ZoneType::None => {
                 self.is_localtime = false;
@@ -394,6 +393,93 @@ impl Time {
         self.zone_type = ZoneType::Abbr;
         self.dst = dst;
         self.tz_info = None;
+    }
+
+    /// `*self = src.clone()` that reuses the buffers `self` already owns.
+    pub fn copy_from(&mut self, src: &Self) {
+        let Self {
+            y,
+            m,
+            d,
+            h,
+            i,
+            s,
+            us,
+            z,
+            tz_abbr,
+            tz_info,
+            dst,
+            relative,
+            sse,
+            have_time,
+            have_date,
+            have_zone,
+            have_relative,
+            have_weeknr_day,
+            sse_uptodate,
+            tim_uptodate,
+            is_localtime,
+            zone_type,
+        } = src;
+        self.y = *y;
+        self.m = *m;
+        self.d = *d;
+        self.h = *h;
+        self.i = *i;
+        self.s = *s;
+        self.us = *us;
+        self.z = *z;
+        self.tz_abbr.clone_from(tz_abbr);
+        let same_zone = matches!((&self.tz_info, tz_info), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
+        if !same_zone {
+            self.tz_info.clone_from(tz_info);
+        }
+        self.dst = *dst;
+        self.relative.clone_from(relative);
+        self.sse = *sse;
+        self.have_time = *have_time;
+        self.have_date = *have_date;
+        self.have_zone = *have_zone;
+        self.have_relative = *have_relative;
+        self.have_weeknr_day = *have_weeknr_day;
+        self.sse_uptodate = *sse_uptodate;
+        self.tim_uptodate = *tim_uptodate;
+        self.is_localtime = *is_localtime;
+        self.zone_type = *zone_type;
+    }
+
+    /// Store `abbr` upper-cased in `tz_abbr`, reusing its buffer.
+    fn set_abbr_upper(&mut self, abbr: &str) {
+        let buf = self.tz_abbr.get_or_insert_with(String::new);
+        buf.clear();
+        buf.extend(abbr.chars().map(|c| c.to_ascii_uppercase()));
+    }
+
+    /// [`set_timezone`](Self::set_timezone) followed by
+    /// `unixtime2local(sse)`, with a single transition lookup and no
+    /// per-call allocation (what `DateTime::setTimezone` does for a named zone).
+    pub fn set_timezone_local(&mut self, tz: &Arc<TzInfo>) {
+        let ts = self.sse;
+        if !self.tz_info.as_ref().is_some_and(|c| Arc::ptr_eq(c, tz)) {
+            self.tz_info = Some(Arc::clone(tz));
+        }
+        self.zone_type = ZoneType::Id;
+        let Some((o, dst, abbr)) = tz.local_info(ts) else {
+            self.z = 0;
+            self.dst = 0;
+            self.tz_abbr = Some(tz.abbr_at(0).to_string());
+            self.is_localtime = false;
+            self.have_zone = 0;
+            return;
+        };
+        let off = i64::from(o);
+        self.unixtime2gmt(ts.wrapping_add(off));
+        self.sse = ts;
+        self.dst = i64::from(dst);
+        self.z = off;
+        self.set_abbr_upper(abbr);
+        self.is_localtime = true;
+        self.have_zone = 1;
     }
 
     /// `timelib_set_timezone`: switch to zone `tz`, keeping `sse`.
@@ -834,12 +920,17 @@ fn do_range_limit_days_relative(base_y: &mut i64, base_m: &mut i64, rt: &mut Rel
 
 /// `timelib_do_rel_normalize`: normalise `rt` relative to `base`'s month.
 pub fn do_rel_normalize(base: &mut Time, rt: &mut RelTime) {
+    do_rel_normalize_ym(&mut base.y, &mut base.m, rt);
+}
+
+/// [`do_rel_normalize`] given the base year and month directly.
+pub fn do_rel_normalize_ym(base_y: &mut i64, base_m: &mut i64, rt: &mut RelTime) {
     do_range_limit(0, 1_000_000, 1_000_000, &mut rt.us, &mut rt.s);
     do_range_limit(0, 60, 60, &mut rt.s, &mut rt.i);
     do_range_limit(0, 60, 60, &mut rt.i, &mut rt.h);
     do_range_limit(0, 24, 24, &mut rt.h, &mut rt.d);
     do_range_limit(0, 12, 12, &mut rt.m, &mut rt.y);
-    do_range_limit_days_relative(&mut base.y, &mut base.m, rt);
+    do_range_limit_days_relative(base_y, base_m, rt);
     do_range_limit(0, 12, 12, &mut rt.m, &mut rt.y);
 }
 
@@ -909,5 +1000,30 @@ mod tests {
         assert_eq!((t.y, t.m, t.d, t.h), (1969, 12, 31, 19));
         assert_eq!(t.tz_abbr.as_deref(), Some("EST"));
         assert_eq!(t.z, -18000);
+    }
+
+    #[test]
+    fn set_timezone_local_matches_two_step() {
+        let zones = ["America/New_York", "Europe/Amsterdam", "UTC", "Asia/Tokyo"];
+        for name in zones {
+            let tz = tz::get(name).unwrap();
+            for ts in [-1_000_000_000, 0, 1_121_373_041, 1_700_000_000, 4_000_000_000] {
+                let mut a = Time::from_gmt(ts);
+                let mut b = a.clone();
+                a.set_timezone(&tz);
+                a.unixtime2local(ts);
+                b.set_timezone_local(&tz);
+                assert_eq!(
+                    (a.y, a.m, a.d, a.h, a.i, a.s, a.z, a.dst, a.sse),
+                    (b.y, b.m, b.d, b.h, b.i, b.s, b.z, b.dst, b.sse),
+                    "{name} @ {ts}"
+                );
+                assert_eq!(a.tz_abbr, b.tz_abbr, "{name} @ {ts}");
+                assert_eq!(
+                    (a.is_localtime, a.have_zone, a.zone_type),
+                    (b.is_localtime, b.have_zone, b.zone_type)
+                );
+            }
+        }
     }
 }

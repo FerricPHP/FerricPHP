@@ -19,9 +19,24 @@ use php_vm::object;
 use php_vm::Vm;
 
 /// `php_date_obj`: `None` until a constructor/factory initialised it.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct DateObj {
     pub(crate) time: Option<Time>,
+}
+
+impl Clone for DateObj {
+    fn clone(&self) -> Self {
+        Self {
+            time: self.time.clone(),
+        }
+    }
+
+    fn clone_from(&mut self, src: &Self) {
+        match (&mut self.time, &src.time) {
+            (Some(d), Some(s)) => d.copy_from(s),
+            (d, s) => d.clone_from(s),
+        }
+    }
 }
 
 /// `php_timezone_obj`.
@@ -406,11 +421,25 @@ pub(crate) fn cache_classes(vm: &Vm) {
 
 /// Looks up a registered class by name.
 pub(crate) fn class(vm: &Vm, name: &str) -> Rc<Class> {
-    if let Some(i) = CACHED_CLASSES.iter().position(|&n| n == name) {
-        if let Some(c) = CLASS_CACHE.with(|c| c.borrow()[i].clone()) {
-            return c;
-        }
+    match CACHED_CLASSES.iter().position(|&n| n == name) {
+        Some(i) => class_at(vm, i),
+        None => vm
+            .find_class(name.as_bytes())
+            .unwrap_or_else(|| panic!("class {name} is registered at startup")),
     }
+}
+
+/// Index of `DateTimeZone` in [`CACHED_CLASSES`].
+const TZ_CLASS: usize = 2;
+/// Index of `DateInterval` in [`CACHED_CLASSES`].
+const INTERVAL_CLASS: usize = 3;
+
+/// The cached class at `i` in [`CACHED_CLASSES`].
+fn class_at(vm: &Vm, i: usize) -> Rc<Class> {
+    if let Some(c) = CLASS_CACHE.with(|c| c.borrow()[i].clone()) {
+        return c;
+    }
+    let name = CACHED_CLASSES[i];
     vm.find_class(name.as_bytes())
         .unwrap_or_else(|| panic!("class {name} is registered at startup"))
 }
@@ -437,7 +466,7 @@ pub(crate) fn new_date(vm: &mut Vm, cls: &Rc<Class>, t: Time) -> VmResult<Obj> {
 
 /// Creates a `DateTimeZone` holding `tz`.
 pub(crate) fn new_tz(vm: &mut Vm, tz: TimezoneSpec) -> VmResult<Obj> {
-    let cls = class(vm, "DateTimeZone");
+    let cls = class_at(vm, TZ_CLASS);
     let o = instantiate(vm, &cls)?;
     set_tz(&o, Some(tz));
     Ok(o)
@@ -445,7 +474,7 @@ pub(crate) fn new_tz(vm: &mut Vm, tz: TimezoneSpec) -> VmResult<Obj> {
 
 /// Creates a `DateInterval` holding `iv`.
 pub(crate) fn new_interval(vm: &mut Vm, iv: Interval) -> VmResult<Obj> {
-    let cls = class(vm, "DateInterval");
+    let cls = class_at(vm, INTERVAL_CLASS);
     let o = instantiate(vm, &cls)?;
     set_interval(&o, Some(iv));
     Ok(o)
@@ -467,22 +496,23 @@ pub(crate) fn clone_raw(o: &Obj) -> Obj {
 /// Copies the `T` state of `from` into `to`, in place when `to` already
 /// holds one (the create hook made it). `false` if `from` has none.
 fn copy_internal<T: Clone + 'static>(from: &Obj, to: &Obj) -> bool {
-    let Some(s) = object::internal::<T, _>(from, |s| s.clone()) else {
-        return false;
-    };
-    let mut slot = Some(s);
-    if object::internal::<T, _>(to, |d| {
-        if let Some(s) = slot.take() {
-            *d = s;
-        }
-    })
-    .is_none()
-    {
-        if let Some(s) = slot {
-            object::set_internal(to, s);
-        }
+    if std::ptr::eq(object::data(from), object::data(to)) {
+        return object::has_internal::<T>(from);
     }
-    true
+    // `from` and `to` are distinct objects, so the nested borrows are disjoint.
+    match object::internal::<T, _>(from, |s| {
+        object::internal::<T, _>(to, |d| d.clone_from(s)).is_some()
+    }) {
+        Some(true) => true,
+        Some(false) => {
+            let Some(s) = object::internal::<T, _>(from, |s| s.clone()) else {
+                return false;
+            };
+            object::set_internal(to, s);
+            true
+        }
+        None => false,
+    }
 }
 
 /// Copies whichever native state `from` has to `to`.

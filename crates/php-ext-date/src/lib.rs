@@ -39,6 +39,55 @@ use php_vm::Vm;
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Date;
 
+/// What `IntlCalendar::fromDateTime()` reads from a `DateTimeInterface`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DateParts {
+    /// `getTimestamp()`.
+    pub timestamp: i64,
+    /// The microsecond part (`format('u')`).
+    pub microseconds: i64,
+    /// `getTimezone()->getName()`, or `None` when the time has no zone.
+    pub zone_name: Option<String>,
+}
+
+/// Whether `o` is an instance of a built-in class itself (so none of its
+/// methods can have been overridden by user code).
+fn is_builtin_object(o: &php_runtime::Obj) -> bool {
+    php_vm::object::class_of(o).flags & php_vm::class::cflags::INTERNAL != 0
+}
+
+/// The timestamp, microseconds and zone name of an initialised built-in
+/// `DateTime`/`DateTimeImmutable`, read natively; `None` for anything else
+/// (user subclasses, uninitialised objects), where the caller must go
+/// through the PHP-level methods.
+#[must_use]
+pub fn date_parts(o: &php_runtime::Obj) -> Option<DateParts> {
+    if !is_builtin_object(o) {
+        return None;
+    }
+    php_vm::object::internal::<objects::DateObj, _>(o, |d| {
+        let t = d.time.as_mut()?;
+        let timestamp = api::timestamp(t);
+        Some(DateParts {
+            timestamp,
+            microseconds: t.us,
+            zone_name: api::timezone_of(t).map(|z| z.name()),
+        })
+    })
+    .flatten()
+}
+
+/// `getName()` of an initialised built-in `DateTimeZone`; `None` for
+/// anything else (see [`date_parts`]).
+#[must_use]
+pub fn timezone_name(o: &php_runtime::Obj) -> Option<String> {
+    if !is_builtin_object(o) {
+        return None;
+    }
+    php_vm::object::internal::<objects::TzObj, _>(o, |s| s.tz.as_ref().map(|z| z.name()))
+        .flatten()
+}
+
 /// The exception hierarchy added in PHP 8.3 (`parent`, `class`).
 const EXCEPTIONS: [(&str, &str); 9] = [
     ("Error", "DateError"),

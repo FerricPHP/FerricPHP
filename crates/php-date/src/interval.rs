@@ -4,7 +4,7 @@
 //! (port of timelib's `interval.c`).
 
 use crate::time::{
-    do_range_limit, do_rel_normalize, hms_to_seconds, hmsf_to_decimal_hour, same_timezone, RelTime,
+    do_range_limit, do_rel_normalize_ym, hms_to_seconds, hmsf_to_decimal_hour, same_timezone, RelTime,
     Time, ZoneType,
 };
 
@@ -17,8 +17,9 @@ fn same_tzid(one: &Time, two: &Time) -> bool {
         }
 }
 
-/// Orders `(one, two)` oldest first; returns whether they were swapped.
-fn sort_old_to_new(one: &mut Time, two: &mut Time) -> bool {
+/// Orders `(one, two)` oldest first without copying either; the flag says
+/// whether they were swapped.
+fn sort_old_to_new<'a>(one: &'a Time, two: &'a Time) -> (&'a Time, &'a Time, bool) {
     let swap = if same_tzid(one, two) {
         (one.y, one.m, one.d, one.h, one.i, one.s, one.us)
             > (two.y, two.m, two.d, two.h, two.i, two.s, two.us)
@@ -26,9 +27,10 @@ fn sort_old_to_new(one: &mut Time, two: &mut Time) -> bool {
         (one.sse, one.us) > (two.sse, two.us)
     };
     if swap {
-        std::mem::swap(one, two);
+        (two, one, true)
+    } else {
+        (one, two, false)
     }
-    swap
 }
 
 /// `timelib_diff_days`: whole days between two times.
@@ -64,10 +66,9 @@ pub fn diff_days(one: &Time, two: &Time) -> i64 {
 }
 
 fn diff_with_tzid(one: &Time, two: &Time) -> RelTime {
-    let mut one = one.clone();
-    let mut two = two.clone();
+    let (one, two, swapped) = sort_old_to_new(one, two);
     let mut rt = RelTime {
-        invert: i32::from(sort_old_to_new(&mut one, &mut two)),
+        invert: i32::from(swapped),
         ..RelTime::default()
     };
     let mut dst_corr = two.z.wrapping_sub(one.z);
@@ -95,11 +96,9 @@ fn diff_with_tzid(one: &Time, two: &Time) -> RelTime {
         rt.invert = 1 - rt.invert;
     }
 
-    if rt.invert != 0 {
-        do_rel_normalize(&mut one, &mut rt);
-    } else {
-        do_rel_normalize(&mut two, &mut rt);
-    }
+    let base = if rt.invert != 0 { one } else { two };
+    let (mut base_y, mut base_m) = (base.y, base.m);
+    do_rel_normalize_ym(&mut base_y, &mut base_m, &mut rt);
 
     if one.dst == 1 && two.dst == 0 {
         if two.tz_info.is_some() && two.sse.wrapping_sub(one.sse).wrapping_add(dst_corr) < 86400 {
@@ -139,10 +138,9 @@ pub fn diff(one: &Time, two: &Time) -> RelTime {
     if same_tzid(one, two) {
         return diff_with_tzid(one, two);
     }
-    let mut one = one.clone();
-    let mut two = two.clone();
+    let (one, two, swapped) = sort_old_to_new(one, two);
     let mut rt = RelTime {
-        invert: i32::from(sort_old_to_new(&mut one, &mut two)),
+        invert: i32::from(swapped),
         ..RelTime::default()
     };
     rt.y = two.y.wrapping_sub(one.y);
@@ -163,11 +161,9 @@ pub fn diff(one: &Time, two: &Time) -> RelTime {
         .wrapping_add(one.z);
     rt.us = two.us.wrapping_sub(one.us);
     rt.days = diff_days(&one, &two);
-    if rt.invert != 0 {
-        do_rel_normalize(&mut one, &mut rt);
-    } else {
-        do_rel_normalize(&mut two, &mut rt);
-    }
+    let base = if rt.invert != 0 { one } else { two };
+    let (mut base_y, mut base_m) = (base.y, base.m);
+    do_rel_normalize_ym(&mut base_y, &mut base_m, &mut rt);
     rt
 }
 

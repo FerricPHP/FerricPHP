@@ -183,6 +183,61 @@ fn open_traditional(
     }
 }
 
+/// Calendars opened by [`from_date_time`](IntlCalendar::from_date_time), per
+/// (zone ID, effective locale), kept to clone from: `ucal_open` rebuilds the
+/// ICU time zone each time, and cloning a calendar is several times cheaper.
+type Prototype = (Vec<u16>, String, Calendar);
+
+thread_local! {
+    static PROTOTYPES: std::cell::RefCell<Vec<Prototype>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// How many prototypes are kept.
+const PROTOTYPE_CAP: usize = 8;
+
+/// Runs `f` with the locale `ucal_open` would end up using: `locale`, else
+/// the INI default, else ICU's.
+fn with_effective_locale<R>(locale: Option<&str>, f: impl FnOnce(&str) -> R) -> R {
+    match locale {
+        Some(l) => f(l),
+        None => common::with_ini_default_locale(|l| match l {
+            Some(l) => f(l),
+            None => f(&common::icu_default_locale()),
+        }),
+    }
+}
+
+/// [`open_traditional`], cloning a cached prototype when there is one.
+fn open_traditional_cached(
+    tz: &TimeZone,
+    locale: Option<&str>,
+) -> std::result::Result<Calendar, UErrorCode> {
+    let zone = tz.id_u16();
+    with_effective_locale(locale, |effective| {
+        let hit = PROTOTYPES.with(|p| {
+            p.borrow()
+                .iter()
+                .find(|(z, l, _)| z.as_slice() == zone && l == effective)
+                .map(|(_, _, c)| c.try_clone())
+        });
+        if let Some(Ok(cal)) = hit {
+            return Ok(cal);
+        }
+        let cal = open_traditional(tz, locale)?;
+        if let Ok(proto) = cal.try_clone() {
+            PROTOTYPES.with(|p| {
+                let mut p = p.borrow_mut();
+                if p.len() >= PROTOTYPE_CAP {
+                    p.remove(0);
+                }
+                p.push((zone.to_vec(), effective.to_owned(), proto));
+            });
+        }
+        Ok(cal)
+    })
+}
+
 impl IntlCalendar {
     /// Wraps an ICU calendar.
     pub(crate) fn from_calendar(cal: Calendar) -> Self {
@@ -211,7 +266,7 @@ impl IntlCalendar {
                 timezone::from_php_zone(z).map_err(|e| timezone::rescope(e, Scope::Global))?
             }
         };
-        let mut cal = open_traditional(&tz, locale)
+        let mut cal = open_traditional_cached(&tz, locale)
             .map_err(|c| Error::global(c, "error creating ICU Calendar object"))?;
         #[allow(clippy::cast_precision_loss)]
         cal.set_millis(dt.timestamp as f64 * 1000.0)
@@ -752,6 +807,24 @@ mod tests {
         let jp = IntlCalendar::create_instance(&utc(), Some("ja_JP@calendar=japanese")).unwrap();
         assert!(!jp.is_gregorian());
         assert_eq!(jp.cal_type(), "japanese");
+    }
+
+    #[test]
+    fn from_date_time_reuses_prototype() {
+        let at = |timestamp| PhpDateTime {
+            timestamp,
+            microseconds: 0,
+            zone: Some(PhpZone::Id("Europe/Lisbon".into())),
+        };
+        let first = IntlCalendar::from_date_time(&at(1_356_998_400), Some("en_US")).unwrap();
+        let second = IntlCalendar::from_date_time(&at(1_372_636_800), Some("en_US")).unwrap();
+        let again = IntlCalendar::from_date_time(&at(1_356_998_400), Some("en_US")).unwrap();
+        assert_eq!(first.get_time().unwrap(), 1_356_998_400_000.0);
+        assert_eq!(second.get_time().unwrap(), 1_372_636_800_000.0);
+        assert_eq!(again.get(1).unwrap(), 2013);
+        assert_eq!(again.get(15).unwrap(), 0);
+        assert_eq!(second.get(16).unwrap(), 3_600_000);
+        assert_eq!(second.time_zone().unwrap().id().unwrap(), "Europe/Lisbon");
     }
 
     #[test]

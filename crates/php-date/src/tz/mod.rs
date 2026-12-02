@@ -544,9 +544,14 @@ impl TzInfo {
             return Some((ps.type_index_std, self.trans.last().copied()));
         }
         let (year, _, _) = unixtime2date(ts);
-        let mut times = Vec::with_capacity(6);
-        for y in [year.wrapping_sub(1), year, year.wrapping_add(1)] {
-            times.extend_from_slice(&transitions_for_year(ps, y));
+        let mut times = [(0i64, 0usize); 6];
+        for (k, y) in [year.wrapping_sub(1), year, year.wrapping_add(1)]
+            .into_iter()
+            .enumerate()
+        {
+            let [a, b] = transitions_for_year(ps, y);
+            times[2 * k] = a;
+            times[2 * k + 1] = b;
         }
         for i in 1..times.len() {
             if ts < times[i].0 {
@@ -613,6 +618,15 @@ impl TzInfo {
                 transition_time: 0,
             },
         }
+    }
+
+    /// Offset, DST flag and abbreviation in force at `ts` with one
+    /// transition lookup and no allocation; `None` when `fetch_offset`
+    /// finds no type (where [`time_zone_info`] falls back to type 0).
+    pub fn local_info(&self, ts: i64) -> Option<(i32, bool, &str)> {
+        let (i, _) = self.fetch_offset(ts)?;
+        let t = self.types.get(i)?;
+        Some((t.offset, t.isdst, self.abbr_at(t.abbr_idx)))
     }
 
     /// `timelib_get_time_zone_offset_info`: (offset, transition time, `is_dst`).

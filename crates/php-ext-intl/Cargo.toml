@@ -10,6 +10,7 @@ php-vm = { path = "../php-vm" }
 php-runtime = { path = "../php-runtime" }
 php-support = { path = "../php-support" }
 php-intl = { path = "../php-intl" }
+php-ext-date = { path = "../php-ext-date" }
 php-memlimit = { path = "../php-memlimit" }
 
 [lints]

@@ -30,16 +30,32 @@ fn parse_offset(name: &str) -> Option<i64> {
 
 /// The zone of a `DateTimeZone` object.
 pub(crate) fn php_zone(vm: &mut Vm, tz: &Obj) -> VmResult<PhpZone> {
-    let name = vm.call_method_by_name(tz, "getName", Vec::new())?;
-    let name = vm.value_to_string(&name)?.to_string_lossy();
-    if let Some(secs) = parse_offset(&name) {
-        return Ok(PhpZone::Offset(secs));
+    let name = if let Some(name) = php_ext_date::timezone_name(tz) {
+        name
+    } else {
+        let name = vm.call_method_by_name(tz, "getName", Vec::new())?;
+        vm.value_to_string(&name)?.to_string_lossy()
+    };
+    Ok(zone_from_name(name))
+}
+
+/// The [`PhpZone`] a `getName()` string denotes.
+fn zone_from_name(name: String) -> PhpZone {
+    match parse_offset(&name) {
+        Some(secs) => PhpZone::Offset(secs),
+        None => PhpZone::Id(name),
     }
-    Ok(PhpZone::Id(name))
 }
 
 /// Decomposes a `DateTimeInterface`.
 pub(crate) fn php_datetime(vm: &mut Vm, dt: &Obj) -> VmResult<PhpDateTime> {
+    if let Some(parts) = php_ext_date::date_parts(dt) {
+        return Ok(PhpDateTime {
+            timestamp: parts.timestamp,
+            microseconds: parts.microseconds,
+            zone: parts.zone_name.map(zone_from_name),
+        });
+    }
     let ts = vm.call_method_by_name(dt, "getTimestamp", Vec::new())?;
     let timestamp = vm.value_to_int(&ts)?;
     let us = vm.call_method_by_name(dt, "format", vec![Value::Str(ZStr::from("u"))])?;
