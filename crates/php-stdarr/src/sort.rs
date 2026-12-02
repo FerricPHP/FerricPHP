@@ -33,17 +33,98 @@ pub fn sort_table<C: ArrayContext + ?Sized>(
     kind: SortKind,
     renumber: bool,
 ) -> RtResult<()> {
-    let mut slot = ErrSlot::default();
-    let regular_values = !by_key && kind == SortKind::Regular;
     // `sort()` / `rsort()` of ints: the numbers themselves are sorted.
-    if regular_values && renumber && ht.sort_ints(reverse) {
+    if !by_key && kind == SortKind::Regular && renumber && ht.sort_ints(reverse) {
         return Ok(());
     }
+    // The common comparisons get a copy of the sort with the comparison
+    // fixed at compile time, so the closure carries no per-pair dispatch.
+    match (by_key, reverse, kind) {
+        (true, false, SortKind::Regular) => {
+            sort_table_as::<C, true, false, REGULAR>(ctx, ht, renumber)
+        }
+        (true, true, SortKind::Regular) => {
+            sort_table_as::<C, true, true, REGULAR>(ctx, ht, renumber)
+        }
+        (false, false, SortKind::Regular) => {
+            sort_table_as::<C, false, false, REGULAR>(ctx, ht, renumber)
+        }
+        (false, true, SortKind::Regular) => {
+            sort_table_as::<C, false, true, REGULAR>(ctx, ht, renumber)
+        }
+        (false, false, SortKind::Natural) => {
+            sort_table_as::<C, false, false, NATURAL>(ctx, ht, renumber)
+        }
+        (false, false, SortKind::NaturalCase) => {
+            sort_table_as::<C, false, false, NATURAL_CASE>(ctx, ht, renumber)
+        }
+        _ => sort_table_dyn(ctx, ht, by_key, reverse, kind, renumber),
+    }
+}
+
+/// Tags for the comparisons [`sort_table_as`] is made for.
+const REGULAR: u8 = 1;
+const NATURAL: u8 = 2;
+const NATURAL_CASE: u8 = 3;
+
+/// The [`SortKind`] of a tag.
+const fn kind_of(k: u8) -> SortKind {
+    match k {
+        NATURAL => SortKind::Natural,
+        NATURAL_CASE => SortKind::NaturalCase,
+        _ => SortKind::Regular,
+    }
+}
+
+/// [`sort_table`] with the key/value choice, the direction and the
+/// comparison as constants.
+fn sort_table_as<C: ArrayContext + ?Sized, const BY_KEY: bool, const REVERSE: bool, const K: u8>(
+    ctx: &mut C,
+    ht: &mut HashTable,
+    renumber: bool,
+) -> RtResult<()> {
+    let kind = const { kind_of(K) };
+    let mut slot = ErrSlot::default();
     ht.sort_by(
         |ka, va, kb, vb| {
             // The pairs of ints, floats and strings (and the keys) compared
             // in place, without the context or the error slot (no
             // comparison runs once one has failed).
+            if !slot.failed() {
+                let fast = if BY_KEY {
+                    fast_key_compare(kind, REVERSE, ka, kb)
+                } else {
+                    fast_data_compare(kind, REVERSE, va, vb)
+                };
+                if let Some(r) = fast {
+                    return r;
+                }
+            }
+            slot.run(|| {
+                if BY_KEY {
+                    compare_keys_by(ctx, kind, REVERSE, ka, kb)
+                } else {
+                    compare_data_by(ctx, kind, REVERSE, va, vb)
+                }
+            })
+        },
+        renumber,
+    );
+    slot.into_result()
+}
+
+#[inline(never)]
+fn sort_table_dyn<C: ArrayContext + ?Sized>(
+    ctx: &mut C,
+    ht: &mut HashTable,
+    by_key: bool,
+    reverse: bool,
+    kind: SortKind,
+    renumber: bool,
+) -> RtResult<()> {
+    let mut slot = ErrSlot::default();
+    ht.sort_by(
+        |ka, va, kb, vb| {
             if !slot.failed() {
                 let fast = if by_key {
                     fast_key_compare(kind, reverse, ka, kb)

@@ -139,9 +139,21 @@ pub fn strnatcmp_ex(a: &[u8], b: &[u8], fold_case: bool) -> i32 {
             std::cmp::Ordering::Less => -1,
         };
     }
-    let (mut ai, mut bi) = (0usize, 0usize);
     let mut ca = a[0];
     let mut cb = b[0];
+    // First bytes that are neither whitespace nor digits (no leading-zero
+    // skip, no number run) are compared directly, as the loop would.
+    if !(is_space(ca) || ca.is_ascii_digit() || is_space(cb) || cb.is_ascii_digit()) {
+        let (x, y) = if fold_case {
+            (ca.to_ascii_uppercase(), cb.to_ascii_uppercase())
+        } else {
+            (ca, cb)
+        };
+        if x != y {
+            return if x < y { -1 } else { 1 };
+        }
+    }
+    let (mut ai, mut bi) = (0usize, 0usize);
     while ca == b'0' && ai + 1 < a.len() && a[ai + 1].is_ascii_digit() {
         ai += 1;
         ca = a[ai];
@@ -245,6 +257,9 @@ pub fn strcoll(a: &[u8], b: &[u8]) -> i32 {
 /// to the stack, not to a string made for each comparison.
 #[inline]
 fn with_key_bytes<R>(a: &ArrayKey, b: &ArrayKey, f: impl FnOnce(&[u8], &[u8]) -> R) -> R {
+    if let (ArrayKey::Str(x), ArrayKey::Str(y)) = (a, b) {
+        return f(x.as_bytes(), y.as_bytes());
+    }
     let (mut buf_a, mut buf_b) = ([0u8; LONG_MAX_LEN], [0u8; LONG_MAX_LEN]);
     let x = match a {
         ArrayKey::Int(i) => format_long(*i, &mut buf_a),
@@ -288,6 +303,12 @@ pub fn fast_data_compare(kind: SortKind, reverse: bool, a: &Value, b: &Value) ->
         }
         (SortKind::Numeric, Value::Int(x), Value::Int(y)) => threeway_f(*x as f64, *y as f64),
         (SortKind::Regular | SortKind::Numeric | SortKind::LocaleString, _, _) => return None,
+        (SortKind::String, Value::Str(x), Value::Str(y)) => {
+            binary_strcmp(x.as_bytes(), y.as_bytes())
+        }
+        (SortKind::Natural | SortKind::NaturalCase, Value::Str(x), Value::Str(y)) => {
+            strnatcmp_ex(x.as_bytes(), y.as_bytes(), kind == SortKind::NaturalCase)
+        }
         _ => {
             let (mut buf_a, mut buf_b) = ([0u8; LONG_MAX_LEN], [0u8; LONG_MAX_LEN]);
             let x = scalar_bytes(a, &mut buf_a)?;
@@ -615,6 +636,10 @@ mod tests {
         assert_eq!(strnatcmp_ex(b"0.5", b"0.25", false), -1);
         assert_eq!(strnatcmp_ex(b"a  1", b"a 1", false), 0);
         assert_eq!(strnatcmp_ex(b"007", b"7", false), 0);
+        assert_eq!(strnatcmp_ex(b"b", b"a", false), 1);
+        assert_eq!(strnatcmp_ex(b"a", b"B", true), -1);
+        assert_eq!(strnatcmp_ex(b"a", b"B", false), 1);
+        assert_eq!(strnatcmp_ex(b"a1", b"a", true), 1);
     }
 
     #[test]
