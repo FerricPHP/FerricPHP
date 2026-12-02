@@ -194,6 +194,60 @@ en=1 pend=0 scripts=1 hits=1 misses=1 mr=1 lrt=1
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A script a forked child compiled is served to the parent from the
+/// segment's bytecode, not compiled again: with `validate_timestamps=0` the
+/// parent includes it after the file was deleted, and its function keeps
+/// the file name and line numbers. Output as `/usr/bin/php8.5`.
+#[test]
+fn a_script_compiled_by_a_child_is_served_to_the_parent_from_shm() {
+    let d = temp_dir("payload");
+    std::fs::write(
+        d.join("lib.php"),
+        "<?php\nfunction lib_fn() { return \"fn:\" . basename(__FILE__) . \":\" . __LINE__; }\nreturn \"LIB\";\n",
+    )
+    .unwrap();
+    let script = d.join("main.php");
+    std::fs::write(
+        &script,
+        r#"<?php
+chdir(__DIR__);
+$f = __DIR__ . "/lib.php";
+$pid = pcntl_fork();
+if ($pid === 0) { echo "child=", (include $f), "\n"; exit(0); }
+pcntl_waitpid($pid, $s);
+unlink($f);
+echo "parent=", (include $f), "\n";
+echo function_exists('lib_fn') ? lib_fn() : 'missing', "\n";
+$st = opcache_get_status(false)['opcache_statistics'];
+echo "hits=", $st['hits'], " misses=", $st['misses'], "\n";
+"#,
+    )
+    .unwrap();
+
+    let out = php_in(
+        &d,
+        &[
+            "-d",
+            "opcache.enable_cli=1",
+            "-d",
+            "opcache.validate_timestamps=0",
+            "-d",
+            "opcache.file_update_protection=0",
+            script.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "child=LIB\nparent=LIB\nfn:lib.php:2\nhits=1 misses=2\n"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// `opcache.revalidate_path` controls whether indirect keys are added for
 /// relative includes, and `opcache.max_file_size` increments
 /// `blacklist_misses` without raising `misses`.

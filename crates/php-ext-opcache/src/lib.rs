@@ -1759,8 +1759,25 @@ fn lookup_shm_or_file_cache(
                                 // Cannot reuse anonymous class counter; recompile below.
                                 return Ok(None);
                             }
-                            // Cached in SHM by another process (before O6 puts
-                            // bytecode in SHM): count the SHM hit now and compile
+                            // Cached by another process or thread: its bytecode
+                            // image in the segment is decoded instead of
+                            // compiling the source again (O6).
+                            if let Some(unit) = unit_from_shm_payload(vm, script) {
+                                if vm.install_cached_unit(&unit, &script_path) {
+                                    ZCG.with(|g| {
+                                        g.borrow_mut().local_units.insert(script.id, unit.clone());
+                                    });
+                                    shm.count_hit();
+                                    script.record_hit(request_time);
+                                    if dirs.record_warnings {
+                                        vm.emit_compile_warnings(&unit, &script_path)?;
+                                    }
+                                    return Ok(Some(unit));
+                                }
+                            }
+                            // No usable image (none stored, another compile
+                            // fingerprint, or an anonymous class counter that
+                            // differs): count the SHM hit now and compile
                             // locally into `local_units` without counting a miss.
                             shm.count_hit();
                             script.record_hit(request_time);
@@ -1825,10 +1842,16 @@ fn lookup_shm_or_file_cache(
                                 dirs.force_restart_timeout,
                                 &mut |ev| log_shm_event(vm, ev),
                             ) {
-                                let s = match added {
-                                    Added::Stored(s) | Added::Existing(s) => s,
+                                let (s, stored) = match added {
+                                    Added::Stored(s) => (s, true),
+                                    Added::Existing(s) => (s, false),
                                 };
                                 s.touch(request_time);
+                                if stored {
+                                    // The file cache's payload has the layout
+                                    // the segment's does.
+                                    shm.set_payload(s, &payload);
+                                }
                                 ZCG.with(|g| {
                                     g.borrow_mut().local_units.insert(s.id, unit.clone());
                                 });
@@ -2070,10 +2093,14 @@ fn opcache_compile_hook(
                     dirs.force_restart_timeout,
                     &mut |ev| log_shm_event(vm, ev),
                 ) {
-                    let s = match added {
-                        Added::Stored(s) | Added::Existing(s) => s,
+                    let (s, stored) = match added {
+                        Added::Stored(s) => (s, true),
+                        Added::Existing(s) => (s, false),
                     };
                     s.touch(request_time);
+                    if stored {
+                        store_shm_payload(vm, shm, s, unit);
+                    }
                     ZCG.with(|g| {
                         g.borrow_mut().local_units.insert(s.id, unit.clone());
                     });
@@ -2192,6 +2219,39 @@ fn load_cached_unit(
     vm.install_cached_unit(&unit, filename).then_some(unit)
 }
 
+/// Stores `unit`'s bytecode image in the segment with `script`, for the
+/// other processes and threads that find the script (`zend_persist_script`).
+/// A unit that cannot be serialized, or an image that does not fit, leaves
+/// the script without a payload: each process then compiles it.
+fn store_shm_payload(vm: &mut Vm, shm: &Shm, script: &SharedScript, unit: &CompiledUnit) {
+    if script.payload().is_some() {
+        return;
+    }
+    let Some(fingerprint) = vm.compile_fingerprint() else {
+        return;
+    };
+    let Ok(image) = php_vm::bytecode_cache::encode(unit) else {
+        return;
+    };
+    let mut payload = Vec::with_capacity(8 + image.len());
+    payload.extend_from_slice(&fingerprint.to_le_bytes());
+    payload.extend_from_slice(&image);
+    shm.set_payload(script, &payload);
+}
+
+/// Decodes the bytecode image stored with `script`, when there is one and it
+/// was compiled under the current [`Vm::compile_fingerprint`]. The unit
+/// shares nothing with the other processes' and has empty run-time caches.
+fn unit_from_shm_payload(vm: &mut Vm, script: &SharedScript) -> Option<Rc<CompiledUnit>> {
+    let payload = script.payload()?;
+    let fingerprint = vm.compile_fingerprint()?;
+    let (stored, image) = payload.split_first_chunk::<8>()?;
+    if u64::from_le_bytes(*stored) != fingerprint {
+        return None;
+    }
+    php_vm::bytecode_cache::decode(image).ok().map(Rc::new)
+}
+
 /// An include of a file that cannot be opened: with
 /// `opcache.validate_timestamps=0` a cached script runs even after its file
 /// was deleted (until `opcache_invalidate()`).
@@ -2241,11 +2301,18 @@ fn opcache_cached_include(vm: &mut Vm, name: &[u8]) -> VmResult<Option<(ZStr, Rc
     if !ensure_counted(shm) {
         return Ok(None);
     }
-    let Some(unit) = ZCG.with(|g| g.borrow().local_units.get(&script.id).cloned()) else {
-        return Ok(None);
-    };
-    unit.clear_runtime_caches();
     let filename = ZStr::from(script.path());
+    let local = ZCG.with(|g| g.borrow().local_units.get(&script.id).cloned());
+    let unit = if let Some(unit) = local {
+        unit.clear_runtime_caches();
+        unit
+    } else {
+        let Some(unit) = unit_from_shm_payload(vm, script) else {
+            return Ok(None);
+        };
+        ZCG.with(|g| g.borrow_mut().local_units.insert(script.id, unit.clone()));
+        unit
+    };
     if !vm.install_cached_unit(&unit, &filename) {
         return Ok(None);
     }

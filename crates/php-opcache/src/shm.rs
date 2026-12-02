@@ -40,6 +40,18 @@
 //! php-src's; they are placed in the same segment, so what is charged
 //! always covers them.
 //!
+//! # Bytecode payloads
+//!
+//! A script may also carry a *payload*: its compiled form, serialized by
+//! the caller, so another process (or thread) decodes it instead of
+//! compiling the source again (`zend_persist_script` stands in the same
+//! place in php-src). Payloads live in a region mapped after the accounted
+//! part of the segment and are never charged: every figure that
+//! `opcache_get_status()` reports is the same with or without them. A
+//! restart empties the region with the rest. A payload that does not fit is
+//! simply not stored; the script is then compiled by each process, as
+//! before.
+//!
 //! ref: ext/opcache/zend_shared_alloc.c, ext/opcache/shared_alloc_mmap.c,
 //! ext/opcache/zend_accelerator_hash.c, ext/opcache/ZendAccelerator.c
 //! (`zend_accel_init_shm`, `zend_accel_schedule_restart`,
@@ -66,6 +78,11 @@ pub const HASH_SLOT_SIZE: usize = 48;
 /// `sizeof(zend_string_table_pos_t)` rounded up to 8: the one interned
 /// strings slot `zend_accel_init_shm` allocates without a buffer.
 const EMPTY_INTERNED_SLOT: usize = 8;
+
+/// The most bytes the payload region takes, however large
+/// `opcache.memory_consumption` is. It is address space only: the pages
+/// are committed when a payload is written.
+const MAX_PAYLOAD_REGION: usize = 1024 * 1024 * 1024;
 
 /// `MIN_FREE_MEMORY`.
 pub const MIN_FREE_MEMORY: usize = 64 * 1024;
@@ -139,6 +156,10 @@ pub struct SharedScript {
     hits: AtomicU64,
     last_used: AtomicI64,
     revalidate: AtomicI64,
+    /// Address of the serialized compiled script in the payload region, or
+    /// 0 while there is none. Set once, after `payload_len`.
+    payload: AtomicUsize,
+    payload_len: AtomicUsize,
 }
 
 // SAFETY: the record lives in the shared segment and is only changed
@@ -209,6 +230,22 @@ impl SharedScript {
     /// Sets `last_used` without counting a hit.
     pub fn touch(&self, now: i64) {
         self.last_used.store(now, Ordering::Relaxed);
+    }
+
+    /// The serialized compiled script stored with [`Shm::set_payload`],
+    /// if any process stored one.
+    #[must_use]
+    pub fn payload(&self) -> Option<&[u8]> {
+        let ptr = self.payload.load(Ordering::Acquire);
+        if ptr == 0 {
+            return None;
+        }
+        // SAFETY: `set_payload` copied `payload_len` bytes to `ptr` inside
+        // the payload region and published the address last; the bytes are
+        // never changed until a restart, which no reader overlaps.
+        Some(unsafe {
+            std::slice::from_raw_parts(ptr as *const u8, self.payload_len.load(Ordering::Relaxed))
+        })
     }
 }
 
@@ -286,13 +323,21 @@ struct Globals {
     entries: u64,
     /// The id the next cached script gets.
     next_id: AtomicU64,
+    /// The next free byte of the payload region, as an offset from the
+    /// segment's start; the region is `payload_start..payload_end`.
+    payload_top: AtomicU64,
+    payload_start: u64,
+    payload_end: u64,
 }
 
 /// opcache's shared segment.
 #[derive(Debug)]
 pub struct Shm {
     base: *mut u8,
+    /// The accounted part of the mapping: `opcache.memory_consumption`.
     size: usize,
+    /// `size` plus the payload region.
+    map_size: usize,
     lock_fd: i32,
     /// `ZCG(accel_directives).memory_consumption`.
     memory_consumption: usize,
@@ -378,18 +423,34 @@ impl Shm {
     /// Why it could not be set up; php-src treats each as fatal.
     pub fn startup(config: &Config, now: i64) -> Result<Shm, StartupError> {
         let size = config.memory_consumption;
+        let mut map_size = size.saturating_add(size.min(MAX_PAYLOAD_REGION));
         // SAFETY: an anonymous shared mapping; the arguments are valid and
         // the result is checked.
-        let base = unsafe {
+        let mut base = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
-                size,
+                map_size,
                 libc::PROT_READ | libc::PROT_WRITE,
                 libc::MAP_SHARED | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
                 -1,
                 0,
             )
         };
+        if base == libc::MAP_FAILED {
+            // Without room for payloads: scripts are compiled per process.
+            map_size = size;
+            // SAFETY: as above.
+            base = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    map_size,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                    -1,
+                    0,
+                )
+            };
+        }
         if base == libc::MAP_FAILED {
             return Err(StartupError::Map(
                 std::io::Error::last_os_error().to_string(),
@@ -399,13 +460,14 @@ impl Shm {
             Ok(fd) => fd,
             Err(e) => {
                 // SAFETY: the mapping made above, not yet shared.
-                unsafe { libc::munmap(base, size) };
+                unsafe { libc::munmap(base, map_size) };
                 return Err(StartupError::Lock(e));
             }
         };
         let shm = Shm {
             base: base.cast(),
             size,
+            map_size,
             lock_fd,
             memory_consumption: size,
             thread_lock: Mutex::new(()),
@@ -498,6 +560,9 @@ impl Shm {
                 table: table as u64,
                 entries: entries as u64,
                 next_id: AtomicU64::new(1),
+                payload_top: AtomicU64::new(self.size as u64),
+                payload_start: self.size as u64,
+                payload_end: self.map_size as u64,
             });
         }
         Ok(())
@@ -1113,6 +1178,46 @@ impl Shm {
         Ok(())
     }
 
+    /// Stores `bytes`, the serialized compiled form of `script`, for the
+    /// processes that find the script later ([`SharedScript::payload`]).
+    /// The first payload stays. Returns whether the script has a payload
+    /// afterwards: `false` when it does not fit in the payload region (or
+    /// the script was discarded), which leaves the script cached as it was.
+    /// The bytes are not charged to the accounted memory.
+    pub fn set_payload(&self, script: &SharedScript, bytes: &[u8]) -> bool {
+        let _lock = self.lock();
+        if script.payload.load(Ordering::Acquire) != 0 {
+            return true;
+        }
+        if script.corrupted() {
+            return false;
+        }
+        let g = self.g();
+        let top = g.payload_top.load(Ordering::Relaxed) as usize;
+        let Some(end) = top.checked_add(aligned(bytes.len().max(1))) else {
+            return false;
+        };
+        if end > g.payload_end as usize {
+            return false;
+        }
+        // SAFETY: `top..end` is inside the payload region of the mapping,
+        // handed out once under the lock.
+        let dst = unsafe { self.base.add(top) };
+        // SAFETY: `dst` has room for `bytes.len()` bytes (see above).
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
+        g.payload_top.store(end as u64, Ordering::Relaxed);
+        script.payload_len.store(bytes.len(), Ordering::Relaxed);
+        script.payload.store(dst as usize, Ordering::Release);
+        true
+    }
+
+    /// The bytes of the payload region in use.
+    #[must_use]
+    pub fn payload_used(&self) -> usize {
+        let g = self.g();
+        (g.payload_top.load(Ordering::Relaxed) - g.payload_start) as usize
+    }
+
     /// `zend_accel_hash_update` for a new key; `None` when the table is
     /// full.
     fn hash_insert(
@@ -1261,6 +1366,8 @@ impl Shm {
                 hits: AtomicU64::new(0),
                 last_used: AtomicI64::new(now),
                 revalidate: AtomicI64::new(0),
+                payload: AtomicUsize::new(0),
+                payload_len: AtomicUsize::new(0),
             });
         }
         // An entry under the path already exists when the script was
@@ -1518,6 +1625,7 @@ impl Shm {
         self.restore_interned_strings_state();
         g.charged.store(g.charged_at_startup, Ordering::Relaxed);
         g.top.store(g.top_at_startup, Ordering::Relaxed);
+        g.payload_top.store(g.payload_start, Ordering::Relaxed);
         g.accelerator_enabled.store(
             g.cache_status_before_restart.load(Ordering::Relaxed),
             Ordering::Release,
@@ -1541,7 +1649,7 @@ impl Drop for Shm {
         // SAFETY: the mapping and descriptor made by `startup`, released
         // once; another process's mapping is not affected.
         unsafe {
-            libc::munmap(self.base.cast(), self.size);
+            libc::munmap(self.base.cast(), self.map_size);
             libc::close(self.lock_fd);
         }
     }
@@ -1716,6 +1824,84 @@ mod tests {
         assert_ne!(t.id, s.id);
         assert_eq!(shm.num_direct_entries(), 1);
         assert_eq!(shm.find(b"/x.php", 0).map(|x| x.id), Some(t.id));
+    }
+
+    #[test]
+    fn a_payload_is_shared_uncharged_and_emptied_by_a_restart() {
+        let shm = Shm::startup(&config(8, 0, 200), 1).unwrap();
+        let mut log = quiet();
+        let Added::Stored(s) = shm
+            .add_script(b"/p.php", None, 7, true, 4096, 5, 0, 0.05, 180, &mut log)
+            .unwrap()
+        else {
+            panic!()
+        };
+        let used = shm.used_memory();
+        assert!(s.payload().is_none());
+        assert!(shm.set_payload(s, b"compiled bytes"));
+        assert_eq!(s.payload(), Some(&b"compiled bytes"[..]));
+        assert_eq!(shm.used_memory(), used);
+        assert_eq!(shm.payload_used(), 16);
+        // The first payload stays.
+        assert!(shm.set_payload(s, b"other"));
+        assert_eq!(s.payload(), Some(&b"compiled bytes"[..]));
+        // An empty payload is still a payload.
+        let Added::Stored(e) = shm
+            .add_script(b"/e.php", None, 7, true, 64, 5, 0, 0.05, 180, &mut log)
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(shm.set_payload(e, b""));
+        assert_eq!(e.payload(), Some(&b""[..]));
+        // A discarded script takes no payload.
+        let Added::Stored(d) = shm
+            .add_script(b"/d.php", None, 7, true, 64, 5, 0, 0.05, 180, &mut log)
+            .unwrap()
+        else {
+            panic!()
+        };
+        shm.discard(d, 0.05, 180, 6, &mut log);
+        assert!(!shm.set_payload(d, b"x"));
+        // One too large for the region is refused, the script stays cached.
+        let Added::Stored(b) = shm
+            .add_script(b"/b.php", None, 7, true, 64, 5, 0, 0.05, 180, &mut log)
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(!shm.set_payload(b, &vec![0u8; 9 * 1024 * 1024]));
+        assert!(b.payload().is_none());
+        shm.schedule_restart(RestartReason::User, 10, 180, &mut log);
+        shm.restart_if_pending(11, 180, &mut log);
+        assert_eq!(shm.payload_used(), 0);
+    }
+
+    #[test]
+    fn a_forked_child_reads_a_payload_the_parent_stored() {
+        let shm = Shm::startup(&config(8, 0, 200), 1).unwrap();
+        let mut log = quiet();
+        let Added::Stored(s) = shm
+            .add_script(b"/p.php", None, 7, true, 64, 5, 0, 0.05, 180, &mut log)
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(shm.set_payload(s, b"from the parent"));
+        // SAFETY: the child only reads the segment and exits at once.
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            let ok = shm
+                .find(b"/p.php", 0)
+                .and_then(SharedScript::payload)
+                .is_some_and(|p| p == b"from the parent");
+            // SAFETY: leaves the forked test process at once.
+            unsafe { libc::_exit(i32::from(!ok)) };
+        }
+        let mut status = 0;
+        // SAFETY: waits for the child forked above.
+        unsafe { libc::waitpid(pid, &raw mut status, 0) };
+        assert_eq!(status, 0);
     }
 
     #[test]
