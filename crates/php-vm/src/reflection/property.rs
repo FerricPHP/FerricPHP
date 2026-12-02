@@ -108,6 +108,9 @@ fn rp_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let meta = order::find_prop(vm, &c, n.as_bytes());
     if meta.is_none() {
         let shadow = c.props.iter().any(|p| p.name == n) || c.prop_map.contains_key(&n);
+        if let (false, Some(x)) = (shadow, &obj) {
+            vm.sync_native_props(x)?;
+        }
         let dynamic = !shadow && obj.as_ref().is_some_and(|x| has_dynamic(x, &n));
         if !dynamic {
             return Err(rexc(

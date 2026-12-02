@@ -2226,6 +2226,7 @@ fn apply_options(vm: &mut Vm, d: &UnserRc, opts: &ZArray, func: &str) -> VmResul
 
 /// The deepest array nesting [`PlainParser`] takes.
 const PLAIN_MAX_DEPTH: u32 = 64;
+const PLAIN_MAX_LEN: usize = 256 * 1024;
 
 /// Parses data made only of `N;`, `b:`, `i:`, `d:`, `s:` and `a:` with
 /// well-formed, in-range payloads and no duplicate keys, straight into
@@ -2423,7 +2424,11 @@ impl<'a> PlainParser<'a> {
 /// [`PlainParser`] over the whole of `buf`, outside any `unserialize()`
 /// context.
 fn unserialize_plain(vm: &Vm, buf: &[u8]) -> Option<Value> {
-    if !matches!(buf.first(), Some(b'a' | b'i' | b's' | b'b' | b'd' | b'N')) {
+    // A large text is left to `Unserializer`: its `var_hash` memory counts
+    // against `memory_limit` (the OOM tests) and this parser keeps none.
+    if buf.len() > PLAIN_MAX_LEN
+        || !matches!(buf.first(), Some(b'a' | b'i' | b's' | b'b' | b'd' | b'N'))
+    {
         return None;
     }
     let ini = vm.ini_long("unserialize_max_depth");
