@@ -4281,11 +4281,11 @@ impl Vm {
     /// is negative (`-1`, unlimited). Matches `Zend/zend_call_stack.c`.
     #[must_use]
     pub fn call_stack_usable_size(&self) -> Option<usize> {
-        let max = self.ini.get_long("zend.max_allowed_stack_size");
+        let (max, reserved) = self.stack_size_inis();
         if max < 0 {
             return None;
         }
-        let reserved = match self.ini.get_long("zend.reserved_stack_size") {
+        let reserved = match reserved {
             r if r <= 0 => Self::DEFAULT_RESERVED_STACK,
             r => usize::try_from(r).unwrap_or(usize::MAX),
         };

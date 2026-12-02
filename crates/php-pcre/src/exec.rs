@@ -84,6 +84,11 @@ impl<'a> Exec<'a> {
             Some(p) => &p[..self.subject.len()],
             None => self.subject,
         };
+        // `php_pcre_match_impl`: a pattern with JIT code is matched by
+        // `pcre2_jit_match()` when the only option is `PCRE2_NO_UTF_CHECK`.
+        if options == ffi::PCRE2_NO_UTF_CHECK && self.re.is_jit() && start <= subject.len() {
+            return self.md.run_jit(self.re.code(), subject, start, &self.ctx);
+        }
         self.md
             .run(self.re.code(), subject, start, options, &self.ctx)
     }

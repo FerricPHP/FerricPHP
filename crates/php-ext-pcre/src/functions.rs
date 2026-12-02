@@ -451,7 +451,12 @@ pub(crate) fn split_in_place(
         let whole_tail =
             php_pcre::split_spans(re, &cfg, subject.as_bytes(), limit, flags, &mut spans).ok()?;
         let offset_capture = flags & php_pcre::PREG_SPLIT_OFFSET_CAPTURE != 0;
-        if !memory::try_check(memory::split_spans_size(&spans, offset_capture)) {
+        // Without `NO_EMPTY` the bound `split_fits` tested (a slot and a
+        // string header for every possible piece) covers a result without
+        // offset pairs, so the measured size need not be reserved again.
+        if (no_empty || offset_capture)
+            && !memory::try_check(memory::split_spans_size(&spans, offset_capture))
+        {
             return None;
         }
         Some(Value::Array(split_spans_to_zarray(

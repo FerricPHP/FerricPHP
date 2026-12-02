@@ -12,9 +12,42 @@ use php_support::output::{self, flags, StartHandler};
 use php_vm::ext::{Args, ModuleBuilder, ParseBodyOptions, VmResult};
 use php_vm::Vm;
 use std::cell::RefCell;
+use std::rc::Rc;
 
 thread_local! {
     static LOCALE: RefCell<LocaleState> = RefCell::new(LocaleState::default());
+    static REQUEST_INI: RefCell<Option<Rc<RequestIni>>> = const { RefCell::new(None) };
+}
+
+/// The INI values `parse_str()` and `http_build_query()` read, read once
+/// per registry generation: a lookup by name costs ~100 instructions, more
+/// than the work on a short query.
+struct RequestIni {
+    generation: u64,
+    settings: InputSettings,
+    filter: Option<(i64, i64)>,
+    /// `arg_separator.output` (`&` when unset or empty).
+    separator_output: Vec<u8>,
+}
+
+fn request_ini(vm: &Vm) -> Rc<RequestIni> {
+    let generation = vm.ini.generation();
+    if let Some(c) = REQUEST_INI.with(|c| c.borrow().clone()) {
+        if c.generation == generation {
+            return c;
+        }
+    }
+    let c = Rc::new(RequestIni {
+        generation,
+        settings: input_settings(vm),
+        filter: default_filter(vm),
+        separator_output: match vm.ini.get("arg_separator.output") {
+            Some(v) if !v.is_empty() => v.to_vec(),
+            _ => b"&".to_vec(),
+        },
+    });
+    REQUEST_INI.with(|r| *r.borrow_mut() = Some(Rc::clone(&c)));
+    c
 }
 
 /// `E_COMPILE_WARNING`.
@@ -194,33 +227,15 @@ fn http_build_query(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     } else {
         query::PHP_QUERY_RFC1738
     };
-    // The separator is resolved here, read from the INI registry in place
-    // and copied only when longer than the stack buffer.
     let explicit = if a.opt_ref(2).is_some() {
         Some(a.zstr(2))
     } else {
         None
     };
-    let mut small = [0u8; 16];
-    let long;
-    let sep: &[u8] = if let Some(s) = &explicit {
-        s.as_bytes()
-    } else {
-        match vm.ini.get("arg_separator.output") {
-            Some(v) if v.len() <= small.len() => {
-                small[..v.len()].copy_from_slice(v);
-                if v.is_empty() {
-                    &b"&"[..]
-                } else {
-                    &small[..v.len()]
-                }
-            }
-            Some(v) => {
-                long = v.to_vec();
-                &long[..]
-            }
-            None => &b"&"[..],
-        }
+    let ini = request_ini(vm);
+    let sep: &[u8] = match &explicit {
+        Some(s) => s.as_bytes(),
+        None => &ini.separator_output,
     };
     let r = {
         let mut q = VmQuery::new(vm);
@@ -404,9 +419,9 @@ fn filter_values(q: &mut VmQuery<'_>, arr: &ZArray, filter: i64, flags: i64) -> 
 
 fn parse_str(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let s = a.str(0);
-    let settings = input_settings(vm);
-    let mut arr = query::parse_str(s.as_bytes(), &settings, vm).vm(vm)?;
-    if let Some((filter, flags)) = default_filter(vm) {
+    let ini = request_ini(vm);
+    let mut arr = query::parse_str(s.as_bytes(), &ini.settings, vm).vm(vm)?;
+    if let Some((filter, flags)) = ini.filter {
         let r = filter_values(&mut VmQuery::new(vm), &arr, filter, flags);
         arr = r.vm(vm)?;
     }

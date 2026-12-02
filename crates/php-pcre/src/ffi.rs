@@ -492,6 +492,34 @@ impl MatchData {
         }
     }
 
+    /// `pcre2_jit_match()`: the match of a pattern with JIT code, without
+    /// `pcre2_match()`'s entry checks (what `php_pcre_match_impl` calls for
+    /// `PCRE2_NO_UTF_CHECK` alone). `start` must not be past the subject
+    /// (`pcre2_jit_match()` does not check it).
+    pub(crate) fn run_jit(
+        &mut self,
+        code: &Code,
+        subject: &[u8],
+        start: usize,
+        ctx: &MatchContext,
+    ) -> i32 {
+        debug_assert!(start <= subject.len());
+        // SAFETY: as `run`; the pattern has JIT code (the caller checked
+        // `Regex::is_jit`), so `pcre2_jit_match` cannot answer
+        // `PCRE2_ERROR_JIT_BADOPTION`, and `start` is within the subject.
+        unsafe {
+            sys::pcre2_jit_match_8(
+                code.ptr.as_ptr(),
+                nonempty_ptr(subject),
+                subject.len(),
+                start,
+                PCRE2_NO_UTF_CHECK,
+                self.ptr.as_ptr(),
+                ctx.ptr.as_ptr(),
+            )
+        }
+    }
+
     /// The full ovector (`2 * pairs` offsets) of the last match.
     pub(crate) fn ovector(&self) -> &[usize] {
         // SAFETY: the ovector has exactly `pairs` pairs and lives as long as
