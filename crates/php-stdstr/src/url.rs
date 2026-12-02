@@ -9,23 +9,14 @@ use crate::error::{StdError, StdResult};
 const HEXCHARS: &[u8; 16] = b"0123456789ABCDEF";
 
 fn url_encode_impl(s: &[u8], raw: bool) -> Vec<u8> {
-    let mut out = Vec::with_capacity(s.len() + s.len() / 2);
-    for &c in s {
-        if !raw && c == b' ' {
-            out.push(b'+');
-        } else if (c < b'0' && c != b'-' && c != b'.')
-            || (c < b'A' && c > b'9')
-            || (c > b'Z' && c < b'a' && c != b'_')
-            || (c > b'z' && (!raw || c != b'~'))
-        {
-            out.push(b'%');
-            out.push(HEXCHARS[usize::from(c >> 4)]);
-            out.push(HEXCHARS[usize::from(c & 15)]);
-        } else {
-            out.push(c);
+    match url_encoded_len(s, raw) {
+        None => s.to_vec(),
+        Some(n) => {
+            let mut out = vec![0; n];
+            url_encode_to_slice(s, raw, &mut out);
+            out
         }
     }
-    out
 }
 
 /// `urlencode(string $string): string` (`php_url_encode`).
@@ -40,6 +31,68 @@ pub fn urlencode(s: &[u8]) -> Vec<u8> {
 /// like [`urlencode`] but `~` is kept and a space becomes `%20`.
 pub fn rawurlencode(s: &[u8]) -> Vec<u8> {
     url_encode_impl(s, true)
+}
+
+/// Per byte: bit 0 passes through `urlencode()`, bit 1 through
+/// `rawurlencode()`; `[0-9A-Za-z_.-]` both, `~` the raw form only.
+const SAFE: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        let c = i as u8;
+        if c.is_ascii_alphanumeric() || c == b'-' || c == b'_' || c == b'.' {
+            t[i] = 3;
+        } else if c == b'~' {
+            t[i] = 2;
+        }
+        i += 1;
+    }
+    t
+};
+
+/// The length of `urlencode(s)` (`raw = false`) or `rawurlencode(s)`, or
+/// `None` when the result is `s` itself (nothing to escape, and for
+/// `urlencode()` no space), so that the caller can return its argument.
+#[must_use]
+pub fn url_encoded_len(s: &[u8], raw: bool) -> Option<usize> {
+    let mask = if raw { 2 } else { 1 };
+    let mut escaped = 0usize;
+    let mut changed = false;
+    for &c in s {
+        if SAFE[usize::from(c)] & mask == 0 {
+            changed = true;
+            if raw || c != b' ' {
+                escaped += 1;
+            }
+        }
+    }
+    changed.then_some(s.len() + escaped * 2)
+}
+
+/// Writes `urlencode(s)` / `rawurlencode(s)` into `dst`, which is exactly
+/// [`url_encoded_len`] bytes long.
+pub fn url_encode_to_slice(s: &[u8], raw: bool, dst: &mut [u8]) {
+    let mask = if raw { 2 } else { 1 };
+    let (mut run, mut at) = (0, 0);
+    for (i, &c) in s.iter().enumerate() {
+        if SAFE[usize::from(c)] & mask != 0 {
+            continue;
+        }
+        let n = i - run;
+        dst[at..at + n].copy_from_slice(&s[run..i]);
+        at += n;
+        run = i + 1;
+        if c == b' ' && !raw {
+            dst[at] = b'+';
+            at += 1;
+        } else {
+            dst[at] = b'%';
+            dst[at + 1] = HEXCHARS[usize::from(c >> 4)];
+            dst[at + 2] = HEXCHARS[usize::from(c & 15)];
+            at += 3;
+        }
+    }
+    dst[at..].copy_from_slice(&s[run..]);
 }
 
 /// `php_htoi_single()`: only called on ASCII hex digits.
@@ -457,6 +510,45 @@ pub fn parse_url_ex(str: &[u8]) -> Option<ParsedUrl> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `php_url_encode()`'s byte-at-a-time loop.
+    fn reference_encode(s: &[u8], raw: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        for &c in s {
+            if !raw && c == b' ' {
+                out.push(b'+');
+            } else if (c < b'0' && c != b'-' && c != b'.')
+                || (c < b'A' && c > b'9')
+                || (c > b'Z' && c < b'a' && c != b'_')
+                || (c > b'z' && (!raw || c != b'~'))
+            {
+                out.extend_from_slice(&[b'%', HEXCHARS[usize::from(c >> 4)], HEXCHARS[usize::from(c & 15)]]);
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn slice_encoding_matches_the_byte_loop() {
+        let all: Vec<u8> = (0..=255).collect();
+        let samples: [&[u8]; 6] = [b"", b"abc-_.", b"a b", b"~", b"\xff\x00 /", &all];
+        for raw in [false, true] {
+            for s in samples {
+                let want = reference_encode(s, raw);
+                match url_encoded_len(s, raw) {
+                    None => assert_eq!(want, s),
+                    Some(n) => {
+                        assert_eq!(n, want.len());
+                        let mut dst = vec![0; n];
+                        url_encode_to_slice(s, raw, &mut dst);
+                        assert_eq!(dst, want);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn encode_decode() {

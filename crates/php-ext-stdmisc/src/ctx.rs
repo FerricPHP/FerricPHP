@@ -88,13 +88,16 @@ pub(crate) fn global(vm: &Vm, name: &[u8]) -> Option<Value> {
 /// The VM seen as a [`QueryContext`] (for `http_build_query()`).
 pub(crate) struct VmQuery<'a> {
     vm: &'a mut Vm,
-    scope: Option<Rc<Class>>,
+    /// The calling scope, looked up when an object's properties need it.
+    scope: std::cell::OnceCell<Option<Rc<Class>>>,
 }
 
 impl<'a> VmQuery<'a> {
     pub(crate) fn new(vm: &'a mut Vm) -> Self {
-        let scope = calling_scope(vm);
-        VmQuery { vm, scope }
+        VmQuery {
+            vm,
+            scope: std::cell::OnceCell::new(),
+        }
     }
 
     /// `zend_check_property_access` for a declared property of class
@@ -103,7 +106,7 @@ impl<'a> VmQuery<'a> {
         if vis == acc::PUBLIC {
             return true;
         }
-        let Some(scope) = &self.scope else {
+        let Some(scope) = self.scope.get_or_init(|| calling_scope(self.vm)) else {
             return false;
         };
         let lc = declaring.as_bytes().to_ascii_lowercase();

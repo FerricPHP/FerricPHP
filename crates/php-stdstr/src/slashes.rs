@@ -41,6 +41,122 @@ pub fn addslashes(s: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The length of `addslashes(s)`, or `None` when it is `s` itself.
+#[must_use]
+pub fn addslashes_len(s: &[u8]) -> Option<usize> {
+    let extra = s
+        .iter()
+        .filter(|&&c| c == 0 || c == b'\'' || c == b'"' || c == b'\\')
+        .count();
+    (extra > 0).then_some(s.len() + extra)
+}
+
+/// Writes `addslashes(s)` into `dst`, which is exactly [`addslashes_len`]
+/// bytes long.
+pub fn addslashes_to_slice(s: &[u8], dst: &mut [u8]) {
+    let mut at = 0;
+    let mut pos = 0;
+    while let Some(rel) = crate::search::find_any_byte4(&s[pos..], 0, b'\'', b'"', b'\\') {
+        let i = pos + rel;
+        let n = i - pos;
+        dst[at..at + n].copy_from_slice(&s[pos..i]);
+        at += n;
+        dst[at] = b'\\';
+        dst[at + 1] = if s[i] == 0 { b'0' } else { s[i] };
+        at += 2;
+        pos = i + 1;
+    }
+    dst[at..].copy_from_slice(&s[pos..]);
+}
+
+/// The length of `stripslashes(s)`, or `None` when it is `s` itself.
+#[must_use]
+pub fn stripslashes_len(s: &[u8]) -> Option<usize> {
+    let mut removed = 0;
+    let mut pos = 0;
+    while let Some(rel) = crate::search::find_byte(&s[pos..], b'\\') {
+        removed += 1;
+        pos += rel + 2;
+        if pos >= s.len() {
+            break;
+        }
+    }
+    (removed > 0).then_some(s.len() - removed)
+}
+
+/// Writes `stripslashes(s)` into `dst`, which is exactly
+/// [`stripslashes_len`] bytes long.
+pub fn stripslashes_to_slice(s: &[u8], dst: &mut [u8]) {
+    let mut at = 0;
+    let mut pos = 0;
+    while let Some(rel) = crate::search::find_byte(&s[pos..], b'\\') {
+        let i = pos + rel;
+        let n = i - pos;
+        dst[at..at + n].copy_from_slice(&s[pos..i]);
+        at += n;
+        pos = i + 1;
+        if let Some(&c) = s.get(pos) {
+            dst[at] = if c == b'0' { 0 } else { c };
+            at += 1;
+            pos += 1;
+        }
+    }
+    dst[at..].copy_from_slice(&s[pos..]);
+}
+
+/// The bytes `addcslashes()` writes for the listed byte `c`.
+fn addcslashes_width(c: u8) -> usize {
+    match c {
+        32..=126 | b'\n' | b'\t' | b'\r' | 0x07 | 0x0b | 0x08 | 0x0c => 2,
+        _ => 4,
+    }
+}
+
+/// The length of `addcslashes(s, ...)` for the byte set `mask` (a
+/// [`charmask`]), or `None` when it is `s` itself.
+#[must_use]
+pub fn addcslashes_len(s: &[u8], mask: &[bool; 256]) -> Option<usize> {
+    let mut len = s.len();
+    let mut changed = false;
+    for &c in s {
+        if mask[usize::from(c)] {
+            changed = true;
+            len += addcslashes_width(c) - 1;
+        }
+    }
+    changed.then_some(len)
+}
+
+/// Writes `addcslashes(s, ...)` into `dst`, which is exactly
+/// [`addcslashes_len`] bytes long.
+pub fn addcslashes_to_slice(s: &[u8], mask: &[bool; 256], dst: &mut [u8]) {
+    let mut at = 0;
+    for &c in s {
+        if !mask[usize::from(c)] {
+            dst[at] = c;
+            at += 1;
+            continue;
+        }
+        dst[at] = b'\\';
+        match c {
+            32..=126 => dst[at + 1] = c,
+            b'\n' => dst[at + 1] = b'n',
+            b'\t' => dst[at + 1] = b't',
+            b'\r' => dst[at + 1] = b'r',
+            0x07 => dst[at + 1] = b'a',
+            0x0b => dst[at + 1] = b'v',
+            0x08 => dst[at + 1] = b'b',
+            0x0c => dst[at + 1] = b'f',
+            _ => {
+                dst[at + 1] = (c >> 6) + b'0';
+                dst[at + 2] = ((c >> 3) & 7) + b'0';
+                dst[at + 3] = (c & 7) + b'0';
+            }
+        }
+        at += addcslashes_width(c);
+    }
+}
+
 /// `php_stripslashes()`; backs `stripslashes(string $string): string`.
 ///
 /// Removes one level of backslashes; `\0` becomes a NUL byte and a trailing
@@ -193,6 +309,39 @@ pub fn quotemeta(s: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exact_size_variants_match_the_vec_ones() {
+        use super::*;
+        let all: Vec<u8> = (0..=255).collect();
+        let samples: [&[u8]; 8] = [
+            b"",
+            b"plain",
+            b"it's \"q\" \\ \0 end",
+            b"trailing\\",
+            b"a\\0b\\\\c\\",
+            b"\\",
+            b"tab\there\n\x07\x0b\x08\x0c\xff",
+            &all,
+        ];
+        let mut n = Notices::new();
+        let mask = charmask(b"a..e\x00..\x1f\x7f..\xff'", "addcslashes", &mut n);
+        for s in samples {
+            let check = |len: Option<usize>, want: Vec<u8>, fill: &dyn Fn(&mut [u8])| match len {
+                None => assert_eq!(want, s),
+                Some(n) => {
+                    assert_eq!(n, want.len());
+                    let mut dst = vec![0; n];
+                    fill(&mut dst);
+                    assert_eq!(dst, want);
+                }
+            };
+            check(addslashes_len(s), addslashes(s), &|d| addslashes_to_slice(s, d));
+            check(stripslashes_len(s), stripslashes(s), &|d| stripslashes_to_slice(s, d));
+            let want = addcslashes(s, b"a..e\x00..\x1f\x7f..\xff'", &mut Notices::new());
+            check(addcslashes_len(s, &mask), want, &|d| addcslashes_to_slice(s, &mask, d));
+        }
+    }
+
     use super::*;
 
     #[test]

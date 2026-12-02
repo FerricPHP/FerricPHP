@@ -132,12 +132,20 @@ pub fn memnistr(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         0 => Some(0),
         n if n > haystack.len() => None,
         n => {
-            let first = needle[0].to_ascii_lowercase();
+            // Candidates are the positions of either case of the first byte,
+            // found eight bytes a step.
+            let lower = needle[0].to_ascii_lowercase();
+            let upper = needle[0].to_ascii_uppercase();
             let end = haystack.len() - n;
-            (0..=end).find(|&i| {
-                haystack[i].to_ascii_lowercase() == first
-                    && haystack[i..i + n].eq_ignore_ascii_case(needle)
-            })
+            let mut i = 0;
+            while i <= end {
+                i += find_any_byte2(&haystack[i..=end], lower, upper)?;
+                if haystack[i..i + n].eq_ignore_ascii_case(needle) {
+                    return Some(i);
+                }
+                i += 1;
+            }
+            None
         }
     }
 }
@@ -793,7 +801,14 @@ mod tests {
 
     #[test]
     fn memnistr_matches_lowercased_memnstr() {
-        let hays: [&[u8]; 5] = [b"", b"A", b"Hello, World", b"aAaAb", b"x\xC4\xE4Ab"];
+        let hays: [&[u8]; 6] = [
+            b"",
+            b"A",
+            b"Hello, World",
+            b"aAaAb",
+            b"x\xC4\xE4Ab",
+            b"0123456789abcdefghijklmnopqrstu vwxyz, WoRlD, wOrLd, aab",
+        ];
         let needles: [&[u8]; 7] = [b"", b"a", b"WORLD", b"o, w", b"AAB", b"\xe4", b"zz"];
         for h in hays {
             for n in needles {

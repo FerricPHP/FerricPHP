@@ -813,19 +813,37 @@ fn similar_text(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Int(sim))
 }
 
+/// A result of `len` bytes written by `fill`, or `s` itself when `len`
+/// is `None` (nothing changed).
+fn exact_or_same(s: &ZStr, len: Option<usize>, fill: impl FnOnce(&mut [u8])) -> Value {
+    Value::Str(match len {
+        None => s.clone(),
+        Some(n) => ZStr::build(n, fill),
+    })
+}
+
 fn addcslashes(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    let s = a.zstr(0);
+    if s.is_empty() {
+        return Ok(Value::Str(s.into_owned()));
+    }
     let mut n = Notices::new();
-    let r = slashes::addcslashes(a.zstr(0).as_bytes(), a.zstr(1).as_bytes(), &mut n);
+    let mask = analysis::charmask(a.zstr(1).as_bytes(), "addcslashes", &mut n);
     emit(vm, n)?;
-    Ok(bytes(r))
+    let src = s.as_bytes();
+    Ok(exact_or_same(
+        &s,
+        slashes::addcslashes_len(src, &mask),
+        |dst| slashes::addcslashes_to_slice(src, &mask, dst),
+    ))
 }
 
 fn addslashes(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let s = a.zstr(0);
-    if !slashes::needs_addslashes(s.as_bytes()) {
-        return Ok(Value::Str(s.into_owned()));
-    }
-    Ok(bytes(slashes::addslashes(s.as_bytes())))
+    let src = s.as_bytes();
+    Ok(exact_or_same(&s, slashes::addslashes_len(src), |dst| {
+        slashes::addslashes_to_slice(src, dst);
+    }))
 }
 
 fn stripcslashes(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -834,119 +852,16 @@ fn stripcslashes(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn stripslashes(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let s = a.zstr(0);
-    if search::find_byte(s.as_bytes(), b'\\').is_none() {
-        return Ok(Value::Str(s.into_owned()));
-    }
-    Ok(bytes(slashes::stripslashes(s.as_bytes())))
+    let src = s.as_bytes();
+    Ok(exact_or_same(&s, slashes::stripslashes_len(src), |dst| {
+        slashes::stripslashes_to_slice(src, dst);
+    }))
 }
 
 /// `php_str_replace_in_subject()`: applies `search`/`replace` to one
 /// subject, converting array entries lazily exactly like PHP (so
 /// conversion warnings repeat per subject and stop once the subject
 /// becomes empty).
-/// Reserves the result of replacing every `search` in `subject`.
-fn reserve_replace(
-    vm: &mut Vm,
-    subject: &[u8],
-    search: &[u8],
-    replace: &[u8],
-    ci: bool,
-) -> VmResult<()> {
-    if replace.len() > search.len() {
-        let n = mem::occurrences(subject, search, ci);
-        let grown = subject
-            .len()
-            .saturating_add(n.saturating_mul(replace.len() - search.len()));
-        mem::check(vm, mem::zstr(grown))?;
-    }
-    Ok(())
-}
-
-/// `php_str_to_str_ex()` (case-sensitive, non-empty `search`): the
-/// subject itself when `search` does not occur (no allocation), else one
-/// exactly sized result. Reserves the grown size first, like
-/// [`reserve_replace`].
-fn replace_cs(vm: &mut Vm, subject: ZStr, search: &[u8], replace: &[u8]) -> VmResult<(ZStr, i64)> {
-    let hay = subject.as_bytes();
-    let Some(first) = search::memnstr(hay, search) else {
-        return Ok((subject, 0));
-    };
-    if search.len() == replace.len() {
-        return Ok(replace_same_len(hay, first, search, replace));
-    }
-    let mut count = 1usize;
-    let mut p = first + search.len();
-    while let Some(r) = search::memnstr(&hay[p..], search) {
-        count += 1;
-        p += r + search.len();
-    }
-    let size = if replace.len() > search.len() {
-        let grown = hay
-            .len()
-            .saturating_add(count.saturating_mul(replace.len() - search.len()));
-        mem::check(vm, mem::zstr(grown))?;
-        grown
-    } else {
-        hay.len() - count * (search.len() - replace.len())
-    };
-    let mut out = ZStrBuilder::with_capacity(size);
-    let mut p = 0;
-    let mut at = Some(first);
-    while let Some(r) = at {
-        out.push_bytes(&hay[p..p + r]);
-        out.push_bytes(replace);
-        p += r + search.len();
-        at = if p <= hay.len() {
-            search::memnstr(&hay[p..], search)
-        } else {
-            None
-        };
-    }
-    out.push_bytes(&hay[p..]);
-    Ok((out.finish(), i64::try_from(count).unwrap_or(i64::MAX)))
-}
-
-/// [`replace_cs`] when `replace` is as long as `search` (`first` is the
-/// first occurrence): `php_str_to_str_ex()`'s `needle_len == str_len`
-/// case, the subject copied once (`zend_string_init`) and each occurrence
-/// overwritten in the copy, with no counting pass and no piecewise
-/// building; one byte for one byte is a single pass over the copy.
-fn replace_same_len(hay: &[u8], first: usize, search: &[u8], replace: &[u8]) -> (ZStr, i64) {
-    let n = search.len();
-    let mut count = 0usize;
-    let out = ZStr::from_slice_mapped(hay, |b| {
-        if let ([from], [to]) = (search, replace) {
-            for c in &mut b[first..] {
-                if *c == *from {
-                    *c = *to;
-                    count += 1;
-                }
-            }
-            return;
-        }
-        let mut at = first;
-        loop {
-            b[at..at + n].copy_from_slice(replace);
-            count += 1;
-            let next = at + n;
-            match search::memnstr(&hay[next..], search) {
-                Some(r) => at = next + r,
-                None => break,
-            }
-        }
-    });
-    (out, i64::try_from(count).unwrap_or(i64::MAX))
-}
-
-/// A string argument read in place when it is a string (no copy of the
-/// handle), else converted ([`to_str`]).
-fn str_cow<'a>(vm: &mut Vm, v: &'a Value) -> VmResult<Cow<'a, ZStr>> {
-    match v {
-        Value::Str(s) => Ok(Cow::Borrowed(s)),
-        other => Ok(Cow::Owned(to_str(vm, other)?)),
-    }
-}
-
 fn replace_in_subject(
     vm: &mut Vm,
     search: &Value,
@@ -960,18 +875,10 @@ fn replace_in_subject(
     let Value::Array(searches) = search else {
         let s = str_cow(vm, search)?;
         let r = str_cow(vm, replace)?;
-        if !ci && !s.is_empty() {
-            return replace_cs(vm, subject, &s, &r);
+        if s.is_empty() {
+            return Ok((subject, 0));
         }
-        reserve_replace(vm, &subject, &s, &r, ci)?;
-        let res = transform::str_replace(
-            subject.as_bytes(),
-            ReplaceArg::One::<&[u8]>(s.as_bytes()),
-            ReplaceArg::One::<&[u8]>(r.as_bytes()),
-            ci,
-        );
-        let (out, n) = check(vm, res)?;
-        return Ok((if n == 0 { subject } else { ZStr::from(out) }, n));
+        return replace_found(subject, &s, &r, ci, |n| mem::check(vm, mem::zstr(n)));
     };
     let mut repl_cur = Cursor::new(replace);
     let repl_one = if repl_cur.is_none() {
@@ -993,28 +900,10 @@ fn replace_in_subject(
         if s.is_empty() {
             continue;
         }
-        if !ci {
-            let (out, n) = replace_cs(vm, subject, &s, &r)?;
-            subject = out;
-            if n > 0 {
-                count += n;
-                if subject.is_empty() {
-                    break;
-                }
-            }
-            continue;
-        }
-        reserve_replace(vm, &subject, &s, &r, ci)?;
-        let res = transform::str_replace(
-            subject.as_bytes(),
-            ReplaceArg::One::<&[u8]>(s.as_bytes()),
-            ReplaceArg::One::<&[u8]>(r.as_bytes()),
-            ci,
-        );
-        let (out, n) = check(vm, res)?;
+        let (out, n) = replace_found(subject, &s, &r, ci, |n| mem::check(vm, mem::zstr(n)))?;
+        subject = out;
         if n > 0 {
             count += n;
-            subject = ZStr::from(out);
             if subject.is_empty() {
                 break;
             }
@@ -1091,7 +980,11 @@ fn nl2br(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn strip_tags_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let s = a.str(0);
+    let s = a.zstr(0);
+    // From its initial state only `<` and NUL change what is copied.
+    if a.opt_ref(1).is_none() && search::find_any_byte2(s.as_bytes(), b'<', 0).is_none() {
+        return Ok(Value::Str(s.into_owned()));
+    }
     let allowed = match a.opt(1) {
         None => None,
         Some(Value::Array(list)) => {

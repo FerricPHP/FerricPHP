@@ -17,7 +17,7 @@
 
 use crate::analysis::charmask;
 use crate::error::{Notice, Notices, StdError, StdResult};
-use crate::search::memnstr;
+use crate::search::{memnistr, memnstr};
 use crate::sink::ByteSink;
 /// Converts a length to `i64` (string lengths always fit).
 pub(crate) fn len_i64(n: usize) -> i64 {
@@ -434,7 +434,12 @@ pub fn nl2br(s: &[u8], is_xhtml: bool) -> Vec<u8> {
     let Some(first) = crate::search::find_any_byte2(s, b'\n', b'\r') else {
         return s.to_vec();
     };
-    let mut out = Vec::with_capacity(s.len() + 6);
+    let breaks = s[first..]
+        .iter()
+        .filter(|&&c| c == b'\n' || c == b'\r')
+        .count();
+    let tag = if is_xhtml { 6 } else { 4 };
+    let mut out = Vec::with_capacity(s.len() + breaks * tag);
     nl2br_from(s, first, is_xhtml, &mut out);
     out
 }
@@ -655,24 +660,25 @@ pub fn strtr_scan_with<'a, V: ?Sized + 'a, R: AsRef<[u8]>, E>(
 /// `haystack`, left to right; returns the result and the replacement count.
 /// Case-insensitive matching is ASCII-only.
 fn replace_all(haystack: &[u8], needle: &[u8], rep: &[u8], ci: bool) -> (Vec<u8>, i64) {
-    let lc_h;
-    let lc_n;
-    let (h, n) = if ci {
-        lc_h = haystack.to_ascii_lowercase();
-        lc_n = needle.to_ascii_lowercase();
-        (&lc_h[..], &lc_n[..])
-    } else {
-        (haystack, needle)
+    let find: fn(&[u8], &[u8]) -> Option<usize> = if ci { memnistr } else { memnstr };
+    let Some(first) = find(haystack, needle) else {
+        return (haystack.to_vec(), 0);
     };
     let mut out = Vec::with_capacity(haystack.len());
-    let mut count = 0;
+    let mut count = 1;
     let mut p = 0;
-    while let Some(r) = memnstr(&h[p..], n) {
-        let r = p + r;
-        out.extend_from_slice(&haystack[p..r]);
+    let mut at = first;
+    loop {
+        out.extend_from_slice(&haystack[p..at]);
         out.extend_from_slice(rep);
-        count += 1;
-        p = r + n.len();
+        p = at + needle.len();
+        match find(&haystack[p..], needle) {
+            Some(r) => {
+                at = p + r;
+                count += 1;
+            }
+            None => break,
+        }
     }
     out.extend_from_slice(&haystack[p..]);
     (out, count)

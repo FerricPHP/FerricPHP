@@ -13,6 +13,7 @@ use php_runtime::{
     ArrayKey, ErrorLevel, HashTable, Obj, RtResult, RuntimeContext, RuntimeError, Value, ZArray,
     ZStr,
 };
+use php_runtime::string::ZStrBuilder;
 
 /// `PHP_QUERY_RFC1738`.
 pub const PHP_QUERY_RFC1738: i64 = 1;
@@ -59,25 +60,73 @@ const URL_SAFE: [u8; 256] = {
     t
 };
 
+/// Where encoded bytes go: a `Vec<u8>`, or a [`ZStrBuilder`] that becomes
+/// the result string without a further copy (`smart_str`).
+pub trait ByteOut {
+    /// Appends `b`.
+    fn put(&mut self, b: &[u8]);
+    /// Appends one byte.
+    fn put_byte(&mut self, c: u8);
+    /// Appends the decimal digits of `n` (`smart_str_append_long`).
+    fn put_long(&mut self, n: i64);
+    /// Makes room for `n` more bytes (a hint).
+    fn reserve_hint(&mut self, _n: usize) {}
+}
+
+impl ByteOut for Vec<u8> {
+    #[inline]
+    fn put(&mut self, b: &[u8]) {
+        self.extend_from_slice(b);
+    }
+    #[inline]
+    fn put_byte(&mut self, c: u8) {
+        self.push(c);
+    }
+    #[inline]
+    fn put_long(&mut self, n: i64) {
+        push_i64(self, n);
+    }
+    #[inline]
+    fn reserve_hint(&mut self, n: usize) {
+        self.reserve(n);
+    }
+}
+
+impl ByteOut for ZStrBuilder {
+    #[inline]
+    fn put(&mut self, b: &[u8]) {
+        self.push_bytes(b);
+    }
+    #[inline]
+    fn put_byte(&mut self, c: u8) {
+        self.push(c);
+    }
+    #[inline]
+    fn put_long(&mut self, n: i64) {
+        self.push_long(n);
+    }
+}
+
 /// `php_url_encode` (`raw = false`, RFC 1738) / `php_raw_url_encode`
 /// (`raw = true`, RFC 3986) appended to `out`.
-pub fn url_encode_into(out: &mut Vec<u8>, s: &[u8], raw: bool) {
+#[inline]
+pub fn url_encode_into<O: ByteOut + ?Sized>(out: &mut O, s: &[u8], raw: bool) {
     let mask = if raw { 2 } else { 1 };
-    out.reserve(s.len() + s.len() / 4);
+    out.reserve_hint(s.len() + s.len() / 4);
     let mut run = 0;
     for (i, &c) in s.iter().enumerate() {
         if URL_SAFE[usize::from(c)] & mask != 0 {
             continue;
         }
-        out.extend_from_slice(&s[run..i]);
+        out.put(&s[run..i]);
         run = i + 1;
         if c == b' ' && !raw {
-            out.push(b'+');
+            out.put_byte(b'+');
         } else {
-            out.extend_from_slice(&[b'%', hex_upper(c >> 4), hex_upper(c)]);
+            out.put(&[b'%', hex_upper(c >> 4), hex_upper(c)]);
         }
     }
-    out.extend_from_slice(&s[run..]);
+    out.put(&s[run..]);
 }
 
 fn hex_val(c: u8) -> Option<u8> {
@@ -150,11 +199,30 @@ fn push_i64(out: &mut Vec<u8>, n: i64) {
 pub const MAX_DEPTH: usize = 4096;
 
 struct Builder<'a> {
-    out: Vec<u8>,
+    out: ZStrBuilder,
     arg_sep: &'a [u8],
     raw: bool,
-    /// Containers being encoded (recursion protection).
-    active: Vec<usize>,
+}
+
+/// The containers being encoded, innermost first (recursion protection),
+/// linked through the stack so that the walk allocates nothing.
+struct Active<'p> {
+    id: usize,
+    /// Containers in the chain, this one included.
+    len: usize,
+    parent: Option<&'p Active<'p>>,
+}
+
+impl Active<'_> {
+    fn contains(mut chain: Option<&Active<'_>>, id: usize) -> bool {
+        while let Some(a) = chain {
+            if a.id == id {
+                return true;
+            }
+            chain = a.parent;
+        }
+        false
+    }
 }
 
 enum Container {
@@ -182,22 +250,22 @@ impl Builder<'_> {
         key_prefix: Option<&[u8]>,
     ) -> RtResult<()> {
         if !self.out.is_empty() {
-            self.out.extend_from_slice(self.arg_sep);
+            self.out.push_bytes(self.arg_sep);
         }
         if let Some(kp) = key_prefix {
-            self.out.extend_from_slice(kp);
+            self.out.push_bytes(kp);
         }
         match key {
             ArrayKey::Str(s) => url_encode_into(&mut self.out, s.as_bytes(), self.raw),
             ArrayKey::Int(i) => {
                 if let Some(np) = num_prefix {
-                    self.out.extend_from_slice(np);
+                    self.out.push_bytes(np);
                 }
-                push_i64(&mut self.out, *i);
+                self.out.push_long(*i);
             }
         }
         if key_prefix.is_some() {
-            self.out.extend_from_slice(b"%5D");
+            self.out.push_bytes(b"%5D");
         }
         self.out.push(b'=');
         let mut owned;
@@ -205,7 +273,7 @@ impl Builder<'_> {
         loop {
             match scalar {
                 Value::Str(s) => url_encode_into(&mut self.out, s.as_bytes(), self.raw),
-                Value::Int(i) => push_i64(&mut self.out, *i),
+                Value::Int(i) => self.out.push_long(*i),
                 Value::Float(d) => {
                     let s = php_runtime::float::double_to_string(*d, ctx.precision());
                     url_encode_into(&mut self.out, s.as_bytes(), self.raw);
@@ -237,22 +305,29 @@ impl Builder<'_> {
         container: &Container,
         num_prefix: Option<&[u8]>,
         key_prefix: Option<&[u8]>,
+        parent: Option<&Active<'_>>,
     ) -> RtResult<()> {
         let id = container.id();
-        if self.active.contains(&id) {
+        if Active::contains(parent, id) {
             return Ok(());
         }
-        if self.active.len() >= ctx.max_depth() {
+        let depth = parent.map_or(0, |p| p.len);
+        if depth >= ctx.max_depth() {
             return Err(RuntimeError::Error(
                 "Maximum call stack size reached.".into(),
             ));
         }
-        self.active.push(id);
-        let r = match container {
+        let here = Active {
+            id,
+            len: depth + 1,
+            parent,
+        };
+        let here = Some(&here);
+        match container {
             Container::Array(a) => {
                 let mut r = Ok(());
                 for (key, data) in a.iter() {
-                    r = self.encode_entry(ctx, key, data, num_prefix, key_prefix);
+                    r = self.encode_entry(ctx, key, data, num_prefix, key_prefix, here);
                     if r.is_err() {
                         break;
                     }
@@ -263,7 +338,7 @@ impl Builder<'_> {
                 Ok(entries) => {
                     let mut r = Ok(());
                     for (key, data) in &entries {
-                        r = self.encode_entry(ctx, key, data, num_prefix, key_prefix);
+                        r = self.encode_entry(ctx, key, data, num_prefix, key_prefix, here);
                         if r.is_err() {
                             break;
                         }
@@ -272,9 +347,7 @@ impl Builder<'_> {
                 }
                 Err(e) => Err(e),
             },
-        };
-        self.active.pop();
-        r
+        }
     }
 
     fn encode_entry(
@@ -284,6 +357,7 @@ impl Builder<'_> {
         data: &Value,
         num_prefix: Option<&[u8]>,
         key_prefix: Option<&[u8]>,
+        active: Option<&Active<'_>>,
     ) -> RtResult<()> {
         {
             let derefed;
@@ -338,7 +412,7 @@ impl Builder<'_> {
                         }
                     }
                 }
-                self.encode_hash(ctx, &child, None, Some(&new_prefix))?;
+                self.encode_hash(ctx, &child, None, Some(&new_prefix), active)?;
             } else if matches!(data, Value::Null | Value::Resource(_)) {
             } else {
                 self.encode_scalar(ctx, data, key, num_prefix, key_prefix)?;
@@ -387,14 +461,13 @@ pub fn http_build_query(
         None => default_separator,
     };
     let mut b = Builder {
-        out: Vec::with_capacity(128),
+        out: ZStrBuilder::new(),
         arg_sep: sep,
         raw: encoding_type == PHP_QUERY_RFC3986,
-        active: Vec::new(),
     };
     let np = (!numeric_prefix.is_empty()).then_some(numeric_prefix);
-    b.encode_hash(ctx, &container, np, None)?;
-    Ok(ZStr::new(b.out))
+    b.encode_hash(ctx, &container, np, None, None)?;
+    Ok(b.out.finish())
 }
 
 // ---------------------------------------------------------------- variables

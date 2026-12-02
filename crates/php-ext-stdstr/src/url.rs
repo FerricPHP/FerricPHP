@@ -32,8 +32,18 @@ fn parse_url(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     })
 }
 
+/// `php_url_encode()` / `php_raw_url_encode()`: the argument itself when
+/// there is nothing to escape, else one exactly sized string.
+fn encode(s: &ZStr, raw: bool) -> Value {
+    let src = s.as_bytes();
+    match url::url_encoded_len(src, raw) {
+        None => Value::Str(s.clone()),
+        Some(n) => Value::Str(ZStr::build(n, |dst| url::url_encode_to_slice(src, raw, dst))),
+    }
+}
+
 fn urlencode(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(bytes(url::urlencode(a.str(0).as_bytes())))
+    Ok(encode(&a.zstr(0), false))
 }
 
 fn urldecode(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -41,7 +51,7 @@ fn urldecode(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn rawurlencode(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(bytes(url::rawurlencode(a.str(0).as_bytes())))
+    Ok(encode(&a.zstr(0), true))
 }
 
 fn rawurldecode(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

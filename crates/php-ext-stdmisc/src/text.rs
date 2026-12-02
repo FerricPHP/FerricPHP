@@ -183,25 +183,48 @@ fn php_strip_whitespace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn http_build_query(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let data = a.at(0);
-    let prefix = if a.has(1) { a.str(1) } else { ZStr::from("") };
-    let sep = a.opt(2).map(|_| a.str(2));
+    let data = a.at_ref(0);
+    let prefix = if a.has(1) {
+        a.zstr(1)
+    } else {
+        std::borrow::Cow::Owned(ZStr::empty())
+    };
     let enc = if a.has(3) {
         a.int(3)
     } else {
         query::PHP_QUERY_RFC1738
     };
-    let default_sep = vm.ini_string("arg_separator.output").unwrap_or_default();
+    // The separator is resolved here, read from the INI registry in place
+    // and copied only when longer than the stack buffer.
+    let explicit = if a.opt_ref(2).is_some() {
+        Some(a.zstr(2))
+    } else {
+        None
+    };
+    let mut small = [0u8; 16];
+    let long;
+    let sep: &[u8] = if let Some(s) = &explicit {
+        s.as_bytes()
+    } else {
+        match vm.ini.get("arg_separator.output") {
+            Some(v) if v.len() <= small.len() => {
+                small[..v.len()].copy_from_slice(v);
+                if v.is_empty() {
+                    &b"&"[..]
+                } else {
+                    &small[..v.len()]
+                }
+            }
+            Some(v) => {
+                long = v.to_vec();
+                &long[..]
+            }
+            None => &b"&"[..],
+        }
+    };
     let r = {
         let mut q = VmQuery::new(vm);
-        query::http_build_query(
-            &mut q,
-            &data,
-            prefix.as_bytes(),
-            sep.as_ref().map(ZStr::as_bytes),
-            enc,
-            &default_sep,
-        )
+        query::http_build_query(&mut q, &data, prefix.as_bytes(), Some(sep), enc, b"&")
     };
     r.vm(vm).map(Value::Str)
 }
