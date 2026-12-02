@@ -191,6 +191,30 @@ impl<'a> Lookahead<'a> {
         self.len += 1;
     }
 
+    /// [`Self::push_fields`] into an empty ring: the slot is the head's,
+    /// with no room to check.
+    #[inline(always)]
+    fn push_fields_front(
+        &mut self,
+        kind: TokenKind,
+        end_line: u32,
+        span: Span,
+        value: Option<TokenValue>,
+        text: &'a [u8],
+    ) {
+        debug_assert_eq!(self.len, 0);
+        let slot = &mut self.slots[self.head];
+        slot.kind = kind;
+        slot.end_line = end_line;
+        slot.span = span;
+        // SAFETY: valid fields of `slot`, a free one (see `push_fields`),
+        // whose `None`s own nothing.
+        unsafe { std::ptr::write(&raw mut slot.value, value) };
+        slot.text = text;
+        debug_assert!(slot.extra.is_none());
+        self.len = 1;
+    }
+
     /// Takes the first token out.
     #[inline(always)]
     fn pop_front(&mut self) -> Option<Tok<'a>> {
@@ -405,7 +429,12 @@ impl<'a> Parser<'a> {
     /// its 80 bytes a token).
     #[inline(always)]
     #[allow(clippy::inline_always)] // once per token, in `front_slow` and `fill_slow`
-    fn push_lexed(&mut self) {
+    /// Returns the kind of a token built in its slot that way (which has
+    /// no doc comment), `None` for one built by [`Self::lex_from`].
+    ///
+    /// `front`: the buffer is empty (from `front_slow`), so the token goes
+    /// to the front slot (a constant at each call, folded away).
+    fn push_lexed(&mut self, front: bool) -> Option<TokenKind> {
         if let (false, Some(src)) = (self.lexer_stopped, self.plain_src) {
             let kind = self.lexer.next_kind();
             if self.lexer.warnings().is_empty()
@@ -420,19 +449,31 @@ impl<'a> Parser<'a> {
             {
                 let t = self.lexer.last_token();
                 if let Some(text) = src.get(t.span.lo()..t.span.hi()) {
-                    let value = self.lexer.take_value();
+                    // (Most tokens have no value: its tag tested before a
+                    // take, which copies all of it.)
+                    let value = if self.lexer.has_value() {
+                        self.lexer.take_value()
+                    } else {
+                        None
+                    };
                     // Written field by field into the free slot (a whole
                     // token built first was then copied there, 72 bytes).
-                    self.buf.push_fields(kind, t.end_line, t.span, value, text);
-                    return;
+                    if front {
+                        self.buf
+                            .push_fields_front(kind, t.end_line, t.span, value, text);
+                    } else {
+                        self.buf.push_fields(kind, t.end_line, t.span, value, text);
+                    }
+                    return Some(kind);
                 }
             }
             let tok = self.lex_from(Some(self.lexer.last_token()));
             self.buf.push_back(tok);
-            return;
+            return None;
         }
         let tok = self.lex_one();
         self.buf.push_back(tok);
+        None
     }
 
     fn lex_one(&mut self) -> Tok<'a> {
@@ -526,7 +567,7 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     fn fill_slow(&mut self, n: usize) {
         while self.buf.len() <= n {
-            self.push_lexed();
+            let _ = self.push_lexed(false);
         }
     }
 
@@ -552,7 +593,17 @@ impl<'a> Parser<'a> {
         // The next token scanned here (the common case, nothing looked
         // ahead), not through `fill_slow`: one call less per token.
         if self.buf.is_empty() {
-            self.push_lexed();
+            if let Some(kind) = self.push_lexed(true) {
+                // Built in the front slot just now, without a doc comment:
+                // only its kind to note (`front_applied` is false here, as
+                // the buffer was empty).
+                self.front_applied = true;
+                self.front_kind = kind;
+                if kind == TokenKind::RBrace {
+                    self.doc_comment = None;
+                }
+                return;
+            }
         }
         if !self.front_applied {
             self.front_applied = true;

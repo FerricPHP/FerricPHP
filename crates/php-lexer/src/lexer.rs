@@ -453,6 +453,13 @@ impl<'a> Lexer<'a> {
         self.value.take()
     }
 
+    /// Whether the last token has a value for [`Lexer::take_value`].
+    #[inline]
+    #[must_use]
+    pub fn has_value(&self) -> bool {
+        self.value.is_some()
+    }
+
     /// The scanner error that produced the last `T_ERROR` token (parser mode).
     /// In tokenizer mode no `T_ERROR` is produced; this holds the first error
     /// PHP would have raised (and `token_get_all()` ignores).
