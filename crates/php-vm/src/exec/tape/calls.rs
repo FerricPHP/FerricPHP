@@ -4067,6 +4067,84 @@ pub(super) fn arr_mut_plain(
     Some(done)
 }
 
+/// [`arr_mut_site`]'s mutator for the builtin `b` called with `n_args`
+/// values (the variable, and for a push or unshift one more), `None` for
+/// any other call.
+pub(super) fn arr_site_op(b: &Builtin, n_args: usize) -> Option<u8> {
+    let (op, n) = match b.in_place_kind() {
+        in_place::POP => (arr::POP, 1),
+        in_place::SHIFT => (arr::SHIFT, 1),
+        in_place::PUSH => (arr::PUSH, 2),
+        in_place::UNSHIFT => (arr::UNSHIFT, 2),
+        _ => return None,
+    };
+    (n == n_args).then_some(op)
+}
+
+/// [`arr_mut_plain`] of a call site whose shape [`arr_site_op`] and the
+/// trace planner worked out once: the mutator `op` of the array variable
+/// `cv` of the running frame `f`, with the copy `extra` of the pushed
+/// value. The result of the call, with nothing else done (the caller
+/// drops what the call consumed, saves the resume point and stores the
+/// result); `None`, nothing changed, for anything else (a variable that is
+/// no array, its `TypeError`, is the framed call's).
+pub(super) fn arr_mut_site(
+    f: &mut crate::vm::Frame,
+    op: u8,
+    cv: usize,
+    extra: Option<Value>,
+) -> Option<Value> {
+    if f.symtab_attached {
+        return None;
+    }
+    let slot = f.slots.cvs_mut().get_mut(cv)?;
+    let target = slot.as_mut().as_mut()?;
+    let raw = match target {
+        Value::Reference(r) => {
+            let raw = arr_apply(op, &mut r.borrow_mut(), extra)?;
+            unwrap_lone_ref(target);
+            raw
+        }
+        v => arr_apply(op, v, extra)?,
+    };
+    // Read after the borrow ended: the element may be a reference to the
+    // array's own variable.
+    Some(match raw {
+        Value::Reference(r) => r.get(),
+        v => v,
+    })
+}
+
+/// Whether `preg_match_all` (`true`) or `preg_match` (`false`): what
+/// [`preg_site`] matches as; `None` for any other builtin.
+pub(super) fn preg_site_global(b: &Builtin) -> Option<bool> {
+    match b.name.as_bytes() {
+        b"preg_match" => Some(false),
+        b"preg_match_all" => Some(true),
+        _ => None,
+    }
+}
+
+/// [`preg_plain`] of a call site whose shape the trace planner worked out
+/// once: `preg_match`/`preg_match_all` (`global`) of the strings `pattern`
+/// and `subject`, storing `$matches` into the variable `cv` of the running
+/// frame `f`. The result of the call, the caller doing the rest (the
+/// consumed temporaries, the resume point, the result's store); `None`,
+/// nothing changed, as [`preg_plain`] declines.
+pub(super) fn preg_site(
+    f: &mut crate::vm::Frame,
+    global: bool,
+    cv: usize,
+    pattern: &php_runtime::ZStr,
+    subject: &php_runtime::ZStr,
+) -> Option<Value> {
+    if f.symtab_attached {
+        return None;
+    }
+    let slot = f.slots.cvs_mut().get_mut(cv)?.as_mut();
+    crate::ext::preg_match_in_place(pattern, subject, global, slot)
+}
+
 /// `preg_match($pattern, $subject, $matches)` / `preg_match_all(...)` where
 /// `$matches` is a plain variable, done in place at the call site `at`
 /// (`InitFCall`, three `Send`s, the `DoCall`): the PCRE extension's
@@ -4303,6 +4381,174 @@ pub(super) fn by_ref0_plain(
     caller.set_ip(done + 1);
     vm.put_call_result(dst, out);
     Some(done)
+}
+
+/// What [`by_ref0_plain`] works out from a call site's `Send`s and the
+/// builtin, kept by a trace's call site ([`ByRef0Site::resolve`]) so that
+/// [`by_ref0_site`] does not read the op array on every call.
+#[derive(Clone, Copy)]
+pub(super) struct ByRef0Site {
+    /// `(by_key, reverse, renumber)` of a sort, `None` for a splice.
+    sort: Option<(bool, bool, bool)>,
+    kind: php_stdarr::compare::SortKind,
+    by_key: bool,
+    multisort: bool,
+    /// A splice's `offset` and `length`.
+    offset: i64,
+    length: Option<i64>,
+}
+
+impl ByRef0Site {
+    /// The call site at `at` of `code` (`InitFCall`, `Send` of a variable,
+    /// `Send`s of literal integers, `DoCall`) of the builtin `b`, as
+    /// [`by_ref0_plain`] reads it; `None` for a call it declines whatever
+    /// the variable holds.
+    pub(super) fn resolve(b: &Builtin, code: &OpArray, at: usize) -> Option<Self> {
+        let ip = b.in_place_kind();
+        let sort = match ip {
+            in_place::SORT => Some((false, false, true)),
+            in_place::RSORT => Some((false, true, true)),
+            in_place::ASORT => Some((false, false, false)),
+            in_place::ARSORT => Some((false, true, false)),
+            in_place::KSORT => Some((true, false, false)),
+            in_place::KRSORT => Some((true, true, false)),
+            in_place::NATSORT | in_place::NATCASESORT => Some((false, false, false)),
+            in_place::MULTISORT => Some((false, false, true)),
+            in_place::SPLICE => None,
+            _ => return None,
+        };
+        let natural = matches!(ip, in_place::NATSORT | in_place::NATCASESORT);
+        let Some(Op::Send {
+            src: ArgSrc::Place(pid),
+        }) = code.ops.get(at + 1)
+        else {
+            return None;
+        };
+        place_cv(code, *pid)?;
+        let lit = |i: usize| -> Option<&Value> {
+            match code.ops.get(i)? {
+                Op::Send {
+                    src: ArgSrc::Val(Operand::Lit(l)),
+                } => code.literals.get(*l as usize),
+                _ => None,
+            }
+        };
+        let mut done = at + 2;
+        let (mut a1, mut a2) = (None, None);
+        while !matches!(code.ops.get(done), Some(Op::DoCall { .. })) {
+            match lit(done)? {
+                Value::Int(n) if a1.is_none() => a1 = Some(Some(*n)),
+                Value::Int(n) if a2.is_none() && sort.is_none() => a2 = Some(Some(*n)),
+                Value::Null if a2.is_none() && a1.is_some() && sort.is_none() => a2 = Some(None),
+                _ => return None,
+            }
+            done += 1;
+        }
+        // `sort`: `[flags]`; `array_splice`: `offset[, length]`.
+        match (sort.is_some(), a1.is_some(), a2.is_some()) {
+            (true, _, false) | (false, true, _) => {}
+            _ => return None,
+        }
+        let multisort = ip == in_place::MULTISORT;
+        if (multisort || natural) && a1.is_some() {
+            return None;
+        }
+        let kind = if sort.is_none() {
+            php_stdarr::compare::SortKind::Regular
+        } else if natural {
+            if ip == in_place::NATSORT {
+                php_stdarr::compare::SortKind::Natural
+            } else {
+                php_stdarr::compare::SortKind::NaturalCase
+            }
+        } else {
+            php_stdarr::compare::SortKind::from_flags(a1.flatten().unwrap_or(0))
+        };
+        Some(ByRef0Site {
+            sort,
+            kind,
+            // A by-key sort compares keys only, whatever the values are.
+            by_key: matches!(sort, Some((true, _, _))),
+            multisort,
+            offset: a1.flatten().unwrap_or(0),
+            length: a2.flatten(),
+        })
+    }
+}
+
+/// [`by_ref0_plain`] of a call site [`ByRef0Site::resolve`] answered, on
+/// the array variable `cv` of the running frame `f`. The call's result,
+/// the caller doing the rest (the resume point and the result's store);
+/// `None`, nothing changed, for anything else.
+pub(super) fn by_ref0_site(
+    vm: &mut Vm,
+    f: &mut crate::vm::Frame,
+    s: &ByRef0Site,
+    cv: usize,
+) -> Option<Value> {
+    if f.symtab_attached {
+        return None;
+    }
+    let (by_key, multisort) = (s.by_key, s.multisort);
+    let scalar = |v: &Value| match v {
+        Value::Array(_) if by_key => true,
+        Value::Array(a) if multisort && !a.is_packed() => false,
+        Value::Array(a) => a.values().all(|x| {
+            matches!(
+                x,
+                Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
+            )
+        }),
+        _ => false,
+    };
+    let slot = f.slots.cvs_mut().get_mut(cv)?;
+    let target = slot.as_mut().as_mut()?;
+    let handle = match &*target {
+        Value::Reference(r) => {
+            let r = r.clone();
+            if !scalar(&r.borrow()) {
+                return None;
+            }
+            Some(r)
+        }
+        v => {
+            if !scalar(v) {
+                return None;
+            }
+            None
+        }
+    };
+    let taken = match &handle {
+        Some(r) => std::mem::replace(&mut *r.borrow_mut(), Value::Null),
+        None => std::mem::replace(target, Value::Null),
+    };
+    let Value::Array(mut work) = taken else {
+        return None;
+    };
+    let out = if let Some((by_key, reverse, renumber)) = s.sort {
+        let table = work.make_mut();
+        let _ = php_stdarr::sort::sort_table(vm, table, by_key, reverse, s.kind, renumber);
+        Value::Bool(true)
+    } else {
+        let t = work.make_mut();
+        let length = s
+            .length
+            .unwrap_or_else(|| i64::try_from(t.len()).unwrap_or(i64::MAX));
+        let removed = t.splice(s.offset, length, None, true).unwrap_or_default();
+        Value::Array(php_runtime::ZArray::from_table(removed))
+    };
+    let back = Value::Array(work);
+    match handle {
+        Some(r) => {
+            *r.borrow_mut() = back;
+            drop(r);
+            if let Some(v) = f.slots.cvs_mut().get_mut(cv)?.as_mut() {
+                unwrap_lone_ref(v);
+            }
+        }
+        None => *f.slots.cvs_mut().get_mut(cv)?.as_mut() = Some(back),
+    }
+    Some(out)
 }
 
 /// A variable that holds the only handle of a reference (left by a framed
@@ -5867,11 +6113,14 @@ pub(super) fn call_native(
     }
     let n = prep.n;
     let live = vm.frames.len();
-    {
+    // The declared parameters' counts, read once for the checks below and
+    // the omitted trailing parameters' defaults.
+    let (required, upto) = {
         let sig = b.signature();
         let nparams = sig.params.len();
         let variadic = b.flags & flags::VARIADIC != 0;
-        if n < sig.required as usize || (!variadic && n > nparams) {
+        let required = sig.required as usize;
+        if n < required || (!variadic && n > nparams) {
             return Err(prep);
         }
         let Some((caller, frame)) = vm.frames.both(live) else {
@@ -5892,7 +6141,15 @@ pub(super) fn call_native(
                 return Err(prep);
             }
         }
-    }
+        (
+            required,
+            if variadic {
+                nparams.saturating_sub(1)
+            } else {
+                nparams
+            },
+        )
+    };
     // A leaf function (`special::leaf`) with arguments of its class's
     // shapes: its handler has no use for a frame (it reports nothing,
     // throws nothing, runs no PHP code), so it is called on the caller's,
@@ -5941,17 +6198,10 @@ pub(super) fn call_native(
     // takes the next one).
     let mut args = vm.call_bufs.take_args();
     crate::func::push_sent_args(&mut args, &vm.frames.pooled_at(live).args);
-    let sig = b.signature();
-    let nparams = sig.params.len();
-    let upto = if b.flags & flags::VARIADIC != 0 {
-        nparams.saturating_sub(1)
-    } else {
-        nparams
-    };
     while args.values.len() < upto {
         let i = args.values.len();
         match vm.builtin_default(&b, i) {
-            Some(d) if i >= sig.required as usize => {
+            Some(d) if i >= required => {
                 args.values.push(d);
                 args.passed.push(false);
             }

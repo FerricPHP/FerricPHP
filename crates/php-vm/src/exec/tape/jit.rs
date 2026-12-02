@@ -1429,6 +1429,9 @@ enum SiteKind {
     ByRef0,
     /// `preg_match($re, $s, $m)` of a plain `$m`, done in place.
     PregMatch,
+    /// An in-place call [`plan_builtin_row`] found no answer for whatever
+    /// the variable holds: always left to the interpreter.
+    Exit,
 }
 
 /// Everything about a builtin call site [`jit_row_builtin`] would work out
@@ -1446,8 +1449,14 @@ struct BuiltinSite {
     /// values.
     direct: Option<crate::direct::DirectFn>,
     kind: SiteKind,
-    /// The op index of the `InitFCall`.
-    at: usize,
+    /// The variable an in-place kind works on (`usize::MAX`: none).
+    cv: usize,
+    /// [`SiteKind::ArrMut`]'s mutator (`calls::arr_site_op`).
+    op: u8,
+    /// [`SiteKind::PregMatch`]: `preg_match_all` rather than `preg_match`.
+    global: bool,
+    /// [`SiteKind::ByRef0`]'s call, worked out from the op array.
+    by_ref0: Option<super::calls::ByRef0Site>,
     /// The `ip` after the call (the op past its `DoCall`).
     ip: usize,
     n: usize,
@@ -1593,19 +1602,15 @@ unsafe extern "C" fn jit_row_builtin(
         // place or left to the interpreter: its handler is never called
         // with a copy.
         SiteKind::ArrMut | SiteKind::ByRef0 | SiteKind::PregMatch => {
-            // SAFETY: `f.code` is immutable and lives for the entire call to `f`.
-            let code: &crate::opcode::OpArray = unsafe { &*Rc::as_ptr(&f.code) };
-            let done = match s.kind {
-                SiteKind::ArrMut => super::calls::arr_mut_plain(vm, &s.b, &code.ops, s.at),
-                SiteKind::ByRef0 => super::calls::by_ref0_plain(vm, &s.b, &code.ops, s.at),
-                _ => super::calls::preg_plain(vm, &s.b, &code.ops, s.at),
-            };
-            if done.is_none() {
+            let Some(out) = jit_site_in_place(vm, f, s) else {
                 return false;
-            }
+            };
+            f.set_ip(s.ip);
+            s.finish(f, out);
             return !(crate::object::has_pending_destructors()
                 && vm.run_pending_destructors().is_err());
         }
+        SiteKind::Exit => return false,
     }
     if let Some(direct) = s.direct {
         if let Some(done) = jit_site_direct(vm, f, s, direct) {
@@ -1620,26 +1625,97 @@ unsafe extern "C" fn jit_row_builtin(
     jit_site_call(vm, f, s)
 }
 
+/// The in-place kinds of [`jit_row_builtin`] (`calls::arr_mut_site`,
+/// `calls::by_ref0_site`, `calls::preg_site`): the call's result with the
+/// variable changed, or `None` with nothing changed. The sent values and
+/// the variable were resolved when the trace was planned; the caller saves
+/// the resume point and stores the result ([`BuiltinSite::finish`]).
+#[inline(always)]
+#[allow(clippy::inline_always)] // one caller
+fn jit_site_in_place(
+    vm: &mut crate::vm::Vm,
+    f: &mut crate::vm::Frame,
+    s: &BuiltinSite,
+) -> Option<php_runtime::Value> {
+    match s.kind {
+        SiteKind::ArrMut => {
+            // The pushed value of a push or unshift: not a reference or
+            // an undefined variable.
+            let extra = if s.n == 2 {
+                Some(crate::func::copy_arg(BuiltinSite::sent(s.args[1], f)?))
+            } else {
+                None
+            };
+            super::calls::arr_mut_site(f, s.op, s.cv, extra)
+        }
+        SiteKind::ByRef0 => super::calls::by_ref0_site(vm, f, s.by_ref0.as_ref()?, s.cv),
+        _ => {
+            let pattern_owned;
+            let pattern = match s.args[0] {
+                // SAFETY: a literal of the tape's op array, which outlives
+                // the frame running the trace.
+                SiteArg::Lit(p) => match unsafe { &*p } {
+                    php_runtime::Value::Str(z) => z,
+                    _ => return None,
+                },
+                a => match BuiltinSite::sent(a, f)? {
+                    php_runtime::Value::Str(z) => {
+                        pattern_owned = z.clone();
+                        &pattern_owned
+                    }
+                    _ => return None,
+                },
+            };
+            // Held apart from the frame: the subject may be `$matches`.
+            let php_runtime::Value::Str(subject) = BuiltinSite::sent(s.args[1], f)? else {
+                return None;
+            };
+            let subject = subject.clone();
+            super::calls::preg_site(f, s.global, s.cv, pattern, &subject)
+        }
+    }
+}
+
 /// [`jit_row_builtin`] of a site that is no in-place mutator and whose
 /// direct function (if any) declined: the handler is run on copies of the
 /// sent values in a pooled `Args` record, without a builtin `Frame`.
 #[inline(never)]
 fn jit_site_call(vm: &mut crate::vm::Vm, f: &mut crate::vm::Frame, s: &BuiltinSite) -> bool {
-    let mut args = vm.call_bufs.take_args();
-    for (k, &a) in s.args[..s.n].iter().enumerate() {
+    // Every sent value is checked before the record is taken, so that a
+    // value the handler is not given needs nothing released.
+    let null = &php_runtime::Value::Null;
+    let mut sent = [null; MAX_CALL_ARGS];
+    for (k, (slot, &a)) in sent.iter_mut().zip(&s.args[..s.n]).enumerate() {
         let Some(v) = BuiltinSite::sent(a, f)
             .filter(|v| s.bits[k] == u32::MAX || crate::func::accepted(v, s.bits[k]))
         else {
-            args.release_in_place();
-            vm.call_bufs.put_args(args);
             return false;
         };
-        args.values.push(crate::func::copy_arg(v));
-        args.passed.push(true);
+        *slot = v;
     }
-    for d in &s.defaults {
-        args.values.push(crate::func::copy_arg(d));
-        args.passed.push(false);
+    let mut args = vm.call_bufs.take_args();
+    let total = s.n + s.defaults.len();
+    // Room for the copies once, then written without a capacity test each
+    // (a pooled record has room for eight).
+    args.values.reserve(total);
+    args.passed.reserve(total);
+    // SAFETY: both vectors are empty (a pooled record is) with room for
+    // `total` elements, reserved above; every element up to `total` is
+    // written exactly once (`copy_arg` does not panic) before the lengths
+    // are set, so no element is dropped uninitialized or leaked.
+    unsafe {
+        let values = args.values.as_mut_ptr();
+        let passed = args.passed.as_mut_ptr();
+        for (k, v) in sent[..s.n].iter().enumerate() {
+            values.add(k).write(crate::func::copy_arg(v));
+            passed.add(k).write(true);
+        }
+        for (k, d) in s.defaults.iter().enumerate() {
+            values.add(s.n + k).write(crate::func::copy_arg(d));
+            passed.add(s.n + k).write(false);
+        }
+        args.values.set_len(total);
+        args.passed.set_len(total);
     }
     if s.more_defaults {
         while args.values.len() < s.upto {
@@ -2087,12 +2163,39 @@ fn plan_builtin_row(code: &crate::opcode::OpArray, i: usize) -> Option<(JitMeta,
         None => NO_DST,
     };
     let leaf = b.leaf_id();
-    let kind = match leaf {
+    let mut kind = match leaf {
         crate::special::leaf::ARR_POP | crate::special::leaf::ARR_PUSH => SiteKind::ArrMut,
         crate::special::leaf::ARR_SPLICE | crate::special::leaf::SORT_REF => SiteKind::ByRef0,
         crate::special::leaf::PREG_MATCH => SiteKind::PregMatch,
         _ => SiteKind::Plain,
     };
+    // An in-place kind's variable and the call's shape, once: a call the
+    // in-place function would decline whatever the variable holds is left
+    // to the interpreter.
+    let (mut op, mut global, mut by_ref0) = (0u8, false, None);
+    let cv = match (kind, args[0], args[2]) {
+        (SiteKind::PregMatch, _, SiteArg::Cv(cv)) => cv as usize,
+        (SiteKind::ArrMut | SiteKind::ByRef0, SiteArg::Cv(cv), _) => cv as usize,
+        _ => usize::MAX,
+    };
+    match kind {
+        SiteKind::ArrMut => match super::calls::arr_site_op(&b, n_args) {
+            Some(o) => op = o,
+            None => kind = SiteKind::Exit,
+        },
+        SiteKind::ByRef0 => match super::calls::ByRef0Site::resolve(&b, code, i) {
+            Some(r) => by_ref0 = Some(r),
+            None => kind = SiteKind::Exit,
+        },
+        SiteKind::PregMatch => match super::calls::preg_site_global(&b) {
+            Some(g) => global = g,
+            None => kind = SiteKind::Exit,
+        },
+        _ => {}
+    }
+    if kind != SiteKind::Plain && cv == usize::MAX {
+        kind = SiteKind::Exit;
+    }
     // What the call does with its arguments, from the builtin's signature.
     let table = b.accepts();
     let last_accept = table.last().copied().unwrap_or(u32::MAX);
@@ -2129,7 +2232,10 @@ fn plan_builtin_row(code: &crate::opcode::OpArray, i: usize) -> Option<(JitMeta,
             None
         },
         kind,
-        at: i,
+        cv,
+        op,
+        global,
+        by_ref0,
         ip: ci + 1,
         n: n_args,
         args,
