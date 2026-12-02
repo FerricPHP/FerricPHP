@@ -341,14 +341,18 @@ unsafe impl Sync for IntKeys {}
 
 /// The keys 0 .. 4095, built into the program: most lists are shorter.
 static FIRST_KEYS: IntKeys = {
-    let mut a = [const { ArrayKey::Int(0) }; KEY_CHUNK];
+    // Newer compilers refuse a drop of the array in a constant, so it is
+    // written through a pointer and never dropped.
+    let mut a = std::mem::ManuallyDrop::new([const { ArrayKey::Int(0) }; KEY_CHUNK]);
+    let p = (&raw mut a).cast::<ArrayKey>();
     let mut i = 0;
     while i < KEY_CHUNK {
-        // An integer key owns nothing, so there is nothing to drop.
-        std::mem::forget(std::mem::replace(&mut a[i], ArrayKey::Int(i as i64)));
+        // SAFETY: `i` is in bounds, and an integer key owns nothing, so the
+        // old value needs no drop.
+        unsafe { p.add(i).write(ArrayKey::Int(i as i64)) };
         i += 1;
     }
-    IntKeys(a)
+    IntKeys(std::mem::ManuallyDrop::into_inner(a))
 };
 
 /// The runs after the first, built when a list that long is first walked
@@ -1725,8 +1729,7 @@ impl HashTable {
         if n > 1
             && n <= 64
             && self.is_without_holes()
-            && ((renumber && self.keys_are_sequential())
-                || (!renumber && !self.is_packed()))
+            && ((renumber && self.keys_are_sequential()) || (!renumber && !self.is_packed()))
         {
             // A renumbering sort over sequential keys, and a sort of a
             // list, leave the keys where they are, so only the values
@@ -1791,9 +1794,7 @@ impl HashTable {
         for i in 0..self.used {
             let b = self.bucket(i);
             // SAFETY: a live bucket.
-            let ok = unsafe {
-                *b_kw(b) & 0xff == K_INT && *b_bits(b) as i64 == i as i64
-            };
+            let ok = unsafe { *b_kw(b) & 0xff == K_INT && *b_bits(b) as i64 == i as i64 };
             if !ok {
                 return false;
             }
@@ -2635,7 +2636,9 @@ impl HashTable {
         // inside the table, no contents round trip. (An array under
         // iteration takes the general path, which moves its pointers.)
         let length = length.max(0);
-        if self.is_packed() && self.used == self.count && replacement.is_none()
+        if self.is_packed()
+            && self.used == self.count
+            && replacement.is_none()
             && !self.has_iterators()
         {
             let length = length.min(num_in - offset);
@@ -2766,7 +2769,9 @@ impl HashTable {
         unsafe {
             for i in offset + length..used {
                 let v = (*self.slots().add(i as usize)).take();
-                self.slots().add(usize::try_from(i - length).unwrap()).write(v);
+                self.slots()
+                    .add(usize::try_from(i - length).unwrap())
+                    .write(v);
             }
             let new_used = used - length;
             for i in new_used..used {
