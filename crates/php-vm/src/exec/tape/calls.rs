@@ -5828,20 +5828,8 @@ pub(super) fn call_native(
     // parameters, not marked as passed, in a pooled record taken whole for
     // the call (`CallBufs::take_args`; a nested builtin call meanwhile
     // takes the next one).
-    //
-    // A `match`, not `map_or(Value::Null, ..)`: that builds the null
-    // first and drops it (an out-of-line drop call per argument). One
-    // `extend` of the frame's slice and one `resize` store each length
-    // once (a `push` per argument tested the capacity and stored the
-    // length every time).
     let mut args = vm.call_bufs.take_args();
-    args.values
-        .extend(vm.frames.pooled_at(live).args.iter().map(|arg| match arg {
-            Some(v) => crate::func::copy_arg(v),
-            None => Value::Null,
-        }));
-    let given = args.values.len();
-    crate::special::push_passed(&mut args.passed, given);
+    crate::func::push_sent_args(&mut args, &vm.frames.pooled_at(live).args);
     let sig = b.signature();
     let nparams = sig.params.len();
     let upto = if b.flags & flags::VARIADIC != 0 {
@@ -5878,6 +5866,14 @@ pub(super) fn call_native(
             drop(old);
         }
         frame.observer_hidden = false;
+        // A method's `$this` and called scope, readied on the frame by
+        // `prepare_method` (a function's frame has none).
+        if let Some(this) = frame.this_ref() {
+            args.this = Some(this.clone());
+        }
+        if let Some(called) = frame.called_ref() {
+            args.called = Some(Rc::clone(called));
+        }
     }
     // `SAVE_OPLINE()`: the handler may report the caller's line.
     vm.frames.pooled_at_mut(live - 1).set_ip(caller_ip);
@@ -5887,17 +5883,6 @@ pub(super) fn call_native(
         vm.magic_call_name = None;
     }
     let handler = b.handler;
-    // A method's `$this` and called scope, readied on the frame by
-    // `prepare_method` (a function's frame has none).
-    {
-        let frame = vm.frames.pooled_at(live);
-        if let Some(this) = frame.this_ref() {
-            args.this = Some(this.clone());
-        }
-        if let Some(called) = frame.called_ref() {
-            args.called = Some(Rc::clone(called));
-        }
-    }
     args.func = Some(b);
     let mut r = handler(vm, &mut args);
     // `zend_try_assign_typed_ref`: what the handler wrote to a typed
@@ -5948,7 +5933,7 @@ pub(super) fn call_native(
     if vm.frames.len() > live + 1 {
         vm.frames.truncate(live + 1);
     }
-    if vm.frames.len() == live + 1 {
+    let released = vm.frames.len() == live + 1 && {
         // A method's `$this` and scopes go first, as `pop_frames_to`
         // releases them with the frame.
         let frame = vm.frames.pooled_at_mut(live);
@@ -5957,8 +5942,9 @@ pub(super) fn call_native(
             *frame.scope_mut() = None;
             *frame.called_mut() = None;
         }
-    }
-    if vm.frames.len() == live + 1 && vm.frames.pooled_at_mut(live).release_native(&vm.empty_vars) {
+        frame.release_native(&vm.empty_vars)
+    };
+    if released {
         vm.frames.pop_cleared_top();
     } else {
         // Anything else as the generic call releases it.

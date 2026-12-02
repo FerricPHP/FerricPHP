@@ -3748,10 +3748,7 @@ impl Vm {
             };
             // The handler's copies (php-src's handler reads them in the
             // frame).
-            args.values.extend(frame.args.iter().map(|arg| match arg {
-                Some(v) => crate::func::copy_arg(v),
-                None => Value::Null,
-            }));
+            crate::func::push_sent_args(&mut args, &frame.args);
             if !frame.named().is_empty() {
                 frame.cold_mut().named.clear();
             }
@@ -3769,8 +3766,6 @@ impl Vm {
         if let Some(buf) = spare.filter(|v| v.capacity() > 0) {
             self.put_arg_vec(buf);
         }
-        let given = args.values.len();
-        crate::special::push_passed(&mut args.passed, given);
         // The declared defaults of the omitted trailing parameters, not
         // marked as passed.
         let upto = if variadic {

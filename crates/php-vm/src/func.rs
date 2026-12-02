@@ -1250,7 +1250,8 @@ impl Builtin {
     /// ([`Builtin::plain_call_upto`]'s position is below `n`), from the
     /// two cells directly once the answer is worked out: the call into
     /// `plain_call_upto` cost a tape builtin call ~33 instructions.
-    #[inline]
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // two loads and a compare, per builtin call
     pub(crate) fn sends_ref_within(&self, n: usize) -> bool {
         match self.plain.get() {
             PLAIN_NAMED_REF => usize::from(self.first_ref.get()) < n,
@@ -1545,6 +1546,25 @@ pub(crate) fn copy_arg(v: &Value) -> Value {
         Value::Object(o) => Value::Object(o.clone()),
         Value::Reference(r) => Value::Reference(r.clone()),
         _ => crate::call::clone_value(v),
+    }
+}
+
+/// The handler's copies of the arguments a builtin call sent (a null for
+/// a position not sent), all marked as passed, in the call's pooled
+/// [`Args`] (empty, with room for eight: `CallBufs::take_args`). A push
+/// each, in line: `Vec::extend` of the mapped slice was an out-of-line
+/// call (~60 instructions for one argument) and a second loop pushed the
+/// flags.
+#[inline(always)]
+#[allow(clippy::inline_always)] // once per builtin call
+pub(crate) fn push_sent_args(args: &mut Args, sent: &[Option<Value>]) {
+    debug_assert!(args.values.is_empty() && args.passed.is_empty());
+    for arg in sent {
+        args.values.push(match arg {
+            Some(v) => copy_arg(v),
+            None => Value::Null,
+        });
+        args.passed.push(true);
     }
 }
 

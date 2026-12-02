@@ -513,7 +513,8 @@ impl CallBufs {
 
     /// Gives back a record [`CallBufs::take_args`] lent, emptied by the
     /// caller (`Args::release_in_place`).
-    #[inline]
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a length test and a push, per builtin call
     pub(crate) fn put_args(&mut self, a: Box<crate::func::Args>) {
         debug_assert!(a.values.is_empty(), "the values were released");
         if self.args_pool.len() < ARGS_POOL {
@@ -2019,6 +2020,17 @@ fn clear_opt<T>(slot: &mut Option<T>) {
     }
 }
 
+/// [`clear_opt`] of a name field (a builtin frame's): `ZStr`'s release is
+/// in line, where storing `None` over the `Option` called the out-of-line
+/// drop glue (~15 instructions a builtin call).
+#[inline(always)]
+#[allow(clippy::inline_always)] // once per builtin call
+fn release_name_field(slot: &mut Option<ZStr>) {
+    if let Some(name) = slot.take() {
+        drop(name);
+    }
+}
+
 /// Empties an object-handle field (`$this`, the closure) of a frame
 /// being recycled: a handle that is not the object's last is released
 /// inline (`GC_DELREF`), without the call into `Option<Obj>`'s
@@ -3481,7 +3493,7 @@ impl Frame {
             None => {}
             other => drop(other),
         }
-        clear_opt(&mut self.builtin_name);
+        release_name_field(&mut self.builtin_name);
         self.ip = 0;
         self.ret = RetTarget::Discard;
         self.is_ctor = false;
