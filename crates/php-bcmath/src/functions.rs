@@ -153,6 +153,13 @@ impl BcMath {
         fast::powmod(num, exponent, modulus, self.fast_scale(scale)?)
     }
 
+    /// Allocation-free `bcsqrt` for small operands; `None` means "use
+    /// [`BcMath::bcsqrt`]", which also produces every error.
+    #[inline]
+    pub fn fast_sqrt(&self, num: &[u8], scale: Option<i64>) -> Option<SmallOut> {
+        fast::sqrt(num, self.fast_scale(scale)?)
+    }
+
     /// Allocation-free `bccomp` for small operands; `None` means "use
     /// [`BcMath::bccomp`]".
     #[inline]

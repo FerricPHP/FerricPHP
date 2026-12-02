@@ -4,7 +4,7 @@
 
 use super::{str_value, Entry};
 use crate::vm::Vm;
-use php_bcmath::{BcError, BcMath};
+use php_bcmath::{BcError, BcMath, FastOp, SmallOut};
 use php_date::{api, state as date_state, tz::TzInfo};
 use php_runtime::float::{precision_digits, zend_gcvt};
 use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
@@ -185,17 +185,36 @@ fn bc_string(r: Result<String, BcError>) -> Option<Value> {
     r.ok().map(|s| str_value(s.into_bytes()))
 }
 
+/// A fast-path result, written in place at its exact length.
+#[inline]
+fn bc_small(o: &SmallOut) -> Value {
+    Value::Str(ZStr::build(o.len(), |b| o.write_to(b)))
+}
+
 type BcBinary = fn(&BcMath, &[u8], &[u8], Option<i64>) -> Result<String, BcError>;
 
-/// Shared body of `bcadd()` and the like: two operands and a scale.
-fn bc_binary(vm: &Vm, args: &[&Value], f: BcBinary, max_len: usize) -> Option<Value> {
+/// Shared body of `bcadd()` and the like: two operands and a scale. Small
+/// operands take the allocation-free path; the general one answers only
+/// operands within `max_len` and `max_len_b` bytes.
+#[inline]
+fn bc_binary(
+    vm: &Vm,
+    args: &[&Value],
+    op: FastOp,
+    f: BcBinary,
+    max_len: usize,
+    max_len_b: usize,
+) -> Option<Value> {
     if !(2..=3).contains(&args.len()) {
         return None;
     }
     let scale = bc_scale(vm, args.get(2))?;
     let a = bc_operand(args[0])?;
     let b = bc_operand(args[1])?;
-    if a.len() > max_len || b.len() > max_len {
+    if let Some(o) = BcMath::new().fast_binary(op, a, b, Some(scale)) {
+        return Some(bc_small(&o));
+    }
+    if a.len() > max_len || b.len() > max_len_b {
         return None;
     }
     bc_string(f(&bc_state(scale), a, b, Some(scale)))
@@ -204,39 +223,40 @@ fn bc_binary(vm: &Vm, args: &[&Value], f: BcBinary, max_len: usize) -> Option<Va
 /// `bcadd(string $num1, string $num2, ?int $scale = null)`
 /// (ref: `ext/bcmath/bcmath.c` `PHP_FUNCTION(bcadd)`).
 fn bcadd(vm: &Vm, args: &[&Value]) -> Option<Value> {
-    bc_binary(vm, args, BcMath::bcadd, BC_MAX_LEN)
+    bc_binary(vm, args, FastOp::Add, BcMath::bcadd, BC_MAX_LEN, BC_MAX_LEN)
 }
 
 /// `bcsub(string $num1, string $num2, ?int $scale = null)`.
 fn bcsub(vm: &Vm, args: &[&Value]) -> Option<Value> {
-    bc_binary(vm, args, BcMath::bcsub, BC_MAX_LEN)
+    bc_binary(vm, args, FastOp::Sub, BcMath::bcsub, BC_MAX_LEN, BC_MAX_LEN)
 }
 
 /// `bcmul(string $num1, string $num2, ?int $scale = null)`.
 fn bcmul(vm: &Vm, args: &[&Value]) -> Option<Value> {
-    bc_binary(vm, args, BcMath::bcmul, BC_MAX_LEN)
+    bc_binary(vm, args, FastOp::Mul, BcMath::bcmul, BC_MAX_LEN, BC_MAX_LEN)
 }
 
 /// `bcdiv(string $num1, string $num2, ?int $scale = null)`.
 fn bcdiv(vm: &Vm, args: &[&Value]) -> Option<Value> {
-    bc_binary(vm, args, BcMath::bcdiv, BC_MAX_LEN)
+    bc_binary(vm, args, FastOp::Div, BcMath::bcdiv, BC_MAX_LEN, BC_MAX_LEN)
 }
 
 /// `bcmod(string $num1, string $num2, ?int $scale = null)`.
 fn bcmod(vm: &Vm, args: &[&Value]) -> Option<Value> {
-    bc_binary(vm, args, BcMath::bcmod, BC_MAX_LEN)
+    bc_binary(vm, args, FastOp::Mod, BcMath::bcmod, BC_MAX_LEN, BC_MAX_LEN)
 }
 
 /// `bcpow(string $num, string $exponent, ?int $scale = null)` of a small
 /// result.
 fn bcpow(vm: &Vm, args: &[&Value]) -> Option<Value> {
-    if args
-        .get(1)
-        .is_none_or(|e| bc_operand(e).is_none_or(|e| e.len() > BC_POW_EXPO_LEN))
-    {
-        return None;
-    }
-    bc_binary(vm, args, BcMath::bcpow, BC_POW_BASE_LEN)
+    bc_binary(
+        vm,
+        args,
+        FastOp::Pow,
+        BcMath::bcpow,
+        BC_POW_BASE_LEN,
+        BC_POW_EXPO_LEN,
+    )
 }
 
 /// `bcsqrt(string $num, ?int $scale = null)`.
@@ -246,6 +266,9 @@ fn bcsqrt(vm: &Vm, args: &[&Value]) -> Option<Value> {
     }
     let scale = bc_scale(vm, args.get(1))?;
     let n = bc_operand(args[0])?;
+    if let Some(o) = BcMath::new().fast_sqrt(n, Some(scale)) {
+        return Some(bc_small(&o));
+    }
     bc_string(bc_state(scale).bcsqrt(n, Some(scale)))
 }
 
@@ -257,8 +280,21 @@ fn bccomp(vm: &Vm, args: &[&Value]) -> Option<Value> {
     let scale = bc_scale(vm, args.get(2))?;
     let a = bc_operand(args[0])?;
     let b = bc_operand(args[1])?;
+    if let Some(r) = BcMath::new().fast_bccomp(a, b, Some(scale)) {
+        return Some(Value::Int(r));
+    }
     let r = bc_state(scale).bccomp(a, b, Some(scale)).ok()?;
     Some(Value::Int(r))
+}
+
+/// `bcscale()` without a new scale: the current `bcmath.scale`.
+fn bcscale(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    match args {
+        [] | [Value::Null] => Some(Value::Int(
+            bc_state(vm.ini_long("bcmath.scale")).default_scale(),
+        )),
+        _ => None,
+    }
 }
 
 /// `bcpowmod(string $num, string $exponent, string $modulus, ?int $scale = null)`
@@ -271,6 +307,9 @@ fn bcpowmod(vm: &Vm, args: &[&Value]) -> Option<Value> {
     let n = bc_operand(args[0])?;
     let e = bc_operand(args[1])?;
     let m = bc_operand(args[2])?;
+    if let Some(o) = BcMath::new().fast_powmod(n, e, m, Some(scale)) {
+        return Some(bc_small(&o));
+    }
     if n.len() > 64 || e.len() > 64 || m.len() > 64 {
         return None;
     }
@@ -615,6 +654,7 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"bcsqrt", bcsqrt),
     (b"bccomp", bccomp),
     (b"bcpowmod", bcpowmod),
+    (b"bcscale", bcscale),
     (b"serialize", serialize),
     (b"parse_url", parse_url),
     (b"is_a", is_a),

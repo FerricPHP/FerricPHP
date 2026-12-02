@@ -539,6 +539,77 @@ pub fn powmod(base: &[u8], expo: &[u8], modulus: &[u8], scale: usize) -> Option<
     SmallOut::new(temp < 0, temp.unsigned_abs(), 0, scale)
 }
 
+/// `bcsqrt` on a small non-negative operand: libbcmath's Newton iteration
+/// (`bc_sqrt`) in `u128` integer arithmetic, with the same truncations and
+/// the same scale bookkeeping (those decide when `bc_is_near_zero` stops
+/// the loop). Every step is checked, so an overflow, a zero quotient, a
+/// negative or malformed operand all give `None` and the general path.
+pub fn sqrt(num: &[u8], scale: usize) -> Option<SmallOut> {
+    if scale > MAX_SCALE || num.first() == Some(&b'-') {
+        return None;
+    }
+    let x = parse64(num)?;
+    if x.mag == 0 {
+        return SmallOut::new(false, 0, 0, scale);
+    }
+    let a = u128::from(x.mag);
+    let sa = x.scale;
+    let unit = *POW10.get(sa)?;
+    let rscale = scale.max(sa);
+    // The guess `gm / 10^gs` and the working scale `cs`.
+    let (mut gm, mut gs, mut cs) = match a.cmp(&unit) {
+        std::cmp::Ordering::Equal => return SmallOut::new(false, 1, 0, scale),
+        std::cmp::Ordering::Less => (1u128, 0usize, sa),
+        std::cmp::Ordering::Greater => {
+            let len = (a / unit).ilog10() as usize + 1;
+            (POW10[len / 2], 0, 3)
+        }
+    };
+    for _ in 0..64 {
+        // num / guess, truncated to `cs` digits.
+        let (qm, qs) = if gm == *POW10.get(gs)? {
+            // A divisor of 1 copies the numerator, keeping its own scale.
+            let qs = sa.min(cs);
+            (a / *POW10.get(sa - qs)?, qs)
+        } else if cs + gs >= sa {
+            (a.checked_mul(*POW10.get(cs + gs - sa)?)? / gm, cs)
+        } else {
+            (a / gm.checked_mul(*POW10.get(sa - cs - gs)?)?, cs)
+        };
+        if qm == 0 {
+            return None;
+        }
+        // (quotient + guess) * 0.5, truncated to `cs` digits.
+        let ss = qs.max(gs);
+        let sum = qm
+            .checked_mul(*POW10.get(ss - qs)?)?
+            .checked_add(gm.checked_mul(*POW10.get(ss - gs)?)?)?;
+        let full = ss + 1;
+        let ps = full.min(cs.max(ss).max(1));
+        let half = sum.checked_mul(5)? / *POW10.get(full - ps)?;
+        if half == 0 || ps > cs + 1 || gs > cs + 1 {
+            return None;
+        }
+        // `bc_is_near_zero(new - old, cs)`: the difference, cut to `cs`
+        // digits, is at most one unit in the last place.
+        let ds = ps.max(gs);
+        let diff = half
+            .checked_mul(*POW10.get(ds - ps)?)?
+            .abs_diff(gm.checked_mul(*POW10.get(ds - gs)?)?);
+        let near = diff / *POW10.get(ds - ds.min(cs))? <= 1;
+        gm = half;
+        gs = ps;
+        if near {
+            if cs < rscale + 1 {
+                cs = (cs * 3).min(rscale + 1);
+            } else {
+                return SmallOut::new(false, gm, gs, scale);
+            }
+        }
+    }
+    None
+}
+
 /// `bccomp` on small operands: both truncated to `scale` digits, then
 /// compared.
 #[inline]
@@ -728,6 +799,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sqrt_agrees_with_general_path() {
+        let nums = [
+            "0",
+            "1",
+            "1.0",
+            "2",
+            "3",
+            "4",
+            "9",
+            "10",
+            "16",
+            "99",
+            "100",
+            "144",
+            "1000000",
+            "12345.6789",
+            "0.5",
+            "0.0001",
+            "0.25",
+            "0.000000123",
+            "2.000001",
+            "1.5",
+            "123456789012345678",
+            "18446744073709551615",
+            "0.00000000000000000012",
+            "-1",
+            "-0",
+        ];
+        let bc = BcMath::new();
+        for scale in [0usize, 1, 2, 3, 4, 5, 8, 10, 15, 19, 20, 30, 48] {
+            let sc = Some(i64::try_from(scale).expect("small"));
+            for n in nums {
+                if let Some(got) = sqrt(n.as_bytes(), scale) {
+                    let want = bc.bcsqrt(n.as_bytes(), sc);
+                    assert_eq!(Some(text(got)), want.ok(), "sqrt {n} scale {scale}");
+                }
+            }
+        }
+        assert_eq!(text(sqrt(b"16", 0).unwrap()), "4");
+        assert_eq!(text(sqrt(b"2", 5).unwrap()), "1.41421");
+        assert!(sqrt(b"-1", 0).is_none());
     }
 
     #[test]

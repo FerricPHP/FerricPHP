@@ -200,8 +200,13 @@ fn bcpowmod(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn bcsqrt(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let bc = state(vm);
-    let r = bc.bcsqrt(a.str(0).as_bytes(), scale_arg(a, 1));
+    let scale = scale_arg(a, 1);
+    let bc = state_for(vm, scale);
+    let n = a.zstr(0);
+    if let Some(o) = bc.fast_sqrt(n.as_bytes(), scale) {
+        return Ok(small_value(&o));
+    }
+    let r = bc.bcsqrt(n.as_bytes(), scale);
     lift(vm, r).map(|s| str_value(&s))
 }
 
