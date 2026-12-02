@@ -273,15 +273,32 @@ impl Compiler<'_> {
                 f = outer;
             }
         }
-        let s = match f.kind {
-            FnKind::Closure => format!("{{closure:{}:{}}}", f.func_name, line),
-            FnKind::Function => format!("{{closure:{}():{}}}", f.func_name, line),
+        // Built from the names' bytes, as php-src's `%s` copies them: a
+        // `format!` went through `Display` (a lossy UTF-8 conversion per
+        // name) at ~1,900 instructions a closure.
+        let (scope, name, call): (&[u8], &[u8], bool) = match f.kind {
+            FnKind::Closure => (b"", f.func_name.as_bytes(), false),
+            FnKind::Function => (b"", f.func_name.as_bytes(), true),
             FnKind::Method => match self.current_class() {
-                Some(c) => format!("{{closure:{}::{}():{}}}", c.name, f.method_name, line),
-                None => format!("{{closure:{}():{}}}", f.method_name, line),
+                Some(c) => (c.name.as_bytes(), f.method_name.as_bytes(), true),
+                None => (b"", f.method_name.as_bytes(), true),
             },
-            FnKind::Main | FnKind::ConstExpr => format!("{{closure:{}:{}}}", self.filename, line),
+            FnKind::Main | FnKind::ConstExpr => (b"", self.filename.as_bytes(), false),
         };
+        let line = line.to_string();
+        let mut s = Vec::with_capacity(16 + scope.len() + name.len() + line.len());
+        s.extend_from_slice(b"{closure:");
+        if !scope.is_empty() {
+            s.extend_from_slice(scope);
+            s.extend_from_slice(b"::");
+        }
+        s.extend_from_slice(name);
+        if call {
+            s.extend_from_slice(b"()");
+        }
+        s.push(b':');
+        s.extend_from_slice(line.as_bytes());
+        s.push(b'}');
         ZStr::from(s)
     }
 
