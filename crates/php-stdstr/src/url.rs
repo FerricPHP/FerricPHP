@@ -188,6 +188,20 @@ impl ParsedUrl {
         .collect()
     }
 
+    /// [`ParsedUrl::component`] taking the value out instead of copying it.
+    pub fn into_component(self, c: UrlComponent) -> Option<UrlPart> {
+        match c {
+            UrlComponent::Scheme => self.scheme.map(UrlPart::Str),
+            UrlComponent::Host => self.host.map(UrlPart::Str),
+            UrlComponent::Port => self.port.map(UrlPart::Port),
+            UrlComponent::User => self.user.map(UrlPart::Str),
+            UrlComponent::Pass => self.pass.map(UrlPart::Str),
+            UrlComponent::Path => self.path.map(UrlPart::Str),
+            UrlComponent::Query => self.query.map(UrlPart::Str),
+            UrlComponent::Fragment => self.fragment.map(UrlPart::Str),
+        }
+    }
+
     /// The value `parse_url($url, $component)` returns for one component;
     /// `None` maps to PHP `null`.
     pub fn component(&self, c: UrlComponent) -> Option<UrlPart> {
@@ -288,7 +302,7 @@ pub fn parse_url(url: &[u8], component: i64) -> StdResult<ParseUrlResult> {
                 &format!("must be a valid URL component identifier, {component} given"),
             ));
         };
-        return Ok(ParseUrlResult::Component(parsed.component(c)));
+        return Ok(ParseUrlResult::Component(parsed.into_component(c)));
     }
     Ok(ParseUrlResult::All(parsed))
 }

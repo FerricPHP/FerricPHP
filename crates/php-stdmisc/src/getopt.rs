@@ -14,10 +14,10 @@ use php_runtime::{ArrayKey, RtResult, RuntimeContext, Value, ZArray, ZStr};
 /// `opt_struct` (field names kept from the C code).
 #[derive(Clone, Debug)]
 #[allow(clippy::struct_field_names)]
-struct Opt {
+struct Opt<'a> {
     opt_char: u8,
     need_param: u8,
-    opt_name: Option<Vec<u8>>,
+    opt_name: Option<&'a [u8]>,
 }
 
 /// `PHP_GETOPT_INVALID_ARG`.
@@ -25,61 +25,67 @@ const INVALID_ARG: i32 = -2;
 const EOF: i32 = -1;
 
 /// `parse_opts()`.
-fn parse_opts(opts: &[u8]) -> Vec<Opt> {
-    let opts = opts.split(|&c| c == 0).next().unwrap_or_default();
-    let count = opts.iter().filter(|c| c.is_ascii_alphanumeric()).count();
-    let mut out = vec![
-        Opt {
-            opt_char: 0,
-            need_param: 0,
-            opt_name: None,
-        };
-        count
-    ];
+fn parse_opts<'a>(opts: &[u8], extra: usize) -> Vec<Opt<'a>> {
+    let opts = c_prefix(opts);
+    let mut out = Vec::with_capacity(opts.len().min(64) + extra);
     let mut i = 0;
-    let mut slot = 0;
     let at = |i: usize| opts.get(i).copied().unwrap_or(0);
     while at(i).is_ascii_alphanumeric() {
-        let p = &mut out[slot];
-        p.opt_char = at(i);
+        let opt_char = at(i);
         i += 1;
-        p.need_param = u8::from(at(i) == b':');
-        if p.need_param == 1 {
+        let mut need_param = u8::from(at(i) == b':');
+        if need_param == 1 {
             i += 1;
             if at(i) == b':' {
-                p.need_param += 1;
+                need_param += 1;
                 i += 1;
             }
         }
-        slot += 1;
+        out.push(Opt {
+            opt_char,
+            need_param,
+            opt_name: None,
+        });
     }
     out
 }
 
+/// What C sees of a string: everything before the first NUL.
+fn c_prefix(s: &[u8]) -> &[u8] {
+    s.iter().position(|&c| c == 0).map_or(s, |n| &s[..n])
+}
+
 /// The scanner state of `php_getopt()`.
 struct Getopt<'a> {
-    argv: &'a [Vec<u8>],
-    opts: &'a [Opt],
+    /// The arguments with the length of the part C sees of each.
+    argv: &'a [(ZStr, usize)],
+    opts: &'a [Opt<'a>],
     optind: usize,
     optchr: usize,
     dash: bool,
     optidx: isize,
 }
 
-impl Getopt<'_> {
+impl<'a> Getopt<'a> {
+    /// Argument `i` up to its first NUL.
+    fn arg(&self, i: usize) -> &'a [u8] {
+        let argv: &'a [(ZStr, usize)] = self.argv;
+        &argv[i].0.as_bytes()[..argv[i].1]
+    }
+
     fn ch(&self, i: usize, j: usize) -> u8 {
-        self.argv[i].get(j).copied().unwrap_or(0)
+        self.arg(i).get(j).copied().unwrap_or(0)
     }
 
     /// The option at `idx`, or the terminator (`opt_char == '-'`).
-    fn opt(&self, idx: isize) -> Option<&Opt> {
+    fn opt(&self, idx: isize) -> Option<&Opt<'a>> {
         usize::try_from(idx).ok().and_then(|i| self.opts.get(i))
     }
 
     /// One `php_getopt()` call: the option char (0 = long option), EOF or
     /// `INVALID_ARG`, and the option argument.
     #[allow(clippy::too_many_lines)]
-    fn next(&mut self) -> (i32, Option<Vec<u8>>) {
+    fn next(&mut self) -> (i32, Option<&'a [u8]>) {
         let argc = self.argv.len();
         self.optidx = -1;
         if self.optind >= argc {
@@ -96,7 +102,7 @@ impl Getopt<'_> {
         }
         let mut arg_start: usize;
         if self.ch(oi, 0) == b'-' && self.ch(oi, 1) == b'-' {
-            let arg = &self.argv[oi];
+            let arg = self.arg(oi);
             let mut arg_end = arg.len() - 1;
             if self.ch(oi, 2) == 0 {
                 self.optind += 1;
@@ -122,8 +128,8 @@ impl Getopt<'_> {
                     }
                     Some(o) => {
                         let a = &arg[2..];
-                        if o.opt_name.as_ref().is_some_and(|name| {
-                            arg_end == name.len() && a.get(..arg_end) == Some(name.as_slice())
+                        if o.opt_name.is_some_and(|name| {
+                            arg_end == name.len() && a.get(..arg_end) == Some(name)
                         }) {
                             break;
                         }
@@ -134,8 +140,8 @@ impl Getopt<'_> {
             self.dash = false;
             arg_start += self
                 .opt(self.optidx)
-                .and_then(|o| o.opt_name.as_ref())
-                .map_or(0, Vec::len);
+                .and_then(|o| o.opt_name)
+                .map_or(0, <[u8]>::len);
         } else {
             if !self.dash {
                 self.dash = true;
@@ -180,14 +186,14 @@ impl Getopt<'_> {
                         return (INVALID_ARG, None);
                     }
                 } else if need_param == 1 {
-                    optarg = Some(self.argv[self.optind].clone());
+                    optarg = Some(self.arg(self.optind));
                     self.optind += 1;
                 }
             } else if self.ch(oi, arg_start) == b'=' {
-                optarg = Some(self.argv[oi][arg_start + 1..].to_vec());
+                optarg = Some(&self.arg(oi)[arg_start + 1..]);
                 self.optind += 1;
             } else {
-                optarg = Some(self.argv[oi][arg_start..].to_vec());
+                optarg = Some(&self.arg(oi)[arg_start..]);
                 self.optind += 1;
             }
             return (i32::from(opt_char), optarg);
@@ -249,38 +255,40 @@ pub fn getopt(
     let Some(Value::Array(arg_list)) = argv.map(Value::deref) else {
         return Ok((Value::Bool(false), 1));
     };
-    let mut argv_c: Vec<Vec<u8>> = Vec::with_capacity(arg_list.len());
+    let mut argv_c: Vec<(ZStr, usize)> = Vec::with_capacity(arg_list.len());
     for v in arg_list.values() {
         let s = v.to_zstr(ctx)?;
-        let s = s.as_bytes();
-        argv_c.push(s.split(|&c| c == 0).next().unwrap_or_default().to_vec());
+        let n = c_prefix(s.as_bytes()).len();
+        argv_c.push((s, n));
     }
-    let mut opts = parse_opts(short_options);
-    if let Some(longs) = long_options {
-        for v in longs.values() {
-            let s = v.to_zstr(ctx)?;
-            let mut name = s
-                .as_bytes()
-                .split(|&c| c == 0)
-                .next()
-                .unwrap_or_default()
-                .to_vec();
-            let mut need_param = 0;
-            let len = name.len();
-            if len > 0 && name[len - 1] == b':' {
-                need_param += 1;
-                name.truncate(len - 1);
-                if len > 1 && name[len - 2] == b':' {
-                    need_param += 1;
-                    name.truncate(len - 2);
-                }
+    let long_names: Vec<ZStr> = match long_options {
+        Some(longs) => {
+            let mut names = Vec::with_capacity(longs.len());
+            for v in longs.values() {
+                names.push(v.to_zstr(ctx)?);
             }
-            opts.push(Opt {
-                opt_char: 0,
-                need_param,
-                opt_name: Some(name),
-            });
+            names
         }
+        None => Vec::new(),
+    };
+    let mut opts = parse_opts(short_options, long_names.len());
+    for s in &long_names {
+        let mut name = c_prefix(s.as_bytes());
+        let mut need_param = 0;
+        let len = name.len();
+        if len > 0 && name[len - 1] == b':' {
+            need_param += 1;
+            name = &name[..len - 1];
+            if len > 1 && name[len - 2] == b':' {
+                need_param += 1;
+                name = &name[..len - 2];
+            }
+        }
+        opts.push(Opt {
+            opt_char: 0,
+            need_param,
+            opt_name: Some(name),
+        });
     }
     let mut g = Getopt {
         argv: &argv_c,
@@ -299,22 +307,22 @@ pub fn getopt(
         if o == INVALID_ARG {
             continue;
         }
-        let name: Vec<u8> = if o == 0 {
-            g.opt(g.optidx)
-                .and_then(|x| x.opt_name.clone())
-                .unwrap_or_default()
+        let single;
+        let name: &[u8] = if o == 0 {
+            g.opt(g.optidx).and_then(|x| x.opt_name).unwrap_or_default()
         } else if o == 1 {
-            b"-".to_vec()
+            b"-"
         } else {
-            vec![u8::try_from(o).unwrap_or(b'?')]
+            single = [u8::try_from(o).unwrap_or(b'?')];
+            &single
         };
         // The name is a C string.
-        let name = name.split(|&c| c == 0).next().unwrap_or_default().to_vec();
+        let name = c_prefix(name);
         let val = match optarg {
             Some(a) => Value::Str(ZStr::new(a)),
             None => Value::Bool(false),
         };
-        add(&mut result, &name, val);
+        add(&mut result, name, val);
     }
     Ok((
         Value::Array(result),

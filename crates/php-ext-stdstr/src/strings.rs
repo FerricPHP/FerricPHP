@@ -527,11 +527,12 @@ fn substr_replace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             Some(v) => Some(vm.value_to_int(v)?),
             None => None,
         };
-        return Ok(bytes(search::substr_replace(
-            s.as_bytes(),
+        let sb = s.as_bytes();
+        let (start, cut) = search::substr_replace_range(sb.len(), f, l);
+        return Ok(Value::Str(ZStr::concat3(
+            &sb[..start],
             r.as_bytes(),
-            f,
-            l,
+            &sb[start + cut..],
         )));
     };
     let repl_str = if repl_cur.is_none() {

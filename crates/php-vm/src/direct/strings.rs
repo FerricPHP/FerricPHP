@@ -377,11 +377,12 @@ fn substr_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         [Value::Str(s), Value::Str(r), Value::Int(f), Value::Int(l)] => (s, r, *f, Some(*l)),
         _ => return None,
     };
-    Some(str_value(search::substr_replace(
-        s.as_bytes(),
+    let bytes = s.as_bytes();
+    let (f, l) = search::substr_replace_range(bytes.len(), from, len);
+    Some(Value::Str(ZStr::concat3(
+        &bytes[..f],
         r.as_bytes(),
-        from,
-        len,
+        &bytes[f + l..],
     )))
 }
 

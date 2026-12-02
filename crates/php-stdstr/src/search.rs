@@ -249,7 +249,20 @@ pub fn substr(s: &[u8], offset: i64, length: Option<i64>) -> &[u8] {
 /// lengths with a string subject are the `TypeError`s
 /// [`substr_replace_array_error`] builds.
 pub fn substr_replace(s: &[u8], replacement: &[u8], offset: i64, length: Option<i64>) -> Vec<u8> {
-    let len = len_i64(s.len());
+    let (f, l) = substr_replace_range(s.len(), offset, length);
+    let mut out = Vec::with_capacity(s.len() - l + replacement.len());
+    out.extend_from_slice(&s[..f]);
+    out.extend_from_slice(replacement);
+    out.extend_from_slice(&s[f + l..]);
+    out
+}
+
+/// The clamped `(start, length)` of the bytes of a subject of `len` bytes
+/// that `substr_replace()` replaces (`f` and `l` of `php_substr_replace`):
+/// the result is `s[..start] + replacement + s[start + length..]`.
+#[must_use]
+pub fn substr_replace_range(len: usize, offset: i64, length: Option<i64>) -> (usize, usize) {
+    let len = len_i64(len);
     let mut f = offset;
     if f < 0 {
         f = (len + f).max(0);
@@ -266,12 +279,7 @@ pub fn substr_replace(s: &[u8], replacement: &[u8], offset: i64, length: Option<
     if f + l > len {
         l = len - f;
     }
-    let (f, l) = (to_usize(f), to_usize(l));
-    let mut out = Vec::with_capacity(s.len() - l + replacement.len());
-    out.extend_from_slice(&s[..f]);
-    out.extend_from_slice(replacement);
-    out.extend_from_slice(&s[f + l..]);
-    out
+    (to_usize(f), to_usize(l))
 }
 
 /// The `TypeError` for `substr_replace()` with a string subject and an

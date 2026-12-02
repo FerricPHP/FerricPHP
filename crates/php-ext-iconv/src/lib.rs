@@ -270,62 +270,119 @@ fn iconv_set_encoding(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Bool(ok))
 }
 
-/// `Iconv::get_encoding` over the INI values read in place: the
+/// The encoding of one kind read from the INI values in place: the
 /// `iconv.*_encoding` entry, else the core `*_encoding`, else
-/// `default_charset`, else `UTF-8`.
-fn current_encodings(vm: &Vm, kind: &[u8]) -> Option<EncodingInfo> {
-    let pick = |ini_name: &str, core_name: &str| -> Vec<u8> {
-        [ini_name, core_name, "default_charset"]
-            .into_iter()
-            .filter_map(|n| vm.ini.get(n))
-            .find(|v| !v.is_empty())
-            .unwrap_or(&b"UTF-8"[..])
-            .to_vec()
-    };
-    let input = || pick("iconv.input_encoding", "input_encoding");
-    let output = || pick("iconv.output_encoding", "output_encoding");
-    let internal = || pick("iconv.internal_encoding", "internal_encoding");
-    if kind.eq_ignore_ascii_case(b"all") {
-        Some(EncodingInfo::All {
-            input_encoding: input(),
-            output_encoding: output(),
-            internal_encoding: internal(),
-        })
-    } else if kind.eq_ignore_ascii_case(b"input_encoding") {
-        Some(EncodingInfo::Single(input()))
-    } else if kind.eq_ignore_ascii_case(b"output_encoding") {
-        Some(EncodingInfo::Single(output()))
-    } else if kind.eq_ignore_ascii_case(b"internal_encoding") {
-        Some(EncodingInfo::Single(internal()))
-    } else {
-        None
+/// `default_charset`, else `UTF-8` (`Iconv::get_encoding`).
+fn pick_encoding<'v>(vm: &'v Vm, ini_name: &str, core_name: &str) -> &'v [u8] {
+    [ini_name, core_name, "default_charset"]
+        .into_iter()
+        .filter_map(|n| vm.ini.get(n))
+        .find(|v| !v.is_empty())
+        .unwrap_or(&b"UTF-8"[..])
+}
+
+/// The INI names behind each kind: `input_encoding`, `output_encoding`,
+/// `internal_encoding`.
+const ENCODING_INI: [(&str, &str); 3] = [
+    ("iconv.input_encoding", "input_encoding"),
+    ("iconv.output_encoding", "output_encoding"),
+    ("iconv.internal_encoding", "internal_encoding"),
+];
+
+/// The longest encoding name kept in [`EncodingCache`].
+const CACHED_NAME_MAX: usize = 32;
+
+/// The three current encodings and the parsed `memory_limit`, worked out
+/// once per INI generation (`vm.ini.generation()` changes on every write),
+/// where each call looked up up to ten settings by name. Kept inline, so
+/// it owns no heap memory across requests.
+struct EncodingCache {
+    generation: u64,
+    /// Name bytes and length per kind; `None` when one is longer than
+    /// [`CACHED_NAME_MAX`] (such a call reads the settings itself).
+    names: Option<[([u8; CACHED_NAME_MAX], usize); 3]>,
+    limit: Option<usize>,
+}
+
+impl EncodingCache {
+    fn load(vm: &Vm, generation: u64) -> Self {
+        let mut names = [([0u8; CACHED_NAME_MAX], 0usize); 3];
+        let mut fits = true;
+        for (slot, (ini_name, core_name)) in names.iter_mut().zip(ENCODING_INI) {
+            let e = pick_encoding(vm, ini_name, core_name);
+            if e.len() > CACHED_NAME_MAX {
+                fits = false;
+                break;
+            }
+            slot.0[..e.len()].copy_from_slice(e);
+            slot.1 = e.len();
+        }
+        EncodingCache {
+            generation,
+            names: fits.then_some(names),
+            limit: ini::memory_limit(vm),
+        }
+    }
+
+    /// The `iconv_get_encoding($kind)` result.
+    fn get(&self, vm: &Vm, kind: &[u8]) -> Value {
+        let one = |i: usize| match &self.names {
+            Some(names) => bytes(&names[i].0[..names[i].1]),
+            None => bytes(pick_encoding(vm, ENCODING_INI[i].0, ENCODING_INI[i].1)),
+        };
+        if kind.eq_ignore_ascii_case(b"all") {
+            let mut arr = ZArray::with_capacity(3);
+            let t = arr.make_mut();
+            ENCODING_KEYS.with(|keys| {
+                for (i, k) in keys.iter().enumerate() {
+                    t.add_new_str(k.clone(), one(i));
+                }
+            });
+            Value::Array(arr)
+        } else if kind.eq_ignore_ascii_case(b"input_encoding") {
+            one(0)
+        } else if kind.eq_ignore_ascii_case(b"output_encoding") {
+            one(1)
+        } else if kind.eq_ignore_ascii_case(b"internal_encoding") {
+            one(2)
+        } else {
+            Value::Bool(false)
+        }
     }
 }
 
+thread_local! {
+    /// The keys of `iconv_get_encoding()`'s array, hashed once.
+    static ENCODING_KEYS: [ZStr; 3] = [
+        ZStr::from("input_encoding"),
+        ZStr::from("output_encoding"),
+        ZStr::from("internal_encoding"),
+    ];
+    static ENCODING_CACHE: std::cell::RefCell<EncodingCache> =
+        const { std::cell::RefCell::new(EncodingCache {
+            generation: u64::MAX,
+            names: None,
+            limit: None,
+        }) };
+}
+
 fn iconv_get_encoding(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let kind = a.str(0);
-    let out = Outcome {
-        value: current_encodings(vm, kind.as_bytes()),
-        diagnostic: None,
-    };
-    finish(vm, a, 0, out, |info| match info {
-        EncodingInfo::All {
-            input_encoding,
-            output_encoding,
-            internal_encoding,
-        } => {
-            let mut arr = ZArray::with_capacity(3);
-            let t = arr.make_mut();
-            t.insert(ArrayKey::from("input_encoding"), bytes(input_encoding));
-            t.insert(ArrayKey::from("output_encoding"), bytes(output_encoding));
-            t.insert(
-                ArrayKey::from("internal_encoding"),
-                bytes(internal_encoding),
-            );
-            Value::Array(arr)
+    // `RETURN_OOM()`, as `finish` checks it first.
+    if php_vm::oom_pending() {
+        return Ok(Value::Null);
+    }
+    let kind = a.zstr(0);
+    let settings: &Vm = vm;
+    let generation = settings.ini.generation();
+    let (v, limit) = ENCODING_CACHE.with(|cell| {
+        let mut c = cell.borrow_mut();
+        if c.generation != generation {
+            *c = EncodingCache::load(settings, generation);
         }
-        EncodingInfo::Single(e) => bytes(e),
-    })
+        (c.get(settings, kind.as_bytes()), c.limit)
+    });
+    ini::check_memory_limit(vm, limit, 0, &v)?;
+    Ok(v)
 }
 
 /// `ob_iconv_handler` (`php_iconv_output_handler`), called by the output

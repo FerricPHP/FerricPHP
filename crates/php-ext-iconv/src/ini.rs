@@ -76,7 +76,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
 }
 
 /// Parses `memory_limit` (`zend_ini_parse_quantity`); `None` = unlimited.
-fn memory_limit(vm: &Vm) -> Option<usize> {
+pub(crate) fn memory_limit(vm: &Vm) -> Option<usize> {
     let raw = vm.ini.get("memory_limit")?;
     let s = std::str::from_utf8(raw).ok()?.trim();
     let (digits, mult) = match s.as_bytes().last()? {
@@ -117,7 +117,18 @@ pub(crate) fn value_cost(v: &Value) -> usize {
 /// the result are compared with the limit, raising PHP's out-of-memory
 /// fatal error (`requested` is the size of the result) when they exceed it.
 pub(crate) fn check_memory(vm: &mut Vm, input_len: usize, result: &Value) -> VmResult<()> {
-    let Some(limit) = memory_limit(vm) else {
+    let limit = memory_limit(vm);
+    check_memory_limit(vm, limit, input_len, result)
+}
+
+/// [`check_memory`] with the parsed `memory_limit` already at hand.
+pub(crate) fn check_memory_limit(
+    vm: &mut Vm,
+    limit: Option<usize>,
+    input_len: usize,
+    result: &Value,
+) -> VmResult<()> {
+    let Some(limit) = limit else {
         return Ok(());
     };
     let cost = value_cost(result);

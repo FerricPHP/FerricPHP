@@ -87,12 +87,12 @@ fn encoding_handler(
     res: &[u8],
     track: &mut ZArray,
 ) -> VmResult<Option<&'static Encoding>> {
-    let max_vars = if vm.ini_string("max_input_vars").is_some() {
+    let max_vars = if vm.ini.get("max_input_vars").is_some() {
         vm.ini_long("max_input_vars")
     } else {
         1000
     };
-    let nesting = if vm.ini_string("max_input_nesting_level").is_some() {
+    let nesting = if vm.ini.get("max_input_nesting_level").is_some() {
         vm.ini_long("max_input_nesting_level")
     } else {
         64

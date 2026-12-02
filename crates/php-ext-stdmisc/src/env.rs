@@ -5,7 +5,7 @@
 //! and sleep functions, connection state, `getopt` and `get_cfg_var`.
 
 use crate::ctx::{global, RtExt};
-use php_runtime::{Value, ZArray, ZStr};
+use php_runtime::{Value, ZStr};
 use php_stdmisc::system::{self, EnvState, PageInfo};
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
 use php_vm::Vm;
@@ -240,8 +240,8 @@ fn time_sleep_until(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn getopt(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let short = a.str(0);
-    let long: Option<ZArray> = a.has(1).then(|| a.array(1));
+    let short = a.zstr(0);
+    let long = a.has(1).then(|| a.array_ref(1));
     // `zend_is_auto_global()`: a still-armed JIT `$_SERVER` is created.
     vm.is_auto_global(b"_SERVER");
     let server_argv = match global(vm, b"_SERVER") {
@@ -250,7 +250,7 @@ fn getopt(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     };
     let argv = server_argv.or_else(|| global(vm, b"argv"));
     let (result, rest_index) =
-        php_stdmisc::getopt::getopt(short.as_bytes(), long.as_ref(), argv.as_ref(), vm).vm(vm)?;
+        php_stdmisc::getopt::getopt(short.as_bytes(), long.as_deref(), argv.as_ref(), vm).vm(vm)?;
     if a.has(2) {
         a.set_ref(2, Value::Int(rest_index));
     }

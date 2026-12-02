@@ -415,6 +415,41 @@ fn url_part(p: UrlPart) -> Value {
     }
 }
 
+thread_local! {
+    /// The keys of `parse_url()`'s array, in the order the components are
+    /// added, hashed once.
+    static URL_KEYS: [ZStr; 8] = [
+        "scheme", "host", "port", "user", "pass", "path", "query", "fragment",
+    ]
+    .map(ZStr::from);
+}
+
+/// The array `parse_url()` returns: the present components in order,
+/// read in place (`ParsedUrl::entries` copied each one twice).
+fn url_array(p: &url::ParsedUrl) -> Value {
+    let mut t = HashTable::new();
+    URL_KEYS.with(|keys| {
+        let text = |o: &Option<Vec<u8>>| o.as_deref().map(|b| Value::Str(ZStr::from(b)));
+        let port = p.port.map(|n| Value::Int(i64::from(n)));
+        let parts = [
+            text(&p.scheme),
+            text(&p.host),
+            port,
+            text(&p.user),
+            text(&p.pass),
+            text(&p.path),
+            text(&p.query),
+            text(&p.fragment),
+        ];
+        for (key, part) in keys.iter().zip(parts) {
+            if let Some(v) = part {
+                t.add_new_str(key.clone(), v);
+            }
+        }
+    });
+    Value::Array(ZArray::from_table(t))
+}
+
 /// `parse_url(string $url, int $component = -1)`
 /// (ref: `ext/standard/url.c` `PHP_FUNCTION(parse_url)`); an unknown
 /// component is the framed call's `ValueError`.
@@ -429,13 +464,7 @@ fn parse_url(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     }
     Some(match url::parse_url(u.as_bytes(), component).ok()? {
         ParseUrlResult::Failed => Value::Bool(false),
-        ParseUrlResult::All(parsed) => {
-            let mut t = HashTable::new();
-            for (k, v) in parsed.entries() {
-                t.insert(ArrayKey::from(k), url_part(v));
-            }
-            Value::Array(ZArray::from_table(t))
-        }
+        ParseUrlResult::All(parsed) => url_array(&parsed),
         ParseUrlResult::Component(c) => c.map_or(Value::Null, url_part),
     })
 }
