@@ -106,6 +106,8 @@ pub struct Lexer<'a> {
     encoding: Option<ScriptEncoding<'a>>,
     pos: usize,
     tok_start: usize,
+    /// The token [`Lexer::next_kind`] scanned last (an `End` one at the end).
+    last: Token,
     line: u32,
     increment_line: bool,
     state: State,
@@ -295,6 +297,11 @@ impl<'a> Lexer<'a> {
             encoding: None,
             pos: 0,
             tok_start: 0,
+            last: Token {
+                kind: TokenKind::End,
+                span: Span::new(0, 0, 1),
+                end_line: 1,
+            },
             line: 1,
             increment_line: false,
             state,
@@ -571,6 +578,33 @@ impl<'a> Lexer<'a> {
         if self.done {
             return None;
         }
+        match self.next_kind() {
+            TokenKind::End => None,
+            _ => Some(self.last),
+        }
+    }
+
+    /// The token [`Lexer::next_kind`] scanned last: its span and lines
+    /// (at the end, an `End` token at the end of the input).
+    #[inline]
+    #[must_use]
+    pub fn last_token(&self) -> Token {
+        self.last
+    }
+
+    /// Scans the next token, as [`Lexer::next_token_or_end`], and returns
+    /// its kind; the rest of it is [`Lexer::last_token`]. The kind comes back in a
+    /// register where a whole `Token` came back through memory.
+    pub fn next_kind(&mut self) -> TokenKind {
+        if self.done {
+            let len = self.src.len();
+            self.last = Token {
+                kind: TokenKind::End,
+                span: Span::new(len, len, self.line),
+                end_line: self.line,
+            };
+            return TokenKind::End;
+        }
         let (kind, start_line) = loop {
             if self.increment_line {
                 self.line += 1;
@@ -603,30 +637,30 @@ impl<'a> Lexer<'a> {
         let end = self.pos;
         if kind == TokenKind::End {
             self.done = true;
-            return None;
+            let len = self.src.len();
+            self.last = Token {
+                kind,
+                span: Span::new(len, len, self.line),
+                end_line: self.line,
+            };
+            return kind;
         }
         if kind == TokenKind::Error {
             self.done = true;
         }
-        Some(Token {
+        self.last = Token {
             kind,
             span: Span::new(start, end, start_line),
             end_line: self.line,
-        })
+        };
+        kind
     }
 
     /// Scans the next token, returning an `End` token at end of input instead
     /// of `None`.
     pub fn next_token_or_end(&mut self) -> Token {
-        let line = self.line;
-        match self.next_token() {
-            Some(t) => t,
-            None => Token {
-                kind: TokenKind::End,
-                span: Span::new(self.src.len(), self.src.len(), line.max(self.line)),
-                end_line: self.line,
-            },
-        }
+        self.next_kind();
+        self.last
     }
 
     /// Skips the whitespace and ordinary (non-doc, terminated) comments at
@@ -1723,6 +1757,7 @@ impl<'a> Lexer<'a> {
             encoding: self.encoding.clone(),
             pos: self.pos,
             tok_start: self.pos,
+            last: self.last,
             line: self.line,
             increment_line: self.increment_line,
             state: self.state,

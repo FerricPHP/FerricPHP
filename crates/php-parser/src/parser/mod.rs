@@ -163,6 +163,34 @@ impl<'a> Lookahead<'a> {
         self.len += 1;
     }
 
+    /// [`Lookahead::push_back`] of a token without `extra`, written into
+    /// the free slot field by field.
+    #[inline(always)]
+    fn push_fields(
+        &mut self,
+        kind: TokenKind,
+        end_line: u32,
+        span: Span,
+        value: Option<TokenValue>,
+        text: &'a [u8],
+    ) {
+        assert!(
+            self.len < LOOKAHEAD,
+            "parser lookahead past {LOOKAHEAD} tokens"
+        );
+        let slot = &mut self.slots[(self.head + self.len) & RING];
+        // A free slot owns nothing (`value` and `extra` are `None`, see
+        // `pop_front`): its fields are overwritten without a drop.
+        slot.kind = kind;
+        slot.end_line = end_line;
+        slot.span = span;
+        // SAFETY: valid fields of `slot`, whose `None`s own nothing.
+        unsafe { std::ptr::write(&raw mut slot.value, value) };
+        slot.text = text;
+        debug_assert!(slot.extra.is_none());
+        self.len += 1;
+    }
+
     /// Takes the first token out.
     #[inline(always)]
     fn pop_front(&mut self) -> Option<Tok<'a>> {
@@ -375,10 +403,10 @@ impl<'a> Parser<'a> {
     #[allow(clippy::inline_always)] // once per token, in `front_slow` and `fill_slow`
     fn push_lexed(&mut self) {
         if let (false, Some(src)) = (self.lexer_stopped, self.plain_src) {
-            let t = self.lexer.next_token_or_end();
+            let kind = self.lexer.next_kind();
             if self.lexer.warnings().is_empty()
                 && !matches!(
-                    t.kind,
+                    kind,
                     TokenKind::Whitespace
                         | TokenKind::Comment
                         | TokenKind::OpenTag
@@ -386,20 +414,16 @@ impl<'a> Parser<'a> {
                         | TokenKind::Error
                 )
             {
+                let t = self.lexer.last_token();
                 if let Some(text) = src.get(t.span.lo()..t.span.hi()) {
                     let value = self.lexer.take_value();
-                    self.buf.push_back(Tok {
-                        kind: t.kind,
-                        end_line: t.end_line,
-                        span: t.span,
-                        value,
-                        text,
-                        extra: None,
-                    });
+                    // Written field by field into the free slot (a whole
+                    // token built first was then copied there, 72 bytes).
+                    self.buf.push_fields(kind, t.end_line, t.span, value, text);
                     return;
                 }
             }
-            let tok = self.lex_from(Some(t));
+            let tok = self.lex_from(Some(self.lexer.last_token()));
             self.buf.push_back(tok);
             return;
         }
