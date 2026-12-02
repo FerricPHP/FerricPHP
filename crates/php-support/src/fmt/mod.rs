@@ -18,7 +18,8 @@ pub use number::{
     number_format, number_format_double, number_format_long, php_round, Number, RoundingMode,
 };
 pub use printf::{
-    php_formatted_print, sprintf, vsprintf, ArgSource, FormatArg, FormatError, FormatOptions,
+    i64_digits, php_formatted_print, php_formatted_print_into, sprintf, vsprintf, ArgSource,
+    FormatArg, FormatError, FormatOptions,
 };
 
 #[cfg(test)]

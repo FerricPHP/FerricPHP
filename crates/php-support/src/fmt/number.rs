@@ -13,7 +13,7 @@
 // Exact float comparisons are intentional: they mirror the C code.
 #![allow(clippy::float_cmp)]
 
-use super::double::php_conv_fp;
+use super::double::{conv_fp_fixed_stack, php_conv_fp, FIXED_BUF};
 
 /// PHP rounding modes (`PHP_ROUND_*` and the `RoundingMode` enum).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,12 +199,14 @@ fn php_round_dp(value: f64, places: i32, mode: RoundingMode, dec_point: u8) -> f
 
 /// Inserts `thousand_sep` every three digits of `int_digits`.
 fn group(int_digits: &[u8], thousand_sep: &[u8], out: &mut Vec<u8>) {
-    let n = int_digits.len();
-    for (i, &c) in int_digits.iter().enumerate() {
-        if i > 0 && (n - i) % 3 == 0 {
-            out.extend_from_slice(thousand_sep);
-        }
-        out.push(c);
+    let first = match int_digits.len() % 3 {
+        0 => 3.min(int_digits.len()),
+        r => r,
+    };
+    out.extend_from_slice(&int_digits[..first]);
+    for chunk in int_digits[first..].chunks(3) {
+        out.extend_from_slice(thousand_sep);
+        out.extend_from_slice(chunk);
     }
 }
 
@@ -218,24 +220,31 @@ pub fn number_format_double(d: f64, dec: i32, dec_point: &[u8], thousand_sep: &[
     let d = php_round(d.abs(), dec, RoundingMode::HalfUp);
     let dec = dec.max(0);
     // strpprintf("%.*F"): NaN/Inf print in lower case without sign.
-    let tmp: Vec<u8> = if d.is_nan() {
-        b"nan".to_vec()
+    let mut stack = [0u8; FIXED_BUF];
+    let heap: Vec<u8>;
+    let tmp: &[u8] = if d.is_nan() {
+        b"nan"
     } else if d.is_infinite() {
-        b"inf".to_vec()
+        b"inf"
+    } else if let Some((len, _)) = conv_fp_fixed_stack(d, dec, b'.', false, &mut stack) {
+        &stack[..len]
     } else {
-        php_conv_fp(b'F', d, false, dec, b'.').0.into_bytes()
+        heap = php_conv_fp(b'F', d, false, dec, b'.').0.into_bytes();
+        &heap
     };
     if !tmp.first().is_some_and(u8::is_ascii_digit) {
-        return tmp;
+        return tmp.to_vec();
     }
     if is_negative && d == 0.0 {
         is_negative = false;
     }
     let (int_part, frac_part) = match tmp.iter().position(|&c| c == b'.') {
         Some(p) if dec > 0 => (&tmp[..p], &tmp[p + 1..]),
-        _ => (tmp.as_slice(), &[][..]),
+        _ => (tmp, &[][..]),
     };
-    let mut out = Vec::with_capacity(tmp.len() + tmp.len() / 3 * thousand_sep.len() + 2);
+    let mut out = Vec::with_capacity(
+        tmp.len() + (int_part.len() / 3 + 1) * thousand_sep.len() + dec_point.len() + 1,
+    );
     if is_negative {
         out.push(b'-');
     }
@@ -272,15 +281,30 @@ pub fn number_format_long(num: i64, dec: i64, dec_point: &[u8], thousand_sep: &[
             is_negative = false;
         }
     }
-    let digits = tmpnum.to_string();
-    let mut out = Vec::with_capacity(digits.len() * 2);
+    let mut digits = [0u8; 20];
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        #[allow(clippy::cast_possible_truncation)]
+        let digit = (tmpnum % 10) as u8;
+        digits[start] = b'0' + digit;
+        tmpnum /= 10;
+        if tmpnum == 0 {
+            break;
+        }
+    }
+    let digits = &digits[start..];
+    let places = usize::try_from(dec).unwrap_or(0);
+    let mut out = Vec::with_capacity(
+        digits.len() + (digits.len() / 3 + 1) * thousand_sep.len() + dec_point.len() + places + 1,
+    );
     if is_negative {
         out.push(b'-');
     }
-    group(digits.as_bytes(), thousand_sep, &mut out);
+    group(digits, thousand_sep, &mut out);
     if dec > 0 {
         out.extend_from_slice(dec_point);
-        out.resize(out.len() + usize::try_from(dec).unwrap_or(0), b'0');
+        out.resize(out.len() + places, b'0');
     }
     out
 }

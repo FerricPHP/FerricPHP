@@ -12,7 +12,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use super::double::{php_conv_fp, zend_gcvt};
+use super::double::{conv_fp_fixed_stack, php_conv_fp, zend_gcvt, FIXED_BUF};
 use crate::diag::{Diagnostic, DiagnosticSink, ErrorLevel};
 use crate::numeric::{scan_numeric, NumericValue};
 
@@ -31,6 +31,12 @@ pub trait FormatArg {
     /// formatter carries on like PHP and the caller discards the result if
     /// an exception is pending).
     fn as_str(&self) -> Cow<'_, [u8]>;
+    /// [`as_str`](Self::as_str) that may render into `scratch` instead of
+    /// allocating (an integer's digits).
+    fn as_str_in<'a>(&'a self, scratch: &'a mut [u8; 21]) -> Cow<'a, [u8]> {
+        let _ = scratch;
+        self.as_str()
+    }
     /// `Some(n)` only when the value *is* an integer (`IS_LONG` after
     /// dereferencing), used for `*` width/precision arguments, which are
     /// never coerced.
@@ -183,7 +189,20 @@ impl FormatArg for String {
     }
 }
 
+/// Renders `n` in decimal into `buf` and returns the digits (with `-`).
+pub fn i64_digits(buf: &mut [u8; 21], n: i64) -> &[u8] {
+    let mut start = write_u64_rev(buf, n.unsigned_abs());
+    if n < 0 {
+        start -= 1;
+        buf[start] = b'-';
+    }
+    &buf[start..]
+}
+
 impl<T: FormatArg + ?Sized> FormatArg for &T {
+    fn as_str_in<'a>(&'a self, scratch: &'a mut [u8; 21]) -> Cow<'a, [u8]> {
+        (**self).as_str_in(scratch)
+    }
     fn as_int(&self) -> i64 {
         (**self).as_int()
     }
@@ -286,11 +305,11 @@ fn write_u64_rev(buf: &mut [u8; 21], mut n: u64) -> usize {
     }
 }
 
-struct Out {
-    buf: Vec<u8>,
+struct Out<'a> {
+    buf: &'a mut Vec<u8>,
 }
 
-impl Out {
+impl Out<'_> {
     /// `php_sprintf_appendstring()`.
     #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
     fn append_string(
@@ -417,19 +436,31 @@ impl Out {
         let mask = (1u64 << bits) - 1;
         #[allow(clippy::cast_sign_loss)]
         let mut num = number as u64;
-        let mut s = Vec::with_capacity(64);
+        let mut s = [0u8; 64];
+        let mut start = s.len();
         loop {
+            start -= 1;
             #[allow(clippy::cast_possible_truncation)]
-            s.push(table[(num & mask) as usize]);
+            {
+                s[start] = table[(num & mask) as usize];
+            }
             num >>= bits;
             if num == 0 {
                 break;
             }
         }
-        s.reverse();
         // NB: the precision is passed as max_width 0 with expprec — a quirk of
         // the C code, which therefore prints nothing for e.g. "%.2x".
-        self.append_string(&s, width, 0, padding, alignment, false, expprec, false)
+        self.append_string(
+            &s[start..],
+            width,
+            0,
+            padding,
+            alignment,
+            false,
+            expprec,
+            false,
+        )
     }
 
     /// `php_sprintf_appenddouble()`.
@@ -452,6 +483,24 @@ impl Out {
             let neg = number < 0.0;
             let s: &[u8] = if neg { b"-INF" } else { b"INF" };
             return self.append_string(s, s.len(), 0, padding, alignment, neg, false, always_sign);
+        }
+        if matches!(fmt, b'f' | b'F') {
+            let dp = if fmt == b'f' { decimal_point } else { b'.' };
+            let mut stack = [0u8; FIXED_BUF];
+            if let Some((len, neg)) =
+                conv_fp_fixed_stack(number, precision, dp, always_sign, &mut stack)
+            {
+                return self.append_string(
+                    &stack[..len],
+                    width,
+                    0,
+                    padding,
+                    alignment,
+                    neg,
+                    false,
+                    always_sign,
+                );
+            }
         }
         let (s, is_negative) = match fmt {
             b'e' | b'E' | b'f' | b'F' => {
@@ -561,18 +610,30 @@ fn get_argnum(format: &[u8], pos: &mut usize) -> Result<ArgNum, FormatError> {
 ///
 /// Notices (precision truncation) are sent to `diag` as docref
 /// diagnostics.  On error nothing is returned, as PHP throws.
-#[allow(clippy::too_many_lines)]
 pub fn php_formatted_print(
     format: &[u8],
     args: &[&dyn FormatArg],
     options: FormatOptions,
     diag: &mut dyn DiagnosticSink,
 ) -> Result<Vec<u8>, FormatError> {
+    let mut buf = Vec::with_capacity(format.len() + 16);
+    php_formatted_print_into(&mut buf, format, args, options, diag)?;
+    Ok(buf)
+}
+
+/// [`php_formatted_print`] appending to `buf` (which a caller can reuse
+/// across calls); `buf` holds partial output after an error.
+#[allow(clippy::too_many_lines)]
+pub fn php_formatted_print_into(
+    buf: &mut Vec<u8>,
+    format: &[u8],
+    args: &[&dyn FormatArg],
+    options: FormatOptions,
+    diag: &mut dyn DiagnosticSink,
+) -> Result<(), FormatError> {
     let at = |i: usize| format.get(i).copied().unwrap_or(0);
     let n_args = args.len();
-    let mut out = Out {
-        buf: Vec::with_capacity(format.len() + 16),
-    };
+    let mut out = Out { buf };
     let mut pos = 0usize;
     let mut currarg = 0usize;
     let mut max_missing: Option<usize> = None;
@@ -725,7 +786,8 @@ pub fn php_formatted_print(
         let prec_u = usize::try_from(precision).unwrap_or(0);
         match spec {
             b's' => {
-                let s = arg.as_str();
+                let mut scratch = [0u8; 21];
+                let s = arg.as_str_in(&mut scratch);
                 out.append_string(
                     &s, width_u, prec_u, padding, alignment, false, expprec, false,
                 )?;
@@ -803,7 +865,7 @@ pub fn php_formatted_print(
             )),
         });
     }
-    Ok(out.buf)
+    Ok(())
 }
 
 /// `sprintf($format, ...$args)`.

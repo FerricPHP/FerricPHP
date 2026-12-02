@@ -16,12 +16,15 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 
 use php_runtime::{Value, ZStr};
-use php_support::fmt::{php_formatted_print, ArgSource, FormatArg, FormatError, FormatOptions};
+use php_support::fmt::printf::i64_digits;
+use php_support::fmt::{
+    php_formatted_print_into, ArgSource, FormatArg, FormatError, FormatOptions,
+};
 use php_support::Diagnostic;
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
 use php_vm::Vm;
 
-use crate::{bytes, to_str};
+use crate::to_str;
 
 /// The conversion a format directive applies to its argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +136,12 @@ impl FormatArg for Plain<'_> {
             }
         }
     }
+    fn as_str_in<'a>(&'a self, scratch: &'a mut [u8; 21]) -> Cow<'a, [u8]> {
+        match self.v {
+            Value::Int(i) => Cow::Borrowed(i64_digits(scratch, *i)),
+            _ => self.as_str(),
+        }
+    }
     fn exact_int(&self) -> Option<i64> {
         match self.v {
             Value::Int(i) => Some(*i),
@@ -143,14 +152,10 @@ impl FormatArg for Plain<'_> {
 
 /// Maps the engine's result to the VM: diagnostics first, then the
 /// thrown error, as `php_formatted_print()` does.
-fn finish(
-    vm: &mut Vm,
-    r: Result<Vec<u8>, FormatError>,
-    diags: Vec<Diagnostic>,
-) -> VmResult<Vec<u8>> {
+fn finish(vm: &mut Vm, r: Result<(), FormatError>, diags: Vec<Diagnostic>) -> VmResult<()> {
     emit_diags(vm, diags)?;
     match r {
-        Ok(v) => Ok(v),
+        Ok(()) => Ok(()),
         Err(FormatError::ValueError(m)) => Err(vm.throw("ValueError", &m)),
         Err(FormatError::ArgumentCountError(m)) => Err(vm.throw("ArgumentCountError", &m)),
         Err(FormatError::Fatal(m)) => Err(vm.fatal(&m)),
@@ -173,6 +178,51 @@ fn emit_diags(vm: &mut Vm, diags: Vec<Diagnostic>) -> VmResult<()> {
     Ok(())
 }
 
+/// Reusable result buffer: `sprintf()`/`printf()` format into it and copy
+/// the bytes out once, so a call allocates only its result string.
+const SCRATCH_KEEP: usize = 1 << 16;
+
+thread_local! {
+    static SCRATCH: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+}
+
+/// Runs `f` with the empty thread-local scratch buffer (a nested call made
+/// from a conversion hook gets a fresh one).
+fn with_scratch<R>(f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
+    let mut buf = SCRATCH.try_with(Cell::take).unwrap_or_default();
+    buf.clear();
+    let r = f(&mut buf);
+    if buf.capacity() <= SCRATCH_KEEP {
+        let _ = SCRATCH.try_with(|c| c.set(buf));
+    }
+    r
+}
+
+/// Calls `f` with the values as a slice of references, on the stack for
+/// the usual few arguments.
+fn with_refs<'v, R>(
+    len: usize,
+    mut values: impl Iterator<Item = &'v Value>,
+    f: impl FnOnce(&[&'v Value]) -> R,
+) -> R {
+    const INLINE: usize = 8;
+    let Some(first) = values.next() else {
+        return f(&[]);
+    };
+    if len <= INLINE {
+        let mut arr = [first; INLINE];
+        let mut n = 1;
+        for (slot, v) in arr[1..].iter_mut().zip(values) {
+            *slot = v;
+            n += 1;
+        }
+        f(&arr[..n])
+    } else {
+        let all: Vec<&Value> = std::iter::once(first).chain(values).collect();
+        f(&all)
+    }
+}
+
 /// `php_formatted_print()` with lazy, VM-performed argument conversions:
 /// the engine behind `sprintf()` and friends, exported for `fprintf()` /
 /// `vfprintf()` in the stream binding (`source` is
@@ -183,6 +233,22 @@ fn emit_diags(vm: &mut Vm, diags: Vec<Diagnostic>) -> VmResult<()> {
 /// Throws `ValueError`/`ArgumentCountError` (or a fatal error) exactly
 /// like PHP, and propagates exceptions from argument conversions.
 pub fn format(vm: &mut Vm, fmt: &[u8], values: &[Value], source: ArgSource) -> VmResult<Vec<u8>> {
+    let mut out = Vec::with_capacity(fmt.len() + 16);
+    with_refs(values.len(), values.iter(), |refs| {
+        format_into(vm, &mut out, fmt, refs, source)
+    })?;
+    Ok(out)
+}
+
+/// [`format`] appending to `out`, over borrowed values.
+fn format_into(
+    vm: &mut Vm,
+    out: &mut Vec<u8>,
+    fmt: &[u8],
+    values: &[&Value],
+    source: ArgSource,
+) -> VmResult<()> {
+    const INLINE: usize = 8;
     let opts = FormatOptions {
         source,
         decimal_point: php_support::fmt::locale::decimal_point(),
@@ -191,15 +257,26 @@ pub fn format(vm: &mut Vm, fmt: &[u8], values: &[Value], source: ArgSource) -> V
     // effect (the common `%d`/`%s`/`%.2f` over ints, strings and floats).
     if !values.iter().any(|v| matches!(v, Value::Reference(_))) {
         let bail = Cell::new(false);
-        let plain: Vec<Plain<'_>> = values.iter().map(|v| Plain { v, bail: &bail }).collect();
-        let refs: Vec<&dyn FormatArg> = plain.iter().map(|a| a as &dyn FormatArg).collect();
         let mut diags: Vec<Diagnostic> = Vec::new();
-        let r = php_formatted_print(fmt, &refs, opts, &mut diags);
+        let r = if values.len() <= INLINE {
+            let plain: [Plain<'_>; INLINE] = std::array::from_fn(|i| Plain {
+                v: values.get(i).copied().unwrap_or(&Value::Null),
+                bail: &bail,
+            });
+            let refs: [&dyn FormatArg; INLINE] =
+                std::array::from_fn(|i| &plain[i] as &dyn FormatArg);
+            php_formatted_print_into(out, fmt, &refs[..values.len()], opts, &mut diags)
+        } else {
+            let plain: Vec<Plain<'_>> = values.iter().map(|&v| Plain { v, bail: &bail }).collect();
+            let refs: Vec<&dyn FormatArg> = plain.iter().map(|a| a as &dyn FormatArg).collect();
+            php_formatted_print_into(out, fmt, &refs, opts, &mut diags)
+        };
         if !bail.get() {
             return finish(vm, r, diags);
         }
+        out.clear();
     }
-    let values: Vec<Value> = values.iter().map(Value::deref).collect();
+    let values: Vec<Value> = values.iter().map(|v| Value::deref(v)).collect();
     let exact = |v: &Value| match v {
         Value::Int(i) => Some(*i),
         _ => None,
@@ -218,7 +295,8 @@ pub fn format(vm: &mut Vm, fmt: &[u8], values: &[Value], source: ArgSource) -> V
         let refs: Vec<&dyn FormatArg> = rec.iter().map(|a| a as &dyn FormatArg).collect();
         let mut sink: Vec<Diagnostic> = Vec::new();
         // Errors surface again (identically) in the second pass.
-        let _ = php_formatted_print(fmt, &refs, opts, &mut sink);
+        let _ = php_formatted_print_into(out, fmt, &refs, opts, &mut sink);
+        out.clear();
     }
     let mut conv: Vec<Converted> = values
         .iter()
@@ -237,52 +315,87 @@ pub fn format(vm: &mut Vm, fmt: &[u8], values: &[Value], source: ArgSource) -> V
     }
     let refs: Vec<&dyn FormatArg> = conv.iter().map(|a| a as &dyn FormatArg).collect();
     let mut diags: Vec<Diagnostic> = Vec::new();
-    let r = php_formatted_print(fmt, &refs, opts, &mut diags);
+    let r = php_formatted_print_into(out, fmt, &refs, opts, &mut diags);
     finish(vm, r, diags)
-}
-
-fn array_values(a: &Args, n: usize) -> Vec<Value> {
-    a.array(n).iter().map(|(_, v)| v.clone()).collect()
 }
 
 fn len_value(out: &[u8]) -> Value {
     Value::Int(i64::try_from(out.len()).unwrap_or(i64::MAX))
 }
 
+/// Formats `values` into the scratch buffer and hands the bytes to `finish`.
+fn run<'v, R>(
+    vm: &mut Vm,
+    fmt: &ZStr,
+    len: usize,
+    values: impl Iterator<Item = &'v Value>,
+    source: ArgSource,
+    finish: impl FnOnce(&mut Vm, &[u8]) -> R,
+) -> VmResult<R> {
+    with_scratch(|out| {
+        with_refs(len, values, |refs| {
+            format_into(vm, out, fmt.as_bytes(), refs, source)
+        })?;
+        Ok(finish(vm, out))
+    })
+}
+
 fn sprintf(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let f = a.str(0);
-    let out = format(
+    let f = a.zstr(0);
+    let rest = a.values.get(1..).unwrap_or(&[]);
+    run(
         vm,
-        f.as_bytes(),
-        a.values.get(1..).unwrap_or(&[]),
+        &f,
+        rest.len(),
+        rest.iter(),
         ArgSource::Variadic(1),
-    )?;
-    Ok(bytes(out))
+        |_, out| Value::Str(ZStr::from(out)),
+    )
 }
 
 fn printf(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let f = a.str(0);
-    let out = format(
+    let f = a.zstr(0);
+    let rest = a.values.get(1..).unwrap_or(&[]);
+    run(
         vm,
-        f.as_bytes(),
-        a.values.get(1..).unwrap_or(&[]),
+        &f,
+        rest.len(),
+        rest.iter(),
         ArgSource::Variadic(1),
-    )?;
-    vm.output(&out);
-    Ok(len_value(&out))
+        |vm, out| {
+            vm.output(out);
+            len_value(out)
+        },
+    )
 }
 
 fn vsprintf(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let f = a.str(0);
-    let out = format(vm, f.as_bytes(), &array_values(a, 1), ArgSource::Array)?;
-    Ok(bytes(out))
+    let f = a.zstr(0);
+    let arr = a.array_ref(1);
+    run(
+        vm,
+        &f,
+        arr.len(),
+        arr.values(),
+        ArgSource::Array,
+        |_, out| Value::Str(ZStr::from(out)),
+    )
 }
 
 fn vprintf(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let f = a.str(0);
-    let out = format(vm, f.as_bytes(), &array_values(a, 1), ArgSource::Array)?;
-    vm.output(&out);
-    Ok(len_value(&out))
+    let f = a.zstr(0);
+    let arr = a.array_ref(1);
+    run(
+        vm,
+        &f,
+        arr.len(),
+        arr.values(),
+        ArgSource::Array,
+        |vm, out| {
+            vm.output(out);
+            len_value(out)
+        },
+    )
 }
 
 /// Registers the `formatted_print.c` functions (`fprintf`/`vfprintf`

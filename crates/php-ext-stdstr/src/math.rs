@@ -221,12 +221,8 @@ fn base_convert(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn number_format(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let num = number(vm, a, 0)?;
     let dec = a.int(1);
-    let dec_point = a
-        .opt(2)
-        .map_or_else(|| b".".to_vec(), |_| a.str(2).as_bytes().to_vec());
-    let thousands = a
-        .opt(3)
-        .map_or_else(|| b",".to_vec(), |_| a.str(3).as_bytes().to_vec());
+    let dec_point = a.opt_ref(2).map(|_| a.zstr(2));
+    let thousands = a.opt_ref(3).map(|_| a.zstr(3));
     let Ok(dec) = i32::try_from(dec) else {
         let msg = format!("must be between {} and {}", i32::MIN, i32::MAX);
         return Err(a.value_error(vm, 2, &msg));
@@ -235,7 +231,9 @@ fn number_format(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         Number::Int(i) => pfmt::Number::Int(i),
         Number::Float(f) => pfmt::Number::Float(f),
     };
-    Ok(bytes(pfmt::number_format(num, dec, &dec_point, &thousands)))
+    let dec_point = dec_point.as_ref().map_or(&b"."[..], |s| s.as_bytes());
+    let thousands = thousands.as_ref().map_or(&b","[..], |s| s.as_bytes());
+    Ok(bytes(pfmt::number_format(num, dec, dec_point, thousands)))
 }
 
 /// Registers the `math.c` functions and constants.

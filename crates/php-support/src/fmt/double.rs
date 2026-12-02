@@ -120,12 +120,11 @@ fn dtoa_fixed_fmt(value: f64, ndigits: i32, negative: bool) -> DtoaDigits {
     }
 }
 
-/// Exact integer fast path of [`dtoa_fixed`] for a finite, positive
-/// `value` and `ndigits <= 22`: with `value = m × 2^e`, `value × 10^n` is
-/// `m × 10^n` shifted by `e`, which fits in a `u128` (`m < 2^53`,
-/// `10^22 < 2^74`), and is rounded half-to-even on the exact remainder —
-/// the same result as the bignum path. `None` when the product overflows.
-fn dtoa_fixed_exact(value: f64, ndigits: i32) -> Option<DtoaDigits> {
+/// `round(value × 10^ndigits)` (half to even on the exact binary value) for
+/// a finite, positive `value` and `ndigits <= 22`: with `value = m × 2^e`,
+/// `value × 10^n` is `m × 10^n` shifted by `e`, which fits in a `u128`
+/// (`m < 2^53`, `10^22 < 2^74`). `None` when the product overflows.
+fn fixed_scaled(value: f64, ndigits: i32) -> Option<u128> {
     let n = u32::try_from(ndigits).ok().filter(|&n| n <= 22)?;
     let bits = value.to_bits();
     let biased = i32::try_from((bits >> 52) & 0x7ff).ok()?;
@@ -136,28 +135,32 @@ fn dtoa_fixed_exact(value: f64, ndigits: i32) -> Option<DtoaDigits> {
         (frac | (1u64 << 52), biased - 1075)
     };
     let pow10 = 10u128.pow(n);
-    let q = if e >= 0 {
+    if e >= 0 {
         if e > 74 {
             return None;
         }
-        (u128::from(m) << e).checked_mul(pow10)?
+        return (u128::from(m) << e).checked_mul(pow10);
+    }
+    let shift = e.unsigned_abs();
+    let num = u128::from(m) * pow10;
+    if shift >= 128 {
+        // num < 2^127 <= half of 2^shift: rounds to zero.
+        return Some(0);
+    }
+    let q = num >> shift;
+    let r = num & ((1u128 << shift) - 1);
+    let half = 1u128 << (shift - 1);
+    Some(if r > half || (r == half && q & 1 == 1) {
+        q + 1
     } else {
-        let shift = e.unsigned_abs();
-        let num = u128::from(m) * pow10;
-        if shift >= 128 {
-            // num < 2^127 <= half of 2^shift: rounds to zero.
-            0
-        } else {
-            let q = num >> shift;
-            let r = num & ((1u128 << shift) - 1);
-            let half = 1u128 << (shift - 1);
-            if r > half || (r == half && q & 1 == 1) {
-                q + 1
-            } else {
-                q
-            }
-        }
-    };
+        q
+    })
+}
+
+/// Exact integer fast path of [`dtoa_fixed`] for a finite, positive
+/// `value` and `ndigits <= 22` (see [`fixed_scaled`]).
+fn dtoa_fixed_exact(value: f64, ndigits: i32) -> Option<DtoaDigits> {
+    let q = fixed_scaled(value, ndigits)?;
     if q == 0 {
         return Some(DtoaDigits {
             digits: Vec::new(),
@@ -173,6 +176,68 @@ fn dtoa_fixed_exact(value: f64, ndigits: i32) -> Option<DtoaDigits> {
         decpt: len - ndigits,
         negative: false,
     })
+}
+
+/// Size of the stack buffer [`conv_fp_fixed_stack`] writes into.
+pub(crate) const FIXED_BUF: usize = 48;
+
+/// Allocation-free [`php_conv_fp`] for `'F'` on a finite `num` whose scaled
+/// value fits a `u64` (`precision <= 19`): writes the sign (`-` when `num`
+/// is negative, else `+` if `always_sign`) and the digits into `buf` and
+/// returns the length and whether `num` is negative. `None` when the
+/// number is out of range, and the caller takes the general path.
+pub(crate) fn conv_fp_fixed_stack(
+    num: f64,
+    precision: i32,
+    dec_point: u8,
+    always_sign: bool,
+    buf: &mut [u8; FIXED_BUF],
+) -> Option<(usize, bool)> {
+    if !num.is_finite() {
+        return None;
+    }
+    let precision = precision.clamp(0, NDIG - 2);
+    let n = usize::try_from(precision).ok().filter(|&n| n <= 19)?;
+    let q = u64::try_from(fixed_scaled(num.abs(), precision)?).ok()?;
+    let negative = num < 0.0;
+    let mut pos = 0;
+    if negative {
+        buf[0] = b'-';
+        pos = 1;
+    } else if always_sign {
+        buf[0] = b'+';
+        pos = 1;
+    }
+    let p10 = 10u64.pow(u32::try_from(n).ok()?);
+    let (ip, mut fp) = (q / p10, q % p10);
+    let mut tmp = [0u8; 20];
+    let mut start = tmp.len();
+    let mut rest = ip;
+    loop {
+        start -= 1;
+        #[allow(clippy::cast_possible_truncation)]
+        let digit = (rest % 10) as u8;
+        tmp[start] = b'0' + digit;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    let int_len = tmp.len() - start;
+    buf[pos..pos + int_len].copy_from_slice(&tmp[start..]);
+    pos += int_len;
+    if n > 0 {
+        buf[pos] = dec_point;
+        pos += 1;
+        for slot in buf[pos..pos + n].iter_mut().rev() {
+            #[allow(clippy::cast_possible_truncation)]
+            let digit = (fp % 10) as u8;
+            *slot = b'0' + digit;
+            fp /= 10;
+        }
+        pos += n;
+    }
+    Some((pos, negative))
 }
 
 /// `zend_gcvt(value, ndigit, dec_point, exponent, buf)`.
@@ -370,6 +435,16 @@ pub fn php_conv_fp(
         let s = if num.is_nan() { "NAN" } else { "INF" };
         return (s.to_string(), false);
     }
+    if format == b'F' && !add_dp {
+        let mut buf = [0u8; FIXED_BUF];
+        if let Some((len, negative)) =
+            conv_fp_fixed_stack(num, precision, dec_point, false, &mut buf)
+        {
+            // The number is negative: its sign is the caller's to add.
+            let digits = &buf[usize::from(negative)..len];
+            return (bytes_to_string(digits.to_vec()), negative);
+        }
+    }
     let cvt = if format == b'F' {
         php_fcvt(num, precision)
     } else {
@@ -427,6 +502,53 @@ mod tests {
 
     fn g(v: f64, p: i32) -> String {
         format_double(v, p, DoubleMode::Plain)
+    }
+
+    #[test]
+    fn fixed_stack_matches_rust_fixed_formatting() {
+        let vals = [
+            0.0,
+            -0.0,
+            0.5,
+            1.5,
+            2.5,
+            0.125,
+            1.005,
+            123.456,
+            9.999,
+            1e15,
+            1.234_567_89e-5,
+            1e18,
+            1.8e19,
+            1e30,
+            5e-324,
+            0.1,
+            0.285,
+        ];
+        for &v in &vals {
+            for neg in [1.0, -1.0] {
+                let v = v * neg;
+                for p in 0..=19 {
+                    let mut buf = [0u8; FIXED_BUF];
+                    let Some((len, negative)) = conv_fp_fixed_stack(v, p, b'.', false, &mut buf)
+                    else {
+                        continue;
+                    };
+                    let want = format!("{:.*}", p as usize, v.abs());
+                    let got = String::from_utf8(buf[usize::from(negative)..len].to_vec()).unwrap();
+                    assert_eq!(got, want, "{v} .{p}");
+                    assert_eq!(negative, v < 0.0, "{v} .{p}");
+                    let (s, n) = php_conv_fp(b'F', v, false, p, b'.');
+                    assert_eq!((s, n), (want, v < 0.0), "{v} .{p}");
+                }
+            }
+        }
+        let mut buf = [0u8; FIXED_BUF];
+        assert_eq!(
+            conv_fp_fixed_stack(2.5, 2, b',', true, &mut buf),
+            Some((5, false))
+        );
+        assert_eq!(&buf[..5], b"+2,50");
     }
 
     #[test]
