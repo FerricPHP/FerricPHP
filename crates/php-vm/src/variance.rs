@@ -1001,7 +1001,12 @@ fn check_property_variance(vm: &Vm, cls: &Rc<Class>, out: &mut ClassCheck) {
 fn check_hook_variance(vm: &Vm, cls: &Rc<Class>, out: &mut ClassCheck) {
     for source in cls.parent.iter().chain(cls.interfaces.iter()) {
         for proto in &source.props {
-            if proto.visibility() == flags::PRIVATE {
+            // A parent's property without hooks imposes nothing here (both
+            // checks below need an interface or the prototype's hooks):
+            // skipped before the name lookup, for every inherited property.
+            if proto.visibility() == flags::PRIVATE
+                || (proto.hooks.is_none() && !source.is_interface())
+            {
                 continue;
             }
             let Some(child) = cls.prop_map.get(&proto.name) else {
@@ -1235,6 +1240,17 @@ pub(crate) fn check_class(vm: &Vm, cls: &Rc<Class>, out: &mut ClassCheck) {
 /// holds `P::get()`; `extends Sy, P` is not.
 fn interface_method_protos(vm: &Vm, cls: &Rc<Class>) -> Vec<(Rc<Method>, Rc<Method>)> {
     let mut out: Vec<(Rc<Method>, Rc<Method>)> = Vec::new();
+    // Most classes take no method from an interface: found by a walk over
+    // the table's values, without the name lookup per method (inherited
+    // ones included) of the ordered walk below.
+    if cls.interfaces.is_empty()
+        || !cls
+            .methods
+            .values()
+            .any(|m| !m.is_scope(cls) && m.scope().is_interface())
+    {
+        return out;
+    }
     let mut order: Option<Vec<Rc<Class>>> = None;
     for lc in &cls.method_order {
         let m = &cls.methods[lc];

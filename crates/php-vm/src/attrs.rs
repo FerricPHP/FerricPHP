@@ -291,7 +291,17 @@ pub(crate) fn check_override(cls: &Rc<Class>) -> Option<(String, u32)> {
     let full = cls.name.to_string_lossy();
     // (As `variance::check_class`: past the class's own methods, the rest
     // of `method_order` is inherited.)
-    let own = cls.methods.values().filter(|m| m.is_scope(cls)).count();
+    // Most classes have no `#[\Override]` method: found by a walk over
+    // the table's values, which skips the ordered walk's name lookups.
+    let any_marked = cls.methods.values().any(|m| {
+        m.is_scope(cls)
+            && matches!(&m.func, Func::User(uf) if has_attr(&uf.attributes, b"override"))
+    });
+    let own = if any_marked {
+        cls.methods.values().filter(|m| m.is_scope(cls)).count()
+    } else {
+        0
+    };
     let mut seen = 0;
     for lc in &cls.method_order {
         if seen == own {
