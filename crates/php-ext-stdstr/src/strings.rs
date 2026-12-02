@@ -862,6 +862,66 @@ fn stripslashes(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// subject, converting array entries lazily exactly like PHP (so
 /// conversion warnings repeat per subject and stop once the subject
 /// becomes empty).
+/// A string argument read in place when it is a string (no copy of the
+/// handle), else converted ([`to_str`]).
+fn str_cow<'a>(vm: &mut Vm, v: &'a Value) -> VmResult<Cow<'a, ZStr>> {
+    match v {
+        Value::Str(s) => Ok(Cow::Borrowed(s)),
+        other => Ok(Cow::Owned(to_str(vm, other)?)),
+    }
+}
+
+/// `php_str_to_str_ex()` / `php_str_to_str_i_ex()` for a non-empty
+/// `search`: the subject itself when `search` does not occur (no
+/// allocation), else one exactly sized result. `reserve` is called with the
+/// grown size, before anything is built, when the result is larger than the
+/// subject (the memory-limit check).
+fn replace_found(
+    subject: ZStr,
+    search: &[u8],
+    replace: &[u8],
+    ci: bool,
+    mut reserve: impl FnMut(usize) -> VmResult<()>,
+) -> VmResult<(ZStr, i64)> {
+    let find = |hay: &[u8]| {
+        if ci {
+            search::memnistr(hay, search)
+        } else {
+            search::memnstr(hay, search)
+        }
+    };
+    let hay = subject.as_bytes();
+    let Some(first) = find(hay) else {
+        return Ok((subject, 0));
+    };
+    let mut count = 1usize;
+    let mut p = first + search.len();
+    while let Some(r) = find(&hay[p..]) {
+        count += 1;
+        p += r + search.len();
+    }
+    let size = if replace.len() > search.len() {
+        let grown = hay
+            .len()
+            .saturating_add(count.saturating_mul(replace.len() - search.len()));
+        reserve(grown)?;
+        grown
+    } else {
+        hay.len() - count * (search.len() - replace.len())
+    };
+    let mut out = ZStrBuilder::with_capacity(size);
+    let mut p = 0;
+    let mut at = Some(first);
+    while let Some(r) = at {
+        out.push_bytes(&hay[p..p + r]);
+        out.push_bytes(replace);
+        p += r + search.len();
+        at = find(&hay[p..]);
+    }
+    out.push_bytes(&hay[p..]);
+    Ok((out.finish(), i64::try_from(count).unwrap_or(i64::MAX)))
+}
+
 fn replace_in_subject(
     vm: &mut Vm,
     search: &Value,
