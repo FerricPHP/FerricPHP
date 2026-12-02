@@ -4,13 +4,16 @@
 
 use std::cell::Cell;
 
-use php_pcre::{limit_from_php, MatchFailure, PregError, Regex, Replacement};
+use php_pcre::{limit_from_php, MatchConfig, MatchFailure, PregError, Regex, Replacement};
 use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
 use php_vm::ext::{Args, ModuleBuilder, Throw, VmResult};
 use php_vm::vm::PendingCall;
 use php_vm::Vm;
 
-use crate::convert::{match_all_plain, split_spans_to_zarray, to_zarray, unnamed_subpats};
+use crate::convert::{
+    match_all_plain, match_all_plain_table, split_spans_to_zarray, to_zarray, unnamed_subpats,
+    unnamed_subpats_table,
+};
 use crate::memory;
 use crate::state;
 
@@ -225,8 +228,137 @@ fn do_match(vm: &mut Vm, a: &Args, global: bool) -> VmResult<Value> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// preg_replace / preg_filter
+/// What [`match_in_place`] built, before it changes anything.
+struct InPlace {
+    matches: HashTable,
+    result: Value,
+    last_error: Option<PregError>,
+    valid_utf8: bool,
+}
+
+/// [`php_vm::ext::PregMatchInPlaceFn`]: `preg_match($pattern, $subject,
+/// $matches)` / `preg_match_all(...)` (no flags, no offset) of a plain
+/// variable, matched and stored in place: `slot` is the variable. Declines
+/// (`None`, nothing changed, the framed call runs) unless the pattern is
+/// cached under the C locale with current settings, has no named groups, no
+/// `(*MARK)` and no `memory_limit` overrun is in sight, and the old value
+/// of the variable drops without running PHP code.
+pub(crate) fn match_in_place(
+    pattern: &ZStr,
+    subject: &ZStr,
+    global: bool,
+    slot: &mut Option<Value>,
+) -> Option<Value> {
+    if state::config_stale() || !state::ctype_is_c() || !drops_quietly(slot.as_ref(), 0) {
+        return None;
+    }
+    let utf_known = state::known_valid_utf8(subject);
+    let built = state::try_with_ref(|p| {
+        let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
+        if re.name_count() != 0 {
+            return None;
+        }
+        let cfg = p.config().with_known_valid_utf8(utf_known);
+        if global {
+            in_place_all(re, &cfg, subject)
+        } else {
+            in_place_first(re, &cfg, subject)
+        }
+    })??;
+    if built.valid_utf8 {
+        state::remember_valid_utf8(subject);
+    }
+    if let Some(e) = built.last_error {
+        state::set_last_error(e);
+    }
+    store_table(slot, built.matches);
+    Some(built.result)
+}
+
+/// Whether dropping `v` can run no PHP code: scalars, and arrays of them
+/// (the `$matches` of an earlier call, which nest up to three deep).
+fn drops_quietly(v: Option<&Value>, depth: u8) -> bool {
+    match v {
+        None
+        | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)) => {
+            true
+        }
+        Some(Value::Array(a)) => depth < 3 && a.values().all(|x| drops_quietly(Some(x), depth + 1)),
+        Some(_) => false,
+    }
+}
+
+/// The single match of [`do_match`]'s common `preg_match()`, read from the
+/// PCRE2 ovector into the table of `$matches`.
+fn in_place_first(re: &Regex, cfg: &MatchConfig, subject: &ZStr) -> Option<InPlace> {
+    let num_subpats = re.capture_count() + 1;
+    let utf = re.is_utf();
+    let mut over = false;
+    let found = php_pcre::match_first(re, cfg, subject.as_bytes(), true, |m| {
+        if memory::try_check(memory::match_size(&m, re, 0)) {
+            Some(unnamed_subpats_table(m, num_subpats, 0, utf))
+        } else {
+            over = true;
+            None
+        }
+    })?;
+    if over {
+        return None;
+    }
+    let matches = match found.visited.flatten() {
+        Some(m) => m,
+        None if memory::try_check(0) => HashTable::new(),
+        None => return None,
+    };
+    Some(InPlace {
+        matches,
+        result: match found.result {
+            Ok(n) => Value::Int(i64::try_from(n).unwrap_or(i64::MAX)),
+            Err(_) => Value::Bool(false),
+        },
+        last_error: Some(found.last_error),
+        valid_utf8: found.subject_valid_utf8,
+    })
+}
+
+/// The `$matches` of a plain `preg_match_all()` (pattern order, no named
+/// groups or marks), as [`do_match`]'s `match_all_plain` builds it.
+fn in_place_all(re: &Regex, cfg: &MatchConfig, subject: &ZStr) -> Option<InPlace> {
+    let bytes = subject.as_bytes();
+    if !memory::match_all_fits(re, cfg, bytes) {
+        return None;
+    }
+    let spans = php_pcre::match_all_spans(re, cfg, bytes, true, 0, 0);
+    if spans.warning().is_some() || !spans.is_recorded() || spans.has_marks() {
+        return None;
+    }
+    let result = match spans.result() {
+        Ok(n) => Value::Int(i64::try_from(n).unwrap_or(i64::MAX)),
+        Err(MatchFailure::Failed) => Value::Bool(false),
+        Err(_) => return None,
+    };
+    if !memory::try_check(memory::spans_size(&spans, re, true, 0)) {
+        return None;
+    }
+    Some(InPlace {
+        matches: match_all_plain_table(&spans, bytes, re.capture_count() + 1, 0, re.is_utf()),
+        result,
+        last_error: spans.last_error(),
+        valid_utf8: spans.subject_valid_utf8(),
+    })
+}
+
+/// Stores `table` as the new value of the variable: into the old array's
+/// block when the variable is its only holder.
+fn store_table(slot: &mut Option<Value>, table: HashTable) {
+    if let Some(Value::Array(old)) = slot {
+        if old.refcount() == 1 && old.gc_root_mark() == 0 && !old.table().has_iterators() {
+            drop(old.make_mut().replace_contents(table));
+            return;
+        }
+    }
+    *slot = Some(Value::Array(ZArray::from(table)));
+}
 // ---------------------------------------------------------------------------
 
 fn preg_replace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

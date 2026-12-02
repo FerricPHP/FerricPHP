@@ -170,6 +170,18 @@ impl RegexCache {
             .map(|e| e.regex.clone())
     }
 
+    /// [`Self::get_hashed`] without taking a handle (no reference count
+    /// is touched).
+    #[inline]
+    pub fn get_hashed_ref(&self, key: &[u8], hash: u64) -> Option<&Regex> {
+        debug_assert_eq!(hash, pattern_hash(key));
+        self.map
+            .get(&hash)?
+            .iter()
+            .find(|e| *e.key == *key)
+            .map(|e| &e.regex)
+    }
+
     /// Whether `key` is cached, found by its [`pattern_hash`] `hash` (no
     /// copy of the regex).
     #[inline]
@@ -334,6 +346,13 @@ impl Pcre {
     #[inline]
     pub fn cached(&self, pattern: &[u8], hash: u64) -> Option<Regex> {
         self.cache.get_hashed(pattern, hash)
+    }
+
+    /// [`Pcre::cached`] borrowing the cached regex instead of taking a
+    /// handle to it.
+    #[inline]
+    pub fn cached_ref(&self, pattern: &[u8], hash: u64) -> Option<&Regex> {
+        self.cache.get_hashed_ref(pattern, hash)
     }
 
     /// Whether [`Pcre::cached`] would find `pattern`.

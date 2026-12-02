@@ -89,6 +89,17 @@ pub(crate) fn check(vm: &mut Vm, bytes: u64) -> VmResult<()> {
     Ok(())
 }
 
+/// [`check`] without raising: whether the bytes fit. An overrun is left to
+/// the general path, which reserves again and raises the fatal.
+pub(crate) fn try_check(bytes: u64) -> bool {
+    let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+    if php_memlimit::try_reserve(bytes).is_err() {
+        let _ = php_memlimit::take();
+        return false;
+    }
+    true
+}
+
 /// Number of matches of `re` in `subject` (an extra matching pass, only
 /// made when a result might not fit in the memory limit).
 fn count_matches(re: &Regex, cfg: &MatchConfig, subject: &[u8]) -> u64 {
@@ -161,14 +172,32 @@ pub(crate) fn precheck_match_all(
     cfg: &MatchConfig,
     subject: &[u8],
 ) -> VmResult<()> {
+    match match_all_reserve(re, cfg, subject) {
+        None => Ok(()),
+        Some(bytes) => check(vm, bytes),
+    }
+}
+
+/// [`precheck_match_all`] without raising: whether the call may go on (an
+/// overrun is left to the general path, which raises it).
+pub(crate) fn match_all_fits(re: &Regex, cfg: &MatchConfig, subject: &[u8]) -> bool {
+    match match_all_reserve(re, cfg, subject) {
+        None => true,
+        Some(bytes) => try_check(bytes),
+    }
+}
+
+/// The bytes [`precheck_match_all`] reserves; `None` when even the largest
+/// possible result fits.
+fn match_all_reserve(re: &Regex, cfg: &MatchConfig, subject: &[u8]) -> Option<u64> {
     let len = subject.len() as u64;
     let groups = re.capture_count() as u64 + 1;
     let upper = (len + 1).saturating_mul(groups * (16 + 32)) + groups * len;
     if fits(upper) {
-        return Ok(());
+        return None;
     }
     let n = count_matches(re, cfg, subject);
-    check(vm, groups * (ARRAY_HEADER + n * 16))
+    Some(groups * (ARRAY_HEADER + n * 16))
 }
 
 /// Bytes of an array table with `entries` slots (packed or hashed).

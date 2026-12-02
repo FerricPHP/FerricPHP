@@ -130,6 +130,17 @@ pub(crate) fn unnamed_subpats(
     flags: i64,
     utf: bool,
 ) -> ZArray {
+    ZArray::from(unnamed_subpats_table(m, num_subpats, flags, utf))
+}
+
+/// [`unnamed_subpats`]'s table, for a caller that puts it into an array it
+/// already owns.
+pub(crate) fn unnamed_subpats_table(
+    m: MatchRef<'_>,
+    num_subpats: usize,
+    flags: i64,
+    utf: bool,
+) -> HashTable {
     let offset_capture = flags & PREG_OFFSET_CAPTURE != 0;
     let unmatched_as_null = flags & PREG_UNMATCHED_AS_NULL != 0;
     let groups = if unmatched_as_null {
@@ -172,7 +183,7 @@ pub(crate) fn unnamed_subpats(
             Value::Str(str_utf(mark, utf)),
         );
     }
-    ZArray::from(out)
+    out
 }
 
 /// The `$matches` of `preg_match_all()` for a pattern without named
@@ -187,13 +198,31 @@ pub(crate) fn match_all_plain(
     flags: i64,
     utf: bool,
 ) -> ZArray {
+    ZArray::from(match_all_plain_table(
+        spans,
+        subject,
+        num_subpats,
+        flags,
+        utf,
+    ))
+}
+
+/// [`match_all_plain`]'s table, for a caller that puts it into an array it
+/// already owns.
+pub(crate) fn match_all_plain_table(
+    spans: &MatchSpans<'_>,
+    subject: &[u8],
+    num_subpats: usize,
+    flags: i64,
+    utf: bool,
+) -> HashTable {
     let n = spans.match_count();
     if spans.is_set_order() {
         let mut out = HashTable::with_capacity_packed(n);
         for m in spans.matches() {
             let _ = out.push(Value::Array(unnamed_subpats(m, num_subpats, flags, utf)));
         }
-        return ZArray::from(out);
+        return out;
     }
     let offset_capture = flags & PREG_OFFSET_CAPTURE != 0;
     let unmatched_as_null = flags & PREG_UNMATCHED_AS_NULL != 0;
@@ -228,7 +257,7 @@ pub(crate) fn match_all_plain(
     for set in sets {
         let _ = out.push(Value::Array(ZArray::from(set)));
     }
-    ZArray::from(out)
+    out
 }
 
 #[cfg(test)]

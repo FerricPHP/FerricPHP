@@ -40,6 +40,7 @@ impl Extension for Pcre {
         m.info(module_info);
         m.on_request_startup(|_| state::reset());
         php_vm::ext::set_preg_leaf_hook(state::leaf_cached);
+        php_vm::ext::set_preg_match_hook(functions::match_in_place);
         m.on_request_shutdown(|_| state::reset());
     }
 }

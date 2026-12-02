@@ -55,6 +55,21 @@ pub(crate) fn with<R>(f: impl FnOnce(&mut Pcre) -> R) -> R {
     STATE.with(|s| f(&mut s.borrow_mut()))
 }
 
+/// Whether the `pcre.*` INI values must be re-read before the next call.
+pub(crate) fn config_stale() -> bool {
+    CONFIG_STALE.with(Cell::get)
+}
+
+/// Runs `f` with a shared borrow of the request's [`Pcre`]; `None` when it
+/// is borrowed for writing (or the thread-local is gone). `f` must not
+/// call back into [`with`] or the setters here.
+pub(crate) fn try_with_ref<R>(f: impl FnOnce(&Pcre) -> R) -> Option<R> {
+    STATE
+        .try_with(|s| s.try_borrow().ok().map(|p| f(&p)))
+        .ok()
+        .flatten()
+}
+
 /// Stores the value `preg_last_error()` returns.
 pub(crate) fn set_last_error(e: PregError) {
     with(|p| p.set_last_error(e));
@@ -117,7 +132,7 @@ pub(crate) fn ctype_locale() -> Option<Vec<u8>> {
 /// Whether `LC_CTYPE` is the C locale, i.e. [`ctype_locale`] is `None`,
 /// without measuring or copying the name in the common case (the plain
 /// `"C"` the process starts with).
-fn ctype_is_c() -> bool {
+pub(crate) fn ctype_is_c() -> bool {
     // SAFETY: as in `ctype_locale`: a NULL locale only queries the current
     // setting, and the VM is single-threaded.
     let ptr = unsafe { libc::setlocale(libc::LC_CTYPE, std::ptr::null()) };
@@ -264,5 +279,40 @@ mod tests {
         assert_eq!(last_error(), PregError::BadUtf8);
         reset();
         assert_eq!(last_error(), PregError::NoError);
+    }
+
+    /// The in-place `preg_match()`/`preg_match_all()` declines what it
+    /// must leave to the framed call, and otherwise stores what the
+    /// framed call would.
+    #[test]
+    fn match_in_place_declines_or_stores() {
+        use php_runtime::{Value, ZArray};
+        reset();
+        CONFIG_STALE.with(|c| c.set(false));
+        let pattern = ZStr::from("/a(b+)c/");
+        let subject = ZStr::from("xxabbbcyy");
+        let mut slot = None;
+        // Not compiled yet: the framed call compiles it.
+        assert!(crate::functions::match_in_place(&pattern, &subject, false, &mut slot).is_none());
+        assert!(slot.is_none());
+        with(|p| p.compile(b"/a(b+)c/")).unwrap();
+        slot = Some(Value::Array(ZArray::from_list_sized(1, [Value::Int(1)])));
+        let r = crate::functions::match_in_place(&pattern, &subject, false, &mut slot);
+        assert!(matches!(r, Some(Value::Int(1))));
+        let Some(Value::Array(m)) = &slot else {
+            panic!("no array");
+        };
+        assert_eq!(m.len(), 2);
+        assert!(matches!(m.get_int(1), Some(Value::Str(s)) if s.as_bytes() == b"bbb"));
+        let r = crate::functions::match_in_place(&pattern, &ZStr::from("zzz"), false, &mut slot);
+        assert!(matches!(r, Some(Value::Bool(false))));
+        assert!(matches!(&slot, Some(Value::Array(m)) if m.is_empty()));
+        let r = crate::functions::match_in_place(&pattern, &subject, true, &mut slot);
+        assert!(matches!(r, Some(Value::Int(1))));
+        let Some(Value::Array(m)) = &slot else {
+            panic!("no array");
+        };
+        assert!(matches!(m.get_int(1), Some(Value::Array(g)) if g.len() == 1));
+        reset();
     }
 }
