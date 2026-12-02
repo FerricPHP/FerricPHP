@@ -131,7 +131,8 @@ impl Vm {
 
 /// `" since %s, %s"` with empty parts left out.
 pub(crate) fn format_suffix(since: Option<&ZStr>, message: Option<&ZStr>) -> Vec<u8> {
-    let mut out = Vec::new();
+    let mut out =
+        Vec::with_capacity(since.map_or(0, |s| s.len() + 7) + message.map_or(0, |m| m.len() + 2));
     if let Some(s) = since.filter(|s| !s.is_empty()) {
         out.extend_from_slice(b" since ");
         out.extend_from_slice(s.as_bytes());

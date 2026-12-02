@@ -215,8 +215,11 @@ pub enum ConstValue {
 }
 
 /// The global constants registered by the extension, in stub order.
+///
+/// The version constants are compile-time values, so this does not load or
+/// initialise libxslt (every use of the library does, through
+/// `raw::ensure_init`).
 pub fn constants() -> Vec<(&'static str, ConstValue)> {
-    crate::raw::ensure_init();
     vec![
         ("XSL_CLONE_AUTO", ConstValue::Int(0)),
         ("XSL_CLONE_NEVER", ConstValue::Int(-1)),

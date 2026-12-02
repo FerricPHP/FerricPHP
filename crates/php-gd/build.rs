@@ -12,6 +12,7 @@ mod lazy_dl;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo::rustc-check-cfg=cfg(gd_lazy)");
     println!("cargo:rerun-if-changed=../php-libxml/build/lazy_dl.rs");
     let probe = pkg_config::Config::new()
         .atleast_version("2.3")
@@ -27,6 +28,7 @@ fn main() {
         suffix: None,
     });
     if lazy {
+        println!("cargo:rustc-cfg=gd_lazy");
         return;
     }
     match probe {

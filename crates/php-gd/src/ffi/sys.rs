@@ -124,6 +124,20 @@ pub type gdErrorMethod = unsafe extern "C" fn(c_int, *const c_char, *mut c_void)
 // every start-up.
 include!(concat!(env!("OUT_DIR"), "/lazy_gd.rs"));
 
+/// Whether libgd has been loaded: until a gd function is called there is
+/// nothing of libgd's to shut down, and loading it just for that would cost
+/// every request that never touches gd.
+#[cfg(gd_lazy)]
+pub fn loaded() -> bool {
+    LAZY_GD_HANDLE.get().is_some()
+}
+
+/// An eagerly linked libgd is always loaded.
+#[cfg(not(gd_lazy))]
+pub fn loaded() -> bool {
+    true
+}
+
 extern "C" {
     pub fn gdSetErrorMethod(m: gdErrorMethod);
     pub fn gdFree(m: *mut c_void);

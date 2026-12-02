@@ -721,17 +721,15 @@ pub struct SigHead<'a> {
 /// Panics without `(` (signatures are compile-time constants).
 pub fn sig_head(sig: &str) -> SigHead<'_> {
     let open = find_byte(sig, b'(').expect("signature has (");
-    let close = sig
-        .as_bytes()
-        .iter()
-        .rposition(|&b| b == b')')
-        .unwrap_or(sig.len());
     let mut name = trim(&sig[..open]);
     let by_ref_return = name.as_bytes().first() == Some(&b'&');
     if by_ref_return {
         name = &name[1..];
     }
-    let params = sig.get(open + 1..close).unwrap_or_default();
+    // Scans to the end of the text rather than to the last `)`: what
+    // follows the parameter list is `: type`, which has no `.` or quotes,
+    // and finding the `)` first costs a byte-by-byte pass over every stub.
+    let params = sig.get(open + 1..).unwrap_or_default();
     // Most stubs have no `.` at all: a single-byte search (memchr) rules
     // them out without the quote-aware scan, and without the set-up cost of
     // a substring searcher on every signature.

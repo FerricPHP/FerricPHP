@@ -116,8 +116,7 @@ fn module_info(_vm: &mut Vm) -> Vec<InfoItem> {
 }
 
 fn all_handlers() -> HashMap<&'static str, NativeFn> {
-    let mut h = HashMap::new();
-    for list in [
+    let lists = [
         misc::handlers(),
         locale::handlers(),
         collator::handlers(),
@@ -135,7 +134,11 @@ fn all_handlers() -> HashMap<&'static str, NativeFn> {
         newfmt::handlers(),
         text::handlers(),
         translit::handlers(),
-    ] {
+    ];
+    // Sized up front: growing the table through its rehashes costs more
+    // than building it.
+    let mut h = HashMap::with_capacity(lists.iter().map(Vec::len).sum());
+    for list in lists {
         for (k, f) in list {
             h.insert(k, f);
         }

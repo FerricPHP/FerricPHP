@@ -946,6 +946,9 @@ impl Image {
 
 /// `gdFontCacheShutdown` (`PHP_RSHUTDOWN(gd)`).
 pub fn font_cache_shutdown() {
+    if !sys::loaded() {
+        return;
+    }
     // SAFETY: no FreeType call is in progress (single-threaded request end).
     unsafe { sys::gdFontCacheShutdown() }
 }
