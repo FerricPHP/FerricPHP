@@ -6134,13 +6134,14 @@ impl Vm {
     /// [`Vm::resolve_callable`]: crate::Vm::resolve_callable
     pub fn call_prepared(&mut self, template: &PendingCall, args: &mut [Value]) -> VmResult<Value> {
         let n = args.len();
-        let inline = n <= template.inline_args.len()
+        let clean = n <= template.inline_args.len()
             && template.args.is_empty()
             && template.inline_count == 0
             && template.named.is_empty()
             && !template.has_named
             && template.pfa.is_none()
-            && template.magic_name.is_none()
+            && template.magic_name.is_none();
+        let inline = clean
             && match &template.func {
                 // (A plain declaration has no by-reference parameter.)
                 Func::User(uf) => {
@@ -6151,6 +6152,15 @@ impl Vm {
             };
         if let Func::Builtin(b) = &template.func {
             if let Some(r) = self.call_prepared_builtin(template, b, args) {
+                return r;
+            }
+        }
+        // A callee with by-reference parameters that every such parameter
+        // is passed a reference for (`array_walk()`'s callback): its frame
+        // is set up directly too; anything else (a value for a by-reference
+        // parameter warns) is the pending call's.
+        if !inline && clean && !template.is_ctor && matches!(&template.func, Func::User(_)) {
+            if let Some(r) = self.call_prepared_direct(template, args) {
                 return r;
             }
         }
@@ -6269,23 +6279,53 @@ impl Vm {
                     || uf.is_generator()
                     || uf.code.num_statics != 0
                     || uf.code.num_finally != 0
-                    || uf.params.iter().any(|p| p.variadic || p.by_ref)))
+                    || uf.params.iter().any(|p| {
+                        p.variadic || (p.by_ref && p.ty.as_ref().is_some_and(|t| !t.is_mixed()))
+                    })))
         {
             return None;
         }
-        if shape == crate::func::CallShape::UNTYPED {
-            // (No parameter's type to pass: `mixed` or none.)
-            if args.iter().any(Value::is_reference) {
-                return None;
-            }
-        } else {
-            for (p, v) in uf.params.iter().zip(args.iter()) {
-                if v.is_reference() || p.ty.as_ref().is_some_and(|ty| !param_accepts(ty, v)) {
-                    return None;
+        // Arguments of by-value parameters are dereferenced, as
+        // `call_pending` does; one of a by-reference parameter must be a
+        // reference already (a value warns: the pending call does that).
+        if !plain && uf.params.iter().any(|p| p.by_ref) {
+            for (i, v) in args.iter_mut().enumerate() {
+                let p = uf.params.get(i);
+                if p.is_some_and(|p| p.by_ref) {
+                    if !v.is_reference() {
+                        return None;
+                    }
+                    continue;
+                }
+                if let Value::Reference(r) = &*v {
+                    let d = r.get();
+                    *v = d;
+                }
+                if let Some(ty) = p.and_then(|p| p.ty.as_ref()) {
+                    if !param_accepts(ty, v) {
+                        return None;
+                    }
                 }
             }
-            if args.iter().skip(uf.params.len()).any(Value::is_reference) {
-                return None;
+        } else if shape == crate::func::CallShape::UNTYPED {
+            // (No parameter's type to pass: `mixed` or none.)
+            for v in args.iter_mut() {
+                if let Value::Reference(r) = &*v {
+                    let d = r.get();
+                    *v = d;
+                }
+            }
+        } else {
+            for (i, v) in args.iter_mut().enumerate() {
+                if let Value::Reference(r) = &*v {
+                    let d = r.get();
+                    *v = d;
+                }
+                if let Some(ty) = uf.params.get(i).and_then(|p| p.ty.as_ref()) {
+                    if !param_accepts(ty, v) {
+                        return None;
+                    }
+                }
             }
         }
         if let Err(e) = self.check_interrupt() {

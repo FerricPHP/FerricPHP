@@ -1326,6 +1326,50 @@ pub(super) unsafe extern "C" fn assign_cv_any(
     crate::exec::hot::assign_cv_in(unsafe { &mut *frame }, inst.a >> SLOT_SHIFT, val, None)
 }
 
+/// `$cv = $cv2` for a trace (`TOp::AssignC`): [`assign_cv_any`]'s first
+/// case only. A scalar or a string over nothing, a scalar or a string is
+/// copied here (an old string released: nothing a destructor could hang
+/// on, so no poll). Anything else - an undefined, reference, array, object
+/// or resource source (a warning, a deref, a destructor may follow), or
+/// such an old value - is declined, nothing changed: the interpreter runs
+/// the row.
+///
+/// # Safety
+/// As [`move_tmp`].
+#[inline(never)]
+#[allow(clippy::cast_ptr_alignment)] // a slot offset from a slot vector's base
+pub(super) unsafe extern "C" fn assign_cv_plain(
+    frame: *mut crate::vm::Frame,
+    inst: *const Inst,
+) -> bool {
+    // SAFETY: the caller's contract: a row of the frame's tape.
+    let inst = unsafe { &*inst };
+    // SAFETY: the caller's contract.
+    let st = unsafe { frame_st(frame) };
+    // SAFETY: `a` is a validated variable offset.
+    let dst = unsafe { st.cvs.add(inst.a as usize).cast::<Option<Value>>() };
+    // SAFETY: `dst` points at a live slot; the shared reference ends with
+    // the test.
+    if !unsafe { &*dst }.as_ref().is_none_or(Value::is_plain) {
+        return false;
+    }
+    // SAFETY: `b` is a validated variable offset.
+    let v = match unsafe { &*st.cvs.add(inst.b as usize).cast::<Option<Value>>() } {
+        Some(Value::Str(s)) => Value::Str(s.clone()),
+        Some(v) if is_scalar(v) => copy_of(v),
+        _ => return false,
+    };
+    // SAFETY: `dst` is valid for writes and holds nothing, a scalar or a
+    // string (seen above; the source's copy was made first, so `$x = $x`
+    // is safe).
+    let old = unsafe { std::ptr::replace(dst, Some(v)) };
+    match old {
+        Some(Value::Str(s)) => drop(s),
+        other => std::mem::forget(other),
+    }
+    true
+}
+
 /// `$cv = <string or array literal>` with the result unused
 /// (`ZEND_ASSIGN_SPEC_CV_CONST`, `TOp::AssignLitC`): the literal (`b`) is
 /// copied (a reference count raised) into the variable (`a`). What the

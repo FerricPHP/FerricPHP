@@ -2359,6 +2359,12 @@ fn plan_row(code: &crate::opcode::OpArray, i: usize, inst: &Inst) -> Option<(u16
             m.inc = true;
             (C_ROW, jit_row_assign_lit as *const (), 1)
         }
+        // `$cv = $cv2` of scalars and strings (the variable's offset in
+        // `a`): the variable is written, whatever it held before.
+        TOp::AssignC => {
+            m.lit_c = i64::from(inst.a);
+            (C_ROW, super::scalar::assign_cv_plain as *const (), 1)
+        }
         // `??` of a temporary (`a`): what it holds, unless null, moves
         // into the result temporary (`b`) and the row jumps; the tested
         // temporary is left null either way.
