@@ -424,7 +424,10 @@ pub(crate) fn preg_grep_in_place(
     input: &php_runtime::ZArray,
     flags: i64,
 ) -> Option<Value> {
-    let f = PREG_GREP_HOOK.try_with(std::cell::Cell::get).ok().flatten()?;
+    let f = PREG_GREP_HOOK
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()?;
     f(pattern, input, flags)
 }
 
