@@ -38,6 +38,25 @@ pub(crate) fn register_internal_attribute(
         .trim_start_matches('\\')
         .to_ascii_lowercase()
         .into_bytes();
+    let same = |old: &ExtAttribute| {
+        old.0 == flags
+            && match (old.1, validator) {
+                (None, None) => true,
+                (Some(a), Some(b)) => std::ptr::fn_addr_eq(a, b),
+                _ => false,
+            }
+    };
+    // Registered once per process: every later thread's `register()` finds
+    // its attributes in place and takes no write lock (which would stall
+    // the other threads' compiles that read the table).
+    if ext_attributes()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        .is_some_and(same)
+    {
+        return;
+    }
     ext_attributes()
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

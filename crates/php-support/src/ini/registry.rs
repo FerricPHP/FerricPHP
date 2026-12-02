@@ -455,6 +455,15 @@ impl IniRegistry {
 
     /// Declares that an extension exists (for `ini_get_all($ext)`).
     pub fn register_module(&mut self, module: &str) {
+        // A module registers its directives one after another, so the last
+        // module listed answers almost every call before the list is scanned.
+        if self
+            .modules
+            .last()
+            .is_some_and(|m| m.eq_ignore_ascii_case(module))
+        {
+            return;
+        }
         if !self.modules.iter().any(|m| m.eq_ignore_ascii_case(module)) {
             self.modules.push(module.to_string());
         }
@@ -500,8 +509,9 @@ impl IniRegistry {
         }
         if !done {
             entry.value.clone_from(&entry.def.default);
+            // `entry.value` is the default here: pass that, not a copy of it.
             if let Ok((typed, over)) =
-                self.on_modify(&entry, entry.value.clone().as_deref(), Stage::Startup, diag)
+                self.on_modify(&entry, entry.def.default.as_deref(), Stage::Startup, diag)
             {
                 entry.typed = typed;
                 if over.is_some() {

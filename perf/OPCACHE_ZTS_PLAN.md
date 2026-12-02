@@ -150,7 +150,16 @@ Found by searching for estimate, approximate, hard-coded, "always 0" and "not tr
 | **Z10** | Single-process server with `PHP_THREADS > 1`, using the threading code from PR #47's `c20c8ffd` (removed in `b724a612`). | The server goal | Z1–Z6, Z9 | 0.5 day | None |
 | **Z11** | MINIT once per process: the function, class and constant tables, the INI registry and the extension registries built once, then shared read-only by every `Vm` (C's `compiler_globals_ctor` copy), instead of each `Vm` running every extension's registration again (group G1). | G1 | Z1 | 4–6 days | Medium (start-up path, table lookups) |
 
+**Z11 findings (read from the code, no build; to be measured).**
+
+- Module startup already runs once per *thread*, not per request: `php -S` and php-cgi/FastCGI keep one `Vm` per worker thread and `Vm::request_reset` it between requests (`72a3245f`, `c3825834`). A `zts` server with N workers therefore pays N module startups at boot (about 22 M instructions each when `72a3245f` measured it, a few ms), plus N copies of the tables in memory.
+- A table shared by every thread cannot be built from today's types. `ZStr` is `!Send` with a non-atomic refcount (`php-runtime/src/string.rs`); `Func::Builtin(Rc<Builtin>)` carries `Cell`/`OnceCell`/`RefCell` caches filled on first call; `Rc<Class>` carries per-request state (`defaults`, `enum_cases`, `StaticProp::cell`, `linked`). Putting any of them in a `static OnceLock<Arc<..>>` is unsound, and making the refcounts atomic would cost the NTS hot paths the plan forbids.
+- `Extension::register` writes straight into the `Vm` (`ModuleBuilder` holds `&mut Vm`), and 53 extensions run arbitrary code there (thread-locals, hooks, `vm.ext` state), so a table copied from another `Vm` would skip that work.
+- What a later step needs: (1) a `Send + Sync` descriptor split out of `Builtin` (name, flags, handler, stub text), with the parsed `Signature` and its caches per thread; (2) permanently interned (uncounted) `ZStr` names and scalar constants, which are safe to share; (3) `ModuleBuilder` recording its calls into a process-wide `OnceLock<ModuleRegistry>` of such descriptors, replayed into each thread's `NameMap`s, and checked against the extension list; (4) the per-thread `Rc<Class>` instances still built per thread (their state is per request), from shared method-descriptor lists. Function lookup keeps the per-`Vm` `NameMap`, so no hot path gains a hop.
+- Done now (safe, no behaviour change): `IniRegistry::register` no longer copies each default to hand it to its own handler, and `register_module` tests the last module first (directives arrive grouped by module); `register_internal_attribute` (the one registry that is already process-wide) skips its write lock when the attribute is already registered, so a thread starting up no longer blocks other threads' compiles.
+
 ### Made-up values (Part 1d)
+
 
 | Item | What | Fixes | Depends on | Estimate | Risk |
 |---|---|---|---|---|---|
