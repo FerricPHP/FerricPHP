@@ -503,6 +503,9 @@ fn rp_is_initialized(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let target = vm.lazy_object_for(&o, Some(&p.name))?;
     let m = effective(vm, &p, &target);
+    if m.as_ref().and_then(|m| m.info.as_ref()).is_none() {
+        vm.sync_native_props(&target)?;
+    }
     Ok(Value::Bool(match m.as_ref().and_then(|m| m.info.clone()) {
         Some(pi) => {
             if pi.is_virtual() {
@@ -822,6 +825,7 @@ fn rp_is_readable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         .map_or_else(|| p.class.clone(), |o| object::class_of(o).clone());
     let Some(prop) = prop else {
         if let Some(o) = &obj {
+            vm.sync_native_props(o)?;
             if has_dynamic(o, &p.name) {
                 return Ok(Value::Bool(true));
             }
