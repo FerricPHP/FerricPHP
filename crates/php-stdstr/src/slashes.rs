@@ -335,10 +335,16 @@ mod tests {
                     assert_eq!(dst, want);
                 }
             };
-            check(addslashes_len(s), addslashes(s), &|d| addslashes_to_slice(s, d));
-            check(stripslashes_len(s), stripslashes(s), &|d| stripslashes_to_slice(s, d));
+            check(addslashes_len(s), addslashes(s), &|d| {
+                addslashes_to_slice(s, d)
+            });
+            check(stripslashes_len(s), stripslashes(s), &|d| {
+                stripslashes_to_slice(s, d)
+            });
             let want = addcslashes(s, b"a..e\x00..\x1f\x7f..\xff'", &mut Notices::new());
-            check(addcslashes_len(s, &mask), want, &|d| addcslashes_to_slice(s, &mask, d));
+            check(addcslashes_len(s, &mask), want, &|d| {
+                addcslashes_to_slice(s, &mask, d)
+            });
         }
     }
 

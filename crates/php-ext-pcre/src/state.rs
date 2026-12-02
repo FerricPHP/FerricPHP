@@ -128,7 +128,8 @@ fn ctype_is_c() -> bool {
     // SAFETY: `setlocale` returns a NUL-terminated string, so its first byte
     // is readable, and its second only when the first is not the NUL.
     let plain_c = unsafe { *ptr == b'C' && *ptr.add(1) == 0 };
-    plain_c || ctype_locale().is_none()
+    // SAFETY: as above, a NUL-terminated string that nothing changes here.
+    plain_c || is_c_locale(unsafe { std::ffi::CStr::from_ptr(ptr.cast()) }.to_bytes())
 }
 
 /// Whether `name` names the C locale.

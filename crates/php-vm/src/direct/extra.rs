@@ -14,7 +14,7 @@ use php_runtime::{Value, ZArray, ZStr};
 use php_stdstr::error::Notices;
 use php_stdstr::sink::ByteSink;
 use php_stdstr::transform::{self, TrimMode};
-use php_stdstr::{analysis, html, versioning};
+use php_stdstr::{analysis, html, search, versioning};
 use std::sync::Once;
 
 /// A result built in a `ZStr` directly (ref: the `Out` of `php-ext-stdstr`).
@@ -235,6 +235,67 @@ fn version_compare(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     }
 }
 
+/// `str_replace()` of three strings, without a count (ref:
+/// `ext/standard/string.c` `php_str_to_str_ex`): the subject itself when
+/// the search string does not occur, else one exactly sized result.
+fn str_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let [Value::Str(needle), Value::Str(replace), Value::Str(subject)] = args else {
+        return None;
+    };
+    let (sb, rb, hay) = (needle.as_bytes(), replace.as_bytes(), subject.as_bytes());
+    if hay.is_empty() {
+        return Some(Value::Str(subject.clone()));
+    }
+    if sb.is_empty() {
+        return Some(Value::Str(subject.clone()));
+    }
+    let Some(first) = search::memnstr(hay, sb) else {
+        return Some(Value::Str(subject.clone()));
+    };
+    // The first matches' offsets are kept, so the copy does not search again.
+    const KEPT: usize = 8;
+    let mut at = [0usize; KEPT];
+    at[0] = first;
+    let mut count = 1usize;
+    let mut p = first + sb.len();
+    while let Some(r) = search::memnstr(&hay[p..], sb) {
+        if count < KEPT {
+            at[count] = p + r;
+        }
+        count += 1;
+        p += r + sb.len();
+    }
+    let size = if rb.len() > sb.len() {
+        let grown = hay
+            .len()
+            .saturating_add(count.saturating_mul(rb.len() - sb.len()));
+        // The handler reserves the grown size first (the memory-limit check).
+        if !fits(zstr_size(grown)) {
+            return None;
+        }
+        grown
+    } else {
+        hay.len() - count * (sb.len() - rb.len())
+    };
+    Some(Value::Str(ZStr::build(size, |dst| {
+        let (mut src, mut w) = (0, 0);
+        for i in 0..count {
+            let m = if i < KEPT {
+                at[i]
+            } else {
+                src + search::memnstr(&hay[src..], sb).unwrap_or(0)
+            };
+            let n = m - src;
+            dst[w..w + n].copy_from_slice(&hay[src..m]);
+            w += n;
+            dst[w..w + rb.len()].copy_from_slice(rb);
+            w += rb.len();
+            src = m + sb.len();
+        }
+        dst[w..].copy_from_slice(&hay[src..]);
+    })))
+}
+
 pub(super) const ENTRIES: &[Entry] = &[
     (b"htmlspecialchars", htmlspecialchars),
     (b"htmlspecialchars_decode", htmlspecialchars_decode),
@@ -248,4 +309,5 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"levenshtein", levenshtein),
     (b"similar_text", similar_text),
     (b"version_compare", version_compare),
+    (b"str_replace", str_replace),
 ];

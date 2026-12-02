@@ -99,20 +99,21 @@ fn do_match(vm: &mut Vm, a: &Args, global: bool) -> VmResult<Value> {
         let num_subpats = re.capture_count() + 1;
         let utf = re.is_utf();
         let mut thrown = None;
-        let found =
-            php_pcre::match_first(
-                &re,
-                &cfg,
-                subject.as_bytes(),
-                capture,
-                |m| match memory::check(vm, memory::match_size(&m, &re, 0)) {
-                    Ok(()) => Some(unnamed_subpats(m, num_subpats, 0, utf)),
-                    Err(t) => {
-                        thrown = Some(t);
-                        None
-                    }
-                },
-            );
+        let found = php_pcre::match_first(&re, &cfg, subject.as_bytes(), capture, |m| {
+            match (m.mark().is_none()
+                && php_memlimit::would_fit(
+                    (m.count() + re.name_count() + 2) * (subject.len() + 64) + 512,
+                ))
+            .then_some(Ok(()))
+            .unwrap_or_else(|| memory::check(vm, memory::match_size(&m, &re, 0)))
+            {
+                Ok(()) => Some(unnamed_subpats(m, num_subpats, 0, utf)),
+                Err(t) => {
+                    thrown = Some(t);
+                    None
+                }
+            }
+        });
         if let Some(found) = found {
             if let Some(t) = thrown {
                 return Err(t);

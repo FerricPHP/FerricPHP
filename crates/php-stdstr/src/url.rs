@@ -522,7 +522,11 @@ mod tests {
                 || (c > b'Z' && c < b'a' && c != b'_')
                 || (c > b'z' && (!raw || c != b'~'))
             {
-                out.extend_from_slice(&[b'%', HEXCHARS[usize::from(c >> 4)], HEXCHARS[usize::from(c & 15)]]);
+                out.extend_from_slice(&[
+                    b'%',
+                    HEXCHARS[usize::from(c >> 4)],
+                    HEXCHARS[usize::from(c & 15)],
+                ]);
             } else {
                 out.push(c);
             }

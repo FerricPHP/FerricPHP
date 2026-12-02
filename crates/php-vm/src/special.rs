@@ -2235,7 +2235,7 @@ impl Vm {
                     Got::InArray((*needle).clone(), (*haystack).clone(), false)
                 }
                 // `intdiv()` and the float pairs, by their direct leaf.
-                (fl::INTDIV | fl::FLOAT2, _) => {
+                (fl::INTDIV | fl::FLOAT2 | fl::STR_REPLACE, _) => {
                     Got::Done(crate::direct::eval(self, b.leaf_id(), args)?)
                 }
                 _ => {
@@ -2456,7 +2456,8 @@ impl Vm {
         // (`strtr()`, `str_replace()`, `strstr()`, ...) neither is tried.
         let has_quick = n < 2
             || matches!(class, fl::STR_TEST | fl::KEY_EXISTS | fl::IN_ARRAY)
-            || (matches!(class, fl::INTDIV | fl::FLOAT2) && b.leaf_id() >= crate::direct::BASE)
+            || (matches!(class, fl::INTDIV | fl::FLOAT2 | fl::STR_REPLACE)
+                && b.leaf_id() >= crate::direct::BASE)
             || b.has_quick(n);
         if n >= 2 && has_quick {
             if let Some(r) = self.frameless_many(&b, class, fc, ip) {

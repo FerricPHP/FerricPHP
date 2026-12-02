@@ -894,9 +894,16 @@ fn replace_found(
     let Some(first) = find(hay) else {
         return Ok((subject, 0));
     };
+    // The first matches' offsets are kept, so the copy does not search again.
+    const KEPT: usize = 16;
+    let mut at = [0usize; KEPT];
+    at[0] = first;
     let mut count = 1usize;
     let mut p = first + search.len();
     while let Some(r) = find(&hay[p..]) {
+        if count < KEPT {
+            at[count] = p + r;
+        }
         count += 1;
         p += r + search.len();
     }
@@ -909,17 +916,24 @@ fn replace_found(
     } else {
         hay.len() - count * (search.len() - replace.len())
     };
-    let mut out = ZStrBuilder::with_capacity(size);
-    let mut p = 0;
-    let mut at = Some(first);
-    while let Some(r) = at {
-        out.push_bytes(&hay[p..p + r]);
-        out.push_bytes(replace);
-        p += r + search.len();
-        at = find(&hay[p..]);
-    }
-    out.push_bytes(&hay[p..]);
-    Ok((out.finish(), i64::try_from(count).unwrap_or(i64::MAX)))
+    let out = ZStr::build(size, |dst| {
+        let (mut src, mut w) = (0, 0);
+        for i in 0..count {
+            let m = if i < KEPT {
+                at[i]
+            } else {
+                src + find(&hay[src..]).unwrap_or(0)
+            };
+            let n = m - src;
+            dst[w..w + n].copy_from_slice(&hay[src..m]);
+            w += n;
+            dst[w..w + replace.len()].copy_from_slice(replace);
+            w += replace.len();
+            src = m + search.len();
+        }
+        dst[w..].copy_from_slice(&hay[src..]);
+    });
+    Ok((out, i64::try_from(count).unwrap_or(i64::MAX)))
 }
 
 fn replace_in_subject(

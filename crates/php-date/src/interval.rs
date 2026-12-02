@@ -4,8 +4,8 @@
 //! (port of timelib's `interval.c`).
 
 use crate::time::{
-    do_range_limit, do_rel_normalize_ym, hms_to_seconds, hmsf_to_decimal_hour, same_timezone, RelTime,
-    Time, ZoneType,
+    do_range_limit, do_rel_normalize_ym, hms_to_seconds, hmsf_to_decimal_hour, same_timezone,
+    RelTime, Time, ZoneType,
 };
 
 fn same_tzid(one: &Time, two: &Time) -> bool {

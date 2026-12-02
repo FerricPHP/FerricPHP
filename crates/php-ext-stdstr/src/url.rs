@@ -38,7 +38,9 @@ fn encode(s: &ZStr, raw: bool) -> Value {
     let src = s.as_bytes();
     match url::url_encoded_len(src, raw) {
         None => Value::Str(s.clone()),
-        Some(n) => Value::Str(ZStr::build(n, |dst| url::url_encode_to_slice(src, raw, dst))),
+        Some(n) => Value::Str(ZStr::build(n, |dst| {
+            url::url_encode_to_slice(src, raw, dst)
+        })),
     }
 }
 

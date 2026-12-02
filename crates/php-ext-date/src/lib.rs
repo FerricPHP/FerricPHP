@@ -84,8 +84,7 @@ pub fn timezone_name(o: &php_runtime::Obj) -> Option<String> {
     if !is_builtin_object(o) {
         return None;
     }
-    php_vm::object::internal::<objects::TzObj, _>(o, |s| s.tz.as_ref().map(|z| z.name()))
-        .flatten()
+    php_vm::object::internal::<objects::TzObj, _>(o, |s| s.tz.as_ref().map(|z| z.name())).flatten()
 }
 
 /// The exception hierarchy added in PHP 8.3 (`parent`, `class`).

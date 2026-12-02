@@ -2786,9 +2786,10 @@ impl Vm {
 
     /// `clone` of an object that needs none of [`Vm::clone_value`]'s
     /// special cases: a class without `__clone`, clone hook or enum/uncloneable
-    /// flag, an instance with no lazy or internal state, no dynamic or
-    /// reordered properties, no materialized property table and no
-    /// reference in a slot. `None` when any applies; nothing was changed.
+    /// flag, an instance with no lazy or internal state, no reordered
+    /// properties, no materialized property table and no reference in a
+    /// slot (dynamic properties are copied). `None` when any applies;
+    /// nothing was changed.
     fn clone_plain(&mut self, o: &Obj) -> Option<Obj> {
         let d = object::data(o);
         let cls = &d.class;
@@ -2798,7 +2799,6 @@ impl Vm {
             || d.flags.get() & (oflags::PROP_ORDER | oflags::PROPS_TABLE | oflags::STALE_PROPS) != 0
             || d.lazy.borrow().is_some()
             || d.internal.borrow().is_some()
-            || d.dynamic.borrow().is_some()
         {
             return None;
         }
@@ -2809,7 +2809,14 @@ impl Vm {
             }
             object::new_object_from_defaults(cls.clone(), &src)
         };
-        object::data(&n).copy_unset_flags(d);
+        let nd = object::data(&n);
+        nd.copy_unset_flags(d);
+        // The dynamic properties are copied as the general path does.
+        let src = d.dynamic.borrow();
+        if src.is_some() {
+            nd.dynamic.borrow_mut().clone_from(&src);
+        }
+        drop(src);
         self.clear_reinit(&n);
         Some(n)
     }

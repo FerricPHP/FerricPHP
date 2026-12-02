@@ -1007,7 +1007,13 @@ mod tests {
         let zones = ["America/New_York", "Europe/Amsterdam", "UTC", "Asia/Tokyo"];
         for name in zones {
             let tz = tz::get(name).unwrap();
-            for ts in [-1_000_000_000, 0, 1_121_373_041, 1_700_000_000, 4_000_000_000] {
+            for ts in [
+                -1_000_000_000,
+                0,
+                1_121_373_041,
+                1_700_000_000,
+                4_000_000_000,
+            ] {
                 let mut a = Time::from_gmt(ts);
                 let mut b = a.clone();
                 a.set_timezone(&tz);

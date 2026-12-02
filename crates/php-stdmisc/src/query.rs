@@ -9,11 +9,11 @@
 //! (`php_register_variable_ex`, `php_default_treat_data`) behind
 //! `parse_str()` and the SAPI's `$_GET`/`$_POST`/`$_COOKIE`.
 
+use php_runtime::string::ZStrBuilder;
 use php_runtime::{
     ArrayKey, ErrorLevel, HashTable, Obj, RtResult, RuntimeContext, RuntimeError, Value, ZArray,
     ZStr,
 };
-use php_runtime::string::ZStrBuilder;
 
 /// `PHP_QUERY_RFC1738`.
 pub const PHP_QUERY_RFC1738: i64 = 1;
