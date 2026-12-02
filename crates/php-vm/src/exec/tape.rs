@@ -2937,6 +2937,12 @@ fn run_call(
                 .frames
                 .last()
                 .map_or((false, 1), |f| crate::call::method_site_kind(f.code(), at));
+            // A site settled as calling a getter gets a plan too: its call
+            // is then the plan's frameless read (`calls::getter_call`).
+            if site_accessor == 2 && inst.k == calls::CALL_PLAN && calls::plan_missing(code, inst.p)
+            {
+                plan_method_site(vm, code, obj, lit, at, inst.p);
+            }
             let resolved = if site_accessor == 1 {
                 None
             } else {

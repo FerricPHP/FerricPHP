@@ -536,7 +536,17 @@ pub(super) struct Plan {
     method_scope: Option<std::rc::Weak<crate::class::Class>>,
     /// The called class of `Name::name()`.
     called: Option<std::rc::Weak<crate::class::Class>>,
+    /// A getter's (`return $this->name;`, `UserFunction::accessor`'s
+    /// `Accessor::Prop`) place in its own code, [`NO_GETTER`] for any other
+    /// callee: the call reads the property without a frame when the
+    /// getter's cache entry hits ([`getter_call`]).
+    getter: u32,
+    /// The address of the getter's class scope (its frame's scope).
+    getter_scope: usize,
 }
+
+/// [`Plan::getter`] of a callee that is no getter.
+const NO_GETTER: u32 = u32::MAX;
 
 /// What [`plan_store`] is told about a site's callee.
 struct PlanCallee {
@@ -812,6 +822,8 @@ fn plan_store(code: &OpArray, at: usize, site: usize, callee: Option<PlanCallee>
         more: Default::default(),
         method_scope: None,
         called: None,
+        getter: NO_GETTER,
+        getter_scope: 0,
     };
     plan.uf = Rc::downgrade(&c.uf);
     plan.uf_addr = Rc::as_ptr(&c.uf) as usize;
@@ -842,6 +854,12 @@ fn plan_store(code: &OpArray, at: usize, site: usize, callee: Option<PlanCallee>
     }
     plan.class_addr = c.class_addr;
     plan.scope_addr = c.scope_addr;
+    if n == 0 && matches!(c.kind, PlanKind::Method(_)) && !c.is_static {
+        if let (Some(Accessor::Prop(place)), Some(ms)) = (c.uf.accessor(), &c.method_scope) {
+            plan.getter = place;
+            plan.getter_scope = ms.as_ptr() as usize;
+        }
+    }
     plan.method_scope = c.method_scope;
     plan.called = c.called;
     // (Kept out of `memory_get_usage()`, like the other run-time caches.)
@@ -1128,6 +1146,70 @@ pub(super) fn call_plain(vm: &mut Vm, code: &OpArray, at: usize, site: usize) ->
     call_planned(vm, code, at, plan, None)
 }
 
+/// A getter plan's call without a frame: the receiver is of the plan's
+/// class, called from the plan's scope (the tests the planned call makes),
+/// and the getter's own property-cache entry hits ([`accessor_get`], the
+/// accessor path's read: no reference, a return type taking the value as
+/// it is): the value is the
+/// call's result and the caller goes on after the call, as after the
+/// getter's plain return. `false`, nothing changed, otherwise.
+#[inline(never)]
+fn getter_call(vm: &mut Vm, plan: &Plan) -> bool {
+    if crate::interrupt::safe_point_due() {
+        return false;
+    }
+    let PlanKind::Method(obj) = &plan.kind else {
+        return false;
+    };
+    let Some(uf) = plan.uf.upgrade() else {
+        return false;
+    };
+    let Some(caller) = vm.frames.last_mut() else {
+        return false;
+    };
+    let v = {
+        let o = match *obj {
+            Operand::Cv(cv) => match caller
+                .slots
+                .cvs()
+                .get(cv as usize)
+                .and_then(crate::vm::CvSlot::get)
+            {
+                Some(Value::Object(o)) => o,
+                _ => return false,
+            },
+            Operand::Unused => match caller.this() {
+                Some(o) => o,
+                None => return false,
+            },
+            // (A temporary receiver is consumed by the call: left to it.)
+            _ => return false,
+        };
+        let cls = crate::object::class_of(o);
+        let scope_addr = caller.scope().map_or(0, |s| Rc::as_ptr(s) as usize);
+        if plan.scope_addr != scope_addr
+            || plan.class_addr != Rc::as_ptr(cls) as usize
+            || cls.hooks.as_ref().and_then(|h| h.get_method).is_some()
+        {
+            return false;
+        }
+        let od = crate::object::data(o);
+        match accessor_get(&uf, plan.getter, od, plan.class_addr, plan.getter_scope) {
+            Some(v) => v,
+            None => return false,
+        }
+    };
+    match plan
+        .dst
+        .and_then(|d| caller.slots.tmps_mut().get_mut(d as usize))
+    {
+        Some(slot) => drop(std::mem::replace(slot, v)),
+        None => drop(v),
+    }
+    caller.set_ip(plan.done);
+    true
+}
+
 /// [`call_plain`] of a plan with arguments read from places or `$this`:
 /// the values read wait in a buffer of this function's until every
 /// argument is known to pass. (Out of line, so that a plan without such
@@ -1154,6 +1236,9 @@ fn call_planned(
     let live = vm.frames.len();
     if vm.observer.enabled || live == 0 || live > 50_000 {
         return false;
+    }
+    if plan.getter != NO_GETTER && getter_call(vm, plan) {
+        return true;
     }
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
     // (Split by hand: `both_mut` costs this sequence two instructions,
