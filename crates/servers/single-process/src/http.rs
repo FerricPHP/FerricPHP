@@ -63,16 +63,19 @@ pub fn run(cfg: Config, extensions: ExtensionFactory) -> i32 {
         script: script.clone(),
         max_requests: cfg.max_requests,
     });
-    let Some(pool) = Pool::start(
+    let pool = match Pool::start(
         cfg.php_threads,
         cfg.queue,
         &cfg.document_root,
         &cfg.ini,
         extensions,
         worker,
-    ) else {
-        eprintln!("php-server: the PHP threads did not start");
-        return 1;
+    ) {
+        Ok(pool) => pool,
+        Err(e) => {
+            eprintln!("php-server: the PHP threads did not start: {e}");
+            return 1;
+        }
     };
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(cfg.network_threads)

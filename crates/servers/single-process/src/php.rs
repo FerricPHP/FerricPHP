@@ -9,6 +9,13 @@
 //! worker mode a worker script boots the application once and handles the
 //! requests itself (`php_server_handle_request()`, the model of `FrankenPHP`).
 //! Either way the output goes to the network side as it is written.
+//!
+//! Several PHP threads share the queue. Each thread's VM has its own working
+//! directory, environment view, interrupt flag and timers (the engine's
+//! per-thread state, its `zts` feature, which the server always builds with),
+//! and all of them share one opcache segment.
+//! A thread that panics answers its request 500 and is replaced by a new
+//! one, so a bug reached from one script does not take the process down.
 
 use bytes::Bytes;
 use php_cli_server::headers::HeaderOp;
@@ -21,11 +28,13 @@ use php_cli_server::sapi::{
 };
 use php_runtime::Value;
 use php_vm::ext::{Args, Extension, ModuleBuilder};
-use php_vm::{Throw, Vm, VmOptions, VmResult};
+use php_vm::{PersistentDeclarations, Throw, Vm, VmOptions, VmResult};
 use std::cell::{Cell, RefCell};
 use std::io::Write;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 use tokio::sync::mpsc;
 
 /// The SAPI's INI defaults: php-fpm's (the CGI SAPI's `main.c` defaults,
@@ -70,7 +79,13 @@ struct Channel {
     /// Output not sent yet: up to [`OUTPUT_RECORD`] bytes, until a
     /// `flush()` or the end of the request.
     pending: RefCell<Vec<u8>>,
+    /// Some output went to the network side: the response has begun.
+    sent: Cell<bool>,
 }
+
+/// What a client gets when its PHP thread panicked before any output.
+const PANIC_RESPONSE: &[u8] = b"Status: 500 Internal Server Error\r\n\
+Content-Type: text/plain; charset=UTF-8\r\n\r\nInternal Server Error\n";
 
 impl Channel {
     fn new(tx: mpsc::Sender<Bytes>) -> Self {
@@ -78,6 +93,7 @@ impl Channel {
             tx: RefCell::new(Some(tx)),
             gone: Cell::new(false),
             pending: RefCell::new(Vec::with_capacity(OUTPUT_RECORD)),
+            sent: Cell::new(false),
         }
     }
 
@@ -102,6 +118,7 @@ impl Channel {
             self.gone.set(true);
             return false;
         }
+        self.sent.set(true);
         true
     }
 
@@ -109,6 +126,18 @@ impl Channel {
     fn close(&self) {
         self.send_pending();
         drop(self.tx.borrow_mut().take());
+    }
+
+    /// Ends the response of a request whose PHP thread panicked: a 500 in
+    /// place of what was pending if no output reached the client yet, else
+    /// the response stops where it is.
+    fn fail(&self) {
+        if !self.sent.get() {
+            let mut pending = self.pending.borrow_mut();
+            pending.clear();
+            pending.extend_from_slice(PANIC_RESPONSE);
+        }
+        self.close();
     }
 }
 
@@ -194,10 +223,27 @@ struct ThreadCfg {
     worker: Option<WorkerConfig>,
 }
 
+/// A thread's report that its module startup is over: `Err` when it could
+/// not start.
+type Ready = std::sync::mpsc::Sender<Result<(), String>>;
+
+/// Consecutive panics of a PHP thread, none with a request served in
+/// between, after which it is not replaced again.
+const MAX_PANIC_STREAK: u32 = 5;
+
+/// Pause before a PHP thread that panicked is replaced.
+const RESPAWN_DELAY: Duration = Duration::from_millis(250);
+
 impl Pool {
     /// Starts `threads` PHP threads with a queue of `queue` requests, and
-    /// waits for their module startup. `None` when a thread could not
-    /// start.
+    /// waits for their module startup (and `opcache.preload`).
+    ///
+    /// The first thread starts alone: its module startup creates what the
+    /// threads share (opcache's segment), as php-src ZTS does in `MINIT`
+    /// before the first thread runs. The others start together after it.
+    ///
+    /// # Errors
+    /// A message when a thread could not start.
     pub fn start(
         threads: usize,
         queue: usize,
@@ -205,7 +251,8 @@ impl Pool {
         ini: &[(String, String)],
         extensions: ExtensionFactory,
         worker: Option<WorkerConfig>,
-    ) -> Option<Pool> {
+    ) -> Result<Pool, String> {
+        let threads = threads.max(1);
         let (tx, rx) = mpsc::channel::<Job>(queue);
         let mut all_ini: Vec<(String, String)> = SAPI_INI
             .iter()
@@ -224,20 +271,23 @@ impl Pool {
             },
             worker,
         };
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
-        for i in 0..threads {
-            let (cfg, ready) = (cfg.clone(), ready_tx.clone());
-            std::thread::Builder::new()
-                .name(format!("php-{i}"))
-                .stack_size(256 << 20)
-                .spawn(move || serve(&cfg, &ready))
-                .ok()?;
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        let wait = |n: usize| -> Result<(), String> {
+            for _ in 0..n {
+                ready_rx
+                    .recv()
+                    .map_err(|_| "a PHP thread ended before it was ready".to_string())??;
+            }
+            Ok(())
+        };
+        spawn_thread(&cfg, 0, Some(ready_tx.clone()), 0)?;
+        wait(1)?;
+        for i in 1..threads {
+            spawn_thread(&cfg, i, Some(ready_tx.clone()), 0)?;
         }
         drop(ready_tx);
-        for _ in 0..threads {
-            ready_rx.recv().ok()?;
-        }
-        Some(Pool { jobs: tx, threads })
+        wait(threads - 1)?;
+        Ok(Pool { jobs: tx, threads })
     }
 
     /// The PHP threads running.
@@ -255,6 +305,56 @@ impl Pool {
             mpsc::error::TrySendError::Full(_) => Refused::Busy,
             mpsc::error::TrySendError::Closed(_) => Refused::Gone,
         })
+    }
+}
+
+/// Starts PHP thread `index`. `streak` is the number of panics in a row of
+/// the threads it replaces.
+fn spawn_thread(
+    cfg: &ThreadCfg,
+    index: usize,
+    ready: Option<Ready>,
+    streak: u32,
+) -> Result<(), String> {
+    let cfg = cfg.clone();
+    std::thread::Builder::new()
+        .name(format!("php-{index}"))
+        .stack_size(256 << 20)
+        .spawn(move || thread_main(&cfg, index, ready, streak))
+        .map(drop)
+        .map_err(|e| format!("php-{index}: {e}"))
+}
+
+/// The body of a PHP thread: [`serve`], and a replacement thread when it
+/// panics. The request being run has been answered 500 by then
+/// ([`AnswerPanic`]); the thread's VM and allocator went with it, and the
+/// replacement starts from clean thread-local state, as a new thread of
+/// php-src ZTS does.
+fn thread_main(cfg: &ThreadCfg, index: usize, mut ready: Option<Ready>, streak: u32) {
+    let served = Rc::new(Cell::new(false));
+    if catch_unwind(AssertUnwindSafe(|| serve(cfg, &mut ready, &served))).is_ok() {
+        return;
+    }
+    if let Some(ready) = ready.take() {
+        let _ = ready.send(Err(format!("php-{index} panicked during startup")));
+        return;
+    }
+    let streak = if served.get() { 1 } else { streak + 1 };
+    if streak >= MAX_PANIC_STREAK {
+        eprintln!("php-server: php-{index} panicked {streak} times in a row; not replaced");
+        return;
+    }
+    eprintln!("php-server: php-{index} panicked; its request got a 500, starting a new thread");
+    std::thread::sleep(RESPAWN_DELAY);
+    if let Err(e) = spawn_thread(cfg, index, None, streak) {
+        eprintln!("php-server: {e}; not replaced");
+    }
+}
+
+/// Reports the end of module startup to the pool, once.
+fn tell(ready: &mut Option<Ready>, r: Result<(), String>) {
+    if let Some(ready) = ready.take() {
+        let _ = ready.send(r);
     }
 }
 
@@ -294,16 +394,89 @@ fn job_ctx(job: Job) -> (Rc<RequestCtx>, Rc<Channel>) {
 /// queue. One thread waits on the queue at a time; the others wait for
 /// the lock, and the next request goes to whichever gets it.
 fn next_job(jobs: &Mutex<mpsc::Receiver<Job>>) -> Option<Job> {
-    match jobs.lock() {
-        Ok(mut rx) => rx.blocking_recv(),
-        Err(_) => None,
+    // A lock poisoned by a thread that panicked still guards a good queue.
+    jobs.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .blocking_recv()
+}
+
+/// Answers a request 500 when its thread unwinds from a panic while
+/// running it.
+struct AnswerPanic(Rc<Channel>);
+
+impl Drop for AnswerPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.fail();
+        }
+    }
+}
+
+/// What opcache preloading made of `opcache.preload` on this thread.
+type Preload = Option<Rc<PersistentDeclarations>>;
+
+/// An INI value as PHP reads a boolean (`zend_ini_parse_bool()`).
+fn ini_true(value: &str) -> bool {
+    let v = value.trim().to_ascii_lowercase();
+    matches!(v.as_str(), "true" | "yes" | "on") || v.parse::<i64>().is_ok_and(|n| n != 0)
+}
+
+/// `accel_preload()` for this thread: runs the `opcache.preload` script
+/// (when set and opcache is on) as the thread's startup request, on a VM
+/// of its own, and returns the declarations it made, for
+/// [`install_preload`] in every request's VM. Each thread preloads for
+/// itself: the declarations are not shared between threads.
+fn run_preload(server: &ServerConfig) -> Result<Preload, String> {
+    let ini = |name: &str| {
+        server
+            .ini
+            .iter()
+            .rev()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    let Some(path) = ini("opcache.preload").filter(|p| !p.is_empty()) else {
+        return Ok(None);
+    };
+    if !ini("opcache.enable").is_none_or(ini_true) {
+        return Ok(None);
+    }
+    if ini("opcache.file_cache_only").is_some_and(ini_true) {
+        eprintln!("php-server: preloading doesn't work in \"file_cache_only\" mode");
+        return Ok(None);
+    }
+    let script = std::fs::canonicalize(path).map_err(|e| format!("opcache.preload {path}: {e}"))?;
+    let source = std::fs::read(&script).map_err(|e| format!("opcache.preload {path}: {e}"))?;
+    let script = script.to_string_lossy().into_owned();
+    let mut cfg = server.clone();
+    cfg.ini.push(("open_basedir".to_string(), String::new()));
+    let PreparedVm { mut vm, slot } = new_vm(&cfg);
+    // The script's output goes to the log, as a worker script's does.
+    *slot.borrow_mut() = Some(log_ctx(&script, &script, &cfg));
+    vm.request_startup();
+    let result = vm.run_preload(&source, &php_runtime::ZStr::from(script.as_str()));
+    // A preload script that fails, or exits, fails the startup
+    // (`accel_preload()`).
+    vm.finish_preload(result)
+        .map(|declarations| Some(Rc::new(declarations)))
+        .map_err(|status| format!("opcache.preload {path} failed (status {status})"))
+}
+
+/// Installs the preloaded declarations in a VM that has none, before its
+/// request (what `php`'s `preload::install` does for its VM).
+fn install_preload(vm: &mut Vm, preload: &Preload) {
+    if let Some(declarations) = preload {
+        if let Err(e) = vm.install_persistent_declarations(declarations) {
+            eprintln!("php-server: installing the preloaded code failed: {e:?}");
+        }
     }
 }
 
 /// A PHP thread's life: an allocator of its own (its `memory_limit` and
 /// `memory_get_usage()` count its requests alone, as php-src ZTS's heap
-/// per thread), module startup, then requests until the queue closes.
-fn serve(cfg: &ThreadCfg, ready: &std::sync::mpsc::Sender<()>) {
+/// per thread), module startup and preloading, then requests until the
+/// queue closes. `served` is set once a request completed.
+fn serve(cfg: &ThreadCfg, ready: &mut Option<Ready>, served: &Rc<Cell<bool>>) {
     let attached = php_memlimit::attach_thread();
     if attached.is_none() {
         eprintln!(
@@ -312,20 +485,36 @@ fn serve(cfg: &ThreadCfg, ready: &std::sync::mpsc::Sender<()>) {
             php_memlimit::MAX_THREADS
         );
     }
-    let prepared = new_vm(&cfg.server);
-    let _ = ready.send(());
+    let preload = match run_preload(&cfg.server) {
+        Ok(preload) => preload,
+        Err(e) => {
+            eprintln!("php-server: {e}");
+            tell(ready, Err(e));
+            return;
+        }
+    };
+    let mut prepared = new_vm(&cfg.server);
+    install_preload(&mut prepared.vm, &preload);
+    tell(ready, Ok(()));
     match &cfg.worker {
-        None => per_request(cfg, prepared),
-        Some(worker) => worker_loop(cfg, worker, prepared),
+        None => per_request(cfg, prepared, &preload, served),
+        Some(worker) => worker_loop(cfg, worker, prepared, &preload, served),
     }
+    drop(preload);
     drop(attached);
 }
 
 /// Classic mode: each request runs its script from a clean VM.
-fn per_request(cfg: &ThreadCfg, mut prepared: PreparedVm) {
+fn per_request(
+    cfg: &ThreadCfg,
+    mut prepared: PreparedVm,
+    preload: &Preload,
+    served: &Rc<Cell<bool>>,
+) {
     let slot = prepared.slot.clone();
     while let Some(job) = next_job(&cfg.jobs) {
         let (ctx, channel) = job_ctx(job);
+        let _answer = AnswerPanic(channel.clone());
         let (_, mut vm) = run_request(prepared, &ctx, &cfg.server, false);
         // `zend_deactivate()` restores the INI entries (what that reports
         // still reaches the client), then the response ends.
@@ -334,10 +523,12 @@ fn per_request(cfg: &ThreadCfg, mut prepared: PreparedVm) {
         drop(ctx);
         vm.request_reset();
         php_memlimit::collect_at_request_end();
+        install_preload(&mut vm, preload);
         prepared = PreparedVm {
             vm,
             slot: slot.clone(),
         };
+        served.set(true);
     }
 }
 
@@ -358,6 +549,8 @@ struct WorkerState {
     handled: Cell<usize>,
     /// The queue closed: the server is shutting down.
     closed: Cell<bool>,
+    /// The thread's flag that a request completed ([`thread_main`]).
+    served: Rc<Cell<bool>>,
 }
 
 /// Worker mode: the worker script runs as one long PHP request and handles
@@ -365,7 +558,13 @@ struct WorkerState {
 /// (its loop is done, `max_requests` was reached, an uncaught exception or
 /// a fatal error), its request shuts down and it starts again, on a fresh
 /// VM after `max_requests`.
-fn worker_loop(cfg: &ThreadCfg, worker: &WorkerConfig, mut prepared: PreparedVm) {
+fn worker_loop(
+    cfg: &ThreadCfg,
+    worker: &WorkerConfig,
+    mut prepared: PreparedVm,
+    preload: &Preload,
+    served: &Rc<Cell<bool>>,
+) {
     loop {
         let slot = prepared.slot.clone();
         let boot = boot_ctx(worker, &cfg.server);
@@ -377,6 +576,7 @@ fn worker_loop(cfg: &ThreadCfg, worker: &WorkerConfig, mut prepared: PreparedVm)
             max_requests: worker.max_requests,
             handled: Cell::new(0),
             closed: Cell::new(false),
+            served: served.clone(),
         });
         WORKER.with(|w| *w.borrow_mut() = Some(state.clone()));
         let (_, mut vm) = run_request(prepared, &boot, &cfg.server, false);
@@ -396,7 +596,7 @@ fn worker_loop(cfg: &ThreadCfg, worker: &WorkerConfig, mut prepared: PreparedVm)
                 "php-server: worker {} ended without handling a request; restarting in 1 s",
                 worker.script.to_string_lossy()
             );
-            std::thread::sleep(std::time::Duration::from_secs(1));
+            std::thread::sleep(Duration::from_secs(1));
         }
         prepared = if recycle {
             drop(vm);
@@ -404,13 +604,22 @@ fn worker_loop(cfg: &ThreadCfg, worker: &WorkerConfig, mut prepared: PreparedVm)
         } else {
             PreparedVm { vm, slot }
         };
+        install_preload(&mut prepared.vm, preload);
     }
 }
 
 /// The worker script's own request: `GET /` of the script, with no client.
 fn boot_ctx(worker: &WorkerConfig, server: &ServerConfig) -> Rc<RequestCtx> {
-    let script = worker.script.to_string_lossy().as_bytes().to_vec();
-    let name = worker.script_name.as_bytes().to_vec();
+    let script = worker.script.to_string_lossy();
+    log_ctx(&script, &worker.script_name, server)
+}
+
+/// A request for `script` (`SCRIPT_NAME` `name`) with no client: its output
+/// goes to the log ([`LogStreams`]). The worker script's own request, and
+/// the preload script's.
+fn log_ctx(script: &str, name: &str, server: &ServerConfig) -> Rc<RequestCtx> {
+    let script = script.as_bytes().to_vec();
+    let name = name.as_bytes().to_vec();
     let request = Request {
         method: Method::Get,
         protocol_version: 101,
@@ -518,6 +727,7 @@ fn handle_request(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Ok(Value::Bool(false));
     };
     let (ctx, channel) = job_ctx(job);
+    let _answer = AnswerPanic(channel.clone());
     worker_request_begin(vm, &w.slot, &ctx, &w.server);
     // `max_execution_time` counts each request.
     vm.script_timer();
@@ -529,6 +739,7 @@ fn handle_request(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     channel.close();
     drop(ctx);
     w.handled.set(w.handled.get() + 1);
+    w.served.set(true);
     r.map(|_| Value::Bool(true))
 }
 
@@ -552,6 +763,49 @@ mod tests {
         assert_eq!(&rx.try_recv().unwrap()[..], b"</p>");
         assert!(rx.try_recv().is_err());
         assert!(!ch.stdout(b"late"), "nothing after the end");
+    }
+
+    #[test]
+    fn a_panicked_request_gets_a_500_unless_its_output_began() {
+        let (tx, mut rx) = mpsc::channel::<Bytes>(16);
+        let ch = Channel::new(tx);
+        assert!(ch.stdout(b"Status: 200\r\n\r\npartial"));
+        ch.fail();
+        let got = rx.try_recv().unwrap();
+        assert!(got.starts_with(b"Status: 500 Internal Server Error\r\n"));
+        assert!(
+            !got.starts_with(b"Status: 200"),
+            "pending output is dropped"
+        );
+        assert!(rx.try_recv().is_err());
+
+        let (tx, mut rx) = mpsc::channel::<Bytes>(16);
+        let ch = Channel::new(tx);
+        assert!(ch.stdout(&[b'x'; OUTPUT_RECORD]));
+        ch.fail();
+        assert_eq!(rx.try_recv().unwrap().len(), OUTPUT_RECORD);
+        assert!(rx.try_recv().is_err(), "a begun response just stops");
+    }
+
+    #[test]
+    fn a_panic_while_a_request_runs_answers_it() {
+        let (tx, mut rx) = mpsc::channel::<Bytes>(16);
+        let ch = Rc::new(Channel::new(tx));
+        let r = catch_unwind(AssertUnwindSafe(|| {
+            let _answer = AnswerPanic(ch.clone());
+            panic!("a bug");
+        }));
+        assert!(r.is_err());
+        assert!(rx
+            .try_recv()
+            .unwrap()
+            .starts_with(b"Status: 500 Internal Server Error"));
+    }
+
+    #[test]
+    fn ini_booleans_are_read_as_php_reads_them() {
+        assert!(ini_true("1") && ini_true("On") && ini_true("yes") && ini_true("true"));
+        assert!(!ini_true("0") && !ini_true("") && !ini_true("off") && !ini_true("no"));
     }
 
     #[test]
