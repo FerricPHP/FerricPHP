@@ -1438,7 +1438,11 @@ impl HashTable {
     /// Removes and returns the last element (`array_pop`), the next free
     /// index stepping back when it was the element's.
     pub fn pop(&mut self) -> Option<(ArrayKey, Value)> {
-        let k = self.iter().next_back()?.0.clone();
+        let k = if self.is_packed() && self.count > 0 {
+            ArrayKey::Int(i64::from(self.used) - 1)
+        } else {
+            self.iter().next_back()?.0.clone()
+        };
         let v = self.remove(&k)?;
         if matches!(k, ArrayKey::Int(i) if i == self.next_free.wrapping_sub(1)) {
             self.next_free -= 1;

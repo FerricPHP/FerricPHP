@@ -3934,12 +3934,12 @@ pub(super) fn arr_mut_plain(
     let target = slot.as_mut().as_mut()?;
     let raw = match target {
         Value::Reference(r) => {
-            let r = r.clone();
-            let mut g = r.borrow_mut();
-            arr_apply(op, &mut g, extra)
+            let raw = arr_apply(op, &mut r.borrow_mut(), extra)?;
+            unwrap_lone_ref(target);
+            raw
         }
-        v => arr_apply(op, v, extra),
-    }?;
+        v => arr_apply(op, v, extra)?,
+    };
     // Read after the borrow ended: the element may be a reference to the
     // array's own variable.
     let out = match raw {
@@ -4091,12 +4091,30 @@ pub(super) fn by_ref0_plain(
     let caller = vm.frames.last_mut()?;
     let back = Value::Array(work);
     match handle {
-        Some(r) => *r.borrow_mut() = back,
+        Some(r) => {
+            *r.borrow_mut() = back;
+            drop(r);
+            if let Some(v) = caller.slots.cvs_mut().get_mut(cv)?.as_mut() {
+                unwrap_lone_ref(v);
+            }
+        }
         None => *caller.slots.cvs_mut().get_mut(cv)?.as_mut() = Some(back),
     }
     caller.set_ip(done + 1);
     vm.put_call_result(dst, out);
     Some(done)
+}
+
+/// A variable that holds the only handle of a reference (left by a framed
+/// by-reference call) holds the value itself again: no program can tell,
+/// and the next write to it takes the plain-variable paths.
+fn unwrap_lone_ref(target: &mut Value) {
+    if let Value::Reference(r) = target {
+        if r.refcount() == 1 && !crate::typed_refs::has_type_sources(r) {
+            let v = r.take();
+            *target = v;
+        }
+    }
 }
 
 /// [`arr_mut_plain`]'s change of the value `v`, as the handlers make it
@@ -5734,7 +5752,7 @@ pub(super) fn call_native(
             None => Value::Null,
         }));
     let given = args.values.len();
-    args.passed.resize(given, true);
+    crate::special::push_passed(&mut args.passed, given);
     let sig = b.signature();
     let nparams = sig.params.len();
     let upto = if b.flags & flags::VARIADIC != 0 {
@@ -6035,7 +6053,7 @@ fn call_pure(
         }
         (frame.this().cloned(), frame.called().cloned())
     };
-    passed.resize(n, true);
+    crate::special::push_passed(&mut passed, n);
     while values.len() < nparams {
         let i = values.len();
         match vm.builtin_default(b, i) {

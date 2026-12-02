@@ -3770,7 +3770,7 @@ impl Vm {
             self.put_arg_vec(buf);
         }
         let given = args.values.len();
-        args.passed.resize(given, true);
+        crate::special::push_passed(&mut args.passed, given);
         // The declared defaults of the omitted trailing parameters, not
         // marked as passed.
         let upto = if variadic {
@@ -3925,7 +3925,7 @@ impl Vm {
             drop(args);
         }
         let given = hargs.values.len();
-        hargs.passed.resize(given, true);
+        crate::special::push_passed(&mut hargs.passed, given);
         let upto = if variadic {
             nparams.saturating_sub(1)
         } else {

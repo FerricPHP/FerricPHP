@@ -868,7 +868,7 @@ fn frameless_values(class: u32, args: &[Value]) -> bool {
 // A push each, not `extend`/`resize`: those are the out-of-line call this
 // replaces.
 #[allow(clippy::same_item_push)]
-fn push_passed(passed: &mut Vec<bool>, n: usize) {
+pub(crate) fn push_passed(passed: &mut Vec<bool>, n: usize) {
     for _ in 0..n {
         passed.push(true);
     }

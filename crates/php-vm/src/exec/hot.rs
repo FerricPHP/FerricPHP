@@ -1503,8 +1503,8 @@ fn isset_place_in(f: &mut Frame, place: crate::opcode::PlaceId, empty: bool) -> 
 #[cold]
 #[inline(never)]
 fn sync_cv_cold(f: &Frame, cv: u32) {
-    if let Some(v) = f.slots.cvs().get(cv as usize).and_then(CvSlot::get_clone) {
-        f.sync_cv_to_symtab(cv, &v);
+    if let Some(v) = f.slots.cvs().get(cv as usize).and_then(CvSlot::get) {
+        f.sync_cv_to_symtab(cv, v);
     }
 }
 
@@ -2158,15 +2158,15 @@ fn assign_op_cv_other(
 /// reference (a variable's reference is dereferenced and copied,
 /// `ZVAL_COPY_DEREF`), and the variable is undefined or holds no
 /// reference. An old array or object is released as `Vm::cv_assign` does
-/// (a possible GC root, out of line), unless the frame's symbol table is
-/// attached (the generic assignment detaches the slot first). `false`,
-/// nothing changed, for the generic assignment.
+/// (a possible GC root, out of line), after the attached symbol table's
+/// duplicate handle was dropped (the generic assignment detaches the slot
+/// first). `false`, nothing changed, for the generic assignment.
 #[inline(always)]
 #[allow(clippy::inline_always)]
 pub(super) fn assign_cv_in(f: &mut Frame, cv: u32, val: Operand, dst: Option<u32>) -> bool {
     let rooted = match f.slots.cvs().get(cv as usize).map(CvSlot::get) {
-        Some(Some(Value::Array(_) | Value::Object(_))) if !f.symtab_attached => true,
-        Some(Some(Value::Reference(_) | Value::Array(_) | Value::Object(_))) | None => {
+        Some(Some(Value::Array(_) | Value::Object(_))) => true,
+        Some(Some(Value::Reference(_))) | None => {
             return false;
         }
         Some(_) => false,
@@ -2197,6 +2197,12 @@ pub(super) fn assign_cv_in(f: &mut Frame, cv: u32, val: Operand, dst: Option<u32
     // variable (an old value released there may queue a destructor).
     if let Some(d) = dst {
         set_tmp_in(f, d, scalar_copy(&v));
+    }
+    // The symbol table's duplicate handle of an array or object goes
+    // first, so the old value is released as the variable's last one
+    // (`Vm::cv_assign_slow`).
+    if rooted {
+        f.unsync_cv_from_symtab(cv);
     }
     let Some(slot) = f.slots.cvs_mut().get_mut(cv as usize).map(CvSlot::as_mut) else {
         return false;
