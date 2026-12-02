@@ -573,8 +573,10 @@ pub(crate) mod leaf {
     /// `ucfirst()`, `lcfirst()`, `crc32()`, `function_exists()` of a
     /// string.
     pub(crate) const STR1: u8 = 19;
-    /// `preg_match(string, string)` (no `$matches`: by reference) of a
-    /// pattern the PCRE extension has compiled ([`crate::ext::preg_leaf`]).
+    /// `preg_match(string, string)` and `preg_match_all(string, string)` (no
+    /// `$matches`: by reference) of a pattern the PCRE extension has
+    /// compiled ([`crate::ext::preg_leaf`]); the three-argument calls of a
+    /// plain `$matches` variable are `calls::preg_plain`'s.
     pub(crate) const PREG_MATCH: u8 = 20;
     /// `preg_replace(string, string, string)`, likewise.
     pub(crate) const PREG_REPLACE: u8 = 21;
@@ -666,7 +668,7 @@ pub(crate) fn leaf_id(lc: &[u8]) -> u8 {
         b"preg_quote" => leaf::PREG_QUOTE,
         b"ucfirst" | b"lcfirst" | b"crc32" | b"function_exists" | b"chop" | b"rtrim" | b"ltrim"
         | b"trim" | b"nl2br" | b"md5" | b"sha1" | b"get_cfg_var" => leaf::STR1,
-        b"preg_match" => leaf::PREG_MATCH,
+        b"preg_match" | b"preg_match_all" => leaf::PREG_MATCH,
         b"preg_replace" => leaf::PREG_REPLACE,
         b"is_callable" => leaf::IS_CALLABLE,
         _ => leaf::NONE,

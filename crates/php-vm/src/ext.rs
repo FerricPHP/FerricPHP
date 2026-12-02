@@ -336,6 +336,42 @@ pub(crate) fn preg_leaf(pattern: &ZStr) -> bool {
         .is_some_and(|f| f(pattern))
 }
 
+/// `preg_match($pattern, $subject, $matches)` (or `preg_match_all`, when
+/// the flag is set) of the variable `$matches`, run in place, installed by
+/// the PCRE extension: with the variable's slot, it matches and stores the
+/// new `$matches` straight into it, and answers the call's result. `None`
+/// leaves the slot as it was and declines: the extension answers only when
+/// the pattern is compiled and cached for the current settings, no
+/// warning, error or `memory_limit` overrun can follow, and what the
+/// variable holds can be dropped without running any PHP code. The call
+/// then runs as the framed one.
+pub type PregMatchInPlaceFn = fn(&ZStr, &ZStr, bool, &mut Option<Value>) -> Option<Value>;
+
+thread_local! {
+    static PREG_MATCH_HOOK: std::cell::Cell<Option<PregMatchInPlaceFn>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Installs the PCRE extension's [`PregMatchInPlaceFn`].
+pub fn set_preg_match_hook(f: PregMatchInPlaceFn) {
+    PREG_MATCH_HOOK.with(|h| h.set(Some(f)));
+}
+
+/// The installed [`PregMatchInPlaceFn`]'s answer; `None` without one.
+#[inline]
+pub(crate) fn preg_match_in_place(
+    pattern: &ZStr,
+    subject: &ZStr,
+    global: bool,
+    slot: &mut Option<Value>,
+) -> Option<Value> {
+    let f = PREG_MATCH_HOOK
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()?;
+    f(pattern, subject, global, slot)
+}
+
 /// The local UTC offset (seconds east of UTC) and DST flag at a
 /// timestamp, installed by the date extension: `gettimeofday()` and the
 /// log formats then ask it directly instead of calling `date('Z I')`

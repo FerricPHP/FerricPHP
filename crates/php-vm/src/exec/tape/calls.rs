@@ -3635,6 +3635,10 @@ pub(super) fn leaf_now(
         if let Some(done) = by_ref0_plain(vm, b, ops, at) {
             return Some(done | done_flag);
         }
+    } else if id == crate::special::leaf::PREG_MATCH {
+        if let Some(done) = preg_plain(vm, b, ops, at) {
+            return Some(done | done_flag);
+        }
     }
     let caller = vm.frames.last()?;
     // The sent values, read where they are.
@@ -3958,6 +3962,76 @@ pub(super) fn arr_mut_plain(
     caller.set_ip(done + 1);
     vm.put_call_result(dst, out);
     Some(done)
+}
+
+/// `preg_match($pattern, $subject, $matches)` / `preg_match_all(...)` where
+/// `$matches` is a plain variable, done in place at the call site `at`
+/// (`InitFCall`, three `Send`s, the `DoCall`): the PCRE extension's
+/// [`crate::ext::preg_match_in_place`] matches and stores the new
+/// `$matches` straight into the variable's slot, so no reference is made
+/// of the variable (the framed call wraps it for the by-reference
+/// parameter and unwraps it after), and no frame or `Args` record is
+/// built. The pattern and subject are strings held by a literal, a
+/// temporary or a variable. The index of the `DoCall` when the call is
+/// done (the consumed temporaries dropped, the resume point saved, the
+/// result stored); `None`, nothing changed, for anything else (a
+/// reference, an uncached pattern, a warning or a `memory_limit`
+/// overrun in sight, what the variable holds having a destructor...): the
+/// framed call then runs and does it all.
+fn preg_plain(vm: &mut Vm, b: &crate::func::Builtin, ops: &[Op], at: usize) -> Option<usize> {
+    let global = match b.name.as_bytes() {
+        b"preg_match" => false,
+        b"preg_match_all" => true,
+        _ => return None,
+    };
+    let caller = vm.frames.last_mut()?;
+    if caller.symtab_attached {
+        return None;
+    }
+    let Some(&Op::DoCall { dst }) = ops.get(at + 4) else {
+        return None;
+    };
+    let Some(Op::Send {
+        src: ArgSrc::Place(pid),
+    }) = ops.get(at + 3)
+    else {
+        return None;
+    };
+    let cv = place_cv(caller.code(), *pid)? as usize;
+    let read = |src: &ArgSrc| -> Option<(php_runtime::ZStr, Option<u32>)> {
+        let (v, tmp) = match *src {
+            ArgSrc::Val(Operand::Lit(l)) => (caller.code().literals.get(l as usize)?, None),
+            ArgSrc::Val(Operand::Tmp(t)) => (caller.slots.tmps().get(t as usize)?, Some(t)),
+            ArgSrc::Val(Operand::Cv(c)) => (caller.slots.cvs().get(c as usize)?.get()?, None),
+            ArgSrc::Place(p) => {
+                let c = place_cv(caller.code(), p)?;
+                (caller.slots.cvs().get(c as usize)?.get()?, None)
+            }
+            _ => return None,
+        };
+        match v {
+            Value::Str(s) => Some((s.clone(), tmp)),
+            _ => None,
+        }
+    };
+    let (Some(Op::Send { src: pattern }), Some(Op::Send { src: subject })) =
+        (ops.get(at + 1), ops.get(at + 2))
+    else {
+        return None;
+    };
+    let (pattern, pattern_tmp) = read(pattern)?;
+    let (subject, subject_tmp) = read(subject)?;
+    let slot = caller.slots.cvs_mut().get_mut(cv)?.as_mut();
+    let result = crate::ext::preg_match_in_place(&pattern, &subject, global, slot)?;
+    for t in [pattern_tmp, subject_tmp].into_iter().flatten() {
+        if let Some(s) = caller.slots.tmps_mut().get_mut(t as usize) {
+            drop(std::mem::take(s));
+        }
+    }
+    // `SAVE_OPLINE()`: the op after the `DoCall`.
+    caller.set_ip(at + 5);
+    vm.put_call_result(dst, result);
+    Some(at + 4)
 }
 
 /// Whether [`by_ref0_plain`] answers the builtin `name`.
