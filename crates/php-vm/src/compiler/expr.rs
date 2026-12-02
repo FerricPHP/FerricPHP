@@ -260,7 +260,7 @@ impl Compiler<'_> {
         Ok(match &e.kind {
             ExprKind::Int(i) => self.lit(Value::Int(*i)),
             ExprKind::Float(f) => self.lit(Value::Float(*f)),
-            ExprKind::String(s) => self.lit(Value::Str(ZStr::from(s.as_slice()))),
+            ExprKind::String(s) => self.lit_bytes(s.as_slice()),
             ExprKind::Interpolated(parts) => self.compile_rope(parts)?,
             ExprKind::ShellExec(parts) => {
                 let r = self.compile_rope(parts)?;
@@ -362,7 +362,7 @@ impl Compiler<'_> {
                         || n.kind != ast::NameKind::Unqualified
                     {
                         let r = self.resolve_class_name(n);
-                        return Ok(self.lit(Value::Str(ZStr::from(r))));
+                        return Ok(self.lit_bytes(r));
                     }
                     // `zend_try_compile_const_expr_resolve_class_name()`
                     // checks `X::class` even in constant expressions.
@@ -398,7 +398,7 @@ impl Compiler<'_> {
                     self.emit(Op::FetchThis { dst: t });
                     Operand::Tmp(t)
                 } else if is_superglobal(&id.name) {
-                    let n = self.lit(Value::Str(ZStr::from(id.name.as_ref())));
+                    let n = self.lit_bytes(id.name.as_ref());
                     self.fetch_place(
                         Place {
                             base: PlaceBase::Global(n),
@@ -849,7 +849,7 @@ impl Compiler<'_> {
         for (i, p) in parts.iter().enumerate() {
             match p {
                 InterpPart::Literal(s, _) => {
-                    ops.push(self.lit(Value::Str(ZStr::from(s.as_slice()))));
+                    ops.push(self.lit_bytes(s.as_slice()));
                 }
                 InterpPart::Expr { expr, .. } => {
                     let v = self.compile_expr(expr)?;
@@ -1050,7 +1050,7 @@ impl Compiler<'_> {
             }
             MagicConst::Property => self.hook_prop.clone().unwrap_or_default(),
         };
-        self.lit(Value::Str(ZStr::from(s)))
+        self.lit_bytes(s)
     }
 
     fn innermost_named_fn(&self) -> (Vec<u8>, bool) {
@@ -1080,7 +1080,7 @@ impl Compiler<'_> {
         Ok(match n {
             MemberName::Ident(id) => {
                 self.f().line = id.span.line;
-                self.lit(Value::Str(ZStr::from(id.name.as_ref())))
+                self.lit_bytes(id.name.as_ref())
             }
             MemberName::Expr(e) => self.compile_expr(e)?,
         })
@@ -1202,7 +1202,7 @@ impl Compiler<'_> {
                         segs: Vec::new(),
                     }
                 } else if is_superglobal(&id.name) {
-                    let n = self.lit(Value::Str(ZStr::from(id.name.as_ref())));
+                    let n = self.lit_bytes(id.name.as_ref());
                     Place {
                         base: PlaceBase::Global(n),
                         segs: Vec::new(),
@@ -1334,7 +1334,7 @@ impl Compiler<'_> {
                             "Array to string conversion".to_string(),
                             e.span.line,
                         ));
-                        self.lit(Value::Str(ZStr::from("Array")))
+                        self.lit_bytes("Array")
                     }
                     _ => self.member_name(name)?,
                 };
@@ -1349,7 +1349,7 @@ impl Compiler<'_> {
             ExprKind::StaticProp { class, name, .. } => {
                 let spec = self.chain_class_spec(class)?;
                 let n = match name {
-                    VarName::Name(id) => self.lit(Value::Str(ZStr::from(id.name.as_ref()))),
+                    VarName::Name(id) => self.lit_bytes(id.name.as_ref()),
                     VarName::Expr(ex) => self.compile_expr(ex)?,
                 };
                 Place {
@@ -3433,7 +3433,7 @@ impl Compiler<'_> {
                         );
                     }
                     let msg = php_parser::export::assert_message(&args.args[0]);
-                    let l = self.lit(Value::Str(ZStr::from(msg)));
+                    let l = self.lit_bytes(msg);
                     if matches!(args.args[0].kind, ArgKind::Named { .. }) {
                         let name = self.lit_str(b"description");
                         self.emit(Op::SendNamed {
@@ -3875,7 +3875,7 @@ impl Compiler<'_> {
         for (n, (pos, kind)) in directives.into_iter().enumerate() {
             let end = pos + usize::from(kind == b'%');
             if end != offset {
-                parts.push(self.lit(Value::Str(ZStr::from(&format[offset..end]))));
+                parts.push(self.lit_bytes(&format[offset..end]));
             }
             offset = pos + 2;
             if kind == b'%' {
@@ -3919,7 +3919,7 @@ impl Compiler<'_> {
             parts.push(Operand::Tmp(dst));
         }
         if offset != format.len() {
-            parts.push(self.lit(Value::Str(ZStr::from(&format[offset..]))));
+            parts.push(self.lit_bytes(&format[offset..]));
         }
         let result = match parts.len() {
             0 => self.lit(Value::Str(ZStr::empty())),

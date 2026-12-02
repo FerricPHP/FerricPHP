@@ -864,7 +864,7 @@ impl Compiler<'_> {
             for (i, p) in spec.params.iter().enumerate() {
                 if !p.modifiers.is_empty() || p.hooks.is_some() {
                     self.f().line = p.span.line;
-                    let name = self.lit(Value::Str(ZStr::from(p.name.name.as_ref())));
+                    let name = self.lit_bytes(p.name.name.as_ref());
                     let cv = u32::try_from(i).unwrap_or(0);
                     let place = self.place(Place {
                         base: PlaceBase::This,

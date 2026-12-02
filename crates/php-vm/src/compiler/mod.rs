@@ -1125,6 +1125,13 @@ impl Compiler<'_> {
         u32::try_from(f.literals.len() - 1).unwrap_or(u32::MAX)
     }
 
+    /// The literal operand of a string given as bytes: interned straight
+    /// from them, without first building a string that interning would
+    /// often find already there and throw away.
+    pub(crate) fn lit_bytes(&mut self, s: impl AsRef<[u8]>) -> Operand {
+        Operand::Lit(self.lit_str(s.as_ref()))
+    }
+
     pub(crate) fn lit_str(&mut self, s: &[u8]) -> u32 {
         let f = self.f();
         if let Some(i) = f.lit_strs.get(s, &f.literals) {

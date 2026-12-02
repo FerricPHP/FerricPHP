@@ -6,7 +6,7 @@ use super::{CResult, Cleanup, Compiler, FnKind, GotoUnwind, LoopInfo, LoopKind, 
 use crate::ast::{self, Expr, ExprKind, Stmt, StmtKind, VarName};
 use crate::opcode::{ArgSrc, BinKind, ForeachKind, Op, Operand, Place, PlaceBase, TryEntry};
 use php_runtime::Owned;
-use php_runtime::{Value, ZStr};
+use php_runtime::Value;
 
 /// `ZEND_SYMBOL_CLASS` (`FC(seen_symbols)` kinds, `Zend/zend_compile.h`).
 pub(crate) const SYMBOL_CLASS: u8 = 1 << 0;
@@ -148,7 +148,7 @@ impl Compiler<'_> {
             }
             StmtKind::InlineHtml(h) => {
                 if !h.is_empty() {
-                    let l = self.lit(Value::Str(ZStr::from(h.as_slice())));
+                    let l = self.lit_bytes(h.as_slice());
                     self.emit(Op::Echo(l));
                 }
             }
