@@ -323,29 +323,48 @@ const SERIALIZE_DEPTH: usize = 16;
 /// The longest result `serialize()` builds here.
 const SERIALIZE_MAX: usize = 1 << 16;
 
-/// Appends `prefix`, the decimal digits of `n` and `suffix`.
+/// Appends `prefix`, the decimal digits of `n` and `suffix` (at most 2 + 20
+/// + 2 bytes). The pieces are written into a fixed stack buffer that is
+/// appended whole and cut back to its length: one copy of a known size,
+/// where appending each piece called `memcpy`.
+#[allow(clippy::inline_always)]
+#[inline(always)]
 fn put_num(buf: &mut Vec<u8>, prefix: &[u8], n: i64, suffix: &[u8]) {
-    let mut digits = [0u8; 20];
-    let mut at = digits.len();
+    let mut tmp = [0u8; 32];
+    let mut at = 0;
+    for &b in prefix {
+        tmp[at] = b;
+        at += 1;
+    }
+    if n < 0 {
+        tmp[at] = b'-';
+        at += 1;
+    }
     let mut u = n.unsigned_abs();
+    let end = at + u.checked_ilog10().map_or(1, |l| l as usize + 1);
+    let mut i = end;
     loop {
-        at -= 1;
+        i -= 1;
         #[allow(clippy::cast_possible_truncation)]
-        let d = (u % 10) as u8;
-        digits[at] = b'0' + d;
+        let digit = (u % 10) as u8;
+        tmp[i] = b'0' + digit;
         u /= 10;
         if u == 0 {
             break;
         }
     }
-    buf.extend_from_slice(prefix);
-    if n < 0 {
-        buf.push(b'-');
+    at = end;
+    for &b in suffix {
+        tmp[at] = b;
+        at += 1;
     }
-    buf.extend_from_slice(&digits[at..]);
-    buf.extend_from_slice(suffix);
+    let start = buf.len();
+    buf.extend_from_slice(&tmp);
+    buf.truncate(start + at);
 }
 
+#[allow(clippy::inline_always)]
+#[inline(always)]
 fn put_len(buf: &mut Vec<u8>, prefix: &[u8], n: usize, suffix: &[u8]) {
     put_num(buf, prefix, i64::try_from(n).unwrap_or(i64::MAX), suffix);
 }
@@ -400,9 +419,23 @@ fn serialize(vm: &Vm, args: &[&Value]) -> Option<Value> {
     let [v] = args else {
         return None;
     };
-    let mut buf = Vec::new();
-    serialize_value(vm, &mut buf, v, 0)?;
-    Some(str_value(buf))
+    // The result is built in a buffer kept between calls, so growing it
+    // costs nothing once it has reached the size of the usual result.
+    let mut buf = SERIALIZE_BUF.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    buf.clear();
+    let done = serialize_value(vm, &mut buf, v, 0).is_some();
+    let out = done.then(|| Value::Str(ZStr::from(&buf)));
+    if buf.capacity() <= SERIALIZE_KEEP {
+        SERIALIZE_BUF.with(|c| *c.borrow_mut() = buf);
+    }
+    out
+}
+
+/// The largest buffer [`serialize`] keeps for its next call.
+const SERIALIZE_KEEP: usize = 1 << 18;
+
+thread_local! {
+    static SERIALIZE_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The longest URL `parse_url()` answers here.

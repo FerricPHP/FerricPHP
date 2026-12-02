@@ -276,13 +276,19 @@ pub(crate) fn match_in_place(
 /// Whether dropping `v` can run no PHP code: scalars, and arrays of them
 /// (the `$matches` of an earlier call, which nest up to three deep).
 fn drops_quietly(v: Option<&Value>, depth: u8) -> bool {
+    v.is_none_or(|v| value_drops_quietly(v, depth))
+}
+
+/// [`drops_quietly`] of a value: a shared array only loses a handle, so
+/// its members are not looked at.
+fn value_drops_quietly(v: &Value, depth: u8) -> bool {
     match v {
-        None
-        | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)) => {
-            true
+        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) => true,
+        Value::Array(a) => {
+            a.refcount() > 1
+                || (depth < 3 && a.values().all(|x| value_drops_quietly(x, depth + 1)))
         }
-        Some(Value::Array(a)) => depth < 3 && a.values().all(|x| drops_quietly(Some(x), depth + 1)),
-        Some(_) => false,
+        _ => false,
     }
 }
 

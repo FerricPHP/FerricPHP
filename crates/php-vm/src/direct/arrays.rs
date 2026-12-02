@@ -305,6 +305,12 @@ fn array_replace_recursive(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if args.is_empty() {
         return None;
     }
+    // With nothing to replace, the result is the array itself (its
+    // `zend_array_dup` differs only for a reference, which `plain` rules out).
+    if let [first] = args {
+        return (matches!(first, Value::Array(_)) && plain(first, REPLACE_DEPTH))
+            .then(|| Value::clone(first));
+    }
     let owned = owned_arrays(args)?;
     let owned = &owned[..args.len()];
     if !owned.iter().all(|v| plain(v, REPLACE_DEPTH)) {
