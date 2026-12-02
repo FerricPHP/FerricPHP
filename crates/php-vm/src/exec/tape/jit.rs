@@ -1810,6 +1810,85 @@ unsafe extern "C" fn jit_row_coalesce_tmp(
     unsafe { super::scalar::coalesce_tmp(frame, &*inst) }
 }
 
+/// The tape's by-value `foreach` step with the value assigned to its
+/// variable ([`plan_row`]): `dims::fe_fetch_v` behind the helper
+/// convention (a [`super::Br`]: declined, done, or the loop's end).
+///
+/// # Safety
+/// `frame` is the running frame and `inst` a `TOp::FeFetchV` row of its
+/// tape.
+unsafe extern "C" fn jit_row_fe_fetch_v(
+    frame: *mut crate::vm::Frame,
+    inst: *const Inst,
+) -> super::Br {
+    // SAFETY: the caller's contract.
+    unsafe { super::dims::fe_fetch_v(frame, &*inst) }
+}
+
+/// [`jit_row_fe_fetch_v`] with the key assigned as well
+/// (`TOp::FeFetchKV`).
+///
+/// # Safety
+/// As [`jit_row_fe_fetch_v`], for a `TOp::FeFetchKV` row.
+unsafe extern "C" fn jit_row_fe_fetch_kv(
+    frame: *mut crate::vm::Frame,
+    inst: *const Inst,
+) -> super::Br {
+    // SAFETY: the caller's contract.
+    unsafe { super::dims::fe_fetch_kv(frame, &*inst) }
+}
+
+/// The tape's `foreach` start (`TOp::FeResetA`, [`plan_row`]):
+/// `scalar::fe_reset` behind the helper convention (declined, the loop
+/// entered, or the jump past an empty array).
+///
+/// # Safety
+/// `frame` is the running frame and `inst` a `TOp::FeResetA` row of its
+/// tape.
+unsafe extern "C" fn jit_row_fe_reset(
+    frame: *mut crate::vm::Frame,
+    inst: *const Inst,
+) -> super::Br {
+    // SAFETY: the caller's contract.
+    unsafe { super::scalar::fe_reset(frame, &*inst) }
+}
+
+/// The tape's `foreach` end (`TOp::FeFreeA`, [`plan_row`]):
+/// `scalar::fe_free` behind the helper convention. It declines an
+/// iterator of another kind (nothing changed).
+///
+/// # Safety
+/// `frame` is the running frame and `inst` a `TOp::FeFreeA` row of its
+/// tape.
+unsafe extern "C" fn jit_row_fe_free(frame: *mut crate::vm::Frame, inst: *const Inst) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { super::scalar::fe_free(frame, &*inst) }
+}
+
+/// The tape's `$cv[a][b]... = scalar` (`TOp::AssignDimsC`, [`plan_row`]):
+/// `dims::assign_dims` behind the helper convention. It declines (nothing
+/// changed but the separations and created empty arrays the interpreted
+/// write repeats as no-ops) what its plain and wide paths do not take.
+///
+/// # Safety
+/// `frame` is the running frame and `inst` a `TOp::AssignDimsC` row of its
+/// tape.
+unsafe extern "C" fn jit_row_assign_dims(frame: *mut crate::vm::Frame, inst: *const Inst) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { super::dims::assign_dims(frame, &*inst) }
+}
+
+/// The tape's string interpolation (`TOp::RopeT`, [`plan_row`]):
+/// `dims::rope_tmp` behind the helper convention. It declines (nothing
+/// changed) a part that is neither a string nor an int.
+///
+/// # Safety
+/// `frame` is the running frame and `inst` a `TOp::RopeT` row of its tape.
+unsafe extern "C" fn jit_row_rope(frame: *mut crate::vm::Frame, inst: *const Inst) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { super::dims::rope_tmp(frame, &*inst) }
+}
+
 /// `$cv[key]` read, written or compound-written with a key that is no int,
 /// for a trace ([`C_DIMKEY`]): the tape's own handler for the row `inst`
 /// (the op at `at`) after its int paths, which looks a string key up and
@@ -2408,6 +2487,81 @@ fn plan_row(code: &crate::opcode::OpArray, i: usize, inst: &Inst) -> Option<(u16
             m.lit_c = i64::from(inst.a.checked_shl(SLOT_SHIFT)?);
             m.inc = true;
             (C_ROW, super::dims::concat_cv as *const (), 1)
+        }
+        // A `foreach` over an array by value, its step with the value (and
+        // the key) assigned to their variables (`b`, `d`: indexes, `d` is
+        // `NO_TO` for no key): done, it falls through; at the end of the
+        // array it jumps (`c`). The variables are written (what they held
+        // before is released, so the row polls), the tape's `n` ops are
+        // covered.
+        TOp::FeFetchV | TOp::FeFetchKV => {
+            m.mask = ROW_BR_RET;
+            m.inc = true;
+            if inst.op == TOp::FeFetchV {
+                (C_ROWBR, jit_row_fe_fetch_v as *const (), 2)
+            } else {
+                (C_ROWBR, jit_row_fe_fetch_kv as *const (), 3)
+            }
+        }
+        // The start of a `foreach` over an array: the iterator is made (a
+        // handle of the array added), or the row jumps past an empty one.
+        TOp::FeResetA => {
+            m.mask = ROW_BR_RET;
+            m.inc = true;
+            (C_ROWBR, jit_row_fe_reset as *const (), 1)
+        }
+        // The end of a `foreach` over an array: the iterator's handle
+        // released (a destructor it owes runs at the poll).
+        TOp::FeFreeA => {
+            m.inc = true;
+            (C_ROW, jit_row_fe_free as *const (), 1)
+        }
+        // `$cv[k1][k2]... = value` of a plain value (the variable's index
+        // in `a`, the place in `d`, the value's operand in `p` and `k`): the
+        // variable is written; a value temporary and the offsets that are
+        // temporaries are consumed. The row polls: an element written over
+        // may be an array or an object.
+        TOp::AssignDimsC => {
+            let place = code.places.get(inst.d as usize)?;
+            let mut consumed = [NO_DST; 3];
+            let mut n = 0;
+            if super::dims::val_kind(inst) == super::dims::KIND_TMP {
+                consumed[0] = u32::try_from(inst.p).ok()?.checked_shl(SLOT_SHIFT)?;
+                n = 1;
+            }
+            for seg in &place.segs {
+                if let crate::opcode::Seg::Dim(Operand::Tmp(t)) = seg {
+                    *consumed.get_mut(n)? = t.checked_shl(SLOT_SHIFT)?;
+                    n += 1;
+                }
+            }
+            [m.sb, m.slot, m.sw] = consumed;
+            m.lit_c = i64::from(inst.a.checked_shl(SLOT_SHIFT)?);
+            m.inc = true;
+            (C_ROW, jit_row_assign_dims as *const (), 1)
+        }
+        // A string interpolation (the op in `a`, the result temporary's
+        // index in `p`): the parts that are temporaries are consumed, the
+        // result replaces what its temporary held.
+        TOp::RopeT => {
+            let Some(Op::Rope { parts, .. }) = code.ops.get(inst.a as usize) else {
+                return None;
+            };
+            (m.db, m.arith) = (
+                u32::try_from(inst.p).ok()?.checked_shl(SLOT_SHIFT)?,
+                ROW_VAL,
+            );
+            let mut consumed = [NO_DST; 3];
+            let mut n = 0;
+            for part in parts {
+                if let Operand::Tmp(t) = part {
+                    *consumed.get_mut(n)? = t.checked_shl(SLOT_SHIFT)?;
+                    n += 1;
+                }
+            }
+            [m.sb, m.slot, m.sw] = consumed;
+            m.inc = true;
+            (C_ROW, jit_row_rope as *const (), 1)
         }
         // The operands in `a`, `b` and `d` (their kinds two bits each in
         // `k`, 1: a temporary, consumed), the result in the low half of
@@ -5150,7 +5304,28 @@ fn plan(
             C_DIMSR => ts.set(meta[j].db, TmpKind::Unknown),
             // A handler that may jump left the temporary it tested null,
             // on both ways out.
-            C_ROWBR if meta[j].sb != NO_DST => ts.set(meta[j].sb, TmpKind::Unknown),
+            C_ROWBR => {
+                if meta[j].sb != NO_DST {
+                    ts.set(meta[j].sb, TmpKind::Unknown);
+                }
+                // A `foreach` step wrote its variables: no int the trace
+                // knows of afterwards, and they may hold a value to
+                // release.
+                let inst = &tape[head + j];
+                if matches!(inst.op, TOp::FeFetchV | TOp::FeFetchKV) {
+                    let written = [inst.b, inst.d]
+                        .into_iter()
+                        .filter(|&cv| cv != super::dims::NO_TO)
+                        .filter_map(|cv| cv.checked_shl(SLOT_SHIFT));
+                    for cv in written {
+                        for list in [&mut counted, &mut cvbools, &mut ever_nonint] {
+                            if !list.contains(&cv) {
+                                list.push(cv);
+                            }
+                        }
+                    }
+                }
+            }
             // The tape's handler released a key temporary, left a value of
             // no known kind in a read's destination (a variable is then no
             // int the trace knows of and may hold a value to release) and
@@ -6885,6 +7060,13 @@ impl Emitter {
                 self.put(&[0x3C, 0x01]); // cmp al, 1
                 self.jcc(0x84, Target::Side(i)); // je
                 self.jcc(0x87, self.jump_tgt(j)); // ja
+                if m.inc {
+                    // A row that releases what a variable held polls when
+                    // it goes on (a jump took no value out).
+                    let next = i + self.plan.span[j] as usize;
+                    self.put(&[0x41, 0x80, 0x3B, 0x00]); // cmp byte [r11], 0
+                    self.jcc(0x85, Target::Poll(next, i)); // jne
+                }
             }
             // A jump on a temporary: a bool, or (where the plan does not
             // know what it holds: an element read's result) a bool or an

@@ -538,6 +538,10 @@ impl A64 {
                 self.cmp_w_imm(0, 1);
                 self.bcond(EQ, Target::Side(i));
                 self.bcond(HI, self.jump_tgt(j));
+                if m.inc {
+                    let next = i + self.plan.span[j] as usize;
+                    self.poll(Target::Poll(next, i));
+                }
             }
             // `$cv = TMP` of any value over any value: the tape's own
             // assignment, then its poll.
