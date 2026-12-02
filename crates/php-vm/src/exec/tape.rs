@@ -2293,6 +2293,27 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, code: &OpArray, ip: usize) -> (
                     // SAFETY: `out.ip` points into the tape (as above).
                     WHY_STEP if unsafe { (*out.ip).ext } => hot::step_ext(f, ops, lits, at),
                     WHY_STEP => step_slow(f, ops, lits, at),
+                    // The base frame of the nested execution
+                    // `Vm::run_base_on_tape` runs (a callback native code
+                    // called) ends the execution here: the return below
+                    // would decline it (`placed`) and the `Return` arm
+                    // after the loop would repeat it as the base's.
+                    WHY_EXIT
+                        if f.plain
+                            && prep.is_none()
+                            && vm.tape_base == base + 1
+                            && vm.frames.len() == base + 1
+                            && matches!(ops.get(at), Some(Op::Return { .. })) =>
+                    {
+                        let Some(&Op::Return { val }) = ops.get(at) else {
+                            break at;
+                        };
+                        if vm.return_plain::<true>(val, base, at + 1) {
+                            return (0, hot::BASE_RETURNED);
+                        }
+                        ret_declined = true;
+                        break at;
+                    }
                     // `ZEND_RETURN` of a plain call's frame into a caller
                     // on a tape without the JIT's back-edge hook: the
                     // caller's tape taken up right here (`ZEND_VM_LEAVE`).
