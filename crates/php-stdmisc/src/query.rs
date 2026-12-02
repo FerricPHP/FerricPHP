@@ -10,7 +10,6 @@
 //! `parse_str()` and the SAPI's `$_GET`/`$_POST`/`$_COOKIE`.
 
 use php_runtime::string::ZStrBuilder;
-use php_runtime::string::ZStrBuilder;
 use php_runtime::{
     ArrayKey, ErrorLevel, HashTable, Obj, RtResult, RuntimeContext, RuntimeError, Value, ZArray,
     ZStr,
