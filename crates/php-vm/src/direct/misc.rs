@@ -687,7 +687,45 @@ fn getdate(vm: &Vm, args: &[&Value]) -> Option<Value> {
     }
     let ts = date_ts(args, 0)?;
     let tz = default_tz(vm)?;
-    Some(date_value(&api::getdate(ts, &tz)))
+    let Some(f) = api::getdate_fields(ts, &tz) else {
+        return Some(date_value(&api::getdate(ts, &tz)));
+    };
+    let mut table = GETDATE_TEMPLATE.with(Clone::clone);
+    let (wd, mon) = (api::weekday_name(f[4]), api::month_name(f[5]));
+    let [sec, min, hour, mday, wday, mon_n, year, yday] = f;
+    let vals = [
+        Value::Int(sec),
+        Value::Int(min),
+        Value::Int(hour),
+        Value::Int(mday),
+        Value::Int(wday),
+        Value::Int(mon_n),
+        Value::Int(year),
+        Value::Int(yday),
+        Value::Str(ZStr::from(wd)),
+        Value::Str(ZStr::from(mon)),
+        Value::Int(ts),
+    ];
+    for (slot, v) in table.values_mut().zip(vals) {
+        *slot = v;
+    }
+    Some(Value::Array(ZArray::from_table(table)))
+}
+
+thread_local! {
+    /// The eleven entries of `getdate()`'s result, all `null`: cloned and
+    /// filled per call instead of inserting each key.
+    static GETDATE_TEMPLATE: HashTable = {
+        let mut t = HashTable::with_capacity_mixed(11);
+        for k in [
+            "seconds", "minutes", "hours", "mday", "wday", "mon", "year", "yday", "weekday",
+            "month",
+        ] {
+            t.insert_str_raw(ZStr::from(k), Value::Null);
+        }
+        t.insert_int(0, Value::Null);
+        t
+    };
 }
 
 pub(super) const ENTRIES: &[Entry] = &[

@@ -339,6 +339,40 @@ pub fn localtime(ts: i64, tz: &Arc<TzInfo>, associative: bool) -> Value {
     )
 }
 
+/// The numbers behind `getdate($ts)` in `tz`, without a [`Time`]:
+/// seconds, minutes, hours, mday, wday, mon, year and yday. `None` when the
+/// zone has no offset for `ts` (callers fall back to [`getdate`]).
+pub fn getdate_fields(ts: i64, tz: &TzInfo) -> Option<[i64; 8]> {
+    let (off, _) = tz.offset_dst_at(ts)?;
+    let local = ts.wrapping_add(i64::from(off));
+    let (y, m, d) = crate::time::unixtime2date(local);
+    let mut rem = local % 86400;
+    if rem < 0 {
+        rem += 86400;
+    }
+    let h = rem / 3600;
+    Some([
+        rem % 60,
+        (rem - h * 3600) / 60,
+        h,
+        d,
+        day_of_week(y, m, d),
+        m,
+        y,
+        day_of_year(y, m, d),
+    ])
+}
+
+/// The weekday name for `wday` (0 = Sunday), as `getdate()` reports it.
+pub fn weekday_name(wday: i64) -> &'static str {
+    DAY_FULL_NAMES[usize::try_from(wday).unwrap_or(0) % 7]
+}
+
+/// The month name for `mon` (1 = January), as `getdate()` reports it.
+pub fn month_name(mon: i64) -> &'static str {
+    MON_FULL_NAMES[usize::try_from(mon - 1).unwrap_or(0) % 12]
+}
+
 /// `getdate($ts)`.
 pub fn getdate(ts: i64, tz: &Arc<TzInfo>) -> Value {
     let t = Time::from_timestamp_in(ts, tz);
@@ -739,15 +773,14 @@ pub fn date_initialize(
     now_sec: i64,
     now_usec: i64,
 ) -> (Option<Time>, Errors) {
-    let (mut t, errors) = if let Some(f) = format {
+    let now_only = format.is_none() && (time_str.is_empty() || time_str == b"now");
+    let (mut t, errors) = if now_only {
+        // "now" parses to a structure with nothing set and no errors.
+        (Time::default(), Errors::default())
+    } else if let Some(f) = format {
         parse_from_format(f, time_str)
     } else {
-        let s: &[u8] = if time_str.is_empty() {
-            b"now"
-        } else {
-            time_str
-        };
-        parse_strtotime(s)
+        parse_strtotime(time_str)
     };
     if !errors.errors.is_empty() {
         return (None, errors);
@@ -785,7 +818,7 @@ pub fn date_initialize(
     now.unixtime2local(now_sec);
     now.us = now_usec;
 
-    if format.is_none() && (time_str.is_empty() || time_str == b"now") {
+    if now_only {
         return (Some(now), errors);
     }
 

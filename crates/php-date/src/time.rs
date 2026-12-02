@@ -552,6 +552,7 @@ impl Time {
 
     /// Whether every field is already in range, so that
     /// [`do_normalize`](Self::do_normalize) would change nothing.
+    #[inline]
     fn is_normalized(&self) -> bool {
         (0..1_000_000).contains(&self.us)
             && (0..60).contains(&self.s)
@@ -559,7 +560,7 @@ impl Time {
             && (0..24).contains(&self.h)
             && (1..=12).contains(&self.m)
             && self.d >= 1
-            && self.d <= month_len(self.y, self.m)
+            && (self.d <= 28 || self.d <= month_len(self.y, self.m))
     }
 
     /// `timelib_do_normalize`.
@@ -799,9 +800,30 @@ impl Time {
     /// `timelib_update_ts`: apply the relative part and compute `sse`,
     /// interpreting the fields in this time's zone (or `tzi` if it has none).
     pub fn update_ts(&mut self, tzi: Option<&Arc<TzInfo>>) {
-        self.do_adjust_special_early();
-        self.do_adjust_relative();
-        self.do_adjust_special();
+        if self.have_relative
+            || self.relative.have_weekday_relative
+            || self.relative.have_special_relative
+            || matches!(
+                self.relative.first_last_day_of,
+                FIRST_DAY_OF_MONTH | LAST_DAY_OF_MONTH
+            )
+        {
+            self.do_adjust_special_early();
+            self.do_adjust_relative();
+            self.do_adjust_special();
+        } else {
+            // Nothing relative is pending, so the three adjustments are
+            // four normalisations in a row: one that brings the fields in
+            // range makes the rest no-ops.
+            for _ in 0..4 {
+                if self.is_normalized() {
+                    break;
+                }
+                self.do_normalize();
+            }
+            self.relative.special_type = 0;
+            self.relative.special_amount = 0;
+        }
 
         let days = self.epoch_days();
         self.sse = hms_to_seconds(self.h, self.i, self.s)

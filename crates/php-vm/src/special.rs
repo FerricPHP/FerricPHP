@@ -683,15 +683,18 @@ fn is_utf8_name(enc: &[u8]) -> bool {
 /// Whether `o` is one of ext-date's `DateTime`/`DateTimeImmutable`
 /// objects, by exact class.
 fn is_date_obj(o: &php_runtime::Obj) -> bool {
-    let name = o.class_name();
-    let name = name.as_bytes();
+    let Some(d) = o.downcast_ref::<object::ObjectData>() else {
+        return false;
+    };
+    let name = d.class.name.as_bytes();
     name == b"DateTime" || name == b"DateTimeImmutable"
 }
 
 /// Whether `o` is one of ext-date's `DateTimeZone` objects, by exact
 /// class.
 fn is_tz_obj(o: &php_runtime::Obj) -> bool {
-    o.class_name().as_bytes() == b"DateTimeZone"
+    o.downcast_ref::<object::ObjectData>()
+        .is_some_and(|d| d.class.name.as_bytes() == b"DateTimeZone")
 }
 
 impl Vm {

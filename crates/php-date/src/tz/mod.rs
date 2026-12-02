@@ -824,6 +824,9 @@ fn gmt_time_into(ts: i64, buf: &mut [u8; 25]) -> Option<usize> {
     Some(25)
 }
 
+/// `x-m-d\TH:i:sP` of `i64::MIN` in UTC.
+const MIN_TS_TIME: &[u8] = b"-292277022657-01-27T08:29:52+00:00";
+
 fn emit_transition(
     ts: i64,
     offset: i32,
@@ -831,6 +834,17 @@ fn emit_transition(
     abbr: &str,
     emit: &mut impl FnMut(TransitionRef<'_>),
 ) {
+    if ts == i64::MIN {
+        // `getTransitions()`'s default `$timestampBegin`: its text is constant.
+        emit(TransitionRef {
+            ts,
+            time: MIN_TS_TIME,
+            offset,
+            isdst,
+            abbr,
+        });
+        return;
+    }
     let mut buf = [0u8; 25];
     if let Some(n) = gmt_time_into(ts, &mut buf) {
         emit(TransitionRef {
@@ -879,6 +893,12 @@ pub fn get(name: &str) -> Option<Arc<TzInfo>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn min_ts_time_constant() {
+        let text = crate::format::date_gmt("x-m-d\\TH:i:sP", i64::MIN);
+        assert_eq!(text.as_bytes(), MIN_TS_TIME);
+    }
 
     #[test]
     fn version_and_count() {
