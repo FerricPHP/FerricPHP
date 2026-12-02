@@ -26,13 +26,13 @@ impl Calendar {
     pub fn open(zone: Option<&[u16]>, locale: Option<&str>, ty: i32) -> Result<Self, UErrorCode> {
         let mut st = UErrorCode::ZERO;
         let (zp, zl) = zone.map_or((std::ptr::null(), 0), |z| (z.as_ptr(), len32(z)));
-        let open = |l: *const std::ffi::c_char| {
+        let mut open = |l: *const std::ffi::c_char| {
             // SAFETY: zone pointer/length describe a live slice (or null);
             // the locale is NUL-terminated or null.
             unsafe { ffi::ucal_open(zp, zl, l, ty, &mut st) }
         };
         let p = match locale {
-            Some(l) => ffi::with_cstring(l, open),
+            Some(l) => ffi::with_cstring(l, &mut open),
             None => open(std::ptr::null()),
         };
         Self::wrap(p, st)

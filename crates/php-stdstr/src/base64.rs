@@ -41,14 +41,14 @@ pub const fn encoded_len(n: usize, padding: bool) -> usize {
 /// [`base64_encode_ex`] into `dst`, which is [`encoded_len`] bytes long.
 pub fn base64_encode_to_slice(input: &[u8], padding: bool, dst: &mut [u8]) {
     let mut chunks = input.chunks_exact(3);
-    let mut outs = dst.chunks_exact_mut(4);
-    for (c, o) in (&mut chunks).zip(&mut outs) {
+    let full = input.len() / 3 * 4;
+    let (body, rest) = dst.split_at_mut(full);
+    for (c, o) in (&mut chunks).zip(body.chunks_exact_mut(4)) {
         o[0] = TABLE[usize::from(c[0] >> 2)];
         o[1] = TABLE[usize::from(((c[0] & 0x03) << 4) | (c[1] >> 4))];
         o[2] = TABLE[usize::from(((c[1] & 0x0f) << 2) | (c[2] >> 6))];
         o[3] = TABLE[usize::from(c[2] & 0x3f)];
     }
-    let rest = outs.into_remainder();
     match *chunks.remainder() {
         [a] => {
             rest[0] = TABLE[usize::from(a >> 2)];
