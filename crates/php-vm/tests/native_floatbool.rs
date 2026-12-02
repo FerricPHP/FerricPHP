@@ -171,3 +171,319 @@ bool(true)
 "#
     );
 }
+
+#[test]
+fn comparisons_arithmetic_and_types_in_compiled_functions() {
+    let sink = Sink::default();
+    let mut vm = common::vm_with_stdlib(&VmOptions::default(), Box::new(sink.clone()));
+    let status = vm.run_script(
+        br###"<?php
+function run2() {
+    $warm = function ($f, ...$a) {
+        $n = count($a);
+        for ($i = 0; $i < 300; $i++) {
+            try {
+                if ($n == 1) { $f($a[0]); } elseif ($n == 2) { $f($a[0], $a[1]); } else { $f($a[0], $a[1], $a[2]); }
+            } catch (\Throwable $e) {}
+        }
+    };
+    // every comparison, spread over int/float pairs
+    $vals = [0, 1, -1, 5, PHP_INT_MAX, PHP_INT_MIN, 9007199254740993, 0.0, -0.0, 0.5, 5.0, -1.0, 1e300, INF, -INF, NAN, 9.2233720368547758E+18, 9007199254740992.0];
+    $ops = [
+        'lt' => fn($x, $y) => $x < $y,
+        'le' => fn($x, $y) => $x <= $y,
+        'gt' => fn($x, $y) => $x > $y,
+        'ge' => fn($x, $y) => $x >= $y,
+        'eq' => fn($x, $y) => $x == $y,
+        'ne' => fn($x, $y) => $x != $y,
+        'id' => fn($x, $y) => $x === $y,
+        'ni' => fn($x, $y) => $x !== $y,
+        'sp' => fn($x, $y) => $x <=> $y,
+    ];
+    foreach ($ops as $name => $op) {
+        $warm($op, 1.5, 2.5);
+        $warm($op, 1, 2);
+        $out = '';
+        foreach ($vals as $x) {
+            foreach ($vals as $y) {
+                $r = $op($x, $y);
+                $out .= is_bool($r) ? ($r ? 'T' : 'F') : ($r + 1);
+            }
+        }
+        echo $name, ' ', md5($out), ' ', $out === '' ? 'empty' : strlen($out), "\n";
+    }
+    // arithmetic over int/float pairs, including overflow
+    $ar = [
+        'add' => fn($x, $y) => $x + $y,
+        'sub' => fn($x, $y) => $x - $y,
+        'mul' => fn($x, $y) => $x * $y,
+    ];
+    foreach ($ar as $name => $op) {
+        $warm($op, 1.5, 2.5);
+        $warm($op, 3, 4);
+        $out = '';
+        foreach ($vals as $x) {
+            foreach ($vals as $y) {
+                $out .= var_export($op($x, $y), true) . ';';
+            }
+        }
+        echo $name, ' ', md5($out), "\n";
+    }
+    // float arithmetic with literals, constant mixes
+    $poly = fn($x) => $x * $x * 0.5 - $x + 3;
+    $warm($poly, 1.5);
+    foreach ([0.0, -0.0, 1.5, 3, INF, -INF, NAN, 1e200, PHP_INT_MAX] as $v) { var_dump($poly($v)); }
+    // bool logic
+    $logic = fn($a, $b) => ($a > 1 && $b < 5) || !($a == $b);
+    $warm($logic, 2, 3);
+    $warm($logic, 2.5, 3.5);
+    $o = '';
+    foreach ([0, 1, 2, 3, 5, 2.5, 3.5, 5.5, NAN, INF] as $a) { foreach ([0, 1, 2, 3, 5, 2.5, 3.5, 5.5, NAN, INF] as $b) { $o .= $logic($a, $b) ? 'T' : 'F'; } }
+    echo $o, "\n";
+    $andv = fn($a, $b) => $a > 1 && $b > 1;
+    $orv = fn($a, $b) => $a > 1 || $b > 1;
+    $notv = fn($a) => !($a > 1);
+    $warm($andv, 2, 3); $warm($orv, 2, 3); $warm($notv, 2);
+    $warm($andv, 2.5, 3.5); $warm($orv, 2.5, 3.5); $warm($notv, 2.5);
+    var_dump($andv(2, 3), $andv(0, 3), $andv(2.5, 0.5), $orv(0, 0), $orv(0, 2.5), $orv(NAN, 0.5), $notv(NAN), $notv(2.5), $notv(0.5));
+    // truthiness of ints and bools
+    $tb = fn($x) => (bool)$x;
+    $warm($tb, 3);
+    var_dump($tb(0), $tb(3), $tb(-1), $tb(0.0), $tb(-0.0), $tb("0"), $tb(null), $tb([]));
+    $nb = fn($x) => !$x;
+    $warm($nb, 3);
+    var_dump($nb(0), $nb(3), $nb(0.0), $nb(true));
+    // ternaries on floats and ints
+    $mx = fn($x, $y) => $x > $y ? $x : $y;
+    $warm($mx, 1.5, 2.5);
+    var_dump($mx(1.5, 2.5), $mx(2.5, 1.5), $mx(NAN, 1.5), $mx(1.5, NAN), $mx(-0.0, 0.0), $mx(1, 2), $mx(1, 2.5), $mx(3, 2.5));
+    $mi = fn($x, $y) => $x > $y ? $x : $y;
+    $warm($mi, 1, 2);
+    var_dump($mi(1, 2), $mi(2, 1), $mi(1.5, 1), $mi(1, 1.5), $mi(PHP_INT_MAX, 1.0));
+    // declared types: coercions must happen
+    $pf = function (float $x) { return $x + 1; };
+    $warm($pf, 1.5);
+    var_dump($pf(1), $pf(2.5), $pf("2"), $pf(PHP_INT_MAX), $pf(true));
+    $pi = function (int $x) { return $x * 2; };
+    $warm($pi, 3);
+    var_dump($pi(3), $pi(2.0), $pi("4"), $pi(false));
+    try { var_dump($pi("x")); } catch (TypeError $e) { echo get_class($e), "\n"; }
+    $rf = function ($x): float { return $x; };
+    $warm($rf, 1.5);
+    var_dump($rf(1.5), $rf(2), $rf(PHP_INT_MAX), $rf(-0.0));
+    $ri = function ($x): int { return $x; };
+    $warm($ri, 3);
+    var_dump($ri(3), $ri(2.0), $ri(true), $ri("7"));
+    try { var_dump($ri("x")); } catch (TypeError $e) { echo get_class($e), "\n"; }
+    $rb = function ($x): bool { return $x > 1; };
+    $warm($rb, 3);
+    var_dump($rb(3), $rb(0), $rb(1.5));
+    $rbi = function ($x): bool { return $x; };
+    $warm($rbi, true);
+    var_dump($rbi(true), $rbi(false), $rbi(1), $rbi(0), $rbi(0.0), $rbi(2.5));
+    $ri2 = function ($x): int { return $x > 1; };
+    for ($i = 0; $i < 300; $i++) { $ri2(3); }
+    var_dump($ri2(3), $ri2(0));
+    $rn = function ($x): ?float { return $x * 2.0; };
+    $warm($rn, 1.5);
+    var_dump($rn(1.5), $rn(2));
+    $ru = function ($x): int|float { return $x + 1; };
+    $warm($ru, 1.5); $warm($ru, 1);
+    var_dump($ru(1.5), $ru(1), $ru(PHP_INT_MAX));
+    $rv = function ($x): void { $y = $x * 2.0; };
+    $warm($rv, 1.5);
+    var_dump($rv(1.5));
+    // bool values inside arithmetic and comparisons
+    $bi = fn($x, $y) => $x + $y;
+    $warm($bi, 1, 2);
+    var_dump($bi(true, 2), $bi(1, true), $bi(true, true), $bi(1.5, true), $bi(null, 1));
+    $bc = fn($x, $y) => $x == $y;
+    $warm($bc, 1, 2);
+    var_dump($bc(true, 1), $bc(1, true), $bc(false, 0), $bc(true, 2), $bc(true, 0.5), $bc(null, 0), $bc("1", 1.0));
+    // mixed return kinds must not be miscompiled
+    $mk = fn($x) => $x > 0 ? 1 : 1.5;
+    for ($i = 0; $i < 300; $i++) { $mk($i); }
+    var_dump($mk(1), $mk(-1));
+    $mk2 = fn($x) => $x > 0 ? true : 0;
+    for ($i = 0; $i < 300; $i++) { $mk2($i); }
+    var_dump($mk2(1), $mk2(-1));
+    // usort / array_filter / array_map with floats and bools
+    $fl = [];
+    for ($i = 0; $i < 200; $i++) { $fl[] = (($i * 7919) % 211 - 100) / 8; }
+    $fl[] = -0.0; $fl[] = 0.0; $fl[] = 1e300; $fl[] = -1e300;
+    $s = $fl; usort($s, fn($a, $b) => $b <=> $a);
+    echo md5(json_encode($s)), "\n";
+    $s = $fl; usort($s, fn($a, $b) => ($a > $b) - ($a < $b));
+    echo md5(json_encode($s)), "\n";
+    echo count(array_filter($fl, fn($x) => $x > 0.5 && $x <= 10.0)), ' ', count(array_filter($fl, fn($x) => !($x >= 0))), "\n";
+    echo md5(json_encode(array_map(fn($x) => $x * 0.25 + 1, $fl))), "\n";
+    echo md5(json_encode(array_map(fn($x) => $x > 0, $fl))), "\n";
+    echo md5(json_encode(array_map(fn($x) => $x <=> 0.5, $fl))), "\n";
+    // many different signatures against one function
+    $sg = fn($a, $b, $c) => $a + $b * $c;
+    for ($i = 0; $i < 300; $i++) { $sg(1.5, 2, 3); }
+    var_dump($sg(1.5, 2, 3), $sg(1, 2.5, 3), $sg(1, 2, 3.5), $sg(1, 2, 3), $sg(1.5, 2.5, 3.5), $sg("1", 2, 3));
+    // float locals through loops
+    $acc = function ($n) { $s = $n; $t = $n * 0.5; $k = 0; while ($k < 10) { $s = $s + $t; $t = $t - 0.25; $k = $k + 1; } return $s; };
+    $warm($acc, 3);
+    var_dump($acc(3), $acc(2.5), $acc(0), $acc(-0.0));
+    // int overflow mid-loop
+    $ov = function ($x) { $k = 0; while ($k < 70) { $x = $x * 2; $k = $k + 1; } return $x; };
+    $warm($ov, 1);
+    var_dump($ov(1), $ov(3), $ov(-1), $ov(0));
+    $ov2 = function ($x, $y) { return $x - $y; };
+    $warm($ov2, 5, 3);
+    var_dump($ov2(PHP_INT_MIN, 1), $ov2(0, PHP_INT_MIN), $ov2(PHP_INT_MAX, -1));
+    // strict_types-independent call forms
+    var_dump(call_user_func($pf, 2), array_map($pf, [1, 2.5]));
+}
+run2();
+"###,
+        "t.php",
+    );
+    drop(vm);
+    let output = String::from_utf8(sink.0.borrow().clone()).expect("UTF-8 output");
+    assert_eq!(status, 0, "{output}");
+    assert_eq!(
+        output,
+        r###"lt 31e28f7e9adebe7fe0012aa5577d593f 324
+le 6f32192d964341a4aeb0405cb6e4a242 324
+gt 2aaaa0bde6d4b21e3a493fb34475f1b6 324
+ge 71ec5b481f2f4fcc1bc4904dd8059b32 324
+eq 4c8113a693f3d6c678608b2333ccf66a 324
+ne f3e62ac59ff6380ab8a674fc18f8d14a 324
+id 8332b1f64bec6f563c5a769ca4da004c 324
+ni a30483ede5d5afd5bee7ca211beab727 324
+sp c654cfcb09c390ebed73819662fabc43 324
+add a3867f2e4bfde3c47e73b29134036325
+sub a560a22760f72840006d85e8624eb9d6
+mul fd5a78228663f8153d6f3a3a29a4c421
+float(3)
+float(3)
+float(2.625)
+float(4.5)
+float(NAN)
+float(INF)
+float(NAN)
+float(INF)
+float(4.253529586511731E+37)
+FTTTTTTTTTTFTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTFTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTFTTTTTTTTTTTTTTTTTTTTTF
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(true)
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+float(2.5)
+float(2.5)
+float(1.5)
+float(NAN)
+float(0)
+int(2)
+float(2.5)
+int(3)
+int(2)
+int(2)
+float(1.5)
+float(1.5)
+int(9223372036854775807)
+float(2)
+float(3.5)
+float(3)
+float(9.223372036854776E+18)
+float(2)
+int(6)
+int(4)
+int(8)
+int(0)
+TypeError
+float(1.5)
+float(2)
+float(9.223372036854776E+18)
+float(-0)
+int(3)
+int(2)
+int(1)
+int(7)
+TypeError
+bool(true)
+bool(false)
+bool(true)
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+int(1)
+int(0)
+float(3)
+float(4)
+float(2.5)
+int(2)
+float(9.223372036854776E+18)
+NULL
+int(3)
+int(2)
+int(2)
+float(2.5)
+int(1)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+int(1)
+float(1.5)
+bool(true)
+int(0)
+6126b58ea904befac7b001dd7055d5b8
+c4c1aa43be98994fd55738a9364681ea
+73 95
+389a5795e269d402642ddfc6b326c5e5
+3036a08858c4df4bd4a139074d02bf53
+48cd19a4d71a34c1c486c3df68881a69
+float(7.5)
+float(8.5)
+float(8)
+int(7)
+float(10.25)
+int(7)
+float(6.75)
+float(3.75)
+float(-11.25)
+float(-11.25)
+float(1.1805916207174113E+21)
+float(3.541774862152234E+21)
+float(-1.1805916207174113E+21)
+int(0)
+float(-9.223372036854776E+18)
+float(9.223372036854776E+18)
+float(9.223372036854776E+18)
+float(3)
+array(2) {
+  [0]=>
+  float(2)
+  [1]=>
+  float(3.5)
+}
+"###
+    );
+}
