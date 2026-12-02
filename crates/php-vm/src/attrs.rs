@@ -293,10 +293,19 @@ pub(crate) fn check_override(cls: &Rc<Class>) -> Option<(String, u32)> {
     // of `method_order` is inherited.)
     // Most classes have no `#[\Override]` method: found by a walk over
     // the table's values, which skips the ordered walk's name lookups.
-    let any_marked = cls.methods.values().any(|m| {
-        m.is_scope(cls)
-            && matches!(&m.func, Func::User(uf) if has_attr(&uf.attributes, b"override"))
-    });
+    // A class's own methods come from its declaration or its traits:
+    // those are walked when the class has a declaration, not the whole
+    // table with its inherited methods.
+    let marked = |m: &Rc<crate::func::Method>| matches!(&m.func, Func::User(uf) if has_attr(&uf.attributes, b"override"));
+    let any_marked = match &cls.decl {
+        Some(decl) => {
+            decl.methods
+                .iter()
+                .any(|md| has_attr(&md.func.attributes, b"override"))
+                || cls.traits.iter().any(|t| t.methods.values().any(marked))
+        }
+        None => cls.methods.values().any(|m| m.is_scope(cls) && marked(m)),
+    };
     let own = if any_marked {
         cls.methods.values().filter(|m| m.is_scope(cls)).count()
     } else {

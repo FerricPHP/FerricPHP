@@ -1826,15 +1826,23 @@ impl Vm {
         let explicit_abstract = cls.flags & cflags::EXPLICIT_ABSTRACT != 0;
         if !cls.is_interface() && !cls.is_trait() {
             let mut missing: Vec<String> = Vec::new();
-            for lcname in &cls.method_order {
+            // Most classes have no abstract method left: found by a walk
+            // over the table's values, without the name lookup per method
+            // of the ordered walk (which gives the message's order).
+            let is_missing = |m: &Rc<Method>| {
+                m.is_abstract() && (!explicit_abstract || m.visibility() == flags::PRIVATE)
+            };
+            let any_missing = cls.methods.values().any(is_missing);
+            for lcname in cls.method_order.iter().filter(|_| any_missing) {
                 if let Some(m) = cls.methods.get(lcname) {
-                    if m.is_abstract() && (!explicit_abstract || m.visibility() == flags::PRIVATE) {
+                    if is_missing(m) {
                         missing.push(format!("{}::{}", m.scope().name.to_string_lossy(), m.name));
                     }
                 }
             }
             for pi in &cls.props {
                 if explicit_abstract
+                    || pi.hooks.is_none()
                     || !cls
                         .prop_map
                         .get(&pi.name)
@@ -2783,6 +2791,9 @@ fn check_interface_methods(cls: &Rc<Class>) -> Option<(String, u32)> {
             if Rc::ptr_eq(im, m) {
                 continue;
             }
+            if im.is_static() == m.is_static() && m.visibility() == flags::PUBLIC {
+                continue;
+            }
             let line = crate::variance::func_location(&m.func).1;
             let iname = object::display_name(&iface.name);
             let cname = object::display_name(&m.scope().name);
@@ -3124,7 +3135,12 @@ fn build_class(
     }
 
     // Properties: (declaration, owner, index of the trait it comes from).
-    let mut all_props: Vec<(crate::class::PropDecl, ZStr, Option<usize>)> = Vec::new();
+    // Own declarations are borrowed; enum and trait ones are made here.
+    let mut all_props: Vec<(
+        std::borrow::Cow<'_, crate::class::PropDecl>,
+        ZStr,
+        Option<usize>,
+    )> = Vec::new();
     if decl.kind == ClassKind::Enum {
         let mk = |n: &str, ty: crate::types::TypeDecl| crate::class::PropDecl {
             name: ZStr::from(n),
@@ -3137,16 +3153,16 @@ fn build_class(
             hooks: None,
         };
         all_props.push((
-            mk(
+            std::borrow::Cow::Owned(mk(
                 "name",
                 crate::types::TypeDecl::simple(crate::types::mask::STRING),
-            ),
+            )),
             name.clone(),
             None,
         ));
         if let Some(b) = decl.backing {
             all_props.push((
-                mk("value", crate::types::TypeDecl::simple(b)),
+                std::borrow::Cow::Owned(mk("value", crate::types::TypeDecl::simple(b))),
                 name.clone(),
                 None,
             ));
@@ -3155,11 +3171,11 @@ fn build_class(
     // Own properties first; trait properties are bound after them
     // (`zend_do_traits_property_binding`).
     for p in &decl.props {
-        all_props.push((p.clone(), name.clone(), None));
+        all_props.push((std::borrow::Cow::Borrowed(p), name.clone(), None));
     }
     for (ti, t) in traits.iter().enumerate() {
         for p in trait_prop_decls(t) {
-            all_props.push((p, name.clone(), Some(ti)));
+            all_props.push((std::borrow::Cow::Owned(p), name.clone(), Some(ti)));
         }
     }
     let nstatic_decls = all_props
