@@ -845,6 +845,15 @@ const CONST_BOOL: u8 = 2;
 /// the 0 or -1 of a too wide shift or throws for a negative one).
 const ARITH_SHL: u8 = 9;
 const ARITH_SAR: u8 = 10;
+/// `<=>` of two ints (-1, 0 or 1; no overflow). Only a function compiled
+/// whole uses it ([`NATIVE_SPACESHIP`]): a trace leaves `<=>` to its row.
+const ARITH_CMP3: u8 = 11;
+/// The operator code (`Inst::e`) a function compiled whole gives the
+/// `<=>` row it decodes (`scalar::NUM_OPS`' own code for it is 13), so
+/// that [`op_arith`] knows it for that compile only.
+const NATIVE_SPACESHIP: u8 = 14;
+/// `Spaceship`'s code among `scalar::NUM_OPS`.
+const NUM_SPACESHIP: u8 = 13;
 
 impl Default for JitMeta {
     fn default() -> JitMeta {
@@ -2383,6 +2392,7 @@ fn op_arith(e: u8) -> Option<u8> {
         4 => Some(OPA_BITOR),
         5 => Some(OPA_BITAND),
         6 => Some(OPA_BITXOR),
+        NATIVE_SPACESHIP => Some(ARITH_CMP3),
         _ => None,
     }
 }
@@ -6869,6 +6879,16 @@ impl Emitter {
                     OPA_BITAND => self.put(&[REX_W | REX_R, 0x21, 0xC8]), // and rax, r9
                     OPA_BITOR => self.put(&[REX_W | REX_R, 0x09, 0xC8]), // or rax, r9
                     OPA_BITXOR => self.put(&[REX_W | REX_R, 0x31, 0xC8]), // xor rax, r9
+                    ARITH_CMP3 => {
+                        // `cmp rax, r9`, then `setg cl`, `setl al`,
+                        // `sub cl, al` and `movsx rax, cl`: 1, 0 or -1
+                        // (`rdx` is untouched).
+                        self.put(&[REX_W | REX_R, 0x39, 0xC8]);
+                        self.put(&[0x0F, 0x9F, 0xC1]);
+                        self.put(&[0x0F, 0x9C, 0xC0]);
+                        self.put(&[0x28, 0xC1]);
+                        self.put(&[REX_W, 0x0F, 0xBE, 0xC1]);
+                    }
                     ARITH_SHL | ARITH_SAR => {
                         // A count outside `0..=63` is the interpreted
                         // row's: it declines as well, and the generic op
@@ -9158,7 +9178,22 @@ fn plan_native(uf: &Rc<crate::func::UserFunction>) -> Option<NPlan> {
                 continue;
             }
             _ => {
-                let Some((c, m)) = tape.get(i).and_then(|row| classify(&cst, row)) else {
+                // `<=>` of ints is an int row here (the x86-64 emitter
+                // has its code); a trace leaves it to its row.
+                let decoded = tape.get(i).map(|r| {
+                    if cfg!(target_arch = "x86_64")
+                        && matches!(r.op, TOp::NumBinT | TOp::NumBinC)
+                        && r.e == NUM_SPACESHIP
+                    {
+                        Inst {
+                            e: NATIVE_SPACESHIP,
+                            ..*r
+                        }
+                    } else {
+                        *r
+                    }
+                });
+                let Some((c, m)) = decoded.as_ref().and_then(|row| classify(&cst, row)) else {
                     no!("op {i} ({:?}) is no int row", tape.get(i).map(|r| r.op));
                 };
                 match c {
