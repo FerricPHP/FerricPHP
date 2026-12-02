@@ -280,6 +280,23 @@ impl Compiler<'_> {
                 self.compile_array(items, line)?
             }
             ExprKind::Const(name) => {
+                // `true`, `false` and `null` as written, not imported: the
+                // literals the general path below arrives at, without its
+                // name copies.
+                if name.kind == ast::NameKind::Unqualified
+                    && !self.const_uses.contains_key(&name.name)
+                {
+                    let w: &[u8] = &name.name;
+                    if w.eq_ignore_ascii_case(b"true") {
+                        return Ok(self.lit(Value::Bool(true)));
+                    }
+                    if w.eq_ignore_ascii_case(b"false") {
+                        return Ok(self.lit(Value::Bool(false)));
+                    }
+                    if w.eq_ignore_ascii_case(b"null") {
+                        return Ok(self.lit(Value::Null));
+                    }
+                }
                 let (n, fb) = self.resolve_const_name(name);
                 let lc = n.to_ascii_lowercase();
                 if name.kind != ast::NameKind::Qualified && !n.contains(&b'\\') || fb.is_some() {
@@ -3993,6 +4010,21 @@ impl Compiler<'_> {
             ExprKind::Float(f) => Some(Value::Float(*f)),
             ExprKind::String(s) => Some(Value::Str(ZStr::from(s.as_slice()))),
             ExprKind::Const(n) => {
+                // `true`, `false` and `null` as written (no import of that
+                // name): what the general path below finds, without
+                // resolving the name (two copies in a namespace) first.
+                if n.kind == ast::NameKind::Unqualified && !self.const_uses.contains_key(&n.name) {
+                    let w: &[u8] = &n.name;
+                    if w.eq_ignore_ascii_case(b"true") {
+                        return Some(Value::Bool(true));
+                    }
+                    if w.eq_ignore_ascii_case(b"false") {
+                        return Some(Value::Bool(false));
+                    }
+                    if w.eq_ignore_ascii_case(b"null") {
+                        return Some(Value::Null);
+                    }
+                }
                 let (name, fb) = self.resolve_const_name(n);
                 if n.kind != ast::NameKind::Qualified {
                     let last = fb.as_deref().unwrap_or(&name);
@@ -4031,7 +4063,10 @@ impl Compiler<'_> {
                 ctx.diagnostics.is_empty().then_some(v)
             }
             ExprKind::Array { items, syntax } if *syntax != ast::ArraySyntax::List => {
-                let mut arr = ZArray::new();
+                // `zend_try_ct_eval_array`: `array_init_size(result,
+                // list->children)`, sized up front (packed or hashed as the
+                // first key decides), not grown element by element.
+                let mut arr = ZArray::with_capacity(items.len());
                 for it in items {
                     let it = it.as_ref()?;
                     if it.by_ref || it.unpack {
