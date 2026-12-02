@@ -431,6 +431,12 @@ fn preg_grep(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     crate::ext::preg_grep_in_place(p, a, flags)
 }
 
+/// `json_encode($value, $flags = 0, $depth = 512)` of a plain value
+/// (the JSON extension's hook declines any other shape).
+fn json_encode(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    crate::ext::json_encode_leaf(args, vm.serialize_precision)
+}
+
 pub(super) const ENTRIES: &[Entry] = &[
     (b"preg_replace", preg_replace),
     (b"preg_split", preg_split),
@@ -454,4 +460,5 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"mb_convert_kana", super::mbstring::mb_convert_kana),
     (b"sscanf", sscanf),
     (b"preg_grep", preg_grep),
+    (b"json_encode", json_encode),
 ];

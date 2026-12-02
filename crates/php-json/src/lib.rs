@@ -41,6 +41,7 @@ pub mod flags;
 pub mod functions;
 pub mod host;
 pub mod memory;
+pub mod plain;
 mod parser;
 mod scanner;
 

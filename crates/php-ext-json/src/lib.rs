@@ -17,6 +17,7 @@ mod host;
 
 use host::VmJsonHost;
 use php_json::{functions, JsonState};
+use php_runtime::string::ZStrBuilder;
 use php_runtime::{ArrayKey, Value, ZStr};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, Extension, ModuleBuilder, VmResult};
 use php_vm::Vm;
@@ -120,6 +121,33 @@ fn mark_decoded_utf8(vm: &mut Vm, v: &Value) {
         }
         _ => {}
     }
+}
+
+/// The `json_encode()` of a plain value without a frame
+/// ([`php_vm::ext::JsonEncodeLeafFn`]): scalars, strings and arrays of them
+/// under flags that cannot fail are encoded by [`php_json::plain`], which
+/// is what the handler computes for them. It sets the last error to none
+/// (a success), as the handler does. Anything else, any error and a large
+/// output are the handler's.
+fn json_encode_leaf(args: &[&Value], precision: i64) -> Option<Value> {
+    let (value, flags, depth) = match args {
+        [v] => (*v, 0, php_json::flags::DEFAULT_DEPTH),
+        [v, Value::Int(f)] => (*v, *f, php_json::flags::DEFAULT_DEPTH),
+        [v, Value::Int(f), Value::Int(d)] => (*v, *f, *d),
+        _ => return None,
+    };
+    // A depth outside the C `int` is the handler's `ValueError`.
+    if !(i64::from(i32::MIN)..=i64::from(i32::MAX)).contains(&depth) {
+        return None;
+    }
+    let mut out = ZStrBuilder::new();
+    if !php_json::plain::encode_plain(&mut out, value, flags, depth, precision) {
+        return None;
+    }
+    STATE.with(|s| s.borrow_mut().clear());
+    let out = out.finish();
+    out.mark_valid_utf8();
+    Some(Value::Str(out))
 }
 
 fn json_encode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -235,6 +263,7 @@ impl Extension for Json {
                 .extends(vm, "Exception")
                 .register(vm);
         }
+        php_vm::ext::set_json_encode_hook(json_encode_leaf);
         m.on_request_shutdown(|_| STATE.with(|s| s.borrow_mut().clear()));
     }
 }

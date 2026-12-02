@@ -40,7 +40,7 @@ static NEEDS_ESCAPE: [bool; 256] = {
 };
 
 #[inline(always)]
-fn needs_escape(b: u8) -> bool {
+pub(crate) fn needs_escape(b: u8) -> bool {
     NEEDS_ESCAPE[usize::from(b)]
 }
 

@@ -116,8 +116,32 @@ fn mb_substr(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let start = int_or(args, 1, 0)?;
     let len = opt_int(args, 2)?;
     let enc = opt_str(args, 3)?;
-    if s.len() > LARGE {
+    if s.len() > LARGE || start == i64::MIN || len == Some(i64::MIN) {
         return None;
+    }
+    // ASCII text in UTF-8: a character is a byte (the offsets are those of
+    // `PHP_FUNCTION(mb_substr)` over `mblen` = the byte length).
+    if s.is_ascii() && is_utf8(enc) {
+        let n = to_i64(s.len())?;
+        let from = if start < 0 {
+            (n + start).max(0)
+        } else {
+            start.min(n)
+        };
+        let take = match len {
+            None => n - from,
+            Some(l) if l < 0 => ((n - from) + l).max(0),
+            Some(l) => l.min(n - from),
+        };
+        let (from, end) = (
+            usize::try_from(from).ok()?,
+            usize::try_from(from + take).ok()?,
+        );
+        return Some(Value::Str(if from == 0 && end == s.len() {
+            s.clone()
+        } else {
+            ZStr::from(&s.as_bytes()[from..end])
+        }));
     }
     state(enc, |st| st.mb_substr(s.as_bytes(), start, len, enc)).map(str_value)
 }
@@ -194,6 +218,32 @@ fn strstr(args: &[&Value], variant: StrstrVariant) -> Option<Value> {
         _ => return None,
     };
     let enc = opt_str(args, 3)?;
+    // A non-empty needle in valid UTF-8 text is found at a character
+    // boundary by a byte search (UTF-8 is self-synchronizing).
+    if matches!(variant, StrstrVariant::Strstr | StrstrVariant::Strrchr)
+        && !n.is_empty()
+        && (h.is_ascii() || h.is_valid_utf8())
+        && (n.is_ascii() || n.is_valid_utf8())
+        && is_utf8(enc)
+    {
+        let (hb, nb) = (h.as_bytes(), n.as_bytes());
+        let at = if matches!(variant, StrstrVariant::Strstr) {
+            php_stdstr::search::memnstr(hb, nb)
+        } else {
+            php_stdstr::search::memnrstr(hb, nb)
+        };
+        return Some(match at {
+            None => Value::Bool(false),
+            Some(p) => {
+                let piece = if before { &hb[..p] } else { &hb[p..] };
+                if piece.len() == hb.len() {
+                    Value::Str(h.clone())
+                } else {
+                    Value::Str(ZStr::from(piece))
+                }
+            }
+        });
+    }
     state(enc, |st| {
         st.mb_strstr_variant(variant, h.as_bytes(), n.as_bytes(), before, enc)
     })
@@ -416,6 +466,13 @@ fn mb_str_split(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let enc = opt_str(args, 2)?;
     if s.len() > LARGE {
         return None;
+    }
+    if (1..=to_i64(LARGE)?).contains(&len) && s.is_ascii() && is_utf8(enc) {
+        let step = usize::try_from(len).ok()?;
+        return Some(Value::Array(ZArray::from_list_sized(
+            s.len().div_ceil(step),
+            s.as_bytes().chunks(step).map(|p| Value::Str(ZStr::from(p))),
+        )));
     }
     let parts = state(enc, |st| st.mb_str_split(s.as_bytes(), len, enc))?;
     Some(Value::Array(ZArray::from_values(

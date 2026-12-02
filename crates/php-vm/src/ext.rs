@@ -338,6 +338,34 @@ pub(crate) fn preg_leaf(pattern: &ZStr) -> bool {
         .is_some_and(|f| f(pattern))
 }
 
+/// `json_encode($value[, $flags[, $depth]])` of a plain value (scalars,
+/// strings and arrays of these) under flags that cannot make it fail,
+/// installed by the JSON extension: given the sent values and
+/// `serialize_precision`, the encoded string, or `None` to leave the call
+/// to the handler (which reports any error and checks `memory_limit`).
+/// The direct function `json_encode` calls it.
+pub type JsonEncodeLeafFn = fn(&[&Value], i64) -> Option<Value>;
+
+thread_local! {
+    static JSON_ENCODE_HOOK: std::cell::Cell<Option<JsonEncodeLeafFn>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Installs the JSON extension's [`JsonEncodeLeafFn`].
+pub fn set_json_encode_hook(f: JsonEncodeLeafFn) {
+    JSON_ENCODE_HOOK.with(|h| h.set(Some(f)));
+}
+
+/// The installed [`JsonEncodeLeafFn`]'s answer; `None` without one.
+#[inline]
+pub(crate) fn json_encode_leaf(args: &[&Value], precision: i64) -> Option<Value> {
+    JSON_ENCODE_HOOK
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()
+        .and_then(|f| f(args, precision))
+}
+
 /// `preg_match($pattern, $subject, $matches)` (or `preg_match_all`, when
 /// the flag is set) of the variable `$matches`, run in place, installed by
 /// the PCRE extension: with the variable's slot, it matches and stores the
