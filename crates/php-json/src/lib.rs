@@ -41,8 +41,8 @@ pub mod flags;
 pub mod functions;
 pub mod host;
 pub mod memory;
-pub mod plain;
 mod parser;
+pub mod plain;
 mod scanner;
 
 pub use decode::{decode, validate};
