@@ -132,9 +132,34 @@ pub(crate) struct Tape {
     /// the only writer of the slots. A cached script's op arrays are
     /// cleared at every request that includes it, and most never ran since.
     plans_stored: std::cell::Cell<bool>,
+    /// Hot ops of the op array run without its tape so far ([`Tape::ready`]),
+    /// or `u32::MAX` once it is known to have a loop (taped at once).
+    untaped_runs: std::cell::Cell<u32>,
+    /// Whether the op array was looked at for a loop.
+    loop_checked: std::cell::Cell<bool>,
 }
 
 impl Tape {
+    /// Whether the tape is built, or now worth building: once the op array
+    /// has run more hot ops without it than it has ops (a second call, or
+    /// a loop going round). Building costs some 340 instructions per op,
+    /// more than running the ops of a body that runs once (a file's main
+    /// code, much of an application's bootstrap) the general way.
+    #[inline]
+    pub(crate) fn ready(&self, code: &OpArray) -> bool {
+        if self.insts.get().is_some() {
+            return true;
+        }
+        // An op array with a loop (a backward jump) is taped at once: its
+        // loop is where a tape pays, and it may well run only once.
+        if !self.loop_checked.replace(true) && has_backward_jump(code) {
+            self.untaped_runs.set(u32::MAX);
+        }
+        let n = self.untaped_runs.get().saturating_add(1);
+        self.untaped_runs.set(n);
+        n as usize > code.ops.len()
+    }
+
     /// The instructions, decoded from `code` on first use.
     #[inline]
     fn get(&self, code: &OpArray) -> &[Inst] {
@@ -2096,8 +2121,17 @@ fn likely_next(code: &OpArray, i: usize) -> usize {
 /// out). Any other hot op `Vm::run` runs itself first (`hot::step`), and
 /// it enters the tape when the op after that one is a hot op too.
 #[inline]
+/// Whether an op of `code` jumps back to it or to an earlier op.
+fn has_backward_jump(code: &OpArray) -> bool {
+    code.ops.iter().enumerate().any(|(i, op)| {
+        let mut back = false;
+        crate::compiler::optimizer::for_each_label(op, |&t| back |= (t as usize) <= i);
+        back
+    })
+}
+
 pub(super) fn worth_entering(code: &OpArray, at: usize) -> bool {
-    code.tape.get(code).get(at).is_some_and(|inst| inst.enter)
+    code.tape.ready(code) && code.tape.get(code).get(at).is_some_and(|inst| inst.enter)
 }
 
 /// Whether the tape of `code` may run on frame `f`: its slots are where
@@ -2197,8 +2231,18 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, code: &OpArray, ip: usize) -> (
         let mut c: &OpArray = unsafe { &*code };
         let mut ops: &[Op] = &c.ops;
         let mut lits: &[Value] = &c.literals;
-        let at = if fresh || usable(f, c) {
-            fresh = false;
+        // (A frame entered by a call or return here whose op array has no
+        // tape yet, and is not worth one yet, runs as an unusable one.)
+        let can = fresh || usable(f, c);
+        fresh = false;
+        if can && !c.tape.ready(c) {
+            // An op array not worth a tape yet: `Vm::run` runs it op by op,
+            // counting them ([`Tape::ready`]); `run_steps` below would run
+            // its loops without a count.
+            flush(vm, &mut prep);
+            return (ip | switched, NO_SAFE_POINT);
+        }
+        let at = if can {
             let tape: &[Inst] = c.tape.get(c);
             debug_assert_eq!(tape.len(), ops.len() + 1);
             let mut tbase = tape.as_ptr();
