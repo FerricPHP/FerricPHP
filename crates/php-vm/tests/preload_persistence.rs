@@ -473,16 +473,24 @@ var_dump(function_exists('pf'), class_exists('Square', false), $s instanceof Sha
                 .map(|n| String::from_utf8_lossy(n.as_bytes()).into_owned())
                 .collect::<Vec<_>>()
         };
-        let listed = (names(&info.functions), names(&info.classes), names(&info.scripts));
+        let listed = (
+            names(&info.functions),
+            names(&info.classes),
+            names(&info.scripts),
+        );
         let output = String::from_utf8(sink.0.borrow().clone()).expect("UTF-8 output");
         (output, listed)
     };
     let direct = run(false);
     let decoded = run(true);
     assert_eq!(direct, decoded);
-    assert!(direct.0.starts_with("9 12 Square 4 1 4 S 2\n"), "{}", direct.0);
-    assert!(direct.1.0.iter().any(|f| f == "pf"));
-    assert!(direct.1.1.iter().any(|c| c == "Square"));
+    assert!(
+        direct.0.starts_with("9 12 Square 4 1 4 S 2\n"),
+        "{}",
+        direct.0
+    );
+    assert!(direct.1 .0.iter().any(|f| f == "pf"));
+    assert!(direct.1 .1.iter().any(|c| c == "Square"));
     // An alias is listed by its lowercase key, after the classes.
-    assert_eq!(direct.1.1.last().map(String::as_str), Some("box"));
+    assert_eq!(direct.1 .1.last().map(String::as_str), Some("box"));
 }

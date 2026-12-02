@@ -285,8 +285,7 @@ fn value_drops_quietly(v: &Value, depth: u8) -> bool {
     match v {
         Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) => true,
         Value::Array(a) => {
-            a.refcount() > 1
-                || (depth < 3 && a.values().all(|x| value_drops_quietly(x, depth + 1)))
+            a.refcount() > 1 || (depth < 3 && a.values().all(|x| value_drops_quietly(x, depth + 1)))
         }
         _ => false,
     }

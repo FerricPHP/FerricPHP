@@ -5509,7 +5509,13 @@ impl Vm {
                         cur = self.fetch_dim(cur, &k, mode)?;
                         if held_str.is_some()
                             && crate::errors::ERROR_SEQ.with(Cell::get) != seq
-                            && self.uncounted_string_gone(&place.base, pid, segs, mode, &held_str)?
+                            && self.uncounted_string_gone(
+                                &place.base,
+                                pid,
+                                segs,
+                                mode,
+                                &held_str,
+                            )?
                         {
                             cur = Value::Null;
                         }
@@ -5624,7 +5630,9 @@ impl Vm {
             Some(b) => b,
             None => self.resolve_base(base, false, mode == FetchMode::Is, None)?,
         };
-        Ok(!matches!(self.fetch_base_value(pid, b, segs, mode)?, Value::Str(ref now) if ZStr::ptr_eq(now, held)))
+        Ok(
+            !matches!(self.fetch_base_value(pid, b, segs, mode)?, Value::Str(ref now) if ZStr::ptr_eq(now, held)),
+        )
     }
 
     /// One dimension read (`zend_fetch_dimension_address_read`).
