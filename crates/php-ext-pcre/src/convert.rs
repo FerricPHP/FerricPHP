@@ -2,6 +2,8 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Conversion of `php-pcre`'s [`MatchArray`] results into PHP arrays.
 
+use std::sync::Arc;
+
 use php_pcre::{
     Key, MatchArray, MatchRef, MatchSpans, Value as PValue, PREG_OFFSET_CAPTURE,
     PREG_UNMATCHED_AS_NULL,
@@ -182,6 +184,86 @@ pub(crate) fn unnamed_subpats_table(
             ArrayKey::Str(ZStr::from("MARK")),
             Value::Str(str_utf(mark, utf)),
         );
+    }
+    out
+}
+
+/// `populate_subpat_array()` (no flags) for a pattern with named groups,
+/// built straight from the recorded offsets of `m`: the table
+/// [`to_zarray`] builds from `php-pcre`'s intermediate [`MatchArray`]. A
+/// named group has its name key just before its numeric key; an unmatched
+/// one never replaces an entry of its name that exists (`add_named`: with
+/// `(?J)` the group that matched wins). `names` is
+/// [`php_pcre::Regex::group_names`]; `utf`: see [`to_zarray`].
+pub(crate) fn named_subpats_table(
+    m: MatchRef<'_>,
+    names: &[Option<Arc<[u8]>>],
+    utf: bool,
+) -> HashTable {
+    let count = m.count();
+    let mark = m.mark();
+    let named = names.iter().take(count).filter(|n| n.is_some()).count();
+    let mut out = HashTable::with_capacity(count + named + usize::from(mark.is_some()));
+    for i in 0..count {
+        let val = Value::Str(match m.group(i) {
+            Some(bytes) => str_utf(bytes, utf),
+            None => ZStr::empty(),
+        });
+        if let Some(Some(name)) = names.get(i) {
+            let key = ArrayKey::Str(str_utf(name, utf));
+            if m.span(i).is_some() || !out.contains_key(&key) {
+                out.insert(key, val.clone());
+            }
+        }
+        let _ = out.push(val);
+    }
+    if let Some(mark) = mark {
+        out.insert(
+            ArrayKey::Str(ZStr::from("MARK")),
+            Value::Str(str_utf(mark, utf)),
+        );
+    }
+    out
+}
+
+/// The `$matches` of `preg_match_all()` (pattern order, no flags) for a
+/// pattern with named groups whose matches carry no `(*MARK)`: the sets of
+/// [`match_all_plain_table`], each also under its group's name just before
+/// its numeric key (the same array, as php-src adds a reference to it).
+pub(crate) fn match_all_named_table(
+    spans: &MatchSpans<'_>,
+    subject: &[u8],
+    names: &[Option<Arc<[u8]>>],
+    num_subpats: usize,
+    utf: bool,
+) -> HashTable {
+    let n = spans.match_count();
+    let mut sets: Vec<HashTable> = (0..num_subpats)
+        .map(|_| HashTable::with_capacity_packed(n))
+        .collect();
+    for m in spans.matches() {
+        for (i, set) in sets.iter_mut().enumerate() {
+            let val = match m.span(i) {
+                Some((start, end)) => {
+                    Value::Str(str_utf(subject.get(start..end).unwrap_or_default(), utf))
+                }
+                None => Value::Str(ZStr::empty()),
+            };
+            let _ = set.push(val);
+        }
+    }
+    let named = names
+        .iter()
+        .take(num_subpats)
+        .filter(|n| n.is_some())
+        .count();
+    let mut out = HashTable::with_capacity(num_subpats + named);
+    for (i, set) in sets.into_iter().enumerate() {
+        let arr = Value::Array(ZArray::from(set));
+        if let Some(Some(name)) = names.get(i) {
+            out.insert(ArrayKey::Str(str_utf(name, utf)), arr.clone());
+        }
+        let _ = out.push(arr);
     }
     out
 }

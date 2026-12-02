@@ -396,7 +396,33 @@ fn sscanf(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     }
 }
 
+/// `preg_replace(string $pattern, string $replacement, string $subject,
+/// int $limit = -1)` of a compiled pattern (ref: `ext/pcre/php_pcre.c`):
+/// the PCRE extension's in-place hook answers it, or declines.
+fn preg_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let (p, r, s, limit) = match args {
+        [Value::Str(p), Value::Str(r), Value::Str(s)] => (p, r, s, -1),
+        [Value::Str(p), Value::Str(r), Value::Str(s), Value::Int(l)] => (p, r, s, *l),
+        _ => return None,
+    };
+    crate::ext::preg_replace_in_place(p, r, s, limit)
+}
+
+/// `preg_split(string $pattern, string $subject, int $limit = -1, int
+/// $flags = 0)` of a compiled pattern (see [`preg_replace`]).
+fn preg_split(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let (p, s, limit, flags) = match args {
+        [Value::Str(p), Value::Str(s)] => (p, s, -1, 0),
+        [Value::Str(p), Value::Str(s), Value::Int(l)] => (p, s, *l, 0),
+        [Value::Str(p), Value::Str(s), Value::Int(l), Value::Int(f)] => (p, s, *l, *f),
+        _ => return None,
+    };
+    crate::ext::preg_split_in_place(p, s, limit, flags)
+}
+
 pub(super) const ENTRIES: &[Entry] = &[
+    (b"preg_replace", preg_replace),
+    (b"preg_split", preg_split),
     (b"htmlspecialchars", htmlspecialchars),
     (b"htmlspecialchars_decode", htmlspecialchars_decode),
     (b"ucfirst", ucfirst),

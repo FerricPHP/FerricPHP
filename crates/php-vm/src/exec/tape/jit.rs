@@ -1514,6 +1514,20 @@ unsafe extern "C" fn jit_row_builtin(frame: *mut crate::vm::Frame, inst: *const 
         if let Some(done) = jit_row_direct(vm, f, code, at, leaf) {
             return done;
         }
+        // These have a by-reference parameter the row does not send: the
+        // generic handler below must not run them.
+        if jit_preg_direct(b.name.as_bytes()) {
+            return false;
+        }
+    }
+    // `preg_match($re, $s, $m)` / `preg_match_all(...)` of a plain `$m`,
+    // done in place or left to the interpreter.
+    if leaf == crate::special::leaf::PREG_MATCH {
+        if super::calls::preg_plain(vm, &b, &code.ops, at).is_none() {
+            return false;
+        }
+        return !(crate::object::has_pending_destructors()
+            && vm.run_pending_destructors().is_err());
     }
     // An array mutator (a by-reference first parameter) is done in place or
     // left to the interpreter: its handler is never called with a copy.
@@ -1857,6 +1871,13 @@ fn plan_new(code: &crate::opcode::OpArray, tape: &[Inst], i: usize) -> Option<(J
     Some((m, end - i))
 }
 
+/// The direct preg functions a `C_ROW` runs through [`jit_row_direct`]
+/// only: their `$count` parameter (`preg_replace`) is by reference, which
+/// the generic row refuses.
+fn jit_preg_direct(name: &[u8]) -> bool {
+    matches!(name, b"preg_replace" | b"preg_split")
+}
+
 /// Whether builtin `name` (lowercase) is safe to invoke directly from a JIT
 /// `C_ROW` without pushing a builtin `Frame` (no caller-scope mutation, no
 /// backtrace inspection, no PHP re-entry, no process/control-flow side effects).
@@ -1873,6 +1894,13 @@ fn jit_builtin_safe(b: &crate::func::Builtin, n_args: usize) -> bool {
         crate::special::leaf::ARR_SPLICE | crate::special::leaf::SORT_REF => {
             return super::calls::is_by_ref0_plain(b.name.as_bytes()) && (1..=3).contains(&n_args);
         }
+        // Three arguments: pattern, subject and a plain `$matches` variable.
+        crate::special::leaf::PREG_MATCH => return n_args == 3,
+        _ => {}
+    }
+    match b.name.as_bytes() {
+        b"preg_replace" => return (3..=4).contains(&n_args),
+        b"preg_split" => return (2..=4).contains(&n_args),
         _ => {}
     }
     if b.sends_ref_within(n_args) {
@@ -2038,6 +2066,27 @@ fn plan_builtin_row(code: &crate::opcode::OpArray, i: usize) -> Option<(JitMeta,
     if !jit_builtin_safe(&b, n_args) {
         return None;
     }
+    // `preg_match($re, $s, $m)`: the row writes `$m` (an array afterwards),
+    // and answers only a pattern and a subject read in place.
+    let mut written = -1i64;
+    if b.leaf_id() == crate::special::leaf::PREG_MATCH {
+        let (Some(Op::Send { src: first }), Some(Op::Send { src: second })) =
+            (code.ops.get(i + 1), code.ops.get(i + 2))
+        else {
+            return None;
+        };
+        if matches!(first, ArgSrc::CallResult(_)) || matches!(second, ArgSrc::CallResult(_)) {
+            return None;
+        }
+        let Some(Op::Send {
+            src: ArgSrc::Place(pid),
+        }) = code.ops.get(i + 3)
+        else {
+            return None;
+        };
+        let cv = super::calls::place_cv(code, *pid)?;
+        written = i64::from(cv.checked_shl(SLOT_SHIFT)?);
+    }
     let db = match dst {
         Some(t) if t < code.num_tmps => t.checked_shl(SLOT_SHIFT)?,
         Some(_) => return None,
@@ -2053,7 +2102,7 @@ fn plan_builtin_row(code: &crate::opcode::OpArray, i: usize) -> Option<(JitMeta,
         sb: tmps[0],
         slot: tmps[1],
         sw: tmps[2],
-        lit_c: -1,
+        lit_c: written,
         inc: true,
         lit_a: i64::try_from(handler as usize).ok()?,
         ..JitMeta::default()

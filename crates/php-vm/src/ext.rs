@@ -313,7 +313,9 @@ thread_local! {
 /// compilation warning can follow), installed by the PCRE extension: the
 /// tape then calls `preg_match($pattern, $subject)` and
 /// `preg_replace($pattern, $replacement, $subject)` of strings without a
-/// frame (`special::leaf::PREG_MATCH`, `PREG_REPLACE`).
+/// frame (`special::leaf::PREG_MATCH`; `preg_replace` and `preg_split`
+/// are direct functions answered by [`PregReplaceInPlaceFn`] and
+/// [`PregSplitInPlaceFn`]).
 pub type PregLeafFn = fn(&ZStr) -> bool;
 
 thread_local! {
@@ -370,6 +372,64 @@ pub(crate) fn preg_match_in_place(
         .ok()
         .flatten()?;
     f(pattern, subject, global, slot)
+}
+
+/// `preg_replace($pattern, $replacement, $subject, $limit)` of three
+/// strings, run without a call frame, installed by the PCRE extension:
+/// the new string, or `None` (declined, no side effect) unless the
+/// pattern is compiled and cached for the current settings and no
+/// warning, error or `memory_limit` overrun can follow.
+pub type PregReplaceInPlaceFn = fn(&ZStr, &ZStr, &ZStr, i64) -> Option<Value>;
+
+/// `preg_split($pattern, $subject, $limit, $flags)`, run without a call
+/// frame (see [`PregReplaceInPlaceFn`]).
+pub type PregSplitInPlaceFn = fn(&ZStr, &ZStr, i64, i64) -> Option<Value>;
+
+thread_local! {
+    static PREG_REPLACE_HOOK: std::cell::Cell<Option<PregReplaceInPlaceFn>> =
+        const { std::cell::Cell::new(None) };
+    static PREG_SPLIT_HOOK: std::cell::Cell<Option<PregSplitInPlaceFn>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Installs the PCRE extension's [`PregReplaceInPlaceFn`].
+pub fn set_preg_replace_hook(f: PregReplaceInPlaceFn) {
+    PREG_REPLACE_HOOK.with(|h| h.set(Some(f)));
+}
+
+/// Installs the PCRE extension's [`PregSplitInPlaceFn`].
+pub fn set_preg_split_hook(f: PregSplitInPlaceFn) {
+    PREG_SPLIT_HOOK.with(|h| h.set(Some(f)));
+}
+
+/// The installed [`PregReplaceInPlaceFn`]'s answer; `None` without one.
+#[inline]
+pub(crate) fn preg_replace_in_place(
+    pattern: &ZStr,
+    replacement: &ZStr,
+    subject: &ZStr,
+    limit: i64,
+) -> Option<Value> {
+    let f = PREG_REPLACE_HOOK
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()?;
+    f(pattern, replacement, subject, limit)
+}
+
+/// The installed [`PregSplitInPlaceFn`]'s answer; `None` without one.
+#[inline]
+pub(crate) fn preg_split_in_place(
+    pattern: &ZStr,
+    subject: &ZStr,
+    limit: i64,
+    flags: i64,
+) -> Option<Value> {
+    let f = PREG_SPLIT_HOOK
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()?;
+    f(pattern, subject, limit, flags)
 }
 
 /// The local UTC offset (seconds east of UTC) and DST flag at a

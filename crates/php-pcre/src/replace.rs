@@ -338,6 +338,7 @@ fn replace_loop(
     subject: &[u8],
     mut limit: usize,
     sub: &mut dyn Substitute,
+    mut spare: Vec<u8>,
 ) -> ReplaceSplit {
     let mut replaced = 0usize;
     let num_subpats = re.capture_count() + 1;
@@ -372,7 +373,10 @@ fn replace_loop(
                 // and is cut to its length at the end.
                 let buf = out.get_or_insert_with(|| {
                     let new_len = (s - last_end.min(s)).saturating_add(sub.len_hint(&ex, n));
-                    Vec::with_capacity(new_len.saturating_mul(2))
+                    let mut v = std::mem::take(&mut spare);
+                    v.clear();
+                    v.reserve(new_len.saturating_mul(2));
+                    v
                 });
                 buf.extend_from_slice(subject.get(last_end..s).unwrap_or_default());
                 if !sub.substitute(&ex, n, buf) {
@@ -446,7 +450,28 @@ pub fn replace_split(
     replacement: &Replacement,
     limit: usize,
 ) -> ReplaceSplit {
-    replace_loop(re, cfg, subject, limit, &mut Static(replacement))
+    replace_loop(
+        re,
+        cfg,
+        subject,
+        limit,
+        &mut Static(replacement),
+        Vec::new(),
+    )
+}
+
+/// [`replace_split`] building its head in `spare` (cleared first; its
+/// capacity is reused, so a caller that keeps the buffer between calls
+/// allocates none for the head).
+pub fn replace_split_with(
+    re: &Regex,
+    cfg: &MatchConfig,
+    subject: &[u8],
+    replacement: &Replacement,
+    limit: usize,
+    spare: Vec<u8>,
+) -> ReplaceSplit {
+    replace_loop(re, cfg, subject, limit, &mut Static(replacement), spare)
 }
 
 /// `php_pcre_replace_func_impl`: like [`replace`] but each replacement comes
@@ -493,7 +518,7 @@ where
         num_subpats: re.capture_count() + 1,
         flags,
     };
-    replace_loop(re, cfg, subject, limit, &mut cb)
+    replace_loop(re, cfg, subject, limit, &mut cb, Vec::new())
 }
 
 /// [`replace_callback_split`] for a callback that takes the match as a
@@ -510,7 +535,14 @@ pub fn replace_callback_ref_split<F>(
 where
     F: FnMut(MatchRef<'_>, &mut Vec<u8>) -> bool,
 {
-    replace_loop(re, cfg, subject, limit, &mut RefCallback(callback))
+    replace_loop(
+        re,
+        cfg,
+        subject,
+        limit,
+        &mut RefCallback(callback),
+        Vec::new(),
+    )
 }
 
 /// The replacement argument of `preg_replace()` when the pattern is an array.

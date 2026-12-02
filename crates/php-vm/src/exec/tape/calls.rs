@@ -3983,7 +3983,12 @@ pub(super) fn arr_mut_plain(
 /// reference, an uncached pattern, a warning or a `memory_limit`
 /// overrun in sight, what the variable holds having a destructor...): the
 /// framed call then runs and does it all.
-fn preg_plain(vm: &mut Vm, b: &crate::func::Builtin, ops: &[Op], at: usize) -> Option<usize> {
+pub(super) fn preg_plain(
+    vm: &mut Vm,
+    b: &crate::func::Builtin,
+    ops: &[Op],
+    at: usize,
+) -> Option<usize> {
     let global = match b.name.as_bytes() {
         b"preg_match" => false,
         b"preg_match_all" => true,

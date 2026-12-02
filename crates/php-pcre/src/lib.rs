@@ -55,8 +55,8 @@ pub use matching::{
 pub use regex::{parse_pattern, ParsedPattern, Regex};
 pub use replace::{
     limit_from_php, replace, replace_array, replace_callback, replace_callback_ref_split,
-    replace_callback_split, replace_split, ReplaceOutcome, ReplaceSplit, Replacement,
-    ReplacementPiece, Replacements,
+    replace_callback_split, replace_split, replace_split_with, ReplaceOutcome, ReplaceSplit,
+    Replacement, ReplacementPiece, Replacements,
 };
 pub use split::{
     grep, grep_one, quote, quote_if_needed, quote_into, quoted_len, split, split_spans,

@@ -315,4 +315,35 @@ mod tests {
         assert!(matches!(m.get_int(1), Some(Value::Array(g)) if g.len() == 1));
         reset();
     }
+
+    /// Named groups: the name key comes just before its numeric key; the
+    /// replace and split hooks answer a compiled pattern and nothing else.
+    #[test]
+    fn in_place_named_replace_split() {
+        use php_runtime::Value;
+        reset();
+        CONFIG_STALE.with(|c| c.set(false));
+        let pattern = ZStr::from("/(?<x>a)(b)/");
+        let subject = ZStr::from("zab");
+        with(|p| p.compile(b"/(?<x>a)(b)/")).unwrap();
+        let mut slot = None;
+        let r = crate::functions::match_in_place(&pattern, &subject, false, &mut slot);
+        assert!(matches!(r, Some(Value::Int(1))));
+        let Some(Value::Array(m)) = &slot else {
+            panic!("no array");
+        };
+        assert_eq!(m.len(), 4);
+        assert!(matches!(m.get_str("x"), Some(Value::Str(s)) if s.as_bytes() == b"a"));
+
+        let comma = ZStr::from("/,+/");
+        let (a, b) = (ZStr::from("a,,b"), ZStr::from("-"));
+        assert!(crate::functions::replace_in_place(&comma, &b, &a, -1).is_none());
+        assert!(crate::functions::split_in_place(&comma, &a, -1, 0).is_none());
+        with(|p| p.compile(b"/,+/")).unwrap();
+        let r = crate::functions::replace_in_place(&comma, &b, &a, -1);
+        assert!(matches!(r, Some(Value::Str(s)) if s.as_bytes() == b"a-b"));
+        let r = crate::functions::split_in_place(&comma, &a, -1, 0);
+        assert!(matches!(r, Some(Value::Array(l)) if l.len() == 2));
+        reset();
+    }
 }

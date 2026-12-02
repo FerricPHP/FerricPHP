@@ -578,8 +578,6 @@ pub(crate) mod leaf {
     /// compiled ([`crate::ext::preg_leaf`]); the three-argument calls of a
     /// plain `$matches` variable are `calls::preg_plain`'s.
     pub(crate) const PREG_MATCH: u8 = 20;
-    /// `preg_replace(string, string, string)`, likewise.
-    pub(crate) const PREG_REPLACE: u8 = 21;
     /// `is_callable(object)`: a closure or an object with `__invoke()`
     /// (a string or an array names a function or method, which may
     /// autoload or deprecate).
@@ -669,7 +667,6 @@ pub(crate) fn leaf_id(lc: &[u8]) -> u8 {
         b"ucfirst" | b"lcfirst" | b"crc32" | b"function_exists" | b"chop" | b"rtrim" | b"ltrim"
         | b"trim" | b"nl2br" | b"md5" | b"sha1" | b"get_cfg_var" => leaf::STR1,
         b"preg_match" | b"preg_match_all" => leaf::PREG_MATCH,
-        b"preg_replace" => leaf::PREG_REPLACE,
         b"is_callable" => leaf::IS_CALLABLE,
         _ => leaf::NONE,
     }
@@ -789,10 +786,7 @@ impl Vm {
                 is_utf8_name(enc.as_bytes())
             }
             (leaf::ARRAYS, [_, ..]) => args.iter().all(|a| matches!(a, Array(_))),
-            (leaf::PREG_MATCH, [Str(pattern), Str(_)])
-            | (leaf::PREG_REPLACE, [Str(pattern), Str(_), Str(_)]) => {
-                crate::ext::preg_leaf(pattern)
-            }
+            (leaf::PREG_MATCH, [Str(pattern), Str(_)]) => crate::ext::preg_leaf(pattern),
             _ => false,
         }
     }

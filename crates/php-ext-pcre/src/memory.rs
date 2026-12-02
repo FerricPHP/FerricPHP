@@ -146,6 +146,38 @@ pub(crate) fn precheck_replace(
     check(vm, string_size_u64(n.saturating_mul(literal)))
 }
 
+/// Bytes of the literal pieces of `replacement`.
+pub(crate) fn literal_len(replacement: &Replacement) -> u64 {
+    replacement
+        .pieces()
+        .iter()
+        .map(|p| match p {
+            ReplacementPiece::Literal(l) => l.len() as u64,
+            ReplacementPiece::Group(_) => 0,
+        })
+        .sum()
+}
+
+/// Whether [`precheck_replace`] has nothing to do (or raise) for a
+/// replacement of `literal` bytes in all (the sum of its literal pieces)
+/// over a subject of `len` bytes: the in-place path declines when not.
+pub(crate) fn replace_fits(literal: u64, len: usize, limit: usize) -> bool {
+    if literal == 0 {
+        return true;
+    }
+    let len = len as u64;
+    let max_matches = (len + 1).min(limit as u64);
+    fits(len.saturating_add(max_matches.saturating_mul(literal)))
+}
+
+/// Whether [`precheck_split`] has nothing to do (or raise): the in-place
+/// path declines when not.
+pub(crate) fn split_fits(re: &Regex, len: usize, no_empty: bool) -> bool {
+    let len = len as u64;
+    let pieces = (len + 2).saturating_mul(re.capture_count() as u64 + 1);
+    no_empty || fits(ARRAY_HEADER + pieces * (16 + 32) + len)
+}
+
 /// `memory_limit` pre-check for `preg_split()` (see [`precheck_replace`]):
 /// every piece costs at least one packed array slot.
 pub(crate) fn precheck_split(
