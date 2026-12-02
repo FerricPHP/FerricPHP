@@ -55,8 +55,37 @@ pub fn shuffle_table(ht: &mut HashTable, rng: &mut RangeFn<'_>) -> RtResult<()> 
     res
 }
 
+/// [`shuffle`] of a list without holes, which is permuted in place (as
+/// `php_array_data_shuffle` swaps its buckets): the table is taken out of
+/// the reference while the engine runs, which runs no PHP code, and put
+/// back. `None`, nothing changed, for any other value.
+fn shuffle_list_in_place(array: &PhpRef, rng: &mut RangeFn<'_>) -> Option<RtResult<()>> {
+    let is_list = matches!(
+        &*array.borrow(),
+        Value::Array(a) if a.is_packed() && a.is_without_holes() && !a.is_empty()
+    );
+    if !is_list {
+        return None;
+    }
+    let Value::Array(mut work) = array.replace(Value::Null) else {
+        return None;
+    };
+    let table = work.make_mut();
+    let res = table.list_slots_mut().map(|slots| fisher_yates(slots, rng));
+    if res.is_some() {
+        let n = i64::from(table.used());
+        table.set_next_free_element(n);
+        table.set_internal_pointer(0);
+    }
+    array.set(Value::Array(work));
+    res
+}
+
 /// `shuffle(array &$array): true`.
 pub fn shuffle(array: &PhpRef, rng: &mut RangeFn<'_>) -> RtResult<()> {
+    if let Some(res) = shuffle_list_in_place(array, rng) {
+        return res;
+    }
     with_bound_array(array, "shuffle", 1, "array", |a| {
         if a.is_empty() {
             return Ok(());

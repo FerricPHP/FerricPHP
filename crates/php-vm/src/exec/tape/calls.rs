@@ -45,7 +45,7 @@
 use super::{rel, Inst, TOp, SLOT_SHIFT};
 use crate::call::{accepts_without_coercion, clone_value};
 use crate::func::{
-    flags, Accessor, Args, Builtin, CallShape, Func, PlainCall, UserFunction, FOLD_STEPS,
+    flags, in_place, Accessor, Args, Builtin, CallShape, Func, PlainCall, UserFunction, FOLD_STEPS,
 };
 use crate::opcode::{
     ArgSrc, BinKind, ClassSpec, FetchMode, Op, OpArray, Operand, PlaceBase, PROP_CACHE_THIS,
@@ -3636,7 +3636,7 @@ pub(super) fn leaf_now(
         if let Some(done) = arr_mut_plain(vm, b, ops, at) {
             return Some(done | done_flag);
         }
-    } else if by_ref0 && is_by_ref0_plain(b.name.as_bytes()) {
+    } else if by_ref0 && is_by_ref0_plain(b) {
         if let Some(done) = by_ref0_plain(vm, b, ops, at) {
             return Some(done | done_flag);
         }
@@ -3895,14 +3895,11 @@ pub(super) fn arr_mut_plain(
     ops: &[Op],
     at: usize,
 ) -> Option<usize> {
-    // The leaf class tells pop/shift from push/unshift; one name byte
-    // (`array_p…` / `array_s…` / `array_u…`) settles the rest.
-    let first = b.name.as_bytes().get(6).copied();
-    let op = match (b.leaf_id(), first) {
-        (crate::special::leaf::ARR_POP, Some(b'p')) => arr::POP,
-        (crate::special::leaf::ARR_POP, Some(b's')) => arr::SHIFT,
-        (crate::special::leaf::ARR_PUSH, Some(b'p')) => arr::PUSH,
-        (crate::special::leaf::ARR_PUSH, Some(b'u')) => arr::UNSHIFT,
+    let op = match b.in_place_kind() {
+        in_place::POP => arr::POP,
+        in_place::SHIFT => arr::SHIFT,
+        in_place::PUSH => arr::PUSH,
+        in_place::UNSHIFT => arr::UNSHIFT,
         _ => return None,
     };
     let caller = vm.frames.last_mut()?;
@@ -4044,20 +4041,20 @@ pub(super) fn preg_plain(
     Some(at + 4)
 }
 
-/// Whether [`by_ref0_plain`] answers the builtin `name`.
-pub(super) fn is_by_ref0_plain(name: &[u8]) -> bool {
+/// Whether [`by_ref0_plain`] answers the builtin `b`.
+pub(super) fn is_by_ref0_plain(b: &Builtin) -> bool {
     matches!(
-        name,
-        b"sort"
-            | b"rsort"
-            | b"asort"
-            | b"arsort"
-            | b"ksort"
-            | b"krsort"
-            | b"natsort"
-            | b"natcasesort"
-            | b"array_splice"
-            | b"array_multisort"
+        b.in_place_kind(),
+        in_place::SORT
+            | in_place::RSORT
+            | in_place::ASORT
+            | in_place::ARSORT
+            | in_place::KSORT
+            | in_place::KRSORT
+            | in_place::NATSORT
+            | in_place::NATCASESORT
+            | in_place::MULTISORT
+            | in_place::SPLICE
     )
 }
 
@@ -4073,22 +4070,22 @@ pub(super) fn by_ref0_plain(
     ops: &[Op],
     at: usize,
 ) -> Option<usize> {
-    let name = b.name.as_bytes();
+    let ip = b.in_place_kind();
     // `(by_key, reverse, renumber)` of a sort.
-    let sort = match name {
-        b"sort" => Some((false, false, true)),
-        b"rsort" => Some((false, true, true)),
-        b"asort" => Some((false, false, false)),
-        b"arsort" => Some((false, true, false)),
-        b"ksort" => Some((true, false, false)),
-        b"krsort" => Some((true, true, false)),
-        b"natsort" | b"natcasesort" => Some((false, false, false)),
+    let sort = match ip {
+        in_place::SORT => Some((false, false, true)),
+        in_place::RSORT => Some((false, true, true)),
+        in_place::ASORT => Some((false, false, false)),
+        in_place::ARSORT => Some((false, true, false)),
+        in_place::KSORT => Some((true, false, false)),
+        in_place::KRSORT => Some((true, true, false)),
+        in_place::NATSORT | in_place::NATCASESORT => Some((false, false, false)),
         // One list, ascending: `sort()` (the leaf shape of the call).
-        b"array_multisort" => Some((false, false, true)),
-        b"array_splice" => None,
+        in_place::MULTISORT => Some((false, false, true)),
+        in_place::SPLICE => None,
         _ => return None,
     };
-    let natural = matches!(name, b"natsort" | b"natcasesort");
+    let natural = matches!(ip, in_place::NATSORT | in_place::NATCASESORT);
     let caller = vm.frames.last_mut()?;
     if caller.symtab_attached {
         return None;
@@ -4127,7 +4124,7 @@ pub(super) fn by_ref0_plain(
         (true, _, false) | (false, true, _) => {}
         _ => return None,
     }
-    let multisort = name == b"array_multisort";
+    let multisort = ip == in_place::MULTISORT;
     if (multisort || natural) && a1.is_some() {
         return None;
     }
@@ -4170,7 +4167,7 @@ pub(super) fn by_ref0_plain(
     };
     let out = if let Some((by_key, reverse, renumber)) = sort {
         let kind = if natural {
-            if name == b"natsort" {
+            if ip == in_place::NATSORT {
                 php_stdarr::compare::SortKind::Natural
             } else {
                 php_stdarr::compare::SortKind::NaturalCase

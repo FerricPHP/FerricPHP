@@ -837,6 +837,9 @@ pub struct Builtin {
     fast: Cell<u8>,
     /// [`Builtin::leaf_id`] plus one, once worked out (0 before).
     leaf: Cell<u8>,
+    /// [`Builtin::in_place_kind`], once worked out ([`in_place::UNKNOWN`]
+    /// before).
+    in_place: Cell<u8>,
     /// [`Builtin::has_quick`]'s answers for two and three arguments, once
     /// worked out: bit 0 set, bit 1 two arguments, bit 2 three.
     quick23: Cell<u8>,
@@ -867,6 +870,51 @@ pub(crate) enum NamedDefault {
     Absent,
     /// A scalar constant's value.
     Value(Value),
+}
+
+/// The array functions the tape does in place on a variable's array
+/// (`calls::arr_mut_plain`, `calls::by_ref0_plain`), by name
+/// ([`Builtin::in_place_kind`]).
+pub(crate) mod in_place {
+    /// Not worked out yet.
+    pub(crate) const UNKNOWN: u8 = 0;
+    /// Not one of them.
+    pub(crate) const NONE: u8 = 1;
+    pub(crate) const POP: u8 = 2;
+    pub(crate) const SHIFT: u8 = 3;
+    pub(crate) const PUSH: u8 = 4;
+    pub(crate) const UNSHIFT: u8 = 5;
+    pub(crate) const SORT: u8 = 6;
+    pub(crate) const RSORT: u8 = 7;
+    pub(crate) const ASORT: u8 = 8;
+    pub(crate) const ARSORT: u8 = 9;
+    pub(crate) const KSORT: u8 = 10;
+    pub(crate) const KRSORT: u8 = 11;
+    pub(crate) const NATSORT: u8 = 12;
+    pub(crate) const NATCASESORT: u8 = 13;
+    pub(crate) const MULTISORT: u8 = 14;
+    pub(crate) const SPLICE: u8 = 15;
+
+    /// The kind of the function called `name`.
+    pub(super) fn of_name(name: &[u8]) -> u8 {
+        match name {
+            b"array_pop" => POP,
+            b"array_shift" => SHIFT,
+            b"array_push" => PUSH,
+            b"array_unshift" => UNSHIFT,
+            b"sort" => SORT,
+            b"rsort" => RSORT,
+            b"asort" => ASORT,
+            b"arsort" => ARSORT,
+            b"ksort" => KSORT,
+            b"krsort" => KRSORT,
+            b"natsort" => NATSORT,
+            b"natcasesort" => NATCASESORT,
+            b"array_multisort" => MULTISORT,
+            b"array_splice" => SPLICE,
+            _ => NONE,
+        }
+    }
 }
 
 /// [`Builtin::plain_call`] not worked out yet.
@@ -983,6 +1031,7 @@ impl Builtin {
             plain: Cell::new(PLAIN_UNKNOWN),
             fast: Cell::new(FAST_UNKNOWN),
             leaf: Cell::new(0),
+            in_place: Cell::new(in_place::UNKNOWN),
             quick23: Cell::new(0),
             first_ref: Cell::new(NO_REF_PARAM),
             accepts: OnceCell::new(),
@@ -1021,6 +1070,7 @@ impl Builtin {
             plain: Cell::new(PLAIN_UNKNOWN),
             fast: Cell::new(FAST_UNKNOWN),
             leaf: Cell::new(0),
+            in_place: Cell::new(in_place::UNKNOWN),
             quick23: Cell::new(0),
             first_ref: Cell::new(NO_REF_PARAM),
             accepts: OnceCell::new(),
@@ -1041,6 +1091,7 @@ impl Builtin {
             plain: Cell::new(PLAIN_UNKNOWN),
             fast: Cell::new(FAST_UNKNOWN),
             leaf: Cell::new(0),
+            in_place: Cell::new(in_place::UNKNOWN),
             quick23: Cell::new(0),
             first_ref: Cell::new(NO_REF_PARAM),
             accepts: OnceCell::new(),
@@ -1058,6 +1109,7 @@ impl Builtin {
             plain: Cell::new(PLAIN_UNKNOWN),
             fast: Cell::new(FAST_UNKNOWN),
             leaf: Cell::new(0),
+            in_place: Cell::new(in_place::UNKNOWN),
             quick23: Cell::new(0),
             ..self.clone()
         }
@@ -1161,6 +1213,26 @@ impl Builtin {
         let id = crate::special::leaf_id(self.name.as_bytes());
         self.leaf.set(id.wrapping_add(1));
         id
+    }
+
+    /// Which array function done in place at the call site
+    /// ([`in_place`]) this is, [`in_place::NONE`] for any other. Worked
+    /// out once, from the name.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a load and a test, per in-place call
+    pub(crate) fn in_place_kind(&self) -> u8 {
+        match self.in_place.get() {
+            in_place::UNKNOWN => self.in_place_kind_slow(),
+            k => k,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn in_place_kind_slow(&self) -> u8 {
+        let k = in_place::of_name(self.name.as_bytes());
+        self.in_place.set(k);
+        k
     }
 
     /// Whether a call with `n` (2 or 3) arguments has a quick row

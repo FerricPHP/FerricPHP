@@ -1545,7 +1545,7 @@ unsafe extern "C" fn jit_row_builtin(frame: *mut crate::vm::Frame, inst: *const 
         leaf,
         crate::special::leaf::ARR_SPLICE | crate::special::leaf::SORT_REF
     ) {
-        if !super::calls::is_by_ref0_plain(b.name.as_bytes())
+        if !super::calls::is_by_ref0_plain(&b)
             || super::calls::by_ref0_plain(vm, &b, &code.ops, at).is_none()
         {
             return false;
@@ -1892,7 +1892,7 @@ fn jit_builtin_safe(b: &crate::func::Builtin, n_args: usize) -> bool {
         crate::special::leaf::ARR_POP => return n_args == 1,
         crate::special::leaf::ARR_PUSH => return n_args == 2,
         crate::special::leaf::ARR_SPLICE | crate::special::leaf::SORT_REF => {
-            return super::calls::is_by_ref0_plain(b.name.as_bytes()) && (1..=3).contains(&n_args);
+            return super::calls::is_by_ref0_plain(b) && (1..=3).contains(&n_args);
         }
         // Three arguments: pattern, subject and a plain `$matches` variable.
         crate::special::leaf::PREG_MATCH => return n_args == 3,
@@ -2009,7 +2009,7 @@ fn plan_builtin_row(code: &crate::opcode::OpArray, i: usize) -> Option<(JitMeta,
         b.leaf_id(),
         crate::special::leaf::ARR_SPLICE | crate::special::leaf::SORT_REF
     ) {
-        if !super::calls::is_by_ref0_plain(b.name.as_bytes())
+        if !super::calls::is_by_ref0_plain(&b)
             || !matches!(
                 code.ops.get(i + 1),
                 Some(Op::Send {

@@ -627,6 +627,19 @@ fn shuffle_uses_engine_range_and_renumbers() {
     assert_eq!(calls, [(0, 2), (0, 1)]);
     assert_eq!(int_vals(&arr_of(&r.get())), [2, 3, 1]);
     assert_eq!(keys(&arr_of(&r.get())), ["0", "1", "2"]);
+    // A list without holes is permuted in place, with the same swaps.
+    let r = PhpRef::new(ints(&[1, 2, 3]));
+    let mut calls = Vec::new();
+    let mut rng = |a: i64, b: i64| {
+        calls.push((a, b));
+        Ok(a)
+    };
+    random::shuffle(&r, &mut rng).unwrap();
+    assert_eq!(calls, [(0, 2), (0, 1)]);
+    let a = arr_of(&r.get());
+    assert_eq!(int_vals(&a), [2, 3, 1]);
+    assert_eq!(a.next_free_element(), 3);
+    assert_eq!(keys(&a), ["0", "1", "2"]);
     let mut broken = |_: i64, _: i64| Ok(0);
     let e = random::array_rand(&arr_of(&ints(&[1, 2, 3, 4])), 2, &mut broken).unwrap_err();
     assert_eq!(
@@ -940,6 +953,24 @@ fn find_derefs_and_unique_propagates_errors() {
 // Sorting keeps the variable bound; callbacks get their arguments by value;
 // array_walk() on objects
 // ---------------------------------------------------------------------------
+
+#[test]
+fn sort_renumbering_resets_next_free_element() {
+    // `$a = ["b", "a", "c"]; unset($a[2]); sort($a); $a[] = 9;` appends at 2.
+    let mut ctx = Ctx::new();
+    let mut a = list([Value::from("b"), Value::from("a"), Value::from("c")]);
+    a.make_mut().remove(&ArrayKey::Int(2));
+    let r = PhpRef::new(Value::Array(a));
+    sort::sort(&mut ctx, &r, SORT_REGULAR).unwrap();
+    assert_eq!(arr_of(&r.get()).next_free_element(), 2);
+    // Integers are sorted in place, both ways.
+    let r = PhpRef::new(ints(&[3, 1, 2, 1]));
+    sort::sort(&mut ctx, &r, SORT_REGULAR).unwrap();
+    assert_eq!(int_vals(&arr_of(&r.get())), [1, 1, 2, 3]);
+    assert_eq!(arr_of(&r.get()).next_free_element(), 4);
+    sort::rsort(&mut ctx, &r, SORT_REGULAR).unwrap();
+    assert_eq!(int_vals(&arr_of(&r.get())), [3, 2, 1, 1]);
+}
 
 /// `natcasesort_variation7`: a self-referencing element still sees the array
 /// while it is sorted (it compares as "Array").

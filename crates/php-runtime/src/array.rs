@@ -1752,6 +1752,9 @@ impl HashTable {
                 // positions.
                 if self.sort_values_in_place(&mut cmp) {
                     self.pos = 0;
+                    // `zend_hash_sort_ex`: the renumbering sets the next
+                    // free index, which holes at the end had left above.
+                    self.next_free = i64::from(self.used);
                     return;
                 }
             } else if !renumber {
@@ -2531,10 +2534,46 @@ impl HashTable {
         fill_packed(self.len(), self.values().cloned())
     }
 
+    /// The slots of a non-empty list without holes (keys 0, 1, ... in
+    /// order), to permute in place; `None` for any other table. The keys
+    /// stay as they are, so a permutation of the slots is a renumbering
+    /// sort: the caller sets [`Self::set_next_free_element`] and the
+    /// internal pointer when it is done.
+    pub fn list_slots_mut(&mut self) -> Option<&mut [Option<Value>]> {
+        if self.is_packed() && self.used == self.count && self.used > 0 {
+            // SAFETY: a packed table holds `used` initialised slots, all
+            // values here (no holes), and `&mut self` is their only owner.
+            Some(unsafe { std::slice::from_raw_parts_mut(self.slots(), self.used as usize) })
+        } else {
+            None
+        }
+    }
+
     /// `sort()` / `rsort()` of a table holding only integers: the numbers
     /// are sorted and the table renumbered. `false`, nothing changed, when
     /// a value is not an integer.
     pub fn sort_ints(&mut self, reverse: bool) -> bool {
+        // A list without holes: its keys are its positions, so sorting the
+        // slots in place is the sort and the renumbering both. Nothing is
+        // allocated; equal integers cannot be told apart.
+        if let Some(slots) = self.list_slots_mut() {
+            let int = |s: &Option<Value>| match s {
+                Some(Value::Int(i)) => Some(*i),
+                _ => None,
+            };
+            if !slots.iter().all(|s| int(s).is_some()) {
+                return false;
+            }
+            let key = |s: &Option<Value>| int(s).unwrap_or(0);
+            if reverse {
+                slots.sort_unstable_by_key(|s| std::cmp::Reverse(key(s)));
+            } else {
+                slots.sort_unstable_by_key(key);
+            }
+            self.next_free = i64::from(self.used);
+            self.pos = 0;
+            return true;
+        }
         let mut ints = Vec::with_capacity(self.len());
         for v in self.values() {
             match v {
