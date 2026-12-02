@@ -3,6 +3,8 @@
 //! Date arithmetic with intervals: `DateTime::diff()`, `add()` and `sub()`
 //! (port of timelib's `interval.c`).
 
+use std::sync::Arc;
+
 use crate::time::{
     do_range_limit, do_rel_normalize_ym, hms_to_seconds, hmsf_to_decimal_hour, same_timezone,
     RelTime, Time, ZoneType,
@@ -12,7 +14,7 @@ fn same_tzid(one: &Time, two: &Time) -> bool {
     one.zone_type == ZoneType::Id
         && two.zone_type == ZoneType::Id
         && match (&one.tz_info, &two.tz_info) {
-            (Some(a), Some(b)) => a.name == b.name,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.name == b.name,
             _ => false,
         }
 }

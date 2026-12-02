@@ -334,6 +334,24 @@ impl Time {
         self.dst = dst;
     }
 
+    /// [`update_from_sse`](Self::update_from_sse) right after
+    /// [`update_ts`](Self::update_ts): for a named zone `update_ts` has just
+    /// stored the offset in force at `sse` in `z`, so it need not be looked
+    /// up again.
+    pub fn update_from_sse_after_ts(&mut self) {
+        if self.zone_type != ZoneType::Id || self.tz_info.is_none() {
+            self.update_from_sse();
+            return;
+        }
+        let (z, dst, sse) = (self.z, self.dst, self.sse);
+        self.unixtime2gmt(sse.wrapping_add(z));
+        self.sse = sse;
+        self.is_localtime = true;
+        self.have_zone = 1;
+        self.z = z;
+        self.dst = dst;
+    }
+
     /// `timelib_unixtime2local`.
     pub fn unixtime2local(&mut self, ts: i64) {
         match self.zone_type {
@@ -484,11 +502,27 @@ impl Time {
 
     /// `timelib_set_timezone`: switch to zone `tz`, keeping `sse`.
     pub fn set_timezone(&mut self, tz: &Arc<TzInfo>) {
-        let off = tz.time_zone_info(self.sse);
-        self.z = i64::from(off.offset);
-        self.dst = i64::from(off.is_dst);
-        self.tz_info = Some(Arc::clone(tz));
-        self.tz_abbr = Some(off.abbr);
+        if !self.tz_info.as_ref().is_some_and(|c| Arc::ptr_eq(c, tz)) {
+            self.tz_info = Some(Arc::clone(tz));
+        }
+        self.apply_zone_at_sse(tz);
+    }
+
+    /// The zone-dependent part of `timelib_set_timezone` for `tz`, which
+    /// the caller has stored (or detached) as the time's zone: offset, DST
+    /// flag and (as the zone spells it) abbreviation at `sse`, reusing the
+    /// abbreviation buffer.
+    fn apply_zone_at_sse(&mut self, tz: &TzInfo) {
+        let (offset, is_dst, abbr) = tz.zone_at(self.sse);
+        self.z = i64::from(offset);
+        self.dst = i64::from(is_dst);
+        match &mut self.tz_abbr {
+            Some(buf) => {
+                buf.clear();
+                buf.push_str(abbr);
+            }
+            None => self.tz_abbr = Some(abbr.to_string()),
+        }
         self.have_zone = 1;
         self.zone_type = ZoneType::Id;
     }
@@ -516,8 +550,23 @@ impl Time {
         epoch_days_from_ymd(self.y, self.m, self.d)
     }
 
+    /// Whether every field is already in range, so that
+    /// [`do_normalize`](Self::do_normalize) would change nothing.
+    fn is_normalized(&self) -> bool {
+        (0..1_000_000).contains(&self.us)
+            && (0..60).contains(&self.s)
+            && (0..60).contains(&self.i)
+            && (0..24).contains(&self.h)
+            && (1..=12).contains(&self.m)
+            && self.d >= 1
+            && self.d <= month_len(self.y, self.m)
+    }
+
     /// `timelib_do_normalize`.
     pub fn do_normalize(&mut self) {
+        if self.is_normalized() {
+            return;
+        }
         if self.us != UNSET {
             do_range_limit(0, 1_000_000, 1_000_000, &mut self.us, &mut self.s);
         }
@@ -682,57 +731,69 @@ impl Time {
                     .wrapping_sub(self.dst.wrapping_mul(3600));
             }
             ZoneType::Id | ZoneType::None => {
-                let tzi = if self.zone_type == ZoneType::Id {
-                    self.tz_info.clone()
+                if self.zone_type == ZoneType::Id {
+                    // Detached so the zone can be borrowed while `self` is written.
+                    let Some(tz) = self.tz_info.take() else {
+                        return;
+                    };
+                    self.adjust_in_zone(&tz);
+                    self.tz_info = Some(tz);
                 } else {
-                    tzi.cloned()
-                };
-                let Some(tzi) = tzi else {
-                    return;
-                };
-                let info = |ts: i64| tzi.offset_info(ts).unwrap_or((0, 0, false));
-                let (current_offset, _current_tt, current_is_dst) = info(self.sse);
-                let current_offset = i64::from(current_offset);
-                let (after_offset, after_tt, _) = info(self.sse.wrapping_sub(current_offset));
-                let mut actual_offset = i64::from(after_offset);
-                let mut actual_tt = after_tt;
-                if current_offset == actual_offset && self.have_zone != 0 {
-                    if current_offset >= 0 && self.dst != 0 && !current_is_dst {
-                        let (earlier_offset, earlier_tt, _) =
-                            info(self.sse.wrapping_sub(current_offset).wrapping_sub(7200));
-                        let earlier_offset = i64::from(earlier_offset);
-                        if earlier_offset != i64::from(after_offset)
-                            && self.sse.wrapping_sub(earlier_offset) < after_tt
-                        {
-                            actual_offset = earlier_offset;
-                            actual_tt = earlier_tt;
-                        }
-                    } else if current_offset <= 0 && current_is_dst && self.dst == 0 {
-                        let (later_offset, later_tt, _) =
-                            info(self.sse.wrapping_sub(current_offset).wrapping_add(7200));
-                        let later_offset = i64::from(later_offset);
-                        if later_offset != i64::from(after_offset)
-                            && self.sse.wrapping_sub(later_offset) >= later_tt
-                        {
-                            actual_offset = later_offset;
-                            actual_tt = later_tt;
-                        }
-                    }
+                    let Some(tz) = tzi else {
+                        return;
+                    };
+                    self.adjust_in_zone(tz);
+                    self.tz_info = Some(Arc::clone(tz));
                 }
-                self.is_localtime = true;
-                let local = self.sse.wrapping_sub(actual_offset);
-                let in_transition = actual_tt != i64::MIN
-                    && local >= actual_tt.wrapping_add(current_offset - actual_offset)
-                    && local < actual_tt;
-                let adjustment = if current_offset != actual_offset && !in_transition {
-                    -actual_offset
-                } else {
-                    -current_offset
-                };
-                self.sse = self.sse.wrapping_add(adjustment);
-                self.set_timezone(&tzi);
             }
         }
+    }
+
+    /// The zone-aware part of `timelib_do_adjust_timezone` for a time whose
+    /// fields are in `tzi`; leaves the zone fields set as
+    /// `timelib_set_timezone` does (the caller stores `tzi` itself).
+    fn adjust_in_zone(&mut self, tzi: &TzInfo) {
+        let info = |ts: i64| tzi.offset_info(ts).unwrap_or((0, 0, false));
+        let (current_offset, _current_tt, current_is_dst) = info(self.sse);
+        let current_offset = i64::from(current_offset);
+        let (after_offset, after_tt, _) = info(self.sse.wrapping_sub(current_offset));
+        let mut actual_offset = i64::from(after_offset);
+        let mut actual_tt = after_tt;
+        if current_offset == actual_offset && self.have_zone != 0 {
+            if current_offset >= 0 && self.dst != 0 && !current_is_dst {
+                let (earlier_offset, earlier_tt, _) =
+                    info(self.sse.wrapping_sub(current_offset).wrapping_sub(7200));
+                let earlier_offset = i64::from(earlier_offset);
+                if earlier_offset != i64::from(after_offset)
+                    && self.sse.wrapping_sub(earlier_offset) < after_tt
+                {
+                    actual_offset = earlier_offset;
+                    actual_tt = earlier_tt;
+                }
+            } else if current_offset <= 0 && current_is_dst && self.dst == 0 {
+                let (later_offset, later_tt, _) =
+                    info(self.sse.wrapping_sub(current_offset).wrapping_add(7200));
+                let later_offset = i64::from(later_offset);
+                if later_offset != i64::from(after_offset)
+                    && self.sse.wrapping_sub(later_offset) >= later_tt
+                {
+                    actual_offset = later_offset;
+                    actual_tt = later_tt;
+                }
+            }
+        }
+        self.is_localtime = true;
+        let local = self.sse.wrapping_sub(actual_offset);
+        let in_transition = actual_tt != i64::MIN
+            && local >= actual_tt.wrapping_add(current_offset - actual_offset)
+            && local < actual_tt;
+        let adjustment = if current_offset != actual_offset && !in_transition {
+            -actual_offset
+        } else {
+            -current_offset
+        };
+        self.sse = self.sse.wrapping_add(adjustment);
+        self.apply_zone_at_sse(tzi);
     }
 
     /// `timelib_update_ts`: apply the relative part and compute `sse`,
@@ -819,7 +880,7 @@ pub fn same_timezone(one: &Time, two: &Time) -> bool {
     match one.zone_type {
         ZoneType::Abbr | ZoneType::Offset => one.z + one.dst * 3600 == two.z + two.dst * 3600,
         ZoneType::Id => match (&one.tz_info, &two.tz_info) {
-            (Some(a), Some(b)) => a.name == b.name,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.name == b.name,
             _ => false,
         },
         ZoneType::None => false,

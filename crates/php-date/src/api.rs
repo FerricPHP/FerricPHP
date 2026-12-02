@@ -1285,7 +1285,7 @@ pub fn set_time(t: &mut Time, h: i64, i: i64, s: i64, us: i64) {
     t.s = s;
     t.us = us;
     t.update_ts(None);
-    t.update_from_sse();
+    t.update_from_sse_after_ts();
 }
 
 /// `DateTime::setDate($y, $m, $d)`.

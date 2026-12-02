@@ -464,10 +464,9 @@ fn format(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn get_timezone(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let (o, _) = subject(a);
     // The spec, built from a borrow: `Time` is a big struct, and the
     // spec itself is an `Arc` bump (or a short string) at most.
-    let z = with_time(vm, &o, |t| api::timezone_of(t))?;
+    let z = with_subject_time(vm, a, |t| api::timezone_of(t))?;
     match z {
         Some(z) => Ok(Value::Object(new_tz(vm, z)?)),
         None => Ok(Value::Bool(false)),
@@ -506,6 +505,35 @@ fn get_microsecond(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn diff(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    let (o, n) = match a.this.as_ref() {
+        Some(o) => (o, 0),
+        None => match a.values.first() {
+            Some(Value::Object(o)) => (o, 1),
+            _ => return diff_general(vm, a),
+        },
+    };
+    let Some(Value::Object(other)) = a.values.get(n) else {
+        return diff_general(vm, a);
+    };
+    let absolute = a.has(n + 1) && a.bool(n + 1);
+    // Both times borrowed in place; the uninitialised errors (and the
+    // same-object case) are told apart only when that is not possible.
+    let iv = match with_two_times(o, other, |t1, t2| api::diff(t1, t2, absolute)) {
+        Some(iv) => iv,
+        None => {
+            if !has_time(o) {
+                return Err(uninit_error(vm, object::class_of(o)));
+            }
+            if !has_time(other) {
+                return Err(uninit_error(vm, object::class_of(other)));
+            }
+            with_time(vm, o, |t| api::diff(t, t, absolute))?
+        }
+    };
+    Ok(Value::Object(new_interval(vm, iv)?))
+}
+
+fn diff_general(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (o, n) = subject(a);
     let Some(other) = obj_arg(a, n) else {
         return Ok(Value::Null);
@@ -586,9 +614,6 @@ fn op_sub(vm: &mut Vm, o: &Obj, iv: &Obj, throw_as: Option<&str>) -> VmResult<()
 }
 
 fn op_set_timezone(vm: &mut Vm, o: &Obj, z: &Obj) -> VmResult<()> {
-    if !has_time(o) {
-        return Err(uninit_error(vm, object::class_of(o)));
-    }
     let same = Obj::ptr_eq(o, z);
     with_time(vm, o, |t| {
         let done = !same

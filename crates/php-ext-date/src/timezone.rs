@@ -5,14 +5,14 @@
 use php_date::api;
 use php_date::parse::{parse_timezone_spec, TimezoneSpec};
 use php_date::tz::{self, TzInfo};
-use php_runtime::{Obj, PropertyPurpose, Value, ZArray, ZStr};
+use php_runtime::{HashTable, Obj, PropertyPurpose, Value, ZArray, ZStr};
 use php_vm::ext::{acc, Args, ClassBuilder, ClassHooks, ModuleBuilder, VmResult};
 use php_vm::object;
 use php_vm::Vm;
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use crate::common::{get_str, set_str, to_php, E_WARNING};
+use crate::common::{get_str, set_str, E_WARNING};
 use crate::datetime::{
     add_common_properties, clone_hook, invalid_serialization, null_byte_check, obj_arg,
     restore_custom, wakeup_deprecation,
@@ -20,7 +20,7 @@ use crate::datetime::{
 use crate::functions::{timezone_abbreviations_list, timezone_identifiers_list};
 use crate::objects::with_time;
 use crate::objects::{
-    class, instantiate, new_tz, require_tz, set_tz, std_props, tz_name, tz_of, TzObj,
+    class, instantiate, new_tz, require_tz, set_tz, std_props, tz_name, tz_of, uninit_error, TzObj,
 };
 
 /// `timezone_initialize()`.
@@ -151,9 +151,63 @@ fn get_transitions(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     } else {
         i64::from(i32::MAX)
     };
-    let z = require_tz(vm, &o)?;
-    Ok(z.transitions(begin, end)
-        .map_or(Value::Bool(false), |v| to_php(&v)))
+    // The zone borrowed in place: only a named zone has transitions.
+    let r = object::internal::<TzObj, _>(&o, |s| {
+        s.tz.as_ref().map(|z| match z {
+            TimezoneSpec::Id(tz) => Some(transitions_array(tz, begin, end)),
+            _ => None,
+        })
+    })
+    .flatten();
+    match r {
+        Some(Some(arr)) => Ok(Value::Array(arr)),
+        Some(None) => Ok(Value::Bool(false)),
+        None => Err(uninit_error(vm, object::class_of(&o))),
+    }
+}
+
+thread_local! {
+    /// An entry of `getTransitions()` with its keys and `null` values,
+    /// cloned and filled per transition.
+    static TRANSITION_TEMPLATE: HashTable = {
+        let mut t = HashTable::with_capacity_mixed(5);
+        for k in ["ts", "time", "offset", "isdst", "abbr"] {
+            t.insert_str_raw(ZStr::from(k), Value::Null);
+        }
+        t
+    };
+}
+
+/// `DateTimeZone::getTransitions()` for a named zone, built straight into
+/// PHP arrays (abbreviation strings are shared between entries).
+fn transitions_array(tz: &TzInfo, begin: i64, end: i64) -> ZArray {
+    let mut list = HashTable::new();
+    let mut abbrs: Vec<ZStr> = Vec::new();
+    TRANSITION_TEMPLATE.with(|template| {
+        tz.transitions_with(begin, end, |tr| {
+            let abbr = if let Some(s) = abbrs.iter().find(|s| s.as_bytes() == tr.abbr.as_bytes()) {
+                s.clone()
+            } else {
+                let s = ZStr::from(tr.abbr);
+                abbrs.push(s.clone());
+                s
+            };
+            let vals = [
+                Value::Int(tr.ts),
+                Value::Str(ZStr::from(tr.time)),
+                Value::Int(i64::from(tr.offset)),
+                Value::Bool(tr.isdst),
+                Value::Str(abbr),
+            ];
+            let mut el = template.clone();
+            for (slot, v) in el.values_mut().zip(vals) {
+                *slot = v;
+            }
+            // Sequential keys: the next index is never taken.
+            let _ = list.push(Value::Array(ZArray::from_table(el)));
+        });
+    });
+    ZArray::from_table(list)
 }
 
 thread_local! {

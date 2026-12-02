@@ -620,6 +620,19 @@ impl TzInfo {
         }
     }
 
+    /// [`time_zone_info`](Self::time_zone_info) without the owned
+    /// abbreviation: offset, DST flag and abbreviation borrowed from the
+    /// zone, with the same fallback to type 0 when no type is found.
+    pub fn zone_at(&self, ts: i64) -> (i32, bool, &str) {
+        match self
+            .fetch_offset(ts)
+            .and_then(|(i, _)| self.types.get(i))
+        {
+            Some(t) => (t.offset, t.isdst, self.abbr_at(t.abbr_idx)),
+            None => (0, false, self.abbr_at(0)),
+        }
+    }
+
     /// Offset, DST flag and abbreviation in force at `ts` with one
     /// transition lookup and no allocation; `None` when `fetch_offset`
     /// finds no type (where [`time_zone_info`] falls back to type 0).
@@ -661,42 +674,58 @@ impl TzInfo {
         }
     }
 
-    fn transition_for_type(&self, type_index: usize, ts: i64) -> Transition {
+    fn emit_for_type(&self, type_index: usize, ts: i64, emit: &mut impl FnMut(TransitionRef<'_>)) {
         let t = self.types.get(type_index).copied().unwrap_or(TType {
             offset: 0,
             isdst: false,
             abbr_idx: 0,
         });
-        Transition {
-            ts,
-            time: crate::format::date_gmt("x-m-d\\TH:i:sP", ts),
-            offset: t.offset,
-            isdst: t.isdst,
-            abbr: self.abbr_at(t.abbr_idx).to_string(),
-        }
+        emit_transition(ts, t.offset, t.isdst, self.abbr_at(t.abbr_idx), emit);
     }
 
     /// `DateTimeZone::getTransitions($begin, $end)`. Use `i64::MIN` and
     /// `i64::from(i32::MAX)` for PHP's defaults.
     pub fn transitions(&self, timestamp_begin: i64, timestamp_end: i64) -> Vec<Transition> {
         let mut out = Vec::new();
+        self.transitions_with(timestamp_begin, timestamp_end, |tr| {
+            out.push(Transition {
+                ts: tr.ts,
+                time: String::from_utf8_lossy(tr.time).into_owned(),
+                offset: tr.offset,
+                isdst: tr.isdst,
+                abbr: tr.abbr.to_string(),
+            });
+        });
+        out
+    }
+
+    /// [`transitions`](Self::transitions) handing each entry to `emit` as it
+    /// is found, with its strings borrowed (no per-entry allocation).
+    pub fn transitions_with(
+        &self,
+        timestamp_begin: i64,
+        timestamp_end: i64,
+        mut emit: impl FnMut(TransitionRef<'_>),
+    ) {
+        let emit = &mut emit;
         let timecnt = self.trans.len();
         let mut begin = 0usize;
         let found;
         if timestamp_begin == i64::MIN {
-            out.push(self.transition_for_type(0, timestamp_begin));
+            self.emit_for_type(0, timestamp_begin, emit);
             found = true;
         } else {
             let mut f = false;
             while begin < timecnt {
                 if self.trans[begin] > timestamp_begin {
                     if begin > 0 {
-                        out.push(self.transition_for_type(
+                        self.emit_for_type(
                             usize::from(self.trans_idx[begin - 1]),
                             timestamp_begin,
-                        ));
+                            emit,
+                        );
                     } else {
-                        out.push(self.transition_for_type(0, timestamp_begin));
+                        self.emit_for_type(0, timestamp_begin, emit);
                     }
                     f = true;
                     break;
@@ -710,31 +739,24 @@ impl TzInfo {
         if found {
             for i in begin..timecnt {
                 if self.trans[i] < timestamp_end {
-                    out.push(
-                        self.transition_for_type(usize::from(self.trans_idx[i]), self.trans[i]),
-                    );
+                    self.emit_for_type(usize::from(self.trans_idx[i]), self.trans[i], emit);
                 } else {
-                    return out;
+                    return;
                 }
             }
         } else if timecnt > 0 {
             if has_dst_rule {
-                let to = self.time_zone_info(timestamp_begin);
-                out.push(Transition {
-                    ts: timestamp_begin,
-                    time: crate::format::date_gmt("x-m-d\\TH:i:sP", timestamp_begin),
-                    offset: to.offset,
-                    isdst: to.is_dst,
-                    abbr: to.abbr,
-                });
+                let (offset, isdst, abbr) = self.zone_at(timestamp_begin);
+                emit_transition(timestamp_begin, offset, isdst, abbr, emit);
             } else {
-                out.push(self.transition_for_type(
+                self.emit_for_type(
                     usize::from(self.trans_idx[timecnt - 1]),
                     timestamp_begin,
-                ));
+                    emit,
+                );
             }
         } else {
-            out.push(self.transition_for_type(0, timestamp_begin));
+            self.emit_for_type(0, timestamp_begin, emit);
         }
 
         if let (true, Some(ps)) = (has_dst_rule, self.posix.as_ref()) {
@@ -748,14 +770,88 @@ impl TzInfo {
                         continue;
                     }
                     if t > timestamp_end {
-                        return out;
+                        return;
                     }
-                    out.push(self.transition_for_type(ty, t));
+                    self.emit_for_type(ty, t, emit);
                 }
                 y += 1;
             }
         }
-        out
+    }
+}
+
+/// One entry of `DateTimeZone::getTransitions()`, borrowed.
+#[derive(Debug, Clone, Copy)]
+pub struct TransitionRef<'a> {
+    /// Timestamp of the transition.
+    pub ts: i64,
+    /// `ts` formatted as `x-m-d\TH:i:sP` in UTC.
+    pub time: &'a [u8],
+    /// UTC offset in seconds.
+    pub offset: i32,
+    /// Whether the new period is DST.
+    pub isdst: bool,
+    /// Abbreviation of the new period.
+    pub abbr: &'a str,
+}
+
+/// Writes `v` (0..=99) as two digits at `buf[at..at + 2]`.
+fn put2(buf: &mut [u8], at: usize, v: i64) {
+    let v = v.rem_euclid(100);
+    buf[at] = b'0' + u8::try_from(v / 10).unwrap_or(0);
+    buf[at + 1] = b'0' + u8::try_from(v % 10).unwrap_or(0);
+}
+
+/// `ts` as `x-m-d\TH:i:sP` in UTC into `buf` when the year has four plain
+/// digits; `None` for the years that need a sign or more digits.
+fn gmt_time_into(ts: i64, buf: &mut [u8; 25]) -> Option<usize> {
+    let (y, m, d) = unixtime2date(ts);
+    if !(0..=9999).contains(&y) {
+        return None;
+    }
+    let remainder = ts.rem_euclid(86400);
+    let hours = remainder / 3600;
+    put2(buf, 0, y / 100);
+    put2(buf, 2, y % 100);
+    buf[4] = b'-';
+    put2(buf, 5, m);
+    buf[7] = b'-';
+    put2(buf, 8, d);
+    buf[10] = b'T';
+    put2(buf, 11, hours);
+    buf[13] = b':';
+    put2(buf, 14, (remainder - hours * 3600) / 60);
+    buf[16] = b':';
+    put2(buf, 17, remainder % 60);
+    buf[19..25].copy_from_slice(b"+00:00");
+    Some(25)
+}
+
+fn emit_transition(
+    ts: i64,
+    offset: i32,
+    isdst: bool,
+    abbr: &str,
+    emit: &mut impl FnMut(TransitionRef<'_>),
+) {
+    let mut buf = [0u8; 25];
+    if let Some(n) = gmt_time_into(ts, &mut buf) {
+        emit(TransitionRef {
+            ts,
+            time: &buf[..n],
+            offset,
+            isdst,
+            abbr,
+        });
+    } else {
+        let time = crate::format::date_gmt("x-m-d\\TH:i:sP", ts);
+        emit(TransitionRef {
+            ts,
+            time: time.as_bytes(),
+            offset,
+            isdst,
+            abbr,
+        });
     }
 }
 
@@ -816,6 +912,42 @@ mod tests {
         assert_eq!((o.offset, o.abbr.as_str()), (7200, "CEST"));
         let utc = get("UTC").unwrap();
         assert_eq!(utc.time_zone_info(0).abbr, "UTC");
+    }
+
+    #[test]
+    fn transition_time_fast_path_matches_format() {
+        for ts in [
+            -62_167_219_200,
+            -62_167_219_201,
+            -1,
+            0,
+            1_119_000_000,
+            253_402_300_799,
+            253_402_300_800,
+        ] {
+            let expect = crate::format::date_gmt("x-m-d\\TH:i:sP", ts);
+            let mut buf = [0u8; 25];
+            match gmt_time_into(ts, &mut buf) {
+                Some(n) => assert_eq!(&buf[..n], expect.as_bytes(), "ts {ts}"),
+                None => assert!(!(0..=9999).contains(&crate::time::unixtime2date(ts).0), "ts {ts}"),
+            }
+        }
+    }
+
+    #[test]
+    fn transitions_with_matches_transitions() {
+        let tz = get("Europe/Amsterdam").unwrap();
+        let mut seen = Vec::new();
+        tz.transitions_with(i64::MIN, i64::from(i32::MAX), |tr| {
+            seen.push((tr.ts, tr.time.to_vec(), tr.offset, tr.isdst, tr.abbr.to_string()));
+        });
+        let owned = tz.transitions(i64::MIN, i64::from(i32::MAX));
+        assert_eq!(seen.len(), owned.len());
+        for (a, b) in seen.iter().zip(&owned) {
+            assert_eq!(a.0, b.ts);
+            assert_eq!(a.1, b.time.as_bytes());
+            assert_eq!((a.2, a.3, a.4.as_str()), (b.offset, b.isdst, b.abbr.as_str()));
+        }
     }
 
     #[test]
