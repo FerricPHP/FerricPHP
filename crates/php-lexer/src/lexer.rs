@@ -208,6 +208,28 @@ fn at(src: &[u8], i: usize) -> u8 {
     src.get(i).copied().unwrap_or(0)
 }
 
+/// The position of the first byte at or after `p` that is not a space:
+/// indentation is skipped eight bytes at a time (each byte of a word
+/// equal to `' '` XORs to zero; the lowest non-zero byte is the first
+/// other one).
+#[inline]
+fn skip_spaces(src: &[u8], mut p: usize) -> usize {
+    while let Some(chunk) = src.get(p..p + 8) {
+        let Ok(w) = <[u8; 8]>::try_from(chunk) else {
+            break;
+        };
+        let x = u64::from_le_bytes(w) ^ 0x2020_2020_2020_2020;
+        if x != 0 {
+            return p + (x.trailing_zeros() / 8) as usize;
+        }
+        p += 8;
+    }
+    while at(src, p) == b' ' {
+        p += 1;
+    }
+    p
+}
+
 /// The end (just past the `/`) of the first `*/` whose `*` is at or after
 /// `from`, or `None` if the comment is unterminated.
 ///
@@ -675,10 +697,11 @@ impl<'a> Lexer<'a> {
         let mut p = self.pos;
         while p < len {
             match src[p] {
-                b' ' | b'\t' => p += 1,
+                b' ' => p = skip_spaces(src, p + 1),
+                b'\t' => p += 1,
                 b'\n' => {
                     self.line += 1;
-                    p += 1;
+                    p = skip_spaces(src, p + 1);
                 }
                 b'\r' => {
                     // A lone `\r` is a line break (see `count_newlines`).
@@ -2518,5 +2541,23 @@ mod label_tests {
         // Non-ASCII bytes are never folded.
         assert_eq!(keyword(b"\xc9cho"), None);
         assert_eq!(keyword(b"ech\xcf"), None);
+    }
+}
+
+#[cfg(test)]
+mod skip_spaces_tests {
+    use super::skip_spaces;
+
+    #[test]
+    fn stops_at_the_first_other_byte_in_any_word_position() {
+        for n in 0..20 {
+            let mut src = vec![b' '; n];
+            src.push(b'x');
+            src.extend_from_slice(b"   ");
+            assert_eq!(skip_spaces(&src, 0), n, "{n} spaces");
+            assert_eq!(skip_spaces(&src, n + 1), src.len(), "trailing spaces");
+        }
+        assert_eq!(skip_spaces(b"  \t ", 0), 2);
+        assert_eq!(skip_spaces(b"", 0), 0);
     }
 }
