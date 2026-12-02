@@ -639,8 +639,12 @@ impl<'a> Lexer<'a> {
                 self.line += 1;
                 self.increment_line = false;
             }
-            self.value = None;
-            if self.parser_mode() {
+            // (Tested first: both are almost always empty already, and
+            // an assignment runs their drop glue every token.)
+            if self.value.is_some() {
+                self.value = None;
+            }
+            if self.error.is_some() && self.parser_mode() {
                 self.error = None;
             }
             if self.skip_trivia && self.state == State::InScripting {
