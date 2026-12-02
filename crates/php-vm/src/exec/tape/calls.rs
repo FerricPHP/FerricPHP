@@ -3886,11 +3886,14 @@ pub(super) fn arr_mut_plain(
     ops: &[Op],
     at: usize,
 ) -> Option<usize> {
-    let op = match b.name.as_bytes() {
-        b"array_pop" => arr::POP,
-        b"array_shift" => arr::SHIFT,
-        b"array_push" => arr::PUSH,
-        b"array_unshift" => arr::UNSHIFT,
+    // The leaf class tells pop/shift from push/unshift; one name byte
+    // (`array_p…` / `array_s…` / `array_u…`) settles the rest.
+    let first = b.name.as_bytes().get(6).copied();
+    let op = match (b.leaf_id(), first) {
+        (crate::special::leaf::ARR_POP, Some(b'p')) => arr::POP,
+        (crate::special::leaf::ARR_POP, Some(b's')) => arr::SHIFT,
+        (crate::special::leaf::ARR_PUSH, Some(b'p')) => arr::PUSH,
+        (crate::special::leaf::ARR_PUSH, Some(b'u')) => arr::UNSHIFT,
         _ => return None,
     };
     let caller = vm.frames.last_mut()?;
@@ -3967,6 +3970,8 @@ pub(super) fn is_by_ref0_plain(name: &[u8]) -> bool {
             | b"arsort"
             | b"ksort"
             | b"krsort"
+            | b"natsort"
+            | b"natcasesort"
             | b"array_splice"
             | b"array_multisort"
     )
@@ -3993,11 +3998,13 @@ pub(super) fn by_ref0_plain(
         b"arsort" => Some((false, true, false)),
         b"ksort" => Some((true, false, false)),
         b"krsort" => Some((true, true, false)),
+        b"natsort" | b"natcasesort" => Some((false, false, false)),
         // One list, ascending: `sort()` (the leaf shape of the call).
         b"array_multisort" => Some((false, false, true)),
         b"array_splice" => None,
         _ => return None,
     };
+    let natural = matches!(name, b"natsort" | b"natcasesort");
     let caller = vm.frames.last_mut()?;
     if caller.symtab_attached {
         return None;
@@ -4037,7 +4044,7 @@ pub(super) fn by_ref0_plain(
         _ => return None,
     }
     let multisort = name == b"array_multisort";
-    if multisort && a1.is_some() {
+    if (multisort || natural) && a1.is_some() {
         return None;
     }
     let scalar = |v: &Value| match v {
@@ -4075,7 +4082,15 @@ pub(super) fn by_ref0_plain(
         return None;
     };
     let out = if let Some((by_key, reverse, renumber)) = sort {
-        let kind = php_stdarr::compare::SortKind::from_flags(a1.flatten().unwrap_or(0));
+        let kind = if natural {
+            if name == b"natsort" {
+                php_stdarr::compare::SortKind::Natural
+            } else {
+                php_stdarr::compare::SortKind::NaturalCase
+            }
+        } else {
+            php_stdarr::compare::SortKind::from_flags(a1.flatten().unwrap_or(0))
+        };
         let _ = php_stdarr::sort::sort_table(vm, work.make_mut(), by_key, reverse, kind, renumber);
         Value::Bool(true)
     } else {

@@ -654,8 +654,8 @@ pub(crate) fn leaf_id(lc: &[u8]) -> u8 {
         b"array_pop" | b"array_shift" => leaf::ARR_POP,
         b"array_push" | b"array_unshift" => leaf::ARR_PUSH,
         b"array_splice" => leaf::ARR_SPLICE,
-        b"sort" | b"rsort" | b"asort" | b"arsort" | b"ksort" | b"krsort" | b"shuffle"
-        | b"array_multisort" => leaf::SORT_REF,
+        b"sort" | b"rsort" | b"asort" | b"arsort" | b"ksort" | b"krsort" | b"natsort"
+        | b"natcasesort" | b"shuffle" | b"array_multisort" => leaf::SORT_REF,
         b"date_timestamp_get" | b"date_timezone_get" | b"date_offset_get" => leaf::DATE_OBJ1,
         b"timezone_name_get" => leaf::DATE_TZ1,
         b"timezone_offset_get" => leaf::DATE_TZ2,
@@ -2457,7 +2457,7 @@ impl Vm {
         let has_quick = n < 2
             || matches!(class, fl::STR_TEST | fl::KEY_EXISTS | fl::IN_ARRAY)
             || (matches!(class, fl::INTDIV | fl::FLOAT2) && b.leaf_id() >= crate::direct::BASE)
-            || quick_id_n(b.name.as_bytes(), n).is_some();
+            || b.has_quick(n);
         if n >= 2 && has_quick {
             if let Some(r) = self.frameless_many(&b, class, fc, ip) {
                 return Some(r);

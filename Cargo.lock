@@ -663,6 +663,7 @@ dependencies = [
 name = "php-ext-intl"
 version = "0.1.0"
 dependencies = [
+ "php-ext-date",
  "php-intl",
  "php-memlimit",
  "php-runtime",
@@ -1398,6 +1399,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "php-bcmath",
+ "php-date",
  "php-ext-json",
  "php-ext-pcre",
  "php-ext-spl",

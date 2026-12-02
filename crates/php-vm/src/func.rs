@@ -837,6 +837,9 @@ pub struct Builtin {
     fast: Cell<u8>,
     /// [`Builtin::leaf_id`] plus one, once worked out (0 before).
     leaf: Cell<u8>,
+    /// [`Builtin::has_quick`]'s answers for two and three arguments, once
+    /// worked out: bit 0 set, bit 1 two arguments, bit 2 three.
+    quick23: Cell<u8>,
     /// The position of the first by-reference parameter
     /// ([`Builtin::plain_call_upto`]), [`NO_REF_PARAM`] when there is none;
     /// worked out with `plain`.
@@ -980,6 +983,7 @@ impl Builtin {
             plain: Cell::new(PLAIN_UNKNOWN),
             fast: Cell::new(FAST_UNKNOWN),
             leaf: Cell::new(0),
+            quick23: Cell::new(0),
             first_ref: Cell::new(NO_REF_PARAM),
             accepts: OnceCell::new(),
             name_str: OnceCell::new(),
@@ -1017,6 +1021,7 @@ impl Builtin {
             plain: Cell::new(PLAIN_UNKNOWN),
             fast: Cell::new(FAST_UNKNOWN),
             leaf: Cell::new(0),
+            quick23: Cell::new(0),
             first_ref: Cell::new(NO_REF_PARAM),
             accepts: OnceCell::new(),
             name_str: OnceCell::new(),
@@ -1036,6 +1041,7 @@ impl Builtin {
             plain: Cell::new(PLAIN_UNKNOWN),
             fast: Cell::new(FAST_UNKNOWN),
             leaf: Cell::new(0),
+            quick23: Cell::new(0),
             first_ref: Cell::new(NO_REF_PARAM),
             accepts: OnceCell::new(),
             name_str: OnceCell::new(),
@@ -1052,6 +1058,7 @@ impl Builtin {
             plain: Cell::new(PLAIN_UNKNOWN),
             fast: Cell::new(FAST_UNKNOWN),
             leaf: Cell::new(0),
+            quick23: Cell::new(0),
             ..self.clone()
         }
     }
@@ -1154,6 +1161,21 @@ impl Builtin {
         let id = crate::special::leaf_id(self.name.as_bytes());
         self.leaf.set(id.wrapping_add(1));
         id
+    }
+
+    /// Whether a call with `n` (2 or 3) arguments has a quick row
+    /// (`crate::special::quick_id_n`). Worked out once, from the name.
+    #[inline]
+    pub(crate) fn has_quick(&self, n: usize) -> bool {
+        let mut m = self.quick23.get();
+        if m == 0 {
+            let lc = self.name.as_bytes();
+            m = 1
+                | u8::from(crate::special::quick_id_n(lc, 2).is_some()) << 1
+                | u8::from(crate::special::quick_id_n(lc, 3).is_some()) << 2;
+            self.quick23.set(m);
+        }
+        m & (1 << (n - 1)) != 0
     }
 
     /// The worked-out [`Builtin::plain`] code. Not recursive (the slow path
