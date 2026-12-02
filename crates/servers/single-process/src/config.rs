@@ -59,6 +59,9 @@ pub struct Config {
     pub front_controller: Option<String>,
     /// The router script, absolute (`--router`): runs for every request.
     pub router: Option<PathBuf>,
+    /// The router as given on the command line: `php -S` reports it as
+    /// `SCRIPT_FILENAME` for a request the router handles but no file maps to.
+    pub router_arg: Option<PathBuf>,
     /// Paths resolve as `php -S` resolves them (`--walk-paths`, and with a
     /// router): the front controller is not used.
     pub walk: bool,
@@ -117,6 +120,7 @@ impl Default for Config {
             document_root: PathBuf::from("."),
             front_controller: Some("index.php".to_string()),
             router: None,
+            router_arg: None,
             walk: false,
             php_threads: default_php_threads(),
             worker: None,
@@ -216,15 +220,16 @@ impl Config {
                 return Err("--router and --worker cannot be used together".to_string());
             }
             // Relative to the working directory, as `php -S`'s is.
-            let r = std::fs::canonicalize(&r)
+            let canonical = std::fs::canonicalize(&r)
                 .map_err(|e| format!("router script {}: {e}", r.to_string_lossy()))?;
-            if !r.is_file() {
+            if !canonical.is_file() {
                 return Err(format!(
                     "router script {} is not a file",
                     r.to_string_lossy()
                 ));
             }
-            cfg.router = Some(r);
+            cfg.router = Some(canonical);
+            cfg.router_arg = Some(r);
             cfg.walk = true;
         }
         cfg.php_threads = cfg.php_threads.min(php_memlimit::MAX_THREADS);
@@ -313,6 +318,7 @@ mod tests {
             panic!("not parsed");
         };
         assert_eq!(cfg.router, std::fs::canonicalize(&script).ok());
+        assert_eq!(cfg.router_arg.as_deref(), Some(script.as_path()));
         assert!(cfg.walk);
         assert_eq!(cfg.body_timeout, 5);
         let Ok(Parsed::Run(cfg)) = Config::from_args(&args(&["--walk-paths"])) else {

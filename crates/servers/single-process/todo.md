@@ -44,10 +44,37 @@ Done after the review (written, not yet compiled or run; verify when built):
   other methods get the file.
 - `--body-timeout SEC` (default 30): a request body that stalls that long
   without a byte is answered 408 (with `Connection: close` on HTTP/1.x).
-- Static files: `Last-Modified`, `Accept-Ranges`, `If-None-Match` and
-  `If-Modified-Since` (304), `Range` with `If-Range` (206, or 416 with
-  `Content-Range: bytes */size`), for memory, mapped (`sendfile`) and
+- Static files: `Last-Modified`, `Accept-Ranges`, `Range` with `If-Range`
+  (206, or 416 with `Content-Range: bytes */size`; GET only, strong
+  comparison, as RFC 9110 §13.1.5), for memory, mapped (`sendfile`) and
   streamed files (`src/range.rs`).
+- Conditional requests as RFC 9110 §13.2.2 orders them (`range::evaluate`):
+  `If-Match` (strong comparison, `*`) and `If-Unmodified-Since` answer 412
+  when they fail, on every method; `If-None-Match` (weak comparison) is
+  parsed as a list of quoted tags, so commas inside a tag and `W/` are
+  honoured, `*` matches any file, repeated header lines count as one list;
+  it answers 304 for GET and HEAD and 412 for the other methods;
+  `If-Modified-Since` (IMF-fixdate, and the obsolete rfc850 and asctime
+  forms) counts for GET and HEAD without `If-None-Match`.
+- Error pages are `php -S`'s HTML pages (`php_cli_server::status::error_body`,
+  from `sapi/cli/php_cli_server.c`) with `Content-Type`, `X-Powered-By` and,
+  for 405, `Allow` (`GET, HEAD, POST` with `--walk-paths`, else
+  `GET, HEAD`); HEAD gets the head and a length of 0. 404, 405, 413 (it
+  names `--max-body`, where `php -S` names `post_max_size`) and 500 are
+  `php -S`'s; 408, 412, 502 and 503 have no page in `php -S`, they use the
+  same layout with their own text.
+- `--router` names the request as `php -S` does (checked against `php -S`
+  8.5 with a router dumping `$_SERVER`): `SCRIPT_FILENAME` is the mapped
+  file, or the router exactly as given on the command line when nothing
+  maps (`Config::router_arg`); `SCRIPT_NAME` is the normalised decoded
+  path (`/sub` is `/sub/index.php`, `//a//b` is `/a/b`); `PATH_INFO` is
+  set only when a remainder exists; `PHP_SELF` is both together
+  (`cgi::php_self`); `REQUEST_URI` is the raw target with its query.
+- A client that connects and sends nothing is dropped after
+  `--header-timeout` (hyper's protocol detection has no timeout of its own;
+  the server peeks the first byte under one). The runtime is shut down
+  with a 2 s limit after the grace period so a stuck blocking task cannot
+  hold the process.
 - Hop-by-hop headers (`Connection` and the headers it names, `Keep-Alive`,
   `Transfer-Encoding`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`) a script sets
   are dropped from the response (`cgi::without_hop_by_hop`).
@@ -57,7 +84,17 @@ Done after the review (written, not yet compiled or run; verify when built):
   payloads (O6: one compile, a decode per thread).
 
 Not done, differences from `php -S` and php-fpm:
-- The 404/405 pages are plain text, not `php -S`'s HTML error pages.
+- Errors hyper itself answers before the service sees the request (400 for
+  a malformed head, 414, 431 for a head over hyper's 400 KB limit, and
+  HTTP/2 stream errors) have an empty body and no `X-Powered-By`: the
+  service cannot customise them, `php -S`'s are pages. A header-read
+  timeout closes the connection with no 408. HTTP/2's header list limit is
+  hyper's 16 KB default, below the HTTP/1 limit.
+- `php -S` runs the router for a path with a NUL byte (`/x.php%00y`); this
+  server answers 400.
+- `PATH_TRANSLATED` and `ORIG_PATH_INFO` are absent in `php -S`; the FastCGI
+  style variables this server sets (`DOCUMENT_URI`, `REQUEST_SCHEME`,
+  `GATEWAY_INTERFACE`, …) are extra to `php -S`'s `$_SERVER`.
 - A `Range` of several ranges (`multipart/byteranges`) is answered with the
   whole file, which RFC 9110 allows.
 - A router that echoes output and then returns `false` for a static file:
@@ -113,11 +150,17 @@ output buffer is the second, as every row above that echoes is slow.
   Not verified: nothing here was built or run when it was written. Still to
   do: a stress harness for the server (many scripts, many threads, outputs
   equal to a single-threaded run, `memory_limit` holding per thread);
-  module startup per VM and libmagic's stderr capture; worker mode with N
-  threads; zero-copy shared compiled code (O6 shares serialized bytecode in
-  the segment, so a thread decodes a script once instead of compiling it, but
-  keeps its own decoded copy; see the opcache plan under `perf/`); the default
-  timezone and `intl.default_locale` per
+  module startup per VM and libmagic's
+  stderr capture; worker mode with N threads; zero-copy shared compiled
+  code (O6 shares serialized bytecode in the segment, so a thread decodes
+  a script once instead of compiling it, but keeps its own decoded copy;
+  see the opcache plan under `perf/`). The decoded copy is not reduced:
+  each thread decodes a script once, on its first request for it, and keeps
+  the unit in its own `local_units`, so the cost is memory (one decoded
+  copy per thread) and one decode per script per thread, not a decode per
+  request. Sharing the decoded unit needs O6 steps (a)–(e) of
+  `perf/OPCACHE_ZTS_PLAN.md` (`Rc<CompiledUnit>` and `ZStr` are `!Send`),
+  weeks of engine work, so it is documented, not attempted; the default timezone and `intl.default_locale` per
   thread.
 - **opcache tuned for the server:** `validate_timestamps=0` with the file
   watcher invalidating changed scripts, so no `stat` per included file;

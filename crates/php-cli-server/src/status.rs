@@ -185,6 +185,13 @@ fn template(code: i32) -> Option<&'static str> {
         413 => "<h1>%s</h1><p>The request body exceeds the configured <code>post_max_size</code> of %d bytes.</p>",
         500 => "<h1>%s</h1><p>The server is temporarily unavailable.</p>",
         501 => "<h1>%s</h1><p>Request method not supported.</p>",
+        // Not in `template_map` (`php -S` never sends these): the pages of
+        // the application server (`php-server`), in the same style.
+        408 => "<h1>%s</h1><p>The request was not completed in time.</p>",
+        412 => "<h1>%s</h1><p>A condition in the request headers was not met.</p>",
+        431 => "<h1>%s</h1><p>The request headers are too large.</p>",
+        502 => "<h1>%s</h1><p>The script ended without a response.</p>",
+        503 => "<h1>%s</h1><p>The server is temporarily unavailable.</p>",
         _ => return None,
     })
 }
@@ -244,6 +251,41 @@ fn entity_len(s: &[u8]) -> Option<usize> {
     ok.then_some(end + 1)
 }
 
+/// The HTML body of the error page for `status` (the part of
+/// `php_cli_server_send_error_page` before the head): `request_uri`, as
+/// sent, is shown on the 404 page and `post_max_size` on the 413 one.
+pub fn error_body(status: i32, request_uri: &[u8], post_max_size: i64) -> Vec<u8> {
+    let status_str = status_string(status);
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        format!(
+            "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{status} {status_str}</title>"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(CSS.as_bytes());
+    body.extend_from_slice(b"</head><body>");
+    let tpl = template(status).unwrap_or("<h1>%s</h1>");
+    let mut parts = tpl.splitn(2, "%s");
+    body.extend_from_slice(parts.next().unwrap_or_default().as_bytes());
+    body.extend_from_slice(status_str.as_bytes());
+    let rest = parts.next().unwrap_or_default();
+    if status == 413 {
+        body.extend_from_slice(
+            rest.replacen("%d", &post_max_size.to_string(), 1)
+                .as_bytes(),
+        );
+    } else if let Some((a, b)) = rest.split_once("%s") {
+        body.extend_from_slice(a.as_bytes());
+        body.extend_from_slice(&escape_html(request_uri));
+        body.extend_from_slice(b.as_bytes());
+    } else {
+        body.extend_from_slice(rest.as_bytes());
+    }
+    body.extend_from_slice(b"</body></html>");
+    body
+}
+
 /// Builds a full error response (head and, unless `head_only`, the HTML
 /// body) as `php_cli_server_send_error_page` does.
 pub fn error_page(
@@ -254,36 +296,11 @@ pub fn error_page(
     post_max_size: i64,
     now: i64,
 ) -> Vec<u8> {
-    let status_str = status_string(status);
-    let mut body = Vec::new();
-    if !head_only {
-        body.extend_from_slice(
-            format!(
-                "<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{status} {status_str}</title>"
-            )
-            .as_bytes(),
-        );
-        body.extend_from_slice(CSS.as_bytes());
-        body.extend_from_slice(b"</head><body>");
-        let tpl = template(status).unwrap_or("<h1>%s</h1>");
-        let mut parts = tpl.splitn(2, "%s");
-        body.extend_from_slice(parts.next().unwrap_or_default().as_bytes());
-        body.extend_from_slice(status_str.as_bytes());
-        let rest = parts.next().unwrap_or_default();
-        if status == 413 {
-            body.extend_from_slice(
-                rest.replacen("%d", &post_max_size.to_string(), 1)
-                    .as_bytes(),
-            );
-        } else if let Some((a, b)) = rest.split_once("%s") {
-            body.extend_from_slice(a.as_bytes());
-            body.extend_from_slice(&escape_html(request_uri));
-            body.extend_from_slice(b.as_bytes());
-        } else {
-            body.extend_from_slice(rest.as_bytes());
-        }
-        body.extend_from_slice(b"</body></html>");
-    }
+    let body = if head_only {
+        Vec::new()
+    } else {
+        error_body(status, request_uri, post_max_size)
+    };
     let mut out = status_line(protocol_version, status);
     essential_headers(&mut out, true, now);
     out.extend_from_slice(format!("X-Powered-By: PHP/{}\r\n", php_vm::PHP_VERSION).as_bytes());
@@ -333,6 +350,19 @@ mod tests {
         assert!(s.ends_with("</head><body><h1>Not Found</h1><p>The requested resource <code class=\"url\">/a&lt;b&gt;&amp;</code> was not found on this server.</p></body></html>"));
         let (head, body) = s.split_once("\r\n\r\n").unwrap();
         assert!(head.contains(&format!("Content-Length: {}", body.len())));
+    }
+
+    #[test]
+    fn the_body_is_the_page_without_the_head() {
+        let page = String::from_utf8(error_page(101, 404, b"/x?y=1", false, 0, 0)).unwrap();
+        let body = String::from_utf8(error_body(404, b"/x?y=1", 0)).unwrap();
+        assert!(page.ends_with(&body));
+        assert!(body.contains("<code class=\"url\">/x?y=1</code>"));
+        let s = String::from_utf8(error_body(412, b"/", 0)).unwrap();
+        assert!(s.contains("<title>412 Precondition Failed</title>"));
+        assert!(s.ends_with("<h1>Precondition Failed</h1><p>A condition in the request headers was not met.</p></body></html>"));
+        let s = String::from_utf8(error_body(408, b"/", 0)).unwrap();
+        assert!(s.contains("<h1>Request Timeout</h1><p>"));
     }
 
     #[test]

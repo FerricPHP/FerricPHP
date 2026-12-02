@@ -484,13 +484,14 @@ fn run_preload(server: &ServerConfig) -> Result<Preload, String> {
     if let Some(declarations) = vm.load_shared_preload() {
         return Ok(Some(Rc::new(declarations)));
     }
+    // Taken in the state a thread's VM starts in, as the loader's is.
+    let fingerprint = vm.compile_fingerprint();
     // The script's output goes to the log, as a worker script's does.
     *slot.borrow_mut() = Some(log_ctx(&script, &script, &cfg));
     vm.request_startup();
     let result = vm.run_preload(&source, &php_runtime::ZStr::from(script.as_str()));
     // A preload script that fails, or exits, fails the startup
     // (`accel_preload()`).
-    let fingerprint = vm.compile_fingerprint();
     let declarations = vm
         .finish_preload(result)
         .map_err(|status| format!("opcache.preload {path} failed (status {status})"))?;

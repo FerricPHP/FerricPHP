@@ -32,8 +32,10 @@
 //!   and a router script runs for every request; its `return false` serves
 //!   the static file, or runs the PHP script, as `php -S` does.
 //! - Step 3 (static files): an in-memory cache validated by size and
-//!   modification time, `ETag`, `Last-Modified`, `If-None-Match`,
-//!   `If-Modified-Since` (304), `Range` and `If-Range` ([`range`]). Not yet:
+//!   modification time, `ETag`, `Last-Modified`, the preconditions of
+//!   RFC 9110 (`If-Match`, `If-Unmodified-Since`: 412; `If-None-Match`,
+//!   `If-Modified-Since`: 304), `Range` and `If-Range` ([`range`]); errors
+//!   are `php -S`'s HTML pages. Not yet:
 //!   precompressed variants, multiple ranges, the file watcher.
 //! - Step 1 (a VM per thread) is done by the engine's per-thread state:
 //!   `--php-threads N` (default: CPUs − 1) runs N PHP threads, one VM and

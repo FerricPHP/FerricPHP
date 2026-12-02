@@ -100,7 +100,11 @@ pub fn run(cfg: Config, extensions: ExtensionFactory) -> i32 {
         cfg,
         pool,
     });
-    rt.block_on(accept_loop(state))
+    let status = rt.block_on(accept_loop(state));
+    // The tasks still running (a client that never reads) must not hold the
+    // process: the grace period is over.
+    rt.shutdown_timeout(Duration::from_secs(2));
+    status
 }
 
 async fn accept_loop(state: Arc<State>) -> i32 {
@@ -160,6 +164,19 @@ async fn accept_loop(state: Arc<State>) -> i32 {
         let done = done_tx.clone();
         tokio::spawn(async move {
             let _done = done;
+            // hyper's protocol detection (HTTP/1 or the HTTP/2 preface) has
+            // no timeout of its own: a client that connects and sends
+            // nothing would be held for ever. The first byte has the same
+            // time as a request head; the connection then runs on its own
+            // timeouts.
+            let mut first = [0u8; 1];
+            let seen = tokio::select! {
+                seen = tokio::time::timeout(header_timeout, stream.peek(&mut first)) => seen,
+                _ = stop.changed() => return,
+            };
+            if !matches!(seen, Ok(Ok(n)) if n > 0) {
+                return;
+            }
             // The mappings this connection's large files are sent from.
             let registry = Arc::new(Registry::default());
             let io = sendfile::Stream::new(stream, registry.clone());
@@ -204,22 +221,51 @@ async fn accept_loop(state: Arc<State>) -> i32 {
     0
 }
 
-/// A response with a short text body.
-fn simple(status: StatusCode) -> Response<Body> {
-    let mut r = Response::new(
-        Full::new(Bytes::from(format!(
-            "{} {}\n",
-            status.as_u16(),
-            status.canonical_reason().unwrap_or_default()
-        )))
-        .boxed(),
-    );
+/// The error response for `status`: the HTML page `php -S` sends
+/// (`php_cli_server_send_error_page`), with its `Content-Type` and
+/// `X-Powered-By`, and `Allow` on a 405. A HEAD request gets the head only
+/// and a `Content-Length` of 0, as `php -S` sends it. `php -S` has no page
+/// for the statuses only this server sends (408, 412, 502, 503): they use
+/// the same page with a message of their own.
+fn error_response(status: StatusCode, req: &http::request::Parts, cfg: &Config) -> Response<Body> {
+    let body = if req.method == HttpMethod::HEAD {
+        Bytes::new()
+    } else {
+        let uri = req
+            .uri
+            .path_and_query()
+            .map_or(req.uri.path(), |pq| pq.as_str());
+        Bytes::from(php_cli_server::status::error_body(
+            i32::from(status.as_u16()),
+            uri.as_bytes(),
+            i64::try_from(cfg.max_body).unwrap_or(i64::MAX),
+        ))
+    };
+    let mut r = Response::new(Full::new(body).boxed());
     *r.status_mut() = status;
-    r.headers_mut().insert(
+    let h = r.headers_mut();
+    h.insert(
         header::CONTENT_TYPE,
-        HeaderValue::from_static("text/plain; charset=UTF-8"),
+        HeaderValue::from_static("text/html; charset=UTF-8"),
     );
+    if let Some(v) = header_value(&format!("PHP/{}", php_vm::PHP_VERSION)) {
+        h.insert(HeaderName::from_static("x-powered-by"), v);
+    }
+    if status == StatusCode::METHOD_NOT_ALLOWED {
+        h.insert(header::ALLOW, HeaderValue::from_static(allow_header(cfg)));
+    }
     r
+}
+
+/// The `Allow` of a 405 for a static file: `php -S`'s list with
+/// `--walk-paths`, which serves a file for every method but DELETE, PUT
+/// and PATCH; GET and HEAD without it.
+fn allow_header(cfg: &Config) -> &'static str {
+    if cfg.walk {
+        "GET, HEAD, POST"
+    } else {
+        "GET, HEAD"
+    }
 }
 
 /// What a request is dispatched with.
@@ -237,8 +283,8 @@ struct Call<'a> {
 
 /// The `Target::Script` a router's request is run as: the script as
 /// `php -S` names it (`SCRIPT_FILENAME` the file the path maps to, or the
-/// router when it maps to none; `SCRIPT_NAME` the path; `PATH_INFO` what
-/// the walk cut off).
+/// router as given on the command line when it maps to none; `SCRIPT_NAME`
+/// the normalised path; `PATH_INFO` what the walk cut off).
 fn router_target(target: &Target, walked: &Request, router: &Path) -> Target {
     if matches!(target, Target::Script { .. }) {
         return target.clone();
@@ -266,7 +312,7 @@ async fn handle(
 ) -> Result<Response<Body>, Infallible> {
     let (parts, incoming) = req.into_parts();
     let Some(path) = route::percent_decode(parts.uri.path()) else {
-        return Ok(simple(StatusCode::BAD_REQUEST));
+        return Ok(error_response(StatusCode::BAD_REQUEST, &parts, &state.cfg));
     };
     // `php -S`'s mapping of the path (`--walk-paths`, and with a router).
     let walked = state
@@ -291,10 +337,10 @@ async fn handle(
         },
         t => t,
     };
-    if let (Some(router), Some(walked)) = (&state.cfg.router, &walked) {
+    if let (Some(router), Some(walked)) = (state.cfg.router_arg.as_ref(), &walked) {
         // The router runs for every request, whatever the path maps to.
         if target == Target::BadRequest {
-            return Ok(simple(StatusCode::BAD_REQUEST));
+            return Ok(error_response(StatusCode::BAD_REQUEST, &parts, &state.cfg));
         }
         let script = router_target(&target, walked, router);
         let call = Call {
@@ -309,12 +355,12 @@ async fn handle(
             (Some(response), _) => response,
             // The router declined: `php -S` serves the file, or answers 404.
             (None, Target::Static(file)) => serve_static(&state, &registry, &parts, &file).await,
-            (None, _) => simple(StatusCode::NOT_FOUND),
+            (None, _) => error_response(StatusCode::NOT_FOUND, &parts, &state.cfg),
         });
     }
     Ok(match target {
-        Target::BadRequest => simple(StatusCode::BAD_REQUEST),
-        Target::NotFound => simple(StatusCode::NOT_FOUND),
+        Target::BadRequest => error_response(StatusCode::BAD_REQUEST, &parts, &state.cfg),
+        Target::NotFound => error_response(StatusCode::NOT_FOUND, &parts, &state.cfg),
         Target::Static(file) => serve_static(&state, &registry, &parts, &file).await,
         Target::Script { .. } => {
             let call = Call {
@@ -326,7 +372,9 @@ async fn handle(
             };
             serve_php(&state, &call, &parts, incoming)
                 .await
-                .unwrap_or_else(|| simple(StatusCode::INTERNAL_SERVER_ERROR))
+                .unwrap_or_else(|| {
+                    error_response(StatusCode::INTERNAL_SERVER_ERROR, &parts, &state.cfg)
+                })
         }
     })
 }
@@ -389,33 +437,44 @@ async fn serve_static(
         get_like
     };
     if !allowed {
-        let mut r = simple(StatusCode::METHOD_NOT_ALLOWED);
-        r.headers_mut()
-            .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
-        return r;
+        return error_response(StatusCode::METHOD_NOT_ALLOWED, req, &state.cfg);
     }
     // HTTP/2 frames the body itself: no `sendfile` there.
     let zero_copy = req.version <= Version::HTTP_11;
     let Some(served) = state.statics.get(file, zero_copy).await else {
-        return simple(StatusCode::NOT_FOUND);
+        return error_response(StatusCode::NOT_FOUND, req, &state.cfg);
     };
     let (mime, size, modified) = (served.mime(), served.size(), served.modified_secs());
     let etag = served.etag().to_string();
     let last_modified = php_cli_server::status::http_date(modified);
     let sent = |name: header::HeaderName| req.headers.get(name).and_then(|v| v.to_str().ok());
+    // The entity-tag lists may be repeated header lines: one list.
+    let listed = |name: header::HeaderName| {
+        range::join_field(
+            req.headers
+                .get_all(name)
+                .iter()
+                .filter_map(|v| v.to_str().ok()),
+        )
+    };
+    let (if_match, if_none_match) = (listed(header::IF_MATCH), listed(header::IF_NONE_MATCH));
 
-    // RFC 9110 §13.2.2: `If-None-Match` decides, and `If-Modified-Since`
-    // only counts without it; then `Range` (honoured while `If-Range`, when
-    // sent, still describes the file).
-    let not_modified = get_like
-        && match sent(header::IF_NONE_MATCH) {
-            Some(tags) => range::none_match(tags, &etag),
-            None => sent(header::IF_MODIFIED_SINCE)
-                .is_some_and(|date| range::not_modified_since(date, modified)),
-        };
+    // RFC 9110 §13.2.2: the preconditions, then `Range` (honoured for GET
+    // while `If-Range`, when sent, still describes the file).
+    let conditions = range::Conditions {
+        if_match: if_match.as_deref(),
+        if_unmodified_since: sent(header::IF_UNMODIFIED_SINCE),
+        if_none_match: if_none_match.as_deref(),
+        if_modified_since: sent(header::IF_MODIFIED_SINCE),
+    };
+    let precondition = range::evaluate(&conditions, get_like, &etag, modified);
+    if precondition == range::Precondition::Failed {
+        return error_response(StatusCode::PRECONDITION_FAILED, req, &state.cfg);
+    }
+    let not_modified = precondition == range::Precondition::NotModified;
     let wanted = match sent(header::RANGE) {
         Some(spec)
-            if get_like
+            if req.method == HttpMethod::GET
                 && !not_modified
                 && sent(header::IF_RANGE)
                     .is_none_or(|cond| range::if_range_holds(cond, &etag, modified)) =>
@@ -442,7 +501,7 @@ async fn serve_static(
             };
             let head_only = req.method == HttpMethod::HEAD;
             let Some(body) = file_body(served, start, len, head_only, zero_copy, registry) else {
-                return simple(StatusCode::INTERNAL_SERVER_ERROR);
+                return error_response(StatusCode::INTERNAL_SERVER_ERROR, req, &state.cfg);
             };
             let mut r = Response::new(body);
             *r.status_mut() = status;
@@ -624,8 +683,13 @@ async fn serve_php(
         path_info,
     } = call.target
     else {
-        return Some(simple(StatusCode::INTERNAL_SERVER_ERROR));
+        return Some(error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            parts,
+            &state.cfg,
+        ));
     };
+    let error = |status| error_response(status, parts, &state.cfg);
     let headers = cgi::merge_headers(
         parts
             .headers
@@ -647,9 +711,9 @@ async fn serve_php(
     let idle = Duration::from_secs(state.cfg.body_timeout);
     let content = match read_body(incoming, state.cfg.max_body, idle).await {
         Ok(c) => c,
-        Err(BodyError::TooLarge) => return Some(simple(StatusCode::PAYLOAD_TOO_LARGE)),
+        Err(BodyError::TooLarge) => return Some(error(StatusCode::PAYLOAD_TOO_LARGE)),
         Err(BodyError::TimedOut) => {
-            let mut r = simple(StatusCode::REQUEST_TIMEOUT);
+            let mut r = error(StatusCode::REQUEST_TIMEOUT);
             // The rest of the body is still to come: the connection cannot
             // serve another request. (HTTP/2 closes the stream instead.)
             if parts.version <= Version::HTTP_11 {
@@ -658,7 +722,7 @@ async fn serve_php(
             }
             return Some(r);
         }
-        Err(BodyError::Failed) => return Some(simple(StatusCode::BAD_REQUEST)),
+        Err(BodyError::Failed) => return Some(error(StatusCode::BAD_REQUEST)),
     };
     let facts = RequestFacts {
         method: parts.method.as_str(),
@@ -673,7 +737,7 @@ async fn serve_php(
         document_root: &state.cfg.document_root,
     };
     let vars = cgi::variables(&facts, call.target);
-    let php_self = format!("{name}{}", path_info.as_deref().unwrap_or_default()).into_bytes();
+    let php_self = cgi::php_self(name, path_info.as_deref()).into_bytes();
     let request = sapi_request(parts, &headers, filename, content);
     let (tx, rx) = mpsc::channel::<Bytes>(OUTPUT_CHUNKS);
     let declined = Arc::new(AtomicBool::new(false));
@@ -688,14 +752,14 @@ async fn serve_php(
     match state.pool.submit(job) {
         Ok(()) => {}
         Err(Refused::Busy) => {
-            let mut r = simple(StatusCode::SERVICE_UNAVAILABLE);
+            let mut r = error(StatusCode::SERVICE_UNAVAILABLE);
             r.headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
             return Some(r);
         }
-        Err(Refused::Gone) => return Some(simple(StatusCode::INTERNAL_SERVER_ERROR)),
+        Err(Refused::Gone) => return Some(error(StatusCode::INTERNAL_SERVER_ERROR)),
     }
-    php_response(rx, parts.version, &declined).await
+    php_response(rx, parts.version, &declined, error).await
 }
 
 /// The PHP thread's CGI output as the HTTP response: its head parsed,
@@ -705,6 +769,7 @@ async fn php_response(
     mut rx: mpsc::Receiver<Bytes>,
     version: Version,
     declined: &AtomicBool,
+    error: impl Fn(StatusCode) -> Response<Body>,
 ) -> Option<Response<Body>> {
     // The head of the CGI response, then the rest streams.
     let mut buf = Vec::new();
@@ -721,7 +786,7 @@ async fn php_response(
             // The script ended without a blank line: all of it is head.
             None if !buf.is_empty() => break (buf, Bytes::new()),
             None if declined.load(Ordering::Acquire) => return None,
-            None => return Some(simple(StatusCode::BAD_GATEWAY)),
+            None => return Some(error(StatusCode::BAD_GATEWAY)),
         }
     };
     let head = cgi::parse_head(&head);
@@ -766,4 +831,108 @@ async fn php_response(
             .insert(header::CONNECTION, HeaderValue::from_static("close"));
     }
     Some(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts(method: &str, uri: &str) -> http::request::Parts {
+        http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(())
+            .map(|r| r.into_parts().0)
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn body_of(r: Response<Body>) -> Vec<u8> {
+        let size = r.body().size_hint().exact();
+        let body = collected(r);
+        assert_eq!(size, Some(body.len() as u64));
+        body
+    }
+
+    /// The bytes of a response built from a `Full` body.
+    fn collected(r: Response<Body>) -> Vec<u8> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap_or_else(|e| panic!("{e}"));
+        rt.block_on(async { r.into_body().collect().await.map(|c| c.to_bytes().to_vec()) })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn an_error_is_php_s_page() {
+        let cfg = Config::default();
+        let r = error_response(StatusCode::NOT_FOUND, &parts("GET", "/a<b?x=1"), &cfg);
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            r.headers()[header::CONTENT_TYPE],
+            "text/html; charset=UTF-8"
+        );
+        assert!(r.headers().contains_key("x-powered-by"));
+        let body = String::from_utf8(body_of(r)).unwrap_or_default();
+        assert!(body.starts_with("<!doctype html>"), "{body}");
+        assert!(body.contains("<title>404 Not Found</title>"), "{body}");
+        assert!(body.contains("/a&lt;b?x=1"), "{body}");
+    }
+
+    #[test]
+    fn an_error_for_head_has_no_body() {
+        let cfg = Config::default();
+        let r = error_response(StatusCode::NOT_FOUND, &parts("HEAD", "/x"), &cfg);
+        assert_eq!(r.body().size_hint().exact(), Some(0));
+    }
+
+    #[test]
+    fn a_405_lists_what_is_allowed() {
+        let mut cfg = Config::default();
+        let r = error_response(StatusCode::METHOD_NOT_ALLOWED, &parts("DELETE", "/x"), &cfg);
+        assert_eq!(r.headers()[header::ALLOW], "GET, HEAD");
+        cfg.walk = true;
+        let r = error_response(StatusCode::METHOD_NOT_ALLOWED, &parts("DELETE", "/x"), &cfg);
+        assert_eq!(r.headers()[header::ALLOW], "GET, HEAD, POST");
+    }
+
+    /// A router request is named as `php -S` names it (compared with
+    /// `php -S` running a router that dumps `$_SERVER`).
+    #[test]
+    fn a_router_request_is_named_as_php_s_names_it() {
+        let root = std::env::temp_dir().join(format!("php-server-http-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sub")).unwrap_or_default();
+        std::fs::write(root.join("sub/index.php"), "<?php").unwrap_or_default();
+        std::fs::write(root.join("a.txt"), "a").unwrap_or_default();
+        let router = Path::new("root/router.php");
+        let named = |path: &str| {
+            let walked = route::walk(&root, path);
+            let target = route::walked_target(&walked);
+            router_target(&target, &walked, router)
+        };
+        // Nothing maps: the router as it was given, the normalised path.
+        assert_eq!(
+            named("//double//slash"),
+            Target::Script {
+                filename: router.to_path_buf(),
+                name: "/double/slash".to_string(),
+                path_info: None,
+            }
+        );
+        // A directory runs its index under the index's name.
+        assert_eq!(
+            named("/sub"),
+            Target::Script {
+                filename: root.join("sub/index.php"),
+                name: "/sub/index.php".to_string(),
+                path_info: None,
+            }
+        );
+        // A static file is the router's `SCRIPT_FILENAME`.
+        let Target::Script { filename, name, .. } = named("/a.txt") else {
+            panic!("not a script");
+        };
+        assert_eq!((filename, name.as_str()), (root.join("a.txt"), "/a.txt"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

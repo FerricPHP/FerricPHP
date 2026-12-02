@@ -76,6 +76,12 @@ fn server_name(f: &RequestFacts<'_>) -> Vec<u8> {
     )
 }
 
+/// `PHP_SELF`: the script's name and the path info after it, as `php -S`
+/// builds it (`php_self` = `vpath` + `path_info`).
+pub fn php_self(name: &str, path_info: Option<&str>) -> String {
+    format!("{name}{}", path_info.unwrap_or_default())
+}
+
 /// The variables of a request for `target` (a script), in the order
 /// `fastcgi_params` sets them, then the request headers as `HTTP_*`.
 pub fn variables(f: &RequestFacts<'_>, target: &Target) -> Vec<(Vec<u8>, Vec<u8>)> {
@@ -247,6 +253,14 @@ pub fn without_hop_by_hop(headers: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn php_self_is_the_name_and_the_path_info() {
+        assert_eq!(php_self("/info.php", None), "/info.php");
+        assert_eq!(php_self("/info.php", Some("/x/y")), "/info.php/x/y");
+        // `php -S` keeps the remainder of `/info.php//x` as it is.
+        assert_eq!(php_self("/info.php", Some("//x")), "/info.php//x");
+    }
 
     #[test]
     fn hop_by_hop_headers_are_dropped_from_a_response() {
