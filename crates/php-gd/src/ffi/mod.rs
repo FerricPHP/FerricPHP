@@ -896,6 +896,7 @@ impl Image {
         };
         let mut brect = [0 as c_int; 8];
         let imp = im.map_or(std::ptr::null_mut(), Image::raw);
+        FONT_CACHE_USED.store(true, std::sync::atomic::Ordering::Relaxed);
         // SAFETY: valid (or null) image, out-array of 8 ints, NUL-terminated
         // strings and an initialised extra structure.
         let err = unsafe {
@@ -944,7 +945,14 @@ impl Image {
     }
 }
 
-/// `gdFontCacheShutdown` (`PHP_RSHUTDOWN(gd)`).
+/// Whether a FreeType text call (the only users of libgd's font cache)
+/// ran since the cache was last shut down.
+static FONT_CACHE_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `gdFontCacheShutdown` (`PHP_RSHUTDOWN(gd)`), when a FreeType text call
+/// may have filled the cache: otherwise there is nothing to shut down, and
+/// the call would load libgd (~2.4M instructions) at the end of every
+/// request that never used it.
 pub fn font_cache_shutdown() {
     if !sys::loaded() {
         return;

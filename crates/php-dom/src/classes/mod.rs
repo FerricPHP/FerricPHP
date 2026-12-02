@@ -194,12 +194,29 @@ pub fn class_table() -> &'static [ClassInfo] {
     table::CLASSES
 }
 
-/// Name → index into the class table (exact spelling and lowercase), and
-/// the precomputed subclass relation.
+/// Name → index into the class table (exact spelling and lowercase).
 struct ClassIndex {
     exact: rustc_hash::FxHashMap<&'static str, usize>,
     lower: rustc_hash::FxHashMap<String, usize>,
-    subclass: Vec<Vec<bool>>,
+}
+
+/// The subclass relation of the class table, worked out on the first
+/// question (each process looks names up at startup, but a script that
+/// uses no DOM class never asks this: building it cost ~2.4M
+/// instructions of every start).
+fn subclass_matrix() -> &'static [Vec<bool>] {
+    static MATRIX: std::sync::OnceLock<Vec<Vec<bool>>> = std::sync::OnceLock::new();
+    MATRIX.get_or_init(|| {
+        table::CLASSES
+            .iter()
+            .map(|c| {
+                table::CLASSES
+                    .iter()
+                    .map(|b| is_subclass_uncached(c.name, b.name))
+                    .collect()
+            })
+            .collect()
+    })
 }
 
 fn class_index() -> &'static ClassIndex {
@@ -211,20 +228,7 @@ fn class_index() -> &'static ClassIndex {
             exact.insert(c.name, i);
             lower.insert(c.name.to_ascii_lowercase(), i);
         }
-        let subclass = table::CLASSES
-            .iter()
-            .map(|c| {
-                table::CLASSES
-                    .iter()
-                    .map(|b| is_subclass_uncached(c.name, b.name))
-                    .collect()
-            })
-            .collect();
-        ClassIndex {
-            exact,
-            lower,
-            subclass,
-        }
+        ClassIndex { exact, lower }
     })
 }
 
@@ -336,7 +340,7 @@ fn is_subclass_uncached(class: &str, base: &str) -> bool {
 /// Whether `class` is `base` or derives from / implements it.
 pub fn is_subclass(class: &str, base: &str) -> bool {
     match (class_idx(class), class_idx(base)) {
-        (Some(ci), Some(bi)) => class_index().subclass[ci][bi],
+        (Some(ci), Some(bi)) => subclass_matrix()[ci][bi],
         _ => false,
     }
 }
