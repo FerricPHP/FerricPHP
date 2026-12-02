@@ -15,8 +15,8 @@ use crate::sendfile::{self, Registry};
 use crate::statics::{Served, StaticCache};
 use bytes::Bytes;
 use http::{header, HeaderName, HeaderValue, Method as HttpMethod, Response, StatusCode, Version};
-use http_body_util::combinators::BoxBody;
 use http_body::Body as _;
+use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
@@ -435,7 +435,9 @@ async fn serve_static(
         }
         Wanted::Whole | Wanted::Part { .. } => {
             let (start, len, status) = match wanted {
-                Wanted::Part { start, end } => (start, end - start + 1, StatusCode::PARTIAL_CONTENT),
+                Wanted::Part { start, end } => {
+                    (start, end - start + 1, StatusCode::PARTIAL_CONTENT)
+                }
                 _ => (0, size, StatusCode::OK),
             };
             let head_only = req.method == HttpMethod::HEAD;

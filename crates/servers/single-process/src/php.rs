@@ -22,9 +22,9 @@ use php_cli_server::headers::HeaderOp;
 use php_cli_server::parser::Method;
 use php_cli_server::request::Request;
 use php_cli_server::sapi::{
-    router_return, run_request, worker_request_begin, worker_request_end, CgiInfo,
-    CliServerModule, ExtensionFactory, FastCgiStreams, Outcome, OutputSlot, PreparedVm,
-    RequestCtx, ServerConfig, ServerOutput,
+    router_return, run_request, worker_request_begin, worker_request_end, CgiInfo, CliServerModule,
+    ExtensionFactory, FastCgiStreams, Outcome, OutputSlot, PreparedVm, RequestCtx, ServerConfig,
+    ServerOutput,
 };
 use php_runtime::Value;
 use php_vm::ext::{Args, Extension, ModuleBuilder};
@@ -740,7 +740,10 @@ impl Extension for WorkerModule {
         );
         if self.router {
             m.function(
-                &format!("{}(mixed $value): mixed", php_cli_server::router::RETURN_HOOK),
+                &format!(
+                    "{}(mixed $value): mixed",
+                    php_cli_server::router::RETURN_HOOK
+                ),
                 router_return,
             );
         }

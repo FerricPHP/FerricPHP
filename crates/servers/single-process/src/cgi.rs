@@ -271,7 +271,10 @@ mod tests {
             ]
         );
         // A `Connection` header cannot take the length away.
-        let kept = without_hop_by_hop(vec![h("connection", "Content-Length"), h("Content-Length", "1")]);
+        let kept = without_hop_by_hop(vec![
+            h("connection", "Content-Length"),
+            h("Content-Length", "1"),
+        ]);
         assert_eq!(kept, vec![h("Content-Length", "1")]);
     }
 

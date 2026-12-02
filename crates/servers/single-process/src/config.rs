@@ -219,7 +219,10 @@ impl Config {
             let r = std::fs::canonicalize(&r)
                 .map_err(|e| format!("router script {}: {e}", r.to_string_lossy()))?;
             if !r.is_file() {
-                return Err(format!("router script {} is not a file", r.to_string_lossy()));
+                return Err(format!(
+                    "router script {} is not a file",
+                    r.to_string_lossy()
+                ));
             }
             cfg.router = Some(r);
             cfg.walk = true;
@@ -300,15 +303,13 @@ mod tests {
 
     #[test]
     fn a_router_implies_php_s_path_walking() {
-        let script = std::env::temp_dir().join(format!("php-server-router-{}.php", std::process::id()));
+        let script =
+            std::env::temp_dir().join(format!("php-server-router-{}.php", std::process::id()));
         std::fs::write(&script, "<?php return false;").unwrap();
         let script_arg = script.to_string_lossy().into_owned();
-        let Ok(Parsed::Run(cfg)) = Config::from_args(&args(&[
-            "--router",
-            &script_arg,
-            "--body-timeout",
-            "5",
-        ])) else {
+        let Ok(Parsed::Run(cfg)) =
+            Config::from_args(&args(&["--router", &script_arg, "--body-timeout", "5"]))
+        else {
             panic!("not parsed");
         };
         assert_eq!(cfg.router, std::fs::canonicalize(&script).ok());
@@ -318,10 +319,45 @@ mod tests {
             panic!("not parsed");
         };
         assert!(cfg.walk && cfg.router.is_none());
-        assert!(Config::from_args(&args(&["--router", &script_arg, "--worker", &script_arg])).is_err());
+        assert!(
+            Config::from_args(&args(&["--router", &script_arg, "--worker", &script_arg])).is_err()
+        );
         assert!(Config::from_args(&args(&["--router", "/no/such/router.php"])).is_err());
         assert!(Config::from_args(&args(&["--body-timeout", "0"])).is_err());
         let _ = std::fs::remove_file(&script);
+    }
+
+    #[test]
+    fn limits_and_timeouts_are_read() {
+        let Ok(Parsed::Run(cfg)) = Config::from_args(&args(&[
+            "--network-threads",
+            "2",
+            "--max-body",
+            "1048576",
+            "--header-timeout",
+            "7",
+            "--body-timeout",
+            "9",
+            "--grace",
+            "0",
+            "--static-max",
+            "4096",
+            "--max-requests",
+            "500",
+        ])) else {
+            panic!("not parsed");
+        };
+        assert_eq!(cfg.network_threads, 2);
+        assert_eq!(cfg.max_body, 1_048_576);
+        assert_eq!(cfg.header_timeout, 7);
+        assert_eq!(cfg.body_timeout, 9);
+        assert_eq!(cfg.grace, 0);
+        assert_eq!(cfg.static_max, 4096);
+        assert_eq!(cfg.max_requests, 500);
+        assert!(Config::from_args(&args(&["--grace", "-1"])).is_err());
+        assert!(Config::from_args(&args(&["--max-body", "0"])).is_err());
+        assert!(Config::from_args(&args(&["--header-timeout", "0"])).is_err());
+        assert!(Config::from_args(&args(&["--body-timeout"])).is_err());
     }
 
     #[test]

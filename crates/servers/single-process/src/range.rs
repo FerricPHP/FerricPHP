@@ -25,24 +25,32 @@ pub enum Wanted {
     Unsatisfiable,
 }
 
+/// A byte position of a `Range`: `None` unless all digits. A number too large for `u64`
+/// saturates, which reads as "beyond the end of any file" (RFC 9110
+/// §14.1.2).
+fn position(s: &str) -> Option<u64> {
+    (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| {
+        s.bytes().fold(0u64, |n, b| {
+            n.saturating_mul(10).saturating_add(u64::from(b - b'0'))
+        })
+    })
+}
+
 /// Reads the `Range` header `value` against a file of `size` bytes.
 pub fn parse_range(value: &str, size: u64) -> Wanted {
-    let Some(spec) = value.trim().strip_prefix("bytes=") else {
+    let value = value.trim();
+    let Some((unit, spec)) = value.split_once('=') else {
         return Wanted::Whole;
     };
-    if spec.contains(',') {
+    if !unit.trim().eq_ignore_ascii_case("bytes") || spec.contains(',') {
         return Wanted::Whole;
     }
-    let Some((first, last)) = spec.trim().split_once('-') else {
+    let Some((first, last)) = spec.split_once('-') else {
         return Wanted::Whole;
     };
-    let (first, last) = (first.trim(), last.trim());
-    let number = |s: &str| {
-        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<u64>().ok())
-    };
-    match (number(first), number(last)) {
+    match (position(first.trim()), position(last.trim())) {
         // `-N`: the last N bytes.
-        (None, Some(Some(n))) if first.is_empty() => {
+        (None, Some(n)) if first.trim().is_empty() => {
             if n == 0 || size == 0 {
                 Wanted::Unsatisfiable
             } else {
@@ -53,7 +61,7 @@ pub fn parse_range(value: &str, size: u64) -> Wanted {
             }
         }
         // `N-`: from byte N.
-        (Some(Some(start)), None) if last.is_empty() => {
+        (Some(start), None) if last.trim().is_empty() => {
             if start >= size {
                 Wanted::Unsatisfiable
             } else {
@@ -64,7 +72,7 @@ pub fn parse_range(value: &str, size: u64) -> Wanted {
             }
         }
         // `N-M`.
-        (Some(Some(start)), Some(Some(end))) => {
+        (Some(start), Some(end)) => {
             if end < start {
                 // Not a valid range: ignored.
                 Wanted::Whole
@@ -171,6 +179,55 @@ mod tests {
         assert_eq!(parse_range("bytes=a-b", 100), Wanted::Whole);
         assert_eq!(parse_range("bytes=-", 100), Wanted::Whole);
         assert_eq!(parse_range("bytes=1", 100), Wanted::Whole);
+    }
+
+    #[test]
+    fn range_edge_cases_follow_rfc_9110() {
+        let part = |start, end| Wanted::Part { start, end };
+        assert_eq!(parse_range("bytes=0-0", 100), part(0, 0));
+        assert_eq!(parse_range("bytes=99-99", 100), part(99, 99));
+        assert_eq!(parse_range("bytes=100-100", 100), Wanted::Unsatisfiable);
+        assert_eq!(parse_range("bytes=-1", 100), part(99, 99));
+        assert_eq!(parse_range("bytes=-100", 100), part(0, 99));
+        assert_eq!(parse_range("bytes=-1", 0), Wanted::Unsatisfiable);
+        assert_eq!(parse_range("bytes=0-0", 0), Wanted::Unsatisfiable);
+        assert_eq!(parse_range("BYTES=0-9", 100), part(0, 9));
+        assert_eq!(parse_range("Bytes=0-9", 100), part(0, 9));
+        assert_eq!(parse_range("  bytes=0-9  ", 100), part(0, 9));
+        assert_eq!(parse_range("bytes= 0 - 9 ", 100), part(0, 9));
+        // Numbers beyond u64 clamp to the end of the file.
+        assert_eq!(
+            parse_range("bytes=0-99999999999999999999999", 100),
+            part(0, 99)
+        );
+        assert_eq!(
+            parse_range("bytes=99999999999999999999999-", 100),
+            Wanted::Unsatisfiable
+        );
+        assert_eq!(
+            parse_range("bytes=-99999999999999999999999", 100),
+            part(0, 99)
+        );
+        // Syntax errors and unknown units are ignored.
+        assert_eq!(parse_range("", 100), Wanted::Whole);
+        assert_eq!(parse_range("bytes", 100), Wanted::Whole);
+        assert_eq!(parse_range("bytes=", 100), Wanted::Whole);
+        assert_eq!(parse_range("bytes=--5", 100), Wanted::Whole);
+        assert_eq!(parse_range("bytes=+1-5", 100), Wanted::Whole);
+        assert_eq!(parse_range("bytes=1-2-3", 100), Wanted::Whole);
+        assert_eq!(parse_range("0-9", 100), Wanted::Whole);
+        assert_eq!(parse_range("bytes=0-9,", 100), Wanted::Whole);
+    }
+
+    #[test]
+    fn if_range_needs_a_strong_exact_match() {
+        let t = 784_111_777;
+        let date = php_cli_server::status::http_date(t);
+        assert!(if_range_holds(&format!("  {date}  "), "\"a\"", t));
+        assert!(!if_range_holds("", "\"a\"", t));
+        assert!(!if_range_holds("\"a\"x", "\"a\"", t));
+        assert!(!if_range_holds("W/\"a\"", "W/\"a\"", t));
+        assert!(!if_range_holds("garbage", "\"a\"", t));
     }
 
     #[test]
