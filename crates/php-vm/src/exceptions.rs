@@ -321,7 +321,7 @@ impl Vm {
             if matches!(f.kind(), FrameKind::Include | FrameKind::Eval)
                 && prev.is_some_and(|p| p.kind() == FrameKind::Builtin)
             {
-                if idx == 0 {
+                if idx == 0 || self.reporting_oom {
                     break;
                 }
                 idx -= 1;
@@ -460,6 +460,12 @@ impl Vm {
             }
             let _ = out.push(Value::Array(ZArray::from_table(entry)));
             count += 1;
+            // `skip_frame: if (ZEND_HAS_OOM()) return;`: while the delayed
+            // `memory_limit` fatal is reported, the trace stops after the
+            // first frame instead of allocating the rest of the stack.
+            if self.reporting_oom {
+                break;
+            }
             if let Some((file, line, name)) = fake.filter(|_| limit == 0 || count < limit) {
                 let mut e = HashTable::new();
                 e.insert(ArrayKey::Str(ZStr::from("file")), Value::Str(file));
