@@ -402,6 +402,32 @@ pub fn set_preg_split_hook(f: PregSplitInPlaceFn) {
     PREG_SPLIT_HOOK.with(|h| h.set(Some(f)));
 }
 
+/// `preg_grep($pattern, $array, $flags)` of an array of strings, run
+/// without a call frame (see [`PregReplaceInPlaceFn`]): declines too when
+/// an entry is not a string (its conversion could warn or throw).
+pub type PregGrepInPlaceFn = fn(&ZStr, &php_runtime::ZArray, i64) -> Option<Value>;
+
+thread_local! {
+    static PREG_GREP_HOOK: std::cell::Cell<Option<PregGrepInPlaceFn>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Installs the PCRE extension's [`PregGrepInPlaceFn`].
+pub fn set_preg_grep_hook(f: PregGrepInPlaceFn) {
+    PREG_GREP_HOOK.with(|h| h.set(Some(f)));
+}
+
+/// The installed [`PregGrepInPlaceFn`]'s answer; `None` without one.
+#[inline]
+pub(crate) fn preg_grep_in_place(
+    pattern: &ZStr,
+    input: &php_runtime::ZArray,
+    flags: i64,
+) -> Option<Value> {
+    let f = PREG_GREP_HOOK.try_with(std::cell::Cell::get).ok().flatten()?;
+    f(pattern, input, flags)
+}
+
 /// The installed [`PregReplaceInPlaceFn`]'s answer; `None` without one.
 #[inline]
 pub(crate) fn preg_replace_in_place(

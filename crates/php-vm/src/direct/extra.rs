@@ -420,6 +420,17 @@ fn preg_split(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     crate::ext::preg_split_in_place(p, s, limit, flags)
 }
 
+/// `preg_grep(string $pattern, array $array, int $flags = 0)` of a
+/// compiled pattern and an array of strings (see [`preg_replace`]).
+fn preg_grep(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let (p, a, flags) = match args {
+        [Value::Str(p), Value::Array(a)] => (p, a, 0),
+        [Value::Str(p), Value::Array(a), Value::Int(f)] => (p, a, *f),
+        _ => return None,
+    };
+    crate::ext::preg_grep_in_place(p, a, flags)
+}
+
 pub(super) const ENTRIES: &[Entry] = &[
     (b"preg_replace", preg_replace),
     (b"preg_split", preg_split),
@@ -442,4 +453,5 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"mb_encoding_aliases", super::mbstring::mb_encoding_aliases),
     (b"mb_convert_kana", super::mbstring::mb_convert_kana),
     (b"sscanf", sscanf),
+    (b"preg_grep", preg_grep),
 ];

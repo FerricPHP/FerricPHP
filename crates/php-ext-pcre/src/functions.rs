@@ -1006,6 +1006,36 @@ fn preg_grep(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     grep_impl(vm, &re, &input, invert)
 }
 
+/// `preg_grep($pattern, $array [, $flags])` of an array of strings for a
+/// pattern already compiled, without `Args` or a call frame (see
+/// [`replace_in_place`] for when this declines; it also declines for an
+/// entry that is not a string, and for a PCRE2 error).
+pub(crate) fn grep_in_place(pattern: &ZStr, input: &ZArray, flags: i64) -> Option<Value> {
+    if state::config_stale() || !state::ctype_is_c() {
+        return None;
+    }
+    let invert = flags & php_pcre::PREG_GREP_INVERT != 0;
+    let value = state::try_with_ref(|p| {
+        let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
+        let cfg = p.config();
+        let mut out = HashTable::new();
+        for (key, entry) in input.iter() {
+            let Value::Str(s) = entry else {
+                return None;
+            };
+            if php_pcre::grep_one(re, &cfg, s.as_bytes(), invert).ok()? {
+                out.insert(key.clone(), entry.clone());
+            }
+        }
+        Some(Value::Array(ZArray::from(out)))
+    })
+    .flatten();
+    if value.is_some() {
+        state::set_last_error(PregError::NoError);
+    }
+    value
+}
+
 /// `php_pcre_grep_impl()`.
 fn grep_impl(vm: &mut Vm, re: &Regex, input: &ZArray, invert: bool) -> VmResult<Value> {
     let cfg = config();
