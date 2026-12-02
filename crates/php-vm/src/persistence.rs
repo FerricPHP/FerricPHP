@@ -28,6 +28,43 @@ pub struct PreloadInfo {
     pub scripts: Vec<ZStr>,
 }
 
+/// How opcache keeps the preload image in its shared segment
+/// (`ZCSG(preload_script)`), so that a process or thread that starts after
+/// the preload ran takes the declarations from there instead of running the
+/// preload script again (`accel_finish_startup`: "Preloading was done in
+/// another process"). Registered once by the opcache extension.
+#[derive(Clone, Copy)]
+pub struct SharedPreload {
+    /// The image another process or thread stored, decoded for this VM's
+    /// compile settings; `None` when there is none or it does not fit
+    /// them.
+    pub load: fn(&mut Vm) -> Option<PersistentDeclarations>,
+    /// Stores `declarations` for the others, given the
+    /// [`Vm::compile_fingerprint`] of the VM that preloaded them (taken
+    /// before [`Vm::finish_preload`] consumes it); whether they are in the
+    /// segment afterwards.
+    pub publish: fn(Option<u64>, &PersistentDeclarations) -> bool,
+}
+
+static SHARED_PRELOAD: std::sync::OnceLock<SharedPreload> = std::sync::OnceLock::new();
+
+/// Keeps the declarations a process preloaded in the shared segment for the
+/// processes and threads that start later: whether it did. `fingerprint` is
+/// the preloading VM's [`Vm::compile_fingerprint`].
+pub fn publish_shared_preload(
+    fingerprint: Option<u64>,
+    declarations: &PersistentDeclarations,
+) -> bool {
+    SHARED_PRELOAD
+        .get()
+        .is_some_and(|hooks| (hooks.publish)(fingerprint, declarations))
+}
+
+/// Registers the shared preload store (the first registration stays).
+pub fn set_shared_preload(hooks: SharedPreload) {
+    let _ = SHARED_PRELOAD.set(hooks);
+}
+
 /// The preloaded declarations of the running request, by lowercase name.
 struct Preloaded {
     info: Rc<PreloadInfo>,
@@ -67,18 +104,18 @@ fn same_class_declaration(existing: &crate::class::Class, decl: &ClassDecl) -> b
 /// Immutable declaration image produced by a completed preload request.
 /// Installation makes an independent graph for every subsequent request.
 pub struct PersistentDeclarations {
-    functions: Vec<(ZStr, Rc<UserFunction>)>,
+    pub(crate) functions: Vec<(ZStr, Rc<UserFunction>)>,
     /// In the declaration order, which is each file's own order (php-src's
     /// class table order).
-    classes: Vec<Rc<ClassDecl>>,
+    pub(crate) classes: Vec<Rc<ClassDecl>>,
     /// The indices of `classes` in an order that declares each after its
     /// parent, interfaces and traits; empty when `classes` already is one.
-    install_order: Vec<u32>,
-    aliases: Vec<(ZStr, ZStr)>,
-    units: Vec<Rc<CompiledUnit>>,
-    halt_offsets: HashMap<ZStr, i64>,
-    parsed_sources: HashMap<ZStr, Rc<php_parser::Program>>,
-    info: Rc<PreloadInfo>,
+    pub(crate) install_order: Vec<u32>,
+    pub(crate) aliases: Vec<(ZStr, ZStr)>,
+    pub(crate) units: Vec<Rc<CompiledUnit>>,
+    pub(crate) halt_offsets: HashMap<ZStr, i64>,
+    pub(crate) parsed_sources: HashMap<ZStr, Rc<php_parser::Program>>,
+    pub(crate) info: Rc<PreloadInfo>,
 }
 
 impl std::fmt::Debug for PersistentDeclarations {
@@ -311,6 +348,12 @@ impl Vm {
     #[must_use]
     pub fn preload_info() -> Option<Rc<PreloadInfo>> {
         PRELOADED.with(|p| p.borrow().as_ref().map(|p| p.info.clone()))
+    }
+
+    /// The declarations another process or thread preloaded into the shared
+    /// segment, if opcache has such an image for this VM's settings.
+    pub fn load_shared_preload(&mut self) -> Option<PersistentDeclarations> {
+        (SHARED_PRELOAD.get()?.load)(self)
     }
 
     /// `accel_preload()`: runs the preload script as the startup request.
@@ -632,12 +675,27 @@ impl Vm {
             .collect();
         // Aliases of user classes, and of internal classes (`class_alias()`
         // of an internal class is preloaded too: GH-18567).
-        let aliases = self
+        // In the order `class_alias()` made them, which is where php-src's
+        // class table has them: after the classes the script declared.
+        let mut aliases: Vec<(ZStr, ZStr)> = Vec::new();
+        let mut seen_alias = HashSet::new();
+        for name in self.class_order.iter() {
+            if let Some(c) = self.classes.get(name) {
+                if name.as_bytes() != c.lc_name.as_bytes() && seen_alias.insert(name.clone()) {
+                    aliases.push((name.clone(), c.lc_name.clone()));
+                }
+            }
+        }
+        let mut others: Vec<(ZStr, ZStr)> = self
             .classes
             .iter()
-            .filter(|(name, c)| name.as_bytes() != c.lc_name.as_bytes())
+            .filter(|(name, c)| {
+                name.as_bytes() != c.lc_name.as_bytes() && !seen_alias.contains(*name)
+            })
             .map(|(name, c)| (name.clone(), c.lc_name.clone()))
             .collect();
+        others.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        aliases.extend(others);
         let units = self.units.iter().map(|unit| image.unit(unit)).collect();
         image.finish();
         // What extensions compile from PHP source while the VM is
@@ -654,10 +712,13 @@ impl Vm {
                 .filter(|(_, f)| from_script(&f.code.filename))
                 .map(|(_, f)| f.name.clone())
                 .collect(),
+            // The aliases are listed by their (lowercase) table key, after
+            // the classes.
             classes: classes
                 .iter()
                 .filter(|c| c.flags & cflags::ANON == 0 && from_script(&c.filename))
                 .map(|c| c.name.clone())
+                .chain(aliases.iter().map(|(alias, _)| alias.clone()))
                 .collect(),
             scripts: scripts.clone(),
         };

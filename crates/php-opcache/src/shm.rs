@@ -52,6 +52,11 @@
 //! simply not stored; the script is then compiled by each process, as
 //! before.
 //!
+//! The same region holds the *preload image* (`ZCSG(preload_script)`): the
+//! serialized declarations an `opcache.preload` script made, stored once by
+//! the process that ran the script and decoded by the others. Unlike a
+//! payload a restart keeps it, as php-src keeps the preloaded scripts.
+//!
 //! ref: ext/opcache/zend_shared_alloc.c, ext/opcache/shared_alloc_mmap.c,
 //! ext/opcache/zend_accelerator_hash.c, ext/opcache/ZendAccelerator.c
 //! (`zend_accel_init_shm`, `zend_accel_schedule_restart`,
@@ -328,6 +333,14 @@ struct Globals {
     payload_top: AtomicU64,
     payload_start: u64,
     payload_end: u64,
+    /// What a restart sets [`Globals::payload_top`] back to: the end of the
+    /// preload image (`ZCSG(preload_script)` survives a restart), or
+    /// `payload_start` without one.
+    payload_keep: AtomicU64,
+    /// Address and length of the preload image in the payload region, or
+    /// address 0 while there is none. The address is set last.
+    preload: AtomicUsize,
+    preload_len: AtomicUsize,
 }
 
 /// opcache's shared segment.
@@ -563,6 +576,9 @@ impl Shm {
                 payload_top: AtomicU64::new(self.size as u64),
                 payload_start: self.size as u64,
                 payload_end: self.map_size as u64,
+                payload_keep: AtomicU64::new(self.size as u64),
+                preload: AtomicUsize::new(0),
+                preload_len: AtomicUsize::new(0),
             });
         }
         Ok(())
@@ -1211,6 +1227,57 @@ impl Shm {
         true
     }
 
+    /// Stores the preload image (`ZCSG(preload_script)`): the serialized
+    /// declarations the preload script made, for every process and thread
+    /// that starts after it ([`Shm::preload`]). Like a payload it is not
+    /// charged, but a restart keeps it, as php-src keeps the preloaded
+    /// scripts. The first image stays; returns whether there is an image
+    /// afterwards. It is refused (`false`) when it does not fit in the
+    /// payload region. The payloads of the scripts the preload cached
+    /// before it are below the image: a restart keeps that space too (their
+    /// entries are cleared, so it is dead), once, as the preload runs
+    /// before the first request.
+    pub fn set_preload(&self, bytes: &[u8]) -> bool {
+        let _lock = self.lock();
+        let g = self.g();
+        if g.preload.load(Ordering::Acquire) != 0 {
+            return true;
+        }
+        let top = g.payload_top.load(Ordering::Relaxed) as usize;
+        let Some(end) = top.checked_add(aligned(bytes.len().max(1))) else {
+            return false;
+        };
+        if end > g.payload_end as usize {
+            return false;
+        }
+        // SAFETY: `top..end` is inside the payload region of the mapping,
+        // handed out once under the lock.
+        let dst = unsafe { self.base.add(top) };
+        // SAFETY: `dst` has room for `bytes.len()` bytes (see above).
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()) };
+        g.payload_top.store(end as u64, Ordering::Relaxed);
+        g.payload_keep.store(end as u64, Ordering::Relaxed);
+        g.preload_len.store(bytes.len(), Ordering::Relaxed);
+        g.preload.store(dst as usize, Ordering::Release);
+        true
+    }
+
+    /// The preload image stored with [`Shm::set_preload`], if any.
+    #[must_use]
+    pub fn preload(&self) -> Option<&[u8]> {
+        let g = self.g();
+        let ptr = g.preload.load(Ordering::Acquire);
+        if ptr == 0 {
+            return None;
+        }
+        // SAFETY: `set_preload` copied `preload_len` bytes to `ptr` inside
+        // the payload region and published the address last; a restart
+        // keeps that part of the region, so the bytes never change.
+        Some(unsafe {
+            std::slice::from_raw_parts(ptr as *const u8, g.preload_len.load(Ordering::Relaxed))
+        })
+    }
+
     /// The bytes of the payload region in use.
     #[must_use]
     pub fn payload_used(&self) -> usize {
@@ -1625,7 +1692,8 @@ impl Shm {
         self.restore_interned_strings_state();
         g.charged.store(g.charged_at_startup, Ordering::Relaxed);
         g.top.store(g.top_at_startup, Ordering::Relaxed);
-        g.payload_top.store(g.payload_start, Ordering::Relaxed);
+        g.payload_top
+            .store(g.payload_keep.load(Ordering::Relaxed), Ordering::Relaxed);
         g.accelerator_enabled.store(
             g.cache_status_before_restart.load(Ordering::Relaxed),
             Ordering::Release,
@@ -1875,6 +1943,56 @@ mod tests {
         shm.schedule_restart(RestartReason::User, 10, 180, &mut log);
         shm.restart_if_pending(11, 180, &mut log);
         assert_eq!(shm.payload_used(), 0);
+    }
+
+    #[test]
+    fn a_preload_image_survives_a_restart_and_is_read_by_a_forked_child() {
+        let shm = Shm::startup(&config(8, 0, 200), 1).unwrap();
+        let mut log = quiet();
+        assert!(shm.preload().is_none());
+        let Added::Stored(s) = shm
+            .add_script(b"/p.php", None, 7, true, 64, 5, 0, 0.05, 180, &mut log)
+            .unwrap()
+        else {
+            panic!()
+        };
+        // The preload script's own scripts were cached before the image.
+        assert!(shm.set_payload(s, b"script"));
+        let used = shm.used_memory();
+        assert!(shm.set_preload(b"preloaded declarations"));
+        let with_image = shm.payload_used();
+        assert_eq!(shm.preload(), Some(&b"preloaded declarations"[..]));
+        assert_eq!(shm.used_memory(), used, "not charged");
+        // The first image stays.
+        assert!(shm.set_preload(b"other"));
+        assert_eq!(shm.preload(), Some(&b"preloaded declarations"[..]));
+        // SAFETY: the child only reads the segment and exits at once.
+        let pid = unsafe { libc::fork() };
+        if pid == 0 {
+            let ok = shm.preload() == Some(&b"preloaded declarations"[..]);
+            // SAFETY: leaves the forked test process at once.
+            unsafe { libc::_exit(i32::from(!ok)) };
+        }
+        let mut status = 0;
+        // SAFETY: waits for the child forked above.
+        unsafe { libc::waitpid(pid, &raw mut status, 0) };
+        assert_eq!(status, 0);
+
+        // A restart empties the script payloads but keeps the image, and
+        // new payloads go after it.
+        let Added::Stored(t) = shm
+            .add_script(b"/t.php", None, 7, true, 64, 5, 0, 0.05, 180, &mut log)
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(shm.set_payload(t, b"later"));
+        let kept = shm.payload_used();
+        shm.schedule_restart(RestartReason::User, 20, 180, &mut log);
+        shm.restart_if_pending(21, 180, &mut log);
+        assert_eq!(shm.preload(), Some(&b"preloaded declarations"[..]));
+        assert_eq!(shm.payload_used(), with_image);
+        assert!(kept > with_image);
     }
 
     #[test]

@@ -418,3 +418,71 @@ fn preloading_state_and_info() {
     assert!(info.classes.iter().any(|c| c.as_bytes() == b"PC"));
     assert!(info.scripts[0].as_bytes().ends_with(b"/pre.php"));
 }
+
+/// The preload image goes through `bytecode_cache::{encode,decode}_declarations`
+/// (what opcache keeps in its shared segment for the processes and threads
+/// that did not run the preload script): a request on the decoded image
+/// behaves as one on the original, and the listing of what was preloaded
+/// is the same.
+#[test]
+fn a_serialized_preload_image_installs_like_the_original() {
+    const PRELOAD: &str = r#"<?php
+function pf(int $n = PHP_INT_SIZE): int { static $calls = 0; return $n + ++$calls; }
+interface Shape { const SIDES = [3, 4]; public function area(): float; }
+trait Named { public function name(): string { return static::class; } }
+class Square extends Base implements Shape { use Named;
+    public function area(): float { return 4.0; } }
+abstract class Base { public static int $made = 0; public function __construct() { static::$made++; } }
+enum Suit: string { case Hearts = 'H'; case Spades = 'S'; }
+class_alias('Square', 'Box');
+echo 'preload ', pf(1), "\n";
+"#;
+    const REQUEST: &str = r#"<?php
+$s = new Box;
+echo pf(), ' ', pf(10), ' ', $s->name(), ' ', $s->area(), ' ', Base::$made, ' ', Shape::SIDES[1], ' ', Suit::from('S')->name, ' ', count(Suit::cases()), "\n";
+var_dump(function_exists('pf'), class_exists('Square', false), $s instanceof Shape);
+"#;
+    let run = |through_bytes: bool| {
+        let sink = Sink::default();
+        let mut startup = new_vm(&sink);
+        let path = ZStr::from("/preload/pre.php");
+        let result = startup.run_preload(PRELOAD.as_bytes(), &path);
+        let image = startup.finish_preload(result).expect("preload request");
+        let image = if through_bytes {
+            let bytes = php_vm::bytecode_cache::encode_declarations(&image).expect("encode");
+            let back = php_vm::bytecode_cache::decode_declarations(&bytes).expect("decode");
+            // A decoded image encodes to the same bytes.
+            assert_eq!(
+                bytes,
+                php_vm::bytecode_cache::encode_declarations(&back).expect("re-encode")
+            );
+            back
+        } else {
+            image
+        };
+        let mut vm = new_vm(&sink);
+        sink.0.borrow_mut().clear();
+        vm.install_persistent_declarations(&image)
+            .expect("install beside the prelude declarations");
+        let result = vm.run_main(REQUEST.as_bytes(), &ZStr::from("request.php"));
+        assert_eq!(vm.shutdown(result), 0);
+        drop(vm);
+        let info = Vm::preload_info().expect("installed preload");
+        let names = |v: &[ZStr]| {
+            v.iter()
+                .map(|n| String::from_utf8_lossy(n.as_bytes()).into_owned())
+                .collect::<Vec<_>>()
+        };
+        let listed = (names(&info.functions), names(&info.classes), names(&info.scripts));
+        let output = String::from_utf8(sink.0.borrow().clone()).expect("UTF-8 output");
+        (output, listed)
+    };
+    let direct = run(false);
+    let decoded = run(true);
+    assert_eq!(direct, decoded);
+    assert!(direct.0.starts_with("9 12 Square 4 1 4 S 2\n"), "{}", direct.0);
+    assert!(direct.1.0.iter().any(|f| f == "pf"));
+    assert!(direct.1.1.iter().any(|c| c == "Square"));
+    // An alias is listed by its lowercase key, after the classes.
+    assert_eq!(direct.1.1.last().map(String::as_str), Some("box"));
+}

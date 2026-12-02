@@ -448,8 +448,14 @@ fn ini_true(value: &str) -> bool {
 /// `accel_preload()` for this thread: runs the `opcache.preload` script
 /// (when set and opcache is on) as the thread's startup request, on a VM
 /// of its own, and returns the declarations it made, for
-/// [`install_preload`] in every request's VM. Each thread preloads for
-/// itself: the declarations are not shared between threads.
+/// [`install_preload`] in every request's VM. The first thread runs the
+/// script and keeps its declarations in opcache's shared segment (the
+/// preload image); the threads that start after it decode that image
+/// instead of running the script again (`accel_finish_startup`: "Preloading
+/// was done in another process"). The declarations themselves stay per
+/// thread (`Rc`, not `Send`): each thread builds its own classes from the
+/// image, and a thread that finds none (the image did not fit, or was
+/// compiled under other settings) runs the script itself.
 fn run_preload(server: &ServerConfig) -> Result<Preload, String> {
     let ini = |name: &str| {
         server
@@ -475,15 +481,22 @@ fn run_preload(server: &ServerConfig) -> Result<Preload, String> {
     let mut cfg = server.clone();
     cfg.ini.push(("open_basedir".to_string(), String::new()));
     let PreparedVm { mut vm, slot } = new_vm(&cfg);
+    if let Some(declarations) = vm.load_shared_preload() {
+        return Ok(Some(Rc::new(declarations)));
+    }
     // The script's output goes to the log, as a worker script's does.
     *slot.borrow_mut() = Some(log_ctx(&script, &script, &cfg));
     vm.request_startup();
     let result = vm.run_preload(&source, &php_runtime::ZStr::from(script.as_str()));
     // A preload script that fails, or exits, fails the startup
     // (`accel_preload()`).
-    vm.finish_preload(result)
-        .map(|declarations| Some(Rc::new(declarations)))
-        .map_err(|status| format!("opcache.preload {path} failed (status {status})"))
+    let fingerprint = vm.compile_fingerprint();
+    let declarations = vm
+        .finish_preload(result)
+        .map_err(|status| format!("opcache.preload {path} failed (status {status})"))?;
+    // Best effort: the threads that start later decode it instead.
+    php_vm::publish_shared_preload(fingerprint, &declarations);
+    Ok(Some(Rc::new(declarations)))
 }
 
 /// Installs the preloaded declarations in a VM that has none, before its

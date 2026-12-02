@@ -16,6 +16,7 @@ mod graph;
 mod ops;
 
 use crate::compiler::CompiledUnit;
+use crate::persistence::PersistentDeclarations;
 use codec::{DResult, DecodeError, EResult, Reader, Writer};
 
 /// Version of the encoding. Bump it whenever the encoding of any type
@@ -37,29 +38,19 @@ pub fn format_id() -> String {
     )
 }
 
-/// Serializes a compiled unit.
-///
-/// # Errors
-/// When the unit holds a value without a compile-time form (an object,
-/// a resource or a reference); such a unit is not cached.
-pub fn encode(unit: &CompiledUnit) -> EResult<Vec<u8>> {
-    let mut w = Writer::new();
-    graph::encode_unit(unit, &mut w)?;
+/// Frames an encoded graph: the version, the string table, the body.
+fn frame(w: Writer) -> Vec<u8> {
     let (table, body) = w.finish();
     let mut out = Vec::with_capacity(4 + 8 + table.len() + body.len());
     out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     out.extend_from_slice(&(table.len() as u64).to_le_bytes());
     out.extend_from_slice(&table);
     out.extend_from_slice(&body);
-    Ok(out)
+    out
 }
 
-/// Reads a unit written by [`encode`]. The result shares nothing with
-/// any other unit and has empty runtime caches.
-///
-/// # Errors
-/// When the image is from another format version, truncated or malformed.
-pub fn decode(image: &[u8]) -> DResult<CompiledUnit> {
+/// Splits an image made by [`frame`] into its string table and body.
+fn unframe(image: &[u8]) -> DResult<(&[u8], &[u8])> {
     let (version, rest) = image
         .split_first_chunk::<4>()
         .ok_or(DecodeError("truncated header"))?;
@@ -74,11 +65,57 @@ pub fn decode(image: &[u8]) -> DResult<CompiledUnit> {
     if table_len > rest.len() {
         return Err(DecodeError("string table exceeds image"));
     }
-    let (table, body) = rest.split_at(table_len);
+    Ok(rest.split_at(table_len))
+}
+
+/// Serializes a compiled unit.
+///
+/// # Errors
+/// When the unit holds a value without a compile-time form (an object,
+/// a resource or a reference); such a unit is not cached.
+pub fn encode(unit: &CompiledUnit) -> EResult<Vec<u8>> {
+    let mut w = Writer::new();
+    graph::encode_unit(unit, &mut w)?;
+    Ok(frame(w))
+}
+
+/// Reads a unit written by [`encode`]. The result shares nothing with
+/// any other unit and has empty runtime caches.
+///
+/// # Errors
+/// When the image is from another format version, truncated or malformed.
+pub fn decode(image: &[u8]) -> DResult<CompiledUnit> {
+    let (table, body) = unframe(image)?;
     let mut r = Reader::new(table, body)?;
     let unit = graph::decode_unit(&mut r)?;
     r.expect_end()?;
     Ok(unit)
+}
+
+/// Serializes a preload image: the functions and classes an
+/// `opcache.preload` script declared, and the units it compiled
+/// (`zend_persist_script` of the `$PRELOAD$` script).
+///
+/// # Errors
+/// When a declaration holds a value without a compile-time form (an
+/// object, a resource or a reference); such an image is not stored.
+pub fn encode_declarations(declarations: &PersistentDeclarations) -> EResult<Vec<u8>> {
+    let mut w = Writer::new();
+    graph::encode_declarations(declarations, &mut w)?;
+    Ok(frame(w))
+}
+
+/// Reads a preload image written by [`encode_declarations`]. The result
+/// shares nothing with the process that wrote it.
+///
+/// # Errors
+/// When the image is from another format version, truncated or malformed.
+pub fn decode_declarations(image: &[u8]) -> DResult<PersistentDeclarations> {
+    let (table, body) = unframe(image)?;
+    let mut r = Reader::new(table, body)?;
+    let declarations = graph::decode_declarations(&mut r)?;
+    r.expect_end()?;
+    Ok(declarations)
 }
 
 #[cfg(test)]

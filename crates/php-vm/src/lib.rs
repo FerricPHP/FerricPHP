@@ -63,7 +63,9 @@ mod weakref;
 
 pub use auto_globals::{AutoGlobalCallback, AUTO_GLOBAL_NAMES};
 pub use exec::{oom_pending, set_thread_stack_hint, try_reserve_memory};
-pub use persistence::{PersistentDeclarations, PreloadInfo};
+pub use persistence::{
+    publish_shared_preload, set_shared_preload, PersistentDeclarations, PreloadInfo, SharedPreload,
+};
 pub use vm::{ClassLoader, Throw, Vm, VmResult};
 
 use php_runtime::{InternScope, Value, ZArray, ZStr};

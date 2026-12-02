@@ -216,6 +216,10 @@ impl Extension for Opcache {
                 Ok(shm) => {
                     let _ = SHM.set(shm);
                     ACCEL_STARTUP_OK.store(true, Ordering::Release);
+                    php_vm::set_shared_preload(php_vm::SharedPreload {
+                        load: shared_preload_load,
+                        publish: shared_preload_publish,
+                    });
                 }
                 Err(e) => {
                     accel_log(
@@ -1408,21 +1412,28 @@ fn sync_preload_stats() {
     let preloaded_classes: Vec<String> = info.classes.iter().map(name).collect();
     let preloaded_scripts: Vec<String> = info.scripts.iter().map(name).collect();
 
-    let base_preload_mem = 16384;
-    let script_mem: usize = if let Some(shm) = SHM.get() {
-        let root_hash = ZCG.with(|g| g.borrow().root_hash);
-        preloaded_scripts
-            .iter()
-            .filter_map(|s| {
-                shm.find(s.as_bytes(), root_hash)
-                    .map(|e| e.memory_consumption())
-            })
-            .sum()
+    // The bytes the preload image takes in the segment, when there is one
+    // (`ZCSG(preload_script)->dynamic_members.memory_consumption`); else
+    // an estimate from what was preloaded.
+    let memory_consumption = if let Some(image) = SHM.get().and_then(Shm::preload) {
+        image.len()
     } else {
-        0
+        let base_preload_mem = 16384;
+        let script_mem: usize = if let Some(shm) = SHM.get() {
+            let root_hash = ZCG.with(|g| g.borrow().root_hash);
+            preloaded_scripts
+                .iter()
+                .filter_map(|s| {
+                    shm.find(s.as_bytes(), root_hash)
+                        .map(|e| e.memory_consumption())
+                })
+                .sum()
+        } else {
+            0
+        };
+        let func_class_mem = (preloaded_functions.len() + preloaded_classes.len()) * 512;
+        base_preload_mem + script_mem + func_class_mem
     };
-    let func_class_mem = (preloaded_functions.len() + preloaded_classes.len()) * 512;
-    let memory_consumption = base_preload_mem + script_mem + func_class_mem;
 
     let stats = PreloadStats {
         memory_consumption,
@@ -2217,6 +2228,42 @@ fn load_cached_unit(
     }
     let unit = Rc::new(php_vm::bytecode_cache::decode(image).ok()?);
     vm.install_cached_unit(&unit, filename).then_some(unit)
+}
+
+/// `ZCSG(preload_script)`, the load half: the declarations another process
+/// or thread preloaded into the segment, decoded for this VM. `None` when
+/// there is no image, or it was compiled under other settings
+/// ([`Vm::compile_fingerprint`]): the caller then runs the preload script.
+fn shared_preload_load(vm: &mut Vm) -> Option<php_vm::PersistentDeclarations> {
+    let image = SHM.get()?.preload()?;
+    let fingerprint = vm.compile_fingerprint()?;
+    let (stored, image) = image.split_first_chunk::<8>()?;
+    if u64::from_le_bytes(*stored) != fingerprint {
+        return None;
+    }
+    php_vm::bytecode_cache::decode_declarations(image).ok()
+}
+
+/// `ZCSG(preload_script)`, the store half: serializes the preload's
+/// declarations into the segment, for every process and thread that starts
+/// later ([`shared_preload_load`]). Not stored (`false`) when the image
+/// cannot be serialized (a value without a compile-time form), does not fit
+/// the segment's payload region, or the segment already took scripts: each
+/// process or thread then runs the preload script itself.
+fn shared_preload_publish(
+    fingerprint: Option<u64>,
+    declarations: &php_vm::PersistentDeclarations,
+) -> bool {
+    let (Some(shm), Some(fingerprint)) = (SHM.get(), fingerprint) else {
+        return false;
+    };
+    let Ok(image) = php_vm::bytecode_cache::encode_declarations(declarations) else {
+        return false;
+    };
+    let mut payload = Vec::with_capacity(8 + image.len());
+    payload.extend_from_slice(&fingerprint.to_le_bytes());
+    payload.extend_from_slice(&image);
+    shm.set_preload(&payload)
 }
 
 /// Stores `unit`'s bytecode image in the segment with `script`, for the

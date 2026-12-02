@@ -57,6 +57,7 @@ pub(crate) fn startup(cfg: &Config) -> Result<(), i32> {
     }
     // SAFETY: geteuid has no pointer arguments or side effects.
     let uid = unsafe { libc::geteuid() };
+    let mut run_as = None;
     if let Some(user) = cfg.get("opcache.preload_user").filter(|u| !u.is_empty()) {
         if uid != 0 {
             accel_log(
@@ -67,27 +68,142 @@ pub(crate) fn startup(cfg: &Config) -> Result<(), i32> {
             let Ok(name) = CString::new(user) else {
                 return accel_fatal(&format!("Preloading failed to getpwnam(\"{user}\")"));
             };
-            // SAFETY: name is NUL-terminated; copy the numeric uid before
+            // SAFETY: name is NUL-terminated; copy the numeric ids before
             // another libc lookup can overwrite the static passwd entry.
             let target = unsafe {
                 let entry = libc::getpwnam(name.as_ptr());
-                (!entry.is_null()).then(|| (*entry).pw_uid)
+                (!entry.is_null()).then(|| ((*entry).pw_uid, (*entry).pw_gid))
             };
-            let Some(target) = target else {
+            let Some((target, gid)) = target else {
                 return accel_fatal(&format!("Preloading failed to getpwnam(\"{user}\")"));
             };
             if target != uid {
-                // A cross-user preload requires a child-to-parent declaration
-                // transport. Never keep saved root credentials in PHP code.
-                crate::err(
-                    b"Cross-user preloading requires process-shared declaration persistence\n",
-                );
-                return Err(1);
+                run_as = Some(User {
+                    name,
+                    uid: target,
+                    gid,
+                });
             }
         }
     }
-    let source = match std::fs::read(path) {
-        Ok(source) => source,
+    let mut startup_config = cfg.clone();
+    startup_config
+        .entries
+        .push(("open_basedir".to_string(), String::new()));
+    // The declarations, and whether they were stored in the shared segment.
+    let preload = |mut vm: Vm| -> Result<(PersistentDeclarations, bool), i32> {
+        let source = read_source(path, cfg, &reporter)?;
+        crate::request_startup(&mut vm);
+        let path = php_runtime::ZStr::from(crate::real_path(path.as_bytes()));
+        let result = vm.run_preload(&source, &path);
+        // A preload script that fails, or exits, fails the module startup,
+        // whatever its own status (`exit_status = 1`, sapi/cli/php_cli.c).
+        let fingerprint = vm.compile_fingerprint();
+        let persistent = vm.finish_preload(result).map_err(|_| 1)?;
+        let stored = php_vm::publish_shared_preload(fingerprint, &persistent);
+        Ok((persistent, stored))
+    };
+    let persistent = if let Some(user) = run_as {
+        // `accel_finish_startup_preload_subprocess()`: the preload runs in a
+        // child that dropped root, and stores what it preloaded in the
+        // shared segment, which the parent then loads from.
+        // SAFETY: the CLI is single-threaded at module startup, so the child
+        // may keep running Rust code after fork; the buffered output is
+        // flushed first so that it is not written twice.
+        let pid = unsafe {
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let _ = std::io::Write::flush(&mut std::io::stderr());
+            libc::fork()
+        };
+        if pid < 0 {
+            return accel_fatal("Preloading failed to fork()");
+        }
+        if pid == 0 {
+            let status = preload_in_child(&user, &accel_log, &startup_config, &preload);
+            // Skips the parent's atexit work, as C's `exit()` of the child
+            // does for its copy of the process.
+            std::process::exit(status);
+        }
+        let mut status = 0;
+        // SAFETY: pid is our child; status is a valid out pointer.
+        if unsafe { libc::waitpid(pid, &mut status, 0) } < 0 {
+            return accel_fatal("Preloading failed to waitpid(pid)");
+        }
+        if !libc::WIFEXITED(status) || libc::WEXITSTATUS(status) != 0 {
+            return Err(1);
+        }
+        let mut vm = crate::new_vm(&startup_config);
+        vm.load_shared_preload().ok_or(1)?
+    } else {
+        // Also stored for the processes forked later that look in the
+        // segment (best effort: this process has the declarations either way).
+        preload(crate::new_vm(&startup_config))?.0
+    };
+    DECLARATIONS.with(|d| *d.borrow_mut() = Some(Rc::new(persistent)));
+    Ok(())
+}
+
+/// The account `opcache.preload_user` names.
+struct User {
+    name: CString,
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+}
+
+/// The forked child: drops root (`setgid`, `initgroups`, `setuid`), runs the
+/// preload and keeps its declarations in the shared segment. Its exit status.
+fn preload_in_child(
+    user: &User,
+    accel_log: &dyn Fn(AccelLog, &str),
+    startup_config: &Config,
+    preload: &dyn Fn(Vm) -> Result<(PersistentDeclarations, bool), i32>,
+) -> i32 {
+    // SAFETY: plain libc credential calls; the name is NUL-terminated.
+    unsafe {
+        if libc::setgid(user.gid) < 0 {
+            accel_log(
+                AccelLog::Warning,
+                &format!("Preloading failed to setgid({})", user.gid),
+            );
+            return 1;
+        }
+        if libc::initgroups(user.name.as_ptr(), user.gid) < 0 {
+            accel_log(
+                AccelLog::Warning,
+                &format!(
+                    "Preloading failed to initgroups(\"{}\", {})",
+                    user.name.to_string_lossy(),
+                    user.gid
+                ),
+            );
+            return 1;
+        }
+        if libc::setuid(user.uid) < 0 {
+            accel_log(
+                AccelLog::Warning,
+                &format!("Preloading failed to setuid({})", user.uid),
+            );
+            return 1;
+        }
+    }
+    let stored = match preload(crate::new_vm(startup_config)) {
+        Ok((_, stored)) => stored,
+        Err(status) => return status,
+    };
+    if !stored {
+        accel_log(
+            AccelLog::Fatal,
+            "Preloading failed to store the preloaded code in shared memory",
+        );
+        return 254;
+    }
+    0
+}
+
+/// The preload script's source, or the failure startup reports for it.
+fn read_source(path: &str, cfg: &Config, reporter: &Reporter) -> Result<Vec<u8>, i32> {
+    match std::fs::read(path) {
+        Ok(source) => Ok(source),
         Err(error) => {
             let reason = match error.kind() {
                 std::io::ErrorKind::NotFound => "No such file or directory".to_string(),
@@ -102,22 +218,9 @@ pub(crate) fn startup(cfg: &Config) -> Result<(), i32> {
                     cfg.get("include_path").unwrap_or(".:/usr/share/php")
                 ),
             );
-            return Err(1);
+            Err(1)
         }
-    };
-    let mut startup_config = cfg.clone();
-    startup_config
-        .entries
-        .push(("open_basedir".to_string(), String::new()));
-    let mut vm = crate::new_vm(&startup_config);
-    crate::request_startup(&mut vm);
-    let path = php_runtime::ZStr::from(crate::real_path(path.as_bytes()));
-    let result = vm.run_preload(&source, &path);
-    // A preload script that fails, or exits, fails the module startup,
-    // whatever its own status (`exit_status = 1`, sapi/cli/php_cli.c).
-    let persistent = vm.finish_preload(result).map_err(|_| 1)?;
-    DECLARATIONS.with(|d| *d.borrow_mut() = Some(Rc::new(persistent)));
-    Ok(())
+    }
 }
 
 /// Install a fresh declaration graph in the request's otherwise fresh VM.

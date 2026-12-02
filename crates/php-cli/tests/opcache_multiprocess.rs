@@ -396,3 +396,61 @@ echo "scripts={$st['num_cached_scripts']} hits={$st['hits']} misses={$st['misses
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// `opcache.preload`: the script runs once at startup; its functions and
+/// classes are there in the request and in a `pcntl_fork()` child without
+/// including the file, and `preload_statistics` lists them (aliases by
+/// their lowercase key, after the classes). Expected output from
+/// `/usr/bin/php8.5 -d opcache.enable_cli=1 -d opcache.preload=...`.
+#[test]
+fn preloaded_declarations_are_visible_to_requests_and_forked_children() {
+    let d = temp_dir("preload");
+    let pre = d.join("pre.php");
+    std::fs::write(
+        &pre,
+        r"<?php
+function preloaded_add(int $a, int $b = 2): int { return $a + $b; }
+interface PreShape { const SIDES = 4; public function area(): float; }
+class PreSquare implements PreShape { public function area(): float { return 4.0; } }
+class_alias('PreSquare', 'PreBox');
+",
+    )
+    .unwrap();
+    let main = d.join("main.php");
+    std::fs::write(
+        &main,
+        r#"<?php
+$p = opcache_get_status(false)['preload_statistics'];
+echo implode(',', array_keys($p)), "\n";
+echo is_int($p['memory_consumption']) && $p['memory_consumption'] > 0 ? "mem ok\n" : "mem bad\n";
+echo implode(',', $p['functions']), '|', implode(',', $p['classes']), '|', count($p['scripts']), "\n";
+echo preloaded_add(1), ' ', (new PreBox)->area(), ' ', PreShape::SIDES, "\n";
+$pid = pcntl_fork();
+if ($pid === 0) {
+    echo 'child ', preloaded_add(5, 5), ' ', (new PreSquare) instanceof PreShape ? 'y' : 'n', "\n";
+    exit(0);
+}
+pcntl_waitpid($pid, $s);
+echo 'parent ', function_exists('preloaded_add') ? 'y' : 'n', "\n";
+"#,
+    )
+    .unwrap();
+    let out = php_in(
+        &d,
+        &[
+            "-d",
+            "opcache.enable_cli=1",
+            "-d",
+            &format!("opcache.preload={}", pre.display()),
+            main.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "memory_consumption,functions,classes,scripts\nmem ok\n\
+         preloaded_add|PreShape,PreSquare,prebox|1\n3 4 4\nchild 10 y\nparent y\n",
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}

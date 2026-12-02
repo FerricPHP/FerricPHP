@@ -29,6 +29,7 @@ use crate::class::{
 use crate::compiler::CompiledUnit;
 use crate::func::{ClosureUse, UserFunction};
 use crate::opcode::{DeclTable, OpArray, ParamInfo};
+use crate::persistence::{PersistentDeclarations, PreloadInfo};
 use crate::types::{TypeDecl, TypeMember};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -69,7 +70,52 @@ struct Encoder<'w> {
     pending: Vec<(u32, Rc<DeclTable>)>,
 }
 
-impl Encoder<'_> {
+impl<'w> Encoder<'w> {
+    fn new(w: &'w mut Writer) -> Self {
+        Encoder {
+            w,
+            functions: Ids::default(),
+            code: Ids::default(),
+            classes: Ids::default(),
+            hooks: Ids::default(),
+            attr_lists: Ids::default(),
+            tables: Ids::default(),
+            pending: Vec::new(),
+        }
+    }
+
+    /// A preload image: the declarations a preload script made and the
+    /// units it compiled, sharing one set of ids so that the identity of
+    /// a function or class listed in a table and in the image survives.
+    fn declarations(&mut self, d: &PersistentDeclarations) -> EResult {
+        self.w.count(d.functions.len());
+        for (name, f) in &d.functions {
+            self.w.zstr(name);
+            self.function(f)?;
+        }
+        self.w.count(d.classes.len());
+        for c in &d.classes {
+            self.class(c)?;
+        }
+        d.install_order.encode(self.w)?;
+        d.aliases.encode(self.w)?;
+        self.w.count(d.units.len());
+        for unit in &d.units {
+            self.unit(unit)?;
+        }
+        let mut halts: Vec<_> = d.halt_offsets.iter().collect();
+        halts.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        self.w.count(halts.len());
+        for (file, offset) in halts {
+            self.w.zstr(file);
+            self.w.i64(*offset);
+        }
+        d.info.functions.encode(self.w)?;
+        d.info.classes.encode(self.w)?;
+        d.info.scripts.encode(self.w)?;
+        self.tables()
+    }
+
     fn table(&mut self, table: &Rc<DeclTable>) {
         let (id, new) = self.tables.get(Rc::as_ptr(table));
         self.w.u32(id);
@@ -361,17 +407,15 @@ impl Encoder<'_> {
 /// When the unit holds a value without a compile-time form; such a unit
 /// is not cached.
 pub fn encode_unit(unit: &CompiledUnit, w: &mut Writer) -> EResult {
-    Encoder {
-        w,
-        functions: Ids::default(),
-        code: Ids::default(),
-        classes: Ids::default(),
-        hooks: Ids::default(),
-        attr_lists: Ids::default(),
-        tables: Ids::default(),
-        pending: Vec::new(),
-    }
-    .unit(unit)
+    Encoder::new(w).unit(unit)
+}
+
+/// Appends a preload image to `w`.
+///
+/// # Errors
+/// When a declaration holds a value without a compile-time form.
+pub(crate) fn encode_declarations(d: &PersistentDeclarations, w: &mut Writer) -> EResult {
+    Encoder::new(w).declarations(d)
 }
 
 /// Objects decoded so far, by id; `None` while an object's body is
@@ -421,7 +465,66 @@ struct Decoder<'r, 'a> {
     filled: Vec<bool>,
 }
 
-impl Decoder<'_, '_> {
+impl<'r, 'a> Decoder<'r, 'a> {
+    fn new(r: &'r mut Reader<'a>) -> Self {
+        Decoder {
+            r,
+            functions: Slots::default(),
+            code: Slots::default(),
+            classes: Slots::default(),
+            hooks: Slots::default(),
+            attr_lists: Slots::default(),
+            tables: Vec::new(),
+            filled: Vec::new(),
+        }
+    }
+
+    /// Reads what [`Encoder::declarations`] wrote. The sources the
+    /// preload parsed are not part of the image (reflection parses a
+    /// file again when it needs one).
+    fn declarations(&mut self) -> DResult<PersistentDeclarations> {
+        let n = self.r.count()?;
+        let mut functions = prealloc(n);
+        for _ in 0..n {
+            let name = self.r.zstr()?;
+            functions.push((name, self.function()?));
+        }
+        let n = self.r.count()?;
+        let mut classes = prealloc(n);
+        for _ in 0..n {
+            classes.push(self.class()?);
+        }
+        let install_order = Vec::decode(self.r)?;
+        let aliases = Vec::decode(self.r)?;
+        let n = self.r.count()?;
+        let mut units = prealloc(n);
+        for _ in 0..n {
+            units.push(Rc::new(self.unit()?));
+        }
+        let n = self.r.count()?;
+        let mut halt_offsets = HashMap::new();
+        for _ in 0..n {
+            let file = self.r.zstr()?;
+            halt_offsets.insert(file, self.r.i64()?);
+        }
+        let info = PreloadInfo {
+            functions: Vec::decode(self.r)?,
+            classes: Vec::decode(self.r)?,
+            scripts: Vec::decode(self.r)?,
+        };
+        self.tables()?;
+        Ok(PersistentDeclarations {
+            functions,
+            classes,
+            install_order,
+            aliases,
+            units,
+            halt_offsets,
+            parsed_sources: HashMap::new(),
+            info: Rc::new(info),
+        })
+    }
+
     fn table(&mut self) -> DResult<Rc<DeclTable>> {
         let idx = self.r.u32()? as usize;
         match idx.cmp(&self.tables.len()) {
@@ -745,17 +848,15 @@ impl Decoder<'_, '_> {
 /// # Errors
 /// When the input is truncated or malformed.
 pub fn decode_unit(r: &mut Reader<'_>) -> DResult<CompiledUnit> {
-    Decoder {
-        r,
-        functions: Slots::default(),
-        code: Slots::default(),
-        classes: Slots::default(),
-        hooks: Slots::default(),
-        attr_lists: Slots::default(),
-        tables: Vec::new(),
-        filled: Vec::new(),
-    }
-    .unit()
+    Decoder::new(r).unit()
+}
+
+/// Reads a preload image written by [`encode_declarations`].
+///
+/// # Errors
+/// When the input is truncated or malformed.
+pub(crate) fn decode_declarations(r: &mut Reader<'_>) -> DResult<PersistentDeclarations> {
+    Decoder::new(r).declarations()
 }
 
 impl Codec for ClassKind {

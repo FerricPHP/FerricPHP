@@ -100,8 +100,12 @@ output buffer is the second, as every row above that echoes is slow.
     with `Retry-After`;
   - the first thread starts alone, so its module startup creates the shared
     opcache segment before the others start;
-  - `opcache.preload` runs on every thread's own VM (its declarations are
-    `Rc`, not `Send`) and is reinstalled after every `request_reset`;
+  - `opcache.preload` runs once, on the first thread: its declarations go
+    into opcache's shared segment as a serialized image, and each later
+    thread decodes that image into its own VM (the declarations are `Rc`,
+    not `Send`, so each thread keeps its own copy) and reinstalls it after
+    every `request_reset`; a thread that finds no image (too big, other
+    compile settings) runs the script itself;
   - worker mode runs per thread;
   - a panic in a PHP thread answers its request 500 (when no output had
     begun) and replaces the thread after 250 ms; five panics in a row
@@ -109,11 +113,11 @@ output buffer is the second, as every row above that echoes is slow.
   Not verified: nothing here was built or run when it was written. Still to
   do: a stress harness for the server (many scripts, many threads, outputs
   equal to a single-threaded run, `memory_limit` holding per thread);
-  concurrent per-thread preload; module startup per VM and libmagic's
-  stderr capture; worker mode with N threads; zero-copy shared compiled
-  code (O6 shares serialized bytecode in the segment, so a thread decodes
-  a script once instead of compiling it, but keeps its own decoded copy;
-  see the opcache plan under `perf/`); the default timezone and `intl.default_locale` per
+  module startup per VM and libmagic's stderr capture; worker mode with N
+  threads; zero-copy shared compiled code (O6 shares serialized bytecode in
+  the segment, so a thread decodes a script once instead of compiling it, but
+  keeps its own decoded copy; see the opcache plan under `perf/`); the default
+  timezone and `intl.default_locale` per
   thread.
 - **opcache tuned for the server:** `validate_timestamps=0` with the file
   watcher invalidating changed scripts, so no `stat` per included file;
