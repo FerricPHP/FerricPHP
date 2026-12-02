@@ -436,9 +436,9 @@ mod fl {
     /// haystack without objects or resources (whose comparisons can warn
     /// or call `__toString()`).
     pub(super) const IN_ARRAY: u32 = 14;
-    /// `str_replace(string, string, string)` with a replacement no longer
-    /// than the search string (a growing result first reserves its memory,
-    /// which can fail with the memory-limit fatal), and
+    /// `str_replace(string, string, string)` (its direct leaf declines a
+    /// growing result that would not fit the memory limit, which the handler
+    /// reports as a fatal), and
     /// `str_replace(array, string, string)` of search strings none shorter
     /// than the replacement (another element is converted, which can warn).
     pub(super) const STR_REPLACE: u32 = 15;
@@ -896,7 +896,7 @@ fn frameless_refs(class: u32, args: &[Option<&Value>]) -> bool {
             fl::SUBSTR,
             [Some(Str(_)), Some(Int(_))] | [Some(Str(_)), Some(Int(_)), Some(Int(_) | Null)],
         )
-        | (fl::STRTR, [Some(Str(_)), Some(Str(_)), Some(Str(_))])
+        | (fl::STRTR | fl::STR_REPLACE, [Some(Str(_)), Some(Str(_)), Some(Str(_))])
         | (fl::TYPE_TEST, [Some(_)])
         | (fl::OBJECT_ARG, [Some(Value::Object(_))])
         | (fl::COUNT, [Some(Array(_))])
@@ -915,9 +915,6 @@ fn frameless_refs(class: u32, args: &[Option<&Value>]) -> bool {
         }
         (fl::IN_ARRAY, [Some(needle), Some(Array(haystack)), Some(Bool(strict))]) => {
             is_scalar(needle) && (*strict || loose_comparisons_silent(haystack))
-        }
-        (fl::STR_REPLACE, [Some(Str(search)), Some(Str(replace)), Some(Str(_))]) => {
-            replace.len() <= search.len()
         }
         (fl::INTDIV, [Some(Int(dividend)), Some(Int(divisor))]) => {
             *divisor != 0 && !(*dividend == i64::MIN && *divisor == -1)
@@ -965,7 +962,7 @@ fn frameless_args_ref(class: u32, args: &[&Value]) -> bool {
         | (fl::STRPOS | fl::STR_TEST | fl::STRSTR, [Str(_), Str(_)])
         | (fl::STRSTR, [Str(_), Str(_), Bool(_)])
         | (fl::SUBSTR, [Str(_), Int(_)] | [Str(_), Int(_), Int(_) | Null])
-        | (fl::STRTR, [Str(_), Str(_), Str(_)])
+        | (fl::STRTR | fl::STR_REPLACE, [Str(_), Str(_), Str(_)])
         | (fl::KEY_EXISTS, [Str(_) | Int(_), Array(_)]) => true,
         (fl::STRTR, [Str(_), Array(pairs)]) => scalar_replacements(pairs),
         (fl::STR_REPLACE, [Array(search), Str(replace), Str(_)]) => {
@@ -983,7 +980,6 @@ fn frameless_args_ref(class: u32, args: &[&Value]) -> bool {
         (fl::IN_ARRAY, [needle, Array(haystack), Bool(strict)]) => {
             is_scalar(needle) && (*strict || loose_comparisons_silent(haystack))
         }
-        (fl::STR_REPLACE, [Str(search), Str(replace), Str(_)]) => replace.len() <= search.len(),
         (fl::INTDIV, [Int(dividend), Int(divisor)]) => {
             *divisor != 0 && !(*dividend == i64::MIN && *divisor == -1)
         }
@@ -3373,10 +3369,10 @@ mod tests {
         assert!(ok(fl::IN_ARRAY, &[i(2), long, Some(Value::Bool(true))]));
         assert!(!ok(fl::IN_ARRAY, &[arr(vec![]), arr(vec![])]));
         assert!(!ok(fl::IN_ARRAY, &[i(2), arr(vec![]), i(1)]));
-        // str_replace(): a growing result reserves memory first.
+        // str_replace(): the direct leaf declines a growing result over the limit.
         assert!(ok(fl::STR_REPLACE, &[s("ab"), s("c"), s("xabx")]));
         assert!(ok(fl::STR_REPLACE, &[s("ab"), s("cd"), s("xabx")]));
-        assert!(!ok(fl::STR_REPLACE, &[s("a"), s("cd"), s("xax")]));
+        assert!(ok(fl::STR_REPLACE, &[s("a"), s("cd"), s("xax")]));
         assert!(!ok(fl::STR_REPLACE, &[s("a"), s("b"), arr(vec![])]));
         let strs = |v: &[&str]| arr(v.iter().map(|x| Value::Str(ZStr::from(*x))).collect());
         assert!(ok(fl::STR_REPLACE, &[strs(&["`", "\""]), s(""), s("a`b")]));

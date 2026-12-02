@@ -3318,6 +3318,16 @@ fn run_vm_op(vm: &mut Vm, ops: &[Op], at: usize) -> usize {
             }
             None => DECLINED,
         },
+        Some(&Op::Clone {
+            a: Operand::Cv(a),
+            dst,
+        }) => match vm.clone_cv_plain(a) {
+            Some(v) => {
+                vm.set_tmp(dst, v);
+                at + 1
+            }
+            None => DECLINED,
+        },
         Some(Op::FetchClassName { class, dst, .. }) => match vm.class_name_fast(class) {
             Some(v) => {
                 vm.set_tmp(*dst, v);

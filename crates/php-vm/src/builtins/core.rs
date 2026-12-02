@@ -424,6 +424,9 @@ fn get_mangled_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Value::Object(o) = a.at(0) else {
         return Ok(Value::Array(ZArray::new()));
     };
+    if let Some(arr) = vm.mangled_vars_dynamic_only(&o) {
+        return Ok(Value::Array(arr));
+    }
     let props = vm.object_prop_table(&o, false);
     let mut t = HashTable::with_capacity(props.len());
     for (k, v, _) in props {

@@ -2617,6 +2617,34 @@ impl Vm {
         out
     }
 
+    /// `get_mangled_object_vars()` of an object whose class declares no
+    /// property and whose dynamic properties are plain (no reference, no
+    /// numeric-string name): the dynamic table itself, copied by
+    /// reference count. `None` (nothing changed) for any other object.
+    pub(crate) fn mangled_vars_dynamic_only(&mut self, o: &Obj) -> Option<ZArray> {
+        let d = object::data(o);
+        if !d.class.props.is_empty()
+            || d.flags.get() & (oflags::PROP_ORDER | oflags::STALE_PROPS) != 0
+            || d.lazy.borrow().is_some()
+        {
+            return None;
+        }
+        let arr = match d.dynamic.borrow().as_ref() {
+            None => ZArray::new(),
+            Some(t)
+                if t.iter().all(|(k, v)| {
+                    !matches!(v, Value::Reference(_))
+                        && !matches!(k, ArrayKey::Str(s)
+                            if php_runtime::numeric::handle_numeric_str(s.as_bytes()).is_some())
+                }) =>
+            {
+                ZArray::from_table((**t).clone())
+            }
+            Some(_) => return None,
+        };
+        Some(arr)
+    }
+
     /// `(array) $obj`.
     pub(crate) fn object_to_array(&mut self, o: &Obj) -> VmResult<ZArray> {
         if let Some(instance) = crate::reflection::lazy::proxy_instance(o) {
@@ -2782,6 +2810,16 @@ impl Vm {
             self.with_reinitable_props(&n, |vm| vm.call_method(&n, &m, Vec::new()))?;
         }
         Ok(Value::Object(n))
+    }
+
+    /// `clone $cv` of a variable holding an object [`Vm::clone_plain`]
+    /// handles; `None` (nothing changed) otherwise.
+    pub(crate) fn clone_cv_plain(&mut self, cv: u32) -> Option<Value> {
+        let o = self.frame().peek_cv(cv, |s| match s {
+            Some(Value::Object(o)) => Some(o.clone()),
+            _ => None,
+        })?;
+        self.clone_plain(&o).map(Value::Object)
     }
 
     /// `clone` of an object that needs none of [`Vm::clone_value`]'s

@@ -181,6 +181,11 @@ pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
             class: ClassSpec::Dyn(Operand::Cv(_)),
             ..
         } => Some(plain(TOp::VmOp)),
+        // `clone $o` of a variable holding a plain object
+        // (`Vm::clone_cv_plain`).
+        Op::Clone {
+            a: Operand::Cv(_), ..
+        } => Some(plain(TOp::VmOp)),
         // `self::class`, `static::class`, `parent::class`
         // (`Vm::class_name_fast`).
         Op::FetchClassName {
