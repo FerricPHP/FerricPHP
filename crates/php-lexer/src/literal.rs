@@ -48,11 +48,25 @@ pub const fn is_label_char(c: u8) -> bool {
 /// that is not followed by `\n` (looking past the end of `range` into `src`).
 pub fn count_newlines(src: &[u8], start: usize, end: usize) -> u32 {
     let s = &src[start..end];
-    // Counting `\n` bytes is a branch-free (vectorisable) pass; only a
-    // run with a `\r` needs the per-byte rule for a lone `\r`.
-    let lf = s.iter().filter(|&&c| c == b'\n').count();
+    // One vectorised search for both line-break bytes (doc comments are
+    // most of the bytes counted: a byte-wise count and a separate `\r`
+    // test cost some 3 instructions a byte); only a run with a `\r` needs
+    // the per-byte rule for a lone `\r`.
+    let mut lf = 0usize;
+    let mut cr = false;
+    for at in memchr::memchr2_iter(b'\n', b'\r', s) {
+        if s[at] == b'\r' {
+            cr = true;
+            break;
+        }
+        lf += 1;
+    }
+    if !cr {
+        return u32::try_from(lf).unwrap_or(u32::MAX);
+    }
+    let lf = memchr::memchr_iter(b'\n', s).count();
     let mut n = u32::try_from(lf).unwrap_or(u32::MAX);
-    if s.contains(&b'\r') {
+    {
         for (k, &c) in s.iter().enumerate() {
             // A `\r` not followed by `\n` (looking past `end`, into the
             // rest of `src`) is a line break of its own.
@@ -627,5 +641,43 @@ mod scan_helper_tests {
         assert_eq!(count_newlines(b"a\r\n", 0, 2), 0);
         assert_eq!(count_newlines(b"a\r", 0, 2), 1);
         assert_eq!(count_newlines(b"\n\n", 1, 2), 1);
+    }
+}
+
+#[cfg(test)]
+mod count_newlines_tests {
+    use super::count_newlines;
+
+    /// Every mix of `\n`, `\r`, `\r\n` and other bytes, against the rule
+    /// byte by byte (a lone `\r` is a break, looking past the end).
+    #[test]
+    fn counts_as_the_bytewise_rule() {
+        let naive = |src: &[u8], a: usize, b: usize| {
+            (a..b)
+                .filter(|&i| src[i] == b'\n' || (src[i] == b'\r' && src.get(i + 1) != Some(&b'\n')))
+                .count()
+        };
+        let alphabet = b"\n\rx";
+        for len in 0..7u32 {
+            let len_us = len as usize;
+            for code in 0..3usize.pow(len) {
+                let mut c = code;
+                let src: Vec<u8> = (0..len_us)
+                    .map(|_| {
+                        let b = alphabet[c % 3];
+                        c /= 3;
+                        b
+                    })
+                    .collect();
+                for a in 0..=len_us {
+                    for b in a..=len_us {
+                        let n = usize::try_from(count_newlines(&src, a, b)).unwrap_or(0);
+                        assert_eq!(n, naive(&src, a, b), "{src:?} {a}..{b}");
+                    }
+                }
+            }
+        }
+        let long: Vec<u8> = b"/**\n * doc\n */".repeat(100);
+        assert_eq!(count_newlines(&long, 0, long.len()), 200);
     }
 }
