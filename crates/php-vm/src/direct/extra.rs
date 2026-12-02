@@ -93,6 +93,85 @@ fn htmlspecialchars_decode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     ))
 }
 
+/// `implode()` / `join()` of a list of scalars and nulls (ref:
+/// `ext/standard/string.c` `php_implode()`); a reference, array or object
+/// piece, a NaN, a glue that is not a string and a result the memory limit
+/// may not allow are left to the handler.
+fn implode(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let (glue, pieces) = match args {
+        [Value::Str(g), Value::Array(p)] => (g.as_bytes(), p),
+        [Value::Array(p)] => (&[][..], p),
+        _ => return None,
+    };
+    let glue_valid = args.len() == 1 || matches!(args[0], Value::Str(g) if g.is_valid_utf8());
+    let count = pieces.len();
+    if count == 0 {
+        return Some(Value::Str(ZStr::empty()));
+    }
+    let mut known = 0usize;
+    let mut valid = count == 1 || glue_valid;
+    let mut all_str = true;
+    for v in pieces.values() {
+        match v {
+            Value::Str(s) => {
+                known = known.saturating_add(s.len());
+                valid &= s.is_valid_utf8();
+            }
+            Value::Int(n) => {
+                known = known.saturating_add(php_runtime::string::long_str_len(*n));
+                all_str = false;
+            }
+            Value::Float(f) if !f.is_nan() => {
+                known = known.saturating_add(24);
+                all_str = false;
+            }
+            Value::Null | Value::Bool(_) => {
+                known = known.saturating_add(1);
+                all_str = false;
+            }
+            _ => return None,
+        }
+    }
+    if count == 1 {
+        if let Some(Value::Str(s)) = pieces.values().next() {
+            return Some(Value::Str(s.clone()));
+        }
+    }
+    let total = known.saturating_add(glue.len().saturating_mul(count - 1));
+    if !fits(zstr_size(total)) {
+        return None;
+    }
+    if all_str {
+        let strs = pieces.values().map(|v| match v {
+            Value::Str(s) => s.as_bytes(),
+            _ => &[],
+        });
+        return Some(Value::Str(ZStr::join_exact(glue, total, valid, strs)));
+    }
+    let mut out = ZStrBuilder::with_capacity(total);
+    for (i, v) in pieces.values().enumerate() {
+        if i > 0 {
+            out.push_bytes(glue);
+        }
+        match v {
+            Value::Str(s) => out.push_bytes(s.as_bytes()),
+            Value::Int(n) => out.push_long(*n),
+            Value::Float(f) => {
+                out.push_bytes(
+                    php_runtime::float::format_double_zstr(*f, vm.precision, false).as_bytes(),
+                );
+            }
+            Value::Bool(true) => out.push_bytes(b"1"),
+            _ => {}
+        }
+    }
+    let out = out.finish();
+    if valid && !out.is_valid_utf8() {
+        out.mark_valid_utf8();
+    }
+    Some(Value::Str(out))
+}
+
 /// `ucfirst()`, `lcfirst()` (ref: `ext/standard/string.c`).
 fn first_byte_mapped(args: &[&Value], map: fn(&u8) -> u8) -> Option<Value> {
     let [Value::Str(s)] = args else {
@@ -310,4 +389,6 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"similar_text", similar_text),
     (b"version_compare", version_compare),
     (b"str_replace", str_replace),
+    (b"implode", implode),
+    (b"join", implode),
 ];

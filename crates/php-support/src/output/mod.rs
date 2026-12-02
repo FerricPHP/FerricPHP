@@ -904,11 +904,42 @@ fn sapi_out<H: OutputHost + ?Sized>(host: &mut H, out: &[u8]) {
     }
 }
 
+/// The common `echo` into a buffer: the top handler is enabled, nothing is
+/// running and the data stays below its chunk size, so `php_output_op()` ends
+/// in `php_output_handler_append()` with nothing to hand on. Appends in place
+/// (no per-write context, copy or handler lookup); `false` leaves the write to
+/// the general path.
+#[inline]
+fn append_to_top<C>(o: &mut OutputStack<C>, data: &[u8]) -> bool {
+    if data.is_empty() || o.active.is_none() || o.running.is_some() {
+        return false;
+    }
+    let Some(h) = o.handlers.last_mut() else {
+        return false;
+    };
+    if h.flags & flags::DISABLED != 0 || (h.size != 0 && h.buffer.len() + data.len() >= h.size) {
+        return false;
+    }
+    let free = h.buffer_size.saturating_sub(h.buffer.len());
+    if free <= data.len() {
+        let grow_int = initbuf_size(h.size);
+        let grow_buf = initbuf_size(data.len() - free);
+        h.buffer_size += grow_int.max(grow_buf);
+    }
+    h.buffer.extend_from_slice(data);
+    o.flags |= status::WRITTEN;
+    true
+}
+
 /// `php_output_write()` — `echo`, `print` and every other output.
 /// Returns the number of bytes accepted.
 pub fn write<H: OutputHost + ?Sized>(host: &mut H, data: &[u8]) -> usize {
-    let flags = host.output().flags;
+    let o = host.output();
+    let flags = o.flags;
     if flags & status::ACTIVATED != 0 {
+        if append_to_top(o, data) {
+            return data.len();
+        }
         output_op(host, flags::WRITE, data);
         return data.len();
     }
