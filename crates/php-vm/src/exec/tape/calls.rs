@@ -4121,7 +4121,10 @@ pub(super) fn by_ref0_plain(
     if (multisort || natural) && a1.is_some() {
         return None;
     }
+    // A by-key sort compares keys only, whatever the values are.
+    let by_key = matches!(sort, Some((true, _, _)));
     let scalar = |v: &Value| match v {
+        Value::Array(_) if by_key => true,
         Value::Array(a) if multisort && !a.is_packed() => false,
         Value::Array(a) => a.values().all(|x| {
             matches!(
@@ -4225,7 +4228,7 @@ fn arr_apply(op: u8, v: &mut Value, extra: Option<Value>) -> Option<Value> {
         }
         _ => {
             let t = a.make_mut();
-            t.unshift(vec![extra?]);
+            t.unshift_iter(std::iter::once(extra?));
             t.reset();
             len(a)
         }

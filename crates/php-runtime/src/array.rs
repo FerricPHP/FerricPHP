@@ -1438,6 +1438,22 @@ impl HashTable {
     /// Removes and returns the last element (`array_pop`), the next free
     /// index stepping back when it was the element's.
     pub fn pop(&mut self) -> Option<(ArrayKey, Value)> {
+        // A list without holes or iterators: the last slot is read out and
+        // the table shrinks by one; no hole can lead the table, so the
+        // pointer reset lands on 0.
+        if self.is_packed() && self.used == self.count && self.count > 0 && !self.has_iterators() {
+            let k = i64::from(self.used) - 1;
+            // SAFETY: slot `used - 1` is below `used` and holds a value
+            // (no holes); it is taken out and `used` steps back over it.
+            let v = unsafe { (*self.slots().add(k as usize)).take() }?;
+            self.used -= 1;
+            self.count -= 1;
+            if k == self.next_free.wrapping_sub(1) {
+                self.next_free -= 1;
+            }
+            self.pos = 0;
+            return Some((ArrayKey::Int(k), v));
+        }
         let k = if self.is_packed() && self.count > 0 {
             ArrayKey::Int(i64::from(self.used) - 1)
         } else {
@@ -2631,6 +2647,29 @@ impl HashTable {
         // A list without holes or iterators stays a list: its values move
         // over without keys to look at.
         if self.is_packed() && self.used == self.count && !self.has_iterators() {
+            let used = self.used as usize;
+            // Room in the block: the values slide up and the new ones are
+            // written in front, nothing is allocated.
+            if used > 0 && used + argc <= self.cap as usize {
+                let mut values = values;
+                // SAFETY: every slot below `used` holds a value and the
+                // block has room for `argc` more; the tail is moved up
+                // bitwise, then the vacated front slots are overwritten
+                // without dropping (they hold stale copies).
+                unsafe {
+                    let base = self.slots();
+                    ptr::copy(base, base.add(argc), used);
+                    for i in 0..argc {
+                        base.add(i)
+                            .write(Some(values.next().unwrap_or(Value::Null)));
+                    }
+                }
+                self.used += argc as u32;
+                self.count += argc as u32;
+                self.next_free = i64::from(self.used);
+                self.reset();
+                return;
+            }
             let mut old = self.take_contents();
             let mut t = HashTable::with_capacity_packed(old.len() + argc);
             for v in values {
