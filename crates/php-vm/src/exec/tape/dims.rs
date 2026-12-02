@@ -767,7 +767,8 @@ pub(super) unsafe fn fetch_dim_key(frame: *mut Frame, inst: &Inst) -> Br {
 }
 
 /// The commonest `$cv[$key]` read with a string key, without a call until
-/// the key is released: the key in a consumed temporary or a variable,
+/// the key is released: the key in a consumed temporary, a variable or a
+/// literal (`$a['x']`, whose hash the literal keeps),
 /// the int key when it is an integer in digits (`ArrayKey::small_int`),
 /// else hashed here when it was just built, the array held directly, its
 /// table has the key, the element a plain value (a scalar or a string) copied
@@ -777,6 +778,7 @@ pub(super) unsafe fn fetch_dim_key(frame: *mut Frame, inst: &Inst) -> Br {
 #[inline(always)]
 #[allow(clippy::inline_always)] // the head of `fetch_dim_key`
 fn fetch_str_lean(f: &mut Frame, inst: &Inst) -> bool {
+    let literals = &f.code.literals;
     let (cvs, tmps) = f.slots.split_mut();
     if inst.d != NO_TO
         || !matches!(
@@ -790,6 +792,7 @@ fn fetch_str_lean(f: &mut Frame, inst: &Inst) -> bool {
     let key = match kind {
         KIND_TMP => tmps.get(inst.b as usize),
         KIND_CV => cvs.get(inst.b as usize).and_then(CvSlot::get),
+        KIND_LIT => literals.get(inst.b as usize),
         _ => return false,
     };
     let Some(Value::Str(key)) = key else {
