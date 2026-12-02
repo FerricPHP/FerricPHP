@@ -5900,13 +5900,13 @@ fn variadic_extras(frame: &mut crate::vm::Frame, v: usize, n: usize) {
 /// `ZEND_DO_UCALL` of the prepared call when the function's whole body
 /// runs as machine code ([`super::jit::native_call`]: a pure int function,
 /// its recursion included): a call that passes every declared parameter
-/// an int. A call by name, of a method (static or not) or of a closure
+/// an int or a float. A call by name, of a method (static or not) or of a closure
 /// alike: such a body reads no `$this`, no scope and no bound variable
 /// (a function with `use`s is never compiled whole), so nothing it could
 /// observe differs between them; a constructor's call is left alone (its
 /// `new` has more to do). The result goes to `dst` and the readied frame,
 /// which is never entered, back to its empty state: the arguments were
-/// ints, and what a method's or a closure's prepare put there (`$this`,
+/// numbers, and what a method's or a closure's prepare put there (`$this`,
 /// the scopes, the closure) is released as the call's return would
 /// release it. `false`, nothing changed, when it does
 /// not apply or the native code declined (an overflow, a recursion deeper
@@ -5935,14 +5935,21 @@ pub(super) fn compiled(vm: &mut Vm, prep: &Prepared, dst: Option<u32>) -> bool {
     let Some(slots) = frame.slots.cvs().get(..n) else {
         return false;
     };
-    for (a, slot) in args.iter_mut().zip(slots) {
-        let Some(Value::Int(v)) = slot.get() else {
-            not_int_argument(uf);
-            return false;
-        };
-        *a = *v;
+    let mut sig = 0u8;
+    for (k, (a, slot)) in args.iter_mut().zip(slots).enumerate() {
+        match slot.get() {
+            Some(Value::Int(v)) => *a = *v,
+            Some(Value::Float(f)) => {
+                *a = i64::from_ne_bytes(f.to_bits().to_ne_bytes());
+                sig |= 1 << k;
+            }
+            _ => {
+                not_int_argument(uf);
+                return false;
+            }
+        }
     }
-    let Some(r) = super::jit::native_call(uf, &args[..n]) else {
+    let Some(r) = super::jit::native_call(uf, &args[..n], sig) else {
         return false;
     };
     if let Some(slots) = frame.slots.cvs_mut().get_mut(..n) {
@@ -5958,7 +5965,7 @@ pub(super) fn compiled(vm: &mut Vm, prep: &Prepared, dst: Option<u32>) -> bool {
         frame.closure = None;
     }
     if let Some(slot) = dst.and_then(|d| caller.slots.tmps_mut().get_mut(d as usize)) {
-        crate::exec::spec::put_tmp(slot, Value::Int(r));
+        crate::exec::spec::put_tmp(slot, r);
     }
     true
 }

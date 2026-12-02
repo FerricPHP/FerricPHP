@@ -416,6 +416,11 @@ pub struct CallShape {
     /// The plain calls counted toward compiling it; afterwards, how many
     /// times in a row its native code declined a call.
     pub(crate) native_count: Cell<u32>,
+    /// With `native`: which parameters its native code takes as floats
+    /// (bit `k` set: parameter `k`), and the kind of its result
+    /// (`jit::nx::NK_*`).
+    pub(crate) native_sig: Cell<u8>,
+    pub(crate) native_ret: Cell<u8>,
     /// The body as a list of `$this->property = $parameter` steps when it
     /// is nothing else ([`UserFunction::ctor_fold`]), worked out on first
     /// use.

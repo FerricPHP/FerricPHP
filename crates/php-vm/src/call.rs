@@ -6422,22 +6422,27 @@ impl Vm {
             return None;
         }
         let mut ints = [0i64; jit::NATIVE_MAX_ARGS];
-        for (slot, a) in ints.iter_mut().zip(args.iter()) {
-            let Value::Int(i) = a else {
-                return None;
-            };
-            *slot = *i;
+        let mut sig = 0u8;
+        for (k, (slot, a)) in ints.iter_mut().zip(args.iter()).enumerate() {
+            match a {
+                Value::Int(i) => *slot = *i,
+                Value::Float(f) => {
+                    *slot = i64::from_ne_bytes(f.to_bits().to_ne_bytes());
+                    sig |= 1 << k;
+                }
+                _ => return None,
+            }
         }
         // The interrupt check of `call_pending`, before the call.
         if let Err(e) = self.check_interrupt() {
             return Some(Err(e));
         }
-        let r = jit::native_call(uf, &ints[..n])?;
+        let r = jit::native_call(uf, &ints[..n], sig)?;
         // The arguments are moved out, as the framed call leaves them.
         for a in args.iter_mut() {
             *a = Value::Null;
         }
-        Some(Ok(Value::Int(r)))
+        Some(Ok(r))
     }
 
     /// Calls a callable with named arguments too.

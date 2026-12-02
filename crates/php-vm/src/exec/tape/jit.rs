@@ -80,6 +80,7 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicBool;
 
 mod a64;
+mod nx;
 
 /// Whether a hook observer is installed (set once by `Vm::set_observer`).
 /// An observed call runs the function's `pass_two` observers on entry and
@@ -8926,6 +8927,12 @@ pub(crate) const NATIVE_MAX_ARGS: usize = 6;
 const NATIVE_HOT_CALLS: u32 = 100;
 /// Declined calls in a row after which a function's native code is given up.
 const NATIVE_MAX_BAILS: u32 = 8;
+/// A native function's `iters` when it is done and its result in `r` is
+/// a float's bits / a bool (0 or 1); 0 for an int.
+const NATIVE_DONE_FLOAT: u8 = 3;
+const NATIVE_DONE_BOOL: u8 = 4;
+const NATIVE_DONE_FLOAT_STATUS: u64 = NATIVE_DONE_FLOAT as u64;
+const NATIVE_DONE_BOOL_STATUS: u64 = NATIVE_DONE_BOOL as u64;
 /// The most ops of a function compiled whole.
 const NATIVE_MAX_OPS: usize = 256;
 /// The most slots (variables and temporaries) of such a function: the
@@ -8967,6 +8974,9 @@ enum NRow {
         dst: Option<u32>,
         body: usize,
     },
+    /// A row whose code depends on the kinds of its operands: floats,
+    /// bool results ([`nx`]; x86-64 only).
+    G(nx::GRow),
 }
 
 /// A function the plan accepted for compiling whole.
@@ -8979,6 +8989,11 @@ struct NPlan {
     nparams: usize,
     /// The function's tape (the int rows are emitted from it).
     tape: Vec<Inst>,
+    /// Bit k set: parameter k is passed as a float (its bits).
+    sig: u8,
+    /// The kind of the result ([`nx::NK_INT`], [`nx::NK_FLT`] or
+    /// [`nx::NK_BOOL`]).
+    ret: u8,
 }
 
 /// The int classes a function compiled whole may hold besides its jumps.
@@ -9045,7 +9060,11 @@ fn native_callee(
         return Some((0, uf.params.len()));
     }
     let shape = &callee.call_shape;
-    (shape.native.get() > NATIVE_REFUSED).then(|| (shape.native_body.get(), callee.params.len()))
+    // Native calls pass ints and take an int back.
+    (shape.native.get() > NATIVE_REFUSED
+        && shape.native_sig.get() == 0
+        && shape.native_ret.get() == nx::NK_INT)
+        .then(|| (shape.native_body.get(), callee.params.len()))
 }
 
 /// Decode the call that starts at the `InitFCall` at op `start` of a
@@ -9137,6 +9156,7 @@ fn native_succs(i: usize, row: NRow) -> (Option<usize>, Option<usize>) {
         NRow::IncCmp(_, t) => (Some(i + 3), Some(t)),
         NRow::Move(..) | NRow::Nop | NRow::Push(_) | NRow::Call { .. } => (Some(i + 1), None),
         NRow::Ret(_) => (None, None),
+        NRow::G(g) => nx::succs(i, &g),
     }
 }
 
@@ -9205,14 +9225,16 @@ fn native_effects(row: NRow, inst: &Inst, ncvs: usize) -> (Vec<usize>, Vec<usize
             }
         }
         NRow::Call { dst, .. } => writes.extend(dst.and_then(|d| bit(KT, d))),
-        NRow::Nop | NRow::Jmp(_) => {}
+        NRow::Nop | NRow::Jmp(_) | NRow::G(_) => {}
     }
     (reads, writes, kills)
 }
 
-/// Plan the user function `uf` for compiling whole, or refuse (`None`).
+/// Plan the user function `uf` for compiling whole, for a call that
+/// passes the parameters in `sig` as floats (bit k) and the others as
+/// ints, or refuse (`None`).
 #[allow(clippy::too_many_lines)] // one function's decode and its one analysis
-fn plan_native(uf: &Rc<crate::func::UserFunction>) -> Option<NPlan> {
+fn plan_native(uf: &Rc<crate::func::UserFunction>, sig: u8) -> Option<NPlan> {
     macro_rules! no {
         ($($a:tt)*) => {{
             if debug_on() {
@@ -9235,20 +9257,29 @@ fn plan_native(uf: &Rc<crate::func::UserFunction>) -> Option<NPlan> {
     if code.ops.len() > NATIVE_MAX_OPS {
         no!("too long");
     }
-    // An int must pass every declared type as it is, as for an inlined
-    // call (`plan_call`): the parameters', and the return type's.
-    if uf.params.iter().any(|p| {
+    if !cfg!(target_arch = "x86_64") && sig != 0 {
+        no!("float parameters are x86-64 only");
+    }
+    // An argument must pass its declared type as it is, as for an inlined
+    // call (`plan_call`): the parameters' now, the return type's once the
+    // kind of the result is known.
+    if uf.params.iter().enumerate().any(|(k, p)| {
+        let want = if sig & (1 << k) != 0 {
+            mask::DOUBLE
+        } else {
+            mask::LONG
+        };
         p.ty.as_ref()
-            .is_some_and(|t| !t.is_mixed() && t.mask & mask::LONG == 0)
+            .is_some_and(|t| !t.is_mixed() && t.mask & want == 0)
     }) {
-        no!("a parameter's type does not take an int as it is");
+        no!("a parameter's type does not take its argument as it is");
     }
     if uf
         .return_type
         .as_ref()
-        .is_some_and(|t| t.is_void() || t.is_never() || !(t.is_mixed() || t.mask & mask::LONG != 0))
+        .is_some_and(|t| t.is_void() || t.is_never())
     {
-        no!("the return type does not take an int as it is");
+        no!("the return type is void or never");
     }
     let tape = code.tape.get(code);
     let nops = code.ops.len();
@@ -9272,22 +9303,22 @@ fn plan_native(uf: &Rc<crate::func::UserFunction>) -> Option<NPlan> {
             continue;
         }
         let row = match &code.ops[i] {
-            Op::Return { val } => match native_arg(code, &cst, *val) {
-                Some(a) => NRow::Ret(a),
-                None => no!("op {i} returns something that is no int"),
+            Op::Return { .. } | Op::Move { .. } => match nx::decode_op(code, &cst, &code.ops[i]) {
+                Some(g) => NRow::G(g),
+                None => no!("op {i} returns or moves something that is no number"),
             },
-            Op::Move { src: from, dst } => {
-                match (native_arg(code, &cst, *from), tmp_off(code, *dst)) {
-                    (Some(a), Some(d)) => NRow::Move(a, d),
-                    _ => no!("op {i} moves something that is no int"),
-                }
-            }
             Op::InitFCall { .. } => {
                 match native_call_seq(uf, &cst, tape, i, &mut rows, &mut inside) {
                     Some(next) => work.push(next),
                     None => no!("the call at op {i} is not one of an int function compiled whole"),
                 }
                 continue;
+            }
+            _ if cfg!(target_arch = "x86_64") && nx::decode(&cst, tape, i).is_some() => {
+                match nx::decode(&cst, tape, i) {
+                    Some(g) => NRow::G(g),
+                    None => no!("op {i} is no row"),
+                }
             }
             _ => {
                 // `<=>` of ints is an int row here (the x86-64 emitter
@@ -9334,41 +9365,36 @@ fn plan_native(uf: &Rc<crate::func::UserFunction>) -> Option<NPlan> {
             }
         }
     }
-    // Which slots hold an int when each op starts, on every path to it:
-    // the parameters at the start, then what the rows before it wrote.
-    // (A set only ever shrinks, so the loop ends.)
-    let mut known: Vec<u128> = vec![!0; nops];
-    let mut seen = vec![false; nops];
-    known[start] = (1u128 << nparams) - 1;
-    seen[start] = true;
-    let mut work = vec![start];
-    while let Some(i) = work.pop() {
-        let Some(row) = rows[i] else { continue };
-        let (_, writes, kills) = native_effects(row, &tape[i], ncvs);
-        let mut out = known[i];
-        for b in kills {
-            out &= !(1u128 << b);
-        }
-        for b in writes {
-            out |= 1u128 << b;
-        }
-        let (next, target) = native_succs(i, row);
-        for s in next.into_iter().chain(target) {
-            let merged = known[s] & out;
-            if merged != known[s] || !seen[s] {
-                known[s] = merged;
-                seen[s] = true;
-                work.push(s);
-            }
-        }
+    // The kind of every slot when each op starts, on every path to it
+    // (the parameters at the start, then what the rows before it wrote),
+    // and the rows settled by them.
+    let ret = match nx::resolve(&mut rows, tape, ncvs, nparams, start, sig) {
+        Ok(k) => k,
+        Err(why) => no!("{why}"),
+    };
+    if !cfg!(target_arch = "x86_64") && (ret != nx::NK_INT || nx::has_g(&rows)) {
+        no!("a row that is x86-64 only");
     }
-    for (i, row) in rows.iter().enumerate() {
-        if let Some(row) = row {
-            let (reads, _, _) = native_effects(*row, &tape[i], ncvs);
-            if reads.iter().any(|b| known[i] & (1u128 << b) == 0) {
-                no!("op {i} reads a slot that is not an int on every path");
-            }
-        }
+    let ret_mask = match ret {
+        nx::NK_FLT => mask::DOUBLE,
+        nx::NK_BOOL => mask::BOOL,
+        _ => mask::LONG,
+    };
+    if uf
+        .return_type
+        .as_ref()
+        .is_some_and(|t| !t.is_mixed() && t.mask & ret_mask != ret_mask)
+    {
+        no!("the return type does not take the result as it is");
+    }
+    // A call passes and takes back ints.
+    if (sig != 0 || ret != nx::NK_INT)
+        && rows
+            .iter()
+            .flatten()
+            .any(|r| matches!(r, NRow::Call { .. }))
+    {
+        no!("a call in a function that takes or returns something but ints");
     }
     Some(NPlan {
         rows,
@@ -9376,6 +9402,8 @@ fn plan_native(uf: &Rc<crate::func::UserFunction>) -> Option<NPlan> {
         ntmps,
         nparams,
         tape: tape.to_vec(),
+        sig,
+        ret,
     })
 }
 
@@ -9437,7 +9465,12 @@ fn emit_native(plan: &NPlan) -> (Vec<u8>, usize) {
     em.put(&[0x48, 0x89, 0xF1]); // mov rcx, rsi
     em.put(&[0x48, 0x89, 0xF8]); // mov rax, rdi
     em.call(Target::Label(l_body));
-    em.put(&[0x31, 0xD2]); // xor edx, edx: done
+    // edx: done (0), with a float (3) or a bool (4) in `rax`.
+    match plan.ret {
+        nx::NK_FLT => em.put(&[0xBA, NATIVE_DONE_FLOAT, 0, 0, 0]),
+        nx::NK_BOOL => em.put(&[0xBA, NATIVE_DONE_BOOL, 0, 0, 0]),
+        _ => em.put(&[0x31, 0xD2]),
+    }
     em.set_label(l_exit);
     em.put(&[0x41, 0x5D, 0x41, 0x5C, 0x5B, 0xC3]); // pop r13; pop r12; pop rbx; ret
     em.set_label(l_bail);
@@ -9540,6 +9573,7 @@ fn emit_native(plan: &NPlan) -> (Vec<u8>, usize) {
                 em.put(&[0x5E, 0x5F, 0xC3]); // pop rsi; pop rdi; ret
             }
             NRow::Nop => {}
+            NRow::G(g) => em.emit_g(&g, i, frame),
             NRow::Push(a) => {
                 em.to_rax(a.kind, a.off, a.lit);
                 em.put(&[0x50]); // push rax
@@ -9585,15 +9619,18 @@ fn emit_native(plan: &NPlan) -> (Vec<u8>, usize) {
 }
 
 /// Compile `uf` whole: its entry's address, or `None` when it is refused.
-fn compile_native(uf: &Rc<crate::func::UserFunction>) -> Option<usize> {
+fn compile_native(uf: &Rc<crate::func::UserFunction>, sig: u8) -> Option<usize> {
     if TRACES.load(Ordering::Relaxed) >= MAX_TRACES {
         return None;
     }
     let _g = COMPILE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let plan = plan_native(uf)?;
+    let plan = plan_native(uf, sig)?;
     let (code, body) = if cfg!(target_arch = "aarch64") {
+        if plan.sig != 0 || plan.ret != nx::NK_INT {
+            return None;
+        }
         a64::emit_native(&plan)?
     } else {
         emit_native(&plan)
@@ -9601,6 +9638,8 @@ fn compile_native(uf: &Rc<crate::func::UserFunction>) -> Option<usize> {
     let entry = place(&code)? as usize;
     TRACES.fetch_add(1, Ordering::Relaxed);
     uf.call_shape.native_body.set(entry + body);
+    uf.call_shape.native_sig.set(plan.sig);
+    uf.call_shape.native_ret.set(plan.ret);
     if debug_on() {
         eprintln!(
             "jit: function {} compiled whole to {} bytes",
@@ -9611,12 +9650,19 @@ fn compile_native(uf: &Rc<crate::func::UserFunction>) -> Option<usize> {
     Some(entry)
 }
 
-/// A plain call of `uf` with the int arguments `args` (one per declared
-/// parameter), made in machine code when the function is compiled whole:
-/// its result. `None` when it is not (yet: its calls are counted, and the
-/// hundredth compiles it), or when the native code declined, having
-/// changed nothing - the interpreter then makes the call.
-pub(crate) fn native_call(uf: &Rc<crate::func::UserFunction>, args: &[i64]) -> Option<i64> {
+/// A plain call of `uf` with the int or float arguments `args` (one per
+/// declared parameter: an int, or a float's bits when its bit is set in
+/// `sig`), made in machine code when the function is compiled whole: its
+/// result (an int, a float or a bool). `None` when it is not (yet: its
+/// calls are counted, and the hundredth compiles it, for the kinds of that
+/// call's arguments: a call of other kinds is the interpreter's), or when
+/// the native code declined, having changed nothing - the interpreter then
+/// makes the call.
+pub(crate) fn native_call(
+    uf: &Rc<crate::func::UserFunction>,
+    args: &[i64],
+    sig: u8,
+) -> Option<php_runtime::Value> {
     let shape = &uf.call_shape;
     let mut entry = shape.native.get();
     if entry == NATIVE_REFUSED {
@@ -9630,7 +9676,7 @@ pub(crate) fn native_call(uf: &Rc<crate::func::UserFunction>, args: &[i64]) -> O
         }
         shape.native_count.set(0);
         entry = if enabled() {
-            compile_native(uf).unwrap_or(NATIVE_REFUSED)
+            compile_native(uf, sig).unwrap_or(NATIVE_REFUSED)
         } else {
             NATIVE_REFUSED
         };
@@ -9638,6 +9684,9 @@ pub(crate) fn native_call(uf: &Rc<crate::func::UserFunction>, args: &[i64]) -> O
         if entry == NATIVE_REFUSED {
             return None;
         }
+    }
+    if shape.native_sig.get() != sig {
+        return None;
     }
     let mut a = [0i64; NATIVE_MAX_ARGS];
     a.get_mut(..args.len())?.copy_from_slice(args);
@@ -9648,7 +9697,10 @@ pub(crate) fn native_call(uf: &Rc<crate::func::UserFunction>, args: &[i64]) -> O
         let f: NativeFn = std::mem::transmute(entry);
         f(a[0], a[1], a[2], a[3], a[4], a[5])
     };
-    if r.iters != 0 {
+    if !matches!(
+        r.iters,
+        0 | NATIVE_DONE_FLOAT_STATUS | NATIVE_DONE_BOOL_STATUS
+    ) {
         // Declined. A function that keeps declining for its own reasons
         // (status 1: an overflow, a recursion past the stack budget) is
         // the interpreter's; a safe point that came due (status 2) is not
@@ -9665,7 +9717,13 @@ pub(crate) fn native_call(uf: &Rc<crate::func::UserFunction>, args: &[i64]) -> O
     if shape.native_count.get() != 0 {
         shape.native_count.set(0);
     }
-    Some(r.r)
+    Some(match r.iters {
+        NATIVE_DONE_FLOAT_STATUS => {
+            php_runtime::Value::Float(f64::from_bits(u64::from_ne_bytes(r.r.to_ne_bytes())))
+        }
+        NATIVE_DONE_BOOL_STATUS => php_runtime::Value::Bool(r.r != 0),
+        _ => php_runtime::Value::Int(r.r),
+    })
 }
 
 // ------------------------------------------------------------- the driver
@@ -11912,6 +11970,8 @@ mod layout_tests {
             ntmps: 1,
             nparams: 1,
             tape: vec![Inst::plain(TOp::Exit), Inst::plain(TOp::Exit)],
+            sig: 0,
+            ret: nx::NK_INT,
         };
         let (code, body) = emit_native(&plan);
         let poll = (crate::interrupt::jit_poll_addr() as i64).to_le_bytes();

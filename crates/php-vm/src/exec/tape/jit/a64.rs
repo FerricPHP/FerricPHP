@@ -2311,6 +2311,7 @@ pub(super) fn emit_native(plan: &NPlan) -> Option<(Vec<u8>, usize)> {
                 em.put(0xD65F_03C0); // ret
             }
             NRow::Nop => {}
+            NRow::G(_) => return None,
             NRow::Push(a) => {
                 em.operand(RA, a.kind, a.off, a.lit);
                 em.put(0xF81F_0FE0 | RA); // str x9, [sp, #-16]!
@@ -2820,6 +2821,8 @@ $t = 0; for ($i = -150; $i < 150; $i++) { $t += ab($i); } var_dump($t, ab(PHP_IN
             ntmps: 1,
             nparams: 1,
             tape: vec![Inst::plain(TOp::Exit), Inst::plain(TOp::Exit)],
+            sig: 0,
+            ret: crate::exec::tape::jit::nx::NK_INT,
         };
         let (code, body) = emit_native(&plan).expect("emitted");
         let words: Vec<u32> = code
