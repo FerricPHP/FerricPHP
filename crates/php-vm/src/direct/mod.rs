@@ -17,6 +17,7 @@ use crate::vm::Vm;
 use php_runtime::{Value, ZStr};
 
 mod arrays;
+mod extra;
 mod math;
 mod mbstring;
 mod misc;
@@ -38,18 +39,34 @@ fn str_value(bytes: Vec<u8>) -> Value {
 /// The most entries of a group.
 pub(crate) const GROUP_SIZE: u8 = 32;
 
-/// The first leaf class of a direct function.
-pub(crate) const BASE: u8 = 64;
+/// The first leaf class of a direct function: the classes below it are
+/// the special ones (`special::leaf`, 0 to 31). With [`GROUPS`] groups of
+/// [`GROUP_SIZE`], the last class is 255, which is not a leaf class
+/// (`Builtin::leaf_id` keeps a class plus one in a byte): the last group
+/// holds one entry fewer.
+pub(crate) const BASE: u8 = 32;
 
 /// The groups, in the order of their numbers.
-const GROUPS: [&[Entry]; 6] = [
+const GROUPS: [&[Entry]; 7] = [
     strings::ENTRIES,
     text::ENTRIES,
     arrays::ENTRIES,
     math::ENTRIES,
     misc::ENTRIES,
     mbstring::ENTRIES,
+    extra::ENTRIES,
 ];
+
+const _: () = {
+    // Every class (and the class plus one) fits in a byte, and 255 is unused.
+    assert!(BASE as usize + GROUPS.len() * GROUP_SIZE as usize <= 256);
+    assert!(extra::ENTRIES.len() < GROUP_SIZE as usize);
+    let mut g = 0;
+    while g < GROUPS.len() {
+        assert!(GROUPS[g].len() <= GROUP_SIZE as usize);
+        g += 1;
+    }
+};
 
 /// The leaf class of the direct function named `lc`, if there is one.
 pub(crate) fn class_of(lc: &[u8]) -> Option<u8> {

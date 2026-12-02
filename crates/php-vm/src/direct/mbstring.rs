@@ -10,8 +10,10 @@
 
 use super::{str_value, Entry};
 use crate::vm::Vm;
+use php_mbstring::encoding::EncodingNo;
+use php_mbstring::state::EncodingList;
 use php_mbstring::strings::{self, StrposError, StrstrVariant};
-use php_mbstring::{MbResult, MbState};
+use php_mbstring::{Encoding, MbResult, MbState};
 use php_runtime::{Value, ZArray, ZStr};
 
 /// The input size above which the handlers reserve `memory_limit`: left to them.
@@ -510,6 +512,74 @@ fn mb_substitute_character(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     })
 }
 
+/// Whether ASCII text is the same bytes in `enc`.
+fn ascii_transparent(enc: &Encoding) -> bool {
+    matches!(
+        enc.no,
+        EncodingNo::Utf8 | EncodingNo::Ascii | EncodingNo::Iso8859_1
+    )
+}
+
+/// `mb_convert_encoding($string, $to_encoding, $from_encoding = null)` of a
+/// string, to and from single plain encoding names (ref:
+/// `ext/mbstring/mbstring.c`). A conversion that finds an illegal
+/// character counts it, so it is the handler's.
+fn mb_convert_encoding(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    if args.len() > 3 {
+        return None;
+    }
+    let s = str_at(args, 0)?;
+    let to = str_at(args, 1)?;
+    let from = match args.get(2) {
+        None => None,
+        Some(Value::Str(f)) => Some(f.as_bytes()),
+        Some(_) => return None,
+    };
+    state(Some(to.as_bytes()), |st| {
+        if from.is_some_and(|f| !st.encoding_resolves_quietly(f)) {
+            return Ok(None);
+        }
+        let Some((to_enc, from_enc)) = st.convert_encoding_pair(to.as_bytes(), from)? else {
+            return Ok(None);
+        };
+        let unchanged = if to_enc.is_utf8() && from_enc.is_utf8() {
+            s.check_valid_utf8()
+        } else {
+            ascii_transparent(to_enc) && ascii_transparent(from_enc) && s.as_bytes().is_ascii()
+        };
+        if unchanged {
+            return Ok(Some(Value::Str(s.clone())));
+        }
+        let illegal = st.illegalchars;
+        let out = st.convert_ex(s.as_bytes(), to_enc, from_enc);
+        if st.illegalchars != illegal {
+            st.illegalchars = illegal;
+            return Ok(None);
+        }
+        Ok(Some(str_value(out)))
+    })
+    .flatten()
+}
+
+/// `mb_detect_encoding($string, $encodings = null, $strict = false)` with a
+/// comma-separated string (or the default order) of encodings.
+fn mb_detect_encoding(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    if args.len() > 3 {
+        return None;
+    }
+    let s = str_at(args, 0)?;
+    let list = opt_str(args, 1)?;
+    let strict = match args.get(2) {
+        None => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return None,
+    };
+    state(None, |st| {
+        st.mb_detect_encoding(s.as_bytes(), list.map(EncodingList::Str), strict, false)
+    })
+    .map(|name| name.map_or(Value::Bool(false), Value::from))
+}
+
 pub(super) const ENTRIES: &[Entry] = &[
     (b"mb_strlen", mb_strlen),
     (b"mb_substr", mb_substr),
@@ -540,4 +610,6 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"mb_internal_encoding", mb_internal_encoding),
     (b"mb_language", mb_language),
     (b"mb_substitute_character", mb_substitute_character),
+    (b"mb_convert_encoding", mb_convert_encoding),
+    (b"mb_detect_encoding", mb_detect_encoding),
 ];

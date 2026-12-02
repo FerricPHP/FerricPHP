@@ -22,20 +22,20 @@ thread_local! {
 /// Whether the memory limit allows `bytes` more: the handlers reserve
 /// their result up front and raise the fatal error if it is over, so a
 /// call that would not fit is left to them.
-fn fits(bytes: usize) -> bool {
+pub(super) fn fits(bytes: usize) -> bool {
     php_memlimit::would_fit(bytes)
 }
 
 /// The allocation size of a `zend_string` of `len` bytes.
-const fn zstr_size(len: usize) -> usize {
+pub(super) const fn zstr_size(len: usize) -> usize {
     len.saturating_add(32) & !7
 }
 
 /// The size of a packed array element holding an empty string.
-const ELEM_EMPTY: usize = 16 + zstr_size(0);
+pub(super) const ELEM_EMPTY: usize = 16 + zstr_size(0);
 
 /// Runs `f` with the charset hint of the INI settings (`get_default_charset()`).
-fn with_default_charset<R>(vm: &Vm, f: impl FnOnce(Option<&[u8]>) -> R) -> R {
+pub(super) fn with_default_charset<R>(vm: &Vm, f: impl FnOnce(Option<&[u8]>) -> R) -> R {
     let generation = vm.ini.generation();
     DEFAULT_HINT.with(|cell| {
         let mut c = cell.borrow_mut();
@@ -141,9 +141,9 @@ fn nl2br(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     Some(str_value(transform::nl2br(b, xhtml)))
 }
 
-/// `chop()`, the alias of `rtrim()` (ref: `ext/standard/string.c`
+/// `trim()`, `ltrim()`, `rtrim()` and `chop()` (ref: `ext/standard/string.c`
 /// `php_trim_int`).
-fn chop(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+pub(super) fn trim_args(args: &[&Value], mode: TrimMode) -> Option<Value> {
     let (s, what) = match args {
         [Value::Str(s)] => (s, None),
         [Value::Str(s), Value::Str(w)] => (s, Some(w)),
@@ -151,13 +151,13 @@ fn chop(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     };
     let r = if let Some(w) = what {
         let mut n = Notices::new();
-        let r = transform::trim(s.as_bytes(), Some(w.as_bytes()), TrimMode::Right, &mut n);
+        let r = transform::trim(s.as_bytes(), Some(w.as_bytes()), mode, &mut n);
         if !n.is_empty() {
             return None;
         }
         r
     } else {
-        transform::trim_default(s.as_bytes(), TrimMode::Right)
+        transform::trim_default(s.as_bytes(), mode)
     };
     Some(Value::Str(if r.len() == s.len() {
         s.clone()
@@ -166,6 +166,11 @@ fn chop(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     } else {
         ZStr::from(r)
     }))
+}
+
+/// `chop()`, the alias of `rtrim()`.
+fn chop(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    trim_args(args, TrimMode::Right)
 }
 
 /// `basename()` (ref: `ext/standard/string.c` `php_basename`).

@@ -1,0 +1,171 @@
+string(72) "&lt;a href=&quot;x&quot;&gt;T&amp;C &#039;q&#039; &amp;amp; é&lt;/a&gt;"
+string(7) "a&amp;b"
+string(5) "plain"
+string(0) ""
+string(3) "�"
+string(0) ""
+string(12) "<b> &amp; "'"
+string(4) "none"
+string(3) "Abc"
+string(3) "aBC"
+string(0) ""
+string(3) "Éa"
+string(1) "x"
+string(2) "ay"
+string(1) "a"
+string(0) ""
+string(1) "a"
+string(3) "005"
+string(7) "xyabxyz"
+string(3) "abc"
+string(4) "a   "
+array(2) {
+  [0]=>
+  string(4) "abcd"
+  [1]=>
+  string(2) "ef"
+}
+array(3) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "b"
+  [2]=>
+  string(1) "c"
+}
+array(0) {
+}
+array(1) {
+  [0]=>
+  string(3) "abc"
+}
+int(3)
+int(3)
+int(3)
+int(1)
+int(0)
+bool(true)
+int(-1)
+int(0)
+ValueError: str_split(): Argument #2 ($length) must be greater than 0
+ValueError: str_pad(): Argument #3 ($pad_string) must not be empty
+ValueError: str_pad(): Argument #4 ($pad_type) must be STR_PAD_LEFT, STR_PAD_RIGHT, or STR_PAD_BOTH
+ValueError: version_compare(): Argument #3 ($operator) must be a valid comparison operator
+E: trim(): Invalid '..'-range, '..'-range needs to be incrementing
+string(0) ""
+E: htmlspecialchars(): Charset "nope" is not supported, assuming UTF-8
+string(1) "a"
+string(72) "&lt;a href=&quot;x&quot;&gt;T&amp;C &#039;q&#039; &amp;amp; é&lt;/a&gt;"
+string(7) "a&amp;b"
+string(5) "plain"
+string(0) ""
+string(3) "�"
+string(0) ""
+string(12) "<b> &amp; "'"
+string(4) "none"
+string(3) "Abc"
+string(3) "aBC"
+string(0) ""
+string(3) "Éa"
+string(1) "x"
+string(2) "ay"
+string(1) "a"
+string(0) ""
+string(1) "a"
+string(3) "005"
+string(7) "xyabxyz"
+string(3) "abc"
+string(4) "a   "
+array(2) {
+  [0]=>
+  string(4) "abcd"
+  [1]=>
+  string(2) "ef"
+}
+array(3) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "b"
+  [2]=>
+  string(1) "c"
+}
+array(0) {
+}
+array(1) {
+  [0]=>
+  string(3) "abc"
+}
+int(3)
+int(3)
+int(3)
+int(1)
+int(0)
+bool(true)
+int(-1)
+int(0)
+ValueError: str_split(): Argument #2 ($length) must be greater than 0
+ValueError: str_pad(): Argument #3 ($pad_string) must not be empty
+ValueError: str_pad(): Argument #4 ($pad_type) must be STR_PAD_LEFT, STR_PAD_RIGHT, or STR_PAD_BOTH
+ValueError: version_compare(): Argument #3 ($operator) must be a valid comparison operator
+E: trim(): Invalid '..'-range, '..'-range needs to be incrementing
+string(0) ""
+E: htmlspecialchars(): Charset "nope" is not supported, assuming UTF-8
+string(1) "a"
+string(72) "&lt;a href=&quot;x&quot;&gt;T&amp;C &#039;q&#039; &amp;amp; é&lt;/a&gt;"
+string(7) "a&amp;b"
+string(5) "plain"
+string(0) ""
+string(3) "�"
+string(0) ""
+string(12) "<b> &amp; "'"
+string(4) "none"
+string(3) "Abc"
+string(3) "aBC"
+string(0) ""
+string(3) "Éa"
+string(1) "x"
+string(2) "ay"
+string(1) "a"
+string(0) ""
+string(1) "a"
+string(3) "005"
+string(7) "xyabxyz"
+string(3) "abc"
+string(4) "a   "
+array(2) {
+  [0]=>
+  string(4) "abcd"
+  [1]=>
+  string(2) "ef"
+}
+array(3) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "b"
+  [2]=>
+  string(1) "c"
+}
+array(0) {
+}
+array(1) {
+  [0]=>
+  string(3) "abc"
+}
+int(3)
+int(3)
+int(3)
+int(1)
+int(0)
+bool(true)
+int(-1)
+int(0)
+ValueError: str_split(): Argument #2 ($length) must be greater than 0
+ValueError: str_pad(): Argument #3 ($pad_string) must not be empty
+ValueError: str_pad(): Argument #4 ($pad_type) must be STR_PAD_LEFT, STR_PAD_RIGHT, or STR_PAD_BOTH
+ValueError: version_compare(): Argument #3 ($operator) must be a valid comparison operator
+E: trim(): Invalid '..'-range, '..'-range needs to be incrementing
+string(0) ""
+E: htmlspecialchars(): Charset "nope" is not supported, assuming UTF-8
+string(1) "a"
