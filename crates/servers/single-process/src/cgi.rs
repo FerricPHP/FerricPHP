@@ -206,10 +206,74 @@ pub fn parse_head(head: &[u8]) -> Head {
     out
 }
 
+/// The headers that belong to one connection, not to the response
+/// (RFC 9110 §7.6.1): the server frames and keeps the connection itself.
+const HOP_BY_HOP: [&str; 8] = [
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
+/// `headers` without the hop-by-hop ones a script set: the fixed list and
+/// any header a `Connection` header names. `Content-Length` stays (it
+/// frames the response, and hyper checks it against the body).
+pub fn without_hop_by_hop(headers: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+    let named: Vec<String> = headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("connection"))
+        .flat_map(|(_, v)| {
+            String::from_utf8_lossy(v)
+                .split(',')
+                .map(|t| t.trim().to_ascii_lowercase())
+                .collect::<Vec<_>>()
+        })
+        .filter(|t| !t.is_empty() && t != "content-length")
+        .collect();
+    headers
+        .into_iter()
+        .filter(|(k, _)| {
+            let k = k.to_ascii_lowercase();
+            !HOP_BY_HOP.contains(&k.as_str()) && !named.contains(&k)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn hop_by_hop_headers_are_dropped_from_a_response() {
+        let h = |k: &str, v: &str| (k.to_string(), v.as_bytes().to_vec());
+        let kept = without_hop_by_hop(vec![
+            h("Content-Type", "text/plain"),
+            h("Connection", "close, X-Private"),
+            h("Keep-Alive", "timeout=5"),
+            h("Transfer-Encoding", "chunked"),
+            h("Upgrade", "websocket"),
+            h("TE", "trailers"),
+            h("X-Private", "1"),
+            h("X-Public", "2"),
+            h("Content-Length", "3"),
+        ]);
+        assert_eq!(
+            kept,
+            vec![
+                h("Content-Type", "text/plain"),
+                h("X-Public", "2"),
+                h("Content-Length", "3"),
+            ]
+        );
+        // A `Connection` header cannot take the length away.
+        let kept = without_hop_by_hop(vec![h("connection", "Content-Length"), h("Content-Length", "1")]);
+        assert_eq!(kept, vec![h("Content-Length", "1")]);
+    }
 
     #[test]
     fn heads_parse_as_nginx_reads_php_fpm() {

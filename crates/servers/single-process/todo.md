@@ -30,16 +30,40 @@ joined by "; " (`cgi::merge_headers`); the engine's "not the CLI" switch
 (no `STDIN` constants) is set before the first VM; a recycled worker VM
 releases the dropped VM's objects as `php-cgi` does.
 
+Done after the review (written, not yet compiled or run; verify when built):
+- `--router SCRIPT`, as `php -S`: the script runs for every request (the
+  request is also `SCRIPT_FILENAME`/`SCRIPT_NAME`/`PATH_INFO` as `php -S`
+  names them); returning `false` serves the requested file (404 when there
+  is none) or, for a PHP script, runs it. A router implies `--walk-paths`
+  and excludes `--worker` (worker mode runs its handler with no request
+  to route).
+- `--walk-paths`: `php -S`'s mapping of the path
+  (`php_cli_server::request::translate_vpath`): a directory serves
+  `index.php`, then `index.html`; a path that is no file walks up for a
+  script with `PATH_INFO`; static DELETE, PUT and PATCH answer 405 and
+  other methods get the file.
+- `--body-timeout SEC` (default 30): a request body that stalls that long
+  without a byte is answered 408 (with `Connection: close` on HTTP/1.x).
+- Static files: `Last-Modified`, `Accept-Ranges`, `If-None-Match` and
+  `If-Modified-Since` (304), `Range` with `If-Range` (206, or 416 with
+  `Content-Range: bytes */size`), for memory, mapped (`sendfile`) and
+  streamed files (`src/range.rs`).
+- Hop-by-hop headers (`Connection` and the headers it names, `Keep-Alive`,
+  `Transfer-Encoding`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`) a script sets
+  are dropped from the response (`cgi::without_hop_by_hop`).
+- opcache is on for the server (`opcache.enable=1` in the SAPI defaults;
+  `-d opcache.enable=0` turns it off), and compiled scripts are shared
+  between the PHP threads through the segment as serialized bytecode
+  payloads (O6: one compile, a decode per thread).
+
 Not done, differences from `php -S` and php-fpm:
-- No `--router` script and no `php -S` walk up the directories for
-  `index.php`: routing is nginx's `try_files` plus a front controller.
-- No body-read timeout: a slow upload ties up a connection (not a PHP
-  thread, as the whole body is collected before the request is queued).
+- The 404/405 pages are plain text, not `php -S`'s HTML error pages.
+- A `Range` of several ranges (`multipart/byteranges`) is answered with the
+  whole file, which RFC 9110 allows.
+- A router that echoes output and then returns `false` for a static file:
+  the output is the response, as in `php -S`.
 - `fastcgi.error_header` and the "Unable to open primary script" log line of
   php-fpm are not produced (`CgiInfo.fpm_log` is `None`).
-- `Range`, `If-Modified-Since` and `Last-Modified` for static files.
-- Hop-by-hop headers a script sets (`Connection`, `Transfer-Encoding`) are
-  not filtered from the response.
 
 ## The engine (the biggest gap for PHP pages)
 
@@ -86,9 +110,10 @@ output buffer is the second, as every row above that echoes is slow.
   do: a stress harness for the server (many scripts, many threads, outputs
   equal to a single-threaded run, `memory_limit` holding per thread);
   concurrent per-thread preload; module startup per VM and libmagic's
-  stderr capture; worker mode with N threads; shared compiled code (each
-  thread keeps its own copy of the compiled scripts, step O6 of the opcache
-  plan under `perf/`); the default timezone and `intl.default_locale` per
+  stderr capture; worker mode with N threads; zero-copy shared compiled
+  code (O6 shares serialized bytecode in the segment, so a thread decodes
+  a script once instead of compiling it, but keeps its own decoded copy;
+  see the opcache plan under `perf/`); the default timezone and `intl.default_locale` per
   thread.
 - **opcache tuned for the server:** `validate_timestamps=0` with the file
   watcher invalidating changed scripts, so no `stat` per included file;
@@ -144,8 +169,6 @@ Not done:
 - **Precompressed variants** (brotli, zstd, gzip) made ahead of time or on
   first request and chosen by `Accept-Encoding`: fewer bytes for text
   assets. Not served at all yet, compressed or otherwise chosen.
-- **`Range` (206)** and **`If-Modified-Since` / `Last-Modified`**: a client
-  resuming a download, or one revalidating by date, gets the whole file.
 - **`Cache-Control` / `Expires` rules** from the config, so browsers do not
   ask again at all.
 

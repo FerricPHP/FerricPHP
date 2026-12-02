@@ -22,9 +22,9 @@ use php_cli_server::headers::HeaderOp;
 use php_cli_server::parser::Method;
 use php_cli_server::request::Request;
 use php_cli_server::sapi::{
-    run_request, worker_request_begin, worker_request_end, CgiInfo, CliServerModule,
-    ExtensionFactory, FastCgiStreams, OutputSlot, PreparedVm, RequestCtx, ServerConfig,
-    ServerOutput,
+    router_return, run_request, worker_request_begin, worker_request_end, CgiInfo,
+    CliServerModule, ExtensionFactory, FastCgiStreams, Outcome, OutputSlot, PreparedVm,
+    RequestCtx, ServerConfig, ServerOutput,
 };
 use php_runtime::Value;
 use php_vm::ext::{Args, Extension, ModuleBuilder};
@@ -33,6 +33,7 @@ use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -44,6 +45,10 @@ const SAPI_INI: &[(&str, &str)] = &[
     ("html_errors", "1"),
     ("implicit_flush", "0"),
     ("max_execution_time", "30"),
+    // Compiled scripts are kept across requests and shared between the PHP
+    // threads through the opcache segment (bytecode payloads, O6); `-d
+    // opcache.enable=0` turns it off.
+    ("opcache.enable", "1"),
     ("register_argc_argv", "0"),
 ];
 
@@ -59,6 +64,13 @@ pub struct Job {
     pub php_self: Vec<u8>,
     /// Where the output goes: the CGI response, head then body.
     pub out: mpsc::Sender<Bytes>,
+    /// The request is for a static file (or for nothing): with a router,
+    /// only the router runs, and when it declines (`return false`) the
+    /// request ends with nothing written and `declined` set, so the network
+    /// side serves the file.
+    pub is_static: bool,
+    /// Set when the router declined a static request (see `is_static`).
+    pub declined: Arc<AtomicBool>,
 }
 
 /// Output collected before it goes to the network thread: `php-fpm`'s
@@ -120,6 +132,11 @@ impl Channel {
         }
         self.sent.set(true);
         true
+    }
+
+    /// Nothing was written: no output pending or sent.
+    fn untouched(&self) -> bool {
+        !self.sent.get() && self.pending.borrow().is_empty()
     }
 
     /// Ends the response, after what is pending.
@@ -251,6 +268,7 @@ impl Pool {
         ini: &[(String, String)],
         extensions: ExtensionFactory,
         worker: Option<WorkerConfig>,
+        router: Option<&std::path::Path>,
     ) -> Result<Pool, String> {
         let threads = threads.max(1);
         // Not the CLI: no STDIN/STDOUT/STDERR constants, php://fd refused.
@@ -261,13 +279,14 @@ impl Pool {
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect();
         all_ini.extend(ini.iter().cloned());
+        let router = router.map(|r| r.to_string_lossy().as_bytes().to_vec());
         let cfg = ThreadCfg {
             jobs: Arc::new(Mutex::new(rx)),
             server: ServerConfig {
                 document_root: document_root.to_string_lossy().as_bytes().to_vec(),
                 host: String::new(),
                 port: 0,
-                router: None,
+                router,
                 ini: all_ini,
                 extensions,
             },
@@ -372,15 +391,18 @@ fn new_vm(cfg: &ServerConfig) -> PreparedVm {
         cgi: true,
         fpm: true,
     }));
-    exts.push(Box::new(WorkerModule));
+    exts.push(Box::new(WorkerModule {
+        router: cfg.router.is_some(),
+    }));
     let refs: Vec<&dyn Extension> = exts.iter().map(AsRef::as_ref).collect();
     let slot = Rc::new(RefCell::new(None));
     let vm = Vm::with_extensions(&opts, Box::new(ServerOutput(slot.clone())), &refs);
     PreparedVm { vm, slot }
 }
 
-/// The request context of `job`, writing to its channel.
-fn job_ctx(job: Job) -> (Rc<RequestCtx>, Rc<Channel>) {
+/// The request context of `job`, writing to its channel, with whether the
+/// request is static and the flag the router's decline sets.
+fn job_ctx(job: Job) -> (Rc<RequestCtx>, Rc<Channel>, bool, Arc<AtomicBool>) {
     let cgi = CgiInfo {
         php_self: job.php_self,
         fcgi_env: Some(job.vars),
@@ -389,7 +411,7 @@ fn job_ctx(job: Job) -> (Rc<RequestCtx>, Rc<Channel>) {
     let channel = Rc::new(Channel::new(job.out));
     let streams: Rc<dyn FastCgiStreams> = channel.clone();
     let ctx = Rc::new(RequestCtx::new_cgi(job.request, cgi).with_fastcgi(streams));
-    (ctx, channel)
+    (ctx, channel, job.is_static, job.declined)
 }
 
 /// The next job from the shared queue; `None` once the server shuts the
@@ -515,12 +537,17 @@ fn per_request(
 ) {
     let slot = prepared.slot.clone();
     while let Some(job) = next_job(&cfg.jobs) {
-        let (ctx, channel) = job_ctx(job);
+        let (ctx, channel, is_static, declined) = job_ctx(job);
         let _answer = AnswerPanic(channel.clone());
-        let (_, mut vm) = run_request(prepared, &ctx, &cfg.server, false);
+        let (outcome, mut vm) = run_request(prepared, &ctx, &cfg.server, is_static);
         // `zend_deactivate()` restores the INI entries (what that reports
         // still reaches the client), then the response ends.
         vm.ini_deactivate();
+        // A router that declined a static file wrote nothing: the network
+        // side serves the file.
+        if outcome == Outcome::ServeStatic && channel.untouched() {
+            declined.store(true, Ordering::Release);
+        }
         channel.close();
         drop(ctx);
         vm.request_reset();
@@ -695,7 +722,11 @@ impl FastCgiStreams for LogStreams {
 
 /// The server's PHP functions.
 #[derive(Debug)]
-struct WorkerModule;
+struct WorkerModule {
+    /// A router script is configured: its `return` statements call the
+    /// hook that tells `return false` (`php-cli-server`'s `router`).
+    router: bool,
+}
 
 impl Extension for WorkerModule {
     fn name(&self) -> &'static str {
@@ -707,6 +738,12 @@ impl Extension for WorkerModule {
             "php_server_handle_request(callable $handler): bool",
             handle_request,
         );
+        if self.router {
+            m.function(
+                &format!("{}(mixed $value): mixed", php_cli_server::router::RETURN_HOOK),
+                router_return,
+            );
+        }
     }
 }
 
@@ -729,7 +766,7 @@ fn handle_request(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         w.closed.set(true);
         return Ok(Value::Bool(false));
     };
-    let (ctx, channel) = job_ctx(job);
+    let (ctx, channel, _, _) = job_ctx(job);
     let _answer = AnswerPanic(channel.clone());
     worker_request_begin(vm, &w.slot, &ctx, &w.server);
     // `max_execution_time` counts each request.

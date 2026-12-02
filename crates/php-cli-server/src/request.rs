@@ -74,7 +74,7 @@ impl Request {
     }
 
     /// Computes `ext` from `vpath` (`on_message_complete`).
-    fn compute_ext(&mut self) {
+    pub fn compute_ext(&mut self) {
         self.ext.clear();
         if let Some(v) = &self.vpath {
             if let Some(dot) = v.iter().rposition(|&c| c == b'.') {

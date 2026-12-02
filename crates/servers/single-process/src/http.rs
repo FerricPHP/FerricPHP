@@ -9,13 +9,15 @@ use crate::body::ChannelBody;
 use crate::cgi::{self, RequestFacts};
 use crate::config::Config;
 use crate::php::{Job, Pool, Refused, WorkerConfig};
+use crate::range::{self, Wanted};
 use crate::route::{self, Target};
 use crate::sendfile::{self, Registry};
 use crate::statics::{Served, StaticCache};
 use bytes::Bytes;
 use http::{header, HeaderName, HeaderValue, Method as HttpMethod, Response, StatusCode, Version};
 use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use http_body::Body as _;
+use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -23,9 +25,10 @@ use php_cli_server::parser::Method;
 use php_cli_server::request::Request;
 use php_cli_server::ExtensionFactory;
 use std::convert::Infallible;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -72,6 +75,7 @@ pub fn run(cfg: Config, extensions: ExtensionFactory) -> i32 {
         &cfg.ini,
         extensions,
         worker,
+        cfg.router.as_deref(),
     ) {
         Ok(pool) => pool,
         Err(e) => {
@@ -108,13 +112,17 @@ async fn accept_loop(state: Arc<State>) -> i32 {
         }
     };
     eprintln!(
-        "php-server: listening on http://{} (document root {}, {} PHP threads{}, {} network threads)",
+        "php-server: listening on http://{} (document root {}, {} PHP threads{}{}, {} network threads)",
         state.cfg.listen,
         state.cfg.document_root.to_string_lossy(),
         state.pool.threads(),
         state.cfg.worker.as_ref().map_or_else(String::new, |w| format!(
             ", worker {}",
             w.to_string_lossy()
+        )),
+        state.cfg.router.as_ref().map_or_else(String::new, |r| format!(
+            ", router {}",
+            r.to_string_lossy()
         )),
         state.cfg.network_threads,
     );
@@ -214,6 +222,41 @@ fn simple(status: StatusCode) -> Response<Body> {
     r
 }
 
+/// What a request is dispatched with.
+struct Call<'a> {
+    peer: SocketAddr,
+    local: SocketAddr,
+    /// The decoded path (`$document_uri`).
+    document_uri: &'a str,
+    /// The script whose variables the request gets: `Target::Script`.
+    target: &'a Target,
+    /// A router runs for a request that is no PHP script; it can decline
+    /// the file (see [`Job::is_static`]).
+    is_static: bool,
+}
+
+/// The `Target::Script` a router's request is run as: the script as
+/// `php -S` names it (`SCRIPT_FILENAME` the file the path maps to, or the
+/// router when it maps to none; `SCRIPT_NAME` the path; `PATH_INFO` what
+/// the walk cut off).
+fn router_target(target: &Target, walked: &Request, router: &Path) -> Target {
+    if matches!(target, Target::Script { .. }) {
+        return target.clone();
+    }
+    let filename = match target {
+        Target::Static(file) => file.clone(),
+        _ => router.to_path_buf(),
+    };
+    Target::Script {
+        filename,
+        name: String::from_utf8_lossy(walked.vpath.as_deref().unwrap_or_default()).into_owned(),
+        path_info: walked
+            .path_info
+            .as_deref()
+            .map(|p| String::from_utf8_lossy(p).into_owned()),
+    }
+}
+
 async fn handle(
     state: Arc<State>,
     registry: Arc<Registry>,
@@ -221,14 +264,24 @@ async fn handle(
     local: SocketAddr,
     req: http::Request<Incoming>,
 ) -> Result<Response<Body>, Infallible> {
-    let Some(path) = route::percent_decode(req.uri().path()) else {
+    let (parts, incoming) = req.into_parts();
+    let Some(path) = route::percent_decode(parts.uri.path()) else {
         return Ok(simple(StatusCode::BAD_REQUEST));
     };
-    let target = match route::resolve(
-        &state.cfg.document_root,
-        &path,
-        state.cfg.front_controller.as_deref(),
-    ) {
+    // `php -S`'s mapping of the path (`--walk-paths`, and with a router).
+    let walked = state
+        .cfg
+        .walk
+        .then(|| route::walk(&state.cfg.document_root, parts.uri.path()));
+    let target = match &walked {
+        Some(w) => route::walked_target(w),
+        None => route::resolve(
+            &state.cfg.document_root,
+            &path,
+            state.cfg.front_controller.as_deref(),
+        ),
+    };
+    let target = match target {
         // In worker mode the worker is the front controller: a path that
         // is no file is the application's.
         Target::NotFound if state.cfg.worker.is_some() => Target::Script {
@@ -238,81 +291,192 @@ async fn handle(
         },
         t => t,
     };
+    if let (Some(router), Some(walked)) = (&state.cfg.router, &walked) {
+        // The router runs for every request, whatever the path maps to.
+        if target == Target::BadRequest {
+            return Ok(simple(StatusCode::BAD_REQUEST));
+        }
+        let script = router_target(&target, walked, router);
+        let call = Call {
+            peer,
+            local,
+            document_uri: &path,
+            target: &script,
+            is_static: !matches!(target, Target::Script { .. }),
+        };
+        let answer = serve_php(&state, &call, &parts, incoming).await;
+        return Ok(match (answer, target) {
+            (Some(response), _) => response,
+            // The router declined: `php -S` serves the file, or answers 404.
+            (None, Target::Static(file)) => serve_static(&state, &registry, &parts, &file).await,
+            (None, _) => simple(StatusCode::NOT_FOUND),
+        });
+    }
     Ok(match target {
         Target::BadRequest => simple(StatusCode::BAD_REQUEST),
         Target::NotFound => simple(StatusCode::NOT_FOUND),
-        Target::Static(file) => serve_static(&state, &registry, &req, &file).await,
-        Target::Script { .. } => serve_php(&state, peer, local, &path, target, req).await,
+        Target::Static(file) => serve_static(&state, &registry, &parts, &file).await,
+        Target::Script { .. } => {
+            let call = Call {
+                peer,
+                local,
+                document_uri: &path,
+                target: &target,
+                is_static: false,
+            };
+            serve_php(&state, &call, &parts, incoming)
+                .await
+                .unwrap_or_else(|| simple(StatusCode::INTERNAL_SERVER_ERROR))
+        }
+    })
+}
+
+/// `HeaderValue` of `s`, when it is one.
+fn header_value(s: &str) -> Option<HeaderValue> {
+    HeaderValue::from_str(s).ok()
+}
+
+/// An empty response of `status`.
+fn empty(status: StatusCode) -> Response<Body> {
+    let mut r = Response::new(Full::new(Bytes::new()).boxed());
+    *r.status_mut() = status;
+    r
+}
+
+/// The body for `len` bytes of `served` from `start`: from memory, mapped
+/// for `sendfile` (HTTP/1.x), or streamed from disk. `None` when a large
+/// file cannot be mapped.
+fn file_body(
+    served: Served,
+    start: u64,
+    len: u64,
+    head_only: bool,
+    zero_copy: bool,
+    registry: &Arc<Registry>,
+) -> Option<Body> {
+    let span = usize::try_from(start).ok()?..usize::try_from(start.checked_add(len)?).ok()?;
+    Some(match served {
+        // One write from memory: hyper sends the head and the body
+        // together (a vectored write).
+        Served::Memory(_) if head_only => Full::new(Bytes::new()).boxed(),
+        Served::Memory(entry) if start == 0 && len == entry.bytes.len() as u64 => {
+            Full::new(entry.bytes.clone()).boxed()
+        }
+        Served::Memory(entry) => Full::new(entry.bytes.slice(span)).boxed(),
+        Served::Disk(_) if head_only || len == 0 => Full::new(Bytes::new()).boxed(),
+        Served::Disk(disk) if zero_copy => {
+            // The whole file is mapped; the part is a slice of the mapping,
+            // which the connection sends from the same offset.
+            let size = disk.size;
+            Full::new(sendfile::mapped(disk.file, size, registry)?.slice(span)).boxed()
+        }
+        Served::Disk(disk) => stream_file(disk.file, start, len).boxed(),
     })
 }
 
 async fn serve_static(
     state: &State,
     registry: &Arc<Registry>,
-    req: &http::Request<Incoming>,
+    req: &http::request::Parts,
     file: &Path,
 ) -> Response<Body> {
-    if req.method() != HttpMethod::GET && req.method() != HttpMethod::HEAD {
+    let get_like = req.method == HttpMethod::GET || req.method == HttpMethod::HEAD;
+    // `php -S` refuses DELETE, PUT and PATCH only, and serves the file for
+    // the rest; otherwise only GET and HEAD are static requests.
+    let allowed = if state.cfg.walk {
+        !matches!(req.method.as_str(), "DELETE" | "PUT" | "PATCH")
+    } else {
+        get_like
+    };
+    if !allowed {
         let mut r = simple(StatusCode::METHOD_NOT_ALLOWED);
         r.headers_mut()
             .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
         return r;
     }
     // HTTP/2 frames the body itself: no `sendfile` there.
-    let zero_copy = req.version() <= Version::HTTP_11;
+    let zero_copy = req.version <= Version::HTTP_11;
     let Some(served) = state.statics.get(file, zero_copy).await else {
         return simple(StatusCode::NOT_FOUND);
     };
-    let mime = served.mime();
-    let etag = HeaderValue::from_str(served.etag()).ok();
-    let not_modified = req
-        .headers()
-        .get(header::IF_NONE_MATCH)
-        .zip(etag.as_ref())
-        .is_some_and(|(sent, ours)| sent == ours);
-    let mut r = if not_modified {
-        let mut r = Response::new(Full::new(Bytes::new()).boxed());
-        *r.status_mut() = StatusCode::NOT_MODIFIED;
-        r
-    } else {
-        match served {
-            // One write from memory: hyper sends the head and the body
-            // together (a vectored write).
-            Served::Memory(entry) => Response::new(Full::new(entry.bytes.clone()).boxed()),
-            Served::Disk(disk) => {
-                let size = disk.size;
-                let mut r = if req.method() == HttpMethod::HEAD {
-                    Response::new(Full::new(Bytes::new()).boxed())
-                } else if zero_copy {
-                    match sendfile::mapped(disk.file, size, registry) {
-                        Some(body) => Response::new(Full::new(body).boxed()),
-                        None => return simple(StatusCode::INTERNAL_SERVER_ERROR),
-                    }
-                } else {
-                    Response::new(stream_file(disk.file, size).boxed())
-                };
-                r.headers_mut()
-                    .insert(header::CONTENT_LENGTH, HeaderValue::from(size));
-                r
+    let (mime, size, modified) = (served.mime(), served.size(), served.modified_secs());
+    let etag = served.etag().to_string();
+    let last_modified = php_cli_server::status::http_date(modified);
+    let sent = |name: header::HeaderName| req.headers.get(name).and_then(|v| v.to_str().ok());
+
+    // RFC 9110 §13.2.2: `If-None-Match` decides, and `If-Modified-Since`
+    // only counts without it; then `Range` (honoured while `If-Range`, when
+    // sent, still describes the file).
+    let not_modified = get_like
+        && match sent(header::IF_NONE_MATCH) {
+            Some(tags) => range::none_match(tags, &etag),
+            None => sent(header::IF_MODIFIED_SINCE)
+                .is_some_and(|date| range::not_modified_since(date, modified)),
+        };
+    let wanted = match sent(header::RANGE) {
+        Some(spec)
+            if get_like
+                && !not_modified
+                && sent(header::IF_RANGE)
+                    .is_none_or(|cond| range::if_range_holds(cond, &etag, modified)) =>
+        {
+            range::parse_range(spec, size)
+        }
+        _ => Wanted::Whole,
+    };
+    let mut r = match wanted {
+        _ if not_modified => empty(StatusCode::NOT_MODIFIED),
+        Wanted::Unsatisfiable => {
+            let mut r = empty(StatusCode::RANGE_NOT_SATISFIABLE);
+            if let Some(v) = header_value(&format!("bytes */{size}")) {
+                r.headers_mut().insert(header::CONTENT_RANGE, v);
             }
+            r
+        }
+        Wanted::Whole | Wanted::Part { .. } => {
+            let (start, len, status) = match wanted {
+                Wanted::Part { start, end } => (start, end - start + 1, StatusCode::PARTIAL_CONTENT),
+                _ => (0, size, StatusCode::OK),
+            };
+            let head_only = req.method == HttpMethod::HEAD;
+            let Some(body) = file_body(served, start, len, head_only, zero_copy, registry) else {
+                return simple(StatusCode::INTERNAL_SERVER_ERROR);
+            };
+            let mut r = Response::new(body);
+            *r.status_mut() = status;
+            r.headers_mut()
+                .insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+            if let Wanted::Part { start, end } = wanted {
+                if let Some(v) = header_value(&format!("bytes {start}-{end}/{size}")) {
+                    r.headers_mut().insert(header::CONTENT_RANGE, v);
+                }
+            }
+            r
         }
     };
-    r.headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
-    if let Some(etag) = etag {
-        r.headers_mut().insert(header::ETAG, etag);
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Some(v) = header_value(&etag) {
+        h.insert(header::ETAG, v);
+    }
+    if let Some(v) = header_value(&last_modified) {
+        h.insert(header::LAST_MODIFIED, v);
     }
     r
 }
 
-/// A file's first `size` bytes, read in `FILE_CHUNK` pieces off the
+/// `len` bytes of a file from `start`, read in `FILE_CHUNK` pieces off the
 /// network threads while the client takes the previous ones. A file cut
 /// shorter meanwhile ends the body early, and hyper closes the connection
 /// (the length was already sent), as nginx does.
-fn stream_file(file: std::fs::File, size: u64) -> ChannelBody {
+fn stream_file(mut file: std::fs::File, start: u64, len: u64) -> ChannelBody {
     let (tx, rx) = mpsc::channel::<Bytes>(FILE_CHUNKS);
     tokio::task::spawn_blocking(move || {
-        let mut file = file.take(size);
+        if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
+            return;
+        }
+        let mut file = file.take(len);
         loop {
             let mut buf = Vec::with_capacity(FILE_CHUNK);
             match (&mut file).take(FILE_CHUNK as u64).read_to_end(&mut buf) {
@@ -410,23 +574,56 @@ fn title_case(name: &str) -> String {
         .join("-")
 }
 
+/// Why a request's body was not read.
+enum BodyError {
+    /// More than `--max-body`: 413.
+    TooLarge,
+    /// The client sent nothing for `--body-timeout`: 408.
+    TimedOut,
+    /// The connection failed or the body was malformed: 400.
+    Failed,
+}
+
+/// Reads a request's body of at most `max` bytes, giving up when the client
+/// sends nothing for `idle` (a slow upload that keeps sending is not cut).
+async fn read_body(mut incoming: Incoming, max: usize, idle: Duration) -> Result<Bytes, BodyError> {
+    if incoming.size_hint().lower() > max as u64 {
+        return Err(BodyError::TooLarge);
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        match tokio::time::timeout(idle, incoming.frame()).await {
+            Err(_) => return Err(BodyError::TimedOut),
+            Ok(None) => return Ok(Bytes::from(buf)),
+            Ok(Some(Err(_))) => return Err(BodyError::Failed),
+            Ok(Some(Ok(frame))) => {
+                if let Ok(data) = frame.into_data() {
+                    if buf.len() + data.len() > max {
+                        return Err(BodyError::TooLarge);
+                    }
+                    buf.extend_from_slice(&data);
+                }
+            }
+        }
+    }
+}
+
+/// Runs the request on a PHP thread and answers with its output. `None`
+/// when a router declined a static request (the caller serves the file).
 async fn serve_php(
     state: &State,
-    peer: SocketAddr,
-    local: SocketAddr,
-    document_uri: &str,
-    target: Target,
-    req: http::Request<Incoming>,
-) -> Response<Body> {
+    call: &Call<'_>,
+    parts: &http::request::Parts,
+    incoming: Incoming,
+) -> Option<Response<Body>> {
     let Target::Script {
         filename,
         name,
         path_info,
-    } = &target
+    } = call.target
     else {
-        return simple(StatusCode::INTERNAL_SERVER_ERROR);
+        return Some(simple(StatusCode::INTERNAL_SERVER_ERROR));
     };
-    let (parts, incoming) = req.into_parts();
     let headers = cgi::merge_headers(
         parts
             .headers
@@ -445,34 +642,46 @@ async fn serve_php(
         .path_and_query()
         .map_or(parts.uri.path(), |pq| pq.as_str());
     let query = parts.uri.query().unwrap_or_default();
-    let content = match Limited::new(incoming, state.cfg.max_body).collect().await {
-        Ok(c) => c.to_bytes(),
-        Err(e) if e.downcast_ref::<LengthLimitError>().is_some() => {
-            return simple(StatusCode::PAYLOAD_TOO_LARGE);
+    let idle = Duration::from_secs(state.cfg.body_timeout);
+    let content = match read_body(incoming, state.cfg.max_body, idle).await {
+        Ok(c) => c,
+        Err(BodyError::TooLarge) => return Some(simple(StatusCode::PAYLOAD_TOO_LARGE)),
+        Err(BodyError::TimedOut) => {
+            let mut r = simple(StatusCode::REQUEST_TIMEOUT);
+            // The rest of the body is still to come: the connection cannot
+            // serve another request. (HTTP/2 closes the stream instead.)
+            if parts.version <= Version::HTTP_11 {
+                r.headers_mut()
+                    .insert(header::CONNECTION, HeaderValue::from_static("close"));
+            }
+            return Some(r);
         }
-        Err(_) => return simple(StatusCode::BAD_REQUEST),
+        Err(BodyError::Failed) => return Some(simple(StatusCode::BAD_REQUEST)),
     };
     let facts = RequestFacts {
         method: parts.method.as_str(),
         request_uri,
-        document_uri,
+        document_uri: call.document_uri,
         query,
         protocol,
         headers: &headers,
         content_length: content.len(),
-        peer,
-        local,
+        peer: call.peer,
+        local: call.local,
         document_root: &state.cfg.document_root,
     };
-    let vars = cgi::variables(&facts, &target);
+    let vars = cgi::variables(&facts, call.target);
     let php_self = format!("{name}{}", path_info.as_deref().unwrap_or_default()).into_bytes();
-    let request = sapi_request(&parts, &headers, filename, content);
+    let request = sapi_request(parts, &headers, filename, content);
     let (tx, rx) = mpsc::channel::<Bytes>(OUTPUT_CHUNKS);
+    let declined = Arc::new(AtomicBool::new(false));
     let job = Job {
         request,
         vars,
         php_self,
         out: tx,
+        is_static: call.is_static,
+        declined: declined.clone(),
     };
     match state.pool.submit(job) {
         Ok(()) => {}
@@ -480,16 +689,21 @@ async fn serve_php(
             let mut r = simple(StatusCode::SERVICE_UNAVAILABLE);
             r.headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
-            return r;
+            return Some(r);
         }
-        Err(Refused::Gone) => return simple(StatusCode::INTERNAL_SERVER_ERROR),
+        Err(Refused::Gone) => return Some(simple(StatusCode::INTERNAL_SERVER_ERROR)),
     }
-    php_response(rx, parts.version).await
+    php_response(rx, parts.version, &declined).await
 }
 
 /// The PHP thread's CGI output as the HTTP response: its head parsed,
-/// then the body as it comes.
-async fn php_response(mut rx: mpsc::Receiver<Bytes>, version: Version) -> Response<Body> {
+/// then the body as it comes. `None` when the request ended without output
+/// because its router declined it (`declined`).
+async fn php_response(
+    mut rx: mpsc::Receiver<Bytes>,
+    version: Version,
+    declined: &AtomicBool,
+) -> Option<Response<Body>> {
     // The head of the CGI response, then the rest streams.
     let mut buf = Vec::new();
     let (head, rest) = loop {
@@ -504,7 +718,8 @@ async fn php_response(mut rx: mpsc::Receiver<Bytes>, version: Version) -> Respon
             }
             // The script ended without a blank line: all of it is head.
             None if !buf.is_empty() => break (buf, Bytes::new()),
-            None => return simple(StatusCode::BAD_GATEWAY),
+            None if declined.load(Ordering::Acquire) => return None,
+            None => return Some(simple(StatusCode::BAD_GATEWAY)),
         }
     };
     let head = cgi::parse_head(&head);
@@ -534,12 +749,9 @@ async fn php_response(mut rx: mpsc::Receiver<Bytes>, version: Version) -> Respon
         ChannelBody::new(rest, rx).boxed()
     };
     let mut r = Response::new(body);
-    if close {
-        r.headers_mut()
-            .insert(header::CONNECTION, HeaderValue::from_static("close"));
-    }
     *r.status_mut() = StatusCode::from_u16(head.status).unwrap_or(StatusCode::OK);
-    for (k, v) in head.headers {
+    // The connection's headers are the server's, not the script's.
+    for (k, v) in cgi::without_hop_by_hop(head.headers) {
         if let (Ok(k), Ok(v)) = (
             HeaderName::from_bytes(k.as_bytes()),
             HeaderValue::from_bytes(&v),
@@ -547,5 +759,9 @@ async fn php_response(mut rx: mpsc::Receiver<Bytes>, version: Version) -> Respon
             r.headers_mut().append(k, v);
         }
     }
-    r
+    if close {
+        r.headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    Some(r)
 }

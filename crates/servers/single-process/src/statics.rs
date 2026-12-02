@@ -52,6 +52,8 @@ pub struct DiskFile {
     pub mime: &'static str,
     /// `ETag`.
     pub etag: String,
+    /// Its modification time at the `stat`.
+    pub modified: SystemTime,
 }
 
 /// How a file is served.
@@ -78,6 +80,24 @@ impl Served {
             Served::Memory(e) => &e.etag,
             Served::Disk(d) => &d.etag,
         }
+    }
+
+    /// The file's size.
+    pub fn size(&self) -> u64 {
+        match self {
+            Served::Memory(e) => e.size,
+            Served::Disk(d) => d.size,
+        }
+    }
+
+    /// The modification time, in Unix seconds (`Last-Modified`'s).
+    pub fn modified_secs(&self) -> i64 {
+        let t = match self {
+            Served::Memory(e) => e.modified,
+            Served::Disk(d) => d.modified,
+        };
+        t.duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
     }
 }
 
@@ -159,6 +179,7 @@ impl StaticCache {
                 size,
                 mime: mime_of(path),
                 etag: etag(size, modified),
+                modified,
             }));
         }
         // A first request (or a changed file): read it off this thread.

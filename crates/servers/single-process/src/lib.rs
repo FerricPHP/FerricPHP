@@ -21,12 +21,20 @@
 //! What this first cut has and has not, against the plan's steps:
 //! - Step 2 (skeleton): listeners, routing with a front controller,
 //!   `PATH_INFO`, request bodies, streamed responses, keep-alive (hyper),
-//!   503 with `Retry-After`. Not yet: TLS, unix sockets, uploads beyond the
-//!   body limit, `request_terminate_timeout`, config reload, php.ini.
-//!   SIGINT and SIGTERM shut down gracefully (`--grace`).
+//!   503 with `Retry-After`, a request-body idle timeout (`--body-timeout`,
+//!   408), hop-by-hop headers dropped from responses. Not yet: TLS, unix
+//!   sockets, uploads beyond the body limit, `request_terminate_timeout`,
+//!   config reload, php.ini. SIGINT and SIGTERM shut down gracefully
+//!   (`--grace`).
+//! - `php -S` request handling (`--router SCRIPT`, `--walk-paths`): the
+//!   path is walked up to the nearest file or directory (its `index.php` or
+//!   `index.html`) as `php -S` does (`php_cli_server_request_translate_vpath`),
+//!   and a router script runs for every request; its `return false` serves
+//!   the static file, or runs the PHP script, as `php -S` does.
 //! - Step 3 (static files): an in-memory cache validated by size and
-//!   modification time, `ETag` and 304. Not yet: precompressed variants,
-//!   `Range`, the file watcher.
+//!   modification time, `ETag`, `Last-Modified`, `If-None-Match`,
+//!   `If-Modified-Since` (304), `Range` and `If-Range` ([`range`]). Not yet:
+//!   precompressed variants, multiple ranges, the file watcher.
 //! - Step 1 (a VM per thread) is done by the engine's per-thread state:
 //!   `--php-threads N` (default: CPUs − 1) runs N PHP threads, one VM and
 //!   allocator each, on one bounded queue ([`config::Config::php_threads`]).
@@ -38,6 +46,7 @@ pub mod cgi;
 pub mod config;
 pub mod http;
 pub mod php;
+pub mod range;
 pub mod route;
 pub mod sendfile;
 pub mod statics;

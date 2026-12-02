@@ -16,6 +16,14 @@ usage: php-server [options]
   -d NAME=VALUE             an INI setting (repeatable)
       --front-controller F  script for paths that are no file (default index.php;
                             'none' answers 404 instead)
+      --router SCRIPT       router script, run for every request as `php -S SCRIPT`
+                            does; `return false` serves the static file (or runs
+                            the requested PHP script). Implies --walk-paths;
+                            not with --worker
+      --walk-paths          resolve paths as `php -S` does: a missing path walks
+                            up to the nearest file or directory (its index.php or
+                            index.html) with the rest as PATH_INFO; no front
+                            controller
       --php-threads N       PHP threads, one VM each (default: available CPUs - 1,
                             at least 1)
       --worker FILE         worker mode: FILE (under the document root, or
@@ -29,6 +37,8 @@ usage: php-server [options]
       --max-body BYTES      largest request body (default 64 MiB; 413 above it)
       --header-timeout SEC  seconds a client has to send a request's head
                             (default 30)
+      --body-timeout SEC    seconds a client may be silent while sending a request's
+                            body (default 30; 408 after it)
       --grace SEC           seconds in-flight requests get to finish on SIGINT or
                             SIGTERM (default 10)
       --static-max BYTES    largest file kept in memory (default 16 MiB; larger
@@ -47,6 +57,11 @@ pub struct Config {
     /// The script, relative to the document root, for a path that is no
     /// file (`try_files $uri /index.php` in an nginx site); `None` for 404.
     pub front_controller: Option<String>,
+    /// The router script, absolute (`--router`): runs for every request.
+    pub router: Option<PathBuf>,
+    /// Paths resolve as `php -S` resolves them (`--walk-paths`, and with a
+    /// router): the front controller is not used.
+    pub walk: bool,
     /// The PHP threads, each with its own VM and allocator.
     pub php_threads: usize,
     /// Worker mode's script, absolute (`--worker`).
@@ -61,6 +76,9 @@ pub struct Config {
     pub max_body: usize,
     /// The seconds a client has to send a request's head.
     pub header_timeout: u64,
+    /// The seconds a client may send nothing while the request's body is
+    /// read, before a 408.
+    pub body_timeout: u64,
     /// The seconds in-flight requests get to finish at shutdown.
     pub grace: u64,
     /// The largest file the static cache keeps in memory.
@@ -98,6 +116,8 @@ impl Default for Config {
             listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
             document_root: PathBuf::from("."),
             front_controller: Some("index.php".to_string()),
+            router: None,
+            walk: false,
             php_threads: default_php_threads(),
             worker: None,
             max_requests: 0,
@@ -105,6 +125,7 @@ impl Default for Config {
             queue: 64,
             max_body: 64 << 20,
             header_timeout: 30,
+            body_timeout: 30,
             grace: 10,
             static_max: 16 << 20,
             static_cache: 128 << 20,
@@ -140,6 +161,8 @@ impl Config {
                     let v = value(&arg)?;
                     cfg.front_controller = (v != "none").then_some(v);
                 }
+                "--router" => cfg.router = Some(PathBuf::from(value(&arg)?)),
+                "--walk-paths" => cfg.walk = true,
                 "--php-threads" => cfg.php_threads = count(&arg, &value(&arg)?)?,
                 "--worker" => cfg.worker = Some(PathBuf::from(value(&arg)?)),
                 "--max-requests" => {
@@ -153,6 +176,10 @@ impl Config {
                 "--max-body" => cfg.max_body = count(&arg, &value(&arg)?)?,
                 "--header-timeout" => {
                     cfg.header_timeout =
+                        u64::try_from(count(&arg, &value(&arg)?)?).unwrap_or(u64::MAX);
+                }
+                "--body-timeout" => {
+                    cfg.body_timeout =
                         u64::try_from(count(&arg, &value(&arg)?)?).unwrap_or(u64::MAX);
                 }
                 "--grace" => {
@@ -183,6 +210,19 @@ impl Config {
             let w = std::fs::canonicalize(cfg.document_root.join(&w))
                 .map_err(|e| format!("worker script {}: {e}", w.to_string_lossy()))?;
             cfg.worker = Some(w);
+        }
+        if let Some(r) = cfg.router.take() {
+            if cfg.worker.is_some() {
+                return Err("--router and --worker cannot be used together".to_string());
+            }
+            // Relative to the working directory, as `php -S`'s is.
+            let r = std::fs::canonicalize(&r)
+                .map_err(|e| format!("router script {}: {e}", r.to_string_lossy()))?;
+            if !r.is_file() {
+                return Err(format!("router script {} is not a file", r.to_string_lossy()));
+            }
+            cfg.router = Some(r);
+            cfg.walk = true;
         }
         cfg.php_threads = cfg.php_threads.min(php_memlimit::MAX_THREADS);
         Ok(Parsed::Run(cfg))
@@ -253,6 +293,35 @@ mod tests {
         assert_eq!(cfg.worker, None);
         assert_eq!(cfg.max_requests, 0);
         assert_eq!(cfg.static_max, 16 << 20);
+        assert_eq!(cfg.router, None);
+        assert!(!cfg.walk);
+        assert_eq!(cfg.body_timeout, 30);
+    }
+
+    #[test]
+    fn a_router_implies_php_s_path_walking() {
+        let script = std::env::temp_dir().join(format!("php-server-router-{}.php", std::process::id()));
+        std::fs::write(&script, "<?php return false;").unwrap();
+        let script_arg = script.to_string_lossy().into_owned();
+        let Ok(Parsed::Run(cfg)) = Config::from_args(&args(&[
+            "--router",
+            &script_arg,
+            "--body-timeout",
+            "5",
+        ])) else {
+            panic!("not parsed");
+        };
+        assert_eq!(cfg.router, std::fs::canonicalize(&script).ok());
+        assert!(cfg.walk);
+        assert_eq!(cfg.body_timeout, 5);
+        let Ok(Parsed::Run(cfg)) = Config::from_args(&args(&["--walk-paths"])) else {
+            panic!("not parsed");
+        };
+        assert!(cfg.walk && cfg.router.is_none());
+        assert!(Config::from_args(&args(&["--router", &script_arg, "--worker", &script_arg])).is_err());
+        assert!(Config::from_args(&args(&["--router", "/no/such/router.php"])).is_err());
+        assert!(Config::from_args(&args(&["--body-timeout", "0"])).is_err());
+        let _ = std::fs::remove_file(&script);
     }
 
     #[test]

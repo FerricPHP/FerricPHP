@@ -943,7 +943,7 @@ fn apache_response_headers(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 
 /// Records the router's top-level return value (see [`crate::router`]).
 #[allow(clippy::unnecessary_wraps)]
-fn router_return(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+pub fn router_return(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let v = a.at(0);
     with_ctx(|c| c.router_declined.set(matches!(v, Value::Bool(false))));
     Ok(v)
@@ -1517,7 +1517,7 @@ fn run_request_inner(
         }
     }
 
-    if let Some(cgi) = &ctx.cgi {
+    if let Some(cgi) = ctx.cgi.as_ref().filter(|_| !is_static) {
         run_cgi_script(vm, ctx, cgi);
         return Outcome::Done;
     }

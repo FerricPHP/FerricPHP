@@ -2,8 +2,12 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! What a request path is: a static file, a PHP script (with the
 //! `PATH_INFO` after it, as nginx's `fastcgi_split_path_info
-//! ^(.+\.php)(/.+)$` splits it), the front controller, or nothing.
+//! ^(.+\.php)(/.+)$` splits it), the front controller, or nothing; or, with
+//! `--walk-paths`, as `php -S` maps it ([`walk`]).
 
+use php_cli_server::request::{normalize_vpath, Request};
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 /// Where a request goes.
@@ -126,12 +130,53 @@ pub fn resolve(root: &Path, path: &str, front_controller: Option<&str>) -> Targe
     }
 }
 
+/// Maps the request path `raw_path` (as sent, still percent-encoded) as
+/// `php -S` does: URL-decoded and normalised, then walked up from the full
+/// path to the nearest file or directory under `root`. A directory takes
+/// its `index.php`, then its `index.html`; what was cut off on the way is
+/// `path_info`. `path_translated` stays unset when nothing maps. The
+/// request carries `vpath`, `path_info`, `path_translated` and `ext`
+/// (`php_cli_server_request_translate_vpath()`).
+pub fn walk(root: &Path, raw_path: &str) -> Request {
+    let mut request = Request {
+        vpath: Some(normalize_vpath(raw_path.as_bytes())),
+        ..Request::default()
+    };
+    request.translate_vpath(root.as_os_str().as_bytes());
+    request.compute_ext();
+    request
+}
+
+/// The target of a [`walk`]ed request: a PHP script (by its extension) with
+/// its `PATH_INFO`, another file as static, `NotFound` when nothing maps,
+/// `BadRequest` for a NUL in the path.
+pub fn walked_target(request: &Request) -> Target {
+    let lossy = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    if request.vpath.as_deref().is_some_and(|v| v.contains(&0)) {
+        return Target::BadRequest;
+    }
+    let Some(translated) = &request.path_translated else {
+        return Target::NotFound;
+    };
+    let file = PathBuf::from(OsString::from_vec(translated.clone()));
+    if request.is_php_script() {
+        Target::Script {
+            filename: file,
+            name: lossy(request.vpath.as_deref().unwrap_or_default()),
+            path_info: request.path_info.as_deref().map(lossy),
+        }
+    } else {
+        Target::Static(file)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn tree() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("php-server-route-{}", std::process::id()));
+    fn tree(tag: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("php-server-route-{tag}-{}", std::process::id()));
         let _ = std::fs::create_dir_all(dir.join("blog/assets"));
         for (f, body) in [
             ("index.php", "<?php"),
@@ -146,7 +191,7 @@ mod tests {
 
     #[test]
     fn paths_resolve_as_an_nginx_php_site_does() {
-        let root = tree();
+        let root = tree("nginx");
         let script = |name: &str, path_info: Option<&str>| Target::Script {
             filename: root.join(name.trim_start_matches('/')),
             name: name.to_string(),
@@ -182,6 +227,50 @@ mod tests {
             resolve(&root, "/blog/../info.php", None),
             script("/info.php", None)
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn php_s_walks_up_from_a_missing_path() {
+        let root = tree("walk");
+        let script = |name: &str, path_info: Option<&str>| Target::Script {
+            filename: root.join(name.trim_start_matches('/')),
+            name: name.to_string(),
+            path_info: path_info.map(str::to_string),
+        };
+        let target = |p: &str| walked_target(&walk(&root, p));
+        assert_eq!(target("/info.php"), script("/info.php", None));
+        assert_eq!(target("/info.php/a/b"), script("/info.php", Some("/a/b")));
+        // The directory's index, whose name replaces the path.
+        assert_eq!(target("/"), script("/index.php", None));
+        assert_eq!(
+            target("/blog/"),
+            Target::Static(root.join("blog/index.html"))
+        );
+        assert_eq!(
+            target("/blog/assets/app.css"),
+            Target::Static(root.join("blog/assets/app.css"))
+        );
+        // No front controller: the walk ends at the root's index.php with
+        // the missing path as PATH_INFO.
+        assert_eq!(
+            target("/2024/hello-world"),
+            script("/index.php", Some("/2024/hello-world"))
+        );
+        // A static file with a path after it is the file, with PATH_INFO.
+        let r = walk(&root, "/blog/assets/app.css/extra");
+        assert_eq!(r.path_info.as_deref(), Some(&b"/extra"[..]));
+        assert_eq!(
+            walked_target(&r),
+            Target::Static(root.join("blog/assets/app.css"))
+        );
+        assert_eq!(target("/blog/../info.php"), script("/info.php", None));
+        assert_eq!(target("/%69nfo.php"), script("/info.php", None));
+        assert_eq!(target("/../../info.php"), script("/info.php", None));
+        // A directory without an index is nothing (no walk further up).
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        assert_eq!(target("/empty/"), Target::NotFound);
+        assert_eq!(target("/a%00b"), Target::BadRequest);
         let _ = std::fs::remove_dir_all(&root);
     }
 
