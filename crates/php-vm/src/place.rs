@@ -25,7 +25,7 @@ use crate::object;
 use crate::opcode::{FetchMode, IncDecKind, Operand, PlaceBase, PlaceId, Seg};
 use crate::vm::{Throw, VarStore, Vm, VmResult};
 use php_runtime::{ops, ArrayKey, BinaryOp, Obj, PhpRef, Value, ZArray, ZStr};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// A resolved place base.
@@ -5478,6 +5478,13 @@ impl Vm {
                     } else {
                         0
                     };
+                    // A short string has no count to show that an error handler
+                    // released it, so the variable is probed after a diagnostic.
+                    let seq = crate::errors::ERROR_SEQ.with(Cell::get);
+                    let mut held_str = match &cur {
+                        Value::Str(s) if cv_base && i == 0 && !s.is_counted() => Some(s.clone()),
+                        _ => None,
+                    };
                     let k = self.read_dim_operand(*op)?;
                     if held > 1 && shared_handles(&cur) == 1 {
                         // php-src reads the variable through its slot once the
@@ -5492,8 +5499,20 @@ impl Vm {
                         };
                         cur = self.fetch_base_value(pid, base, segs, mode)?;
                     }
+                    if held_str.is_some() && crate::errors::ERROR_SEQ.with(Cell::get) != seq {
+                        if self.uncounted_string_gone(&place.base, pid, segs, mode, &held_str)? {
+                            cur = Value::Null;
+                        }
+                        held_str = None;
+                    }
                     if !settled {
                         cur = self.fetch_dim(cur, &k, mode)?;
+                        if held_str.is_some()
+                            && crate::errors::ERROR_SEQ.with(Cell::get) != seq
+                            && self.uncounted_string_gone(&place.base, pid, segs, mode, &held_str)?
+                        {
+                            cur = Value::Null;
+                        }
                     }
                 }
                 Seg::Append => {
@@ -5587,6 +5606,25 @@ impl Vm {
             }
             RBase::Globals => self.globals_array(),
         })
+    }
+
+    /// Whether the variable behind a read chain no longer holds the
+    /// uncounted string `held` that php-src would have kept alive across a
+    /// diagnostic (`GC_ADDREF`): the read then yields null.
+    fn uncounted_string_gone(
+        &mut self,
+        base: &PlaceBase,
+        pid: u32,
+        segs: &[Seg],
+        mode: FetchMode,
+        held: &Option<ZStr>,
+    ) -> VmResult<bool> {
+        let Some(held) = held else { return Ok(false) };
+        let b = match self.cv_read_base(base) {
+            Some(b) => b,
+            None => self.resolve_base(base, false, mode == FetchMode::Is, None)?,
+        };
+        Ok(!matches!(self.fetch_base_value(pid, b, segs, mode)?, Value::Str(ref now) if ZStr::ptr_eq(now, held)))
     }
 
     /// One dimension read (`zend_fetch_dimension_address_read`).

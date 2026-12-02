@@ -7,7 +7,14 @@ use crate::include::CompileOutcome;
 use crate::object;
 use crate::vm::{FrameKind, LastError, Throw, Vm, VmResult};
 use php_runtime::{Obj, Value, ZStr};
+use std::cell::Cell;
 use std::rc::Rc;
+
+thread_local! {
+    /// Counts reported errors, so a reader can tell that a diagnostic (and so
+    /// a user handler) ran between two points.
+    pub(crate) static ERROR_SEQ: Cell<u32> = const { Cell::new(0) };
+}
 
 /// `E_*` constants.
 #[allow(dead_code)]
@@ -321,6 +328,7 @@ impl Vm {
         // A message `php_verror` composed as HTML applies to this report
         // only, not to errors raised by the user handler below.
         let html_ready = std::mem::take(&mut self.error_msg_html_ready);
+        ERROR_SEQ.with(|c| c.set(c.get().wrapping_add(1)));
         if is_fatal(level) {
             // "Emit any delayed error before handling fatal error": before
             // the pending exception, the backtrace and the user handler.
