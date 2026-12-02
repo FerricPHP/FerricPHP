@@ -261,17 +261,24 @@ pub fn array_map<C: RuntimeContext + ?Sized>(
             // `zend_hash_real_init_packed`: a list keeps its keys, so a
             // result without holes so far takes the next key by appending.
             out = HashTable::with_capacity_packed(input.len());
+            let hole_free = input.is_without_holes();
             for pos in 0..input.used() {
-                if let Some((_, v)) = input.at(pos) {
-                    let r = cb.call_slice(ctx, &mut [v.clone()])?;
-                    let key = i64::from(pos);
-                    if out.next_index() == key {
-                        if let Err(r) = out.try_push(r) {
-                            out.insert(key, r);
-                        }
-                    } else {
+                let Some((v, _)) = input.entry_at(pos) else {
+                    continue;
+                };
+                let r = cb.call_slice(ctx, &mut [clone_val(v)])?;
+                if hole_free {
+                    // Every result takes the next key, which is the position.
+                    let _ = out.push(r);
+                    continue;
+                }
+                let key = i64::from(pos);
+                if out.next_index() == key {
+                    if let Err(r) = out.try_push(r) {
                         out.insert(key, r);
                     }
+                } else {
+                    out.insert(key, r);
                 }
             }
         } else {

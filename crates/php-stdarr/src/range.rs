@@ -193,6 +193,14 @@ fn long_size(start: i64, end: i64, step: u64) -> RtResult<u32> {
     Ok(u32::try_from(calc + 1).unwrap_or(u32::MAX))
 }
 
+/// `range(int $start, int $end): array` with the default step.
+///
+/// # Errors
+/// The `ValueError` of a range exceeding the maximum array size.
+pub fn range_ints(start: i64, end: i64) -> RtResult<ZArray> {
+    long_range(start, end, 1, false)
+}
+
 /// `range(string|int|float $start, string|int|float $end, int|float $step = 1): array`.
 #[allow(
     clippy::too_many_lines,
@@ -207,6 +215,11 @@ pub fn range<C: RuntimeContext + ?Sized>(
     end: &Value,
     step: Option<&Value>,
 ) -> RtResult<ZArray> {
+    // `range(1, 5)`: two ints and the default step need no input
+    // classification.
+    if let (Value::Int(sl), Value::Int(el), None) = (start, end, step) {
+        return long_range(*sl, *el, 1, false);
+    }
     let mut is_step_double = false;
     let mut is_step_negative = false;
     let mut step_double = 1.0f64;
@@ -390,33 +403,41 @@ pub fn range<C: RuntimeContext + ?Sized>(
             Ok(ZArray::from_list_sized(1, [Value::Float(sd)]))
         }
     } else {
-        let (sl, el) = (s.lval, e.lval);
-        let ustep = step_long as u64;
-        if sl > el {
-            if (sl as u64).wrapping_sub(el as u64) < ustep {
-                return Err(boundary_error());
-            }
-            let size = long_size(sl, el, ustep)?;
-            Ok(ZArray::from_list_sized(
-                size as usize,
-                (0..u64::from(size))
-                    .map(|i| Value::Int((sl as u64).wrapping_sub(i.wrapping_mul(ustep)) as i64)),
-            ))
-        } else if el > sl {
-            if is_step_negative {
-                return Err(negative_step_error());
-            }
-            if (el as u64).wrapping_sub(sl as u64) < ustep {
-                return Err(boundary_error());
-            }
-            let size = long_size(el, sl, ustep)?;
-            Ok(ZArray::from_list_sized(
-                size as usize,
-                (0..u64::from(size))
-                    .map(|i| Value::Int((sl as u64).wrapping_add(i.wrapping_mul(ustep)) as i64)),
-            ))
-        } else {
-            Ok(ZArray::from_list_sized(1, [Value::Int(sl)]))
+        long_range(s.lval, e.lval, step_long as u64, is_step_negative)
+    }
+}
+
+/// The integer branch of `range()`: `sl` to `el` in steps of `ustep`.
+#[allow(
+    clippy::comparison_chain,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss
+)]
+fn long_range(sl: i64, el: i64, ustep: u64, is_step_negative: bool) -> RtResult<ZArray> {
+    if sl > el {
+        if (sl as u64).wrapping_sub(el as u64) < ustep {
+            return Err(boundary_error());
         }
+        let size = long_size(sl, el, ustep)?;
+        Ok(ZArray::from_list_sized(
+            size as usize,
+            (0..u64::from(size))
+                .map(|i| Value::Int((sl as u64).wrapping_sub(i.wrapping_mul(ustep)) as i64)),
+        ))
+    } else if el > sl {
+        if is_step_negative {
+            return Err(negative_step_error());
+        }
+        if (el as u64).wrapping_sub(sl as u64) < ustep {
+            return Err(boundary_error());
+        }
+        let size = long_size(el, sl, ustep)?;
+        Ok(ZArray::from_list_sized(
+            size as usize,
+            (0..u64::from(size))
+                .map(|i| Value::Int((sl as u64).wrapping_add(i.wrapping_mul(ustep)) as i64)),
+        ))
+    } else {
+        Ok(ZArray::from_list_sized(1, [Value::Int(sl)]))
     }
 }

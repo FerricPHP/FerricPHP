@@ -100,6 +100,20 @@ pub fn array_unshift_owned(array: &PhpRef, values: Vec<Value>) -> RtResult<i64> 
     })
 }
 
+/// [`array_unshift_owned`] of non-reference values borrowed from the
+/// argument list: avoids allocating an intermediate `Vec`.
+///
+/// The caller must ensure `values` contains no [`Value::Reference`], which
+/// could alias `array` under [`with_array_in_place`].
+pub fn array_unshift_plain(array: &PhpRef, values: &[Value]) -> RtResult<i64> {
+    with_array_in_place(array, "array_unshift", 1, "array", |a| {
+        let t = a.make_mut();
+        t.unshift_iter(values.iter().cloned());
+        t.reset();
+        len_i64(a)
+    })
+}
+
 /// `array_splice(array &$array, int $offset, ?int $length = null, mixed $replacement = []): array`.
 ///
 /// `replacement` is converted with `(array)` semantics when given.

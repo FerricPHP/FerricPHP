@@ -1725,30 +1725,33 @@ impl HashTable {
             }
         }
         let next_free = self.next_free;
-        let mut items: Vec<Item> = Vec::with_capacity(n);
         // A table whose entries stay where they are: the order only ever
         // moves values between positions, never keys, so when no key is
         // added or renumbered (`sort()` of a list, every by-key sort) the
         // values can be permuted in place. zend's sort works the same way.
-        if n > 1
-            && n <= 64
-            && self.is_without_holes()
-            && ((renumber && self.keys_are_sequential()) || (!renumber && !self.is_packed()))
-        {
-            // A renumbering sort over sequential keys, and a sort of a
-            // list, leave the keys where they are, so only the values
-            // move between positions. A by-key sort of a hash table
-            // moves each key with its value, so whole buckets swap.
-            let sorted = if renumber || self.is_packed() {
-                self.sort_values_in_place(&mut cmp)
-            } else {
-                self.sort_buckets_in_place(&mut cmp)
-            };
-            if sorted {
-                self.pos = 0;
-                return;
+        if n > 1 && n <= 64 && self.is_without_holes() {
+            if renumber && self.keys_are_sequential() {
+                // A renumbering sort over sequential keys leaves the
+                // keys where they are, so only the values move between
+                // positions.
+                if self.sort_values_in_place(&mut cmp) {
+                    self.pos = 0;
+                    return;
+                }
+            } else if !renumber {
+                // A sort that keeps the keys moves each key with its value,
+                // so whole buckets swap. A list becomes a hash first, as in
+                // `zend_hash_sort_ex` (`zend_hash_packed_to_hash`).
+                if self.is_packed() {
+                    self.packed_to_hash();
+                }
+                if self.sort_buckets_in_place(&mut cmp) {
+                    self.pos = 0;
+                    return;
+                }
             }
         }
+        let mut items: Vec<Item> = Vec::with_capacity(n);
         for (key, val) in self.take_contents() {
             let pos = items.len() as u32;
             items.push(Item { key, val, pos });
@@ -1816,8 +1819,12 @@ impl HashTable {
         cmp: &mut impl FnMut(&ArrayKey, &Value, &ArrayKey, &Value) -> i32,
     ) -> bool {
         let packed = self.is_packed();
-        let mut idx: Vec<u32> = (0..self.used).collect();
-        crate::sort::zend_sort(&mut idx, &mut |a: &u32, b: &u32| {
+        let mut buf = [0u32; 64];
+        let idx = &mut buf[..self.used as usize];
+        for (i, slot) in idx.iter_mut().enumerate() {
+            *slot = i as u32;
+        }
+        crate::sort::zend_sort(&mut *idx, &mut |a: &u32, b: &u32| {
             let ka = if packed {
                 ArrayKey::Int(i64::from(*a))
             } else {
@@ -1907,10 +1914,14 @@ impl HashTable {
         &mut self,
         cmp: &mut impl FnMut(&ArrayKey, &Value, &ArrayKey, &Value) -> i32,
     ) -> bool {
-        let mut idx: Vec<u32> = (0..self.used).collect();
+        let mut buf = [0u32; 64];
+        let idx = &mut buf[..self.used as usize];
+        for (i, slot) in idx.iter_mut().enumerate() {
+            *slot = i as u32;
+        }
         // Raw buckets for the comparator: the sort moves nothing.
         let buckets = self.bucket(0);
-        crate::sort::zend_sort(&mut idx, &mut |a: &u32, b: &u32| {
+        crate::sort::zend_sort(&mut *idx, &mut |a: &u32, b: &u32| {
             // SAFETY: below `used` of a hole-free table, so live `Some`
             // buckets, borrowed only for the comparison.
             let (ka, va) = unsafe {
@@ -2529,6 +2540,27 @@ impl HashTable {
     /// `array_shift`'s table work: the first element is taken out, the
     /// integer keys renumbered from 0 and the internal pointer reset.
     pub fn shift(&mut self) -> Option<Value> {
+        // A list without holes or iterators: the first value moves out and
+        // the rest slides down one slot.
+        if self.is_packed() && self.used == self.count && self.used > 0 && !self.has_iterators() {
+            let used = self.used as usize;
+            // SAFETY: every slot below `used` holds a value; the first is
+            // read out, the others copied down over it and the last slot,
+            // now a duplicate, is overwritten with nothing without
+            // dropping it.
+            let first = unsafe {
+                let base = self.slots();
+                let first = ptr::read(base);
+                ptr::copy(base.add(1), base, used - 1);
+                ptr::write(base.add(used - 1), None);
+                first
+            };
+            self.used -= 1;
+            self.count -= 1;
+            self.next_free = i64::from(self.used);
+            self.reset();
+            return first;
+        }
         let first = self.valid_pos(0);
         let key = self.key_at(first)?;
         let val = self.remove(&key)?;
@@ -2590,7 +2622,33 @@ impl HashTable {
     /// `array_unshift`'s table work: `values` go first, the integer keys
     /// are renumbered after them and the internal pointer is reset.
     pub fn unshift(&mut self, values: Vec<Value>) {
+        self.unshift_iter(values.into_iter());
+    }
+
+    /// [`unshift`](Self::unshift) of values an iterator yields.
+    pub fn unshift_iter(&mut self, values: impl ExactSizeIterator<Item = Value>) {
         let argc = values.len();
+        // A list without holes or iterators stays a list: its values move
+        // over without keys to look at.
+        if self.is_packed() && self.used == self.count && !self.has_iterators() {
+            let mut old = self.take_contents();
+            let mut t = HashTable::with_capacity_packed(old.len() + argc);
+            for v in values {
+                let _ = t.push(v);
+            }
+            for i in 0..old.used as usize {
+                // SAFETY: below `used`; the slot is emptied, so the old
+                // table releases nothing twice.
+                if let Some(v) = unsafe { (*old.slots().add(i)).take() } {
+                    let _ = t.push(v);
+                }
+            }
+            old.count = 0;
+            drop(old);
+            drop(self.replace_contents(t));
+            self.reset();
+            return;
+        }
         let mut t = HashTable::with_capacity(self.len() + argc);
         for v in values {
             let _ = t.push(v);
@@ -4269,6 +4327,23 @@ mod tests {
             Some(ArrayKey::Int(n - 1))
         );
         assert_eq!(a.values().rev().next().and_then(Value::as_int), Some(n - 1));
+    }
+
+    #[test]
+    fn packed_shift_and_unshift_keep_a_list() {
+        let mut t = HashTable::new();
+        for i in 1..=3 {
+            t.push(Value::Int(i)).unwrap();
+        }
+        t.unshift_iter(vec![Value::Int(8), Value::Int(9)].into_iter());
+        assert_eq!(ints(&t), [8, 9, 1, 2, 3]);
+        assert_eq!(t.next_index(), 5);
+        assert_eq!(t.shift().and_then(|v| v.as_int()), Some(8));
+        assert_eq!(ints(&t), [9, 1, 2, 3]);
+        assert_eq!(t.next_index(), 4);
+        assert_eq!(t.get_int(3).and_then(Value::as_int), Some(3));
+        while t.shift().is_some() {}
+        assert_eq!(t.len(), 0);
     }
 
     #[test]

@@ -280,6 +280,18 @@ fn range_len(start: &Value, end: &Value, step: Option<&Value>) -> Option<f64> {
 }
 
 pub fn range(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    // Two ints and the default step: read in place, nothing cloned.
+    if let ([Value::Int(s), Value::Int(e), ..], false) = (a.values.as_slice(), a.has(2)) {
+        let n = (i128::from(*e) - i128::from(*s)).unsigned_abs() + 1;
+        if n > 1024
+            && n < u128::from(memory::HT_MAX_SIZE)
+            && !memory::reserve(memory::packed_data(u64::try_from(n).unwrap_or(u64::MAX)))
+        {
+            return Ok(Value::Null);
+        }
+        let r = sa::range::range_ints(*s, *e);
+        return Ok(Value::Array(rt(vm, r)?));
+    }
     let (s, e) = (a.at(0), a.at(1));
     let st = a.get(2);
     if let Some(n) = range_len(&s, &e, st.as_ref()) {
@@ -400,8 +412,11 @@ pub fn array_shift(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 pub fn array_unshift(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let arr = by_ref(a, 0);
-    let vals = rest(a, 1);
-    let r = sa::stack::array_unshift_owned(&arr, vals);
+    let r = if a.values.iter().skip(1).any(|v| matches!(v, Value::Reference(_))) {
+        sa::stack::array_unshift_owned(&arr, rest(a, 1))
+    } else {
+        sa::stack::array_unshift_plain(&arr, a.values.get(1..).unwrap_or_default())
+    };
     Ok(Value::Int(rt(vm, r)?))
 }
 
