@@ -16,6 +16,7 @@ usage: php-server [options]
   -d NAME=VALUE             an INI setting (repeatable)
       --front-controller F  script for paths that are no file (default index.php;
                             'none' answers 404 instead)
+      --php-threads N       PHP threads (default: available CPUs - 1)
       --worker FILE         worker mode: FILE (under the document root, or
                             absolute) boots the application once per PHP
                             thread and handles requests with
@@ -41,6 +42,8 @@ pub struct Config {
     /// The script, relative to the document root, for a path that is no
     /// file (`try_files $uri /index.php` in an nginx site); `None` for 404.
     pub front_controller: Option<String>,
+    /// The PHP threads, each with its own VM and allocator.
+    pub php_threads: usize,
     /// Worker mode's script, absolute (`--worker`).
     pub worker: Option<PathBuf>,
     /// Requests a worker handles before its VM is replaced (0: no limit).
@@ -80,6 +83,7 @@ impl Default for Config {
             listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
             document_root: PathBuf::from("."),
             front_controller: Some("index.php".to_string()),
+            php_threads: cpus().saturating_sub(1).max(1),
             worker: None,
             max_requests: 0,
             network_threads: (cpus() / 8).max(1),
@@ -119,6 +123,7 @@ impl Config {
                     let v = value(&arg)?;
                     cfg.front_controller = (v != "none").then_some(v);
                 }
+                "--php-threads" => cfg.php_threads = count(&arg, &value(&arg)?)?,
                 "--worker" => cfg.worker = Some(PathBuf::from(value(&arg)?)),
                 "--max-requests" => {
                     let v = value(&arg)?;
@@ -152,6 +157,7 @@ impl Config {
                 .map_err(|e| format!("worker script {}: {e}", w.to_string_lossy()))?;
             cfg.worker = Some(w);
         }
+        cfg.php_threads = cfg.php_threads.min(php_memlimit::MAX_THREADS);
         Ok(Parsed::Run(cfg))
     }
 }

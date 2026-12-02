@@ -26,11 +26,9 @@
 //! - Step 3 (static files): an in-memory cache validated by size and
 //!   modification time, `ETag` and 304. Not yet: precompressed variants,
 //!   `Range`, the file watcher.
-//! - Step 1 (a VM per thread) is engine work and out of scope here
-//!   (`todo.md`): the server runs one PHP thread. It still has an allocator
-//!   of its own (`php_memlimit::attach_thread`), so `memory_limit` and
-//!   `memory_get_usage()` count its requests, not the network threads'
-//!   allocations.
+//! - Step 1 (a VM per thread) is engine work and not done, so the server
+//!   runs one PHP thread whatever the configuration asks for
+//!   ([`config::Config::php_threads`]).
 //!
 //! [`SERVER_PLAN.md`]: https://github.com/davidbuzz/buzzs-rust-php-project/blob/master/crates/servers/single-process/SERVER_PLAN.md
 
