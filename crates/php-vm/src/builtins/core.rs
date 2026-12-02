@@ -424,8 +424,9 @@ fn get_mangled_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Value::Object(o) = a.at(0) else {
         return Ok(Value::Array(ZArray::new()));
     };
-    let mut t = HashTable::new();
-    for (k, v, _) in vm.object_prop_table(&o, false) {
+    let props = vm.object_prop_table(&o, false);
+    let mut t = HashTable::with_capacity(props.len());
+    for (k, v, _) in props {
         let Some(v) = v else { continue };
         let k = match k {
             ArrayKey::Str(s) => match php_runtime::numeric::handle_numeric_str(s.as_bytes()) {
@@ -451,6 +452,15 @@ fn property_visible(
     pi: &crate::class::PropInfo,
     scope: Option<&Rc<Class>>,
 ) -> bool {
+    // A public property seen from outside, or from the class itself, is
+    // `lookup_prop`'s plain `prop_map` hit: no `Rc` clone needed.
+    if pi.visibility() == flags::PUBLIC && scope.is_none_or(|s| Rc::ptr_eq(s, cls)) {
+        if let Some(x) = cls.prop_map.get(&pi.name) {
+            if x.flags & flags::STATIC == 0 && x.visibility() == flags::PUBLIC {
+                return x.slot == pi.slot;
+            }
+        }
+    }
     match vm.lookup_prop(cls, &pi.name, scope) {
         crate::props::PropLookup::Found(found) if found.slot == pi.slot => true,
         // A parent's private property from the parent's scope.
@@ -552,19 +562,19 @@ fn get_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // hooked properties without a get hook are skipped. No `__get`.
     let scope = vm.scope();
     let cls = object::class_of(&o).clone();
-    let mut t = object::PropTableBuilder::new(object::data(&o));
+    let mut t = object::PropTableBuilder::with_capacity(object::data(&o), cls.props.len());
     crate::lazy::mark_props_built(object::data(&o));
     let stale = crate::lazy::stale_slots(object::data(&o));
-    for pi in cls.props.clone() {
-        let name = pi.name.clone();
-        if !property_visible(vm, &cls, &pi, scope.as_ref()) {
+    for pi in &cls.props {
+        let name = &pi.name;
+        if !property_visible(vm, &cls, pi, scope.as_ref()) {
             continue;
         }
         let v = if let Some(h) = &pi.hooks {
             if pi.is_virtual() && h.get.is_none() {
                 continue;
             }
-            vm.read_property(&o, &name, crate::opcode::FetchMode::Is)?
+            vm.read_property(&o, name, crate::opcode::FetchMode::Is)?
         } else if let Some(frozen) = &stale {
             // Frozen copies in the properties table (`lazy::stale_slots`).
             match frozen.get(pi.slot as usize).cloned().flatten() {
@@ -583,7 +593,7 @@ fn get_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 None => continue, // uninitialized typed property
             }
         };
-        t.push(Some(pi.slot), ArrayKey::from_zstr(&name), v);
+        t.push(Some(pi.slot), ArrayKey::from_zstr(name), v);
     }
     if let Some(dyn_t) = object::data(&o).dynamic.borrow().as_ref() {
         let declared = !cls.props.is_empty();
@@ -747,31 +757,28 @@ fn get_class_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         .and_then(|f| f.scope().cloned());
     // `zend_update_class_constants`.
     let defaults = vm.class_defaults(&cls)?;
-    let mut info = Vec::new();
+    let mut info = Vec::with_capacity(cls.props.len() + cls.static_props.len());
     properties_info(&cls, &mut info);
     let visible = |decl: &ZStr, fl: u32| -> bool {
         if fl & flags::VIRTUAL != 0 {
             return false;
         }
-        let decl_cls = vm.find_class(decl.as_bytes());
         if fl & flags::PRIVATE != 0 {
             return scope
                 .as_ref()
                 .is_some_and(|s| s.name.eq_ignore_ascii_case(decl));
         }
         if fl & flags::PROTECTED != 0 {
-            let (Some(s), Some(d)) = (scope.as_ref(), decl_cls.as_ref()) else {
+            let (Some(s), Some(d)) = (scope.as_ref(), vm.find_class(decl.as_bytes())) else {
                 return false;
             };
-            return s.is_subclass_of(d) || d.is_subclass_of(s);
+            return s.is_subclass_of(&d) || d.is_subclass_of(s);
         }
         true
     };
-    let shown: Vec<InfoEntry> = info
-        .into_iter()
-        .filter(|(_, d, fl, _)| visible(d, *fl))
-        .collect();
-    let mut t = HashTable::new();
+    info.retain(|(_, d, fl, _)| visible(d, *fl));
+    let shown = info;
+    let mut t = HashTable::with_capacity(shown.len());
     for (n, _, _, slot) in &shown {
         if let Some(slot) = slot {
             // Uninitialized typed properties are reported as null.
@@ -825,15 +832,15 @@ fn get_class_methods(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let scope = vm
         .frames
         .get(vm.frames.len().wrapping_sub(2))
-        .and_then(|f| f.scope().cloned());
-    let mut out = HashTable::new();
+        .and_then(|f| f.scope());
+    let mut out = HashTable::with_capacity_packed(cls.method_order.len());
     // `Closure::__invoke` is not in the method table (GH-17126).
     if cls.lc_name.as_bytes() == b"closure" && cls.find_method(b"__invoke").is_none() {
         let _ = out.push(sv("__invoke"));
     }
     for lc in &cls.method_order {
         let m = &cls.methods[lc];
-        if vm.can_access_method(m, scope.as_ref()) {
+        if vm.can_access_method(m, scope) {
             let _ = out.push(Value::Str(m.name.clone()));
         }
     }
@@ -1018,9 +1025,9 @@ fn enum_exists(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn function_exists(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let n = s(a, 0);
     let n = n.as_bytes().strip_prefix(b"\\").unwrap_or(n.as_bytes());
-    Ok(Value::Bool(
-        vm.functions.contains_key(n.to_ascii_lowercase().as_slice()),
-    ))
+    Ok(Value::Bool(crate::classlink::with_lc(n, |lc| {
+        vm.functions.contains_key(lc)
+    })))
 }
 
 fn is_a_impl(vm: &mut Vm, a: &Args, subclass_only: bool) -> VmResult<Value> {
@@ -1256,7 +1263,7 @@ fn error_clear_last(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 
 fn ini_get(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let n = s(a, 0);
-    let name = n.to_string_lossy();
+    let name = String::from_utf8_lossy(n.as_bytes());
     Ok(match vm.ini.get(&name) {
         Some(v) => ini_value_str(v),
         None => Value::Bool(false),
@@ -1285,7 +1292,8 @@ fn ini_value_str(v: &[u8]) -> Value {
 }
 
 fn ini_set(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let n = s(a, 0).to_string_lossy();
+    let n_z = s(a, 0);
+    let n = String::from_utf8_lossy(n_z.as_bytes());
     let v = a.at(1);
     // `Z_PARAM_ZVAL(new_value)` + `Z_TYPE_P(new_value) > IS_STRING`.
     if matches!(
@@ -1299,28 +1307,23 @@ fn ini_set(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             "must be of type string|int|float|bool|null",
         ));
     }
-    let val: Vec<u8> = match &v {
-        Value::Bool(b) => {
-            if *b {
-                b"1".to_vec()
-            } else {
-                b"".to_vec()
-            }
-        }
-        Value::Null => Vec::new(),
-        other => vm.to_zstr(other)?.as_bytes().to_vec(),
+    let val: ZStr = match &v {
+        Value::Bool(true) => ZStr::from("1"),
+        Value::Bool(false) | Value::Null => ZStr::empty(),
+        other => vm.to_zstr(other)?,
     };
+    let val = val.as_bytes();
     let mut sink = Vec::new();
     if n == "memory_limit" || n == "max_memory_limit" {
         vm.ini.memory_usage = u64::try_from(php_memlimit::real_usage()).unwrap_or(u64::MAX);
     }
-    if let Some(h) = vm.ini_modify_hooks.get(n.as_str()).copied() {
+    if let Some(h) = vm.ini_modify_hooks.get(&*n).copied() {
         vm.ini_stage = crate::ext::IniStage::Runtime;
-        if vm.ini.get(&n).is_some() && !h(vm, &val)? {
+        if vm.ini.get(&n).is_some() && !h(vm, val)? {
             return Ok(Value::Bool(false));
         }
     }
-    let r = vm.ini.ini_set(&n, &val, &mut sink);
+    let r = vm.ini.ini_set(&n, val, &mut sink);
     for d in sink {
         let lvl = i64::from(d.level.0);
         if d.docref {

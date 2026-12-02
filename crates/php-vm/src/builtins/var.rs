@@ -334,7 +334,7 @@ fn is_countable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 /// Whether `v` is the name of a defined function as the function table
-/// keys it (lower case, no leading `\`): what `is_callable('strlen')`
+/// keys it (no leading `\`; any case): what `is_callable('strlen')`
 /// mostly gets. `zend_is_callable` answers such a name from the table
 /// (`zend_hash_find_ptr(EG(function_table), lmname)`); here that is one
 /// lookup of the string's own bytes, without the lower-cased copy and the
@@ -345,7 +345,10 @@ fn is_defined_function_name(vm: &Vm, v: &Value) -> bool {
         return false;
     };
     let name = s.as_bytes();
-    !name.iter().any(u8::is_ascii_uppercase) && vm.functions.contains_key(name)
+    if name.iter().any(u8::is_ascii_uppercase) {
+        return crate::classlink::with_lc(name, |lc| vm.functions.contains_key(lc));
+    }
+    vm.functions.contains_key(name)
 }
 
 fn is_callable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

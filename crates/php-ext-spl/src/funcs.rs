@@ -15,7 +15,11 @@ fn call(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Some(f) = a.func.clone() else {
         return Ok(Value::Null);
     };
-    let name = f.name.to_string_lossy().to_ascii_lowercase();
+    // Registered names are lower case already: borrow them.
+    let name: std::borrow::Cow<'_, str> = match std::str::from_utf8(f.name.as_bytes()) {
+        Ok(n) if !n.bytes().any(|b| b.is_ascii_uppercase()) => std::borrow::Cow::Borrowed(n),
+        _ => std::borrow::Cow::Owned(f.name.to_string_lossy().to_ascii_lowercase()),
+    };
     if let Some(msg) = php_spl::classes::function_deprecation_message(&name) {
         vm.raise(8192, &msg)?;
     }
@@ -23,10 +27,7 @@ fn call(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let mut args: Vec<Value> = a.values.iter().take(n).cloned().collect();
     let mut fcc = None;
     let mut resolved = false;
-    if matches!(
-        name.as_str(),
-        "spl_autoload_register" | "spl_autoload_unregister"
-    ) {
+    if matches!(&*name, "spl_autoload_register" | "spl_autoload_unregister") {
         if let Some(cb) = args.first_mut() {
             if !cb.is_null() {
                 // `Z_PARAM_FUNC`: the callable is resolved (and its
@@ -38,7 +39,7 @@ fn call(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
     }
     if matches!(
-        name.as_str(),
+        &*name,
         "iterator_to_array" | "iterator_count" | "iterator_apply"
     ) && php_streams::wrapper::has_volatile()
     {

@@ -224,16 +224,49 @@ fn jdmonthname(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::from(cal::jdmonthname(a.int(0), a.int(1))))
 }
 
+/// `"%i/%i/%i"` (month/day/year) built in place, as [`cal::Ymd`]'s
+/// `Display` writes it.
+#[allow(clippy::cast_possible_truncation)] // a decimal digit
+fn date_string(d: cal::Ymd) -> Value {
+    let mut buf = [0u8; 40];
+    let mut n = 0;
+    for (i, v) in [d.month, d.day, d.year].into_iter().enumerate() {
+        if i > 0 {
+            buf[n] = b'/';
+            n += 1;
+        }
+        let mut digits = [0u8; 10];
+        let mut at = digits.len();
+        let mut u = v.unsigned_abs();
+        loop {
+            at -= 1;
+            digits[at] = b'0' + (u % 10) as u8;
+            u /= 10;
+            if u == 0 {
+                break;
+            }
+        }
+        if v < 0 {
+            buf[n] = b'-';
+            n += 1;
+        }
+        let len = digits.len() - at;
+        buf[n..n + len].copy_from_slice(&digits[at..]);
+        n += len;
+    }
+    Value::Str(ZStr::from(&buf[..n]))
+}
+
 fn jdtofrench(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::from(cal::jdtofrench(a.int(0))))
+    Ok(date_string(cal::Calendar::French.from_jd(a.int(0))))
 }
 
 fn jdtogregorian(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::from(cal::jdtogregorian(a.int(0))))
+    Ok(date_string(cal::Calendar::Gregorian.from_jd(a.int(0))))
 }
 
 fn jdtojulian(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::from(cal::jdtojulian(a.int(0))))
+    Ok(date_string(cal::Calendar::Julian.from_jd(a.int(0))))
 }
 
 fn jdtojewish(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

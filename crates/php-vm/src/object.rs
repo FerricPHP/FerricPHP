@@ -1874,6 +1874,21 @@ impl PropTableBuilder {
         }
     }
 
+    /// A builder for the properties of `d`, sized for `n` entries.
+    #[must_use]
+    pub fn with_capacity(d: &ObjectData, n: usize) -> Self {
+        let order = prop_order(d);
+        Self {
+            ranked: if order.is_some() {
+                Vec::with_capacity(n)
+            } else {
+                Vec::new()
+            },
+            table: HashTable::with_capacity(n),
+            order,
+        }
+    }
+
     /// Adds a declared (`slot`) or dynamic property.
     pub fn push(&mut self, slot: Option<u32>, key: ArrayKey, value: Value) {
         match &self.order {

@@ -162,7 +162,11 @@ pub fn call_function(
     name: &str,
     args: &[Value],
 ) -> Option<RtResult<Value>> {
-    functions::call(host, &name.to_ascii_lowercase(), args)
+    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        functions::call(host, &name.to_ascii_lowercase(), args)
+    } else {
+        functions::call(host, name, args)
+    }
 }
 
 #[cfg(test)]

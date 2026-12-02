@@ -2590,7 +2590,7 @@ impl Vm {
         let stale = crate::lazy::stale_slots(d);
         let include_uninit = include_uninit && stale.is_none();
         let slots = d.slots.borrow();
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(cls.props.len());
         for pi in &cls.props {
             if pi.is_virtual() {
                 continue;
@@ -2836,18 +2836,13 @@ impl Vm {
 /// The mangled property-table key of a declared property.
 pub(crate) fn mangle(pi: &PropInfo) -> ArrayKey {
     match pi.visibility() {
-        flags::PRIVATE => {
-            let mut v = vec![0u8];
-            v.extend_from_slice(pi.class.as_bytes());
-            v.push(0);
-            v.extend_from_slice(pi.name.as_bytes());
-            ArrayKey::Str(ZStr::from(v))
-        }
-        flags::PROTECTED => {
-            let mut v = b"\0*\0".to_vec();
-            v.extend_from_slice(pi.name.as_bytes());
-            ArrayKey::Str(ZStr::from(v))
-        }
+        flags::PRIVATE => ArrayKey::Str(ZStr::concat_all(&[
+            &b"\0"[..],
+            pi.class.as_bytes(),
+            &b"\0"[..],
+            pi.name.as_bytes(),
+        ])),
+        flags::PROTECTED => ArrayKey::Str(ZStr::concat(b"\0*\0", pi.name.as_bytes())),
         _ => ArrayKey::Str(pi.name.clone()),
     }
 }
