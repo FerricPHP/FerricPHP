@@ -506,6 +506,10 @@ pub(super) struct Plan {
     /// Whether an argument is read from a place or is `$this`
     /// ([`PLAN_PLACE`], [`PLAN_THIS`]).
     fetches: bool,
+    /// Whether every argument is a compiled variable of the caller
+    /// ([`PLAN_CV`]): [`call_planned`] checks and copies them without a
+    /// dispatch on the kind.
+    all_cv: bool,
     /// Where each argument comes from.
     kinds: [u8; PLAN_ARGS],
     /// Its slot or literal index.
@@ -810,6 +814,7 @@ fn plan_store(code: &OpArray, at: usize, site: usize, callee: Option<PlanCallee>
         fetches: kinds[..n]
             .iter()
             .any(|k| matches!(*k, PLAN_PLACE | PLAN_THIS | PLAN_CCONST)),
+        all_cv: n > 0 && kinds[..n].iter().all(|k| *k == PLAN_CV),
         kinds,
         idx,
         dst,
@@ -1305,7 +1310,21 @@ fn call_planned(
     } else {
         None
     };
-    for i in 0..n {
+    // Only variables, no declared types: each one defined and no
+    // reference, without the dispatch below.
+    let checked = if plan.all_cv && typed.is_none() {
+        let cvs = caller.slots.cvs();
+        for &idx in &plan.idx[..n] {
+            match cvs.get(idx as usize).and_then(crate::vm::CvSlot::get) {
+                Some(Value::Reference(_)) | None => return false,
+                Some(_) => {}
+            }
+        }
+        n
+    } else {
+        0
+    };
+    for i in checked..n {
         let v = match plan.kinds[i] {
             PLAN_CV => match caller
                 .slots
@@ -1369,7 +1388,26 @@ fn call_planned(
     // each argument is stored over nothing (no old value to test and drop).
     // The first loop found every source defined.
     let slots = frame.slots.cvs_mut();
-    for i in 0..n.min(slots.len()) {
+    let copied = if plan.all_cv {
+        let src = caller.slots.cvs();
+        for (slot, &idx) in slots.iter_mut().zip(&plan.idx[..n]) {
+            let Some(v) = src.get(idx as usize).and_then(crate::vm::CvSlot::get) else {
+                continue;
+            };
+            let v = clone_value(v);
+            let slot = slot.as_mut();
+            if slot.is_some() {
+                // (Not reached: a readied frame's variables are undefined.)
+                drop(slot.take());
+            }
+            // SAFETY: as below: the slot is `None`, which owns nothing.
+            unsafe { std::ptr::write(slot, Some(v)) };
+        }
+        n
+    } else {
+        0
+    };
+    for i in copied..n.min(slots.len()) {
         let idx = plan.idx[i] as usize;
         let v = match plan.kinds[i] {
             PLAN_CV => match caller.slots.cvs().get(idx).and_then(crate::vm::CvSlot::get) {
