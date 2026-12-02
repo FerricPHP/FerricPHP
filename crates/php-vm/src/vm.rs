@@ -1865,6 +1865,13 @@ pub struct Frame {
     scope: Option<Rc<Class>>,
     /// Called scope (`static`).
     called: Option<Rc<Class>>,
+    /// Whether `scope` and `called` are uncounted (php-src's
+    /// `fbc->common.scope` and `Z_OBJCE(This)`, plain pointers): set by a
+    /// planned method call ([`Frame::set_borrowed_scopes`]), whose `$this`
+    /// keeps its class, and so the method's scope (an ancestor or the
+    /// class itself), alive. Any mutable access makes them counted first
+    /// ([`Frame::own_scopes`]); the frame's release forgets them.
+    scopes_borrowed: bool,
     /// Where the return value goes.
     ret: RetTarget,
     /// Frame kind.
@@ -2844,6 +2851,9 @@ impl Frame {
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field read
     pub fn this_mut(&mut self) -> &mut Option<Obj> {
+        // (`$this` keeps borrowed scopes alive: once it may change, they
+        // are counted.)
+        self.own_scopes();
         &mut self.this
     }
 
@@ -2867,6 +2877,7 @@ impl Frame {
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field read
     pub fn scope_mut(&mut self) -> &mut Option<Rc<Class>> {
+        self.own_scopes();
         &mut self.scope
     }
 
@@ -2890,12 +2901,73 @@ impl Frame {
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field read
     pub fn called_mut(&mut self) -> &mut Option<Rc<Class>> {
+        self.own_scopes();
         &mut self.called
+    }
+
+    /// Makes borrowed `scope` and `called` counted ([`Frame::scopes_borrowed`]).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a flag test on every mutable access
+    fn own_scopes(&mut self) {
+        if self.scopes_borrowed {
+            self.own_scopes_slow();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn own_scopes_slow(&mut self) {
+        self.scopes_borrowed = false;
+        for c in [&self.scope, &self.called].into_iter().flatten() {
+            // SAFETY: a borrowed handle points at a live class (see
+            // `scopes_borrowed`); the count it lacked is added.
+            unsafe { Rc::increment_strong_count(Rc::as_ptr(c)) };
+        }
+    }
+
+    /// Empties `scope` and `called`: borrowed ones are forgotten, counted
+    /// ones released.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // in each release path
+    fn clear_scopes(&mut self) {
+        if std::mem::replace(&mut self.scopes_borrowed, false) {
+            std::mem::forget(self.scope.take());
+            std::mem::forget(self.called.take());
+        } else {
+            clear_opt(&mut self.scope);
+            clear_opt(&mut self.called);
+        }
+    }
+
+    /// Sets `scope` and `called` of a frame holding neither, uncounted
+    /// (php-src's plain pointers), for a call whose `$this` (already in the
+    /// frame, or set right after with no access in between) is an object of
+    /// `called`, and whose method's scope `scope` is `called` or an
+    /// ancestor: alive as long as `$this` is.
+    ///
+    /// # Safety
+    /// `scope` and `called` point at live classes kept alive by the frame's
+    /// `$this`, as above.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // once per planned method call
+    pub(crate) unsafe fn set_borrowed_scopes(&mut self, scope: *const Class, called: *const Class) {
+        debug_assert!(self.scope.is_none() && self.called.is_none() && !self.scopes_borrowed);
+        // SAFETY: the caller's contract; these handles are never released
+        // as counted ones (`clear_scopes`, the frame's drop).
+        unsafe {
+            self.scope = Some(Rc::from_raw(scope));
+            self.called = Some(Rc::from_raw(called));
+        }
+        self.scopes_borrowed = true;
     }
 }
 
 impl Drop for Frame {
     fn drop(&mut self) {
+        if self.scopes_borrowed {
+            std::mem::forget(self.scope.take());
+            std::mem::forget(self.called.take());
+        }
         if self.code_borrowed {
             // Borrowed: not released (the function owns the counted
             // handle, and `func`, dropped after this, still holds it).
@@ -3113,6 +3185,7 @@ impl Frame {
             ufn: None,
             code: CodeHandle::new(empty_code),
             code_borrowed: false,
+            scopes_borrowed: false,
             ip: 0,
             scope: None,
             called: None,
@@ -3173,8 +3246,7 @@ impl Frame {
         drop(self.take_func());
         self.set_code(empty_code.clone());
         self.ip = 0;
-        self.scope = None;
-        self.called = None;
+        self.clear_scopes();
         self.ret = RetTarget::Discard;
         self.is_ctor = false;
         self.cold = None;
@@ -3352,6 +3424,7 @@ impl Frame {
             ufn: None,
             code: CodeHandle::new(empty_code.clone()),
             code_borrowed: false,
+            scopes_borrowed: false,
             ip: 0,
             scope: None,
             called: None,
@@ -3479,8 +3552,7 @@ impl Frame {
             }
         }
         self.ip = 0;
-        clear_opt(&mut self.scope);
-        clear_opt(&mut self.called);
+        self.clear_scopes();
         self.ret = RetTarget::Discard;
         self.is_ctor = false;
         // `@` masks, builtin and `__call` names: one test for the three.
@@ -3541,8 +3613,7 @@ impl Frame {
             release_obj_field(&mut self.this);
             release_obj_field(&mut self.closure);
         }
-        clear_opt(&mut self.scope);
-        clear_opt(&mut self.called);
+        self.clear_scopes();
         self.ip = 0;
         self.ret = RetTarget::Discard;
         self.is_ctor = false;
@@ -3711,8 +3782,7 @@ impl Frame {
         release_obj_field(&mut self.this);
         release_obj_field(&mut self.closure);
         self.ip = 0;
-        clear_opt(&mut self.scope);
-        clear_opt(&mut self.called);
+        self.clear_scopes();
         self.ret = RetTarget::Discard;
         self.is_ctor = false;
         self.caller_strict = false;
@@ -3900,8 +3970,7 @@ impl Frame {
         }
         clear_opt(&mut self.builtin_name);
         self.ip = 0;
-        clear_opt(&mut self.scope);
-        clear_opt(&mut self.called);
+        self.clear_scopes();
         self.ret = RetTarget::Discard;
         self.is_ctor = false;
         self.caller_strict = false;
@@ -4338,6 +4407,7 @@ impl Frame {
             ufn: None,
             code: CodeHandle::new(code),
             code_borrowed: false,
+            scopes_borrowed: false,
             ip: 0,
             scope: None,
             called: None,

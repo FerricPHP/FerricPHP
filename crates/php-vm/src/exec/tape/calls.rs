@@ -1421,9 +1421,25 @@ fn call_planned(
             },
             _ => caller.this().cloned(),
         };
-        let called = this.as_ref().map(|o| Rc::clone(crate::object::class_of(o)));
-        let scope = plan.method_scope.as_ref().and_then(std::rc::Weak::upgrade);
-        handles = Some((this, scope, called));
+        // The scope and the called class uncounted, as php-src keeps them
+        // (`fbc->common.scope`, `Z_OBJCE(This)`): `$this` keeps its class,
+        // and so the method's scope (that class or an ancestor), alive.
+        // Two handles taken and released per call before.
+        if let (Some(o), Some(ms)) = (&this, &plan.method_scope) {
+            let cls_ptr: *const crate::class::Class = Rc::as_ptr(crate::object::class_of(o));
+            let scope_ptr = ms.as_ptr();
+            fill(frame.this_mut(), this);
+            // SAFETY: `$this` was just set: an object of `called`, whose
+            // method's scope `scope` is `called` or an ancestor (the plan
+            // was made for that class, `plan_takes_class` for another
+            // one whose lookup found the same method), all alive while
+            // `$this` is held; the frame held neither (readied).
+            unsafe { frame.set_borrowed_scopes(scope_ptr, cls_ptr) };
+        } else {
+            let called = this.as_ref().map(|o| Rc::clone(crate::object::class_of(o)));
+            let scope = plan.method_scope.as_ref().and_then(std::rc::Weak::upgrade);
+            handles = Some((this, scope, called));
+        }
     }
     if let Some((this, scope, called)) = handles {
         fill(frame.this_mut(), this);
