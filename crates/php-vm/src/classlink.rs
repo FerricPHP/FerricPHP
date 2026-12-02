@@ -3191,9 +3191,18 @@ fn build_class(
     let mut static_props: Vec<StaticProp> = Vec::with_capacity(nstatics);
     let mut static_map: NameMap<usize> = name_map_with_capacity(nstatics);
     if let Some(p) = &parent {
-        for (k, pi) in &p.prop_map {
-            if pi.visibility() != flags::PRIVATE {
-                prop_map.insert(k.clone(), pi.clone());
+        if p.prop_map
+            .values()
+            .all(|pi| pi.visibility() != flags::PRIVATE)
+        {
+            // Every entry is inherited: the map copied whole.
+            prop_map.clone_from(&p.prop_map);
+            prop_map.reserve(ninstance_decls);
+        } else {
+            for (k, pi) in &p.prop_map {
+                if pi.visibility() != flags::PRIVATE {
+                    prop_map.insert(k.clone(), pi.clone());
+                }
             }
         }
         for sp in &p.static_props {
@@ -3236,15 +3245,18 @@ fn build_class(
                 ));
             }
         }
+        // The maps do not change until this declaration is added: looked
+        // up once.
+        let existing = prop_map.get(&pd.name).cloned();
+        let existing_static = static_map.get(&pd.name).copied();
         // `do_inherit_property`: a final parent property cannot be redeclared.
-        let inherited_final = prop_map
-            .get(&pd.name)
+        let inherited_final = existing
+            .as_ref()
             .filter(|e| e.class != name)
             .map(|e| (e.flags, e.class.clone()))
             .or_else(|| {
-                static_map
-                    .get(&pd.name)
-                    .map(|&i| &static_props[i])
+                existing_static
+                    .map(|i| &static_props[i])
                     .filter(|sp| sp.class != name)
                     .map(|sp| (sp.flags, sp.class.clone()))
             });
@@ -3257,8 +3269,8 @@ fn build_class(
             }
         }
         if let (Some(ph), Some(ch)) = (
-            prop_map
-                .get(&pd.name)
+            existing
+                .as_ref()
                 .filter(|e| e.class != name)
                 .and_then(|e| e.hooks.as_ref()),
             pd.hooks.as_ref(),
@@ -3294,7 +3306,7 @@ fn build_class(
                 initialized: Rc::new(Cell::new(false)),
                 doc_comment: pd.doc_comment.clone(),
             };
-            if let Some(&i) = static_map.get(&pd.name) {
+            if let Some(i) = existing_static {
                 static_props[i] = sp;
             } else {
                 static_map.insert(pd.name.clone(), static_props.len());
@@ -3302,7 +3314,6 @@ fn build_class(
             }
             continue;
         }
-        let existing = prop_map.get(&pd.name).cloned();
         let slot = match &existing {
             Some(e) => {
                 if e.visibility() == flags::PRIVATE {
@@ -3394,8 +3405,8 @@ fn build_class(
             }
             None => u32::try_from(props.len()).unwrap_or(0),
         };
-        if let Some(sp) = static_map.get(&pd.name) {
-            let sp = &static_props[*sp];
+        if let Some(sp) = existing_static {
+            let sp = &static_props[sp];
             if err.is_none() {
                 *err = Some(format!(
                     "Cannot redeclare static {}::${} as non static {}::${}",
