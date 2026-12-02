@@ -624,10 +624,7 @@ impl TzInfo {
     /// abbreviation: offset, DST flag and abbreviation borrowed from the
     /// zone, with the same fallback to type 0 when no type is found.
     pub fn zone_at(&self, ts: i64) -> (i32, bool, &str) {
-        match self
-            .fetch_offset(ts)
-            .and_then(|(i, _)| self.types.get(i))
-        {
+        match self.fetch_offset(ts).and_then(|(i, _)| self.types.get(i)) {
             Some(t) => (t.offset, t.isdst, self.abbr_at(t.abbr_idx)),
             None => (0, false, self.abbr_at(0)),
         }
@@ -929,7 +926,10 @@ mod tests {
             let mut buf = [0u8; 25];
             match gmt_time_into(ts, &mut buf) {
                 Some(n) => assert_eq!(&buf[..n], expect.as_bytes(), "ts {ts}"),
-                None => assert!(!(0..=9999).contains(&crate::time::unixtime2date(ts).0), "ts {ts}"),
+                None => assert!(
+                    !(0..=9999).contains(&crate::time::unixtime2date(ts).0),
+                    "ts {ts}"
+                ),
             }
         }
     }
@@ -939,14 +939,23 @@ mod tests {
         let tz = get("Europe/Amsterdam").unwrap();
         let mut seen = Vec::new();
         tz.transitions_with(i64::MIN, i64::from(i32::MAX), |tr| {
-            seen.push((tr.ts, tr.time.to_vec(), tr.offset, tr.isdst, tr.abbr.to_string()));
+            seen.push((
+                tr.ts,
+                tr.time.to_vec(),
+                tr.offset,
+                tr.isdst,
+                tr.abbr.to_string(),
+            ));
         });
         let owned = tz.transitions(i64::MIN, i64::from(i32::MAX));
         assert_eq!(seen.len(), owned.len());
         for (a, b) in seen.iter().zip(&owned) {
             assert_eq!(a.0, b.ts);
             assert_eq!(a.1, b.time.as_bytes());
-            assert_eq!((a.2, a.3, a.4.as_str()), (b.offset, b.isdst, b.abbr.as_str()));
+            assert_eq!(
+                (a.2, a.3, a.4.as_str()),
+                (b.offset, b.isdst, b.abbr.as_str())
+            );
         }
     }
 

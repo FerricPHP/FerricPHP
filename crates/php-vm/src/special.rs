@@ -2476,7 +2476,8 @@ impl Vm {
         let has_quick = n < 2
             || matches!(class, fl::STR_TEST | fl::KEY_EXISTS | fl::IN_ARRAY)
             || (b.leaf_id() >= crate::direct::BASE
-                && (direct_in_place(class) || matches!(class, fl::INTDIV | fl::FLOAT2 | fl::STR_REPLACE)))
+                && (direct_in_place(class)
+                    || matches!(class, fl::INTDIV | fl::FLOAT2 | fl::STR_REPLACE)))
             || b.has_quick(n);
         if n >= 2 && has_quick {
             if let Some(r) = self.frameless_many(&b, class, fc, ip) {

@@ -412,7 +412,12 @@ pub fn array_shift(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 pub fn array_unshift(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let arr = by_ref(a, 0);
-    let r = if a.values.iter().skip(1).any(|v| matches!(v, Value::Reference(_))) {
+    let r = if a
+        .values
+        .iter()
+        .skip(1)
+        .any(|v| matches!(v, Value::Reference(_)))
+    {
         sa::stack::array_unshift_owned(&arr, rest(a, 1))
     } else {
         sa::stack::array_unshift_plain(&arr, a.values.get(1..).unwrap_or_default())
