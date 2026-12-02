@@ -635,7 +635,10 @@ pub(crate) fn leaf_id(lc: &[u8]) -> u8 {
         | b"http_get_last_response_headers"
         | b"unixtojd"
         | b"easter_days"
-        | b"gettimeofday" => leaf::NO_ARGS,
+        | b"gettimeofday"
+        | b"intltz_get_gmt"
+        | b"intltz_get_unknown"
+        | b"intltz_get_tz_data_version" => leaf::NO_ARGS,
         b"explode" => leaf::EXPLODE,
         b"implode" | b"join" => leaf::IMPLODE,
         b"class_uses" | b"class_parents" | b"class_implements" => leaf::CLASS_INFO,

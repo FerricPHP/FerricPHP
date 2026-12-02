@@ -9,7 +9,7 @@
 use super::{str_value, Entry};
 use crate::vm::Vm;
 use php_runtime::numeric::str_to_f64;
-use php_runtime::Value;
+use php_runtime::{Value, ZArray};
 use php_stdstr::error::Notices;
 use php_stdstr::math;
 use php_support::fmt::{number_format as number_format_bytes, Number as PfmtNumber};
@@ -96,9 +96,81 @@ fn floatval(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         Value::Int(i) => *i as f64,
         Value::Bool(b) => f64::from(u8::from(*b)),
         Value::Null => 0.0,
-        Value::Str(s) => str_to_f64(s.as_bytes()),
+        Value::Str(s) => short_decimal(s.as_bytes()).unwrap_or_else(|| str_to_f64(s.as_bytes())),
         _ => return None,
     }))
+}
+
+/// A string of at most 15 digits, one of them optionally after a point,
+/// then anything that is not a digit or an exponent: its value, exact
+/// because the mantissa and the power of ten both fit a double. `None`
+/// for any other shape.
+#[allow(clippy::cast_precision_loss)]
+fn short_decimal(s: &[u8]) -> Option<f64> {
+    const POW10: [f64; 16] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    ];
+    if !s.first()?.is_ascii_digit() {
+        return None;
+    }
+    let (mut mant, mut digits, mut frac) = (0u64, 0usize, None::<usize>);
+    for &c in s {
+        if c.is_ascii_digit() {
+            digits += 1;
+            if digits > 15 {
+                return None;
+            }
+            mant = mant * 10 + u64::from(c - b'0');
+            if let Some(f) = frac.as_mut() {
+                *f += 1;
+            }
+        } else if c == b'.' && frac.is_none() {
+            frac = Some(0);
+        } else if matches!(c, b'e' | b'E') {
+            return None;
+        } else {
+            break;
+        }
+    }
+    Some(mant as f64 / POW10[frac.unwrap_or(0)])
+}
+
+/// `hrtime()` (ref: `ext/standard/hrtime.c` PHP_FUNCTION(hrtime)).
+#[allow(clippy::cast_possible_wrap)]
+fn hrtime(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let as_number = match args {
+        [] => false,
+        [Value::Bool(b)] => *b,
+        _ => return None,
+    };
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: clock_gettime writes only into the timespec we own.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut ts) };
+    let (sec, nsec) = (
+        u64::try_from(ts.tv_sec).unwrap_or(0),
+        u64::try_from(ts.tv_nsec).unwrap_or(0),
+    );
+    Some(if as_number {
+        Value::Int((sec * 1_000_000_000 + nsec) as i64)
+    } else {
+        Value::Array(ZArray::from_values([
+            Value::Int(sec as i64),
+            Value::Int(nsec as i64),
+        ]))
+    })
+}
+
+/// `hebrev()` (ref: `ext/standard/string.c` PHP_FUNCTION(hebrev)).
+fn hebrev(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let (s, max) = match args {
+        [Value::Str(s)] => (s, 0),
+        [Value::Str(s), Value::Int(n)] => (s, *n),
+        _ => return None,
+    };
+    Some(str_value(php_stdstr::transform::hebrev(s.as_bytes(), max)))
 }
 
 /// A function of one int that gives a string (ref: `ext/standard/math.c`
@@ -349,4 +421,6 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"date_modify", super::date::date_modify),
     (b"date_add", super::date::date_add),
     (b"date_sub", super::date::date_sub),
+    (b"hrtime", hrtime),
+    (b"hebrev", hebrev),
 ];

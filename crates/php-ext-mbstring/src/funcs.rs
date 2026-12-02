@@ -590,6 +590,19 @@ trim_fn!(mb_trim, mb_ltrim, mb_rtrim);
 
 fn mb_detect_encoding(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let s = a.str(0);
+    // Pure ASCII is valid in both ASCII and UTF-8, so with the default
+    // candidates the first of those two in the detect order wins.
+    if a.opt(1).is_none() && s.as_bytes().is_ascii() {
+        let first = state::with(|st| {
+            st.detect_order()
+                .first()
+                .map(|e| e.name)
+                .filter(|n| *n == "ASCII" || *n == "UTF-8")
+        });
+        if let Some(name) = first {
+            return Ok(Value::from(name));
+        }
+    }
     let list = match a.opt(1) {
         Some(v) => Some(OwnedList::from_value(vm, &v)?),
         None => None,
