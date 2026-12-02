@@ -15,7 +15,7 @@ use crate::datetime::{
 };
 use crate::objects::{
     class, instantiate, interval_of, new_interval, require_interval, set_interval, std_props,
-    IntervalObj,
+    sync_interval_props, IntervalObj,
 };
 
 /// The properties backed by the native interval.
@@ -231,6 +231,9 @@ fn properties_for(_vm: &mut Vm, o: &Obj, purpose: PropertyPurpose) -> VmResult<O
     if purpose == PropertyPurpose::Debug && object::class_of(o).magic.debug_info.is_some() {
         return Ok(None);
     }
+    // php-src's default `get_properties_for` runs `get_properties`, which
+    // leaves the table filled for later property reads.
+    sync_interval_props(o);
     let mut props = std_props(o);
     if let Some(iv) = interval_of(o) {
         add_interval_props(&mut props, &iv);
@@ -238,15 +241,25 @@ fn properties_for(_vm: &mut Vm, o: &Obj, purpose: PropertyPurpose) -> VmResult<O
     Ok(Some(props))
 }
 
+/// `date_object_get_properties_interval()`: fills the property table with
+/// the interval's fields, then lets the standard handling read it.
+#[allow(clippy::unnecessary_wraps)] // ClassHooks::get_properties signature
+fn get_properties(_vm: &mut Vm, o: &Obj) -> VmResult<Option<ZArray>> {
+    sync_interval_props(o);
+    Ok(None)
+}
+
 /// `date_interval_read_property()`.
 fn read_property(_vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<Option<Value>> {
-    let Some(iv) = interval_of(o) else {
+    let Ok(n) = std::str::from_utf8(name.as_bytes()) else {
         return Ok(None);
     };
-    Ok(std::str::from_utf8(name.as_bytes())
-        .ok()
-        .and_then(|n| iv.read_prop(n))
-        .map(|v| to_php(&v)))
+    // Read in place: the interval is not cloned for one field.
+    Ok(
+        object::internal::<IntervalObj, _>(o, |s| s.iv.as_ref().and_then(|iv| iv.read_prop(n)))
+            .flatten()
+            .map(|v| to_php(&v)),
+    )
 }
 
 /// `date_interval_write_property()`.
@@ -316,6 +329,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
             create: Some(create_hook),
             clone: Some(clone_hook),
             properties_for: Some(properties_for),
+            get_properties: Some(get_properties),
             read_property: Some(read_property),
             write_property: Some(write_property),
             has_property: Some(has_property),

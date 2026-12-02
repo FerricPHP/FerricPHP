@@ -583,6 +583,7 @@ fn rc_get_properties(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
     }
     if let (Some(o), true) = (obj, filter & 1 != 0) {
+        vm.sync_native_props(&o)?;
         let names: Vec<ZStr> = object::data(&o)
             .dynamic
             .borrow()
@@ -610,6 +611,7 @@ fn rc_get_property(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return prop_value(vm, &c, &n, Some(p));
     }
     if let Some(o) = &obj {
+        vm.sync_native_props(o)?;
         if has_dynamic(o, &n) {
             return prop_value(vm, &c, &n, None);
         }
@@ -674,6 +676,7 @@ fn rc_has_property(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Ok(Value::Bool(true));
     }
     if let Some(o) = &obj {
+        vm.sync_native_props(o)?;
         if has_dynamic(o, &n) {
             return Ok(Value::Bool(true));
         }

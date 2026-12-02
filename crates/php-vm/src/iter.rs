@@ -330,18 +330,19 @@ impl Vm {
         // Iterating properties initializes a lazy object (a proxy iterates
         // its real instance).
         let o = self.lazy_object_for(&o, None)?;
-        if !by_ref {
-            if let Some(f) = object::class_of(&o)
-                .hooks
-                .as_ref()
-                .and_then(|h| h.get_properties)
-            {
-                if let Some(t) = f(self, &o)? {
-                    if t.is_empty() {
-                        return Ok(ForeachIter::Empty);
-                    }
-                    return Ok(ForeachIter::Array { arr: t, pos: 0 });
+        if let Some(f) = object::class_of(&o)
+            .hooks
+            .as_ref()
+            .and_then(|h| h.get_properties)
+        {
+            // By reference the loop walks the table itself, but the
+            // handler may still have to fill it first.
+            let table = f(self, &o)?;
+            if let (false, Some(t)) = (by_ref, table) {
+                if t.is_empty() {
+                    return Ok(ForeachIter::Empty);
                 }
+                return Ok(ForeachIter::Array { arr: t, pos: 0 });
             }
         }
         // A class with property hooks has `get_iterator` set

@@ -224,55 +224,64 @@ thread_local! {
     static KEYS: [ZStr; 11] = KEY_NAMES.map(ZStr::from);
 }
 
-/// Sets the interval of a `DateInterval` object and mirrors its fields into
-/// the property table, like `date_object_get_properties_interval()` does
-/// (so `(array)`, `get_object_vars()` and `foreach` see them).
+/// Sets the interval of a `DateInterval` object. Its fields are not
+/// mirrored into the property table here: like
+/// `date_object_get_properties_interval()` in php-src, [`sync_interval_props`]
+/// does that whenever something observes the table (`get_properties`).
 pub(crate) fn set_interval(o: &Obj, iv: Option<Interval>) {
-    if let Some(iv) = &iv {
-        KEYS.with(|keys| {
-            if iv.from_string {
-                // Only `from_string`/`date_string` describe such an interval;
-                // drop mirrored numeric fields (PHP fills the table lazily).
-                if let Some(t) = object::data(o).dynamic.borrow_mut().as_mut() {
-                    for k in &keys[..=K_DAYS] {
-                        t.remove(&ArrayKey::Str(k.clone()));
-                    }
-                }
-                write_table_key(o, &keys[K_FROM_STRING], Value::Bool(true));
-                let ds = iv.date_string.as_deref().unwrap_or_default();
-                write_table_key(o, &keys[K_DATE_STRING], Value::Str(ZStr::from(ds)));
-            } else {
-                // `date_interval_object_to_hash()`, without the intermediate tree.
-                let r = &iv.rel;
-                #[allow(clippy::cast_precision_loss)]
-                let vals = [
-                    Value::Int(r.y),
-                    Value::Int(r.m),
-                    Value::Int(r.d),
-                    Value::Int(r.h),
-                    Value::Int(r.i),
-                    Value::Int(r.s),
-                    Value::Float(r.us as f64 / 1_000_000.0),
-                    Value::Int(i64::from(r.invert)),
-                    if r.days == php_date::UNSET {
-                        Value::Bool(false)
-                    } else {
-                        Value::Int(r.days)
-                    },
-                    Value::Bool(false),
-                ];
-                if let Err(vals) = write_numeric_table(o, keys, vals) {
-                    for (k, v) in keys.iter().zip(vals) {
-                        write_table_key(o, k, v);
-                    }
-                }
-            }
-        });
-    }
     let mut slot = Some(iv);
     if object::internal::<IntervalObj, _>(o, |s| s.iv = slot.take().flatten()).is_none() {
         object::set_internal(o, IntervalObj { iv: slot.flatten() });
     }
+}
+
+/// Mirrors the fields of the interval of `o` into its property table
+/// (`date_object_get_properties_interval()`), so `foreach`,
+/// `get_object_vars()` and the other table readers see them. Existing
+/// entries are updated in place, missing ones appended.
+pub(crate) fn sync_interval_props(o: &Obj) {
+    let Some(iv) = interval_of(o) else {
+        return;
+    };
+    KEYS.with(|keys| {
+        if iv.from_string {
+            // Only `from_string`/`date_string` describe such an interval;
+            // drop mirrored numeric fields (PHP fills the table lazily).
+            if let Some(t) = object::data(o).dynamic.borrow_mut().as_mut() {
+                for k in &keys[..=K_DAYS] {
+                    t.remove(&ArrayKey::Str(k.clone()));
+                }
+            }
+            write_table_key(o, &keys[K_FROM_STRING], Value::Bool(true));
+            let ds = iv.date_string.as_deref().unwrap_or_default();
+            write_table_key(o, &keys[K_DATE_STRING], Value::Str(ZStr::from(ds)));
+        } else {
+            // `date_interval_object_to_hash()`, without the intermediate tree.
+            let r = &iv.rel;
+            #[allow(clippy::cast_precision_loss)]
+            let vals = [
+                Value::Int(r.y),
+                Value::Int(r.m),
+                Value::Int(r.d),
+                Value::Int(r.h),
+                Value::Int(r.i),
+                Value::Int(r.s),
+                Value::Float(r.us as f64 / 1_000_000.0),
+                Value::Int(i64::from(r.invert)),
+                if r.days == php_date::UNSET {
+                    Value::Bool(false)
+                } else {
+                    Value::Int(r.days)
+                },
+                Value::Bool(false),
+            ];
+            if let Err(vals) = write_numeric_table(o, keys, vals) {
+                for (k, v) in keys.iter().zip(vals) {
+                    write_table_key(o, k, v);
+                }
+            }
+        }
+    });
 }
 
 thread_local! {

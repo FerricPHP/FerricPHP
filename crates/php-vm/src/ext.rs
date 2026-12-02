@@ -983,6 +983,22 @@ pub(crate) fn hooks_of(o: &Obj) -> Option<Rc<ClassHooks>> {
 }
 
 impl Vm {
+    /// Runs the `get_properties` handler of `o`'s class for its side effect
+    /// on the property table (a native class that fills the table lazily),
+    /// for readers of the table that do not use the returned array.
+    pub(crate) fn sync_native_props(&mut self, o: &Obj) -> VmResult<()> {
+        if let Some(f) = crate::object::class_of(o)
+            .hooks
+            .as_ref()
+            .and_then(|h| h.get_properties)
+        {
+            f(self, o)?;
+        }
+        Ok(())
+    }
+}
+
+impl Vm {
     /// Creates a VM and registers the given extensions.
     ///
     /// It starts from the VM's own builtins only, without the `count()`
