@@ -278,6 +278,13 @@ impl Parser<'_> {
     /// level `min` or higher.
     pub(crate) fn parse_expr_bp(&mut self, min: u8) -> PResult<Expr> {
         let lhs = self.parse_unary()?;
+        // Most operands end their expression (`;`, `,`, `)` follows): the
+        // loop, which would stop at once, is not called (a call that
+        // moves the expression in and out).
+        let k = self.peek();
+        if !matches!(k, T::Question | T::Instanceof | T::PipeOp) && binary_info(k).is_none() {
+            return Ok(lhs);
+        }
         self.parse_binary_loop(lhs, min)
     }
 
@@ -549,8 +556,8 @@ impl Parser<'_> {
                         span,
                     ));
                 }
-                let (e, cat) = self.parse_postfix(arr, Cat::Callable)?;
-                self.finish_variable(e, cat)
+                let (e, cat) = self.postfix_if_any(arr, Cat::Callable)?;
+                self.finish_variable_if_any(e, cat)
             }
             T::Function | T::Fn => self.parse_closure(Vec::new(), false, start),
             T::Static if matches!(self.peek_nth(1), T::Function | T::Fn) => {
@@ -574,13 +581,47 @@ impl Parser<'_> {
             }
             _ => {
                 let (e, cat) = self.parse_primary()?;
-                let (e, cat) = self.parse_postfix(e, cat)?;
-                self.finish_variable(e, cat)
+                let (e, cat) = self.postfix_if_any(e, cat)?;
+                self.finish_variable_if_any(e, cat)
             }
         }
     }
 
     /// After a postfix chain: assignments and `++`/`--` on variables.
+    /// [`Self::parse_postfix`] when it has anything to do: a parenthesized
+    /// expression, or a token that starts a postfix. Most primaries have
+    /// none, and skip the call that moves the expression in and out.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // measured: as a call it gives back the gain (+6.6M parsing Laravel)
+    fn postfix_if_any(&mut self, e: Expr, cat: Cat) -> PResult<(Expr, Cat)> {
+        if cat == Cat::Paren
+            || matches!(
+                self.peek(),
+                T::LBracket
+                    | T::ObjectOperator
+                    | T::NullsafeObjectOperator
+                    | T::PaamayimNekudotayim
+                    | T::LParen
+            )
+        {
+            self.parse_postfix(e, cat)
+        } else {
+            Ok((e, cat))
+        }
+    }
+
+    /// [`Self::finish_variable`], whose first test is made here: a
+    /// non-variable is returned as it is, without the call.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // measured: as a call it gives back the gain (+6.6M parsing Laravel)
+    fn finish_variable_if_any(&mut self, e: Expr, cat: Cat) -> PResult<Expr> {
+        if cat.is_variable() {
+            self.finish_variable(e, cat)
+        } else {
+            Ok(e)
+        }
+    }
+
     fn finish_variable(&mut self, e: Expr, cat: Cat) -> PResult<Expr> {
         if !cat.is_variable() {
             return Ok(e);
