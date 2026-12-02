@@ -1605,6 +1605,14 @@ impl Method {
         self.scope.upgrade().expect("method scope class alive")
     }
 
+    /// Whether `class` is the method's scope (`fbc->common.scope == ce`),
+    /// without taking a handle on the scope as [`Method::scope`] does.
+    #[inline]
+    #[must_use]
+    pub fn is_scope(&self, class: &Rc<Class>) -> bool {
+        std::ptr::eq(self.scope.as_ptr(), Rc::as_ptr(class))
+    }
+
     /// Visibility flags.
     pub fn visibility(&self) -> u32 {
         self.flags & flags::VISIBILITY

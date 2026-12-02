@@ -2986,13 +2986,15 @@ fn check_interface_methods(cls: &Rc<Class>) -> Option<(String, u32)> {
 /// methods overriding a parent method.
 fn check_parent_methods(cls: &Rc<Class>, parent: &Rc<Class>) -> Option<(String, u32)> {
     for (lc, m) in &cls.methods {
+        // (The class's own methods only, tested before the parent's table
+        // is probed: an inherited method costs no hash.)
+        if !m.is_scope(cls) {
+            continue;
+        }
         let Some(pm) = parent.methods.get(lc) else {
             continue;
         };
         if Rc::ptr_eq(m, pm) {
-            continue;
-        }
-        if !Rc::ptr_eq(&m.scope(), cls) {
             continue;
         }
         let line = match &m.func {
@@ -3744,13 +3746,16 @@ fn build_class(
     // `zend_fixup_trait_method`: the copies now belong to the class.
     binder.unfixed.clear();
     if let Some(p) = &parent {
+        // (One probe of the class's table per name: `entry`, where
+        // `contains_key` and then `insert` hashed the name twice.)
         for lc in &p.method_order {
-            if binder.methods.contains_key(lc) {
-                continue;
-            }
-            if let Some(m) = p.methods.get(lc) {
-                binder.order.push(lc.clone());
-                binder.methods.insert(lc.clone(), m.clone());
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                binder.methods.entry(lc.clone())
+            {
+                if let Some(m) = p.methods.get(lc) {
+                    binder.order.push(lc.clone());
+                    slot.insert(m.clone());
+                }
             }
         }
     }
@@ -3761,12 +3766,11 @@ fn build_class(
     // interface already holds every method it inherits).
     for i in direct_ifaces.iter().chain(&interfaces) {
         for lc in &i.method_order {
-            if methods.contains_key(lc) {
-                continue;
-            }
-            if let Some(m) = i.methods.get(lc) {
-                method_order.push(lc.clone());
-                methods.insert(lc.clone(), m.clone());
+            if let std::collections::hash_map::Entry::Vacant(slot) = methods.entry(lc.clone()) {
+                if let Some(m) = i.methods.get(lc) {
+                    method_order.push(lc.clone());
+                    slot.insert(m.clone());
+                }
             }
         }
     }

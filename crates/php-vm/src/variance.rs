@@ -1137,11 +1137,19 @@ pub(crate) fn check_class(vm: &Vm, cls: &Rc<Class>, out: &mut ClassCheck) {
     // place, so a method is checked against `I::current()` where `I extends
     // Iterator` redeclares it, and not against `Iterator::current()` again.
     let named = named_interfaces(vm, cls);
+    // The class's own methods, in `method_order`; once all were seen, the
+    // rest (inherited ones) would only be looked up to be skipped.
+    let own = cls.methods.values().filter(|m| m.is_scope(cls)).count();
+    let mut seen = 0;
     for lc in &cls.method_order {
+        if seen == own {
+            break;
+        }
         let m = &cls.methods[lc];
-        if !Rc::ptr_eq(&m.scope(), cls) {
+        if !m.is_scope(cls) {
             continue;
         }
+        seen += 1;
         if let Some(p) = &cls.parent {
             if let Some(pm) = p.methods.get(lc) {
                 if !Rc::ptr_eq(pm, m) && (pm.visibility() != flags::PRIVATE || pm.is_abstract()) {
@@ -1236,7 +1244,7 @@ fn interface_method_protos(vm: &Vm, cls: &Rc<Class>) -> Vec<(Rc<Method>, Rc<Meth
     let mut order: Option<Vec<Rc<Class>>> = None;
     for lc in &cls.method_order {
         let m = &cls.methods[lc];
-        if Rc::ptr_eq(&m.scope(), cls) || !m.scope().is_interface() {
+        if m.is_scope(cls) || !m.scope().is_interface() {
             continue;
         }
         if cls

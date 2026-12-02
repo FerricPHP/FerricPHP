@@ -291,13 +291,21 @@ pub(crate) fn check_override(cls: &Rc<Class>) -> Option<(String, u32)> {
     // Every form prints the whole class name (`%pS`), the NUL of an
     // anonymous class name and what follows it included (GH-25352).
     let full = cls.name.to_string_lossy();
+    // (As `variance::check_class`: past the class's own methods, the rest
+    // of `method_order` is inherited.)
+    let own = cls.methods.values().filter(|m| m.is_scope(cls)).count();
+    let mut seen = 0;
     for lc in &cls.method_order {
+        if seen == own {
+            break;
+        }
         let Some(m) = cls.methods.get(lc) else {
             continue;
         };
-        if !Rc::ptr_eq(&m.scope(), cls) {
+        if !m.is_scope(cls) {
             continue;
         }
+        seen += 1;
         let Func::User(uf) = &m.func else { continue };
         if !has_attr(&uf.attributes, b"override") {
             continue;

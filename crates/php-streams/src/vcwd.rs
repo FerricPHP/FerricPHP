@@ -140,8 +140,19 @@ pub fn cache_entries() -> Vec<Bucket> {
 
 /// `realpath_cache_find()`: drops expired entries of the chain on the way.
 #[allow(clippy::many_single_char_names)] // tsrm_realpath's names
-fn cache_find(path: &[u8], t: i64, ttl: i64) -> Option<Bucket> {
-    let key = cache_key(path);
+/// The entry for `buf[..len]`, its real path copied over the start of
+/// `buf`: whether it is a directory and the real path's length. (A clone
+/// of the entry, its two paths allocated and copied, was then copied
+/// into the buffer.) An entry that is no directory where `need_dir` wants
+/// one is reported (`is_dir` false) without the copy.
+fn cache_find_into(
+    buf: &mut [u8],
+    len: usize,
+    need_dir: bool,
+    t: i64,
+    ttl: i64,
+) -> Option<(bool, usize)> {
+    let key = cache_key(&buf[..len]);
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         let n = chain_of(key);
@@ -150,8 +161,14 @@ fn cache_find(path: &[u8], t: i64, ttl: i64) -> Option<Bucket> {
             if ttl != 0 && c.chains[n][i].expires < t {
                 let b = c.chains[n].remove(i);
                 c.size -= b.size();
-            } else if c.chains[n][i].key == key && c.chains[n][i].path == path {
-                return Some(c.chains[n][i].clone());
+            } else if c.chains[n][i].key == key && c.chains[n][i].path == buf[..len] {
+                let b = &c.chains[n][i];
+                if need_dir && !b.is_dir {
+                    return Some((false, 0));
+                }
+                let r = b.realpath.len();
+                buf.get_mut(..r)?.copy_from_slice(&b.realpath);
+                return Some((b.is_dir, r));
             } else {
                 i += 1;
             }
@@ -293,16 +310,16 @@ impl Walk {
                 if self.t == 0 {
                     self.t = now();
                 }
-                if let Some(b) = cache_find(&self.path[..len], self.t, self.ttl) {
-                    if is_dir && !b.is_dir {
+                if let Some((b_is_dir, n)) =
+                    cache_find_into(&mut self.path, len, is_dir, self.t, self.ttl)
+                {
+                    if is_dir && !b_is_dir {
                         // Not a directory.
                         return None;
                     }
                     if let Some(l) = link_is_dir.as_deref_mut() {
-                        *l = b.is_dir;
+                        *l = b_is_dir;
                     }
-                    let n = b.realpath.len();
-                    self.path[..n].copy_from_slice(&b.realpath);
                     return Some(n);
                 }
             }
