@@ -11,6 +11,7 @@ use crate::cache::{MatchConfig, Pcre};
 use crate::error::{CompileError, PregError};
 use crate::exec::{pairs, populate_subpat_array, Exec};
 use crate::ffi;
+use crate::matching::MatchRef;
 use crate::regex::Regex;
 use crate::value::MatchArray;
 
@@ -320,6 +321,16 @@ impl<F: FnMut(MatchArray) -> Option<Vec<u8>>> Substitute for Callback<'_, F> {
     }
 }
 
+struct RefCallback<F>(F);
+
+impl<F: FnMut(MatchRef<'_>, &mut Vec<u8>) -> bool> Substitute for RefCallback<F> {
+    fn substitute(&mut self, ex: &Exec<'_>, count: usize, out: &mut Vec<u8>) -> bool {
+        let mark = ex.mark();
+        let m = MatchRef::new(ex.subject, &ex.ov()[..2 * count], mark.as_deref());
+        (self.0)(m, out)
+    }
+}
+
 /// The loop shared by `php_pcre_replace_impl` and `php_pcre_replace_func_impl`.
 fn replace_loop(
     re: &Regex,
@@ -485,6 +496,23 @@ where
     replace_loop(re, cfg, subject, limit, &mut cb)
 }
 
+/// [`replace_callback_split`] for a callback that takes the match as a
+/// [`MatchRef`] (no capture array is built for it) and appends its
+/// replacement to the result itself.  Returning `false` signals that the
+/// callback threw; the call then fails with [`PregError::Internal`].
+pub fn replace_callback_ref_split<F>(
+    re: &Regex,
+    cfg: &MatchConfig,
+    subject: &[u8],
+    limit: usize,
+    callback: F,
+) -> ReplaceSplit
+where
+    F: FnMut(MatchRef<'_>, &mut Vec<u8>) -> bool,
+{
+    replace_loop(re, cfg, subject, limit, &mut RefCallback(callback))
+}
+
 /// The replacement argument of `preg_replace()` when the pattern is an array.
 #[derive(Debug, Clone, Copy)]
 pub enum Replacements<'a> {
@@ -534,7 +562,7 @@ pub fn replace_array(
                 return ReplaceOutcome {
                     result: Err(e),
                     count: total,
-                }
+                };
             }
         }
     }
@@ -748,5 +776,28 @@ mod tests {
             errs,
             vec!["Delimiter must not be alphanumeric, backslash, or NUL byte"]
         );
+    }
+
+    /// The `MatchRef` callback sees the same groups and appends to the
+    /// result as the `MatchArray` one, and `false` aborts the call.
+    #[test]
+    fn ref_callback_matches_array_callback() {
+        let re = Regex::compile(b"/a(b+)?(c)?/").unwrap();
+        let cfg = MatchConfig::default();
+        let subject = b"xxabbcyyaz";
+        let by_array = replace_callback(&re, &cfg, subject, usize::MAX, 0, |m| {
+            let n = m.values().count();
+            Some(format!("<{n}>").into_bytes())
+        });
+        let by_ref = replace_callback_ref_split(&re, &cfg, subject, usize::MAX, |m, out| {
+            out.extend_from_slice(format!("<{}>", m.count()).as_bytes());
+            true
+        })
+        .into_outcome(subject);
+        assert_eq!(by_ref.result, by_array.result);
+        assert_eq!(by_ref.count, by_array.count);
+        assert_eq!(by_ref.result.unwrap(), b"xx<3>yy<1>z");
+        let aborted = replace_callback_ref_split(&re, &cfg, subject, usize::MAX, |_, _| false);
+        assert_eq!(aborted.result, Err(PregError::Internal));
     }
 }

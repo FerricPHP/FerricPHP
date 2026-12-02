@@ -234,21 +234,21 @@ fn span_value_size(span: Option<(usize, usize)>, flags: i64) -> u64 {
 pub(crate) fn match_size(m: &MatchRef<'_>, re: &Regex, flags: i64) -> u64 {
     let groups = re.capture_count() as u64 + 1;
     let names = re.name_count() as u64;
+    let count = m.count();
+    let mark = m.mark();
     let n = if flags & PREG_UNMATCHED_AS_NULL != 0 {
         groups
     } else {
-        m.count() as u64
+        count as u64
     };
-    let hashed = names > 0 || m.mark().is_some();
+    let hashed = names > 0 || mark.is_some();
     let keys = n + if hashed {
-        names + u64::from(m.mark().is_some())
+        names + u64::from(mark.is_some())
     } else {
         0
     };
-    let values: u64 = (0..m.count())
-        .map(|i| span_value_size(m.span(i), flags))
-        .sum();
-    ARRAY_HEADER + table_size(keys, hashed) + values + m.mark().map_or(0, |k| string_size(k.len()))
+    let values: u64 = (0..count).map(|i| span_value_size(m.span(i), flags)).sum();
+    ARRAY_HEADER + table_size(keys, hashed) + values + mark.map_or(0, |k| string_size(k.len()))
 }
 
 /// Whether `bytes` more would stay within `memory_limit`.

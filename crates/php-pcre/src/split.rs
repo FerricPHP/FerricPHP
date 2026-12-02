@@ -230,34 +230,23 @@ where
     Ok(kept)
 }
 
+/// The bytes `preg_quote()` always escapes, as a lookup table.
+const QUOTED: [bool; 256] = {
+    let specials = b".\\+*?[^]$(){}=!><|:-#\0";
+    let mut table = [false; 256];
+    let mut i = 0;
+    while i < specials.len() {
+        table[specials[i] as usize] = true;
+        i += 1;
+    }
+    table
+};
+
 /// Whether `preg_quote()` escapes byte `c` (the first byte of the
 /// delimiter is `delim`, 0 for none).
 #[inline]
 fn quoted(c: u8, delim: u8) -> bool {
-    matches!(
-        c,
-        b'.' | b'\\'
-            | b'+'
-            | b'*'
-            | b'?'
-            | b'['
-            | b'^'
-            | b']'
-            | b'$'
-            | b'('
-            | b')'
-            | b'{'
-            | b'}'
-            | b'='
-            | b'!'
-            | b'>'
-            | b'<'
-            | b'|'
-            | b':'
-            | b'-'
-            | b'#'
-            | 0
-    ) || c == delim
+    QUOTED[usize::from(c)] || c == delim
 }
 
 /// `preg_quote($str, $delimiter)`: backslash-escapes
@@ -412,5 +401,19 @@ mod tests {
         assert_eq!(q.capacity(), 4, "exact size");
         // A delimiter that is special anyway is escaped once.
         assert_eq!(quote(b"a#b", Some(b"#")), b"a\\#b");
+    }
+
+    /// The bytes `preg_quote()` escapes (checked against
+    /// `/usr/bin/php8.5` for every byte value).
+    #[test]
+    fn quoted_table_matches_php() {
+        let expected: &[u8] = &[
+            0, 33, 35, 36, 40, 41, 42, 43, 45, 46, 58, 60, 61, 62, 63, 91, 92, 93, 94, 123, 124,
+            125,
+        ];
+        for c in 0..=255u8 {
+            assert_eq!(quoted(c, 0), expected.contains(&c), "byte {c}");
+        }
+        assert!(quoted(b'/', b'/') && !quoted(b'/', 0));
     }
 }

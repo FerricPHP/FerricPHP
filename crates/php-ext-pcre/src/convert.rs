@@ -141,16 +141,16 @@ pub(crate) fn unnamed_subpats(
     let mut out = HashTable::with_capacity_packed(groups + usize::from(mark.is_some()));
     for i in 0..groups {
         #[allow(clippy::single_match_else)] // the None arm is a multi-line computation
-        let val = match (m.span(i), m.group(i)) {
-            (Some((start, _)), Some(bytes)) => {
+        let val = match m.group(i) {
+            Some(bytes) => {
                 let s = Value::Str(str_utf(bytes, utf));
                 if offset_capture {
-                    offset_pair(s, php_offset(start))
+                    offset_pair(s, php_offset(m.span(i).map_or(0, |(start, _)| start)))
                 } else {
                     s
                 }
             }
-            _ => {
+            None => {
                 let unset = if unmatched_as_null {
                     Value::Null
                 } else {

@@ -170,6 +170,16 @@ impl RegexCache {
             .map(|e| e.regex.clone())
     }
 
+    /// Whether `key` is cached, found by its [`pattern_hash`] `hash` (no
+    /// copy of the regex).
+    #[inline]
+    pub fn contains_hashed(&self, key: &[u8], hash: u64) -> bool {
+        debug_assert_eq!(hash, pattern_hash(key));
+        self.map
+            .get(&hash)
+            .is_some_and(|b| b.iter().any(|e| *e.key == *key))
+    }
+
     /// Whether `key` is cached.
     pub fn contains(&self, key: &[u8]) -> bool {
         self.get(key).is_some()
@@ -326,6 +336,12 @@ impl Pcre {
         self.cache.get_hashed(pattern, hash)
     }
 
+    /// Whether [`Pcre::cached`] would find `pattern`.
+    #[inline]
+    pub fn is_cached(&self, pattern: &[u8], hash: u64) -> bool {
+        self.cache.contains_hashed(pattern, hash)
+    }
+
     /// `pcre_get_compiled_regex_cache()` for the C locale.
     ///
     /// On failure the caller emits [`CompileError::message`] as an
@@ -413,6 +429,17 @@ Either grant PHP permission to allocate executable memory, or set pcre.jit=0"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_cached_finds_compiled_patterns_only() {
+        let mut pcre = Pcre::new();
+        let key = b"/a+/";
+        assert!(!pcre.is_cached(key, pattern_hash(key)));
+        pcre.compile(key).unwrap();
+        assert!(pcre.is_cached(key, pattern_hash(key)));
+        let other = b"/b+/";
+        assert!(!pcre.is_cached(other, pattern_hash(other)));
+    }
 
     #[test]
     fn cache_hits_return_same_regex() {

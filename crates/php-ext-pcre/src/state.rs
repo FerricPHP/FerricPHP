@@ -114,6 +114,23 @@ pub(crate) fn ctype_locale() -> Option<Vec<u8>> {
     }
 }
 
+/// Whether `LC_CTYPE` is the C locale, i.e. [`ctype_locale`] is `None`,
+/// without measuring or copying the name in the common case (the plain
+/// `"C"` the process starts with).
+fn ctype_is_c() -> bool {
+    // SAFETY: as in `ctype_locale`: a NULL locale only queries the current
+    // setting, and the VM is single-threaded.
+    let ptr = unsafe { libc::setlocale(libc::LC_CTYPE, std::ptr::null()) };
+    if ptr.is_null() {
+        return true;
+    }
+    let ptr = ptr.cast::<u8>().cast_const();
+    // SAFETY: `setlocale` returns a NUL-terminated string, so its first byte
+    // is readable, and its second only when the first is not the NUL.
+    let plain_c = unsafe { *ptr == b'C' && *ptr.add(1) == 0 };
+    plain_c || ctype_locale().is_none()
+}
+
 /// Whether `name` names the C locale.
 fn is_c_locale(name: &[u8]) -> bool {
     matches!(
@@ -134,11 +151,12 @@ pub(crate) fn leaf_cached(pattern: &ZStr) -> bool {
     if CONFIG_STALE.with(Cell::get) {
         return false;
     }
-    // One probe by the hash the pattern string carries (`compile`'s hit).
+    // One probe by the hash the pattern string carries (`compile`'s hit),
+    // which takes no copy of the compiled pattern.
     STATE
         .try_with(|s| {
             s.try_borrow()
-                .is_ok_and(|p| p.cached(pattern.as_bytes(), pattern.hash_value()).is_some())
+                .is_ok_and(|p| p.is_cached(pattern.as_bytes(), pattern.hash_value()))
         })
         .unwrap_or(false)
 }
@@ -156,15 +174,15 @@ pub(crate) fn compile(vm: &mut Vm, pattern: &ZStr) -> VmResult<Option<Regex>> {
     if CONFIG_STALE.with(Cell::get) {
         sync_config(vm);
     }
-    let locale = ctype_locale();
-    if locale.is_none() {
+    if ctype_is_c() {
         let bytes = pattern.as_bytes();
         let hash = pattern.hash_value();
         if let Some(re) = with(|p| p.cached(bytes, hash)) {
             return Ok(Some(re));
         }
+        return compile_slow(vm, bytes, None);
     }
-    compile_slow(vm, pattern.as_bytes(), locale)
+    compile_slow(vm, pattern.as_bytes(), ctype_locale())
 }
 
 /// [`compile`] past a cache hit: compiles (under the locale's key when

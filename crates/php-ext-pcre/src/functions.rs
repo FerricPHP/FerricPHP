@@ -2,6 +2,8 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! The `preg_*` functions (the `PHP_FUNCTION`s of `ext/pcre/php_pcre.c`).
 
+use std::cell::Cell;
+
 use php_pcre::{limit_from_php, MatchFailure, PregError, Regex, Replacement};
 use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
 use php_vm::ext::{Args, ModuleBuilder, Throw, VmResult};
@@ -625,18 +627,37 @@ fn replace_func(
     let cfg = config().with_known_valid_utf8(valid_utf8);
     state::set_last_error(PregError::NoError);
     let mut thrown = None;
-    let out = php_pcre::replace_callback_split(&re, &cfg, subject, limit, flags, |m| {
-        if thrown.is_some() {
-            return None;
-        }
-        match call_replacement(vm, callback, m) {
-            Ok(s) => Some(s),
-            Err(t) => {
-                thrown = Some(t);
-                None
+    let out = if re.name_count() == 0 {
+        // No named groups: the capture list is built straight from the
+        // match, with no intermediate `MatchArray`.
+        let num_subpats = re.capture_count() + 1;
+        php_pcre::replace_callback_ref_split(&re, &cfg, subject, limit, |m, out| {
+            if thrown.is_some() {
+                return false;
             }
-        }
-    });
+            let arr = unnamed_subpats(m, num_subpats, flags, false);
+            match call_replacement_into(vm, callback, arr, out) {
+                Ok(()) => true,
+                Err(t) => {
+                    thrown = Some(t);
+                    false
+                }
+            }
+        })
+    } else {
+        php_pcre::replace_callback_split(&re, &cfg, subject, limit, flags, |m| {
+            if thrown.is_some() {
+                return None;
+            }
+            match call_replacement(vm, callback, m) {
+                Ok(s) => Some(s),
+                Err(t) => {
+                    thrown = Some(t);
+                    None
+                }
+            }
+        })
+    };
     *count += out.count;
     state::set_last_error(out.last_error());
     if let Some(t) = thrown {
@@ -661,11 +682,44 @@ fn call_replacement(
     }
 }
 
+/// [`call_replacement`] for a capture list already built: appends the
+/// callback's return value, as a string, to `out`.
+fn call_replacement_into(
+    vm: &mut Vm,
+    callback: &PendingCall,
+    arr: ZArray,
+    out: &mut Vec<u8>,
+) -> VmResult<()> {
+    let ret = vm.call_prepared(callback, &mut [Value::Array(arr)])?;
+    match ret.deref() {
+        Value::Str(s) => out.extend_from_slice(s.as_bytes()),
+        other => out.extend_from_slice(vm.value_to_string(&other)?.as_bytes()),
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // preg_split / preg_grep / preg_quote / preg_last_error
 // ---------------------------------------------------------------------------
 
+thread_local! {
+    /// The span list `preg_split()` fills, kept between calls so each one
+    /// does not allocate its own.
+    static SPLIT_SPANS: Cell<Vec<(usize, usize)>> = const { Cell::new(Vec::new()) };
+}
+
 fn preg_split(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    let mut spans = SPLIT_SPANS.try_with(Cell::take).unwrap_or_default();
+    spans.clear();
+    let result = split_into(vm, a, &mut spans);
+    // A runaway result is not kept around.
+    if spans.capacity() <= 1 << 16 {
+        let _ = SPLIT_SPANS.try_with(|c| c.set(spans));
+    }
+    result
+}
+
+fn split_into(vm: &mut Vm, a: &mut Args, spans: &mut Vec<(usize, usize)>) -> VmResult<Value> {
     let pattern = a.str(0);
     let subject = a.str(1);
     let limit = a.int(2);
@@ -676,14 +730,13 @@ fn preg_split(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cfg = state::config_for(&subject);
     let no_empty = flags & php_pcre::PREG_SPLIT_NO_EMPTY != 0;
     memory::precheck_split(vm, &re, &cfg, subject.as_bytes(), no_empty)?;
-    let mut spans = Vec::new();
-    match php_pcre::split_spans(&re, &cfg, subject.as_bytes(), limit, flags, &mut spans) {
+    match php_pcre::split_spans(&re, &cfg, subject.as_bytes(), limit, flags, spans) {
         Ok(whole_tail) => {
             state::set_last_error(PregError::NoError);
             let offset_capture = flags & php_pcre::PREG_SPLIT_OFFSET_CAPTURE != 0;
-            memory::check(vm, memory::split_spans_size(&spans, offset_capture))?;
+            memory::check(vm, memory::split_spans_size(spans, offset_capture))?;
             Ok(Value::Array(split_spans_to_zarray(
-                &spans,
+                spans,
                 &subject,
                 re.is_utf(),
                 offset_capture,
