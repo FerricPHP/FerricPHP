@@ -101,12 +101,15 @@ impl std::hash::Hash for Caseless<'_> {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
         // The length and the lower-cased first and last eight bytes: names
         // that agree on those are told apart by `eq`.
+        // Bit 5 set in every byte: `A` and `a` (any ASCII letter and its
+        // other case) give the same word. A few other byte pairs do too
+        // (`@` and a backquote), which only makes them collide; `eq`
+        // tells them apart. (Lower-casing byte by byte cost ~10 times
+        // more.)
         let word = |bytes: &[u8]| {
             let mut w = [0u8; 8];
-            for (d, b) in w.iter_mut().zip(bytes) {
-                *d = b.to_ascii_lowercase();
-            }
-            u64::from_le_bytes(w)
+            w[..bytes.len()].copy_from_slice(bytes);
+            u64::from_le_bytes(w) | 0x2020_2020_2020_2020
         };
         let n = self.0.len();
         h.write_usize(n);
