@@ -107,15 +107,21 @@ fn state_for(vm: &Vm, scale: Option<i64>) -> BcMath {
     }
 }
 
+/// The result string, written in place at its exact length.
 #[inline]
 fn small_value(o: &SmallOut) -> Value {
-    Value::Str(ZStr::from(o.as_bytes()))
+    Value::Str(ZStr::build(o.len(), |b| o.write_to(b)))
 }
 
 /// A `?int $scale = null` argument.
+#[inline]
 pub(crate) fn scale_arg(a: &Args, n: usize) -> Option<i64> {
-    match a.opt(n) {
-        Some(Value::Int(i)) => Some(i),
+    match a.values.get(n) {
+        Some(&Value::Int(i)) if a.has(n) => Some(i),
+        Some(Value::Reference(_)) => match a.opt(n) {
+            Some(Value::Int(i)) => Some(i),
+            _ => None,
+        },
         _ => None,
     }
 }
