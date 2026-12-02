@@ -289,6 +289,9 @@ pub(crate) struct Parser<'a> {
     buf: Lookahead<'a>,
     /// Whether the doc-comment effects of `buf[0]` have been applied.
     front_applied: bool,
+    /// The kind of `buf[0]` while `front_applied` (the kinds in the ring
+    /// never change): [`Self::peek`] reads it without indexing the ring.
+    front_kind: TokenKind,
     lex_error: Option<LexError>,
     lexer_stopped: bool,
     /// Span of the last consumed token.
@@ -371,6 +374,7 @@ impl<'a> Parser<'a> {
             lexer,
             buf: Lookahead::new(),
             front_applied: false,
+            front_kind: TokenKind::End,
             lex_error: None,
             lexer_stopped: false,
             prev_span: Span::new(0, 0, 1),
@@ -553,6 +557,7 @@ impl<'a> Parser<'a> {
         if !self.front_applied {
             self.front_applied = true;
             let tok = &mut self.buf[0];
+            self.front_kind = tok.kind;
             if let Some(d) = tok.take_doc() {
                 self.doc_comment = Some(d);
             }
@@ -565,7 +570,11 @@ impl<'a> Parser<'a> {
     /// The kind of the current token.
     #[inline]
     pub fn peek(&mut self) -> TokenKind {
-        self.front().kind
+        if !self.front_applied {
+            self.front_slow();
+        }
+        debug_assert_eq!(self.front_kind, self.buf.first().kind);
+        self.front_kind
     }
 
     /// The current token.
@@ -746,16 +755,27 @@ impl<'a> Parser<'a> {
 
     /// Enters one level of nesting, failing like bison when its stack is
     /// exhausted. The caller must decrement `depth` afterwards.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // once per nested expression and statement
     pub fn enter(&mut self) -> PResult<()> {
         self.depth += 1;
         let low_stack = crate::stack::exhausted(self.stack_limit);
         if self.depth > MAX_DEPTH || low_stack {
+            return Err(self.enter_failed(low_stack));
+        }
+        Ok(())
+    }
+
+    /// [`Self::enter`] past the limit: the error, out of line.
+    #[cold]
+    #[inline(never)]
+    fn enter_failed(&mut self, low_stack: bool) -> ParseError {
+        {
             self.stack_exhausted |= low_stack && self.depth <= MAX_DEPTH;
             let line = self.cur().end_line;
             self.depth -= 1;
-            return Err(ParseError::parse("memory exhausted", line));
+            ParseError::parse("memory exhausted", line)
         }
-        Ok(())
     }
 
     /// Marks the innermost function as a generator.
