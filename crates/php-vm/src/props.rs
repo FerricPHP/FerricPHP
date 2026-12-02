@@ -2687,6 +2687,9 @@ impl Vm {
                 ));
             }
         };
+        if let Some(n) = self.clone_plain(&o) {
+            return Ok(Value::Object(n));
+        }
         // Lazy objects initialize first; proxies clone the real instance.
         if let Some(v) = crate::reflection::lazy::clone_lazy(self, &o)? {
             return Ok(v);
@@ -2779,6 +2782,36 @@ impl Vm {
             self.with_reinitable_props(&n, |vm| vm.call_method(&n, &m, Vec::new()))?;
         }
         Ok(Value::Object(n))
+    }
+
+    /// `clone` of an object that needs none of [`Vm::clone_value`]'s
+    /// special cases: a class without `__clone`, clone hook or enum/uncloneable
+    /// flag, an instance with no lazy or internal state, no dynamic or
+    /// reordered properties, no materialized property table and no
+    /// reference in a slot. `None` when any applies; nothing was changed.
+    fn clone_plain(&mut self, o: &Obj) -> Option<Obj> {
+        let d = object::data(o);
+        let cls = &d.class;
+        if cls.flags & (cflags::ENUM | cflags::NO_CLONE) != 0
+            || cls.magic.clone.is_some()
+            || cls.hooks.as_ref().is_some_and(|h| h.clone.is_some())
+            || d.flags.get() & (oflags::PROP_ORDER | oflags::PROPS_TABLE | oflags::STALE_PROPS) != 0
+            || d.lazy.borrow().is_some()
+            || d.internal.borrow().is_some()
+            || d.dynamic.borrow().is_some()
+        {
+            return None;
+        }
+        let n = {
+            let src = d.slots.borrow();
+            if src.iter().any(|s| matches!(s, Some(Value::Reference(_)))) {
+                return None;
+            }
+            object::new_object_from_defaults(cls.clone(), &src)
+        };
+        object::data(&n).copy_unset_flags(d);
+        self.clear_reinit(&n);
+        Some(n)
     }
 
     /// Runs `f` with the readonly properties of `o` reinitializable once
