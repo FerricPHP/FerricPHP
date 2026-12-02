@@ -28,13 +28,18 @@ zts = [
     "php-ext-opcache/zts",
     "php-cli-server/zts",
 ]
+# The `php-server` binary: the engine's per-thread state on (`zts`) for
+# its several PHP threads. A separate feature keeps the `php` binary's
+# default build as it is.
+fast = ["zts", "dep:php-server-single"]
 
 [[bin]]
 name = "php-server"
 path = "src/server/main.rs"
+required-features = ["fast"]
 
 [dependencies]
-php-server-single = { path = "../servers/single-process" }
+php-server-single = { path = "../servers/single-process", optional = true }
 php-vm = { path = "../php-vm" }
 php-parser = { path = "../php-parser" }
 php-memlimit = { path = "../php-memlimit" }

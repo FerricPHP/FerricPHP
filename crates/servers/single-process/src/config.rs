@@ -16,7 +16,8 @@ usage: php-server [options]
   -d NAME=VALUE             an INI setting (repeatable)
       --front-controller F  script for paths that are no file (default index.php;
                             'none' answers 404 instead)
-      --php-threads N       PHP threads (default: available CPUs - 1)
+      --php-threads N       PHP threads, one VM each (default: available CPUs - 1,
+                            at least 1)
       --worker FILE         worker mode: FILE (under the document root, or
                             absolute) boots the application once per PHP
                             thread and handles requests with
@@ -77,13 +78,19 @@ fn cpus() -> usize {
     std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
 }
 
+/// The PHP threads without `--php-threads`: the available CPUs less one,
+/// leaving a core for the network side.
+fn default_php_threads() -> usize {
+    cpus().saturating_sub(1).max(1)
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
             listen: SocketAddr::from(([127, 0, 0, 1], 8080)),
             document_root: PathBuf::from("."),
             front_controller: Some("index.php".to_string()),
-            php_threads: cpus().saturating_sub(1).max(1),
+            php_threads: default_php_threads(),
             worker: None,
             max_requests: 0,
             network_threads: (cpus() / 8).max(1),
@@ -226,6 +233,19 @@ mod tests {
         assert_eq!(cfg.worker, None);
         assert_eq!(cfg.max_requests, 0);
         assert_eq!(cfg.static_max, 16 << 20);
+    }
+
+    #[test]
+    fn php_threads_are_taken_as_given_up_to_the_allocator_limit() {
+        let Ok(Parsed::Run(cfg)) = Config::from_args(&args(&["--php-threads", "3"])) else {
+            panic!("not parsed");
+        };
+        assert_eq!(cfg.php_threads, 3);
+        let Ok(Parsed::Run(cfg)) = Config::from_args(&args(&["--php-threads", "100000"])) else {
+            panic!("not parsed");
+        };
+        assert_eq!(cfg.php_threads, php_memlimit::MAX_THREADS);
+        assert!(default_php_threads() >= 1);
     }
 
     #[test]

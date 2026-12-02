@@ -7,10 +7,13 @@ rust-version.workspace = true
 description = "A single-process PHP application server: tokio and hyper on the network threads, PHP threads with one VM each (SERVER_PLAN.md)"
 
 [dependencies]
-php-cli-server = { path = "../../php-cli-server" }
-php-vm = { path = "../../php-vm" }
+# Always the engine's `zts` feature: several PHP threads run in one process,
+# so the engine's per-thread state (working directory, environment, locale,
+# umask, interrupts and timers, opcache readers) has to be on.
+php-cli-server = { path = "../../php-cli-server", features = ["zts"] }
+php-vm = { path = "../../php-vm", features = ["zts"] }
 php-runtime = { path = "../../php-runtime" }
-php-memlimit = { path = "../../php-memlimit" }
+php-memlimit = { path = "../../php-memlimit", features = ["zts"] }
 bytes = "1.9"
 http = "1"
 http-body = "1"
