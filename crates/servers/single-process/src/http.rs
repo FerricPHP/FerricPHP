@@ -6,21 +6,24 @@
 //! their output streamed back.
 
 use crate::body::ChannelBody;
+use crate::cache::{Begin, ResponseCache, Ticket};
 use crate::cgi::{self, RequestFacts};
+use crate::collect::{self, Collected};
 use crate::config::Config;
+use crate::listener::{self, Conn, OnConn};
 use crate::php::{Job, Pool, Refused, WorkerConfig};
 use crate::range::{self, Wanted};
 use crate::route::{self, Target};
 use crate::sendfile::{self, Registry};
 use crate::statics::{Served, StaticCache};
+use crate::tls;
 use bytes::Bytes;
 use http::{header, HeaderName, HeaderValue, Method as HttpMethod, Response, StatusCode, Version};
 use http_body::Body as _;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
-use hyper::service::service_fn;
-use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::rt::TokioIo;
 use php_cli_server::parser::Method;
 use php_cli_server::request::Request;
 use php_cli_server::ExtensionFactory;
@@ -31,8 +34,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::TcpListener;
-use tokio::signal::unix::{signal, SignalKind};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, watch};
 
 /// A response body: a buffer or a PHP request's stream.
@@ -58,11 +60,24 @@ struct State {
     cfg: Config,
     pool: Pool,
     statics: StaticCache,
+    /// PHP responses served from the network threads.
+    responses: ResponseCache,
+    /// The TLS handshake, when `--tls-cert` is given.
+    acceptor: Option<tls::Acceptor>,
 }
 
-/// Starts the PHP threads, then serves on a runtime of
-/// `cfg.network_threads` threads until interrupted (Ctrl-C).
+/// Starts the PHP threads, then serves on `cfg.network_threads` network
+/// threads (a listener each, with `SO_REUSEPORT`) until interrupted.
 pub fn run(cfg: Config, extensions: ExtensionFactory) -> i32 {
+    // The certificate is read before the PHP threads start: a bad one is
+    // refused at once.
+    let acceptor = match tls::Acceptor::new(&cfg.tls) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("php-server: {e}");
+            return 1;
+        }
+    };
     let worker = cfg.worker.as_ref().map(|script| WorkerConfig {
         script_name: cfg.worker_name().unwrap_or_default(),
         script: script.clone(),
@@ -83,142 +98,125 @@ pub fn run(cfg: Config, extensions: ExtensionFactory) -> i32 {
             return 1;
         }
     };
-    let rt = match tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(cfg.network_threads)
-        .thread_name("php-server-net")
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            eprintln!("php-server: {e}");
-            return 1;
-        }
+    let plan = listener::Plan {
+        addr: cfg.listen,
+        threads: cfg.network_threads,
+        net: cfg.net.clone(),
+        grace: Duration::from_secs(cfg.grace),
     };
-    let state = Arc::new(State {
-        statics: StaticCache::with_options(cfg.static_options()),
-        cfg,
-        pool,
-    });
-    let status = rt.block_on(accept_loop(state));
-    // The tasks still running (a client that never reads) must not hold the
-    // process: the grace period is over.
-    rt.shutdown_timeout(Duration::from_secs(2));
-    status
-}
-
-async fn accept_loop(state: Arc<State>) -> i32 {
-    let listener = match TcpListener::bind(state.cfg.listen).await {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("php-server: {}: {e}", state.cfg.listen);
-            return 1;
-        }
-    };
-    eprintln!(
-        "php-server: listening on http://{} (document root {}, {} PHP threads{}{}, {} network threads)",
-        state.cfg.listen,
-        state.cfg.document_root.to_string_lossy(),
-        state.pool.threads(),
-        state.cfg.worker.as_ref().map_or_else(String::new, |w| format!(
+    let banner = format!(
+        "php-server: listening on {}://{} (document root {}, {} PHP threads{}{}, {} network threads{}{})",
+        if acceptor.is_some() { "https" } else { "http" },
+        cfg.listen,
+        cfg.document_root.to_string_lossy(),
+        pool.threads(),
+        cfg.worker.as_ref().map_or_else(String::new, |w| format!(
             ", worker {}",
             w.to_string_lossy()
         )),
-        state.cfg.router.as_ref().map_or_else(String::new, |r| format!(
+        cfg.router.as_ref().map_or_else(String::new, |r| format!(
             ", router {}",
             r.to_string_lossy()
         )),
-        state.cfg.network_threads,
+        cfg.network_threads,
+        if cfg.net.reuse_port && cfg.network_threads > 1 {
+            ", SO_REUSEPORT"
+        } else {
+            ""
+        },
+        if cfg.cache.budget > 0 {
+            ", response cache"
+        } else {
+            ""
+        },
     );
-    let (Ok(mut sigint), Ok(mut sigterm)) = (
-        signal(SignalKind::interrupt()),
-        signal(SignalKind::terminate()),
-    ) else {
-        eprintln!("php-server: cannot install the signal handlers");
-        return 1;
-    };
-    // `stop` tells the connections to finish their request and close; a
-    // connection holds a clone of `done` until it ends, so `done_rx` sees
-    // the last of them go.
-    let (stop_tx, stop_rx) = watch::channel(false);
-    let (done_tx, mut done_rx) = mpsc::channel::<()>(1);
-    let header_timeout = Duration::from_secs(state.cfg.header_timeout);
-    loop {
-        let (stream, peer) = tokio::select! {
-            accepted = listener.accept() => match accepted {
-                Ok(a) => a,
-                Err(e) => {
-                    eprintln!("php-server: accept: {e}");
-                    // A descriptor shortage would otherwise spin.
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    continue;
+    let state = Arc::new(State {
+        statics: StaticCache::with_options(cfg.static_options()),
+        responses: ResponseCache::new(&cfg.cache),
+        acceptor,
+        cfg,
+        pool,
+    });
+    let on_conn: OnConn = Arc::new(move |conn| spawn_conn(&state, conn));
+    listener::serve(&plan, &on_conn, &banner)
+}
+
+/// Serves an accepted connection on a task of the accepting thread.
+fn spawn_conn(state: &Arc<State>, conn: Conn) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        let Conn {
+            stream,
+            peer,
+            local,
+            mut stop,
+            done,
+        } = conn;
+        let _done = done;
+        match state.acceptor.clone() {
+            None => {
+                // hyper's protocol detection (HTTP/1 or the HTTP/2 preface)
+                // has no timeout of its own: a client that connects and
+                // sends nothing would be held for ever. The first byte has
+                // the same time as a request head; the connection then runs
+                // on its own timeouts.
+                let mut first = [0u8; 1];
+                let limit = Duration::from_secs(state.cfg.header_timeout);
+                let seen = tokio::select! {
+                    seen = tokio::time::timeout(limit, stream.peek(&mut first)) => seen,
+                    _ = stop.changed() => return,
+                };
+                if !matches!(seen, Ok(Ok(n)) if n > 0) {
+                    return;
                 }
-            },
-            _ = sigint.recv() => break,
-            _ = sigterm.recv() => break,
-        };
-        let local = stream.local_addr().unwrap_or(state.cfg.listen);
-        let _ = stream.set_nodelay(true);
-        let state = state.clone();
-        let mut stop = stop_rx.clone();
-        let done = done_tx.clone();
-        tokio::spawn(async move {
-            let _done = done;
-            // hyper's protocol detection (HTTP/1 or the HTTP/2 preface) has
-            // no timeout of its own: a client that connects and sends
-            // nothing would be held for ever. The first byte has the same
-            // time as a request head; the connection then runs on its own
-            // timeouts.
-            let mut first = [0u8; 1];
-            let seen = tokio::select! {
-                seen = tokio::time::timeout(header_timeout, stream.peek(&mut first)) => seen,
-                _ = stop.changed() => return,
-            };
-            if !matches!(seen, Ok(Ok(n)) if n > 0) {
-                return;
+                // The mappings this connection's large files are sent from.
+                let registry = Arc::new(Registry::default());
+                let io = sendfile::Stream::new(stream, registry.clone());
+                serve_io(io, state, registry, peer, local, false, stop).await;
             }
-            // The mappings this connection's large files are sent from.
-            let registry = Arc::new(Registry::default());
-            let io = sendfile::Stream::new(stream, registry.clone());
-            let svc =
-                service_fn(move |req| handle(state.clone(), registry.clone(), peer, local, req));
-            let mut builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
-            // Body buffers are written as they are (no copy into hyper's
-            // buffer), which `sendfile` needs to see them. The timer lets a
-            // client that is slow to send its request head be dropped.
-            builder
-                .http1()
-                .timer(TokioTimer::new())
-                .header_read_timeout(header_timeout)
-                .writev(true);
-            builder
-                .http2()
-                .timer(TokioTimer::new())
-                .keep_alive_interval(Some(Duration::from_secs(30)));
-            let conn = builder.serve_connection(TokioIo::new(io), svc);
-            tokio::pin!(conn);
-            tokio::select! {
-                _ = conn.as_mut() => return,
-                _ = stop.changed() => conn.as_mut().graceful_shutdown(),
-            }
-            let _ = conn.await;
-        });
-    }
-    eprintln!("php-server: shutting down");
-    drop(listener);
-    drop(done_tx);
-    let _ = stop_tx.send(true);
-    let grace = Duration::from_secs(state.cfg.grace);
-    tokio::select! {
-        drained = tokio::time::timeout(grace, done_rx.recv()) => {
-            if drained.is_err() {
-                eprintln!("php-server: requests still running after {grace:?}; stopping them");
+            Some(acceptor) => {
+                let limit = Duration::from_secs(state.cfg.header_timeout);
+                let Ok(Ok(io)) = tokio::time::timeout(limit, acceptor.accept(stream)).await else {
+                    return;
+                };
+                // Files go through the TLS stream: no `sendfile`.
+                let registry = Arc::new(Registry::default());
+                serve_io(io, state, registry, peer, local, true, stop).await;
             }
         }
-        _ = sigint.recv() => {}
-        _ = sigterm.recv() => {}
+    });
+}
+
+/// Serves HTTP/1.1 or HTTP/2 (detected from the first bytes) on `io` until
+/// it closes, or until `stop` when the request in flight has finished.
+async fn serve_io<I>(
+    io: I,
+    state: Arc<State>,
+    registry: Arc<Registry>,
+    peer: SocketAddr,
+    local: SocketAddr,
+    secure: bool,
+    mut stop: watch::Receiver<bool>,
+) where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let builder = state
+        .cfg
+        .tuning
+        .builder(Duration::from_secs(state.cfg.header_timeout));
+    let svc = hyper::service::service_fn(move |mut req: http::Request<Incoming>| {
+        if secure {
+            req.extensions_mut().insert(tls::Secure);
+        }
+        handle(state.clone(), registry.clone(), peer, local, req)
+    });
+    let conn = builder.serve_connection(TokioIo::new(io), svc);
+    tokio::pin!(conn);
+    tokio::select! {
+        _ = conn.as_mut() => return,
+        _ = stop.changed() => conn.as_mut().graceful_shutdown(),
     }
-    0
+    let _ = conn.await;
 }
 
 /// The error response for `status`: the HTML page `php -S` sends
@@ -311,6 +309,12 @@ async fn handle(
     req: http::Request<Incoming>,
 ) -> Result<Response<Body>, Infallible> {
     let (parts, incoming) = req.into_parts();
+    if parts.method.as_str() == "PURGE" {
+        let secure = tls::is_secure(&parts);
+        if let Begin::Answer(r) = state.responses.begin(&parts, peer, secure) {
+            return Ok(r);
+        }
+    }
     let Some(path) = route::percent_decode(parts.uri.path()) else {
         return Ok(error_response(StatusCode::BAD_REQUEST, &parts, &state.cfg));
     };
@@ -442,8 +446,8 @@ async fn serve_static(
     if !allowed {
         return error_response(StatusCode::METHOD_NOT_ALLOWED, req, &state.cfg);
     }
-    // HTTP/2 frames the body itself: no `sendfile` there.
-    let zero_copy = req.version <= Version::HTTP_11;
+    // HTTP/2 frames the body itself, and TLS encrypts it: no `sendfile`.
+    let zero_copy = req.version <= Version::HTTP_11 && !tls::is_secure(req);
     let accept_encoding = req
         .headers
         .get(header::ACCEPT_ENCODING)
@@ -707,6 +711,15 @@ async fn serve_php(
         ));
     };
     let error = |status| error_response(status, parts, &state.cfg);
+    // A fresh copy of the response is answered without a PHP thread.
+    let ticket = match state
+        .responses
+        .begin(parts, call.peer, tls::is_secure(parts))
+    {
+        Begin::Answer(r) => return Some(r),
+        Begin::Miss(t) => Some(t),
+        Begin::Bypass => None,
+    };
     let headers = cgi::merge_headers(
         parts
             .headers
@@ -753,7 +766,10 @@ async fn serve_php(
         local: call.local,
         document_root: &state.cfg.document_root,
     };
-    let vars = cgi::variables(&facts, call.target);
+    let mut vars = cgi::variables(&facts, call.target);
+    if tls::is_secure(parts) {
+        tls::mark_https(&mut vars);
+    }
     let php_self = cgi::php_self(name, path_info.as_deref()).into_bytes();
     let request = sapi_request(parts, &headers, filename, content);
     let (tx, rx) = mpsc::channel::<Bytes>(OUTPUT_CHUNKS);
@@ -776,17 +792,24 @@ async fn serve_php(
         }
         Err(Refused::Gone) => return Some(error(StatusCode::INTERNAL_SERVER_ERROR)),
     }
-    php_response(rx, parts.version, &declined, error).await
+    php_response(rx, parts.version, &declined, error, ticket).await
 }
 
 /// The PHP thread's CGI output as the HTTP response: its head parsed,
 /// then the body as it comes. `None` when the request ended without output
 /// because its router declined it (`declined`).
+///
+/// A script that has ended by the time its head is sent (it wrote less than
+/// a record, or `SMALL_BODY` at most, back to back) is answered with a
+/// `Content-Length` in one write ([`collect::collect`]); one that runs on
+/// streams. With a `ticket` and a cacheable response (`Cache-Control`), the
+/// whole body is collected up to the cache's entry limit and stored.
 async fn php_response(
     mut rx: mpsc::Receiver<Bytes>,
     version: Version,
     declined: &AtomicBool,
     error: impl Fn(StatusCode) -> Response<Body>,
+    ticket: Option<Ticket<'_>>,
 ) -> Option<Response<Body>> {
     // The head of the CGI response, then the rest streams.
     let mut buf: Vec<u8> = Vec::new();
@@ -818,31 +841,46 @@ async fn php_response(
         .headers
         .iter()
         .any(|(k, _)| k.eq_ignore_ascii_case("content-length"));
+    let status = StatusCode::from_u16(head.status).unwrap_or(StatusCode::OK);
+    // The connection's headers are the server's, not the script's.
+    let script_headers = cgi::without_hop_by_hop(head.headers);
+    let policy = ticket
+        .as_ref()
+        .and_then(|t| t.policy(status.as_u16(), &script_headers));
+    // HTTP/1.0 has no chunked encoding: a body of unknown length can only
+    // end with the connection. A response up to `HTTP10_BUFFER` is
+    // collected (waiting for the script as long as it takes) and sent with
+    // its length, so a keep-alive client keeps its connection; a larger one
+    // streams and the connection closes after it (as nginx does for either).
+    let http10 = version == Version::HTTP_10 && !sized;
     let mut close = false;
-    let body = if version == Version::HTTP_10 && !sized {
-        // HTTP/1.0 has no chunked encoding: a body of unknown length can
-        // only end with the connection. A response up to `HTTP10_BUFFER`
-        // is collected and sent with its length, so a keep-alive client
-        // keeps its connection; a larger one streams and the connection
-        // closes after it (as nginx does for either).
-        let mut all = rest.to_vec();
-        loop {
-            if all.len() > HTTP10_BUFFER {
-                close = true;
-                break ChannelBody::new(Bytes::from(all), rx).boxed();
+    let mut whole = None;
+    let body = if http10 || !sized || policy.is_some() {
+        let base = if http10 {
+            HTTP10_BUFFER
+        } else {
+            collect::SMALL_BODY
+        };
+        let limit = match (&policy, &ticket) {
+            (Some(_), Some(t)) => base.max(t.max_entry()),
+            _ => base,
+        };
+        match collect::collect(rx, rest, limit, http10).await {
+            Collected::Whole(all) => {
+                whole = Some(all.clone());
+                Full::new(all).boxed()
             }
-            match rx.recv().await {
-                Some(chunk) => all.extend_from_slice(&chunk),
-                None => break Full::new(Bytes::from(all)).boxed(),
+            Collected::Streaming(first, rx) => {
+                close = http10;
+                ChannelBody::new(first, rx).boxed()
             }
         }
     } else {
         ChannelBody::new(rest, rx).boxed()
     };
     let mut r = Response::new(body);
-    *r.status_mut() = StatusCode::from_u16(head.status).unwrap_or(StatusCode::OK);
-    // The connection's headers are the server's, not the script's.
-    for (k, v) in cgi::without_hop_by_hop(head.headers) {
+    *r.status_mut() = status;
+    for (k, v) in script_headers {
         if let (Ok(k), Ok(v)) = (
             HeaderName::from_bytes(k.as_bytes()),
             HeaderValue::from_bytes(&v),
@@ -853,6 +891,9 @@ async fn php_response(
     if close {
         r.headers_mut()
             .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    if let (Some(ticket), Some(policy), Some(all)) = (ticket, policy, whole) {
+        ticket.store(&policy, status, r.headers(), all);
     }
     Some(r)
 }

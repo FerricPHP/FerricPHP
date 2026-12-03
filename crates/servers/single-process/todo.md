@@ -72,9 +72,11 @@ Done after the review (written, not yet compiled or run; verify when built):
   (`cgi::php_self`); `REQUEST_URI` is the raw target with its query.
 - A client that connects and sends nothing is dropped after
   `--header-timeout` (hyper's protocol detection has no timeout of its own;
-  the server peeks the first byte under one). The runtime is shut down
-  with a 2 s limit after the grace period so a stuck blocking task cannot
-  hold the process.
+  the server peeks the first byte under one; over TLS the handshake has the
+  same limit, and a client that completes it and then sends nothing is not
+  covered, as the stream cannot be peeked). Each network thread's runtime is
+  shut down with a 2 s limit after the grace period so a stuck blocking task
+  cannot hold the process.
 - Hop-by-hop headers (`Connection` and the headers it names, `Keep-Alive`,
   `Transfer-Encoding`, `TE`, `Trailer`, `Upgrade`, `Proxy-*`) a script sets
   are dropped from the response (`cgi::without_hop_by_hop`).
@@ -166,9 +168,24 @@ output buffer is the second, as every row above that echoes is slow.
   watcher invalidating changed scripts, so no `stat` per included file;
   `opcache.preload` at startup. Compiled scripts are already kept across
   requests.
-- **Response cache** in the network threads for responses PHP marks
-  cacheable (`Cache-Control: public`, `s-maxage`, `Vary`), served without
-  queuing for PHP (plan step 4).
+- **Response cache** in the network threads (`cache.rs`): **written, not yet
+  verified** (nothing was built or run). A PHP response marked cacheable
+  (`Cache-Control` `s-maxage`, then `max-age`, else `Expires` less `Date`;
+  not `private`, `no-store`, `no-cache`; no `Set-Cookie`; no `Vary: *`;
+  statuses 200, 203, 204, 300, 301, 308, 404, 410) is stored when the script
+  had ended before the head went out and the body is at most
+  `--cache-max-entry` (1 MiB), under a byte budget (`--response-cache`, 64
+  MiB, 0 turns it off) with LRU eviction and a TTL capped by
+  `--cache-max-ttl`. Only GET (a HEAD hit is served from it); a request with
+  `Authorization`, `Range`, a body or a `PHPSESSID` cookie
+  (`--cache-skip-cookie`) bypasses it. `Vary` keys up to 8 variants per URL.
+  A hit never queues for PHP: it carries `Age` and `X-Cache: HIT`, answers
+  `If-None-Match` / `If-Modified-Since` with 304 through `range.rs`'s helpers
+  (shared with static files), and `PURGE <url>` from loopback drops it
+  (`X-Purge-Prefix` for a prefix). Not done: coalescing concurrent misses,
+  stale-while-revalidate / stale-if-error, a PHP-callable purge, a response
+  that streams (not stored), `--cache-default-ttl` for responses with no
+  freshness header is off (0).
 - **Worker mode** is in (`--worker FILE`, `--max-requests N`,
   `php_server_handle_request(callable)`; `examples/worker.php`). Written,
   not yet verified (nothing was compiled or run): the end of each handler
@@ -310,7 +327,9 @@ is sent could raise `SIGBUS` there (HTTP/1.x `sendfile` never reads it).
 
 Not done:
 
-- **`sendfile` over TLS** needs kTLS (the kernel encrypting), once TLS exists.
+- **`sendfile` over TLS** needs kTLS (the kernel encrypting): over TLS
+  static files (including the precompressed variants) are written through
+  the stream, with no zero-copy mapping.
 - **HTTP/2 large files** copy into hyper's DATA frames: two copies with the
   read. A file read once into memory (up to 16 MiB) saves the read.
 
@@ -318,16 +337,40 @@ Not done:
 
 - **HTTP/1.0 clients** (ab, nginx's `proxy_pass` by default) get PHP
   responses of up to 1 MiB collected to send their length, so the
-  connection stays open; larger ones close it. HTTP/1.1 streams chunked.
-- **Small PHP responses with a length:** when the script has ended before the
-  head is sent, the whole body is known and could go with `Content-Length`
-  instead of chunked, in one write.
-- **TLS** (`rustls`, `tokio-rustls`) is not built, so its cost is not
-  measured; session resumption and kTLS come with it.
-- **Accept:** one listener on the runtime; `SO_REUSEPORT` with one listener
-  per network thread spreads accepts with many threads.
-- **HTTP/2 tuning** (window sizes, max concurrent streams) is hyper's
-  defaults.
+  connection stays open; larger ones close it.
+- **Small PHP responses with a length** (`collect.rs`): **written, not yet
+  verified.** When the script has ended before the head is sent (its channel
+  is closed, or closes within 15 µs of being found empty), a body of up to
+  64 KiB goes out with `Content-Length` in one write instead of chunked;
+  a script that runs on (a `flush()`, a long page) still streams. Not done:
+  measured (the 15 µs spin is a guess; it could be smaller or replaced by an
+  "ended" flag from the PHP thread, but `php.rs` is not touched here).
+- **TLS** (`tls.rs`, `--tls-cert`, `--tls-key`, `--tls-no-h2`,
+  `--tls-no-tickets`, `--tls-session-cache`): **written, not yet verified.**
+  rustls with the `ring` provider behind the cargo feature `tls` (on by
+  default; the crates resolve offline), ALPN `h2` and `http/1.1`, session
+  tickets (rotating keys) and an id cache, `HTTPS=on` and
+  `REQUEST_SCHEME=https` for PHP. No handshake was ever run, so no test
+  exercises one (the unit tests load an `openssl`-made certificate). Not
+  done: `sendfile` over TLS (kTLS: static files are written through the
+  stream), OCSP stapling, client certificates, SNI with several
+  certificates, certificate reload, 0-RTT, measuring the cost.
+- **Accept** (`listener.rs`): **written, not yet verified.** With more than
+  one network thread each thread is a current-thread runtime with its own
+  listener on the address (`SO_REUSEPORT`, `--no-reuse-port` for one
+  listener on one multi-thread runtime, `--backlog`). Connections stay on
+  the thread that accepted them; SIGINT/SIGTERM stop every listener, the
+  connections finish their request for `--grace` seconds, and the
+  first-byte `--header-timeout` check runs per connection in `http.rs`
+  (`spawn_conn`). The kernel picks the listener by a hash of
+  the addresses, so a few connections can land unevenly; not measured against
+  the old arrangement, which could steal work between threads.
+- **HTTP/2 and HTTP/1 tuning** (`tuning.rs`): **written, not yet verified.**
+  `--h2-stream-window`, `--h2-conn-window`, `--h2-adaptive-window`,
+  `--h2-max-streams`, `--h2-max-frame`, `--h2-max-send-buf`,
+  `--h2-max-header-list`, `--h2-ping`, `--h1-max-buf`, `--h1-max-headers`,
+  `--h1-pipeline-flush` (see `--help`); hyper's defaults unless given. Not
+  done: finding good defaults by measuring.
 
 ## Measuring
 

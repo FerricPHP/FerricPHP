@@ -18,11 +18,18 @@
 //! `fastcgi_params` give ([`cgi`]), its output a CGI response the network
 //! side turns into the HTTP response ([`cgi::parse_head`]).
 //!
+//! The network side also has: a listener per network thread with
+//! `SO_REUSEPORT` ([`listener`]), responses of PHP scripts that finished
+//! before their head went out sent with a `Content-Length` in one write
+//! ([`collect`]), HTTP/1 and HTTP/2 tuning flags ([`tuning`]), a response
+//! cache in the network threads for what PHP marks cacheable ([`cache`]),
+//! and TLS with rustls behind the `tls` feature ([`tls`]).
+//!
 //! What this first cut has and has not, against the plan's steps:
 //! - Step 2 (skeleton): listeners, routing with a front controller,
 //!   `PATH_INFO`, request bodies, streamed responses, keep-alive (hyper),
 //!   503 with `Retry-After`, a request-body idle timeout (`--body-timeout`,
-//!   408), hop-by-hop headers dropped from responses. Not yet: TLS, unix
+//!   408), hop-by-hop headers dropped from responses. Not yet: unix
 //!   sockets, uploads beyond the body limit, `request_terminate_timeout`,
 //!   config reload, php.ini. SIGINT and SIGTERM shut down gracefully
 //!   (`--grace`).
@@ -47,15 +54,20 @@
 //! [`SERVER_PLAN.md`]: https://github.com/davidbuzz/buzzs-rust-php-project/blob/master/crates/servers/single-process/SERVER_PLAN.md
 
 pub mod body;
+pub mod cache;
 pub mod cgi;
+pub mod collect;
 pub mod config;
 pub mod http;
 pub mod inotify;
+pub mod listener;
 pub mod php;
 pub mod range;
 pub mod route;
 pub mod sendfile;
 pub mod statics;
+pub mod tls;
+pub mod tuning;
 
 pub use php_cli_server::ExtensionFactory;
 
@@ -66,11 +78,11 @@ pub fn main(args: &[std::ffi::OsString], extensions: ExtensionFactory) -> i32 {
     let cfg = match config::Config::from_args(args) {
         Ok(config::Parsed::Run(cfg)) => cfg,
         Ok(config::Parsed::Help) => {
-            print!("{}", config::USAGE);
+            print!("{}", config::usage());
             return 0;
         }
         Err(e) => {
-            eprintln!("php-server: {e}\n\n{}", config::USAGE);
+            eprintln!("php-server: {e}\n\n{}", config::usage());
             return 64;
         }
     };

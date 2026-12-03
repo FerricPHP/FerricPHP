@@ -68,6 +68,17 @@ usage: php-server [options]
   -h, --help                this text
 ";
 
+/// What `--help` prints: [`USAGE`] and the options of the network side.
+pub fn usage() -> String {
+    format!(
+        "{USAGE}\nnetwork, cache and TLS options:\n{}{}{}{}",
+        crate::listener::USAGE,
+        crate::tuning::USAGE,
+        crate::cache::USAGE,
+        crate::tls::USAGE
+    )
+}
+
 /// The configuration.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -94,6 +105,14 @@ pub struct Config {
     pub max_requests: usize,
     /// The tokio runtime's worker threads.
     pub network_threads: usize,
+    /// The listener options (`SO_REUSEPORT`, backlog).
+    pub net: crate::listener::NetConfig,
+    /// HTTP/1 and HTTP/2 tuning.
+    pub tuning: crate::tuning::Tuning,
+    /// The response cache of the network threads.
+    pub cache: crate::cache::CacheConfig,
+    /// TLS.
+    pub tls: crate::tls::TlsConfig,
     /// Requests that may wait for a PHP thread; one more is answered 503.
     pub queue: usize,
     /// The largest request body.
@@ -159,6 +178,10 @@ impl Default for Config {
             worker: None,
             max_requests: 0,
             network_threads: (cpus() / 8).max(1),
+            net: crate::listener::NetConfig::default(),
+            tuning: crate::tuning::Tuning::default(),
+            cache: crate::cache::CacheConfig::default(),
+            tls: crate::tls::TlsConfig::default(),
             queue: 64,
             max_body: 64 << 20,
             header_timeout: 30,
@@ -261,7 +284,15 @@ impl Config {
                             .map_err(|e| format!("{arg}: {e}"))?,
                     );
                 }
-                other => return Err(format!("unknown option: {other}")),
+                other => {
+                    let taken = cfg.net.option(other, &mut || value(other))?
+                        || cfg.tuning.option(other, &mut || value(other))?
+                        || cfg.cache.option(other, &mut || value(other))?
+                        || cfg.tls.option(other, &mut || value(other))?;
+                    if !taken {
+                        return Err(format!("unknown option: {other}"));
+                    }
+                }
             }
         }
         cfg.document_root = std::fs::canonicalize(&cfg.document_root)
@@ -295,6 +326,7 @@ impl Config {
             cfg.walk = true;
         }
         cfg.php_threads = cfg.php_threads.min(php_memlimit::MAX_THREADS);
+        cfg.tls.validate()?;
         Ok(Parsed::Run(cfg))
     }
 }
@@ -498,5 +530,31 @@ mod tests {
             Config::from_args(&args(&["--help"])),
             Ok(Parsed::Help)
         ));
+    }
+
+    #[test]
+    fn network_cache_and_tls_options_are_delegated() {
+        let Ok(Parsed::Run(cfg)) = Config::from_args(&args(&[
+            "--no-reuse-port",
+            "--backlog",
+            "512",
+            "--response-cache",
+            "0",
+            "--h2-max-streams",
+            "50",
+        ])) else {
+            panic!("not parsed");
+        };
+        assert!(!cfg.net.reuse_port);
+        assert_eq!(cfg.net.backlog, 512);
+        assert_eq!(cfg.cache.budget, 0);
+        assert_eq!(cfg.tuning.h2_max_streams, Some(50));
+        assert!(!cfg.tls.enabled());
+        // A value an option needs is still reported missing.
+        assert!(Config::from_args(&args(&["--backlog"])).is_err());
+        // A key alone has no certificate to go with.
+        assert!(Config::from_args(&args(&["--tls-key", "k.pem"])).is_err());
+        assert!(usage().contains("--tls-cert"));
+        assert!(usage().contains("--response-cache"));
     }
 }
