@@ -2227,8 +2227,15 @@ fn assign_operand(f: &mut Frame, val: Operand) -> Option<Value> {
 pub(super) fn assign_cv_in(f: &mut Frame, cv: u32, val: Operand, dst: Option<u32>) -> bool {
     let (rooted, lazy_ref) = match f.slots.cvs().get(cv as usize).map(CvSlot::get) {
         // A lazy global bind (`global $g;` with no attached symbol
-        // table): the slot is a shared cell, assigned through it.
-        Some(Some(Value::Reference(r))) if !f.symtab_attached => (false, Some(r.clone())),
+        // table): the slot is a shared cell, assigned through it. Not a
+        // reference a typed property holds (`$r = &$o->int;`): assigning
+        // through that checks or coerces to the property's type, which
+        // the generic path does.
+        Some(Some(Value::Reference(r)))
+            if !f.symtab_attached && !crate::typed_refs::has_type_sources(r) =>
+        {
+            (false, Some(r.clone()))
+        }
         Some(Some(Value::Array(_) | Value::Object(_))) => (true, None),
         Some(Some(Value::Reference(_))) | None => {
             return false;
