@@ -407,6 +407,15 @@ impl Vm {
             .and_then(crate::vm::CvSlot::get)
         {
             Some(Value::Object(o)) => push_closure_user_call_in(&mut frame.calls, o),
+            // `global $c;` leaves the closure behind the lazy global
+            // reference: the call goes through it.
+            Some(Value::Reference(r)) => match r.try_borrow() {
+                Some(inner) => match &*inner {
+                    Value::Object(o) => push_closure_user_call_in(&mut frame.calls, o),
+                    _ => false,
+                },
+                None => false,
+            },
             _ => false,
         }
     }

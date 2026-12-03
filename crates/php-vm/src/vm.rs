@@ -4976,7 +4976,53 @@ impl Vm {
     /// table is between any two generic accesses, each of which refreshes
     /// it first. `false`, nothing changed, otherwise: the generic bind
     /// runs.
+    /// Whether the current frame's compiled variable `cv` already holds
+    /// the very reference the `global` statement of name literal `lit`
+    /// names: the literal's cached global slot ([`Vm::global_slot_cache`])
+    /// still carries that name and holds a reference, and the cv's slot
+    /// holds a reference pointer-equal to it. Such a re-bind stores what
+    /// the slot already holds, so it can be skipped entirely; `false`
+    /// when anything about that state is missing, leaving the generic
+    /// bind to check it all again.
+    fn frame_holds_global_ref(&self, cv: u32, lit: u32) -> bool {
+        let Some(cur) = self.frames.last() else {
+            return false;
+        };
+        let Some(lit_value @ Value::Str(name)) = cur.code.literals.get(lit as usize) else {
+            return false;
+        };
+        let addr = crate::place::global_slot_key(lit_value);
+        let (ca, ci) = self.global_slot_cache[crate::place::global_slot_entry(addr)];
+        if ca != addr {
+            return false;
+        }
+        let Ok(st) = self.globals.try_borrow() else {
+            return false;
+        };
+        let idx = ci as usize;
+        if st.names.get(idx).is_none_or(|n| n.as_bytes() != name.as_bytes()) {
+            return false;
+        }
+        let Some(Some(Value::Reference(r))) = st.slots.get(idx) else {
+            return false;
+        };
+        matches!(
+            cur.slots.cvs().get(cv as usize).and_then(CvSlot::get),
+            Some(Value::Reference(m)) if PhpRef::ptr_eq(m, r)
+        )
+    }
+
     pub(crate) fn bind_global_cached(&mut self, cv: u32, lit: u32) -> bool {
+        // Re-`global` of a variable already bound in this frame (a `global`
+        // statement inside a loop): the cv's slot holds a reference, and
+        // the checks of [`Vm::frame_holds_global_ref`] prove it is still
+        // the slot the statement names, so there is nothing to re-bind.
+        // Without this, every iteration released its own reference and
+        // bound a fresh handle of the same slot, and the tape arm below
+        // declined on the reference the cv already held.
+        if self.frame_holds_global_ref(cv, lit) {
+            return true;
+        }
         if self.frames.len() < 2 {
             return false;
         }
@@ -4988,9 +5034,16 @@ impl Vm {
             let (Some(main), Some(cur)) = (self.frames.get(top), self.frames.last()) else {
                 return false;
             };
-            if !main.symtab_attached
-                || !Rc::ptr_eq(&main.vars_store, &self.globals)
-                || !std::ptr::eq(symtab_map(&main.cold).1, Rc::as_ptr(&main.vars_store))
+            // A `global` statement does not attach the main frame's
+            // symbol table any more: the cold bind (`Vm::global_slot_lazy_ref`)
+            // shares one reference between the global slot and main's
+            // compiled variable, and the checks below prove that state
+            // still holds. An attached frame (include/`eval`, or one
+            // attached by an older path) keeps its own check.
+            let attached = main.symtab_attached;
+            if !Rc::ptr_eq(&main.vars_store, &self.globals)
+                || (attached
+                    && !std::ptr::eq(symtab_map(&main.cold).1, Rc::as_ptr(&main.vars_store)))
             {
                 return false;
             }
@@ -5023,7 +5076,14 @@ impl Vm {
             // (`OpArray::cv_named`, not a scan of the recorded slots).
             let names = &main.code.cv_names;
             let main_slots = symtab_map(&main.cold).0;
-            let main_cv = if main_slots.is_empty() {
+            let main_cv = if !attached {
+                // The unattached main frame's variable of this name, by
+                // its name: the table's slot under it is `idx`, and the
+                // frame's recorded slot list is not live until the
+                // attach (`Frame::with_vars` pre-records it, the map is
+                // checked at the attach).
+                main.code.cv_named(bytes).map(|i| i as usize)
+            } else if main_slots.is_empty() {
                 (idx < names.len()).then_some(idx)
             } else {
                 match main.code.cv_named(bytes) {

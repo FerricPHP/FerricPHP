@@ -1690,6 +1690,12 @@ fn num_of(f: &Frame, lits: &[Value], op: Operand) -> Option<Num> {
     match v {
         Value::Int(i) => Some(Num::Int(*i)),
         Value::Float(x) => Some(Num::Float(*x)),
+        // A lazy global (`global $g;`): the number behind the shared cell.
+        Value::Reference(r) => match &*r.try_borrow()? {
+            Value::Int(i) => Some(Num::Int(*i)),
+            Value::Float(x) => Some(Num::Float(*x)),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -1707,10 +1713,14 @@ fn int_of(f: &Frame, lits: &[Value], op: Operand) -> Option<i64> {
     } else {
         return None;
     };
-    if let Value::Int(i) = *v {
-        Some(i)
-    } else {
-        None
+    match v {
+        Value::Int(i) => Some(*i),
+        // A lazy global (`global $g;`): the int behind the shared cell.
+        Value::Reference(r) => match &*r.try_borrow()? {
+            Value::Int(i) => Some(*i),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -2058,6 +2068,30 @@ fn incdec_cv_num(f: &mut Frame, cv: u32, kind: IncDecKind) -> Option<(Num, Num)>
             *x = new;
             (Num::Float(old), Num::Float(new))
         }
+        // A lazy global (`global $g;` without an attached symbol table):
+        // the variable is a shared cell, incremented through it.
+        Some(Value::Reference(r)) => {
+            let mut inner = r.try_borrow_mut()?;
+            match &mut *inner {
+                Value::Int(i) => {
+                    let old = *i;
+                    let new = if kind.is_inc() {
+                        old.checked_add(1)
+                    } else {
+                        old.checked_sub(1)
+                    }?;
+                    *i = new;
+                    (Num::Int(old), Num::Int(new))
+                }
+                Value::Float(x) => {
+                    let old = *x;
+                    let new = if kind.is_inc() { old + 1.0 } else { old - 1.0 };
+                    *x = new;
+                    (Num::Float(old), Num::Float(new))
+                }
+                _ => return None,
+            }
+        }
         _ => return None,
     };
     if f.symtab_attached {
@@ -2163,36 +2197,69 @@ fn assign_op_cv_other(
 /// first). `false`, nothing changed, for the generic assignment.
 #[inline(always)]
 #[allow(clippy::inline_always)]
-pub(super) fn assign_cv_in(f: &mut Frame, cv: u32, val: Operand, dst: Option<u32>) -> bool {
-    let rooted = match f.slots.cvs().get(cv as usize).map(CvSlot::get) {
-        Some(Some(Value::Array(_) | Value::Object(_))) => true,
-        Some(Some(Value::Reference(_))) | None => {
-            return false;
-        }
-        Some(_) => false,
-    };
-    let v = match val {
+fn assign_operand(f: &mut Frame, val: Operand) -> Option<Value> {
+    Some(match val {
         // Consumed, as `read` does; a reference held by the temporary is
         // left to the generic path (it derefs and releases it).
         Operand::Tmp(t) => match f.slots.tmps_mut().get_mut(t as usize) {
             Some(s) if !matches!(s, Value::Reference(_)) => std::mem::take(s),
-            _ => return false,
+            _ => return None,
         },
         Operand::TmpKeep(t) => match f.slots.tmps().get(t as usize) {
             Some(s) if !matches!(s, Value::Reference(_)) => scalar_copy(s),
-            _ => return false,
+            _ => return None,
         },
         Operand::Lit(i) => match f.code().literals.get(i as usize) {
             Some(l) if !matches!(l, Value::Reference(_)) => scalar_copy(l),
-            _ => return false,
+            _ => return None,
         },
         Operand::Cv(src) => match f.slots.cvs().get(src as usize).and_then(CvSlot::get) {
             Some(Value::Reference(r)) => r.get(),
             Some(s) => scalar_copy(s),
-            None => return false,
+            None => return None,
         },
-        Operand::Unused => return false,
+        Operand::Unused => return None,
+    })
+}
+
+#[inline(always)]
+#[allow(clippy::inline_always)]
+pub(super) fn assign_cv_in(f: &mut Frame, cv: u32, val: Operand, dst: Option<u32>) -> bool {
+    let (rooted, lazy_ref) = match f.slots.cvs().get(cv as usize).map(CvSlot::get) {
+        // A lazy global bind (`global $g;` with no attached symbol
+        // table): the slot is a shared cell, assigned through it.
+        Some(Some(Value::Reference(r))) if !f.symtab_attached => (false, Some(r.clone())),
+        Some(Some(Value::Array(_) | Value::Object(_))) => (true, None),
+        Some(Some(Value::Reference(_))) | None => {
+            return false;
+        }
+        Some(_) => (false, None),
     };
+    let Some(v) = assign_operand(f, val) else {
+        return false;
+    };
+    if let Some(r) = lazy_ref {
+        // Both sides plain scalars: the store is a cell replace, with no
+        // GC root on either side (anything else takes the generic path,
+        // which derefs and releases `v`).
+        let simple = |v: &Value| {
+            matches!(
+                v,
+                Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Null | Value::Str(_)
+            )
+        };
+        let old_simple = r.try_borrow().is_some_and(|inner| simple(&inner));
+        if !old_simple || !simple(&v) {
+            release_rooted(Some(v));
+            return false;
+        }
+        // The result first, as the generic assignment stores it.
+        if let Some(d) = dst {
+            set_tmp_in(f, d, scalar_copy(&v));
+        }
+        discard_unrooted(Some(r.replace(v)));
+        return true;
+    }
     // The result first, as the generic assignment stores it before the
     // variable (an old value released there may queue a destructor).
     if let Some(d) = dst {

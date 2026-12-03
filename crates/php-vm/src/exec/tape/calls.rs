@@ -5215,15 +5215,23 @@ pub(super) fn prepare_closure(vm: &mut Vm, cv: u32) -> Option<Prepared> {
     if caller.symtab_attached {
         return None;
     }
-    let Some(Value::Object(o)) = caller
-        .slots
-        .cvs()
-        .get(cv as usize)
-        .and_then(crate::vm::CvSlot::get)
+    let Some(cv) = caller.slots.cvs().get(cv as usize).and_then(crate::vm::CvSlot::get)
     else {
         return None;
     };
-    let data = crate::object::data(o);
+    // `global $c;` keeps the closure behind the lazy global reference.
+    let o = match cv {
+        Value::Object(o) => o.clone(),
+        Value::Reference(r) => match r.try_borrow() {
+            Some(inner) => match &*inner {
+                Value::Object(o) => o.clone(),
+                _ => return None,
+            },
+            None => return None,
+        },
+        _ => return None,
+    };
+    let data = crate::object::data(&o);
     if data.class.lc_name.as_bytes() != b"closure" {
         return None;
     }

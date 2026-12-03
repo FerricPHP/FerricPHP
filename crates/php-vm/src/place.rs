@@ -6161,10 +6161,50 @@ impl Vm {
     /// has (the global table's slots never move while it lives; a reused
     /// address or a new table fails the check).
     pub(crate) fn global_ref_lit(&mut self, name: &ZStr, addr: usize) -> PhpRef {
-        self.attach_globals_symbol_table();
-        let g = self.globals.clone();
         let bytes = name.as_bytes();
         let e = global_slot_entry(addr);
+        // Lazy bind: while the global-scope frame's symbol table is not
+        // attached, one reference is shared between the global slot and
+        // that frame's variable of the name, instead of attaching the
+        // table: the attach takes the frame off the tape and the
+        // compiled-variable fast paths for the rest of the run, for no
+        // benefit a shared reference does not give.
+        if let Some(top) = self.global_scope_top() {
+            let cv = self
+                .frames
+                .pooled(top)
+                .filter(|f| !f.symtab_attached && Rc::ptr_eq(&f.vars_store, &self.globals))
+                .and_then(|f| f.code().cv_named(bytes).map(|i| i as usize));
+            if self
+                .frames
+                .pooled(top)
+                .is_some_and(|f| !f.symtab_attached && Rc::ptr_eq(&f.vars_store, &self.globals))
+            {
+                let g = self.globals.clone();
+                let (ca, ci) = self.global_slot_cache[e];
+                let idx = {
+                    let mut st = g.borrow_mut();
+                    if ca == addr
+                        && st
+                            .names
+                            .get(ci as usize)
+                            .is_some_and(|n| n.as_bytes() == bytes)
+                        && (ci as usize) < st.slots.len()
+                    {
+                        ci as usize
+                    } else {
+                        let i = st.find_or_add(bytes);
+                        self.global_slot_cache[e] = (addr, i);
+                        i as usize
+                    }
+                };
+                if let Some(r) = self.global_slot_lazy_ref(&g, idx, top, cv) {
+                    return r;
+                }
+            }
+        }
+        self.attach_globals_symbol_table();
+        let g = self.globals.clone();
         let (ca, ci) = self.global_slot_cache[e];
         let idx = {
             let mut st = g.borrow_mut();
@@ -6183,6 +6223,84 @@ impl Vm {
             }
         };
         self.global_slot_ref(&g, idx)
+    }
+
+    /// [`Self::global_slot_ref`] for a global-scope frame whose symbol
+    /// table is **not** attached: the reference one shared cell becomes
+    /// the global slot `idx` and, when the frame has a compiled variable
+    /// of the name, that variable's slot too, so a write through either
+    /// reaches the other without the table being attached (a write to a
+    /// variable whose slot holds a reference goes through the reference,
+    /// as `$a = &$b; $a = 1;` requires). The unattached frame's variable
+    /// holds the name's current value (the table is refreshed only by
+    /// accesses that attach) and seeds the cell when the slot is empty;
+    /// a slot that is already a reference keeps its value. `None`,
+    /// nothing changed, when the frame's variable holds a plain value of
+    /// its own while the slot already holds a different reference, or a
+    /// reference of its own: the generic bind attaches and syncs.
+    fn global_slot_lazy_ref(
+        &mut self,
+        g: &Rc<RefCell<VarStore>>,
+        idx: usize,
+        top: usize,
+        cv: Option<usize>,
+    ) -> Option<PhpRef> {
+        // The frame's current variable state (read before the table).
+        let held = cv.and_then(|i| {
+            self.frames
+                .pooled(top)?
+                .slots
+                .cvs()
+                .get(i)
+                .and_then(crate::vm::CvSlot::get)
+                .cloned()
+        });
+        let r = {
+            let mut st = g.borrow_mut();
+            let slot = st.slots.get_mut(idx)?;
+            match slot {
+                Some(Value::Reference(r)) => {
+                    if let Some(Value::Reference(m)) = held.as_ref() {
+                        if !PhpRef::ptr_eq(m, r) {
+                            return None;
+                        }
+                    }
+                    r.clone()
+                }
+                slot => {
+                    // The frame's variable already shares another
+                    // reference: the generic bind attaches the table
+                    // and makes it the one both sides see.
+                    if matches!(held, Some(Value::Reference(_))) {
+                        return None;
+                    }
+                    // Main's variable is authoritative while the table
+                    // is not attached: seed the slot from it.
+                    if let Some(v) = held {
+                        *slot = Some(v);
+                    }
+                    slot.get_or_insert(Value::Null).make_ref()
+                }
+            }
+        };
+        // Mirror the handle into the frame's variable (and seed it from
+        // the cell if it was undefined): from now on the two sides share
+        // the one cell, each write following its reference.
+        if let Some(i) = cv {
+            if let Some(f) = self.frames.get_mut(top) {
+                if let Some(c) = f.slots.cvs_mut().get_mut(i) {
+                    if !c.get().is_some_and(|v| {
+                        matches!(v, Value::Reference(m) if PhpRef::ptr_eq(m, &r))
+                    }) {
+                        if let Some(old) = c.set(Some(Value::Reference(r.clone()))) {
+                            crate::gc::release_duplicate(old);
+                        }
+                        f.vars_used.set(true);
+                    }
+                }
+            }
+        }
+        Some(r)
     }
 
     /// The reference global slot `idx` of `g` becomes (or already is). The
