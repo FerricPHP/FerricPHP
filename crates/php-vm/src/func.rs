@@ -1636,11 +1636,18 @@ pub(crate) fn copy_arg(v: &Value) -> Value {
 #[allow(clippy::inline_always)] // once per builtin call
 pub(crate) fn push_sent_args(args: &mut Args, sent: &[Option<Value>]) {
     debug_assert!(args.values.is_empty() && args.passed.is_empty());
+    // Each arm pushes its own value: built once and pushed after the
+    // match, a value was stored to the stack in two parts (tag, handle)
+    // and read back whole (a failed store forward, ~12 cycles an argument).
     for arg in sent {
-        args.values.push(match arg {
-            Some(v) => copy_arg(v),
-            None => Value::Null,
-        });
+        match arg {
+            Some(Value::Str(s)) => args.values.push(Value::Str(s.clone())),
+            Some(Value::Array(a)) => args.values.push(Value::Array(a.clone())),
+            Some(Value::Object(o)) => args.values.push(Value::Object(o.clone())),
+            Some(Value::Reference(r)) => args.values.push(Value::Reference(r.clone())),
+            Some(v) => args.values.push(crate::call::clone_value(v)),
+            None => args.values.push(Value::Null),
+        }
         args.passed.push(true);
     }
 }

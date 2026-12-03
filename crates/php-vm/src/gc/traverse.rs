@@ -37,6 +37,7 @@ use rustc_hash::FxHashMap;
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 /// Receives the references held by an object's native state.
@@ -171,17 +172,24 @@ pub(crate) fn root_frame(f: &Frame) {
 /// never offered to the collector once a run had seen it alive: a callback
 /// (`function () use ($parser)`) kept in a registry and dropped later.
 pub(crate) fn root_native_state(state: &dyn Any) {
-    // The traversal runs under the registry's read lock (it registers
-    // nothing): no handle of the function is taken for the call, which
-    // every closure and generator freed would pay.
+    // The traversal runs without the registry's lock held (it registers
+    // nothing): a thread's snapshot of the table is read, so an object with
+    // native state freed costs no atomic read-modify-write.
+    let t = state.type_id();
+    let run = |f: &TraverseFn| {
+        let mut v = GcVisitor {
+            graph: None,
+            from: super::graph::NONE,
+        };
+        f(state, &mut v);
+    };
+    if with_snapshot(t, |f| f.map(run)).is_some() {
+        return;
+    }
     if let Some(reg) = REGISTRY.get() {
         if let Ok(r) = reg.read() {
-            if let Some(f) = r.get(&state.type_id()) {
-                let mut v = GcVisitor {
-                    graph: None,
-                    from: super::graph::NONE,
-                };
-                f(state, &mut v);
+            if let Some(f) = r.get(&t) {
+                run(f);
             }
         }
     }
@@ -201,6 +209,38 @@ type TraverseFn = Arc<dyn Fn(&dyn Any, &mut GcVisitor<'_>) + Send + Sync>;
 // is already a hash, `SipHash` over it was 6% of a run.
 // Process-wide so traversals registered at MINIT are visible on every thread.
 static REGISTRY: OnceLock<RwLock<FxHashMap<TypeId, TraverseFn>>> = OnceLock::new();
+
+/// Bumped by every registration; a thread's snapshot older than it is
+/// refreshed.
+static GENERATION: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static SNAPSHOT: RefCell<(usize, FxHashMap<TypeId, TraverseFn>)> =
+        RefCell::new((usize::MAX, FxHashMap::default()));
+}
+
+/// Calls `f` with the traversal registered for `t`, read from this
+/// thread's snapshot of the registry (refreshed under the read lock when a
+/// registration happened since). `None` when the snapshot cannot be used
+/// right now (it is being refreshed further up the stack, or the registry
+/// is poisoned): the caller takes the locked path.
+fn with_snapshot<R>(t: TypeId, f: impl FnOnce(Option<&TraverseFn>) -> R) -> Option<R> {
+    SNAPSHOT
+        .try_with(|cell| {
+            let generation = GENERATION.load(Ordering::Acquire);
+            if cell.try_borrow().ok()?.0 != generation {
+                let reg = REGISTRY.get()?.read().ok()?;
+                let mut snap = cell.try_borrow_mut().ok()?;
+                // (Read under the lock: a registration is not missed.)
+                snap.0 = GENERATION.load(Ordering::Acquire);
+                snap.1.clone_from(&reg);
+            }
+            let snap = cell.try_borrow().ok()?;
+            Some(f(snap.1.get(&t)))
+        })
+        .ok()
+        .flatten()
+}
 
 fn registry() -> &'static RwLock<FxHashMap<TypeId, TraverseFn>> {
     REGISTRY.get_or_init(|| RwLock::new(FxHashMap::default()))
@@ -233,15 +273,22 @@ fn insert<T: Any>(f: fn(&T, &mut GcVisitor<'_>), replace: bool) {
     } else {
         r.entry(TypeId::of::<T>()).or_insert(erased);
     }
+    GENERATION.fetch_add(1, Ordering::Release);
 }
 
 pub(super) fn lookup(t: TypeId) -> Option<TraverseFn> {
+    if let Some(r) = with_snapshot(t, |f| f.cloned()) {
+        return r;
+    }
     REGISTRY.get()?.read().ok().and_then(|r| r.get(&t).cloned())
 }
 
 /// Whether native state of this type is traversed (and hence dropped when
 /// its object is garbage).
 pub(super) fn is_traversed(state: &dyn Any) -> bool {
+    if let Some(r) = with_snapshot(state.type_id(), |f| f.is_some()) {
+        return r;
+    }
     REGISTRY
         .get()
         .and_then(|reg| reg.read().ok())

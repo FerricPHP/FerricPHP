@@ -1998,14 +1998,66 @@ fn clear_native_args(buffer: &mut Vec<Option<Value>>) {
         return;
     }
     for arg in &mut *buffer {
-        if let Some(v) = arg.take() {
-            release_cv(v);
-        }
+        release_native_arg(arg);
     }
     // SAFETY: every element is `None` now, which owns nothing, so cutting
     // the length to zero forgets no value (the elements are initialised
     // and `0 <= capacity`).
     unsafe { buffer.set_len(0) };
+}
+
+/// Releases one argument of a builtin's frame, leaving `None`: a scalar
+/// is forgotten, a handle is read out of its slot alone (`take` copied the
+/// whole `Option<Value>` through the stack in two overlapping pieces, a
+/// failed store forward on every argument).
+#[inline(always)]
+#[allow(clippy::inline_always)] // once per argument of a builtin call
+fn release_native_arg(arg: &mut Option<Value>) {
+    /// Moves the handle out of `slot` (a field of `*arg`), leaving `None`.
+    macro_rules! release {
+        ($arg:ident, $h:ident, $wrap:path) => {{
+            // SAFETY: the handle is moved out of its slot, which is then
+            // overwritten (without dropping the old value) with `None`, so
+            // it is owned, and released, exactly once.
+            let h = unsafe { std::ptr::read($h) };
+            unsafe { std::ptr::write($arg, None) };
+            if h.refcount() > 1 {
+                drop(h);
+            } else {
+                drop($wrap(h));
+            }
+        }};
+    }
+    match arg {
+        None => {}
+        Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) => {
+            // Owns nothing: only the slot's state changes.
+            std::mem::forget(std::mem::replace(arg, None));
+        }
+        Some(Value::Str(s)) => {
+            // SAFETY: as in `release!`.
+            let h = unsafe { std::ptr::read(s) };
+            unsafe { std::ptr::write(arg, None) };
+            drop(h);
+        }
+        Some(Value::Array(a)) => {
+            let a: *const php_runtime::ZArray = a;
+            release!(arg, a, Value::Array);
+        }
+        Some(Value::Object(o)) => {
+            let o: *const php_runtime::Obj = o;
+            release!(arg, o, Value::Object);
+        }
+        Some(Value::Reference(r)) => {
+            let r: *const php_runtime::PhpRef = r;
+            release!(arg, r, Value::Reference);
+        }
+        Some(_) => {
+            if let Some(v) = arg.take() {
+                release_cv(v);
+            }
+        }
+    }
 }
 
 /// Empties an `Option` field of a frame being recycled. Only a set field is

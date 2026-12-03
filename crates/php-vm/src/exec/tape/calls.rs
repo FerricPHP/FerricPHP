@@ -5507,11 +5507,9 @@ pub(super) fn send_native_run(vm: &mut Vm, prep: &mut Prepared, ops: &[Op], star
                 // Pushed as it is read: unwrapping the value and wrapping
                 // it again moved it through the stack byte by byte (~25
                 // instructions an argument).
-                let arg = native_arg(caller, src);
-                if arg.is_none() {
+                if !push_native_arg(caller, &mut frame.args, src) {
                     break;
                 }
-                frame.args.push(arg);
                 prep.n += 1;
                 next += 1;
             }
@@ -5526,28 +5524,93 @@ pub(super) fn send_native_run(vm: &mut Vm, prep: &mut Prepared, ops: &[Op], star
     next
 }
 
-/// [`send`]'s read of argument `src` of a builtin call from `caller`: a
-/// literal copied, a temporary moved out (dereferenced), a variable or a
-/// place copied. `None`, having changed nothing, where `send` declines.
+/// [`send`]'s read of argument `src` of a builtin call from `caller`,
+/// pushed on `args`: a literal copied, a temporary moved out
+/// (dereferenced), a variable or a place copied. `false`, having changed
+/// nothing, where `send` declines. Each arm pushes its own value: built
+/// once and pushed after the match, a value was stored to the stack in two
+/// parts (tag, handle) and read back whole (a failed store forward, ~12
+/// cycles an argument).
 #[inline(always)]
 #[allow(clippy::inline_always)] // once, in `send_native_run`'s loop
-fn native_arg(caller: &mut crate::vm::Frame, src: &ArgSrc) -> Option<Value> {
+fn push_native_arg(
+    caller: &mut crate::vm::Frame,
+    args: &mut Vec<Option<Value>>,
+    src: &ArgSrc,
+) -> bool {
     match src {
-        ArgSrc::Val(Operand::Lit(i)) => caller.code().literals.get(*i as usize).map(clone_value),
-        ArgSrc::Val(Operand::Tmp(t)) | ArgSrc::CallResult(Operand::Tmp(t)) => {
-            let slot = caller.slots.tmps_mut().get_mut(*t as usize)?;
-            Some(match std::mem::take(slot) {
-                Value::Reference(r) => r.get(),
-                v => v,
-            })
-        }
-        ArgSrc::Val(Operand::Cv(cv)) => cv_value(caller, *cv),
-        ArgSrc::Place(pid) => match place_cv(caller.code(), *pid) {
-            Some(cv) => cv_value(caller, cv),
-            None => caller.send_place_hit(*pid),
+        ArgSrc::Val(Operand::Lit(i)) => match caller.code().literals.get(*i as usize) {
+            Some(v) => {
+                push_copy(args, v);
+                true
+            }
+            None => false,
         },
-        ArgSrc::TempPlace(pid) => caller.send_place_hit(*pid),
-        _ => None,
+        ArgSrc::Val(Operand::Tmp(t)) | ArgSrc::CallResult(Operand::Tmp(t)) => {
+            let Some(slot) = caller.slots.tmps_mut().get_mut(*t as usize) else {
+                return false;
+            };
+            match std::mem::take(slot) {
+                Value::Reference(r) => args.push(Some(r.get())),
+                v => args.push(Some(v)),
+            }
+            true
+        }
+        ArgSrc::Val(Operand::Cv(cv)) => push_cv(caller, args, *cv),
+        ArgSrc::Place(pid) => match place_cv(caller.code(), *pid) {
+            Some(cv) => push_cv(caller, args, cv),
+            None => push_some(args, caller.send_place_hit(*pid)),
+        },
+        ArgSrc::TempPlace(pid) => push_some(args, caller.send_place_hit(*pid)),
+        _ => false,
+    }
+}
+
+#[inline(always)]
+#[allow(clippy::inline_always)] // once per argument
+fn push_some(args: &mut Vec<Option<Value>>, v: Option<Value>) -> bool {
+    match v {
+        Some(v) => {
+            args.push(Some(v));
+            true
+        }
+        None => false,
+    }
+}
+
+/// A copy of `v` pushed on `args` (a value passed by reference is
+/// dereferenced), in the arm that makes it ([`push_native_arg`]).
+#[inline(always)]
+#[allow(clippy::inline_always)] // once per argument
+fn push_copy(args: &mut Vec<Option<Value>>, v: &Value) {
+    match v {
+        Value::Null => args.push(Some(Value::Null)),
+        Value::Bool(b) => args.push(Some(Value::Bool(*b))),
+        Value::Int(i) => args.push(Some(Value::Int(*i))),
+        Value::Float(f) => args.push(Some(Value::Float(*f))),
+        Value::Str(s) => args.push(Some(Value::Str(s.clone()))),
+        Value::Array(a) => args.push(Some(Value::Array(a.clone()))),
+        Value::Object(o) => args.push(Some(Value::Object(o.clone()))),
+        Value::Reference(r) => args.push(Some(r.get())),
+        v => args.push(Some(clone_value(v))),
+    }
+}
+
+/// [`push_copy`] of compiled variable `cv` (declined when it is unset).
+#[inline(always)]
+#[allow(clippy::inline_always)] // twice in `push_native_arg`
+fn push_cv(frame: &crate::vm::Frame, args: &mut Vec<Option<Value>>, cv: u32) -> bool {
+    match frame
+        .slots
+        .cvs()
+        .get(cv as usize)
+        .and_then(crate::vm::CvSlot::get)
+    {
+        Some(v) => {
+            push_copy(args, v);
+            true
+        }
+        None => false,
     }
 }
 
