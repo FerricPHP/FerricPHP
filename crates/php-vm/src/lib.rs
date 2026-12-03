@@ -363,6 +363,11 @@ impl Vm {
             tape_throw: None,
             tape_base: 0,
             tape_base_value: Value::Null,
+            light_slots: php_memlimit::persistent(|| {
+                (0..exec::tape::calls::LIGHT_SLOTS)
+                    .map(|_| std::mem::MaybeUninit::uninit())
+                    .collect()
+            }),
             builtin_deprecation_reported: false,
             empty_code,
             empty_vars: Rc::new(RefCell::new(vm::VarStore::default())),

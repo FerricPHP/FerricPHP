@@ -4624,6 +4624,9 @@ pub struct Vm {
     /// tape (`exec::hot::BASE_RETURNED`), until `Vm::run_base_on_tape`
     /// takes it.
     pub(crate) tape_base_value: Value,
+    /// The slots of the light frame of a leaf call (`exec::tape::calls::light_call`):
+    /// one at a time, compiled variables then temporaries.
+    pub(crate) light_slots: Box<[std::mem::MaybeUninit<Value>]>,
     /// Set by `op_do_call_nodiscard` when it already reported a native
     /// function's deprecation (`call_builtin_impl` consumes it).
     pub(crate) builtin_deprecation_reported: bool,

@@ -498,6 +498,12 @@ pub(super) struct Plan {
     dst: Option<u32>,
     /// The callee's first op after the `RECV`s of the passed arguments.
     first_op: usize,
+    /// Whether the callee runs on a light frame ([`light_call`]): 0 not
+    /// looked at yet, 1 yes, 2 no.
+    leaf: std::cell::Cell<u8>,
+    /// For a leaf callee: its tape instruction at `first_op`, its
+    /// literals, and its compiled variables and temporaries.
+    leaf_at: std::cell::Cell<(*const OpArray, *const super::Inst, *const u8, u32, u32)>,
     /// The caller's op after the `DoCall`.
     done: usize,
     /// A method's or a relative static call's: the address of the class
@@ -760,6 +766,8 @@ fn plan_store(code: &OpArray, at: usize, site: usize, callee: Option<PlanCallee>
         idx,
         dst,
         first_op: 0,
+        leaf: std::cell::Cell::new(0),
+        leaf_at: std::cell::Cell::new((std::ptr::null(), std::ptr::null(), std::ptr::null(), 0, 0)),
         done: end + 1,
         class_addr: 0,
         scope_addr: 0,
@@ -1065,6 +1073,14 @@ pub(super) fn call_plain(vm: &mut Vm, code: &OpArray, at: usize, site: usize) ->
     let Some(Some(plan)) = &*plan else {
         return false;
     };
+    // A leaf callee runs on a light frame to its return
+    // (`super::light_run`); the call counts as entered: the tape takes up
+    // the current frame, the caller after the call (or the real frame made
+    // for what the light frame could not run).
+    // SAFETY: no light frame runs (a leaf makes no call).
+    if plan.leaf.get() != 2 && unsafe { super::light_run(vm, code, plan) } != super::LIGHT_NONE {
+        return true;
+    }
     if plan.fetches {
         return call_plain_fetching(vm, code, at, plan);
     }
@@ -7700,4 +7716,340 @@ pub(super) fn init_dyn_static_call(vm: &mut Vm, class: Operand, lit: u32) -> boo
         ..PendingCall::new(m.func.clone())
     });
     true
+}
+
+/// The slots of the light frame ([`light_call`]): `run_tape`'s own buffer.
+pub(crate) const LIGHT_SLOTS: usize = 64;
+
+impl Plan {
+    /// A leaf callee's op array, tape, literals, and numbers of compiled
+    /// variables and temporaries ([`light_call`]).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a few loads
+    pub(super) fn leaf_parts(&self) -> (*const OpArray, *const super::Inst, *const u8, u32, u32) {
+        self.leaf_at.get()
+    }
+
+    /// The callee's first op (after the `RECV`s of the passed arguments).
+    pub(super) fn first_op(&self) -> usize {
+        self.first_op
+    }
+
+    /// The caller's op after the call.
+    pub(super) fn done(&self) -> usize {
+        self.done
+    }
+}
+
+/// Whether the callee of `plan` is a leaf: its tape from the first op on
+/// has only instructions that need neither the frame nor the VM (the
+/// numeric core instructions, jumps) and returns, so that it can run on a
+/// light frame from its call to its return. Worked out once.
+#[cold]
+#[inline(never)]
+fn leaf_of(plan: &Plan) -> bool {
+    let ok = (|| {
+        let uf = plan.uf.upgrade()?;
+        let code: &OpArray = &uf.code;
+        let tape = code.tape.get(code);
+        if !code
+            .tape
+            .jit_cnt
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .is_null()
+            || code.cv_names.len() + code.num_tmps as usize > LIGHT_SLOTS
+            || uf.return_type.is_some()
+            || code.num_iters != 0
+            || code.num_finally != 0
+        {
+            return None;
+        }
+        for i in plan.first_op..code.ops.len() {
+            if !super::leaf_safe(tape.get(i)?, code.ops.get(i)?) {
+                return None;
+            }
+        }
+        #[allow(clippy::cast_possible_truncation)] // at most `LIGHT_SLOTS`
+        plan.leaf_at.set((
+            std::ptr::from_ref(code),
+            tape.as_ptr(),
+            code.literals.as_ptr().cast(),
+            code.cv_names.len() as u32,
+            code.num_tmps,
+        ));
+        Some(())
+    })()
+    .is_some();
+    plan.leaf.set(if ok { 1 } else { 2 });
+    ok
+}
+
+/// Settles whether the planned call `plan` runs on a light frame: a plain
+/// function's call (no `$this` or scopes, no typed or defaulted
+/// parameter, no argument read from a place, no variadic extras) of a
+/// leaf body ([`leaf_of`]). Sets `plan.leaf` (1 yes, 2 no) and answers it.
+#[cold]
+#[inline(never)]
+fn light_settle(plan: &Plan) -> bool {
+    match plan.leaf.get() {
+        1 => return true,
+        2 => return false,
+        _ => {}
+    }
+    if !matches!(plan.kind, PlanKind::Function)
+        || plan.typed
+        || plan.defaults
+        || plan.fetches
+        || plan.bound != plan.n
+    {
+        plan.leaf.set(2);
+        return false;
+    }
+    leaf_of(plan)
+}
+
+/// The planned call `plan` of a site of `code` (the current frame's)
+/// made on a light frame: the callee's compiled variables and temporaries
+/// in `slots` (`run_tape`'s buffer: variables first, then temporaries), its
+/// arguments copied or moved there, and nothing else readied, pushed or
+/// written but the caller's resume point. A plain function whose body is a
+/// leaf ([`leaf_of`]) only. `None`, nothing changed, for any other call.
+///
+/// # Safety
+/// `slots` points to [`LIGHT_SLOTS`] writable slots not in use.
+#[inline(never)]
+pub(super) unsafe fn light_call(
+    vm: &mut Vm,
+    code: &OpArray,
+    plan: &Plan,
+    slots: *mut Value,
+) -> bool {
+    // The plan's own shape is looked at once, when its leaf state is
+    // settled ([`light_settle`]): a settled leaf call tests one cell.
+    if plan.leaf.get() != 1 && !light_settle(plan) {
+        return false;
+    }
+    if vm.observer.enabled {
+        return false;
+    }
+    let Some(caller) = vm.frames.last_mut() else {
+        return false;
+    };
+    let n = plan.n as usize;
+    let (_, _, _, ncv, ntmp) = plan.leaf_at.get();
+    let (ncv, ntmp) = (ncv as usize, ntmp as usize);
+    let cvs = slots.cast::<Option<Value>>();
+    // One pass: each argument goes straight into its compiled variable
+    // (a variable's value copied, a temporary's moved, a literal copied).
+    // A reference or an undefined variable declines; what was done is
+    // undone first (temporaries moved back, copies dropped).
+    for i in 0..n.min(ncv) {
+        let idx = plan.idx[i] as usize;
+        let v = match plan.kinds[i] {
+            PLAN_CV => match caller.slots.cvs().get(idx).and_then(crate::vm::CvSlot::get) {
+                Some(v) if !matches!(v, Value::Reference(_)) => Some(clone_value(v)),
+                _ => None,
+            },
+            PLAN_TMP => match caller.slots.tmps_mut().get_mut(idx) {
+                Some(t) if !matches!(t, Value::Reference(_)) => Some(std::mem::take(t)),
+                _ => None,
+            },
+            _ => code.literals.get(idx).map(clone_value),
+        };
+        let Some(v) = v else {
+            // SAFETY: slots `..i` were written by this loop.
+            unsafe { light_undo(caller, plan, cvs, i) };
+            return false;
+        };
+        // SAFETY: `ncv + ntmp <= LIGHT_SLOTS` (`leaf_of`); the slot is free.
+        unsafe { std::ptr::write(cvs.add(i), Some(v)) };
+    }
+    // SAFETY: the rest of the light slots, free: variables undefined,
+    // temporaries null (a compiled variable is an `Option<Value>` of a
+    // value's size, `CvSlot`).
+    unsafe {
+        for i in n.min(ncv)..ncv {
+            std::ptr::write(cvs.add(i), None);
+        }
+        for i in 0..ntmp {
+            std::ptr::write(slots.add(ncv + i), Value::Null);
+        }
+    }
+    caller.set_ip(plan.done);
+    true
+}
+
+/// Undoes the first `k` argument writes of [`light_call`] when a later
+/// argument declines: a moved temporary goes back to the caller's slot, a
+/// copy is dropped.
+///
+/// # Safety
+/// `cvs` holds `k` values written by `light_call` for `plan`.
+#[cold]
+#[inline(never)]
+unsafe fn light_undo(caller: &mut crate::vm::Frame, plan: &Plan, cvs: *mut Option<Value>, k: usize) {
+    for j in 0..k {
+        // SAFETY: written by `light_call`, read out once.
+        let v = unsafe { std::ptr::read(cvs.add(j)) }.unwrap_or_default();
+        if plan.kinds[j] == PLAN_TMP {
+            if let Some(t) = caller.slots.tmps_mut().get_mut(plan.idx[j] as usize) {
+                *t = v;
+                continue;
+            }
+        }
+        drop(v);
+    }
+}
+
+/// The return of the light frame `l` (`Op::Return` of `val`): the value
+/// moved into the caller's result slot, the light slots released.
+/// `false`, nothing changed, when that needs a real frame (an undefined
+/// variable returned, a result slot or a slot whose release may run user
+/// code): [`light_materialize`] then.
+///
+/// # Safety
+/// `slots` holds the light frame of `l`.
+#[inline(never)]
+pub(super) unsafe fn light_return(
+    vm: &mut Vm,
+    plan: &Plan,
+    slots: *mut Value,
+    val: Operand,
+) -> bool {
+    let (_, _, lits, ncv, ntmp) = plan.leaf_at.get();
+    let (ncv, ntmp) = (ncv as usize, ntmp as usize);
+    // SAFETY: the light frame's slots (see `light_call`).
+    let (cvs, tmps) = unsafe {
+        (
+            std::slice::from_raw_parts_mut(slots.cast::<Option<Value>>(), ncv),
+            std::slice::from_raw_parts_mut(slots.add(ncv), ntmp),
+        )
+    };
+    let Some(caller) = vm.frames.last_mut() else {
+        return false;
+    };
+    // Releasing what is left must run no user code: scalars and strings.
+    let plain = |v: &Value| {
+        matches!(
+            v,
+            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
+        )
+    };
+    let dst = match plan.dst {
+        Some(t) => match caller.slots.tmps().get(t as usize) {
+            Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) => Some(t),
+            _ => return false,
+        },
+        None => None,
+    };
+    let v = match val {
+        Operand::Tmp(t) => match tmps.get(t as usize) {
+            Some(v) if plain(v) || dst.is_some() => (t as usize, true),
+            _ => return false,
+        },
+        Operand::Cv(c) => match cvs.get(c as usize) {
+            Some(Some(v)) if plain(v) || dst.is_some() => (c as usize, false),
+            _ => return false,
+        },
+        Operand::Lit(_) | Operand::Unused => (usize::MAX, false),
+        Operand::TmpKeep(_) => return false,
+    };
+    // Every other slot must release without user code; whether any holds
+    // a string (the only plain value that owns something) is noted on the
+    // way, so that a frame of scalars is not passed over again.
+    let mut strings = false;
+    for (i, c) in cvs.iter().enumerate() {
+        if v == (i, false) {
+            continue;
+        }
+        match c {
+            None => {}
+            Some(Value::Str(_)) => strings = true,
+            Some(x) if plain(x) => {}
+            Some(_) => return false,
+        }
+    }
+    for (i, t) in tmps.iter().enumerate() {
+        if v == (i, true) {
+            continue;
+        }
+        match t {
+            Value::Str(_) => strings = true,
+            x if plain(x) => {}
+            _ => return false,
+        }
+    }
+    let result = match val {
+        Operand::Tmp(t) => std::mem::take(&mut tmps[t as usize]),
+        Operand::Cv(c) => cvs[c as usize].take().unwrap_or_default(),
+        Operand::Lit(i) => {
+            // SAFETY: the callee's literals (`Light::lits`), index from its op.
+            unsafe { clone_value(&*lits.cast::<Value>().add(i as usize)) }
+        }
+        _ => Value::Null,
+    };
+    // (Scalars own nothing; only strings are released.)
+    if strings {
+        for c in cvs.iter_mut() {
+            if let Some(Value::Str(_)) = c {
+                drop(c.take());
+            }
+        }
+        for t in tmps.iter_mut() {
+            if let Value::Str(_) = t {
+                drop(std::mem::take(t));
+            }
+        }
+    }
+    match dst.and_then(|t| caller.slots.tmps_mut().get_mut(t as usize)) {
+        Some(d) => std::mem::forget(std::mem::replace(d, result)),
+        None => drop(result),
+    }
+    true
+}
+
+/// Turns the light frame `l` into the real frame its call would have
+/// pushed (`call_planned`'s), its slots moved there, resuming at the
+/// callee's op `ip`: for anything the light frame cannot run.
+///
+/// # Safety
+/// `slots` holds the light frame of `l`; afterwards it holds nothing.
+#[inline(never)]
+pub(super) unsafe fn light_materialize(vm: &mut Vm, plan: &Plan, slots: *mut Value, ip: usize) {
+    let (_, _, _, ncv, ntmp) = plan.leaf_at.get();
+    let (ncv, ntmp) = (ncv as usize, ntmp as usize);
+    let live = vm.frames.len();
+    vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
+    let strict = vm.frames.last().is_some_and(|f| f.code.strict_types);
+    let frame = vm.frames.pooled_at_mut(live);
+    if frame.released_direct && frame.ufn_addr() == plan.uf_addr {
+        frame.released_direct = false;
+    } else if let Some(uf) = plan.uf.upgrade() {
+        ready_frame_slow(frame, &uf);
+    }
+    // SAFETY: the light frame's slots, each moved out once.
+    unsafe {
+        let cvs = slots.cast::<Option<Value>>();
+        for i in 0..ncv {
+            let v = std::ptr::read(cvs.add(i));
+            match frame.slots.cvs_mut().get_mut(i) {
+                Some(slot) => drop(slot.set(v)),
+                None => drop(v),
+            }
+        }
+        for i in 0..ntmp {
+            let v = std::ptr::read(slots.add(ncv + i));
+            match frame.slots.tmps_mut().get_mut(i) {
+                Some(t) => drop(std::mem::replace(t, v)),
+                None => drop(v),
+            }
+        }
+    }
+    frame.set_ret(plan.dst.map_or(RetTarget::Discard, RetTarget::Tmp));
+    frame.caller_strict = strict;
+    frame.set_direct_argc(u32::from(plan.n));
+    frame.set_ip(ip);
+    frame.direct = true;
+    frame.plain = true;
+    vm.frames.enter_pooled(live);
 }
