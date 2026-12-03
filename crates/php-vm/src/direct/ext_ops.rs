@@ -151,4 +151,7 @@ pub(super) const ENTRIES: &[Entry] = &[
         b"http_get_last_response_headers",
         http_get_last_response_headers,
     ),
+    // (String functions past the strings group's size.)
+    (b"addcslashes", super::strings::addcslashes),
+    (b"convert_uuencode", super::strings::convert_uuencode),
 ];

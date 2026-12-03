@@ -282,9 +282,78 @@ fn chunk_split(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if !fits(zstr_size(alloc)) {
         return None;
     }
-    transform::chunk_split(s.as_bytes(), len, end)
-        .ok()
-        .map(str_value)
+    let cl = usize::try_from(len).unwrap_or(usize::MAX);
+    Some(Value::Str(chunk_split_str(s.as_bytes(), cl, end)))
+}
+
+/// `convert_uuencode()` of a string whose encoding fits the memory limit
+/// (a line of up to 61 bytes per 45 input bytes, `src.len() / 2 * 3 + 46`
+/// reserved as the library does); a larger one is the framed call's.
+pub(super) fn convert_uuencode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let [Value::Str(s)] = args else {
+        return None;
+    };
+    let estimate = s.len().saturating_mul(2).saturating_add(64);
+    if !fits(zstr_size(estimate)) {
+        return None;
+    }
+    Some(str_value(php_stdstr::uuencode::convert_uuencode(
+        s.as_bytes(),
+    )))
+}
+
+/// `addcslashes()` of a character list without a `.` (no `a..z` range, so
+/// `charmask` reports nothing): the result built at its exact size, or the
+/// argument itself when nothing in it is escaped. A list with a `.` (its
+/// range warnings) is the framed call's.
+pub(super) fn addcslashes(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let [Value::Str(s), Value::Str(chars)] = args else {
+        return None;
+    };
+    let list = chars.as_bytes();
+    if php_stdstr::search::find_byte(list, b'.').is_some() {
+        return None;
+    }
+    if s.is_empty() || list.is_empty() {
+        return Some(Value::Str(s.clone()));
+    }
+    let mut notices = php_stdstr::error::Notices::new();
+    let mask = php_stdstr::analysis::charmask(list, "addcslashes", &mut notices);
+    let src = s.as_bytes();
+    Some(Value::Str(
+        match php_stdstr::slashes::addcslashes_len(src, &mask) {
+            Some(len) => ZStr::build(len, |dst| {
+                php_stdstr::slashes::addcslashes_to_slice(src, &mask, dst);
+            }),
+            None => s.clone(),
+        },
+    ))
+}
+
+/// `chunk_split_into`'s result written straight into the string, at its
+/// exact size: past the end of the input, the input then `end`.
+fn chunk_split_str(src: &[u8], cl: usize, end: &[u8]) -> ZStr {
+    let size = if cl > src.len() {
+        src.len() + end.len()
+    } else {
+        src.len() + src.len().div_ceil(cl) * end.len()
+    };
+    ZStr::build(size, |out| {
+        let mut at = 0;
+        let mut put = |p: &[u8]| {
+            out[at..at + p.len()].copy_from_slice(p);
+            at += p.len();
+        };
+        if cl > src.len() {
+            put(src);
+            put(end);
+        } else {
+            for chunk in src.chunks(cl) {
+                put(chunk);
+                put(end);
+            }
+        }
+    })
 }
 
 /// `ucwords()` (ref: `ext/standard/string.c`).
@@ -704,3 +773,23 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"join", implode),
     (b"explode", explode),
 ];
+
+#[cfg(test)]
+mod chunk_split_tests {
+    use super::chunk_split_str;
+
+    /// `chunk_split()` as `/usr/bin/php8.5` gives it.
+    #[test]
+    fn chunk_split_matches_php() {
+        for (src, len, end, want) in [
+            ("", 4, "-", "-"),
+            ("Hello, World", 4, "-", "Hell-o, W-orld-"),
+            ("abc", 5, "|", "abc|"),
+            ("abcd", 2, "\r\n", "ab\r\ncd\r\n"),
+            ("abc", 3, "", "abc"),
+        ] {
+            let got = chunk_split_str(src.as_bytes(), len, end.as_bytes());
+            assert_eq!(got.as_bytes(), want.as_bytes(), "{src:?} {len} {end:?}");
+        }
+    }
+}
