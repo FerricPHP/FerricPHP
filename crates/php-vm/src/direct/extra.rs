@@ -578,7 +578,7 @@ mod tests {
     fn replaced(search: &Value, replace: &Value, subject: &str) -> Option<String> {
         let subject = s(subject);
         match replace_values(&[search, replace, &subject], false)? {
-            Value::Str(r) => Some(r.to_string_lossy().into_owned()),
+            Value::Str(r) => Some(r.to_string_lossy()),
             _ => None,
         }
     }

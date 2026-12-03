@@ -810,10 +810,10 @@ fn mb_str_pad(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 .contains(&ty)
         {
             let num = target - input_length;
-            let (left, right) = match ty {
-                php_mbstring::strings::STR_PAD_RIGHT => (0, num),
-                php_mbstring::strings::STR_PAD_LEFT => (num, 0),
-                _ => (num / 2, num - num / 2),
+            let left = match ty {
+                php_mbstring::strings::STR_PAD_RIGHT => 0,
+                php_mbstring::strings::STR_PAD_LEFT => num,
+                _ => num / 2,
             };
             let Some(total) = sb
                 .len()

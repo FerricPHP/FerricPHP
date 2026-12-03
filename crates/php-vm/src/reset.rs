@@ -584,7 +584,12 @@ mod tests {
     fn worker_shutdown_functions_run_from_the_base_and_are_forgotten() {
         let sink = Sink::default();
         let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
-        let call = |s: &str| (Value::string("printf"), vec![Value::string(s)]);
+        let call = |s: &str| {
+            (
+                php_runtime::Value::string("printf"),
+                vec![php_runtime::Value::string(s)],
+            )
+        };
         vm.shutdown_functions.push(call("worker"));
         vm.shutdown_functions.push(call("one"));
         vm.shutdown_functions.push(call("two"));

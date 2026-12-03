@@ -7,7 +7,9 @@
 //! asynchronous connect (`STREAM_CLIENT_ASYNC_CONNECT`). Servers and crypto
 //! (`ssl://`, `tls://`) live in the extension crates.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
+#[cfg(test)]
+use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixDatagram, UnixStream};

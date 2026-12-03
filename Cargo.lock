@@ -1439,9 +1439,6 @@ dependencies = [
 [[package]]
 name = "php-runtime"
 version = "0.1.0"
-dependencies = [
- "rustc-hash",
-]
 
 [[package]]
 name = "php-sapi"

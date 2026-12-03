@@ -11,7 +11,7 @@ use php_stdstr::analysis::{self, CharCounts, WordCount};
 use php_stdstr::error::Notices;
 use php_stdstr::search::{self, Strtok};
 use php_stdstr::sink::ByteSink;
-use php_stdstr::transform::{self, ReplaceArg, TrimMode};
+use php_stdstr::transform::{self, TrimMode};
 use php_stdstr::{compare, slashes, strip_tags};
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
 use php_vm::Vm;

@@ -128,6 +128,7 @@ pub(crate) struct RequestHooks<'a> {
 #[derive(Debug)]
 pub(crate) struct RequestDone {
     /// `EG(exit_status)`.
+    #[allow(dead_code)] // read by php-cgi; shared module with php-fpm
     pub exit_status: i32,
     /// `SG(sapi_headers).http_response_code`.
     pub response_code: i32,

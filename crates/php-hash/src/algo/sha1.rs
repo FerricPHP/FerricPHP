@@ -54,7 +54,10 @@ impl Sha1 {
                 } else {
                     let v = (w[($i + 13) & 15] ^ w[($i + 8) & 15] ^ w[($i + 2) & 15] ^ w[$i & 15])
                         .rotate_left(1);
-                    w[$i & 15] = v;
+                    #[allow(unused_assignments)]
+                    {
+                        w[$i & 15] = v;
+                    }
                     v
                 }
             }};

@@ -369,10 +369,7 @@ impl RequestCtx {
             return;
         }
         if !self.headers_sent() {
-            let allowed = with_active_vm(|vm| {
-                use php_support::output::OutputHost;
-                vm.send_headers()
-            });
+            let allowed = with_active_vm(|vm| vm.send_headers());
             match allowed {
                 Some(false) => {
                     self.output_disabled.set(true);

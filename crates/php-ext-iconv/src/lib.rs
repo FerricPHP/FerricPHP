@@ -22,7 +22,7 @@ mod filter;
 mod ini;
 
 use php_iconv::{
-    ConstValue, Diagnostic, EncodingInfo, HeaderValue, Iconv, MimeEncodePrefs, ObOp, Outcome,
+    ConstValue, Diagnostic, HeaderValue, Iconv, MimeEncodePrefs, ObOp, Outcome,
     SapiMime,
 };
 use php_runtime::{ArrayKey, Value, ZArray, ZStr};

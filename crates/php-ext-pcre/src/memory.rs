@@ -11,10 +11,11 @@
 //! packed arrays take 16 bytes per element, hashes 32 bytes per bucket
 //! plus their hash slots.
 
+#[cfg(test)]
+use php_pcre::{Key, MatchArray, Value as PValue};
 use php_pcre::{
-    Key, MatchArray, MatchConfig, MatchRef, MatchSpans, Regex, Replacement, ReplacementPiece,
-    Value as PValue, PREG_OFFSET_CAPTURE, PREG_PATTERN_ORDER, PREG_SET_ORDER,
-    PREG_UNMATCHED_AS_NULL,
+    MatchConfig, MatchRef, MatchSpans, Regex, Replacement, ReplacementPiece, PREG_OFFSET_CAPTURE,
+    PREG_PATTERN_ORDER, PREG_SET_ORDER, PREG_UNMATCHED_AS_NULL,
 };
 use php_vm::ext::VmResult;
 use php_vm::Vm;
@@ -32,6 +33,7 @@ pub(crate) fn string_size(len: usize) -> u64 {
 }
 
 /// Bytes PHP would allocate for `m` and everything it contains.
+#[cfg(test)]
 pub(crate) fn array_size(m: &MatchArray) -> u64 {
     let packed = m
         .keys()
@@ -46,6 +48,7 @@ pub(crate) fn array_size(m: &MatchArray) -> u64 {
     ARRAY_HEADER + table + m.values().map(value_size).sum::<u64>()
 }
 
+#[cfg(test)]
 fn value_size(v: &PValue) -> u64 {
     match v {
         PValue::Str(s) => string_size(s.len()),

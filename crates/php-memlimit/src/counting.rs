@@ -1240,7 +1240,7 @@ impl<A> CountingAlloc<A> {
         } else {
             let _ = self
                 .huge
-                .fetch_update(Relaxed, Relaxed, |h| Some(h.saturating_sub(sub - add)));
+                .try_update(Relaxed, Relaxed, |h| Some(h.saturating_sub(sub - add)));
         }
         self.update_thresholds();
     }
@@ -1261,7 +1261,7 @@ impl<A> CountingAlloc<A> {
         } else if sub > add {
             let _ = self
                 .big
-                .fetch_update(Relaxed, Relaxed, |b| Some(b.saturating_sub(sub - add)));
+                .try_update(Relaxed, Relaxed, |b| Some(b.saturating_sub(sub - add)));
         }
     }
 

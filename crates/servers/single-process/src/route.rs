@@ -209,7 +209,7 @@ mod tests {
         let root = PathBuf::from("/nonexistent-php-server-root");
         let known = root.join("a/b.css");
         let t = resolve_with(&root, "/a/b.css", None, |p| p == known);
-        assert_eq!(t, Target::Static(known));
+        assert_eq!(t, Target::Static(known.clone()));
         assert_eq!(
             resolve_with(&root, "/a/c.css", None, |p| p == known),
             Target::NotFound

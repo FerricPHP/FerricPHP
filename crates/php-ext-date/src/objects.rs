@@ -214,8 +214,6 @@ const KEY_NAMES: [&str; 11] = [
     "from_string",
     "date_string",
 ];
-const K_F: usize = 6;
-const K_INVERT: usize = 7;
 const K_DAYS: usize = 8;
 const K_FROM_STRING: usize = 9;
 const K_DATE_STRING: usize = 10;

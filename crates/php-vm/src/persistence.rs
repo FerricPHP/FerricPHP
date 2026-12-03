@@ -33,7 +33,7 @@ pub struct PreloadInfo {
 /// the preload ran takes the declarations from there instead of running the
 /// preload script again (`accel_finish_startup`: "Preloading was done in
 /// another process"). Registered once by the opcache extension.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct SharedPreload {
     /// The image another process or thread stored, decoded for this VM's
     /// compile settings; `None` when there is none or it does not fit
