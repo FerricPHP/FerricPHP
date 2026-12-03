@@ -38,6 +38,7 @@ pub struct RequestFacts<'a> {
 /// accepted.
 #[derive(Debug, Clone)]
 pub struct ConnVars {
+    peer: SocketAddr,
     remote_addr: Vec<u8>,
     remote_port: Vec<u8>,
     server_addr: Vec<u8>,
@@ -48,11 +49,19 @@ impl ConnVars {
     /// The variables of a connection from `peer` to `local`.
     pub fn new(peer: SocketAddr, local: SocketAddr) -> Self {
         ConnVars {
+            peer,
             remote_addr: peer.ip().to_string().into_bytes(),
             remote_port: peer.port().to_string().into_bytes(),
             server_addr: local.ip().to_string().into_bytes(),
             server_port: local.port().to_string().into_bytes(),
         }
+    }
+}
+
+impl ConnVars {
+    /// The client's address.
+    pub fn peer(&self) -> SocketAddr {
+        self.peer
     }
 }
 

@@ -724,7 +724,7 @@ async fn serve_php(
     // A fresh copy of the response is answered without a PHP thread.
     let ticket = match state
         .responses
-        .begin(parts, call.peer, tls::is_secure(parts))
+        .begin(parts, call.conn.peer(), tls::is_secure(parts))
     {
         Begin::Answer(r) => return Some(r),
         Begin::Miss(t) => Some(t),
