@@ -1311,14 +1311,17 @@ fn store_plain_into(f: &mut Frame, to: u32, v: Value) -> Option<Br> {
     let slot = f.slots.cvs_mut().get_mut(to as usize)?;
     if matches!(
         slot.get(),
-        Some(Value::Array(_) | Value::Object(_) | Value::Reference(_) | Value::Resource(_))
+        Some(Value::Object(_) | Value::Reference(_) | Value::Resource(_))
     ) {
         return None;
     }
     // An old scalar owns nothing; an old string is released, inline (the
-    // drop glue of a whole value was a call, 11 instructions and more).
+    // drop glue of a whole value was a call, 11 instructions and more); an
+    // old array after the store, as `zend_assign_to_variable` does (a
+    // possible root; a destructor its objects queue runs at the next poll).
     match slot.set(Some(v)) {
         Some(Value::Str(s)) => drop(s),
+        old @ Some(Value::Array(_)) => crate::exec::release_rooted(old),
         other => std::mem::forget(other),
     }
     Some(Br::Jump)

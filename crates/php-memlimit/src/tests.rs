@@ -407,6 +407,24 @@ fn hard_limit_percent() {
     assert_eq!(a.hard_limit(), Some(20 * M));
 }
 
+/// The quick pass of `would_fit` agrees with the exact check at the edge
+/// of a chunk.
+#[test]
+fn would_fit_small_requests_near_the_limit() {
+    let a = CountingAlloc::new(System);
+    a.request_start(Some(2 * M)).expect("limit");
+    assert!(a.would_fit(100), "fits in the chunk already in use");
+    assert!(a.would_fit(0));
+    assert!(!a.would_fit(2 * M), "needs a second chunk");
+    let a = CountingAlloc::new(System);
+    a.request_start(Some(100 * M)).expect("limit");
+    assert!(a.would_fit(255 * PAGE_SIZE));
+    assert!(a.would_fit(100));
+    a.set_tracked(true);
+    assert!(a.would_fit(100));
+    assert!(!a.would_fit(100 * M));
+}
+
 #[test]
 fn try_reserve_semantics() {
     let a = CountingAlloc::new(System);

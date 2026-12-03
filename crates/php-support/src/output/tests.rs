@@ -1260,3 +1260,41 @@ fn unbuffered_writes_go_straight_to_the_sapi() {
     assert_eq!(write(&mut refused, b"y"), 1);
     assert!(refused.out.is_empty());
 }
+
+/// `write_quiet` handles the writes that run no user code (into the top
+/// buffer, or straight to the SAPI once headers are out) exactly as
+/// `write` does, and leaves the others to it.
+#[test]
+fn write_quiet_declines_what_could_run_user_code() {
+    let mut h = TestHost::default();
+    h.stack.set_implicit_flush(true);
+    // The first output sends the headers: left to `write`.
+    assert!(!write_quiet(&mut h, b"a", false));
+    assert!(h.out.is_empty());
+    assert!(write_quiet(&mut h, b"", false));
+    assert!(write_quiet(&mut h, b"a", true));
+    assert!(write_quiet(&mut h, b"b", true));
+    assert_eq!(h.out, b"ab");
+    assert_eq!(h.sapi_flushes, 2);
+    assert_ne!(h.stack.flags & status::SENT, 0);
+
+    // A plain buffer takes the data; a chunk flush is left to `write`.
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&seen);
+    let cb: Cb = Rc::new(move |_, buf, _| {
+        log.borrow_mut().push(buf.to_vec());
+        Some(buf.to_vec())
+    });
+    assert!(h.ob_start_cb("cb", 4, i64::from(flags::STDFLAGS), cb));
+    assert!(write_quiet(&mut h, b"xy", true));
+    assert!(!write_quiet(&mut h, b"zzz", true));
+    assert!(seen.borrow().is_empty());
+    assert_eq!(h.out, b"ab");
+    h.echo("zzz");
+    assert_eq!(*seen.borrow(), vec![b"xyzzz".to_vec()]);
+
+    // Disabled output is left to `write`.
+    let mut off = TestHost::default();
+    off.stack.set_status(status::DISABLED);
+    assert!(!write_quiet(&mut off, b"x", true));
+}

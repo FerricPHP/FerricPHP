@@ -6,6 +6,7 @@
 use crate::class::cflags;
 use crate::func::flags;
 use crate::object;
+use crate::opcode::Operand;
 use crate::vm::{Throw, Vm, VmResult};
 use php_runtime::serialize::{EnumCaseLookup, SerializedObject};
 use php_runtime::{
@@ -33,6 +34,59 @@ impl Vm {
             return;
         }
         php_support::output::write(self, data);
+    }
+
+    /// `ZEND_ECHO` of a string or an integer that runs no user code
+    /// ([`php_support::output::write_quiet`]): `false` leaves the operand
+    /// and the output as they were, for the generic op.
+    pub(crate) fn echo_op_fast(&mut self, a: Operand) -> bool {
+        let mut buf = [0u8; php_runtime::string::LONG_MAX_LEN];
+        let headers_sent = self.headers_sent;
+        let operand = match a {
+            Operand::Cv(cv) => self.frame().peek_cv(cv, |s| match s {
+                Some(Value::Int(i)) => Some(Err(*i)),
+                Some(Value::Str(s)) => Some(Ok(s.clone())),
+                _ => None,
+            }),
+            Operand::Lit(i) => match self.frame().code().literals.get(i as usize) {
+                Some(Value::Int(i)) => Some(Err(*i)),
+                Some(Value::Str(s)) => Some(Ok(s.clone())),
+                _ => None,
+            },
+            Operand::Tmp(t) => {
+                let slot = &mut self.frame_mut().slots.tmps_mut()[t as usize];
+                if matches!(slot, Value::Int(_) | Value::Str(_)) {
+                    match std::mem::take(slot) {
+                        Value::Str(s) => Some(Ok(s)),
+                        Value::Int(i) => Some(Err(i)),
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        let Some(operand) = operand else {
+            return false;
+        };
+        let done = match &operand {
+            Err(i) => php_support::output::write_quiet(
+                self,
+                php_runtime::string::format_long(*i, &mut buf),
+                headers_sent,
+            ),
+            Ok(s) => php_support::output::write_quiet(self, s.as_bytes(), headers_sent),
+        };
+        if !done {
+            if let Operand::Tmp(t) = a {
+                self.frame_mut().slots.tmps_mut()[t as usize] = match operand {
+                    Ok(s) => Value::Str(s),
+                    Err(i) => Value::Int(i),
+                };
+            }
+        }
+        done
     }
 
     fn release_output_destructors(&mut self) {

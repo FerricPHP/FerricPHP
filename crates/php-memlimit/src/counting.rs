@@ -801,6 +801,22 @@ impl<A> CountingAlloc<A> {
 
     /// Whether `bytes` more would still fit under the soft limit.
     pub fn would_fit(&self, bytes: usize) -> bool {
+        // A small or large request with a whole chunk to spare passes
+        // `zend_limit_allows` (`round_to_chunks(x) < x + CHUNK_SIZE`) and
+        // the tracked-mode sum alike: no need for the exact check.
+        if bytes <= 255 * crate::limit::PAGE_SIZE {
+            let Some(l) = self.limit() else {
+                return true;
+            };
+            let spare = self
+                .usage()
+                .saturating_add(self.request_huge())
+                .saturating_add(bytes)
+                .saturating_add(crate::limit::CHUNK_SIZE);
+            if spare <= l {
+                return true;
+            }
+        }
         self.limit().is_none_or(|l| {
             self.limit_allows(
                 self.usage(),

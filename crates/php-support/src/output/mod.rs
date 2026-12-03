@@ -950,6 +950,31 @@ pub fn write<H: OutputHost + ?Sized>(host: &mut H, data: &[u8]) -> usize {
     data.len()
 }
 
+/// [`write`] for a caller that must not run user code: `true` when the
+/// write was done without a handler callback, a chunk flush or the first
+/// output's header hook (the data went into the top buffer, or, with no
+/// buffer and `headers_sent`, straight to the SAPI as `php_output_op()`
+/// does); `false` leaves it untouched for [`write`].
+#[inline]
+pub fn write_quiet<H: OutputHost + ?Sized>(host: &mut H, data: &[u8], headers_sent: bool) -> bool {
+    let o = host.output();
+    if o.flags & status::ACTIVATED == 0 {
+        return false;
+    }
+    if data.is_empty() || append_to_top(o, data) {
+        return true;
+    }
+    if o.active.is_some() || !headers_sent || o.flags & status::DISABLED != 0 {
+        return false;
+    }
+    host.sapi_write(data);
+    if host.output().flags & status::IMPLICITFLUSH != 0 {
+        host.sapi_flush();
+    }
+    host.output().flags |= status::SENT;
+    true
+}
+
 /// `php_output_write_unbuffered()`.
 pub fn write_unbuffered<H: OutputHost + ?Sized>(host: &mut H, data: &[u8]) -> usize {
     if host.output().flags & status::ACTIVATED != 0 {
