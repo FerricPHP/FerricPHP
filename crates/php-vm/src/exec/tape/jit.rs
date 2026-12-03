@@ -713,6 +713,9 @@ const ROW_INT: u8 = 1;
 const ROW_BOOL: u8 = 2;
 /// A value of any type, owned by the temporary ([`TmpKind::Val`]).
 const ROW_VAL: u8 = 3;
+/// A scalar of a kind the plan does not know (an int or a float, the
+/// result of `/`): nothing for the temporary to release.
+const ROW_SCALAR: u8 = 4;
 /// `JitMeta.db` for a property write whose result is discarded (no
 /// destination temporary).
 const NO_DST: u32 = u32::MAX;
@@ -2468,7 +2471,7 @@ fn plan_row(code: &crate::opcode::OpArray, i: usize, inst: &Inst) -> Option<(u16
             m.arith = match inst.e {
                 7..=12 => ROW_BOOL,
                 13 => ROW_INT,
-                _ => ROW_VAL,
+                _ => ROW_SCALAR,
             };
             (C_ROW, super::scalar::num_bin_tmp as *const (), 1)
         }
@@ -5470,6 +5473,7 @@ fn plan_scan(
                     let kind = match m.arith {
                         ROW_INT => TmpKind::Int,
                         ROW_BOOL => TmpKind::Bool,
+                        ROW_SCALAR => TmpKind::Scalar,
                         _ => TmpKind::Val,
                     };
                     ts.set(m.db, kind);
@@ -11038,6 +11042,19 @@ unsafe fn edge_count(
 // declines, having changed nothing, what it cannot do, which leaves the
 // trace by the row's side exit to the interpreter.
 
+/// The handler of a [`TOp::Exit`] row (an op the tape leaves to
+/// `Vm::run`: `echo`, `return`, a parameter receive, a call the trace does
+/// not inline): it declines every time, changing nothing, so a trace that
+/// reaches the row leaves by the row's side exit and the interpreter runs
+/// the op. A loop whose cold path echoes or returns keeps its trace for
+/// the hot one.
+///
+/// # Safety
+/// None: the arguments are not read.
+unsafe extern "C" fn jit_row_exit(_frame: *mut crate::vm::Frame, _inst: *const Inst) -> bool {
+    false
+}
+
 /// `dims::init_array` as a trace calls it ([`plan_extra_row`]).
 ///
 /// # Safety
@@ -11219,6 +11236,11 @@ fn plan_extra_row(code: &crate::opcode::OpArray, inst: &Inst) -> Option<(u16, Ji
             } else {
                 jit_row_prop as *const ()
             }
+        }
+        // An op for the interpreter: the trace leaves at the row.
+        TOp::Exit => {
+            m.inc = false;
+            jit_row_exit as *const ()
         }
         _ => return None,
     };

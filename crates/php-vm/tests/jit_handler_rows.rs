@@ -9,6 +9,9 @@
 //! (`jit_handler_rows/loops.out`) is `/usr/bin/php8.5 -d memory_limit=1G`'s
 //! for `jit_handler_rows/loops.php`; a handler that declines leaves the
 //! trace for the interpreter's row, so the output must not change.
+//! `jit_handler_rows/exits.php` has loops whose cold (or every) iteration
+//! echoes or returns, a row the trace leaves at, and a `/` result added
+//! into a float.
 
 mod common;
 
@@ -39,4 +42,15 @@ fn array_literal_cast_and_property_loops() {
     let output = String::from_utf8(sink.0.borrow().clone()).expect("UTF-8 output");
     assert_eq!(status, 0, "{output}");
     assert_eq!(output, include_str!("jit_handler_rows/loops.out"));
+}
+
+#[test]
+fn exit_rows_and_division_results() {
+    let sink = Sink::default();
+    let mut vm = common::vm_with_stdlib(&VmOptions::default(), Box::new(sink.clone()));
+    let status = vm.run_script(include_bytes!("jit_handler_rows/exits.php"), "t.php");
+    drop(vm);
+    let output = String::from_utf8(sink.0.borrow().clone()).expect("UTF-8 output");
+    assert_eq!(status, 0, "{output}");
+    assert_eq!(output, include_str!("jit_handler_rows/exits.out"));
 }
