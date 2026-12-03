@@ -326,16 +326,31 @@ pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
             d: u32::try_from(i).ok()?,
             ..plain(TOp::InstanceOfX)
         },
+        // The subject variable and the iterator kept in the instruction
+        // (`k` = 1) when the subject is a variable, so that `fe_reset` does
+        // not read them back out of the op.
         Op::FeReset {
             kind: ForeachKind::Value,
             end,
+            subject,
+            iter,
             ..
-        } => Inst {
-            c: rel(code, i, end)?,
-            d: u32::try_from(i).ok()?,
-            ..plain(TOp::FeResetA)
-        },
-        Op::FeFree { .. } => Inst {
+        } => {
+            let (k, a) = match subject {
+                Operand::Cv(cv) => (1, cv),
+                _ => (0, 0),
+            };
+            Inst {
+                k,
+                a,
+                b: iter,
+                c: rel(code, i, end)?,
+                d: u32::try_from(i).ok()?,
+                ..plain(TOp::FeResetA)
+            }
+        }
+        Op::FeFree { iter } => Inst {
+            a: iter,
             d: u32::try_from(i).ok()?,
             ..plain(TOp::FeFreeA)
         },
@@ -550,16 +565,13 @@ pub(super) unsafe fn fe_reset(frame: *mut Frame, inst: &Inst) -> Br {
     // without a symbol table, without the handle of the op array the
     // general path takes and without its call. The operands are copied
     // out of the op, so its borrow ends here.
-    let Some(&Op::FeReset {
-        subject: Operand::Cv(cv),
-        kind: ForeachKind::Value,
-        iter,
-        ..
-    }) = f.code().ops.get(inst.d as usize)
-    else {
-        // SAFETY: the caller's contract, passed on; the borrow has ended.
+    // (The subject variable and the iterator, from the instruction:
+    // `lower` sets `k` when the subject is a variable.)
+    if inst.k != 1 {
+        // SAFETY: the caller's contract, passed on.
         return unsafe { fe_reset_any(frame, inst) };
-    };
+    }
+    let (cv, iter) = (inst.a, inst.b);
     if f.symtab_attached {
         // SAFETY: as above.
         return unsafe { fe_reset_any(frame, inst) };
@@ -658,9 +670,8 @@ pub(super) unsafe fn cast(frame: *mut Frame, inst: &Inst) -> bool {
 pub(super) unsafe fn fe_free(frame: *mut Frame, inst: &Inst) -> bool {
     // SAFETY: the caller's contract.
     let f = unsafe { &mut *frame };
-    let Some(&Op::FeFree { iter }) = f.code().ops.get(inst.d as usize) else {
-        return false;
-    };
+    // (The iterator, from the instruction: `lower` copies it there.)
+    let iter = inst.a;
     // `hot::fe_free_array_in` with the array's handle released by itself:
     // the iterator moved out whole went through the general drop of every
     // kind of iterator, a call and a jump table (29 instructions).
