@@ -6397,9 +6397,12 @@ pub(super) fn call_native(
         vm.frames.truncate(live + 1);
     }
     let released = vm.frames.len() == live + 1 && {
-        // A method's `$this` and scopes go first, as `pop_frames_to`
-        // releases them with the frame.
+        // A method's `$this` and scopes go after the arguments, as
+        // `zend_vm_stack_free_args()` runs before `OBJ_RELEASE(This)`.
         let frame = vm.frames.pooled_at_mut(live);
+        if frame.this().is_some() && !frame.args.is_empty() {
+            frame.args.clear();
+        }
         if frame.this().is_some() || frame.scope().is_some() || frame.called().is_some() {
             *frame.this_mut() = None;
             *frame.scope_mut() = None;

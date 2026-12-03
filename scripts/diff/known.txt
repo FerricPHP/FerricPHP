@@ -1,0 +1,8 @@
+# area/name  # reason -- snippets whose divergence is expected (php-src master vs the 8.5.13 oracle, or the host)
+strings/explode-implode  # master: explode("") message gains ", use str_split() ..."; implode() arg-type message differs
+strings/similar-levenshtein  # master deprecates metaphone() (8.6)
+strings/nl-sprintf-misc  # master: number_format() decimals outside int range throw ValueError; 8.5 exhausts memory (exit 137)
+math_floats/math-funcs  # master: base_convert()/bindec()/hexdec()/octdec() invalid characters throw; 8.5 is a Deprecated (also shifts object ids)
+math_floats/var-dump-export-nested  # master: unserialize('') warns "Error at offset 0 of 0 bytes"
+preg_date/datetime-parse  # host tzdata: DateTimeZone::getLocation() coordinates differ (system tzdata vs bundled)
+arrays/array-chunk-fill-pad  # memory-exhaustion fatal trace: oracle omits the closure frame for frameless array_pad() (unfixed)

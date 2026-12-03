@@ -217,13 +217,6 @@ fn intval(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                         .or_else(|| t.strip_prefix("0X"))
                         .unwrap_or(t),
                 )
-            } else if base == 8 {
-                (
-                    8,
-                    t.strip_prefix("0o")
-                        .or_else(|| t.strip_prefix("0O"))
-                        .unwrap_or(t),
-                )
             } else if base == 2 {
                 (
                     2,
@@ -236,8 +229,6 @@ fn intval(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                     (16, r)
                 } else if let Some(r) = t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")) {
                     (2, r)
-                } else if let Some(r) = t.strip_prefix("0o").or_else(|| t.strip_prefix("0O")) {
-                    (8, r)
                 } else if t.starts_with('0') && t.len() > 1 {
                     (8, &t[1..])
                 } else {

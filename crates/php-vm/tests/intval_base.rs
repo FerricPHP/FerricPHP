@@ -56,3 +56,33 @@ foreach ([0, 1, 2, 8, 16, 36, 37, -1, PHP_INT_MAX, PHP_INT_MIN] as $base) {
          -9223372036854775808: 12 26 10\n"
     );
 }
+
+/// `strtol()` knows no `0o` prefix (only `intval` handles `0b` itself), so an
+/// octal-prefixed string stops at the `o`: `intval('0o17', 0)` is 0, and base 8
+/// reads the leading `0` only.
+#[test]
+fn octal_o_prefix_is_not_special() {
+    assert_eq!(
+        run(r#"<?php
+var_dump(intval('0o17', 0), intval('0O17', 8), intval('0o17', 8), intval('017', 8), intval('012', 0), intval('0b11', 0));
+"#),
+        "int(0)\nint(0)\nint(0)\nint(15)\nint(10)\nint(3)\n"
+    );
+}
+
+/// `ZEND_DO_FCALL` frees a call's arguments (`zend_vm_stack_free_args`)
+/// before it releases a temporary `$this`, also for a builtin method: the
+/// temporary argument is destructed first. Expected output from
+/// `/usr/bin/php8.5 -n`.
+#[test]
+fn builtin_method_frees_arguments_before_a_temporary_receiver() {
+    let out = run(r#"<?php
+class A { function __destruct() { echo "arg "; } }
+class RC extends ReflectionClass { function __destruct() { echo "recv "; } }
+class DR extends DateTime { function __destruct() { echo "recv "; } }
+class DA extends DateTime { function __destruct() { echo "arg "; } }
+(new DR("2020-01-01"))->diff(new DA("2020-01-02")); echo "|\n";
+(new RC("A"))->isInstance(new A); echo "|\n";
+"#);
+    assert_eq!(out, "arg recv |\narg recv |\n");
+}

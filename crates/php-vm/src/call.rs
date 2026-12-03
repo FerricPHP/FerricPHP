@@ -5165,6 +5165,10 @@ impl Vm {
             if self.frames.len() > depth {
                 self.frames.truncate(depth);
             }
+            // `zend_vm_stack_free_args()` runs before the call's `$this` is
+            // released (`ZEND_DO_FCALL`), so a temporary argument is
+            // destructed before a temporary receiver.
+            args.clear();
             let released = self
                 .frames
                 .pooled_mut(depth - 1)
@@ -5175,8 +5179,8 @@ impl Vm {
                 self.frames
                     .release_builtin_top(&self.empty_code, &self.empty_vars);
             }
-            // The arguments are released once the frame is, and the
-            // pooled frame keeps the buffer: the next builtin call readied
+            // The emptied argument buffer goes back to the pooled frame, which
+            // keeps it: the next builtin call readied
             // in it pushes its arguments there
             // (`exec::tape::calls::send_native_run`). Moved to the buffer
             // pool instead, it left the frame without one, and every such
@@ -5184,7 +5188,6 @@ impl Vm {
             // freed again (54,000 times a request of a framework
             // application).
             if args.capacity() <= 256 {
-                args.clear();
                 if let Some(frame) = self.frames.pooled_mut(depth - 1) {
                     frame.args = args;
                 }
