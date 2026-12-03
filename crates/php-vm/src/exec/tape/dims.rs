@@ -3110,6 +3110,58 @@ unsafe fn fe_fetch_v_rest(frame: *mut Frame, inst: &Inst) -> Br {
     unsafe { fe_fetch_v_any(frame, inst) }
 }
 
+/// [`fe_step_packed`] with the key: `foreach ($list as $k => $v)` over a
+/// list of scalars, the position stored as the key (a list's key is its
+/// position), both loop variables holding nothing or a scalar.
+#[inline(always)]
+#[allow(clippy::inline_always)] // once, the hot half of `fe_fetch_kv`
+fn fe_step_packed_kv(f: &mut Frame, inst: &Inst) -> bool {
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a tag test
+    fn scalar(v: &Value) -> bool {
+        matches!(
+            v,
+            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+        )
+    }
+    if f.symtab_attached {
+        return false;
+    }
+    let Some((to, key_to)) = two_slots_mut(f.slots.cvs_mut(), inst.b as usize, inst.d as usize)
+    else {
+        return false;
+    };
+    let (to, key_to) = (to.as_mut(), key_to.as_mut());
+    if to.as_ref().is_some_and(|old| !scalar(old))
+        || key_to.as_ref().is_some_and(|old| !scalar(old))
+    {
+        return false;
+    }
+    let Some(Some(ForeachIter::Array { arr, pos })) = f.iters.get_mut(inst.a as usize) else {
+        return false;
+    };
+    let at = *pos;
+    let Some(v) = arr.get_packed(i64::from(at)) else {
+        return false;
+    };
+    if !scalar(v) {
+        return false;
+    }
+    *pos = at + 1;
+    // SAFETY: as in `fe_step_packed`: a scalar copied by its bytes over a
+    // variable that owns nothing.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            std::ptr::from_ref(v).cast::<u8>(),
+            std::ptr::from_mut(to).cast::<u8>(),
+            std::mem::size_of::<Value>(),
+        );
+    }
+    // (The old key owns nothing: a scalar or nothing.)
+    std::mem::forget(key_to.replace(Value::Int(i64::from(at))));
+    true
+}
+
 /// The step of a `foreach ($list as $v)` over a list of scalars
 /// (`ZEND_FE_FETCH_R` of a packed array, `ZEND_HASH_FOREACH`'s packed
 /// branch): the scalar at exactly the iterator's position copied into a
@@ -3185,6 +3237,10 @@ unsafe fn fe_fetch_v_any(frame: *mut Frame, inst: &Inst) -> Br {
 /// As [`fetch_dim`].
 #[inline(never)]
 pub(super) unsafe fn fe_fetch_kv(frame: *mut Frame, inst: &Inst) -> Br {
+    // SAFETY: as in `fetch_dim`.
+    if fe_step_packed_kv(unsafe { &mut *frame }, inst) {
+        return Br::Fall;
+    }
     // SAFETY: as in `fetch_dim`.
     // (Not the counted step here as in `fe_fetch_v`: with the key's
     // stores it needs six more saved registers, which the plain step,
