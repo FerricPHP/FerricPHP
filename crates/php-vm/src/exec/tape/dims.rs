@@ -1101,7 +1101,10 @@ fn fetch_int_wide(f: &mut Frame, inst: &Inst) -> Option<Br> {
 #[allow(clippy::inline_always)] // the head of `fetch_dim_tmp`
 fn fetch_packed_into_tmp(f: &mut Frame, inst: &Inst, i: i64) -> Option<Br> {
     let v = match f.slots.cvs().get(inst.a as usize)?.get()? {
-        Value::Array(arr) => plain_copy(arr.get_packed(i)?)?,
+        // A list's slot, or a table's int key (`zend_hash_index_find`, both
+        // branches in line): an int key of a hash no longer leaves for the
+        // wider read (`fetch_int_any`, two calls more).
+        Value::Array(arr) => plain_copy(arr.get_int(i)?)?,
         // As in `fetch_packed_into_cv`.
         Value::Str(s) => {
             let c = *s.as_bytes().get(usize::try_from(i).ok()?)?;
@@ -1265,7 +1268,10 @@ fn fetch_packed_into_cv(f: &mut Frame, inst: &Inst, i: i64) -> Option<Br> {
         return None;
     }
     let v = match f.slots.cvs().get(inst.a as usize)?.get()? {
-        Value::Array(arr) => plain_copy(arr.get_packed(i)?)?,
+        // A list's slot, or a table's int key (`zend_hash_index_find`, both
+        // branches in line): an int key of a hash no longer leaves for the
+        // wider read (`fetch_int_any`, two calls more).
+        Value::Array(arr) => plain_copy(arr.get_int(i)?)?,
         // `$str[$i]` inside the string, counted from its start: the shared
         // one-byte string (`zend_fetch_dimension_str`'s `ZSTR_CHAR`). An
         // offset from the end or outside the string is the general path's.
