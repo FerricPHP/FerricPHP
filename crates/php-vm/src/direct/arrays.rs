@@ -196,6 +196,15 @@ fn array_change_key_case(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         [Value::Array(a), Value::Int(c)] => (a, *c),
         _ => return None,
     };
+    // A list holding no reference has no string key to change, and its
+    // values come out as they are (`Z_TRY_ADDREF`): the result is the
+    // array itself. (A singly held reference would come out unwrapped.)
+    if (case == sa::CASE_LOWER || case == sa::CASE_UPPER)
+        && a.is_packed()
+        && a.values().all(|v| !matches!(v, Value::Reference(_)))
+    {
+        return Some(Value::Array(a.clone()));
+    }
     sa::basic::array_change_key_case(a, case)
         .ok()
         .map(Value::Array)
