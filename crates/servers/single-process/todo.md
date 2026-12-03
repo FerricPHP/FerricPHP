@@ -151,7 +151,7 @@ output buffer is the second, as every row above that echoes is slow.
   do: a stress harness for the server (many scripts, many threads, outputs
   equal to a single-threaded run, `memory_limit` holding per thread);
   module startup per VM and libmagic's
-  stderr capture; worker mode with N threads; zero-copy shared compiled
+  stderr capture; worker mode with N threads (written, see below); zero-copy shared compiled
   code (O6 shares serialized bytecode in the segment, so a thread decodes
   a script once instead of compiling it, but keeps its own decoded copy;
   see the opcache plan under `perf/`). The decoded copy is not reduced:
@@ -170,18 +170,79 @@ output buffer is the second, as every row above that echoes is slow.
   cacheable (`Cache-Control: public`, `s-maxage`, `Vary`), served without
   queuing for PHP (plan step 4).
 - **Worker mode** is in (`--worker FILE`, `--max-requests N`,
-  `php_server_handle_request(callable)`; `examples/worker.php`). Not done:
-  sessions are not closed between handler calls (no `RSHUTDOWN` runs), INI
-  values a handler changes stay for the next request, uploads beyond the
-  basics are untested, and it is not measured yet (against per-request mode
-  and FrankenPHP's worker mode).
+  `php_server_handle_request(callable)`; `examples/worker.php`). Written,
+  not yet verified (nothing was compiled or run): the end of each handler
+  call now does the parts of `php_request_shutdown()` a long-running script
+  has (`php_cli_server::sapi::worker_request_end`):
+  - the shutdown functions the handler registered run, in order, and are
+    forgotten (`Vm::worker_run_shutdown_functions`; the ones the worker
+    script registered at boot stay);
+  - an active session is written and closed (`session_write_close()`, after
+    the output buffers end);
+  - INI directives the handler changed go back, those the worker script set
+    before keep the worker's value (`Vm::worker_ini_snapshot` /
+    `worker_ini_restore`);
+  - unmoved uploads are deleted (as before), the stat cache and
+    `php://input` start empty for each request, and the execution timer is
+    off while the worker waits for a request (it would expire in idle time).
+  - Not undone, as in FrankenPHP: the script's objects, globals, handlers,
+    resources, and `putenv()` (the environment is the process's, shared by
+    all threads).
+  - With `--php-threads N` each thread boots its own worker script and
+    takes jobs from the shared queue; all worker state is per thread
+    (`WORKER`, the VM, the allocator), so nothing new is shared. Reviewed,
+    not run: needs a test with N > 1 (idle workers, a handler that
+    sleeps, queue close with several workers waiting, `--max-requests`).
+  Still to do: it is not measured yet (against per-request mode and
+  FrankenPHP's worker mode); whether `RSHUTDOWN` of every extension (not
+  only the session's) should run per handler call.
 - **Per-request overhead:** `hello.php` costs 270 µs of CPU per request
   against 170 µs for nginx and `php-cgi` together, so about 100 µs more is
-  spent around a request that does nothing. Not profiled yet: `run_request`,
-  `request_reset`, building `$_SERVER`, the hop to the PHP thread and back,
-  hyper's request and response handling. (Output is already collected into
-  8 KiB records, as php-fpm's FastCGI layer does: that halved `page.php`'s
-  CPU per request.)
+  spent around a request that does nothing. Not profiled (no build was
+  possible); changes made by reading the code, each written but not
+  verified or measured:
+  - `$_SERVER`/`$_ENV` no longer register every process environment
+    variable again per request: the arrays are built once per thread, kept
+    in persistent memory and shared copy-on-write until `putenv()` changes
+    the environment (`php_stdmisc::sys::env_generation`) or
+    `max_input_nesting_level`/`display_errors` change
+    (`php_cli_server::vars::cached_env`);
+  - `request_reset` skips the pass over the class table when no class was
+    added since the last reset (as it did for functions);
+  - no copy of the startup-hook list, no `format!` for `X-Powered-By`, no
+    second 8 KiB buffer allocated when a response ends;
+  - `read_body` returns at once for a request with no body (no timer);
+    `php_response` slices the first output record instead of copying it.
+  Still to find (measure first, e.g. `perf` on the `hello.php` loop):
+  per-request syscalls (`run_cgi_script` reads the script and stats it, then
+  `Vm::run_top_level` canonicalizes the path and copies the source twice;
+  opcache only needs the source on a miss, so a lazy read needs an API
+  change in the compile hook; `php-vm` cannot use `php-streams`'s realpath
+  cache); the execution timer's syscalls (`arm_timer` reads the CPU clock
+  and unparks the watchdog thread at request start and end);
+  `refresh_facts` (four INI lookups and two `Vec`s, run twice with
+  `php_header`); the `reset_internal_class` pass over every internal class;
+  `cgi::variables`/`merge_headers` (about a hundred small allocations);
+  the hop to the PHP thread and back (a `Mutex` around the shared receiver,
+  `blocking_send` per record, a tokio wake-up per record); hyper's own
+  request and response handling. (Output is already collected into 8 KiB
+  records, as php-fpm's FastCGI layer does: that halved `page.php`'s CPU
+  per request.)
+- **Shared decoded code (investigated):** opcache keeps a compiled script
+  in the segment as a serialized bytecode image; each thread decodes it
+  once into its own `CompiledUnit` (`ZCG.local_units`, kept across requests
+  and cleared only on an opcache restart), and a request after the first
+  reuses that unit (`install_cached_unit` plus `clear_runtime_caches`). So
+  the decode cost is per thread and per script, not per request; what is
+  left per request is installing the unit's functions and classes into the
+  VM's tables. Not done: lazy decode of a unit's functions and classes (a
+  script defining many that a request does not call), because it needs the
+  decoder in `php-vm`'s `bytecode_cache` to keep the image's byte ranges and
+  every user of a function body to go through a decode-on-demand handle, a
+  change to the executor's hot paths that cannot be made safely without
+  building and measuring it. Memory is N decoded copies for N threads; a
+  single shared copy would need `Send + Sync` code, which `Rc`-based
+  `CompiledUnit` is not.
 
 ## Static files
 

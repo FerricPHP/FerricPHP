@@ -5,7 +5,7 @@
 
 use crate::class::cflags;
 use crate::func::Func;
-use crate::vm::Vm;
+use crate::vm::{Throw, Vm};
 use php_runtime::{Value, ZStr};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -15,6 +15,9 @@ thread_local! {
     /// this thread left: its VM (by the VM's own `empty_code`, which the
     /// `Weak` keeps from being reused by another VM) and its length.
     static CLEAN_FUNCTIONS: RefCell<Option<(Weak<crate::opcode::OpArray>, usize)>> =
+        const { RefCell::new(None) };
+    /// The same for the class table: what the last full pass left.
+    static CLEAN_CLASSES: RefCell<Option<(Weak<crate::opcode::OpArray>, usize)>> =
         const { RefCell::new(None) };
 }
 
@@ -74,6 +77,19 @@ fn reset_internal_class(c: &crate::class::Class) {
 }
 
 impl Vm {
+    /// Whether the class table holds no user class and no alias: it has
+    /// the length the last full pass of [`Vm::request_reset`] left this
+    /// VM's table with. A request only adds classes (a declaration, an
+    /// alias), so an equal length means none was added.
+    fn classes_clean(&self) -> bool {
+        CLEAN_CLASSES.with(|c| {
+            c.borrow().as_ref().is_some_and(|(vm, len)| {
+                std::ptr::eq(vm.as_ptr(), Rc::as_ptr(&self.empty_code))
+                    && *len == self.classes.len()
+            })
+        })
+    }
+
     /// Whether the function table holds no user function: it has the
     /// length the last full pass of [`Vm::request_reset`] left this VM's
     /// table with (see there).
@@ -98,38 +114,117 @@ impl Vm {
     /// (GHSA-2fjv-p558-g82m). Each handler runs in its own `zend_try`: one
     /// that bails out does not stop the others.
     pub fn ini_deactivate(&mut self) {
-        use php_support::ini::Stage;
         self.in_shutdown = true;
         self.executor_active = false;
         for name in self.ini.modified_names() {
-            let memory = name == "memory_limit" || name == "max_memory_limit";
-            if memory {
-                let usage = self.end_usage.max(php_memlimit::real_usage());
-                self.ini.memory_usage = u64::try_from(usage).unwrap_or(u64::MAX);
-            }
-            let mut sink: Vec<php_support::Diagnostic> = Vec::new();
-            self.ini.restore(&name, Stage::Deactivate, &mut sink);
-            for d in sink {
-                let level = i64::from(d.level.0);
-                let _ = if d.docref {
-                    self.docref(level, &d.message)
-                } else {
-                    self.error(level, &d.message)
-                };
-            }
-            // The limit itself is left alone: the request's allocations
-            // may still exceed the restored value ("set the memory limit
-            // when the memory manager has been shut down").
-            if !memory {
-                self.sync_ini(&name);
-            }
-            if let Some(h) = self.ini_modify_hooks.get(name.as_str()).copied() {
-                let v = self.ini.get(&name).map(<[u8]>::to_vec).unwrap_or_default();
-                self.ini_stage = crate::ext::IniStage::Restore;
-                let _ = h(self, &v);
-                self.ini_stage = crate::ext::IniStage::Runtime;
+            self.deactivate_ini_directive(&name);
+        }
+    }
+
+    /// `zend_ini_deactivate()` for one directive (see
+    /// [`Vm::ini_deactivate`]).
+    fn deactivate_ini_directive(&mut self, name: &str) {
+        use php_support::ini::Stage;
+        let memory = name == "memory_limit" || name == "max_memory_limit";
+        if memory {
+            let usage = self.end_usage.max(php_memlimit::real_usage());
+            self.ini.memory_usage = u64::try_from(usage).unwrap_or(u64::MAX);
+        }
+        let mut sink: Vec<php_support::Diagnostic> = Vec::new();
+        self.ini.restore(name, Stage::Deactivate, &mut sink);
+        for d in sink {
+            let level = i64::from(d.level.0);
+            let _ = if d.docref {
+                self.docref(level, &d.message)
+            } else {
+                self.error(level, &d.message)
+            };
+        }
+        // The limit itself is left alone: the request's allocations
+        // may still exceed the restored value ("set the memory limit
+        // when the memory manager has been shut down").
+        if !memory {
+            self.sync_ini(name);
+        }
+        if let Some(h) = self.ini_modify_hooks.get(name).copied() {
+            let v = self.ini.get(name).map(<[u8]>::to_vec).unwrap_or_default();
+            self.ini_stage = crate::ext::IniStage::Restore;
+            let _ = h(self, &v);
+            self.ini_stage = crate::ext::IniStage::Runtime;
+        }
+    }
+
+    /// Worker mode: the directives modified so far with their current
+    /// values, taken when a request starts so that
+    /// [`Vm::worker_ini_restore`] can put back what the request changed
+    /// and leave what the worker script set before it.
+    #[must_use]
+    pub fn worker_ini_snapshot(&self) -> Vec<(String, Vec<u8>)> {
+        self.ini
+            .modified_names()
+            .into_iter()
+            .map(|n| {
+                let v = self.ini.get(&n).map(<[u8]>::to_vec).unwrap_or_default();
+                (n, v)
+            })
+            .collect()
+    }
+
+    /// Worker mode: the end of a request puts every directive back to what
+    /// `snapshot` ([`Vm::worker_ini_snapshot`]) recorded. One the request
+    /// was first to modify is restored as `zend_ini_deactivate()` restores
+    /// it; one the worker had modified, whose value the request changed or
+    /// `ini_restore()`d, is set to the worker's value again.
+    pub fn worker_ini_restore(&mut self, snapshot: &[(String, Vec<u8>)]) {
+        for name in self.ini.modified_names() {
+            if !snapshot.iter().any(|(n, _)| *n == name) {
+                self.deactivate_ini_directive(&name);
             }
         }
+        for (name, value) in snapshot {
+            if self.ini.get(name) == Some(value.as_slice()) {
+                continue;
+            }
+            let _ = self.call_function(
+                "ini_set",
+                vec![
+                    Value::string(name.as_str()),
+                    Value::string(value.as_slice()),
+                ],
+            );
+        }
+    }
+
+    /// Worker mode: runs the shutdown functions registered since the
+    /// request started (`register_shutdown_function()` after the first
+    /// `base` of them, which the worker script registered) in registration
+    /// order, as `php_request_shutdown()` runs them for a request, and
+    /// forgets them. The worker's own frames stay; an uncaught exception
+    /// is reported and ends the run, as does `exit`.
+    pub fn worker_run_shutdown_functions(&mut self, base: usize) {
+        let mut i = base;
+        while i < self.shutdown_functions.len() {
+            let (cb, args) = self.shutdown_functions[i].clone();
+            i += 1;
+            let r = match self.resolve_callable_for_call(&cb) {
+                Ok(mut call) => {
+                    call.dynamic = true;
+                    call.args = args.into_iter().map(Some).collect();
+                    self.call_pending(call)
+                }
+                Err(e) => Err(e),
+            };
+            match r {
+                Ok(_) => {}
+                Err(Throw::Exception(e)) => {
+                    if self.uncaught_exception(e).is_err() {
+                        break;
+                    }
+                }
+                Err(Throw::Exit | Throw::Fatal | Throw::FiberSuspend) => break,
+            }
+        }
+        self.shutdown_functions.truncate(base);
     }
 
     /// Worker mode (an application server's script that keeps running and
@@ -212,20 +307,24 @@ impl Vm {
         // classes. Kept, it would make the next request's `class foo {}`
         // "Cannot redeclare class stdClass".
         let mut dropped = false;
-        self.classes.retain(|key, c| {
-            if c.flags & cflags::INTERNAL != 0 {
-                // The lowercase name is usually the very key (one pointer
-                // compare); the case-insensitive compare is left for the
-                // rest.
-                if *key == c.lc_name || key.as_bytes().eq_ignore_ascii_case(c.name.as_bytes()) {
-                    return true;
+        if !self.classes_clean() {
+            self.classes.retain(|key, c| {
+                if c.flags & cflags::INTERNAL != 0 {
+                    // The lowercase name is usually the very key (one
+                    // pointer compare); the case-insensitive compare is
+                    // left for the rest.
+                    if *key == c.lc_name || key.as_bytes().eq_ignore_ascii_case(c.name.as_bytes()) {
+                        return true;
+                    }
+                } else {
+                    clear_user_class(c);
                 }
-            } else {
-                clear_user_class(c);
-            }
-            dropped = true;
-            false
-        });
+                dropped = true;
+                false
+            });
+            let stamp = (Rc::downgrade(&self.empty_code), self.classes.len());
+            CLEAN_CLASSES.with(|c| *c.borrow_mut() = Some(stamp));
+        }
         // Then the internal classes' static properties go back to their
         // initial values: after the user classes, as a subclass that does
         // not redeclare a static property shares its parent's cell.
@@ -456,6 +555,43 @@ mod tests {
         sink.0.borrow_mut().clear();
         vm.run_script(b"<?php echo gc_collect_cycles();", "req2.php");
         assert_eq!(sink.0.borrow().as_slice(), b"0");
+    }
+
+    /// A worker-mode request puts back the directives it changed, whether
+    /// or not the worker script had set them first, and leaves the
+    /// worker's own values.
+    #[test]
+    fn worker_ini_restore_undoes_the_requests_changes_only() {
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(Sink::default()));
+        let mut diag: Vec<php_support::Diagnostic> = Vec::new();
+        assert!(vm.ini.ini_set("precision", b"10", &mut diag).is_some());
+        let snapshot = vm.worker_ini_snapshot();
+        assert_eq!(snapshot.len(), 1);
+        assert!(vm.ini.ini_set("precision", b"5", &mut diag).is_some());
+        assert!(vm
+            .ini
+            .ini_set("serialize_precision", b"3", &mut diag)
+            .is_some());
+        vm.worker_ini_restore(&snapshot);
+        assert_eq!(vm.ini.get("precision"), Some(&b"10"[..]));
+        assert_eq!(vm.ini.get("serialize_precision"), Some(&b"-1"[..]));
+        assert_eq!(vm.worker_ini_snapshot(), snapshot);
+    }
+
+    /// A worker-mode request runs the shutdown functions it registered, in
+    /// order, and none the worker script registered before it.
+    #[test]
+    fn worker_shutdown_functions_run_from_the_base_and_are_forgotten() {
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        let call = |s: &str| (Value::string("printf"), vec![Value::string(s)]);
+        vm.shutdown_functions.push(call("worker"));
+        vm.shutdown_functions.push(call("one"));
+        vm.shutdown_functions.push(call("two"));
+        vm.worker_run_shutdown_functions(1);
+        vm.flush_stdout();
+        assert_eq!(sink.0.borrow().as_slice(), b"onetwo");
+        assert_eq!(vm.shutdown_functions.len(), 1);
     }
 
     thread_local! {

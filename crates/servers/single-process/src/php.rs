@@ -113,6 +113,13 @@ impl Channel {
     /// channel is bounded); fails once the network side dropped the
     /// response.
     fn send_pending(&self) -> bool {
+        self.send_pending_with(Vec::with_capacity(OUTPUT_RECORD))
+    }
+
+    /// [`Channel::send_pending`], leaving `next` as the buffer the output
+    /// that follows goes into: the end of the response has none to fill,
+    /// and passes an empty `Vec` that allocates nothing.
+    fn send_pending_with(&self, next: Vec<u8>) -> bool {
         let mut pending = self.pending.borrow_mut();
         if pending.is_empty() {
             return !self.gone.get();
@@ -122,10 +129,7 @@ impl Channel {
             pending.clear();
             return false;
         };
-        let chunk = Bytes::from(std::mem::replace(
-            &mut *pending,
-            Vec::with_capacity(OUTPUT_RECORD),
-        ));
+        let chunk = Bytes::from(std::mem::replace(&mut *pending, next));
         if tx.blocking_send(chunk).is_err() {
             self.gone.set(true);
             return false;
@@ -141,7 +145,7 @@ impl Channel {
 
     /// Ends the response, after what is pending.
     fn close(&self) {
-        self.send_pending();
+        self.send_pending_with(Vec::new());
         drop(self.tx.borrow_mut().take());
     }
 
@@ -779,20 +783,25 @@ fn handle_request(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if w.max_requests > 0 && w.handled.get() >= w.max_requests {
         return Ok(Value::Bool(false));
     }
+    // The worker waits for its request without a clock running: the timer
+    // of the script's own request, or of the last one, would expire in the
+    // idle time.
+    vm.set_time_limit(0);
     let Some(job) = next_job(&w.jobs) else {
         w.closed.set(true);
         return Ok(Value::Bool(false));
     };
     let (ctx, channel, _, _) = job_ctx(job);
     let _answer = AnswerPanic(channel.clone());
-    worker_request_begin(vm, &w.slot, &ctx, &w.server);
+    let started = worker_request_begin(vm, &w.slot, &ctx, &w.server);
     // `max_execution_time` counts each request.
     vm.script_timer();
     let r = vm.call_value(&handler, Vec::new());
     if matches!(r, Err(Throw::Exception(_))) && !ctx.headers_sent() {
         let _ = ctx.header_op(HeaderOp::SetStatus(500));
     }
-    worker_request_end(vm, &w.slot, &ctx, &w.boot);
+    worker_request_end(vm, &w.slot, &ctx, &w.boot, &started);
+    vm.set_time_limit(0);
     channel.close();
     drop(ctx);
     w.handled.set(w.handled.get() + 1);
@@ -820,6 +829,23 @@ mod tests {
         assert_eq!(&rx.try_recv().unwrap()[..], b"</p>");
         assert!(rx.try_recv().is_err());
         assert!(!ch.stdout(b"late"), "nothing after the end");
+    }
+
+    #[test]
+    fn the_end_of_a_response_leaves_no_output_buffer_behind() {
+        let (tx, mut rx) = mpsc::channel::<Bytes>(16);
+        let ch = Channel::new(tx);
+        assert!(ch.stdout(b"<p>"));
+        assert!(ch.flush());
+        assert!(
+            ch.pending.borrow().capacity() >= OUTPUT_RECORD,
+            "a flush keeps a buffer for the output that follows"
+        );
+        assert!(ch.stdout(b"</p>"));
+        ch.close();
+        assert_eq!(&rx.try_recv().unwrap()[..], b"<p>");
+        assert_eq!(&rx.try_recv().unwrap()[..], b"</p>");
+        assert_eq!(ch.pending.borrow().capacity(), 0);
     }
 
     #[test]

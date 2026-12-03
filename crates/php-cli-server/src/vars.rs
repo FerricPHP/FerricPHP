@@ -15,6 +15,7 @@ use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
 use php_stdmisc::query::{self, InputSettings, ParseKind, RegisterOptions};
 use php_vm::ext::{ParseBodyOptions, Rfc1867Event};
 use php_vm::{Throw, Vm, VmResult};
+use std::cell::RefCell;
 use std::path::PathBuf;
 
 /// How a `$_SERVER` entry is registered.
@@ -746,6 +747,72 @@ pub fn read_post_data(vm: &mut Vm, ctx: &RequestCtx) {
     let _ = read_standard_form_data(vm, ctx, limits.post_max_size, Phase::Startup);
 }
 
+/// What decides whether an array built from the process environment is
+/// still the one a new request would build: the environment's change count
+/// and the two settings `register_variable_ex()` reads.
+type EnvKey = (u64, i64, bool);
+
+/// An array built from the process environment, and the [`EnvKey`] it was
+/// built under.
+struct EnvArray {
+    key: EnvKey,
+    array: ZArray,
+}
+
+type EnvSlot = RefCell<Option<EnvArray>>;
+
+thread_local! {
+    /// `$_SERVER` of a CGI/FastCGI request before the request's own
+    /// variables: the environment registered as `$_SERVER` entries.
+    static SERVER_ENV: EnvSlot = const { RefCell::new(None) };
+    /// `$_ENV` before a FastCGI request's variables follow.
+    static PLAIN_ENV: EnvSlot = const { RefCell::new(None) };
+}
+
+fn env_key(generation: u64, settings: &InputSettings) -> EnvKey {
+    (
+        generation,
+        settings.max_input_nesting_level,
+        settings.display_errors,
+    )
+}
+
+/// The array `build` makes from the environment: a request after the first
+/// takes the thread's copy (a reference; the first change to it copies the
+/// table) instead of registering every variable again. `build` returns
+/// whether the result may be kept (a variable name that `register_variable_ex()`
+/// warns about is registered afresh every time). The kept copy lives in
+/// "persistent" memory, as php-src's `$_ENV` source `environ` does: it does
+/// not show in `memory_get_usage()`.
+fn cached_env(
+    vm: &mut Vm,
+    slot: &'static std::thread::LocalKey<EnvSlot>,
+    settings: &InputSettings,
+    build: impl FnOnce(&mut Vm) -> (ZArray, bool),
+) -> ZArray {
+    // Read before building: a change made meanwhile leaves the kept copy
+    // under the older count, so the next request builds again.
+    let key = env_key(php_stdmisc::sys::env_generation(), settings);
+    let hit = slot.with(|s| {
+        s.borrow()
+            .as_ref()
+            .filter(|c| c.key == key)
+            .map(|c| c.array.clone())
+    });
+    if let Some(array) = hit {
+        return array;
+    }
+    let (array, keep) = php_memlimit::persistent(|| build(vm));
+    if keep {
+        let kept = EnvArray {
+            key,
+            array: array.clone(),
+        };
+        php_memlimit::persistent(|| slot.with(|s| *s.borrow_mut() = Some(kept)));
+    }
+    array
+}
+
 /// Populates every superglobal for the request.
 #[allow(clippy::too_many_lines)]
 pub fn populate(vm: &mut Vm, ctx: &RequestCtx, facts: &ServerFacts<'_>, auth: &AuthData) {
@@ -826,18 +893,27 @@ pub fn populate(vm: &mut Vm, ctx: &RequestCtx, facts: &ServerFacts<'_>, auth: &A
 
     // $_SERVER, sized for what the server and its request set (some 40
     // entries), so that it is not grown five times on the way.
-    let mut server = if has(b'S') {
+    let mut server = if has(b'S') && ctx.cgi.is_some() {
+        // sapi_cgi_register_variables(): the environment, built once and
+        // shared copy-on-write until it changes.
+        cached_env(vm, &SERVER_ENV, &settings, |vm| {
+            use std::os::unix::ffi::OsStrExt;
+            let mut a = ZArray::with_capacity(SERVER_CAPACITY);
+            let mut cacheable = true;
+            for (k, v) in std::env::vars_os() {
+                cacheable &= !k.as_bytes().contains(&b'[');
+                let v = Value::Str(ZStr::from(v.as_bytes()));
+                register_with(vm, &settings, k.as_bytes(), v, &mut a, false);
+            }
+            (a, cacheable)
+        })
+    } else if has(b'S') {
         ZArray::with_capacity(SERVER_CAPACITY)
     } else {
         ZArray::new()
     };
     if let (true, Some(cgi)) = (has(b'S'), &ctx.cgi) {
-        // sapi_cgi_register_variables(): the environment, then PHP_SELF.
-        use std::os::unix::ffi::OsStrExt;
-        for (k, v) in std::env::vars_os() {
-            let v = Value::Str(ZStr::from(v.as_bytes()));
-            register_with(vm, &settings, k.as_bytes(), v, &mut server, false);
-        }
+        // then the FastCGI request's environment and PHP_SELF.
         // cgi_php_import_environment_variables(): then a FastCGI
         // request's environment, newest name first (`fcgi_loadenv()`).
         for (k, v) in cgi.fcgi_env.iter().flatten().rev() {
@@ -908,17 +984,20 @@ pub fn populate(vm: &mut Vm, ctx: &RequestCtx, facts: &ServerFacts<'_>, auth: &A
     // $_ENV
     let mut env = ZArray::new();
     if has(b'E') {
-        use std::os::unix::ffi::OsStrExt;
-        // Sized for the environment, not grown entry by entry.
-        let vars: Vec<_> = std::env::vars_os().collect();
-        env = ZArray::with_capacity(vars.len());
-        let t = env.make_mut();
-        for (k, v) in vars {
-            t.insert(
-                ArrayKey::from_bytes(k.as_bytes()),
-                Value::Str(ZStr::from(v.as_bytes())),
-            );
-        }
+        env = cached_env(vm, &PLAIN_ENV, &settings, |_| {
+            use std::os::unix::ffi::OsStrExt;
+            // Sized for the environment, not grown entry by entry.
+            let vars: Vec<_> = std::env::vars_os().collect();
+            let mut a = ZArray::with_capacity(vars.len());
+            let t = a.make_mut();
+            for (k, v) in vars {
+                t.insert(
+                    ArrayKey::from_bytes(k.as_bytes()),
+                    Value::Str(ZStr::from(v.as_bytes())),
+                );
+            }
+            (a, true)
+        });
         // Under FastCGI `$_ENV` is built by the same import as
         // `$_SERVER`: the request's environment follows.
         let fcgi_env = ctx.cgi.as_ref().and_then(|c| c.fcgi_env.as_ref());

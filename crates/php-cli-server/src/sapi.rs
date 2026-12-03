@@ -1382,26 +1382,32 @@ pub type OutputSlot = Rc<RefCell<Option<Rc<RequestCtx>>>>;
 /// headers, response code and output layer start afresh
 /// ([`Vm::worker_request_reset`]), `$_SERVER`, `$_GET`, `$_POST`,
 /// `$_COOKIE`, `$_FILES` and `$_REQUEST` are the request's, and
-/// `php://input` reads its body. [`worker_request_end`] ends it.
+/// `php://input` reads its body. [`worker_request_end`] ends it, given the
+/// returned [`WorkerRequest`].
 pub fn worker_request_begin(
     vm: &mut Vm,
     slot: &OutputSlot,
     ctx: &Rc<RequestCtx>,
     cfg: &ServerConfig,
-) {
+) -> WorkerRequest {
+    let started = WorkerRequest {
+        shutdown_base: vm.shutdown_functions.len(),
+        ini: vm.worker_ini_snapshot(),
+    };
     CURRENT.with(|c| *c.borrow_mut() = Some(ctx.clone()));
     *slot.borrow_mut() = Some(ctx.clone());
     vm.worker_request_reset();
     ctx.refresh_facts(vm);
-    // `php://input` caches the body it read: the previous request's.
+    // `php://input` caches the body it read: the previous request's. So do
+    // the stat cache's entries.
     php_streams::state::forget_request_body();
+    php_streams::state::clear_stat_cache();
     let auth = crate::vars::auth_data(ctx.request.header(b"authorization"));
     vm.request_info = request_info(ctx, &auth);
     output_startup(vm);
     crate::vars::read_post_data(vm, ctx);
     if vm.ini_bool("expose_php") && !ctx.headers_sent() {
-        let line = format!("X-Powered-By: PHP/{}", php_vm::PHP_VERSION);
-        let _ = ctx.header_op(HeaderOp::Replace(line.as_bytes(), 0));
+        let _ = ctx.header_op(HeaderOp::Replace(powered_by_line(), 0));
     }
     let facts = crate::vars::ServerFacts {
         document_root: &cfg.document_root,
@@ -1418,27 +1424,64 @@ pub fn worker_request_begin(
         vm.is_auto_global(name);
     }
     install_input_hook(ctx);
+    started
 }
 
-/// Ends a [worker-mode request](worker_request_begin): its output buffers
-/// are flushed to it (`php_output_end_all()`), its headers sent if no
-/// output sent them, the uploads it did not move deleted, and the VM goes
-/// back to `boot`, the worker script's own context (its output and
-/// `php://input`).
+/// What a [worker-mode request](worker_request_begin) starts from, which
+/// [`worker_request_end`] puts back: the request shutdown a long-running
+/// script has no process exit to do.
+#[derive(Debug)]
+pub struct WorkerRequest {
+    /// Shutdown functions the worker script registered before the request;
+    /// only those after them are the request's.
+    shutdown_base: usize,
+    /// The INI directives modified at the start, with their values.
+    ini: Vec<(String, Vec<u8>)>,
+}
+
+/// The session extension's part of a request's end: an active session is
+/// written and closed (`session_write_close()` is a no-op without one).
+fn close_session(vm: &mut Vm) {
+    if vm.functions.contains_key(&b"session_write_close"[..]) {
+        let _ = vm.call_function("session_write_close", Vec::new());
+    }
+}
+
+/// The `X-Powered-By` header line `expose_php` adds to every response.
+fn powered_by_line() -> &'static [u8] {
+    static LINE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    LINE.get_or_init(|| format!("X-Powered-By: PHP/{}", php_vm::PHP_VERSION).into_bytes())
+}
+
+/// Ends a [worker-mode request](worker_request_begin) with the parts of
+/// `php_request_shutdown()` that a request of a long-running script has:
+/// the shutdown functions it registered run (and are forgotten), its
+/// output buffers are flushed to it (`php_output_end_all()`), an active
+/// session is written and closed, its headers are sent if no output sent
+/// them, the uploads it did not move are deleted, and the INI directives it
+/// changed go back. Then the VM goes back to `boot`, the worker script's
+/// own context (its output and `php://input`). What is not undone, as for
+/// FrankenPHP's workers: the script's objects, globals, handlers,
+/// resources and `putenv()` (the environment is the process's, shared by
+/// every worker thread).
 pub fn worker_request_end(
     vm: &mut Vm,
     slot: &OutputSlot,
     ctx: &Rc<RequestCtx>,
     boot: &Rc<RequestCtx>,
+    started: &WorkerRequest,
 ) {
     apply_fatal_status(vm, ctx);
+    vm.worker_run_shutdown_functions(started.shutdown_base);
     php_support::output::end_all(vm);
+    close_session(vm);
     php_support::output::deactivate(vm);
     vm.send_headers();
     call_header_callback(vm, ctx);
     ctx.send_headers();
     vm.flush_stdout();
     cleanup_uploads(vm);
+    vm.worker_ini_restore(&started.ini);
     crate::vars::drop_armed();
     CURRENT.with(|c| *c.borrow_mut() = Some(boot.clone()));
     *slot.borrow_mut() = Some(boot.clone());
@@ -1469,8 +1512,7 @@ fn run_request_inner(
     vm.activate();
     crate::vars::read_post_data(vm, ctx);
     if vm.ini_bool("expose_php") && !ctx.headers_sent() {
-        let line = format!("X-Powered-By: PHP/{}", php_vm::PHP_VERSION);
-        let _ = ctx.header_op(HeaderOp::Replace(line.as_bytes(), 0));
+        let _ = ctx.header_op(HeaderOp::Replace(powered_by_line(), 0));
     }
     let limit = u64::try_from(vm.ini.get_long("memory_limit")).unwrap_or(u64::MAX);
     if php_memlimit::request_start(php_memlimit::limit_from_ini(limit)).is_err() {
@@ -1486,8 +1528,11 @@ fn run_request_inner(
     // php_hash_environment() (which parses the body, reporting uploads to
     // the rfc1867 observer) precedes zend_activate_modules() (RINIT).
     crate::vars::populate(vm, ctx, &facts, &auth);
-    for hook in vm.startup_hooks.clone() {
+    // The hooks are plain function pointers: no copy of the list is needed.
+    let mut i = 0;
+    while let Some(hook) = vm.startup_hooks.get(i).copied() {
         hook(vm);
+        i += 1;
     }
     install_input_hook(ctx);
     vm.script_path = ZStr::from("Unknown");

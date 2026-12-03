@@ -648,6 +648,10 @@ enum BodyError {
 /// Reads a request's body of at most `max` bytes, giving up when the client
 /// sends nothing for `idle` (a slow upload that keeps sending is not cut).
 async fn read_body(mut incoming: Incoming, max: usize, idle: Duration) -> Result<Bytes, BodyError> {
+    // A request without a body (every GET): no timer, no frame to wait for.
+    if incoming.is_end_stream() {
+        return Ok(Bytes::new());
+    }
     if incoming.size_hint().lower() > max as u64 {
         return Err(BodyError::TooLarge);
     }
@@ -772,19 +776,26 @@ async fn php_response(
     error: impl Fn(StatusCode) -> Response<Body>,
 ) -> Option<Response<Body>> {
     // The head of the CGI response, then the rest streams.
-    let mut buf = Vec::new();
-    let (head, rest) = loop {
+    let mut buf: Vec<u8> = Vec::new();
+    let (head, rest): (Bytes, Bytes) = loop {
         match rx.recv().await {
             Some(chunk) => {
+                // The usual case: the first record holds the whole head, and
+                // head and body are slices of it, not copies.
+                if buf.is_empty() {
+                    if let Some(end) = cgi::head_end(&chunk) {
+                        break (chunk.slice(..end), chunk.slice(end..));
+                    }
+                }
                 buf.extend_from_slice(&chunk);
                 if let Some(end) = cgi::head_end(&buf) {
                     let rest = Bytes::copy_from_slice(&buf[end..]);
                     buf.truncate(end);
-                    break (buf, rest);
+                    break (Bytes::from(buf), rest);
                 }
             }
             // The script ended without a blank line: all of it is head.
-            None if !buf.is_empty() => break (buf, Bytes::new()),
+            None if !buf.is_empty() => break (Bytes::from(buf), Bytes::new()),
             None if declined.load(Ordering::Acquire) => return None,
             None => return Some(error(StatusCode::BAD_GATEWAY)),
         }

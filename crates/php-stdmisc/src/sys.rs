@@ -884,6 +884,19 @@ pub fn getenv(name: &[u8]) -> Option<Vec<u8>> {
     from_cstr(unsafe { libc::getenv(c.as_ptr()) })
 }
 
+/// Counts the changes `setenv`/`unsetenv` made to the process environment,
+/// so a SAPI that derives `$_SERVER`/`$_ENV` from it can keep what it built
+/// until the environment changes ([`env_generation`]).
+static ENV_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The number of environment changes made through [`setenv`] and
+/// [`unsetenv`] so far: equal values on two calls mean the environment is
+/// as it was (`putenv()` is the only writer in a running server).
+#[must_use]
+pub fn env_generation() -> u64 {
+    ENV_GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// `setenv(name, value, 1) == 0`.
 #[must_use]
 pub fn setenv(name: &[u8], value: &[u8]) -> bool {
@@ -892,7 +905,11 @@ pub fn setenv(name: &[u8], value: &[u8]) -> bool {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // SAFETY: valid C strings; setenv copies them under ENV_LOCK.
-    unsafe { libc::setenv(n.as_ptr(), v.as_ptr(), 1) == 0 }
+    let ok = unsafe { libc::setenv(n.as_ptr(), v.as_ptr(), 1) == 0 };
+    // After the change: a reader that saw the old count may have built
+    // from either environment, and rebuilds at the next one.
+    ENV_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+    ok
 }
 
 /// `unsetenv(name)`.
@@ -905,6 +922,7 @@ pub fn unsetenv(name: &[u8]) {
     unsafe {
         libc::unsetenv(n.as_ptr());
     }
+    ENV_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
 }
 
 /// `tzset()` (after `putenv("TZ=...")`).
@@ -1238,5 +1256,20 @@ mod inet_tests {
                 "{s:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod env_generation_tests {
+    use super::*;
+
+    #[test]
+    fn every_change_of_the_environment_advances_the_count() {
+        let before = env_generation();
+        assert!(setenv(b"PHPRS_ENV_GENERATION_TEST", b"1"));
+        let set = env_generation();
+        assert!(set > before);
+        unsetenv(b"PHPRS_ENV_GENERATION_TEST");
+        assert!(env_generation() > set);
     }
 }
