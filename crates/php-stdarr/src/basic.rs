@@ -490,16 +490,36 @@ pub fn array_count_values<C: RuntimeContext + ?Sized>(
 /// `array_flip(array $array): array`.
 pub fn array_flip<C: RuntimeContext + ?Sized>(ctx: &mut C, array: &HashTable) -> RtResult<ZArray> {
     let mut out = HashTable::with_capacity(array.len());
-    for (k, v) in array {
-        let Some(key) = flip_key(v) else {
-            warn(
-                ctx,
-                "array_flip",
-                "Can only flip string and integer values, entry skipped",
-            )?;
+    for pos in 0..array.used() {
+        let Some((v, key)) = array.entry_at(pos) else {
             continue;
         };
-        out.insert(key, k.to_value());
+        // The new value: the old key (a list's key is its position).
+        let old_key = || key.map_or_else(|| Value::Int(i64::from(pos)), ArrayKey::to_value);
+        match v {
+            Value::Int(i) => {
+                out.insert_int(*i, old_key());
+            }
+            Value::Str(s) => match ArrayKey::from_zstr(s) {
+                ArrayKey::Int(i) => {
+                    out.insert_int(i, old_key());
+                }
+                ArrayKey::Str(s) => {
+                    out.insert_str_raw(s, old_key());
+                }
+            },
+            _ => {
+                let Some(key) = flip_key(v) else {
+                    warn(
+                        ctx,
+                        "array_flip",
+                        "Can only flip string and integer values, entry skipped",
+                    )?;
+                    continue;
+                };
+                out.insert(key, old_key());
+            }
+        }
     }
     Ok(ZArray::from_table(out))
 }

@@ -123,6 +123,10 @@ pub struct CgiInfo {
     pub php_self: Vec<u8>,
     /// Code to run instead of reading `path_translated` (`-i`, `-m`).
     pub source: Option<Vec<u8>>,
+    /// The contents of `path_translated`, read ahead by the embedder from a
+    /// cache it keeps valid (a regular file it could read): the request
+    /// then makes no read and no `is_file` check of its own.
+    pub preread: Option<std::sync::Arc<[u8]>>,
     /// `cgi.rfc2616_headers`.
     pub rfc2616_headers: Cell<bool>,
     /// `cgi.nph`.
@@ -1625,13 +1629,23 @@ fn run_cgi_script(vm: &mut Vm, ctx: &RequestCtx, cgi: &CgiInfo) {
         return;
     }
     let path = ctx.request.path_translated.clone().unwrap_or_default();
-    let (src, shown) = if let Some(src) = &cgi.source {
-        (src.clone(), b"Standard input code".to_vec())
+    let (src, shown): (std::borrow::Cow<'_, [u8]>, Vec<u8>) = if let Some(src) = &cgi.source {
+        (
+            std::borrow::Cow::Borrowed(src.as_slice()),
+            b"Standard input code".to_vec(),
+        )
     } else {
         let p = std::path::Path::new(std::ffi::OsStr::from_bytes(&path));
-        let Some(src) = std::fs::read(p)
-            .ok()
-            .filter(|_| !path.is_empty() && p.is_file())
+        let Some(src) = cgi
+            .preread
+            .as_deref()
+            .map(std::borrow::Cow::Borrowed)
+            .or_else(|| {
+                std::fs::read(p)
+                    .ok()
+                    .filter(|_| !path.is_empty() && p.is_file())
+                    .map(std::borrow::Cow::Owned)
+            })
         else {
             let denied = std::fs::File::open(p)
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)

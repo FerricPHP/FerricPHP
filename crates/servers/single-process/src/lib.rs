@@ -64,6 +64,7 @@ pub mod listener;
 pub mod php;
 pub mod range;
 pub mod route;
+pub mod script;
 pub mod sendfile;
 pub mod statics;
 pub mod tls;

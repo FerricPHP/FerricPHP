@@ -27,12 +27,33 @@ pub struct RequestFacts<'a> {
     pub headers: &'a [(String, Vec<u8>)],
     /// The body's length.
     pub content_length: usize,
-    /// The client.
-    pub peer: SocketAddr,
-    /// The address the connection came in on.
-    pub local: SocketAddr,
+    /// The client and the address the connection came in on.
+    pub conn: &'a ConnVars,
     /// The document root.
     pub document_root: &'a Path,
+}
+
+/// The variables a connection gives all its requests (`REMOTE_ADDR`,
+/// `REMOTE_PORT`, `SERVER_ADDR`, `SERVER_PORT`), formatted once when it is
+/// accepted.
+#[derive(Debug, Clone)]
+pub struct ConnVars {
+    remote_addr: Vec<u8>,
+    remote_port: Vec<u8>,
+    server_addr: Vec<u8>,
+    server_port: Vec<u8>,
+}
+
+impl ConnVars {
+    /// The variables of a connection from `peer` to `local`.
+    pub fn new(peer: SocketAddr, local: SocketAddr) -> Self {
+        ConnVars {
+            remote_addr: peer.ip().to_string().into_bytes(),
+            remote_port: peer.port().to_string().into_bytes(),
+            server_addr: local.ip().to_string().into_bytes(),
+            server_port: local.port().to_string().into_bytes(),
+        }
+    }
 }
 
 /// The request headers as one value per name: a repeated header's values
@@ -43,7 +64,8 @@ pub fn merge_headers<'a>(
     headers: impl IntoIterator<Item = (&'a str, &'a [u8])>,
     authority: Option<&str>,
 ) -> Vec<(String, Vec<u8>)> {
-    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+    let headers = headers.into_iter();
+    let mut out: Vec<(String, Vec<u8>)> = Vec::with_capacity(headers.size_hint().0 + 1);
     for (k, v) in headers {
         if let Some((_, existing)) = out.iter_mut().find(|(n, _)| n == k) {
             existing.extend_from_slice(if k == "cookie" { b"; " } else { b", " });
@@ -64,7 +86,7 @@ pub fn merge_headers<'a>(
 /// `Host` header without its port, else the local address.
 fn server_name(f: &RequestFacts<'_>) -> Vec<u8> {
     f.headers.iter().find(|(k, _)| k == "host").map_or_else(
-        || f.local.ip().to_string().into_bytes(),
+        || f.conn.server_addr.clone(),
         |(_, v)| {
             let v = v.as_slice();
             // `[::1]:8080` keeps its brackets; `host:8080` loses the port.
@@ -93,61 +115,59 @@ pub fn variables(f: &RequestFacts<'_>, target: &Target) -> Vec<(Vec<u8>, Vec<u8>
     else {
         return Vec::new();
     };
-    let header = |n: &str| {
+    // The fixed variables, `PATH_INFO`, and one per request header.
+    let mut vars: Vec<(Vec<u8>, Vec<u8>)> =
+        Vec::with_capacity(FIXED_VARIABLES + 1 + f.headers.len());
+    let mut put = |key: &[u8], value: Vec<u8>| vars.push((key.to_vec(), value));
+    let text = |v: &str| v.as_bytes().to_vec();
+    put(b"SCRIPT_FILENAME", lossy(filename));
+    put(b"QUERY_STRING", text(f.query));
+    put(b"REQUEST_METHOD", text(f.method));
+    put(
+        b"CONTENT_TYPE",
         f.headers
             .iter()
-            .find(|(k, _)| k == n)
+            .find(|(k, _)| k == "content-type")
             .map(|(_, v)| v.clone())
-            .unwrap_or_default()
-    };
-    let s = |v: &str| v.as_bytes().to_vec();
-    let mut vars: Vec<(Vec<u8>, Vec<u8>)> = vec![
-        (
-            s("SCRIPT_FILENAME"),
-            filename.to_string_lossy().as_bytes().to_vec(),
-        ),
-        (s("QUERY_STRING"), s(f.query)),
-        (s("REQUEST_METHOD"), s(f.method)),
-        (s("CONTENT_TYPE"), header("content-type")),
-        (
-            s("CONTENT_LENGTH"),
-            if f.content_length > 0 {
-                f.content_length.to_string().into_bytes()
-            } else {
-                Vec::new()
-            },
-        ),
-        (s("SCRIPT_NAME"), s(name)),
-        (s("REQUEST_URI"), s(f.request_uri)),
-        (s("DOCUMENT_URI"), s(f.document_uri)),
-        (
-            s("DOCUMENT_ROOT"),
-            f.document_root.to_string_lossy().as_bytes().to_vec(),
-        ),
-        (s("SERVER_PROTOCOL"), s(f.protocol)),
-        (s("REQUEST_SCHEME"), s("http")),
-        (s("GATEWAY_INTERFACE"), s("CGI/1.1")),
-        (
-            s("SERVER_SOFTWARE"),
-            s(concat!("php-server/", env!("CARGO_PKG_VERSION"))),
-        ),
-        (s("REMOTE_ADDR"), f.peer.ip().to_string().into_bytes()),
-        (s("REMOTE_PORT"), f.peer.port().to_string().into_bytes()),
-        (s("SERVER_ADDR"), f.local.ip().to_string().into_bytes()),
-        (s("SERVER_PORT"), f.local.port().to_string().into_bytes()),
-        (s("SERVER_NAME"), server_name(f)),
-        // `fastcgi_params`: "PHP only, required if PHP was built with
-        // --enable-force-cgi-redirect".
-        (s("REDIRECT_STATUS"), s("200")),
-    ];
+            .unwrap_or_default(),
+    );
+    put(
+        b"CONTENT_LENGTH",
+        if f.content_length > 0 {
+            f.content_length.to_string().into_bytes()
+        } else {
+            Vec::new()
+        },
+    );
+    put(b"SCRIPT_NAME", text(name));
+    put(b"REQUEST_URI", text(f.request_uri));
+    put(b"DOCUMENT_URI", text(f.document_uri));
+    put(b"DOCUMENT_ROOT", lossy(f.document_root));
+    put(b"SERVER_PROTOCOL", text(f.protocol));
+    put(b"REQUEST_SCHEME", text("http"));
+    put(b"GATEWAY_INTERFACE", text("CGI/1.1"));
+    put(
+        b"SERVER_SOFTWARE",
+        text(concat!("php-server/", env!("CARGO_PKG_VERSION"))),
+    );
+    put(b"REMOTE_ADDR", f.conn.remote_addr.clone());
+    put(b"REMOTE_PORT", f.conn.remote_port.clone());
+    put(b"SERVER_ADDR", f.conn.server_addr.clone());
+    put(b"SERVER_PORT", f.conn.server_port.clone());
+    put(b"SERVER_NAME", server_name(f));
+    // `fastcgi_params`: "PHP only, required if PHP was built with
+    // --enable-force-cgi-redirect".
+    put(b"REDIRECT_STATUS", text("200"));
     if let Some(pi) = path_info {
-        vars.push((s("PATH_INFO"), s(pi)));
+        put(b"PATH_INFO", text(pi));
     }
     // nginx passes every request header as `HTTP_<NAME>`, `-` as `_`; a
-    // repeated header is one variable, its values joined by ", ".
+    // repeated header is one variable, its values joined by ", ". The
+    // names above never start with `HTTP_`, so only these are compared.
+    let first_header = vars.len();
     for (k, v) in f.headers {
-        let name = format!("HTTP_{}", k.to_ascii_uppercase().replace('-', "_")).into_bytes();
-        if let Some((_, existing)) = vars.iter_mut().find(|(n, _)| *n == name) {
+        let name = http_name(k);
+        if let Some((_, existing)) = vars[first_header..].iter_mut().find(|(n, _)| *n == name) {
             existing.extend_from_slice(b", ");
             existing.extend_from_slice(v);
         } else {
@@ -155,6 +175,26 @@ pub fn variables(f: &RequestFacts<'_>, target: &Target) -> Vec<(Vec<u8>, Vec<u8>
         }
     }
     vars
+}
+
+/// How many variables [`variables`] sets before `PATH_INFO`.
+const FIXED_VARIABLES: usize = 19;
+
+/// `path` as bytes, its invalid UTF-8 replaced.
+fn lossy(path: &Path) -> Vec<u8> {
+    path.to_string_lossy().into_owned().into_bytes()
+}
+
+/// The variable of request header `header` (lower-case): `HTTP_` and its
+/// name in capitals with `-` as `_`.
+fn http_name(header: &str) -> Vec<u8> {
+    let mut name = Vec::with_capacity(5 + header.len());
+    name.extend_from_slice(b"HTTP_");
+    name.extend(header.bytes().map(|b| match b {
+        b'-' => b'_',
+        b => b.to_ascii_uppercase(),
+    }));
+    name
 }
 
 /// The head of a CGI response.
@@ -181,27 +221,23 @@ pub fn head_end(buf: &[u8]) -> Option<usize> {
 /// response that ended without a body). Lines without a colon are
 /// skipped, as nginx skips them.
 pub fn parse_head(head: &[u8]) -> Head {
-    let mut out = Head::default();
+    let mut out = Head {
+        headers: Vec::with_capacity(head.iter().filter(|&&b| b == b'\n').count() + 1),
+        ..Head::default()
+    };
     let mut status = None;
     for line in head.split(|&b| b == b'\n') {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         let Some(colon) = line.iter().position(|&b| b == b':') else {
             continue;
         };
-        let name = String::from_utf8_lossy(&line[..colon]).trim().to_string();
-        let value = line[colon + 1..].trim_ascii().to_vec();
+        let name = String::from_utf8_lossy(&line[..colon]);
+        let name = name.trim();
+        let value = line[colon + 1..].trim_ascii();
         if name.eq_ignore_ascii_case("status") {
-            let digits: String = value
-                .iter()
-                .take_while(|b| b.is_ascii_digit())
-                .map(|&b| char::from(b))
-                .collect();
-            status = digits
-                .parse::<u16>()
-                .ok()
-                .filter(|s| (100..1000).contains(s));
+            status = status_code(value);
         } else if !name.is_empty() {
-            out.headers.push((name, value));
+            out.headers.push((name.to_string(), value.to_vec()));
         }
     }
     let location = out
@@ -210,6 +246,20 @@ pub fn parse_head(head: &[u8]) -> Head {
         .any(|(k, _)| k.eq_ignore_ascii_case("location"));
     out.status = status.unwrap_or(if location { 302 } else { 200 });
     out
+}
+
+/// The status in a `Status:` value: its leading digits, when they make a
+/// code from 100 to 999.
+fn status_code(value: &[u8]) -> Option<u16> {
+    let mut code: Option<u16> = Some(0);
+    let mut digits = 0;
+    for &b in value.iter().take_while(|b| b.is_ascii_digit()) {
+        digits += 1;
+        code = code
+            .and_then(|c| c.checked_mul(10))
+            .and_then(|c| c.checked_add(u16::from(b - b'0')));
+    }
+    code.filter(|c| digits > 0 && (100..1000).contains(c))
 }
 
 /// The headers that belong to one connection, not to the response
@@ -228,7 +278,7 @@ const HOP_BY_HOP: [&str; 8] = [
 /// `headers` without the hop-by-hop ones a script set: the fixed list and
 /// any header a `Connection` header names. `Content-Length` stays (it
 /// frames the response, and hyper checks it against the body).
-pub fn without_hop_by_hop(headers: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
+pub fn without_hop_by_hop(mut headers: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u8>)> {
     let named: Vec<String> = headers
         .iter()
         .filter(|(k, _)| k.eq_ignore_ascii_case("connection"))
@@ -240,13 +290,11 @@ pub fn without_hop_by_hop(headers: Vec<(String, Vec<u8>)>) -> Vec<(String, Vec<u
         })
         .filter(|t| !t.is_empty() && t != "content-length")
         .collect();
+    headers.retain(|(k, _)| {
+        !HOP_BY_HOP.iter().any(|h| k.eq_ignore_ascii_case(h))
+            && !named.iter().any(|n| k.eq_ignore_ascii_case(n))
+    });
     headers
-        .into_iter()
-        .filter(|(k, _)| {
-            let k = k.to_ascii_lowercase();
-            !HOP_BY_HOP.contains(&k.as_str()) && !named.contains(&k)
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -314,6 +362,25 @@ mod tests {
     }
 
     #[test]
+    fn status_values_are_their_leading_digits() {
+        assert_eq!(status_code(b"404 Not Found"), Some(404));
+        assert_eq!(status_code(b"200"), Some(200));
+        assert_eq!(status_code(b"0200 x"), Some(200));
+        assert_eq!(status_code(b"99"), None);
+        assert_eq!(status_code(b"1000"), None);
+        assert_eq!(status_code(b"70000"), None, "more than a u16 holds");
+        assert_eq!(status_code(b"Not Found"), None);
+        assert_eq!(status_code(b""), None);
+        assert_eq!(parse_head(b"Status: 99999\r\nX: y\r\n").status, 200);
+    }
+
+    #[test]
+    fn header_names_become_http_variables() {
+        assert_eq!(http_name("x-forwarded-for"), b"HTTP_X_FORWARDED_FOR");
+        assert_eq!(http_name("accept"), b"HTTP_ACCEPT");
+    }
+
+    #[test]
     fn headers_merge_by_name() {
         let merged = merge_headers(
             [
@@ -344,6 +411,10 @@ mod tests {
             ("x-forwarded-for".to_string(), b"1.2.3.4".to_vec()),
             ("x-forwarded-for".to_string(), b"5.6.7.8".to_vec()),
         ];
+        let conn = ConnVars::new(
+            "10.0.0.2:5555".parse().unwrap(),
+            "10.0.0.1:8080".parse().unwrap(),
+        );
         let facts = RequestFacts {
             method: "GET",
             request_uri: "/index.php/a?b=1",
@@ -352,8 +423,7 @@ mod tests {
             protocol: "HTTP/1.1",
             headers: &headers,
             content_length: 0,
-            peer: "10.0.0.2:5555".parse().unwrap(),
-            local: "10.0.0.1:8080".parse().unwrap(),
+            conn: &conn,
             document_root: Path::new("/srv/www"),
         };
         let target = Target::Script {
@@ -362,11 +432,19 @@ mod tests {
             path_info: Some("/a".to_string()),
         };
         let vars = variables(&facts, &target);
+        // The fixed variables in `fastcgi_params` order, `PATH_INFO`, then
+        // one variable per header name.
+        assert_eq!(vars.len(), FIXED_VARIABLES + 1 + 3);
+        assert_eq!(vars[0].0, b"SCRIPT_FILENAME");
+        assert_eq!(vars[FIXED_VARIABLES - 1].0, b"REDIRECT_STATUS");
+        assert_eq!(vars[FIXED_VARIABLES].0, b"PATH_INFO");
         let get = |n: &str| {
             vars.iter()
                 .find(|(k, _)| k == n.as_bytes())
                 .map(|(_, v)| String::from_utf8_lossy(v).into_owned())
         };
+        assert_eq!(get("REMOTE_PORT").as_deref(), Some("5555"));
+        assert_eq!(get("SERVER_ADDR").as_deref(), Some("10.0.0.1"));
         assert_eq!(
             get("SCRIPT_FILENAME").as_deref(),
             Some("/srv/www/index.php")

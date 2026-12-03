@@ -7,7 +7,7 @@
 
 use crate::body::ChannelBody;
 use crate::cache::{Begin, ResponseCache, Ticket};
-use crate::cgi::{self, RequestFacts};
+use crate::cgi::{self, ConnVars, RequestFacts};
 use crate::collect::{self, Collected};
 use crate::config::Config;
 use crate::listener::{self, Conn, OnConn};
@@ -32,7 +32,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, watch};
@@ -204,11 +204,12 @@ async fn serve_io<I>(
         .cfg
         .tuning
         .builder(Duration::from_secs(state.cfg.header_timeout));
+    let conn_vars = Arc::new(ConnVars::new(peer, local));
     let svc = hyper::service::service_fn(move |mut req: http::Request<Incoming>| {
         if secure {
             req.extensions_mut().insert(tls::Secure);
         }
-        handle(state.clone(), registry.clone(), peer, local, req)
+        handle(state.clone(), registry.clone(), conn_vars.clone(), req)
     });
     let conn = builder.serve_connection(TokioIo::new(io), svc);
     tokio::pin!(conn);
@@ -246,7 +247,7 @@ fn error_response(status: StatusCode, req: &http::request::Parts, cfg: &Config) 
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=UTF-8"),
     );
-    if let Some(v) = header_value(&format!("PHP/{}", php_vm::PHP_VERSION)) {
+    if let Some(v) = powered_by() {
         h.insert(HeaderName::from_static("x-powered-by"), v);
     }
     if status == StatusCode::METHOD_NOT_ALLOWED {
@@ -268,8 +269,7 @@ fn allow_header(cfg: &Config) -> &'static str {
 
 /// What a request is dispatched with.
 struct Call<'a> {
-    peer: SocketAddr,
-    local: SocketAddr,
+    conn: &'a ConnVars,
     /// The decoded path (`$document_uri`).
     document_uri: &'a str,
     /// The script whose variables the request gets: `Target::Script`.
@@ -304,8 +304,7 @@ fn router_target(target: &Target, walked: &Request, router: &Path) -> Target {
 async fn handle(
     state: Arc<State>,
     registry: Arc<Registry>,
-    peer: SocketAddr,
-    local: SocketAddr,
+    conn: Arc<ConnVars>,
     req: http::Request<Incoming>,
 ) -> Result<Response<Body>, Infallible> {
     let (parts, incoming) = req.into_parts();
@@ -349,8 +348,7 @@ async fn handle(
         }
         let script = router_target(&target, walked, router);
         let call = Call {
-            peer,
-            local,
+            conn: &conn,
             document_uri: &path,
             target: &script,
             is_static: !matches!(target, Target::Script { .. }),
@@ -369,8 +367,7 @@ async fn handle(
         Target::Static(file) => serve_static(&state, &registry, &parts, &file).await,
         Target::Script { .. } => {
             let call = Call {
-                peer,
-                local,
+                conn: &conn,
                 document_uri: &path,
                 target: &target,
                 is_static: false,
@@ -387,6 +384,14 @@ async fn handle(
 /// `HeaderValue` of `s`, when it is one.
 fn header_value(s: &str) -> Option<HeaderValue> {
     HeaderValue::from_str(s).ok()
+}
+
+/// The `X-Powered-By` value of the error pages, made once.
+fn powered_by() -> Option<HeaderValue> {
+    static VALUE: OnceLock<Option<HeaderValue>> = OnceLock::new();
+    VALUE
+        .get_or_init(|| header_value(&format!("PHP/{}", php_vm::PHP_VERSION)))
+        .clone()
 }
 
 /// An empty response of `status`.
@@ -641,15 +646,20 @@ fn sapi_request(
 /// `accept-encoding` as `Accept-Encoding` (`apache_request_headers()`
 /// behind php-fpm gives the names as the `HTTP_*` variables spell them).
 fn title_case(name: &str) -> String {
-    name.split('-')
-        .map(|w| {
-            let mut c = w.chars();
-            c.next().map_or_else(String::new, |f| {
-                f.to_ascii_uppercase().to_string() + &c.as_str().to_ascii_lowercase()
-            })
-        })
-        .collect::<Vec<_>>()
-        .join("-")
+    let mut out = String::with_capacity(name.len());
+    let mut word_start = true;
+    for c in name.chars() {
+        if c == '-' {
+            word_start = true;
+            out.push(c);
+        } else if word_start {
+            word_start = false;
+            out.push(c.to_ascii_uppercase());
+        } else {
+            out.push(c.to_ascii_lowercase());
+        }
+    }
+    out
 }
 
 /// Why a request's body was not read.
@@ -762,8 +772,7 @@ async fn serve_php(
         protocol,
         headers: &headers,
         content_length: content.len(),
-        peer: call.peer,
-        local: call.local,
+        conn: call.conn,
         document_root: &state.cfg.document_root,
     };
     let mut vars = cgi::variables(&facts, call.target);
@@ -941,6 +950,15 @@ mod tests {
         assert!(body.starts_with("<!doctype html>"), "{body}");
         assert!(body.contains("<title>404 Not Found</title>"), "{body}");
         assert!(body.contains("/a&#039;b?x=1"), "{body}");
+    }
+
+    #[test]
+    fn header_names_are_title_cased() {
+        assert_eq!(title_case("accept-encoding"), "Accept-Encoding");
+        assert_eq!(title_case("x-FORWARDED-for"), "X-Forwarded-For");
+        assert_eq!(title_case("host"), "Host");
+        assert_eq!(title_case("a--b-"), "A--B-");
+        assert_eq!(title_case(""), "");
     }
 
     #[test]

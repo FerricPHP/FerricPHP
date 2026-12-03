@@ -17,6 +17,7 @@
 //! A thread that panics answers its request 500 and is replaced by a new
 //! one, so a bug reached from one script does not take the process down.
 
+use crate::script::ScriptCache;
 use bytes::Bytes;
 use php_cli_server::headers::HeaderOp;
 use php_cli_server::parser::Method;
@@ -30,7 +31,9 @@ use php_runtime::Value;
 use php_vm::ext::{Args, Extension, ModuleBuilder};
 use php_vm::{PersistentDeclarations, Throw, Vm, VmOptions, VmResult};
 use std::cell::{Cell, RefCell};
+use std::ffi::OsStr;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -242,6 +245,8 @@ struct ThreadCfg {
     jobs: Arc<Mutex<mpsc::Receiver<Job>>>,
     server: ServerConfig,
     worker: Option<WorkerConfig>,
+    /// The scripts' sources, shared by the threads.
+    scripts: Arc<ScriptCache>,
 }
 
 /// A thread's report that its module startup is over: `Err` when it could
@@ -295,6 +300,7 @@ impl Pool {
                 extensions,
             },
             worker,
+            scripts: Arc::new(ScriptCache::default()),
         };
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
         let wait = |n: usize| -> Result<(), String> {
@@ -405,11 +411,21 @@ fn new_vm(cfg: &ServerConfig) -> PreparedVm {
 }
 
 /// The request context of `job`, writing to its channel, with whether the
-/// request is static and the flag the router's decline sets.
-fn job_ctx(job: Job) -> (Rc<RequestCtx>, Rc<Channel>, bool, Arc<AtomicBool>) {
+/// request is static and the flag the router's decline sets. `scripts`, when
+/// given, supplies the source of the job's script (a worker's handler runs
+/// no script of the job's).
+fn job_ctx(
+    job: Job,
+    scripts: Option<&ScriptCache>,
+) -> (Rc<RequestCtx>, Rc<Channel>, bool, Arc<AtomicBool>) {
+    let preread = scripts
+        .filter(|_| !job.is_static)
+        .zip(job.request.path_translated.as_deref())
+        .and_then(|(scripts, path)| scripts.get(std::path::Path::new(OsStr::from_bytes(path))));
     let cgi = CgiInfo {
         php_self: job.php_self,
         fcgi_env: Some(job.vars),
+        preread,
         ..CgiInfo::default()
     };
     let channel = Rc::new(Channel::new(job.out));
@@ -555,7 +571,7 @@ fn per_request(
 ) {
     let slot = prepared.slot.clone();
     while let Some(job) = next_job(&cfg.jobs) {
-        let (ctx, channel, is_static, declined) = job_ctx(job);
+        let (ctx, channel, is_static, declined) = job_ctx(job, Some(&cfg.scripts));
         let _answer = AnswerPanic(channel.clone());
         let (outcome, mut vm) = run_request(prepared, &ctx, &cfg.server, is_static);
         // `zend_deactivate()` restores the INI entries (what that reports
@@ -791,7 +807,7 @@ fn handle_request(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         w.closed.set(true);
         return Ok(Value::Bool(false));
     };
-    let (ctx, channel, _, _) = job_ctx(job);
+    let (ctx, channel, _, _) = job_ctx(job, None);
     let _answer = AnswerPanic(channel.clone());
     let started = worker_request_begin(vm, &w.slot, &ctx, &w.server);
     // `max_execution_time` counts each request.

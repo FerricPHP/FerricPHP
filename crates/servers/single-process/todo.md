@@ -230,21 +230,63 @@ output buffer is the second, as every row above that echoes is slow.
     second 8 KiB buffer allocated when a response ends;
   - `read_body` returns at once for a request with no body (no timer);
     `php_response` slices the first output record instead of copying it.
+  Second round, also written by reading the code and NOT built, tested or
+  measured (no `cargo` was run; treat every item as unverified until the
+  coordinator's build and `cargo test -p php-server-single -p php-cli-server`
+  pass):
+  - `script::ScriptCache`: the PHP thread no longer reads the script per
+    request. One `stat` gives a stamp (device, inode, size, mtime, ctime);
+    a match returns the kept source (`Arc<[u8]>`, handed to
+    `php_cli_server::sapi::CgiInfo::preread`, which `run_cgi_script` uses
+    instead of `fs::read`). A file touched within 2 s is never kept (the
+    racy-timestamp rule git uses), files over 4 MiB are not kept, and the
+    cache is cleared past 64 MiB. A rename-over changes the inode, an
+    in-place write changes the ctime, so either re-reads. The stat that
+    `run_cgi_script` itself makes (`is_file`) is skipped when the source is
+    preread;
+  - `cgi::ConnVars`: `REMOTE_ADDR`, `REMOTE_PORT`, `SERVER_ADDR` and
+    `SERVER_PORT` are formatted once per connection, not per request;
+    `variables` reserves its `Vec` once, builds `HTTP_X_Y` names in one
+    pass, and looks for duplicate header names only among the header
+    entries; `parse_head` no longer allocates per header name or for the
+    status digits; `without_hop_by_hop` compares in place (no lowercased
+    copy per header); `title_case` is one pass; `php_response` reserves the
+    header map once;
+  - static files: `Last-Modified` is formatted once per cache entry and the
+    `ETag` is an `Arc<str>`, so a request clones two small values instead
+    of formatting a date and a string;
+  - `php_cli_server::sapi.rs` was touched (outside this crate): only
+    `CgiInfo.preread` and its use in `run_cgi_script`.
+  Deliberately not done (needs a build and a profile, or touches files this
+  round was told to leave alone):
+  - the execution timer under ZTS: `arm_timer` takes the `ZTS_TIMERS` lock
+    and scans it, and `wake_watchdog` does a `getpid` and a futex wake per
+    arm; a skip when the watchdog is already due before the new deadline
+    (an atomic wake time, checked against the pid for forked children) is
+    designed but not written; the timer must stay armed per request,
+    because `max_execution_time` is 30 in the server's INI;
+  - `Vm::run_top_level`'s `canonicalize` of the primary script (about six
+    `readlink`s) and its two copies of the source (`src.to_vec()` then
+    `Rc::from`): a short-lived per-thread realpath cache like PHP's (120 s)
+    would do;
+  - `refresh_facts` (four INI lookups, run twice with `php_header`): needs
+    an INI change counter;
+  - the router file is read and rewritten per request in `run_request_inner`;
+  - `route::resolve`'s `is_file` stat on the network thread and the PHP
+    thread's stat of the same path: handing the metadata over would save one;
+  - `CgiInfo.fcgi_env` is `Vec<(Vec<u8>, Vec<u8>)>`, so key allocations
+    stay until `php-cli-server/src/vars.rs` can change;
+  - the hop to the PHP thread and back: the per-request `mpsc` channel
+    allocates a fixed block whatever its capacity, a `oneshot` for a
+    response that fits one record would avoid it, but that changes
+    `Channel`/`ChannelBody` and needs tests that run;
+  - `Date`: hyper caches it per second already, so there is nothing to do;
+  - keep-alive: `php_response`, `read_body` and the HTTP/1.0 buffering were
+    read through and no bug was found.
   Still to find (measure first, e.g. `perf` on the `hello.php` loop):
-  per-request syscalls (`run_cgi_script` reads the script and stats it, then
-  `Vm::run_top_level` canonicalizes the path and copies the source twice;
-  opcache only needs the source on a miss, so a lazy read needs an API
-  change in the compile hook; `php-vm` cannot use `php-streams`'s realpath
-  cache); the execution timer's syscalls (`arm_timer` reads the CPU clock
-  and unparks the watchdog thread at request start and end);
-  `refresh_facts` (four INI lookups and two `Vec`s, run twice with
-  `php_header`); the `reset_internal_class` pass over every internal class;
-  `cgi::variables`/`merge_headers` (about a hundred small allocations);
-  the hop to the PHP thread and back (a `Mutex` around the shared receiver,
-  `blocking_send` per record, a tokio wake-up per record); hyper's own
-  request and response handling. (Output is already collected into 8 KiB
-  records, as php-fpm's FastCGI layer does: that halved `page.php`'s CPU
-  per request.)
+  `reset_internal_class`, and hyper's own request and response handling.
+  (Output is already collected into 8 KiB records, as php-fpm's FastCGI
+  layer does: that halved `page.php`'s CPU per request.)
 - **Shared decoded code (investigated):** opcache keeps a compiled script
   in the segment as a serialized bytecode image; each thread decodes it
   once into its own `CompiledUnit` (`ZCG.local_units`, kept across requests

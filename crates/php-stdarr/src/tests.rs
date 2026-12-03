@@ -1608,3 +1608,40 @@ fn asort_ints_is_stable_and_keeps_keys() {
     assert!(t.sort_ints_assoc(true));
     assert_eq!(keys(&t), ["0", "2", "3", "1"]);
 }
+
+#[test]
+fn array_flip_keys_values_and_skipped_entries() {
+    let src = ZArray::from_pairs([
+        (ArrayKey::Int(0), Value::Str(ZStr::from("a"))),
+        (ArrayKey::Int(1), Value::Str(ZStr::from("5"))),
+        (ArrayKey::Int(2), Value::Int(7)),
+        (ArrayKey::from("k"), Value::Str(ZStr::from("a"))),
+        (ArrayKey::Int(3), Value::Str(ZStr::from("x y"))),
+    ]);
+    let mut ctx = Ctx::new();
+    let flipped = basic::array_flip(&mut ctx, &src).unwrap();
+    assert!(ctx.diagnostics.is_empty());
+    let got: Vec<(String, String)> = (&*flipped)
+        .into_iter()
+        .map(|(k, v)| (format!("{k:?}"), format!("{v:?}")))
+        .collect();
+    let want: Vec<(String, String)> = [
+        (ArrayKey::from("a"), Value::Str(ZStr::from("k"))),
+        (ArrayKey::Int(5), Value::Int(1)),
+        (ArrayKey::Int(7), Value::Int(2)),
+        (ArrayKey::from("x y"), Value::Int(3)),
+    ]
+    .iter()
+    .map(|(k, v)| (format!("{k:?}"), format!("{v:?}")))
+    .collect();
+    assert_eq!(got, want);
+
+    let mut ctx = Ctx::new();
+    let skipped = basic::array_flip(
+        &mut ctx,
+        &list([Value::Bool(true), Value::Str(ZStr::from("z"))]),
+    )
+    .unwrap();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(ctx.diagnostics.len(), 1);
+}
