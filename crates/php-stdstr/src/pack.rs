@@ -694,6 +694,29 @@ pub enum UnpackValue {
 
 /// `ZEND_HANDLE_NUMERIC_STR`: canonical decimal integer strings become
 /// integer keys.
+/// [`symtable_key`] without copying a string key.
+#[must_use]
+pub fn symtable_key_ref(s: &[u8]) -> UnpackKeyRef<'_> {
+    match symtable_int(s) {
+        Some(v) => UnpackKeyRef::Int(v),
+        None => UnpackKeyRef::Str(s),
+    }
+}
+
+/// The integer a canonical decimal string key stands for.
+fn symtable_int(s: &[u8]) -> Option<i64> {
+    let digits = s.strip_prefix(b"-").unwrap_or(s);
+    let canonical = !digits.is_empty()
+        && digits.iter().all(u8::is_ascii_digit)
+        && (digits[0] != b'0' || (digits.len() == 1 && s.len() == 1));
+    if !canonical {
+        return None;
+    }
+    std::str::from_utf8(s)
+        .ok()
+        .and_then(|t| t.parse::<i64>().ok())
+}
+
 pub fn symtable_key(s: &[u8]) -> UnpackKey {
     let digits = s.strip_prefix(b"-").unwrap_or(s);
     let canonical = !digits.is_empty()
@@ -769,6 +792,50 @@ pub fn unpack(
     offset: i64,
     notices: &mut Notices,
 ) -> StdResult<Option<Vec<(UnpackKey, UnpackValue)>>> {
+    let mut result = OrderedMap::default();
+    Ok(unpack_into(format, input, offset, notices, &mut result)?.then_some(result.items))
+}
+
+/// Where [`unpack_into`] puts each element of the result.
+pub trait UnpackSink {
+    /// Stores `value` under `key`: a new key is appended, an existing
+    /// one keeps its position (`zend_symtable_update`).
+    fn update(&mut self, key: UnpackKeyRef<'_>, value: UnpackValue);
+}
+
+/// A result key as [`UnpackSink::update`] receives it: an integer, or the
+/// bytes of a string key (not a canonical decimal integer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnpackKeyRef<'a> {
+    /// Integer key.
+    Int(i64),
+    /// String key.
+    Str(&'a [u8]),
+}
+
+impl UnpackSink for OrderedMap {
+    fn update(&mut self, key: UnpackKeyRef<'_>, value: UnpackValue) {
+        let key = match key {
+            UnpackKeyRef::Int(i) => UnpackKey::Int(i),
+            UnpackKeyRef::Str(s) => UnpackKey::Str(s.to_vec()),
+        };
+        OrderedMap::update(self, key, value);
+    }
+}
+
+/// [`unpack`] writing each element to `sink` as it is read, without
+/// collecting them first. `Ok(false)` where PHP returns `false` (after
+/// pushing the warning); the sink may then hold part of the result.
+///
+/// # Errors
+/// As [`unpack`].
+pub fn unpack_into<S: UnpackSink>(
+    format: &[u8],
+    input: &[u8],
+    offset: i64,
+    notices: &mut Notices,
+    result: &mut S,
+) -> StdResult<bool> {
     let total = i64::try_from(input.len()).unwrap_or(i64::MAX);
     if offset < 0 || offset > total {
         return Err(StdError::arg_value(
@@ -781,7 +848,7 @@ pub fn unpack(
     let input = &input[usize::try_from(offset).unwrap_or(0)..];
     let inputlen = total - offset;
     let mut inputpos: i64 = 0;
-    let mut result = OrderedMap::default();
+    let mut name_buf: Vec<u8> = Vec::new();
     let warn = |n: &mut Notices, m: String| n.push(Notice::warning("unpack", c_msg(m)));
 
     let mut f = 0usize;
@@ -807,7 +874,7 @@ pub fn unpack(
                 let (tmp, overflow) = strtol_digits(&format[f..]);
                 if overflow || tmp > INT_MAX {
                     warn(notices, format!("Type {}: integer overflow", ch(ty)));
-                    return Ok(None);
+                    return Ok(false);
                 }
                 repetitions = tmp;
                 while f < flen && format[f].is_ascii_digit() {
@@ -904,17 +971,18 @@ pub fn unpack(
         while i != repetitions {
             if size != 0 && size != -1 && INT_MAX - size + 1 < inputpos {
                 warn(notices, format!("Type {}: integer overflow", ch(ty)));
-                return Ok(None);
+                return Ok(false);
             }
             if inputpos + size <= inputlen {
                 let key = if name.is_empty() {
-                    UnpackKey::Int(i + 1)
+                    UnpackKeyRef::Int(i + 1)
                 } else if repetitions == 1 {
-                    symtable_key(name)
+                    symtable_key_ref(name)
                 } else {
-                    let mut n = name.to_vec();
-                    n.extend_from_slice((i + 1).to_string().as_bytes());
-                    symtable_key(&n)
+                    name_buf.clear();
+                    name_buf.extend_from_slice(name);
+                    name_buf.extend_from_slice((i + 1).to_string().as_bytes());
+                    symtable_key_ref(&name_buf)
                 };
                 let p = usize::try_from(inputpos).unwrap_or(0);
                 let remaining = inputlen - inputpos;
@@ -1085,7 +1153,7 @@ pub fn unpack(
                         if have == 1 { "was" } else { "were" }
                     ),
                 );
-                return Ok(None);
+                return Ok(false);
             }
             // C `int` loop counter.
             i = i64::from((i as i32).wrapping_add(1));
@@ -1095,7 +1163,7 @@ pub fn unpack(
             f += 1;
         }
     }
-    Ok(Some(result.items))
+    Ok(true)
 }
 
 #[cfg(test)]

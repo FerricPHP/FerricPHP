@@ -7,13 +7,13 @@ use php_runtime::{Value, ZArray, ZStr};
 use std::cell::RefCell;
 
 use php_stdstr::error::{Notices, StdResult};
-use php_stdstr::pack::{self, PackValue, UnpackKey, UnpackValue};
+use php_stdstr::pack::{self, PackValue, UnpackValue};
 use php_stdstr::scanf::{self, ScanValue, SscanfResult};
 use php_stdstr::{analysis, quoted_printable, uuencode, versioning};
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
 use php_vm::Vm;
 
-use crate::{assoc, bytes, check, emit, mem, opt_bytes, to_str};
+use crate::{bytes, check, emit, mem, opt_bytes, to_str};
 
 /// The conversion `pack()` applies to an argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,24 +229,32 @@ fn unpack_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         mem::check(vm, data.len().saturating_mul(mem::elem(0)))?;
     }
     let mut n = Notices::new();
-    let r = pack::unpack(fmt, data.as_bytes(), off, &mut n);
+    let mut table = UnpackTable(php_runtime::HashTable::new());
+    let r = pack::unpack_into(fmt, data.as_bytes(), off, &mut n, &mut table);
     emit(vm, n)?;
-    let r = check(vm, r)?;
-    Ok(match r {
-        None => Value::Bool(false),
-        Some(items) => assoc(items.into_iter().map(|(k, v)| {
-            let key = match k {
-                UnpackKey::Int(i) => php_runtime::ArrayKey::Int(i),
-                UnpackKey::Str(s) => php_runtime::ArrayKey::Str(s.into()),
-            };
-            let val = match v {
-                UnpackValue::Int(i) => Value::Int(i),
-                UnpackValue::Float(f) => Value::Float(f),
-                UnpackValue::Str(s) => bytes(s),
-            };
-            (key, val)
-        })),
+    Ok(if check(vm, r)? {
+        Value::Array(ZArray::from_table(table.0))
+    } else {
+        Value::Bool(false)
     })
+}
+
+/// `unpack()`'s result array, filled as the elements are read.
+struct UnpackTable(php_runtime::HashTable);
+
+impl pack::UnpackSink for UnpackTable {
+    fn update(&mut self, key: pack::UnpackKeyRef<'_>, value: UnpackValue) {
+        let key = match key {
+            pack::UnpackKeyRef::Int(i) => php_runtime::ArrayKey::Int(i),
+            pack::UnpackKeyRef::Str(s) => php_runtime::ArrayKey::Str(ZStr::from(s)),
+        };
+        let value = match value {
+            UnpackValue::Int(i) => Value::Int(i),
+            UnpackValue::Float(f) => Value::Float(f),
+            UnpackValue::Str(s) => bytes(s),
+        };
+        drop(self.0.insert(key, value));
+    }
 }
 
 fn scan_value(v: ScanValue) -> Value {
