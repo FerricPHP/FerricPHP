@@ -842,6 +842,11 @@ macro_rules! tape_ops {
             /// ([`bind_static_row`]): the variable in `a`, the static's
             /// index in `b`, the op after its initialiser in `d`.
             BindStaticV,
+            /// `echo` of a variable, a literal or a temporary (`ZEND_ECHO`),
+            /// as [`TOp::BindGlobalV`] ([`echo_row`]): the operand's kind in
+            /// `k` ([`ECHO_CV`], [`ECHO_LIT`], [`ECHO_TMP`]), its index in
+            /// `a`.
+            EchoV,
             /// `Op::Jmp`.
             Jmp,
             /// `Op::JmpZ` of a temporary (a bool, int or null on the tape).
@@ -1037,7 +1042,7 @@ macro_rules! tape_ops {
                             _ => return Out { ip, at: ip, why: WHY_CALL },
                         }
                     }
-                    TOp::VmOp | TOp::BindGlobalV | TOp::BindStaticV => {
+                    TOp::VmOp | TOp::BindGlobalV | TOp::BindStaticV | TOp::EchoV => {
                         return Out { ip, at: ip, why: WHY_VM };
                     }
                     TOp::Jmp => take_jump!(ip, inst, st, JIT, ctx),
@@ -1797,6 +1802,21 @@ fn lower_place(code: &OpArray, i: usize) -> Option<Inst> {
         Operand::Lit(l) => (l as usize) < code.literals.len(),
         Operand::Unused => false,
     };
+    // `echo $cv` / `echo "lit"` / `echo $tmp`: written with the VM at
+    // hand, from a row that carries the operand ([`TOp::EchoV`]).
+    if let Op::Echo(a) = *code.ops.get(i)? {
+        let (k, idx) = match a {
+            Operand::Cv(c) => (ECHO_CV, c),
+            Operand::Lit(l) => (ECHO_LIT, l),
+            Operand::Tmp(t) => (ECHO_TMP, t),
+            _ => return None,
+        };
+        return in_range(a).then(|| Inst {
+            k,
+            a: idx,
+            ..Inst::plain(TOp::EchoV)
+        });
+    }
     let ok = match *code.ops.get(i)? {
         Op::Fetch { place, mode, dst } => {
             let p = place_of(place)?;
@@ -1825,11 +1845,6 @@ fn lower_place(code: &OpArray, i: usize) -> Option<Inst> {
         // `defined('NAME')`: the op's run-time cache hit (`run_vm_op`).
         Op::Defined { name, dst } => {
             (name as usize) < code.literals.len() && dst.is_none_or(|d| d < code.num_tmps)
-        }
-        // `echo $cv` / `echo "lit"` / `echo $tmp`: written with the VM at
-        // hand (`run_vm_op`) instead of leaving the tape for `Vm::run`.
-        Op::Echo(a) => {
-            matches!(a, Operand::Cv(_) | Operand::Lit(_) | Operand::Tmp(_)) && in_range(a)
         }
         Op::Assign { place, val, dst } => {
             let p = place_of(place)?;
@@ -2381,6 +2396,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, code: &OpArray, ip: usize) -> (
                         let next = match vinst.op {
                             TOp::BindGlobalV => bind_global_row(vm, vinst, at),
                             TOp::BindStaticV => bind_static_row(vm, vinst),
+                            TOp::EchoV => echo_row(vm, vinst, at),
                             _ => run_vm_op(vm, ops, at),
                         };
                         let Some(f) = vm.frames.last_mut() else {
@@ -3890,6 +3906,28 @@ fn bind_global(vm: &mut Vm, cv: u32, name: u32, at: usize) -> usize {
 fn bind_static(vm: &mut Vm, cv: u32, idx: u32, skip: u32) -> usize {
     if bind_target_plain(vm, cv) && vm.bind_static_cached(cv, idx) {
         skip as usize
+    } else {
+        DECLINED
+    }
+}
+
+/// [`TOp::EchoV`]'s operand kinds (`k`).
+const ECHO_CV: u8 = 0;
+const ECHO_LIT: u8 = 1;
+const ECHO_TMP: u8 = 2;
+
+/// [`TOp::EchoV`]: `echo` of the row's operand on the fast path
+/// (`Vm::echo_op_fast`), without the op's decode and `run_vm_op`'s
+/// dispatch: the op after it, else [`DECLINED`] (the generic op).
+#[inline(never)]
+fn echo_row(vm: &mut Vm, inst: &Inst, at: usize) -> usize {
+    let a = match inst.k {
+        ECHO_CV => Operand::Cv(inst.a),
+        ECHO_LIT => Operand::Lit(inst.a),
+        _ => Operand::Tmp(inst.a),
+    };
+    if vm.echo_op_fast(a) {
+        at + 1
     } else {
         DECLINED
     }
