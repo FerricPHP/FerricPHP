@@ -11486,6 +11486,9 @@ mod layout_tests {
         };
         assert!(plan_extra_row(&code, &far).is_none());
         assert!(plan_extra_row(&code, &Inst::plain(TOp::Jmp)).is_none());
+        // An op for the interpreter: a row that always declines, no poll.
+        let (c, m, step) = plan_extra_row(&code, &Inst::plain(TOp::Exit)).expect("a decline row");
+        assert_eq!((c, step, m.inc, m.db), (C_ROW, 1, false, NO_DST));
     }
 
     /// The payload word of a `Value::Array`: its block's address, or the
