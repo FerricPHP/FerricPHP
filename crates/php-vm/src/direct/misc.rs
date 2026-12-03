@@ -136,11 +136,22 @@ fn str_repeat(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if total > STR_REPEAT_MAX {
         return None;
     }
-    let mut buf = [0u8; STR_REPEAT_MAX];
-    for chunk in buf[..total].chunks_exact_mut(s.len()) {
-        chunk.copy_from_slice(s.as_bytes());
-    }
-    let out = ZStr::from(&buf[..total]);
+    let bytes = s.as_bytes();
+    // As the C function fills it: a byte with one fill, anything longer by
+    // doubling the part written.
+    let out = ZStr::build(total, |dst| {
+        if let [b] = bytes {
+            dst.fill(*b);
+            return;
+        }
+        dst[..bytes.len()].copy_from_slice(bytes);
+        let mut done = bytes.len();
+        while done < total {
+            let n = done.min(total - done);
+            dst.copy_within(..n, done);
+            done += n;
+        }
+    });
     if s.is_valid_utf8() {
         out.mark_valid_utf8();
     }

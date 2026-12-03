@@ -1,0 +1,52 @@
+string(20) "hello world         "
+string(20) "ababababahello world"
+string(21) "xyzxyhello worldxyzxy"
+string(5) "--a--"
+string(200) "-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-a-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-="
+string(11) "hello world"
+string(6) "éüü"
+string(20) "abababababababababab"
+string(7) "xxxxxxx"
+string(15) "abcabcabcabcabc"
+string(8) "éééé"
+string(255) "abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabc"
+string(0) ""
+int(4)
+int(6)
+bool(false)
+int(0)
+string(20) "hello world         "
+string(20) "ababababahello world"
+string(21) "xyzxyhello worldxyzxy"
+string(5) "--a--"
+string(200) "-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-a-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-="
+string(11) "hello world"
+string(6) "éüü"
+string(20) "abababababababababab"
+string(7) "xxxxxxx"
+string(15) "abcabcabcabcabc"
+string(8) "éééé"
+string(255) "abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabc"
+string(0) ""
+int(4)
+int(6)
+bool(false)
+int(0)
+string(20) "hello world         "
+string(20) "ababababahello world"
+string(21) "xyzxyhello worldxyzxy"
+string(5) "--a--"
+string(200) "-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-a-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-="
+string(11) "hello world"
+string(6) "éüü"
+string(20) "abababababababababab"
+string(7) "xxxxxxx"
+string(15) "abcabcabcabcabc"
+string(8) "éééé"
+string(255) "abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabc"
+string(0) ""
+int(4)
+int(6)
+bool(false)
+int(0)
+str_pad(): Argument #3 ($pad_string) must not be empty

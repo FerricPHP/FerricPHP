@@ -3806,9 +3806,16 @@ impl Compiler<'_> {
         // The conversions report the line the arguments left behind.
         self.f().line = args.last().map_or(line, |e| e.span.line);
         let mut parts = Vec::new();
+        // Whether a part is left as it is for the rope to convert.
+        let mut raw = false;
         let mut offset = 0;
         let mut values = values.into_iter();
-        for (pos, kind) in directives {
+        // A `%s` value is left for the rope to convert (php-src leaves it
+        // to `ZEND_ROPE_ADD`) unless a `%d` cast follows it: that cast may
+        // have effects of its own, and the string conversion must come
+        // first.
+        let last_d = directives.iter().rposition(|&(_, kind)| kind == b'd');
+        for (n, (pos, kind)) in directives.into_iter().enumerate() {
             let end = pos + usize::from(kind == b'%');
             if end != offset {
                 parts.push(self.lit(Value::Str(ZStr::from(&format[offset..end]))));
@@ -3817,7 +3824,7 @@ impl Compiler<'_> {
             if kind == b'%' {
                 continue;
             }
-            let mut value = values.next().expect("validated placeholder count");
+            let value = values.next().expect("validated placeholder count");
             if kind == b'd' {
                 let dst = self.tmp();
                 self.emit(Op::Cast {
@@ -3825,7 +3832,10 @@ impl Compiler<'_> {
                     a: value,
                     dst,
                 });
-                value = Operand::Tmp(dst);
+                // The integer is a rope part as it is (`ZEND_ROPE_ADD`).
+                parts.push(Operand::Tmp(dst));
+                raw = true;
+                continue;
             }
             if let Operand::Lit(idx) = value {
                 let constant = &self.fref().literals[idx as usize];
@@ -3837,6 +3847,11 @@ impl Compiler<'_> {
                         continue;
                     }
                 }
+            }
+            if !matches!(value, Operand::Lit(_)) && last_d.is_none_or(|d| d < n) {
+                parts.push(value);
+                raw = true;
+                continue;
             }
             let dst = self.tmp();
             self.emit(Op::Cast {
@@ -3851,6 +3866,16 @@ impl Compiler<'_> {
         }
         let result = match parts.len() {
             0 => self.lit(Value::Str(ZStr::empty())),
+            // The result is a string: a lone part left to the rope is cast.
+            1 if raw => {
+                let dst = self.tmp();
+                self.emit(Op::Cast {
+                    kind: CastKind::String,
+                    a: parts[0],
+                    dst,
+                });
+                Operand::Tmp(dst)
+            }
             1 => parts[0],
             _ => {
                 let dst = self.tmp();

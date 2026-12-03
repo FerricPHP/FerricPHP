@@ -12,33 +12,28 @@
 use crate::error::{Notice, Notices, StdError, StdResult};
 use crate::transform::{len_i64, to_usize};
 
-/// `zend_memnstr()`: offset of the first occurrence of `needle` in
-/// `haystack` (an empty needle matches at 0).
-/// `memchr()`: offset of the first `b` in `hay`, eight bytes a step
-/// (a word compared at once: a zero byte of `word ^ b·0x01…01` is a
-/// match, the lowest one the first). The C engine's `memchr` is the C
-/// library's vectorised one; a byte-at-a-time scan was the bulk of
-/// `str_replace()`, `explode()` and `strpos()` on longer subjects.
-#[must_use]
-pub fn find_byte(hay: &[u8], b: u8) -> Option<usize> {
-    const LO: u64 = 0x0101_0101_0101_0101;
-    const HI: u64 = 0x8080_8080_8080_8080;
-    let pat = LO * u64::from(b);
-    let mut chunks = hay.chunks_exact(8);
-    let mut off = 0;
-    for c in &mut chunks {
-        let w = u64::from_le_bytes(<[u8; 8]>::try_from(c).unwrap_or_default()) ^ pat;
-        let z = w.wrapping_sub(LO) & !w & HI;
-        if z != 0 {
-            return Some(off + (z.trailing_zeros() / 8) as usize);
-        }
-        off += 8;
+mod libc_memchr {
+    // The C library every std binary on this target already links.
+    extern "C" {
+        pub fn memchr(s: *const u8, c: i32, n: usize) -> *const u8;
     }
-    chunks
-        .remainder()
-        .iter()
-        .position(|&c| c == b)
-        .map(|i| off + i)
+}
+
+/// `memchr()`: offset of the first `b` in `hay`. The C library's
+/// vectorised one, as the C engine calls it: a word-at-a-time scan took
+/// ~35 instructions for a short subject, and the bulk of `str_replace()`,
+/// `explode()` and `strpos()` on longer ones.
+#[must_use]
+#[inline]
+pub fn find_byte(hay: &[u8], b: u8) -> Option<usize> {
+    // SAFETY: `hay` is a valid slice of `hay.len()` readable bytes, which
+    // is all `memchr` reads; it returns null or a pointer into it.
+    let p = unsafe { libc_memchr::memchr(hay.as_ptr(), i32::from(b), hay.len()) };
+    if p.is_null() {
+        None
+    } else {
+        Some(p as usize - hay.as_ptr() as usize)
+    }
 }
 
 /// Offset of the first `b1` or `b2` in `hay`, eight bytes a step (SWAR).
@@ -101,6 +96,8 @@ pub fn find_any_byte4(hay: &[u8], b1: u8, b2: u8, b3: u8, b4: u8) -> Option<usiz
         .map(|i| off + i)
 }
 
+/// `zend_memnstr()`: offset of the first occurrence of `needle` in
+/// `haystack` (an empty needle matches at 0).
 pub fn memnstr(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     match needle.len() {
         0 => Some(0),
@@ -367,6 +364,13 @@ fn forward_offset(func: &'static str, len: usize, offset: i64) -> StdResult<usiz
 pub fn strpos(haystack: &[u8], needle: &[u8], offset: i64) -> StdResult<Option<i64>> {
     let o = forward_offset("strpos", haystack.len(), offset)?;
     Ok(memnstr(&haystack[o..], needle).map(|p| len_i64(o + p)))
+}
+
+/// [`strpos`] from offset 0, which cannot fail.
+#[inline]
+#[must_use]
+pub fn strpos_from_start(haystack: &[u8], needle: &[u8]) -> Option<i64> {
+    memnstr(haystack, needle).map(len_i64)
 }
 
 /// Backs `stripos()`: like [`strpos`] with ASCII case folding.
@@ -765,6 +769,28 @@ impl Strtok {
 
 #[cfg(test)]
 mod tests {
+
+    /// `strpos_from_start` is `strpos` at offset 0 (oracle: `strpos("hello
+    /// world", "o")` is 4, `"xyz"` is false, `""` as needle is 0).
+    #[test]
+    fn strpos_from_start_matches_strpos() {
+        for (h, n) in [
+            (&b"hello world"[..], &b"o"[..]),
+            (b"hello world", b"xyz"),
+            (b"hello world", b""),
+            (b"", b""),
+            (b"", b"a"),
+            (b"hello world", b"world"),
+            (b"hello world", b"worlds"),
+        ] {
+            assert_eq!(
+                super::strpos_from_start(h, n),
+                super::strpos(h, n, 0).unwrap()
+            );
+        }
+        assert_eq!(super::strpos_from_start(b"hello world", b"o"), Some(4));
+        assert_eq!(super::strpos_from_start(b"hello world", b"xyz"), None);
+    }
 
     /// `find_byte` finds what `position` finds at every offset and length
     /// around the eight-byte steps, for bytes whose words carry and

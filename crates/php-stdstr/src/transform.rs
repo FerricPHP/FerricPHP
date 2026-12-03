@@ -202,6 +202,9 @@ pub const STR_PAD_RIGHT: i64 = 1;
 pub const STR_PAD_BOTH: i64 = 2;
 
 fn pad_fill_into<S: ByteSink>(out: &mut S, mut n: usize, pad: &[u8]) {
+    if n == 0 {
+        return;
+    }
     if let [b] = pad {
         let block = [*b; 64];
         while n >= block.len() {

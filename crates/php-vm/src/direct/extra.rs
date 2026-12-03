@@ -37,6 +37,33 @@ impl ByteSink for Out {
     }
 }
 
+/// A result written in place into a slice of exactly its size.
+struct SliceSink<'a> {
+    buf: &'a mut [u8],
+    at: usize,
+}
+
+impl ByteSink for SliceSink<'_> {
+    #[inline]
+    fn init(&mut self, _capacity: usize) {}
+
+    #[inline]
+    fn push_byte(&mut self, b: u8) {
+        if let Some(slot) = self.buf.get_mut(self.at) {
+            *slot = b;
+        }
+        self.at += 1;
+    }
+
+    #[inline]
+    fn push_slice(&mut self, s: &[u8]) {
+        if let Some(room) = self.buf.get_mut(self.at..self.at + s.len()) {
+            room.copy_from_slice(s);
+        }
+        self.at += s.len();
+    }
+}
+
 /// Builds the entity lookup tables once per process, outside the request's
 /// memory accounting (they are process memory in php-src).
 fn warm_tables() {
@@ -220,8 +247,16 @@ fn str_pad(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         _ => return None,
     };
     let target = usize::try_from(len).unwrap_or(0);
-    if target > s.len() && !pad.is_empty() && (0..=2).contains(&ty) && !fits(zstr_size(target)) {
-        return None;
+    if target > s.len() && !pad.is_empty() && (0..=2).contains(&ty) {
+        if !fits(zstr_size(target)) {
+            return None;
+        }
+        // The result's size is known, and the call cannot fail: it is
+        // written into its string, with no builder to grow and trim.
+        return Some(Value::Str(ZStr::build(target, |dst| {
+            let mut sink = SliceSink { buf: dst, at: 0 };
+            let _ = transform::str_pad_into(s.as_bytes(), len, pad, ty, &mut sink);
+        })));
     }
     let mut out = Out(ZStrBuilder::new());
     match transform::str_pad_into(s.as_bytes(), len, pad, ty, &mut out) {

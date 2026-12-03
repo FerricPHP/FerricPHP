@@ -1486,7 +1486,7 @@ pub(crate) fn quick_eval_2(id: u8, a: &Value, b: &Value) -> Option<Value> {
     use Value::{Bool, Float, Int, Str};
     Some(match (id, a, b) {
         (QUICK_STRPOS, Str(h), Str(n)) => {
-            quick_pos(search::strpos(h.as_bytes(), n.as_bytes(), 0).ok()?)
+            quick_pos(search::strpos_from_start(h.as_bytes(), n.as_bytes()))
         }
         (QUICK_SUBSTR, Str(s), Int(offset)) => quick_substr(s, *offset, None),
         // `ZEND_FRAMELESS_FUNCTION(max, 2)` / `(min, 2)` of two ints or two
