@@ -173,22 +173,45 @@ fn hebrev(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     Some(str_value(php_stdstr::transform::hebrev(s.as_bytes(), max)))
 }
 
+/// `_php_math_longtobase_pwr2`: the digits of `n` (as unsigned, so a
+/// negative number gives its two's complement) in base `1 << shift`,
+/// written from the end of a stack buffer by shifts and masks, then made
+/// one string (in the handle itself for up to seven digits).
+fn pow2_digits(n: i64, shift: u32) -> Value {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut buf = [0u8; 64];
+    let mut i = buf.len();
+    let mut v = u64::from_ne_bytes(n.to_ne_bytes());
+    let mask = (1u64 << shift) - 1;
+    loop {
+        i -= 1;
+        // `v & mask` is below 16 for every shift used (1, 3, 4).
+        buf[i] = DIGITS[usize::try_from(v & mask).unwrap_or(0)];
+        v >>= shift;
+        if v == 0 {
+            break;
+        }
+    }
+    Value::Str(ZStr::from(&buf[i..]))
+}
+
 /// A function of one int that gives a string (ref: `ext/standard/math.c`
-/// PHP_FUNCTION(decbin), `decoct`, `dechex`).
+/// PHP_FUNCTION(decbin), `decoct`, `dechex`: `_php_math_longtobase_pwr2`
+/// with a shift of 1, 3 and 4).
 macro_rules! of_int {
-    ($name:ident, $f:path) => {
+    ($name:ident, $shift:expr) => {
         fn $name(_vm: &Vm, args: &[&Value]) -> Option<Value> {
             let [Value::Int(n)] = args else {
                 return None;
             };
-            Some(str_value($f(*n)))
+            Some(pow2_digits(*n, $shift))
         }
     };
 }
 
-of_int!(decbin, math::decbin);
-of_int!(decoct, math::decoct);
-of_int!(dechex, math::dechex);
+of_int!(decbin, 1);
+of_int!(decoct, 3);
+of_int!(dechex, 4);
 
 /// A function of one string that gives an int or float, when it gives no
 /// notice and throws nothing (ref: `ext/standard/math.c`
@@ -425,3 +448,47 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"hrtime", hrtime),
     (b"hebrev", hebrev),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::pow2_digits;
+    use php_runtime::Value;
+
+    /// `decbin()`, `decoct()`, `dechex()` as `/usr/bin/php8.5` gives them
+    /// for 0, 5, -1, 255, `PHP_INT_MAX` and `PHP_INT_MIN`.
+    #[test]
+    fn power_of_two_bases_match_php() {
+        let cases: [(i64, &str, &str, &str); 6] = [
+            (0, "0", "0", "0"),
+            (5, "101", "5", "5"),
+            (
+                -1,
+                "1111111111111111111111111111111111111111111111111111111111111111",
+                "1777777777777777777777",
+                "ffffffffffffffff",
+            ),
+            (255, "11111111", "377", "ff"),
+            (
+                i64::MAX,
+                "111111111111111111111111111111111111111111111111111111111111111",
+                "777777777777777777777",
+                "7fffffffffffffff",
+            ),
+            (
+                i64::MIN,
+                "1000000000000000000000000000000000000000000000000000000000000000",
+                "1000000000000000000000",
+                "8000000000000000",
+            ),
+        ];
+        let s = |v: Value| match v {
+            Value::Str(z) => String::from_utf8(z.as_bytes().to_vec()).unwrap(),
+            _ => panic!("not a string"),
+        };
+        for (n, bin, oct, hex) in cases {
+            assert_eq!(s(pow2_digits(n, 1)), bin);
+            assert_eq!(s(pow2_digits(n, 3)), oct);
+            assert_eq!(s(pow2_digits(n, 4)), hex);
+        }
+    }
+}
