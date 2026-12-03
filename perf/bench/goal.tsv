@@ -63,6 +63,7 @@ suite:fib	537244785
 suite:float_math	1207152866
 suite:int_loop	645046496
 suite:objects	1302113209
+suite:page_render	620678852
 suite:props	512127118
 suite:strings	1283361730
 zend:ackermann	159440183
