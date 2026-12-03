@@ -97,6 +97,11 @@ impl Vm {
                     u.statics.borrow_mut().clear();
                 }
             }
+            for h in c.props.iter().filter_map(|p| p.hooks.as_ref()) {
+                for u in [&h.get, &h.set].into_iter().flatten() {
+                    u.statics.borrow_mut().clear();
+                }
+            }
             for p in &c.static_props {
                 *p.cell.borrow_mut() = Value::Null;
             }
@@ -113,8 +118,14 @@ impl Vm {
         // `zend_objects_store_free_object_storage()` frees them.
         functions.retain(|_, f| !f.is_user());
         crate::func::bump_func_table_version();
-        classes.retain(|_, c| c.flags & cflags::INTERNAL != 0);
         constants.retain(|_, v| !holds_payload(v));
+        // The user classes are leaked with the internal ones: with their
+        // values emptied above, all they still hold is memory (methods, op
+        // arrays, property tables), which dropping class by class cost
+        // ~3,000 instructions a class (Laravel's 1,450 classes: 4M, with
+        // the kept links of `classlink` dropped at thread exit). The kept
+        // links go the same way.
+        crate::classlink::forget_links();
         // The persistent part lives until the process ends (php-src frees it
         // with the arena): about 4 M instructions of `drop_in_place` for the
         // ~1 700 functions and ~320 classes behind `php -r 'echo 1;'`.
@@ -220,6 +231,31 @@ var_dump(A::$x, f(), $g);",
         for &h in &handles {
             assert!(object::live_obj_at(h - 1).is_none(), "#{h} after discard");
         }
+    }
+
+    /// The classes themselves are leaked, so an object only a property
+    /// hook's `static` variable holds must be released before that.
+    #[test]
+    fn discard_releases_the_statics_of_property_hooks() {
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        vm.run_script(
+            b"<?php
+class B { public int $p { get { static $s; $s ??= new stdClass; var_dump($s); return 1; } } }
+$b = new B; $b->p;",
+            "t.php",
+        );
+        let handles = dumped_handles(&sink.0.borrow());
+        assert_eq!(handles.len(), 1, "{:?}", sink.0.borrow());
+        assert!(
+            object::live_obj_at(handles[0] - 1).is_some(),
+            "before discard"
+        );
+        vm.discard();
+        assert!(
+            object::live_obj_at(handles[0] - 1).is_none(),
+            "after discard"
+        );
     }
 
     #[test]

@@ -3935,6 +3935,17 @@ pub(crate) fn end_request() {
     });
 }
 
+/// Leaks this thread's kept links: [`Vm::discard`], for a process that
+/// exits next (their classes are emptied there; dropping the table at
+/// thread exit only freed memory).
+pub(crate) fn forget_links() {
+    let _ = LINKED.try_with(|l| {
+        if let Ok(mut l) = l.try_borrow_mut() {
+            std::mem::forget(std::mem::take(&mut *l));
+        }
+    });
+}
+
 /// The last field of a [`Vm`]: when the VM is dropped, the kept links of
 /// the declarations no script holds any more go with it, as
 /// [`end_request`] drops them between requests. (Without it a VM dropped
