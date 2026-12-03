@@ -8,7 +8,7 @@ pub(crate) use core::assert_ini;
 pub(crate) mod dump;
 pub(crate) mod headers;
 pub(crate) mod info;
-mod serial;
+pub(crate) mod serial;
 pub(crate) use self::core::enum_methods;
 mod array;
 mod classes;

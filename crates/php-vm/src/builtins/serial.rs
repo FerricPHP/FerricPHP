@@ -54,7 +54,7 @@ const HT_MAX_SIZE: i64 = 0x4000_0000;
 /// insert, one per value unserialized. Nothing iterates these in an order
 /// that shows.
 #[derive(Default, Clone, Copy)]
-struct AddrHasher(u64);
+pub(crate) struct AddrHasher(u64);
 
 impl std::hash::Hasher for AddrHasher {
     #[allow(clippy::cast_possible_truncation)] // folds the 128-bit product
@@ -79,7 +79,7 @@ impl std::hash::Hasher for AddrHasher {
 }
 
 type AddrSet = HashSet<usize, std::hash::BuildHasherDefault<AddrHasher>>;
-type AddrMap<V> = HashMap<usize, V, std::hash::BuildHasherDefault<AddrHasher>>;
+pub(crate) type AddrMap<V> = HashMap<usize, V, std::hash::BuildHasherDefault<AddrHasher>>;
 
 #[derive(Default)]
 struct SerData {

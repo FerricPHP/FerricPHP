@@ -5718,8 +5718,10 @@ pub struct Vm {
     pub request_info: php_sapi::RequestInfo,
     /// Command line arguments.
     pub argv: Vec<ZStr>,
-    /// Class declarations already bound (by address).
-    pub bound_decls: HashMap<usize, Rc<Class>>,
+    /// Class declarations already bound (by address; keyed with the
+    /// address hasher: `SipHash` cost ~150 instructions a probe, two or three
+    /// per class declared).
+    pub(crate) bound_decls: crate::builtins::serial::AddrMap<Rc<Class>>,
     /// Compiled units that declare functions, closures, classes or
     /// attributed constants (Reflection finds closures here; preloading
     /// images them). Units declaring nothing are freed once run.

@@ -1060,8 +1060,9 @@ impl Vm {
             strict,
             internal_arg: None,
         };
-        let ty = ty.clone();
-        if self.verify_type(&ty, &mut v, &ctx)? {
+        // (The declaration itself, not a copy: its lazily filled class
+        // lookups and learned class stay for the next write.)
+        if self.verify_type(ty, &mut v, &ctx)? {
             return Ok(v);
         }
         let tyname = ty.display(None, None, None);

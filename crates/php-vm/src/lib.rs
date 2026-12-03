@@ -85,7 +85,7 @@ use php_runtime::Kind;
 use php_runtime::{InternScope, Value, ZArray, ZStr};
 use php_support::ini::{Access, IniDirective, IniRegistry, ModifyHandler};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::Write;
 use std::rc::Rc;
 
@@ -316,7 +316,7 @@ impl Vm {
             script_path: ZStr::empty(),
             request_info: php_sapi::RequestInfo::default(),
             argv: Vec::new(),
-            bound_decls: HashMap::new(),
+            bound_decls: crate::builtins::serial::AddrMap::default(),
             units: Vec::new(),
             precision: 14,
             serialize_precision: -1,
