@@ -559,6 +559,20 @@ fn get_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             return Ok(Value::Array(t));
         }
     }
+    // php-src's "fast copy" (`!zobj->ce->default_properties_count`): a
+    // class with no declared property and an object with no dynamic one
+    // has nothing to filter, and the result is the empty array, built
+    // without a table.
+    if object::class_of(&o).props.is_empty()
+        && object::data(&o)
+            .dynamic
+            .borrow()
+            .as_ref()
+            .is_none_or(|t| t.is_empty())
+    {
+        crate::lazy::mark_props_built(object::data(&o));
+        return Ok(Value::Array(ZArray::new()));
+    }
     // Like php-src: the raw property table filtered by
     // `zend_check_property_access()`, except hooked properties, which are
     // re-read through their get hook (`zend_read_property_ex`); virtual
