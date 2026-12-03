@@ -142,7 +142,7 @@ struct Key {
     slot: u32,
     lit: u32,
     accept: u32,
-    flags: u8,
+    flags: u16,
 }
 
 impl Key {
@@ -1035,16 +1035,45 @@ impl Vm {
                 if plain {
                     entry.flags |= PC_DYN;
                     entry.accept = u32::MAX;
-                    if read_ok {
-                        entry.flags |= PC_READ;
-                    }
+                    // `isset_ok` is the absence of a native `has_property`
+                    // hook; a userland `__isset()` is not one, so it must
+                    // be tested for: isset only consults `__isset()` (never
+                    // `__get()`) on a missing dynamic property.
                     if isset_ok {
                         entry.flags |= PC_ISSET;
+                        if cls.magic.isset.is_none() {
+                            entry.flags |= PC_NO_MAGIC_ISSET;
+                        } else {
+                            entry.flags |= PC_MAGIC_ISSET;
+                        }
+                    }
+                    if read_ok {
+                        entry.flags |= PC_READ;
+                        if cls.magic.get.is_some() {
+                            entry.flags |= PC_MAGIC_GET;
+                        }
                     }
                     if write_ok {
                         entry.flags |= PC_WRITE;
+                        if cls.magic.set.is_some() {
+                            entry.flags |= PC_MAGIC_SET;
+                        }
                         if unset_ok {
                             entry.flags |= PC_UNSET;
+                        }
+                        // `check_dynamic_properties` passes silently: the
+                        // class is not readonly or an enum, does not
+                        // forbid dynamic properties, and allows them
+                        // without the deprecation.
+                        if cls.magic.set.is_none()
+                            && cls.flags
+                                & (cflags::READONLY
+                                    | cflags::ENUM
+                                    | cflags::NO_DYNAMIC_PROPERTIES
+                                    | cflags::ALLOW_DYNAMIC)
+                                == cflags::ALLOW_DYNAMIC
+                        {
+                            entry.flags |= PC_NO_MAGIC_SET;
                         }
                     }
                 }
@@ -1199,6 +1228,92 @@ impl Vm {
         self.probe_fill(pid, PC_READ, |key, _, data, code| {
             with_value(key, data, code, |value| Probe::Hit(deref_clone(value)))
         })
+    }
+
+    /// The route of a magic-class dynamic property: the plain-data key of
+    /// place `pid` when its entry names a dynamic property (`PC_DYN` and
+    /// the magic flag `need`), its object is a plain instance of the
+    /// cached class that does not hold the property (so the magic method
+    /// applies), with the name. `None` for anything the generic walk
+    /// answers.
+    #[inline(always)]
+    fn magic_dynamic_key(&self, pid: PlaceId, need: u16) -> Option<(Obj, ZStr)> {
+        let frame = self.frame();
+        if frame.kind() == FrameKind::Builtin {
+            return None;
+        }
+        let code: &OpArray = frame.code();
+        let key = Key::of(code, pid as usize)?;
+        if key.class == 0 || key.flags & (PC_DYN | need) != (PC_DYN | need) {
+            return None;
+        }
+        if scope_addr(frame) != key.scope {
+            return None;
+        }
+        let name = match code.literals.get(key.lit as usize) {
+            Some(Value::Str(s)) => s.clone(),
+            _ => return None,
+        };
+        with_base_obj(frame, key.base, |obj| {
+            let data = object::data(obj);
+            if Rc::as_ptr(&data.class) as usize != key.class
+                || data.lazy.borrow().is_some()
+                || data
+                    .dynamic
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|t| t.get_str(&name).is_some())
+            {
+                return None;
+            }
+            Some((obj.clone(), name))
+        })
+        .flatten()
+    }
+
+    /// `$cv->name` / `$this->name` read (`FetchMode::Read` or `Is`) when
+    /// the class has `__get()` and the object has no such dynamic
+    /// property: [`Vm::magic_read`] direct, without the generic place
+    /// walk. `None` for the walk; an error from the magic method (a
+    /// throw) is `None` too, and the walk rethrows the same way.
+    pub(crate) fn prop_cache_magic_read(
+        &mut self,
+        pid: PlaceId,
+        mode: FetchMode,
+    ) -> Option<VmResult<Value>> {
+        let (obj, name) = self.magic_dynamic_key(pid, PC_MAGIC_GET)?;
+        if crate::callstats::enabled() {
+            crate::callstats::note("route:magic_read".to_string());
+        }
+        Some(self.magic_read(&obj, &name, mode))
+    }
+
+    /// The target of a magic write to `$cv->name` / `$this->name`: the
+    /// object and name when the write goes to a userland `__set()`
+    /// (`PC_MAGIC_SET`, the object has no such dynamic property and no
+    /// guard is active) so the caller hands its value to
+    /// [`Vm::magic_write`]; `None` for the generic walk.
+    pub(crate) fn magic_write_target(&mut self, pid: PlaceId) -> Option<(Obj, ZStr)> {
+        let (obj, name) = self.magic_dynamic_key(pid, PC_MAGIC_SET)?;
+        if !self.has_magic(&obj, &name, crate::props::G_SET) {
+            return None;
+        }
+        Some((obj, name))
+    }
+
+    /// `isset()`/`empty()` of `$cv->name` / `$this->name` when the class
+    /// has `__isset()` and the object has no such dynamic property:
+    /// [`Vm::magic_isset`] direct. `None` for the generic walk.
+    pub(crate) fn prop_cache_magic_isset(
+        &mut self,
+        pid: PlaceId,
+        empty: bool,
+    ) -> Option<VmResult<bool>> {
+        let (obj, name) = self.magic_dynamic_key(pid, PC_MAGIC_ISSET)?;
+        if !self.has_magic(&obj, &name, crate::props::G_ISSET) {
+            return None;
+        }
+        Some(self.magic_isset(&obj, &name, empty))
     }
 
     /// `$base->name[$k]` read of place `pid` (`ZEND_FETCH_OBJ_R`/`_IS`,
@@ -1820,6 +1935,11 @@ impl Vm {
     #[inline]
     pub(crate) fn prop_cache_isset(&mut self, pid: PlaceId, empty: bool) -> VmResult<Option<bool>> {
         let found = self.isset_probe(pid, empty);
+        if found.is_none() {
+            if let Some(r) = self.prop_cache_magic_isset(pid, empty) {
+                return Ok(Some(r?));
+            }
+        }
         self.finish_isset(found)
     }
 
@@ -1836,6 +1956,17 @@ impl Vm {
     #[inline(always)]
     fn isset_probe(&self, pid: PlaceId, empty: bool) -> Option<Result<bool, Value>> {
         self.probe_fill(pid, PC_ISSET, |key, _, data, code| {
+            if key.flags & PC_NO_MAGIC_ISSET != 0 {
+                // A magic-free dynamic name: an absent one is simply not
+                // set (`zend_std_has_property` without a handler).
+                if let Some(Value::Str(name)) = code.literals.get(key.lit as usize) {
+                    let table = data.dynamic.borrow();
+                    return match table.as_deref().and_then(|t| t.get_str(name)) {
+                        Some(value) => Probe::Hit(isset_value(value, empty)),
+                        None => Probe::Hit(Ok(empty)),
+                    };
+                }
+            }
             with_value(key, data, code, |value| {
                 Probe::Hit(isset_value(value, empty))
             })

@@ -34,7 +34,8 @@ use crate::opcode::{
     ClassSpec, FetchMode, IncDecKind, Op, Operand, PlaceBase, PlaceId, Seg, PROP_CACHE_THIS,
 };
 use crate::place::propcache::{
-    accepts, scope_addr, PC_DYN, PC_INIT, PC_ISSET, PC_NO_SET, PC_READ, PC_WRITE,
+    accepts, scope_addr, PC_DYN, PC_INIT, PC_ISSET, PC_NO_MAGIC_ISSET, PC_NO_MAGIC_SET,
+    PC_NO_SET, PC_READ, PC_WRITE,
 };
 use crate::vm::{CvSlot, Frame, FrameKind, Vm, VmResult};
 use php_runtime::{ArrayKey, BinaryOp, Obj, Value, ZArray, ZStr};
@@ -59,7 +60,7 @@ struct Hit {
     /// [`crate::opcode::PropCacheEntry::accept`].
     accept: u32,
     /// The entry's `PC_*` bits.
-    flags: u8,
+    flags: u16,
 }
 
 /// [`hit_key`] of a write: an entry with [`PC_WRITE`] or [`PC_INIT`].
@@ -90,7 +91,7 @@ fn write_hit_key(f: &Frame, pid: PlaceId) -> Option<Hit> {
 /// `PC_*` bits in `refuse` (`PC_DYN`: a declared property only); the
 /// object's class is checked by [`with_hit_obj`].
 #[inline(always)]
-fn hit_key(f: &Frame, pid: PlaceId, want: u8, refuse: u8) -> Option<Hit> {
+fn hit_key(f: &Frame, pid: PlaceId, want: u16, refuse: u16) -> Option<Hit> {
     if f.kind() == FrameKind::Builtin {
         return None;
     }
@@ -879,18 +880,29 @@ fn incdec_dim_hit(f: &mut Frame, pid: PlaceId, dim: Operand, kind: IncDecKind) -
 /// an initialized declared slot or the existing dynamic property
 /// `dyn_prop`.
 #[inline(always)]
-fn isset_in(od: &ObjectData, slot: usize, dyn_prop: Option<&ZStr>, empty: bool) -> Option<bool> {
+fn isset_in(
+    od: &ObjectData,
+    slot: usize,
+    dyn_prop: Option<&ZStr>,
+    empty: bool,
+    no_magic: bool,
+) -> Option<bool> {
     if let Some(name) = dyn_prop {
         let table = od.dynamic.try_borrow().ok()?;
-        let r = isset_deref(table.as_deref()?.get_str(name)?, empty);
-        return r;
+        match table.as_deref().and_then(|t| t.get_str(name)) {
+            Some(v) => isset_deref(v, empty),
+            // A magic-free dynamic name that is absent: simply not set
+            // (`zend_std_has_property` returning without a handler).
+            None if no_magic => Some(empty),
+            None => None,
+        }
+    } else {
+        let slots = od.slots.try_borrow().ok()?;
+        match slots.get(slot)? {
+            Some(v) => isset_deref(v, empty),
+            None => None,
+        }
     }
-    let slots = od.slots.try_borrow().ok()?;
-    let r = match slots.get(slot)? {
-        Some(v) => isset_deref(v, empty),
-        None => None,
-    };
-    r
 }
 
 /// `ZEND_ISSET_ISEMPTY_PROP_OBJ` on a cache hit: an initialized declared
@@ -901,16 +913,21 @@ fn isset_hit(f: &Frame, pid: PlaceId, empty: bool) -> Option<bool> {
     let hit = hit_key(f, pid, PC_ISSET, 0)?;
     let dyn_prop = dyn_name(f, &hit);
     if hit.flags & PC_DYN != 0 && dyn_prop.is_none() {
+        // A magic-free dynamic name that is absent: not set (and empty).
+        if hit.flags & PC_NO_MAGIC_ISSET != 0 {
+            return Some(!empty);
+        }
         return None;
     }
     let slot = hit.slot;
+    let no_magic = hit.flags & PC_NO_MAGIC_ISSET != 0;
     if let Some(od) = hit_data(f, &hit) {
-        return isset_in(od, slot, dyn_prop, empty);
+        return isset_in(od, slot, dyn_prop, empty, no_magic);
     }
     if !base_is_ref(f, &hit) {
         return None;
     }
-    with_hit_obj(f, &hit, |od| isset_in(od, slot, dyn_prop, empty))
+    with_hit_obj(f, &hit, |od| isset_in(od, slot, dyn_prop, empty, no_magic))
 }
 
 /// Whether `v` is a reference something else holds too. A reference with
@@ -939,6 +956,24 @@ fn store_in(
     new_val: Value,
 ) -> Option<Option<Value>> {
     if let Some(key) = dyn_key {
+        // A dynamic property that may be created without any diagnostic
+        // and without `__set()` (`PC_NO_MAGIC_SET`): `zend_std_write_
+        // property`'s `zend_update_dynamic_property` with a silent
+        // `zend_check_dynamic_properties`.
+        if hit.flags & PC_NO_MAGIC_SET != 0 {
+            let mut table = od.dynamic.try_borrow_mut().ok()?;
+            let t = table.get_or_insert_with(Box::default);
+            match t.get_mut(&key) {
+                Some(cur) if !matches!(cur, Value::Reference(_)) => {
+                    return Some(Some(std::mem::replace(cur, new_val)));
+                }
+                Some(_) => return None,
+                None => {
+                    t.insert(key, new_val);
+                    return Some(None);
+                }
+            }
+        }
         let mut table = od.dynamic.try_borrow_mut().ok()?;
         let cur = table.as_deref_mut()?.get_mut(&key)?;
         if matches!(cur, Value::Reference(_)) {
@@ -1358,7 +1393,7 @@ fn entry_for_base<'c>(
 /// come with it.
 #[inline(always)]
 #[allow(clippy::inline_always)] // the key of every plain property write
-fn plain_write_key(f: &Frame, pid: PlaceId) -> Option<(usize, usize, u32, u32, u8, usize)> {
+fn plain_write_key(f: &Frame, pid: PlaceId) -> Option<(usize, usize, u32, u32, u16, usize)> {
     if f.kind() == FrameKind::Builtin {
         return None;
     }
@@ -1387,7 +1422,7 @@ fn plain_write_key(f: &Frame, pid: PlaceId) -> Option<(usize, usize, u32, u32, u
 /// below need nothing else of it). An unfilled entry's class address (0)
 /// matches no object, so it is not tested here.
 #[inline(always)]
-fn plain_key(f: &Frame, pid: PlaceId, want: u8) -> Option<(usize, usize, u32, u32)> {
+fn plain_key(f: &Frame, pid: PlaceId, want: u16) -> Option<(usize, usize, u32, u32)> {
     if f.kind() == FrameKind::Builtin {
         return None;
     }
@@ -1405,7 +1440,7 @@ fn plain_key(f: &Frame, pid: PlaceId, want: u8) -> Option<(usize, usize, u32, u3
 /// copied out at once, and nothing runs in between that could refill the
 /// cache (the lean reads' first step).
 #[inline(always)]
-fn plain_key_lean(f: &Frame, pid: PlaceId, want: u8) -> Option<(usize, usize, u32)> {
+fn plain_key_lean(f: &Frame, pid: PlaceId, want: u16) -> Option<(usize, usize, u32)> {
     if f.kind() == FrameKind::Builtin {
         return None;
     }
@@ -2063,6 +2098,18 @@ impl Vm {
             }
             return Ok(Flow::Next);
         }
+        // A magic class: the object has no such dynamic property and the
+        // entry says `__get()` answers for it, so call it directly. A
+        // throw from the magic method propagates as the walk's would.
+        if mode != FetchMode::List {
+            if let Some(r) = self.prop_cache_magic_read(place, mode) {
+                let v = r?;
+                if self.store_fetched(dst, to, v) {
+                    *ip += 1;
+                }
+                return Ok(Flow::Next);
+            }
+        }
         let v = self.place_fetch(place, mode)?;
         self.set_tmp(dst, v);
         Ok(Flow::Next)
@@ -2103,7 +2150,13 @@ impl Vm {
             Operand::Cv(cv) => match self.read_cv_op_data(cv) {
                 super::super::CvOpData::Value(v) => match self.prop_cache_assign(place, v) {
                     Ok(r) => r,
-                    Err(v) => self.place_assign(place, v)?,
+                    // A magic class: the object has no such dynamic
+                    // property and the entry says `__set()` takes the
+                    // write, so call it directly.
+                    Err(v) => match self.magic_write_target(place) {
+                        Some((obj, name)) => self.magic_write(&obj, &name, v)?,
+                        None => self.place_assign(place, v)?,
+                    },
                 },
                 super::super::CvOpData::Deferred => self.place_assign_cv_ref(place, cv)?,
                 super::super::CvOpData::Undefined => self.place_assign_undef_cv(place, cv)?,
@@ -2113,7 +2166,10 @@ impl Vm {
                 let v = self.copy_on_assign(v);
                 match self.prop_cache_assign(place, v) {
                     Ok(r) => r,
-                    Err(v) => self.place_assign(place, v)?,
+                    Err(v) => match self.magic_write_target(place) {
+                        Some((obj, name)) => self.magic_write(&obj, &name, v)?,
+                        None => self.place_assign(place, v)?,
+                    },
                 }
             }
         };
@@ -2796,7 +2852,7 @@ fn read_chain_is_miss_in(f: &mut Frame, pid: PlaceId) -> Option<Value> {
 /// frame `f`, when it was filled for the object's class and the frame's
 /// scope, allows every access in `want`, and the object is not lazy.
 #[inline]
-fn tail_hit(f: &Frame, idx: usize, lit: u32, obj: &Obj, want: u8) -> Option<Hit> {
+fn tail_hit(f: &Frame, idx: usize, lit: u32, obj: &Obj, want: u16) -> Option<Hit> {
     let od = object::data(obj);
     let hit = {
         let cache = f.code().prop_cache.try_borrow().ok()?;

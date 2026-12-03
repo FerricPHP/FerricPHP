@@ -30,9 +30,9 @@ pub(crate) enum PropLookup {
     NotFound,
 }
 
-const G_GET: u8 = 0;
-const G_SET: u8 = 1;
-const G_ISSET: u8 = 2;
+pub(crate) const G_GET: u8 = 0;
+pub(crate) const G_SET: u8 = 1;
+pub(crate) const G_ISSET: u8 = 2;
 const G_UNSET: u8 = 3;
 /// Not a recursion guard: marks a readonly property of an object being
 /// cloned that was already re-initialized (`IS_PROP_REINITABLE` cleared).
@@ -283,14 +283,14 @@ impl Vm {
         r
     }
 
-    fn call_magic_get(&mut self, o: &Obj, name: &ZStr) -> VmResult<Value> {
+    pub(crate) fn call_magic_get(&mut self, o: &Obj, name: &ZStr) -> VmResult<Value> {
         let m = object::class_of(o).magic.get.clone().expect("__get");
         self.with_guard(o, name, G_GET, |vm| {
             vm.call_known_method(o, &m, &mut [Value::Str(name.clone())])
         })
     }
 
-    fn has_magic(&self, o: &Obj, name: &ZStr, kind: u8) -> bool {
+    pub(crate) fn has_magic(&self, o: &Obj, name: &ZStr, kind: u8) -> bool {
         let c = object::class_of(o);
         let m = match kind {
             G_GET => c.magic.get.is_some(),
@@ -911,7 +911,7 @@ impl Vm {
         }
     }
 
-    fn magic_read(&mut self, o: &Obj, name: &ZStr, mode: FetchMode) -> VmResult<Value> {
+    pub(crate) fn magic_read(&mut self, o: &Obj, name: &ZStr, mode: FetchMode) -> VmResult<Value> {
         if mode == FetchMode::Is && self.has_magic(o, name, G_ISSET) {
             let m = object::class_of(o).magic.isset.clone().expect("__isset");
             let r = self.with_guard(o, name, G_ISSET, |vm| {
@@ -1596,7 +1596,7 @@ impl Vm {
         Ok(Some(t.lookup(key).deref()))
     }
 
-    fn magic_write(&mut self, o: &Obj, name: &ZStr, v: Value) -> VmResult<Value> {
+    pub(crate) fn magic_write(&mut self, o: &Obj, name: &ZStr, v: Value) -> VmResult<Value> {
         let m = object::class_of(o).magic.set.clone().expect("__set");
         self.with_guard(o, name, G_SET, |vm| {
             vm.call_known_method(o, &m, &mut [Value::Str(name.clone()), v.clone()])
@@ -2340,32 +2340,39 @@ impl Vm {
             });
         }
         if self.has_magic(o, name, G_ISSET) {
-            let m = object::class_of(o).magic.isset.clone().expect("__isset");
-            // `zend_std_has_property` keeps `IN_ISSET` set until it is done,
-            // so for `empty()` the `__get()` it calls after a true
-            // `__isset()` runs inside the isset guard: a `??` or `isset()`
-            // of the same property in that `__get()` does not call
-            // `__isset()` again.
-            return self.with_guard(o, name, G_ISSET, |vm| {
-                let r = vm.call_known_method(o, &m, &mut [Value::Str(name.clone())])?;
-                let set = vm.to_bool(&r)?;
-                if !empty {
-                    return Ok(set);
-                }
-                if !set {
-                    return Ok(true);
-                }
-                if let Some(v) = vm.materialised_prop(o, name) {
-                    return Ok(!vm.to_bool(&v)?);
-                }
-                if vm.has_magic(o, name, G_GET) {
-                    let v = vm.call_magic_get(o, name)?;
-                    return Ok(!vm.to_bool(&v.deref())?);
-                }
-                Ok(true)
-            });
+            return self.magic_isset(o, name, empty);
         }
         Ok(empty)
+    }
+
+    /// The `__isset()` half of the generic `isset()`/`empty()` walk, out
+    /// for the property-cache magic route (see
+    /// [`Vm::prop_cache_magic_isset`]).
+    pub(crate) fn magic_isset(&mut self, o: &Obj, name: &ZStr, empty: bool) -> VmResult<bool> {
+        let m = object::class_of(o).magic.isset.clone().expect("__isset");
+        // `zend_std_has_property` keeps `IN_ISSET` set until it is done,
+        // so for `empty()` the `__get()` it calls after a true
+        // `__isset()` runs inside the isset guard: a `??` or `isset()`
+        // of the same property in that `__get()` does not call
+        // `__isset()` again.
+        self.with_guard(o, name, G_ISSET, |vm| {
+            let r = vm.call_known_method(o, &m, &mut [Value::Str(name.clone())])?;
+            let set = vm.to_bool(&r)?;
+            if !empty {
+                return Ok(set);
+            }
+            if !set {
+                return Ok(true);
+            }
+            if let Some(v) = vm.materialised_prop(o, name) {
+                return Ok(!vm.to_bool(&v)?);
+            }
+            if vm.has_magic(o, name, G_GET) {
+                let v = vm.call_magic_get(o, name)?;
+                return Ok(!vm.to_bool(&v.deref())?);
+            }
+            Ok(true)
+        })
     }
 
     // ------------------------------------------------------------------
