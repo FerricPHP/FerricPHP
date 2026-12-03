@@ -238,17 +238,30 @@ def wordpress_login(client):
                                      'redirect_to': '/wp-admin/', 'testcookie': '1'})
 
 
-def serve(binary, work, port, cores, log):
-    """Start `binary` serving `work` on `port`: php-server's flags, or php -S."""
-    if os.path.basename(binary) == 'php-server':
+# The four servers each page is timed on: (binary key, JIT on). C's JIT is
+# off by default (`opcache.jit=disable`); "with JIT" gives it the tracing
+# JIT and a buffer. Ours has its trace JIT on by default; BUZZS_JIT=0
+# turns it off.
+C_JIT = ['-d', 'opcache.jit=tracing', '-d', 'opcache.jit_buffer_size=64M']
+CONFIGS = {'cj': ('c', True), 'oj': ('o', True), 'cn': ('c', False), 'on': ('o', False)}
+
+
+def serve(binary, work, port, cores, log, jit=None):
+    """Start `binary` serving `work` on `port`: php-server's flags, or php -S.
+    `jit`: True or False sets the JIT on or off as CONFIGS says; None leaves
+    the binary's default."""
+    is_ours = os.path.basename(binary) == 'php-server'
+    extra = C_JIT if (jit and not is_ours) else []
+    env = dict(os.environ, BUZZS_JIT='0') if (jit is False and is_ours) else None
+    if is_ours:
         flags = ['-l', f'127.0.0.1:{port}', '-t', work, '--walk-paths',
                  '--php-threads', str(PHP_THREADS)]
     else:
         flags = ['-S', f'127.0.0.1:{port}']
-    cmd = (['taskset', '-c', cores] if cores else []) + [binary] + SETTINGS + flags
+    cmd = (['taskset', '-c', cores] if cores else []) + [binary] + SETTINGS + extra + flags
     f = open(log, 'a')
     p = subprocess.Popen(cmd, cwd=work, stdout=f, stderr=subprocess.STDOUT,
-                         stdin=subprocess.DEVNULL)
+                         stdin=subprocess.DEVNULL, env=env)
     for _ in range(200):
         if p.poll() is not None:
             raise RuntimeError(f'the server ended at once (see {log})')
@@ -278,11 +291,11 @@ def time_app(pages, work, port, binaries, cores, rounds, log, login=None):
     is the cached one - the engine has that page's compiled scripts and its
     own caches by then. Each time is the best over the rounds.
     """
-    best = {label: {k: ((float('inf'), float('inf')), (None, None)) for k in binaries}
+    best = {label: {k: ((float('inf'), float('inf')), (None, None)) for k in CONFIGS}
             for label, *_ in pages}
     for _ in range(rounds):
-        for key, binary in binaries.items():
-            p = serve(binary, work, port, cores, log)
+        for key, (which, jit) in CONFIGS.items():
+            p = serve(binaries[which], work, port, cores, log, jit)
             try:
                 client = Client(port)
                 if login and any(logged_in for *_, logged_in in pages):
@@ -302,8 +315,9 @@ def time_app(pages, work, port, binaries, cores, rounds, log, login=None):
 
 
 def measure(cand, ref, cores, rounds, filt):
-    """Yields (input name, C uncached s, ours uncached s, C cached s, ours
-    cached s, note) per page."""
+    """Yields (input name, times, note) per page: `times` maps 'cj', 'oj',
+    'cn', 'on' (C or ours, JIT on or off; see CONFIGS) to (uncached s,
+    cached s), or is None when the app could not be timed."""
     os.makedirs(WORK, exist_ok=True)
     binaries = {'c': ref, 'o': server_binary(cand)}
     for app, port, install, pages, login in (
@@ -318,12 +332,12 @@ def measure(cand, ref, cores, rounds, filt):
             work = install(ref, port, log)
             best = time_app(pages, work, port, binaries, cores, rounds, log, login)
         except (RuntimeError, OSError) as e:
-            yield f'apps/{app}/*', None, None, None, None, str(e)
+            yield f'apps/{app}/*', None, str(e)
             continue
         for label, *_ in pages:
-            (c1, c2), (cst1, cst2) = best[label]['c']
-            (o1, o2), (ost1, ost2) = best[label]['o']
+            times = {k: best[label][k][0] for k in CONFIGS}
+            statuses = {k: best[label][k][1] for k in CONFIGS}
             note = ''
-            if cst1 != ost1 or cst2 != ost2:
-                note = f'status C {cst1}/{cst2}, ours {ost1}/{ost2}'
-            yield f'apps/{app}/{label}', c1, o1, c2, o2, note
+            if len(set(statuses.values())) > 1:
+                note = 'status ' + ', '.join(f'{k} {a}/{b}' for k, (a, b) in statuses.items())
+            yield f'apps/{app}/{label}', times, note

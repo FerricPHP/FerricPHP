@@ -239,40 +239,50 @@ def time_apps(cand, ref, cores, rounds, filt):
     ours_server = timing_apps.server_binary(cand)
     print(f"\n# apps: two requests per page on a fresh server each round: the first (uncached)\n"
           f"# and the one right after it (cached); fastest of {rounds} rounds per column\n"
-          f"# servers: C {ref} -S, ours {ours_server}\n")
-    print(f"{'page':<36} {'uncached C':>10} {'uncached ours':>13} {'cached C':>9} "
-          f"{'cached ours':>11} {'ratio uncached':>14} {'ratio cached':>12}")
-    tc1 = to1 = tc2 = to2 = 0.0
+          f"# servers: C {ref} -S, ours {ours_server}; withjit: C with "
+          f"{' '.join(timing_apps.C_JIT)}, ours as built (trace JIT on);\n"
+          f"# nojit: C as installed (opcache.jit=disable), ours with BUZZS_JIT=0\n")
+    cols = ['uncached-C-withjit', 'uncached-ours-withjit', 'uncached-C-nojit',
+            'uncached-ours-nojit', 'cached-C-withjit', 'cached-ours-withjit',
+            'ratio-uncached-withjit', 'ratio-cached-withjit']
+    widths = [len(c) for c in cols]
+    print(f"{'page':<36} " + ' '.join(f'{c:>{w}}' for c, w in zip(cols, widths)))
+
+    def row(name, vals, tail=''):
+        print(f'{name:<36} ' + ' '.join(f'{v:>{w}}' for v, w in zip(vals, widths)) + tail,
+              flush=True)
+
+    keys = [('cj', 0), ('oj', 0), ('cn', 0), ('on', 0), ('cj', 1), ('oj', 1)]
+    tot = {k: 0.0 for k in keys}
     wrong = []
-    for name, c1, o1, c2, o2, note in timing_apps.measure(cand, ref, cores, rounds, filt):
-        if c1 is None or o1 is None or c1 == float('inf') or o1 == float('inf'):
+    for name, times, note in timing_apps.measure(cand, ref, cores, rounds, filt):
+        if times is None or any(times[k][i] == float('inf') for k, i in keys):
             wrong.append(name)
-            print(f'{name:<36} {"":>10} {"":>13} {"":>9} {"":>11} {"":>14} {"":>12}  # {note}',
-                  flush=True)
+            row(name, [''] * len(cols), f'  # {note}')
             continue
+        ms = [f'{times[k][i] * 1000:.1f}' for k, i in keys]
         if note:
-            # A page answered differently (an error, a redirect) is no
-            # result: its time is not counted, and the run fails.
+            # A page answered differently (an error, a redirect) in any of
+            # the four servers is no result: not counted, and the run fails.
             wrong.append(name)
-            print(f'{name:<36} {c1 * 1000:10.1f} {o1 * 1000:13.1f} {c2 * 1000:9.1f} '
-                  f'{o2 * 1000:11.1f} {"--":>14} {"--":>12}  # {note}, not counted', flush=True)
+            row(name, ms + ['--', '--'], f'  # {note}, not counted')
             continue
-        tc1 += c1
-        to1 += o1
-        tc2 += c2
-        to2 += o2
-        print(f'{name:<36} {c1 * 1000:10.1f} {o1 * 1000:13.1f} {c2 * 1000:9.1f} '
-              f'{o2 * 1000:11.1f} {o1 / c1:14.2f} {o2 / c2:12.2f}', flush=True)
-    if not tc1:
+        for k, i in keys:
+            tot[(k, i)] += times[k][i]
+        row(name, ms + [f"{times['oj'][0] / times['cj'][0]:.2f}",
+                        f"{times['oj'][1] / times['cj'][1]:.2f}"])
+    if not tot[('cj', 0)]:
         print('\n# apps: nothing timed')
         return False
-    r1 = to1 / tc1
-    r2 = to2 / tc2
-    print(f"\n{'APPS TOTAL':<36} {tc1 * 1000:10.1f} {to1 * 1000:13.1f} {tc2 * 1000:9.1f} "
-          f"{to2 * 1000:11.1f} {r1:14.2f} {r2:12.2f}")
+    r1 = tot[('oj', 0)] / tot[('cj', 0)]
+    r2 = tot[('oj', 1)] / tot[('cj', 1)]
+    rn = tot[('on', 0)] / tot[('cn', 0)]
+    print()
+    row('APPS TOTAL', [f'{tot[k] * 1000:.1f}' for k in keys] + [f'{r1:.2f}', f'{r2:.2f}'])
     ok = r1 <= FLOOR and r2 <= FLOOR and not wrong
-    print(f'\n# criterion: apps uncached and cached totals <= {FLOOR:.2f} x C and every page '
-          f'answered as C does: {"MET" if ok else "NOT MET"} '
+    print(f'\n# uncached with no JIT on either side: {rn:.2f} x C')
+    print(f'# criterion: apps uncached and cached totals with JIT on both sides <= {FLOOR:.2f} x C '
+          f'and every page answered as C does: {"MET" if ok else "NOT MET"} '
           f'({r1:.3f} uncached, {r2:.3f} cached wall'
           + (f'; {len(wrong)} page(s) answered differently' if wrong else '') + ')')
     return ok
