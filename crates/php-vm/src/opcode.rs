@@ -1928,6 +1928,25 @@ impl OpArray {
             .get(name)
             .copied()
     }
+
+    /// [`OpArray::cv_named`] for a name held as a [`ZStr`]: the index is
+    /// probed with the string's cached hash, and the scan of a few names
+    /// compares handles first (the names of a script's literals are
+    /// usually the compiled variables' own).
+    #[must_use]
+    pub fn cv_named_str(&self, name: &ZStr) -> Option<u32> {
+        if self.cv_names.len() <= 8 {
+            return self
+                .cv_names
+                .iter()
+                .position(|n| n == name)
+                .and_then(|i| u32::try_from(i).ok());
+        }
+        if let Some(index) = self.cv_index.get() {
+            return index.get(name).copied();
+        }
+        self.cv_named(name.as_bytes())
+    }
 }
 
 /// [`PropCacheEntry::base`] of a `$this->name` place.

@@ -35,10 +35,11 @@ pub struct CallerSymbols {
 }
 
 /// The index of compiled variable `name` of the frame.
-fn cv_of(f: &Frame, name: &[u8]) -> Option<usize> {
-    // A scan of a few names, an index for more (`OpArray::cv_named`): a
-    // function's twenty variables cost ~230 instructions a lookup by scan.
-    f.code().cv_named(name).map(|i| i as usize)
+fn cv_of(f: &Frame, name: &ZStr) -> Option<usize> {
+    // A scan of a few names, an index for more (`OpArray::cv_named_str`,
+    // probed with the name's cached hash): a function's twenty variables
+    // cost ~230 instructions a lookup by scan.
+    f.code().cv_named_str(name).map(|i| i as usize)
 }
 
 impl CallerSymbols {
@@ -135,7 +136,7 @@ impl CallerSymbols {
         if self.direct {
             match self.direct_frame(vm) {
                 Some(f) => {
-                    if let Some(i) = cv_of(f, name.as_bytes()) {
+                    if let Some(i) = cv_of(f, name) {
                         return match f.slots.cvs().get(i).and_then(CvSlot::get) {
                             Some(v) => VarSlot::Defined(v.clone()),
                             None => VarSlot::Undefined,
@@ -162,8 +163,7 @@ impl CallerSymbols {
                 self.write_table(name, value, assign);
                 return;
             };
-            let Some(slot) = cv_of(f, name.as_bytes()).and_then(|i| f.slots.cvs_mut().get_mut(i))
-            else {
+            let Some(slot) = cv_of(f, name).and_then(|i| f.slots.cvs_mut().get_mut(i)) else {
                 self.attach(vm);
                 self.write_table(name, value, assign);
                 return;
@@ -186,6 +186,39 @@ impl CallerSymbols {
     }
 
     /// [`CallerSymbols::write_in`] on the attached table.
+    /// `assign` to a compiled variable of the unattached caller in one
+    /// lookup of its name: through the reference it holds, else into its
+    /// slot. The value comes back when the name is no such variable.
+    fn assign_direct(
+        &mut self,
+        vm: &mut Vm,
+        name: &ZStr,
+        value: Value,
+    ) -> Result<RtResult<()>, Value> {
+        if !self.direct {
+            return Err(value);
+        }
+        let Some(f) = self.direct_frame(vm) else {
+            return Err(value);
+        };
+        let Some(slot) = cv_of(f, name).and_then(|i| f.slots.cvs_mut().get_mut(i)) else {
+            return Err(value);
+        };
+        if let Some(Kind::Reference(r)) = slot.get().map(Value::kind) {
+            let r = r.clone();
+            return Ok(vm
+                .assign_ref_ex(&r, value, Some(false))
+                .map(|_| ())
+                .map_err(|t| vm.runtime_error_from(t)));
+        }
+        let old = slot.set(Some(value));
+        if let Some(old) = &old {
+            php_vm::gc::possible_root(old);
+        }
+        drop(old);
+        Ok(Ok(()))
+    }
+
     fn write_table(&mut self, name: &ZStr, value: Value, assign: bool) {
         if assign {
             // Infallible here: typed references were handled by the caller.
@@ -230,7 +263,7 @@ impl CallerSymbols {
 fn collect_names(v: &Value, names: &mut Vec<ZStr>, seen: &mut Vec<usize>) {
     match v.kind() {
         Kind::Str(s) => {
-            if !names.iter().any(|n: &ZStr| n.as_bytes() == s.as_bytes()) {
+            if !names.iter().any(|n: &ZStr| n == s) {
                 names.push(s.clone());
             }
         }
@@ -329,7 +362,7 @@ impl SymbolTable for Snapshot {
     fn lookup(&mut self, name: &ZStr) -> VarSlot {
         self.vars
             .iter()
-            .find(|(n, _)| n.as_bytes() == name.as_bytes())
+            .find(|(n, _)| n == name)
             .map_or(VarSlot::Missing, |(_, v)| v.clone())
     }
 
@@ -353,6 +386,10 @@ impl SymbolTable for CheckedSymbols<'_> {
     }
 
     fn assign(&mut self, name: &ZStr, value: Value) -> RtResult<()> {
+        let value = match self.inner.assign_direct(self.vm, name, value) {
+            Ok(r) => return r,
+            Err(value) => value,
+        };
         if let VarSlot::Defined(v) = self.inner.lookup_in(self.vm, name) {
             if let Ok(r) = v.try_into_ref() {
                 return self

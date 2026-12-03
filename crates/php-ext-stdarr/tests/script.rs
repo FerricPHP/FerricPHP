@@ -73,3 +73,34 @@ $f = mk(); array_filter([1], $f); unset($f); echo 'after array_filter', PHP_EOL;
         "released\nafter array_map\nreleased\nafter usort\nreleased\nafter array_filter\n"
     );
 }
+
+/// `extract()` into a function's compiled variables (a few, scanned, and
+/// many, indexed) writes through a variable holding a reference, and
+/// `compact()` reads them back.
+#[test]
+fn extract_and_compact_on_compiled_variables() {
+    let output = run(r"<?php
+function few() {
+    $a = 1; $b = 2; $o = 0; $ref = &$a;
+    $n = extract(['a' => 10, 'b' => 20, 'c' => 30]);
+    echo $n, ' ', $a, ' ', $b, ' ', $c, ' ', $ref, PHP_EOL;
+    foreach (compact('a', 'b', 'c') as $k => $_) { echo $k; }
+    echo PHP_EOL;
+}
+function many() {
+    $v1 = $v2 = $v3 = $v4 = $v5 = $v6 = $v7 = $v8 = $v9 = 0;
+    $a = 1; $r = &$a;
+    for ($i = 0; $i < 3; $i++) {
+        extract(['a' => $i + 5, 'v9' => $i, 'zz' => 'new']);
+        $c = compact('a', 'v9', 'zz', 'r');
+        echo $a, ' ', $r, ' ', $v9, ' ', $zz, ' ', count($c), PHP_EOL;
+    }
+}
+few();
+many();
+");
+    assert_eq!(
+        output,
+        "3 10 20 30 10\nabc\n5 5 0 new 4\n6 6 1 new 4\n7 7 2 new 4\n"
+    );
+}
