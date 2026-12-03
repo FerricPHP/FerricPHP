@@ -452,6 +452,11 @@ fn mb_strcut(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn mb_strwidth(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (s, enc) = (a.str(0), opt_str(a, 1));
+    // ASCII in UTF-8: every byte is one character of width 1 (control
+    // characters included, as `/usr/bin/php8.5` counts them).
+    if s.as_bytes().is_ascii() && is_utf8_arg(enc.as_ref()) {
+        return Ok(Value::Int(i64::try_from(s.len()).unwrap_or(i64::MAX)));
+    }
     call(vm, a, |st| {
         st.mb_strwidth(s.as_bytes(), opt_bytes(enc.as_ref()))
     })
