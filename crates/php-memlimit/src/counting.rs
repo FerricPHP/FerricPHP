@@ -312,8 +312,6 @@ pub struct Stats {
 /// [`bind_to_current_thread`]: Self::bind_to_current_thread
 pub struct CountingAlloc<A> {
     inner: A,
-    /// The owner thread's parse region ([`crate::region`]).
-    region: crate::region::RegionCell,
     /// The owner thread's small-block heap.
     heap: Heap,
     /// Live bytes allocated/freed by the owner thread (written only by it,
@@ -400,7 +398,6 @@ impl<A> CountingAlloc<A> {
     /// Wraps `inner` with no limit and a zero baseline.
     pub const fn new(inner: A) -> Self {
         Self {
-            region: crate::region::RegionCell::new(),
             inner,
             heap: Heap::new(),
             owned: AtomicUsize::new(0),
@@ -2041,11 +2038,6 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
     #[cold]
     #[inline(never)]
     unsafe fn dealloc_general(&self, ptr: *mut u8, layout: Layout) {
-        // A block of the live parse region: freed with the region.
-        // SAFETY: the owner thread (tested first).
-        if self.region.is_live() && self.is_owner() && unsafe { self.region.get() }.contains(ptr) {
-            return;
-        }
         // Uncounted blocks are registered with their exact size, counted
         // ones are charged their size class.
         let raw = layout.size();
@@ -2092,205 +2084,27 @@ impl<A> fmt::Debug for CountingAlloc<A> {
 // layout by `heap::small_bin`; a block is only reused after it was freed.
 // Each free or resize goes to the allocator that served the block, told
 // apart by the chunk map. The counters never affect the memory handed out.
-impl<A: GlobalAlloc> CountingAlloc<A> {
-    /// `alloc` / `alloc_zeroed` outside a region.
-    ///
-    /// # Safety
-    /// `GlobalAlloc::alloc`'s contract.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // the body of every `alloc` call site
-    unsafe fn alloc_normal(&self, layout: Layout, zeroed: bool) -> *mut u8 {
-        // SAFETY: the caller's contract.
-        let p = unsafe { self.alloc_fast(layout, zeroed) };
+unsafe impl<A: GlobalAlloc> GlobalAlloc for CountingAlloc<A> {
+    #[inline]
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: caller upholds `GlobalAlloc::alloc`'s contract.
+        let p = unsafe { self.alloc_fast(layout, false) };
         if p.is_null() {
             // SAFETY: as above.
-            return unsafe { self.alloc_general(layout, zeroed) };
+            return unsafe { self.alloc_general(layout, false) };
         }
         p
     }
 
-    /// `alloc` while a region is on: from the region on its owner thread,
-    /// the normal way on any other.
-    ///
-    /// # Safety
-    /// `alloc`'s contract.
-    #[inline(never)]
-    unsafe fn alloc_while_region(&self, layout: Layout, zeroed: bool) -> *mut u8 {
-        if self.is_owner() {
-            // SAFETY: the owner thread, with the region on.
-            unsafe { self.region_alloc(layout, zeroed) }
-        } else {
-            // SAFETY: the caller's contract.
-            unsafe { self.alloc_normal(layout, zeroed) }
-        }
-    }
-
-    /// An allocation from the parse region (a bump), a new chunk when the
-    /// current one is full.
-    ///
-    /// # Safety
-    /// The owner thread, with the region on; `alloc`'s contract.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // once per region allocation
-    unsafe fn region_alloc(&self, layout: Layout, zeroed: bool) -> *mut u8 {
-        // SAFETY: the caller's contract (owner thread, no other reference).
-        let r = unsafe { self.region.get() };
-        match r.bump(layout.size(), layout.align()) {
-            Some(p) => {
-                if zeroed {
-                    // SAFETY: `p` is `layout.size()` fresh bytes of a chunk.
-                    unsafe { ptr::write_bytes(p, 0, layout.size()) };
-                }
-                p
-            }
-            // SAFETY: the caller's contract, passed on.
-            None => unsafe { self.region_refill(layout, zeroed) },
-        }
-    }
-
-    /// [`region_alloc`](Self::region_alloc) past a full chunk: a new one
-    /// (counted like any block), or the normal allocation once the region
-    /// has as many chunks as it keeps (then marked overflowed).
-    ///
-    /// # Safety
-    /// As [`region_alloc`](Self::region_alloc).
-    #[cold]
-    #[inline(never)]
-    unsafe fn region_refill(&self, layout: Layout, zeroed: bool) -> *mut u8 {
-        let chunk = {
-            // SAFETY: the caller's contract; the reference ends here.
-            let r = unsafe { self.region.get() };
-            r.chunk_size_for(layout.size(), layout.align())
-                .and_then(|len| Some((len, Layout::from_size_align(len, 16).ok()?)))
-        };
-        if let Some((len, cl)) = chunk {
-            // SAFETY: a valid non-zero layout; `alloc_general` does not
-            // touch the region.
-            let c = unsafe { self.alloc_general(cl, false) };
-            if !c.is_null() {
-                // SAFETY: the caller's contract.
-                let r = unsafe { self.region.get() };
-                r.add_chunk(c, len);
-                self.region.live.store(true, Relaxed);
-                if let Some(p) = r.bump(layout.size(), layout.align()) {
-                    if zeroed {
-                        // SAFETY: fresh bytes of the new chunk.
-                        unsafe { ptr::write_bytes(p, 0, layout.size()) };
-                    }
-                    return p;
-                }
-            }
-        }
-        // SAFETY: the caller's contract.
-        unsafe { self.region.get() }.overflowed = true;
-        // SAFETY: `alloc`'s contract, passed on.
-        unsafe { self.alloc_normal(layout, zeroed) }
-    }
-
-    /// `realloc` of a block of the live region: a new block (from the
-    /// region while it is on, else a normal one) with the old bytes.
-    /// `None` for a block not in the region.
-    ///
-    /// # Safety
-    /// The owner thread; `realloc`'s contract.
-    #[cold]
-    #[inline(never)]
-    unsafe fn region_realloc(
-        &self,
-        ptr: *mut u8,
-        layout: Layout,
-        new_size: usize,
-    ) -> Option<*mut u8> {
-        // SAFETY: the caller's contract; the reference ends here.
-        if !unsafe { self.region.get() }.contains(ptr) {
-            return None;
-        }
-        // SAFETY: `realloc`'s contract: `new_size` rounded to `align` does
-        // not overflow, and is not zero.
-        let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
-        let q = if self.region.is_on() {
-            // SAFETY: the owner thread with the region on.
-            unsafe { self.region_alloc(new_layout, false) }
-        } else {
-            // SAFETY: a valid layout.
-            unsafe { self.alloc_normal(new_layout, false) }
-        };
-        if !q.is_null() {
-            // SAFETY: both blocks hold at least the smaller size, and are
-            // distinct (the new one is fresh).
-            unsafe { ptr::copy_nonoverlapping(ptr, q, layout.size().min(new_size)) };
-        }
-        Some(q)
-    }
-
-    /// Starts a parse region on the calling thread: `false` (nothing
-    /// changed) unless it owns the allocator and no region is live.
-    pub fn region_begin(&self) -> bool {
-        if !self.is_owner() || self.region.is_live() || self.region.is_on() {
-            return false;
-        }
-        self.region.on.store(true, Relaxed);
-        true
-    }
-
-    /// Stops serving allocations from the region (its blocks stay live).
-    pub fn region_pause(&self) {
-        if self.is_owner() {
-            self.region.on.store(false, Relaxed);
-        }
-    }
-
-    /// Whether an allocation of the region was served normally (so not
-    /// everything allocated while it was on goes with it).
-    pub fn region_overflowed(&self) -> bool {
-        // SAFETY: the owner thread (tested first).
-        self.is_owner() && unsafe { self.region.get() }.overflowed
-    }
-
-    /// Ends the region: its chunks are freed, and with them every block
-    /// allocated while it was on.
-    pub fn region_end(&self) {
-        if !self.is_owner() {
-            return;
-        }
-        self.region.on.store(false, Relaxed);
-        self.region.live.store(false, Relaxed);
-        // SAFETY: the owner thread; `dealloc_general` no longer looks at
-        // the region (it is not live).
-        let r = unsafe { self.region.get() };
-        r.take_chunks(|p, len| {
-            if cfg!(debug_assertions) {
-                // A block used after its region ended reads this.
-                // SAFETY: the chunk's `len` bytes, still allocated.
-                unsafe { ptr::write_bytes(p, 0xA5, len) };
-            }
-            // SAFETY: a chunk `region_refill` allocated with this layout.
-            unsafe { self.dealloc_general(p, Layout::from_size_align_unchecked(len, 16)) };
-        });
-    }
-}
-
-unsafe impl<A: GlobalAlloc> GlobalAlloc for CountingAlloc<A> {
-    #[inline]
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // (One flag test inline; the region's path is out of line, so that
-        // the usual one stays small enough to be inlined at every caller.)
-        if self.region.is_on() {
-            // SAFETY: `alloc`'s contract, passed on.
-            return unsafe { self.alloc_while_region(layout, false) };
-        }
-        // SAFETY: caller upholds `GlobalAlloc::alloc`'s contract.
-        unsafe { self.alloc_normal(layout, false) }
-    }
-
     #[inline]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        if self.region.is_on() {
-            // SAFETY: `alloc_zeroed`'s contract, passed on.
-            return unsafe { self.alloc_while_region(layout, true) };
-        }
         // SAFETY: caller upholds `GlobalAlloc::alloc_zeroed`'s contract.
-        unsafe { self.alloc_normal(layout, true) }
+        let p = unsafe { self.alloc_fast(layout, true) };
+        if p.is_null() {
+            // SAFETY: as above.
+            return unsafe { self.alloc_general(layout, true) };
+        }
+        p
     }
 
     #[inline]
@@ -2321,12 +2135,6 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for CountingAlloc<A> {
 
     #[inline]
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if self.region.is_live() && self.is_owner() {
-            // SAFETY: the owner thread; `realloc`'s contract, passed on.
-            if let Some(p) = unsafe { self.region_realloc(ptr, layout, new_size) } {
-                return p;
-            }
-        }
         if layout.size().max(new_size) > MAX_LARGE_SIZE {
             // SAFETY: caller upholds `GlobalAlloc::realloc`'s contract.
             return unsafe { self.realloc_huge(ptr, layout, new_size) };

@@ -417,18 +417,7 @@ impl Vm {
         let gen = ZStr::begin_literal_generation();
         // (What the compile leaves allocated is what keeping its unit costs.)
         let usage_before = reuse.then(php_memlimit::usage);
-        // The AST is built in a parse region (php-src's `CG(ast_arena)`):
-        // no free per node, and the whole of it released at once after
-        // compiling (the compiler only borrows it). Not for a multibyte
-        // script, whose AST is kept, nor for a very large source, whose
-        // AST is released statement by statement as it compiles.
-        let multibyte =
-            self.ini.get_bool("zend.multibyte") && self.script_encoding_provider.is_some();
-        let mut region = ParseRegion(
-            !multibyte && src.len() <= PARSE_REGION_MAX_SOURCE && php_memlimit::region_begin(),
-        );
         let parsed = self.parse_source(&src, is_eval, skip_shebang);
-        region.pause();
         let program = match parsed {
             Ok(p) => p,
             Err(e) => {
@@ -521,21 +510,8 @@ impl Vm {
         };
         let kept_src = reuse.then(|| src.clone());
         let (compiled, kept) = if program.multibyte {
-            debug_assert!(!region.0, "a kept AST must not be in the parse region");
             let unit = compiler::compile_with_functions(&program, src, opts, functions);
             (unit, Some(program))
-        } else if region.0 {
-            let unit = compiler::compile_with_functions(&program, src, opts, functions);
-            // Its memory goes with the region: no walk of the tree to free
-            // it node by node (unless the region overflowed, so that not
-            // all of it is there).
-            if php_memlimit::region_overflowed() {
-                drop(program);
-            } else {
-                std::mem::forget(program);
-            }
-            region.end();
-            (unit, None)
         } else {
             let unit = compiler::compile_program_with_functions(program, src, opts, functions);
             (unit, None)
@@ -1674,33 +1650,6 @@ fn read_shared(path: &std::path::Path) -> std::io::Result<Rc<[u8]>> {
     }
     file.read_to_end(&mut head)?;
     Ok(Rc::from(head))
-}
-
-/// Sources up to this size are parsed in a region ([`ParseRegion`]).
-const PARSE_REGION_MAX_SOURCE: usize = 1 << 20;
-
-/// A parse region started by `compile_source_default` (`.0`: one was), ended
-/// when this goes, whichever way the compile ends.
-struct ParseRegion(bool);
-
-impl ParseRegion {
-    fn pause(&self) {
-        if self.0 {
-            php_memlimit::region_pause();
-        }
-    }
-
-    fn end(&mut self) {
-        if std::mem::take(&mut self.0) {
-            php_memlimit::region_end();
-        }
-    }
-}
-
-impl Drop for ParseRegion {
-    fn drop(&mut self) {
-        self.end();
-    }
 }
 
 fn opened_path(path: &std::path::Path) -> std::path::PathBuf {
