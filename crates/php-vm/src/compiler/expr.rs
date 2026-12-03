@@ -3848,7 +3848,7 @@ impl Compiler<'_> {
                     }
                 }
             }
-            if !matches!(value, Operand::Lit(_)) && last_d.is_none_or(|d| d < n) {
+            if last_d.is_none_or(|d| d < n) {
                 parts.push(value);
                 raw = true;
                 continue;
