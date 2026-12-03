@@ -1040,8 +1040,10 @@ impl<'r, 'a> Decoder<'r, 'a> {
         let n = self.r.count()?;
         let mut methods = prealloc(n);
         for _ in 0..n {
+            let name = self.r.zstr()?;
             methods.push(MethodDecl {
-                name: self.r.zstr()?,
+                lc_name: name.to_ascii_lowercase(),
+                name,
                 func: self.function()?,
                 flags: self.r.u32()?,
             });

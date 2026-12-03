@@ -2231,6 +2231,7 @@ impl Compiler<'_> {
                         uf.flags |= flags::CTOR;
                     }
                     methods.push(MethodDecl {
+                        lc_name: zname.to_ascii_lowercase(),
                         name: zname,
                         func: Rc::new(uf),
                         flags: fl,

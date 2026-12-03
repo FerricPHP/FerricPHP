@@ -235,6 +235,10 @@ pub struct PropDecl {
 pub struct MethodDecl {
     /// Name as written.
     pub name: ZStr,
+    /// `name` in lower case, the method table's key: made once when the
+    /// method is compiled rather than each time its class is linked (a
+    /// fresh lower-case copy per method and request, hashed again).
+    pub lc_name: ZStr,
     /// The compiled function.
     pub func: Rc<UserFunction>,
     /// Flags.

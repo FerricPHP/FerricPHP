@@ -3543,7 +3543,7 @@ fn build_class(
     // Own methods first (for get_class_methods order), then trait methods,
     // then inherited ones.
     for md in &decl.methods {
-        let lc = md.name.to_ascii_lowercase();
+        let lc = md.lc_name.clone();
         let proto = inherited_proto_scope(parent.as_ref(), &lc, weak);
         let m = Rc::new(Method {
             name: md.name.clone(),

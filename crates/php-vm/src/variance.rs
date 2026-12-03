@@ -237,6 +237,28 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// Plain unions where `fe` adds no builtin type and each class it names
+    /// is named by `proto` too (not `self`/`parent`, which resolve against
+    /// different scopes): the check below then succeeds whatever the
+    /// lookups find, since `zend_is_class_subtype_of_type` returns success
+    /// at the equal name, and nothing is registered as unresolved. The
+    /// common case of a method repeating its prototype's signature, without
+    /// building the two `Ty`s.
+    fn named_in_proto(fe: &TypeDecl, proto: &TypeDecl) -> bool {
+        let plain = |t: &TypeDecl| t.intersections.is_empty() && !t.pure_intersection;
+        plain(fe)
+            && plain(proto)
+            && fe.mask & !proto.mask == 0
+            && fe.classes.iter().all(|c| {
+                !c.eq_ignore_ascii_case(b"self")
+                    && !c.eq_ignore_ascii_case(b"parent")
+                    && proto
+                        .classes
+                        .iter()
+                        .any(|p| p.eq_ignore_ascii_case(c.as_bytes()))
+            })
+    }
+
     /// `zend_perform_covariant_type_check`: is `fe` a subtype of `proto`?
     pub(crate) fn covariant(
         &mut self,
@@ -247,6 +269,9 @@ impl<'a> Checker<'a> {
     ) -> Status {
         if let Some(st) = Self::builtin_only(fe, proto) {
             return st;
+        }
+        if Self::named_in_proto(fe, proto) {
+            return Status::Ok;
         }
         let (fe, proto) = (Ty::of(fe), Ty::of(proto));
         // Everything but void is trivially covariant to mixed.
