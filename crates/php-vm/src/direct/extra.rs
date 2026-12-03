@@ -18,7 +18,7 @@ use php_stdstr::{analysis, html, search, versioning};
 use std::sync::Once;
 
 /// A result built in a `ZStr` directly (ref: the `Out` of `php-ext-stdstr`).
-struct Out(ZStrBuilder);
+pub(super) struct Out(pub(super) ZStrBuilder);
 
 impl ByteSink for Out {
     #[inline]

@@ -334,6 +334,12 @@ pub fn substr_count(
     let mut p = 0;
     if needle.len() == 1 {
         let b = needle[0];
+        // A short subject is counted in one pass; a long one is skipped
+        // through with memchr between the hits.
+        if h.len() <= 256 {
+            #[allow(clippy::naive_bytecount, clippy::cast_possible_wrap)]
+            return Ok(h.iter().filter(|&&c| c == b).count() as i64);
+        }
         while let Some(r) = find_byte(&h[p..], b) {
             p += r + 1;
             count += 1;
@@ -769,6 +775,19 @@ impl Strtok {
 
 #[cfg(test)]
 mod tests {
+    /// `substr_count` of one byte counts the same through the one-pass path
+    /// (up to 256 bytes) and the memchr loop above it.
+    #[test]
+    fn substr_count_single_byte() {
+        for reps in [1, 40, 64, 65, 100] {
+            let hay = b"abca".repeat(reps);
+            assert_eq!(
+                super::substr_count(&hay, b"a", 0, None).ok(),
+                Some(2 * reps as i64)
+            );
+            assert_eq!(super::substr_count(&hay, b"z", 0, None).ok(), Some(0));
+        }
+    }
 
     /// `strpos_from_start` is `strpos` at offset 0 (oracle: `strpos("hello
     /// world", "o")` is 4, `"xyz"` is false, `""` as needle is 0).

@@ -708,6 +708,24 @@ static ALGOS: [Def; 60] = [
     ),
 ];
 
+/// Slots of the open-addressed name index behind [`Algorithm::find`]
+/// (`php_hash_fetch_ops` looks the lowercased name up in a hash table).
+const ALGO_INDEX_SLOTS: usize = 128;
+
+/// Slot index of `ALGOS` (1-based, 0 for an empty slot) by name hash.
+static ALGO_INDEX: std::sync::OnceLock<[u8; ALGO_INDEX_SLOTS]> = std::sync::OnceLock::new();
+
+/// The home slot of an algorithm name, ignoring ASCII case.
+fn algo_slot(name: &[u8]) -> usize {
+    let mut h = 0u32;
+    for &b in name {
+        h = h
+            .wrapping_mul(31)
+            .wrapping_add(u32::from(b.to_ascii_lowercase()));
+    }
+    ((h ^ (h >> 7)) as usize) % ALGO_INDEX_SLOTS
+}
+
 /// A registered hashing algorithm (a `php_hash_ops`).
 #[derive(Clone, Copy, Debug)]
 pub struct Algorithm(&'static Def);
@@ -724,10 +742,30 @@ impl Algorithm {
     /// Looks an algorithm up by name, case-insensitively
     /// (`php_hash_fetch_ops`).
     pub fn find(name: &[u8]) -> Option<Self> {
-        ALGOS
-            .iter()
-            .find(|d| d.name.as_bytes().eq_ignore_ascii_case(name))
-            .map(Self)
+        let index = ALGO_INDEX.get_or_init(|| {
+            let mut index = [0u8; ALGO_INDEX_SLOTS];
+            for (i, d) in ALGOS.iter().enumerate() {
+                let mut slot = algo_slot(d.name.as_bytes());
+                while index[slot] != 0 {
+                    slot = (slot + 1) % ALGO_INDEX_SLOTS;
+                }
+                // At most 60 algorithms, so the 1-based index fits a byte.
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    index[slot] = (i + 1) as u8;
+                }
+            }
+            index
+        });
+        let mut slot = algo_slot(name);
+        while index[slot] != 0 {
+            let d = &ALGOS[usize::from(index[slot]) - 1];
+            if d.name.as_bytes().eq_ignore_ascii_case(name) {
+                return Some(Self(d));
+            }
+            slot = (slot + 1) % ALGO_INDEX_SLOTS;
+        }
+        None
     }
 
     /// All algorithms in registration order.
@@ -882,6 +920,25 @@ pub fn hash(algo: &[u8], data: &[u8], options: &HashOptions) -> Result<Digest, H
         bytes: ctx.finalize()?,
         diagnostics,
     })
+}
+
+/// The longest digest of any algorithm, in bytes (sha512, whirlpool,
+/// sha3-512).
+pub const MAX_DIGEST_SIZE: usize = 64;
+
+/// `hash($algo, $data, true)` with no options, written into `out`: the
+/// digest length, or `None` when the algorithm is unknown or the call
+/// needs the general path to report a diagnostic.
+pub fn hash_plain(algo: &[u8], data: &[u8], out: &mut [u8; MAX_DIGEST_SIZE]) -> Option<usize> {
+    let a = Algorithm::find(algo)?;
+    let size = a.digest_size();
+    if size > MAX_DIGEST_SIZE || a.0.options != OptionKind::None {
+        return None;
+    }
+    let mut st = a.state(&InitArgs::none());
+    st.update(data);
+    st.finish(&mut out[..size]);
+    Some(size)
 }
 
 /// Computes the plain digest of `data` with a default-initialised state.
@@ -1147,20 +1204,12 @@ pub fn bin2hex(bytes: &[u8]) -> String {
 
 /// `md5($data, true)`.
 pub fn md5(data: &[u8]) -> [u8; 16] {
-    let mut out = [0u8; 16];
-    let mut st = Md5::new();
-    st.update(data);
-    st.finish(&mut out);
-    out
+    Md5::digest(data)
 }
 
 /// `sha1($data, true)`.
 pub fn sha1(data: &[u8]) -> [u8; 20] {
-    let mut out = [0u8; 20];
-    let mut st = Sha1::new();
-    st.update(data);
-    st.finish(&mut out);
-    out
+    Sha1::digest(data)
 }
 
 /// `crc32($data)` (the zlib CRC, identical to `hash('crc32b')`). PHP

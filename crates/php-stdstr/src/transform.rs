@@ -276,20 +276,22 @@ pub fn str_pad(input: &[u8], pad_length: i64, pad: &[u8], pad_type: i64) -> StdR
 /// The one-byte-break, no-cut case of [`wordwrap`]: `buf` holds the text and
 /// spaces are replaced by `b` in place.
 pub fn wordwrap_single_break(buf: &mut [u8], b: u8, width: i64) {
-    let (mut laststart, mut lastspace) = (0i64, 0i64);
-    for current in 0..len_i64(buf.len()) {
-        let c = buf[to_usize(current)];
+    // A line is never negative in length, so a negative width acts as 0.
+    let width = usize::try_from(width).unwrap_or(0);
+    let (mut laststart, mut lastspace) = (0usize, 0usize);
+    for current in 0..buf.len() {
+        let c = buf[current];
         if c == b {
             laststart = current + 1;
             lastspace = current + 1;
         } else if c == b' ' {
             if current - laststart >= width {
-                buf[to_usize(current)] = b;
+                buf[current] = b;
                 laststart = current + 1;
             }
             lastspace = current;
         } else if current - laststart >= width && laststart != lastspace {
-            buf[to_usize(lastspace)] = b;
+            buf[lastspace] = b;
             laststart = lastspace + 1;
         }
     }
@@ -1370,5 +1372,12 @@ mod tests {
         let mut text = b"The quick brown fox".to_vec();
         wordwrap_single_break(&mut text, b'\n', 10);
         assert_eq!(text, b"The quick\nbrown fox");
+        // A negative width breaks at every space, as PHP does.
+        let mut text = b"The quick brown fox sat".to_vec();
+        wordwrap_single_break(&mut text, b'\n', -3);
+        assert_eq!(text, b"The\nquick\nbrown\nfox\nsat");
+        let mut text = b"The quick brown fox sat over the lazy dog".to_vec();
+        wordwrap_single_break(&mut text, b'/', 15);
+        assert_eq!(text, b"The quick brown/fox sat over/the lazy dog");
     }
 }

@@ -35,6 +35,75 @@ fn helpers() {
     assert!(!hash_equals(b"abc", b"ab"));
 }
 
+/// The one-shot `md5()`/`sha1()` pad the tail themselves; the lengths
+/// around the 56-byte padding boundary and a multi-block input must agree
+/// with `hash()` (the streaming states) and with PHP's digests.
+#[test]
+fn one_shot_digests_match_streaming() {
+    let a = |n: usize| "a".repeat(n).into_bytes();
+    let hex = |d: &[u8]| bin2hex(d);
+    assert_eq!(hex(&md5(&a(55))), "ef1772b6dff9a122358552954ad0df65");
+    assert_eq!(hex(&md5(&a(56))), "3b0c8ac703f828b04c6c197006d17218");
+    assert_eq!(hex(&md5(&a(64))), "014842d480b571495a4a0363793f7367");
+    assert_eq!(
+        hex(&sha1(&a(55))),
+        "c1c8bbdc22796e28c0e15163d20899b65621d65a"
+    );
+    assert_eq!(
+        hex(&sha1(&a(56))),
+        "c2db330f6083854c99d4b5bfb6e8f29f201be699"
+    );
+    assert_eq!(
+        hex(&sha1(&a(64))),
+        "0098ba824b5c16427bd7a1122a5a442a25ec644d"
+    );
+    let ab = "ab".repeat(100).into_bytes();
+    assert_eq!(hex(&md5(&ab)), "50a69e1b1fcea9d895ad2d9e3a7b203c");
+    assert_eq!(hex(&sha1(&ab)), "589f199fa273c8a6cf78c49778af8e8889b2a366");
+    for len in 0..300 {
+        let data = &ab.iter().cycle().take(len).copied().collect::<Vec<u8>>();
+        for (algo, one_shot) in [
+            (&b"md5"[..], md5(data).to_vec()),
+            (&b"sha1"[..], sha1(data).to_vec()),
+        ] {
+            let streamed = hash(algo, data, &HashOptions::default()).unwrap().bytes;
+            assert_eq!(one_shot, streamed, "{algo:?} of {len} bytes");
+        }
+    }
+}
+
+#[test]
+fn crc32_slices_match_bytewise() {
+    assert_eq!(crc32(&b"abcdefg".repeat(13)), 1_797_328_818);
+    assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    let data: Vec<u8> = (0..=255u8).cycle().take(1000).collect();
+    for len in [0, 1, 7, 8, 9, 15, 16, 17, 63, 64, 1000] {
+        let mut reg = 0xFFFF_FFFFu32;
+        for &b in &data[..len] {
+            reg = (reg >> 8) ^ algo::checksum::CRC32B_TABLE[((reg ^ u32::from(b)) & 0xff) as usize];
+        }
+        assert_eq!(crc32(&data[..len]), !reg, "{len} bytes");
+    }
+}
+
+#[test]
+fn plain_hash_matches_general_path() {
+    let mut out = [0u8; MAX_DIGEST_SIZE];
+    for name in hash_algos() {
+        let general = hash(name.as_bytes(), b"hello", &HashOptions::default()).unwrap();
+        assert_eq!(
+            Algorithm::find(name.to_ascii_uppercase().as_bytes()).map(Algorithm::name),
+            Some(name)
+        );
+        // Algorithms taking `$options` are left to the general path.
+        if let Some(n) = hash_plain(name.as_bytes(), b"hello", &mut out) {
+            assert_eq!(&out[..n], &general.bytes[..], "{name}");
+        }
+    }
+    assert_eq!(hash_plain(b"SHA256", b"", &mut out), Some(32));
+    assert_eq!(hash_plain(b"nope", b"", &mut out), None);
+}
+
 #[test]
 fn crc32_byte_order_quirk() {
     let d = |a: &str| {

@@ -9,7 +9,7 @@
 use super::{str_value, Entry};
 use crate::vm::Vm;
 use php_runtime::numeric::str_to_f64;
-use php_runtime::{Value, ZArray};
+use php_runtime::{Value, ZArray, ZStr};
 use php_stdstr::error::Notices;
 use php_stdstr::math;
 use php_support::fmt::{number_format as number_format_bytes, Number as PfmtNumber};
@@ -235,8 +235,16 @@ fn base_convert(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// bytes, `false` (or absent) for the hex form.
 fn digest(raw: &[u8], binary: Option<&&Value>) -> Option<Value> {
     match binary {
-        None | Some(Value::Bool(false)) => Some(str_value(php_hash::bin2hex(raw).into_bytes())),
-        Some(Value::Bool(true)) => Some(str_value(raw.to_vec())),
+        None | Some(Value::Bool(false)) => {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            Some(Value::Str(ZStr::build(raw.len() * 2, |out| {
+                for (pair, &b) in out.chunks_exact_mut(2).zip(raw) {
+                    pair[0] = HEX[usize::from(b >> 4)];
+                    pair[1] = HEX[usize::from(b & 15)];
+                }
+            })))
+        }
+        Some(Value::Bool(true)) => Some(Value::Str(ZStr::new(raw))),
         Some(_) => None,
     }
 }
@@ -274,16 +282,9 @@ fn hash(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     else {
         return None;
     };
-    let d = php_hash::hash(
-        algo.as_bytes(),
-        data.as_bytes(),
-        &php_hash::HashOptions::default(),
-    )
-    .ok()?;
-    if !d.diagnostics.is_empty() {
-        return None;
-    }
-    digest(&d.bytes, rest.first())
+    let mut out = [0u8; php_hash::MAX_DIGEST_SIZE];
+    let len = php_hash::hash_plain(algo.as_bytes(), data.as_bytes(), &mut out)?;
+    digest(&out[..len], rest.first())
 }
 
 /// `hash_hmac()` of three strings (ref: `ext/hash/hash.c`

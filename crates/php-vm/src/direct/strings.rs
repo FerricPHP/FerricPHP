@@ -3,6 +3,7 @@
 //! Direct leaf builtins: functions of strings that give a string
 //! (ref: `ext/standard/string.c`, `url.c`, `base64.c`).
 
+use super::extra::Out;
 use super::{str_value, Entry};
 use crate::vm::Vm;
 use php_runtime::string::{long_str_len, ZStrBuilder};
@@ -54,6 +55,18 @@ pub(super) fn with_default_charset<R>(vm: &Vm, f: impl FnOnce(Option<&[u8]>) -> 
     })
 }
 
+/// `urlencode()` / `rawurlencode()` of `s`, which is its own result when
+/// nothing is escaped.
+fn url_encode(s: &ZStr, raw: bool) -> Value {
+    let src = s.as_bytes();
+    match php_stdstr::url::url_encoded_len(src, raw) {
+        None => Value::Str(s.clone()),
+        Some(len) => Value::Str(ZStr::build(len, |out| {
+            php_stdstr::url::url_encode_to_slice(src, raw, out);
+        })),
+    }
+}
+
 /// A function of one string whose handler cannot report.
 macro_rules! of_string {
     ($name:ident, $body:expr) => {
@@ -67,24 +80,36 @@ macro_rules! of_string {
     };
 }
 
-of_string!(strrev, |s| str_value(php_stdstr::transform::strrev(
-    s.as_bytes()
-)));
-of_string!(bin2hex, |s| str_value(php_stdstr::transform::bin2hex(
-    s.as_bytes()
-)));
+of_string!(strrev, |s| {
+    let src = s.as_bytes();
+    Value::Str(ZStr::build(src.len(), |out| {
+        for (o, &c) in out.iter_mut().zip(src.iter().rev()) {
+            *o = c;
+        }
+    }))
+});
+of_string!(bin2hex, |s| {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let src = s.as_bytes();
+    Value::Str(ZStr::build(src.len() * 2, |out| {
+        for (pair, &b) in out.chunks_exact_mut(2).zip(src) {
+            pair[0] = HEX[usize::from(b >> 4)];
+            pair[1] = HEX[usize::from(b & 15)];
+        }
+    }))
+});
 of_string!(str_rot13, |s| str_value(php_stdstr::transform::str_rot13(
     s.as_bytes()
 )));
-of_string!(base64_encode, |s| str_value(
-    php_stdstr::base64::base64_encode(s.as_bytes())
-));
-of_string!(urlencode, |s| str_value(php_stdstr::url::urlencode(
-    s.as_bytes()
-)));
-of_string!(rawurlencode, |s| str_value(php_stdstr::url::rawurlencode(
-    s.as_bytes()
-)));
+of_string!(base64_encode, |s| {
+    let src = s.as_bytes();
+    Value::Str(ZStr::build(
+        php_stdstr::base64::encoded_len(src.len(), true),
+        |out| php_stdstr::base64::base64_encode_to_slice(src, true, out),
+    ))
+});
+of_string!(urlencode, |s| url_encode(s, false));
+of_string!(rawurlencode, |s| url_encode(s, true));
 of_string!(urldecode, |s| str_value(php_stdstr::url::urldecode(
     s.as_bytes()
 )));
@@ -219,10 +244,12 @@ fn base64_decode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         [Value::Str(s), Value::Bool(b)] => (s, *b),
         _ => return None,
     };
+    let mut out = Out(ZStrBuilder::new());
     Some(
-        match php_stdstr::base64::base64_decode(s.as_bytes(), strict) {
-            Some(v) => str_value(v),
-            None => Value::Bool(false),
+        if php_stdstr::base64::base64_decode_into(s.as_bytes(), strict, &mut out) {
+            Value::Str(out.0.finish())
+        } else {
+            Value::Bool(false)
         },
     )
 }
@@ -251,14 +278,27 @@ fn chunk_split(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// `ucwords()` (ref: `ext/standard/string.c`).
 fn ucwords(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (s, delims) = match args {
-        [Value::Str(s)] => (s, transform::UCWORDS_DEFAULT_DELIMITERS),
-        [Value::Str(s), Value::Str(d)] => (s, d.as_bytes()),
+    let (s, custom) = match args {
+        [Value::Str(s)] => (s, None),
+        [Value::Str(s), Value::Str(d)] => (s, Some(d)),
         _ => return None,
     };
+    if s.is_empty() {
+        return Some(Value::Str(ZStr::empty()));
+    }
+    let Some(delims) = custom else {
+        return Some(Value::Str(ZStr::from_slice_mapped(s.as_bytes(), |b| {
+            transform::ucwords_in_place(b, &transform::UCWORDS_DEFAULT_MASK);
+        })));
+    };
     let mut n = Notices::new();
-    let r = transform::ucwords(s.as_bytes(), delims, &mut n);
-    n.is_empty().then(|| str_value(r))
+    let mask = transform::ucwords_mask(delims.as_bytes(), &mut n);
+    if !n.is_empty() {
+        return None;
+    }
+    Some(Value::Str(ZStr::from_slice_mapped(s.as_bytes(), |b| {
+        transform::ucwords_in_place(b, &mask);
+    })))
 }
 
 /// `hex2bin()` of a valid hexadecimal string (ref: `ext/standard/string.c`).
@@ -364,6 +404,14 @@ fn wordwrap(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     };
     if !fits(zstr_size(alloc)) {
         return None;
+    }
+    if let ([b], false) = (brk, cut) {
+        return Some(Value::Str(ZStr::from_slice_mapped(
+            text.as_bytes(),
+            |buf| {
+                transform::wordwrap_single_break(buf, *b, width);
+            },
+        )));
     }
     transform::wordwrap(text.as_bytes(), width, brk, cut)
         .ok()

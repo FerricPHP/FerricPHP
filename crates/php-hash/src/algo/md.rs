@@ -361,6 +361,26 @@ impl Md5 {
     }
 }
 
+impl Md5 {
+    /// `md5($data, true)` in one pass: the whole blocks are hashed from
+    /// `data` and only the padded tail is copied.
+    pub(crate) fn digest(data: &[u8]) -> [u8; 16] {
+        let mut abcd = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
+        let whole = data.len() & !63;
+        Self::body(&mut abcd, &data[..whole]);
+        let rest = &data[whole..];
+        let mut tail = [0u8; 128];
+        tail[..rest.len()].copy_from_slice(rest);
+        tail[rest.len()] = 0x80;
+        let n = if rest.len() < 56 { 64 } else { 128 };
+        tail[n - 8..n].copy_from_slice(&(data.len() as u64).wrapping_mul(8).to_le_bytes());
+        Self::body(&mut abcd, &tail[..n]);
+        let mut out = [0u8; 16];
+        put_le32(&mut out, &abcd);
+        out
+    }
+}
+
 impl HashState for Md5 {
     fn update(&mut self, data: &[u8]) {
         let saved_lo = self.lo;

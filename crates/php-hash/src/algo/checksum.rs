@@ -52,10 +52,45 @@ pub(crate) static CRC32B_TABLE: [u32; 256] = reflected_table(0xEDB8_8320);
 /// `crc32c_table`: Castagnoli (reflected 0x82F63B78).
 pub(crate) static CRC32C_TABLE: [u32; 256] = reflected_table(0x82F6_3B78);
 
+/// The slice-by-8 tables of the zlib CRC: `CRC32B_SLICES[k][b]` is the
+/// register after byte `b` followed by `k` zero bytes, so eight bytes are
+/// folded in with eight independent lookups.
+static CRC32B_SLICES: [[u32; 256]; 8] = crc32b_slices();
+
+const fn crc32b_slices() -> [[u32; 256]; 8] {
+    let mut t = [[0u32; 256]; 8];
+    t[0] = reflected_table(0xEDB8_8320);
+    let mut i = 0;
+    while i < 256 {
+        let mut k = 1;
+        while k < 8 {
+            let prev = t[k - 1][i];
+            t[k][i] = (prev >> 8) ^ t[0][(prev & 0xff) as usize];
+            k += 1;
+        }
+        i += 1;
+    }
+    t
+}
+
 /// Updates a raw (non-inverted) zlib-style CRC-32 register; this is what
 /// `crc32()` and `hash('crc32b')` compute.
 pub(crate) fn crc32b_update(mut state: u32, data: &[u8]) -> u32 {
-    for &b in data {
+    let t = &CRC32B_SLICES;
+    let mut chunks = data.chunks_exact(8);
+    for c in &mut chunks {
+        let lo = u32::from_le_bytes([c[0], c[1], c[2], c[3]]) ^ state;
+        let hi = u32::from_le_bytes([c[4], c[5], c[6], c[7]]);
+        state = t[7][(lo & 0xff) as usize]
+            ^ t[6][((lo >> 8) & 0xff) as usize]
+            ^ t[5][((lo >> 16) & 0xff) as usize]
+            ^ t[4][(lo >> 24) as usize]
+            ^ t[3][(hi & 0xff) as usize]
+            ^ t[2][((hi >> 8) & 0xff) as usize]
+            ^ t[1][((hi >> 16) & 0xff) as usize]
+            ^ t[0][(hi >> 24) as usize];
+    }
+    for &b in chunks.remainder() {
         state = (state >> 8) ^ CRC32B_TABLE[((state ^ u32::from(b)) & 0xff) as usize];
     }
     state
