@@ -464,7 +464,17 @@ pub fn array_count_values<C: RuntimeContext + ?Sized>(
     ctx: &mut C,
     array: &HashTable,
 ) -> RtResult<ZArray> {
-    let mut out = HashTable::new();
+    // Counted values are keys: a list only for the values 0, 1, 2 ... in
+    // order, so the table starts as a hash unless the first value is 0.
+    let mut out = if array
+        .values()
+        .next()
+        .is_some_and(|v| matches!(v, Value::Int(0)))
+    {
+        HashTable::new()
+    } else {
+        HashTable::with_capacity_mixed(array.len())
+    };
     for v in array.values() {
         let key = match deref(v) {
             Value::Int(i) => ArrayKey::Int(i),
