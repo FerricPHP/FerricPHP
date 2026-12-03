@@ -1291,12 +1291,23 @@ impl Vm {
                 if let Some(cached) = self.script_cache.get(&real_z) {
                     if cached.fresh(&path) {
                         let unit = cached.unit.clone();
+                        // The unit's run-time caches hold the request that
+                        // last ran it (its classes, its constants): cleared,
+                        // as opcache's hit does, or a cached `A::LIST` in a
+                        // property default answers with an `A` this request
+                        // never declared.
+                        unit.clear_runtime_caches();
                         if self.install_cached_unit(&unit, &real_z) {
                             if self.included_set.insert(real_z.clone()) {
                                 self.included.push(real_z);
                             }
                             self.declare_hoisted(&unit)?;
-                            self.push_include_frame(&unit, FrameKind::Include, dst, Some(kind_name));
+                            self.push_include_frame(
+                                &unit,
+                                FrameKind::Include,
+                                dst,
+                                Some(kind_name),
+                            );
                             return Ok(true);
                         }
                     }

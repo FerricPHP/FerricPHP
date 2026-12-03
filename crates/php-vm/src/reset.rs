@@ -652,6 +652,39 @@ mod tests {
         assert_eq!(out, "stale stale 21 B,c\n".repeat(2));
     }
 
+    /// The VM's script cache serves a file's unit to a later request with
+    /// its run-time caches cleared: a property default reading `A::LIST`
+    /// cached in request 1 does not answer request 2, which never declared
+    /// `A` (as php-src, whose run-time caches are per request: `Class "A"
+    /// not found`).
+    #[test]
+    fn a_cached_include_keeps_no_class_of_an_earlier_request() {
+        let dir = std::env::temp_dir().join(format!("phprust-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.php"), "<?php class A { const LIST = [1, 2]; }").unwrap();
+        std::fs::write(
+            dir.join("b.php"),
+            "<?php class B { public static $x = A::LIST; }",
+        )
+        .unwrap();
+        let d = dir.display();
+        let req = |with_a: bool| {
+            format!(
+                "<?php {} require '{d}/b.php';
+                try {{ echo count(B::$x), \"\\n\"; }} catch (Error $e) {{ echo $e->getMessage(), \"\\n\"; }}",
+                if with_a { format!("require '{d}/a.php';") } else { String::new() }
+            )
+        };
+        let sink = Sink::default();
+        let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+        vm.run_script(req(true).as_bytes(), "req1.php");
+        vm.request_reset();
+        vm.run_script(req(false).as_bytes(), "req2.php");
+        let out = String::from_utf8_lossy(&sink.0.borrow()).into_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(out, "2\nClass \"A\" not found\n");
+    }
+
     /// A reset after a request that declared no function skips its pass
     /// over the function table; a request declaring one after such
     /// requests still loses it (and its static variables) at the next
