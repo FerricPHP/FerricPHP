@@ -1961,3 +1961,42 @@ d:1A\Inject 01 o:0- 10 plain:0- 00 late:1A\Late 00 1 1 0 0 load(A\Nope) Class "A
 "#
     );
 }
+
+/// A callback compiled whole (a pure int function) that is passed more
+/// arguments than it declares (`array_any()`'s key, `ARRAY_FILTER_USE_BOTH`)
+/// gives the C implementation's results, the extra arguments still being
+/// seen by a callback that reads them.
+#[test]
+fn native_callback_with_extra_arguments() {
+    assert_eq!(
+        run(r##"<?php
+$a = range(1, 300);
+$any = fn($x) => $x > 299;
+$all = fn($x) => $x > 0;
+$none = fn($x) => $x < 0;
+$sum = 0;
+for ($i = 0; $i < 3; $i++) {
+    $sum += (int)array_any($a, $any) + (int)array_all($a, $all);
+    $sum += array_find($a, fn($x) => $x == 250) + array_find_key($a, fn($x) => $x == 250);
+    $sum += count(array_filter($a, fn($x) => $x % 2, ARRAY_FILTER_USE_BOTH));
+    $sum += count(array_filter($a, fn() => true, ARRAY_FILTER_USE_BOTH));
+}
+var_dump($sum, array_any($a, $none), array_all($a, $none));
+$n = [];
+array_any($a, function ($x) use (&$n) { $n[] = func_num_args(); return false; });
+var_dump(array_unique($n));
+var_dump(array_find(['a' => 1, 'b' => 'z', 'c' => 3], fn($x) => $x === 'z'));
+var_dump(array_find_key(['a' => 1, 'b' => 2.5, 'c' => 3], fn($x) => $x > 2));
+"##),
+        r#"int(2853)
+bool(false)
+bool(false)
+array(1) {
+  [0]=>
+  int(2)
+}
+string(1) "z"
+string(1) "b"
+"#
+    );
+}

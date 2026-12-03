@@ -6410,9 +6410,12 @@ impl Vm {
         args: &mut [Value],
     ) -> Option<VmResult<Value>> {
         use crate::exec::tape::jit;
-        let n = args.len();
+        // The arguments past the declared parameters (`array_any()`'s key
+        // for a one-parameter callback) are ignored: a body compiled whole
+        // reads no `func_get_args()` or backtrace.
+        let n = uf.params.len();
         if uf.call_shape.native.get() == jit::NATIVE_REFUSED
-            || n != uf.params.len()
+            || args.len() < n
             || n > jit::NATIVE_MAX_ARGS
             || self.observer.enabled
             || uf.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
@@ -6423,7 +6426,7 @@ impl Vm {
         }
         let mut ints = [0i64; jit::NATIVE_MAX_ARGS];
         let mut sig = 0u8;
-        for (k, (slot, a)) in ints.iter_mut().zip(args.iter()).enumerate() {
+        for (k, (slot, a)) in ints.iter_mut().zip(args[..n].iter()).enumerate() {
             match a {
                 Value::Int(i) => *slot = *i,
                 Value::Float(f) => {
