@@ -18,6 +18,19 @@
 //! row the emitter always had, so a pure int function compiles exactly as
 //! before.
 //!
+//! The quotient of two ints is an int when it is exact and a float when it
+//! is not, which no static kind says. The plan therefore keeps *versions*
+//! of the rows: a version is an op together with the kinds of the slots
+//! the rest of the function still reads ([`resolve`]), and an int / int
+//! division continues in two of them, one where its result is an int (an
+//! exact quotient) and one where it is a float. Every version stays
+//! statically typed, so no slot ever needs a tag. A version whose row
+//! cannot take the kinds it is given (a call passing the float quotient on)
+//! is only reachable by a division's guess: it declines the call, and the
+//! interpreter makes it from the start, as for an overflow. A function whose
+//! `return`s give different kinds says which one at run time
+//! ([`NK_MIXED`]).
+//!
 //! ref: `Zend/zend_operators.c` (`zend_compare`, `compare_function`: an
 //! int and a double compare as `(double) lval`; a NaN compares as
 //! "uncomparable", which `<=>` reports as 1 and every other comparison as
@@ -25,6 +38,7 @@
 //! `ZEND_JMPZ_EX`, `ZEND_BOOL_NOT`).
 
 use super::*;
+use std::collections::HashMap;
 use crate::opcode::cmp_outcome::{EQUAL, GREATER, IDENTITY, LESS, MISMATCH, UNORDERED};
 
 /// The kind of a slot holding an int.
@@ -35,6 +49,9 @@ pub(super) const NK_FLT: u8 = 2;
 pub(super) const NK_BOOL: u8 = 3;
 /// Nothing known, or not the same on every path.
 pub(super) const NK_TOP: u8 = 4;
+/// The kind of a function's result when its `return`s differ in kind: each
+/// `return` reports its own (`edx`, as [`NATIVE_DONE_FLOAT`]).
+pub(super) const NK_MIXED: u8 = 5;
 /// The kind of a literal operand of an equality row that is no number:
 /// `null`, a string, an empty array (never the kind of a slot).
 const LK_NULL: u8 = 8;
@@ -48,9 +65,10 @@ pub(super) type KState = [u8; NATIVE_MAX_SLOTS];
 pub(super) enum GOp {
     /// `+` (0), `-` (1), `*` (2) of two numbers.
     Arith(u8),
-    /// `/` of two numbers: a zero divisor, and an int quotient that is
-    /// not an int (inexact, or `PHP_INT_MIN / -1`), leave the call to the
-    /// interpreter.
+    /// `/` of two numbers: a zero divisor leaves the call to the
+    /// interpreter (it throws). Two ints give an int when the quotient is
+    /// exact and a float otherwise (`PHP_INT_MIN / -1` too): the row has
+    /// two continuations.
     Div,
     /// A comparison into a bool.
     Cmp,
@@ -97,6 +115,27 @@ pub(super) struct GArg {
 
 /// The destination of a row without one.
 const NO_DST: (u8, u32) = (KT, u32::MAX);
+
+/// The label key of version `v` of the plan's rows (away from the exit's
+/// and the row-local labels).
+pub(super) fn vlabel_key(v: usize) -> usize {
+    (1 << 41) + v
+}
+
+/// The label of version `v`.
+pub(super) fn vlabel(v: usize) -> Target {
+    Target::Label(vlabel_key(v))
+}
+
+/// Where the code of a row goes on: after the row (`next`; a division of
+/// ints: after a float quotient), after an exact int quotient (`alt`),
+/// and a jump's target.
+#[derive(Clone, Copy)]
+pub(super) struct Links {
+    pub next: Target,
+    pub alt: Target,
+    pub target: Target,
+}
 
 /// One op of a function compiled whole whose code depends on the kinds
 /// of its operands.
@@ -538,6 +577,9 @@ pub(super) fn succs(i: usize, r: &GRow) -> (Option<usize>, Option<usize>) {
 /// What a row does to the slots' kinds.
 struct Out {
     fall: KState,
+    /// An int / int division's second outcome (the int quotient; `fall`
+    /// has the float).
+    alt: Option<KState>,
     jump: KState,
     ka: u8,
     kb: u8,
@@ -564,22 +606,29 @@ fn transfer(r: &GRow, s: &KState, ncvs: usize) -> Option<Out> {
     };
     let mut f = *s;
     let mut j = *s;
+    let mut alt = None;
     let mut ret = 0;
     match r.op {
         GOp::Arith(_) | GOp::Div => {
             if !num(ka) || !num(kb) {
                 return None;
             }
+            let ints_div = r.op == GOp::Div && ka == NK_INT && kb == NK_INT;
             put_kind(
                 &mut f,
                 r.dst,
-                if ka == NK_FLT || kb == NK_FLT {
+                if ka == NK_FLT || kb == NK_FLT || ints_div {
                     NK_FLT
                 } else {
                     NK_INT
                 },
                 ncvs,
             )?;
+            if ints_div {
+                let mut a = *s;
+                put_kind(&mut a, r.dst, NK_INT, ncvs)?;
+                alt = Some(a);
+            }
             j = f;
         }
         GOp::Cmp | GOp::Cmp3 => {
@@ -663,6 +712,7 @@ fn transfer(r: &GRow, s: &KState, ncvs: usize) -> Option<Out> {
     }
     Some(Out {
         fall: f,
+        alt,
         jump: j,
         ka,
         kb,
@@ -670,15 +720,170 @@ fn transfer(r: &GRow, s: &KState, ncvs: usize) -> Option<Out> {
     })
 }
 
-fn merge(into: &mut KState, from: &KState) -> bool {
-    let mut changed = false;
-    for (d, s) in into.iter_mut().zip(from) {
-        if *d != *s && *d != NK_TOP {
-            *d = NK_TOP;
-            changed = true;
+/// `s` with the kinds of the slots not in `live` forgotten, so that two
+/// states that differ only in slots nothing reads again are one version.
+fn canon(mut s: KState, live: u128) -> KState {
+    for (k, v) in s.iter_mut().enumerate() {
+        if (live >> k) & 1 == 0 {
+            *v = NK_TOP;
         }
     }
-    changed
+    s
+}
+
+/// The slots (bit k: slot k) a row reads and the ones it surely writes.
+/// A slot written only on one of two paths (the result of `&&`) is not a
+/// write: the other path still holds the earlier value.
+fn row_slots(row: &NRow, inst: &Inst, ncvs: usize) -> (u128, u128) {
+    let bit = |k: usize| -> u128 {
+        if k < NATIVE_MAX_SLOTS {
+            1u128 << k
+        } else {
+            0
+        }
+    };
+    let (mut reads, mut writes) = (0u128, 0u128);
+    match row {
+        NRow::G(g) => {
+            for a in [&g.a, &g.b] {
+                if let Some(k) = slot(a.kind, a.off, ncvs) {
+                    reads |= bit(k);
+                }
+            }
+            if g.dst != NO_DST && !matches!(g.op, GOp::JzEx | GOp::JnzEx) {
+                if let Some(k) = slot(g.dst.0, g.dst.1, ncvs) {
+                    writes |= bit(k);
+                }
+            }
+            if g.res != u32::MAX {
+                if let Some(k) = slot(KT, g.res, ncvs) {
+                    writes |= bit(k);
+                }
+            }
+        }
+        row => {
+            let (r, w, kills) = native_effects(*row, inst, ncvs);
+            reads = r.into_iter().fold(0, |m, k| m | bit(k));
+            writes = w.into_iter().chain(kills).fold(0, |m, k| m | bit(k));
+        }
+    }
+    (reads, writes)
+}
+
+/// The slots each op reads before it writes them, or that a later op
+/// reads, on some path from it (a backward dataflow over the rows).
+fn liveness(rows: &[Option<NRow>], tape: &[Inst], ncvs: usize) -> Vec<u128> {
+    let mut live_in = vec![0u128; rows.len()];
+    loop {
+        let mut changed = false;
+        for i in (0..rows.len()).rev() {
+            let (Some(row), Some(inst)) = (rows[i], tape.get(i)) else {
+                continue;
+            };
+            let (reads, writes) = row_slots(&row, inst, ncvs);
+            let (next, target) = native_succs(i, row);
+            let out = [next, target]
+                .into_iter()
+                .flatten()
+                .fold(0u128, |m, t| m | live_in.get(t).copied().unwrap_or(0));
+            let new = reads | (out & !writes);
+            if new != live_in[i] {
+                live_in[i] = new;
+                changed = true;
+            }
+        }
+        if !changed {
+            return live_in;
+        }
+    }
+}
+
+/// One op entered with one combination of the kinds of the slots still
+/// to be read, as the plan keeps it.
+#[derive(Clone, Copy)]
+pub(super) struct Ver {
+    pub op: usize,
+    /// The row settled by the kinds (a plain int row when its operands are
+    /// ints).
+    pub row: NRow,
+    /// The version execution goes on in after the row (the float quotient
+    /// of a division of ints).
+    pub fall: Option<usize>,
+    /// A division of ints: the version after an exact (int) quotient.
+    pub alt: Option<usize>,
+    /// The version a jump goes to.
+    pub jump: Option<usize>,
+    /// The row cannot take these kinds: the call is declined (the
+    /// interpreter makes it).
+    pub bail: bool,
+}
+
+/// What [`resolve`] found.
+pub(super) struct Resolved {
+    pub vers: Vec<Ver>,
+    /// Bit k set: some `return` gives kind k ([`NK_INT`], [`NK_FLT`],
+    /// [`NK_BOOL`]).
+    pub kinds: u8,
+    /// The kind of the result, or [`NK_MIXED`].
+    pub ret: u8,
+}
+
+/// The versions of a plan that keeps one per op, from its rows.
+pub(super) fn identity_versions(rows: &[Option<NRow>]) -> Vec<Ver> {
+    let mut id = vec![None; rows.len()];
+    let mut n = 0;
+    for (i, r) in rows.iter().enumerate() {
+        if r.is_some() {
+            id[i] = Some(n);
+            n += 1;
+        }
+    }
+    let of = |t: Option<usize>| t.and_then(|t| id.get(t).copied().flatten());
+    rows.iter()
+        .enumerate()
+        .filter_map(|(i, r)| {
+            let row = (*r)?;
+            let (next, target) = native_succs(i, row);
+            Some(Ver {
+                op: i,
+                row,
+                fall: of(next),
+                alt: None,
+                jump: of(target),
+                bail: false,
+            })
+        })
+        .collect()
+}
+
+/// The version of op `op` entered with the kinds `s`: a new one, or the
+/// one that is already there.
+fn intern(
+    ids: &mut HashMap<(usize, KState), usize>,
+    keys: &mut Vec<(usize, KState)>,
+    live: &[u128],
+    rows: &[Option<NRow>],
+    cap: usize,
+    op: usize,
+    s: &KState,
+) -> Result<usize, String> {
+    if op >= rows.len() {
+        return Err(format!("an op runs off the function (to {op})"));
+    }
+    if rows[op].is_none() {
+        return Err(format!("op {op} is no row"));
+    }
+    let key = (op, canon(*s, live[op]));
+    if let Some(id) = ids.get(&key) {
+        return Ok(*id);
+    }
+    if keys.len() >= cap {
+        return Err("too many versions of its rows".to_string());
+    }
+    let id = keys.len();
+    ids.insert(key, id);
+    keys.push(key);
+    Ok(id)
 }
 
 /// The kinds after a plain int row, by what it reads, writes and leaves.
@@ -748,76 +953,131 @@ fn finish(r: &GRow, ka: u8, kb: u8) -> Result<NRow, &'static str> {
 /// Give every slot a kind at every op (the kinds of the parameters from
 /// `sig`), check what every row reads, and settle the rows: plain int
 /// rows where the operands are ints, else rows with their kinds. The
-/// result is the kind the function returns (the same on every path), or
-/// the reason it is refused.
-#[allow(clippy::too_many_arguments)]
+/// rows are kept in versions (see the module's docs): an op once for
+/// every combination of kinds its successors still read. A version that
+/// cannot take its kinds declines the call; that is a refusal only when
+/// it can be reached without taking a division of ints' float quotient
+/// (the way of an inexact quotient may decline: the interpreter makes
+/// that call). `has_calls`: the function calls others compiled whole,
+/// whose results are ints, so it may return ints only.
 pub(super) fn resolve(
-    rows: &mut [Option<NRow>],
+    rows: &[Option<NRow>],
     tape: &[Inst],
     ncvs: usize,
     nparams: usize,
     start: usize,
     sig: u8,
-) -> Result<u8, String> {
-    let nops = rows.len();
-    let mut ins: Vec<Option<KState>> = vec![None; nops];
+    has_calls: bool,
+) -> Result<Resolved, String> {
+    let live = liveness(rows, tape, ncvs);
     let mut first = [NK_TOP; NATIVE_MAX_SLOTS];
     for (k, f) in first.iter_mut().take(nparams).enumerate() {
         *f = if sig & (1 << k) != 0 { NK_FLT } else { NK_INT };
     }
-    ins[start] = Some(first);
-    let mut work = vec![start];
-    while let Some(i) = work.pop() {
-        let (Some(row), Some(s)) = (rows[i], ins[i]) else {
+    let cap = 4 * rows.iter().flatten().count() + 8;
+    let mut ids: HashMap<(usize, KState), usize> = HashMap::new();
+    let mut keys: Vec<(usize, KState)> = Vec::new();
+    let v0 = intern(&mut ids, &mut keys, &live, rows, cap, start, &first)?;
+    let mut vers: Vec<Option<Ver>> = Vec::new();
+    let mut work = vec![v0];
+    let mut kinds = 0u8;
+    while let Some(id) = work.pop() {
+        vers.resize(keys.len(), None);
+        if vers[id].is_some() {
+            continue;
+        }
+        let (op, s) = keys[id];
+        let Some(row) = rows[op] else { continue };
+        // A function that calls others takes ints back from them: its own
+        // result is an int, so a `return` of anything else declines.
+        let out = match row {
+            NRow::G(g) => transfer(&g, &s, ncvs)
+                .filter(|o| !(has_calls && o.ret != 0 && o.ret != NK_INT)),
+            row => legacy_out(row, &tape[op], &s, ncvs)
+                .ok()
+                .map(|(fall, jump)| Out {
+                    fall,
+                    alt: None,
+                    jump,
+                    ka: 0,
+                    kb: 0,
+                    ret: 0,
+                }),
+        };
+        let Some(o) = out else {
+            vers[id] = Some(Ver {
+                op,
+                row,
+                fall: None,
+                alt: None,
+                jump: None,
+                bail: true,
+            });
             continue;
         };
-        let (fall, jump) = match row {
-            NRow::G(g) => match transfer(&g, &s, ncvs) {
-                Some(o) => (o.fall, o.jump),
-                None => return Err(format!("op {i} reads a slot of a kind it cannot take")),
-            },
-            row => legacy_out(row, &tape[i], &s, ncvs).map_err(|e| format!("op {i} {e}"))?,
+        let settled = match row {
+            NRow::G(g) => finish(&g, o.ka, o.kb).map_err(|e| format!("op {op}: {e}"))?,
+            row => row,
         };
-        let (next, target) = native_succs(i, row);
-        for (succ, out) in [(next, &fall), (target, &jump)] {
-            let Some(t) = succ else { continue };
-            if t >= nops {
-                return Err(format!("op {i} runs off the function"));
-            }
-            let changed = match &mut ins[t] {
-                Some(have) => merge(have, out),
-                none => {
-                    *none = Some(*out);
-                    true
-                }
-            };
-            if changed {
-                work.push(t);
-            }
+        if o.ret != 0 {
+            kinds |= 1 << o.ret;
         }
+        let (next, target) = native_succs(op, row);
+        let mut link = |t: Option<usize>, st: &KState| -> Result<Option<usize>, String> {
+            t.map(|t| intern(&mut ids, &mut keys, &live, rows, cap, t, st))
+                .transpose()
+        };
+        let fall = link(next, &o.fall)?;
+        let alt = match &o.alt {
+            Some(a) => link(next, a)?,
+            None => None,
+        };
+        let jump = link(target, &o.jump)?;
+        work.extend(fall);
+        work.extend(alt);
+        work.extend(jump);
+        vers[id] = Some(Ver {
+            op,
+            row: settled,
+            fall,
+            alt,
+            jump,
+            bail: false,
+        });
     }
-    let mut ret = 0;
-    for i in 0..nops {
-        let (Some(row), Some(s)) = (rows[i], ins[i]) else {
+    vers.resize(keys.len(), None);
+    let vers = vers
+        .into_iter()
+        .map(|v| v.ok_or_else(|| "a version was never settled".to_string()))
+        .collect::<Result<Vec<Ver>, String>>()?;
+    // Without the guesses of the divisions, which version can be reached?
+    let mut seen = vec![false; vers.len()];
+    let mut stack = vec![v0];
+    while let Some(id) = stack.pop() {
+        if std::mem::replace(&mut seen[id], true) {
             continue;
-        };
-        if let NRow::G(g) = row {
-            let Some(o) = transfer(&g, &s, ncvs) else {
-                return Err(format!("op {i} reads a slot of a kind it cannot take"));
-            };
-            if o.ret != 0 {
-                if ret != 0 && ret != o.ret {
-                    return Err("the function returns more than one kind".to_string());
-                }
-                ret = o.ret;
-            }
-            rows[i] = Some(finish(&g, o.ka, o.kb).map_err(|e| format!("op {i}: {e}"))?);
         }
+        let v = &vers[id];
+        if v.bail {
+            return Err(format!("op {} reads a slot of a kind it cannot take", v.op));
+        }
+        // A division of ints guesses an exact quotient on the way it goes
+        // on (`alt`); the float quotient's way may decline.
+        if v.alt.is_some() {
+            stack.extend(v.alt);
+        } else {
+            stack.extend(v.fall);
+        }
+        stack.extend(v.jump);
     }
-    if ret == 0 {
+    let ret = [NK_INT, NK_FLT, NK_BOOL]
+        .into_iter()
+        .find(|k| kinds == 1u8 << *k)
+        .unwrap_or(NK_MIXED);
+    if kinds == 0 {
         return Err("the function returns nothing".to_string());
     }
-    Ok(ret)
+    Ok(Resolved { vers, kinds, ret })
 }
 
 /// Whether the plan holds a row only the x86-64 emitter has code for.
@@ -864,28 +1124,11 @@ impl Emitter {
         }
     }
 
-    /// `a / b` of two numbers (`r.ka`, `r.kb`) into `rax` as an int (both
-    /// ints: `zend_operators.c` `div_function_base` gives an int only for an
-    /// exact quotient) or a double's bits (`movq rax, xmm0`). A zero
-    /// divisor (`DivisionByZeroError`) and an int quotient that is no int
-    /// (inexact, or `PHP_INT_MIN / -1`) go to `bail`: the interpreter
-    /// makes the call, and throws or makes the float.
+    /// `a / b` with a float operand (`r.ka`, `r.kb`) into `rax` as a
+    /// double's bits (`movq rax, xmm0`). A zero divisor
+    /// (`DivisionByZeroError`) goes to `bail`: the interpreter makes the
+    /// call and throws.
     fn g_div_rax(&mut self, r: &GRow, bail: Target) {
-        if r.ka == NK_INT && r.kb == NK_INT {
-            self.to_rax(r.a.kind, r.a.off, r.a.lit);
-            self.to_r9(r.b.kind, r.b.off, r.b.lit);
-            self.put(&[0x4D, 0x85, 0xC9]); // test r9, r9
-            self.jcc(0x84, bail); // jz: division by zero
-                                  // `a / -1` is `-a` unless `a` is `PHP_INT_MIN` (a float), and
-                                  // `idiv` would trap on it: the interpreter's.
-            self.put(&[0x49, 0x83, 0xF9, 0xFF]); // cmp r9, -1
-            self.jcc(0x84, bail); // je
-            self.put(&[0x48, 0x99]); // cqo
-            self.put(&[0x49, 0xF7, 0xF9]); // idiv r9
-            self.put(&[0x48, 0x85, 0xD2]); // test rdx, rdx: a remainder is a float quotient
-            self.jcc(0x85, bail); // jne
-            return;
-        }
         self.g_xmm0(&r.a, r.ka);
         self.g_xmm1(&r.b, r.kb);
         // r9 holds the divisor as given: zero (an int) or zero bits with the
@@ -899,6 +1142,54 @@ impl Emitter {
         self.jcc(0x84, bail); // jz: division by zero
         self.put(&[0xF2, 0x0F, 0x5E, 0xC1]); // divsd xmm0, xmm1
         self.put(&[0x66, REX_W, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+    }
+
+    /// A key for a label inside one row's code, away from the versions'.
+    fn local_label(&mut self) -> usize {
+        self.synth += 1;
+        (1 << 42) + self.synth
+    }
+
+    /// `a / b` of two ints (`zend_operators.c` `div_function_base`): an
+    /// exact quotient is an int, stored and continued at `alt`; any other
+    /// is `(double) a / (double) b`, stored, and the code falls out of the
+    /// row for the caller to continue at the float's version. A zero
+    /// divisor goes to `bail` (it throws).
+    fn g_div_int(&mut self, r: &GRow, dst: (u8, u32), alt: Target, bail: Target) {
+        let (l_div, l_int, l_inexact, l_store) = (
+            self.local_label(),
+            self.local_label(),
+            self.local_label(),
+            self.local_label(),
+        );
+        self.to_rax(r.a.kind, r.a.off, r.a.lit);
+        self.to_r9(r.b.kind, r.b.off, r.b.lit);
+        self.put(&[0x4D, 0x85, 0xC9]); // test r9, r9
+        self.jcc(0x84, bail); // jz: division by zero
+        self.put(&[0x49, 0x83, 0xF9, 0xFF]); // cmp r9, -1
+        self.jcc(0x85, Target::Label(l_div)); // jne
+                                              // `a / -1` is `-a`, except `PHP_INT_MIN`, whose quotient is the
+                                              // float 2^63 (and `idiv` would trap on it).
+        self.put(&[0x48, 0xF7, 0xD8]); // neg rax
+        self.jcc(0x81, Target::Label(l_int)); // jno
+        self.put(&[0x48, 0xB8]); // movabs rax, 2^63 as a double's bits
+        self.put(&0x43E0_0000_0000_0000_u64.to_le_bytes());
+        self.jmp(Target::Label(l_store));
+        self.set_label(l_div);
+        self.put(&[0x48, 0x99]); // cqo
+        self.put(&[0x49, 0xF7, 0xF9]); // idiv r9
+        self.put(&[0x48, 0x85, 0xD2]); // test rdx, rdx
+        self.jcc(0x85, Target::Label(l_inexact)); // jne: a remainder
+        self.set_label(l_int);
+        self.store_int(dst.0, dst.1);
+        self.jmp(alt);
+        self.set_label(l_inexact);
+        self.g_xmm0(&r.a, NK_INT);
+        self.g_xmm1(&r.b, NK_INT);
+        self.put(&[0xF2, 0x0F, 0x5E, 0xC1]); // divsd xmm0, xmm1
+        self.put(&[0x66, REX_W, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+        self.set_label(l_store);
+        self.store_int(dst.0, dst.1);
     }
 
     /// A comparison of two numbers true for `r.mask`: `Some(b)` when its
@@ -996,11 +1287,18 @@ impl Emitter {
         }
     }
 
-    /// The machine code of the row `r` at op `i` (`frame`: the size of
-    /// the native frame a `return` pops).
-    pub(super) fn emit_g(&mut self, r: &GRow, i: usize, frame: u32, bail: Target) {
-        let next = Target::Label(i + r.step);
-        let target = Target::Label(r.target);
+    /// The machine code of the row `r` (`frame`: the size of the native
+    /// frame a `return` pops; `mixed`: the function's `return`s differ in
+    /// kind, so each says its own in `edx`). `links` are where it goes on.
+    pub(super) fn emit_g(
+        &mut self,
+        r: &GRow,
+        links: Links,
+        frame: u32,
+        bail: Target,
+        mixed: bool,
+    ) {
+        let Links { next, alt, target } = links;
         match r.op {
             GOp::Arith(sub) => {
                 // Only a row with a float operand is left here.
@@ -1016,8 +1314,12 @@ impl Emitter {
                 self.store_int(r.dst.0, r.dst.1);
             }
             GOp::Div => {
-                self.g_div_rax(r, bail);
-                self.store_int(r.dst.0, r.dst.1);
+                if r.ka == NK_INT && r.kb == NK_INT {
+                    self.g_div_int(r, r.dst, alt, bail);
+                } else {
+                    self.g_div_rax(r, bail);
+                    self.store_int(r.dst.0, r.dst.1);
+                }
             }
             GOp::Assign => {
                 self.to_rax(r.a.kind, r.a.off, r.a.lit);
@@ -1072,6 +1374,14 @@ impl Emitter {
                 self.to_rax(r.a.kind, r.a.off, r.a.lit);
                 self.put(&[0x48, 0x81, 0xC4]); // add rsp, frame
                 self.put(&frame.to_le_bytes());
+                if mixed {
+                    let status = match r.ka {
+                        NK_FLT => NATIVE_DONE_FLOAT,
+                        NK_BOOL => NATIVE_DONE_BOOL,
+                        _ => 0,
+                    };
+                    self.put(&[0xBA, status, 0, 0, 0]); // mov edx, status
+                }
                 self.put(&[0x5E, 0x5F, 0xC3]); // pop rsi; pop rdi; ret
             }
             GOp::Move | GOp::AssignT => {

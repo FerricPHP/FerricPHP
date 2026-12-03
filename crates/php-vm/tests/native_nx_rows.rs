@@ -3,7 +3,10 @@
 //! Rows of functions compiled whole that the float/bool analysis
 //! (`exec/tape/jit/nx.rs`) takes: float literal assignment, `$a = $b`,
 //! `$a = $b = x`, `/` (exact int quotient, float quotient, a zero
-//! divisor, `PHP_INT_MIN / -1`), `+= -= *= /=` with floats, float
+//! divisor, `PHP_INT_MIN / -1`), inexact int / int quotients (the code keeps
+//! a version of its rows per kind of the quotient, so such functions stay
+//! native; some return an int on one path and a float on another),
+//! `+= -= *= /=` with floats, float
 //! truthiness (NaN is true, `0.0` and `-0.0` false) and `==`/`===`/`!=`/`!==`
 //! against `null`, `true`, `false`, strings and arrays. Every function is
 //! called 300 times first so it runs as machine code, then with other

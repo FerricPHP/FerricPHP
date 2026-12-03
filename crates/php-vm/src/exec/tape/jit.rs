@@ -9562,6 +9562,9 @@ struct NPlan {
     /// The reachable ops, by op index (`None`: not reached, or covered by
     /// the fused row before it).
     rows: Vec<Option<NRow>>,
+    /// The rows as the x86-64 emitter takes them: an op once for every
+    /// combination of kinds ([`nx::Ver`]); empty: one version per row.
+    vers: Vec<nx::Ver>,
     ncvs: usize,
     ntmps: usize,
     nparams: usize,
@@ -9569,8 +9572,8 @@ struct NPlan {
     tape: Vec<Inst>,
     /// Bit k set: parameter k is passed as a float (its bits).
     sig: u8,
-    /// The kind of the result ([`nx::NK_INT`], [`nx::NK_FLT`] or
-    /// [`nx::NK_BOOL`]).
+    /// The kind of the result ([`nx::NK_INT`], [`nx::NK_FLT`],
+    /// [`nx::NK_BOOL`], or [`nx::NK_MIXED`]: each `return` says it).
     ret: u8,
 }
 
@@ -9946,18 +9949,37 @@ fn plan_native(uf: &Rc<crate::func::UserFunction>, sig: u8) -> Option<NPlan> {
     // The kind of every slot when each op starts, on every path to it
     // (the parameters at the start, then what the rows before it wrote),
     // and the rows settled by them.
-    let ret = match nx::resolve(&mut rows, tape, ncvs, nparams, start, sig) {
-        Ok(k) => k,
+    let has_calls = rows
+        .iter()
+        .flatten()
+        .any(|r| matches!(r, NRow::Call { .. }));
+    let res = match nx::resolve(&rows, tape, ncvs, nparams, start, sig, has_calls) {
+        Ok(r) => r,
         Err(why) => no!("{why}"),
     };
-    if !cfg!(target_arch = "x86_64") && (ret != nx::NK_INT || nx::has_g(&rows)) {
+    let ret = res.ret;
+    // One row per op, for the emitter that has no versions (aarch64: ints
+    // only, one version each).
+    let mut settled: Vec<Option<NRow>> = vec![None; nops];
+    let mut forked = false;
+    for v in &res.vers {
+        if v.bail || settled[v.op].is_some() {
+            forked = true;
+        } else {
+            settled[v.op] = Some(v.row);
+        }
+    }
+    if !cfg!(target_arch = "x86_64") && (ret != nx::NK_INT || forked || nx::has_g(&settled)) {
         no!("a row that is x86-64 only");
     }
-    let ret_mask = match ret {
-        nx::NK_FLT => mask::DOUBLE,
-        nx::NK_BOOL => mask::BOOL,
-        _ => mask::LONG,
-    };
+    let ret_mask = [
+        (nx::NK_INT, mask::LONG),
+        (nx::NK_FLT, mask::DOUBLE),
+        (nx::NK_BOOL, mask::BOOL),
+    ]
+    .into_iter()
+    .filter(|(k, _)| res.kinds & (1u8 << *k) != 0)
+    .fold(0, |m, (_, b)| m | b);
     if uf
         .return_type
         .as_ref()
@@ -9966,16 +9988,12 @@ fn plan_native(uf: &Rc<crate::func::UserFunction>, sig: u8) -> Option<NPlan> {
         no!("the return type does not take the result as it is");
     }
     // A call passes and takes back ints.
-    if (sig != 0 || ret != nx::NK_INT)
-        && rows
-            .iter()
-            .flatten()
-            .any(|r| matches!(r, NRow::Call { .. }))
-    {
+    if (sig != 0 || ret != nx::NK_INT) && has_calls {
         no!("a call in a function that takes or returns something but ints");
     }
     Some(NPlan {
-        rows,
+        rows: settled,
+        vers: res.vers,
         ncvs,
         ntmps,
         nparams,
@@ -10043,8 +10061,10 @@ fn emit_native(plan: &NPlan) -> (Vec<u8>, usize) {
     em.put(&[0x48, 0x89, 0xF1]); // mov rcx, rsi
     em.put(&[0x48, 0x89, 0xF8]); // mov rax, rdi
     em.call(Target::Label(l_body));
-    // edx: done (0), with a float (3) or a bool (4) in `rax`.
+    // edx: done (0), with a float (3) or a bool (4) in `rax`; a function
+    // whose returns differ says it in each `return`.
     match plan.ret {
+        nx::NK_MIXED => {}
         nx::NK_FLT => em.put(&[0xBA, NATIVE_DONE_FLOAT, 0, 0, 0]),
         nx::NK_BOOL => em.put(&[0xBA, NATIVE_DONE_BOOL, 0, 0, 0]),
         _ => em.put(&[0x31, 0xD2]),
@@ -10098,38 +10118,56 @@ fn emit_native(plan: &NPlan) -> (Vec<u8>, usize) {
             }
         }
     }
-    // The ops, in order. A loop inside the function polls at its head.
-    let order: Vec<usize> = (0..plan.rows.len())
-        .filter(|i| plan.rows[*i].is_some())
-        .collect();
-    let mut heads: Vec<usize> = Vec::new();
-    for &i in &order {
-        if let Some(row) = plan.rows[i] {
-            if let (_, Some(t)) = native_succs(i, row) {
-                if t <= i {
-                    heads.push(t);
-                }
+    // The versions of the ops (see `nx`), in the order of their ops. A loop
+    // inside the function polls at its head: the target of a jump back.
+    let ident;
+    let vers: &[nx::Ver] = if plan.vers.is_empty() {
+        ident = nx::identity_versions(&plan.rows);
+        &ident
+    } else {
+        &plan.vers
+    };
+    let mut order: Vec<usize> = (0..vers.len()).collect();
+    order.sort_by_key(|v| (vers[*v].op, *v));
+    let mut at = vec![0usize; vers.len()];
+    for (pos, &v) in order.iter().enumerate() {
+        at[v] = pos;
+    }
+    let mut head = vec![false; vers.len()];
+    for (pos, &v) in order.iter().enumerate() {
+        if let Some(t) = vers[v].jump {
+            if at[t] <= pos {
+                head[t] = true;
             }
         }
     }
-    for (pos, &i) in order.iter().enumerate() {
-        let Some(row) = plan.rows[i] else { continue };
+    let mixed = plan.ret == nx::NK_MIXED;
+    let link = |t: Option<usize>| t.map_or(bail, nx::vlabel);
+    for (pos, &v) in order.iter().enumerate() {
+        let ver = &vers[v];
+        let (i, row) = (ver.op, ver.row);
         let inst = plan.tape[i];
-        em.label(i);
-        if heads.contains(&i) {
+        let (fall, jump) = (link(ver.fall), link(ver.jump));
+        em.set_label(nx::vlabel_key(v));
+        if head[v] {
             em.put(&[0x41, 0x80, 0x7D, 0x00, 0x00]); // cmp byte [r13], 0
             em.jcc(0x85, poll); // jne
         }
+        if ver.bail {
+            // The kinds here are not the row's: the interpreter's call.
+            em.jmp(bail);
+            continue;
+        }
         match row {
             NRow::Op(c, m) => em.emit_op(c, m, &inst, bail),
-            NRow::Jmp(t) => em.jmp(Target::Label(t)),
-            NRow::Cmp(m, t) => {
+            NRow::Jmp(_) => em.jmp(jump),
+            NRow::Cmp(m, _) => {
                 em.to_rax(m.ka, inst.a, m.lit_a);
                 em.to_r9(m.kb, inst.b, m.lit_b);
                 em.put(&[REX_W | REX_R, 0x39, 0xC8]); // cmp rax, r9
-                em.jcc(jcc_for(m.mask).unwrap_or(0x85), Target::Label(t));
+                em.jcc(jcc_for(m.mask).unwrap_or(0x85), jump);
             }
-            NRow::IncCmp(m, t) => {
+            NRow::IncCmp(m, _) => {
                 // `b` first: it may be the slot that is stepped.
                 em.to_r9(m.kb, inst.b, m.lit_b);
                 em.load_int(KC, inst.a);
@@ -10137,7 +10175,7 @@ fn emit_native(plan: &NPlan) -> (Vec<u8>, usize) {
                 em.jcc(0x80, bail); // jo
                 em.store_int(KC, inst.a);
                 em.put(&[REX_W | REX_R, 0x39, 0xC8]); // cmp rax, r9
-                em.jcc(jcc_for(m.mask).unwrap_or(0x85), Target::Label(t));
+                em.jcc(jcc_for(m.mask).unwrap_or(0x85), jump);
             }
             NRow::Move(a, dst) => {
                 em.to_rax(a.kind, a.off, a.lit);
@@ -10148,10 +10186,20 @@ fn emit_native(plan: &NPlan) -> (Vec<u8>, usize) {
                 em.to_rax(a.kind, a.off, a.lit);
                 em.put(&[0x48, 0x81, 0xC4]); // add rsp, frame
                 em.put(&frame.to_le_bytes());
+                if mixed {
+                    em.put(&[0x31, 0xD2]); // xor edx, edx: an int
+                }
                 em.put(&[0x5E, 0x5F, 0xC3]); // pop rsi; pop rdi; ret
             }
             NRow::Nop => {}
-            NRow::G(g) => em.emit_g(&g, i, frame, bail),
+            NRow::G(g) => {
+                let links = nx::Links {
+                    next: fall,
+                    alt: link(ver.alt),
+                    target: jump,
+                };
+                em.emit_g(&g, links, frame, bail, mixed);
+            }
             NRow::Push(a) => {
                 em.to_rax(a.kind, a.off, a.lit);
                 em.put(&[0x50]); // push rax
@@ -10186,9 +10234,9 @@ fn emit_native(plan: &NPlan) -> (Vec<u8>, usize) {
         // Where the row goes on when it does not jump, if that is not
         // the row emitted next (a fused row's covered ops lie between,
         // or an op that is entered on its own, as a loop's condition is).
-        if let (Some(next), _) = native_succs(i, row) {
+        if let Some(next) = ver.fall {
             if order.get(pos + 1) != Some(&next) {
-                em.jmp(Target::Label(next));
+                em.jmp(nx::vlabel(next));
             }
         }
     }
@@ -12544,6 +12592,7 @@ mod layout_tests {
         });
         let plan = NPlan {
             rows: vec![Some(ret)],
+            vers: Vec::new(),
             ncvs: 1,
             ntmps: 1,
             nparams: 1,

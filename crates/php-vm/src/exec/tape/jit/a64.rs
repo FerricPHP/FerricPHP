@@ -2823,6 +2823,7 @@ $t = 0; for ($i = -150; $i < 150; $i++) { $t += ab($i); } var_dump($t, ab(PHP_IN
         });
         let plan = NPlan {
             rows: vec![Some(ret)],
+            vers: Vec::new(),
             ncvs: 1,
             ntmps: 1,
             nparams: 1,
