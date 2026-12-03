@@ -102,14 +102,31 @@ fn get_exception_handler(vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// `get_include_path()` (ref: `ext/standard/basic_functions.c`).
 fn get_include_path(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    thread_local! {
+        /// The string of the last answer, with the INI generation it was
+        /// read in: until a directive changes, the same string is handed
+        /// out again (`ZVAL_STR_COPY` of the INI entry's value), not built
+        /// from the setting at each call.
+        static LAST: std::cell::RefCell<Option<(u64, ZStr)>> = const { std::cell::RefCell::new(None) };
+    }
     if !args.is_empty() {
         return None;
     }
-    Some(
-        vm.ini
-            .ini_get("include_path")
-            .map_or(Value::Bool(false), str_value),
-    )
+    let generation = vm.ini.generation();
+    if let Some(z) = LAST.with(|c| {
+        c.borrow()
+            .as_ref()
+            .filter(|(g, _)| *g == generation)
+            .map(|(_, z)| z.clone())
+    }) {
+        return Some(Value::Str(z));
+    }
+    let Some(bytes) = vm.ini.get("include_path") else {
+        return Some(Value::Bool(false));
+    };
+    let z = php_memlimit::persistent(|| ZStr::from(bytes));
+    LAST.with(|c| *c.borrow_mut() = Some((generation, z.clone())));
+    Some(Value::Str(z))
 }
 
 /// The longest result `str_repeat()` builds here: the handler checks the
