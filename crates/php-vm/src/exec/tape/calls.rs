@@ -3448,7 +3448,7 @@ fn accessor_slot(
     place: u32,
     cls_addr: usize,
     method_scope: usize,
-    want: u8,
+    want: u16,
 ) -> Option<(usize, u32)> {
     let cache = uf.code.prop_cache.try_borrow().ok()?;
     let e = cache.get(place as usize)?;

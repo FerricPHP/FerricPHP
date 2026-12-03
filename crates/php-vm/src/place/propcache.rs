@@ -45,7 +45,7 @@
 // The probes take the access as a closure and must disappear into it.
 #![allow(clippy::inline_always)]
 
-use crate::class::Class;
+use crate::class::{cflags, Class};
 use crate::func::flags;
 use crate::object::{self, oflags, ObjectData};
 use crate::opcode::{
@@ -60,21 +60,21 @@ use std::rc::{Rc, Weak};
 
 /// Reads (`FETCH_OBJ_R`/`_IS`) may use the value: no native
 /// `read_property` handler.
-pub(crate) const PC_READ: u8 = 1 << 0;
+pub(crate) const PC_READ: u16 = 1 << 0;
 /// `isset()`/`empty()` may use the value: no native `has_property`.
-pub(crate) const PC_ISSET: u8 = 1 << 1;
+pub(crate) const PC_ISSET: u16 = 1 << 1;
 /// Writes may store the value directly (no readonly, set visibility or
 /// native write handler); typed properties only values in `accept`.
-pub(crate) const PC_WRITE: u8 = 1 << 2;
+pub(crate) const PC_WRITE: u16 = 1 << 2;
 /// The name is a dynamic property (`ZEND_DYNAMIC_PROPERTY_OFFSET`): no
 /// declared or static property of the class or scope has it.
-pub(crate) const PC_DYN: u8 = 1 << 3;
+pub(crate) const PC_DYN: u16 = 1 << 3;
 /// `unset()` may clear the property directly: what [`PC_WRITE`] needs,
 /// and no native `unset_property` handler.
-pub(crate) const PC_UNSET: u8 = 1 << 4;
+pub(crate) const PC_UNSET: u16 = 1 << 4;
 /// The class has no `__set()`: a write to an undefined declared slot is
 /// stored directly (`write_std_property` in `zend_std_write_property`).
-pub(crate) const PC_NO_SET: u8 = 1 << 5;
+pub(crate) const PC_NO_SET: u16 = 1 << 5;
 /// An uninitialized declared slot (a typed property without a default, or
 /// one `unset()` left) may be initialized directly with a value in
 /// `accept`: the class has no `__set()` (so no magic applies to it), no
@@ -82,7 +82,31 @@ pub(crate) const PC_NO_SET: u8 = 1 << 5;
 /// property (whatever its set visibility), the lookup's scope is its
 /// declaring class (where its one initialization is allowed). Set without [`PC_WRITE`] for a readonly
 /// property, whose initialized slot no fast path may write.
-pub(crate) const PC_INIT: u8 = 1 << 6;
+pub(crate) const PC_INIT: u16 = 1 << 6;
+/// The class has no `__isset()` (so no `__get()`): a missing dynamic
+/// property is not set (and reads as null), the answer `isset()`/`empty()`
+/// gives without the generic walk (`zend_std_has_property` returning
+/// `found = 0` without consulting a handler). Only set with [`PC_DYN`].
+pub(crate) const PC_NO_MAGIC_ISSET: u16 = 1 << 7;
+/// A missing dynamic property may be created directly: no `__set()`, and
+/// the class allows dynamic properties without the deprecation (a user
+/// class with `#[AllowDynamicProperties]`, `stdClass`, `stdClass`-like
+/// builtin classes; not readonly, an enum or `#[NoDynamicProperties]`):
+/// `zend_std_write_property`'s `zend_update_dynamic_property` with no
+/// `zend_check_dynamic_properties` diagnostic. Only set with [`PC_DYN`].
+pub(crate) const PC_NO_MAGIC_SET: u16 = 1 << 8;
+/// The class defines a userland `__get()`: a dynamic property the object
+/// does not have is read through it, without the generic place walk.
+/// Only set with [`PC_DYN`] and [`PC_READ`].
+pub(crate) const PC_MAGIC_GET: u16 = 1 << 9;
+/// The class defines a userland `__set()`: a write to a dynamic property
+/// the object does not have goes through it, without the generic place
+/// walk. Only set with [`PC_DYN`] and [`PC_WRITE`].
+pub(crate) const PC_MAGIC_SET: u16 = 1 << 10;
+/// The class defines a userland `__isset()`: `isset()`/`empty()` of a
+/// dynamic property the object does not have consults it, without the
+/// generic place walk. Only set with [`PC_DYN`] and [`PC_ISSET`].
+pub(crate) const PC_MAGIC_ISSET: u16 = 1 << 11;
 
 /// The result of probing a place's cache entry.
 enum Probe<T> {
@@ -866,7 +890,7 @@ impl Vm {
     fn probe<T>(
         &self,
         pid: PlaceId,
-        need: u8,
+        need: u16,
         access: impl FnOnce(&Key, &Obj, &ObjectData, &OpArray) -> Probe<T>,
     ) -> Probe<T> {
         let frame = self.frame();
@@ -900,7 +924,7 @@ impl Vm {
     fn probe_fill<T>(
         &self,
         pid: PlaceId,
-        need: u8,
+        need: u16,
         access: impl Fn(&Key, &Obj, &ObjectData, &OpArray) -> Probe<T>,
     ) -> Option<T> {
         match self.probe(pid, need, &access) {
@@ -917,7 +941,7 @@ impl Vm {
     fn probe_refill<T>(
         &self,
         pid: PlaceId,
-        need: u8,
+        need: u16,
         access: &dyn Fn(&Key, &Obj, &ObjectData, &OpArray) -> Probe<T>,
     ) -> Option<T> {
         if !self.prop_cache_fill(pid) {
@@ -1227,7 +1251,7 @@ impl Vm {
         pid: PlaceId,
         obj: &Obj,
         lit: u32,
-        need: u8,
+        need: u16,
         access: impl FnOnce(&Key, &ObjectData, &OpArray, usize) -> Probe<T>,
     ) -> Option<T> {
         let frame = self.frame();

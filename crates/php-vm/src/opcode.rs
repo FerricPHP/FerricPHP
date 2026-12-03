@@ -1723,7 +1723,7 @@ pub struct PropCacheEntry {
     /// Pins `ok_class_addr`.
     pub ok_class: std::rc::Weak<crate::class::Class>,
     /// `PC_*` bits of `place::propcache`: which fast paths apply.
-    pub flags: u8,
+    pub flags: u16,
     /// The entry this one replaced, for another class (a site that sees
     /// objects of two classes, a base class's method running for its
     /// subclasses): a refill for that class swaps the two instead of

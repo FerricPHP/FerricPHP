@@ -3338,7 +3338,7 @@ fn prop_common(
     scope: usize,
     code: &crate::opcode::OpArray,
     inst: &Inst,
-    want: u8,
+    want: u16,
 ) -> Option<JitMeta> {
     let e = code
         .prop_cache
