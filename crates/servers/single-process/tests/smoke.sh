@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+# buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+# Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+#
+# Smoke test of the `php-server` binary (crates/servers/single-process) with
+# curl: static files, Range, If-Range, the RFC 9110 preconditions, the HTML
+# error pages, a PHP script, and a `--router` that falls through.
+#
+#   crates/servers/single-process/tests/smoke.sh target/debug/php-server [PORT]
+#
+# Build it with `cargo build -p php-cli --features fast --bin php-server`.
+# Two servers are started in a temporary document root (PORT and PORT+1; a
+# port above 20000 is picked when PORT is not given) and each is killed by
+# its own PID when the script ends. Exit status: 0 when every check passes,
+# 1 when one fails, 2 for a usage error.
+
+set -u
+
+BIN=${1:-}
+if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
+    echo "usage: $0 PATH/TO/php-server [PORT]" >&2
+    exit 2
+fi
+BIN=$(readlink -f "$BIN")
+command -v curl >/dev/null || { echo "curl is required" >&2; exit 2; }
+
+PORT=${2:-$((20000 + RANDOM % 20000))}
+RPORT=$((PORT + 1))
+DOC=$(mktemp -d "${TMPDIR:-/tmp}/php-server-smoke.XXXXXX")
+LOGS=$(mktemp -d "${TMPDIR:-/tmp}/php-server-smoke-logs.XXXXXX")
+PIDS=()
+FAILED=0
+PASSED=0
+
+cleanup() {
+    local pid
+    for pid in ${PIDS[@]+"${PIDS[@]}"}; do
+        kill "$pid" 2>/dev/null
+    done
+    for pid in ${PIDS[@]+"${PIDS[@]}"}; do
+        wait "$pid" 2>/dev/null
+    done
+    rm -rf "$DOC"
+    if [ "$FAILED" -eq 0 ]; then rm -rf "$LOGS"; else echo "server logs: $LOGS"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+pass() { PASSED=$((PASSED + 1)); echo "ok   $1"; }
+fail() { FAILED=$((FAILED + 1)); echo "FAIL $1${2:+: $2}"; }
+
+# check NAME EXPECTED ACTUAL
+check() {
+    if [ "$2" = "$3" ]; then pass "$1"; else fail "$1" "expected [$2], got [$3]"; fi
+}
+
+# contains NAME NEEDLE HAYSTACK
+contains() {
+    case $3 in
+        *"$2"*) pass "$1" ;;
+        *) fail "$1" "[$2] not in [${3:0:200}]" ;;
+    esac
+}
+
+BASE=http://127.0.0.1:$PORT
+RBASE=http://127.0.0.1:$RPORT
+
+# code [curl options] URL: the status code.
+code() { curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$@"; }
+# body [curl options] URL
+body() { curl -s --max-time 10 "$@"; }
+# headers [curl options] URL: the response head, CRs removed.
+headers() { curl -s -o /dev/null -D - --max-time 10 "$@" | tr -d '\r'; }
+# header NAME [curl options] URL: one header's value (case-insensitive).
+header() {
+    local name
+    name=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+    shift
+    headers "$@" | awk -v n="$name" '
+        { i = index($0, ":")
+          if (i > 0 && tolower(substr($0, 1, i - 1)) == n) {
+              v = substr($0, i + 1); sub(/^[ \t]+/, "", v); print v; exit } }'
+}
+
+# start NAME PORT [server options]: starts a server, waits until it answers.
+start() {
+    local name=$1 port=$2
+    shift 2
+    "$BIN" -l "127.0.0.1:$port" -t "$DOC" --php-threads 2 --network-threads 1 \
+        --grace 1 "$@" >"$LOGS/$name.log" 2>&1 &
+    local pid=$!
+    PIDS+=("$pid")
+    local i
+    for i in $(seq 1 150); do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            echo "the $name server exited early:" >&2
+            cat "$LOGS/$name.log" >&2
+            FAILED=1
+            exit 1
+        fi
+        if [ "$(code "http://127.0.0.1:$port/a.txt")" = 200 ]; then return 0; fi
+        sleep 0.2
+    done
+    echo "the $name server did not answer on port $port" >&2
+    FAILED=1
+    exit 1
+}
+
+# The document root.
+: >"$DOC/empty.txt"
+for _ in 1 2 3 4 5 6 7 8 9 10; do printf '0123456789' >>"$DOC/a.txt"; done # 100 bytes
+cat >"$DOC/hello.php" <<'PHP'
+<?php
+header('X-Smoke: yes');
+echo "hello ", 1 + 2, " ", $_GET['x'] ?? '-', "\n";
+PHP
+cat >"$DOC/router.php" <<'PHP'
+<?php
+$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+if ($path === '/hello') {
+    echo "routed ", $_SERVER['SCRIPT_NAME'], "\n";
+    return true;
+}
+return false;
+PHP
+mkdir "$DOC/sub"
+echo '<?php echo "sub index\n";' >"$DOC/sub/index.php"
+
+start plain "$PORT"
+
+echo "== static files"
+check "static: 200" 200 "$(code "$BASE/a.txt")"
+check "static: body" "$(cat "$DOC/a.txt")" "$(body "$BASE/a.txt")"
+check "static: Content-Length" 100 "$(header content-length "$BASE/a.txt")"
+contains "static: Content-Type" "text/plain" "$(header content-type "$BASE/a.txt")"
+check "static: Accept-Ranges" bytes "$(header accept-ranges "$BASE/a.txt")"
+check "static: HEAD 200" 200 "$(code -I "$BASE/a.txt")"
+check "static: HEAD Content-Length" 100 "$(header content-length -I "$BASE/a.txt")"
+check "static: empty file" 200 "$(code "$BASE/empty.txt")"
+ETAG=$(header etag "$BASE/a.txt")
+LASTMOD=$(header last-modified "$BASE/a.txt")
+if [ -n "$ETAG" ]; then pass "static: ETag sent ($ETAG)"; else fail "static: ETag sent"; fi
+if [ -n "$LASTMOD" ]; then pass "static: Last-Modified sent ($LASTMOD)"; else fail "static: Last-Modified sent"; fi
+
+echo "== Range"
+check "range 0-9: 206" 206 "$(code -H 'Range: bytes=0-9' "$BASE/a.txt")"
+check "range 0-9: body" 0123456789 "$(body -H 'Range: bytes=0-9' "$BASE/a.txt")"
+check "range 0-9: Content-Range" "bytes 0-9/100" "$(header content-range -H 'Range: bytes=0-9' "$BASE/a.txt")"
+check "range 0-9: Content-Length" 10 "$(header content-length -H 'Range: bytes=0-9' "$BASE/a.txt")"
+check "range -5: 206" 206 "$(code -H 'Range: bytes=-5' "$BASE/a.txt")"
+check "range -5: body" 56789 "$(body -H 'Range: bytes=-5' "$BASE/a.txt")"
+check "range -5: Content-Range" "bytes 95-99/100" "$(header content-range -H 'Range: bytes=-5' "$BASE/a.txt")"
+check "range 90-: body" 0123456789 "$(body -H 'Range: bytes=90-' "$BASE/a.txt")"
+check "range 999-: 416" 416 "$(code -H 'Range: bytes=999-' "$BASE/a.txt")"
+check "range 999-: Content-Range" "bytes */100" "$(header content-range -H 'Range: bytes=999-' "$BASE/a.txt")"
+check "range past the end is clamped" "bytes 95-99/100" "$(header content-range -H 'Range: bytes=95-5000' "$BASE/a.txt")"
+check "range with another unit: whole file" 200 "$(code -H 'Range: items=0-9' "$BASE/a.txt")"
+check "range 9-0 (invalid): whole file" 200 "$(code -H 'Range: bytes=9-0' "$BASE/a.txt")"
+check "range of several: whole file" 200 "$(code -H 'Range: bytes=0-1,5-6' "$BASE/a.txt")"
+check "range on HEAD: whole file" 200 "$(code -I -H 'Range: bytes=0-9' "$BASE/a.txt")"
+
+echo "== If-Range"
+check "If-Range ETag matches: 206" 206 "$(code -H 'Range: bytes=0-9' -H "If-Range: $ETAG" "$BASE/a.txt")"
+check "If-Range ETag differs: whole file" 200 "$(code -H 'Range: bytes=0-9' -H 'If-Range: "nope"' "$BASE/a.txt")"
+check "If-Range date matches: 206" 206 "$(code -H 'Range: bytes=0-9' -H "If-Range: $LASTMOD" "$BASE/a.txt")"
+check "If-Range date differs: whole file" 200 "$(code -H 'Range: bytes=0-9' -H 'If-Range: Sun, 06 Nov 1994 08:49:37 GMT' "$BASE/a.txt")"
+
+echo "== conditional requests"
+check "If-None-Match: 304" 304 "$(code -H "If-None-Match: $ETAG" "$BASE/a.txt")"
+check "If-None-Match list: 304" 304 "$(code -H "If-None-Match: \"x\", $ETAG" "$BASE/a.txt")"
+check "If-None-Match *: 304" 304 "$(code -H 'If-None-Match: *' "$BASE/a.txt")"
+check "If-None-Match miss: 200" 200 "$(code -H 'If-None-Match: "nope"' "$BASE/a.txt")"
+check "If-Modified-Since (same): 304" 304 "$(code -H "If-Modified-Since: $LASTMOD" "$BASE/a.txt")"
+check "If-Modified-Since (old): 200" 200 "$(code -H 'If-Modified-Since: Sun, 06 Nov 1994 08:49:37 GMT' "$BASE/a.txt")"
+check "If-None-Match wins over If-Modified-Since" 200 "$(code -H 'If-None-Match: "nope"' -H "If-Modified-Since: $LASTMOD" "$BASE/a.txt")"
+check "304 has no body" "" "$(body -H "If-None-Match: $ETAG" "$BASE/a.txt")"
+check "304 keeps the ETag" "$ETAG" "$(header etag -H "If-None-Match: $ETAG" "$BASE/a.txt")"
+check "304 beats Range" 304 "$(code -H "If-None-Match: $ETAG" -H 'Range: bytes=0-9' "$BASE/a.txt")"
+check "If-Match mismatch: 412" 412 "$(code -H 'If-Match: "nope"' "$BASE/a.txt")"
+check "If-Match match: 200" 200 "$(code -H "If-Match: $ETAG" "$BASE/a.txt")"
+check "If-Match *: 200" 200 "$(code -H 'If-Match: *' "$BASE/a.txt")"
+check "If-Unmodified-Since (old): 412" 412 "$(code -H 'If-Unmodified-Since: Sun, 06 Nov 1994 08:49:37 GMT' "$BASE/a.txt")"
+check "If-Unmodified-Since (same): 200" 200 "$(code -H "If-Unmodified-Since: $LASTMOD" "$BASE/a.txt")"
+contains "412 is an HTML page" "<title>412 Precondition Failed</title>" "$(body -H 'If-Match: "nope"' "$BASE/a.txt")"
+
+echo "== error pages"
+check "missing file: 404" 404 "$(code "$BASE/nope.txt")"
+contains "404: Content-Type" "text/html" "$(header content-type "$BASE/nope.txt")"
+contains "404: HTML page" "<title>404 Not Found</title>" "$(body "$BASE/nope.txt")"
+contains "404: names the URI" "/nope.txt" "$(body "$BASE/nope.txt")"
+contains "404: X-Powered-By" "PHP/" "$(header x-powered-by "$BASE/nope.txt")"
+check "404: HEAD" 404 "$(code -I "$BASE/nope.txt")"
+check "PUT on a static file: 405" 405 "$(code -X PUT -d x "$BASE/a.txt")"
+check "DELETE on a static file: 405" 405 "$(code -X DELETE "$BASE/a.txt")"
+contains "405: Allow" "GET" "$(header allow -X PUT -d x "$BASE/a.txt")"
+contains "405: HTML page" "<title>405 Method Not Allowed</title>" "$(body -X PUT -d x "$BASE/a.txt")"
+check "path above the root: 400" 400 "$(code --path-as-is "$BASE/../../etc/passwd")"
+
+echo "== PHP"
+check "script: 200" 200 "$(code "$BASE/hello.php")"
+check "script: output" "hello 3 -" "$(body "$BASE/hello.php")"
+check "script: query string" "hello 3 abc" "$(body "$BASE/hello.php?x=abc")"
+check "script: header()" yes "$(header x-smoke "$BASE/hello.php")"
+check "script: POST" "hello 3 -" "$(body -d a=b "$BASE/hello.php")"
+check "script with PATH_INFO" "hello 3 -" "$(body "$BASE/hello.php/extra")"
+check "directory index.php" "sub index" "$(body "$BASE/sub/")"
+
+echo "== router (php -S style)"
+start router "$RPORT" --router "$DOC/router.php"
+check "router: handled request" "routed /hello" "$(body "$RBASE/hello")"
+check "router: falls through to a static file" "$(cat "$DOC/a.txt")" "$(body "$RBASE/a.txt")"
+check "router: static file keeps its headers" bytes "$(header accept-ranges "$RBASE/a.txt")"
+check "router: Range on a fallen-through file" 206 "$(code -H 'Range: bytes=0-9' "$RBASE/a.txt")"
+check "router: falls through to a PHP script" "hello 3 abc" "$(body "$RBASE/hello.php?x=abc")"
+check "router: directory runs its index" "sub index" "$(body "$RBASE/sub")"
+check "router: nothing maps: 404" 404 "$(code "$RBASE/nothing/here")"
+contains "router: 404 page" "<title>404 Not Found</title>" "$(body "$RBASE/nothing/here")"
+
+echo
+echo "$PASSED passed, $FAILED failed"
+[ "$FAILED" -eq 0 ]

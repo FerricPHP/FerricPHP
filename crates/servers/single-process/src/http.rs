@@ -876,7 +876,7 @@ mod tests {
     #[test]
     fn an_error_is_php_s_page() {
         let cfg = Config::default();
-        let r = error_response(StatusCode::NOT_FOUND, &parts("GET", "/a<b?x=1"), &cfg);
+        let r = error_response(StatusCode::NOT_FOUND, &parts("GET", "/a'b?x=1"), &cfg);
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             r.headers()[header::CONTENT_TYPE],
@@ -886,7 +886,7 @@ mod tests {
         let body = String::from_utf8(body_of(r)).unwrap_or_default();
         assert!(body.starts_with("<!doctype html>"), "{body}");
         assert!(body.contains("<title>404 Not Found</title>"), "{body}");
-        assert!(body.contains("/a&lt;b?x=1"), "{body}");
+        assert!(body.contains("/a&#039;b?x=1"), "{body}");
     }
 
     #[test]
