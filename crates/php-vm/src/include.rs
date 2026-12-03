@@ -2835,12 +2835,62 @@ impl Vm {
 /// to serve as a script cache key (symbolic links aside, which a key may
 /// keep, as `accel_make_persistent_key` does).
 fn is_normalized_absolute(name: &[u8]) -> bool {
-    name.len() > 1
-        && name.first() == Some(&b'/')
-        && name.last() != Some(&b'/')
-        && name[1..]
-            .split(|&c| c == b'/')
-            .all(|seg| !seg.is_empty() && seg != b"." && seg != b"..")
+    let n = name.len();
+    if n < 2 || name[0] != b'/' || name[n - 1] == b'/' {
+        return false;
+    }
+    // Only a `/` followed by `/` or `.` can start a bad segment: those
+    // places are found eight bytes at a time (each byte against the next
+    // one), and each is looked at alone. (Splitting into segments cost
+    // ~10 instructions a byte, on every include.)
+    const SLASH: u64 = u64::from_ne_bytes([b'/'; 8]);
+    const DOT: u64 = u64::from_ne_bytes([b'.'; 8]);
+    let mut i = 0;
+    while i + 9 <= n {
+        let (Ok(a), Ok(b)) = (
+            <[u8; 8]>::try_from(&name[i..i + 8]),
+            <[u8; 8]>::try_from(&name[i + 1..i + 9]),
+        ) else {
+            break;
+        };
+        let (here, next) = (u64::from_le_bytes(a), u64::from_le_bytes(b));
+        let hits = zero_bytes(here ^ SLASH) & (zero_bytes(next ^ SLASH) | zero_bytes(next ^ DOT));
+        if hits == 0 {
+            i += 8;
+            continue;
+        }
+        let j = i + (hits.trailing_zeros() / 8) as usize;
+        if bad_segment_at(name, j) {
+            return false;
+        }
+        i = j + 1;
+    }
+    while i + 1 < n {
+        if name[i] == b'/' && bad_segment_at(name, i) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The high bit of each byte of `v` that is zero, and only those (no
+/// borrow from one byte into the next).
+#[inline]
+fn zero_bytes(v: u64) -> u64 {
+    const LOW7: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+    !(((v & LOW7) + LOW7) | v | LOW7)
+}
+
+/// Whether the segment after the `/` at `i` (not the last byte) is empty,
+/// `.` or `..`.
+#[inline]
+fn bad_segment_at(name: &[u8], i: usize) -> bool {
+    match name.get(i + 1..) {
+        Some([b'/', ..]) => true,
+        Some([b'.'] | [b'.', b'/', ..] | [b'.', b'.'] | [b'.', b'.', b'/', ..]) => true,
+        _ => false,
+    }
 }
 
 /// The `opened_path` of a plain file found at `path` for inclusion: its
@@ -3327,6 +3377,40 @@ mod tests {
         assert!(!is_normalized_absolute(b"/app/./a.php"));
         assert!(!is_normalized_absolute(b"/app//a.php"));
         assert!(!is_normalized_absolute(b"/app/dir/"));
+        assert!(is_normalized_absolute(b"/app/.env"));
+        assert!(is_normalized_absolute(b"/app/..b/...c/a.php"));
+        assert!(!is_normalized_absolute(b"/app/b/."));
+        assert!(!is_normalized_absolute(b"/app/b/.."));
+    }
+
+    /// The word-at-a-time scan agrees with the plain segment rule for each
+    /// bad (and harmless) segment at every offset around the eight-byte
+    /// steps.
+    #[test]
+    fn normalized_absolute_scan_matches_the_segment_rule() {
+        fn by_segments(name: &[u8]) -> bool {
+            name.len() > 1
+                && name.first() == Some(&b'/')
+                && name.last() != Some(&b'/')
+                && name[1..]
+                    .split(|&c| c == b'/')
+                    .all(|seg| !seg.is_empty() && seg != b"." && seg != b"..")
+        }
+        for pad in 0..20 {
+            for mid in ["", "/", ".", "..", "...", ".x", "x.", "/."] {
+                for tail in ["", "/a.php", "/", "/.", "/..", "/.h"] {
+                    let name = format!("/{}/{mid}{tail}", "p".repeat(pad));
+                    let name2 = format!("/{}{mid}/q{tail}", "p".repeat(pad));
+                    for n in [name, name2] {
+                        assert_eq!(
+                            is_normalized_absolute(n.as_bytes()),
+                            by_segments(n.as_bytes()),
+                            "{n}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
