@@ -6206,7 +6206,7 @@ impl Vm {
     /// [`Vm::resolve_callable`]: crate::Vm::resolve_callable
     pub fn call_prepared(&mut self, template: &PendingCall, args: &mut [Value]) -> VmResult<Value> {
         if let Func::Builtin(b) = &template.func {
-            if let Some(r) = self.call_prepared_builtin(b, template, args) {
+            if let Some(r) = self.call_prepared_builtin_direct(b, template, args) {
                 return r;
             }
         }
@@ -6336,7 +6336,7 @@ impl Vm {
     /// scopes, a closure or a `__call` name, a deprecated or
     /// `#[\NoDiscard]` function, a reference argument or more than six,
     /// and while observers are enabled.
-    fn call_prepared_builtin(
+    fn call_prepared_builtin_direct(
         &mut self,
         b: &Rc<Builtin>,
         template: &PendingCall,
