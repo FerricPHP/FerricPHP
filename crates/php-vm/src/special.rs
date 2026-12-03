@@ -1006,6 +1006,7 @@ fn inline_class(class: u32) -> bool {
             | fl::OBJECT_ARG
             | fl::STRLEN
             | fl::COUNT
+            | fl::IS_NUMERIC
             | fl::CASE
             | fl::ABS
             | fl::ORD
@@ -2336,7 +2337,7 @@ impl Vm {
                 return None;
             }
             match class {
-                fl::TYPE_TEST | fl::OBJECT_ARG | fl::STRLEN | fl::COUNT => {
+                fl::TYPE_TEST | fl::OBJECT_ARG | fl::STRLEN | fl::COUNT | fl::IS_NUMERIC => {
                     crate::call::fast_eval(b.fast_eval_id(), arg)?
                 }
                 _ => frameless_inline(b.name.as_bytes(), class, Some(arg))?,

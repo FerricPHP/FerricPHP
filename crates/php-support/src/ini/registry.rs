@@ -577,6 +577,19 @@ impl IniRegistry {
         }
     }
 
+    /// [`IniRegistry::get_long`] for a registered directive in one lookup;
+    /// `None` for an unknown one.
+    pub fn get_long_opt(&self, name: &str) -> Option<i64> {
+        let e = self.entries.get(name)?;
+        Some(match e.typed {
+            IniTyped::Long(l) => l,
+            IniTyped::Bool(b) => i64::from(b),
+            #[allow(clippy::cast_possible_truncation)]
+            IniTyped::Double(d) => d as i64,
+            IniTyped::None => e.value.as_deref().map_or(0, atol),
+        })
+    }
+
     /// Boolean view (`INI_BOOL()`-like).
     pub fn get_bool(&self, name: &str) -> bool {
         match self.typed(name) {

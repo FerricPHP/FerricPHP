@@ -87,16 +87,8 @@ fn encoding_handler(
     res: &[u8],
     track: &mut ZArray,
 ) -> VmResult<Option<&'static Encoding>> {
-    let max_vars = if vm.ini.get("max_input_vars").is_some() {
-        vm.ini_long("max_input_vars")
-    } else {
-        1000
-    };
-    let nesting = if vm.ini.get("max_input_nesting_level").is_some() {
-        vm.ini_long("max_input_nesting_level")
-    } else {
-        64
-    };
+    let max_vars = vm.ini.get_long_opt("max_input_vars").unwrap_or(1000);
+    let nesting = vm.ini.get_long_opt("max_input_nesting_level").unwrap_or(64);
     // val_list + len_list of the C implementation.
     let seps_count = res.iter().filter(|b| h.separators.contains(b)).count();
     crate::mem::check(vm, crate::mem::zstr(res.len()), (seps_count + 1) * 2 * 16)?;
