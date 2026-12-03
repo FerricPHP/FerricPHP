@@ -501,7 +501,7 @@ pub fn inet_pton_raw(af: i32, src: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// glibc's `inet_pton4`: four decimal octets, no leading zeros, no spaces.
-fn parse_ipv4(src: &[u8]) -> Option<[u8; 4]> {
+pub(crate) fn parse_ipv4(src: &[u8]) -> Option<[u8; 4]> {
     let mut out = [0u8; 4];
     let mut octet = 0usize;
     let mut val = 0u32;

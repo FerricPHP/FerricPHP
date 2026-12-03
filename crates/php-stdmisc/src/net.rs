@@ -45,6 +45,11 @@ pub fn inet_pton(ip: &[u8]) -> RtResult<Value> {
     } else {
         return Ok(Value::Bool(false));
     };
+    // IPv4 parsed in place (`path_arg` refused a NUL byte): its four bytes
+    // are the string, held in its handle.
+    if af == libc::AF_INET {
+        return Ok(sys::parse_ipv4(ip).map_or(Value::Bool(false), |b| Value::Str(ZStr::new(b))));
+    }
     Ok(sys::inet_pton_raw(af, ip).map_or(Value::Bool(false), |b| Value::Str(ZStr::new(b))))
 }
 
@@ -56,8 +61,10 @@ pub fn ip2long(ip: &[u8]) -> RtResult<Value> {
             "ip2long(): Argument #1 ($ip) must not be empty".into(),
         ));
     }
-    Ok(match sys::inet_pton_raw(libc::AF_INET, ip) {
-        Some(b) => Value::Int(i64::from(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))),
+    // `inet_pton(AF_INET, ...)`: the octets parsed in place (`path_arg`
+    // refused a NUL byte, so nothing is cut off).
+    Ok(match sys::parse_ipv4(ip) {
+        Some(b) => Value::Int(i64::from(u32::from_be_bytes(b))),
         None => Value::Bool(false),
     })
 }
