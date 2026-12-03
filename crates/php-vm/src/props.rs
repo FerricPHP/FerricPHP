@@ -801,7 +801,7 @@ impl Vm {
 
     /// Whether a read may go to `__get()` (or, for `isset`-style fetches,
     /// to `__isset()`).
-    fn has_read_magic(&self, o: &Obj, name: &ZStr, mode: FetchMode) -> bool {
+    pub(crate) fn has_read_magic(&self, o: &Obj, name: &ZStr, mode: FetchMode) -> bool {
         self.has_magic(o, name, G_GET)
             || (mode == FetchMode::Is && self.has_magic(o, name, G_ISSET))
     }

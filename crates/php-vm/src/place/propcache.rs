@@ -1282,6 +1282,13 @@ impl Vm {
         mode: FetchMode,
     ) -> Option<VmResult<Value>> {
         let (obj, name) = self.magic_dynamic_key(pid, PC_MAGIC_GET)?;
+        // Inside that property's own `__get()` (its guard active) the read
+        // is the plain one, with its "Undefined property" warning
+        // (`zend_std_read_property` past `zend_get_property_guard`): the
+        // generic walk makes it.
+        if !self.has_read_magic(&obj, &name, mode) {
+            return None;
+        }
         if crate::callstats::enabled() {
             crate::callstats::note("route:magic_read".to_string());
         }
@@ -3431,6 +3438,24 @@ m0!+
 m1!+
 __get(hidden)
 "#;
+        assert_eq!(run(src), expected);
+    }
+
+    /// A read of a missing property through a variable other than `$this`
+    /// (a copy of `$this`, the object from `global`) inside that property's
+    /// own `__get()`: the guard is active, so the read is the plain one and
+    /// warns (`Zend/tests/magic_methods/bug66609.phpt`). The magic read's
+    /// cached route skipped the guard and returned null silently. Output
+    /// from PHP 8.5.12.
+    #[test]
+    fn a_guarded_magic_read_through_a_variable_warns() {
+        let src = r#"<?php
+class C { public function __get($x) { $o = $this; return $o->q; } }
+$c = new C; var_dump($c->q);
+class E { public function __get($x) { global $e; $r = $e->q; return $r; } }
+$e = new E; var_dump($e->q);
+"#;
+        let expected = "\nWarning: Undefined property: C::$q in t.php on line 2\nNULL\n\nWarning: Undefined property: E::$q in t.php on line 4\nNULL\n";
         assert_eq!(run(src), expected);
     }
 }
