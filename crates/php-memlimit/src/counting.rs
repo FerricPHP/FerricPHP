@@ -1333,6 +1333,35 @@ impl<A> CountingAlloc<A> {
         self.raise_peak(new, owner);
     }
 
+    /// The free fast path of [`GlobalAlloc::dealloc`] for a small heap
+    /// block whose chunk is this allocator's (`zend_mm_free_small` plus
+    /// the accounting): `info` is the block layout's [`heap::small_layout_info`].
+    /// `false`, nothing changed, when the calling thread does not own this
+    /// allocator: the caller frees it the general way.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` is a live block of this allocator's heap, allocated with the
+    /// layout `info` was found for, and the caller gives it up.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the hot half of every small free
+    pub(crate) unsafe fn free_small_owned(&self, ptr: *mut u8, info: u32) -> bool {
+        if !self.is_owner() {
+            return false;
+        }
+        // SAFETY: a block of this heap's bin for its layout (contract);
+        // the calling thread owns the heap (tested above).
+        unsafe { self.heap.push(ptr, heap::size_info_bin(info)) };
+        self.owned.store(
+            self.owned
+                .load(Relaxed)
+                .wrapping_sub(heap::size_info_charge(info)),
+            Relaxed,
+        );
+        bump(&self.frees);
+        true
+    }
+
     #[inline]
     fn is_owner(&self) -> bool {
         self.owner.load(Relaxed) == thread_token()

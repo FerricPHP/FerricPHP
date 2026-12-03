@@ -320,6 +320,21 @@ unsafe impl GlobalAlloc for ThreadAlloc {
             return unsafe { GLOBAL.dealloc(ptr, layout) };
         }
         let cur = current();
+        // The commonest free of a PHP thread: a small block of its own
+        // heap. The chunk's header names the heap, so one layout lookup,
+        // one chunk test and one owner test decide it (`owns` and then
+        // the allocator's own `dealloc` did each twice).
+        if let Some(info) = heap::small_layout_info(layout) {
+            if heap::is_heap_block(ptr)
+                // SAFETY: a block of a live heap chunk, held by the caller.
+                && ptr::eq(unsafe { heap::chunk_heap(ptr) }, cur.heap_addr())
+                // SAFETY: a live block of `cur`'s heap of that layout,
+                // given up by the caller.
+                && unsafe { cur.free_small_owned(ptr, info) }
+            {
+                return;
+            }
+        }
         let owner = if owns(cur, ptr, layout) {
             cur
         } else {
