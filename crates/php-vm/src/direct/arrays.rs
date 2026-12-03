@@ -146,6 +146,17 @@ fn array_chunk(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if a.len() > CHUNK_INPUT {
         return None;
     }
+    // One chunk holding the whole list (keys 0, 1, ... in order, no
+    // reference): that chunk is the array itself, renumbered or not.
+    let len = i64::try_from(a.len()).unwrap_or(i64::MAX);
+    if size >= len
+        && len > 0
+        && a.is_packed()
+        && a.is_without_holes()
+        && a.values().all(|v| !matches!(v, Value::Reference(_)))
+    {
+        return Some(Value::Array(ZArray::from_values([Value::Array(a.clone())])));
+    }
     sa::basic::array_chunk(a, size, preserve)
         .ok()
         .map(Value::Array)
