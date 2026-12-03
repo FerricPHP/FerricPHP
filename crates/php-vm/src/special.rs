@@ -2083,6 +2083,7 @@ impl Vm {
         mut args: Box<crate::func::Args>,
         dst: Option<u32>,
     ) -> VmResult<()> {
+        crate::callstats::note_native(b.name.as_bytes());
         // The declared defaults of omitted trailing parameters, read as
         // in [`Vm::frameless_icall_in_place`].
         let sig = b.signature();

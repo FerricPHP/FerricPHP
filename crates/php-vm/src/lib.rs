@@ -21,6 +21,7 @@ mod auto_globals;
 mod builtins;
 pub mod bytecode_cache;
 mod call;
+mod callstats;
 pub mod class;
 mod classlink;
 mod closure;

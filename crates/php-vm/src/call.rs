@@ -3902,6 +3902,7 @@ impl Vm {
         self.pending_call_dst = dst;
         self.magic_call_name = None;
         args.func = Some(Rc::clone(b));
+        crate::callstats::note_native(b.name.as_bytes());
         let mut r = (b.handler)(self, &mut args);
         if r.is_ok() {
             if let Err(e) = self.check_interrupt() {
@@ -4057,6 +4058,7 @@ impl Vm {
         self.pending_call_dst = None;
         self.magic_call_name = None;
         hargs.func = Some(Rc::clone(b));
+        crate::callstats::note_native(b.name.as_bytes());
         let mut r = (b.handler)(self, &mut hargs);
         if r.is_ok() {
             if let Err(e) = self.check_interrupt() {
@@ -4872,6 +4874,7 @@ impl Vm {
             called: call.called,
             func: Some(b.clone()),
         };
+        crate::callstats::note_native(b.name.as_bytes());
         let mut r = (b.handler)(self, &mut args);
         r = self.flush_typed_arg_writes(r);
         self.observer_internal(depth - 1, Some(&r));

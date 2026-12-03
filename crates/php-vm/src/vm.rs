@@ -1039,6 +1039,9 @@ impl FrameStack {
 
     #[inline]
     pub fn push(&mut self, frame: Frame) {
+        if crate::callstats::enabled() {
+            crate::callstats::note_frame(frame.code(), frame.kind());
+        }
         if self.live < self.vec.len() {
             *self.vec[self.live] = frame;
         } else {
@@ -1063,6 +1066,9 @@ impl FrameStack {
     /// and `None` is returned.
     #[inline]
     pub(crate) fn push_boxed(&mut self, mut frame: Box<Frame>) -> Option<Box<Frame>> {
+        if crate::callstats::enabled() {
+            crate::callstats::note_frame(frame.code(), frame.kind());
+        }
         if let Some(slot) = self.vec.get_mut(self.live) {
             std::mem::swap(slot, &mut frame);
             self.live += 1;
@@ -1159,6 +1165,9 @@ impl FrameStack {
     /// Reinitializes and advances the callee frame at `self.live` in place.
     #[inline]
     pub fn push_in_place(&mut self, code: &Rc<OpArray>, kind: FrameKind) -> usize {
+        if crate::callstats::enabled() {
+            crate::callstats::note_frame(code, kind);
+        }
         let idx = self.live;
         if idx < self.vec.len() {
             let f = &mut self.vec[idx];

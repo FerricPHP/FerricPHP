@@ -3424,6 +3424,7 @@ pub(super) fn pure_method_now(
         called: Some(cls),
         func: Some(Rc::clone(&b)),
     };
+    crate::callstats::note_native(b.name.as_bytes());
     let r = (b.handler)(vm, &mut args);
     let Args { values, passed, .. } = args;
     if values.capacity() > 0 {
@@ -3774,6 +3775,7 @@ pub(super) fn direct_now(
             };
             n += 1;
         };
+        crate::callstats::note_native(b.name.as_bytes());
         let v = crate::direct::eval(vm, id, &sent[..n])?;
         (v, n, tmps, dst)
     };
@@ -3904,6 +3906,7 @@ pub(super) fn leaf_now(
     };
     // A direct function is evaluated here, from the sent values.
     if id >= crate::direct::BASE {
+        crate::callstats::note_native(b.name.as_bytes());
         let v = crate::direct::eval(vm, id, &sent[..n])?;
         let done = at + 1 + n;
         let caller = vm.frames.last_mut()?;
@@ -3938,6 +3941,7 @@ pub(super) fn leaf_now(
             b"array_push" => arr::PUSH,
             _ => arr::UNSHIFT,
         };
+        crate::callstats::note_native(b.name.as_bytes());
         let done = at + 1 + n;
         return arr_mut_now(
             vm, op, done, &mut tmps, dst, r, extra, done_flag, threw_flag,
@@ -3972,6 +3976,7 @@ pub(super) fn leaf_now(
             v => callable_name_fast(vm, v),
         };
         if let Some(hit) = hit {
+            crate::callstats::note_native(b.name.as_bytes());
             args.release_in_place();
             vm.call_bufs.put_args(args);
             vm.put_call_result(dst, Value::Bool(hit));
@@ -4137,6 +4142,7 @@ pub(super) fn arr_mut_plain(
     };
     let slot = caller.slots.cvs_mut().get_mut(cv)?;
     let target = slot.as_mut().as_mut()?;
+    crate::callstats::note_native(b.name.as_bytes());
     let raw = match target {
         Value::Reference(r) => {
             let raw = arr_apply(op, &mut r.borrow_mut(), extra)?;
@@ -4303,6 +4309,7 @@ pub(super) fn preg_plain(
     let (pattern, pattern_tmp) = read(pattern)?;
     let (subject, subject_tmp) = read(subject)?;
     let slot = caller.slots.cvs_mut().get_mut(cv)?.as_mut();
+    crate::callstats::note_native(b.name.as_bytes());
     let result = crate::ext::preg_match_in_place(&pattern, &subject, global, slot)?;
     for t in [pattern_tmp, subject_tmp].into_iter().flatten() {
         if let Some(s) = caller.slots.tmps_mut().get_mut(t as usize) {
@@ -4436,6 +4443,7 @@ pub(super) fn by_ref0_plain(
         Some(r) => std::mem::replace(&mut *r.borrow_mut(), Value::Null),
         None => std::mem::replace(target, Value::Null),
     };
+    crate::callstats::note_native(b.name.as_bytes());
     let Value::Array(mut work) = taken else {
         return None;
     };
@@ -6422,6 +6430,7 @@ pub(super) fn call_native(
     if vm.magic_call_name.is_some() {
         vm.magic_call_name = None;
     }
+    crate::callstats::note_native(b.name.as_bytes());
     let handler = b.handler;
     args.func = Some(b);
     let mut r = handler(vm, &mut args);
@@ -6691,6 +6700,7 @@ fn call_pure(
         called,
         func: Some(Rc::clone(b)),
     };
+    crate::callstats::note_native(b.name.as_bytes());
     let r = (b.handler)(vm, &mut args);
     let Args { values, passed, .. } = args;
     vm.put_val_vec(values);
