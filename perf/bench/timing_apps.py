@@ -24,8 +24,10 @@ opcache on, as a web server has it (`php -S` is the CLI SAPI, so
 the opcache JIT off: `opcache.jit=disable` with no JIT buffer, in both.
 The caches a warm visit leaves behind - opcache bytecode, the
 application's object and parser caches, and what `php-server`'s response
-and static-file caches hold - are warm for the timed request on both
-sides: whatever C answers from a cache, ours answers from its caches too,
+and static-file caches hold - are what separate a page's two timed
+requests: the first request is made before any of them exists for that
+page (first-hit, uncached), the second right after it (second-hit,
+cached). Whatever C answers from a cache, ours answers from its caches too,
 and what re-runs PHP for C re-runs it for ours.
 
 Needs app-tests/apps/{wordpress,mediawiki} and wp-cli (fetch them with
@@ -51,8 +53,10 @@ WP_CLI = os.path.join(APPS, '_downloads', 'wp-cli-2.12.0.phar')
 
 # php-server's PHP threads: they share the harness's pinned core, and only
 # one request is in flight at a time, so the count just says how many warm
-# VMs and per-VM opcaches the app runs on.
-PHP_THREADS = int(os.environ.get('APPS_PHP_THREADS', '4'))
+# VMs and per-VM opcaches the app runs on. Keep it at 1: with more than one
+# thread, the "second hit" can land on a VM that never served the first, so
+# the uncached and cached columns stop meaning what their names say.
+PHP_THREADS = int(os.environ.get('APPS_PHP_THREADS', '1'))
 
 
 def server_binary(cand):
@@ -267,8 +271,15 @@ def stop(p):
 
 
 def time_app(pages, work, port, binaries, cores, rounds, log, login=None):
-    """{label: {key: (best seconds, status)}} over `rounds` rounds."""
-    best = {label: {k: (float('inf'), None) for k in binaries} for label, *_ in pages}
+    """{label: {key: ((first, second) best seconds, status)}} over `rounds` rounds.
+
+    There is no warm-up pass: the first request to a page against a freshly
+    started server is the uncached one, and the request made right after it
+    is the cached one - the engine has that page's compiled scripts and its
+    own caches by then. Each time is the best over the rounds.
+    """
+    best = {label: {k: ((float('inf'), float('inf')), (None, None)) for k in binaries}
+            for label, *_ in pages}
     for _ in range(rounds):
         for key, binary in binaries.items():
             p = serve(binary, work, port, cores, log)
@@ -276,22 +287,23 @@ def time_app(pages, work, port, binaries, cores, rounds, log, login=None):
                 client = Client(port)
                 if login and any(logged_in for *_, logged_in in pages):
                     login(client)
-                # Each page once untimed first: the compiled scripts and the
-                # application's caches are warm when it is timed, as they are
-                # for every visitor but the first.
-                for _, path, data, _ in pages:
-                    client.request(path, data)
                 for label, path, data, _ in pages:
-                    dt, status = client.request(path, data)
-                    if dt < best[label][key][0]:
-                        best[label][key] = (dt, status)
+                    d1, st1 = client.request(path, data)
+                    d2, st2 = client.request(path, data)
+                    (b1, b2), _ = best[label][key]
+                    # With several PHP threads a request may land on a VM that
+                    # has seen the page before, so neither time is a strict
+                    # first or second; the minimum over the rounds is the
+                    # cold-side and warm-side time respectively.
+                    best[label][key] = ((min(b1, d1), min(b2, d2)), (st1, st2))
             finally:
                 stop(p)
     return best
 
 
 def measure(cand, ref, cores, rounds, filt):
-    """Yields (input name, C seconds, ours seconds, note) per page."""
+    """Yields (input name, C uncached s, ours uncached s, C cached s, ours
+    cached s, note) per page."""
     os.makedirs(WORK, exist_ok=True)
     binaries = {'c': ref, 'o': server_binary(cand)}
     for app, port, install, pages, login in (
@@ -306,9 +318,12 @@ def measure(cand, ref, cores, rounds, filt):
             work = install(ref, port, log)
             best = time_app(pages, work, port, binaries, cores, rounds, log, login)
         except (RuntimeError, OSError) as e:
-            yield f'apps/{app}/*', None, None, str(e)
+            yield f'apps/{app}/*', None, None, None, None, str(e)
             continue
         for label, *_ in pages:
-            (cs, cst), (os_, ost) = best[label]['c'], best[label]['o']
-            note = '' if cst == ost else f'status C {cst}, ours {ost}'
-            yield f'apps/{app}/{label}', cs, os_, note
+            (c1, c2), (cst1, cst2) = best[label]['c']
+            (o1, o2), (ost1, ost2) = best[label]['o']
+            note = ''
+            if cst1 != ost1 or cst2 != ost2:
+                note = f'status C {cst1}/{cst2}, ours {ost1}/{ost2}'
+            yield f'apps/{app}/{label}', c1, o1, c2, o2, note

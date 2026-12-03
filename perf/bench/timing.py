@@ -21,9 +21,12 @@ wait4) are reported; the verdict is on wall-clock.
 Apps (timing_apps.py): what a user waits for. WordPress and MediaWiki pages
 (home, a post, search, feed, REST, the admin screens; an article, its
 history and edit form, special pages, the API, load.php) served by `php -S`
-under each binary, opcache on and production settings for both, each page
-timed warm, fastest of the rounds. Their table has its own total and its own
-verdict (the same 1.10 x C); the exit status is 0 only when both are met.
+under each binary, opcache on and production settings for both. Each page is
+requested twice on a freshly started server, and both times are reported:
+the first request (uncached, nothing compiled yet) and the one right after it
+(cached, everything warm), fastest of the rounds per column. Their table has
+its own totals and its own verdict (both ratios <= the same 1.10 x C); the
+exit status is 0 only when both are met.
 They run when app-tests/apps/ has the two applications and the database is
 reachable (see timing_apps.py), and are skipped with a note otherwise.
 
@@ -234,35 +237,43 @@ def time_apps(cand, ref, cores, rounds, filt):
         print(f'\n# apps skipped: {why}')
         return True
     ours_server = timing_apps.server_binary(cand)
-    print(f"\n# apps: one page request each, warm, opcache on, production settings; "
-          f"fastest of {rounds} rounds\n"
+    print(f"\n# apps: two requests per page on a fresh server each round: the first (uncached)\n"
+          f"# and the one right after it (cached); fastest of {rounds} rounds per column\n"
           f"# servers: C {ref} -S, ours {ours_server}\n")
-    print(f"{'page':<36} {'C ms':>9} {'ours ms':>9} {'ratio':>6}")
-    tc = to = 0.0
+    print(f"{'page':<36} {'uncached C':>10} {'uncached ours':>13} {'cached C':>9} "
+          f"{'cached ours':>11} {'ratio uncached':>14} {'ratio cached':>12}")
+    tc1 = to1 = tc2 = to2 = 0.0
     wrong = []
-    for name, cs, os_, note in timing_apps.measure(cand, ref, cores, rounds, filt):
-        if cs is None:
+    for name, c1, o1, c2, o2, note in timing_apps.measure(cand, ref, cores, rounds, filt):
+        if c1 is None or o1 is None or c1 == float('inf') or o1 == float('inf'):
             wrong.append(name)
-            print(f'{name:<36} {"":>9} {"":>9} {"":>6}  # {note}', flush=True)
+            print(f'{name:<36} {"":>10} {"":>13} {"":>9} {"":>11} {"":>14} {"":>12}  # {note}',
+                  flush=True)
             continue
         if note:
             # A page answered differently (an error, a redirect) is no
             # result: its time is not counted, and the run fails.
             wrong.append(name)
-            print(f'{name:<36} {cs * 1000:9.1f} {os_ * 1000:9.1f} {"--":>6}  # {note}, '
-                  'not counted', flush=True)
+            print(f'{name:<36} {c1 * 1000:10.1f} {o1 * 1000:13.1f} {c2 * 1000:9.1f} '
+                  f'{o2 * 1000:11.1f} {"--":>14} {"--":>12}  # {note}, not counted', flush=True)
             continue
-        tc += cs
-        to += os_
-        print(f'{name:<36} {cs * 1000:9.1f} {os_ * 1000:9.1f} {os_ / cs:6.2f}', flush=True)
-    if not tc:
+        tc1 += c1
+        to1 += o1
+        tc2 += c2
+        to2 += o2
+        print(f'{name:<36} {c1 * 1000:10.1f} {o1 * 1000:13.1f} {c2 * 1000:9.1f} '
+              f'{o2 * 1000:11.1f} {o1 / c1:14.2f} {o2 / c2:12.2f}', flush=True)
+    if not tc1:
         print('\n# apps: nothing timed')
         return False
-    ratio = to / tc
-    print(f"\n{'APPS TOTAL':<36} {tc * 1000:9.1f} {to * 1000:9.1f} {ratio:6.2f}")
-    ok = ratio <= FLOOR and not wrong
-    print(f'\n# criterion: apps total <= {FLOOR:.2f} x C and every page answered as C does: '
-          f'{"MET" if ok else "NOT MET"} ({ratio:.3f} wall'
+    r1 = to1 / tc1
+    r2 = to2 / tc2
+    print(f"\n{'APPS TOTAL':<36} {tc1 * 1000:10.1f} {to1 * 1000:13.1f} {tc2 * 1000:9.1f} "
+          f"{to2 * 1000:11.1f} {r1:14.2f} {r2:12.2f}")
+    ok = r1 <= FLOOR and r2 <= FLOOR and not wrong
+    print(f'\n# criterion: apps uncached and cached totals <= {FLOOR:.2f} x C and every page '
+          f'answered as C does: {"MET" if ok else "NOT MET"} '
+          f'({r1:.3f} uncached, {r2:.3f} cached wall'
           + (f'; {len(wrong)} page(s) answered differently' if wrong else '') + ')')
     return ok
 
