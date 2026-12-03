@@ -29,6 +29,10 @@ if [ $# -lt 3 ]; then
     exit 2
 fi
 name=$1 setup=$2 call=$3 n=${4:-20000}
+if ! [[ $n =~ ^[1-9][0-9]*$ ]]; then
+    echo "percall.sh: N must be a positive whole number of iterations (got '$n'); leave it out for 20000" >&2
+    exit 2
+fi
 repo=$(cd "$(dirname "$0")/.." && pwd)
 ours=${OURS:-$repo/target/release/php}
 c_php=${C_PHP:-/usr/bin/php8.5}
