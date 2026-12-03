@@ -1475,12 +1475,12 @@ const EQ_TMP: u8 = 1;
 /// A temporary the comparison only reads.
 const EQ_KEEP: u8 = 2;
 /// Flag of an equality row (`k`): `===` / `!==` (else `==` / `!=`).
-const EQ_IDENT: u8 = 1;
+pub(super) const EQ_IDENT: u8 = 1;
 /// Flag: `!=` / `!==`, the comparison's result negated.
-const EQ_NEG: u8 = 2;
+pub(super) const EQ_NEG: u8 = 2;
 /// Flag of [`eq_lit_jmp`]: the branch jumps when the result is true (the
 /// `CmpJmp`'s `jmp_if`).
-const EQ_JMP_IF: u8 = 4;
+pub(super) const EQ_JMP_IF: u8 = 4;
 
 /// The equality row of the op at `i`: `==`, `!=`, `===` or `!==` of a
 /// variable or a temporary and a literal null, bool, string or empty

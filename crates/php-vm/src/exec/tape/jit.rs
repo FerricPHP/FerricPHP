@@ -10054,7 +10054,7 @@ fn emit_native(plan: &NPlan) -> (Vec<u8>, usize) {
                 em.put(&[0x5E, 0x5F, 0xC3]); // pop rsi; pop rdi; ret
             }
             NRow::Nop => {}
-            NRow::G(g) => em.emit_g(&g, i, frame),
+            NRow::G(g) => em.emit_g(&g, i, frame, bail),
             NRow::Push(a) => {
                 em.to_rax(a.kind, a.off, a.lit);
                 em.put(&[0x50]); // push rax

@@ -35,6 +35,10 @@ pub(super) const NK_FLT: u8 = 2;
 pub(super) const NK_BOOL: u8 = 3;
 /// Nothing known, or not the same on every path.
 pub(super) const NK_TOP: u8 = 4;
+/// The kind of a literal operand of an equality row that is no number:
+/// `null`, a string, an empty array (never the kind of a slot).
+const LK_NULL: u8 = 8;
+const LK_OTHER: u8 = 9;
 
 /// The kind of every slot at an op: variables first, then temporaries.
 pub(super) type KState = [u8; NATIVE_MAX_SLOTS];
@@ -44,6 +48,10 @@ pub(super) type KState = [u8; NATIVE_MAX_SLOTS];
 pub(super) enum GOp {
     /// `+` (0), `-` (1), `*` (2) of two numbers.
     Arith(u8),
+    /// `/` of two numbers: a zero divisor, and an int quotient that is
+    /// not an int (inexact, or `PHP_INT_MIN / -1`), leave the call to the
+    /// interpreter.
+    Div,
     /// A comparison into a bool.
     Cmp,
     /// `<=>` into an int.
@@ -60,6 +68,14 @@ pub(super) enum GOp {
     Move,
     /// `$cv = $tmp` (the temporary is consumed).
     AssignT,
+    /// `$cv = $cv2`, `$cv = <literal>`, or either with the result kept in
+    /// a temporary (`res`; a source temporary is consumed).
+    Assign,
+    /// `==`, `!=`, `===`, `!==` of a slot and a literal null, bool, string
+    /// or empty array, into a temporary or a variable (`dst`), or as a
+    /// branch (`EqLitJmp`).
+    EqLit,
+    EqLitJmp,
     /// Jump when the value is false / true (a temporary is consumed).
     Jz,
     Jnz,
@@ -94,8 +110,12 @@ pub(super) struct GRow {
     pub target: usize,
     /// The ops the row covers.
     pub step: usize,
-    /// The outcomes (`cmp_outcome`) a comparison is true for.
+    /// The outcomes (`cmp_outcome`) a comparison is true for; the flags
+    /// (`scalar::EQ_*`) of an equality row with a literal.
     pub mask: u8,
+    /// The temporary (offset) an `Assign` that keeps its result writes;
+    /// `u32::MAX` for none.
+    pub res: u32,
     /// The plain int row this one is when its operands are ints.
     pub int_row: Option<(u16, JitMeta)>,
     /// The operands' kinds, set by [`resolve`].
@@ -143,17 +163,23 @@ fn garg(cst: &St, kind: u8, off: u32) -> Option<GArg> {
         }),
         KL => {
             // SAFETY: a validated literal offset into a table of `Value`s
-            // (tag word then payload word), alive as long as the op array.
+            // (tag word then payload word, a `Bool`'s value in its byte),
+            // alive as long as the op array.
             let (tag, bits) = unsafe {
                 let p = cst.lits.add(off as usize);
                 (
                     *p,
-                    std::ptr::read_unaligned(p.add(PAYLOAD as usize).cast::<i64>()),
+                    if *p == TAG_BOOL {
+                        i64::from(*p.add(BOOL_BYTE as usize))
+                    } else {
+                        std::ptr::read_unaligned(p.add(PAYLOAD as usize).cast::<i64>())
+                    },
                 )
             };
             let lk = match tag {
                 TAG_INT => NK_INT,
                 TAG_FLOAT => NK_FLT,
+                TAG_BOOL => NK_BOOL,
                 _ => return None,
             };
             Some(GArg {
@@ -168,8 +194,49 @@ fn garg(cst: &St, kind: u8, off: u32) -> Option<GArg> {
 }
 
 fn garg_op(code: &crate::opcode::OpArray, cst: &St, o: Operand) -> Option<GArg> {
+    if let Operand::Lit(l) = o {
+        // `src` has no operand for a bool literal (`return true;`).
+        if let Some(php_runtime::Value::Bool(b)) = code.literals.get(l as usize) {
+            return Some(GArg {
+                kind: KL,
+                off: 0,
+                lit: i64::from(*b),
+                lk: NK_BOOL,
+            });
+        }
+    }
     let (kind, off) = src(code, o)?;
     garg(cst, kind, off)
+}
+
+/// The literal operand of an equality row at table offset `off`: its kind
+/// (a bool's or [`LK_NULL`], [`LK_OTHER`] for a string or an array) and
+/// value. `None` for any other literal.
+fn eq_garg(cst: &St, off: u32) -> Option<GArg> {
+    // SAFETY: as in `garg`.
+    let (tag, bits) = unsafe {
+        let p = cst.lits.add(off as usize);
+        (
+            *p,
+            if *p == TAG_BOOL {
+                i64::from(*p.add(BOOL_BYTE as usize))
+            } else {
+                0
+            },
+        )
+    };
+    let lk = match tag {
+        TAG_NULL => LK_NULL,
+        TAG_BOOL => NK_BOOL,
+        TAG_STR | TAG_ARRAY => LK_OTHER,
+        _ => return None,
+    };
+    Some(GArg {
+        kind: KL,
+        off: 0,
+        lit: bits,
+        lk,
+    })
 }
 
 /// The simple comparisons the float code computes in one flag test, over
@@ -203,6 +270,7 @@ fn row(op: GOp, a: GArg, b: GArg) -> GRow {
         target: 0,
         step: 1,
         mask: 0,
+        res: u32::MAX,
         int_row: None,
         ka: 0,
         kb: 0,
@@ -237,6 +305,28 @@ pub(super) fn decode(cst: &St, tape: &[Inst], i: usize) -> Option<GRow> {
     let inst = tape.get(i)?;
     let truth_arg = |kind: u8| garg(cst, kind, inst.a);
     let r = match inst.op {
+        // `a / b` into a temporary or a variable.
+        TOp::NumBinT | TOp::NumBinC if inst.e == 0 => {
+            let a = garg(cst, inst.k >> 4, inst.a)?;
+            let b = garg(cst, inst.k & 0xf, inst.b)?;
+            let mut r = row(GOp::Div, a, b);
+            (r.dst, r.step) = if inst.op == TOp::NumBinT {
+                ((KT, inst.c), 1)
+            } else {
+                ((KC, inst.d), 2)
+            };
+            r
+        }
+        // `$cv /= b`.
+        TOp::NumAssignOpC if inst.e == 0 => {
+            let a = garg(cst, inst.k >> 4, inst.a)?;
+            if a.kind != KC {
+                return None;
+            }
+            let mut r = row(GOp::Div, a, garg(cst, inst.k & 0xf, inst.b)?);
+            r.dst = (KC, inst.a);
+            r
+        }
         TOp::NumBinT | TOp::NumBinC if (7..=13).contains(&inst.e) => {
             let a = garg(cst, inst.k >> 4, inst.a)?;
             let b = garg(cst, inst.k & 0xf, inst.b)?;
@@ -285,16 +375,21 @@ pub(super) fn decode(cst: &St, tape: &[Inst], i: usize) -> Option<GRow> {
                     r.int_row = classify(cst, inst);
                     r
                 }
-                Some(m) if m.class == J_ARITH_TMP || m.class == J_ARITH_CV => {
+                Some(m)
+                    if m.class == J_ARITH_TMP
+                        || m.class == J_ARITH_CV
+                        || m.class == J_ASSIGN_OP =>
+                {
                     let mut r = row(
                         GOp::Arith(m.arith),
                         garg(cst, m.ka, inst.a)?,
                         garg(cst, m.kb, inst.b)?,
                     );
-                    (r.dst, r.step) = if m.class == J_ARITH_TMP {
-                        ((KT, inst.c), 1)
-                    } else {
-                        ((KC, inst.c), 2)
+                    (r.dst, r.step) = match m.class {
+                        J_ARITH_TMP => ((KT, inst.c), 1),
+                        J_ARITH_CV => ((KC, inst.c), 2),
+                        // `$cv op= b` writes its first operand.
+                        _ => ((KC, inst.a), 1),
                     };
                     r.int_row = classify(cst, inst);
                     r
@@ -354,6 +449,68 @@ pub(super) fn decode(cst: &St, tape: &[Inst], i: usize) -> Option<GRow> {
                         r.int_row = classify(cst, inst);
                         r
                     }
+                    // `$cv = $cv2`.
+                    TOp::AssignC => {
+                        let mut r = row(GOp::Assign, garg(cst, KC, inst.b)?, NO_ARG);
+                        r.dst = (KC, inst.a);
+                        r
+                    }
+                    // `$cv = <float or bool literal>` (an int literal is
+                    // the int row's).
+                    TOp::AssignL => {
+                        let a = garg(cst, KL, inst.b)?;
+                        if a.lk == NK_INT {
+                            return None;
+                        }
+                        let mut r = row(GOp::Assign, a, NO_ARG);
+                        r.dst = (KC, inst.a);
+                        r
+                    }
+                    // `$cv = v` with the result kept in the temporary `c`.
+                    TOp::AssignR => {
+                        use super::super::scalar::{MOVE_CV, MOVE_LIT, MOVE_TMP};
+                        let a = match inst.k {
+                            MOVE_CV => garg(cst, KC, inst.b)?,
+                            MOVE_TMP => garg(cst, KT, inst.b)?,
+                            MOVE_LIT => garg(cst, KL, inst.b)?,
+                            _ => return None,
+                        };
+                        let mut r = row(GOp::Assign, a, NO_ARG);
+                        r.dst = (KC, inst.a);
+                        r.res = inst.c;
+                        r
+                    }
+                    TOp::EqLitJmpC
+                    | TOp::EqLitJmpT
+                    | TOp::EqLitTmpC
+                    | TOp::EqLitTmpT
+                    | TOp::EqLitCvC
+                    | TOp::EqLitCvT => {
+                        use super::super::scalar::EQ_IDENT;
+                        let tmp = matches!(op, TOp::EqLitJmpT | TOp::EqLitTmpT | TOp::EqLitCvT);
+                        let a = garg(cst, if tmp { KT } else { KC }, inst.a)?;
+                        let b = eq_garg(cst, inst.b)?;
+                        // `==` of a string or an array is the generic
+                        // comparison's (a number against a string).
+                        if inst.k & EQ_IDENT == 0 && b.lk == LK_OTHER {
+                            return None;
+                        }
+                        let mut r = row(GOp::EqLit, a, b);
+                        r.mask = inst.k;
+                        match op {
+                            TOp::EqLitJmpC | TOp::EqLitJmpT => {
+                                r.op = GOp::EqLitJmp;
+                                r.target = jump_target(tape, i);
+                                r.step = 2;
+                            }
+                            TOp::EqLitTmpC | TOp::EqLitTmpT => r.dst = (KT, inst.c),
+                            _ => {
+                                r.dst = (KC, inst.c);
+                                r.step = 2;
+                            }
+                        }
+                        r
+                    }
                     _ => return None,
                 },
             }
@@ -371,7 +528,7 @@ pub(super) fn decode(cst: &St, tape: &[Inst], i: usize) -> Option<GRow> {
 pub(super) fn succs(i: usize, r: &GRow) -> (Option<usize>, Option<usize>) {
     match r.op {
         GOp::Ret => (None, None),
-        GOp::CmpJmp | GOp::Jz | GOp::Jnz | GOp::JzEx | GOp::JnzEx => {
+        GOp::CmpJmp | GOp::EqLitJmp | GOp::Jz | GOp::Jnz | GOp::JzEx | GOp::JnzEx => {
             (Some(i + r.step), Some(r.target))
         }
         _ => (Some(i + r.step), None),
@@ -391,8 +548,10 @@ fn num(k: u8) -> bool {
     k == NK_INT || k == NK_FLT
 }
 
+/// A kind with a truth value the code tests: a float is false for `0.0`
+/// and `-0.0` only (a NaN is true).
 fn truth(k: u8) -> bool {
-    k == NK_INT || k == NK_BOOL
+    k == NK_INT || k == NK_BOOL || k == NK_FLT
 }
 
 /// The kinds after `r` given those before it (`s`), or `None` when it
@@ -400,14 +559,14 @@ fn truth(k: u8) -> bool {
 fn transfer(r: &GRow, s: &KState, ncvs: usize) -> Option<Out> {
     let ka = kind_of(&r.a, s, ncvs)?;
     let kb = match r.op {
-        GOp::Arith(_) | GOp::Cmp | GOp::Cmp3 | GOp::CmpJmp => kind_of(&r.b, s, ncvs)?,
+        GOp::Arith(_) | GOp::Div | GOp::Cmp | GOp::Cmp3 | GOp::CmpJmp => kind_of(&r.b, s, ncvs)?,
         _ => 0,
     };
     let mut f = *s;
     let mut j = *s;
     let mut ret = 0;
     match r.op {
-        GOp::Arith(_) => {
+        GOp::Arith(_) | GOp::Div => {
             if !num(ka) || !num(kb) {
                 return None;
             }
@@ -462,6 +621,32 @@ fn transfer(r: &GRow, s: &KState, ncvs: usize) -> Option<Out> {
                 put_kind(&mut f, (r.a.kind, r.a.off), NK_TOP, ncvs)?;
             }
             j = f;
+        }
+        GOp::Assign => {
+            if !(num(ka) || ka == NK_BOOL) {
+                return None;
+            }
+            if r.a.kind == KT {
+                put_kind(&mut f, (r.a.kind, r.a.off), NK_TOP, ncvs)?;
+            }
+            put_kind(&mut f, r.dst, ka, ncvs)?;
+            if r.res != u32::MAX {
+                put_kind(&mut f, (KT, r.res), ka, ncvs)?;
+            }
+            j = f;
+        }
+        GOp::EqLit | GOp::EqLitJmp => {
+            if !truth(ka) {
+                return None;
+            }
+            if r.a.kind == KT {
+                put_kind(&mut f, (r.a.kind, r.a.off), NK_TOP, ncvs)?;
+            }
+            j = f;
+            if r.op == GOp::EqLit {
+                put_kind(&mut f, r.dst, NK_BOOL, ncvs)?;
+                j = f;
+            }
         }
         GOp::Jz | GOp::Jnz | GOp::JzEx | GOp::JnzEx => {
             if !truth(ka) {
@@ -666,6 +851,56 @@ impl Emitter {
         }
     }
 
+    /// The operand's truth into the flags: ZF is set when it is false. A
+    /// float is false for `+0.0` and `-0.0`, whose bits are zero once the
+    /// sign is shifted out (`shl rax, 1` sets ZF from the result); a NaN
+    /// keeps a non-zero fraction or exponent, so it is true.
+    fn g_truth_flags(&mut self, a: &GArg, k: u8) {
+        self.to_rax(a.kind, a.off, a.lit);
+        if k == NK_FLT {
+            self.put(&[REX_W, 0xD1, 0xE0]); // shl rax, 1
+        } else {
+            self.put(&[REX_W, 0x85, 0xC0]); // test rax, rax
+        }
+    }
+
+    /// `a / b` of two numbers (`r.ka`, `r.kb`) into `rax` as an int (both
+    /// ints: `zend_operators.c` `div_function_base` gives an int only for an
+    /// exact quotient) or a double's bits (`movq rax, xmm0`). A zero
+    /// divisor (`DivisionByZeroError`) and an int quotient that is no int
+    /// (inexact, or `PHP_INT_MIN / -1`) go to `bail`: the interpreter
+    /// makes the call, and throws or makes the float.
+    fn g_div_rax(&mut self, r: &GRow, bail: Target) {
+        if r.ka == NK_INT && r.kb == NK_INT {
+            self.to_rax(r.a.kind, r.a.off, r.a.lit);
+            self.to_r9(r.b.kind, r.b.off, r.b.lit);
+            self.put(&[0x4D, 0x85, 0xC9]); // test r9, r9
+            self.jcc(0x84, bail); // jz: division by zero
+                                  // `a / -1` is `-a` unless `a` is `PHP_INT_MIN` (a float), and
+                                  // `idiv` would trap on it: the interpreter's.
+            self.put(&[0x49, 0x83, 0xF9, 0xFF]); // cmp r9, -1
+            self.jcc(0x84, bail); // je
+            self.put(&[0x48, 0x99]); // cqo
+            self.put(&[0x49, 0xF7, 0xF9]); // idiv r9
+            self.put(&[0x48, 0x85, 0xD2]); // test rdx, rdx: a remainder is a float quotient
+            self.jcc(0x85, bail); // jne
+            return;
+        }
+        self.g_xmm0(&r.a, r.ka);
+        self.g_xmm1(&r.b, r.kb);
+        // r9 holds the divisor as given: zero (an int) or zero bits with the
+        // sign shifted out (`+0.0`, `-0.0`) is a zero divisor; a NaN is not.
+        self.put(&[0x4C, 0x89, 0xCA]); // mov rdx, r9
+        if r.kb == NK_FLT {
+            self.put(&[REX_W, 0xD1, 0xE2]); // shl rdx, 1
+        } else {
+            self.put(&[REX_W, 0x85, 0xD2]); // test rdx, rdx
+        }
+        self.jcc(0x84, bail); // jz: division by zero
+        self.put(&[0xF2, 0x0F, 0x5E, 0xC1]); // divsd xmm0, xmm1
+        self.put(&[0x66, REX_W, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
+    }
+
     /// A comparison of two numbers true for `r.mask`: `Some(b)` when its
     /// outcome is known without looking (an int against a float under
     /// `===`), else the result (0 or 1) in `al`.
@@ -715,9 +950,55 @@ impl Emitter {
         None
     }
 
+    /// An equality row with a literal (`r.b`: a bool, `null`, or a string
+    /// or an empty array under `===`), of a slot of a known kind. Compared
+    /// with a bool or `null` as `zend_compare` does (a number is converted
+    /// to bool, a NaN is true), the answer is whether the slot's truth is
+    /// the literal's; under `===` only a bool slot can be the same type, and
+    /// a number, a string or an empty array is never identical to the others.
+    /// The result goes to `r.dst` as a bool, or decides the jump to `target`.
+    fn g_eq_lit(&mut self, r: &GRow, target: Target) {
+        use super::super::scalar::{EQ_IDENT, EQ_JMP_IF, EQ_NEG};
+        let (ident, neg) = (r.mask & EQ_IDENT != 0, r.mask & EQ_NEG != 0);
+        // The truth the slot must have for the two to be equal, if it can be
+        // equal at all.
+        let want = match (r.b.lk, ident) {
+            (LK_NULL, false) => Some(false),
+            (NK_BOOL, false) => Some(r.b.lit != 0),
+            (NK_BOOL, true) if r.ka == NK_BOOL => Some(r.b.lit != 0),
+            _ => None,
+        };
+        let jump = r.op == GOp::EqLitJmp;
+        let jump_if = r.mask & EQ_JMP_IF != 0;
+        let Some(want) = want else {
+            // Never equal: the result is `neg`.
+            if jump {
+                if neg == jump_if {
+                    self.jmp(target);
+                }
+            } else {
+                self.put(&[0xB8, u8::from(neg), 0, 0, 0]); // mov eax, neg
+                self.store_int(r.dst.0, r.dst.1);
+            }
+            return;
+        };
+        self.g_truth_flags(&r.a, r.ka);
+        // The result is "truth == x".
+        let x = want != neg;
+        if jump {
+            // Jump when the result is `jump_if`: truth == x == jump_if.
+            let y = if jump_if { x } else { !x };
+            self.jcc(if y { 0x85 } else { 0x84 }, target); // jne / je
+        } else {
+            self.put(&[0x0F, if x { 0x95 } else { 0x94 }, 0xC0]); // setne / sete al
+            self.put(&[0x0F, 0xB6, 0xC0]); // movzx eax, al
+            self.store_int(r.dst.0, r.dst.1);
+        }
+    }
+
     /// The machine code of the row `r` at op `i` (`frame`: the size of
     /// the native frame a `return` pops).
-    pub(super) fn emit_g(&mut self, r: &GRow, i: usize, frame: u32) {
+    pub(super) fn emit_g(&mut self, r: &GRow, i: usize, frame: u32, bail: Target) {
         let next = Target::Label(i + r.step);
         let target = Target::Label(r.target);
         match r.op {
@@ -734,6 +1015,18 @@ impl Emitter {
                 self.put(&[0x66, REX_W, 0x0F, 0x7E, 0xC0]); // movq rax, xmm0
                 self.store_int(r.dst.0, r.dst.1);
             }
+            GOp::Div => {
+                self.g_div_rax(r, bail);
+                self.store_int(r.dst.0, r.dst.1);
+            }
+            GOp::Assign => {
+                self.to_rax(r.a.kind, r.a.off, r.a.lit);
+                self.store_int(r.dst.0, r.dst.1);
+                if r.res != u32::MAX {
+                    self.store_int(KT, r.res);
+                }
+            }
+            GOp::EqLit | GOp::EqLitJmp => self.g_eq_lit(r, target),
             GOp::Cmp => {
                 match self.g_cmp_al(r) {
                     Some(b) => self.put(&[0xB8, u8::from(b), 0, 0, 0]), // mov eax, b
@@ -769,8 +1062,7 @@ impl Emitter {
                 }
             },
             GOp::Not | GOp::ToBool => {
-                self.to_rax(r.a.kind, r.a.off, r.a.lit);
-                self.put(&[REX_W, 0x85, 0xC0]); // test rax, rax
+                self.g_truth_flags(&r.a, r.ka);
                 let cc = if r.op == GOp::Not { 0x94 } else { 0x95 };
                 self.put(&[0x0F, cc, 0xC0]); // sete / setne al
                 self.put(&[0x0F, 0xB6, 0xC0]); // movzx eax, al
@@ -787,14 +1079,12 @@ impl Emitter {
                 self.store_int(r.dst.0, r.dst.1);
             }
             GOp::Jz | GOp::Jnz => {
-                self.to_rax(r.a.kind, r.a.off, r.a.lit);
-                self.put(&[REX_W, 0x85, 0xC0]); // test rax, rax
+                self.g_truth_flags(&r.a, r.ka);
                 self.jcc(if r.op == GOp::Jz { 0x84 } else { 0x85 }, target);
             }
             GOp::JzEx | GOp::JnzEx => {
-                self.to_rax(r.a.kind, r.a.off, r.a.lit);
-                self.put(&[REX_W, 0x85, 0xC0]); // test rax, rax
-                                                // The jump is taken on the value the op stores.
+                self.g_truth_flags(&r.a, r.ka);
+                // The jump is taken on the value the op stores.
                 let jump_on_zero = r.op == GOp::JzEx;
                 self.jcc(if jump_on_zero { 0x85 } else { 0x84 }, next);
                 self.store_imm_base(r.dst.0, r.dst.1, i32::from(!jump_on_zero));

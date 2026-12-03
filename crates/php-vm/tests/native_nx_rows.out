@@ -1,0 +1,224 @@
+float(3.25)
+float(0.25)
+float(INF)
+float(NAN)
+float(6.25)
+float(4.75)
+float(3.75)
+float(9)
+float(NAN)
+float(INF)
+float(3.75)
+float(6)
+float(-INF)
+float(2.25)
+float(8)
+float(2.5)
+int(14)
+bool(false)
+bool(true)
+bool(true)
+bool(true)
+bool(false)
+bool(true)
+bool(true)
+bool(false)
+float(0.6)
+DivisionByZeroError: Division by zero
+DivisionByZeroError: Division by zero
+DivisionByZeroError: Division by zero
+float(NAN)
+float(NAN)
+float(NAN)
+float(0)
+float(-0)
+float(INF)
+float(2)
+float(2.5)
+DivisionByZeroError: Division by zero
+int(2)
+float(3.5)
+DivisionByZeroError: Division by zero
+float(9.223372036854776E+18)
+int(-2)
+int(-2)
+int(0)
+int(9223372036854775807)
+int(2)
+float(3.5)
+float(-3.5)
+DivisionByZeroError: Division by zero
+DivisionByZeroError: Division by zero
+int(-2)
+float(9.223372036854776E+18)
+int(-9223372036854775808)
+int(-5)
+float(2)
+float(1.5)
+int(780)
+float(111.42857142857143)
+float(3)
+DivisionByZeroError: Division by zero
+float(3)
+float(4.5)
+float(2.5)
+DivisionByZeroError: Division by zero
+float(1.25)
+float(1.25)
+float(0.875)
+float(NAN)
+float(INF)
+DivisionByZeroError: Division by zero
+DivisionByZeroError: Division by zero
+float(10)
+float(0.8333333333333333)
+float(56.78808877857676)
+float(7005.091745022374)
+float(0)
+float(INF)
+float(NAN)
+float(17.82852359015)
+float(1.5)
+int(9)
+float(2.7670116110564327E+19)
+float(-3)
+int(80)
+int(998000)
+int(0)
+int(2)
+int(2)
+
+Warning: unexpected NAN value was coerced to bool in /tmp/nx/t.php on line 79
+int(1)
+int(1)
+int(1)
+int(1)
+int(1)
+int(1)
+int(2)
+int(1)
+int(3)
+int(0)
+int(11)
+
+Warning: unexpected NAN value was coerced to bool in /tmp/nx/t.php on line 83
+
+Warning: unexpected NAN value was coerced to bool in /tmp/nx/t.php on line 83
+
+Warning: unexpected NAN value was coerced to bool in /tmp/nx/t.php on line 83
+
+Warning: unexpected NAN value was coerced to bool in /tmp/nx/t.php on line 83
+
+Warning: unexpected NAN value was coerced to bool in /tmp/nx/t.php on line 83
+
+Warning: unexpected NAN value was coerced to bool in /tmp/nx/t.php on line 83
+
+Warning: unexpected NAN value was coerced to bool in /tmp/nx/t.php on line 83
+
+Warning: unexpected NAN value was coerced to bool in /tmp/nx/t.php on line 83
+
+Warning: unexpected NAN value was coerced to bool in /tmp/nx/t.php on line 83
+
+Warning: unexpected NAN value was coerced to bool in /tmp/nx/t.php on line 83
+
+Warning: unexpected NAN value was coerced to bool in /tmp/nx/t.php on line 83
+int(11)
+int(0)
+bool(true)
+bool(true)
+
+Warning: unexpected NAN value was coerced to bool in /tmp/nx/t.php on line 86
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+
+Warning: unexpected NAN value was coerced to bool in /tmp/nx/t.php on line 89
+bool(true)
+bool(true)
+bool(true)
+bool(false)
+bool(false)
+
+Warning: unexpected NAN value was coerced to bool in /tmp/nx/t.php on line 92
+
+Warning: unexpected NAN value was coerced to bool in /tmp/nx/t.php on line 92
+bool(true)
+bool(false)
+bool(true)
+
+Warning: unexpected NAN value was coerced to bool in /tmp/nx/t.php on line 95
+bool(true)
+bool(true)
+int(20)
+
+Warning: unexpected NAN value was coerced to bool in /tmp/nx/t.php on line 98
+int(10)
+int(20)
+int(10)
+bool(false)
+bool(false)
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+bool(true)
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+bool(true)
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(true)
+bool(true)
+bool(false)
+int(1)
+int(1)
+int(2)
+int(2)
+int(2)
+int(2)
+int(2)
+int(1)
+int(1)
+int(2)
+int(2)
+int(1)
+int(2)
+int(1)
+int(2)
+int(1)
+int(2)
+bool(false)
+bool(false)
+bool(true)
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+bool(false)
+bool(false)
