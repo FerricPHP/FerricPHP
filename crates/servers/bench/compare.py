@@ -48,32 +48,7 @@ import tempfile
 import time
 import urllib.request
 
-PAGES = {
-    "index.html": "<!doctype html>\n<html><head><title>Static</title></head><body>\n"
-    + "".join(f"<p>Paragraph {i}: the quick brown fox jumps over the lazy dog.</p>\n" for i in range(150))
-    + "</body></html>\n",
-    "hello.php": '<?php echo "Hello, world!\\n";\n',
-    "page.php": """<?php
-$rows = [];
-for ($i = 1; $i <= 200; $i++) {
-    $rows[] = ['id' => $i, 'name' => "Item <$i> & co", 'price' => $i * 1.25,
-               'tags' => ['a' . $i % 7, 'b' . $i % 11]];
-}
-usort($rows, fn($a, $b) => $b['price'] <=> $a['price']);
-?><!doctype html>
-<html><head><title>Catalogue</title></head><body>
-<h1>Catalogue</h1>
-<table>
-<?php foreach ($rows as $r): ?>
-<tr><td><?= $r['id'] ?></td><td><?= htmlspecialchars($r['name']) ?></td><td><?= number_format($r['price'], 2) ?></td><td><?= implode(', ', $r['tags']) ?></td></tr>
-<?php endforeach; ?>
-</table>
-<p><?= count($rows) ?> items, total <?= number_format(array_sum(array_column($rows, 'price')), 2) ?></p>
-</body></html>
-""",
-}
-
-LARGE = {"big.bin": 4 << 20, "huge.bin": 32 << 20}
+from docroot import LARGE, SITE_PAGES as PAGES  # noqa: E402 (beside this script)
 
 NGINX_CONF = """\
 worker_processes 1;
