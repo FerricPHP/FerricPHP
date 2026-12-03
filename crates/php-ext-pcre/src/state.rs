@@ -305,7 +305,7 @@ mod tests {
         assert_eq!(m.len(), 2);
         assert!(matches!(m.get_int(1), Some(Value::Str(s)) if s.as_bytes() == b"bbb"));
         let r = crate::functions::match_in_place(&pattern, &ZStr::from("zzz"), false, &mut slot);
-        assert!(matches!(r, Some(Value::Bool(false))));
+        assert!(matches!(r, Some(Value::Int(0))), "{r:?}");
         assert!(matches!(&slot, Some(Value::Array(m)) if m.is_empty()));
         let r = crate::functions::match_in_place(&pattern, &subject, true, &mut slot);
         assert!(matches!(r, Some(Value::Int(1))));
