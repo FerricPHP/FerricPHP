@@ -1780,6 +1780,31 @@ unsafe extern "C" fn jit_row_concat_tmp(frame: *mut crate::vm::Frame, inst: *con
     unsafe { super::dims::concat_tmp(frame, &*inst) }
 }
 
+/// The tape's `isset` / `empty` of an array element
+/// ([`plan_row`]): `dims::isset_dim_lean` behind the helper convention, as
+/// [`jit_row_new`].
+///
+/// # Safety
+/// `frame` is the running frame and `inst` a `TOp::IssetDimL` row of its
+/// tape.
+unsafe extern "C" fn jit_row_isset_dim_lean(
+    frame: *mut crate::vm::Frame,
+    inst: *const Inst,
+) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { super::dims::isset_dim_lean(frame, &*inst) }
+}
+
+/// [`jit_row_isset_dim_lean`] for a `TOp::IssetDimC` row
+/// (`dims::isset_dim`).
+///
+/// # Safety
+/// As [`jit_row_isset_dim_lean`], for a `TOp::IssetDimC` row.
+unsafe extern "C" fn jit_row_isset_dim(frame: *mut crate::vm::Frame, inst: *const Inst) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { super::dims::isset_dim(frame, &*inst) }
+}
+
 /// The tape's `$cv = <string or array literal>` as a trace calls it
 /// ([`plan_row`]): `scalar::assign_lit_cv` behind the helper convention. It
 /// declines (nothing changed: the interpreter runs the row) when the
@@ -2410,6 +2435,22 @@ fn plan_row(code: &crate::opcode::OpArray, i: usize, inst: &Inst) -> Option<(u16
         TOp::IssetC => {
             (m.db, m.arith) = (inst.c, ROW_BOOL);
             (C_ROW, super::strs::isset_cv as *const (), 1)
+        }
+        // `isset($cv[$k])` / `empty($cv[$k])` (the result's slot in `c`):
+        // a key temporary (its index in `b`) is consumed, and the handler
+        // declines what its lean lookup and the general one leave.
+        TOp::IssetDimL | TOp::IssetDimC => {
+            (m.db, m.arith) = (inst.c, ROW_BOOL);
+            if super::dims::dim_kind(inst) == super::dims::KIND_TMP {
+                m.sb = inst.b.checked_shl(SLOT_SHIFT)?;
+            }
+            m.inc = true;
+            let handler = if inst.op == TOp::IssetDimL {
+                jit_row_isset_dim_lean as *const ()
+            } else {
+                jit_row_isset_dim as *const ()
+            };
+            (C_ROW, handler, 1)
         }
         TOp::TypeCheckJmpC => {
             m.mask = ROW_BR_RET;
@@ -4635,12 +4676,36 @@ fn jump_target(tape: &[Inst], i: usize) -> usize {
 
 /// The region scan. `close` is the closing backward jump, `head` its
 /// target; both are instruction indexes.
+///
+/// A fused `IncLt*` row covers the compare-and-branch row that follows it,
+/// which a `for` loop's entry jump lands on. Such a landing inside the
+/// region cannot be a label of the fused row, so the scan is run again
+/// with that row split into its step and the compare row.
 fn plan(
     st: &St,
     code: &crate::opcode::OpArray,
     tape: &[Inst],
     head: usize,
     close: usize,
+) -> Option<Plan> {
+    let mut unfused: Vec<usize> = Vec::new();
+    loop {
+        let before = unfused.len();
+        match plan_scan(st, code, tape, head, close, &mut unfused) {
+            Some(p) => return Some(p),
+            None if unfused.len() > before => {}
+            None => return None,
+        }
+    }
+}
+
+fn plan_scan(
+    st: &St,
+    code: &crate::opcode::OpArray,
+    tape: &[Inst],
+    head: usize,
+    close: usize,
+    unfused: &mut Vec<usize>,
 ) -> Option<Plan> {
     macro_rules! rej {
         ($why:expr) => {{
@@ -4671,7 +4736,22 @@ fn plan(
     let mut i = head;
     let mut last = usize::MAX;
     while i <= close {
-        let (c, m, step, call) = if tape[i].op == TOp::CallInit {
+        let (c, m, step, call) = if unfused.contains(&i) {
+            // The step of a split `IncLt*` row, as the plain `++`/`--`.
+            let step_op = if tape[i].op.jit_meta().is_some_and(|m| m.inc) {
+                TOp::IncC
+            } else {
+                TOp::DecC
+            };
+            let row = Inst {
+                op: step_op,
+                ..tape[i]
+            };
+            match classify(st, &row) {
+                Some((c, m)) => (c, m, 1, None),
+                None => rej!(format!("[{i}] step of a split row not whitelisted")),
+            }
+        } else if tape[i].op == TOp::CallInit {
             if tape[i].k == super::calls::CALL_NEW {
                 // The tape's own `new` instruction, through its handler.
                 let Some((m, step)) = plan_new(code, tape, i) else {
@@ -4888,6 +4968,18 @@ fn plan(
             }
             if y > head && y <= close {
                 if class[y - head] == 0 {
+                    // The fused row that covers the slot, if it is a
+                    // step-and-compare row: split it and scan again.
+                    let owner = (head..y).rev().find(|&o| class[o - head] != 0);
+                    if let Some(o) = owner.filter(|&o| {
+                        class[o - head] == J_INCCMP
+                            && o + span[o - head] as usize > y
+                            && o != close
+                            && !unfused.contains(&o)
+                    }) {
+                        unfused.push(o);
+                        return None;
+                    }
                     rej!(format!("jump lands on covered slot {y}"));
                 }
                 if !entries.contains(&y) {
@@ -5072,10 +5164,15 @@ fn plan(
             }
         }
         // `a op b` with a temporary an earlier row left a scalar of unknown
-        // kind (a float, say) in likewise.
+        // kind (a float, say) in, or a variable the region wrote a value of
+        // no known kind into (a `foreach` variable), likewise.
         if matches!(class[j], J_ARITH_TMP | J_ARITH_CV) {
             let inst = &tape[head + j];
-            let scalar = |kind: u8, off: u32| kind == KT && ts.kind(off) == TmpKind::Scalar;
+            let scalar = |kind: u8, off: u32| match kind {
+                KT => ts.kind(off) == TmpKind::Scalar,
+                KC => cvbools.contains(&off),
+                _ => false,
+            };
             if scalar(meta[j].ka, inst.a) || scalar(meta[j].kb, inst.b) {
                 let f = if class[j] == J_ARITH_TMP {
                     J_ARITHF_T
