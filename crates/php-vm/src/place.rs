@@ -5482,7 +5482,11 @@ impl Vm {
                     // released it, so the variable is probed after a diagnostic.
                     let seq = crate::errors::ERROR_SEQ.with(Cell::get);
                     let mut held_str = match &cur {
-                        Value::Str(s) if cv_base && i == 0 && !s.is_counted() => Some(s.clone()),
+                        Value::Str(s)
+                            if cv_base && i == 0 && mode == FetchMode::Is && !s.is_counted() =>
+                        {
+                            Some(s.clone())
+                        }
                         _ => None,
                     };
                     let k = self.read_dim_operand(*op)?;
