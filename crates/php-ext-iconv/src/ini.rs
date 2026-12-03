@@ -147,22 +147,43 @@ pub(crate) fn check_memory_limit(
 /// Builds the module state from the current INI values. `input_len` is
 /// the size of the argument strings already held in memory.
 pub(crate) fn state(vm: &Vm, input_len: usize) -> Iconv {
-    let get = |name: &str| vm.ini_string(name).unwrap_or_default();
-    Iconv {
-        ini: IconvIni {
-            input_encoding: get("iconv.input_encoding"),
-            output_encoding: get("iconv.output_encoding"),
-            internal_encoding: get("iconv.internal_encoding"),
-        },
-        core: CoreEncodings {
-            default_charset: get("default_charset"),
-            internal_encoding: get("internal_encoding"),
-            input_encoding: get("input_encoding"),
-            output_encoding: get("output_encoding"),
-        },
-        memory_limit: memory_limit(vm)
-            .map(|l| l.saturating_sub(BASE_USAGE).saturating_sub(input_len)),
+    thread_local! {
+        /// The settings read last, with the INI generation they were read
+        /// in (`memory_limit` as configured): read again only once a
+        /// directive changed, not by name at every call.
+        static READ: std::cell::RefCell<Option<(u64, Iconv)>> = const { std::cell::RefCell::new(None) };
     }
+    let generation = vm.ini.generation();
+    let mut st = READ
+        .with(|r| {
+            r.borrow()
+                .as_ref()
+                .filter(|(g, _)| *g == generation)
+                .map(|(_, st)| st.clone())
+        })
+        .unwrap_or_else(|| {
+            let get = |name: &str| vm.ini_string(name).unwrap_or_default();
+            let st = Iconv {
+                ini: IconvIni {
+                    input_encoding: get("iconv.input_encoding"),
+                    output_encoding: get("iconv.output_encoding"),
+                    internal_encoding: get("iconv.internal_encoding"),
+                },
+                core: CoreEncodings {
+                    default_charset: get("default_charset"),
+                    internal_encoding: get("internal_encoding"),
+                    input_encoding: get("input_encoding"),
+                    output_encoding: get("output_encoding"),
+                },
+                memory_limit: memory_limit(vm),
+            };
+            READ.with(|r| *r.borrow_mut() = Some((generation, st.clone())));
+            st
+        });
+    st.memory_limit = st
+        .memory_limit
+        .map(|l| l.saturating_sub(BASE_USAGE).saturating_sub(input_len));
+    st
 }
 
 /// The string `ini_set()` stores for its `$value`.
