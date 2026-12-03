@@ -596,13 +596,24 @@ trim_fn!(mb_trim, mb_ltrim, mb_rtrim);
 fn mb_detect_encoding(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let s = a.str(0);
     // Pure ASCII is valid in both ASCII and UTF-8, so with the default
-    // candidates the first of those two in the detect order wins.
+    // candidates the first of those two in the detect order wins, as long
+    // as every other candidate reads those bytes as ASCII too. One that
+    // does not (JIS, ISO-2022-*, UTF-7, HZ: `MBFL_ENCTYPE_GL_UNSAFE`; the
+    // 2- and 4-byte encodings) may score better than ASCII: a JIS string is
+    // all 7-bit, and its escape sequences are ASCII's demerits but not
+    // JIS's. Then the detection decides, as php-src's always does.
     if a.opt(1).is_none() && s.as_bytes().is_ascii() {
+        use php_mbstring::encoding::{ENCTYPE_GL_UNSAFE, ENCTYPE_WCS2, ENCTYPE_WCS4};
         let first = state::with(|st| {
-            st.detect_order()
+            let order = st.detect_order();
+            let plain = order.iter().all(|e| {
+                e.no <= php_mbstring::EncodingNo::CharsetMin
+                    || e.flag & (ENCTYPE_GL_UNSAFE | ENCTYPE_WCS2 | ENCTYPE_WCS4) == 0
+            });
+            order
                 .first()
                 .map(|e| e.name)
-                .filter(|n| *n == "ASCII" || *n == "UTF-8")
+                .filter(|n| plain && (*n == "ASCII" || *n == "UTF-8"))
         });
         if let Some(name) = first {
             return Ok(Value::from(name));
