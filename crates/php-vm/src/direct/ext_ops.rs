@@ -19,11 +19,9 @@ fn is_callable(vm: &Vm, args: &[&Value]) -> Option<Value> {
         return None;
     };
     match v {
-        Value::Null
-        | Value::Bool(_)
-        | Value::Int(_)
-        | Value::Float(_)
-        | Value::Resource(_) => Some(Value::Bool(false)),
+        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Resource(_) => {
+            Some(Value::Bool(false))
+        }
         Value::Str(s) => {
             let b = s.as_bytes();
             if b.is_empty() || b.contains(&b':') || b[0] == b'\\' {

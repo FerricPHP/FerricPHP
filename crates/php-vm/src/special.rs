@@ -3239,7 +3239,10 @@ mod tests {
             ("max", vec![Value::Int(1), Value::Float(2.0)]),
             ("max", vec![s("a"), s("b")]),
             ("min", vec![Value::Float(1.0), Value::Int(2)]),
-            ("in_array", vec![Value::Float(1.0), ints(), Value::Bool(false)]),
+            (
+                "in_array",
+                vec![Value::Float(1.0), ints(), Value::Bool(false)],
+            ),
             ("in_array", vec![Value::Bool(true), letters()]),
             ("in_array", vec![ints(), ints(), t.clone()]),
             ("str_contains", vec![s("abc"), Value::Int(1)]),

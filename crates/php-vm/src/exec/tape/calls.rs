@@ -5215,7 +5215,11 @@ pub(super) fn prepare_closure(vm: &mut Vm, cv: u32) -> Option<Prepared> {
     if caller.symtab_attached {
         return None;
     }
-    let Some(cv) = caller.slots.cvs().get(cv as usize).and_then(crate::vm::CvSlot::get)
+    let Some(cv) = caller
+        .slots
+        .cvs()
+        .get(cv as usize)
+        .and_then(crate::vm::CvSlot::get)
     else {
         return None;
     };
@@ -6353,11 +6357,7 @@ pub(super) fn call_native(
                 None => plain = false,
             }
         }
-        if plain
-            && frame.this().is_none()
-            && frame.called().is_none()
-            && frame.scope().is_none()
-        {
+        if plain && frame.this().is_none() && frame.called().is_none() && frame.scope().is_none() {
             if leaf >= crate::direct::BASE {
                 if let Some(v) = crate::direct::eval(vm, leaf, &sent[..frame.args.len()]) {
                     vm.frames.pooled_at_mut(live).args.clear();

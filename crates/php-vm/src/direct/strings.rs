@@ -439,9 +439,7 @@ fn substr_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
                 &bytes[start + cut..],
             )))
         }
-        [Value::Array(subjects), repl, from] => {
-            substr_replace_array(subjects, repl, from, None)
-        }
+        [Value::Array(subjects), repl, from] => substr_replace_array(subjects, repl, from, None),
         [Value::Array(subjects), repl, from, len] => {
             substr_replace_array(subjects, repl, from, Some(len))
         }
