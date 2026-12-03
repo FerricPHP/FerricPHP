@@ -7,6 +7,8 @@ use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use crate::statics;
+
 /// What `--help` prints.
 pub const USAGE: &str = "\
 usage: php-server [options]
@@ -44,6 +46,25 @@ usage: php-server [options]
       --static-max BYTES    largest file kept in memory (default 16 MiB; larger
                             ones stream from disk)
       --static-cache BYTES  memory for static files in all (default 128 MiB)
+      --no-static-watch     do not watch served directories with inotify; every
+                            cached file is checked with a stat at the
+                            --static-revalidate interval instead
+      --static-revalidate SEC
+                            seconds a cached file goes without a stat (default
+                            60; 0: never, relying on the watcher alone)
+      --static-precompressed
+                            serve a .br, .zst or .gz sibling of a file when the
+                            client's Accept-Encoding allows it (with Vary)
+      --static-gzip         gzip a text file on its first request when it has
+                            no .gz sibling, and keep the result
+      --static-cache-control [EXT,..:]VALUE
+                            Cache-Control for static files, for the given
+                            extensions or all (repeatable; the first match
+                            wins), e.g. 'css,js:public, max-age=31536000'
+      --static-expires [EXT,..:]DURATION
+                            Expires (and max-age) for static files: 30s, 10m,
+                            2h, 7d, 1w, 1y, plain seconds, or 'off'
+                            (repeatable; the first match wins)
   -h, --help                this text
 ";
 
@@ -88,6 +109,18 @@ pub struct Config {
     pub static_max: u64,
     /// The bytes the static cache keeps in all.
     pub static_cache: u64,
+    /// Whether inotify watches the served directories.
+    pub static_watch: bool,
+    /// Seconds a cached file goes without a `stat`.
+    pub static_revalidate: u64,
+    /// Serve precompressed siblings.
+    pub static_precompressed: bool,
+    /// Gzip text files on their first request.
+    pub static_gzip: bool,
+    /// `Cache-Control` rules for static files.
+    pub static_cache_control: Vec<statics::ExtRule<http::HeaderValue>>,
+    /// `Expires` rules for static files.
+    pub static_expires: Vec<statics::ExtRule<Option<statics::Expiry>>>,
     /// `-d` settings, after the SAPI's defaults.
     pub ini: Vec<(String, String)>,
 }
@@ -133,6 +166,12 @@ impl Default for Config {
             grace: 10,
             static_max: 16 << 20,
             static_cache: 128 << 20,
+            static_watch: true,
+            static_revalidate: 60,
+            static_precompressed: false,
+            static_gzip: false,
+            static_cache_control: Vec::new(),
+            static_expires: Vec::new(),
             ini: Vec::new(),
         }
     }
@@ -199,6 +238,29 @@ impl Config {
                     cfg.static_cache =
                         u64::try_from(count(&arg, &value(&arg)?)?).unwrap_or(u64::MAX);
                 }
+                "--no-static-watch" => cfg.static_watch = false,
+                "--static-revalidate" => {
+                    let v = value(&arg)?;
+                    cfg.static_revalidate = v
+                        .parse()
+                        .map_err(|_| format!("{arg} needs a number, got {v}"))?;
+                }
+                "--static-precompressed" => cfg.static_precompressed = true,
+                "--static-gzip" => cfg.static_gzip = true,
+                "--static-cache-control" => {
+                    let v = value(&arg)?;
+                    cfg.static_cache_control.push(
+                        statics::parse_rule(&v, statics::parse_cache_control)
+                            .map_err(|e| format!("{arg}: {e}"))?,
+                    );
+                }
+                "--static-expires" => {
+                    let v = value(&arg)?;
+                    cfg.static_expires.push(
+                        statics::parse_rule(&v, statics::parse_expires)
+                            .map_err(|e| format!("{arg}: {e}"))?,
+                    );
+                }
                 other => return Err(format!("unknown option: {other}")),
             }
         }
@@ -238,6 +300,18 @@ impl Config {
 }
 
 impl Config {
+    /// The static file cache's options.
+    pub fn static_options(&self) -> statics::Options {
+        let mut o = statics::Options::new(self.static_max, self.static_cache);
+        o.watch = self.static_watch;
+        o.revalidate_secs = self.static_revalidate;
+        o.precompressed = self.static_precompressed;
+        o.gzip = self.static_gzip;
+        o.cache_control.clone_from(&self.static_cache_control);
+        o.expires.clone_from(&self.static_expires);
+        o
+    }
+
     /// `SCRIPT_NAME` of the worker script: its path under the document
     /// root (or its absolute path when it lies outside).
     pub fn worker_name(&self) -> Option<String> {
@@ -364,6 +438,38 @@ mod tests {
         assert!(Config::from_args(&args(&["--max-body", "0"])).is_err());
         assert!(Config::from_args(&args(&["--header-timeout", "0"])).is_err());
         assert!(Config::from_args(&args(&["--body-timeout"])).is_err());
+    }
+
+    #[test]
+    fn static_options_are_read() {
+        let Ok(Parsed::Run(cfg)) = Config::from_args(&args(&[
+            "--no-static-watch",
+            "--static-revalidate",
+            "0",
+            "--static-precompressed",
+            "--static-gzip",
+            "--static-cache-control",
+            "css,js:public, max-age=60",
+            "--static-cache-control",
+            "no-cache",
+            "--static-expires",
+            "png:7d",
+        ])) else {
+            panic!("not parsed");
+        };
+        let o = cfg.static_options();
+        assert!(!o.watch && o.precompressed && o.gzip);
+        assert_eq!(o.revalidate_secs, 0);
+        assert_eq!(o.cache_control.len(), 2);
+        assert_eq!(o.expires.len(), 1);
+        let Ok(Parsed::Run(cfg)) = Config::from_args(&args(&[])) else {
+            panic!("not parsed");
+        };
+        let o = cfg.static_options();
+        assert!(o.watch && !o.precompressed && !o.gzip);
+        assert_eq!(o.revalidate_secs, 60);
+        assert!(Config::from_args(&args(&["--static-expires", "css:soon"])).is_err());
+        assert!(Config::from_args(&args(&["--static-revalidate", "x"])).is_err());
     }
 
     #[test]

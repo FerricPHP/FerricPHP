@@ -96,7 +96,7 @@ pub fn run(cfg: Config, extensions: ExtensionFactory) -> i32 {
         }
     };
     let state = Arc::new(State {
-        statics: StaticCache::new(cfg.static_max, cfg.static_cache),
+        statics: StaticCache::with_options(cfg.static_options()),
         cfg,
         pool,
     });
@@ -321,10 +321,11 @@ async fn handle(
         .then(|| route::walk(&state.cfg.document_root, parts.uri.path()));
     let target = match &walked {
         Some(w) => route::walked_target(w),
-        None => route::resolve(
+        None => route::resolve_with(
             &state.cfg.document_root,
             &path,
             state.cfg.front_controller.as_deref(),
+            |file| state.statics.is_fresh_file(file),
         ),
     };
     let target = match target {
@@ -411,6 +412,8 @@ fn file_body(
             Full::new(entry.bytes.clone()).boxed()
         }
         Served::Memory(entry) => Full::new(entry.bytes.slice(span)).boxed(),
+        Served::Mapped(_) if head_only || len == 0 => Full::new(Bytes::new()).boxed(),
+        Served::Mapped(entry) => Full::new(entry.mapped_body(registry)?.slice(span)).boxed(),
         Served::Disk(_) if head_only || len == 0 => Full::new(Bytes::new()).boxed(),
         Served::Disk(disk) if zero_copy => {
             // The whole file is mapped; the part is a slice of the mapping,
@@ -441,9 +444,15 @@ async fn serve_static(
     }
     // HTTP/2 frames the body itself: no `sendfile` there.
     let zero_copy = req.version <= Version::HTTP_11;
-    let Some(served) = state.statics.get(file, zero_copy).await else {
+    let accept_encoding = req
+        .headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok());
+    let Some(found) = state.statics.get(file, zero_copy, accept_encoding).await else {
         return error_response(StatusCode::NOT_FOUND, req, &state.cfg);
     };
+    let (coding, vary) = (found.coding, found.vary);
+    let served = found.served;
     let (mime, size, modified) = (served.mime(), served.size(), served.modified_secs());
     let etag = served.etag().to_string();
     let last_modified = php_cli_server::status::http_date(modified);
@@ -524,6 +533,10 @@ async fn serve_static(
     if let Some(v) = header_value(&last_modified) {
         h.insert(header::LAST_MODIFIED, v);
     }
+    let status = r.status();
+    state
+        .statics
+        .finish(r.headers_mut(), status, file, coding, vary);
     r
 }
 

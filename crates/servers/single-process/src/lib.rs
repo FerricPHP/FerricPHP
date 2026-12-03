@@ -35,8 +35,11 @@
 //!   modification time, `ETag`, `Last-Modified`, the preconditions of
 //!   RFC 9110 (`If-Match`, `If-Unmodified-Since`: 412; `If-None-Match`,
 //!   `If-Modified-Since`: 304), `Range` and `If-Range` ([`range`]); errors
-//!   are `php -S`'s HTML pages. Not yet:
-//!   precompressed variants, multiple ranges, the file watcher.
+//!   are `php -S`'s HTML pages. An inotify watcher ([`inotify`]) drops
+//!   changed files from the cache so a hit needs no `stat`; large files keep
+//!   their mapping for `sendfile`; `.br`/`.zst`/`.gz` siblings and on-the-fly
+//!   gzip follow `Accept-Encoding`; `Cache-Control`/`Expires` come from
+//!   config rules. Not yet: multiple ranges.
 //! - Step 1 (a VM per thread) is done by the engine's per-thread state:
 //!   `--php-threads N` (default: CPUs − 1) runs N PHP threads, one VM and
 //!   allocator each, on one bounded queue ([`config::Config::php_threads`]).
@@ -47,6 +50,7 @@ pub mod body;
 pub mod cgi;
 pub mod config;
 pub mod http;
+pub mod inotify;
 pub mod php;
 pub mod range;
 pub mod route;

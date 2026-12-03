@@ -13,6 +13,7 @@ description = "A single-process PHP application server: tokio and hyper on the n
 php-cli-server = { path = "../../php-cli-server", features = ["zts"] }
 php-vm = { path = "../../php-vm", features = ["zts"] }
 php-runtime = { path = "../../php-runtime" }
+php-zlib = { path = "../../php-zlib" }
 php-memlimit = { path = "../../php-memlimit", features = ["zts"] }
 bytes = "1.9"
 http = "1"

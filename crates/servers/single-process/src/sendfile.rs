@@ -70,76 +70,125 @@ impl Registry {
         }
     }
 
+    /// Unregisters one registration of the mapping at `start` (a mapping
+    /// kept by the cache is registered once per response using it).
     fn remove(&self, start: usize) {
         if let Ok(mut ranges) = self.ranges.lock() {
-            ranges.retain(|r| r.start != start);
+            if let Some(i) = ranges.iter().position(|r| r.start == start) {
+                ranges.swap_remove(i);
+            }
         }
     }
 }
 
-/// A file mapped read-only, registered while it lives.
-struct Mapping {
+/// A file mapped read-only: made once, kept for as long as a holder (the
+/// static cache's entry, a response in flight) has it, and unmapped by the
+/// last. Each response sends it through [`SharedMap::body`], which
+/// registers it with the response's connection.
+#[derive(Debug)]
+pub struct SharedMap {
     ptr: *const u8,
     len: usize,
-    registry: Arc<Registry>,
+    file: Arc<File>,
 }
 
 // SAFETY: the mapping is read-only, shared by nothing that writes it, and
-// unmapped once, by its single owner's `drop`.
-unsafe impl Send for Mapping {}
-// SAFETY: as above; `&Mapping` only gives out `&[u8]` reads.
-unsafe impl Sync for Mapping {}
+// unmapped once, by the last owner's `drop`.
+unsafe impl Send for SharedMap {}
+// SAFETY: as above; `&SharedMap` only gives out `&[u8]` reads.
+unsafe impl Sync for SharedMap {}
 
-impl AsRef<[u8]> for Mapping {
-    fn as_ref(&self) -> &[u8] {
-        // SAFETY: `ptr` is a live `PROT_READ` mapping of `len` bytes until
-        // `drop`. (Reading it is only the fallback; see the module docs.)
-        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+impl SharedMap {
+    /// The first `size` bytes of `file` mapped. `None` when the file
+    /// cannot be mapped (or is empty).
+    pub fn new(file: File, size: u64) -> Option<Arc<SharedMap>> {
+        let len = usize::try_from(size).ok().filter(|&l| l > 0)?;
+        // SAFETY: a fresh read-only shared mapping of an open file; the
+        // kernel checks the descriptor and length, and the result is
+        // checked below.
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return None;
+        }
+        Some(Arc::new(SharedMap {
+            ptr: ptr.cast::<u8>().cast_const(),
+            len,
+            file: Arc::new(file),
+        }))
+    }
+
+    /// The mapped length.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether nothing is mapped (never: an empty file is not mapped).
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The whole mapping as a body that `registry`'s stream sends with
+    /// `sendfile`; the registration lasts until the last clone of the
+    /// returned `Bytes` is dropped.
+    pub fn body(self: &Arc<Self>, registry: &Arc<Registry>) -> Bytes {
+        registry.add(Range {
+            start: self.ptr as usize,
+            len: self.len,
+            file: self.file.clone(),
+        });
+        Bytes::from_owner(Lease {
+            map: self.clone(),
+            registry: registry.clone(),
+        })
     }
 }
 
-impl Drop for Mapping {
+impl Drop for SharedMap {
     fn drop(&mut self) {
-        self.registry.remove(self.ptr as usize);
-        // SAFETY: `ptr`/`len` are the mapping `mapped` made; nothing
-        // borrows it any more (`Bytes` dropped its last handle).
+        // SAFETY: `ptr`/`len` are the mapping `new` made; nothing borrows
+        // it any more (every `Lease` holds an `Arc` of this).
         unsafe {
             libc::munmap(self.ptr.cast_mut().cast(), self.len);
         }
     }
 }
 
-/// The first `size` bytes of `file` as a body that `registry`'s stream
-/// sends with `sendfile`. `None` when the file cannot be mapped (or is
-/// empty).
-pub fn mapped(file: File, size: u64, registry: &Arc<Registry>) -> Option<Bytes> {
-    let len = usize::try_from(size).ok().filter(|&l| l > 0)?;
-    // SAFETY: a fresh read-only shared mapping of an open file; the kernel
-    // checks the descriptor and length, and the result is checked below.
-    let ptr = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
-            len,
-            libc::PROT_READ,
-            libc::MAP_SHARED,
-            file.as_raw_fd(),
-            0,
-        )
-    };
-    if ptr == libc::MAP_FAILED {
-        return None;
+/// A response's hold on a mapping: the bytes are the mapping's (only read
+/// as the fallback; see the module docs), and dropping it unregisters the
+/// mapping from the connection.
+struct Lease {
+    map: Arc<SharedMap>,
+    registry: Arc<Registry>,
+}
+
+impl AsRef<[u8]> for Lease {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: `ptr` is a live `PROT_READ` mapping of `len` bytes while
+        // `map` is held.
+        unsafe { std::slice::from_raw_parts(self.map.ptr, self.map.len) }
     }
-    let ptr = ptr.cast::<u8>().cast_const();
-    registry.add(Range {
-        start: ptr as usize,
-        len,
-        file: Arc::new(file),
-    });
-    Some(Bytes::from_owner(Mapping {
-        ptr,
-        len,
-        registry: registry.clone(),
-    }))
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.registry.remove(self.map.ptr as usize);
+    }
+}
+
+/// The first `size` bytes of `file` as a body that `registry`'s stream
+/// sends with `sendfile`, mapped for this response alone. `None` when the
+/// file cannot be mapped (or is empty).
+pub fn mapped(file: File, size: u64, registry: &Arc<Registry>) -> Option<Bytes> {
+    Some(SharedMap::new(file, size)?.body(registry))
 }
 
 /// A connection's TCP stream, sending registered mappings with `sendfile`.

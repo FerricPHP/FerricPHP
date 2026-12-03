@@ -258,27 +258,61 @@ Done:
   file. One write with the head (one copy into the kernel; `sendfile` would
   cost a second system call for a small file). HTTP/2 files over 16 MiB
   stream from disk in 256 KiB pieces read ahead of the client.
-- One `stat` for routing and one for freshness per request, on the network
-  thread (no hop to tokio's blocking pool).
+- One `stat` for routing and one for freshness per request on a cache miss
+  or an untrusted entry, on the network thread (no hop to tokio's blocking
+  pool).
+
+Written, **not yet verified** (no build, test or run yet; `src/inotify.rs`,
+`src/statics.rs`, `src/sendfile.rs`, `src/config.rs`, `src/route.rs`):
+
+- **File watcher:** inotify through `libc` (`src/inotify.rs`, no `notify`
+  crate) on every directory the cache holds a file of; a thread drops a
+  changed, moved or deleted file (and a `.br`/`.zst`/`.gz` sibling's family)
+  from the cache, so a hit makes no `stat`. A file is read only after its
+  directory is watched, and not cached when the watcher saw a change meanwhile
+  (an epoch). `--no-static-watch` turns it off; `--static-revalidate SEC`
+  (default 60, as nginx's `open_file_cache_valid`; 0 trusts the watcher alone)
+  is how long a cached file goes without a `stat` as a safety net for what
+  inotify cannot see (a renamed ancestor directory, a symlinked file: those
+  entries are never trusted, they are re-checked every request).
+- **One `stat` instead of two:** routing asks the cache (`is_fresh_file`) before
+  it stats, and a fresh hit then makes none; a miss still costs routing's
+  `stat` and the fill's. Walk mode (`--router`, `--walk-paths`) still stats
+  while routing.
+- **Keeping the mapping:** a file of 64 KiB and more is mapped once
+  (`SharedMap`) and the mapping lives with the cache entry (up to 256 MiB a
+  file, 512 files, 2 GiB mapped in all, least recently served dropped first;
+  mapped bytes are not counted in `--static-cache`). Each response registers
+  the shared mapping with its connection and releases it when sent.
+- **Precompressed variants:** `--static-precompressed` serves `NAME.br`,
+  `NAME.zst` or `NAME.gz` for `NAME` when `Accept-Encoding` allows it (highest
+  q, ties br > zstd > gzip; `identity;q=0` and `*` are read). `--static-gzip`
+  also gzips a text-like file (256 B and up, level 6, kept only if smaller)
+  on its first request and caches the result. A variant has its own `ETag`
+  (`"<mtime>-<size>-<coding>"`), its length as `Content-Length`, the original's
+  `Content-Type`, and `Range` applies to the encoded bytes; every response of a
+  file that has variants says `Vary: Accept-Encoding`, and a variant says
+  `Content-Encoding`. Both flags are off by default (the hot path stays as it
+  was).
+- **`Cache-Control` / `Expires` rules:** `--static-cache-control
+  [EXT,..:]VALUE` and `--static-expires [EXT,..:]DURATION` (`30s 10m 2h 7d 1w 1y`,
+  seconds, `off`), repeatable, the first rule that matches the extension wins
+  (`*` or no extension list: every file). An `Expires` rule sets `Expires` and
+  `Cache-Control: max-age` unless a `Cache-Control` rule matches. Sent on
+  200, 206 and 304.
+
+Known gaps of the above: inotify events arrive asynchronously, so a request
+right after a write can still get the old file; an uncacheable (large)
+identity or variant is not held as a family and is stat'ed each request; a
+mapped entry that an HTTP/2 request gets (the cache is shared by both)
+is read through the mapping by hyper's framing, so a file truncated while it
+is sent could raise `SIGBUS` there (HTTP/1.x `sendfile` never reads it).
 
 Not done:
 
-- **The file watcher** (`notify`): drops a changed file from the cache, so a
-  request makes no `stat` at all. nginx with `open_file_cache` makes none
-  either (it trusts its cache for 60 s).
-- **One `stat` instead of two:** the route's `stat` could carry the size and
-  modification time to the cache's check (moot once the watcher lands).
-- **Keeping the mapping:** each large-file response maps and unmaps the file
-  (two system calls, a few microseconds); a mapping per file, kept with the
-  cache entry, would avoid them.
 - **`sendfile` over TLS** needs kTLS (the kernel encrypting), once TLS exists.
 - **HTTP/2 large files** copy into hyper's DATA frames: two copies with the
   read. A file read once into memory (up to 16 MiB) saves the read.
-- **Precompressed variants** (brotli, zstd, gzip) made ahead of time or on
-  first request and chosen by `Accept-Encoding`: fewer bytes for text
-  assets. Not served at all yet, compressed or otherwise chosen.
-- **`Cache-Control` / `Expires` rules** from the config, so browsers do not
-  ask again at all.
 
 ## The network side
 

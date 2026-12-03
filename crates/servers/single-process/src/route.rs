@@ -79,6 +79,18 @@ fn is_php(name: &str) -> bool {
 /// takes its `index.php`, then its `index.html`; a path that is no file
 /// takes `front_controller` when that exists.
 pub fn resolve(root: &Path, path: &str, front_controller: Option<&str>) -> Target {
+    resolve_with(root, path, front_controller, |_| false)
+}
+
+/// [`resolve`], where `known_file` says a path is a regular file already
+/// (the static cache holds it, and its watcher vouches for it): such a
+/// path is `Static` without a `stat`.
+pub fn resolve_with(
+    root: &Path,
+    path: &str,
+    front_controller: Option<&str>,
+    known_file: impl Fn(&Path) -> bool,
+) -> Target {
     let Some(segs) = segments(path) else {
         return Target::BadRequest;
     };
@@ -93,6 +105,9 @@ pub fn resolve(root: &Path, path: &str, front_controller: Option<&str>) -> Targe
                 path_info: (!rest.is_empty()).then(|| format!("/{}", rest.join("/"))),
             };
         }
+    }
+    if known_file(&fs) {
+        return Target::Static(fs);
     }
     // One `stat` tells a file from a directory.
     let meta = fs.metadata().ok();
@@ -187,6 +202,18 @@ mod tests {
             std::fs::write(dir.join(f), body).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn a_known_file_is_static_without_a_stat() {
+        let root = PathBuf::from("/nonexistent-php-server-root");
+        let known = root.join("a/b.css");
+        let t = resolve_with(&root, "/a/b.css", None, |p| p == known);
+        assert_eq!(t, Target::Static(known));
+        assert_eq!(
+            resolve_with(&root, "/a/c.css", None, |p| p == known),
+            Target::NotFound
+        );
     }
 
     #[test]
