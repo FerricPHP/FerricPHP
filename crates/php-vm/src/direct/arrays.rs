@@ -311,13 +311,23 @@ fn array_merge(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 fn array_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    if args.is_empty() {
+    // The arrays are read where they are: no copies of the arguments, no
+    // list of them, only the result's copy of the first (`zend_array_dup`).
+    let (Some(Value::Array(first)), rest) = (args.first().copied(), args.get(1..)?) else {
+        return None;
+    };
+    if rest.len() > 3 {
         return None;
     }
-    let owned = owned_arrays(args)?;
-    sa::merge::array_replace(&owned[..args.len()])
-        .ok()
-        .map(Value::Array)
+    let mut tables: [&HashTable; 3] = [&**first; 3];
+    for (slot, a) in tables.iter_mut().zip(rest) {
+        let Value::Array(t) = a else { return None };
+        *slot = &**t;
+    }
+    Some(Value::Array(sa::merge::array_replace_tables(
+        first,
+        &tables[..rest.len()],
+    )))
 }
 
 /// The deepest nesting `array_replace_recursive()` answers here (its

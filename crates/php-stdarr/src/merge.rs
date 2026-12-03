@@ -304,16 +304,40 @@ fn replace_wrapper(func: &str, args: &[Value], recursive: bool) -> RtResult<ZArr
         if recursive {
             php_array_replace_recursive(&mut dest, a)?;
         } else {
-            // `zend_hash_merge(dest, src, zval_add_ref, 1)`.
-            for (k, v) in a.iter() {
-                match k {
-                    ArrayKey::Int(i) => drop(dest.insert_int(*i, copy_elem(v))),
-                    ArrayKey::Str(s) => drop(dest.insert_str_raw(s.clone(), copy_elem(v))),
-                }
-            }
+            replace_into(&mut dest, a);
         }
     }
     Ok(ZArray::from_table(dest))
+}
+
+/// `zend_hash_merge(dest, src, zval_add_ref, 1)`: every member of `src`
+/// overwrites `dest`'s under the same key.
+fn replace_into(dest: &mut HashTable, src: &HashTable) {
+    // A list's keys are its positions: no key is built per element.
+    if src.is_packed() && src.is_list() {
+        for (i, v) in (0i64..).zip(src.values()) {
+            drop(dest.insert_int(i, copy_elem(v)));
+        }
+        return;
+    }
+    for (k, v) in src.iter() {
+        match k {
+            ArrayKey::Int(i) => drop(dest.insert_int(*i, copy_elem(v))),
+            ArrayKey::Str(s) => drop(dest.insert_str_raw(s.clone(), copy_elem(v))),
+        }
+    }
+}
+
+/// `array_replace()` of arrays the caller holds already: a copy of
+/// `first` with each of `rest` replaced into it in turn. The same result as
+/// [`array_replace`] of the values, without collecting them first.
+#[must_use]
+pub fn array_replace_tables(first: &HashTable, rest: &[&HashTable]) -> ZArray {
+    let mut dest = first.clone();
+    for a in rest {
+        replace_into(&mut dest, a);
+    }
+    ZArray::from_table(dest)
 }
 
 /// `array_replace(array $array, array ...$replacements): array`.
