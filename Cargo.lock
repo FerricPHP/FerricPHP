@@ -1157,6 +1157,7 @@ dependencies = [
  "php-ext-streams",
  "php-filter",
  "php-lexer",
+ "php-memlimit",
  "php-runtime",
  "php-stdmisc",
  "php-streams",

@@ -59,7 +59,15 @@ fn password_get_info(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 #[allow(clippy::unnecessary_wraps)] // native handler signature
 fn password_algos(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
-    Ok(Value::Array(password::password_algos()))
+    thread_local! {
+        /// The list never changes: one copy, handed out again (an array is
+        /// copied on write, so no caller sees it shared).
+        static ALGOS: std::cell::OnceCell<php_runtime::ZArray> = const { std::cell::OnceCell::new() };
+    }
+    Ok(Value::Array(ALGOS.with(|c| {
+        c.get_or_init(|| php_memlimit::persistent(password::password_algos))
+            .clone()
+    })))
 }
 
 /// Registers the functions and constants.

@@ -12,6 +12,7 @@ zts = ["php-vm/zts", "php-stdmisc/zts", "php-streams/zts", "php-ext-streams/zts"
 
 [dependencies]
 php-vm = { path = "../php-vm", default-features = false }
+php-memlimit = { path = "../php-memlimit", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-stdmisc = { path = "../php-stdmisc", default-features = false }
 php-support = { path = "../php-support", default-features = false }
