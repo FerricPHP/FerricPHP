@@ -5,7 +5,7 @@
 
 use std::borrow::Borrow;
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 
 /// A scalar value as the INI parser hands it to its callback.
 #[derive(Debug, Clone, PartialEq)]
@@ -140,12 +140,59 @@ impl From<IniScalar> for IniValue {
     }
 }
 
+/// A multiply-rotate hasher (the Fx scheme): the keys are short names
+/// from the configuration, so SipHash's DoS resistance buys nothing and
+/// costs ~300 instructions per `get_cfg_var()` lookup.
+#[derive(Default)]
+struct FastHasher(u64);
+
+impl FastHasher {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::K);
+    }
+}
+
+impl Hasher for FastHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            let mut w = [0u8; 8];
+            w.copy_from_slice(c);
+            self.add(u64::from_le_bytes(w));
+        }
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut w = [0u8; 8];
+            w[..rest.len()].copy_from_slice(rest);
+            self.add(u64::from_le_bytes(w));
+        }
+    }
+
+    fn write_u8(&mut self, i: u8) {
+        self.add(u64::from(i));
+    }
+
+    fn write_u64(&mut self, i: u64) {
+        self.add(i);
+    }
+
+    fn write_usize(&mut self, i: usize) {
+        self.add(i as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
 /// An insertion-ordered map with PHP array semantics (enough of them for
 /// `parse_ini_string()` results).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct IniMap {
     entries: Vec<(IniKey, IniValue)>,
-    index: HashMap<IniKey, usize>,
+    index: HashMap<IniKey, usize, BuildHasherDefault<FastHasher>>,
     next_free: Option<i64>,
 }
 

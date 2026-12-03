@@ -220,10 +220,22 @@ fn get_region(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     str_result(vm, a, r, Value::Bool(false))
 }
 
+thread_local! {
+    /// The ICU time zone data version never changes during a process.
+    static TZ_DATA_VERSION: std::cell::RefCell<Option<ZStr>> = const { std::cell::RefCell::new(None) };
+}
+
 fn get_tz_data_version(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
+    if let Some(v) = TZ_DATA_VERSION.with(|c| c.borrow().clone()) {
+        return Ok(Value::Str(v));
+    }
     let r = lib::tz_data_version();
-    str_result(vm, a, r, Value::Bool(false))
+    let v = str_result(vm, a, r, Value::Bool(false))?;
+    if let Value::Str(z) = &v {
+        TZ_DATA_VERSION.with(|c| *c.borrow_mut() = Some(z.clone()));
+    }
+    Ok(v)
 }
 
 fn get_windows_id(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
