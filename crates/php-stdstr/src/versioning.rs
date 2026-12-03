@@ -90,10 +90,17 @@ fn compare_special(f1: &[u8], f2: &[u8]) -> i32 {
 /// the longer run is the larger number, else the bytes decide; php-src
 /// master #25536: it used `strtol()`, which saturates).
 pub fn compare_numeric_version_forms(num1: &[u8], num2: &[u8]) -> i32 {
-    let digits = |s: &[u8]| -> Vec<u8> {
-        let s: Vec<u8> = s.iter().copied().skip_while(|&c| c == b'0').collect();
-        s.into_iter().take_while(u8::is_ascii_digit).collect()
-    };
+    // The digits after the leading zeros, as a slice of the segment: two
+    // numbers compare by length, then byte by byte.
+    fn digits(s: &[u8]) -> &[u8] {
+        let from = s.iter().position(|&c| c != b'0').unwrap_or(s.len());
+        let s = &s[from..];
+        let to = s
+            .iter()
+            .position(|c| !c.is_ascii_digit())
+            .unwrap_or(s.len());
+        &s[..to]
+    }
     let (a, b) = (digits(num1), digits(num2));
     match a.len().cmp(&b.len()).then_with(|| a.cmp(&b)) {
         Ordering::Less => -1,
@@ -205,6 +212,24 @@ pub fn version_compare_op(v1: &[u8], v2: &[u8], op: &[u8]) -> StdResult<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Numeric segments compare without their leading zeros, as
+    /// `/usr/bin/php8.5` compares them.
+    #[test]
+    fn numeric_segments_match_php() {
+        for (a, b, want) in [
+            ("8.5.0", "8.4.1", 1),
+            ("1.010", "1.10", 0),
+            ("1.0.0", "1", 1),
+            ("10", "9", 1),
+            ("0", "00", 0),
+            ("1.02", "1.2", 0),
+            ("007", "7", 0),
+            ("1.0a", "1.0", -1),
+        ] {
+            assert_eq!(version_compare(a.as_bytes(), b.as_bytes()), want, "{a} {b}");
+        }
+    }
 
     #[test]
     fn canonical() {
