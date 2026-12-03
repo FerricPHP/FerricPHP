@@ -36,6 +36,7 @@ MySQL or MariaDB server: MYSQL_TEST_HOST, MYSQL_TEST_USER and
 MYSQL_TEST_PASSWD (default 127.0.0.1, phptest, phptest). It creates and drops
 the databases apptests_timing_wp and apptests_timing_mw only.
 """
+import fcntl
 import http.client
 import os
 import re
@@ -327,11 +328,25 @@ def time_app(pages, work, port, binaries, cores, rounds, log, login=None):
     return best
 
 
+_RUN_LOCK = None
+
+
 def measure(cand, ref, cores, rounds, filt):
     """Yields (input name, times, note) per page: `times` maps 'cj', 'oj',
     'cn', 'on' (C or ours, JIT on or off; see CONFIGS) to (uncached s,
     cached s), or is None when the app could not be timed."""
     os.makedirs(WORK, exist_ok=True)
+    # One apps run at a time: each reinstalls the apps' directories and
+    # databases, so two at once delete files from under each other and
+    # time broken pages. The lock lives until this process ends.
+    global _RUN_LOCK
+    _RUN_LOCK = open(os.path.join(WORK, '.apps-run.lock'), 'w')
+    try:
+        fcntl.flock(_RUN_LOCK, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        yield 'apps/*', None, ('another apps timing run is in progress (it holds '
+                               f'{_RUN_LOCK.name}); run one at a time')
+        return
     binaries = {'c': ref, 'o': server_binary(cand)}
     for app, port, install, pages, login in (
             ('wordpress', 8795, install_wordpress, WORDPRESS, wordpress_login),
