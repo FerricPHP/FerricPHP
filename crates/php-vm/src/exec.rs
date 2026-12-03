@@ -4022,10 +4022,9 @@ fn release_object(old: php_runtime::Obj) {
 /// [`release_slot_value`] of an array, object or reference.
 #[inline(never)]
 pub(super) fn release_rooted(old: Option<Value>) {
-    if let Some(old) = &old {
-        crate::gc::possible_root(old);
+    if let Some(old) = old {
+        crate::gc::release_rooted_value(old);
     }
-    drop(old);
 }
 
 /// A compiled variable read as the value of an assignment to a place

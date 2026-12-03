@@ -3468,6 +3468,51 @@ impl Drop for HashTable {
 }
 
 impl HashTable {
+    /// [`destroy`](Self::destroy) with each array, object or reference
+    /// element handed to `release` (which owns it), in order, and anything
+    /// else released in place; the table is left empty, its block freed.
+    fn release_elements_with(&mut self, release: &mut dyn FnMut(Value)) {
+        /// One element slot (a value, or a hole: `None`).
+        ///
+        /// # Safety
+        /// `slot` is an initialised element slot, not used again.
+        #[inline(always)]
+        unsafe fn one(slot: *mut Option<Value>, release: &mut dyn FnMut(Value)) {
+            // SAFETY: the caller's.
+            match unsafe { ptr::read(slot) } {
+                Some(v @ (Value::Array(_) | Value::Object(_) | Value::Reference(_))) => release(v),
+                other => drop(other),
+            }
+        }
+        if self.cap == 0 {
+            return;
+        }
+        // SAFETY: every element below `used` is initialised; each is
+        // released once; the block has the layout it was allocated with.
+        // The table is emptied before anything else can see it.
+        unsafe {
+            let data = self.data.as_ptr();
+            let used = self.used as usize;
+            let packed = self.is_packed();
+            let static_keys = self.flags & STATIC_KEYS != 0;
+            for i in 0..used {
+                if packed {
+                    one(data.add(i * 16).cast(), release);
+                } else {
+                    one(data.add(i * 32).cast(), release);
+                    if !static_keys {
+                        ptr::drop_in_place(data.add(i * 32 + 16).cast::<ArrayKey>());
+                    }
+                }
+            }
+            self.free_block();
+        }
+        self.data = no_data();
+        self.cap = 0;
+        self.used = 0;
+        self.count = 0;
+    }
+
     #[inline(never)]
     fn destroy(&mut self) {
         // SAFETY: every element below `used` is initialised; each is
@@ -4257,6 +4302,52 @@ impl Drop for ZArray {
                 free_array(self.0);
             }
         }
+    }
+}
+
+impl ZArray {
+    /// Releases this handle as dropping it does; when it is the last, the
+    /// table is destroyed element by element in order (`zend_array_destroy`:
+    /// `GC_REMOVE_FROM_BUFFER`, then `i_zval_ptr_dtor` of each element),
+    /// each array, object or reference handed to `release`, which owns it
+    /// and releases it (the collector's root buffering goes there: one pass
+    /// over the elements where a walk before the drop made two). Anything
+    /// else is released in place.
+    pub fn release_last_with(self, release: &mut dyn FnMut(Value)) {
+        let this = std::mem::ManuallyDrop::new(self);
+        if this.is_empty_handle() {
+            return;
+        }
+        // SAFETY: the block lives while a handle does.
+        let c = unsafe { &(*this.0.as_ptr()).count };
+        let n = c.get() - 1;
+        c.set(n);
+        if n == 0 {
+            free_array_with(this.0, release);
+        }
+    }
+}
+
+/// [`free_array`] with the elements released through `release`
+/// ([`ZArray::release_last_with`]).
+#[inline(never)]
+fn free_array_with(p: NonNull<ArrBox>, release: &mut dyn FnMut(Value)) {
+    // SAFETY: the last handle is gone; the block came from a `Box`, and
+    // nothing else reaches its table.
+    unsafe {
+        let gc = (*p.as_ptr()).gc.get();
+        if gc & WATCHED != 0 {
+            let _ = WATCHED_BLOCKS.try_with(|w| w.borrow_mut().remove(&(p.as_ptr() as usize)));
+        }
+        let mark = gc & !WATCHED;
+        // Out of the buffer first, as `zend_array_destroy` takes it out
+        // before its elements are released.
+        if mark != 0 {
+            crate::ref_roots::array_freed(p.as_ptr(), mark);
+            (*p.as_ptr()).gc.set(0);
+        }
+        (*p.as_ptr()).table.release_elements_with(release);
+        drop(Box::from_raw(p.as_ptr()));
     }
 }
 

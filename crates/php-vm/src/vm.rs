@@ -2232,8 +2232,17 @@ fn release_cv_in_place(slot: &mut Option<Value>) {
 #[inline(never)]
 fn release_rooted_cv(slot: &mut Option<Value>) {
     if let Some(v) = slot.take() {
-        crate::gc::possible_root(&v);
-        release_cv(v);
+        match v {
+            // The last handle of an array: destroyed in one pass, its
+            // elements' roots buffered as they go.
+            Value::Array(a) if a.refcount() == 1 => {
+                crate::gc::release_rooted_value(Value::Array(a));
+            }
+            v => {
+                crate::gc::possible_root(&v);
+                release_cv(v);
+            }
+        }
     }
 }
 

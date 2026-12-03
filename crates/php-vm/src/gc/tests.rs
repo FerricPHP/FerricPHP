@@ -332,6 +332,20 @@ fn released_array_elements_are_roots_and_fill_the_buffer() {
     assert_eq!(out, "int(1)\nC\ncaught c\n");
 }
 
+/// An array whose last handle goes is destroyed in one pass, nested
+/// unshared arrays in turn (`zend_array_destroy`): the objects still held
+/// elsewhere are buffered once each, whatever the depth, from a variable
+/// overwritten at the top level and from a function's variables released
+/// at its return. Output from PHP 8.5.12.
+#[test]
+fn nested_released_arrays_root_what_stays_held() {
+    let out = run("<?php $o = new stdClass; $p = new stdClass;\n\
+         $a = [1, \"s\", [[$o], [2, [$p, $o]]], $p]; $a = null; var_dump(gc_status()['roots']);\n\
+         function f() { $o = new stdClass; $x = [[$o, [$o]], \"t\"]; return $o; }\n\
+         $k = f(); var_dump(gc_status()['roots']);");
+    assert_eq!(out, "int(2)\nint(3)\n");
+}
+
 /// `destructors_014`: the compiled variables released while an exception
 /// unwinds a fiber's frame fill the root buffer; the collection runs before
 /// a handler is found, and the destructor's exception replaces the one in

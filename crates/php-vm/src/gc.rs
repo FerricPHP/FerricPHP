@@ -847,6 +847,41 @@ fn released_array(a: &php_runtime::ZArray) {
     }
 }
 
+/// Releases `v` (an old value at one of the engine's release sites:
+/// [`possible_root`], then its drop) with an array whose last handle this
+/// is destroyed in one pass (`zend_array_destroy`): each element released
+/// in order, an element still held elsewhere buffered as a possible root
+/// as it goes ([`release_element`]), where [`released_array`] walked the
+/// elements and the drop then walked them again.
+#[inline]
+pub(crate) fn release_rooted_value(v: Value) {
+    match v {
+        Value::Array(a) if a.refcount() == 1 && !a.is_empty() && !is_protected() => {
+            a.release_last_with(&mut release_element);
+        }
+        other => {
+            possible_root(&other);
+            drop(other);
+        }
+    }
+}
+
+/// `i_zval_ptr_dtor` of one element of an array being destroyed
+/// ([`release_rooted_value`]): an unshared non-empty array is destroyed
+/// the same way, in turn; anything else is buffered if it stays held
+/// ([`possible_root`]) and released.
+fn release_element(v: Value) {
+    match v {
+        Value::Array(a) if a.refcount() == 1 && !a.is_empty() => {
+            a.release_last_with(&mut release_element);
+        }
+        other => {
+            possible_root(&other);
+            drop(other);
+        }
+    }
+}
+
 /// Drops `v`, an extra handle of a reference that stays bound elsewhere
 /// (e.g. the unused result of `$a = &$b`), without buffering the
 /// reference as a possible root: php-src never counted that handle, so
