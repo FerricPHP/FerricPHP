@@ -215,6 +215,43 @@ fn php_strip_whitespace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
 }
 
+/// The `http_build_query()` of plain data without a frame
+/// ([`php_vm::ext::HttpBuildQueryLeafFn`]): [`query::encode_plain`] writes
+/// what the handler computes for an array of scalars and arrays of them.
+/// Any other argument shape, an object, a reference or a large result is
+/// the handler's.
+pub(crate) fn http_build_query_leaf(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    let [Value::Array(data), rest @ ..] = args else {
+        return None;
+    };
+    if rest.len() > 3 {
+        return None;
+    }
+    let prefix: &[u8] = match rest.first() {
+        None => b"",
+        Some(Value::Str(s)) => s.as_bytes(),
+        _ => return None,
+    };
+    let explicit: Option<&[u8]> = match rest.get(1) {
+        None | Some(Value::Null) => None,
+        Some(Value::Str(s)) => Some(s.as_bytes()),
+        _ => return None,
+    };
+    let enc = match rest.get(2) {
+        None => query::PHP_QUERY_RFC1738,
+        Some(Value::Int(n)) => *n,
+        _ => return None,
+    };
+    let out = match explicit {
+        Some(sep) => query::encode_plain(data, prefix, sep, enc, vm.precision()),
+        None => {
+            let ini = request_ini(vm);
+            query::encode_plain(data, prefix, &ini.separator_output, enc, vm.precision())
+        }
+    };
+    out.map(Value::Str)
+}
+
 fn http_build_query(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let data = a.at_ref(0);
     let prefix = if a.has(1) {
@@ -534,6 +571,7 @@ fn nl_langinfo(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// Registers the functions and constants.
 pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
+    php_vm::ext::set_http_build_query_hook(http_build_query_leaf);
     for (name, v) in locale::CONSTANTS {
         m.constant(name, Value::Int(*v));
     }

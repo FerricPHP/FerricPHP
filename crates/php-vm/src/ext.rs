@@ -366,6 +366,34 @@ pub(crate) fn json_encode_leaf(args: &[&Value], precision: i64) -> Option<Value>
         .and_then(|f| f(args, precision))
 }
 
+/// `http_build_query($data[, $numeric_prefix[, $arg_separator[,
+/// $encoding_type]]])` of plain data (scalars and arrays of them), installed
+/// by the `standard` extension: given the sent values, the encoded string,
+/// or `None` to leave the call to the handler (objects, references, large
+/// output, any argument error). The direct function `http_build_query`
+/// calls it.
+pub type HttpBuildQueryLeafFn = fn(&Vm, &[&Value]) -> Option<Value>;
+
+thread_local! {
+    static HTTP_BUILD_QUERY_HOOK: std::cell::Cell<Option<HttpBuildQueryLeafFn>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Installs the `standard` extension's [`HttpBuildQueryLeafFn`].
+pub fn set_http_build_query_hook(f: HttpBuildQueryLeafFn) {
+    HTTP_BUILD_QUERY_HOOK.with(|h| h.set(Some(f)));
+}
+
+/// The installed [`HttpBuildQueryLeafFn`]'s answer; `None` without one.
+#[inline]
+pub(crate) fn http_build_query_leaf(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    HTTP_BUILD_QUERY_HOOK
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()
+        .and_then(|f| f(vm, args))
+}
+
 /// `preg_match($pattern, $subject, $matches)` (or `preg_match_all`, when
 /// the flag is set) of the variable `$matches`, run in place, installed by
 /// the PCRE extension: with the variable's slot, it matches and stores the

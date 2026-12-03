@@ -525,6 +525,12 @@ fn json_encode(vm: &Vm, args: &[&Value]) -> Option<Value> {
     crate::ext::json_encode_leaf(args, vm.serialize_precision)
 }
 
+/// `http_build_query($data, ...)` of plain data (the `standard`
+/// extension's hook declines any other shape).
+fn http_build_query(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    crate::ext::http_build_query_leaf(vm, args)
+}
+
 pub(super) const ENTRIES: &[Entry] = &[
     (b"preg_replace", preg_replace),
     (b"preg_split", preg_split),
@@ -554,6 +560,7 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"date_date_set", super::date::date_date_set),
     (b"date_isodate_set", super::date::date_isodate_set),
     (b"date_timestamp_set", super::date::date_timestamp_set),
+    (b"http_build_query", http_build_query),
 ];
 
 #[cfg(test)]

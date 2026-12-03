@@ -7,7 +7,7 @@ mod common;
 
 use common::{fields, fixture_lines, show, unhex};
 use php_runtime::serialize::{serialize, unserialize, UnserializeOptions};
-use php_runtime::{CollectingContext, Value, ZArray};
+use php_runtime::{CollectingContext, RuntimeContext, Value, ZArray};
 use php_stdmisc::query::{self, InputSettings, ParseKind};
 
 fn unser(data: &[u8], ctx: &mut CollectingContext) -> Value {
@@ -35,6 +35,60 @@ fn http_build_query_matches_oracle() {
         n += 1;
     }
     assert!(n > 1000);
+}
+
+/// The context-free encoder writes what the oracle does for every fixture
+/// it accepts, and accepts the plain ones.
+#[test]
+fn encode_plain_matches_oracle() {
+    let mut ctx = CollectingContext::new();
+    let (mut taken, mut declined) = (0, 0);
+    for line in fixture_lines("query.txt") {
+        let f = fields(&line);
+        if f[0] != "hbq" {
+            continue;
+        }
+        let Value::Array(data) = unser(&unhex(f[1]), &mut ctx) else {
+            continue;
+        };
+        let prefix = unhex(f[2]);
+        let sep = f[3].strip_prefix('s').map_or_else(|| b"&".to_vec(), unhex);
+        let enc: i64 = f[4].parse().unwrap();
+        match query::encode_plain(&data, &prefix, &sep, enc, ctx.precision()) {
+            Some(got) => {
+                assert_eq!(show(got.as_bytes()), show(&unhex(f[5])), "{line}");
+                taken += 1;
+            }
+            None => declined += 1,
+        }
+    }
+    assert!(taken > 500, "{taken} taken, {declined} declined");
+}
+
+#[test]
+fn encode_plain_declines_what_needs_a_context() {
+    let nested = |depth: usize| {
+        (0..depth).fold(Value::from(1), |v, _| {
+            Value::Array(ZArray::from_pairs([("k", v)]))
+        })
+    };
+    let Value::Array(deep) = nested(70) else {
+        unreachable!()
+    };
+    assert!(query::encode_plain(&deep, b"", b"&", 1, 14).is_none());
+    let Value::Array(shallow) = nested(3) else {
+        unreachable!()
+    };
+    assert_eq!(
+        show(
+            query::encode_plain(&shallow, b"", b"&", 1, 14)
+                .unwrap()
+                .as_bytes()
+        ),
+        "k%5Bk%5D%5Bk%5D=1"
+    );
+    let big = ZArray::from_pairs([(0, Value::from("x".repeat(20_000)))]);
+    assert!(query::encode_plain(&big, b"", b"&", 1, 14).is_none());
 }
 
 #[test]

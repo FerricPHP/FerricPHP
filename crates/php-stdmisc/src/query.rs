@@ -470,6 +470,127 @@ pub fn http_build_query(
     Ok(b.out.finish())
 }
 
+/// Nesting [`encode_plain`] follows (deeper is the general encoder's).
+const PLAIN_MAX_DEPTH: usize = 64;
+/// Output [`encode_plain`] builds before leaving the call to the general
+/// encoder, which checks `memory_limit` as the buffer grows.
+const PLAIN_MAX_OUTPUT: usize = 16 * 1024;
+
+/// How [`encode_plain`] writes.
+struct Plain<'a> {
+    arg_sep: &'a [u8],
+    raw: bool,
+    precision: i64,
+}
+
+/// `http_build_query()` of an array of scalars (strings, integers, floats,
+/// booleans, `null`) and arrays of these, which needs no context: no
+/// object, reference or resource, so no diagnostic, no cycle and no
+/// property access. The same bytes as [`http_build_query`] writes for it.
+/// `None` when the data holds anything else, nests deeper than 64 levels
+/// or produces more than 16 KiB, which the general encoder handles.
+/// `arg_separator` is the separator in use (the explicit argument, else the
+/// `arg_separator.output` INI value, `&` when that is empty).
+#[must_use]
+pub fn encode_plain(
+    data: &ZArray,
+    numeric_prefix: &[u8],
+    arg_separator: &[u8],
+    encoding_type: i64,
+    precision: i64,
+) -> Option<ZStr> {
+    let cfg = Plain {
+        arg_sep: arg_separator,
+        raw: encoding_type == PHP_QUERY_RFC3986,
+        precision,
+    };
+    let mut out = ZStrBuilder::new();
+    let np = (!numeric_prefix.is_empty()).then_some(numeric_prefix);
+    if plain_hash(&mut out, data, np, None, &cfg, 1) {
+        Some(out.finish())
+    } else {
+        None
+    }
+}
+
+/// [`Builder::encode_hash`] over plain values; `false` to decline.
+fn plain_hash(
+    out: &mut ZStrBuilder,
+    a: &ZArray,
+    num_prefix: Option<&[u8]>,
+    key_prefix: Option<&[u8]>,
+    cfg: &Plain<'_>,
+    depth: usize,
+) -> bool {
+    if depth > PLAIN_MAX_DEPTH {
+        return false;
+    }
+    for (key, data) in a.iter() {
+        match data {
+            Value::Null => {}
+            Value::Array(child) => {
+                let mut new_prefix = Vec::with_capacity(32);
+                if let Some(kp) = key_prefix {
+                    new_prefix.extend_from_slice(kp);
+                }
+                match key {
+                    ArrayKey::Str(s) => url_encode_into(&mut new_prefix, s.as_bytes(), cfg.raw),
+                    ArrayKey::Int(i) => {
+                        if let Some(np) = num_prefix {
+                            new_prefix.extend_from_slice(np);
+                        }
+                        push_i64(&mut new_prefix, *i);
+                    }
+                }
+                new_prefix.extend_from_slice(if key_prefix.is_some() {
+                    b"%5D%5B"
+                } else {
+                    b"%5B"
+                });
+                if !plain_hash(out, child, None, Some(&new_prefix), cfg, depth + 1) {
+                    return false;
+                }
+            }
+            Value::Str(_) | Value::Int(_) | Value::Float(_) | Value::Bool(_) => {
+                if !out.is_empty() {
+                    out.push_bytes(cfg.arg_sep);
+                }
+                if let Some(kp) = key_prefix {
+                    out.push_bytes(kp);
+                }
+                match key {
+                    ArrayKey::Str(s) => url_encode_into(out, s.as_bytes(), cfg.raw),
+                    ArrayKey::Int(i) => {
+                        if let Some(np) = num_prefix {
+                            out.push_bytes(np);
+                        }
+                        out.push_long(*i);
+                    }
+                }
+                if key_prefix.is_some() {
+                    out.push_bytes(b"%5D");
+                }
+                out.push(b'=');
+                match data {
+                    Value::Str(s) => url_encode_into(out, s.as_bytes(), cfg.raw),
+                    Value::Int(i) => out.push_long(*i),
+                    Value::Float(d) => {
+                        let s = php_runtime::float::double_to_string(*d, cfg.precision);
+                        url_encode_into(out, s.as_bytes(), cfg.raw);
+                    }
+                    Value::Bool(b) => out.push(if *b { b'1' } else { b'0' }),
+                    _ => {}
+                }
+            }
+            _ => return false,
+        }
+        if out.len() > PLAIN_MAX_OUTPUT {
+            return false;
+        }
+    }
+    true
+}
+
 // ---------------------------------------------------------------- variables
 
 /// `ZEND_HAS_OOM()` as the embedding SAPI reports it (see
