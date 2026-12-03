@@ -13,6 +13,14 @@ use std::rc::Rc;
 mod dispatch_tests;
 mod hot;
 mod spec;
+
+/// `(int)`, `(float)`, `(bool)` or `(array)` of `v` when it converts
+/// without a diagnostic and without the VM (a scalar, a string, an array;
+/// not an object, a resource, a float out of an int's range): what the
+/// cast op's fast path computes. `None` otherwise.
+pub(crate) fn plain_cast(kind: crate::opcode::CastKind, v: &Value) -> Option<Value> {
+    spec::cast_of(kind, v)
+}
 pub(crate) mod tape;
 
 /// Upper bound on nested `execute()` runs (internal-to-user callbacks,

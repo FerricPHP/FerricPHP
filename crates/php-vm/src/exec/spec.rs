@@ -42,6 +42,7 @@ use crate::vm::{CvSlot, Frame, FrameKind, Vm, VmResult};
 use php_runtime::{ArrayKey, BinaryOp, HashTable, Value, ZArray, ZStr};
 
 mod casts;
+pub(in crate::exec) use casts::cast_of;
 mod dims;
 mod dyncalls;
 pub(in crate::exec) mod props;

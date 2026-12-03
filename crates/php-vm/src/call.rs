@@ -3845,6 +3845,27 @@ impl Vm {
                 return Some(Ok(res));
             }
         }
+        // A builtin with a direct function (`crate::direct`: `trim`,
+        // `strtolower`, ...): evaluated without a frame when its arguments
+        // have a shape it answers, as the tape's direct call of it by name
+        // does (`calls::direct_now`). It reports nothing, throws nothing and
+        // runs no PHP code; anything else gets `None` and the framed call.
+        let leaf = b.leaf_id();
+        if leaf >= crate::direct::BASE && n <= DIRECT_ARGS && !b.sends_ref_within(n) {
+            let mut sent: [&Value; DIRECT_ARGS] = [&Value::Null; DIRECT_ARGS];
+            for (slot, a) in sent.iter_mut().zip(args.iter()) {
+                *slot = a;
+            }
+            if let Some(res) = crate::direct::eval(self, leaf, &sent[..n]) {
+                if let Err(e) = self.check_interrupt() {
+                    return Some(Err(e));
+                }
+                for a in args.iter_mut() {
+                    drop(std::mem::take(a));
+                }
+                return Some(Ok(res));
+            }
+        }
         let (kind, upto) = b.plain_call_upto();
         if kind != crate::func::PlainCall::Named {
             return None;
@@ -4267,6 +4288,11 @@ impl Vm {
 /// without their handlers, by the id [`fast_eval_id`] gives their names
 /// (kept by each [`Builtin`]: `Builtin::fast_eval_id`), so a call matches
 /// one byte instead of the name against each of them.
+/// The most arguments a direct function takes from a callback
+/// ([`Vm::call_prepared_builtin`]), as the tape's leaf calls take
+/// (`exec::tape::calls`).
+const DIRECT_ARGS: usize = 4;
+
 pub(crate) mod fe {
     /// Not one of them.
     pub(crate) const NONE: u8 = 0;
@@ -4291,9 +4317,15 @@ pub(crate) mod fe {
     pub(crate) const GET_CLASS: u8 = 19;
     pub(crate) const SPL_OBJECT_ID: u8 = 20;
     pub(crate) const ARRAY_IS_LIST: u8 = 21;
+    /// `intval($v)`, `floatval($v)`, `boolval($v)` with one argument: the
+    /// casts (a by-name call compiles to the cast op; these ids serve calls
+    /// made otherwise, a callback's `array_map('intval', ...)`).
+    pub(crate) const INTVAL: u8 = 22;
+    pub(crate) const FLOATVAL: u8 = 23;
+    pub(crate) const BOOLVAL: u8 = 24;
     /// The last of the ids above (`special::QUICK_FAST` adds them to its
     /// own range).
-    pub(crate) const LAST: u8 = ARRAY_IS_LIST;
+    pub(crate) const LAST: u8 = BOOLVAL;
     /// A math function of [`super::float_builtin_eval`]: this plus its
     /// [`super::ff`] id.
     pub(crate) const FLOAT_BASE: u8 = 64;
@@ -4323,6 +4355,9 @@ pub(crate) fn fast_eval_id(name: &[u8]) -> u8 {
         b"get_class" => fe::GET_CLASS,
         b"spl_object_id" => fe::SPL_OBJECT_ID,
         b"array_is_list" => fe::ARRAY_IS_LIST,
+        b"intval" => fe::INTVAL,
+        b"floatval" | b"doubleval" => fe::FLOATVAL,
+        b"boolval" => fe::BOOLVAL,
         _ => float_fn_id(name).map_or(fe::NONE, |f| fe::FLOAT_BASE + f),
     }
 }
@@ -4366,6 +4401,9 @@ fn fast_builtin_eval(name: &[u8], val: &Value) -> Option<Value> {
 #[inline]
 pub(crate) fn fast_eval(id: u8, val: &Value) -> Option<Value> {
     match id {
+        fe::INTVAL => crate::exec::plain_cast(crate::opcode::CastKind::Int, val),
+        fe::FLOATVAL => crate::exec::plain_cast(crate::opcode::CastKind::Float, val),
+        fe::BOOLVAL => crate::exec::plain_cast(crate::opcode::CastKind::Bool, val),
         fe::IS_INT => Some(Value::Bool(matches!(val, Value::Int(_)))),
         fe::IS_STRING => Some(Value::Bool(matches!(val, Value::Str(_)))),
         fe::IS_ARRAY => Some(Value::Bool(matches!(val, Value::Array(_)))),
@@ -6205,7 +6243,15 @@ impl Vm {
     ///
     /// [`Vm::resolve_callable`]: crate::Vm::resolve_callable
     pub fn call_prepared(&mut self, template: &PendingCall, args: &mut [Value]) -> VmResult<Value> {
+        // A builtin callback: the prepared builtin call first, then, for what
+        // it declines, the direct builtin call paths (measured per call of 8
+        // elements, JIT off: `array_map('intval')` 13,263 against 14,567,
+        // `array_filter(..., 'is_string')` 8,634 against 10,290, `trim`
+        // 16,921 against 15,570).
         if let Func::Builtin(b) = &template.func {
+            if let Some(r) = self.call_prepared_builtin(template, b, args) {
+                return r;
+            }
             if let Some(r) = self.call_prepared_builtin_direct(b, template, args) {
                 return r;
             }
@@ -6227,11 +6273,6 @@ impl Vm {
                 }
                 Func::Builtin(_) => false,
             };
-        if let Func::Builtin(b) = &template.func {
-            if let Some(r) = self.call_prepared_builtin(template, b, args) {
-                return r;
-            }
-        }
         // A callee with by-reference parameters that every such parameter
         // is passed a reference for (`array_walk()`'s callback): its frame
         // is set up directly too; anything else (a value for a by-reference

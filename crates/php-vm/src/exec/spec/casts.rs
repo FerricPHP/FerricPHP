@@ -46,7 +46,7 @@ fn long_of(v: &Value) -> Option<i64> {
 /// for anything else (an object, a resource, a NaN to
 /// array: the generic `Vm::cast`).
 #[allow(clippy::cast_precision_loss)] // `(float)` of an int is `(double) lval`
-fn cast_of(kind: CastKind, v: &Value) -> Option<Value> {
+pub(in crate::exec) fn cast_of(kind: CastKind, v: &Value) -> Option<Value> {
     Some(match kind {
         CastKind::Int => Value::Int(long_of(v)?),
         CastKind::Float => Value::Float(match v {
