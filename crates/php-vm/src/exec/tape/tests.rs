@@ -2369,3 +2369,59 @@ fn functions_that_cannot_run_natively_are_settled_at_once() {
         });
     assert_eq!(twice, Some(jit::NATIVE_REFUSED), "a method call");
 }
+
+/// Getter calls (`return $this->name;`) through a call site's getter plan,
+/// read without a frame (`calls::getter_call`), and every case it leaves
+/// to the call: unset (`__get()`) and uninitialized typed properties,
+/// references, inherited and private properties, traits, readonly,
+/// declared return types (coercion, `TypeError`), a first-class callable.
+/// Expected output from `php8.5 -n`.
+#[test]
+fn getter_calls_without_a_frame() {
+    assert_eq!(
+        run(r#"<?php
+class A {
+    public $p = 1; private $q = 'q'; public array $arr = [1, 2]; public int $typed;
+    public $r;
+    function getP() { return $this->p; }
+    function getQ() { return $this->q; }
+    function getArr() { return $this->arr; }
+    function getTyped() { return $this->typed; }
+    function getR() { return $this->r; }
+    function __get($n) { return "magic:$n"; }
+}
+class B extends A { private $q = 'bq'; public $p = 'bp'; }
+trait T { public $t = 't'; function getT() { return $this->t; } }
+class U { use T; }
+final class R { public function __construct(public readonly int $x) {} function getX() { return $this->x; } }
+function run() {
+    $a = new A; $b = new B; $u = new U; $r = new R(7);
+    $out = [];
+    for ($i = 0; $i < 5; $i++) {
+        $out[] = $a->getP(); $out[] = $b->getP(); $out[] = $a->getQ(); $out[] = $b->getQ();
+        $x = $a->getArr(); $x[] = $i; $out[] = count($a->getArr());
+        $out[] = $u->getT(); $out[] = $r->getX();
+        $a->p = $i; $out[] = $a->getP();
+        if ($i == 2) { unset($a->p); }
+        if ($i == 3) { $a->p = 'back'; }
+        $ref = &$a->r; $ref = "ref$i"; $out[] = $a->getR(); unset($ref);
+        try { $out[] = $a->getTyped(); } catch (Error $e) { $out[] = get_class($e) . ': ' . $e->getMessage(); }
+        if ($i == 3) { $a->typed = 42; }
+    }
+    echo implode("|", $out), "\n";
+}
+run();
+$o = new A; $g = $o->getP(...); echo $g(), "\n";
+echo "end\n";
+class TG { public $v = 5; private ?string $s = null; function getV(): int { return $this->v; } function getS(): ?string { return $this->s; } function getF(): float { return $this->v; } }
+function tg() { $t = new TG; $o = []; $c = function ($f) { try { return var_export($f(), true); } catch (\Throwable $e) { return get_class($e); } };
+  for ($i = 0; $i < 4; $i++) { $o[] = $c(fn() => $t->getV()); $o[] = $c(fn() => $t->getS()); $o[] = $c(fn() => $t->getF()); $t->v = $i % 2 ? 'x' : $i; } echo implode(',', $o), "\n"; }
+tg();
+"#),
+        r#"1|bp|q|q|2|t|7|0|ref0|Error: Typed property A::$typed must not be accessed before initialization|0|bp|q|q|2|t|7|1|ref1|Error: Typed property A::$typed must not be accessed before initialization|1|bp|q|q|2|t|7|2|ref2|Error: Typed property A::$typed must not be accessed before initialization|magic:p|bp|q|q|2|t|7|3|ref3|Error: Typed property A::$typed must not be accessed before initialization|back|bp|q|q|2|t|7|4|ref4|42
+1
+end
+5,NULL,5.0,0,NULL,0.0,TypeError,NULL,TypeError,2,NULL,2.0
+"#
+    );
+}

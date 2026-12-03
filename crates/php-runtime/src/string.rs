@@ -1541,14 +1541,15 @@ impl ZStr {
     where
         I: IntoIterator<Item = &'a [u8]>,
     {
-        // A one-byte glue or part (`,`, a letter) is stored as a byte: a
-        // slice copy of a length known only at run time is a `memcpy` call.
+        // A one-byte glue or part (`,`, a letter) is stored as a byte; any
+        // other short piece is copied without a `memcpy` call
+        // ([`copy_short`]).
         #[inline(always)]
         fn put(b: &mut [u8], at: usize, p: &[u8]) {
             if let [c] = p {
                 b[at] = *c;
             } else {
-                b[at..at + p.len()].copy_from_slice(p);
+                copy_short(&mut b[at..at + p.len()], p);
             }
         }
         let s = ZStr::build(total, |b| {

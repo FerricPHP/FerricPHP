@@ -184,6 +184,9 @@ pub(crate) fn leaf_cached(pattern: &ZStr) -> bool {
     if CONFIG_STALE.with(Cell::get) {
         return false;
     }
+    if last_hit(pattern).is_some() {
+        return true;
+    }
     // One probe by the hash the pattern string carries (`compile`'s hit),
     // which takes no copy of the compiled pattern.
     STATE
@@ -208,6 +211,9 @@ pub(crate) fn compile(vm: &mut Vm, pattern: &ZStr) -> VmResult<Option<Regex>> {
         sync_config(vm);
     }
     if ctype_is_c() {
+        if let Some(re) = last_hit(pattern) {
+            return Ok(Some(re));
+        }
         let bytes = pattern.as_bytes();
         let hash = pattern.hash_value();
         if let Some(re) = with(|p| p.cached(bytes, hash)) {

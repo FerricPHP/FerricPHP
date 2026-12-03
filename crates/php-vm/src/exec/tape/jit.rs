@@ -5660,11 +5660,17 @@ fn plan_scan(
     guards.sort_by_key(|g| (g.base, g.off));
     // A pinned cell or constant fold is only as fresh as the runtime
     // caches that produced it; the prologue's version guard covers the
-    // whole trace when any row of this trace depends on them.
+    // whole trace when any row of this trace depends on them (and so does
+    // a builtin call row, or a frameless call row that skips its call
+    // site's cache test, `strs::frameless_quick_known`).
+    let known = super::strs::frameless_quick_known as *const () as usize;
     let version_guard = has_builtin_row
         || class
             .iter()
-            .any(|&c| matches!(c, C_SPROP | C_SPROPW | C_SPROPISSET | C_SPROPINC | C_CONSTI));
+            .any(|&c| matches!(c, C_SPROP | C_SPROPW | C_SPROPISSET | C_SPROPINC | C_CONSTI))
+        || meta
+            .iter()
+            .any(|m| m.class == C_ROW && usize::try_from(m.lit_a).is_ok_and(|a| a == known));
     Some(Plan {
         head,
         close,
