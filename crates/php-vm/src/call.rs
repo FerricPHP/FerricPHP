@@ -8,7 +8,7 @@ use crate::func::{flags, Args, Builtin, Func, Method, UserFunction};
 use crate::object;
 use crate::opcode::{ArgSrc, ClassSpec, FetchMode, MethodCallCacheEntry, Op, Operand};
 use crate::typecheck::{given_type, TypeCtx};
-use crate::vm::{Frame, FrameKind, PendingCall, RetTarget, Throw, Vm, VmResult};
+use crate::vm::{Frame, FrameKind, PendingCall, PlainClosure, RetTarget, Throw, Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, Obj, PhpRef, Value, ZArray, ZStr};
 use std::rc::Rc;
 
@@ -6110,6 +6110,46 @@ impl Vm {
         Ok(self.zend_is_callable(callable, true)?.ok())
     }
 
+    /// [`Vm::prepare_call_value`] of a closure of a plain user function,
+    /// without the pending call: what [`Vm::call_plain`] calls.
+    #[must_use]
+    pub fn prepare_plain_closure(&self, callable: &Value) -> Option<PlainClosure> {
+        match callable {
+            Value::Object(o) => self.closure_plain_call(o),
+            _ => None,
+        }
+    }
+
+    /// [`Vm::call_prepared`] of a [`PlainClosure`].
+    pub fn call_plain(&mut self, call: &PlainClosure, args: &mut [Value]) -> VmResult<Value> {
+        // (The pending call's inline buffer holds six; more take the
+        // generic path.)
+        if args.len() <= 6 {
+            if let Some(r) = self.native_callback(&call.uf, args) {
+                return r;
+            }
+            if let Some(r) = self.call_user_direct(
+                &call.uf,
+                call.this.as_ref(),
+                call.scope.as_ref(),
+                call.called.as_ref(),
+                call.closure.as_ref(),
+                false,
+                args,
+            ) {
+                return r;
+            }
+        }
+        let template = PendingCall {
+            this: call.this.clone(),
+            scope: call.scope.clone(),
+            called: call.called.clone(),
+            closure: call.closure.clone(),
+            ..PendingCall::new(Func::User(Rc::clone(&call.uf)))
+        };
+        self.call_prepared(&template, args)
+    }
+
     /// The resolution `coerce_builtin_arg` made for the callable argument
     /// `callable` of the running builtin (`Z_PARAM_FUNC`'s
     /// `zend_fcall_info_cache`), taken once: the call template
@@ -6267,13 +6307,38 @@ impl Vm {
         let Func::User(uf) = &template.func else {
             return None;
         };
+        if template.is_ctor {
+            return None;
+        }
+        self.call_user_direct(
+            uf,
+            template.this.as_ref(),
+            template.scope.as_ref(),
+            template.called.as_ref(),
+            template.closure.as_ref(),
+            template.strict,
+            args,
+        )
+    }
+
+    /// [`Vm::call_prepared_direct`] of the call's parts (a non-constructor).
+    #[allow(clippy::too_many_arguments)]
+    fn call_user_direct(
+        &mut self,
+        uf: &Rc<UserFunction>,
+        this: Option<&Obj>,
+        scope: Option<&Rc<Class>>,
+        called: Option<&Rc<Class>>,
+        closure: Option<&Obj>,
+        strict: bool,
+        args: &mut [Value],
+    ) -> Option<VmResult<Value>> {
         let n = args.len();
         // A plain declaration ([`crate::func::CallShape`], cached) is none
         // of what the other tests below look for.
         let shape = uf.call_shape();
         let plain = shape > crate::func::CallShape::NOT_PLAIN;
-        if template.is_ctor
-            || self.has_observers()
+        if self.has_observers()
             || n < uf.required as usize
             || (n > uf.params.len() && !plain)
             || self.frames.len() > 50_000
@@ -6339,14 +6404,7 @@ impl Vm {
         // (`calls::push_callback_from_native`).
         if plain {
             if let Some(base) = crate::exec::tape::calls::push_callback_from_native(
-                self,
-                uf,
-                template.this.as_ref(),
-                template.scope.as_ref(),
-                template.called.as_ref(),
-                template.closure.as_ref(),
-                template.strict,
-                args,
+                self, uf, this, scope, called, closure, strict, args,
             ) {
                 return Some(match self.execute(base) {
                     Err(Throw::Exception(old)) => self.interrupt_after_throw(old),
@@ -6361,11 +6419,11 @@ impl Vm {
         }
         let idx = self.frames.push_in_place(&uf.code, FrameKind::Function);
         let frame = &mut self.frames[idx];
-        frame.this_mut().clone_from(&template.this);
-        frame.scope_mut().clone_from(&template.scope);
-        frame.called_mut().clone_from(&template.called);
+        *frame.this_mut() = this.cloned();
+        *frame.scope_mut() = scope.cloned();
+        *frame.called_mut() = called.cloned();
         frame.set_ret(RetTarget::Discard);
-        frame.caller_strict = template.strict;
+        frame.caller_strict = strict;
         frame.called_from_internal = true;
         frame.is_ctor = false;
         frame.args.clear();
@@ -6387,7 +6445,7 @@ impl Vm {
         }
         frame.set_ip(first_op);
         drop(frame.set_func(Some(Func::User(Rc::clone(uf)))));
-        if let Some(c) = &template.closure {
+        if let Some(c) = closure {
             self.bind_closure_vars(idx, c);
             self.frames[idx].closure = Some(c.clone());
         }

@@ -183,7 +183,15 @@ pub(crate) fn root_native_state(state: &dyn Any) {
         };
         f(state, &mut v);
     };
-    if with_snapshot(t, |f| f.map(run)).is_some() {
+    // (A type without a traversal is absent from the snapshot as well: the
+    // locked read is for a snapshot that cannot be used only.)
+    if with_snapshot(t, |f| {
+        if let Some(f) = f {
+            run(f);
+        }
+    })
+    .is_some()
+    {
         return;
     }
     if let Some(reg) = REGISTRY.get() {

@@ -8,7 +8,7 @@ use crate::class::{cflags, Class, InternalKind};
 use crate::func::{flags, Args, Builtin, Func, UserFunction};
 use crate::object;
 use crate::opcode::{Op, Operand, ParamInfo, PlaceBase};
-use crate::vm::{FrameKind, PendingCall, Vm, VmResult};
+use crate::vm::{FrameKind, PendingCall, PlainClosure, Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, Obj, PhpRef, Value, ZArray, ZStr};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -306,6 +306,31 @@ impl Vm {
                 closure: if d.fake { None } else { Some(o.clone()) },
                 magic_name: d.magic_name.clone(),
                 ..PendingCall::new(d.func.clone())
+            })
+        })
+        .flatten()
+    }
+
+    /// [`Vm::closure_user_call`]'s handles for a closure of a plain user
+    /// function (no by-reference parameter, not a generator, no statics),
+    /// the one [`Vm::call_plain`] calls; `None` for anything else.
+    pub(crate) fn closure_plain_call(&self, o: &Obj) -> Option<PlainClosure> {
+        if object::class_of(o).lc_name.as_bytes() != b"closure" {
+            return None;
+        }
+        object::internal::<ClosureData, _>(o, |d| {
+            let Func::User(uf) = &d.func else {
+                return None;
+            };
+            if d.magic_name.is_some() || uf.call_shape() <= crate::func::CallShape::NOT_PLAIN {
+                return None;
+            }
+            Some(PlainClosure {
+                uf: Rc::clone(uf),
+                this: d.this.clone(),
+                scope: d.scope.clone(),
+                called: d.called.clone(),
+                closure: if d.fake { None } else { Some(o.clone()) },
             })
         })
         .flatten()

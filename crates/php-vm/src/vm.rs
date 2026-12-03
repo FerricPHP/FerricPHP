@@ -443,6 +443,20 @@ pub struct PendingCall {
     pub dynamic: bool,
 }
 
+/// What an internal function keeps of a closure of a plain user function
+/// to call it again and again (`array_map()`'s callback): the handles of
+/// the [`PendingCall`] [`Vm::prepare_call_value`] would build, without
+/// that call's 216 bytes (built, moved twice and dropped per builtin call).
+/// See [`Vm::prepare_plain_closure`], [`Vm::call_plain`].
+#[derive(Debug)]
+pub struct PlainClosure {
+    pub(crate) uf: Rc<UserFunction>,
+    pub(crate) this: Option<Obj>,
+    pub(crate) scope: Option<Rc<Class>>,
+    pub(crate) called: Option<Rc<Class>>,
+    pub(crate) closure: Option<Obj>,
+}
+
 /// How many argument records [`CallBufs::args_pool`] keeps: the depth of
 /// nested builtin calls (a callback's builtin call inside `array_map()`)
 /// served without allocating.

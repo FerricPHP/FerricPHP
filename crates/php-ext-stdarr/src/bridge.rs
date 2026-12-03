@@ -6,7 +6,7 @@
 use php_runtime::{ArrayKey, PhpRef, RtResult, Value, ZStr};
 use php_stdarr::ArrayCallback;
 use php_vm::ext::{Args, VmResult};
-use php_vm::vm::PendingCall;
+use php_vm::vm::{PendingCall, PlainClosure};
 use php_vm::Vm;
 
 /// Lifts a php-stdarr result into the VM.
@@ -45,6 +45,8 @@ enum CallbackState {
     Unresolved,
     /// The cached call.
     Prepared(PendingCall),
+    /// A closure of a plain user function, called without a pending call.
+    Plain(PlainClosure),
     /// Not resolvable ahead: each call goes through [`Vm::call_value`].
     Dynamic,
 }
@@ -60,6 +62,11 @@ impl VmCallback {
                 Ok(Err(_)) => {}
                 Err(t) => return Err(vm.runtime_error_from(t)),
             }
+        } else if let Some(plain) = vm.prepare_plain_closure(&self.cb) {
+            // The cached call holds the closure, so the callable value is
+            // released as below.
+            self.cb = Value::Null;
+            self.state = CallbackState::Plain(plain);
         } else if let Some(call) = vm.take_checked_callable(&self.cb) {
             // The argument check already resolved this callable.
             self.cb = Value::Null;
@@ -96,6 +103,7 @@ impl ArrayCallback<Vm> for VmCallback {
         }
         let r = match &self.state {
             CallbackState::Prepared(call) => vm.call_prepared(call, args),
+            CallbackState::Plain(call) => vm.call_plain(call, args),
             _ => vm.call_value(&self.cb, args.iter_mut().map(std::mem::take).collect()),
         };
         r.map_err(|t| vm.runtime_error_from(t))

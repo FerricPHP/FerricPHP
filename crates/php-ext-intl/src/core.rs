@@ -22,14 +22,72 @@ pub(crate) struct IntlObj {
     /// The object's last error.
     pub err: ErrorState,
     /// The class payload.
-    pub data: Option<Box<dyn Any>>,
+    pub data: Data,
+}
+
+/// The class payload of an intl object. A time zone, the payload of the
+/// factory functions, sits inline: no allocation of its own.
+#[derive(Default)]
+pub(crate) enum Data {
+    /// Not constructed.
+    #[default]
+    None,
+    /// An `IntlTimeZone`'s zone.
+    Zone(php_intl::timezone::TimeZone),
+    /// Any other payload.
+    Boxed(Box<dyn Any>),
+}
+
+impl Data {
+    /// The payload as `&mut dyn Any`.
+    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+        match self {
+            Data::None => None,
+            Data::Zone(z) => Some(z),
+            Data::Boxed(b) => Some(&mut **b),
+        }
+    }
+
+    /// The payload as `&dyn Any`.
+    fn as_any(&self) -> Option<&dyn Any> {
+        match self {
+            Data::None => None,
+            Data::Zone(z) => Some(z),
+            Data::Boxed(b) => Some(&**b),
+        }
+    }
+
+    /// A payload holding `v`.
+    fn new<T: 'static>(v: T) -> Data {
+        let mut v = Some(v);
+        if let Some(z) =
+            (&mut v as &mut dyn Any).downcast_mut::<Option<php_intl::timezone::TimeZone>>()
+        {
+            if let Some(z) = z.take() {
+                return Data::Zone(z);
+            }
+        }
+        match v {
+            Some(v) => Data::Boxed(Box::new(v)),
+            None => Data::None,
+        }
+    }
+
+    /// Moves the payload out.
+    fn take(&mut self) -> Option<Box<dyn Any>> {
+        match std::mem::take(self) {
+            Data::None => None,
+            Data::Zone(z) => Some(Box::new(z)),
+            Data::Boxed(b) => Some(b),
+        }
+    }
 }
 
 impl std::fmt::Debug for IntlObj {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("IntlObj")
             .field("err", &self.err)
-            .field("constructed", &self.data.is_some())
+            .field("constructed", &!matches!(self.data, Data::None))
             .finish()
     }
 }
@@ -109,7 +167,10 @@ pub(crate) fn create(_vm: &mut Vm, o: &Obj) -> VmResult<()> {
 /// Runs `f` on the payload of `o` when it is constructed with type `T`.
 pub(crate) fn with<T: 'static, R>(o: &Obj, f: impl FnOnce(&mut T) -> R) -> Option<R> {
     object::internal::<IntlObj, _>(o, |s| {
-        s.data.as_mut().and_then(|d| d.downcast_mut::<T>()).map(f)
+        s.data
+            .as_any_mut()
+            .and_then(|d| d.downcast_mut::<T>())
+            .map(f)
     })
     .flatten()
 }
@@ -121,7 +182,7 @@ pub(crate) fn is_constructed<T: 'static>(o: &Obj) -> bool {
 
 /// Stores the payload of `o`.
 pub(crate) fn set_data<T: 'static>(o: &Obj, v: T) {
-    let done = object::internal::<IntlObj, _>(o, |s| s.data = Some(Box::new(v) as Box<dyn Any>));
+    let done = object::internal::<IntlObj, _>(o, |s| s.data = Data::new(v));
     if done.is_none() {
         // Objects created before the hook ran (should not happen).
         object::set_internal(o, IntlObj::default());
@@ -130,7 +191,7 @@ pub(crate) fn set_data<T: 'static>(o: &Obj, v: T) {
 
 /// Stores the payload of `o` (for values built in a closure).
 pub(crate) fn set_boxed(o: &Obj, v: Box<dyn Any>) {
-    if object::internal::<IntlObj, _>(o, |s| s.data = Some(v)).is_none() {
+    if object::internal::<IntlObj, _>(o, |s| s.data = Data::Boxed(v)).is_none() {
         object::set_internal(o, IntlObj::default());
     }
 }
@@ -164,7 +225,7 @@ pub(crate) fn with_global<R>(f: impl FnOnce(&mut ErrorState) -> R) -> R {
 /// payload owns (see `php_vm::gc` for the contract). Payloads not listed
 /// here report nothing, which keeps their targets alive.
 pub(crate) fn gc_traverse(s: &IntlObj, v: &mut php_vm::gc::GcVisitor<'_>) {
-    let Some(d) = s.data.as_deref() else {
+    let Some(d) = s.data.as_any() else {
         return;
     };
     crate::newfmt::gc_payload(d, v);
