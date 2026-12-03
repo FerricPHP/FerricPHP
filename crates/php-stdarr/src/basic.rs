@@ -489,7 +489,18 @@ pub fn array_count_values<C: RuntimeContext + ?Sized>(
 
 /// `array_flip(array $array): array`.
 pub fn array_flip<C: RuntimeContext + ?Sized>(ctx: &mut C, array: &HashTable) -> RtResult<ZArray> {
-    let mut out = HashTable::with_capacity(array.len());
+    // A flipped array is a list only when its values are 0, 1, 2 ... in
+    // order: unless the first is 0, it starts as a hash, not as a list
+    // turned into one by its first out-of-order key.
+    let first_is_zero = array
+        .values()
+        .next()
+        .is_some_and(|v| matches!(v, Value::Int(0)));
+    let mut out = if first_is_zero {
+        HashTable::with_capacity(array.len())
+    } else {
+        HashTable::with_capacity_mixed(array.len())
+    };
     for pos in 0..array.used() {
         let Some((v, key)) = array.entry_at(pos) else {
             continue;
