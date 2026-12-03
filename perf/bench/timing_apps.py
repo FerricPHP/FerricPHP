@@ -258,6 +258,16 @@ def serve(binary, work, port, cores, log, jit=None):
                  '--php-threads', str(PHP_THREADS)]
     else:
         flags = ['-S', f'127.0.0.1:{port}']
+    # A server already on the port (a stale one, another run's) would
+    # answer for this one, whose own start then fails to bind: every
+    # request would time that server instead. Refuse to measure.
+    try:
+        socket.create_connection(('127.0.0.1', port), timeout=0.2).close()
+    except OSError:
+        pass
+    else:
+        raise RuntimeError(f'port {port} is already in use by another process; '
+                           f'stop it before timing (ss -ltnp | grep :{port})')
     cmd = (['taskset', '-c', cores] if cores else []) + [binary] + SETTINGS + extra + flags
     f = open(log, 'a')
     p = subprocess.Popen(cmd, cwd=work, stdout=f, stderr=subprocess.STDOUT,
@@ -267,9 +277,12 @@ def serve(binary, work, port, cores, log, jit=None):
             raise RuntimeError(f'the server ended at once (see {log})')
         try:
             socket.create_connection(('127.0.0.1', port), timeout=0.2).close()
-            return p
         except OSError:
             time.sleep(0.05)
+            continue
+        if p.poll() is not None:
+            raise RuntimeError(f'the server ended at once (see {log})')
+        return p
     p.kill()
     raise RuntimeError(f'the server did not open port {port}')
 
