@@ -846,6 +846,10 @@ fn get_class_methods(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             &format!("must be an object or a valid class name, {given} given"),
         ));
     };
+    // A class without methods (`stdClass`): the empty array, nothing built.
+    if cls.method_order.is_empty() && cls.lc_name.as_bytes() != b"closure" {
+        return Ok(Value::Array(ZArray::new()));
+    }
     let scope = vm
         .frames
         .get(vm.frames.len().wrapping_sub(2))
