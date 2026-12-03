@@ -277,6 +277,18 @@ fn reserve_output(value: &Value, filter: Option<i64>, options: &FilterArgs) -> b
     !uses_expanding(filter, options) || php_memlimit::try_reserve(encoded_bound(value)).is_ok()
 }
 
+/// The request input storage `input_type` names, when it exists.
+fn storage_of(inputs: &FilterInputs, input_type: i64) -> Option<&ZArray> {
+    match input_type {
+        php_filter::constants::INPUT_POST => inputs.post.as_ref(),
+        php_filter::constants::INPUT_GET => inputs.get.as_ref(),
+        php_filter::constants::INPUT_COOKIE => inputs.cookie.as_ref(),
+        php_filter::constants::INPUT_ENV => inputs.env.as_ref(),
+        php_filter::constants::INPUT_SERVER => inputs.server.as_ref(),
+        _ => None,
+    }
+}
+
 /// The `array|int $options` argument (`default` when not passed).
 fn options(a: &Args, n: usize, default: i64) -> FilterArgs {
     match a.get(n) {
@@ -329,6 +341,11 @@ fn filter_input(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let inputs = inputs(vm, ty);
     let filter = int_or(a, 2, php_filter::constants::FILTER_DEFAULT);
     let opts = options(a, 3, 0);
+    if let Some(value) = storage_of(&inputs, ty).and_then(|s| s.get_str(name.as_bytes())) {
+        if !reserve_output(&value, Some(filter), &opts) {
+            return Ok(Value::Null);
+        }
+    }
     run(vm, |h| {
         php_filter::filter_input(h, &inputs, ty, name.as_bytes(), filter, &opts)
     })
@@ -339,6 +356,11 @@ fn filter_input_array(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let inputs = inputs(vm, ty);
     let opts = options(a, 1, php_filter::constants::FILTER_DEFAULT);
     let add_empty = bool_or(a, 2, true);
+    if let Some(storage) = storage_of(&inputs, ty) {
+        if !reserve_output(&Value::Array(storage.clone()), None, &opts) {
+            return Ok(Value::Null);
+        }
+    }
     run(vm, |h| {
         php_filter::filter_input_array(h, &inputs, ty, &opts, add_empty)
     })
