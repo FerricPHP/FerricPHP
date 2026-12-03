@@ -981,6 +981,31 @@ pub(crate) fn accepted(v: &Value, bits: u32) -> bool {
 /// (untyped, `mixed`, by reference, unchecked) has it.
 const ACCEPT_REF: u32 = 1 << 31;
 
+/// A [`Builtin::accepts`] entry's mark of a parameter typed with class
+/// names (`DateTimeZone $object`): an object is checked against the
+/// declared type by [`accepted_param`] instead of being left to the
+/// generic call. No value has it as its [`accept_bit`].
+pub(crate) const ACCEPT_CLASS: u32 = 1 << 30;
+
+/// [`accepted`], and for a parameter with [`ACCEPT_CLASS`], an object of
+/// one of its classes (`zend_parse_arg_obj`'s `instanceof_function`, which
+/// takes it as it is). `i` is the argument's position in a call of `b`.
+#[inline]
+pub(crate) fn accepted_param(v: &Value, bits: u32, b: &Builtin, i: usize) -> bool {
+    if accepted(v, bits) {
+        return true;
+    }
+    if bits & ACCEPT_CLASS == 0 || !matches!(v, Value::Object(_)) {
+        return false;
+    }
+    let params = &b.signature().params;
+    params
+        .get(i)
+        .or_else(|| params.last().filter(|_| b.flags & flags::VARIADIC != 0))
+        .and_then(|p| p.ty.as_ref())
+        .is_some_and(|ty| crate::call::param_accepts(ty, v))
+}
+
 /// The [`Builtin::accepts`] entry of parameter `p`: every bit when its
 /// type is not checked against the argument before the handler runs (no
 /// type, `mixed`, a by-reference parameter, whose type the handler checks
@@ -1007,7 +1032,12 @@ fn param_accepts(p: &ParamInfo) -> u32 {
             } else {
                 0
             };
-            (ty.mask & (scalar | mask::CALLABLE)) | iterable
+            let class = if !ty.classes.is_empty() && ty.intersections.is_empty() {
+                ACCEPT_CLASS
+            } else {
+                0
+            };
+            (ty.mask & (scalar | mask::CALLABLE)) | iterable | class
         }
         _ => u32::MAX,
     }

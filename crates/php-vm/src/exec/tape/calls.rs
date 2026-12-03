@@ -6202,11 +6202,11 @@ impl Prepared {
 /// enumerated iterator, it cost ~33 instructions a one-argument call.
 #[inline(always)]
 #[allow(clippy::inline_always)] // once, in `call_native`
-fn args_accepted(args: &[Option<Value>], table: &[u32], last: u32) -> bool {
+fn args_accepted(args: &[Option<Value>], table: &[u32], last: u32, b: &Builtin) -> bool {
     for (i, arg) in args.iter().enumerate() {
         let bits = table.get(i).copied().unwrap_or(last);
         match arg {
-            Some(v) if crate::func::accepted(v, bits) => {}
+            Some(v) if crate::func::accepted_param(v, bits, b, i) => {}
             _ => return false,
         }
     }
@@ -6325,7 +6325,7 @@ pub(super) fn call_native(
         // all `Some` (`send`, `send_ref`).
         let table = b.accepts();
         if let Some(&last) = table.last() {
-            if !args_accepted(&frame.args, table, last) {
+            if !args_accepted(&frame.args, table, last, b) {
                 return Err(prep);
             }
         }

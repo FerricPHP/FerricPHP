@@ -3743,7 +3743,7 @@ impl Vm {
                     return prefer && !matches!(v, Value::Reference(_));
                 }
             }
-            crate::func::accepted(v, table.get(i).copied().unwrap_or(last))
+            crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), &b, i)
         });
         if !taken {
             return None;
@@ -3866,7 +3866,7 @@ impl Vm {
                     return prefer;
                 }
             }
-            crate::func::accepted(v, table.get(i).copied().unwrap_or(last))
+            crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), &b, i)
         });
         if !taken {
             return None;
@@ -4020,11 +4020,9 @@ impl Vm {
         }
         let table = b.accepts();
         let last = table.last().copied().unwrap_or(u32::MAX);
-        if !args
-            .iter()
-            .enumerate()
-            .all(|(i, v)| crate::func::accepted(v, table.get(i).copied().unwrap_or(last)))
-        {
+        if !args.iter().enumerate().all(|(i, v)| {
+            crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), &b, i)
+        }) {
             return Err(args);
         }
         let class = (b.flags & flags::FRAMELESS) >> flags::FRAMELESS_SHIFT;

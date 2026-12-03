@@ -1716,9 +1716,9 @@ fn jit_site_call(vm: &mut crate::vm::Vm, f: &mut crate::vm::Frame, s: &BuiltinSi
     let null = &php_runtime::Value::Null;
     let mut sent = [null; MAX_CALL_ARGS];
     for (k, (slot, &a)) in sent.iter_mut().zip(&s.args[..s.n]).enumerate() {
-        let Some(v) = BuiltinSite::sent(a, f)
-            .filter(|v| s.bits[k] == u32::MAX || crate::func::accepted(v, s.bits[k]))
-        else {
+        let Some(v) = BuiltinSite::sent(a, f).filter(|v| {
+            s.bits[k] == u32::MAX || crate::func::accepted_param(v, s.bits[k], &s.b, k)
+        }) else {
             return false;
         };
         *slot = v;
