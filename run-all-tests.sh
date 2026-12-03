@@ -155,7 +155,7 @@ main() {
     echo
     echo "### PHASE 4: runtime against the C implementation (the deliverable: the"
     echo "### total runtime of ours <= 1.10 x C's on identical inputs, both at defaults)"
-    run timing python3 perf/bench/timing.py --no-build --ref "$ref"
+    run timing python3 perf/bench/timing.py --no-build --apps --ref "$ref"
     rc_time=$?
     echo "timing exit code: $rc_time"
 
