@@ -1837,6 +1837,13 @@ pub struct MethodCallCacheEntry {
     pub name_lit: Option<u32>,
     /// Method name (for matching when called dynamically).
     pub name: ZStr,
+    /// Whether this entry resolves a `__call()` trampoline rather than a
+    /// method of that name: the cached function is the class's `__call`
+    /// and the call must carry the called name. Only the generic
+    /// `ZEND_INIT_METHOD_CALL` arm matches these (the name is the name
+    /// `__call()` answers for); [`crate::call::method_entry_hit`] skips
+    /// them, so no path pushes one without its `magic_name`.
+    pub magic: bool,
     /// Whether calls of this entry's method from this site can be answered
     /// without a frame (`exec::tape::calls::accessor_now`): 0 not tried
     /// yet, 1 no (another kind of method, or a call that passes another

@@ -695,6 +695,7 @@ impl Vm {
             is_static,
             name_lit: Some(lit),
             name: name.clone(),
+            magic: false,
             accessor: std::cell::Cell::new(0),
         };
         let mut cache = f.code().method_cache.borrow_mut();
@@ -766,6 +767,7 @@ impl Vm {
                                 .as_ref()
                                 .and_then(std::rc::Weak::upgrade),
                             cached.is_static,
+                            cached.magic,
                         )
                     })
                 } else {
@@ -778,13 +780,23 @@ impl Vm {
             None
         };
 
-        if let Some((func, method_scope, is_static)) = hit {
+        if let Some((func, method_scope, is_static, magic)) = hit {
             let called = cls.clone();
             let this = if is_static { None } else { Some(o) };
+            // A `__call()` trampoline the site already resolved: the walk
+            // that answered the same name last time (lower-casing it, the
+            // private-method rule, the method-table misses) decided it;
+            // the entry carries the trampoline itself.
+            let magic_name = if magic {
+                Some(trampoline_name(&name))
+            } else {
+                None
+            };
             self.push_pending(PendingCall {
                 this,
                 scope: method_scope,
                 called: Some(called),
+                magic_name,
                 ..PendingCall::new(func)
             });
             return Ok(());
@@ -810,6 +822,7 @@ impl Vm {
                         _ => None,
                     },
                     name: name.clone(),
+                    magic: false,
                     accessor: std::cell::Cell::new(0),
                 };
                 let mut cache = self.frame().code().method_cache.borrow_mut();
@@ -830,7 +843,12 @@ impl Vm {
             }
         }
         let call = self.method_call(&o, &name)?;
-        if !has_get_method && call.magic_name.is_none() {
+        // A plain method, or a `__call()` trampoline the walk just found:
+        // both are cached, the entry marked for the trampoline so its hit
+        // pushes the called name with it (and so no name-literal path,
+        // which would drop that name, takes it).
+        let magic = call.is_magic_trampoline();
+        if !has_get_method && (call.magic_name.is_none() || magic) {
             let is_static = call.this.is_none();
             let entry = MethodCallCacheEntry {
                 class_addr: cls_addr,
@@ -847,6 +865,7 @@ impl Vm {
                     _ => None,
                 },
                 name,
+                magic,
                 accessor: std::cell::Cell::new(0),
             };
             let mut cache = self.frame().code().method_cache.borrow_mut();
@@ -1292,6 +1311,7 @@ impl Vm {
             is_static: hit.this.is_none(),
             name_lit: Some(lit),
             name: name.clone(),
+            magic: false,
             accessor: std::cell::Cell::new(0),
         };
         let Ok(mut cache) = f.code().method_cache.try_borrow_mut() else {
@@ -7488,7 +7508,7 @@ fn cached_method(
     scope_addr: usize,
     lit: u32,
 ) -> Option<(Func, Option<Rc<Class>>, bool)> {
-    if cached.scope_addr != scope_addr || cached.name_lit != Some(lit) {
+    if cached.magic || cached.scope_addr != scope_addr || cached.name_lit != Some(lit) {
         return None;
     }
     cached.func.get().map(|func| {
@@ -8294,6 +8314,7 @@ impl Vm {
                     is_static: call.this.is_none(),
                     name_lit: None,
                     name: m.clone(),
+                    magic: false,
                     accessor: std::cell::Cell::new(0),
                 };
                 let Ok(mut cache) = f.code().method_cache.try_borrow_mut() else {
@@ -8347,6 +8368,7 @@ impl Vm {
             is_static: true,
             name_lit: None,
             name: method,
+            magic: false,
             accessor: std::cell::Cell::new(0),
         };
         let Ok(mut cache) = f.code().method_cache.try_borrow_mut() else {
