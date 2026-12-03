@@ -525,6 +525,30 @@ pub fn parse_url_ex(str: &[u8]) -> Option<ParsedUrl> {
 mod tests {
     use super::*;
 
+    /// `urldecode()` / `rawurldecode()` edge cases as `/usr/bin/php8.5`
+    /// gives them: a lone, incomplete or non-hex `%` is kept; a valid
+    /// `%XX` at the end is decoded.
+    #[test]
+    fn url_decode_edges_match_php() {
+        for (input, plus, raw) in [
+            ("%", "%", "%"),
+            ("%4", "%4", "%4"),
+            ("%zz", "%zz", "%zz"),
+            ("a+b%41%", "a bA%", "a+bA%"),
+            ("%%41", "%A", "%A"),
+            ("x%41y+z%2", "xAy z%2", "xAy+z%2"),
+            (
+                "hello+world+%26+more",
+                "hello world & more",
+                "hello+world+&+more",
+            ),
+            ("", "", ""),
+        ] {
+            assert_eq!(urldecode(input.as_bytes()), plus.as_bytes(), "{input}");
+            assert_eq!(rawurldecode(input.as_bytes()), raw.as_bytes(), "{input}");
+        }
+    }
+
     /// `php_url_encode()`'s byte-at-a-time loop.
     fn reference_encode(s: &[u8], raw: bool) -> Vec<u8> {
         let mut out = Vec::new();
