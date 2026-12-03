@@ -2250,7 +2250,18 @@ pub(super) fn assign_cv_in(f: &mut Frame, cv: u32, val: Operand, dst: Option<u32
         };
         let old_simple = r.try_borrow().is_some_and(|inner| simple(&inner));
         if !old_simple || !simple(&v) {
-            release_rooted(Some(v));
+            // `assign_operand` may have moved the value out of its
+            // temporary; give it back, as the generic path re-reads the
+            // operand from where the fast path left it.
+            if let Operand::Tmp(t) = val {
+                if let Some(s) = f.slots.tmps_mut().get_mut(t as usize) {
+                    *s = v;
+                } else {
+                    release_rooted(Some(v));
+                }
+            } else {
+                release_rooted(Some(v));
+            }
             return false;
         }
         // The result first, as the generic assignment stores it.
