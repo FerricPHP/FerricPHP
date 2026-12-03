@@ -2019,6 +2019,12 @@ impl HashTable {
         if !(2..=64).contains(&n) || self.used != self.count {
             return false;
         }
+        // A first value that is no integer settles it before the buffer
+        // is set up.
+        // SAFETY: 0 is below `used` (at least 2) of a table without holes.
+        if !matches!(unsafe { &*self.value_at(0) }, Some(Value::Int(_))) {
+            return false;
+        }
         let mut pairs = [(0i64, 0u32); 64];
         let pairs = &mut pairs[..n];
         for (i, pair) in pairs.iter_mut().enumerate() {
@@ -2058,6 +2064,12 @@ impl HashTable {
     pub fn sort_int_keys(&mut self, reverse: bool) -> bool {
         let n = self.used as usize;
         if !(2..=64).contains(&n) || self.used != self.count {
+            return false;
+        }
+        // A string first key settles it before the buffer is set up: a
+        // list's keys are integers; a hash with a string key is left to
+        // the general sort.
+        if !self.is_packed() && !matches!(self.elem(0), Some((ArrayKey::Int(_), _))) {
             return false;
         }
         let mut pairs = [(0i64, 0u32); 64];
