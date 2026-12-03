@@ -685,18 +685,28 @@ fn release_place_str_tmps(f: &mut Frame, place: PlaceId) {
 /// (reference, object, string, `false`, ...), having separated arrays on
 /// the way, which the generic write repeats as a no-op, and created
 /// nothing (a created array has no elements to stop at).
-fn assign_dims(tbl: &mut HashTable, keys: &[Option<ArrayKey>], v: Value) -> Result<Value, Value> {
-    let Some((Some(key), rest)) = keys.split_first() else {
+///
+/// Each key is used once and moved out of `keys` where the table takes
+/// it (a clone of a string key's handle, and its release, saved a level).
+fn assign_dims(
+    tbl: &mut HashTable,
+    keys: &mut [Option<ArrayKey>],
+    v: Value,
+) -> Result<Value, Value> {
+    let Some((first, rest)) = keys.split_first_mut() else {
+        return Err(v);
+    };
+    let Some(key) = first.take() else {
         return Err(v);
     };
     if rest.is_empty() {
-        return match tbl.get_mut(key) {
+        return match tbl.get_mut(&key) {
             Some(slot) if is_plain_value(slot) => Ok(std::mem::replace(slot, v)),
             Some(_) => Err(v),
-            None => Ok(std::mem::replace(tbl.lookup_ex(key.clone()).0, v)),
+            None => Ok(std::mem::replace(tbl.lookup_ex(key).0, v)),
         };
     }
-    let (elem, _) = tbl.lookup_ex(key.clone());
+    let (elem, _) = tbl.lookup_ex(key);
     if matches!(elem, Value::Null) {
         *elem = Value::Array(ZArray::new());
     }

@@ -129,7 +129,7 @@ pub(in crate::exec) fn assign_static_dims_in(
     if !is_static_dims(f, pid) {
         return Err(v);
     }
-    let Some((keys, n)) = write_keys_in(f, pid) else {
+    let Some((mut keys, n)) = write_keys_in(f, pid) else {
         return Err(v);
     };
     let Some((cell, _)) = crate::rtcache::static_place_cell_in(f, pid) else {
@@ -143,7 +143,7 @@ pub(in crate::exec) fn assign_static_dims_in(
         let Value::Array(arr) = &mut *slot else {
             return Err(v);
         };
-        match assign_dims(arr.make_mut(), &keys[..n], v) {
+        match assign_dims(arr.make_mut(), &mut keys[..n], v) {
             Ok(old) => old,
             Err(v) => return Err(v),
         }

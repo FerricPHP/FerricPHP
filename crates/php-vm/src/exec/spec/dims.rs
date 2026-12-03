@@ -662,7 +662,7 @@ pub(in crate::exec) fn assign_dims_cv_in(
 #[inline(always)]
 #[allow(clippy::inline_always)] // the body of `assign_dims_cv_in`
 fn assign_dims_plain_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) -> bool {
-    let Some((keys, n)) = write_keys_in(f, place) else {
+    let Some((mut keys, n)) = write_keys_in(f, place) else {
         return false;
     };
     let Some(v) = plain_value_in(f, val) else {
@@ -678,7 +678,7 @@ fn assign_dims_plain_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) ->
         return false;
     };
     f.unsync_cv_from_symtab(cv);
-    let res = assign_dims(arr.make_mut(), &keys[..n], v);
+    let res = assign_dims(arr.make_mut(), &mut keys[..n], v);
     if f.symtab_attached {
         f.sync_cv_to_symtab(cv, &Value::Array(arr.clone()));
     }
@@ -714,7 +714,7 @@ fn assign_dims_wide_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) -> 
     if f.symtab_attached {
         return false;
     }
-    let Some((keys, n)) = write_keys_in(f, place) else {
+    let Some((mut keys, n)) = write_keys_in(f, place) else {
         return false;
     };
     let Some(v) = dim_value_in(f, val) else {
@@ -724,10 +724,10 @@ fn assign_dims_wide_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) -> 
         return false;
     };
     let res = match slot.as_mut() {
-        Some(Value::Array(arr)) => assign_dims_wide(arr.make_mut(), &keys[..n], v),
+        Some(Value::Array(arr)) => assign_dims_wide(arr.make_mut(), &mut keys[..n], v),
         Some(Value::Reference(r)) => match r.try_borrow_mut() {
             Some(mut held) => match &mut *held {
-                Value::Array(arr) => assign_dims_wide(arr.make_mut(), &keys[..n], v),
+                Value::Array(arr) => assign_dims_wide(arr.make_mut(), &mut keys[..n], v),
                 _ => Err(v),
             },
             None => Err(v),
@@ -756,24 +756,29 @@ fn assign_dims_wide_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) -> 
 /// element (`None` for a new key) on success; `v` back otherwise.
 fn assign_dims_wide(
     tbl: &mut HashTable,
-    keys: &[Option<ArrayKey>],
+    keys: &mut [Option<ArrayKey>],
     v: Value,
 ) -> Result<Option<Value>, Value> {
-    let Some((Some(key), rest)) = keys.split_first() else {
+    // Each key is used once and moved where the table takes it
+    // (`assign_dims`).
+    let Some((first, rest)) = keys.split_first_mut() else {
+        return Err(v);
+    };
+    let Some(key) = first.take() else {
         return Err(v);
     };
     if rest.is_empty() {
-        return match tbl.get_mut(key) {
+        return match tbl.get_mut(&key) {
             Some(Value::Reference(_)) => Err(v),
             Some(slot) => Ok(Some(std::mem::replace(slot, v))),
             None => {
                 // A new element: the null the lookup adds owns nothing.
-                std::mem::forget(std::mem::replace(tbl.lookup_ex(key.clone()).0, v));
+                std::mem::forget(std::mem::replace(tbl.lookup_ex(key).0, v));
                 Ok(None)
             }
         };
     }
-    let (elem, _) = tbl.lookup_ex(key.clone());
+    let (elem, _) = tbl.lookup_ex(key);
     if matches!(elem, Value::Null) {
         *elem = Value::Array(ZArray::new());
     }
