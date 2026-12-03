@@ -3192,6 +3192,14 @@ fn fe_step_packed_kv(f: &mut Frame, inst: &Inst) -> bool {
         return false;
     }
     let (slots, iters) = f.slots_iters_mut();
+    // The table first: a hash (the commonest `foreach` with a key) leaves
+    // at once for the plain step, with the loop variables untouched.
+    let Some(Some(ForeachIter::Array { arr, pos })) = iters.get_mut(inst.a as usize) else {
+        return false;
+    };
+    if !arr.is_packed() {
+        return false;
+    }
     let Some((to, key_to)) = two_slots_mut(slots.cvs_mut(), inst.b as usize, inst.d as usize)
     else {
         return false;
@@ -3202,9 +3210,6 @@ fn fe_step_packed_kv(f: &mut Frame, inst: &Inst) -> bool {
     {
         return false;
     }
-    let Some(Some(ForeachIter::Array { arr, pos })) = iters.get_mut(inst.a as usize) else {
-        return false;
-    };
     let at = *pos;
     let Some(v) = arr.get_packed(i64::from(at)) else {
         return false;
@@ -3249,6 +3254,13 @@ fn fe_step_packed(f: &mut Frame, inst: &Inst) -> bool {
         return false;
     }
     let (slots, iters) = f.slots_iters_mut();
+    // The table first: a hash leaves at once for the plain step.
+    let Some(Some(ForeachIter::Array { arr, pos })) = iters.get_mut(inst.a as usize) else {
+        return false;
+    };
+    if !arr.is_packed() {
+        return false;
+    }
     let Some(to) = slots.cvs_mut().get_mut(inst.b as usize) else {
         return false;
     };
@@ -3256,9 +3268,6 @@ fn fe_step_packed(f: &mut Frame, inst: &Inst) -> bool {
     if to.as_ref().is_some_and(|old| !scalar(old)) {
         return false;
     }
-    let Some(Some(ForeachIter::Array { arr, pos })) = iters.get_mut(inst.a as usize) else {
-        return false;
-    };
     let at = *pos;
     let Some(v) = arr.get_packed(i64::from(at)) else {
         return false;
