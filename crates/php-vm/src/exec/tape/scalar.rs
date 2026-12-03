@@ -259,6 +259,16 @@ pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
             a: tmp_off(code, t)?,
             ..plain(TOp::FreeT)
         },
+        // `clone $cv` of a plain object ([`clone_cv`]); anything else
+        // goes to the VM as before (`run_vm_op`).
+        Op::Clone {
+            a: Operand::Cv(cv),
+            dst,
+        } => Inst {
+            a: cv_off(code, cv)?,
+            b: tmp_off(code, dst)?,
+            ..plain(TOp::CloneC)
+        },
         Op::JmpSet {
             a: Operand::Cv(cv),
             dst,
@@ -1100,10 +1110,11 @@ pub(super) unsafe fn match_jump(frame: *mut Frame, inst: &Inst) -> isize {
 }
 
 /// `Op::Free` of a temporary (`ZEND_FREE`: `zval_ptr_dtor_nogc`), as
-/// `hot::step_ext` runs it: a scalar or a string is released, and so is
-/// an array or an object another handle shares (the release drops a
-/// count). Declines anything whose release could free an array or object
-/// or run a destructor (the generic op's).
+/// `hot::step_ext` runs it: a scalar, a string or an object is released
+/// (the last handle of an object frees it, or queues its destructor for
+/// the poll after the row), and so is an array another handle shares (the
+/// release drops a count). Declines an array this is the last handle of
+/// (the generic op's).
 ///
 /// # Safety
 /// As [`move_tmp`].
@@ -1116,16 +1127,48 @@ pub(super) unsafe fn free_tmp(frame: *mut Frame, inst: &Inst) -> bool {
     let plain = match &*slot {
         Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) => true,
         Value::Array(a) => a.refcount() >= 2,
-        // An object another handle keeps (the `$this` a fluent method
-        // returned, discarded): the release drops a count, no destructor
-        // can run and `zval_ptr_dtor_nogc` buffers no root.
-        Value::Object(o) => o.refcount() >= 2,
+        // `zval_ptr_dtor_nogc` buffers no root: the release is the
+        // object's own (`OBJ_RELEASE`).
+        Value::Object(_) => true,
         _ => false,
     };
     if plain {
         *slot = Value::Null;
     }
     plain
+}
+
+/// `clone $cv` of a variable holding an object [`crate::props::clone_plain_raw`]
+/// handles (a class with no readonly property, which would need the VM
+/// to forget the clone's reinitialization markers): the clone into the
+/// temporary at `b`. Declines, nothing changed, for anything else
+/// (`run_vm_op` then tries [`crate::vm::Vm::clone_cv_plain`], and the
+/// generic op after it) and for a temporary holding a value to release.
+///
+/// # Safety
+/// As [`move_tmp`]; `inst` is a [`TOp::CloneC`] row.
+#[inline(never)]
+pub(super) unsafe fn clone_cv(frame: *mut Frame, inst: &Inst) -> bool {
+    // SAFETY: the caller's contract.
+    let st = unsafe { frame_st(frame) };
+    // SAFETY: `a` is a validated variable offset.
+    let Some(Value::Object(o)) = (unsafe { &*cv_slot(st, inst.a) }) else {
+        return false;
+    };
+    // SAFETY: `b` is a validated temporary offset.
+    let dst = unsafe { tmp_slot(st, inst.b) };
+    if !is_scalar(dst) {
+        return false;
+    }
+    if crate::props::has_readonly_prop(&crate::object::data(o).class) {
+        return false;
+    }
+    let Some(n) = crate::props::clone_plain_raw(o) else {
+        return false;
+    };
+    // A scalar has nothing to drop.
+    std::mem::forget(std::mem::replace(dst, Value::Object(n)));
+    true
 }
 
 /// The truth of a consumed temporary holding a string, an array or an

@@ -94,6 +94,24 @@ pub(crate) unsafe fn addref_raw(p: *const u8) {
     }
 }
 
+/// [`addref_raw`] `n` times over, in one increment.
+///
+/// # Safety
+///
+/// As [`addref_raw`].
+#[inline(always)]
+pub(crate) unsafe fn addref_raw_n(p: *const u8, n: u32) {
+    // SAFETY: as in `addref_raw`.
+    unsafe {
+        if (*p).wrapping_sub(TAG_HANDLE) < HANDLE_TAGS {
+            let rc = p.add(8).cast::<*mut u32>().read();
+            if rc.addr() & 3 == 0 {
+                *rc = (*rc).wrapping_add(n);
+            }
+        }
+    }
+}
+
 /// `zval_ptr_dtor`: releases what the 16 bytes at `p` (a `Value` or an
 /// `Option<Value>`) hold. The bytes are left as they were: the caller
 /// treats the slot as empty afterwards.

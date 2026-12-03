@@ -2108,6 +2108,53 @@ fn temporary_truth_and_free_rows() {
     assert_eq!(run(TEMPORARY_TRUTH), "y.Ty.Ty.T y!y!y!\n");
 }
 
+const CLONE_AND_FREE: &str = r#"<?php
+class D { public $n; function __construct($n){$this->n=$n;} function __destruct(){ echo "d{$this->n} "; } }
+class RO { public function __construct(public readonly int $v) {} }
+#[AllowDynamicProperties] class P { public $a = 1; }
+function f() {
+  $o = new D(1);
+  for ($i = 0; $i < 3; $i++) {
+    clone($o);
+    echo "a$i ";
+    $c = clone $o;
+    $c->n = 10 + $i;
+  }
+  echo "| ";
+  $r = new RO(5);
+  for ($i = 0; $i < 3; $i++) { $q = clone $r; echo $q->v; }
+  $p = new P; $p->x = [1]; $p->x[] = 2;
+  for ($i = 0; $i < 2; $i++) { $q = clone $p; $q->a = 2; echo count($q->x), $p->a; }
+  echo "\n";
+}
+f();
+echo "end\n";
+"#;
+
+/// `clone $cv` is a row ([`TOp::CloneC`]) and the release of a temporary
+/// holding the last handle of an object ([`TOp::FreeT`]) runs its
+/// destructor at the row's poll: the order of the destructors (expected
+/// values from php 8.5), a readonly class (the VM's clone), dynamic
+/// properties.
+#[test]
+fn clone_row_and_free_of_the_last_object_handle() {
+    let arrays = op_arrays(CLONE_AND_FREE);
+    for code in &arrays {
+        check(code);
+    }
+    let code = with_cv(&arrays, "r");
+    let tape = check(code);
+    assert!(
+        tape.iter().any(|i| i.op == TOp::CloneC),
+        "{:?}",
+        code.ops
+    );
+    assert_eq!(
+        run(CLONE_AND_FREE),
+        "d1 a0 d1 a1 d10 d1 a2 d11 | 5552121\nd1 d12 end\n"
+    );
+}
+
 const MATCH_TABLE: &str = r#"<?php
 function g($v) {
   return match ($v) { 'a' => 1, 'b', 'c' => 2, 10 => 3, '10' => 4, default => 0 };
@@ -2203,4 +2250,62 @@ fn a_call_without_arguments_is_worth_entering() {
         }
     }
     assert_eq!(run(src), "x,xx\n");
+}
+
+/// `echo` of variables, literals and temporaries runs on the tape: into a
+/// buffer with a chunk size (the write that reaches it runs the handler,
+/// so it is the generic op's), with a warning for an undefined variable,
+/// and past the end of a buffer.
+#[test]
+fn echo_on_the_tape_matches_php() {
+    let src = r#"<?php
+function cb($b, $f) { return "[" . $b . "]"; }
+ob_start('cb', 8);
+for ($i = 0; $i < 6; $i++) { echo $i, "ab", $i * 2, $i . "x", 1.5, null, true; }
+ob_end_flush();
+echo "\n";
+function g() { echo $u; $s = "k"; echo $s . "!", -7, "\n"; }
+g();
+ob_start();
+for ($i = 0; $i < 3; $i++) { echo "r", $i; }
+$x = ob_get_clean();
+echo strtoupper($x), "\n";
+"#;
+    assert_eq!(
+        run(src),
+        "[0ab00x1.5][11ab21x1.5][12ab42x1.5][13ab63x1.5][14ab84x1.5][15ab105x][1.51]\n\
+\nWarning: Undefined variable $u in t.php on line 7\nk!-7\nR0R1R2\n"
+    );
+}
+
+/// `$v = $a["key"]` over a variable that holds an array (a loop variable
+/// fetched again and again) releases the old array after the store: its
+/// objects' destructors run when their last handle goes.
+#[test]
+fn string_key_fetch_over_an_array_matches_php() {
+    let src = r#"<?php
+class D { function __construct(public $n) {} function __destruct() { echo "d{$this->n}\n"; } }
+$rows = [];
+for ($i = 0; $i < 3; $i++) { $rows[] = ["id" => $i, "tags" => [new D($i), "t$i"]]; }
+$k = "tags";
+$x = null;
+foreach ([0, 1, 2] as $i) {
+    $r = $rows[$i];
+    $x = $r["tags"];
+    echo "got ", $x[1], "\n";
+}
+$rows = null; $r = null;
+echo "after rows\n";
+$x = $x["zz"] ?? 5;
+echo "end\n";
+$y = ["a" => [1, 2], "b" => [3]];
+for ($i = 0; $i < 3; $i++) { $z = $y["a"]; $z = $y["b"]; $w = $y[$k] ?? "none"; }
+echo count($z), "\n";
+$y = ["a" => ["a" => [9]]];
+$y = $y["a"]; $y = $y["a"];
+echo $y[0], "\n";"#;
+    assert_eq!(
+        run(src),
+        "got t0\ngot t1\ngot t2\nd0\nd1\nafter rows\nd2\nend\n1\n9\n"
+    );
 }

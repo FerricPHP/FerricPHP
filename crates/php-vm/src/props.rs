@@ -2829,32 +2829,7 @@ impl Vm {
     /// slot (dynamic properties are copied). `None` when any applies;
     /// nothing was changed.
     fn clone_plain(&mut self, o: &Obj) -> Option<Obj> {
-        let d = object::data(o);
-        let cls = &d.class;
-        if cls.flags & (cflags::ENUM | cflags::NO_CLONE) != 0
-            || cls.magic.clone.is_some()
-            || cls.hooks.as_ref().is_some_and(|h| h.clone.is_some())
-            || d.flags.get() & (oflags::PROP_ORDER | oflags::PROPS_TABLE | oflags::STALE_PROPS) != 0
-            || d.lazy.borrow().is_some()
-            || d.internal.borrow().is_some()
-        {
-            return None;
-        }
-        let n = {
-            let src = d.slots.borrow();
-            if src.iter().any(|s| matches!(s, Some(Value::Reference(_)))) {
-                return None;
-            }
-            object::new_object_from_defaults(cls.clone(), &src)
-        };
-        let nd = object::data(&n);
-        nd.copy_unset_flags(d);
-        // The dynamic properties are copied as the general path does.
-        let src = d.dynamic.borrow();
-        if src.is_some() {
-            nd.dynamic.borrow_mut().clone_from(&src);
-        }
-        drop(src);
+        let n = clone_plain_raw(o)?;
         self.clear_reinit(&n);
         Some(n)
     }
@@ -2876,6 +2851,46 @@ impl Vm {
         self.clear_reinit(o);
         r
     }
+}
+
+/// [`Vm::clone_plain`] without the reinitialization markers of the clone
+/// (`Vm::clear_reinit`): the markers belong to readonly properties, so for
+/// a class with none ([`has_readonly_prop`]) there is nothing to forget and
+/// the clone needs no VM.
+pub(crate) fn clone_plain_raw(o: &Obj) -> Option<Obj> {
+    let d = object::data(o);
+    let cls = &d.class;
+    if cls.flags & (cflags::ENUM | cflags::NO_CLONE) != 0
+        || cls.magic.clone.is_some()
+        || cls.hooks.as_ref().is_some_and(|h| h.clone.is_some())
+        || d.flags.get() & (oflags::PROP_ORDER | oflags::PROPS_TABLE | oflags::STALE_PROPS) != 0
+        || d.lazy.borrow().is_some()
+        || d.internal.borrow().is_some()
+    {
+        return None;
+    }
+    let n = {
+        let src = d.slots.borrow();
+        if src.iter().any(|s| matches!(s, Some(Value::Reference(_)))) {
+            return None;
+        }
+        object::new_object_from_defaults(cls.clone(), &src)
+    };
+    let nd = object::data(&n);
+    nd.copy_unset_flags(d);
+    // The dynamic properties are copied as the general path does.
+    let src = d.dynamic.borrow();
+    if src.is_some() {
+        nd.dynamic.borrow_mut().clone_from(&src);
+    }
+    drop(src);
+    Some(n)
+}
+
+/// Whether a class declares a readonly property (what
+/// `Vm::clear_reinit` looks for).
+pub(crate) fn has_readonly_prop(cls: &crate::class::Class) -> bool {
+    cls.props.iter().any(|p| p.is_readonly())
 }
 
 /// The mangled property-table key of a declared property.

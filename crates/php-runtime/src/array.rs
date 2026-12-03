@@ -60,7 +60,7 @@
 
 use crate::numeric::handle_numeric_str;
 use crate::string::{self, ZStr};
-use crate::value::{addref_raw, drop_raw, Value};
+use crate::value::{addref_raw, addref_raw_n, drop_raw, Value};
 use std::alloc::{self, Layout};
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -2159,6 +2159,32 @@ fn fill_packed(n: usize, it: impl Iterator<Item = Value>) -> HashTable {
     t
 }
 
+/// A list of `n` copies of `v` (`array_fill(0, n, v)`): the 16 bytes stored
+/// `n` times and the count of what they hold raised once by `n`, where
+/// `ZVAL_COPY` per element did the test and the increment `n` times.
+fn fill_repeated(n: usize, v: &Value) -> HashTable {
+    let mut t = HashTable::new();
+    if n == 0 {
+        return t;
+    }
+    let cap = size_for(n);
+    t.packed_resize(cap);
+    let base = t.slots();
+    // SAFETY: `n` is at most `cap`, which `packed_resize` made room for; the
+    // copies are bitwise, and the one increment below pays for all of them
+    // (`addref_raw_n`).
+    unsafe {
+        addref_raw_n(std::ptr::from_ref(v).cast::<u8>(), n as u32);
+        for i in 0..n {
+            base.add(i).cast::<Value>().write(std::ptr::read(v));
+        }
+    }
+    t.used = n as u32;
+    t.count = n as u32;
+    t.next_free = n as i64;
+    t
+}
+
 // -- positions, iterators and the ext/standard restructurings ----------------
 
 /// `EG(ht_iterators)`: the positions of `foreach` by reference (and of
@@ -3807,6 +3833,13 @@ impl ZArray {
     #[must_use]
     pub fn from_list_sized(n: usize, values: impl IntoIterator<Item = Value>) -> ZArray {
         ZArray::from_table(fill_packed(n, values.into_iter()))
+    }
+
+    /// A list of `n` copies of `v` (`n` below 2^31): its count is raised
+    /// once, by `n`.
+    #[must_use]
+    pub fn from_repeated(n: usize, v: &Value) -> ZArray {
+        ZArray::from_table(fill_repeated(n, v))
     }
 
     /// An array of `pairs`, a later pair replacing an earlier one with the

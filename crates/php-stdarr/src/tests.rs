@@ -1509,6 +1509,30 @@ fn range_fill_and_key_set_ops_build_lists_directly() {
     assert_eq!(strs(&out), ["1.5", "1.5"]);
     let out = basic::array_fill(0, 2, &Value::Null).unwrap();
     assert_eq!(out.len(), 2);
+    // A counted string and an array are shared, their counts raised by the
+    // size (the one the filled array's 0 and the source value hold included).
+    let long = Value::str("a string long enough not to be interned, 0123456789");
+    let before = if let Value::Str(s) = &long { s.refcount() } else { 0 };
+    let out = basic::array_fill(0, 20, &long).unwrap();
+    assert_eq!(out.len(), 20);
+    if let Value::Str(s) = &long {
+        assert_eq!(s.refcount(), before + 20);
+    }
+    drop(out);
+    if let Value::Str(s) = &long {
+        assert_eq!(s.refcount(), before);
+    }
+    let arr = Value::Array(ZArray::from_values([Value::Int(1), Value::Int(2)]));
+    let out = basic::array_fill(0, 9, &arr).unwrap();
+    assert_eq!(out.len(), 9);
+    if let Value::Array(a) = &arr {
+        assert_eq!(a.refcount(), 10);
+    }
+    drop(out);
+    if let Value::Array(a) = &arr {
+        assert_eq!(a.refcount(), 1);
+    }
+    assert!(basic::array_fill(0, 0, &arr).unwrap().is_empty());
 
     // array_diff_key / array_intersect_key keep the first array's keys.
     let first = Value::Array(ZArray::from_pairs([

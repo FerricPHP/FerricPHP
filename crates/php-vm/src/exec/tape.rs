@@ -642,6 +642,7 @@ enum Br {
 ///   changed); for handlers that neither release a value nor allocate;
 /// * `poll`: the same, followed by a poll for a safe point (anything that
 ///   may release a value or allocate);
+/// * `poll_vm_f`: `poll_f`, but a declined row is run by `run_vm_op`;
 /// * `branch`: `unsafe fn(St, &Inst) -> Br`; a taken jump polls, as every
 ///   jump does;
 /// * `branch_poll`: the same, polling on the fall-through path as well;
@@ -661,6 +662,26 @@ macro_rules! fam_arm {
     (poll_f, $h:expr, $n:literal, $st:ident, $inst:ident, $ip:ident, $ctx:ident) => {{
         if !($h)($st.f, $inst) {
             return step_out($ip);
+        }
+        let at = $ip;
+        $ip = $ip.add($n);
+        if crate::interrupt::safe_point_due() {
+            return Out {
+                ip: $ip,
+                at,
+                why: WHY_POLL,
+            };
+        }
+    }};
+    // A handler that declines goes to the VM (`run_vm_op`), not the
+    // generic step: the op has a fast path there that needs it.
+    (poll_vm_f, $h:expr, $n:literal, $st:ident, $inst:ident, $ip:ident, $ctx:ident) => {{
+        if !($h)($st.f, $inst) {
+            return Out {
+                ip: $ip,
+                at: $ip,
+                why: WHY_VM,
+            };
         }
         let at = $ip;
         $ip = $ip.add($n);
@@ -1393,7 +1414,8 @@ tape_ops! {
         EqLitCvT = (scalar::eq_lit_cv::<1>, 2, plain_f),
         EqLitCvK = (scalar::eq_lit_cv::<2>, 2, plain_f),
         JmpSetT = (scalar::jmp_set_tmp, 1, branch_poll_f),
-        FreeT = (scalar::free_tmp, 1, plain_f),
+        FreeT = (scalar::free_tmp, 1, poll_f),
+        CloneC = (scalar::clone_cv, 1, poll_vm_f),
         MatchJ = (scalar::match_jump, 1, switch_f),
         FeFreeRetA = (scalar::fe_free_on_return, 1, poll_f),
         ConstT = (scalar::fetch_const, 1, poll_f),
@@ -1747,6 +1769,11 @@ fn lower_place(code: &OpArray, i: usize) -> Option<Inst> {
         // `defined('NAME')`: the op's run-time cache hit (`run_vm_op`).
         Op::Defined { name, dst } => {
             (name as usize) < code.literals.len() && dst.is_none_or(|d| d < code.num_tmps)
+        }
+        // `echo $cv` / `echo "lit"` / `echo $tmp`: written with the VM at
+        // hand (`run_vm_op`) instead of leaving the tape for `Vm::run`.
+        Op::Echo(a) => {
+            matches!(a, Operand::Cv(_) | Operand::Lit(_) | Operand::Tmp(_)) && in_range(a)
         }
         Op::Assign { place, val, dst } => {
             let p = place_of(place)?;
@@ -3364,6 +3391,13 @@ fn run_vm_op(vm: &mut Vm, ops: &[Op], at: usize) -> usize {
             }
             None => DECLINED,
         },
+        Some(&Op::Echo(a)) => {
+            if vm.echo_op_fast(a) {
+                at + 1
+            } else {
+                DECLINED
+            }
+        }
         Some(&Op::AssertCheck { dst, skip }) => {
             if crate::builtins::assert_ini(vm).0 == 1 {
                 at + 1

@@ -649,22 +649,8 @@ pub fn array_fill(start: i64, num: i64, value: &Value) -> RtResult<ZArray> {
             let size = usize::try_from(n).unwrap_or(0);
             // From 0: a list, filled to size.
             if start == 0 {
-                // The element is classified once; a scalar is rebuilt per
-                // slot without the out-of-line `Value::clone`.
-                let item = copy_elem(value);
-                return Ok(match item {
-                    Value::Int(i) => {
-                        ZArray::from_list_sized(size, (0..size).map(|_| Value::Int(i)))
-                    }
-                    Value::Float(f) => {
-                        ZArray::from_list_sized(size, (0..size).map(|_| Value::Float(f)))
-                    }
-                    Value::Bool(b) => {
-                        ZArray::from_list_sized(size, (0..size).map(|_| Value::Bool(b)))
-                    }
-                    Value::Null => ZArray::from_list_sized(size, (0..size).map(|_| Value::Null)),
-                    item => ZArray::from_list_sized(size, (0..size).map(|_| item.clone())),
-                });
+                // One copy, its count raised once by `size`.
+                return Ok(ZArray::from_repeated(size, &copy_elem(value)));
             }
             let item = copy_elem(value);
             let mut out = HashTable::with_capacity(size);
