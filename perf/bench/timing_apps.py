@@ -329,6 +329,15 @@ def time_app(pages, work, port, binaries, cores, rounds, log, login=None):
 
 
 _RUN_LOCK = None
+# Whether this process holds `_RUN_LOCK` (`measure` took it).
+_LOCK_HELD = False
+
+
+def holds_run_lock():
+    """Whether this process holds the apps run lock (a `measure` took it):
+    a tool it starts on the app servers' ports may then run without taking
+    the lock itself (`callstats.sh`'s APPS_LOCK_HELD)."""
+    return _LOCK_HELD
 
 
 def measure(cand, ref, cores, rounds, filt):
@@ -339,10 +348,11 @@ def measure(cand, ref, cores, rounds, filt):
     # One apps run at a time: each reinstalls the apps' directories and
     # databases, so two at once delete files from under each other and
     # time broken pages. The lock lives until this process ends.
-    global _RUN_LOCK
+    global _RUN_LOCK, _LOCK_HELD
     _RUN_LOCK = open(os.path.join(WORK, '.apps-run.lock'), 'w')
     try:
         fcntl.flock(_RUN_LOCK, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _LOCK_HELD = True
     except OSError:
         yield 'apps/*', None, ('another apps timing run is in progress (it holds '
                                f'{_RUN_LOCK.name}); run one at a time')

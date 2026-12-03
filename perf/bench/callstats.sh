@@ -28,6 +28,7 @@
 #   TOP=n         lines of each section to print (default 30)
 #   COOKIE=...    a Cookie header for every request (admin pages need a
 #                 logged-in session)
+#   APPS_LOCK_HELD=1  the caller holds the apps run lock (timing.py)
 #   BUZZS_JIT=0 and other variables pass through to the server.
 #
 # Examples:
@@ -60,11 +61,22 @@ fi
 command -v curl >/dev/null || { echo "callstats.sh: curl not found" >&2; exit 1; }
 
 # The apps harness's lock: one run on the app servers' ports at a time.
+# APPS_LOCK_HELD=1: the calling process holds it (perf/bench/timing.py,
+# which runs this after its apps table).
 mkdir -p "$work"
-exec 9>"$work/.apps-run.lock"
-if ! flock -n 9; then
-    echo "callstats.sh: an apps run holds $work/.apps-run.lock; run one at a time" >&2
-    exit 1
+if [ "${APPS_LOCK_HELD:-}" != 1 ]; then
+    exec 9>"$work/.apps-run.lock"
+    if ! flock -n 9; then
+        echo "callstats.sh: an apps run holds $work/.apps-run.lock; run one at a time" >&2
+        exit 1
+    fi
+    # A timing run takes that lock only when it reaches its apps; before
+    # that it times the ops and functions, which a server running beside
+    # them would slow down.
+    if pgrep -f 'perf/bench/timing\.py' >/dev/null; then
+        echo "callstats.sh: a perf/bench/timing.py run is in progress; wait for it to finish" >&2
+        exit 1
+    fi
 fi
 if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
     echo "callstats.sh: port $port is already in use (ss -ltnp | grep :$port); stop that server first" >&2
@@ -116,7 +128,9 @@ section() {
     local lines
     lines=$(grep -E "^ *[0-9]+ $2" "$report" || true)
     if [ -n "$lines" ]; then
-        printf '%s\n' "$lines" | head -n "$top"
+        # (No pipe: `head` leaving early would fail the producer under
+        # pipefail.)
+        head -n "$top" <<<"$lines"
     else
         echo "   (none)"
     fi

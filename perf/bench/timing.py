@@ -39,6 +39,8 @@ usage: python3 perf/bench/timing.py [<candidate-php>] [--ref PHP (default /usr/b
   changes) and measures that. --no-build measures the binary already there.
   Apps (WordPress / MediaWiki) are disabled by default; pass --apps to include
   them, or --apps-only to time only them (--no-apps is accepted as a no-op).
+  After the apps table, perf/bench/callstats.sh runs on the same pages (GET
+  pages without a login) and prints what BUZZS_CALL_STATS counts.
   --no-funcs skips dynamic internal-function discovery; --funcs-only times only
   the dynamically discovered internal functions slower than C by >= --func-threshold (1.10x).
   --filter applies to all names (ops/<fn>.php, apps/wordpress/home, ...).
@@ -227,7 +229,35 @@ def main():
               f'{"MET" if ok else "NOT MET"} ({wall_ratio:.3f} wall, {cpu_ratio:.3f} cpu)')
     if apps != 'no':
         ok = time_apps(cand, ref, cores, rounds, filt) and ok
+        # Last: what BUZZS_CALL_STATS counts on the same pages (does not
+        # change the verdict).
+        app_callstats(cand, filt)
     return 0 if ok else 1
+
+
+def app_callstats(cand, filt):
+    """perf/bench/callstats.sh on our server for each app the apps table
+    timed: the pages --filter selects, two requests each (uncached, then
+    cached), under the apps run lock this process holds. Pages sent with
+    POST data or a logged-in session are left out (the statistics run
+    makes plain GET requests on a server of its own)."""
+    if timing_apps.unavailable() or not timing_apps.holds_run_lock():
+        return
+    script = os.path.join(HERE, 'callstats.sh')
+    env = dict(os.environ, SERVER=timing_apps.server_binary(cand), APPS_LOCK_HELD='1',
+               REQUESTS='2')
+    for app, pages in (('wordpress', timing_apps.WORDPRESS),
+                       ('mediawiki', timing_apps.MEDIAWIKI)):
+        paths = [path for label, path, post, login in pages
+                 if post is None and not login
+                 and (not filt or filt.search(f'apps/{app}/{label}'))]
+        if not paths:
+            continue
+        print(f'\n# callstats: {app}, {len(paths)} page(s) x 2 requests '
+              f'(BUZZS_CALL_STATS=1, perf/bench/callstats.sh)', flush=True)
+        r = subprocess.run([script, app, *paths], env=env)
+        if r.returncode != 0:
+            print(f'# callstats: {app} failed (exit {r.returncode})', flush=True)
 
 
 def time_apps(cand, ref, cores, rounds, filt):
