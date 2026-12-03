@@ -70,12 +70,12 @@ pub(super) const CALL_IN_PLACE: u8 = 1;
 /// call.)
 pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
     let mut inst = lower_call(code, i)?;
-    if inst.op == TOp::CallInit
-        && inst.k != CALL_QUICK
-        && inst.k != CALL_NEW
-        && in_place_site(code, i)
-    {
-        inst.e = CALL_IN_PLACE;
+    if inst.op == TOp::CallInit && inst.k != CALL_QUICK && inst.k != CALL_NEW {
+        if in_place_site(code, i) {
+            inst.e = CALL_IN_PLACE;
+        } else if direct_site(code, i) {
+            inst.e = CALL_DIRECT;
+        }
     }
     Some(inst)
 }
@@ -3693,6 +3693,101 @@ pub(super) fn in_place_now(
 /// A method call site's cache hit (`call::method_entry_hit`): the method,
 /// its class scope, whether it is static.
 pub(super) type MethodEntry = (Func, Option<Rc<crate::class::Class>>, bool);
+
+/// The `e` of a `CallInit` instruction whose call is of a builtin with a
+/// direct function ([`direct_site`], [`direct_now`]).
+pub(super) const CALL_DIRECT: u8 = 2;
+
+/// Whether the call at op `i` is an `InitFCall` of a global function that
+/// has a direct function (`crate::direct`), by its name. Decided once, at
+/// tape-build time, so that the other calls pay nothing for the attempt.
+fn direct_site(code: &OpArray, i: usize) -> bool {
+    let Some(Op::InitFCall {
+        name,
+        fallback: None,
+        ..
+    }) = code.ops.get(i)
+    else {
+        return false;
+    };
+    let Some(Value::Str(lc)) = code.literals.get(*name as usize) else {
+        return false;
+    };
+    crate::special::leaf_id(lc.as_bytes()) >= crate::direct::BASE
+}
+
+/// The call at the `InitFCall` `at` that [`direct_site`] marked, when its
+/// site's cache holds a builtin that has a direct function and the
+/// arguments are values at hand: [`leaf_now`]'s direct case without the
+/// call [`prepare`] readies (a pooled frame, a handle of the builtin
+/// copied and released again, a record of the call). The builtin is read
+/// where the cache keeps it, which stays borrowed while the direct
+/// function runs (it runs no PHP code). The index of the `DoCall` with
+/// `done_flag`; `None`, nothing changed, for anything else.
+pub(super) fn direct_now(
+    vm: &mut Vm,
+    ops: &[Op],
+    name: u32,
+    at: usize,
+    done_flag: usize,
+) -> Option<usize> {
+    if vm.observer.enabled {
+        return None;
+    }
+    let caller = vm.frames.last()?;
+    let (v, n, tmps, dst) = {
+        let cache = caller.code().fcall_cache.borrow();
+        let entry = cache.get(name as usize)?.as_ref()?;
+        let crate::opcode::CachedFuncKind::Builtin(b) = &entry.func else {
+            return None;
+        };
+        let id = b.leaf_id();
+        if id < crate::direct::BASE
+            || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
+            || b.plain_call_known().0 != PlainCall::Named
+        {
+            return None;
+        }
+        let mut sent: [&Value; LEAF_ARGS] = [&Value::Null; LEAF_ARGS];
+        let mut tmps: [Option<u32>; LEAF_ARGS] = [None; LEAF_ARGS];
+        let mut n = 0;
+        let dst = loop {
+            let src = match ops.get(at + 1 + n)? {
+                &Op::DoCall { dst } => break dst,
+                Op::Send { src } if n < LEAF_ARGS && !b.sends_ref_within(n + 1) => src,
+                _ => return None,
+            };
+            sent[n] = match *src {
+                ArgSrc::Val(Operand::Lit(l)) => caller.code().literals.get(l as usize)?,
+                ArgSrc::Val(Operand::Tmp(t)) => {
+                    tmps[n] = Some(t);
+                    caller.slots.tmps().get(t as usize)?
+                }
+                ArgSrc::Val(Operand::Cv(cv)) if !caller.symtab_attached => {
+                    caller.slots.cvs().get(cv as usize)?.get()?
+                }
+                ArgSrc::Place(pid) if !caller.symtab_attached => {
+                    let cv = place_cv(caller.code(), pid)?;
+                    caller.slots.cvs().get(cv as usize)?.get()?
+                }
+                _ => return None,
+            };
+            n += 1;
+        };
+        let v = crate::direct::eval(vm, id, &sent[..n])?;
+        (v, n, tmps, dst)
+    };
+    let done = at + 1 + n;
+    let caller = vm.frames.last_mut()?;
+    for t in tmps[..n].iter().flatten() {
+        if let Some(slot) = caller.slots.tmps_mut().get_mut(*t as usize) {
+            drop(std::mem::take(slot));
+        }
+    }
+    caller.set_ip(done + 1);
+    vm.put_call_result(dst, v);
+    Some(done | done_flag)
+}
 
 /// The most arguments a leaf call takes ([`leaf_now`]).
 const LEAF_ARGS: usize = 4;

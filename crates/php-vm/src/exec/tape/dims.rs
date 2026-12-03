@@ -1296,7 +1296,7 @@ fn fetch_str_into_cv(f: &mut Frame, inst: &Inst) -> Option<Br> {
     let Value::Array(arr) = f.slots.cvs().get(inst.a as usize)?.get()? else {
         return None;
     };
-    let v = plain_copy(arr.get_str(k)?)?;
+    let v = elem_copy(arr.get_str(k)?)?;
     store_plain_into(f, inst.d, v)
 }
 
@@ -1313,7 +1313,7 @@ fn store_plain_into(f: &mut Frame, to: u32, v: Value) -> Option<Br> {
         slot.get(),
         Some(Value::Object(_) | Value::Reference(_) | Value::Resource(_))
     ) {
-        return None;
+        return store_over_rooted(f, to, v);
     }
     // An old scalar owns nothing; an old string is released, inline (the
     // drop glue of a whole value was a call, 11 instructions and more); an
@@ -1324,6 +1324,22 @@ fn store_plain_into(f: &mut Frame, to: u32, v: Value) -> Option<Br> {
         old @ Some(Value::Array(_)) => crate::exec::release_rooted(old),
         other => std::mem::forget(other),
     }
+    Some(Br::Jump)
+}
+
+/// [`store_plain_into`] over a variable that holds an array or an object
+/// (`zend_assign_to_variable`: the old value is released after the new one
+/// is in the slot, and may become a garbage collection root, as
+/// `hot::assign_cv_in` releases it); `None`, `v` dropped and nothing
+/// changed, over a reference or a resource.
+#[inline(never)]
+fn store_over_rooted(f: &mut Frame, to: u32, v: Value) -> Option<Br> {
+    let slot = f.slots.cvs_mut().get_mut(to as usize)?;
+    if !matches!(slot.get(), Some(Value::Array(_) | Value::Object(_))) {
+        return None;
+    }
+    let old = slot.set(Some(v));
+    crate::exec::release_rooted(old);
     Some(Br::Jump)
 }
 

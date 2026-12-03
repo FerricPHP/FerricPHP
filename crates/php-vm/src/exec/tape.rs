@@ -2724,6 +2724,13 @@ fn run_call(
                     return next;
                 }
             }
+            // A builtin with a direct function, its arguments at hand
+            // (`CALL_DIRECT`, set where the tape was built).
+            if inst.e == calls::CALL_DIRECT {
+                if let Some(next) = calls::direct_now(vm, ops, name, at, CALLED) {
+                    return next;
+                }
+            }
             if let Some(call) = calls::prepare(vm, name) {
                 if call.is_native() {
                     if let Some(next) = calls::leaf_now(vm, ops, &call, at, CALLED, CALL_THREW) {

@@ -1615,8 +1615,9 @@ fn in_array_identical(needle: &Value, haystack: &ZArray) -> Option<bool> {
 /// A loose `in_array()` (`==`) where no element needs a conversion: a
 /// string needle among strings (`zend_fast_equal_strings`: the same
 /// string, else equal bytes when either starts above `'9'`, so neither can
-/// be numeric, else the numeric comparison of `zendi_smart_str_equals`),
-/// an int needle among ints. `None` for any other needle or element
+/// be numeric, else the numeric comparison of `zendi_smart_str_equals`) and
+/// ints, an int needle among ints and strings
+/// ([`php_runtime::ops::long_equals_str`]). `None` for any other needle or element
 /// (references included): the handler compares those.
 fn in_array_loose(needle: &Value, haystack: &ZArray) -> Option<bool> {
     match needle {
@@ -1624,8 +1625,15 @@ fn in_array_loose(needle: &Value, haystack: &ZArray) -> Option<bool> {
             let x = n.as_bytes();
             let x_text = x.first().is_some_and(|&c| c > b'9');
             for v in haystack.values() {
-                let Value::Str(s) = v else {
-                    return None;
+                let s = match v {
+                    Value::Str(s) => s,
+                    Value::Int(j) => {
+                        if php_runtime::ops::long_equals_str(*j, x) {
+                            return Some(true);
+                        }
+                        continue;
+                    }
+                    _ => return None,
                 };
                 if ZStr::ptr_eq(n, s) {
                     return Some(true);
@@ -1644,11 +1652,15 @@ fn in_array_loose(needle: &Value, haystack: &ZArray) -> Option<bool> {
         }
         Value::Int(i) => {
             for v in haystack.values() {
-                let Value::Int(j) = v else {
-                    return None;
-                };
-                if i == j {
-                    return Some(true);
+                match v {
+                    Value::Int(j) if i == j => return Some(true),
+                    Value::Int(_) => {}
+                    Value::Str(s) => {
+                        if php_runtime::ops::long_equals_str(*i, s.as_bytes()) {
+                            return Some(true);
+                        }
+                    }
+                    _ => return None,
                 }
             }
             Some(false)

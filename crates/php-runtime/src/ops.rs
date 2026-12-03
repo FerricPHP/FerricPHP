@@ -714,6 +714,31 @@ pub fn smart_streq(s1: &[u8], s2: &[u8]) -> bool {
     s1 == s2
 }
 
+/// `$l == $s` for an int and a string (`compare_longs_to_string` == 0): a
+/// string that cannot start a number (anything but a digit, a sign, a dot
+/// or whitespace) is not numeric, so the int equals it only as text, which
+/// is checked in a stack buffer with no string made.
+#[must_use]
+pub fn long_equals_str(l: i64, s: &[u8]) -> bool {
+    let may_be_numeric = s.first().is_some_and(|&c| {
+        c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.' | b' ' | b'\t'..=b'\r')
+    });
+    if !may_be_numeric {
+        let mut buf = [0u8; LONG_MAX_LEN];
+        return format_long(l, &mut buf) == s;
+    }
+    compare_long_to_string_bytes(l, s) == 0
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn compare_long_to_string_bytes(l: i64, s: &[u8]) -> i32 {
+    match is_numeric_string_ex(s, false).map(|n| n.value) {
+        Some(Number::Int(sl)) => three_way_i(l, sl),
+        Some(Number::Float(sd)) => three_way_f(l as f64, sd),
+        None => binary_strcmp(long_to_zstr(l).as_bytes(), s).signum(),
+    }
+}
+
 #[allow(clippy::cast_precision_loss)]
 fn compare_long_to_string(l: i64, s: &ZStr) -> i32 {
     match is_numeric_string_ex(s.as_bytes(), false).map(|n| n.value) {
@@ -1454,6 +1479,28 @@ mod tests {
         let mut v = v;
         decrement(&mut v, &mut c).unwrap();
         (v, c.messages())
+    }
+
+    #[test]
+    fn long_equals_str_follows_loose_equality() {
+        // Expected values from php 8.5 (`$l == $s`).
+        for (l, s, eq) in [
+            (3, "3", true),
+            (3, "a", false),
+            (3, " 3", true),
+            (3, "3 ", true),
+            (3, "3abc", false),
+            (0, "", false),
+            (0, "a", false),
+            (-5, "-5", true),
+            (10, "1e1", true),
+            (5, ".5e1", true),
+            (i64::MIN, "-9223372036854775808", true),
+            (i64::MAX, "9223372036854775808", true),
+            (7, "seven", false),
+        ] {
+            assert_eq!(long_equals_str(l, s.as_bytes()), eq, "{l} == {s:?}");
+        }
     }
 
     #[test]
