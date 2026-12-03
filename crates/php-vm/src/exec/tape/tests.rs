@@ -82,6 +82,8 @@ fn check(code: &OpArray) -> Box<[Inst]> {
             TOp::CallInit
                 | TOp::CallSend
                 | TOp::VmOp
+                | TOp::BindGlobalV
+                | TOp::BindStaticV
                 | TOp::FramelessQ
                 | TOp::IncDecStatic
                 | TOp::InitArrayT

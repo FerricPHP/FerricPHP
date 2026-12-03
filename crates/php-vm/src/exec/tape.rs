@@ -808,6 +808,15 @@ macro_rules! tape_ops {
             CallSend,
             /// An op that is no call but needs the VM ([`run_vm_op`]).
             VmOp,
+            /// `global $name` (`ZEND_BIND_GLOBAL`), run with the VM at hand
+            /// as [`TOp::VmOp`] is, but by [`run_tape`]'s VM exit itself
+            /// ([`bind_global_row`]): the variable in `a`, the name's
+            /// literal in `b`.
+            BindGlobalV,
+            /// `static $x` (`ZEND_BIND_STATIC`), as [`TOp::BindGlobalV`]
+            /// ([`bind_static_row`]): the variable in `a`, the static's
+            /// index in `b`, the op after its initialiser in `d`.
+            BindStaticV,
             /// `Op::Jmp`.
             Jmp,
             /// `Op::JmpZ` of a temporary (a bool, int or null on the tape).
@@ -1003,7 +1012,7 @@ macro_rules! tape_ops {
                             _ => return Out { ip, at: ip, why: WHY_CALL },
                         }
                     }
-                    TOp::VmOp => {
+                    TOp::VmOp | TOp::BindGlobalV | TOp::BindStaticV => {
                         return Out { ip, at: ip, why: WHY_VM };
                     }
                     TOp::Jmp => take_jump!(ip, inst, st, JIT, ctx),
@@ -2285,7 +2294,15 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, code: &OpArray, ip: usize) -> (
                         if matches!(ops.get(at), Some(Op::FramelessICall(_))) {
                             flush(vm, &mut prep);
                         }
-                        let next = run_vm_op(vm, ops, at);
+                        // A bind's row carries its operands: made without
+                        // the op's decode and `run_vm_op`'s dispatch.
+                        // SAFETY: `out.ip` points into the tape.
+                        let vinst = unsafe { &*out.ip };
+                        let next = match vinst.op {
+                            TOp::BindGlobalV => bind_global_row(vm, vinst, at),
+                            TOp::BindStaticV => bind_static_row(vm, vinst),
+                            _ => run_vm_op(vm, ops, at),
+                        };
                         let Some(f) = vm.frames.last_mut() else {
                             flush(vm, &mut prep);
                             return (0, NO_SAFE_POINT);
@@ -3740,20 +3757,8 @@ fn run_vm_op(vm: &mut Vm, ops: &[Op], at: usize) -> usize {
         // without the safe point after the op where `Vm::run` would run
         // them (`$o = new D; global $o;` destructs before the next
         // statement).
-        Some(&Op::Global { cv, name }) => {
-            if bind_target_plain(vm, cv) && vm.bind_global_cached(cv, name) {
-                at + 1
-            } else {
-                DECLINED
-            }
-        }
-        Some(&Op::BindStatic { cv, idx, skip }) => {
-            if bind_target_plain(vm, cv) && vm.bind_static_cached(cv, idx) {
-                skip as usize
-            } else {
-                DECLINED
-            }
-        }
+        Some(&Op::Global { cv, name }) => bind_global(vm, cv, name, at),
+        Some(&Op::BindStatic { cv, idx, skip }) => bind_static(vm, cv, idx, skip),
         Some(&Op::RecvVariadic { n, cv }) => {
             if bind_target_plain(vm, cv) && vm.recv_variadic_plain(n, cv) {
                 at + 1
@@ -3773,6 +3778,43 @@ fn run_vm_op(vm: &mut Vm, ops: &[Op], at: usize) -> usize {
         },
         _ => DECLINED,
     }
+}
+
+/// `global $name` into variable `cv` (the op at `at`): the warm bind
+/// (`Vm::bind_global_cached`) over a variable whose old value releases
+/// nothing (see [`run_vm_op`]); the op after it, else [`DECLINED`].
+#[inline(always)]
+#[allow(clippy::inline_always)] // twice: the row and `run_vm_op`
+fn bind_global(vm: &mut Vm, cv: u32, name: u32, at: usize) -> usize {
+    if bind_target_plain(vm, cv) && vm.bind_global_cached(cv, name) {
+        at + 1
+    } else {
+        DECLINED
+    }
+}
+
+/// `static $x` into variable `cv` once initialised (`Vm::bind_static_cached`),
+/// as [`bind_global`]: `skip`, past the initialiser, else [`DECLINED`].
+#[inline(always)]
+#[allow(clippy::inline_always)] // twice: the row and `run_vm_op`
+fn bind_static(vm: &mut Vm, cv: u32, idx: u32, skip: u32) -> usize {
+    if bind_target_plain(vm, cv) && vm.bind_static_cached(cv, idx) {
+        skip as usize
+    } else {
+        DECLINED
+    }
+}
+
+/// [`TOp::BindGlobalV`]: [`bind_global`] of the row's operands.
+#[inline(never)]
+fn bind_global_row(vm: &mut Vm, inst: &Inst, at: usize) -> usize {
+    bind_global(vm, inst.a, inst.b, at)
+}
+
+/// [`TOp::BindStaticV`]: [`bind_static`] of the row's operands.
+#[inline(never)]
+fn bind_static_row(vm: &mut Vm, inst: &Inst) -> usize {
+    bind_static(vm, inst.a, inst.b, inst.d)
 }
 
 /// Whether compiled variable `cv` of the current frame is undefined or

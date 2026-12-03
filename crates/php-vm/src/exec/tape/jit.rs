@@ -10527,6 +10527,8 @@ fn attempt(st: &St, ctx: &JitCtx, head: usize, close: usize) -> usize {
                     | TOp::CallInit
                     | TOp::CallSend
                     | TOp::VmOp
+                    | TOp::BindGlobalV
+                    | TOp::BindStaticV
                     | TOp::ClassConst
                     | TOp::ClassConstTo
                     | TOp::StaticProp

@@ -254,13 +254,23 @@ fn lower_call(code: &OpArray, i: usize) -> Option<Inst> {
 pub(super) fn lower_entry(code: &OpArray, i: usize) -> Option<Inst> {
     let ncv = code.cv_names.len();
     match *code.ops.get(i)? {
-        Op::Global { cv, .. } | Op::RecvVariadic { cv, .. } if (cv as usize) < ncv => {
-            Some(Inst::plain(TOp::VmOp))
-        }
-        Op::BindStatic { cv, skip, .. }
+        // The bind's operands in its row (`TOp::BindGlobalV`), so that the
+        // VM exit makes it without the op's decode.
+        Op::Global { cv, name } if (cv as usize) < ncv => Some(Inst {
+            a: cv,
+            b: name,
+            ..Inst::plain(TOp::BindGlobalV)
+        }),
+        Op::RecvVariadic { cv, .. } if (cv as usize) < ncv => Some(Inst::plain(TOp::VmOp)),
+        Op::BindStatic { cv, idx, skip }
             if (cv as usize) < ncv && (skip as usize) < code.ops.len() =>
         {
-            Some(Inst::plain(TOp::VmOp))
+            Some(Inst {
+                a: cv,
+                b: idx,
+                d: skip,
+                ..Inst::plain(TOp::BindStaticV)
+            })
         }
         _ => None,
     }
