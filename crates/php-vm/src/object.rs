@@ -841,7 +841,18 @@ fn free_object(d: &mut ObjectData, slots: &mut [Option<Value>], cell: usize) {
         crate::weakref::object_freed(handle);
     }
     if !plain {
-        free_contents(d, slots, flags);
+        if flags & oflags::STALE_PROPS == 0
+            && d.unset_bits.get() & UNSET_OVERFLOW_BIT == 0
+            && d.dynamic.get_mut().is_none()
+            && slots.iter().all(owns_nothing)
+        {
+            // Only native state (a `DateTimeZone`, an `IntlTimeZone`, ...).
+            if let Some(state) = d.internal.get_mut().take() {
+                crate::gc::root_native_state(&*state);
+            }
+        } else {
+            free_contents(d, slots, flags);
+        }
     }
     // A destructor queued meanwhile runs (and frees its object) before
     // this handle is reusable, as it would have inside php-src's
@@ -1131,7 +1142,7 @@ pub fn new_object_from_defaults(class: Rc<Class>, defaults: &[Option<Value>]) ->
             }
         };
     }
-    exact!(1 2 3 4 5 6 7 8);
+    exact!(0 1 2 3 4 5 6 7 8);
     create(class, Fill::Defaults(defaults))
 }
 
