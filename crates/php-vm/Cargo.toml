@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
+default = ["zts"]
 zts = ["php-memlimit/zts", "php-support/zts"]
 
 [dependencies]
@@ -16,14 +17,14 @@ php-parser = { path = "../php-parser" }
 php-mbstring = { path = "../php-mbstring" }
 php-date = { path = "../php-date" }
 php-runtime = { path = "../php-runtime" }
-php-support = { path = "../php-support" }
+php-support = { path = "../php-support", default-features = false }
 php-sapi = { path = "../php-sapi" }
 php-random = { path = "../php-random" }
 php-stdarr = { path = "../php-stdarr" }
 php-stdstr = { path = "../php-stdstr" }
 php-hash = { path = "../php-hash" }
 php-bcmath = { path = "../php-bcmath" }
-php-memlimit = { path = "../php-memlimit" }
+php-memlimit = { path = "../php-memlimit", default-features = false }
 libc = "0.2"
 
 [build-dependencies]

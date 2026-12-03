@@ -7,14 +7,14 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-php-vm = { path = "../php-vm" }
-php-memlimit = { path = "../php-memlimit" }
+php-vm = { path = "../php-vm", default-features = false }
+php-memlimit = { path = "../php-memlimit", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-exif = { path = "../php-exif" }
 php-mbstring = { path = "../php-mbstring" }
-php-streams = { path = "../php-streams" }
-php-ext-streams = { path = "../php-ext-streams" }
-php-support = { path = "../php-support" }
+php-streams = { path = "../php-streams", default-features = false }
+php-ext-streams = { path = "../php-ext-streams", default-features = false }
+php-support = { path = "../php-support", default-features = false }
 
 [lints]
 workspace = true

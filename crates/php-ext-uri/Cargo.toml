@@ -6,8 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-php-vm = { path = "../php-vm" }
-php-memlimit = { path = "../php-memlimit" }
+php-vm = { path = "../php-vm", default-features = false }
+php-memlimit = { path = "../php-memlimit", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-uri = { path = "../php-uri" }
 php-stdstr = { path = "../php-stdstr" }

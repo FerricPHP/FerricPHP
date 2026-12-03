@@ -19,6 +19,7 @@ name = "php-fpm"
 path = "src/fpm/main.rs"
 
 [features]
+default = ["zts", "fast"]
 zts = [
     "php-support/zts",
     "php-vm/zts",
@@ -54,16 +55,16 @@ path = "tests/alloc_count_suite.rs"
 
 [dependencies]
 php-server = { path = "../servers/single-process", optional = true }
-php-vm = { path = "../php-vm" }
+php-vm = { path = "../php-vm", default-features = false }
 php-parser = { path = "../php-parser" }
-php-memlimit = { path = "../php-memlimit" }
+php-memlimit = { path = "../php-memlimit", default-features = false }
 php-runtime = { path = "../php-runtime" }
-php-support = { path = "../php-support" }
+php-support = { path = "../php-support", default-features = false }
 php-sapi = { path = "../php-sapi" }
-php-streams = { path = "../php-streams" }
-php-ext-stdmisc = { path = "../php-ext-stdmisc" }
+php-streams = { path = "../php-streams", default-features = false }
+php-ext-stdmisc = { path = "../php-ext-stdmisc", default-features = false }
 php-ext-stdstr = { path = "../php-ext-stdstr" }
-php-ext-streams = { path = "../php-ext-streams" }
+php-ext-streams = { path = "../php-ext-streams", default-features = false }
 php-ext-stdarr = { path = "../php-ext-stdarr" }
 php-ext-pcre = { path = "../php-ext-pcre" }
 php-ext-json = { path = "../php-ext-json" }
@@ -108,8 +109,8 @@ php-ext-ftp = { path = "../php-ext-ftp" }
 php-ext-curl = { path = "../php-ext-curl" }
 php-ext-gd = { path = "../php-ext-gd" }
 php-ext-zendtest = { path = "../php-ext-zendtest", features = ["observer"] }
-php-ext-opcache = { path = "../php-ext-opcache" }
-php-cli-server = { path = "../php-cli-server" }
+php-ext-opcache = { path = "../php-ext-opcache", default-features = false }
+php-cli-server = { path = "../php-cli-server", default-features = false }
 libc = "0.2"
 
 [dev-dependencies]
@@ -155,7 +156,7 @@ php-sodium = { path = "../php-sodium" }
 php-spl = { path = "../php-spl" }
 php-sqlite = { path = "../php-sqlite" }
 php-stdarr = { path = "../php-stdarr" }
-php-stdmisc = { path = "../php-stdmisc" }
+php-stdmisc = { path = "../php-stdmisc", default-features = false }
 php-uri = { path = "../php-uri" }
 php-xmlreader = { path = "../php-xmlreader" }
 php-xsl = { path = "../php-xsl" }

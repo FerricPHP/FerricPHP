@@ -8,11 +8,11 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-php-vm = { path = "../php-vm" }
+php-vm = { path = "../php-vm", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-xmlreader = { path = "../php-xmlreader" }
 php-ext-xml = { path = "../php-ext-xml" }
-php-ext-streams = { path = "../php-ext-streams" }
+php-ext-streams = { path = "../php-ext-streams", default-features = false }
 php-ext-dom = { path = "../php-ext-dom" }
 
 [dev-dependencies]

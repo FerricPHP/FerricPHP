@@ -9,13 +9,13 @@ rust-version.workspace = true
 
 [dependencies]
 rustc-hash = "2"
-php-vm = { path = "../php-vm" }
+php-vm = { path = "../php-vm", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-spl = { path = "../php-spl" }
 php-stdarr = { path = "../php-stdarr" }
 php-pcre = { path = "../php-pcre" }
-php-streams = { path = "../php-streams" }
-php-ext-streams = { path = "../php-ext-streams" }
+php-streams = { path = "../php-streams", default-features = false }
+php-ext-streams = { path = "../php-ext-streams", default-features = false }
 
 [dev-dependencies]
 # Script tests use standard array/string functions (count, implode, reset...).

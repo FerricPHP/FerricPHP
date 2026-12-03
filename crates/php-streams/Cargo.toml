@@ -7,14 +7,15 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
+default = ["zts"]
 zts = ["php-support/zts"]
 
 [dependencies]
-php-support = { path = "../php-support" }
+php-support = { path = "../php-support", default-features = false }
 libc = "0.2"
 php-stdstr = { path = "../php-stdstr" }
 php-uri = { path = "../php-uri" }
-php-memlimit = { path = "../php-memlimit" }
+php-memlimit = { path = "../php-memlimit", default-features = false }
 
 [lints]
 workspace = true

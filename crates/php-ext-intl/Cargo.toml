@@ -6,12 +6,12 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-php-vm = { path = "../php-vm" }
+php-vm = { path = "../php-vm", default-features = false }
 php-runtime = { path = "../php-runtime" }
-php-support = { path = "../php-support" }
+php-support = { path = "../php-support", default-features = false }
 php-intl = { path = "../php-intl" }
 php-ext-date = { path = "../php-ext-date" }
-php-memlimit = { path = "../php-memlimit" }
+php-memlimit = { path = "../php-memlimit", default-features = false }
 
 [lints]
 workspace = true

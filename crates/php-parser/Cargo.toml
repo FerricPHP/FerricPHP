@@ -19,4 +19,4 @@ workspace = true
 [dev-dependencies]
 # The `php` binary's allocator, so `examples/parse_files` measures what the
 # CLI pays.
-php-memlimit = { path = "../php-memlimit" }
+php-memlimit = { path = "../php-memlimit", default-features = false }

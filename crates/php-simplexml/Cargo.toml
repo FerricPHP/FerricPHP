@@ -10,7 +10,7 @@ rust-version.workspace = true
 [dependencies]
 php-libxml = { path = "../php-libxml" }
 php-runtime = { path = "../php-runtime" }
-php-memlimit = { path = "../php-memlimit" }
+php-memlimit = { path = "../php-memlimit", default-features = false }
 
 [lints]
 workspace = true

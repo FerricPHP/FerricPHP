@@ -8,15 +8,15 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-php-vm = { path = "../php-vm" }
+php-vm = { path = "../php-vm", default-features = false }
 php-runtime = { path = "../php-runtime" }
-php-support = { path = "../php-support" }
+php-support = { path = "../php-support", default-features = false }
 php-parser = { path = "../php-parser" }
-php-memlimit = { path = "../php-memlimit" }
-php-streams = { path = "../php-streams" }
-php-ext-streams = { path = "../php-ext-streams" }
-php-stdmisc = { path = "../php-stdmisc" }
-php-cli-server = { path = "../php-cli-server" }
+php-memlimit = { path = "../php-memlimit", default-features = false }
+php-streams = { path = "../php-streams", default-features = false }
+php-ext-streams = { path = "../php-ext-streams", default-features = false }
+php-stdmisc = { path = "../php-stdmisc", default-features = false }
+php-cli-server = { path = "../php-cli-server", default-features = false }
 php-ext-uri = { path = "../php-ext-uri" }
 libc = "0.2"
 

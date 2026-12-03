@@ -9,7 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 php-runtime = { path = "../php-runtime" }
-php-streams = { path = "../php-streams" }
+php-streams = { path = "../php-streams", default-features = false }
 libsqlite3-sys = { version = "0.37", default-features = false, features = ["min_sqlite_version_3_34_1"] }
 
 [lints]

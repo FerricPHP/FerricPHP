@@ -6,11 +6,11 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-php-vm = { path = "../php-vm" }
+php-vm = { path = "../php-vm", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-iconv = { path = "../php-iconv" }
-php-streams = { path = "../php-streams" }
-php-support = { path = "../php-support" }
+php-streams = { path = "../php-streams", default-features = false }
+php-support = { path = "../php-support", default-features = false }
 
 [lints]
 workspace = true

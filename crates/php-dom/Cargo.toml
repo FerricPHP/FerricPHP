@@ -11,7 +11,7 @@ build = "build.rs"
 [dependencies]
 rustc-hash = "2"
 php-libxml = { path = "../php-libxml" }
-php-memlimit = { path = "../php-memlimit" }
+php-memlimit = { path = "../php-memlimit", default-features = false }
 
 [dev-dependencies]
 php-parser = { path = "../php-parser" }

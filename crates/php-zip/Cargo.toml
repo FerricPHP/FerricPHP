@@ -11,7 +11,7 @@ build = "build.rs"
 [dependencies]
 libc = "0.2"
 php-runtime = { path = "../php-runtime" }
-php-streams = { path = "../php-streams" }
+php-streams = { path = "../php-streams", default-features = false }
 
 [build-dependencies]
 pkg-config = "0.3"

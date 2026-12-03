@@ -7,14 +7,15 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
+default = ["zts"]
 zts = ["php-vm/zts", "php-opcache/zts", "php-streams/zts"]
 
 [dependencies]
-php-vm = { path = "../php-vm" }
+php-vm = { path = "../php-vm", default-features = false }
 php-runtime = { path = "../php-runtime" }
-php-opcache = { path = "../php-opcache" }
-php-support = { path = "../php-support" }
-php-streams = { path = "../php-streams" }
+php-opcache = { path = "../php-opcache", default-features = false }
+php-support = { path = "../php-support", default-features = false }
+php-streams = { path = "../php-streams", default-features = false }
 
 [lints]
 workspace = true

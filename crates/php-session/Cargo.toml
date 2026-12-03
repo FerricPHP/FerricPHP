@@ -10,7 +10,7 @@ rust-version.workspace = true
 [dependencies]
 php-runtime = { path = "../php-runtime" }
 php-random = { path = "../php-random" }
-php-support = { path = "../php-support" }
+php-support = { path = "../php-support", default-features = false }
 libc = "0.2"
 
 [lints]

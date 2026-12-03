@@ -12,13 +12,13 @@ name = "phprust_apache2"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-php-vm = { path = "../php-vm" }
+php-vm = { path = "../php-vm", default-features = false }
 php-runtime = { path = "../php-runtime" }
-php-support = { path = "../php-support" }
+php-support = { path = "../php-support", default-features = false }
 php-sapi = { path = "../php-sapi" }
-php-stdmisc = { path = "../php-stdmisc" }
-php-streams = { path = "../php-streams" }
-php-ext-stdmisc = { path = "../php-ext-stdmisc" }
+php-stdmisc = { path = "../php-stdmisc", default-features = false }
+php-streams = { path = "../php-streams", default-features = false }
+php-ext-stdmisc = { path = "../php-ext-stdmisc", default-features = false }
 php-ext-stdstr = { path = "../php-ext-stdstr" }
 php-ext-stdarr = { path = "../php-ext-stdarr" }
 php-ext-pcre = { path = "../php-ext-pcre" }
@@ -29,9 +29,9 @@ php-ext-random = { path = "../php-ext-random" }
 php-ext-filter = { path = "../php-ext-filter" }
 php-ext-pdo = { path = "../php-ext-pdo" }
 php-ext-date = { path = "../php-ext-date" }
-php-ext-streams = { path = "../php-ext-streams" }
+php-ext-streams = { path = "../php-ext-streams", default-features = false }
 php-ext-session = { path = "../php-ext-session" }
-php-memlimit = { path = "../php-memlimit" }
+php-memlimit = { path = "../php-memlimit", default-features = false }
 libc = "0.2"
 
 [build-dependencies]

@@ -10,7 +10,7 @@ rust-version.workspace = true
 [dependencies]
 php-runtime = { path = "../php-runtime" }
 php-hash = { path = "../php-hash" }
-php-streams = { path = "../php-streams" }
+php-streams = { path = "../php-streams", default-features = false }
 php-zlib = { path = "../php-zlib" }
 # php-bz2 is still uncommitted work of another agent; bind libbz2 directly
 # (bzip2-sys is already in the workspace lock file) until its API settles.

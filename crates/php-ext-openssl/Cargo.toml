@@ -8,12 +8,12 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-php-vm = { path = "../php-vm" }
+php-vm = { path = "../php-vm", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-openssl = { path = "../php-openssl" }
-php-support = { path = "../php-support" }
-php-streams = { path = "../php-streams" }
-php-ext-streams = { path = "../php-ext-streams" }
+php-support = { path = "../php-support", default-features = false }
+php-streams = { path = "../php-streams", default-features = false }
+php-ext-streams = { path = "../php-ext-streams", default-features = false }
 libc = "0.2"
 # `Openssl\Session` wraps an `SSL_SESSION` (the library has no session API).
 openssl = "0.10"

@@ -7,17 +7,18 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
+default = ["zts"]
 zts = ["php-vm/zts", "php-stdmisc/zts", "php-streams/zts", "php-ext-streams/zts"]
 
 [dependencies]
-php-vm = { path = "../php-vm" }
+php-vm = { path = "../php-vm", default-features = false }
 php-runtime = { path = "../php-runtime" }
-php-stdmisc = { path = "../php-stdmisc" }
-php-support = { path = "../php-support" }
+php-stdmisc = { path = "../php-stdmisc", default-features = false }
+php-support = { path = "../php-support", default-features = false }
 php-lexer = { path = "../php-lexer" }
 php-filter = { path = "../php-filter" }
-php-streams = { path = "../php-streams" }
-php-ext-streams = { path = "../php-ext-streams" }
+php-streams = { path = "../php-streams", default-features = false }
+php-ext-streams = { path = "../php-ext-streams", default-features = false }
 
 [lints]
 workspace = true

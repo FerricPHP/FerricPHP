@@ -11,7 +11,7 @@ rust-version.workspace = true
 php-runtime = { path = "../php-runtime" }
 php-stdarr = { path = "../php-stdarr" }
 php-pcre = { path = "../php-pcre" }
-php-streams = { path = "../php-streams" }
+php-streams = { path = "../php-streams", default-features = false }
 php-stdstr = { path = "../php-stdstr" }
 
 [lints]
@@ -19,4 +19,4 @@ workspace = true
 
 [dev-dependencies]
 php-parser = { path = "../php-parser" }
-php-support = { path = "../php-support" }
+php-support = { path = "../php-support", default-features = false }

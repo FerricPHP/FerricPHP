@@ -8,6 +8,7 @@ rust-version.workspace = true
 description = "The CLI built-in web server (php -S)"
 
 [features]
+default = ["zts"]
 zts = [
     "php-vm/zts",
     "php-stdmisc/zts",
@@ -17,15 +18,15 @@ zts = [
 ]
 
 [dependencies]
-php-vm = { path = "../php-vm" }
+php-vm = { path = "../php-vm", default-features = false }
 php-runtime = { path = "../php-runtime" }
-php-support = { path = "../php-support" }
+php-support = { path = "../php-support", default-features = false }
 php-sapi = { path = "../php-sapi" }
 php-lexer = { path = "../php-lexer" }
-php-stdmisc = { path = "../php-stdmisc" }
-php-streams = { path = "../php-streams" }
-php-ext-streams = { path = "../php-ext-streams" }
-php-memlimit = { path = "../php-memlimit" }
+php-stdmisc = { path = "../php-stdmisc", default-features = false }
+php-streams = { path = "../php-streams", default-features = false }
+php-ext-streams = { path = "../php-ext-streams", default-features = false }
+php-memlimit = { path = "../php-memlimit", default-features = false }
 libc = "0.2"
 
 [lints]

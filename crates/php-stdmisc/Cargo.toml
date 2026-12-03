@@ -8,10 +8,11 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
+default = ["zts"]
 zts = ["php-support/zts"]
 
 [dependencies]
-php-support = { path = "../php-support" }
+php-support = { path = "../php-support", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-lexer = { path = "../php-lexer" }
 php-hash = { path = "../php-hash" }

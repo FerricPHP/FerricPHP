@@ -8,16 +8,16 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-php-vm = { path = "../php-vm" }
+php-vm = { path = "../php-vm", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-dom = { path = "../php-dom" }
 php-libxml = { path = "../php-libxml" }
 php-ext-xml = { path = "../php-ext-xml" }
-php-ext-streams = { path = "../php-ext-streams" }
-php-streams = { path = "../php-streams" }
+php-ext-streams = { path = "../php-ext-streams", default-features = false }
+php-streams = { path = "../php-streams", default-features = false }
 php-ext-xsl = { path = "../php-ext-xsl" }
 php-xsl = { path = "../php-xsl" }
-php-memlimit = { path = "../php-memlimit" }
+php-memlimit = { path = "../php-memlimit", default-features = false }
 rustc-hash = "2"
 
 [lints]
