@@ -1,5 +1,6 @@
 [package]
 name = "php-zip"
+autotests = false
 description = "PHP's ext/zip (ZipArchive, the zip:// wrapper and the deprecated zip_* functions) bound to the system libzip"
 version.workspace = true
 edition.workspace = true

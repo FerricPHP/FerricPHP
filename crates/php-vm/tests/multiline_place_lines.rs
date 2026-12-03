@@ -8,7 +8,7 @@
 //! Chains from a call, through a nullsafe operator and with a variable
 //! offset too; a chain on one line keeps one line. Expected output from
 //! `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

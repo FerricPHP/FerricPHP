@@ -6,7 +6,7 @@
 # and commits that one file to git. The commit stays local: nothing is pushed.
 #
 #   PHASE 1  cargo build --workspace --release
-#   PHASE 2  cargo test --workspace --release --no-fail-fast
+#   PHASE 2  cargo test --workspace --no-fail-fast (unoptimised test profile)
 #   PHASE 3  the full in-scope php-src PHPT run on the release php: every
 #            PASS/FAIL line, a diff for each failure, checked against
 #            phpt-baseline.txt
@@ -81,7 +81,7 @@ summary() {
     echo "cargo build --workspace --release: exit $rc_build"
     awk -v rc="$rc_test" '
         /^test result: / { bins++; p += $4; f += $6; i += $8; if ($3 != "ok.") bad++ }
-        END { printf "cargo test --workspace --release: %d passed, %d failed, %d ignored, in %d test binaries (%d failing); exit %d\n", p, f, i, bins, bad, rc }
+        END { printf "cargo test --workspace: %d passed, %d failed, %d ignored, in %d test binaries (%d failing); exit %d\n", p, f, i, bins, bad, rc }
     ' "$work/test.out"
     echo "PHPT, in-scope php-src suite on the release php: exit $rc_phpt"
     # -a: test output can hold any bytes (grep would print only "binary file
@@ -133,8 +133,8 @@ main() {
     fi
 
     echo
-    echo "### PHASE 2: cargo test --release (entire workspace, all crates, no-fail-fast)"
-    run test cargo test --workspace --release --no-fail-fast
+    echo "### PHASE 2: cargo test (entire workspace, all crates, unoptimised, no-fail-fast)"
+    run test cargo test --workspace --no-fail-fast
     rc_test=$?
     echo "cargo test exit code: $rc_test"
 

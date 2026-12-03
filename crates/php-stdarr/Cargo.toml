@@ -1,5 +1,6 @@
 [package]
 name = "php-stdarr"
+autotests = false
 description = "PHP's ext/standard array functions (array.c) on top of php-runtime"
 version.workspace = true
 edition.workspace = true

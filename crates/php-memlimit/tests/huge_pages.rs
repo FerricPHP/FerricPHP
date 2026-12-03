@@ -4,9 +4,6 @@
 //! holds the heap (mimalloc marks its arenas by default), as php-src uses
 //! no huge pages without `USE_ZEND_ALLOC_HUGE_PAGES`.
 #![cfg(target_os = "linux")]
-
-php_memlimit::install_global_allocator!();
-
 /// The `VmFlags` of the mapping in `/proc/self/smaps` that contains `addr`.
 fn vm_flags(addr: usize) -> String {
     let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
@@ -32,6 +29,7 @@ fn vm_flags(addr: usize) -> String {
 
 #[test]
 fn the_heap_mapping_loses_its_huge_page_advice() {
+    let _memlimit_guard = crate::lock();
     let block = Box::new([0u8; 64]);
     let addr = block.as_ptr() as usize;
     let before = vm_flags(addr);

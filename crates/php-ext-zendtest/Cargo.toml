@@ -1,5 +1,6 @@
 [package]
 name = "php-ext-zendtest"
+autotests = false
 description = "ext/zend_test binding for the phprust VM (the engine's test extension)"
 version.workspace = true
 edition.workspace = true

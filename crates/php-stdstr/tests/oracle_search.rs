@@ -1,7 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Oracle tests for `search.rs`.
-mod common;
+use super::common;
 use common::{case, check_mapped, lit, pure, regenerate, Case, V};
 use php_stdstr::search::{
     explode, str_contains, str_ends_with, str_starts_with, strcspn, stripos, stristr, strpbrk,

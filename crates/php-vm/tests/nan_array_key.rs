@@ -4,7 +4,7 @@
 //! `zend_dval_to_lval_safe()` then also reports the precision loss
 //! (Deprecated), because NAN passes `ZEND_DOUBLE_FITS_LONG`; INF and out of
 //! range floats only warn. Expected output from `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

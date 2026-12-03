@@ -27,7 +27,7 @@ struct Case {
 }
 
 fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-exif")).join("tests")
 }
 
 fn load(name: &str) -> Vec<Case> {

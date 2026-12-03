@@ -8,7 +8,7 @@ use php_intl::UErrorCode;
 fn bundle() -> String {
     format!(
         "{}/../../modules/php-src/ext/intl/tests/_files/resourcebundle_le",
-        env!("CARGO_MANIFEST_DIR")
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../php-intl")
     )
 }
 

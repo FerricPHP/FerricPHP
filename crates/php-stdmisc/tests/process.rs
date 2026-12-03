@@ -12,7 +12,7 @@ use php_runtime::{CollectingContext, Resource, RtResult, Value, ZArray};
 use php_stdmisc::exec;
 use php_stdmisc::process::{proc_open, CommandArg, ParentPipe, ProcHost, Process};
 
-mod common;
+use super::common;
 use common::export;
 
 struct Host;

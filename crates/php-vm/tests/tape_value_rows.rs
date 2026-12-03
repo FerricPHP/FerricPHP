@@ -12,7 +12,7 @@
 
 #![allow(clippy::needless_raw_string_hashes)]
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

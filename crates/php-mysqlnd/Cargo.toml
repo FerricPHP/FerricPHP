@@ -1,5 +1,6 @@
 [package]
 name = "php-mysqlnd"
+autotests = false
 description = "Pure-Rust MySQL/MariaDB client protocol with ext/mysqlnd semantics (auth plugins, text + binary protocols, charsets, statistics)"
 version.workspace = true
 edition.workspace = true

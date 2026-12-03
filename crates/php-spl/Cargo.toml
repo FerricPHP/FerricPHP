@@ -1,5 +1,6 @@
 [package]
 name = "php-spl"
+autotests = false
 description = "PHP's ext/spl: data structures, iterators, ArrayObject, file/directory classes, exceptions and spl_* functions over php-runtime"
 version.workspace = true
 edition.workspace = true

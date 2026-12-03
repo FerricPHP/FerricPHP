@@ -8,7 +8,7 @@
 //! `offsetSet()` is not called (`zend_call_function` returns at once with
 //! an exception pending), and diagnostics raised meanwhile are lost.
 //! Expected output from `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

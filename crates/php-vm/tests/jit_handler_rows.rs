@@ -13,7 +13,7 @@
 //! echoes or returns, a row the trace leaves at, and a `/` result added
 //! into a float.
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

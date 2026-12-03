@@ -11,7 +11,7 @@
     clippy::too_many_lines
 )]
 
-mod common;
+use super::common;
 
 use common::host::UserClass;
 use common::{output_matches, phpt_sections, soap_tests_dir, with_big_stack, Eval, TestHost};

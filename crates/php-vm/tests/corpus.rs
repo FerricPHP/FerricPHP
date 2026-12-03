@@ -11,7 +11,7 @@
 //! prints the returned values and the state a call may have changed.
 //! `tests/corpus/open/` holds reduced scripts of known differences; they
 //! are not run here.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;
@@ -61,7 +61,7 @@ fn first_difference(actual: &str, expected: &str) -> String {
 
 #[test]
 fn corpus_matches_php() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-vm")).join("tests/corpus");
     let mut scripts: Vec<_> = std::fs::read_dir(&dir)
         .expect("tests/corpus exists")
         .filter_map(Result::ok)

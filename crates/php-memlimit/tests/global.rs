@@ -5,13 +5,11 @@
 //! process-wide state.
 
 use std::hint::black_box;
-
-php_memlimit::install_global_allocator!();
-
 const M: usize = 1024 * 1024;
 
 #[test]
 fn global_allocator_lifecycle() {
+    let _memlimit_guard = crate::lock();
     assert!(php_memlimit::GLOBAL.is_active());
 
     // Request start: usage restarts at the PHP baseline.

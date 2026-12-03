@@ -4,7 +4,7 @@
 //! `modules/php-src` (Zend/tests, tests/, ext/*/tests, sapi/...) in both
 //! modes and checks that nothing panics and that tokens tile the input.
 
-mod common;
+use super::common;
 
 use php_lexer::{LexMode, Lexer, LexerOptions};
 

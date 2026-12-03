@@ -4,7 +4,7 @@
 //! (`zend_try_ct_eval_class_const()`) and the ones served from the
 //! run-time cache.
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

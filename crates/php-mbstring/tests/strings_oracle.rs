@@ -15,7 +15,7 @@
     clippy::many_single_char_names
 )]
 
-mod common;
+use super::common;
 use common::{dispatch, i, parse, s, unhex, V};
 use php_mbstring::MbState;
 use std::fmt::Write as _;
@@ -69,8 +69,7 @@ fn show(v: &V) -> String {
 
 #[test]
 fn replay_string_function_oracle() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../php-mbstring",
         "/tests/fixtures/strings/oracle.tsv"
     );
     let data = std::fs::read_to_string(path).expect("fixture");

@@ -15,7 +15,7 @@
 //! and php-src master (the reference): `cannot be empty` became `must not be
 //! empty`, and deprecated functions name their replacement.
 
-mod harness;
+use super::harness;
 
 use std::fmt::Write as _;
 use std::fs;
@@ -23,11 +23,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/oracle")
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-zip")).join("tests/oracle")
 }
 
 fn fixtures() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modules/php-src/ext/zip/tests")
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-zip")).join("../../modules/php-src/ext/zip/tests")
 }
 
 fn scenarios() -> Vec<PathBuf> {

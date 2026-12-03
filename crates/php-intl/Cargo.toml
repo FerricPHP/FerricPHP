@@ -1,5 +1,6 @@
 [package]
 name = "php-intl"
+autotests = false
 description = "PHP's ext/intl: NumberFormatter, IntlDateFormatter, MessageFormatter, Locale, Collator, IntlCalendar, IntlTimeZone, break iterators, grapheme_*, IDN, Normalizer, Transliterator, IntlChar, UConverter, ResourceBundle, Spoofchecker and friends, bound to the system ICU C API"
 version.workspace = true
 edition.workspace = true

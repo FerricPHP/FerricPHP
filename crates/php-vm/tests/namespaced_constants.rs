@@ -8,7 +8,7 @@
 //! own name stays case-sensitive, a namespaced constant comes before the
 //! global fallback, and the constant keeps its spelling for display.
 //! Expected output from `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

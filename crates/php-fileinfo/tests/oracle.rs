@@ -9,7 +9,7 @@ use php_fileinfo::{Finfo, Warning};
 use std::path::PathBuf;
 
 fn ext_root() -> Option<PathBuf> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modules/php-src/ext");
+    let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-fileinfo")).join("../../modules/php-src/ext");
     root.join("fileinfo/tests/resources")
         .is_dir()
         .then_some(root)

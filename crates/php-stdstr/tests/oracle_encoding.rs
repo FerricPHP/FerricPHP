@@ -1,7 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Oracle tests for `base64.rs`, `uuencode.rs` and `quoted_printable.rs`.
-mod common;
+use super::common;
 use common::{case, check_mapped, lit, pure, regenerate, Case, V};
 use php_stdstr::base64::{base64_decode, base64_encode};
 use php_stdstr::quoted_printable::{quoted_printable_decode, quoted_printable_encode};

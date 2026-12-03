@@ -7,12 +7,12 @@
 //! summary and rewrites the list:
 //! `cargo test -p php-spl --test phpt -- --ignored --nocapture`.
 
-mod harness;
+use super::harness;
 
 use std::path::{Path, PathBuf};
 
 fn spl_tests_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/php-src/ext/spl/tests")
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-spl")).join("../../modules/php-src/ext/spl/tests")
 }
 
 fn all_tests() -> Vec<PathBuf> {
@@ -90,7 +90,7 @@ fn phpt_passing() {
         return;
     }
     let list =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/phpt_pass.txt"))
+        std::fs::read_to_string(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-spl")).join("tests/phpt_pass.txt"))
             .unwrap_or_default();
     let mut failures = Vec::new();
     for name in list.lines().filter(|l| !l.trim().is_empty()) {
@@ -143,7 +143,7 @@ fn phpt_survey() {
     }
     if filter.is_empty() {
         std::fs::write(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/phpt_pass.txt"),
+            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-spl")).join("tests/phpt_pass.txt"),
             pass.join("\n") + "\n",
         )
         .expect("write list");

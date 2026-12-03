@@ -4,7 +4,7 @@
 //! plus deterministic random grammar combinations) with the output PHP
 //! produced for them (see `tools/gen_oracle.py` and `tools/probe.php`).
 
-mod common;
+use super::common;
 
 use std::fs;
 use std::path::Path;
@@ -14,7 +14,7 @@ fn split_tab(line: &[u8]) -> Vec<Vec<u8>> {
 }
 
 fn check(name: &str) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-date"))
         .join("tests/data")
         .join(format!("{name}.tsv"));
     let data = fs::read(&path).expect("oracle table");

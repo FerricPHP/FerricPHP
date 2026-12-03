@@ -1,5 +1,6 @@
 [package]
 name = "php-ext-stdarr"
+autotests = false
 description = "ext/standard array functions for the phprust VM (binds php-stdarr)"
 version.workspace = true
 edition.workspace = true

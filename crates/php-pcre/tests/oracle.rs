@@ -461,7 +461,7 @@ fn oracle_cases_with_utf8_hint() {
 }
 
 fn run_oracle(hinted: bool) {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/oracle");
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../php-pcre", "/tests/oracle");
     let cases = std::fs::read(format!("{dir}/cases.txt")).unwrap();
     let expected = parse_expected(&std::fs::read(format!("{dir}/cases.expected")).unwrap());
     let mut pcre = Pcre::new();

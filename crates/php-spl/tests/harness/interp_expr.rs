@@ -1760,7 +1760,7 @@ impl Interp {
                     return self.call_user(&f, &argv, None, None, None, &[]);
                 }
                 let mut argv =
-                    self.eval_args(args, &|i| crate::harness::builtins::by_ref(&name, i))?;
+                    self.eval_args(args, &|i| super::builtins::by_ref(&name, i))?;
                 let named = std::mem::take(&mut self.pending_named);
                 if !named.is_empty() {
                     let params: &[&str] = match name.as_str() {
@@ -1794,7 +1794,7 @@ impl Interp {
                     args: argv.clone(),
                     line,
                 });
-                let r = crate::harness::builtins::call(self, &name, &argv);
+                let r = super::builtins::call(self, &name, &argv);
                 self.line = line;
                 let r = r.map_err(|e| self.to_thrown(e));
                 self.trace_stack.pop();
@@ -2334,7 +2334,7 @@ impl Interp {
                 if let Some(def) = self.functions.get(&l).cloned() {
                     return self.call_user(&def, args, None, None, None, &[]);
                 }
-                crate::harness::builtins::call(self, &l, args)
+                super::builtins::call(self, &l, args)
             }
             Value::Array(a) if a.len() == 2 => {
                 let target = a.get_int(0).map(Value::deref).unwrap_or_default();
@@ -2394,7 +2394,7 @@ impl Interp {
                 };
                 if let Some(c) = cd {
                     if let Some(b) = &c.builtin {
-                        return crate::harness::builtins::call(self, b, args);
+                        return super::builtins::call(self, b, args);
                     }
                     if let Some((this, cls, m)) = &c.method {
                         return self.call_method_h(this.as_ref(), cls, m, args);
@@ -2434,7 +2434,7 @@ impl Interp {
                     };
                 }
                 let l = n.to_ascii_lowercase();
-                if self.functions.contains_key(&l) || crate::harness::builtins::exists(&l) {
+                if self.functions.contains_key(&l) || super::builtins::exists(&l) {
                     Ok(())
                 } else {
                     Err(format!(

@@ -6,7 +6,7 @@
 //! gives 0, and `PHP_INT_MIN` is base 0 after the cut (`strtol()` then
 //! reads the prefix itself). A base of 1 used to end the process (a digit
 //! test with an invalid radix). Expected output from `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

@@ -1,5 +1,6 @@
 [package]
 name = "php-ext-stdstr"
+autotests = false
 description = "ext/standard string/url/math/html/pack/scanf bindings for the phprust VM"
 version.workspace = true
 edition.workspace = true

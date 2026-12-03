@@ -11,9 +11,6 @@ use php_vm::{Vm, VmOptions};
 use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
-
-php_memlimit::install_global_allocator!();
-
 #[derive(Clone, Default)]
 struct Sink(Rc<RefCell<Vec<u8>>>);
 
@@ -54,6 +51,7 @@ fn run(source: &str) -> (String, u64) {
 /// without a constructor, and the slots are a new object's.
 #[test]
 fn handles_alternate_and_slots_are_new() {
+    let _memlimit_guard = crate::lock();
     let (out, reused) = run(r#"<?php
 class P { public $a = 1; public $b = 2.5; }
 class Q { public $x; function __construct($x) { $this->x = $x; } }
@@ -82,6 +80,7 @@ echo plain(8), "\n", ctor(8), "\n";
 /// another class.
 #[test]
 fn objects_that_are_not_reused() {
+    let _memlimit_guard = crate::lock();
     let (out, reused) = run(r#"<?php
 class P { public $a = 1; }
 class D { function __destruct() { echo "d"; } }
@@ -115,6 +114,7 @@ f(6);
 /// an object another variable keeps.
 #[test]
 fn possible_roots_are_php_srcs() {
+    let _memlimit_guard = crate::lock();
     let (out, reused) = run(r#"<?php
 class Q { public $x; function __construct($x) { $this->x = $x; } }
 function f($n) {
@@ -139,6 +139,7 @@ echo f(8);
 /// Memory use and its peak do not move once the loop is under way.
 #[test]
 fn memory_use_and_peak_stay() {
+    let _memlimit_guard = crate::lock();
     let (out, reused) = run(r#"<?php
 class P { public $a = 1; }
 function f($n) {
@@ -162,6 +163,7 @@ echo f(50);
 /// handles, the values and the memory use are php-src's.
 #[test]
 fn objects_holding_strings_are_reused() {
+    let _memlimit_guard = crate::lock();
     let (out, reused) = run(r#"<?php
 class Q { public $x; public $y = "dflt"; function __construct($x) { $this->x = $x; } }
 function ids($n) {
@@ -195,6 +197,7 @@ echo ids(8), "\n", mem(50), "\n";
 /// one is not, and its weak reference sees it freed.
 #[test]
 fn weak_references_keep_only_their_objects_from_reuse() {
+    let _memlimit_guard = crate::lock();
     let (out, reused) = run(r#"<?php
 class P { public $a = 1; }
 function f($n) {

@@ -5,7 +5,7 @@
 //! ports in `phpt_spoofchecker.rs`).
 #![allow(clippy::too_many_lines)]
 
-mod common;
+use super::common;
 
 use common::{load, Checker, V};
 use php_intl::spoofchecker::{checks, level, Report, Spoofchecker};

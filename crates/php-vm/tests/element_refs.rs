@@ -8,7 +8,7 @@
 //! shapes sent to by-reference parameters; twice, so that the ops run from
 //! the tape. Expected output from `/usr/bin/php8.5`.
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

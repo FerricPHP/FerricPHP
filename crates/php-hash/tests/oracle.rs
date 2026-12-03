@@ -3,7 +3,7 @@
 //! Test vectors generated from the C implementation (`/usr/bin/php8.5`), see
 //! `vectors.rs`.
 
-mod vectors;
+use super::vectors;
 
 use php_hash::{
     bin2hex, hash, hash_algos, hash_hkdf, hash_hmac, hash_hmac_algos, hash_pbkdf2, HashContext,

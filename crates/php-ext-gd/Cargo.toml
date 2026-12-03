@@ -1,5 +1,6 @@
 [package]
 name = "php-ext-gd"
+autotests = false
 description = "ext/gd binding for the phprust VM (GdImage, image* functions)"
 version.workspace = true
 edition.workspace = true

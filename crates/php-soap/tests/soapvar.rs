@@ -5,7 +5,7 @@
 //! 2 GiB node name (ext/soap/tests/soap_qname_crash.phpt) costs nothing
 //! more under `memory_limit`.
 
-mod common;
+use super::common;
 
 use common::TestHost;
 use php_runtime::{Value, ZStr};

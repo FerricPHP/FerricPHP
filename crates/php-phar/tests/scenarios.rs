@@ -735,7 +735,7 @@ impl Ctx {
 }
 
 fn scenarios_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/scenarios")
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-phar")).join("tests/scenarios")
 }
 
 fn scenarios() -> Vec<String> {
@@ -805,7 +805,7 @@ fn regenerate_scenarios() {
                 "display_errors=0",
                 "-d",
                 "phar.readonly=0",
-                Path::new(env!("CARGO_MANIFEST_DIR"))
+                Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-phar"))
                     .join("tests/oracle/scenario.php")
                     .to_str()
                     .unwrap(),

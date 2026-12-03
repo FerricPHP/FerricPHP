@@ -6,7 +6,7 @@
 //! the opcode is emitted after compiling it, so a warning or error it
 //! raises names the operand's line. Expected output from
 //! `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

@@ -3,7 +3,7 @@
 //! `openssl_csr_new` with extra attributes (own process: the config's
 //! `string_mask` is global OpenSSL state).
 
-mod common;
+use super::common;
 use common::*;
 use php_openssl::csr::CsrNewReturn;
 use php_openssl::{CsrArg, KeyArg, OpenSsl, PhpArray, PhpValue};
@@ -65,7 +65,7 @@ fn csr_with_attributes_matches_master() {
     let pem = o.csr_export(CsrArg::Object(&csr), true).unwrap().unwrap();
     let want = std::fs::read(format!(
         "{}/tests/expected/csr_with_attribs.pem",
-        env!("CARGO_MANIFEST_DIR")
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../php-openssl")
     ))
     .unwrap();
     assert_eq!(

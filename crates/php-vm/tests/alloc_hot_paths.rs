@@ -16,60 +16,17 @@
 //! the gap. When a stage lands, remove its `#[ignore]`.
 
 use php_vm::{Vm, VmOptions};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
-/// Counts allocations (`alloc`, `alloc_zeroed`) and growth (`realloc`) per
-/// thread, so the test harness's parallel threads do not disturb each other.
-struct Counting;
-
-thread_local! {
-    static ALLOCS: Cell<u64> = const { Cell::new(0) };
-    static REALLOCS: Cell<u64> = const { Cell::new(0) };
-}
-
-fn bump(c: &'static std::thread::LocalKey<Cell<u64>>) {
-    // `try_with`: allocations during thread teardown are not counted.
-    let _ = c.try_with(|x| x.set(x.get() + 1));
-}
-
-// SAFETY: forwards every call to `System` unchanged; the counters do not
-// affect the memory handed out.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        bump(&ALLOCS);
-        // SAFETY: caller upholds `GlobalAlloc::alloc`'s contract.
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        bump(&ALLOCS);
-        // SAFETY: as above.
-        unsafe { System.alloc_zeroed(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: `ptr` came from `System` with `layout`.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        bump(&REALLOCS);
-        // SAFETY: caller upholds `GlobalAlloc::realloc`'s contract.
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
-#[global_allocator]
-static GLOBAL: Counting = Counting;
 
 /// Allocations and reallocations of one complete script run (VM creation,
 /// compile, execution, shutdown).
 fn run(src: &str) -> (u64, u64) {
-    let a0 = ALLOCS.with(Cell::get);
-    let r0 = REALLOCS.with(Cell::get);
+    let a0 = crate::allocs();
+    let r0 = crate::reallocs();
     let mut vm = Vm::new(&VmOptions::default(), Box::new(std::io::sink()));
     let status = vm.run_script(src.as_bytes(), "alloc_hot_paths.php");
     drop(vm);
     assert_eq!(status, 0, "script failed: {src}");
-    (ALLOCS.with(Cell::get) - a0, REALLOCS.with(Cell::get) - r0)
+    (crate::allocs() - a0, crate::reallocs() - r0)
 }
 
 const N1: u64 = 1_000;

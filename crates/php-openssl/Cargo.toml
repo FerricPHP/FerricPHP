@@ -1,5 +1,6 @@
 [package]
 name = "php-openssl"
+autotests = false
 description = "PHP's ext/openssl: symmetric ciphers, digests, keys, X.509, CSR, PKCS#7/#12, CMS, SPKI on the system OpenSSL"
 version.workspace = true
 edition.workspace = true

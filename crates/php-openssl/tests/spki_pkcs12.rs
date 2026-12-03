@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! SPKI and PKCS#12 (oracle: `/usr/bin/php8.5`, php-src tests).
 
-mod common;
+use super::common;
 use common::*;
 use php_openssl::pkcs12::Pkcs12Options;
 use php_openssl::{CertArg, KeyArg, OpenSsl, PhpValue};

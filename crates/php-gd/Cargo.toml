@@ -1,5 +1,6 @@
 [package]
 name = "php-gd"
+autotests = false
 description = "libgd binding with ext/gd semantics (image resources, drawing, formats)"
 version.workspace = true
 edition.workspace = true

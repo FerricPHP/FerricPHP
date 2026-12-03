@@ -6,7 +6,7 @@
 //! `compact()` list them in, and the target's offset expressions and
 //! calls run before the source's. Expected output from
 //! `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

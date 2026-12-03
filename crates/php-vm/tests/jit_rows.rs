@@ -7,7 +7,7 @@
 //! ints and floats mid-loop), run long enough for the trace JIT to compile
 //! them. Expected output from `/usr/bin/php8.5 -d memory_limit=1G`.
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

@@ -8,9 +8,6 @@ use php_vm::{Vm, VmOptions};
 use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
-
-php_memlimit::install_global_allocator!();
-
 #[derive(Clone, Default)]
 struct Sink(Rc<RefCell<Vec<u8>>>);
 
@@ -44,6 +41,7 @@ fn run(source: &str, memory_limit: &str) -> String {
 
 #[test]
 fn oom_discards_buffers_without_calling_handlers() {
+    let _memlimit_guard = crate::lock();
     let out = run(
         r#"<?php
 register_shutdown_function(function () {

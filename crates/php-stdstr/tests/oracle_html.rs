@@ -1,7 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Oracle tests for `php_stdstr::html` against `/usr/bin/php8.5`.
-mod common;
+use super::common;
 
 use common::{assoc, case, check, lit, regenerate, Case, K, V};
 use php_stdstr::html::{

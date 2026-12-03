@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Port of php-src `openssl_error_string_basic_openssl3.phpt`.
 
-mod common;
+use super::common;
 use common::*;
 use php_openssl::{CertArg, CsrArg, KeyArg, OpenSsl, PhpArray, PhpValue};
 
@@ -24,7 +24,7 @@ fn error_queue_phpt() {
     let mut o = OpenSsl::new();
     let output_file = tmp("errq_output.tmp");
     let invalid_read = format!("file://{}", fixture("invalid_file_for_read_operation.txt"));
-    let invalid_write = format!("{}/tests/fixtures", env!("CARGO_MANIFEST_DIR"));
+    let invalid_write = format!("{}/tests/fixtures", concat!(env!("CARGO_MANIFEST_DIR"), "/../php-openssl"));
     let crt = fixture_url("cert.crt");
     let csr = fixture_url("cert.csr");
     let public_key = fixture_url("public.key");

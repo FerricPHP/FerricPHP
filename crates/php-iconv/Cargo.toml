@@ -1,5 +1,6 @@
 [package]
 name = "php-iconv"
+autotests = false
 description = "PHP's ext/iconv: iconv(), iconv_str*, MIME header encode/decode, ob_iconv_handler and the convert.iconv.* stream filter over glibc iconv"
 version.workspace = true
 edition.workspace = true

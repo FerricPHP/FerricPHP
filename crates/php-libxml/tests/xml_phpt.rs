@@ -5,7 +5,7 @@
 //! the printed output byte for byte with the `--EXPECT--` section.
 
 #![allow(clippy::many_single_char_names, clippy::too_many_lines)]
-mod common;
+use super::common;
 
 use common::{assert_out, index, list, opt, pairs, print_r, s, values, var_dump, PVal};
 use php_libxml::xml::{
@@ -134,8 +134,7 @@ fn php_str(v: Option<&[u8]>) -> &[u8] {
 
 #[test]
 fn xml004_case_folding() {
-    let data = std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
+    let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-libxml",
         "/tests/fixtures/xmltest.xml"
     ))
     .unwrap();

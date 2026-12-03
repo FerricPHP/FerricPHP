@@ -8,7 +8,7 @@
 //! loops, where the tape's native call makes them. A value of another type
 //! is converted or refused there, with the `TypeError` raised by that call.
 //! Expected output from `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

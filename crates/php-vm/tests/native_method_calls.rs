@@ -4,7 +4,7 @@
 //! `ArrayAccess`, `Iterator`, `__toString()`): the direct call path and
 //! the generic one it leaves the rest to.
 
-mod common;
+use super::common;
 
 use php_vm::{Vm, VmOptions};
 use std::cell::RefCell;

@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! X.509 functions checked against `/usr/bin/php8.5` dumps.
 
-mod common;
+use super::common;
 use common::*;
 use php_openssl::{BoolOrInt, CertArg, KeyArg, OpenSsl, PhpValue};
 
@@ -10,7 +10,7 @@ use php_openssl::{BoolOrInt, CertArg, KeyArg, OpenSsl, PhpValue};
 fn expected(name: &str) -> (Vec<String>, Vec<u8>) {
     let text = std::fs::read(format!(
         "{}/tests/expected/{name}",
-        env!("CARGO_MANIFEST_DIR")
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../php-openssl")
     ))
     .unwrap();
     let mut warns = vec![];
@@ -207,7 +207,7 @@ fn export_text_matches_php() {
     let got = o.x509_export(CertArg::Str(&data), false).unwrap().unwrap();
     let want = std::fs::read(format!(
         "{}/tests/expected/x509_export_text_cert.txt",
-        env!("CARGO_MANIFEST_DIR")
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../php-openssl")
     ))
     .unwrap();
     assert_eq!(
@@ -221,7 +221,7 @@ fn export_text_matches_php() {
         .unwrap();
     let want = std::fs::read(format!(
         "{}/tests/expected/csr_export_text.txt",
-        env!("CARGO_MANIFEST_DIR")
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../php-openssl")
     ))
     .unwrap();
     assert_eq!(

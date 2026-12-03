@@ -1,5 +1,6 @@
 [package]
 name = "php-simplexml"
+autotests = false
 description = "PHP's ext/simplexml: SimpleXMLElement/SimpleXMLIterator over libxml2 with PHP's property, dimension, cast and iteration semantics"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,6 @@
 [package]
 name = "php-xsl"
+autotests = false
 description = "PHP's ext/xsl: XSLTProcessor over the system libxslt/libexslt with PHP's callback, parameter, security and error semantics"
 version.workspace = true
 edition.workspace = true

@@ -9,7 +9,7 @@
 //! temporaries, `continue 2` and literal subjects. Expected output from
 //! `/usr/bin/php8.5`.
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

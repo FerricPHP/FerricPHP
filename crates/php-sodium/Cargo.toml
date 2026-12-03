@@ -1,5 +1,6 @@
 [package]
 name = "php-sodium"
+autotests = false
 description = "PHP's ext/sodium (sodium_* functions, SodiumException texts, argon2 password hashing) bound to the system libsodium"
 version.workspace = true
 edition.workspace = true

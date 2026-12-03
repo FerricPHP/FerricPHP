@@ -1,5 +1,6 @@
 [package]
 name = "php-gmp"
+autotests = false
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -18,11 +18,11 @@ use std::path::{Path, PathBuf};
 const DIRS: &[&str] = &["Zend/tests", "tests", "ext/standard/tests"];
 
 fn php_src() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/php-src")
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-parser")).join("../../modules/php-src")
 }
 
 fn fixture_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/php_lint.tsv")
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-parser")).join("tests/fixtures/php_lint.tsv")
 }
 
 /// The sections of a `.phpt` file, as `run-tests.php` splits them.

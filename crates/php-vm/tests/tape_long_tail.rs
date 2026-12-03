@@ -7,7 +7,7 @@
 //! shape run several times so that the rows' caches are warm, against
 //! the output of `/usr/bin/php8.5 -n` (php-src master where they differ,
 //! as noted).
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

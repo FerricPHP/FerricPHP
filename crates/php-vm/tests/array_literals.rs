@@ -14,15 +14,12 @@
 
 #![allow(clippy::needless_raw_string_hashes)]
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
-
-php_memlimit::install_global_allocator!();
-
 #[derive(Clone, Default)]
 struct Sink(Rc<RefCell<Vec<u8>>>);
 
@@ -243,6 +240,7 @@ done
 /// (so the tape runs them), against php8.5's output.
 #[test]
 fn literals_build_and_release_as_php_does() {
+    let _memlimit_guard = crate::lock();
     assert_eq!(run(LITERALS), LITERALS_OUT);
 }
 
@@ -251,6 +249,7 @@ fn literals_build_and_release_as_php_does() {
 /// collector (`gc_collect_cycles()` and `gc_status()` as php8.5 counts).
 #[test]
 fn literal_cycles_are_collected() {
+    let _memlimit_guard = crate::lock();
     let src = r#"<?php
 function g($i) {
     $o = new stdClass;
@@ -274,6 +273,7 @@ echo $s['runs'], " ", $s['collected'], "\n";
 /// and releasing many leaves nothing behind (php8.5: `same 0`).
 #[test]
 fn literal_memory_is_returned() {
+    let _memlimit_guard = crate::lock();
     let src = r#"<?php
 function lit($i) { return ['id' => $i, 'name' => "n$i", 'n' => 3, $i]; }
 function list3($i) { return [$i, $i + 1, "s$i"]; }

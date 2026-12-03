@@ -9,7 +9,7 @@
 //! type). Expected output from `/usr/bin/php8.5 -n`, except where php-src
 //! master differs (noted at the script).
 
-mod common;
+use super::common;
 
 use php_support::ini::{Access, IniDirective, ModifyHandler};
 use php_vm::ext::{Extension, ModuleBuilder};

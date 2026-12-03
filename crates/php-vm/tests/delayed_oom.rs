@@ -8,9 +8,6 @@ use php_vm::{Vm, VmOptions};
 use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
-
-php_memlimit::install_global_allocator!();
-
 #[derive(Clone, Default)]
 struct Sink(Rc<RefCell<Vec<u8>>>);
 
@@ -46,6 +43,7 @@ fn run(source: &str, memory_limit: &str) -> String {
 
 #[test]
 fn delayed_oom_is_raised_at_interrupt_points() {
+    let _memlimit_guard = crate::lock();
     // oom_after_main_script.phpt: the plain instructions after the
     // allocation that crossed the limit still run; the fatal names the
     // line of the allocation and shutdown functions run afterwards.

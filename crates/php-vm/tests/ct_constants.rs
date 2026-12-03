@@ -171,7 +171,7 @@ fn magic_constants_fold_into_compile_time_arrays() {
 #[test]
 fn build_constants_are_booleans() {
     let out = run("<?php var_dump(PHP_ZTS, PHP_DEBUG, ZEND_THREAD_SAFE, ZEND_DEBUG_BUILD);");
-    let zts = if cfg!(feature = "zts") {
+    let zts = if php_vm::ZTS {
         "bool(true)"
     } else {
         "bool(false)"

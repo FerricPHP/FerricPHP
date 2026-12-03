@@ -1,5 +1,6 @@
 [package]
 name = "php-dom"
+autotests = false
 description = "PHP's ext/dom: DOMDocument & friends and the PHP 8.4 Dom\\ API over the system libxml2, with a lexbor-backed HTML5 parser and CSS selectors"
 version.workspace = true
 edition.workspace = true

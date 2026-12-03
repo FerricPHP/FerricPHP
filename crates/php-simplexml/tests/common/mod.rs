@@ -187,7 +187,7 @@ impl SxeHost for Host {
 }
 
 pub fn fixtures() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modules/php-src/ext/simplexml/tests")
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-simplexml")).join("../../modules/php-src/ext/simplexml/tests")
 }
 
 pub fn fixture(name: &str) -> String {

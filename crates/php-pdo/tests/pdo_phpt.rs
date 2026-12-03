@@ -12,7 +12,7 @@
     clippy::doc_markdown
 )]
 
-mod common;
+use super::common;
 
 use common::*;
 use php_pdo::consts::*;

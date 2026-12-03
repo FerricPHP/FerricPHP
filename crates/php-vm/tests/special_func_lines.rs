@@ -7,7 +7,7 @@
 //! compiled, on the argument's line, while an ordinary call such as
 //! `ord()` reports the line of the call. Expected output from
 //! `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

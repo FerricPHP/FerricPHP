@@ -10,7 +10,7 @@
     clippy::too_many_lines
 )]
 
-mod common;
+use super::common;
 
 use std::rc::Rc;
 

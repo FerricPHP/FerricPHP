@@ -101,7 +101,7 @@ fn callbacks_run_through_the_host() {
 
 #[test]
 fn streams_and_wrapper() {
-    let fix = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let fix = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-zip"))
         .join("../../modules/php-src/ext/zip/tests/test_with_comment.zip");
     let mut host = Host::default();
     let z = ZipArchive::new();
@@ -170,7 +170,7 @@ fn properties_and_errors() {
 
 #[test]
 fn stat_array_shape() {
-    let fix = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let fix = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-zip"))
         .join("../../modules/php-src/ext/zip/tests/test.zip");
     let mut host = Host::default();
     let z = ZipArchive::new();

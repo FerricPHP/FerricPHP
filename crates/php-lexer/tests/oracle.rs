@@ -6,7 +6,7 @@
 //! Snippets avoid syntax newer than the installed PHP (8.3): `public(set)`,
 //! `__PROPERTY__`, `|>`, `(void)` and comments after `->`.
 
-mod common;
+use super::common;
 
 use php_lexer::TokenKind;
 use std::fmt::Write as _;

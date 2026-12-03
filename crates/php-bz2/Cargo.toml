@@ -1,5 +1,6 @@
 [package]
 name = "php-bz2"
+autotests = false
 description = "PHP's ext/bz2: bzcompress/bzdecompress, BZFILE streams (bzopen/bzread/bzwrite/bzerror) and the bzip2.* stream filters, bound to libbz2"
 version.workspace = true
 edition.workspace = true

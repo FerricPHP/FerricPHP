@@ -10,7 +10,7 @@
     clippy::too_many_lines
 )]
 
-mod common;
+use super::common;
 
 use common::{dump, s, throws_object, TestHost};
 use php_runtime::{PhpRef, Resource, RuntimeError, Value, ZArray, ZStr};

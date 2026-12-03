@@ -164,7 +164,7 @@ fn parse_field(f: &str) -> V {
 
 /// Loads `tests/fixtures/<name>.tsv` as rows of fields.
 pub fn load(name: &str) -> Vec<Vec<V>> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let path = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-intl"))
         .join("tests/fixtures")
         .join(format!("{name}.tsv"));
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));

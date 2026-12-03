@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! RSA primitives, signatures and envelopes (oracle: `/usr/bin/php8.5`).
 
-mod common;
+use super::common;
 use common::*;
 use php_openssl::asym::DigestAlgo;
 use php_openssl::{KeyArg, OpenSsl, Throw};

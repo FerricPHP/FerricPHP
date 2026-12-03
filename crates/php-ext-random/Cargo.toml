@@ -1,5 +1,6 @@
 [package]
 name = "php-ext-random"
+autotests = false
 description = "ext/random binding for the phprust VM (engines, Randomizer, mt_rand & co)"
 version.workspace = true
 edition.workspace = true

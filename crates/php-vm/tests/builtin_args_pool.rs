@@ -7,15 +7,12 @@
 //! from the tape, leave `memory_get_usage()` where it was once warm, as
 //! php8.5's VM stack does (`0 0` there, `/usr/bin/php8.5 -n`).
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
-
-php_memlimit::install_global_allocator!();
-
 #[derive(Clone, Default)]
 struct Sink(Rc<RefCell<Vec<u8>>>);
 
@@ -31,6 +28,7 @@ impl Write for Sink {
 
 #[test]
 fn nested_builtin_calls_leave_memory_usage_where_it_was() {
+    let _memlimit_guard = crate::lock();
     let sink = Sink::default();
     let mut vm = common::vm_with_stdlib(&VmOptions::default(), Box::new(sink.clone()));
     let status = vm.run_script(

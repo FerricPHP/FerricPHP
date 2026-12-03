@@ -4,7 +4,7 @@
 
 #![allow(clippy::too_many_lines)]
 
-mod common;
+use super::common;
 use common::*;
 use php_openssl::cms::CipherAlgo;
 use php_openssl::pkcs7::{Header, Recipients};

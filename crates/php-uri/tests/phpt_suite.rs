@@ -22,7 +22,7 @@
     clippy::items_after_statements
 )]
 
-mod phpt;
+use super::phpt;
 
 use std::path::{Path, PathBuf};
 
@@ -43,7 +43,7 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn ext_uri_phpt_suite() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/php-src/ext/uri/tests");
+    let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-uri")).join("../../modules/php-src/ext/uri/tests");
     if !root.is_dir() {
         eprintln!("skipping: {} not found", root.display());
         return;

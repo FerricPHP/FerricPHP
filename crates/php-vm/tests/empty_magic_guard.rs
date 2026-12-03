@@ -6,7 +6,7 @@
 //! `isset()`, `??` or `empty()` of the same property inside that `__get()`
 //! does not call `__isset()` again. Expected output from
 //! `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

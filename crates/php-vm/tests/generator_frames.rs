@@ -10,7 +10,7 @@
 //! to a generator's variables, and generators in fibers. Expected output:
 //! C PHP 8.5's (`php85` oracle), which the engine gave before the change too.
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

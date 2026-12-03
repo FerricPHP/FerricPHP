@@ -34,7 +34,7 @@ pub use host::TestHost;
 
 /// The ext/soap tests of the reference tree, when present.
 pub fn soap_tests_dir() -> Option<PathBuf> {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/php-src/ext/soap/tests");
+    let p = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-soap")).join("../../modules/php-src/ext/soap/tests");
     p.is_dir().then_some(p)
 }
 

@@ -8,7 +8,7 @@
     clippy::many_single_char_names
 )]
 
-mod common;
+use super::common;
 
 use common::{err_name, json_strs, load, php_float, Checker, V};
 use php_intl::calendar::{self, IntlCalendar, Limit, PhpDateTime};

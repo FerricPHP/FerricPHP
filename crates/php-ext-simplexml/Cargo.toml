@@ -1,5 +1,6 @@
 [package]
 name = "php-ext-simplexml"
+autotests = false
 description = "ext/simplexml binding for the phprust VM"
 version.workspace = true
 edition.workspace = true

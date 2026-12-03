@@ -7,7 +7,7 @@
 //! operands that are no numbers. Expected output from
 //! `/usr/bin/php8.5 -d memory_limit=1G`.
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

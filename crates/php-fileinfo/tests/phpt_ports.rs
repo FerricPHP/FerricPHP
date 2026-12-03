@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 fn tests_dir() -> Option<PathBuf> {
     let d =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modules/php-src/ext/fileinfo/tests");
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-fileinfo")).join("../../modules/php-src/ext/fileinfo/tests");
     d.join("magic").exists().then_some(d)
 }
 

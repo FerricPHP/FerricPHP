@@ -369,7 +369,7 @@ fn unhex(s: &str) -> Vec<u8> {
 fn php_cipher_test_vectors() {
     let text = std::fs::read_to_string(format!(
         "{}/tests/fixtures/cipher_tests.txt",
-        env!("CARGO_MANIFEST_DIR")
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../php-openssl")
     ))
     .unwrap();
     let mut o = OpenSsl::new();

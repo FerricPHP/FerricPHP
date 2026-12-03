@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Asymmetric key handling, checked against `/usr/bin/php8.5` output.
 
-mod common;
+use super::common;
 use common::*;
 use php_openssl::{KeyArg, Level, OpenSsl, PhpArray, PhpValue, Throw};
 
@@ -352,7 +352,7 @@ fn open_basedir_and_long_oid_file() {
     assert_eq!(w.len(), 1);
     assert!(w[0].starts_with("open_basedir restriction in effect. File("));
     assert!(w[0].ends_with(") is not within the allowed path(s): (/nonexistent-basedir)"));
-    o.open_basedir = Some(format!("{}/tests", env!("CARGO_MANIFEST_DIR")).into_bytes());
+    o.open_basedir = Some(format!("{}/tests", concat!(env!("CARGO_MANIFEST_DIR"), "/../php-openssl")).into_bytes());
     assert!(o.pkey_get_public(&KeyArg::Str(&url)).unwrap().is_some());
 
     let mut o = OpenSsl::new();

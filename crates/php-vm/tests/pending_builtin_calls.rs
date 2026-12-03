@@ -8,7 +8,7 @@
 //! and defaults are php-src's either way. Expected output from
 //! `/usr/bin/php8.5 -n` (its full script path shortened to `t.php`).
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

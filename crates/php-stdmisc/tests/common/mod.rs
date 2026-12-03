@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 /// Path of a fixture file.
 pub fn fixture_path(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-stdmisc"))
         .join("tests/fixtures")
         .join(name)
 }

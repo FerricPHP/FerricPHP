@@ -7,7 +7,7 @@
 //! Zend/zend_object_handlers.c) is chained onto the handler's exception;
 //! `$o[k] op= v` throws that error twice (`zend_binary_assign_op_obj_dim`,
 //! Zend/zend_execute.c). Expected output from `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

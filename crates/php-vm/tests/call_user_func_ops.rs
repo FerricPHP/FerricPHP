@@ -6,7 +6,7 @@
 //! `ZEND_SEND_USER` / `ZEND_SEND_ARRAY`, `ZEND_DO_FCALL`), against the same
 //! calls made through the builtins. Expected output from php 8.5 (`-n`).
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

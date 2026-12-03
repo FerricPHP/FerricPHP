@@ -6,7 +6,7 @@
 
 #![allow(clippy::format_push_string)]
 
-mod common;
+use super::common;
 
 use common::{dump, mask_ints, print_r, s, throws_object, TestHost};
 use php_runtime::{PhpRef, Resource, RuntimeError, Value, ZStr};

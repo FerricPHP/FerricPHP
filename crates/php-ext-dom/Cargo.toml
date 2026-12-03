@@ -1,5 +1,6 @@
 [package]
 name = "php-ext-dom"
+autotests = false
 description = "ext/dom binding for the phprust VM: DOMDocument & friends and the Dom\\ API over php-dom"
 version.workspace = true
 edition.workspace = true

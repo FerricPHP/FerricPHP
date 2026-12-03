@@ -8,7 +8,7 @@
 //! non-variable source or the `foreach` subject left; a key moves to its
 //! own line, a nested list's first element is fetched where its own fetch
 //! from the parent is, and a list's line is its first variable's. Expected output from `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

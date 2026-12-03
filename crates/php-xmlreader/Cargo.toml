@@ -1,5 +1,6 @@
 [package]
 name = "php-xmlreader"
+autotests = false
 description = "PHP's ext/xmlreader: the XMLReader class over libxml2's xmlTextReader"
 version.workspace = true
 edition.workspace = true

@@ -3,7 +3,7 @@
 //! User save handlers (`ext/session/tests/user_session_module/*.phpt`).
 #![allow(clippy::too_many_lines)]
 
-mod common;
+use super::common;
 
 use common::{s, show, FakeHost};
 use php_runtime::{RuntimeError, Value};

@@ -20,7 +20,7 @@ const PORT: u16 = 8089;
 const MODULES: &str = "/usr/lib/apache2/modules";
 
 fn workspace() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-sapi-apache2"))
         .join("../..")
         .canonicalize()
         .unwrap()

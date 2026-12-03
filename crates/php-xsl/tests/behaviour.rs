@@ -5,7 +5,7 @@
 
 #![allow(clippy::doc_markdown)]
 
-mod common;
+use super::common;
 
 use std::rc::Rc;
 

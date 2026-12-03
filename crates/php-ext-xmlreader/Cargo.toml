@@ -1,5 +1,6 @@
 [package]
 name = "php-ext-xmlreader"
+autotests = false
 description = "ext/xmlreader binding for the phprust VM"
 version.workspace = true
 edition.workspace = true

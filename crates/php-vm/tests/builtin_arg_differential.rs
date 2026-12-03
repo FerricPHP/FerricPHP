@@ -10,15 +10,12 @@
 
 #![allow(clippy::needless_raw_string_hashes)]
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
-
-php_memlimit::install_global_allocator!();
-
 #[derive(Clone, Default)]
 struct Sink(Rc<RefCell<Vec<u8>>>);
 
@@ -47,6 +44,7 @@ fn run(source: &str) -> String {
 /// `array|object` keeps its declared name.
 #[test]
 fn array_or_object_parameter_names_array() {
+    let _memlimit_guard = crate::lock();
     let out = run(r#"<?php
 $x = 1;
 foreach (['key', 'current', 'pos', 'end', 'next', 'prev', 'reset'] as $f) {
@@ -82,6 +80,7 @@ u(): Argument #1 ($a) must be of type object|array, int given
 /// type, the `TypeError` the parsed one.
 #[test]
 fn parse_type_apart_from_the_arginfo_type() {
+    let _memlimit_guard = crate::lock();
     let out = run(r#"<?php
 set_error_handler(function ($n, $m) { echo "$n: $m\n"; return true; });
 var_dump(number_format(null));
@@ -114,6 +113,7 @@ string(3) "axc"
 /// namespace, unpacked or named arguments, the `key_exists()` alias).
 #[test]
 fn array_key_exists_literal_and_dynamic_illegal_keys() {
+    let _memlimit_guard = crate::lock();
     let out = run(r#"<?php
 namespace Foo;
 function t($f) { try { $f(); } catch (\Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; } }
@@ -149,6 +149,7 @@ TypeError: Cannot access offset of type stdClass on array
 /// foreach see a class without properties.
 #[test]
 fn closure_debug_properties_are_for_debug_output_only() {
+    let _memlimit_guard = crate::lock();
     let out = run(r#"<?php
 set_error_handler(function ($n, $m) { echo "$n: $m\n"; return true; });
 $y = 5;
@@ -189,6 +190,7 @@ bool(false)
 /// `Z_PARAM_RESOURCE`: anything else is a `TypeError`, in either mode.
 #[test]
 fn resource_functions_refuse_other_values() {
+    let _memlimit_guard = crate::lock();
     let out = run(r#"<?php
 declare(strict_types=1);
 foreach ([1, "x", null, 1.5, [], new stdClass, false] as $v) {
@@ -221,6 +223,7 @@ get_resource_type(): Argument #1 ($resource) must be of type resource, false giv
 /// or 3, not the stub's one required parameter.
 #[test]
 fn array_udiff_family_minimum_argument_counts() {
+    let _memlimit_guard = crate::lock();
     let out = run(r#"<?php
 foreach (['array_udiff', 'array_udiff_uassoc', 'array_uintersect_assoc', 'array_uintersect_uassoc', 'array_diff_ukey', 'array_intersect_uassoc', 'array_diff'] as $f) {
     try { $f(); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
@@ -252,6 +255,7 @@ ArgumentCountError: array_udiff() expects at least 2 arguments, 0 given
 /// more than two: its count errors say "exactly", by name or dynamically.
 #[test]
 fn strtr_argument_count_is_exact() {
+    let _memlimit_guard = crate::lock();
     let out = run(r#"<?php
 $f = 'strtr';
 foreach ([[], ['a'], ['a', 'b', 'c', 'd']] as $args) {

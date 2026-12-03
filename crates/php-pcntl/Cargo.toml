@@ -1,5 +1,6 @@
 [package]
 name = "php-pcntl"
+autotests = false
 description = "PHP's ext/pcntl over libc: fork/wait/exec, the signal queue and dispatch hooks, sigprocmask/sigwaitinfo, priorities, namespaces and CPU affinity with PHP's exact diagnostics"
 version.workspace = true
 edition.workspace = true

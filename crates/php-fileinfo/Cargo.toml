@@ -1,5 +1,6 @@
 [package]
 name = "php-fileinfo"
+autotests = false
 description = "PHP's ext/fileinfo (finfo_*, mime_content_type, the finfo class) bound to the system libmagic"
 version.workspace = true
 edition.workspace = true

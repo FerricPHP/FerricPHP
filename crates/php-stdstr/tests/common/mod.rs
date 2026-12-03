@@ -376,7 +376,7 @@ pub fn pure<T: Into<V>>(php: &str, v: T) -> Case {
 }
 
 fn fixture_path(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-stdstr"))
         .join("tests/fixtures")
         .join(format!("{name}.txt"))
 }

@@ -9,7 +9,7 @@
 //! takes a float. Untyped places stay as they were. The code runs in a
 //! function called three times, so the cached and generic paths both run.
 //! Expected output from `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

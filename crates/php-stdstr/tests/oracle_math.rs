@@ -1,7 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Oracle tests for the `ext/standard/math.c` helpers.
-mod common;
+use super::common;
 use common::{case, check_mapped, export_float, lit, pure, regenerate, Case, V};
 use php_stdstr::math::{
     abs, base_convert, bindec, ceil, decbin, dechex, decoct, deg2rad, fdiv, floor, fmod, hexdec,

@@ -32,11 +32,11 @@ use php_phar::registry;
 use php_streams::wrapper::Wrapper;
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-phar")).join("tests/fixtures")
 }
 
 fn oracle_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/oracle")
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-phar")).join("tests/oracle")
 }
 
 fn arg(s: &str) -> Vec<u8> {
@@ -574,7 +574,7 @@ fn php_reads_our_archives() {
 }
 
 fn php_src_tests() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/php-src/ext/phar/tests")
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-phar")).join("../../modules/php-src/ext/phar/tests")
 }
 
 fn php_src_listing_dir() -> PathBuf {

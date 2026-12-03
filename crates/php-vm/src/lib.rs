@@ -77,6 +77,8 @@ use std::rc::Rc;
 
 /// The PHP version implemented (php-src master).
 pub const PHP_VERSION: &str = "8.7.0-dev";
+/// Whether `php-vm` was compiled with Zend Thread Safety (`zts`).
+pub const ZTS: bool = cfg!(feature = "zts");
 /// The Zend engine version.
 pub const ZEND_VERSION: &str = "4.7.0-dev";
 /// Extensions reported by `get_loaded_extensions()`.

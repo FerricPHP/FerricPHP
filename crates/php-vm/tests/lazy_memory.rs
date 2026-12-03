@@ -14,9 +14,6 @@ use php_vm::{Vm, VmOptions};
 use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
-
-php_memlimit::install_global_allocator!();
-
 #[derive(Clone, Default)]
 struct Sink(Rc<RefCell<Vec<u8>>>);
 
@@ -43,6 +40,7 @@ fn run(source: &str) -> String {
 
 #[test]
 fn first_use_of_preallocated_tables_does_not_move_memory_usage() {
+    let _memlimit_guard = crate::lock();
     // `unset()` of main-script variables (ext/openssl/tests/bug79881.phpt):
     // their symbol-table entries exist from the start.
     let globals = run(r#"<?php

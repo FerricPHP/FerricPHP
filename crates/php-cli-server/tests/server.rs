@@ -15,7 +15,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn php_binary() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-cli-server")).join("../..");
     std::env::var_os("TEST_PHP_EXECUTABLE")
         .map_or_else(|| root.join("target/debug/php"), PathBuf::from)
 }

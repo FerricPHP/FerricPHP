@@ -10,7 +10,7 @@ use php_exif::exif::{exif_read_data, exif_thumbnail, ExifConfig, ReadOptions, St
 use php_runtime::Value;
 
 fn fixture(rel: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-exif"))
         .join("tests/fixtures/exif")
         .join(rel)
 }
@@ -199,7 +199,7 @@ fn fixtures_fit_in_default_memory_limit() {
         limit: 128 * 1024 * 1024,
         used: 512 * 1024,
     });
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/exif");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-exif")).join("tests/fixtures/exif");
     for e in std::fs::read_dir(dir).expect("dir").flatten() {
         let p = e.path();
         if !p.is_file() {

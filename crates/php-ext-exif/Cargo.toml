@@ -1,5 +1,6 @@
 [package]
 name = "php-ext-exif"
+autotests = false
 version.workspace = true
 edition.workspace = true
 license.workspace = true

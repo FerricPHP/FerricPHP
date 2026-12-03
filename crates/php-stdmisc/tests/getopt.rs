@@ -3,7 +3,7 @@
 //! Oracle tests for `getopt()` (fixtures produced by running PHP child
 //! processes with real argv) plus the hand-ported phpt expectations.
 
-mod common;
+use super::common;
 
 use common::{fixture_lines, show, unhex};
 use php_runtime::serialize::{serialize, unserialize, UnserializeOptions};

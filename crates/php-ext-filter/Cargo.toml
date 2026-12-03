@@ -1,5 +1,6 @@
 [package]
 name = "php-ext-filter"
+autotests = false
 description = "ext/filter binding for the phprust VM"
 version.workspace = true
 edition.workspace = true

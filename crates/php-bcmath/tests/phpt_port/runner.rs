@@ -11,7 +11,7 @@ pub struct Phpt {
 
 impl Phpt {
     pub fn load(rel: &str) -> Self {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        let path = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-bcmath"))
             .join("tests/phpt")
             .join(rel);
         let text =

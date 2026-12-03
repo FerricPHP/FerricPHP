@@ -2,9 +2,6 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Per-thread accounting (`threads.rs`) with `ThreadAlloc` installed as
 //! the global allocator, as the binaries install it.
-
-php_memlimit::install_global_allocator!();
-
 use std::sync::{mpsc, Arc, Barrier};
 use std::thread;
 
@@ -18,6 +15,7 @@ fn above(base: usize) -> usize {
 
 #[test]
 fn each_attached_thread_counts_its_own() {
+    let _memlimit_guard = crate::lock();
     let barrier = Arc::new(Barrier::new(2));
     let threads: Vec<_> = [1usize << 20, 6 << 20]
         .into_iter()
@@ -54,6 +52,7 @@ fn each_attached_thread_counts_its_own() {
 
 #[test]
 fn blocks_freed_on_another_thread_go_back_to_their_owner() {
+    let _memlimit_guard = crate::lock();
     let (to_other, from_owner) = mpsc::channel::<(Vec<u8>, Vec<Box<[u8; 64]>>)>();
     let (done, wait_done) = mpsc::channel::<()>();
     // The other thread is not attached: it uses the process allocator.
@@ -89,6 +88,7 @@ fn blocks_freed_on_another_thread_go_back_to_their_owner() {
 
 #[test]
 fn a_block_grown_on_another_thread_becomes_its_own() {
+    let _memlimit_guard = crate::lock();
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     let (back, got_back) = mpsc::channel::<usize>();
     let owner = thread::spawn(move || {
@@ -121,6 +121,7 @@ fn a_block_grown_on_another_thread_becomes_its_own() {
 
 #[test]
 fn a_memory_limit_holds_for_its_own_thread_only() {
+    let _memlimit_guard = crate::lock();
     let barrier = Arc::new(Barrier::new(2));
     let run = |limit: usize, hold: usize, barrier: Arc<Barrier>| {
         thread::spawn(move || {
@@ -149,6 +150,7 @@ fn a_memory_limit_holds_for_its_own_thread_only() {
 
 #[test]
 fn an_ended_threads_slot_is_taken_again() {
+    let _memlimit_guard = crate::lock();
     let slot_of = || {
         thread::spawn(|| php_memlimit::attach_thread().map(|a| a.slot()))
             .join()

@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Oracle tests for `addslashes()`, `stripslashes()`, `addcslashes()`,
 //! `stripcslashes()` and `quotemeta()`.
-mod common;
+use super::common;
 use common::{case, check, lit, pure, regenerate, Case};
 use php_stdstr::slashes::{addcslashes, addslashes, quotemeta, stripcslashes, stripslashes};
 

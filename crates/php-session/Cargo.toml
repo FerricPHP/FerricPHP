@@ -1,5 +1,6 @@
 [package]
 name = "php-session"
+autotests = false
 description = "PHP's ext/session: session lifecycle, INI semantics, php/php_binary/php_serialize serializers, files and user save handlers, ID generation, cookies and cache limiters"
 version.workspace = true
 edition.workspace = true

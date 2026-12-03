@@ -3,7 +3,7 @@
 //! Object identity through the object store and the property count of a
 //! table whose declared slot is being unset (`Zend/tests/unset`).
 //! Expected outputs are `/usr/bin/php8.5 -n` (the same as master here).
-mod common;
+use super::common;
 
 use php_vm::{Vm, VmOptions};
 use std::cell::RefCell;

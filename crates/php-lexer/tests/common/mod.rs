@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 /// Root of the read-only php-src checkout.
 pub fn php_src() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/php-src")
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-lexer")).join("../../modules/php-src")
 }
 
 /// All `.phpt` files under the php-src checkout, sorted.

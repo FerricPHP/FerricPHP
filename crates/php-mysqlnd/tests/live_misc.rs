@@ -9,7 +9,7 @@
     clippy::format_collect
 )]
 
-mod common;
+use super::common;
 
 use common::*;
 use php_mysqlnd::{poll, pool, CloseType, Connection};

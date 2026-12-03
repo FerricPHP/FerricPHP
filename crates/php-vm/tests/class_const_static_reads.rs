@@ -10,7 +10,7 @@
 //! redeclared in subclasses or shared with them, references to them,
 //! typed and undeclared ones. Each read runs several times, so the cached
 //! row is taken after the first. Expected output from `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

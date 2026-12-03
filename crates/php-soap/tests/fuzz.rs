@@ -3,7 +3,7 @@
 //! Deterministic mutation fuzzing of the parsers: XML, WSDL/XSD loading,
 //! SOAP request handling, URLs and HTTP headers must never panic.
 
-mod common;
+use super::common;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 

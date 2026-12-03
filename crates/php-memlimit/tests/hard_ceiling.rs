@@ -7,16 +7,19 @@
 use std::hint::black_box;
 use std::io::Write;
 use std::process::{Command, Output};
-
-php_memlimit::install_global_allocator!();
-
 const M: usize = 1024 * 1024;
 const CHILD_ENV: &str = "PHP_MEMLIMIT_CHILD";
 
 fn run_child(name: &str) -> Output {
     let exe = std::env::current_exe().expect("test binary path");
+    let prefix = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+    let full = if prefix.is_empty() {
+        name.to_string()
+    } else {
+        format!("{prefix}::{name}")
+    };
     Command::new(exe)
-        .args([name, "--exact", "--nocapture", "--test-threads=1"])
+        .args([full.as_str(), "--exact", "--nocapture", "--test-threads=1"])
         .env(CHILD_ENV, "1")
         .output()
         .expect("spawn child")

@@ -1,5 +1,6 @@
 [package]
 name = "php-pdo"
+autotests = false
 description = "PHP's ext/pdo core: the PDO/PDOStatement/PDORow classes, driver interface, fetch engine and error modes, with the SQLite driver adapter"
 version.workspace = true
 edition.workspace = true

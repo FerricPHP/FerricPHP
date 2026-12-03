@@ -46,7 +46,7 @@ fn assert_args(src: &str) -> Vec<Vec<u8>> {
 }
 
 fn check(test: &str, prefix: &str) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-parser"))
         .join("../../modules/php-src/Zend/tests/assert")
         .join(test);
     let Some((file, expect)) = phpt_sections(&path) else {
@@ -97,7 +97,7 @@ impl php_parser::visit::Visitor for AssertFinder {
 /// expected message must be produced by one of the file's assert calls.
 #[test]
 fn assert_messages_in_corpus() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/php-src");
+    let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-parser")).join("../../modules/php-src");
     if !root.exists() {
         return;
     }

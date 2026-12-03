@@ -9,7 +9,7 @@
 
 #![allow(clippy::doc_markdown, clippy::unnecessary_wraps)]
 
-mod common;
+use super::common;
 
 use common::TestHost;
 use php_runtime::{Resource, Value};

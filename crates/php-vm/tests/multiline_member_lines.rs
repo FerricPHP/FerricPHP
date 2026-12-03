@@ -8,7 +8,7 @@
 //! `zend_compile_static_call`), so `$o\n->nope()` throws on the line of
 //! `nope`, and an assignment is the delayed opline made after the name.
 //! Expected output from `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

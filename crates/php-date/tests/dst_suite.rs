@@ -163,7 +163,7 @@ fn expectf_match(pattern: &str, text: &str) -> bool {
 
 #[test]
 fn datetime_dst_suite() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/dst_suite.txt");
+    let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-date")).join("tests/data/dst_suite.txt");
     let data = fs::read_to_string(path).unwrap();
     let mut lines = data.lines();
     let mut failures = Vec::new();

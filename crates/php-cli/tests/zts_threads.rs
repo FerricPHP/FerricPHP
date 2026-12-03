@@ -21,7 +21,7 @@ fn cli_reports_thread_safety_matching_feature() {
         .expect("spawn php");
     assert!(out.status.success());
     let stdout = String::from_utf8(out.stdout).unwrap();
-    if cfg!(feature = "zts") {
+    if php_vm::ZTS {
         assert!(stdout.starts_with("bool(true)\nbool(true)\n"), "{stdout}");
         assert!(stdout.contains("Thread Safety => enabled\n"), "{stdout}");
         assert!(stdout.contains("Thread API => POSIX Threads\n"), "{stdout}");

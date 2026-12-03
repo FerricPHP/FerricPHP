@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Oracle tests for `crypt()` and the `password_*` API.
 
-mod common;
+use super::common;
 
 use common::{export, fields, fixture_lines, show, unhex};
 use php_runtime::{CollectingContext, Value, ZArray};

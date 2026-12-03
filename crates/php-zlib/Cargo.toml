@@ -1,5 +1,6 @@
 [package]
 name = "php-zlib"
+autotests = false
 description = "PHP's ext/zlib: gzcompress/gzencode/zlib_encode family, incremental deflate/inflate contexts, gzFile streams, zlib.* stream filters and ob_gzhandler, bound to the system zlib"
 version.workspace = true
 edition.workspace = true

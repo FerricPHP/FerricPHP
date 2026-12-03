@@ -9,7 +9,7 @@
 //! properties, mangled names, `__get`/`__set` for inaccessible and
 //! missing names, an unset property assigned again, a property bound to
 //! a reference. Expected output from `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

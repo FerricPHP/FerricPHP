@@ -1,7 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Harness self-test.
-mod common;
+use super::common;
 use common::{check, pure, regenerate, Case};
 
 fn cases() -> Vec<Case> {

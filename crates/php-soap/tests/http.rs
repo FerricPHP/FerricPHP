@@ -4,7 +4,7 @@
 //! body framing (Content-Length, chunked, close), status handling, cookies,
 //! redirects and digest authentication.
 
-mod common;
+use super::common;
 
 use common::{with_big_stack, TestHost};
 use php_runtime::array::ArrayKey;

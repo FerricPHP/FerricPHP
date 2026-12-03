@@ -7,7 +7,7 @@
 //! calling scope, `Closure::__invoke` and a protected property's access
 //! check. Expected output from `/usr/bin/php8.5`.
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

@@ -1,5 +1,6 @@
 [package]
 name = "php-phar"
+autotests = false
 description = "PHP's ext/phar: phar/tar/zip archive formats, manifest, signatures, stubs, the phar:// stream wrapper and the Phar/PharData/PharFileInfo method semantics"
 version.workspace = true
 edition.workspace = true

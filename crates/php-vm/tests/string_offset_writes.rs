@@ -5,7 +5,7 @@
 //! of the same string (another variable, an array key, an argument's
 //! source, a literal, a cloned object's property, a copied array's
 //! element) keeps its bytes. Expected output from `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

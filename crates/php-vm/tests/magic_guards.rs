@@ -7,7 +7,7 @@
 //! again, a chain of objects each runs its own; a throw ends the guard;
 //! readonly properties are reinitializable once during `__clone()`.
 //! Expected output from `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

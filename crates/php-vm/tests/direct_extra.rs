@@ -8,7 +8,7 @@
 //! generic path does. Expected output (`direct_extra.out`) from
 //! `/usr/bin/php8.5`.
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

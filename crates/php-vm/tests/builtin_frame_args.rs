@@ -10,7 +10,7 @@
 //! (`strpos()`'s `ValueError`), three rounds so that every call runs from
 //! the tape. Expected output from `/usr/bin/php8.5 -n`.
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

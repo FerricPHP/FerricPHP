@@ -129,6 +129,41 @@ missing_panics_doc = "allow"
 lto = "thin"
 codegen-units = 1
 
+# Test binaries are never optimised: whatever compiles and links fastest.
+[profile.test]
+opt-level = 0
+debug = 0
+lto = false
+codegen-units = 256
+incremental = true
+
+[profile.test.package.php-stdmisc]
+opt-level = 0
+[profile.test.package.php-hash]
+opt-level = 0
+[profile.test.package.php-gmp]
+opt-level = 0
+[profile.test.package.php-bcmath]
+opt-level = 0
+[profile.test.package.php-mbstring]
+opt-level = 0
+[profile.test.package.php-runtime]
+opt-level = 0
+[profile.test.package.php-lexer]
+opt-level = 0
+[profile.test.package.php-parser]
+opt-level = 0
+[profile.test.package.php-pcre]
+opt-level = 0
+[profile.test.package.php-ext-pcre]
+opt-level = 0
+[profile.test.package.php-vm]
+opt-level = 0
+[profile.test.package.php-cli]
+opt-level = 0
+[profile.test.package.php-memlimit]
+opt-level = 0
+
 # Line-level profiling (callgrind `--auto=yes`): `cargo build --profile
 # profiling` keeps the release optimisation and adds line info only.
 [profile.profiling]

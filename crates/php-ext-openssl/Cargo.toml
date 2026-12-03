@@ -1,5 +1,6 @@
 [package]
 name = "php-ext-openssl"
+autotests = false
 description = "ext/openssl binding for the phprust VM over the php-openssl library"
 version.workspace = true
 edition.workspace = true

@@ -1,5 +1,6 @@
 [package]
 name = "php-libxml"
+autotests = false
 description = "PHP's ext/libxml, ext/xml and ext/xmlwriter on the system libxml2: safe Doc/Node layer, libxml error list, expat-compatible SAX parser and XMLWriter"
 version.workspace = true
 edition.workspace = true

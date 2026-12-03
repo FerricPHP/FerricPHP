@@ -438,7 +438,6 @@ var_dump($_POST);
     );
 }
 
-#[cfg(feature = "observer")]
 #[test]
 fn gh24081_user_opcode_handler() {
     // ext/zend_test/tests/gh24081.phpt
@@ -470,7 +469,6 @@ var_dump(f(1, 2));
     );
 }
 
-#[cfg(feature = "observer")]
 #[test]
 fn observer_opline_01() {
     // ext/zend_test/tests/observer_opline_01.phpt

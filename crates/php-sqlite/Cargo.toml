@@ -1,5 +1,6 @@
 [package]
 name = "php-sqlite"
+autotests = false
 description = "PHP's ext/sqlite3 and ext/pdo_sqlite: SQLite3/SQLite3Stmt/SQLite3Result semantics, the PDO SQLite driver and the PDO SQL placeholder parser"
 version.workspace = true
 edition.workspace = true

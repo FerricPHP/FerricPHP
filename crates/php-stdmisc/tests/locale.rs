@@ -3,7 +3,7 @@
 //! Locale-dependent oracle tests. The locale is process-global, so
 //! everything runs sequentially inside one test.
 
-mod common;
+use super::common;
 
 use common::{export, fields, fixture_lines, show, unhex};
 use php_runtime::{CollectingContext, Value, ZArray};

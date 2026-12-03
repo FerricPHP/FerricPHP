@@ -1,5 +1,6 @@
 [package]
 name = "php-soap"
+autotests = false
 description = "PHP's ext/soap: WSDL/XML Schema model, SOAP encoding (Value <-> XML), SoapClient/SoapServer state machines, HTTP transport and SoapFault semantics over php-runtime and php-libxml"
 version.workspace = true
 edition.workspace = true

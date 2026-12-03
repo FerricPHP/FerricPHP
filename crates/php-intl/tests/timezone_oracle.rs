@@ -8,7 +8,7 @@
     clippy::many_single_char_names
 )]
 
-mod common;
+use super::common;
 
 use common::{json_strs, load, show_s, Checker, V};
 use php_intl::timezone::{self, EnumerationFilter, PhpZone, TimeZone};

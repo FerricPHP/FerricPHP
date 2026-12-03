@@ -1,5 +1,6 @@
 [package]
 name = "php-random"
+autotests = false
 description = "Bit-exact port of PHP's ext/random: Mt19937/PCG/Xoshiro/Secure engines, Randomizer, rand/mt_rand/lcg_value"
 version.workspace = true
 edition.workspace = true

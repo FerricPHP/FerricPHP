@@ -188,7 +188,7 @@ fn unpacked_assertion_rejects_generated_positional_description() {
 }
 
 fn reference_phpt(path: &str) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/php-src");
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-vm")).join("../../modules/php-src");
     let text = std::fs::read_to_string(root.join(path)).expect("read-only reference PHPT");
     let (_, file) = text.split_once("--FILE--\n").expect("FILE section");
     let (source, expected) = file
@@ -304,7 +304,7 @@ var_dump($partial->bindTo(new C, D::class));
 }
 
 fn reference_fatal_phpt(path: &str) {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/php-src");
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-vm")).join("../../modules/php-src");
     let text = std::fs::read_to_string(root.join(path)).expect("read-only reference PHPT");
     let (_, file) = text.split_once("--FILE--\n").expect("FILE section");
     let (source, expected) = file.split_once("--EXPECTF--\n").expect("EXPECTF section");
@@ -405,7 +405,7 @@ fn pfa_closure_invoke_unknown_default_matches_reference() {
 
 #[test]
 fn func_num_args_reference_locations_are_exact() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../modules/php-src");
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-vm")).join("../../modules/php-src");
     let text = std::fs::read_to_string(root.join("Zend/tests/func_num_args_basic.phpt"))
         .expect("reference PHPT");
     let (_, file) = text.split_once("--FILE--\n").expect("FILE");

@@ -14,9 +14,6 @@ use php_runtime::ZStr;
 use php_vm::compiler::{compile, compile_program, CompileOptions};
 use std::io::Write;
 use std::rc::Rc;
-
-php_memlimit::install_global_allocator!();
-
 /// Lines shaped like the generated file of
 /// `runtime_compile_time_binary_operands.phpt`.
 fn source(lines: usize) -> Vec<u8> {
@@ -58,6 +55,7 @@ fn measure(src: &[u8], consume: bool) -> (usize, usize, usize) {
 
 #[test]
 fn consuming_compile_releases_the_ast_while_compiling() {
+    let _memlimit_guard = crate::lock();
     let src = source(5000);
     // Warm up one-time allocations (interned strings, thread-locals).
     let _ = measure(&src, false);
@@ -85,6 +83,7 @@ fn consuming_compile_releases_the_ast_while_compiling() {
 /// loaded code base would otherwise hold up to twice its code.
 #[test]
 fn compiled_tables_give_back_their_spare_capacity() {
+    let _memlimit_guard = crate::lock();
     let mut src = b"<?php\n".to_vec();
     for i in 0..300 {
         writeln!(src, "$v{i} = 'literal {i}' . $v{i};").expect("writing to a Vec cannot fail");

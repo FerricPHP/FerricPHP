@@ -6,7 +6,7 @@
 //! generator or another aggregate, iterator_to_array and unpacking, an
 //! exception from each method, and more classes than the per-thread
 //! table remembers at once. Expected output from `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

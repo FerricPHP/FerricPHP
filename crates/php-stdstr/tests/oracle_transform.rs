@@ -3,7 +3,7 @@
 //! Oracle tests for `transform.rs`: case mapping, trim, pad, wrap, split,
 //! `strtr`, `str_replace`, `chr`/`ord`, hex, utf8, `str_increment`,
 //! `hebrev`, paths.
-mod common;
+use super::common;
 use common::{assoc, case, check_mapped, lit, pure, regenerate, Case, V};
 use php_stdstr::transform::{
     basename, bin2hex, chr, chunk_split, dirname, hebrev, hex2bin, lcfirst, nl2br, ord, pathinfo,

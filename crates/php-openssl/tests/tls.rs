@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Client TLS against a local test server.
 
-mod common;
+use super::common;
 use common::*;
 use php_openssl::tls::{connect, PeerFingerprint, TlsOptions};
 use std::io::{Read, Write};

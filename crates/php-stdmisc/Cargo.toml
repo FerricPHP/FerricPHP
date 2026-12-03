@@ -1,5 +1,6 @@
 [package]
 name = "php-stdmisc"
+autotests = false
 description = "The remaining 'misc' of PHP's ext/standard: crypt/password hashing, exec/proc_open, network/DNS, environment/info, highlighting, getopt, http_build_query/parse_str, locale, mail, error_log"
 version.workspace = true
 edition.workspace = true

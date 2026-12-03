@@ -5,14 +5,14 @@
 //! (8.3, cached in `*.out`; the scripts avoid 8.3-vs-master differences).
 //! Regenerate with `cargo test -p php-spl --test oracle -- --ignored`.
 
-mod harness;
+use super::harness;
 
 use std::path::{Path, PathBuf};
 
 /// Replaces the crate directory in script output with `%CRATE%`, so the
 /// cached outputs do not depend on where the repository is checked out.
 fn crate_relative(out: &[u8]) -> Vec<u8> {
-    let dir = env!("CARGO_MANIFEST_DIR").as_bytes();
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../php-spl").as_bytes();
     let mut v = Vec::with_capacity(out.len());
     let mut i = 0;
     while i < out.len() {
@@ -28,7 +28,7 @@ fn crate_relative(out: &[u8]) -> Vec<u8> {
 }
 
 fn scripts() -> Vec<PathBuf> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/oracle");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-spl")).join("tests/oracle");
     let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()

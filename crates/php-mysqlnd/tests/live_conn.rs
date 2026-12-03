@@ -13,7 +13,7 @@
     clippy::items_after_statements
 )]
 
-mod common;
+use super::common;
 
 use common::*;
 use php_mysqlnd::consts::*;

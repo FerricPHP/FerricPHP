@@ -9,7 +9,7 @@
 //! `PHPT_FILTER=substring` to run a subset and `PHPT_VERBOSE=1` to print
 //! diffs of failures.
 
-mod minphp;
+use super::minphp;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -131,7 +131,7 @@ fn run_one(path: &Path) -> Outcome {
 
 #[test]
 fn phpt_dom_suite() {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-dom"));
     let src = manifest.join("../../modules/php-src/ext/dom/tests");
     if !src.exists() {
         eprintln!("php-src checkout missing; skipping");

@@ -13,7 +13,7 @@
 //! others come from Zend/tests/partial_application/pipe_optimization_*.phpt
 //! and the C source of php-src master.
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

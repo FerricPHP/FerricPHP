@@ -356,8 +356,8 @@ impl Interp {
             pending_named: Vec::new(),
             trace_stack: Vec::new(),
         };
-        crate::harness::builtins::register_classes(&mut it);
-        crate::harness::builtins::register_constants(&mut it);
+        super::builtins::register_classes(&mut it);
+        super::builtins::register_constants(&mut it);
         it
     }
 

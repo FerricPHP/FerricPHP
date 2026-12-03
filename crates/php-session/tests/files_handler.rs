@@ -5,7 +5,7 @@
 //! with `/usr/bin/php8.5` when it is installed.
 #![allow(clippy::too_many_lines)]
 
-mod common;
+use super::common;
 
 use common::{s, show, tempdir, FakeHost};
 use php_runtime::Value;

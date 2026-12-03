@@ -3,7 +3,7 @@
 //! Session lifecycle behaviour ported from `ext/session/tests/*.phpt`.
 #![allow(clippy::too_many_lines)]
 
-mod common;
+use super::common;
 
 use common::{s, show, tempdir, FakeHost};
 use php_runtime::{Value, ZArray};

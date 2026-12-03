@@ -32,7 +32,7 @@ use php_runtime::dump::{print_r, var_dump};
 use php_runtime::{CollectingContext, Value};
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-exif")).join("tests/fixtures")
 }
 
 // ---------------------------------------------------------------------------

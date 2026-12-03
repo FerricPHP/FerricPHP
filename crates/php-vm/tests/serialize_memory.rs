@@ -7,9 +7,6 @@ use php_vm::{Vm, VmOptions};
 use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
-
-php_memlimit::install_global_allocator!();
-
 #[derive(Clone, Default)]
 struct Sink(Rc<RefCell<Vec<u8>>>);
 
@@ -26,6 +23,7 @@ impl Write for Sink {
 
 #[test]
 fn unserialize_leaves_no_memory_behind() {
+    let _memlimit_guard = crate::lock();
     // ext/standard/tests/serialize/bug81142.phpt (the first `(string) 0`,
     // the first `serialize()` call site and the parse cells must not show),
     // then a steady-state loop.

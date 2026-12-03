@@ -3,7 +3,7 @@
 //! End-to-end checks of reflection (and closely related engine builtins)
 //! against the outputs of the php-src `ext/reflection` `.phpt` tests.
 
-mod common;
+use super::common;
 
 use php_runtime::Value;
 use php_vm::ext::{Extension, ModuleBuilder};

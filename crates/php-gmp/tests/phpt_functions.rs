@@ -2,7 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Expectations transcribed from `ext/gmp/tests/*.phpt` (php-src master).
 
-mod harness;
+use super::harness;
 
 use harness::{call, g, Bool, G, I, S, T};
 use php_gmp::Mpz;

@@ -1,5 +1,6 @@
 [package]
 name = "php-ext-hash"
+autotests = false
 description = "ext/hash (plus md5/sha1/crc32 of ext/standard) binding for the phprust VM"
 version.workspace = true
 edition.workspace = true

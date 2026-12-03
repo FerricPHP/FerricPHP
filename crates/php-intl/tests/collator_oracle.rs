@@ -7,7 +7,7 @@
     clippy::format_collect
 )]
 
-mod common;
+use super::common;
 
 use common::{err_name, json, load, Checker, J, V};
 use php_intl::collator::{Collator, SortValue};

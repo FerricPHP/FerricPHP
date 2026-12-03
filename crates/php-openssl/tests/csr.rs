@@ -5,7 +5,7 @@
 
 #![allow(clippy::too_many_lines)]
 
-mod common;
+use super::common;
 use common::*;
 use php_openssl::csr::CsrNewReturn;
 use php_openssl::{CertArg, CsrArg, KeyArg, OpenSsl, PhpArray, PhpValue, Throw};

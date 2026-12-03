@@ -1305,7 +1305,7 @@ impl TestHost {
 /// The `--EXPECT--` / `--EXPECTF--` section of a phpt file, with whether
 /// it is a format.
 pub fn phpt_expect(dir: &str, file: &str) -> Option<(String, bool)> {
-    let root = env!("CARGO_MANIFEST_DIR");
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../php-pdo");
     let path = format!("{root}/../../modules/php-src/ext/{dir}/tests/{file}");
     let text = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
     let mut section = None;
@@ -1428,7 +1428,7 @@ pub fn expectf_match(pattern: &str, text: &str) -> bool {
 /// printing a diff) when they differ.
 pub fn check_phpt(dir: &str, file: &str, output: &str) -> bool {
     let Some((expected, is_format)) = phpt_expect(dir, file) else {
-        let root = env!("CARGO_MANIFEST_DIR");
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../php-pdo");
         let tests = format!("{root}/../../modules/php-src/ext/{dir}/tests");
         assert!(
             !std::path::Path::new(&tests).exists(),
@@ -1451,14 +1451,14 @@ pub fn check_phpt(dir: &str, file: &str, output: &str) -> bool {
 macro_rules! assert_phpt {
     ($h:expr, $file:expr) => {
         assert!(
-            $crate::common::check_phpt("pdo", $file, &$h.output()),
+            $crate::php_pdo_tests::common::check_phpt("pdo", $file, &$h.output()),
             "output mismatch for {}",
             $file
         );
     };
     ($h:expr, $dir:expr, $file:expr) => {
         assert!(
-            $crate::common::check_phpt($dir, $file, &$h.output()),
+            $crate::php_pdo_tests::common::check_phpt($dir, $file, &$h.output()),
             "output mismatch for {}",
             $file
         );

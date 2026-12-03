@@ -1,5 +1,6 @@
 [package]
 name = "php-cli"
+autotests = false
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -37,6 +38,19 @@ fast = ["zts", "dep:php-server"]
 name = "php-server"
 path = "src/server/main.rs"
 required-features = ["fast"]
+
+
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
+
+[[test]]
+name = "memlimit_suite"
+path = "tests/memlimit_suite.rs"
+
+[[test]]
+name = "alloc_count_suite"
+path = "tests/alloc_count_suite.rs"
 
 [dependencies]
 php-server = { path = "../servers/single-process", optional = true }
@@ -97,6 +111,57 @@ php-ext-zendtest = { path = "../php-ext-zendtest", features = ["observer"] }
 php-ext-opcache = { path = "../php-ext-opcache" }
 php-cli-server = { path = "../php-cli-server" }
 libc = "0.2"
+
+[dev-dependencies]
+openssl = "0.10"
+phpt-runner = { path = "../phpt-runner" }
+php-curl = { path = "../php-curl" }
+php-ctype = { path = "../php-ctype" }
+php-filter = { path = "../php-filter" }
+php-ftp = { path = "../php-ftp" }
+php-gettext = { path = "../php-gettext" }
+php-posix = { path = "../php-posix" }
+php-sockets = { path = "../php-sockets" }
+php-sysv = { path = "../php-sysv" }
+rustc-hash = "2"
+pcre2 = "0.2"
+php-bcmath = { path = "../php-bcmath" }
+php-bz2 = { path = "../php-bz2" }
+php-calendar = { path = "../php-calendar" }
+php-date = { path = "../php-date" }
+php-dom = { path = "../php-dom" }
+php-exif = { path = "../php-exif" }
+php-fileinfo = { path = "../php-fileinfo" }
+php-gd = { path = "../php-gd" }
+php-gmp = { path = "../php-gmp" }
+php-hash = { path = "../php-hash" }
+php-iconv = { path = "../php-iconv" }
+php-intl = { path = "../php-intl" }
+php-lexer = { path = "../php-lexer" }
+php-libxml = { path = "../php-libxml" }
+php-mbstring = { path = "../php-mbstring" }
+php-mysqlnd = { path = "../php-mysqlnd" }
+php-openssl = { path = "../php-openssl" }
+php-pcntl = { path = "../php-pcntl" }
+php-pcre = { path = "../php-pcre" }
+php-pdo = { path = "../php-pdo" }
+php-phar = { path = "../php-phar" }
+php-random = { path = "../php-random" }
+php-sapi-apache2 = { path = "../php-sapi-apache2" }
+php-session = { path = "../php-session" }
+php-simplexml = { path = "../php-simplexml" }
+php-soap = { path = "../php-soap" }
+php-sodium = { path = "../php-sodium" }
+php-spl = { path = "../php-spl" }
+php-sqlite = { path = "../php-sqlite" }
+php-stdarr = { path = "../php-stdarr" }
+php-stdmisc = { path = "../php-stdmisc" }
+php-uri = { path = "../php-uri" }
+php-xmlreader = { path = "../php-xmlreader" }
+php-xsl = { path = "../php-xsl" }
+php-zip = { path = "../php-zip" }
+php-zlib = { path = "../php-zlib" }
+serde_json = "1"
 
 [lints]
 workspace = true

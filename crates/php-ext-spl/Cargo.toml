@@ -1,5 +1,6 @@
 [package]
 name = "php-ext-spl"
+autotests = false
 description = "ext/spl bindings: registers the php-spl classes, handlers and functions with the phprust VM"
 version.workspace = true
 edition.workspace = true

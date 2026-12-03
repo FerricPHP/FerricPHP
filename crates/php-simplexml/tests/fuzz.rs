@@ -14,7 +14,7 @@
     clippy::type_complexity
 )]
 
-mod common;
+use super::common;
 
 use common::{s, T};
 use php_runtime::Value;

@@ -7,9 +7,6 @@ use php_vm::{Vm, VmOptions};
 use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
-
-php_memlimit::install_global_allocator!();
-
 #[derive(Clone, Default)]
 struct Sink(Rc<RefCell<Vec<u8>>>);
 
@@ -26,6 +23,7 @@ impl Write for Sink {
 
 #[test]
 fn bug81243_exact_reference_output_with_live_allocations() {
+    let _memlimit_guard = crate::lock();
     // ext/pcre/tests/bug81243.phpt, including both unmodified comparisons.
     let source = br"<?php
 $test_string = str_repeat('Eins zwei drei', 2000);

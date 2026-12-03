@@ -3,7 +3,7 @@
 //! Oracle tests for `mail()` (fixtures from PHP child processes with
 //! `sendmail_path="cat > FILE"`), plus header validation and `error_log`.
 
-mod common;
+use super::common;
 
 use common::{fields, fixture_lines, show, unhex};
 use php_runtime::serialize::{unserialize, UnserializeOptions};
@@ -19,7 +19,7 @@ fn tmpfile(tag: &str) -> std::path::PathBuf {
 fn mail_matches_oracle() {
     let out = tmpfile("mail");
     let uid =
-        php_stdmisc::system::PageInfo::for_script(Some(env!("CARGO_MANIFEST_DIR").as_bytes()));
+        php_stdmisc::system::PageInfo::for_script(Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-stdmisc").as_bytes()));
     let script = ScriptInfo {
         filename: b"/some/dir/mail_child.php".to_vec(),
         lineno: 1,

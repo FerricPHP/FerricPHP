@@ -11,7 +11,7 @@
 //! lean paths grow a temporary or a variable in place; none of that may
 //! show. The expected output is what `/usr/bin/php8.5 -n` prints.
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

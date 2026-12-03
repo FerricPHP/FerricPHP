@@ -5,7 +5,7 @@
 
 #![allow(clippy::doc_markdown, clippy::format_collect, clippy::similar_names)]
 
-mod common;
+use super::common;
 
 use common::*;
 use php_libxml::tree::Document;

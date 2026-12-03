@@ -7,7 +7,7 @@
 //! constant names (`K::C`) and number literals are looked up as strings.
 //! Each call runs several times, so the cached answer is used after the
 //! first. Expected output from `/usr/bin/php8.5 -n`.
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

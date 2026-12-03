@@ -4,7 +4,7 @@
 //! `ip2long`/`long2ip`, protocol/service databases, localhost lookups),
 //! plus `syslog` filtering and `net_get_interfaces` shape.
 
-mod common;
+use super::common;
 
 use common::{export, fields, fixture_lines, show, unhex};
 use php_runtime::{CollectingContext, Value};

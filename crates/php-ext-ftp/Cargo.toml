@@ -1,5 +1,6 @@
 [package]
 name = "php-ext-ftp"
+autotests = false
 description = "ext/ftp for the phprust VM: binds the php-ftp engine (functions, constants, FTP\\Connection)"
 version.workspace = true
 edition.workspace = true

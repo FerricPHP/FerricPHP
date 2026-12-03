@@ -368,7 +368,7 @@ fn every_phpt_is_accounted_for() {
             }
         }
     }
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/phpt");
+    let base = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-bcmath")).join("tests/phpt");
     let mut all = Vec::new();
     walk(&base, &base, &mut all);
     all.sort();

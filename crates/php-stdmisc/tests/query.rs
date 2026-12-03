@@ -3,7 +3,7 @@
 //! Oracle tests for `http_build_query()` and `parse_str()`, plus hand
 //! ports of the `max_input_vars`/nesting phpt expectations.
 
-mod common;
+use super::common;
 
 use common::{fields, fixture_lines, show, unhex};
 use php_runtime::serialize::{serialize, unserialize, UnserializeOptions};

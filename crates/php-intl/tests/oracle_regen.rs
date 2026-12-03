@@ -9,7 +9,7 @@ use std::process::Command;
 #[test]
 #[ignore = "needs /usr/bin/php8.5 with ext/intl; rewrites tests/fixtures"]
 fn regenerate_fixtures() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-intl")).join("tests");
     let mut scripts: Vec<_> = std::fs::read_dir(root.join("oracle"))
         .expect("oracle dir")
         .filter_map(Result::ok)

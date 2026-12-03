@@ -7,7 +7,7 @@ use php_openssl::{Level, OpenSsl};
 
 /// Absolute path of a fixture file (copied from php-src ext/openssl/tests).
 pub fn fixture(name: &str) -> String {
-    format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
+    format!("{}/tests/fixtures/{name}", concat!(env!("CARGO_MANIFEST_DIR"), "/../php-openssl"))
 }
 
 /// `file://` URL of a fixture.

@@ -4,7 +4,7 @@
 //! `get_declared_traits()`: the lists kept between calls while nothing is
 //! declared.
 
-mod common;
+use super::common;
 
 use php_vm::VmOptions;
 use std::cell::RefCell;

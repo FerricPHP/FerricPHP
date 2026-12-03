@@ -4,7 +4,7 @@
 //! the document layer (the DOM calls are replaced by the equivalent
 //! parse options).
 
-mod common;
+use super::common;
 
 use std::cell::RefCell;
 use std::rc::Rc;

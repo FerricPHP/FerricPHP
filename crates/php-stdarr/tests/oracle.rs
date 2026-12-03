@@ -878,7 +878,7 @@ fn oracle_cases() {
 #[test]
 #[ignore = "needs /usr/bin/php8.5; rewrites the fixture"]
 fn regenerate_oracle() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data");
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../php-stdarr", "/tests/data");
     let out = std::process::Command::new("/usr/bin/php8.5")
         .args(["-d", "memory_limit=1G"])
         .arg(format!("{dir}/gen_oracle.php"))

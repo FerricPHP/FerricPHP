@@ -1,7 +1,7 @@
 //! Environment, process-information and `phpinfo()` primitive tests
 //! (expectations from `/usr/bin/php8.5` and the `general_functions` phpt files).
 
-mod common;
+use super::common;
 
 use common::export;
 use php_runtime::{CollectingContext, Value, ZArray};
@@ -243,7 +243,7 @@ fn uname_and_process_info() {
     let page = system::PageInfo::for_script(None);
     assert!(matches!(page.getmyinode(), Value::Bool(false)));
     assert!(matches!(page.getmyuid(), Value::Int(_)));
-    let page = system::PageInfo::for_script(Some(env!("CARGO_MANIFEST_DIR").as_bytes()));
+    let page = system::PageInfo::for_script(Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-stdmisc").as_bytes()));
     assert!(matches!(page.getlastmod(), Value::Int(_)));
 }
 

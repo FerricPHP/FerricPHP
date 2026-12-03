@@ -7,7 +7,7 @@
     clippy::format_push_string,
     clippy::type_complexity
 )]
-mod common;
+use super::common;
 
 use std::cell::RefCell;
 use std::io::Write;

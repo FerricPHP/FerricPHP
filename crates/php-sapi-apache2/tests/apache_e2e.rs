@@ -39,6 +39,9 @@ fn module() -> PathBuf {
         if let Ok(entries) = std::fs::read_dir(dir) {
             candidates.extend(entries.flatten().map(|e| e.path().join("out").join(NAME)));
         }
+        if let Ok(entries) = std::fs::read_dir(dir.join("php-sapi-apache2")) {
+            candidates.extend(entries.flatten().map(|e| e.path().join("out").join(NAME)));
+        }
     }
     candidates
         .into_iter()

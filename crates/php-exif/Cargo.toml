@@ -1,5 +1,6 @@
 [package]
 name = "php-exif"
+autotests = false
 description = "PHP's ext/exif (exif_read_data, exif_thumbnail, exif_imagetype, exif_tagname) plus the shared image identification of ext/standard/image.c (getimagesize, image_type_to_mime_type, IMAGETYPE_*)"
 version.workspace = true
 edition.workspace = true

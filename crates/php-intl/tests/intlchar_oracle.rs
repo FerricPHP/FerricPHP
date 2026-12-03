@@ -3,7 +3,7 @@
 //! `IntlChar` checked against fixtures from `/usr/bin/php8.5`.
 #![allow(clippy::too_many_lines, clippy::many_single_char_names)]
 
-mod common;
+use super::common;
 
 use common::{load, php_float, Checker, V};
 use php_intl::intlchar::{self, CharOrInt, CodePoint};

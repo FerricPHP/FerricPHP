@@ -1,5 +1,6 @@
 [package]
 name = "php-ext-xsl"
+autotests = false
 description = "ext/xsl binding for the phprust VM: XSLTProcessor over php-xsl"
 version.workspace = true
 edition.workspace = true
