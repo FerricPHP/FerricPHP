@@ -1376,7 +1376,14 @@ impl Compiler<'_> {
     fn take_place_lines(&mut self, p: &Place) -> Vec<u32> {
         match self.f().place_lines.take() {
             Some((q, lines)) if q == *p && lines.len() == p.segs.len() => lines,
-            _ => vec![0; p.segs.len()],
+            _ => {
+                // Room for the segment the caller adds next (a push into
+                // `vec![0; 0]` took `grow_one`'s out-of-line path, ~110
+                // instructions, for each place compiled).
+                let mut v = Vec::with_capacity(p.segs.len() + 2);
+                v.resize(p.segs.len(), 0);
+                v
+            }
         }
     }
 
