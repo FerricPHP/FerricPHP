@@ -13,5 +13,5 @@ php_memlimit::install_global_allocator!();
 
 fn main() {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    std::process::exit(php_server_single::main(&args, extensions::all));
+    std::process::exit(php_server::main(&args, extensions::all));
 }
