@@ -588,6 +588,27 @@ fn array_unique(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     {
         return None;
     }
+    // A few integers, none repeated: nothing is removed and every key
+    // stays, so the result is the array itself. (Two ints are the same
+    // string exactly when they are the same int.)
+    if a.len() <= 16 && a.values().all(|e| matches!(e, Value::Int(_))) {
+        let mut ints = [0i64; 16];
+        let mut n = 0;
+        let mut repeated = false;
+        for e in a.values() {
+            if let Value::Int(i) = e {
+                if ints[..n].contains(i) {
+                    repeated = true;
+                    break;
+                }
+                ints[n] = *i;
+                n += 1;
+            }
+        }
+        if !repeated {
+            return Some(Value::Array(a.clone()));
+        }
+    }
     let mut ctx = CollectingContext::new();
     let r = sa::setops::array_unique(&mut ctx, a, sa::SORT_STRING).ok()?;
     ctx.diagnostics.is_empty().then_some(Value::Array(r))
