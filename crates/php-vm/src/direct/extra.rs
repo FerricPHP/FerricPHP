@@ -314,22 +314,75 @@ fn version_compare(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     }
 }
 
-/// `str_replace()` of three strings, without a count (ref:
-/// `ext/standard/string.c` `php_str_to_str_ex`): the subject itself when
-/// the search string does not occur, else one exactly sized result.
+/// `str_replace()` of a string subject, without a count (ref:
+/// `ext/standard/string.c` `php_str_replace_in_subject`): `$search` and
+/// `$replace` strings, or arrays of strings (each search string applied
+/// in turn to the result of the one before, paired with the replacement
+/// at its position, or `""` past the end of an array). Anything else
+/// (another type, which converts, or `$search` a string with an array
+/// `$replace`, which throws) is the handler's.
 fn str_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Str(needle), Value::Str(replace), Value::Str(subject)] = args else {
+    replace_values(args, false)
+}
+
+/// [`str_replace`], and `str_ireplace()` (`ci`).
+pub(super) fn replace_values(args: &[&Value], ci: bool) -> Option<Value> {
+    let [search, replace, Value::Str(subject)] = args else {
         return None;
     };
-    let (sb, rb, hay) = (needle.as_bytes(), replace.as_bytes(), subject.as_bytes());
-    if hay.is_empty() {
+    if subject.is_empty() {
         return Some(Value::Str(subject.clone()));
     }
-    if sb.is_empty() {
-        return Some(Value::Str(subject.clone()));
+    match (search, replace) {
+        (Value::Str(needle), Value::Str(rep)) => {
+            if needle.is_empty() {
+                return Some(Value::Str(subject.clone()));
+            }
+            replace_one(subject, needle.as_bytes(), rep.as_bytes(), ci).map(Value::Str)
+        }
+        (Value::Array(needles), Value::Str(_) | Value::Array(_)) => {
+            let mut repl = match replace {
+                Value::Array(r) => Some(r.iter()),
+                _ => None,
+            };
+            let mut cur = subject.clone();
+            for (_, n) in needles.iter() {
+                let Value::Str(needle) = n else {
+                    return None;
+                };
+                let rep = match (&mut repl, replace) {
+                    (Some(it), _) => match it.next() {
+                        Some((_, Value::Str(r))) => r.as_bytes(),
+                        Some(_) => return None,
+                        None => &[][..],
+                    },
+                    (None, Value::Str(r)) => r.as_bytes(),
+                    _ => return None,
+                };
+                if needle.is_empty() {
+                    continue;
+                }
+                cur = replace_one(&cur, needle.as_bytes(), rep, ci)?;
+            }
+            Some(Value::Str(cur))
+        }
+        _ => None,
     }
-    let Some(first) = search::memnstr(hay, sb) else {
-        return Some(Value::Str(subject.clone()));
+}
+
+/// One search string `sb` (not empty) replaced by `rb` in `subject` (not
+/// empty): the subject itself when the search string does not occur, else
+/// one exactly sized result; `None` when the result would not fit the
+/// memory limit.
+fn replace_one(subject: &ZStr, sb: &[u8], rb: &[u8], ci: bool) -> Option<ZStr> {
+    let find: fn(&[u8], &[u8]) -> Option<usize> = if ci {
+        search::memnistr
+    } else {
+        search::memnstr
+    };
+    let hay = subject.as_bytes();
+    let Some(first) = find(hay, sb) else {
+        return Some(subject.clone());
     };
     // The first matches' offsets are kept, so the copy does not search again.
     const KEPT: usize = 8;
@@ -337,7 +390,7 @@ fn str_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     at[0] = first;
     let mut count = 1usize;
     let mut p = first + sb.len();
-    while let Some(r) = search::memnstr(&hay[p..], sb) {
+    while let Some(r) = find(&hay[p..], sb) {
         if count < KEPT {
             at[count] = p + r;
         }
@@ -356,13 +409,13 @@ fn str_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     } else {
         hay.len() - count * (sb.len() - rb.len())
     };
-    Some(Value::Str(ZStr::build(size, |dst| {
+    Some(ZStr::build(size, |dst| {
         let (mut src, mut w) = (0, 0);
         for i in 0..count {
             let m = if i < KEPT {
                 at[i]
             } else {
-                src + search::memnstr(&hay[src..], sb).unwrap_or(0)
+                src + find(&hay[src..], sb).unwrap_or(0)
             };
             let n = m - src;
             dst[w..w + n].copy_from_slice(&hay[src..m]);
@@ -372,7 +425,7 @@ fn str_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
             src = m + sb.len();
         }
         dst[w..].copy_from_slice(&hay[src..]);
-    })))
+    }))
 }
 
 /// `sscanf($string, $format)` (without variables; a malformed format is the
@@ -467,3 +520,49 @@ pub(super) const ENTRIES: &[Entry] = &[
     (b"date_isodate_set", super::date::date_isodate_set),
     (b"date_timestamp_set", super::date::date_timestamp_set),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &str) -> Value {
+        Value::Str(ZStr::from(v))
+    }
+
+    fn list(v: &[&str]) -> Value {
+        Value::Array(ZArray::from_values(v.iter().map(|x| s(x))))
+    }
+
+    fn replaced(search: &Value, replace: &Value, subject: &str) -> Option<String> {
+        let subject = s(subject);
+        match replace_values(&[search, replace, &subject], false)? {
+            Value::Str(r) => Some(r.to_string_lossy().into_owned()),
+            _ => None,
+        }
+    }
+
+    // Expected values from php8.5.
+    #[test]
+    fn array_replace_matches_php() {
+        let two = list(&["o", "l"]);
+        assert_eq!(
+            replaced(&two, &list(&["0", "1"]), "hello world").as_deref(),
+            Some("he110 w0r1d")
+        );
+        assert_eq!(
+            replaced(&list(&["a", "b", "c"]), &list(&["b", "c"]), "aabbcc").as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            replaced(&list(&["o", "", "l"]), &s("X"), "hello").as_deref(),
+            Some("heXXX")
+        );
+        assert_eq!(
+            replaced(&two, &list(&["0"]), "hello").as_deref(),
+            Some("he0")
+        );
+        // A string search with an array replace throws: the handler's.
+        assert!(replaced(&s("o"), &list(&["0"]), "hello").is_none());
+        assert!(replaced(&list(&["o"]), &Value::Int(1), "hello").is_none());
+    }
+}

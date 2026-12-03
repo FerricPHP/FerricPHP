@@ -955,8 +955,12 @@ fn replace_in_subject(
         }
         return replace_found(subject, &s, &r, ci, |n| mem::check(vm, mem::zstr(n)));
     };
-    let mut repl_cur = Cursor::new(replace);
-    let repl_one = if repl_cur.is_none() {
+    let mut repl_iter = if let Value::Array(r) = replace {
+        Some(r.iter())
+    } else {
+        None
+    };
+    let repl_one = if repl_iter.is_none() {
         to_str(vm, replace)?
     } else {
         ZStr::empty()
@@ -964,10 +968,10 @@ fn replace_in_subject(
     let mut subject = subject;
     let mut count = 0;
     for (_, entry) in searches.iter() {
-        let s = to_str(vm, &entry.deref())?;
-        let r = match &mut repl_cur {
-            Some(c) => match c.next() {
-                Some(v) => to_str(vm, &v)?,
+        let s = to_str(vm, entry)?;
+        let r = match &mut repl_iter {
+            Some(it) => match it.next() {
+                Some((_, v)) => to_str(vm, v)?,
                 None => ZStr::empty(),
             },
             None => repl_one.clone(),

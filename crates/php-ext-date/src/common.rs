@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use php_date::api;
 use php_date::parse::Errors;
+use php_date::time::{Time, ZoneType, FIRST_DAY_OF_MONTH, SPECIAL_WEEKDAY};
 use php_date::tz::{self, TzInfo};
+use php_date::UNSET;
 use php_runtime::{ArrayKey, Value, ZArray, ZStr};
 use php_vm::ext::VmResult;
 use php_vm::Vm;
@@ -123,6 +125,115 @@ pub(crate) fn to_php(v: &api::Value) -> Value {
     }
 }
 
+/// `php_date_do_return_parsed_time()`: the `date_parse()` array built in
+/// place (the same entries as [`api::parsed_time_value`] converted by
+/// [`to_php`], without the intermediate tree).
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn parsed_time_to_php(t: &Time, e: &Errors) -> Value {
+    fn long_or_false(v: i64) -> Value {
+        if v == UNSET {
+            Value::Bool(false)
+        } else {
+            Value::Int(v)
+        }
+    }
+    fn messages(msgs: &[php_date::parse::Message]) -> Value {
+        if msgs.is_empty() {
+            return Value::Array(ZArray::new());
+        }
+        let mut a = ZArray::with_capacity(msgs.len());
+        let h = a.make_mut();
+        for m in msgs {
+            h.insert(ArrayKey::Int(m.position), Value::Str(ZStr::from(m.message)));
+        }
+        Value::Array(a)
+    }
+    let mut v = ZArray::with_capacity(16);
+    let h = v.make_mut();
+    let mut put = |k: &str, val: Value| h.add_new_str(ZStr::from(k), val);
+    put("year", long_or_false(t.y));
+    put("month", long_or_false(t.m));
+    put("day", long_or_false(t.d));
+    put("hour", long_or_false(t.h));
+    put("minute", long_or_false(t.i));
+    put("second", long_or_false(t.s));
+    put(
+        "fraction",
+        if t.us == UNSET {
+            Value::Bool(false)
+        } else {
+            Value::Float(t.us as f64 / 1_000_000.0)
+        },
+    );
+    put(
+        "warning_count",
+        Value::Int(i64::try_from(e.warnings.len()).unwrap_or(0)),
+    );
+    put("warnings", messages(&e.warnings));
+    put(
+        "error_count",
+        Value::Int(i64::try_from(e.errors.len()).unwrap_or(0)),
+    );
+    put("errors", messages(&e.errors));
+    put("is_localtime", Value::Bool(t.is_localtime));
+    if t.is_localtime {
+        put("zone_type", long_or_false(t.zone_type.as_i64()));
+        match t.zone_type {
+            ZoneType::Offset => {
+                put("zone", long_or_false(t.z));
+                put("is_dst", Value::Bool(t.dst != 0));
+            }
+            ZoneType::Id => {
+                if let Some(a) = &t.tz_abbr {
+                    put("tz_abbr", Value::Str(ZStr::from(a.as_str())));
+                }
+                if let Some(tz) = &t.tz_info {
+                    put("tz_id", Value::Str(ZStr::from(tz.name.as_str())));
+                }
+            }
+            ZoneType::Abbr => {
+                put("zone", long_or_false(t.z));
+                put("is_dst", Value::Bool(t.dst != 0));
+                put(
+                    "tz_abbr",
+                    Value::Str(ZStr::from(t.tz_abbr.as_deref().unwrap_or_default())),
+                );
+            }
+            ZoneType::None => {}
+        }
+    }
+    if t.have_relative {
+        let r = &t.relative;
+        let mut rel = ZArray::with_capacity(8);
+        {
+            let h = rel.make_mut();
+            let mut put = |k: &str, val: Value| h.add_new_str(ZStr::from(k), val);
+            put("year", Value::Int(r.y));
+            put("month", Value::Int(r.m));
+            put("day", Value::Int(r.d));
+            put("hour", Value::Int(r.h));
+            put("minute", Value::Int(r.i));
+            put("second", Value::Int(r.s));
+            if r.have_weekday_relative {
+                put("weekday", Value::Int(i64::from(r.weekday)));
+            }
+            if r.have_special_relative && r.special_type == SPECIAL_WEEKDAY {
+                put("weekdays", Value::Int(r.special_amount));
+            }
+            if r.first_last_day_of != 0 {
+                let key = if r.first_last_day_of == FIRST_DAY_OF_MONTH {
+                    "first_day_of_month"
+                } else {
+                    "last_day_of_month"
+                };
+                put(key, Value::Bool(true));
+            }
+        }
+        put("relative", Value::Array(rel));
+    }
+    Value::Array(v)
+}
+
 /// Lossy UTF-8 view of bytes for messages.
 pub(crate) fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
@@ -218,6 +329,26 @@ mod tests {
         assert!(last_errors_value().is_some());
         update_errors(&Errors::default());
         assert!(last_errors_value().is_none());
+    }
+
+    #[test]
+    fn parsed_time_matches_tree() {
+        for s in [
+            "2006-12-12 10:00:00.5 +1 week",
+            "foo bar",
+            "next monday 12:00 Europe/Amsterdam",
+            "last day of next month CEST",
+            "2006-12-12 +02:00",
+            "10 weekdays",
+            "",
+        ] {
+            let (t, e) = php_date::parse::strtotime(s.as_bytes());
+            assert_eq!(
+                parsed_time_to_php(&t, &e),
+                to_php(&api::date_parse(s.as_bytes())),
+                "{s}"
+            );
+        }
     }
 
     #[test]

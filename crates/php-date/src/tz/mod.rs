@@ -866,10 +866,33 @@ fn emit_transition(
     }
 }
 
+/// A multiplicative hasher for the short zone names of the cache (a lookup
+/// per `new DateTimeZone` / `date_create(..., $tz)`; SipHash costs more
+/// than the rest of the call).
+#[derive(Default, Clone, Copy)]
+struct NameHasher(u64);
+
+impl std::hash::Hasher for NameHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut b = [0u8; 8];
+            b[..chunk.len()].copy_from_slice(chunk);
+            self.0 =
+                (self.0.rotate_left(5) ^ u64::from_le_bytes(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type NameBuild = std::hash::BuildHasherDefault<NameHasher>;
+
 thread_local! {
     /// `DATEG(tzcache)`: per-thread timezone cache, cleared at RSHUTDOWN.
-    static CACHE: std::cell::RefCell<HashMap<String, Arc<TzInfo>>> =
-        std::cell::RefCell::new(HashMap::new());
+    static CACHE: std::cell::RefCell<HashMap<String, Arc<TzInfo>, NameBuild>> =
+        std::cell::RefCell::new(HashMap::default());
 }
 
 /// Clears the thread's timezone cache (`DATEG(tzcache)` at RSHUTDOWN).

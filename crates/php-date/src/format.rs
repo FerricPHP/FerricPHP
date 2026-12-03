@@ -5,7 +5,6 @@
 //! `date()` / `DateTime::format()` and `DateInterval::format()` (ports of
 //! `date_format()` and `date_interval_format()` from `php_date.c`).
 
-use std::fmt::Write as _;
 use std::sync::Arc;
 
 use crate::dow::{
@@ -184,220 +183,228 @@ pub fn format_date(format: &[u8], t: &Time, localtime: bool) -> Vec<u8> {
     if format.is_empty() {
         return out;
     }
-    let offset = if localtime {
-        Some(time_offset(t))
-    } else {
-        None
-    };
-    let off = offset.as_ref().map_or(0, |o| o.offset);
+    // The zone's offset view is read only when a letter needs it (the
+    // lookup is the dearest part of a plain date).
+    let mut offset: Option<TimeOffset> = None;
+    macro_rules! zone {
+        () => {{
+            if localtime && offset.is_none() {
+                offset = Some(time_offset(t));
+            }
+            offset.as_ref()
+        }};
+    }
     let mut iso: Option<(i64, i64)> = None;
-    let mut buf = String::new();
     let mut i = 0;
     while i < format.len() {
-        buf.clear();
         let c = format[i];
+        i += 1;
         match c {
-            b'd' => {
-                let _ = write!(buf, "{:02}", int(t.d));
-            }
-            b'D' => buf.push_str(day_name(t, false)),
-            b'j' => {
-                let _ = write!(buf, "{}", int(t.d));
-            }
-            b'l' => buf.push_str(day_name(t, true)),
-            b'S' => buf.push_str(english_suffix(t.d)),
-            b'w' => {
-                let _ = write!(buf, "{}", day_of_week(t.y, t.m, t.d));
-            }
-            b'N' => {
-                let _ = write!(buf, "{}", iso_day_of_week(t.y, t.m, t.d));
-            }
-            b'z' => {
-                let _ = write!(buf, "{}", int(day_of_year(t.y, t.m, t.d)));
-            }
+            b'd' => push_int(&mut out, i64::from(int(t.d)), 2),
+            b'D' => out.extend_from_slice(day_name(t, false).as_bytes()),
+            b'j' => push_int(&mut out, i64::from(int(t.d)), 0),
+            b'l' => out.extend_from_slice(day_name(t, true).as_bytes()),
+            b'S' => out.extend_from_slice(english_suffix(t.d).as_bytes()),
+            b'w' => push_int(&mut out, day_of_week(t.y, t.m, t.d), 0),
+            b'N' => push_int(&mut out, iso_day_of_week(t.y, t.m, t.d), 0),
+            b'z' => push_int(&mut out, i64::from(int(day_of_year(t.y, t.m, t.d))), 0),
             b'W' | b'o' => {
                 let (w, y) = *iso.get_or_insert_with(|| isoweek_from_date(t.y, t.m, t.d));
                 if c == b'W' {
-                    let _ = write!(buf, "{:02}", int(w));
+                    push_int(&mut out, i64::from(int(w)), 2);
                 } else {
-                    let _ = write!(buf, "{y}");
+                    push_int(&mut out, y, 0);
                 }
             }
-            b'F' => buf.push_str(month_name(t.m, true)),
-            b'm' => {
-                let _ = write!(buf, "{:02}", int(t.m));
-            }
-            b'M' => buf.push_str(month_name(t.m, false)),
-            b'n' => {
-                let _ = write!(buf, "{}", int(t.m));
-            }
-            b't' => {
-                let _ = write!(buf, "{}", days_in_month(t.y, t.m));
-            }
-            b'L' => {
-                let _ = write!(buf, "{}", i32::from(is_leap(i64::from(int(t.y)))));
-            }
-            b'y' => {
-                let _ = write!(buf, "{:02}", int(t.y % 100));
-            }
+            b'F' => out.extend_from_slice(month_name(t.m, true).as_bytes()),
+            b'm' => push_int(&mut out, i64::from(int(t.m)), 2),
+            b'M' => out.extend_from_slice(month_name(t.m, false).as_bytes()),
+            b'n' => push_int(&mut out, i64::from(int(t.m)), 0),
+            b't' => push_int(&mut out, days_in_month(t.y, t.m), 0),
+            b'L' => out.push(if is_leap(i64::from(int(t.y))) {
+                b'1'
+            } else {
+                b'0'
+            }),
+            b'y' => push_int(&mut out, i64::from(int(t.y % 100)), 2),
             b'Y' => {
-                let _ = write!(
-                    buf,
-                    "{}{:04}",
-                    if t.y < 0 { "-" } else { "" },
-                    abs_year(t.y)
+                if t.y < 0 {
+                    out.push(b'-');
+                }
+                push_int(
+                    &mut out,
+                    i64::try_from(abs_year(t.y)).unwrap_or(i64::MAX),
+                    4,
                 );
             }
             b'x' => {
-                let sign = if t.y < 0 {
-                    "-"
+                if t.y < 0 {
+                    out.push(b'-');
                 } else if t.y >= 10000 {
-                    "+"
-                } else {
-                    ""
-                };
-                let _ = write!(buf, "{sign}{:04}", abs_year(t.y));
+                    out.push(b'+');
+                }
+                push_int(
+                    &mut out,
+                    i64::try_from(abs_year(t.y)).unwrap_or(i64::MAX),
+                    4,
+                );
             }
             b'X' => {
-                let _ = write!(
-                    buf,
-                    "{}{:04}",
-                    if t.y < 0 { "-" } else { "+" },
-                    abs_year(t.y)
+                out.push(if t.y < 0 { b'-' } else { b'+' });
+                push_int(
+                    &mut out,
+                    i64::try_from(abs_year(t.y)).unwrap_or(i64::MAX),
+                    4,
                 );
             }
-            b'a' => buf.push_str(if t.h >= 12 { "pm" } else { "am" }),
-            b'A' => buf.push_str(if t.h >= 12 { "PM" } else { "AM" }),
-            b'B' => {
-                let _ = write!(buf, "{:03}", swatch_beat(t.sse));
-            }
-            b'g' => {
-                let _ = write!(buf, "{}", if t.h % 12 != 0 { int(t.h % 12) } else { 12 });
-            }
-            b'G' => {
-                let _ = write!(buf, "{}", int(t.h));
-            }
-            b'h' => {
-                let _ = write!(buf, "{:02}", if t.h % 12 != 0 { int(t.h % 12) } else { 12 });
-            }
-            b'H' => {
-                let _ = write!(buf, "{:02}", int(t.h));
-            }
-            b'i' => {
-                let _ = write!(buf, "{:02}", int(t.i));
-            }
-            b's' => {
-                let _ = write!(buf, "{:02}", int(t.s));
-            }
-            b'u' => {
-                let _ = write!(buf, "{:06}", int(t.us));
-            }
-            b'v' => {
-                let _ = write!(buf, "{:03}", int(t.us / 1000));
-            }
-            b'I' => {
-                let _ = write!(
-                    buf,
-                    "{}",
-                    i32::from(offset.as_ref().is_some_and(|o| o.is_dst))
-                );
-            }
-            b'p' | b'P' | b'O' => {
-                let is_z = c == b'p'
-                    && offset
-                        .as_ref()
-                        .is_none_or(|o| o.abbr == "UTC" || o.abbr == "Z" || o.abbr == "GMT+0000");
-                if is_z {
-                    buf.push('Z');
+            b'a' => out.extend_from_slice(if t.h >= 12 { b"pm" } else { b"am" }),
+            b'A' => out.extend_from_slice(if t.h >= 12 { b"PM" } else { b"AM" }),
+            b'B' => push_int(&mut out, swatch_beat(t.sse), 3),
+            b'g' => push_int(
+                &mut out,
+                if t.h % 12 != 0 {
+                    i64::from(int(t.h % 12))
                 } else {
-                    let colon = c != b'O';
-                    let sign = if localtime && off < 0 { '-' } else { '+' };
-                    let _ = write!(
-                        buf,
-                        "{sign}{:02}{}{:02}",
-                        (off / 3600).abs(),
-                        if colon { ":" } else { "" },
-                        ((off % 3600) / 60).abs()
-                    );
+                    12
+                },
+                0,
+            ),
+            b'G' => push_int(&mut out, i64::from(int(t.h)), 0),
+            b'h' => push_int(
+                &mut out,
+                if t.h % 12 != 0 {
+                    i64::from(int(t.h % 12))
+                } else {
+                    12
+                },
+                2,
+            ),
+            b'H' => push_int(&mut out, i64::from(int(t.h)), 2),
+            b'i' => push_int(&mut out, i64::from(int(t.i)), 2),
+            b's' => push_int(&mut out, i64::from(int(t.s)), 2),
+            b'u' => push_int(&mut out, i64::from(int(t.us)), 6),
+            b'v' => push_int(&mut out, i64::from(int(t.us / 1000)), 3),
+            b'I' => out.push(if zone!().is_some_and(|o| o.is_dst) {
+                b'1'
+            } else {
+                b'0'
+            }),
+            b'p' | b'P' | b'O' => {
+                let z = zone!();
+                let off = z.map_or(0, |o| o.offset);
+                let is_z = c == b'p'
+                    && z.is_none_or(|o| o.abbr == "UTC" || o.abbr == "Z" || o.abbr == "GMT+0000");
+                if is_z {
+                    out.push(b'Z');
+                } else {
+                    out.push(if localtime && off < 0 { b'-' } else { b'+' });
+                    push_int(&mut out, i64::from((off / 3600).abs()), 2);
+                    if c != b'O' {
+                        out.push(b':');
+                    }
+                    push_int(&mut out, i64::from(((off % 3600) / 60).abs()), 2);
                 }
             }
-            b'T' => match &offset {
-                Some(o) => buf.push_str(&o.abbr),
-                None => buf.push_str("GMT"),
+            b'T' => match zone!() {
+                Some(o) => out.extend_from_slice(o.abbr.as_bytes()),
+                None => out.extend_from_slice(b"GMT"),
             },
             b'e' => {
                 if localtime {
                     match t.zone_type {
                         ZoneType::Id => {
                             if let Some(tz) = &t.tz_info {
-                                buf.push_str(&tz.name);
+                                out.extend_from_slice(tz.name.as_bytes());
                             }
                         }
                         ZoneType::Abbr => {
-                            if let Some(o) = &offset {
-                                buf.push_str(&o.abbr);
+                            if let Some(o) = zone!() {
+                                out.extend_from_slice(o.abbr.as_bytes());
                             }
                         }
-                        ZoneType::Offset => buf.push_str(&offset_string(i64::from(off))),
+                        ZoneType::Offset => {
+                            let off = zone!().map_or(0, |o| o.offset);
+                            out.extend_from_slice(offset_string(i64::from(off)).as_bytes());
+                        }
                         ZoneType::None => {}
                     }
                 } else {
-                    buf.push_str("UTC");
+                    out.extend_from_slice(b"UTC");
                 }
             }
-            b'Z' => {
-                let _ = write!(buf, "{off}");
-            }
+            b'Z' => push_int(&mut out, i64::from(zone!().map_or(0, |o| o.offset)), 0),
             b'c' => {
-                let sign = if localtime && off < 0 { '-' } else { '+' };
-                let _ = write!(
-                    buf,
-                    "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{sign}{:02}:{:02}",
-                    t.y,
-                    int(t.m),
-                    int(t.d),
-                    int(t.h),
-                    int(t.i),
-                    int(t.s),
-                    (off / 3600).abs(),
-                    ((off % 3600) / 60).abs()
-                );
+                let off = zone!().map_or(0, |o| o.offset);
+                push_int(&mut out, t.y, 4);
+                out.push(b'-');
+                push_int(&mut out, i64::from(int(t.m)), 2);
+                out.push(b'-');
+                push_int(&mut out, i64::from(int(t.d)), 2);
+                out.push(b'T');
+                push_int(&mut out, i64::from(int(t.h)), 2);
+                out.push(b':');
+                push_int(&mut out, i64::from(int(t.i)), 2);
+                out.push(b':');
+                push_int(&mut out, i64::from(int(t.s)), 2);
+                out.push(if localtime && off < 0 { b'-' } else { b'+' });
+                push_int(&mut out, i64::from((off / 3600).abs()), 2);
+                out.push(b':');
+                push_int(&mut out, i64::from(((off % 3600) / 60).abs()), 2);
             }
             b'r' => {
-                let sign = if localtime && off < 0 { '-' } else { '+' };
-                let _ = write!(
-                    buf,
-                    "{:>3}, {:02} {:>3} {:04} {:02}:{:02}:{:02} {sign}{:02}{:02}",
-                    day_name(t, false),
-                    int(t.d),
-                    month_name(t.m, false),
-                    t.y,
-                    int(t.h),
-                    int(t.i),
-                    int(t.s),
-                    (off / 3600).abs(),
-                    ((off % 3600) / 60).abs()
-                );
+                let off = zone!().map_or(0, |o| o.offset);
+                out.extend_from_slice(day_name(t, false).as_bytes());
+                out.extend_from_slice(b", ");
+                push_int(&mut out, i64::from(int(t.d)), 2);
+                out.push(b' ');
+                out.extend_from_slice(month_name(t.m, false).as_bytes());
+                out.push(b' ');
+                push_int(&mut out, t.y, 4);
+                out.push(b' ');
+                push_int(&mut out, i64::from(int(t.h)), 2);
+                out.push(b':');
+                push_int(&mut out, i64::from(int(t.i)), 2);
+                out.push(b':');
+                push_int(&mut out, i64::from(int(t.s)), 2);
+                out.push(b' ');
+                out.push(if localtime && off < 0 { b'-' } else { b'+' });
+                push_int(&mut out, i64::from((off / 3600).abs()), 2);
+                push_int(&mut out, i64::from(((off % 3600) / 60).abs()), 2);
             }
-            b'U' => {
-                let _ = write!(buf, "{}", t.sse);
-            }
+            b'U' => push_int(&mut out, t.sse, 0),
             b'\\' => {
-                i += 1;
                 out.push(format.get(i).copied().unwrap_or(0));
                 i += 1;
-                continue;
             }
-            other => {
-                out.push(other);
-                i += 1;
-                continue;
-            }
+            other => out.push(other),
         }
-        out.extend_from_slice(buf.as_bytes());
-        i += 1;
     }
     out
+}
+
+/// Append `v` in decimal, zero padded to `width` characters (a minus sign
+/// counts, as in Rust's `{:0N}` and C's `%0Nd`).
+#[allow(clippy::cast_possible_truncation)]
+fn push_int(out: &mut Vec<u8>, v: i64, width: usize) {
+    let mut digits = [0u8; 20];
+    let mut n = v.unsigned_abs();
+    let mut pos = digits.len();
+    loop {
+        pos -= 1;
+        digits[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let len = digits.len() - pos;
+    if v < 0 {
+        out.push(b'-');
+    }
+    for _ in len + usize::from(v < 0)..width {
+        out.push(b'0');
+    }
+    out.extend_from_slice(&digits[pos..]);
 }
 
 /// [`format_date`] for `&str` formats, returning a `String` (lossy only if
@@ -774,6 +781,24 @@ mod tests {
         assert_eq!(
             date_local("Y-m-d H:i:s T e P O Z I U", 1_121_373_041, &tz),
             "2005-07-14 22:30:41 CEST Europe/Amsterdam +02:00 +0200 7200 1 1121373041"
+        );
+    }
+
+    // Expected values from php8.5.
+    #[test]
+    fn local_date_every_letter_and_negative_years() {
+        let tz = tz::get("Europe/Paris").unwrap();
+        assert_eq!(
+            date_local(
+                "d D j l S w N z W o F m M n t L y Y a A B g G h H i s u v I O P p T e Z c r U",
+                1_700_000_000,
+                &tz
+            ),
+            "14 Tue 14 Tuesday th 2 2 317 46 2023 November 11 Nov 11 30 0 23 2023 pm PM 967 11 23 11 23 13 20 000000 000 0 +0100 +01:00 +01:00 CET Europe/Paris 3600 2023-11-14T23:13:20+01:00 Tue, 14 Nov 2023 23:13:20 +0100 1700000000"
+        );
+        assert_eq!(
+            date_local("Y-m-d \\Y\\\\ x X c", -62_200_000_000, &tz),
+            "-0002-12-17 Y\\ -0002 -0002 -002-12-17T14:22:41+00:09"
         );
     }
 

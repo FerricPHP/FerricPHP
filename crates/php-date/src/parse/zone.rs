@@ -171,12 +171,35 @@ pub enum TimezoneSpec {
     Id(std::sync::Arc<tz::TzInfo>),
 }
 
+/// A spec that is exactly a zone identifier the cache or database knows:
+/// what `timelib_parse_zone` settles with one lookup (`UTC` is an
+/// abbreviation that also names a zone; a word of `MAX_ABBR_LEN` or more
+/// characters is never tried as an abbreviation). `None` leaves the spec
+/// to the full parse.
+fn identifier_spec(spec: &str) -> Option<std::sync::Arc<tz::TzInfo>> {
+    let b = spec.as_bytes();
+    let plain = spec == "UTC"
+        || (b.len() >= MAX_ABBR_LEN
+            && b[0].is_ascii_alphabetic()
+            && !spec.starts_with("GMT")
+            && b.iter()
+                .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'_' | b'-' | b'+')));
+    if plain {
+        tz::get(spec)
+    } else {
+        None
+    }
+}
+
 /// `timezone_initialize()`: parse a `DateTimeZone` constructor string.
 ///
 /// On failure returns PHP's warning/exception message, e.g.
 /// `"Unknown or bad timezone (Foo)"` or
 /// `"Timezone offset is out of range (+101:00)"`.
 pub fn parse_timezone_spec(spec: &str) -> Result<TimezoneSpec, String> {
+    if let Some(tz) = identifier_spec(spec) {
+        return Ok(TimezoneSpec::Id(tz));
+    }
     if spec.contains('\0') {
         return Err(format!("Unknown or bad timezone ({spec})"));
     }
@@ -224,6 +247,24 @@ mod tests {
         assert!(zone("+12345").1);
         assert_eq!(zone("+123456").0, 12 * 3600 + 34 * 60 + 56);
         assert_eq!(zone("+12:34:56").0, 12 * 3600 + 34 * 60 + 56);
+    }
+
+    // Expected values from php8.5.
+    #[test]
+    fn timezone_spec_identifiers() {
+        let name = |s: &str| match parse_timezone_spec(s) {
+            Ok(TimezoneSpec::Id(tz)) => format!("id:{}", tz.name),
+            Ok(TimezoneSpec::Offset(o)) => format!("offset:{o}"),
+            Ok(_) => "other".to_string(),
+            Err(e) => e,
+        };
+        assert_eq!(name("UTC"), "id:UTC");
+        assert_eq!(name("Europe/Paris"), "id:Europe/Paris");
+        assert_eq!(name("europe/paris"), "id:europe/paris");
+        assert_eq!(name("Etc/GMT+5"), "id:Etc/GMT+5");
+        assert_eq!(name("Foo/Bar"), "Unknown or bad timezone (Foo/Bar)");
+        assert_eq!(name("UTC+0100"), "Unknown or bad timezone (UTC+0100)");
+        assert!(!name("utc").starts_with("id:"));
     }
 
     #[test]

@@ -11,7 +11,8 @@ use php_vm::ext::{Args, ModuleBuilder, VmResult};
 use php_vm::Vm;
 
 use crate::common::{
-    default_tz, ini_double, last_errors_value, lossy, php_time, set_tz_override, to_php,
+    default_tz, ini_double, last_errors_value, lossy, parsed_time_to_php, php_time,
+    set_tz_override, to_php,
 };
 
 /// The optional `?int $timestamp` argument `n`, defaulting to now.
@@ -141,15 +142,14 @@ fn getdate(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 #[allow(clippy::unnecessary_wraps)]
 fn date_parse(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(to_php(&api::date_parse(a.str(0).as_bytes())))
+    let (t, e) = php_date::parse::strtotime(a.str(0).as_bytes());
+    Ok(parsed_time_to_php(&t, &e))
 }
 
 fn date_parse_from_format(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     crate::datetime::null_byte_check(vm, a, 2, &a.str(1))?;
-    Ok(to_php(&api::date_parse_from_format(
-        a.str(0).as_bytes(),
-        a.str(1).as_bytes(),
-    )))
+    let (t, e) = php_date::parse::parse_from_format(a.str(0).as_bytes(), a.str(1).as_bytes());
+    Ok(parsed_time_to_php(&t, &e))
 }
 
 /// `date_get_last_errors()` / `DateTime::getLastErrors()`.
