@@ -1921,12 +1921,45 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
     /// The caller upholds `GlobalAlloc::alloc`'s contract for `layout`.
     #[inline]
     unsafe fn alloc_fast(&self, layout: Layout, zeroed: bool) -> *mut u8 {
+        // SAFETY: forwarded contract.
+        unsafe { self.alloc_fast_as::<true>(layout, zeroed) }
+    }
+
+    /// `alloc` of a thread attached to this allocator
+    /// ([`crate::attach_thread`] binds it to the thread first), which owns
+    /// it: the fast path without the owner test, else the general one.
+    ///
+    /// # Safety
+    ///
+    /// The caller upholds `GlobalAlloc::alloc`'s contract, and the calling
+    /// thread is the one this allocator is bound to.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the hot half of every attached allocation
+    pub(crate) unsafe fn alloc_attached(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: forwarded contract; the thread owns the allocator.
+        let p = unsafe { self.alloc_fast_as::<false>(layout, false) };
+        if p.is_null() {
+            // SAFETY: as above.
+            return unsafe { self.alloc_general(layout, false) };
+        }
+        p
+    }
+
+    /// [`alloc_fast`](Self::alloc_fast), the owner test made only when
+    /// `CHECK_OWNER` (an attached thread's allocator is its own).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the body of both fast paths
+    unsafe fn alloc_fast_as<const CHECK_OWNER: bool>(
+        &self,
+        layout: Layout,
+        zeroed: bool,
+    ) -> *mut u8 {
         // The bin and the charge in one load.
         let Some(info) = heap::small_layout_info(layout) else {
             return ptr::null_mut();
         };
         let bin = heap::size_info_bin(info);
-        if !self.is_owner() {
+        if CHECK_OWNER && !self.is_owner() {
             return ptr::null_mut();
         }
         // SAFETY: the calling thread owns the heap; `bin` comes from

@@ -173,6 +173,13 @@ thread_local! {
     static SLOT: Cell<usize> = const { Cell::new(0) };
 }
 
+/// The pool allocator the calling thread is attached to, if any.
+#[inline]
+fn attached() -> Option<&'static CountingAlloc<MiHeap>> {
+    let slot = SLOT.try_with(Cell::get).ok()?;
+    slot.checked_sub(1).and_then(|i| POOL.get(i))
+}
+
 /// The calling thread's allocator: its pool allocator once
 /// [attached](attach_thread), otherwise [`GLOBAL`]. Every free function of
 /// this crate acts on it.
@@ -246,8 +253,11 @@ impl Drop for Attached {
         let alloc = &POOL[self.slot];
         // What the thread frees from now on goes back through the remote
         // lists; the next thread that takes the slot takes them over.
-        alloc.unbind_current_thread();
+        // The slot first: from here on the thread's allocations go to
+        // `GLOBAL`, so none takes `alloc_attached`'s owner-free path on an
+        // allocator being unbound.
         SLOT.with(|s| s.set(0));
+        alloc.unbind_current_thread();
         TAKEN[self.slot].store(false, Release);
     }
 }
@@ -303,6 +313,16 @@ pub struct ThreadAlloc;
 unsafe impl GlobalAlloc for ThreadAlloc {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // An attached PHP thread's allocation: its own allocator, which it
+        // owns, so the fast path skips the owner test (`current` and then
+        // the allocator's own `alloc` looked the thread up twice).
+        if THREADED.load(Relaxed) {
+            if let Some(a) = attached() {
+                // SAFETY: forwarded contract; `attach_thread` bound `a` to
+                // this thread.
+                return unsafe { a.alloc_attached(layout) };
+            }
+        }
         // SAFETY: forwarded contract.
         unsafe { current().alloc(layout) }
     }
