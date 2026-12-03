@@ -19,6 +19,28 @@ pub enum CompileOutcome {
     Fatal,
 }
 
+/// A compiled script kept by the VM's own script cache: the unit, with
+/// the file's stat stamp (mtime and size) it was compiled from. A hit
+/// only stands while the file's stamp is unchanged, as opcache's default
+/// timestamp validation has it.
+pub(crate) struct CachedScript {
+    /// `st_mtime` of the file when it was read and compiled.
+    mtime: i64,
+    /// `st_size` of the file then.
+    size: u64,
+    /// The unit compiled from it.
+    unit: Rc<CompiledUnit>,
+}
+
+impl CachedScript {
+    /// Whether the file on disk still has the stamp the unit was
+    /// compiled from (`zend_accel_validate_timestamps`' essence).
+    fn fresh(&self, path: &std::path::Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).is_ok_and(|md| md.mtime() == self.mtime && md.size() == self.size)
+    }
+}
+
 /// A hook called when compiling file source (`zend_compile_file` override point).
 pub type CompileHookFn = fn(&mut Vm, Rc<[u8]>, &ZStr, bool) -> VmResult<CompileOutcome>;
 
@@ -1261,6 +1283,25 @@ impl Vm {
                     return Ok(true);
                 }
             }
+            // With no script-cache extension optimizing this SAPI, the VM's
+            // own cache serves the include: the unit compiled when the file
+            // was last read, still valid while the file's stamp is unchanged
+            // (opcache's default timestamp validation).
+            if !self.opcache_optimizes() {
+                if let Some(cached) = self.script_cache.get(&real_z) {
+                    if cached.fresh(&path) {
+                        let unit = cached.unit.clone();
+                        if self.install_cached_unit(&unit, &real_z) {
+                            if self.included_set.insert(real_z.clone()) {
+                                self.included.push(real_z);
+                            }
+                            self.declare_hoisted(&unit)?;
+                            self.push_include_frame(&unit, FrameKind::Include, dst, Some(kind_name));
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
         }
         let src = match std::fs::read(&path) {
             Ok(s) => s,
@@ -1285,6 +1326,30 @@ impl Vm {
             CompileOutcome::ParseError(e) => return Err(Throw::Exception(e)),
             CompileOutcome::Fatal => return Err(Throw::Fatal),
         };
+        // File the unit into the VM's own script cache (only when nothing
+        // else's script cache is in charge and no source filter rewrote
+        // what was read): the next include of the file skips the read and
+        // compile while its stamp is unchanged. Only units whose literals
+        // were permanentized at compile (`declares_anything`, as
+        // `install_cached_unit`'s registration requires) are kept, so a
+        // cached unit is always sound after the request scope it was
+        // compiled in.
+        if !self.opcache_optimizes()
+            && !self.source_filter_may_rewrite(&real_z)
+            && declares_anything(&unit)
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(md) = std::fs::metadata(&path) {
+                self.script_cache.insert(
+                    real_z.clone(),
+                    CachedScript {
+                        mtime: md.mtime(),
+                        size: md.size(),
+                        unit: unit.clone(),
+                    },
+                );
+            }
+        }
         self.declare_hoisted(&unit)?;
         self.push_include_frame(&unit, FrameKind::Include, dst, Some(kind_name));
         Ok(true)

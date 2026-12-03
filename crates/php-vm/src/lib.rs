@@ -259,6 +259,7 @@ impl Vm {
             exception_handlers: Vec::new(),
             included: Vec::new(),
             included_set: HashSet::default(),
+            script_cache: HashMap::default(),
             autoloaders: Vec::new(),
             autoloading: HashSet::new(),
             attribute_call_sites: Vec::new(),

@@ -4472,6 +4472,13 @@ pub struct Vm {
     ///
     /// [`FxHasher`]: rustc_hash::FxHasher
     pub included_set: HashSet<ZStr, rustc_hash::FxBuildHasher>,
+    /// The VM's own script cache, used when no script-cache extension
+    /// hooks includes: every file included while it was compiled is kept
+    /// with the file's stat stamp, so re-including it (same request, or
+    /// a later one on a persistent VM) skips the open, read, lex and
+    /// compile until the file changes.
+    pub(crate) script_cache:
+        HashMap<ZStr, crate::include::CachedScript, rustc_hash::FxBuildHasher>,
     /// Registered class loaders, in call order
     /// (`zend_class_autoload_functions`).
     pub autoloaders: Vec<ClassLoader>,
