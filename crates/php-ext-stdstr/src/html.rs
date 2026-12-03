@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Once;
 
-use php_runtime::{Value, ZStr};
+use php_runtime::{Value, ZArray, ZStr};
 use php_stdstr::error::Notices;
 use php_stdstr::html;
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
@@ -161,6 +161,9 @@ fn warm_tables() {
     WARM.call_once(|| php_memlimit::persistent(html::init_tables));
 }
 
+/// A translation table's arguments: table, flags and charset.
+type TableKey = (i64, i64, Option<Rc<[u8]>>);
+
 fn get_html_translation_table(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let table = if a.has(0) {
         a.int(0)
@@ -172,12 +175,45 @@ fn get_html_translation_table(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     } else {
         ZStr::from("UTF-8")
     };
+    thread_local! {
+        /// Tables already built, by table, flags and charset: the same
+        /// arguments give the same table (an array is copied on write, so
+        /// the one built is handed out again). A call that reported
+        /// something is not kept: its report comes with every call.
+        static BUILT: RefCell<Vec<(TableKey, ZArray)>> = const { RefCell::new(Vec::new()) };
+    }
     let cs = charset_hint(vm, Some(&enc));
+    let fl = flags(a, 1);
+    let key = (table, fl, cs.clone());
+    if let Some(arr) = BUILT.with(|b| {
+        b.borrow()
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, a)| a.clone())
+    }) {
+        return Ok(Value::Array(arr));
+    }
     let mut n = Notices::new();
-    let r = html::get_html_translation_table(table, flags(a, 1), cs.as_deref(), &mut n);
+    let r = html::get_html_translation_table(table, fl, cs.as_deref(), &mut n);
     drop(cs);
+    let quiet = n.is_empty();
     emit(vm, n)?;
-    Ok(assoc(r.into_iter().map(|(k, v)| (ZStr::from(k), bytes(v)))))
+    let Value::Array(arr) =
+        php_memlimit::persistent(|| assoc(r.into_iter().map(|(k, v)| (ZStr::from(k), bytes(v)))))
+    else {
+        return Ok(Value::Null);
+    };
+    if quiet {
+        BUILT.with(|b| {
+            let mut b = b.borrow_mut();
+            // (A handful of combinations in practice.)
+            if b.len() >= 16 {
+                b.remove(0);
+            }
+            b.push((key, arr.clone()));
+        });
+    }
+    Ok(Value::Array(arr))
 }
 
 /// Registers the `html.c` functions and constants.
