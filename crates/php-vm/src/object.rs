@@ -81,6 +81,15 @@ pub mod oflags {
     /// tests, as a flag (set before the state is stored, cleared once it
     /// has been taken away, by `reflection::lazy`'s `set_info`).
     pub const LAZY: u32 = 1 << 10;
+    /// Native state is stored inline immediately after [`super::ObjectData`]
+    /// inside a [`super::NativeBlock`] (C PHP's single-allocation
+    /// `zend_object_alloc(sizeof(custom_obj), ce)`), with `slots.len == 0`
+    /// and `slots.first` pointing at its static `InlineNativeOps` table.
+    pub const INLINE_NATIVE: u32 = 1 << 11;
+    /// The inline native state holds no PHP values/handles (C PHP's
+    /// `handlers.get_gc == NULL`), so GC traversal and `root_native_state`
+    /// on drop are skipped.
+    pub const NATIVE_NO_GC: u32 = 1 << 12;
 }
 
 /// The state of a PHP object: the fixed part of its allocation (the
@@ -569,6 +578,146 @@ impl<const N: usize> Drop for ObjectBlock<N> {
     }
 }
 
+/// Static operations table for an inline [`NativeBlock<T>`], stored in
+/// `ObjectData::slots.first` (aligned to 8 bytes, `slots.len == 0`) while
+/// [`oflags::INLINE_NATIVE`] is set.
+#[repr(C, align(8))]
+struct InlineNativeOps {
+    type_id: TypeId,
+    has_state: unsafe fn(*const ObjectData) -> bool,
+    visit_gc: unsafe fn(*const ObjectData, &mut dyn FnMut(&dyn Any)) -> bool,
+    clear_gc: unsafe fn(*const ObjectData, &mut Vec<Box<dyn Any>>),
+    clear_shutdown: unsafe fn(*const ObjectData),
+}
+
+/// A zero-slot PHP object with its native extension state `T` stored inline
+/// in the same allocation as [`ObjectData`], matching php-src's
+/// `zend_object_alloc(sizeof(custom_obj), ce)`.
+#[repr(C)]
+struct NativeBlock<T: 'static> {
+    data: ObjectData,
+    state: RefCell<Option<T>>,
+}
+
+impl<T: 'static> NativeBlock<T> {
+    const OPS: InlineNativeOps = InlineNativeOps {
+        type_id: TypeId::of::<T>(),
+        has_state: Self::has_state_raw,
+        visit_gc: Self::visit_gc_raw,
+        clear_gc: Self::clear_gc_raw,
+        clear_shutdown: Self::clear_shutdown_raw,
+    };
+
+    unsafe fn from_data<'a>(d: *const ObjectData) -> &'a Self {
+        // SAFETY: caller guarantees `d` is the `data` field of `NativeBlock<T>`.
+        unsafe { &*d.cast::<Self>() }
+    }
+
+    unsafe fn has_state_raw(d: *const ObjectData) -> bool {
+        let b = unsafe { Self::from_data(d) };
+        b.state.borrow().is_some()
+    }
+
+    unsafe fn visit_gc_raw(d: *const ObjectData, f: &mut dyn FnMut(&dyn Any)) -> bool {
+        let b = unsafe { Self::from_data(d) };
+        match b.state.try_borrow() {
+            Ok(s) => {
+                if let Some(ref val) = *s {
+                    f(val);
+                }
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    unsafe fn clear_gc_raw(d: *const ObjectData, states: &mut Vec<Box<dyn Any>>) {
+        let b = unsafe { Self::from_data(d) };
+        if let Ok(mut s) = b.state.try_borrow_mut() {
+            if s.as_ref().is_some_and(|v| crate::gc::is_traversed(v)) {
+                if let Some(v) = s.take() {
+                    states.push(Box::new(v));
+                }
+            }
+        }
+    }
+
+    unsafe fn clear_shutdown_raw(d: *const ObjectData) {
+        let b = unsafe { Self::from_data(d) };
+        let taken = b.state.try_borrow_mut().ok().and_then(|mut s| s.take());
+        drop(taken);
+    }
+}
+
+impl<T: 'static> PhpObject for NativeBlock<T> {
+    #[inline]
+    fn handle(&self) -> u32 {
+        self.data.handle.get()
+    }
+    fn class_name(&self) -> ZStr {
+        display_name(&self.data.class.name)
+    }
+    #[inline]
+    fn as_any(&self) -> &dyn Any {
+        &self.data
+    }
+    #[inline]
+    fn release_last(&self, this: &Obj) {
+        self.data.release_last(this);
+    }
+}
+
+impl<T: 'static> Drop for NativeBlock<T> {
+    fn drop(&mut self) {
+        let cell = Obj::addr_of_payload::<Self>(self);
+        let flags = self.data.flags.get();
+        let state = self.state.get_mut().take();
+        // Fast path: no GC roots, no WeakRefs, no dynamic/stale/extra state,
+        // and state cannot hold PHP objects (`NATIVE_NO_GC`).
+        if flags == (oflags::INLINE_NATIVE | oflags::NATIVE_NO_GC)
+            && self.data.dynamic.get_mut().is_none()
+            && self.data.internal.get_mut().is_none()
+        {
+            drop(state);
+            release_store_slot(self.data.handle.get(), None);
+            return;
+        }
+        if flags & oflags::NATIVE_NO_GC == 0 {
+            if let Some(ref s) = state {
+                crate::gc::root_native_state(s);
+            }
+        }
+        drop(state);
+        free_object(&mut self.data, &mut [], cell);
+    }
+}
+
+/// Visits an object's inline native state for GC graph construction; returns
+/// `false` if the state is currently mutably borrowed (caller pins the node).
+pub(crate) fn visit_inline_native(d: &ObjectData, f: &mut dyn FnMut(&dyn Any)) -> bool {
+    if d.flags.get() & (oflags::INLINE_NATIVE | oflags::NATIVE_NO_GC) != oflags::INLINE_NATIVE {
+        return true;
+    }
+    // SAFETY: `oflags::INLINE_NATIVE` guarantees `slots.first` points at a
+    // static `InlineNativeOps` for the `NativeBlock<T>` containing `d`.
+    unsafe {
+        let ops = &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>();
+        (ops.visit_gc)(d, f)
+    }
+}
+
+/// Moves a traversed inline native state into `states` during GC collection.
+pub(crate) fn clear_inline_native(d: &ObjectData, states: &mut Vec<Box<dyn Any>>) {
+    if d.flags.get() & (oflags::INLINE_NATIVE | oflags::NATIVE_NO_GC) != oflags::INLINE_NATIVE {
+        return;
+    }
+    // SAFETY: as in `visit_inline_native`.
+    unsafe {
+        let ops = &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>();
+        (ops.clear_gc)(d, states);
+    }
+}
+
 thread_local! {
     static STORE: RefCell<ObjectStore> = RefCell::new(ObjectStore::default());
     static PENDING: RefCell<Vec<Obj>> = const { RefCell::new(Vec::new()) };
@@ -714,6 +863,13 @@ pub(crate) fn free_object_storage() {
         let dynamic = d.dynamic.try_borrow_mut().ok().and_then(|mut t| t.take());
         let internal = d.internal.try_borrow_mut().ok().and_then(|mut t| t.take());
         let lazy = d.lazy.try_borrow_mut().ok().and_then(|mut t| t.take());
+        if d.flags.get() & oflags::INLINE_NATIVE != 0 {
+            // SAFETY: `oflags::INLINE_NATIVE` guarantees `slots.first` holds `InlineNativeOps`.
+            unsafe {
+                let ops = &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>();
+                (ops.clear_shutdown)(d);
+            }
+        }
         drop((slots, dynamic, internal, lazy));
     }
     for r in &refs {
@@ -1693,22 +1849,86 @@ pub fn next_handle() -> u32 {
     })
 }
 
+/// Creates a zero-slot object of `class` with native state `state` stored
+/// inline in the object's single allocation (`zend_object_alloc(sizeof(custom_obj), ce)`).
+///
+/// Pass `has_gc = false` when `T` holds no PHP values/handles (like C PHP's
+/// `handlers.get_gc == NULL`, e.g., `DateTimeZone`, `IntlTimeZone`).
+#[must_use]
+pub fn new_native_object<T: 'static>(class: Rc<Class>, state: T, has_gc: bool) -> Obj {
+    debug_assert!(class.props.is_empty());
+    let flags = oflags::INLINE_NATIVE | if has_gc { 0 } else { oflags::NATIVE_NO_GC };
+    STORE.with(|s| {
+        let mut s = s.borrow_mut();
+        let handle = s.take_handle();
+        let ops_ptr =
+            ptr::from_ref(&NativeBlock::<T>::OPS).cast::<Option<Value>>().cast_mut();
+        // SAFETY: `NativeBlock<T>` is `repr(C)` starting with `ObjectData`,
+        // `ops_ptr` is non-null and 8-aligned (`InlineNativeOps` is align(8)),
+        // and the closure initializes every field of `NativeBlock<T>`.
+        let o = unsafe {
+            Obj::new_in_family_with::<NativeBlock<T>, ObjectData>(|p| {
+                let block = p.as_ptr();
+                ptr::addr_of_mut!((*block).data).write(ObjectData {
+                    handle: Cell::new(handle),
+                    class,
+                    slots: Slots::new(NonNull::new_unchecked(ops_ptr), 0),
+                    dynamic: RefCell::new(None),
+                    internal: RefCell::new(None),
+                    flags: Cell::new(flags),
+                    unset_bits: Cell::new(0),
+                    lazy: RefCell::new(None),
+                });
+                ptr::addr_of_mut!((*block).state).write(RefCell::new(Some(state)));
+            })
+        };
+        s.objects[handle as usize - 1] = Some(o.downgrade());
+        o
+    })
+}
+
 /// Typed access to an object's internal state.
 pub fn internal<T: 'static, R>(o: &Obj, f: impl FnOnce(&mut T) -> R) -> Option<R> {
     let d = data(o);
+    if d.flags.get() & oflags::INLINE_NATIVE != 0 {
+        // SAFETY: `oflags::INLINE_NATIVE` guarantees `slots.first` holds `InlineNativeOps`
+        // and `d` is the first field of `NativeBlock<T>` when `type_id` matches.
+        let ops = unsafe { &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>() };
+        if ops.type_id == TypeId::of::<T>() {
+            let block = unsafe { &*ptr::from_ref(d).cast::<NativeBlock<T>>() };
+            let mut b = block.state.borrow_mut();
+            return b.as_mut().map(f);
+        }
+        return None;
+    }
     let mut b = d.internal.borrow_mut();
     b.as_mut().and_then(|x| x.downcast_mut::<T>()).map(f)
 }
 
 /// Sets an object's internal state.
 pub fn set_internal<T: 'static>(o: &Obj, v: T) {
-    *data(o).internal.borrow_mut() = Some(Box::new(v));
+    let d = data(o);
+    if d.flags.get() & oflags::INLINE_NATIVE != 0 {
+        // SAFETY: as in `internal`.
+        let ops = unsafe { &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>() };
+        if ops.type_id == TypeId::of::<T>() {
+            let block = unsafe { &*ptr::from_ref(d).cast::<NativeBlock<T>>() };
+            *block.state.borrow_mut() = Some(v);
+            return;
+        }
+    }
+    *d.internal.borrow_mut() = Some(Box::new(v));
 }
 
 /// Whether the object has internal state of type `T`.
 pub fn has_internal<T: 'static>(o: &Obj) -> bool {
-    data(o)
-        .internal
+    let d = data(o);
+    if d.flags.get() & oflags::INLINE_NATIVE != 0 {
+        // SAFETY: as in `internal`.
+        let ops = unsafe { &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>() };
+        return ops.type_id == TypeId::of::<T>() && unsafe { (ops.has_state)(d) };
+    }
+    d.internal
         .borrow()
         .as_ref()
         .is_some_and(|x| x.is::<T>())

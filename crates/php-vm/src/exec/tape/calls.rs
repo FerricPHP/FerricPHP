@@ -6341,11 +6341,22 @@ pub(super) fn call_native(
             && frame.this().is_none()
             && frame.called().is_none()
             && frame.scope().is_none()
-            && vm.leaf_args(leaf, &sent[..frame.args.len()])
         {
-            vm.frames.pooled_at_mut(live - 1).set_ip(caller_ip);
-            if let Some(r) = vm.frameless_handler_call(b, n, dst, live) {
-                return Ok(r);
+            if leaf >= crate::direct::BASE {
+                if let Some(v) = crate::direct::eval(vm, leaf, &sent[..frame.args.len()]) {
+                    vm.frames.pooled_at_mut(live).args.clear();
+                    vm.frames.pooled_at_mut(live - 1).set_ip(caller_ip);
+                    if let Err(e) = vm.check_interrupt() {
+                        return Ok(Err(e));
+                    }
+                    vm.put_call_result(dst, v);
+                    return Ok(Ok(()));
+                }
+            } else if vm.leaf_args(leaf, &sent[..frame.args.len()]) {
+                vm.frames.pooled_at_mut(live - 1).set_ip(caller_ip);
+                if let Some(r) = vm.frameless_handler_call(b, n, dst, live) {
+                    return Ok(r);
+                }
             }
         }
     }

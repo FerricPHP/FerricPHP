@@ -553,6 +553,14 @@ impl Graph {
             }
             Err(_) => self.pin(me),
         }
+        if !crate::object::visit_inline_native(d, &mut |any| {
+            if let Some(f) = lookup(any.type_id()) {
+                let mut v = GcVisitor::new(self, me);
+                f(any, &mut v);
+            }
+        }) {
+            self.pin(me);
+        }
         match d.internal.try_borrow() {
             Ok(state) => {
                 if let Some(state) = state.as_ref() {

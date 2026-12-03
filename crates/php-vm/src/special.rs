@@ -2003,6 +2003,29 @@ impl Vm {
             return None;
         }
         let live = self.frames.len();
+        if id >= crate::direct::BASE {
+            let v = {
+                let caller = self.frames.pooled(live.checked_sub(1)?)?;
+                let frame = self.frames.pooled(live)?;
+                if caller.calls.len() != calls_len || frame.args.len() != n {
+                    return None;
+                }
+                let mut sent: [&Value; MAX] = [&Value::Null; MAX];
+                for (slot, arg) in sent.iter_mut().zip(&frame.args) {
+                    *slot = arg.as_ref()?;
+                }
+                crate::direct::eval(self, id, &sent[..n])?
+            };
+            self.frames.pooled_at_mut(live).args.clear();
+            if let Some(caller) = self.frames.pooled_mut(live - 1) {
+                caller.set_ip(caller_ip);
+            }
+            if let Err(e) = self.check_interrupt() {
+                return Some(Err(e));
+            }
+            self.put_call_result(dst, v);
+            return Some(Ok(()));
+        }
         {
             let caller = self.frames.pooled(live.checked_sub(1)?)?;
             let frame = self.frames.pooled(live)?;

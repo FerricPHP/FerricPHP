@@ -564,6 +564,7 @@ fn clear_object(d: &ObjectData, trash: &mut Vec<Value>, states: &mut Vec<Box<dyn
             states.extend(state.take());
         }
     }
+    crate::object::clear_inline_native(d, states);
     crate::weakref::object_freed(d.handle.get());
 }
 

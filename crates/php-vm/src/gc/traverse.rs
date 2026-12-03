@@ -293,7 +293,7 @@ pub(super) fn lookup(t: TypeId) -> Option<TraverseFn> {
 
 /// Whether native state of this type is traversed (and hence dropped when
 /// its object is garbage).
-pub(super) fn is_traversed(state: &dyn Any) -> bool {
+pub(crate) fn is_traversed(state: &dyn Any) -> bool {
     if let Some(r) = with_snapshot(state.type_id(), |f| f.is_some()) {
         return r;
     }

@@ -2863,7 +2863,9 @@ pub(crate) fn clone_plain_raw(o: &Obj) -> Option<Obj> {
     if cls.flags & (cflags::ENUM | cflags::NO_CLONE) != 0
         || cls.magic.clone.is_some()
         || cls.hooks.as_ref().is_some_and(|h| h.clone.is_some())
-        || d.flags.get() & (oflags::PROP_ORDER | oflags::PROPS_TABLE | oflags::STALE_PROPS) != 0
+        || d.flags.get()
+            & (oflags::PROP_ORDER | oflags::PROPS_TABLE | oflags::STALE_PROPS | oflags::INLINE_NATIVE)
+            != 0
         || d.lazy.borrow().is_some()
         || d.internal.borrow().is_some()
     {
