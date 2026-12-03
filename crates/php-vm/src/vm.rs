@@ -4900,11 +4900,19 @@ impl Vm {
     #[inline]
     pub(crate) fn global_scope_top(&self) -> Option<usize> {
         let globals = Rc::as_ptr(&self.globals);
+        let global = |f: &Frame| {
+            f.kind == FrameKind::Main || std::ptr::eq(Rc::as_ptr(&f.vars_store), globals)
+        };
+        // The commonest stack: a function's frame right above the main
+        // script's (two tests, where the walk below set up an iterator).
+        if let (Some(main), Some(next)) = (self.frames.get(0), self.frames.get(1)) {
+            if global(main) && !global(next) {
+                return Some(0);
+            }
+        }
         self.frames
             .iter()
-            .take_while(|f| {
-                f.kind == FrameKind::Main || std::ptr::eq(Rc::as_ptr(&f.vars_store), globals)
-            })
+            .take_while(|f| global(f))
             .count()
             .checked_sub(1)
     }
