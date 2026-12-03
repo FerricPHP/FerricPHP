@@ -131,12 +131,23 @@ of_string!(stripslashes, |s| {
     }
 });
 
-of_string!(quoted_printable_decode, |s| str_value(
-    php_stdstr::quoted_printable::quoted_printable_decode(s.as_bytes())
-));
-of_string!(stripcslashes, |s| str_value(
-    php_stdstr::slashes::stripcslashes(s.as_bytes())
-));
+// Nothing to decode (no `=`, or no backslash): the argument is the result.
+of_string!(quoted_printable_decode, |s| {
+    if php_stdstr::search::find_byte(s.as_bytes(), b'=').is_none() {
+        Value::Str(s.clone())
+    } else {
+        str_value(php_stdstr::quoted_printable::quoted_printable_decode(
+            s.as_bytes(),
+        ))
+    }
+});
+of_string!(stripcslashes, |s| {
+    if php_stdstr::search::find_byte(s.as_bytes(), b'\\').is_none() {
+        Value::Str(s.clone())
+    } else {
+        str_value(php_stdstr::slashes::stripcslashes(s.as_bytes()))
+    }
+});
 of_string!(quotemeta, |s| str_value(php_stdstr::slashes::quotemeta(
     s.as_bytes()
 )));
