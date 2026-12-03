@@ -238,32 +238,32 @@ pub(crate) fn match_all_named_table(
     utf: bool,
 ) -> HashTable {
     let n = spans.match_count();
-    let mut sets: Vec<HashTable> = (0..num_subpats)
-        .map(|_| HashTable::with_capacity_packed(n))
-        .collect();
-    for m in spans.matches() {
-        for (i, set) in sets.iter_mut().enumerate() {
-            let val = match m.span(i) {
-                Some((start, end)) => {
-                    Value::Str(str_utf(subject.get(start..end).unwrap_or_default(), utf))
+    let mut out = HashTable::with_capacity_packed(num_subpats);
+    for i in 0..num_subpats {
+        let mut set = HashTable::with_capacity_packed(n);
+        for m in spans.matches() {
+            let val = if let Some((start, end)) = m.span(i) {
+                let s = Value::Str(str_utf(subject.get(start..end).unwrap_or_default(), utf));
+                if offset_capture {
+                    offset_pair(s, php_offset(start))
+                } else {
+                    s
                 }
-                None => Value::Str(ZStr::empty()),
+            } else {
+                let unset = if unmatched_as_null {
+                    Value::Null
+                } else {
+                    Value::Str(ZStr::empty())
+                };
+                if offset_capture {
+                    offset_pair(unset, -1)
+                } else {
+                    unset
+                }
             };
             let _ = set.push(val);
         }
-    }
-    let named = names
-        .iter()
-        .take(num_subpats)
-        .filter(|n| n.is_some())
-        .count();
-    let mut out = HashTable::with_capacity(num_subpats + named);
-    for (i, set) in sets.into_iter().enumerate() {
-        let arr = Value::Array(ZArray::from(set));
-        if let Some(Some(name)) = names.get(i) {
-            out.insert(ArrayKey::Str(str_utf(name, utf)), arr.clone());
-        }
-        let _ = out.push(arr);
+        let _ = out.push(Value::Array(ZArray::from(set)));
     }
     out
 }

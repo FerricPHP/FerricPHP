@@ -344,7 +344,9 @@ fn in_place_all(re: &Regex, cfg: &MatchConfig, subject: &ZStr) -> Option<InPlace
         Err(MatchFailure::Failed) => Value::Bool(false),
         Err(_) => return None,
     };
-    if !memory::try_check(memory::spans_size(&spans, re, true, 0)) {
+    if !memory::spans_fit_cheaply(&spans, re, bytes.len())
+        && !memory::try_check(memory::spans_size(&spans, re, true, 0))
+    {
         return None;
     }
     let num_subpats = re.capture_count() + 1;

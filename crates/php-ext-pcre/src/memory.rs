@@ -280,6 +280,18 @@ pub(crate) fn spans_size(spans: &MatchSpans<'_>, re: &Regex, global: bool, flags
     }
 }
 
+/// Whether the `$matches` of a plain `preg_match_all()` surely fits: an
+/// upper bound on [`spans_size`] (every group of every match a string as
+/// long as the subject) well inside the limit, so the exact size need not
+/// be worked out. Never records a violation.
+pub(crate) fn spans_fit_cheaply(spans: &MatchSpans<'_>, re: &Regex, subject_len: usize) -> bool {
+    let groups = re.capture_count() as u64 + 1;
+    let n = spans.match_count() as u64;
+    let per = 16 + string_size(subject_len) + 16;
+    let upper = (n + 2).saturating_mul(groups).saturating_mul(per) + (groups + 2) * ARRAY_HEADER;
+    upper <= 1 << 20 && fits(upper)
+}
+
 /// A matched value of `$matches`: its string, plus the `[string, offset]`
 /// pair array under `PREG_OFFSET_CAPTURE`.
 fn span_value_size(span: Option<(usize, usize)>, flags: i64) -> u64 {
@@ -356,6 +368,20 @@ mod tests {
         let estimate = spans_size(&spans, &re, true, PREG_SET_ORDER);
         let built = spans.into_outcome().matches.unwrap();
         assert_eq!(estimate, array_size(&built));
+    }
+
+    #[test]
+    fn cheap_fit_bound_is_never_below_the_exact_size() {
+        let re = Regex::compile(b"/(a+)(b)?/").unwrap();
+        let cfg = MatchConfig::default();
+        let subject = b"aab a ab aaaa b";
+        let spans = php_pcre::match_all_spans(&re, &cfg, subject, true, 0, 0);
+        assert!(spans_fit_cheaply(&spans, &re, subject.len()));
+        let groups = re.capture_count() as u64 + 1;
+        let n = spans.match_count() as u64;
+        let per = 16 + string_size(subject.len()) + 16;
+        let upper = (n + 2) * groups * per + (groups + 2) * ARRAY_HEADER;
+        assert!(spans_size(&spans, &re, true, 0) <= upper);
     }
 
     #[test]
