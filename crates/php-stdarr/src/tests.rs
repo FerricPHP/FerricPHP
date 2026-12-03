@@ -1645,3 +1645,35 @@ fn array_flip_keys_values_and_skipped_entries() {
     assert_eq!(skipped.len(), 1);
     assert_eq!(ctx.diagnostics.len(), 1);
 }
+
+#[test]
+fn array_unique_string_comparison_keeps_first_keys() {
+    let mut ctx = Ctx::new();
+    let input = list([
+        Value::Int(1),
+        Value::Int(2),
+        Value::Int(2),
+        Value::Int(3),
+        Value::Str(ZStr::from("2")),
+        Value::Str(ZStr::from("a")),
+        Value::Str(ZStr::from("a")),
+    ]);
+    let out = setops::array_unique(&mut ctx, &input, SORT_STRING).unwrap();
+    let keys: Vec<ArrayKey> = out.keys().cloned().collect();
+    assert_eq!(
+        keys,
+        [0, 1, 3, 5].map(ArrayKey::Int).to_vec(),
+        "first occurrences keep their keys"
+    );
+    assert_eq!(out.get_int(5), Some(&Value::Str(ZStr::from("a"))));
+
+    let hashed = Value::Array(ZArray::from_pairs([
+        (ArrayKey::from("x"), Value::Int(1)),
+        (ArrayKey::from("y"), Value::Str(ZStr::from("1"))),
+        (ArrayKey::from("z"), Value::Int(2)),
+        (ArrayKey::Int(5), Value::Int(2)),
+    ]));
+    let out = setops::array_unique(&mut ctx, &arr_of(&hashed), SORT_STRING).unwrap();
+    let keys: Vec<ArrayKey> = out.keys().cloned().collect();
+    assert_eq!(keys, [ArrayKey::from("x"), ArrayKey::from("z")]);
+}

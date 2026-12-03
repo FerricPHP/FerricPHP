@@ -62,10 +62,17 @@ pub fn array_unique<C: ArrayContext + ?Sized>(
     }
     if flags == SORT_STRING {
         let mut seen = StrSet::with_capacity(array.len());
-        let mut out = HashTable::new();
+        // Room for every element up front, as the list or hash the keys
+        // will make, so the first insert does not take the slow path.
+        let mut out = if array.is_packed() {
+            HashTable::with_capacity_packed(array.len())
+        } else {
+            HashTable::with_capacity_mixed(array.len())
+        };
         for (k, v) in array.iter() {
             let s = match v {
                 Value::Str(s) => s.clone(),
+                Value::Int(i) => php_runtime::convert::long_to_zstr(*i),
                 other => other.to_zstr(ctx)?,
             };
             if seen.insert(s) {
