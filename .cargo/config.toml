@@ -1,7 +1,7 @@
-# Shared box: the owner needs most of it. At most 3 CPUs in total: 3 build
-# jobs, 3 test threads per test binary (13 Nov 2026).
+# Shared box: the owner needs most of it. At most 6 CPUs in total: 6 build
+# jobs, 6 test threads per test binary (raised from 3 on 3 Dec 2026).
 [build]
-jobs = 3
+jobs = 6
 
 [env]
-RUST_TEST_THREADS = "3"
+RUST_TEST_THREADS = "6"
