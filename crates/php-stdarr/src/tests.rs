@@ -1512,7 +1512,11 @@ fn range_fill_and_key_set_ops_build_lists_directly() {
     // A counted string and an array are shared, their counts raised by the
     // size (the one the filled array's 0 and the source value hold included).
     let long = Value::str("a string long enough not to be interned, 0123456789");
-    let before = if let Value::Str(s) = &long { s.refcount() } else { 0 };
+    let before = if let Value::Str(s) = &long {
+        s.refcount()
+    } else {
+        0
+    };
     let out = basic::array_fill(0, 20, &long).unwrap();
     assert_eq!(out.len(), 20);
     if let Value::Str(s) = &long {

@@ -2144,11 +2144,7 @@ fn clone_row_and_free_of_the_last_object_handle() {
     }
     let code = with_cv(&arrays, "r");
     let tape = check(code);
-    assert!(
-        tape.iter().any(|i| i.op == TOp::CloneC),
-        "{:?}",
-        code.ops
-    );
+    assert!(tape.iter().any(|i| i.op == TOp::CloneC), "{:?}", code.ops);
     assert_eq!(
         run(CLONE_AND_FREE),
         "d1 a0 d1 a1 d10 d1 a2 d11 | 5552121\nd1 d12 end\n"

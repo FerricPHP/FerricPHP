@@ -38,8 +38,8 @@
 //! `ZEND_JMPZ_EX`, `ZEND_BOOL_NOT`).
 
 use super::*;
-use std::collections::HashMap;
 use crate::opcode::cmp_outcome::{EQUAL, GREATER, IDENTITY, LESS, MISMATCH, UNORDERED};
+use std::collections::HashMap;
 
 /// The kind of a slot holding an int.
 pub(super) const NK_INT: u8 = 1;
@@ -991,8 +991,9 @@ pub(super) fn resolve(
         // A function that calls others takes ints back from them: its own
         // result is an int, so a `return` of anything else declines.
         let out = match row {
-            NRow::G(g) => transfer(&g, &s, ncvs)
-                .filter(|o| !(has_calls && o.ret != 0 && o.ret != NK_INT)),
+            NRow::G(g) => {
+                transfer(&g, &s, ncvs).filter(|o| !(has_calls && o.ret != 0 && o.ret != NK_INT))
+            }
             row => legacy_out(row, &tape[op], &s, ncvs)
                 .ok()
                 .map(|(fall, jump)| Out {
@@ -1290,14 +1291,7 @@ impl Emitter {
     /// The machine code of the row `r` (`frame`: the size of the native
     /// frame a `return` pops; `mixed`: the function's `return`s differ in
     /// kind, so each says its own in `edx`). `links` are where it goes on.
-    pub(super) fn emit_g(
-        &mut self,
-        r: &GRow,
-        links: Links,
-        frame: u32,
-        bail: Target,
-        mixed: bool,
-    ) {
+    pub(super) fn emit_g(&mut self, r: &GRow, links: Links, frame: u32, bail: Target, mixed: bool) {
         let Links { next, alt, target } = links;
         match r.op {
             GOp::Arith(sub) => {
