@@ -2871,7 +2871,10 @@ pub(crate) fn clone_plain_raw(o: &Obj) -> Option<Obj> {
         || cls.magic.clone.is_some()
         || cls.hooks.as_ref().is_some_and(|h| h.clone.is_some())
         || d.flags.get()
-            & (oflags::PROP_ORDER | oflags::PROPS_TABLE | oflags::STALE_PROPS | oflags::INLINE_NATIVE)
+            & (oflags::PROP_ORDER
+                | oflags::PROPS_TABLE
+                | oflags::STALE_PROPS
+                | oflags::INLINE_NATIVE)
             != 0
         || d.lazy.borrow().is_some()
         || d.internal.borrow().is_some()

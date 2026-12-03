@@ -6547,7 +6547,11 @@ pub(super) fn call_native(
 /// the omitted trailing parameters up to `upto` (from `required` on), in
 /// that frame, which is released afterwards; the result goes to `dst`.
 #[inline(always)]
-#[allow(clippy::inline_always, clippy::too_many_arguments, clippy::too_many_lines)] // twice: `call_native`, `generic_now`
+#[allow(
+    clippy::inline_always,
+    clippy::too_many_arguments,
+    clippy::too_many_lines
+)] // twice: `call_native`, `generic_now`
 fn native_call_tail(
     vm: &mut Vm,
     b: Rc<Builtin>,
@@ -8046,7 +8050,12 @@ pub(super) unsafe fn light_call(
 /// `cvs` holds `k` values written by `light_call` for `plan`.
 #[cold]
 #[inline(never)]
-unsafe fn light_undo(caller: &mut crate::vm::Frame, plan: &Plan, cvs: *mut Option<Value>, k: usize) {
+unsafe fn light_undo(
+    caller: &mut crate::vm::Frame,
+    plan: &Plan,
+    cvs: *mut Option<Value>,
+    k: usize,
+) {
     for j in 0..k {
         // SAFETY: written by `light_call`, read out once.
         let v = unsafe { std::ptr::read(cvs.add(j)) }.unwrap_or_default();
