@@ -370,7 +370,7 @@ mod tests {
             .arg("-out")
             .arg(&cert)
             .output();
-        if made.map(|o| o.status.success()).unwrap_or(false) {
+        if made.is_ok_and(|o| o.status.success()) {
             let c = TlsConfig {
                 cert: Some(cert.clone()),
                 key: Some(key.clone()),

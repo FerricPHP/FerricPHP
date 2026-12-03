@@ -187,7 +187,7 @@ impl Accepts {
 
     /// The accepted codings, best first: the highest `q`, ties in the
     /// server's order. Codings with `q=0` are left out.
-    pub fn ranked(&self) -> [Option<Coding>; 3] {
+    pub fn ranked(self) -> [Option<Coding>; 3] {
         let mut order = [0usize, 1, 2];
         order.sort_by(|&a, &b| self.q[b].cmp(&self.q[a]).then(a.cmp(&b)));
         order.map(|i| (self.q[i] > 0).then(|| Coding::ALL[i]))
@@ -770,14 +770,14 @@ impl StaticCache {
         } else {
             Accepts::NONE
         };
-        if let Some(found) = self.lookup(path, &accepts) {
+        if let Some(found) = self.lookup(path, accepts) {
             return Some(found);
         }
-        self.fill(path, zero_copy, &accepts).await
+        self.fill(path, zero_copy, accepts).await
     }
 
     /// A fresh cached answer, with no system call.
-    fn lookup(&self, path: &Path, accepts: &Accepts) -> Option<Found> {
+    fn lookup(&self, path: &Path, accepts: Accepts) -> Option<Found> {
         let files = self.shared.files.read().ok()?;
         let fam = files.map.get(path)?;
         if !self.fresh(fam) {
@@ -830,7 +830,8 @@ impl StaticCache {
 
     /// The slow path: compares the file (and its variants) with the disk,
     /// reads what changed and keeps the result.
-    async fn fill(&self, path: &Path, zero_copy: bool, accepts: &Accepts) -> Option<Found> {
+    #[allow(clippy::too_many_lines)]
+    async fn fill(&self, path: &Path, zero_copy: bool, accepts: Accepts) -> Option<Found> {
         // The watch comes first, and the change counter is read after it:
         // a change from here on is either seen by the file's `stat` or
         // counted, and a counted change keeps the result from being

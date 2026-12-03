@@ -132,6 +132,7 @@ impl CacheConfig {
 
 /// The directives of `Cache-Control` the cache acts on.
 #[derive(Debug, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Directives {
     /// `public`.
     pub public: bool,

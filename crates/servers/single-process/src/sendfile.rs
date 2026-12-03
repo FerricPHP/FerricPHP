@@ -326,7 +326,9 @@ mod tests {
             .build()
             .unwrap();
         let path = std::env::temp_dir().join(format!("php-server-sendfile-{}", std::process::id()));
-        let content: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let content: Vec<u8> = (0..300_000u32)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
         std::fs::write(&path, &content).unwrap();
         rt.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

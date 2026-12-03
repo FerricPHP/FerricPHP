@@ -134,8 +134,8 @@ impl Tuning {
                 self.h2_max_send_buf = Some(
                     usize::try_from(n)
                         .ok()
-                        .filter(|&n| n > 0)
-                        .ok_or_else(|| format!("{name} must be positive"))?,
+                        .filter(|&n| n > 0 && u32::try_from(n).is_ok())
+                        .ok_or_else(|| format!("{name} must be between 1 and {}", u32::MAX))?,
                 );
             }
             "--h2-max-header-list" => {
@@ -194,7 +194,7 @@ impl Tuning {
         }
         let mut h2 = builder.http2();
         h2.timer(TokioTimer::new()).keep_alive_interval(
-            (self.h2_ping_secs > 0).then(|| Duration::from_secs(self.h2_ping_secs)),
+            (self.h2_ping_secs > 0).then_some(Duration::from_secs(self.h2_ping_secs)),
         );
         if let Some(n) = self.h2_stream_window {
             h2.initial_stream_window_size(n);
@@ -230,7 +230,7 @@ mod tests {
         let mut it = args.iter().map(ToString::to_string);
         while let Some(name) = it.next() {
             let mut value = || it.next().ok_or_else(|| format!("{name} needs a value"));
-            if !t.option(&name.clone(), &mut value)? {
+            if !t.option(&name, &mut value)? {
                 return Err(format!("unknown option: {name}"));
             }
         }
