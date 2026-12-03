@@ -111,8 +111,11 @@ pub struct TypeDecl {
     /// Class-like members in source order; empty for legacy builtin declarations.
     pub members: Vec<TypeMember>,
     /// [`Self::class_refs`], computed by the first runtime check of the
-    /// finished declaration; cloned along, ignored by equality.
-    pub lc_cache: OnceCell<ClassRefs>,
+    /// finished declaration; cloned along, ignored by equality. Boxed: it
+    /// is built for few declarations, and inline it made a `TypeDecl`
+    /// 144 bytes, past what a move copies inline (each move of a
+    /// declaration or a parameter holding one was a `memcpy` call).
+    pub lc_cache: OnceCell<Box<ClassRefs>>,
     /// The class of the last object accepted for this type: by the full
     /// check through a `class_alias()` name (`TypeDecl::learn_alias_class`;
     /// the by-name tests of the plain call paths cannot see an alias, so
@@ -202,13 +205,15 @@ impl TypeDecl {
     #[cold]
     #[inline(never)]
     fn init_class_refs(&self) -> &ClassRefs {
-        self.lc_cache.get_or_init(|| ClassRefs {
-            classes: self.classes.iter().map(ClassRef::from_name).collect(),
-            intersections: self
-                .intersections
-                .iter()
-                .map(|group| group.iter().map(ClassRef::from_name).collect())
-                .collect(),
+        self.lc_cache.get_or_init(|| {
+            Box::new(ClassRefs {
+                classes: self.classes.iter().map(ClassRef::from_name).collect(),
+                intersections: self
+                    .intersections
+                    .iter()
+                    .map(|group| group.iter().map(ClassRef::from_name).collect())
+                    .collect(),
+            })
         })
     }
 
