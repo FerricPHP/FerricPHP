@@ -1806,6 +1806,10 @@ impl FrameSlots {
     }
 }
 
+/// [`Vm::global_main_cv`]: the global-scope frame has no compiled
+/// variable of the name.
+pub(crate) const NO_MAIN_CV: u32 = u32::MAX;
+
 #[derive(Debug)]
 pub struct Frame {
     /// The compiled variables and temporaries ([`FrameSlots`]).
@@ -4477,8 +4481,7 @@ pub struct Vm {
     /// with the file's stat stamp, so re-including it (same request, or
     /// a later one on a persistent VM) skips the open, read, lex and
     /// compile until the file changes.
-    pub(crate) script_cache:
-        HashMap<ZStr, crate::include::CachedScript, rustc_hash::FxBuildHasher>,
+    pub(crate) script_cache: HashMap<ZStr, crate::include::CachedScript, rustc_hash::FxBuildHasher>,
     /// Registered class loaders, in call order
     /// (`zend_class_autoload_functions`).
     pub autoloaders: Vec<ClassLoader>,
@@ -4728,6 +4731,16 @@ pub struct Vm {
     /// `global $name` slots by the address of the name literal (see
     /// `Vm::global_ref_lit`): (address, slot of the global table).
     pub(crate) global_slot_cache: [(usize, u32); crate::place::GLOBAL_SLOT_CACHE],
+    /// Beside each [`Vm::global_slot_cache`] entry: the global-scope
+    /// frame's compiled variable of the entry's name, as
+    /// [`Vm::bind_global_cached`] last found it: (the name literal's
+    /// address, as the entry's own key, that frame's op array, variable,
+    /// or [`NO_MAIN_CV`] when it has none). Saves the by-name
+    /// search (`OpArray::cv_named`) on each `global` statement. The op
+    /// array is held weakly: its allocation stays reserved, so no other
+    /// op array can take its address while the entry names it.
+    pub(crate) global_main_cv:
+        Box<[(usize, std::rc::Weak<OpArray>, u32); crate::place::GLOBAL_SLOT_CACHE]>,
     /// Source filter hook.
     pub source_filter: Option<crate::ext::SourceFilterFn>,
     /// Which scripts the source filter may rewrite.
@@ -4976,62 +4989,51 @@ impl Vm {
     /// table is between any two generic accesses, each of which refreshes
     /// it first. `false`, nothing changed, otherwise: the generic bind
     /// runs.
-    /// Whether the current frame's compiled variable `cv` already holds
-    /// the very reference the `global` statement of name literal `lit`
-    /// names: the literal's cached global slot ([`Vm::global_slot_cache`])
-    /// still carries that name and holds a reference, and the cv's slot
-    /// holds a reference pointer-equal to it. Such a re-bind stores what
-    /// the slot already holds, so it can be skipped entirely; `false`
-    /// when anything about that state is missing, leaving the generic
-    /// bind to check it all again.
-    fn frame_holds_global_ref(&self, cv: u32, lit: u32) -> bool {
-        let Some(cur) = self.frames.last() else {
-            return false;
-        };
-        let Some(lit_value @ Value::Str(name)) = cur.code.literals.get(lit as usize) else {
-            return false;
-        };
-        let addr = crate::place::global_slot_key(lit_value);
-        let (ca, ci) = self.global_slot_cache[crate::place::global_slot_entry(addr)];
-        if ca != addr {
-            return false;
-        }
-        let Ok(st) = self.globals.try_borrow() else {
-            return false;
-        };
-        let idx = ci as usize;
-        if st.names.get(idx).is_none_or(|n| n.as_bytes() != name.as_bytes()) {
-            return false;
-        }
-        let Some(Some(Value::Reference(r))) = st.slots.get(idx) else {
-            return false;
-        };
-        matches!(
-            cur.slots.cvs().get(cv as usize).and_then(CvSlot::get),
-            Some(Value::Reference(m)) if PhpRef::ptr_eq(m, r)
-        )
-    }
-
     pub(crate) fn bind_global_cached(&mut self, cv: u32, lit: u32) -> bool {
-        // Re-`global` of a variable already bound in this frame (a `global`
-        // statement inside a loop): the cv's slot holds a reference, and
-        // the checks of [`Vm::frame_holds_global_ref`] prove it is still
-        // the slot the statement names, so there is nothing to re-bind.
-        // Without this, every iteration released its own reference and
-        // bound a fresh handle of the same slot, and the tape arm below
-        // declined on the reference the cv already held.
-        if self.frame_holds_global_ref(cv, lit) {
-            return true;
-        }
-        if self.frames.len() < 2 {
-            return false;
-        }
-        let Some(top) = self.global_scope_top() else {
-            return false;
-        };
+        let mut remember = None;
         let r = {
+            let Some(cur) = self.frames.last() else {
+                return false;
+            };
+            let Some(lit_value @ Value::Str(name)) = cur.code.literals.get(lit as usize) else {
+                return false;
+            };
+            let bytes = name.as_bytes();
+            let addr = crate::place::global_slot_key(lit_value);
+            let e = crate::place::global_slot_entry(addr);
+            let (ca, ci) = self.global_slot_cache[e];
+            if ca != addr {
+                return false;
+            }
+            let idx = ci as usize;
+            let Ok(st) = self.globals.try_borrow() else {
+                return false;
+            };
+            if st.names.get(idx).is_none_or(|n| n != name) {
+                return false;
+            }
+            let Some(Some(Value::Reference(r))) = st.slots.get(idx) else {
+                return false;
+            };
+            // Re-`global` of a variable already bound in this frame (a
+            // `global` statement inside a loop): the cv's slot holds this
+            // very reference, so there is nothing to re-bind. Without
+            // this, every iteration released its own reference and bound a
+            // fresh handle of the same slot.
+            if matches!(
+                cur.slots.cvs().get(cv as usize).and_then(CvSlot::get),
+                Some(Value::Reference(m)) if PhpRef::ptr_eq(m, r)
+            ) {
+                return true;
+            }
+            if self.frames.len() < 2 {
+                return false;
+            }
+            let Some(top) = self.global_scope_top() else {
+                return false;
+            };
             // The frame the generic bind would synchronise.
-            let (Some(main), Some(cur)) = (self.frames.get(top), self.frames.last()) else {
+            let Some(main) = self.frames.get(top) else {
                 return false;
             };
             // A `global` statement does not attach the main frame's
@@ -5047,25 +5049,6 @@ impl Vm {
             {
                 return false;
             }
-            let Some(lit_value @ Value::Str(name)) = cur.code.literals.get(lit as usize) else {
-                return false;
-            };
-            let bytes = name.as_bytes();
-            let addr = crate::place::global_slot_key(lit_value);
-            let (ca, ci) = self.global_slot_cache[crate::place::global_slot_entry(addr)];
-            if ca != addr {
-                return false;
-            }
-            let idx = ci as usize;
-            let Ok(st) = self.globals.try_borrow() else {
-                return false;
-            };
-            if st.names.get(idx).is_none_or(|n| n.as_bytes() != bytes) {
-                return false;
-            }
-            let Some(Some(Value::Reference(r))) = st.slots.get(idx) else {
-                return false;
-            };
             // The main frame's variable of this name, if it has one: the
             // one whose recorded slot is `idx` (none recorded: each
             // variable has the slot of its own number).
@@ -5081,8 +5064,21 @@ impl Vm {
                 // its name: the table's slot under it is `idx`, and the
                 // frame's recorded slot list is not live until the
                 // attach (`Frame::with_vars` pre-records it, the map is
-                // checked at the attach).
-                main.code.cv_named(bytes).map(|i| i as usize)
+                // checked at the attach). Remembered per cache entry for
+                // this main code; its name is compared below.
+                let (mk, ma, mi) = &self.global_main_cv[e];
+                if *mk == addr && std::ptr::eq(ma.as_ptr(), Rc::as_ptr(&main.code)) {
+                    (*mi != NO_MAIN_CV).then_some(*mi as usize)
+                } else {
+                    let found = main.code.cv_named(bytes);
+                    remember = Some((
+                        e,
+                        addr,
+                        Rc::downgrade(&main.code),
+                        found.unwrap_or(NO_MAIN_CV),
+                    ));
+                    found.map(|i| i as usize)
+                }
             } else if main_slots.is_empty() {
                 (idx < names.len()).then_some(idx)
             } else {
@@ -5100,7 +5096,7 @@ impl Vm {
                 }
             };
             if let Some(i) = main_cv {
-                if names.get(i).is_none_or(|n| n.as_bytes() != bytes) {
+                if names.get(i).is_none_or(|n| n != name) {
                     return false;
                 }
                 match main.slots.cvs().get(i).and_then(CvSlot::get) {
@@ -5111,6 +5107,9 @@ impl Vm {
             }
             r.clone()
         };
+        if let Some((e, addr, code, i)) = remember {
+            self.global_main_cv[e] = (addr, code, i);
+        }
         self.cv_bind(cv, Value::Reference(r));
         true
     }
