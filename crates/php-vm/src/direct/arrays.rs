@@ -242,7 +242,17 @@ fn array_combine(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if keys.is_empty() {
         return Some(Value::Array(ZArray::new()));
     }
-    let mut out = HashTable::with_capacity(keys.len());
+    // A list only for the keys 0, 1, 2 ... in order: unless the first is
+    // 0, the table starts as a hash.
+    let mut out = if keys
+        .values()
+        .next()
+        .is_some_and(|k| matches!(k, Value::Int(0)))
+    {
+        HashTable::with_capacity(keys.len())
+    } else {
+        HashTable::with_capacity_mixed(keys.len())
+    };
     for (k, v) in keys.values().zip(values.values()) {
         let key = match k {
             Value::Int(i) => ArrayKey::Int(*i),
