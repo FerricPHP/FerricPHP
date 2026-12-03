@@ -27,24 +27,47 @@ pub enum CompileOutcome {
 }
 
 /// A compiled script kept by the VM's own script cache: the unit, with
-/// the file's stat stamp (mtime and size) it was compiled from. A hit
-/// only stands while the file's stamp is unchanged, as opcache's default
-/// timestamp validation has it.
+/// the file's stat stamp ([`ScriptStamp`]) it was compiled from. A hit
+/// only stands while the file's stamp is unchanged.
 pub(crate) struct CachedScript {
-    /// `st_mtime` of the file when it was read and compiled.
-    mtime: i64,
-    /// `st_size` of the file then.
-    size: u64,
+    /// The file's stamp when it was read and compiled.
+    stamp: ScriptStamp,
     /// The unit compiled from it.
     unit: Rc<CompiledUnit>,
 }
 
+/// What a file's stat says about its contents: its inode, size, and
+/// modification and change times to the nanosecond. This cache runs
+/// when opcache does not, and without opcache php-src reads the file
+/// again at every include, so a rewrite must always be seen: a stamp of
+/// the modification time in whole seconds and the size missed a rewrite
+/// of the same length within the same second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScriptStamp {
+    ino: u64,
+    size: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+
+impl ScriptStamp {
+    /// The stamp of `md`.
+    fn of(md: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        ScriptStamp {
+            ino: md.ino(),
+            size: md.size(),
+            mtime: (md.mtime(), md.mtime_nsec()),
+            ctime: (md.ctime(), md.ctime_nsec()),
+        }
+    }
+}
+
 impl CachedScript {
     /// Whether the file on disk still has the stamp the unit was
-    /// compiled from (`zend_accel_validate_timestamps`' essence).
+    /// compiled from.
     fn fresh(&self, path: &std::path::Path) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(path).is_ok_and(|md| md.mtime() == self.mtime && md.size() == self.size)
+        std::fs::metadata(path).is_ok_and(|md| ScriptStamp::of(&md) == self.stamp)
     }
 }
 
@@ -1389,17 +1412,27 @@ impl Vm {
         // `install_cached_unit`'s registration requires) are kept, so a
         // cached unit is always sound after the request scope it was
         // compiled in.
+        // A unit with a closure declaration that caches its object
+        // (`reuse::declaration_cached`: a static closure binding nothing)
+        // is not kept: without opcache each include compiles the file
+        // again, so its closures are new declarations with caches of their
+        // own (two includes' `static fn` are two objects); a kept unit
+        // would hand the second include the first one's cached closure.
         if !self.opcache_optimizes()
             && !self.source_filter_may_rewrite(&real_z)
             && declares_anything(&unit)
+            && !unit
+                .decls
+                .functions
+                .borrow()
+                .iter()
+                .any(|f| reuse::declaration_cached(f))
         {
-            use std::os::unix::fs::MetadataExt;
             if let Ok(md) = std::fs::metadata(&path) {
                 self.script_cache.insert(
                     real_z.clone(),
                     CachedScript {
-                        mtime: md.mtime(),
-                        size: md.size(),
+                        stamp: ScriptStamp::of(&md),
                         unit: unit.clone(),
                     },
                 );

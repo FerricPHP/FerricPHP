@@ -223,7 +223,7 @@ fn reusable(unit: &CompiledUnit) -> bool {
 /// Whether closures of declaration `f` may be cached by it
 /// (`Vm::make_closure`: a static closure binding no variable and without
 /// static variables).
-fn declaration_cached(f: &UserFunction) -> bool {
+pub(crate) fn declaration_cached(f: &UserFunction) -> bool {
     f.flags & flags::STATIC != 0 && f.uses.is_empty() && f.code.num_statics == 0
 }
 
@@ -424,8 +424,21 @@ mod tests {
             String::from_utf8_lossy(&sink.0.borrow()),
             "7073bool(false)\n"
         );
-        assert!(kept(&dir.join("cfg.php")), "a file without declarations");
-        assert!(kept(&dir.join("cst.php")), "closures with static variables");
+        // (A file whose only declarations are closures is kept by the
+        // VM's own script cache, which serves it before it is compiled.)
+        let in_script_cache = |name: &str| {
+            let path = std::fs::canonicalize(dir.join(name)).expect("path");
+            vm.script_cache
+                .contains_key(&php_runtime::ZStr::from(path.to_string_lossy().as_ref()))
+        };
+        assert!(
+            kept(&dir.join("cfg.php")) || in_script_cache("cfg.php"),
+            "a file without declarations but closures"
+        );
+        assert!(
+            kept(&dir.join("cst.php")) || in_script_cache("cst.php"),
+            "closures with static variables"
+        );
         assert!(kept(&dir.join("call.php")), "a call by name");
         assert!(
             !kept(&dir.join("sc.php")),
