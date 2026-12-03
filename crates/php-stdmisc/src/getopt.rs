@@ -255,6 +255,26 @@ pub fn getopt(
     let Some(Value::Array(arg_list)) = argv.map(Value::deref) else {
         return Ok((Value::Bool(false), 1));
     };
+    // Fast path: when there are no long options and every argv entry is a
+    // string, `php_getopt()` returns EOF immediately at `optind = 1` if there
+    // is no `argv[1]` or `argv[1]` does not start with `-<non-NUL>`.
+    if long_options.is_none_or(|l| l.is_empty()) {
+        let mut iter = arg_list.values();
+        let all_str_eof = match (iter.next(), iter.next()) {
+            (None, _) => true,
+            (Some(Value::Str(_)), None) => true,
+            (Some(Value::Str(_)), Some(Value::Str(s1))) => {
+                let b1 = s1.as_bytes();
+                let is_opt = b1.first().copied() == Some(b'-')
+                    && b1.get(1).copied().is_some_and(|c| c != 0);
+                !is_opt && iter.all(|v| matches!(v, Value::Str(_)))
+            }
+            _ => false,
+        };
+        if all_str_eof {
+            return Ok((Value::Array(ZArray::new()), 1));
+        }
+    }
     let mut argv_c: Vec<(ZStr, usize)> = Vec::with_capacity(arg_list.len());
     for v in arg_list.values() {
         let s = v.to_zstr(ctx)?;

@@ -18,6 +18,7 @@ use php_runtime::{Value, ZStr};
 
 mod arrays;
 mod date;
+mod ext_ops;
 mod extra;
 mod math;
 mod mbstring;
@@ -38,17 +39,14 @@ fn str_value(bytes: Vec<u8>) -> Value {
 }
 
 /// The most entries of a group.
-pub(crate) const GROUP_SIZE: u8 = 32;
+pub(crate) const GROUP_SIZE: u16 = 32;
 
 /// The first leaf class of a direct function: the classes below it are
-/// the special ones (`special::leaf`, 0 to 31). With [`GROUPS`] groups of
-/// [`GROUP_SIZE`], the last class is 255, which is not a leaf class
-/// (`Builtin::leaf_id` keeps a class plus one in a byte): the last group
-/// holds one entry fewer.
-pub(crate) const BASE: u8 = 32;
+/// the special ones (`special::leaf`, 0 to 31).
+pub(crate) const BASE: u16 = 32;
 
 /// The groups, in the order of their numbers.
-const GROUPS: [&[Entry]; 7] = [
+const GROUPS: [&[Entry]; 8] = [
     strings::ENTRIES,
     text::ENTRIES,
     arrays::ENTRIES,
@@ -56,12 +54,11 @@ const GROUPS: [&[Entry]; 7] = [
     misc::ENTRIES,
     mbstring::ENTRIES,
     extra::ENTRIES,
+    ext_ops::ENTRIES,
 ];
 
 const _: () = {
-    // Every class (and the class plus one) fits in a byte, and 255 is unused.
-    assert!(BASE as usize + GROUPS.len() * GROUP_SIZE as usize <= 256);
-    assert!(extra::ENTRIES.len() < GROUP_SIZE as usize);
+    assert!(BASE as usize + GROUPS.len() * GROUP_SIZE as usize <= u16::MAX as usize);
     let mut g = 0;
     while g < GROUPS.len() {
         assert!(GROUPS[g].len() <= GROUP_SIZE as usize);
@@ -70,11 +67,11 @@ const _: () = {
 };
 
 /// The leaf class of the direct function named `lc`, if there is one.
-pub(crate) fn class_of(lc: &[u8]) -> Option<u8> {
+pub(crate) fn class_of(lc: &[u8]) -> Option<u16> {
     for (g, entries) in GROUPS.iter().enumerate() {
         if let Some(i) = entries.iter().position(|(name, _)| *name == lc) {
-            let g = u8::try_from(g).ok()?;
-            let i = u8::try_from(i).ok()?;
+            let g = u16::try_from(g).ok()?;
+            let i = u16::try_from(i).ok()?;
             return Some(BASE + g * GROUP_SIZE + i);
         }
     }
@@ -84,7 +81,7 @@ pub(crate) fn class_of(lc: &[u8]) -> Option<u8> {
 /// The direct function of leaf class `id`: what [`eval`] looks up on every
 /// call, for a call site that resolves it once.
 #[inline]
-pub(crate) fn lookup(id: u8) -> Option<DirectFn> {
+pub(crate) fn lookup(id: u16) -> Option<DirectFn> {
     let k = id.checked_sub(BASE)?;
     let entries = GROUPS.get(usize::from(k / GROUP_SIZE))?;
     entries.get(usize::from(k % GROUP_SIZE)).map(|&(_, f)| f)
@@ -93,7 +90,7 @@ pub(crate) fn lookup(id: u8) -> Option<DirectFn> {
 /// The result of the direct function of leaf class `id` on `args`, `None`
 /// when the shape is not one it answers.
 #[inline]
-pub(crate) fn eval(vm: &Vm, id: u8, args: &[&Value]) -> Option<Value> {
+pub(crate) fn eval(vm: &Vm, id: u16, args: &[&Value]) -> Option<Value> {
     let k = id.checked_sub(BASE)?;
     let entries = GROUPS.get(usize::from(k / GROUP_SIZE))?;
     let (_, f) = entries.get(usize::from(k % GROUP_SIZE))?;
@@ -105,7 +102,7 @@ pub(crate) fn eval(vm: &Vm, id: u8, args: &[&Value]) -> Option<Value> {
 /// handler instead only need the gate). A function that changes its
 /// arguments when it answers (`date_add()`) is no gate: it never says yes,
 /// and its call is the framed one's.
-pub(crate) fn shape_ok(vm: &Vm, id: u8, args: &[&Value]) -> bool {
+pub(crate) fn shape_ok(vm: &Vm, id: u16, args: &[&Value]) -> bool {
     let Some(k) = id.checked_sub(BASE) else {
         return false;
     };

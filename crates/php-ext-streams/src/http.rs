@@ -273,9 +273,17 @@ pub fn shutdown() {
     LAST_HEADERS.with(|l| *l.borrow_mut() = None);
 }
 
+/// Direct hook for `http_get_last_response_headers()`.
+fn http_last_headers_direct() -> Value {
+    LAST_HEADERS
+        .with(|l| l.borrow().clone())
+        .unwrap_or(Value::Null)
+}
+
 /// Registers the functions.
 pub fn register(m: &mut ModuleBuilder<'_>) {
     install();
+    php_vm::ext::set_http_last_headers_hook(http_last_headers_direct);
     m.function_static(
         "get_headers(string $url, bool $associative = false, $context = null): array|false",
         get_headers,

@@ -15,60 +15,75 @@ use crate::vm::Vm;
 use php_runtime::Value;
 
 /// `date_format(DateTimeInterface $object, string $format)`.
-pub(super) fn date_format(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    date_in_place(date_fn::FORMAT, args)
+pub(super) fn date_format(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    date_in_place(vm, date_fn::FORMAT, args)
 }
 
 /// `date_timestamp_get(DateTimeInterface $object)`.
-pub(super) fn date_timestamp_get(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    date_in_place(date_fn::TIMESTAMP_GET, args)
+pub(super) fn date_timestamp_get(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    date_in_place(vm, date_fn::TIMESTAMP_GET, args)
 }
 
 /// `date_offset_get(DateTimeInterface $object)`.
-pub(super) fn date_offset_get(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    date_in_place(date_fn::OFFSET_GET, args)
+pub(super) fn date_offset_get(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    date_in_place(vm, date_fn::OFFSET_GET, args)
 }
 
 /// `date_modify(DateTime $object, string $modifier)`.
-pub(super) fn date_modify(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    date_in_place(date_fn::MODIFY, args)
+pub(super) fn date_modify(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    date_in_place(vm, date_fn::MODIFY, args)
 }
 
 /// `date_add(DateTime $object, DateInterval $interval)`.
-pub(super) fn date_add(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    date_in_place(date_fn::ADD, args)
+pub(super) fn date_add(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    date_in_place(vm, date_fn::ADD, args)
 }
 
 /// `date_sub(DateTime $object, DateInterval $interval)`.
-pub(super) fn date_sub(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    date_in_place(date_fn::SUB, args)
+pub(super) fn date_sub(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    date_in_place(vm, date_fn::SUB, args)
 }
 
 /// `date_timezone_set(DateTime $object, DateTimeZone $timezone)`.
-pub(super) fn date_timezone_set(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    date_in_place(date_fn::TIMEZONE_SET, args)
+pub(super) fn date_timezone_set(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    date_in_place(vm, date_fn::TIMEZONE_SET, args)
 }
 
 /// `date_time_set(DateTime $object, int $hour, int $minute, int $second =
 /// 0, int $microsecond = 0)`.
-pub(super) fn date_time_set(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    date_in_place(date_fn::TIME_SET, args)
+pub(super) fn date_time_set(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    date_in_place(vm, date_fn::TIME_SET, args)
 }
 
 /// `date_date_set(DateTime $object, int $year, int $month, int $day)`.
-pub(super) fn date_date_set(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    date_in_place(date_fn::DATE_SET, args)
+pub(super) fn date_date_set(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    date_in_place(vm, date_fn::DATE_SET, args)
 }
 
 /// `date_isodate_set(DateTime $object, int $year, int $week, int
 /// $dayOfWeek = 1)`.
-pub(super) fn date_isodate_set(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    date_in_place(date_fn::ISODATE_SET, args)
+pub(super) fn date_isodate_set(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    date_in_place(vm, date_fn::ISODATE_SET, args)
 }
 
 /// `date_timestamp_set(DateTime $object, int $timestamp)`.
-pub(super) fn date_timestamp_set(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    date_in_place(date_fn::TIMESTAMP_SET, args)
+pub(super) fn date_timestamp_set(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    date_in_place(vm, date_fn::TIMESTAMP_SET, args)
+}
+
+/// `date_timezone_get(DateTimeInterface $object)`.
+pub(super) fn date_timezone_get(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    date_in_place(vm, date_fn::TIMEZONE_GET, args)
+}
+
+/// `timezone_name_get(DateTimeZone $object)`.
+pub(super) fn timezone_name_get(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    date_in_place(vm, date_fn::TIMEZONE_NAME_GET, args)
+}
+
+/// `date_get_last_errors()`.
+pub(super) fn date_get_last_errors(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    date_in_place(vm, date_fn::GET_LAST_ERRORS, args)
 }
 
 /// Whether the direct function named `name` changes its object when it

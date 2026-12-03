@@ -841,7 +841,7 @@ pub struct Builtin {
     /// ([`FAST_UNKNOWN`] before).
     fast: Cell<u8>,
     /// [`Builtin::leaf_id`] plus one, once worked out (0 before).
-    leaf: Cell<u8>,
+    leaf: Cell<u16>,
     /// [`Builtin::in_place_kind`], once worked out ([`in_place::UNKNOWN`]
     /// before).
     in_place: Cell<u8>,
@@ -1205,7 +1205,7 @@ impl Builtin {
     /// once, from the name.
     #[inline(always)]
     #[allow(clippy::inline_always)] // a load and a test, many callers per call
-    pub(crate) fn leaf_id(&self) -> u8 {
+    pub(crate) fn leaf_id(&self) -> u16 {
         match self.leaf.get() {
             0 => self.leaf_id_slow(),
             f => f - 1,
@@ -1214,7 +1214,7 @@ impl Builtin {
 
     #[cold]
     #[inline(never)]
-    fn leaf_id_slow(&self) -> u8 {
+    fn leaf_id_slow(&self) -> u16 {
         let id = crate::special::leaf_id(self.name.as_bytes());
         self.leaf.set(id.wrapping_add(1));
         id

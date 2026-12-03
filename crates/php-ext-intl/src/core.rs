@@ -139,6 +139,29 @@ pub(crate) fn cache_classes(vm: &Vm) {
     CLASS_CACHE.with(|c| *c.borrow_mut() = found);
 }
 
+/// Resolves `IntlTimeZone` from the class cache (or VM class table).
+pub(crate) fn timezone_class(vm: &Vm) -> Option<Rc<Class>> {
+    if let Some(c) = CLASS_CACHE.with(|c| c.borrow()[0].clone()) {
+        return Some(c);
+    }
+    vm.find_class(b"IntlTimeZone")
+}
+
+/// Allocates an `IntlTimeZone` object holding `tz` in a single allocation
+/// (`NativeBlock<IntlObj>`, matching php-src's `zend_object_alloc(sizeof(TimeZone_object), ce)`).
+/// `Data::Zone` holds no PHP values, so GC traversal is skipped (`has_gc = false`).
+pub(crate) fn new_timezone_object(vm: &Vm, tz: php_intl::timezone::TimeZone) -> Option<Obj> {
+    let cls = timezone_class(vm)?;
+    Some(object::new_native_object(
+        cls,
+        IntlObj {
+            err: ErrorState::default(),
+            data: Data::Zone(tz),
+        },
+        false,
+    ))
+}
+
 /// Looks up an intl class and instantiates it without its constructor.
 pub(crate) fn instantiate(vm: &mut Vm, class: &str) -> VmResult<Obj> {
     let cached = CACHED_CLASSES

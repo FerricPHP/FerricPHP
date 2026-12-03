@@ -22,9 +22,10 @@ use php_date::Time;
 use php_runtime::{Obj, Value, ZStr};
 use php_vm::ext::date_fn as op;
 use php_vm::object;
+use php_vm::Vm;
 
-use crate::common::update_errors;
-use crate::objects::{with_time_interval, DateObj, TzObj};
+use crate::common::{last_errors_value, update_errors};
+use crate::objects::{new_tz_direct, with_time_interval, DateObj, TzObj};
 
 /// Runs `f` on the time of `o`; `None` when `o` is not an initialised
 /// date object.
@@ -48,7 +49,7 @@ fn mutate(o: &Obj, f: impl FnOnce(&mut Time)) -> Option<Value> {
 }
 
 /// [`php_vm::ext::DateInPlaceFn`].
-pub(crate) fn call(function: u8, args: &[&Value]) -> Option<Value> {
+pub(crate) fn call(vm: &Vm, function: u8, args: &[&Value]) -> Option<Value> {
     match (function, args) {
         (op::FORMAT, [Value::Object(o), Value::Str(f)]) => {
             let s = with_date(o, |t| api::format(t, f.as_bytes()))?;
@@ -56,6 +57,24 @@ pub(crate) fn call(function: u8, args: &[&Value]) -> Option<Value> {
         }
         (op::TIMESTAMP_GET, [Value::Object(o)]) => with_date(o, api::timestamp).map(Value::Int),
         (op::OFFSET_GET, [Value::Object(o)]) => with_date(o, |t| api::offset(t)).map(Value::Int),
+        (op::TIMEZONE_GET, [Value::Object(o)]) => {
+            let z = with_date(o, |t| api::timezone_of(t))?;
+            Some(match z {
+                Some(z) => Value::Object(new_tz_direct(vm, z)),
+                None => Value::Bool(false),
+            })
+        }
+        (op::TIMEZONE_NAME_GET, [Value::Object(o)]) => {
+            let name = object::internal::<TzObj, _>(o, |s| {
+                let z = s.tz.as_ref()?;
+                Some(s.name.get_or_insert_with(|| ZStr::from(z.name())).clone())
+            })
+            .flatten()?;
+            Some(Value::Str(name))
+        }
+        (op::GET_LAST_ERRORS, []) => {
+            Some(last_errors_value().unwrap_or(Value::Bool(false)))
+        }
         (op::MODIFY, [Value::Object(o), Value::Str(s)]) => {
             if !is_mutable(o) {
                 return None;

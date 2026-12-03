@@ -278,6 +278,7 @@ impl Extension for Intl {
         let handlers = all_handlers();
         registry::register(m, &handlers, &mut class_opts);
         core::cache_classes(m.vm());
+        php_vm::ext::set_intl_in_place_hook(timezone::direct_call);
         m.ini_on_modify("intl.default_locale", on_update_default_locale);
         m.ini_on_modify("intl.error_level", on_update_error_level);
         m.info(module_info);

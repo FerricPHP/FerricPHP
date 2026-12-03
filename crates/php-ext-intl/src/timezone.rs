@@ -14,9 +14,42 @@ use crate::locale::text;
 
 /// Wraps a zone in a new `IntlTimeZone` object.
 pub(crate) fn object(vm: &mut Vm, tz: TimeZone) -> VmResult<Value> {
+    if let Some(o) = core::new_timezone_object(vm, tz.clone()) {
+        return Ok(Value::Object(o));
+    }
     let o = core::instantiate(vm, "IntlTimeZone")?;
     core::set_data(&o, tz);
     Ok(Value::Object(o))
+}
+
+/// Direct in-place hook for `intltz_get_gmt()`, `intltz_get_unknown()`, and
+/// `intltz_get_tz_data_version()`.
+pub(crate) fn direct_call(vm: &Vm, op: u8, args: &[&Value]) -> Option<Value> {
+    use php_vm::ext::intl_fn;
+    if !args.is_empty() {
+        return None;
+    }
+    match op {
+        intl_fn::TZ_GET_GMT => {
+            core::reset_global();
+            core::new_timezone_object(vm, TimeZone::gmt()).map(Value::Object)
+        }
+        intl_fn::TZ_GET_UNKNOWN => {
+            core::reset_global();
+            core::new_timezone_object(vm, TimeZone::unknown()).map(Value::Object)
+        }
+        intl_fn::TZ_GET_DATA_VERSION => {
+            core::reset_global();
+            if let Some(v) = TZ_DATA_VERSION.with(|c| c.borrow().clone()) {
+                return Some(Value::Str(v));
+            }
+            let ver = lib::tz_data_version().ok()?;
+            let z = ZStr::from(ver);
+            TZ_DATA_VERSION.with(|c| *c.borrow_mut() = Some(z.clone()));
+            Some(Value::Str(z))
+        }
+        _ => None,
+    }
 }
 
 /// The zone of an `IntlTimeZone` object (`None` when unconstructed).

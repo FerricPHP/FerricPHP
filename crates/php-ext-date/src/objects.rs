@@ -473,12 +473,23 @@ pub(crate) fn new_date(vm: &mut Vm, cls: &Rc<Class>, t: Time) -> VmResult<Obj> {
     Ok(o)
 }
 
+/// Creates a `DateTimeZone` holding `tz` in a single allocation
+/// (`NativeBlock<TzObj>`, matching php-src's `zend_object_alloc(sizeof(php_timezone_obj), ce)`).
+pub(crate) fn new_tz_direct(vm: &Vm, tz: TimezoneSpec) -> Obj {
+    let cls = class_at(vm, TZ_CLASS);
+    object::new_native_object(
+        cls,
+        TzObj {
+            tz: Some(tz),
+            name: None,
+        },
+        false,
+    )
+}
+
 /// Creates a `DateTimeZone` holding `tz`.
 pub(crate) fn new_tz(vm: &mut Vm, tz: TimezoneSpec) -> VmResult<Obj> {
-    let cls = class_at(vm, TZ_CLASS);
-    let o = instantiate(vm, &cls)?;
-    set_tz(&o, Some(tz));
-    Ok(o)
+    Ok(new_tz_direct(vm, tz))
 }
 
 /// Creates a `DateInterval` holding `iv`.

@@ -526,98 +526,98 @@ pub(crate) fn frameless_flags(lc: &[u8]) -> u32 {
 /// list that two framework test suites call most through a frame they
 /// have no use for (11.9M of 15.9M framed builtin calls).
 pub(crate) mod leaf {
-    pub(crate) const NONE: u8 = 0;
+    pub(crate) const NONE: u16 = 0;
     /// `defined()` of a name without `::` (a class constant looks its
     /// class up, which may autoload).
-    pub(crate) const DEFINED: u8 = 1;
+    pub(crate) const DEFINED: u16 = 1;
     /// `microtime()`, `hrtime()`: no argument or a bool.
-    pub(crate) const CLOCK: u8 = 2;
+    pub(crate) const CLOCK: u16 = 2;
     /// `time()`.
-    pub(crate) const NO_ARGS: u8 = 3;
+    pub(crate) const NO_ARGS: u16 = 3;
     /// `explode()` with a separator that is not empty (its `ValueError`).
-    pub(crate) const EXPLODE: u8 = 4;
+    pub(crate) const EXPLODE: u16 = 4;
     /// `implode(string, array)` of scalars and nulls (an array element
     /// warns, an object's `__toString()` runs).
-    pub(crate) const IMPLODE: u8 = 5;
+    pub(crate) const IMPLODE: u16 = 5;
     /// `class_uses()`, `class_parents()`, `class_implements()` of an
     /// object or of the name of a loaded class (another name autoloads).
-    pub(crate) const CLASS_INFO: u8 = 6;
+    pub(crate) const CLASS_INFO: u16 = 6;
     /// `method_exists()` of an object, or of the name of a loaded class.
-    pub(crate) const METHOD_EXISTS: u8 = 7;
+    pub(crate) const METHOD_EXISTS: u16 = 7;
     /// `class_exists()`, `interface_exists()`, `trait_exists()`,
     /// `enum_exists()` of a loaded name, or without autoloading.
-    pub(crate) const CLASS_EXISTS: u8 = 8;
+    pub(crate) const CLASS_EXISTS: u16 = 8;
     /// `assert(true)`.
-    pub(crate) const ASSERT: u8 = 9;
+    pub(crate) const ASSERT: u16 = 9;
     /// `mb_strlen()` in the default encoding (also given as null) or UTF-8
     /// (another name can be invalid).
-    pub(crate) const MB_STRLEN: u8 = 10;
+    pub(crate) const MB_STRLEN: u16 = 10;
     /// `mb_substr()`, likewise.
-    pub(crate) const MB_SUBSTR: u8 = 11;
+    pub(crate) const MB_SUBSTR: u16 = 11;
     /// `mb_strpos()`, `mb_strrpos()` of two strings (an offset can be out
     /// of range).
-    pub(crate) const MB_STRPOS: u8 = 12;
+    pub(crate) const MB_STRPOS: u16 = 12;
     /// `array_values()`, `array_key_first()`, `array_key_last()`,
     /// `array_first()`, `array_last()`, `array_keys()` of one array.
-    pub(crate) const ARRAY1: u8 = 13;
+    pub(crate) const ARRAY1: u16 = 13;
     /// `array_reverse(array[, bool])`.
-    pub(crate) const ARRAY_BOOL: u8 = 14;
+    pub(crate) const ARRAY_BOOL: u16 = 14;
     /// `array_merge()` of arrays.
-    pub(crate) const ARRAYS: u8 = 15;
+    pub(crate) const ARRAYS: u16 = 15;
     /// `array_slice(array, int[, ?int[, bool]])`.
-    pub(crate) const ARRAY_SLICE: u8 = 16;
+    pub(crate) const ARRAY_SLICE: u16 = 16;
     /// `strcspn()`, `strspn()`, `strcmp()`, `strcasecmp()` of two strings.
-    pub(crate) const STR2: u8 = 17;
+    pub(crate) const STR2: u16 = 17;
     /// `preg_quote(string[, ?string])`.
-    pub(crate) const PREG_QUOTE: u8 = 18;
+    pub(crate) const PREG_QUOTE: u16 = 18;
     /// `ucfirst()`, `lcfirst()`, `crc32()`, `function_exists()` of a
     /// string.
-    pub(crate) const STR1: u8 = 19;
+    pub(crate) const STR1: u16 = 19;
     /// `preg_match(string, string)` and `preg_match_all(string, string)` (no
     /// `$matches`: by reference) of a pattern the PCRE extension has
     /// compiled ([`crate::ext::preg_leaf`]); the three-argument calls of a
     /// plain `$matches` variable are `calls::preg_plain`'s.
-    pub(crate) const PREG_MATCH: u8 = 20;
+    pub(crate) const PREG_MATCH: u16 = 20;
     /// `is_callable(object)`: a closure or an object with `__invoke()`
     /// (a string or an array names a function or method, which may
     /// autoload or deprecate).
-    pub(crate) const IS_CALLABLE: u8 = 22;
+    pub(crate) const IS_CALLABLE: u16 = 22;
     /// `array_pop()`, `array_shift()` of a sent reference to an array
     /// (their by-reference first parameter): the handler mutates the
     /// referenced array in place, as the framed call's does, and reports
     /// nothing (an empty array gives null).
-    pub(crate) const ARR_POP: u8 = 23;
+    pub(crate) const ARR_POP: u16 = 23;
     /// `array_push()`, `array_unshift()` likewise, with values after the
     /// referenced array.
-    pub(crate) const ARR_PUSH: u8 = 24;
+    pub(crate) const ARR_PUSH: u16 = 24;
     /// `array_splice(array_ref, int[, int|null])`: mutates the referenced
     /// array and returns the removed slice (a replacement array is the
     /// framed path's; kept out of this shape by the leaf argument gate).
-    pub(crate) const ARR_SPLICE: u8 = 25;
+    pub(crate) const ARR_SPLICE: u16 = 25;
     /// `sort()`, `rsort()`, `asort()`, `arsort()`, `ksort()`, `krsort()`,
     /// `shuffle()` of a referenced array: sorts in place, reports nothing
     /// (a non-array is the handler's `TypeError`, as on the framed path).
-    pub(crate) const SORT_REF: u8 = 26;
+    pub(crate) const SORT_REF: u16 = 26;
     /// `date_timezone_get()` of a `DateTime`/`DateTimeImmutable` (any
     /// other object is the handler's `TypeError`, kept out by the argument
     /// gate); `date_timestamp_get()` and `date_offset_get()` are direct
     /// functions (`direct::date`).
-    pub(crate) const DATE_OBJ1: u8 = 27;
+    pub(crate) const DATE_OBJ1: u16 = 27;
     /// `timezone_name_get()` of a `DateTimeZone`.
-    pub(crate) const DATE_TZ1: u8 = 28;
+    pub(crate) const DATE_TZ1: u16 = 28;
     /// `timezone_offset_get(DateTimeZone, DateTimeInterface)`.
-    pub(crate) const DATE_TZ2: u8 = 29;
+    pub(crate) const DATE_TZ2: u16 = 29;
     /// `date_diff(DateTimeInterface, DateTimeInterface)`: a third
     /// (`$absolute`) argument is allowed; objects of another class are
     /// kept out by the argument gate.
-    pub(crate) const DATE_DIFF: u8 = 30;
+    pub(crate) const DATE_DIFF: u16 = 30;
     /// `http_build_query()` of a flat array of scalars and nulls (an
     /// object value is the handler's deprecation).
-    pub(crate) const HTTP_QUERY: u8 = 31;
+    pub(crate) const HTTP_QUERY: u16 = 31;
 }
 
 /// The [`leaf`] class of the builtin function named `lc` (lower case).
-pub(crate) fn leaf_id(lc: &[u8]) -> u8 {
+pub(crate) fn leaf_id(lc: &[u8]) -> u16 {
     // The direct functions come first: a name in both is answered there.
     if let Some(class) = crate::direct::class_of(lc) {
         return class;
@@ -705,7 +705,7 @@ impl Vm {
     /// own shows nowhere. Every value is matched by its kind (a reference
     /// or a value its parameter would coerce is the framed call's).
     #[allow(clippy::unnested_or_patterns)] // one row per class and shape
-    pub(crate) fn leaf_args(&self, id: u8, args: &[&Value]) -> bool {
+    pub(crate) fn leaf_args(&self, id: u16, args: &[&Value]) -> bool {
         use Value::{Array, Bool, Float, Int, Null, Object, Str};
         let loaded = |name: &ZStr| self.find_class(name.as_bytes()).is_some();
         if id >= crate::direct::BASE {

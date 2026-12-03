@@ -46,15 +46,26 @@ fn mb_parse_str(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         .split(|&b| b == 0)
         .next()
         .unwrap_or_default();
-    let seps = vm
-        .ini_string("arg_separator.input")
-        .unwrap_or_else(|| b"&".to_vec());
+    let mut seps_buf = [0u8; 16];
+    let mut seps_vec = Vec::new();
+    let seps: &[u8] = match vm.ini.get("arg_separator.input") {
+        Some(b) if !b.is_empty() && b.len() <= seps_buf.len() => {
+            seps_buf[..b.len()].copy_from_slice(b);
+            &seps_buf[..b.len()]
+        }
+        Some(b) if !b.is_empty() => {
+            seps_vec.extend_from_slice(b);
+            &seps_vec
+        }
+        Some(_) => &[],
+        None => b"&",
+    };
     let mut track = ZArray::new();
     let detected = if res.is_empty() {
         None
     } else {
         let h = Handler {
-            separators: &seps,
+            separators: seps,
             report_errors: true,
             cookie: false,
             prefix: "mb_parse_str(): ",
@@ -92,7 +103,32 @@ fn encoding_handler(
     // val_list + len_list of the C implementation.
     let seps_count = res.iter().filter(|b| h.separators.contains(b)).count();
     crate::mem::check(vm, crate::mem::zstr(res.len()), (seps_count + 1) * 2 * 16)?;
-    // Split and url-decode into (name, value) pairs.
+    // Split and url-decode into (name, value) pairs (stack buffer for <= 4 pairs).
+    if seps_count < 4 {
+        let mut stack: [Cow<'_, [u8]>; 8] = std::array::from_fn(|_| Cow::Borrowed(&[][..]));
+        let mut len = 0usize;
+        for var in tokens(res, h.separators) {
+            if let Some(i) = var.iter().position(|&b| b == b'=') {
+                stack[len] = decode(&var[..i]);
+                stack[len + 1] = decode(&var[i + 1..]);
+            } else {
+                stack[len] = decode(var);
+                stack[len + 1] = Cow::Borrowed(&[]);
+            }
+            len += 2;
+        }
+        if i64::try_from(len).unwrap_or(i64::MAX) > max_vars.saturating_mul(2) {
+            vm.raise(
+                E_WARNING,
+                &format!(
+                    "{}Input variables exceeded {max_vars}. To increase the limit change max_input_vars in php.ini.",
+                    h.prefix
+                ),
+            )?;
+            return Ok(None);
+        }
+        return register_all(vm, h, &stack[..len], track, nesting);
+    }
     let mut list: Vec<Cow<'_, [u8]>> = Vec::with_capacity((seps_count + 1) * 2);
     for var in tokens(res, h.separators) {
         if let Some(i) = var.iter().position(|&b| b == b'=') {
@@ -176,23 +212,29 @@ fn register_all(
     track: &mut ZArray,
     nesting: i64,
 ) -> VmResult<Option<&'static Encoding>> {
-    let (from, to, sub, mode, strict) = state::with(|s| {
+    let pass = encoding::pass();
+    let (single_from, from_vec, to, sub, mode, strict) = state::with(|s| {
+        let il = s.http_input_list();
+        let (single, vec) = match il {
+            [] => (Some(pass), Vec::new()),
+            [only] => (Some(*only), Vec::new()),
+            many => (None, many.to_vec()),
+        };
         (
-            s.http_input_list().to_vec(),
+            single,
+            vec,
             s.internal_encoding(),
             s.illegal_substchar(),
             s.illegal_mode(),
             s.strict_detection,
         )
     });
-    let pass = encoding::pass();
-    let from_enc = match from.len() {
-        0 => pass,
-        1 => from[0],
-        _ => {
+    let from_enc = match single_from {
+        Some(e) => e,
+        None => {
             let strs: Vec<&[u8]> = list.iter().map(|c| &**c).collect();
             if let Some(e) =
-                php_mbstring::detect::guess_encoding_for_strings(&strs, &from, strict, false)
+                php_mbstring::detect::guess_encoding_for_strings(&strs, &from_vec, strict, false)
             {
                 e
             } else {

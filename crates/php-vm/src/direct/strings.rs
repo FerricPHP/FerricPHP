@@ -418,20 +418,123 @@ fn wordwrap(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         .map(str_value)
 }
 
-/// `substr_replace()` of a string by a string (ref: `ext/standard/string.c`).
+/// `substr_replace()` of a string or array of strings/ints (ref: `ext/standard/string.c`).
 fn substr_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (s, r, from, len) = match args {
-        [Value::Str(s), Value::Str(r), Value::Int(f)] => (s, r, *f, None),
-        [Value::Str(s), Value::Str(r), Value::Int(f), Value::Int(l)] => (s, r, *f, Some(*l)),
+    match args {
+        [Value::Str(s), Value::Str(r), Value::Int(f)] => {
+            let bytes = s.as_bytes();
+            let (start, cut) = search::substr_replace_range(bytes.len(), *f, None);
+            Some(Value::Str(ZStr::concat3(
+                &bytes[..start],
+                r.as_bytes(),
+                &bytes[start + cut..],
+            )))
+        }
+        [Value::Str(s), Value::Str(r), Value::Int(f), Value::Int(l)] => {
+            let bytes = s.as_bytes();
+            let (start, cut) = search::substr_replace_range(bytes.len(), *f, Some(*l));
+            Some(Value::Str(ZStr::concat3(
+                &bytes[..start],
+                r.as_bytes(),
+                &bytes[start + cut..],
+            )))
+        }
+        [Value::Array(subjects), repl, from] => {
+            substr_replace_array(subjects, repl, from, None)
+        }
+        [Value::Array(subjects), repl, from, len] => {
+            substr_replace_array(subjects, repl, from, Some(len))
+        }
+        _ => None,
+    }
+}
+
+/// Scalar `int`/`string` formatted into a stack buffer (no heap alloc for ints).
+fn scalar_str_bytes<'a>(v: &'a Value, buf: &'a mut [u8; 24]) -> Option<&'a [u8]> {
+    match v {
+        Value::Str(s) => Some(s.as_bytes()),
+        Value::Int(n) => Some(int_bytes(*n, buf)),
+        _ => None,
+    }
+}
+
+fn int_bytes(n: i64, buf: &mut [u8; 24]) -> &[u8] {
+    let mut u = n.unsigned_abs();
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (u % 10) as u8;
+        u /= 10;
+        if u == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        i -= 1;
+        buf[i] = b'-';
+    }
+    &buf[i..]
+}
+
+fn substr_replace_array(
+    subjects: &php_runtime::ZArray,
+    repl: &Value,
+    from: &Value,
+    len: Option<&Value>,
+) -> Option<Value> {
+    let mut r_buf = [0u8; 24];
+    let (mut repl_iter, repl_scalar) = match repl {
+        Value::Array(a) => (Some(a.values()), None),
+        _ => (None, Some(scalar_str_bytes(repl, &mut r_buf)?)),
+    };
+    let (mut from_iter, from_scalar) = match from {
+        Value::Array(a) => (Some(a.values()), 0i64),
+        Value::Int(n) => (None, *n),
         _ => return None,
     };
-    let bytes = s.as_bytes();
-    let (f, l) = search::substr_replace_range(bytes.len(), from, len);
-    Some(Value::Str(ZStr::concat3(
-        &bytes[..f],
-        r.as_bytes(),
-        &bytes[f + l..],
-    )))
+    let (mut len_iter, len_scalar) = match len {
+        None | Some(Value::Null) => (None, None),
+        Some(Value::Array(a)) => (Some(a.values()), None),
+        Some(Value::Int(n)) => (None, Some(*n)),
+        Some(_) => return None,
+    };
+    let mut out = if subjects.table().is_packed() {
+        php_runtime::HashTable::with_capacity_packed(subjects.len())
+    } else {
+        php_runtime::HashTable::with_capacity(subjects.len())
+    };
+    let mut s_buf = [0u8; 24];
+    let mut r_elem_buf = [0u8; 24];
+    for (k, v) in subjects.iter() {
+        let sb = scalar_str_bytes(v, &mut s_buf)?;
+        let f = match &mut from_iter {
+            Some(it) => match it.next() {
+                Some(Value::Int(n)) => *n,
+                Some(_) => return None,
+                None => 0,
+            },
+            None => from_scalar,
+        };
+        let l = match &mut len_iter {
+            Some(it) => match it.next() {
+                Some(Value::Int(n)) => Some(*n),
+                Some(_) => return None,
+                None => None,
+            },
+            None => len_scalar,
+        };
+        let rb = match &mut repl_iter {
+            Some(it) => match it.next() {
+                Some(x) => scalar_str_bytes(x, &mut r_elem_buf)?,
+                None => &[],
+            },
+            None => repl_scalar.unwrap_or(&[]),
+        };
+        let (start, cut) = search::substr_replace_range(sb.len(), f, l);
+        let piece = ZStr::concat3(&sb[..start], rb, &sb[start + cut..]);
+        out.insert(k.clone(), Value::Str(piece));
+    }
+    Some(Value::Array(php_runtime::ZArray::from_table(out)))
 }
 
 /// `implode()` and `join()` of an array of strings and integers (ref:

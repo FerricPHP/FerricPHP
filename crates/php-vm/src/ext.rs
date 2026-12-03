@@ -542,6 +542,12 @@ pub mod date_fn {
     pub const ISODATE_SET: u8 = 9;
     /// `date_timestamp_set(DateTime, int)`.
     pub const TIMESTAMP_SET: u8 = 10;
+    /// `date_timezone_get(DateTimeInterface)`.
+    pub const TIMEZONE_GET: u8 = 11;
+    /// `timezone_name_get(DateTimeZone)`.
+    pub const TIMEZONE_NAME_GET: u8 = 12;
+    /// `date_get_last_errors()`.
+    pub const GET_LAST_ERRORS: u8 = 13;
 }
 
 /// A procedural date function ([`date_fn`]) on a date object and its
@@ -552,7 +558,7 @@ pub mod date_fn {
 /// initialised instances of the classes they must be, and the call
 /// reports nothing (no warning, no exception). The call then runs as the
 /// framed one, which settles the error.
-pub type DateInPlaceFn = fn(u8, &[&Value]) -> Option<Value>;
+pub type DateInPlaceFn = fn(&Vm, u8, &[&Value]) -> Option<Value>;
 
 thread_local! {
     static DATE_HOOK: std::cell::Cell<Option<DateInPlaceFn>> =
@@ -566,9 +572,63 @@ pub fn set_date_in_place_hook(f: DateInPlaceFn) {
 
 /// The installed [`DateInPlaceFn`]'s answer; `None` without one.
 #[inline]
-pub(crate) fn date_in_place(op: u8, args: &[&Value]) -> Option<Value> {
+pub(crate) fn date_in_place(vm: &Vm, op: u8, args: &[&Value]) -> Option<Value> {
     let f = DATE_HOOK.try_with(std::cell::Cell::get).ok().flatten()?;
-    f(op, args)
+    f(vm, op, args)
+}
+
+/// The procedural intl functions [`IntlInPlaceFn`] runs (its second argument).
+pub mod intl_fn {
+    /// `intltz_get_gmt()`.
+    pub const TZ_GET_GMT: u8 = 0;
+    /// `intltz_get_unknown()`.
+    pub const TZ_GET_UNKNOWN: u8 = 1;
+    /// `intltz_get_tz_data_version()`.
+    pub const TZ_GET_DATA_VERSION: u8 = 2;
+}
+
+/// A procedural intl function ([`intl_fn`]) run without a call frame,
+/// installed by the intl extension.
+pub type IntlInPlaceFn = fn(&Vm, u8, &[&Value]) -> Option<Value>;
+
+thread_local! {
+    static INTL_HOOK: std::cell::Cell<Option<IntlInPlaceFn>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Installs the intl extension's [`IntlInPlaceFn`].
+pub fn set_intl_in_place_hook(f: IntlInPlaceFn) {
+    INTL_HOOK.with(|h| h.set(Some(f)));
+}
+
+/// The installed [`IntlInPlaceFn`]'s answer; `None` without one.
+#[inline]
+pub(crate) fn intl_in_place(vm: &Vm, op: u8, args: &[&Value]) -> Option<Value> {
+    let f = INTL_HOOK.try_with(std::cell::Cell::get).ok().flatten()?;
+    f(vm, op, args)
+}
+
+/// Hook installed by the streams extension for `http_get_last_response_headers()`.
+pub type HttpLastHeadersFn = fn() -> Value;
+
+thread_local! {
+    static HTTP_LAST_HEADERS_HOOK: std::cell::Cell<Option<HttpLastHeadersFn>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Installs the streams extension's `http_get_last_response_headers()` hook.
+pub fn set_http_last_headers_hook(f: HttpLastHeadersFn) {
+    HTTP_LAST_HEADERS_HOOK.with(|h| h.set(Some(f)));
+}
+
+/// The installed `http_get_last_response_headers()` hook's answer.
+#[inline]
+pub(crate) fn http_last_headers() -> Option<Value> {
+    let f = HTTP_LAST_HEADERS_HOOK
+        .try_with(std::cell::Cell::get)
+        .ok()
+        .flatten()?;
+    Some(f())
 }
 
 /// The local UTC offset (seconds east of UTC) and DST flag at a

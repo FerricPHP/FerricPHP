@@ -3603,7 +3603,7 @@ fn accessor_read(
 /// `None`, nothing changed, for anything else.
 #[inline(always)]
 #[allow(clippy::inline_always)] // the shared body of two call paths
-fn in_place_by_id(vm: &mut Vm, b: &Builtin, id: u8, ops: &[Op], at: usize) -> Option<usize> {
+fn in_place_by_id(vm: &mut Vm, b: &Builtin, id: u16, ops: &[Op], at: usize) -> Option<usize> {
     use crate::special::leaf;
     match id {
         leaf::ARR_POP | leaf::ARR_PUSH => arr_mut_plain(vm, b, ops, at),

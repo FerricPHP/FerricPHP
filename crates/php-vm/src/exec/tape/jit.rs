@@ -2115,7 +2115,7 @@ fn jit_builtin_safe(b: &crate::func::Builtin, n_args: usize) -> bool {
     if n_args < sig.required as usize || (!variadic && n_args > nparams) {
         return false;
     }
-    for p in &sig.params {
+    for p in &sig.params[..n_args.min(nparams)] {
         if p.by_ref {
             return false;
         }
