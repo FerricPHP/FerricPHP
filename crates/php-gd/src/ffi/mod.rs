@@ -954,7 +954,9 @@ static FONT_CACHE_USED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// the call would load libgd (~2.4M instructions) at the end of every
 /// request that never used it.
 pub fn font_cache_shutdown() {
-    if !sys::loaded() {
+    // Not loaded (nothing to shut down, and no load just for this), or no
+    // FreeType text call since the last shutdown.
+    if !sys::loaded() || !FONT_CACHE_USED.swap(false, std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     // SAFETY: no FreeType call is in progress (single-threaded request end).
