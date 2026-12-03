@@ -6,3 +6,8 @@ math_floats/math-funcs  # master: base_convert()/bindec()/hexdec()/octdec() inva
 math_floats/var-dump-export-nested  # master: unserialize('') warns "Error at offset 0 of 0 bytes"
 preg_date/datetime-parse  # host tzdata: DateTimeZone::getLocation() coordinates differ (system tzdata vs bundled)
 arrays/array-chunk-fill-pad  # memory-exhaustion fatal trace: oracle omits the closure frame for frameless array_pad() (unfixed)
+mbstring/mb-master-diffs  # master deprecates mb_ereg*/mb_regex*/mb_split (8.6) and warns on null mb_convert_variables() args
+ctype_pack/unpack-offset-master  # master pack.c names the unpack() arg "$string" in the offset ValueError; 8.5 says "$data"
+printf_math/number-format-master  # master: number_format() decimals outside int range throw ValueError; 8.5 exhausts memory (exit 137)
+printf_math/base-convert-master  # master: base conversion with invalid characters throws, precision loss emits a Notice; 8.5 deprecates / is silent
+juggling/strcoll-master  # master deprecates strcoll() (8.6)

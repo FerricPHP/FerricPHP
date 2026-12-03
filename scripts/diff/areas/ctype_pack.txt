@@ -1,0 +1,205 @@
+=== ctype-basic
+foreach (['ctype_alnum','ctype_alpha','ctype_cntrl','ctype_digit','ctype_graph','ctype_lower','ctype_print','ctype_punct','ctype_space','ctype_upper','ctype_xdigit'] as $f) {
+  foreach (["", "abc", "ABC", "a1", "123", " ", "\t\n", "\x7f", "\x80", "é", "a b", "!?", "ff", "FG", "0x1", "-1", "\0"] as $s) {
+    echo $f, "(", json_encode($s), ")=", var_export(@$f($s), true), "\n";
+  }
+}
+=== ctype-nonstring
+foreach (['ctype_alnum','ctype_alpha','ctype_digit','ctype_xdigit','ctype_space','ctype_punct'] as $f) {
+  foreach ([65, 48, 32, 255, 256, -1, -128, -129, -200, 0, 53, 1.5, null, true, false, [], [1], new stdClass] as $v) {
+    echo $f, "(", is_array($v) || is_object($v) ? gettype($v) : var_export($v, true), ")=", var_export($f($v), true), "\n";
+  }
+}
+=== ctype-locale
+setlocale(LC_ALL, "C");
+t(fn()=>ctype_alpha("é"));
+t(fn()=>ctype_upper("Éa"));
+t(fn()=>ctype_print("\xa0"));
+t(fn()=>ctype_graph("\x7f"));
+t(fn()=>ctype_cntrl("\x00\x1f\x7f"));
+t(fn()=>ctype_punct("\x7e\x7b"));
+t(fn()=>ctype_alnum("abc", "x"));
+=== pack-basic
+foreach (["a","A","Z","h","H","c","C","s","S","n","v","i","I","l","L","N","V","q","Q","J","P","f","g","G","d","e","E","x","X","@"] as $c) {
+  foreach ([0, 1, -1, 255, 256, 65535, 65536, 0x7fffffff, -0x80000000, 4294967295, PHP_INT_MAX, PHP_INT_MIN, 1.5, "12", "abc", "0x1f", true, null] as $v) {
+    echo $c, " ", json_encode($v), " => ";
+    try { echo bin2hex(@pack($c, $v)); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(); }
+    echo "\n";
+  }
+}
+=== pack-repeaters
+t(fn()=>bin2hex(pack("a5", "ab")));
+t(fn()=>bin2hex(pack("A5", "ab")));
+t(fn()=>bin2hex(pack("Z5", "abcdefg")));
+t(fn()=>bin2hex(pack("Z*", "abc")));
+t(fn()=>bin2hex(pack("Z0", "abc")));
+t(fn()=>bin2hex(pack("a*", "abc")));
+t(fn()=>bin2hex(pack("a0", "abc")));
+t(fn()=>bin2hex(pack("h*", "1a2")));
+t(fn()=>bin2hex(pack("H*", "1a2")));
+t(fn()=>bin2hex(pack("H3", "1a2f")));
+t(fn()=>bin2hex(pack("H5", "1a")));
+t(fn()=>bin2hex(pack("H*", "xyz")));
+t(fn()=>bin2hex(pack("h*", "gg")));
+t(fn()=>bin2hex(pack("c3", 1, 2, 3)));
+t(fn()=>bin2hex(pack("c*", 1, 2, 3)));
+t(fn()=>bin2hex(pack("c3", 1, 2)));
+t(fn()=>bin2hex(pack("c", 1, 2)));
+t(fn()=>bin2hex(pack("c0", 1)));
+t(fn()=>bin2hex(pack("c*")));
+t(fn()=>bin2hex(pack("n*", 1, 2, 3)));
+t(fn()=>bin2hex(pack("x3")));
+t(fn()=>bin2hex(pack("x*")));
+t(fn()=>bin2hex(pack("a2x2a2", "ab", "cd")));
+t(fn()=>bin2hex(pack("a4X2a1", "abcd", "z")));
+t(fn()=>bin2hex(pack("a1X5", "a")));
+t(fn()=>bin2hex(pack("X")));
+t(fn()=>bin2hex(pack("a3@6a1", "abc", "z")));
+t(fn()=>bin2hex(pack("a3@1a1", "abc", "z")));
+t(fn()=>bin2hex(pack("@4")));
+t(fn()=>bin2hex(pack("q", PHP_INT_MIN)));
+t(fn()=>bin2hex(pack("J", -1)));
+t(fn()=>bin2hex(pack("f", 1.5)));
+t(fn()=>bin2hex(pack("d", -0.0)));
+t(fn()=>bin2hex(pack("e", NAN)));
+t(fn()=>bin2hex(pack("E", INF)));
+t(fn()=>bin2hex(pack("g", 1e40)));
+t(fn()=>bin2hex(pack("G", -1e-50)));
+t(fn()=>bin2hex(pack("f", "abc")));
+t(fn()=>bin2hex(pack("f", "1.5abc")));
+t(fn()=>bin2hex(pack("f")));
+t(fn()=>bin2hex(pack("C", "abc")));
+t(fn()=>bin2hex(pack("C", [])));
+t(fn()=>bin2hex(pack("a", [])));
+t(fn()=>bin2hex(pack("a", 12345)));
+t(fn()=>bin2hex(pack("a2", 1.5)));
+t(fn()=>bin2hex(pack("a", new stdClass)));
+t(fn()=>bin2hex(pack("y", 1)));
+t(fn()=>bin2hex(pack("", 1)));
+t(fn()=>bin2hex(pack("a-1", "x")));
+t(fn()=>bin2hex(pack("a99999999999999999999", "x")));
+t(fn()=>bin2hex(pack("C2", 1)));
+t(fn()=>bin2hex(pack("N2", 1, 2, 3)));
+t(fn()=>bin2hex(pack("A*A*", "a", "b")));
+t(fn()=>bin2hex(pack("nvc*", 0x1234, 0x5678, 65, 66)));
+t(fn()=>bin2hex(pack("NVJPQ", 1, 2, 3, 4, 5)));
+t(fn()=>bin2hex(pack("sSlLiI", -1, -1, -1, -1, -1, -1)));
+=== unpack-basic
+t(fn()=>unpack("C*", "abc"));
+t(fn()=>unpack("c*", "\xff\x01"));
+t(fn()=>unpack("n", "\x01\x02"));
+t(fn()=>unpack("v", "\x01\x02"));
+t(fn()=>unpack("N", "\xff\xff\xff\xff"));
+t(fn()=>unpack("V", "\xff\xff\xff\xff"));
+t(fn()=>unpack("l", "\xff\xff\xff\xff"));
+t(fn()=>unpack("L", "\xff\xff\xff\xff"));
+t(fn()=>unpack("q", "\xff\xff\xff\xff\xff\xff\xff\xff"));
+t(fn()=>unpack("Q", "\xff\xff\xff\xff\xff\xff\xff\xff"));
+t(fn()=>unpack("J", "\x80\0\0\0\0\0\0\0"));
+t(fn()=>unpack("P", "\x80\0\0\0\0\0\0\0"));
+t(fn()=>unpack("s", "\xff\x7f"));
+t(fn()=>unpack("S", "\xff\xff"));
+t(fn()=>unpack("i", "\xfe\xff\xff\xff"));
+t(fn()=>unpack("I", "\xfe\xff\xff\xff"));
+t(fn()=>unpack("f", pack("f", 1.1)));
+t(fn()=>unpack("d", pack("d", 1.1)));
+t(fn()=>unpack("e", pack("e", -2.5)));
+t(fn()=>unpack("E", pack("E", 1e300)));
+t(fn()=>unpack("g", pack("g", 0.1)));
+t(fn()=>unpack("G", pack("G", NAN)));
+t(fn()=>unpack("a5", "ab\0\0\0"));
+t(fn()=>unpack("A5", "ab \0\n\t"));
+t(fn()=>unpack("Z5", "ab\0cd"));
+t(fn()=>unpack("Z*", "ab\0cd"));
+t(fn()=>unpack("a*", "ab\0cd"));
+t(fn()=>unpack("A*", "ab  "));
+t(fn()=>unpack("h*", "\x1a\x2b"));
+t(fn()=>unpack("H*", "\x1a\x2b"));
+t(fn()=>unpack("H3", "\x1a\x2b"));
+t(fn()=>unpack("h3", "\x1a\x2b"));
+t(fn()=>unpack("H", "\x1a"));
+t(fn()=>unpack("H0", "\x1a"));
+t(fn()=>unpack("a0", "abc"));
+t(fn()=>unpack("C2x/C", "\x01\x02\x03\x04"));
+t(fn()=>unpack("Cfirst/Csecond", "\x01\x02"));
+t(fn()=>unpack("C2n/C", "\x01\x02\x03"));
+t(fn()=>unpack("C2n", "\x01\x02\x03"));
+t(fn()=>unpack("C*n", "\x01\x02"));
+t(fn()=>unpack("n2a/Cb", "\0\1\0\2\3"));
+t(fn()=>unpack("n2", "\0\1\0\2"));
+t(fn()=>unpack("n2x", "\0\1\0\2"));
+t(fn()=>unpack("N*", "\0\0\0\1\0\0\0\2"));
+t(fn()=>unpack("N*", "\0\0\0\1\0\0"));
+t(fn()=>unpack("N", "\0\0\0"));
+t(fn()=>unpack("N", ""));
+t(fn()=>unpack("C", ""));
+t(fn()=>unpack("C*", ""));
+t(fn()=>unpack("a", ""));
+t(fn()=>unpack("a3", "ab"));
+t(fn()=>unpack("A3", "ab"));
+t(fn()=>unpack("C", "abc", 1));
+t(fn()=>unpack("C", "abc", 3));
+t(fn()=>unpack("C*", "abc", 1));
+t(fn()=>unpack("x2/Ca", "abc"));
+t(fn()=>unpack("x5", "abc"));
+t(fn()=>unpack("X", "abc"));
+t(fn()=>unpack("C2X2C", "abc"));
+t(fn()=>unpack("@2/Ca", "abc"));
+t(fn()=>unpack("@5", "abc"));
+t(fn()=>unpack("y", "abc"));
+t(fn()=>unpack("", "abc"));
+t(fn()=>unpack("/", "abc"));
+t(fn()=>unpack("C/", "abc"));
+t(fn()=>unpack("//", "abc"));
+t(fn()=>unpack("C-1", "abc"));
+t(fn()=>unpack("Cx/Cx", "abc"));
+t(fn()=>unpack("Ca/Ca", "abc"));
+t(fn()=>unpack("C1/C1", "abc"));
+t(fn()=>unpack("C0", "abc"));
+t(fn()=>unpack("C*a", "abcdef"));
+t(fn()=>unpack("Cx*", "abc"));
+t(fn()=>unpack("c2chars/nint", "\x01\x02\x00\x03"));
+t(fn()=>unpack("a2x/a2y", "abcd"));
+t(fn()=>unpack("Z2", "a"));
+t(fn()=>unpack("Z2", "a\0"));
+t(fn()=>unpack("Z0", "a\0"));
+t(fn()=>unpack("A*", ""));
+t(fn()=>unpack("n1a/n1b/n1", "\0\1\0\2\0\3"));
+t(fn()=>unpack("Nlen/a*rest", "\0\0\0\3abc"));
+t(fn()=>unpack("C99999999999999999999", "abc"));
+=== pack-unpack-roundtrip
+foreach (["s","S","l","L","q","Q","i","I","n","v","N","V","J","P","c","C"] as $c) {
+  foreach ([0, 1, -1, 127, 128, 255, 32767, -32768, 65535, 2147483647, -2147483648, 4294967295, PHP_INT_MAX, PHP_INT_MIN] as $v) {
+    echo $c, " ", $v, " => ";
+    try { $p = pack($c, $v); echo bin2hex($p), " ", json_encode(unpack($c, $p)); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(); }
+    echo "\n";
+  }
+}
+=== pack-warnings
+t(fn()=>bin2hex(pack("a2", "x") . pack("C")));
+t(fn()=>bin2hex(pack("N", 1, 2)));
+t(fn()=>bin2hex(pack("Z", "abc")));
+t(fn()=>bin2hex(pack("Z1", "abc")));
+t(fn()=>bin2hex(pack("A", "")));
+t(fn()=>bin2hex(pack("a1", "")));
+t(fn()=>bin2hex(pack("h", "ab")));
+t(fn()=>bin2hex(pack("H", "")));
+t(fn()=>bin2hex(pack("H*", "")));
+t(fn()=>bin2hex(pack("H2", "a")));
+t(fn()=>bin2hex(pack("X0")));
+t(fn()=>bin2hex(pack("c", 300)));
+t(fn()=>bin2hex(pack("c", -300)));
+t(fn()=>bin2hex(pack("S", 1e10)));
+t(fn()=>bin2hex(pack("q", 1e30)));
+t(fn()=>bin2hex(pack("q", NAN)));
+t(fn()=>bin2hex(pack("q", INF)));
+t(fn()=>bin2hex(pack("C", "1e2")));
+t(fn()=>bin2hex(pack("C", " 12")));
+t(fn()=>bin2hex(pack("C", "12 ")));
+t(fn()=>bin2hex(pack("C", "12abc")));
+t(fn()=>bin2hex(pack("C", 12.9)));
+t(fn()=>bin2hex(pack("C", -0.5)));
+t(fn()=>bin2hex(pack("C", "")));
+=== unpack-offset-master
+t(fn()=>unpack("C", "abc", 4));
+t(fn()=>unpack("C", "abc", -1));

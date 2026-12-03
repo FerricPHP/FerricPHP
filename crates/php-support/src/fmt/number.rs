@@ -184,6 +184,8 @@ fn php_round_dp(value: f64, places: i32, mode: RoundingMode, dec_point: u8) -> f
         // writes `%f` with the locale's decimal point, where zend_strtod()
         // stops: with a decimal comma only the integral digits survive
         // (round(1.5e-20, 25) is 150000.0 under de_DE, as in php-src).
+        // php_conv_fp() only writes a sign for `num < 0`, so -0.0 prints unsigned.
+        let tmp = if tmp == 0.0 { 0.0 } else { tmp };
         let s = format!("{tmp:.6}e{}", -i64::from(places));
         let s = if dec_point == b'.' {
             s.as_str()
@@ -384,6 +386,14 @@ mod tests {
         assert_eq!(php_round_dp(0.1, 30, m, b','), 0.1);
         // |places| < 23 never formats.
         assert_eq!(php_round_dp(1.005, 2, m, b','), 1.01);
+    }
+
+    #[test]
+    fn round_negative_zero_through_string_path() {
+        // /usr/bin/php8.5: round(-0.5, -400) is 0.0 (unsigned): snprintf("%f") drops the sign of -0.0.
+        let m = RoundingMode::HalfUp;
+        assert!(php_round(-0.5, -400, m).is_sign_positive());
+        assert!(php_round(-1.5e100, -400, RoundingMode::TowardsZero).is_sign_positive());
     }
 
     #[test]

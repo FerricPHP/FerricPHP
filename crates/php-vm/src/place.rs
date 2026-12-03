@@ -473,6 +473,14 @@ pub(crate) fn key_of(v: &Value, diags: &mut Diags, ctx: KeyCtx) -> Result<ArrayK
                         php_runtime::float::format_double(d, -1, false)
                     ),
                 ));
+                // zend_dval_to_lval_safe(): NAN passes ZEND_DOUBLE_FITS_LONG, so it also
+                // reports the precision loss after the warning.
+                if d.is_nan() {
+                    diags.push((
+                        E_DEPRECATED,
+                        "Implicit conversion from float NAN to int loses precision".into(),
+                    ));
+                }
                 ArrayKey::Int(0)
             } else {
                 let l = php_runtime::convert::dval_to_lval_silent(d);
