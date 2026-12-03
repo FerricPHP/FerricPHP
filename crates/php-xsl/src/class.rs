@@ -220,6 +220,10 @@ pub enum ConstValue {
 /// initialise libxslt (every use of the library does, through
 /// `raw::ensure_init`).
 pub fn constants() -> Vec<(&'static str, ConstValue)> {
+    // No `raw::ensure_init` here: registering EXSLT and PHP's module
+    // functions (~0.8M instructions) waits for the first processor or
+    // stylesheet, which initialise libxslt themselves, rather than costing
+    // every process at startup.
     vec![
         ("XSL_CLONE_AUTO", ConstValue::Int(0)),
         ("XSL_CLONE_NEVER", ConstValue::Int(-1)),
