@@ -233,8 +233,10 @@ def time_apps(cand, ref, cores, rounds, filt):
     if why:
         print(f'\n# apps skipped: {why}')
         return True
+    ours_server = timing_apps.server_binary(cand)
     print(f"\n# apps: one page request each, warm, opcache on, production settings; "
-          f"fastest of {rounds} rounds\n")
+          f"fastest of {rounds} rounds\n"
+          f"# servers: C {ref} -S, ours {ours_server}\n")
     print(f"{'page':<36} {'C ms':>9} {'ours ms':>9} {'ratio':>6}")
     tc = to = 0.0
     wrong = []

@@ -3,16 +3,30 @@ application is requested.
 
 WordPress and MediaWiki, as app-tests/run-all-app-tests.sh fetches them
 (app-tests/apps/), are installed once per run with the reference binary into
-a fresh database. Each binary then serves the same install with the built-in
-web server (`php -S`, pinned to the same cores as the other inputs) and the
-pages below are requested one after another, as one user would. A page's time
-is the wall-clock time from sending the request to the last byte of the
-answer, the fastest of the rounds; the binaries take turns round by round.
+a fresh database. Both then serve the same install with their built-in web
+server (`php -S`, pinned to the same cores as the other inputs); the
+candidate is `php -S` from the same build as the CLI inputs, so the two
+sides differ only in the engine. The pages below are requested one after
+another, as one user would. A page's time is the wall-clock time from
+sending the request to the last byte of the answer, the fastest of the
+rounds; the binaries take turns round by round.
+
+Every request, warm-up included, is written to the app's log in the exact
+form `php -S` writes its access line, and the two logs are compared
+request by request at the end of the app: every request one side answered,
+the other must answer with the same status. A page served differently is
+reported and the run's criterion is not met, whatever the times say.
 
 Both run with the same settings, given on the command line: production
 values (php.ini-production) for what changes the work a page does, and
 opcache on, as a web server has it (`php -S` is the CLI SAPI, so
-`opcache.enable_cli`). The JIT is each binary's default.
+`opcache.enable_cli`). Both keep their default JIT settings, which leave
+the opcache JIT off: `opcache.jit=disable` with no JIT buffer, in both.
+The caches a warm visit leaves behind - opcache bytecode, the
+application's object and parser caches, and what `php-server`'s response
+and static-file caches hold - are warm for the timed request on both
+sides: whatever C answers from a cache, ours answers from its caches too,
+and what re-runs PHP for C re-runs it for ours.
 
 Needs app-tests/apps/{wordpress,mediawiki} and wp-cli (fetch them with
 `app-tests/run-all-app-tests.sh --fetch-only wordpress mediawiki`) and a
@@ -34,6 +48,17 @@ ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
 APPS = os.path.join(ROOT, 'app-tests', 'apps')
 WORK = os.path.join(ROOT, 'target', 'timing-apps')
 WP_CLI = os.path.join(APPS, '_downloads', 'wp-cli-2.12.0.phar')
+
+# php-server's PHP threads: they share the harness's pinned core, and only
+# one request is in flight at a time, so the count just says how many warm
+# VMs and per-VM opcaches the app runs on.
+PHP_THREADS = int(os.environ.get('APPS_PHP_THREADS', '4'))
+
+
+def server_binary(cand):
+    """The candidate's server: php-server beside the php binary, or php itself."""
+    server = os.path.join(os.path.dirname(cand), 'php-server')
+    return server if os.path.exists(server) else cand
 
 # What changes a page's work, as php.ini-production sets it, for both binaries.
 SETTINGS = ['-d', 'memory_limit=1G', '-d', 'opcache.enable_cli=1', '-d', 'zend.assertions=-1',
@@ -210,8 +235,13 @@ def wordpress_login(client):
 
 
 def serve(binary, work, port, cores, log):
-    cmd = (['taskset', '-c', cores] if cores else []) + [binary] + SETTINGS + [
-        '-S', f'127.0.0.1:{port}']
+    """Start `binary` serving `work` on `port`: php-server's flags, or php -S."""
+    if os.path.basename(binary) == 'php-server':
+        flags = ['-l', f'127.0.0.1:{port}', '-t', work, '--walk-paths',
+                 '--php-threads', str(PHP_THREADS)]
+    else:
+        flags = ['-S', f'127.0.0.1:{port}']
+    cmd = (['taskset', '-c', cores] if cores else []) + [binary] + SETTINGS + flags
     f = open(log, 'a')
     p = subprocess.Popen(cmd, cwd=work, stdout=f, stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL)
@@ -263,7 +293,7 @@ def time_app(pages, work, port, binaries, cores, rounds, log, login=None):
 def measure(cand, ref, cores, rounds, filt):
     """Yields (input name, C seconds, ours seconds, note) per page."""
     os.makedirs(WORK, exist_ok=True)
-    binaries = {'c': ref, 'o': cand}
+    binaries = {'c': ref, 'o': server_binary(cand)}
     for app, port, install, pages, login in (
             ('wordpress', 8795, install_wordpress, WORDPRESS, wordpress_login),
             ('mediawiki', 8796, install_mediawiki, MEDIAWIKI, None)):
