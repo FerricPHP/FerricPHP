@@ -1621,7 +1621,9 @@ unsafe extern "C" fn jit_row_builtin(
     // SAFETY: `TRACE_VM` names the live VM running this trace; `frame` is its
     // active boxed frame (pointer-stable); `site` is leaked, so it lives on.
     let (vm, f, s) = unsafe { (&mut *vm_ptr, &mut *frame, &*site.cast::<BuiltinSite>()) };
-    if !vm.error_handlers.is_empty() {
+    // A pending `memory_limit` violation is raised by the interpreter's
+    // next poll, before this call runs a second time.
+    if !vm.error_handlers.is_empty() || php_memlimit::is_pending() {
         return false;
     }
     match s.kind {
@@ -1766,6 +1768,12 @@ fn jit_site_call(vm: &mut crate::vm::Vm, f: &mut crate::vm::Frame, s: &BuiltinSi
         Ok(val) => {
             s.finish(f, val);
             !(crate::object::has_pending_destructors() && vm.run_pending_destructors().is_err())
+        }
+        // The fatal error is reported already: the interpreter must not
+        // run the call again to report it twice.
+        Err(crate::vm::Throw::Fatal) => {
+            crate::interrupt::defer_trace_fatal();
+            false
         }
         Err(_) => false,
     }

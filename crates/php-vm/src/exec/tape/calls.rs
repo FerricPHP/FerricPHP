@@ -6183,6 +6183,9 @@ pub(super) fn call_native(
     let Callee::Native(b, kind) = &prep.callee else {
         return Err(prep);
     };
+    if crate::interrupt::safe_point_due() && crate::interrupt::take_trace_fatal() {
+        return Ok(Err(crate::vm::Throw::Fatal));
+    }
     // A pure method (`ReflectionMethod::getName()`): its handler without a
     // frame of its own; on an error the call is made as below.
     if b.flags & flags::PURE != 0 && pure_args(b, prep.n) {

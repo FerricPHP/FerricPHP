@@ -159,6 +159,23 @@ pub fn current_signal_handle() -> ThreadSignalHandle {
 thread_local! {
     /// How deeply this thread nests [`Vm::execute`] (see [`ExecutionGuard`]).
     static EXECUTION_DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// A fatal error a JIT trace's builtin call raised: the trace leaves
+    /// for the interpreter, which must not run the call again.
+    static TRACE_FATAL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Records that a call run by a JIT trace raised a fatal error, which the
+/// interpreter reports at its next safe point or call instead of running
+/// the call again.
+pub(crate) fn defer_trace_fatal() {
+    TRACE_FATAL.with(|c| c.set(true));
+    raise_safe_point();
+}
+
+/// Takes the fatal error [`defer_trace_fatal`] recorded.
+#[inline]
+pub(crate) fn take_trace_fatal() -> bool {
+    TRACE_FATAL.with(|c| c.replace(false))
 }
 
 /// The combined safe-point flag plus the count of threads executing PHP
@@ -289,6 +306,7 @@ pub(crate) fn resync_safe_point() {
                 || crate::gc::wants_run()
                 || INTERRUPT.load(Ordering::Acquire)
                 || php_memlimit::is_pending()
+                || TRACE_FATAL.with(Cell::get)
         });
     }
     #[cfg(feature = "zts")]
@@ -299,6 +317,7 @@ pub(crate) fn resync_safe_point() {
                 || crate::gc::wants_run()
                 || s.interrupt.load(Ordering::Acquire)
                 || php_memlimit::is_pending()
+                || TRACE_FATAL.with(Cell::get)
             {
                 s.safe_point.store(true, Ordering::Release);
             }
