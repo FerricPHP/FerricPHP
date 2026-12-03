@@ -617,6 +617,7 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
     let Some(op) = ops.get(at) else {
         return DECLINED;
     };
+    crate::callstats::note_op("ext", op);
     let mut ip = at + 1;
     match *op {
         // `ZEND_FETCH_CONSTANT`, `ZEND_FETCH_CLASS_CONSTANT`,

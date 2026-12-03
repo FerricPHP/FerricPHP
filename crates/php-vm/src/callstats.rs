@@ -48,6 +48,31 @@ fn note_native_slow(name: &[u8]) {
     note(format!("native:{}", String::from_utf8_lossy(name)));
 }
 
+/// Counts op `op` reaching `site` of the tape's slower paths (`ext`:
+/// `hot::step_ext`, an op the tape has no row for or whose row declined;
+/// `vmop`: `run_vm_op`, an op that needs the VM), by the op's kind: which
+/// ops leave the core loop most, to give rows to. The test in line, the
+/// counting out of line.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a load and a test per op on those paths
+pub(crate) fn note_op(site: &str, op: &crate::opcode::Op) {
+    if *ON {
+        note_op_slow(site, op);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn note_op_slow(site: &str, op: &crate::opcode::Op) {
+    // The variant's name: the `Debug` text up to its fields.
+    let text = format!("{op:?}");
+    let kind = text
+        .split(|c: char| c == ' ' || c == '{' || c == '(')
+        .next()
+        .unwrap_or("");
+    note(format!("{site}:{kind}"));
+}
+
 pub(crate) fn enabled() -> bool {
     *ON
 }

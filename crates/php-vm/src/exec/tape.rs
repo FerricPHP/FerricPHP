@@ -3453,6 +3453,9 @@ fn declined_dim_object(
 #[inline(never)]
 #[allow(clippy::too_many_lines)] // one short arm per op
 fn run_vm_op(vm: &mut Vm, ops: &[Op], at: usize) -> usize {
+    if let Some(op) = ops.get(at) {
+        crate::callstats::note_op("vmop", op);
+    }
     match ops.get(at) {
         // `ZEND_ASSERT_CHECK`, as `Vm::run`'s arm makes it: with
         // assertions off at run time, `true` and past the assertion.
