@@ -1526,14 +1526,24 @@ impl ZStr {
     where
         I: IntoIterator<Item = &'a [u8]>,
     {
+        // A one-byte glue or part (`,`, a letter) is stored as a byte: a
+        // slice copy of a length known only at run time is a `memcpy` call.
+        #[inline(always)]
+        fn put(b: &mut [u8], at: usize, p: &[u8]) {
+            if let [c] = p {
+                b[at] = *c;
+            } else {
+                b[at..at + p.len()].copy_from_slice(p);
+            }
+        }
         let s = ZStr::build(total, |b| {
             let mut at = 0;
             for (i, p) in parts.into_iter().enumerate() {
                 if i > 0 {
-                    b[at..at + glue.len()].copy_from_slice(glue);
+                    put(b, at, glue);
                     at += glue.len();
                 }
-                b[at..at + p.len()].copy_from_slice(p);
+                put(b, at, p);
                 at += p.len();
             }
             debug_assert_eq!(at, total, "join_exact: the parts are not `total` bytes");
