@@ -90,7 +90,7 @@ fn expand(entry: &str, dir: Option<&Path>) -> String {
     } else {
         let base = dir
             .map(Path::to_path_buf)
-            .or_else(|| std::env::current_dir().ok())
+            .or_else(|| php_support::vcwd::current_dir().ok())
             .unwrap_or_default();
         base.join(path)
     };

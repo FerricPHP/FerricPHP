@@ -80,7 +80,7 @@ fn default_expand_filepath(path: &[u8]) -> Option<Vec<u8>> {
     if path.first() == Some(&b'/') {
         return Some(path.to_vec());
     }
-    let cwd = std::env::current_dir().ok()?;
+    let cwd = php_support::vcwd::current_dir().ok()?;
     let mut out = cwd.into_os_string().into_encoded_bytes();
     if !out.ends_with(b"/") {
         out.push(b'/');
@@ -90,9 +90,9 @@ fn default_expand_filepath(path: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn default_realpath(path: &[u8]) -> Option<Vec<u8>> {
-    let p = std::path::PathBuf::from(std::ffi::OsString::from(
+    let p = php_support::vcwd::resolve(&std::path::PathBuf::from(std::ffi::OsString::from(
         String::from_utf8_lossy(path).into_owned(),
-    ));
+    )));
     let real = std::fs::canonicalize(p).ok()?;
     Some(real.into_os_string().into_encoded_bytes())
 }

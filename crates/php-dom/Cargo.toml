@@ -9,6 +9,7 @@ rust-version.workspace = true
 build = "build.rs"
 
 [dependencies]
+php-support = { path = "../php-support", default-features = false }
 rustc-hash = "2"
 php-libxml = { path = "../php-libxml" }
 php-memlimit = { path = "../php-memlimit", default-features = false }

@@ -7,11 +7,11 @@ use std::cell::Cell;
 use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// A byte path as a `Path`.
-pub fn path(p: &[u8]) -> &Path {
-    Path::new(OsStr::from_bytes(p))
+/// A byte path as a `PathBuf`, resolved against the thread's virtual CWD.
+pub fn path(p: &[u8]) -> PathBuf {
+    php_support::vcwd::resolve(Path::new(OsStr::from_bytes(p)))
 }
 
 /// Reads a whole file.

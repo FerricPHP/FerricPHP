@@ -833,9 +833,9 @@ pub fn run(backend: Box<dyn Backend>, params: &RunParams) {
             .str_field(StrField::Filename)
             .unwrap_or_default();
         let path = PathBuf::from(std::ffi::OsStr::from_bytes(&filename));
-        let saved_cwd = std::env::current_dir().ok();
+        let saved_cwd = php_support::vcwd::current_dir().ok();
         if let Some(dir) = path.parent() {
-            let _ = std::env::set_current_dir(dir);
+            let _ = php_support::vcwd::set_current_dir(dir);
         }
         let script = String::from_utf8_lossy(&filename).into_owned();
         if params.highlight {
@@ -849,7 +849,7 @@ pub fn run(backend: Box<dyn Backend>, params: &RunParams) {
         }
         finish(vm, &ctx);
         if let Some(cwd) = saved_cwd {
-            let _ = std::env::set_current_dir(cwd);
+            let _ = php_support::vcwd::set_current_dir(&cwd);
         }
         vm.request_reset();
     });

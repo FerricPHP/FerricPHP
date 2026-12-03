@@ -719,6 +719,7 @@ dependencies = [
  "php-libxml",
  "php-memlimit",
  "php-parser",
+ "php-support",
  "phpt-runner",
  "rustc-hash",
 ]
@@ -1334,6 +1335,7 @@ name = "php-gettext"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "php-support",
 ]
 
 [[package]]
@@ -1410,6 +1412,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "php-runtime",
+ "php-support",
  "twox-hash",
 ]
 
@@ -1468,6 +1471,7 @@ dependencies = [
  "php-hash",
  "php-runtime",
  "php-streams",
+ "php-support",
  "php-zlib",
 ]
 
@@ -1476,6 +1480,7 @@ name = "php-posix"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "php-support",
 ]
 
 [[package]]
@@ -1607,6 +1612,7 @@ dependencies = [
  "libsqlite3-sys",
  "php-runtime",
  "php-streams",
+ "php-support",
 ]
 
 [[package]]
@@ -1692,6 +1698,7 @@ version = "0.1.0"
 dependencies = [
  "php-libxml",
  "php-memlimit",
+ "php-support",
 ]
 
 [[package]]

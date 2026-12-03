@@ -298,8 +298,8 @@ fn ctoc(s: &[Char]) -> Vec<u8> {
         .collect()
 }
 
-fn as_path(bytes: &[u8]) -> &Path {
-    Path::new(OsStr::from_bytes(bytes))
+fn as_path(bytes: &[u8]) -> std::path::PathBuf {
+    php_support::vcwd::resolve(Path::new(OsStr::from_bytes(bytes)))
 }
 
 struct Globber {

@@ -611,7 +611,7 @@ impl Posix {
     /// `posix_getcwd(): string|false`.
     pub fn getcwd(&mut self) -> PosixResult<Vec<u8>> {
         use std::os::unix::ffi::OsStringExt;
-        let r = std::env::current_dir()
+        let r = php_support::vcwd::current_dir()
             .map(|p| p.into_os_string().into_vec())
             .map_err(|e| e.raw_os_error().unwrap_or(libc::EIO));
         self.sys(r)
@@ -619,7 +619,8 @@ impl Posix {
 
     /// `posix_mkfifo(string $filename, int $permissions): bool`.
     pub fn mkfifo(&mut self, filename: &[u8], permissions: i64) -> PosixResult<()> {
-        let path = sys::cstring(filename).ok_or_else(|| nul_bytes_error(1, "filename"))?;
+        let resolved = php_support::vcwd::resolve_bytes(filename);
+        let path = sys::cstring(&resolved).ok_or_else(|| nul_bytes_error(1, "filename"))?;
         let r = sys::mkfifo(&path, c_uint(permissions));
         self.sys(r)
     }
@@ -632,7 +633,8 @@ impl Posix {
         major: i64,
         minor: i64,
     ) -> PosixResult<()> {
-        let path = sys::cstring(filename).ok_or_else(|| nul_bytes_error(1, "filename"))?;
+        let resolved = php_support::vcwd::resolve_bytes(filename);
+        let path = sys::cstring(&resolved).ok_or_else(|| nul_bytes_error(1, "filename"))?;
         let mut dev = 0;
         if flags & i64::from(libc::S_IFCHR) != 0 || flags & i64::from(libc::S_IFBLK) != 0 {
             if major == 0 {
@@ -649,7 +651,7 @@ impl Posix {
 
     fn expand_cwd() -> Vec<u8> {
         use std::os::unix::ffi::OsStringExt;
-        std::env::current_dir()
+        php_support::vcwd::current_dir()
             .map(|p| p.into_os_string().into_vec())
             .unwrap_or_default()
     }

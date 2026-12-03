@@ -8,6 +8,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+php-support = { path = "../php-support", default-features = false }
 php-runtime = { path = "../php-runtime" }
 php-hash = { path = "../php-hash" }
 php-streams = { path = "../php-streams", default-features = false }

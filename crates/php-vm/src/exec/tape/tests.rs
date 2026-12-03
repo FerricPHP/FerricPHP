@@ -87,6 +87,8 @@ fn check(code: &OpArray) -> Box<[Inst]> {
                 | TOp::InitArrayT
                 | TOp::ArrayAddT
                 | TOp::MatchJ
+                | TOp::CloneC
+                | TOp::AssignObjPropDim
         ) {
             assert_eq!(inst.op == TOp::Exit, !hot::is_hot(op), "op {i}: {op:?}");
         }

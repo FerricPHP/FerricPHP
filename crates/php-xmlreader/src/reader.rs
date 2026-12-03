@@ -146,7 +146,7 @@ fn expand_filepath(path: &[u8]) -> Option<Vec<u8>> {
     if path.first() == Some(&b'/') {
         return Some(normalize_path(path));
     }
-    let cwd = std::env::current_dir().ok()?;
+    let cwd = php_support::vcwd::current_dir().ok()?;
     let mut full = cwd.as_os_str().as_bytes().to_vec();
     full.push(b'/');
     full.extend_from_slice(path);
@@ -159,7 +159,7 @@ fn realpath(path: &[u8]) -> Option<Vec<u8>> {
     if path.is_empty() {
         return None;
     }
-    let p = std::path::Path::new(std::ffi::OsStr::from_bytes(path));
+    let p = php_support::vcwd::resolve(std::path::Path::new(std::ffi::OsStr::from_bytes(path)));
     std::fs::canonicalize(p)
         .ok()
         .map(|p| p.into_os_string().into_vec())
@@ -356,7 +356,7 @@ impl Source {
         };
         let input = NonNull::new(input).ok_or(LoadError::Unable)?;
         // The base URI is the current directory (with a trailing slash).
-        let uri = std::env::current_dir().ok().and_then(|d| {
+        let uri = php_support::vcwd::current_dir().ok().and_then(|d| {
             use std::os::unix::ffi::OsStrExt;
             let mut dir = d.as_os_str().as_bytes().to_vec();
             if dir.last() != Some(&b'/') {

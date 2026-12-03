@@ -11,6 +11,7 @@ default = ["zts"]
 zts = []
 
 [dependencies]
+php-support = { path = "../php-support", default-features = false }
 libc = "0.2"
 php-runtime = { path = "../php-runtime" }
 twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64"] }

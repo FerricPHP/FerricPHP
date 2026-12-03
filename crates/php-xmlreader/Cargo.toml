@@ -8,6 +8,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+php-support = { path = "../php-support", default-features = false }
 php-libxml = { path = "../php-libxml" }
 php-memlimit = { path = "../php-memlimit", default-features = false }
 

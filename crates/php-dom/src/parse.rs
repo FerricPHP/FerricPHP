@@ -454,14 +454,14 @@ pub(crate) fn valid_file_path(source: &[u8]) -> Option<Vec<u8>> {
 /// `VCWD_REALPATH` falling back to `expand_filepath`.
 fn realpath_or_expand(path: &[u8]) -> Vec<u8> {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
-    let p = std::ffi::OsStr::from_bytes(path);
-    if let Ok(r) = std::fs::canonicalize(p) {
+    let p = php_support::vcwd::resolve(std::path::Path::new(std::ffi::OsStr::from_bytes(path)));
+    if let Ok(r) = std::fs::canonicalize(&p) {
         return r.into_os_string().into_vec();
     }
     if path.starts_with(b"/") {
         return path.to_vec();
     }
-    match std::env::current_dir() {
+    match php_support::vcwd::current_dir() {
         Ok(cwd) => {
             let mut v = cwd.into_os_string().into_vec();
             if !v.ends_with(b"/") {
@@ -482,7 +482,10 @@ fn realpath_or_expand(path: &[u8]) -> Vec<u8> {
 /// by libxml2 (`ctxt->directory` for in-memory loads).
 fn cwd_directory() -> Option<Vec<u8>> {
     use std::os::unix::ffi::OsStringExt;
-    let mut v = std::env::current_dir().ok()?.into_os_string().into_vec();
+    let mut v = php_support::vcwd::current_dir()
+        .ok()?
+        .into_os_string()
+        .into_vec();
     if !v.ends_with(b"/") {
         v.push(b'/');
     }

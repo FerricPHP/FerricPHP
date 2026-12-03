@@ -176,7 +176,7 @@ pub fn bindtextdomain(domain: &[u8], directory: Option<&[u8]>) -> GettextResult<
             None => return Ok(None),
         }
     } else {
-        match std::env::current_dir() {
+        match php_support::vcwd::current_dir() {
             Ok(p) => p.into_os_string(),
             Err(_) => return Ok(None),
         }
@@ -192,8 +192,9 @@ pub fn bindtextdomain(domain: &[u8], directory: Option<&[u8]>) -> GettextResult<
 
 /// `VCWD_REALPATH`: the canonical absolute path of an existing file.
 fn realpath(path: &[u8]) -> Option<std::ffi::OsString> {
-    let p =
-        std::path::Path::new(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path));
+    let p = php_support::vcwd::resolve(std::path::Path::new(
+        <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path),
+    ));
     std::fs::canonicalize(p)
         .ok()
         .map(std::path::PathBuf::into_os_string)

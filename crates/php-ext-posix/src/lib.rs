@@ -491,7 +491,7 @@ mod tests {
             panic!("expected array")
         };
         let keys: Vec<String> = a.keys().map(|k| format!("{k:?}")).collect();
-        assert_eq!(keys, ["\"b\"", "\"a\""]);
+        assert_eq!(keys, ["Str(\"b\")", "Str(\"a\")"]);
     }
 
     #[test]

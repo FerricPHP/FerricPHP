@@ -167,7 +167,9 @@ pub fn walk(root: &Path, raw_path: &str) -> Request {
 /// `BadRequest` for a NUL in the path.
 pub fn walked_target(request: &Request) -> Target {
     let lossy = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    if request.vpath.as_deref().is_some_and(|v| v.contains(&0)) {
+    if request.vpath.as_deref().is_some_and(|v| v.contains(&0))
+        || request.path_info.as_deref().is_some_and(|p| p.contains(&0))
+    {
         return Target::BadRequest;
     }
     let Some(translated) = &request.path_translated else {

@@ -189,6 +189,16 @@ impl RuntimeContext for TestHost {
     fn create_std_object(&mut self, props: ZArray) -> RtResult<Value> {
         Ok(self.object_with_table("stdClass", Kind::Plain, props.to_proptable()))
     }
+
+    fn serialize_object(
+        &mut self,
+        obj: &Obj,
+    ) -> RtResult<php_runtime::serialize::SerializedObject> {
+        Ok(php_runtime::serialize::SerializedObject::Object {
+            class: obj.class_name(),
+            props: ZArray::from_table(obj_ref(obj).props.borrow().clone()),
+        })
+    }
 }
 
 impl JsonHost for TestHost {
