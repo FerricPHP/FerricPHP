@@ -31,10 +31,20 @@ pub(crate) fn note(key: String) {
     *m.entry(key).or_insert(0) += 1;
 }
 
+/// Counts a builtin handler's call when the statistics are on: the test
+/// in line, the counting out of line (as a call of its own, the disabled
+/// test cost each builtin call ~16 instructions).
+#[inline(always)]
+#[allow(clippy::inline_always)] // a load and a test per builtin call
 pub(crate) fn note_native(name: &[u8]) {
-    if !*ON {
-        return;
+    if *ON {
+        note_native_slow(name);
     }
+}
+
+#[cold]
+#[inline(never)]
+fn note_native_slow(name: &[u8]) {
     note(format!("native:{}", String::from_utf8_lossy(name)));
 }
 

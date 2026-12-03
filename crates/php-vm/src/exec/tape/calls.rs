@@ -3807,6 +3807,139 @@ pub(super) fn direct_now(
     Some(done | done_flag)
 }
 
+/// Whether builtin `b` has none of the shortcuts the tape's builtin call
+/// tries first ([`call_native`]: pure, evaluated without its handler,
+/// frameless, leaf or direct), is called by name as a plain call, and
+/// needs no diagnostic before its call: its call goes straight to the
+/// handler ([`generic_now`]). Worked out from the function's own cells,
+/// filled at its first call.
+#[inline(always)]
+#[allow(clippy::inline_always)] // once, in `generic_now`
+fn generic_only(b: &Builtin) -> Option<(PlainCall, usize)> {
+    if b.flags & (flags::PURE | flags::FRAMELESS | flags::DEPRECATED | flags::NODISCARD) != 0
+        || b.fast_eval_id() != crate::call::fe::NONE
+        || b.leaf_id() != crate::special::leaf::NONE
+    {
+        return None;
+    }
+    let (kind, first_ref) = b.plain_call_known();
+    (kind != PlainCall::No).then_some((kind, first_ref))
+}
+
+/// An argument a generic builtin call takes at once ([`generic_now`]):
+/// the value it passes, read without moving anything (a temporary or a
+/// variable holding a reference, an unset variable or a place other than
+/// a variable decline).
+#[inline(always)]
+#[allow(clippy::inline_always)] // once per argument, in `generic_now`
+fn generic_arg<'a>(caller: &'a crate::vm::Frame, src: &ArgSrc) -> Option<&'a Value> {
+    let v = match *src {
+        ArgSrc::Val(Operand::Lit(l)) => caller.code().literals.get(l as usize)?,
+        ArgSrc::Val(Operand::Tmp(t)) | ArgSrc::CallResult(Operand::Tmp(t)) => {
+            caller.slots.tmps().get(t as usize)?
+        }
+        ArgSrc::Val(Operand::Cv(cv)) if !caller.symtab_attached => {
+            caller.slots.cvs().get(cv as usize)?.get()?
+        }
+        ArgSrc::Place(pid) if !caller.symtab_attached => {
+            let cv = place_cv(caller.code(), pid)?;
+            caller.slots.cvs().get(cv as usize)?.get()?
+        }
+        _ => return None,
+    };
+    (!matches!(v, Value::Reference(_))).then_some(v)
+}
+
+/// `f(...)` at `at` (`ZEND_INIT_FCALL`, then `Send`s, then the
+/// `DoCall`) whose site's cache holds a builtin with no shortcut
+/// ([`generic_only`]): the call [`prepare`], [`send_native_run`] and
+/// [`call_native`] make, in one step. The arguments are checked first,
+/// with nothing moved, as `call_native` checks them (count, and the types
+/// zpp takes as they are); then they go into the pooled frame as `send`
+/// puts them there, and the handler runs ([`native_call_tail`]). The
+/// index of the `DoCall` with `done_flag`, or with `threw_flag` when the
+/// call threw (the throw in `vm.tape_throw`); `None`, nothing changed,
+/// for anything else (the call is then prepared as before).
+pub(super) fn generic_now(
+    vm: &mut Vm,
+    ops: &[Op],
+    name: u32,
+    at: usize,
+    done_flag: usize,
+    threw_flag: usize,
+) -> Option<usize> {
+    if vm.observer.enabled || crate::interrupt::safe_point_due() {
+        return None;
+    }
+    let live = vm.frames.len();
+    if live == 0 || live > 50_000 {
+        return None;
+    }
+    vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
+    let (b, kind, n, required, upto, dst) = {
+        let (caller, frame) = vm.frames.both_mut(live)?;
+        if !frame.args.is_empty() {
+            return None;
+        }
+        let (b, kind, first_ref) = {
+            let cache = caller.code().fcall_cache.borrow();
+            let entry = cache.get(name as usize)?.as_ref()?;
+            let crate::opcode::CachedFuncKind::Builtin(b) = &entry.func else {
+                return None;
+            };
+            let (kind, first_ref) = generic_only(b)?;
+            (Rc::clone(b), kind, first_ref)
+        };
+        let limit = native_limit(&b).min(first_ref);
+        let table = b.accepts();
+        let last = table.last().copied();
+        let mut n = 0;
+        let dst = loop {
+            match ops.get(at + 1 + n)? {
+                &Op::DoCall { dst } => break dst,
+                Op::Send { src } if n < limit => {
+                    let v = generic_arg(caller, src)?;
+                    if let Some(last) = last {
+                        let bits = table.get(n).copied().unwrap_or(last);
+                        if !crate::func::accepted_param(v, bits, &b, n) {
+                            return None;
+                        }
+                    }
+                }
+                _ => return None,
+            }
+            n += 1;
+        };
+        let sig = b.signature();
+        let nparams = sig.params.len();
+        let variadic = b.flags & flags::VARIADIC != 0;
+        let required = sig.required as usize;
+        if n < required || (!variadic && n > nparams) {
+            return None;
+        }
+        let upto = if variadic {
+            nparams.saturating_sub(1)
+        } else {
+            nparams
+        };
+        // Checked above: each one is pushed.
+        for op in &ops[at + 1..at + 1 + n] {
+            if let Op::Send { src } = op {
+                push_native_arg(caller, &mut frame.args, src);
+            }
+        }
+        (b, kind, n, required, upto, dst)
+    };
+    let done = at + 1 + n;
+    match native_call_tail(vm, b, kind, n, live, required, upto, dst, done + 1) {
+        Ok(()) => Some(done | done_flag),
+        Err(t) => {
+            vm.tape_throw = Some(t);
+            Some(done | threw_flag)
+        }
+    }
+}
+
 /// The most arguments a leaf call takes ([`leaf_now`]).
 const LEAF_ARGS: usize = 4;
 
@@ -6400,6 +6533,32 @@ pub(super) fn call_native(
         // (Matched above.)
         return Ok(Ok(()));
     };
+    Ok(native_call_tail(
+        vm, b, kind, n, live, required, upto, dst, caller_ip,
+    ))
+}
+
+/// The generic part of a builtin's call made by the tape ([`call_native`],
+/// [`generic_now`]): its `n` arguments are in the pooled frame at index
+/// `live` (the number of live frames when the call started), and the
+/// checks the generic call makes first (argument count, the types zpp
+/// takes as they are, the caller's pending calls) have passed. The
+/// handler runs with copies of the arguments and the declared defaults of
+/// the omitted trailing parameters up to `upto` (from `required` on), in
+/// that frame, which is released afterwards; the result goes to `dst`.
+#[inline(always)]
+#[allow(clippy::inline_always, clippy::too_many_arguments, clippy::too_many_lines)] // twice: `call_native`, `generic_now`
+fn native_call_tail(
+    vm: &mut Vm,
+    b: Rc<Builtin>,
+    kind: PlainCall,
+    n: usize,
+    live: usize,
+    required: usize,
+    upto: usize,
+    dst: Option<u32>,
+    caller_ip: usize,
+) -> VmResult<()> {
     // A by-reference argument was sent ([`send_ref`]).
     let sent_ref = b.sends_ref_within(n);
     // The handler's copies of the arguments (php-src's handler reads them
@@ -6528,7 +6687,7 @@ pub(super) fn call_native(
     }
     let v = match r {
         Ok(v) => v,
-        Err(e) => return Ok(Err(e)),
+        Err(e) => return Err(e),
     };
     match dst {
         Some(d) => store_native_result(vm, d, v),
@@ -6547,7 +6706,7 @@ pub(super) fn call_native(
             }
         }
     }
-    Ok(Ok(()))
+    Ok(())
 }
 
 /// The first half of [`Args::release_into`]'s release of a builtin call's

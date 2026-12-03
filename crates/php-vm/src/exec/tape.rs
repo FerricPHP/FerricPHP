@@ -2812,6 +2812,11 @@ fn run_call(
                     return next;
                 }
             }
+            // A builtin with no shortcut, its arguments at hand: called at
+            // once (`calls::generic_now`).
+            if let Some(next) = calls::generic_now(vm, ops, name, at, CALLED, CALL_THREW) {
+                return next;
+            }
             if let Some(call) = calls::prepare(vm, name) {
                 if call.is_native() {
                     if let Some(next) = calls::leaf_now(vm, ops, &call, at, CALLED, CALL_THREW) {
