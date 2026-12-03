@@ -3,10 +3,8 @@
 //! The `strtotime()` grammar: a faithful port of timelib's `parse_date.re`
 //! scanner and its actions.
 
-use std::sync::OnceLock;
-
 use super::code;
-use super::regex::{parse_defs, parse_expr, Node, Scanner};
+use super::dfa::Dfa;
 use super::zone::{parse_zone, Cur};
 use super::Errors;
 use crate::dow::{daynr_from_weeknr, valid_date, valid_time};
@@ -17,6 +15,7 @@ use crate::time::{
 use crate::UNSET;
 
 /// The re2c definitions from `parse_date.re`, verbatim.
+#[cfg(test)] // the DFA file is built from these (`dfa_tables_are_current`)
 const DEFS: &str = r#"
 any = [\000-\377];
 
@@ -257,13 +256,8 @@ const RULES: &[(&str, Rule)] = &[
     ("any", Rule::Any),
 ];
 
-fn scanner() -> &'static Scanner {
-    static SCANNER: OnceLock<Scanner> = OnceLock::new();
-    SCANNER.get_or_init(|| {
-        let defs = parse_defs(DEFS);
-        let nodes: Vec<Node> = RULES.iter().map(|(e, _)| parse_expr(e, &defs)).collect();
-        Scanner::new(&nodes)
-    })
+fn scanner() -> Dfa {
+    Dfa::new(include_bytes!("strtotime.dfa"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1509,5 +1503,20 @@ mod tests {
         assert_eq!((t.zone_type, t.z), (ZoneType::Offset, 7200));
         let t = p("2005-07-14 Europe/Amsterdam");
         assert_eq!(t.zone_type, ZoneType::Id);
+    }
+}
+
+#[cfg(test)]
+mod dfa_tests {
+    /// `strtotime.dfa` is the DFA of `DEFS` and `RULES`.
+    #[test]
+    fn dfa_tables_are_current() {
+        let rules: Vec<&str> = super::RULES.iter().map(|(e, _)| *e).collect();
+        super::super::regex::check_dfa_file(
+            super::DEFS,
+            &rules,
+            "strtotime.dfa",
+            include_bytes!("strtotime.dfa"),
+        );
     }
 }

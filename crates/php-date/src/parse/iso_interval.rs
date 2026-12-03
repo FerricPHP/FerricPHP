@@ -4,15 +4,14 @@
 //! `parse_iso_intervals.re`), used by `new DateInterval()` and
 //! `new DatePeriod($isostr)`.
 
-use std::sync::OnceLock;
-
-use super::regex::{parse_defs, parse_expr, Node, Scanner};
+use super::dfa::Dfa;
 use super::strtotime::get_nr;
 use super::zone::Cur;
 use super::Errors;
 use crate::time::{RelTime, Time, ZoneType};
 use crate::UNSET;
 
+#[cfg(test)] // the DFA file is built from these (`dfa_tables_are_current`)
 const DEFS: &str = r#"
 any = [\000-\377];
 number = [0-9]+;
@@ -57,13 +56,8 @@ const RULES: &[(&str, Rule)] = &[
     ("any", Rule::Any),
 ];
 
-fn scanner() -> &'static Scanner {
-    static SCANNER: OnceLock<Scanner> = OnceLock::new();
-    SCANNER.get_or_init(|| {
-        let defs = parse_defs(DEFS);
-        let nodes: Vec<Node> = RULES.iter().map(|(e, _)| parse_expr(e, &defs)).collect();
-        Scanner::new(&nodes)
-    })
+fn scanner() -> Dfa {
+    Dfa::new(include_bytes!("iso_interval.dfa"))
 }
 
 /// The result of parsing an ISO 8601 interval string.
@@ -309,6 +303,21 @@ mod tests {
         assert_eq!(
             parse_iso_interval(b"X").errors.errors[0].message,
             "Unexpected character"
+        );
+    }
+}
+
+#[cfg(test)]
+mod dfa_tests {
+    /// `iso_interval.dfa` is the DFA of `DEFS` and `RULES`.
+    #[test]
+    fn dfa_tables_are_current() {
+        let rules: Vec<&str> = super::RULES.iter().map(|(e, _)| *e).collect();
+        super::super::regex::check_dfa_file(
+            super::DEFS,
+            &rules,
+            "iso_interval.dfa",
+            include_bytes!("iso_interval.dfa"),
         );
     }
 }

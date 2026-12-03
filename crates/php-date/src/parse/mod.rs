@@ -10,8 +10,10 @@
 //! * [`parse_iso_interval`] — ISO 8601 durations and periods
 //!   (`new DateInterval('P1D')`, `new DatePeriod('R4/2012-07-01T00:00:00Z/P7D')`).
 
+mod dfa;
 mod from_format;
 mod iso_interval;
+#[cfg(test)]
 mod regex;
 mod strtotime;
 mod zone;

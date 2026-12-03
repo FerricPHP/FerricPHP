@@ -490,6 +490,59 @@ impl Scanner {
         id
     }
 
+    /// The whole DFA, built ahead of time (as re2c does): bytes no NFA
+    /// state tells apart share a class, and each state has one entry per
+    /// class. State 0 is the start; [`Tables::DEAD`] ends a match.
+    pub(crate) fn determinize(&self) -> Tables {
+        let mut sets: Vec<ByteSet> = Vec::new();
+        for s in &self.states {
+            if let State::Byte(set, _) = s {
+                if !sets.contains(set) {
+                    sets.push(*set);
+                }
+            }
+        }
+        let mut sigs: HashMap<Vec<bool>, u8> = HashMap::new();
+        let mut classes = [0u8; 256];
+        let mut reps = Vec::new();
+        for b in 0..=255u8 {
+            let sig: Vec<bool> = sets.iter().map(|s| s.contains(b)).collect();
+            let next = u8::try_from(sigs.len()).expect("at most 256 byte classes");
+            let c = *sigs.entry(sig).or_insert_with(|| {
+                reps.push(b);
+                next
+            });
+            classes[usize::from(b)] = c;
+        }
+        let mut cache = DfaCache::default();
+        let set = self.closure([self.start]);
+        self.intern(&mut cache, set);
+        let mut next = Vec::new();
+        let mut d = 0;
+        while d < cache.states.len() {
+            for &b in &reps {
+                let id = self.step(&mut cache, u32::try_from(d).unwrap_or(DEAD), b);
+                next.push(if id == DEAD {
+                    Tables::DEAD
+                } else {
+                    u16::try_from(id).expect("DFA under 65,535 states")
+                });
+            }
+            d += 1;
+        }
+        let accept = cache
+            .states
+            .iter()
+            .map(|s| s.accept.unwrap_or(Tables::NO_RULE))
+            .collect();
+        Tables {
+            classes,
+            nclass: reps.len(),
+            next,
+            accept,
+        }
+    }
+
     /// Longest match at `start`: `(length, rule index)`. Bytes past the end
     /// of `input` read as NUL.
     pub(crate) fn longest_match(&self, input: &[u8], start: usize) -> Option<(usize, usize)> {
@@ -520,9 +573,67 @@ impl Scanner {
     }
 }
 
+/// A scanner's DFA as tables ([`Scanner::determinize`]); the generated
+/// `*_dfa.rs` files hold them as statics.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Tables {
+    pub(crate) classes: [u8; 256],
+    pub(crate) nclass: usize,
+    /// `next[state * nclass + class]`.
+    pub(crate) next: Vec<u16>,
+    /// The rule each state accepts, [`Tables::NO_RULE`] for none.
+    pub(crate) accept: Vec<u16>,
+}
+
+impl Tables {
+    pub(crate) const DEAD: u16 = u16::MAX;
+    pub(crate) const NO_RULE: u16 = u16::MAX;
+
+    /// The tables in [`super::dfa`]'s file layout.
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let n = |v: usize| u16::try_from(v).expect("fits a u16").to_le_bytes();
+        out.extend_from_slice(&n(self.nclass));
+        out.extend_from_slice(&n(self.accept.len()));
+        out.extend_from_slice(&self.classes);
+        for v in self.accept.iter().chain(&self.next) {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+}
+
+/// Checks a scanner module's committed `*.dfa` file against its rules,
+/// rewriting it first when `PHP_DATE_REGEN_DFA` is set.
+pub(crate) fn check_dfa_file(defs: &str, rules: &[&str], file: &str, committed: &[u8]) {
+    let d = parse_defs(defs);
+    let nodes: Vec<Node> = rules.iter().map(|r| parse_expr(r, &d)).collect();
+    let bytes = Scanner::new(&nodes).determinize().to_bytes();
+    let path = format!("{}/src/parse/{file}", env!("CARGO_MANIFEST_DIR"));
+    if std::env::var_os("PHP_DATE_REGEN_DFA").is_some() {
+        std::fs::write(&path, &bytes).expect("write the DFA file");
+        return;
+    }
+    assert!(
+        bytes == committed,
+        "{path} is out of date with its rules: rerun with PHP_DATE_REGEN_DFA=1"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lazy DFA's match, checked against the tables built ahead of time.
+    fn m(sc: &Scanner, input: &[u8], start: usize) -> Option<(usize, usize)> {
+        let bytes: &'static [u8] = Box::leak(sc.determinize().to_bytes().into_boxed_slice());
+        let r = sc.longest_match(input, start);
+        assert_eq!(
+            super::super::dfa::Dfa::new(bytes).longest_match(input, start),
+            r
+        );
+        r
+    }
 
     fn scanner(defs: &str, rules: &[&str]) -> Scanner {
         let d = parse_defs(defs);
@@ -536,20 +647,20 @@ mod tests {
             "digit = [0-9]; word = 'abc'; num = digit+;",
             &["word", "num", "digit digit", "[a-z]+"],
         );
-        assert_eq!(sc.longest_match(b"ABC", 0), Some((3, 0)));
-        assert_eq!(sc.longest_match(b"abcd", 0), Some((4, 3)));
-        assert_eq!(sc.longest_match(b"12", 0), Some((2, 1)));
-        assert_eq!(sc.longest_match(b"x12", 1), Some((2, 1)));
-        assert_eq!(sc.longest_match(b"!", 0), None);
+        assert_eq!(m(&sc, b"ABC", 0), Some((3, 0)));
+        assert_eq!(m(&sc, b"abcd", 0), Some((4, 3)));
+        assert_eq!(m(&sc, b"12", 0), Some((2, 1)));
+        assert_eq!(m(&sc, b"x12", 1), Some((2, 1)));
+        assert_eq!(m(&sc, b"!", 0), None);
     }
 
     #[test]
     fn repeats_and_escapes() {
         let sc = scanner("y = [0-9]{2,4}; z = \"\\000\" | [\\t ]+;", &["y", "z"]);
-        assert_eq!(sc.longest_match(b"12345", 0), Some((4, 0)));
-        assert_eq!(sc.longest_match(b"1", 0), None);
-        assert_eq!(sc.longest_match(b"", 0), Some((1, 1)));
-        assert_eq!(sc.longest_match(b"\t  x", 0), Some((3, 1)));
+        assert_eq!(m(&sc, b"12345", 0), Some((4, 0)));
+        assert_eq!(m(&sc, b"1", 0), None);
+        assert_eq!(m(&sc, b"", 0), Some((1, 1)));
+        assert_eq!(m(&sc, b"\t  x", 0), Some((3, 1)));
     }
 
     #[test]
@@ -558,8 +669,8 @@ mod tests {
             "/* c */ a = [+-]? \"x\" /* inner */; b = [.\\t-];",
             &["a", "b"],
         );
-        assert_eq!(sc.longest_match(b"-x", 0), Some((2, 0)));
-        assert_eq!(sc.longest_match(b"-", 0), Some((1, 1)));
-        assert_eq!(sc.longest_match(b"\t", 0), Some((1, 1)));
+        assert_eq!(m(&sc, b"-x", 0), Some((2, 0)));
+        assert_eq!(m(&sc, b"-", 0), Some((1, 1)));
+        assert_eq!(m(&sc, b"\t", 0), Some((1, 1)));
     }
 }
