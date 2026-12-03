@@ -2050,6 +2050,45 @@ impl HashTable {
         true
     }
 
+    /// `ksort()` / `krsort()` of a table of 2 to 64 integer keys without
+    /// holes: the buckets are ordered by key (keys are distinct, so the
+    /// order is total). `false`, nothing changed, for any other table. A
+    /// list becomes a hash first, as in `zend_hash_sort_ex`; buckets
+    /// already in order are left where they are.
+    pub fn sort_int_keys(&mut self, reverse: bool) -> bool {
+        let n = self.used as usize;
+        if !(2..=64).contains(&n) || self.used != self.count {
+            return false;
+        }
+        let mut pairs = [(0i64, 0u32); 64];
+        let pairs = &mut pairs[..n];
+        for (i, pair) in (0u32..).zip(pairs.iter_mut()) {
+            match self.elem(i) {
+                Some((ArrayKey::Int(k), _)) => *pair = (*k, i),
+                _ => return false,
+            }
+        }
+        if reverse {
+            pairs.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        } else {
+            pairs.sort_unstable();
+        }
+        if self.is_packed() {
+            self.packed_to_hash();
+        }
+        self.pos = 0;
+        if pairs.iter().zip(0u32..).all(|(p, i)| p.1 == i) {
+            return true;
+        }
+        let mut buf = [0u32; 64];
+        let idx = &mut buf[..n];
+        for (slot, p) in idx.iter_mut().zip(pairs.iter()) {
+            *slot = p.1;
+        }
+        self.permute_buckets(idx);
+        true
+    }
+
     /// Moves the bucket at position `idx[i]` to position `i`, for every
     /// `i`, of a table without holes, and links the chains again.
     fn permute_buckets(&mut self, idx: &mut [u32]) {
@@ -4305,6 +4344,50 @@ impl WeakZArray {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The keys and integer values of `t` in order.
+    fn key_order(t: &HashTable) -> Vec<(i64, i64)> {
+        t.iter()
+            .map(|(k, v)| match (k, v) {
+                (ArrayKey::Int(k), Value::Int(v)) => (*k, *v),
+                _ => (i64::MIN, i64::MIN),
+            })
+            .collect()
+    }
+
+    /// `ksort()` / `krsort()` of integer keys (`sort_int_keys`): the
+    /// orders and next free key `/usr/bin/php8.5` gives for
+    /// `$a = [3, 1, 2]; krsort($a);` (twice) and for
+    /// `$b = [5 => 1, -2 => 2, 9 => 3, 0 => 4]; ksort($b); krsort($b); $b[] = 5;`.
+    #[test]
+    fn int_key_sorts() {
+        let mut a = HashTable::new();
+        for v in [3, 1, 2] {
+            let _ = a.push(Value::Int(v));
+        }
+        assert!(a.sort_int_keys(true));
+        assert_eq!(key_order(&a), [(2, 2), (1, 1), (0, 3)]);
+        assert!(a.sort_int_keys(true));
+        assert_eq!(key_order(&a), [(2, 2), (1, 1), (0, 3)]);
+
+        let mut b = HashTable::new();
+        for (k, v) in [(5, 1), (-2, 2), (9, 3), (0, 4)] {
+            let _ = b.insert(ArrayKey::Int(k), Value::Int(v));
+        }
+        assert!(b.sort_int_keys(false));
+        assert_eq!(key_order(&b), [(-2, 2), (0, 4), (5, 1), (9, 3)]);
+        assert!(b.sort_int_keys(true));
+        assert_eq!(key_order(&b), [(9, 3), (5, 1), (0, 4), (-2, 2)]);
+        let _ = b.push(Value::Int(5));
+        assert_eq!(key_order(&b), [(9, 3), (5, 1), (0, 4), (-2, 2), (10, 5)]);
+
+        // A string key, or a single element, is left to the general sort.
+        let mut c = HashTable::new();
+        let _ = c.insert(ArrayKey::Int(1), Value::Int(1));
+        assert!(!c.sort_int_keys(false));
+        let _ = c.insert(k("x"), Value::Int(2));
+        assert!(!c.sort_int_keys(false));
+    }
 
     fn k(s: &str) -> ArrayKey {
         ArrayKey::Str(ZStr::from(s))
