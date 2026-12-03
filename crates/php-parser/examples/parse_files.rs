@@ -53,18 +53,13 @@ fn main() {
                 println!("{toks:016x} {:016x}", h.finish());
             }
             _ => {
-                let region = php_memlimit::region_begin();
+                // (The parse region of #51's 87abc5d4 is reverted for
+                // now: the tree is dropped as the binary drops it.)
                 let r = php_parser::parse(src, &opts);
-                php_memlimit::region_pause();
                 if r.is_err() {
                     failed += 1;
                 }
-                if region && !php_memlimit::region_overflowed() {
-                    std::mem::forget(r);
-                } else {
-                    drop(r);
-                }
-                php_memlimit::region_end();
+                drop(r);
             }
         }
     }

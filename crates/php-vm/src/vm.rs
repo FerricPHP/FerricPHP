@@ -2655,6 +2655,7 @@ impl Frame {
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field read
     #[must_use]
+    #[allow(dead_code)] // the header view's read of the flag, for stage 3.4's block header
     pub(crate) fn direct(&self) -> bool {
         self.direct
     }

@@ -785,8 +785,9 @@ pub(super) unsafe fn fetch_dim_key(frame: *mut Frame, inst: &Inst) -> Br {
 #[inline(always)]
 #[allow(clippy::inline_always)] // the head of `fetch_dim_key`
 fn fetch_str_lean(f: &mut Frame, inst: &Inst) -> bool {
-    let literals = &f.code.literals;
-    let (cvs, tmps) = f.slots.split_mut();
+    let (slots, code) = f.slots_code_mut();
+    let literals = &code.literals;
+    let (cvs, tmps) = slots.split_mut();
     if inst.d != NO_TO
         || !matches!(
             tmps.get(inst.p),
@@ -3187,10 +3188,11 @@ fn fe_step_packed_kv(f: &mut Frame, inst: &Inst) -> bool {
             Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
         )
     }
-    if f.symtab_attached {
+    if f.symtab_attached() {
         return false;
     }
-    let Some((to, key_to)) = two_slots_mut(f.slots.cvs_mut(), inst.b as usize, inst.d as usize)
+    let (slots, iters) = f.slots_iters_mut();
+    let Some((to, key_to)) = two_slots_mut(slots.cvs_mut(), inst.b as usize, inst.d as usize)
     else {
         return false;
     };
@@ -3200,7 +3202,7 @@ fn fe_step_packed_kv(f: &mut Frame, inst: &Inst) -> bool {
     {
         return false;
     }
-    let Some(Some(ForeachIter::Array { arr, pos })) = f.iters.get_mut(inst.a as usize) else {
+    let Some(Some(ForeachIter::Array { arr, pos })) = iters.get_mut(inst.a as usize) else {
         return false;
     };
     let at = *pos;
@@ -3243,17 +3245,18 @@ fn fe_step_packed(f: &mut Frame, inst: &Inst) -> bool {
             Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
         )
     }
-    if f.symtab_attached {
+    if f.symtab_attached() {
         return false;
     }
-    let Some(to) = f.slots.cvs_mut().get_mut(inst.b as usize) else {
+    let (slots, iters) = f.slots_iters_mut();
+    let Some(to) = slots.cvs_mut().get_mut(inst.b as usize) else {
         return false;
     };
     let to = to.as_mut();
     if to.as_ref().is_some_and(|old| !scalar(old)) {
         return false;
     }
-    let Some(Some(ForeachIter::Array { arr, pos })) = f.iters.get_mut(inst.a as usize) else {
+    let Some(Some(ForeachIter::Array { arr, pos })) = iters.get_mut(inst.a as usize) else {
         return false;
     };
     let at = *pos;

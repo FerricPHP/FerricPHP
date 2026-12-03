@@ -596,7 +596,7 @@ pub(super) unsafe fn fe_reset(frame: *mut Frame, inst: &Inst) -> Br {
         return unsafe { fe_reset_any(frame, inst) };
     }
     let (cv, iter) = (inst.a, inst.b);
-    if f.symtab_attached {
+    if f.symtab_attached() {
         // SAFETY: as above.
         return unsafe { fe_reset_any(frame, inst) };
     }

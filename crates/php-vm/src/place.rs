@@ -6173,12 +6173,12 @@ impl Vm {
             let cv = self
                 .frames
                 .pooled(top)
-                .filter(|f| !f.symtab_attached && Rc::ptr_eq(&f.vars_store, &self.globals))
+                .filter(|f| !f.symtab_attached() && Rc::ptr_eq(&f.vars_store(), &self.globals))
                 .and_then(|f| f.code().cv_named(bytes).map(|i| i as usize));
             if self
                 .frames
                 .pooled(top)
-                .is_some_and(|f| !f.symtab_attached && Rc::ptr_eq(&f.vars_store, &self.globals))
+                .is_some_and(|f| !f.symtab_attached() && Rc::ptr_eq(&f.vars_store(), &self.globals))
             {
                 let g = self.globals.clone();
                 let (ca, ci) = self.global_slot_cache[e];
@@ -6288,6 +6288,7 @@ impl Vm {
         // the one cell, each write following its reference.
         if let Some(i) = cv {
             if let Some(f) = self.frames.get_mut(top) {
+                let mut mirrored = false;
                 if let Some(c) = f.slots.cvs_mut().get_mut(i) {
                     if !c.get().is_some_and(|v| {
                         matches!(v, Value::Reference(m) if PhpRef::ptr_eq(m, &r))
@@ -6295,8 +6296,12 @@ impl Vm {
                         if let Some(old) = c.set(Some(Value::Reference(r.clone()))) {
                             crate::gc::release_duplicate(old);
                         }
-                        f.vars_used.set(true);
+                        mirrored = true;
                     }
+                }
+                // The store is looked at (`vars_used`), as `vars()` marks it.
+                if mirrored {
+                    let _ = f.vars();
                 }
             }
         }

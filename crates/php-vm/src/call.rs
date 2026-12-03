@@ -406,12 +406,12 @@ impl Vm {
             .get(cv as usize)
             .and_then(crate::vm::CvSlot::get)
         {
-            Some(Value::Object(o)) => push_closure_user_call_in(&mut frame.calls, o),
+            Some(Value::Object(o)) => push_closure_user_call_in(calls, o),
             // `global $c;` leaves the closure behind the lazy global
             // reference: the call goes through it.
             Some(Value::Reference(r)) => match r.try_borrow() {
                 Some(inner) => match &*inner {
-                    Value::Object(o) => push_closure_user_call_in(&mut frame.calls, o),
+                    Value::Object(o) => push_closure_user_call_in(calls, o),
                     _ => false,
                 },
                 None => false,
@@ -3778,7 +3778,7 @@ impl Vm {
             };
             // The handler's copies (php-src's handler reads them in the
             // frame).
-            crate::func::push_sent_args(&mut args, &frame.args);
+            crate::func::push_sent_args(&mut args, frame.args());
             ready_plain_builtin_frame(frame, b);
             spare
         };
@@ -3903,13 +3903,13 @@ impl Vm {
         let live = self.frames.len();
         {
             let frame = self.frames.push_builtin(&self.empty_code, &self.empty_vars);
-            if !frame.args.is_empty() {
-                frame.args.clear();
+            if !frame.args().is_empty() {
+                frame.args_mut().clear();
             }
             for a in args.iter_mut() {
-                frame.args.push(Some(std::mem::take(a)));
+                frame.args_mut().push(Some(std::mem::take(a)));
             }
-            crate::func::push_sent_args(&mut hargs, &frame.args);
+            crate::func::push_sent_args(&mut hargs, frame.args());
             ready_plain_builtin_frame(frame, b);
         }
         Some(match self.run_pooled_builtin(b, hargs, live, None) {
@@ -6569,11 +6569,11 @@ impl Vm {
         *frame.scope_mut() = scope.cloned();
         *frame.called_mut() = called.cloned();
         frame.set_ret(RetTarget::Discard);
-        frame.caller_strict = strict;
-        frame.called_from_internal = true;
-        frame.is_ctor = false;
-        frame.args.clear();
-        frame.args.resize(n, None);
+        frame.set_caller_strict(strict);
+        frame.set_called_from_internal(true);
+        frame.set_is_ctor(false);
+        frame.args_mut().clear();
+        frame.args_mut().resize(n, None);
         for (i, v) in args.iter_mut().enumerate() {
             if let Some(slot) = frame.slots.cvs_mut().get_mut(i) {
                 slot.set(Some(std::mem::take(v)));
@@ -7334,13 +7334,13 @@ fn ready_plain_builtin_frame(frame: &mut Frame, b: &Rc<Builtin>) {
         frame.cold_mut().named.clear();
     }
     set_opt(frame.this_mut(), None);
-    set_opt(&mut frame.closure, None);
+    set_opt(frame.closure_mut(), None);
     set_opt(frame.scope_mut(), None);
     set_opt(frame.called_mut(), None);
     set_opt(frame.magic_name_mut(), None);
     drop(frame.set_func(Some(Func::Builtin(Rc::clone(b)))));
     set_opt(frame.builtin_name_mut(), Some(b.name.clone()));
-    frame.observer_hidden = false;
+    frame.set_observer_hidden(false);
 }
 
 /// [`Vm::push_closure_user_call`] into the pending calls `calls` of the

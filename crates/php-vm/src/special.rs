@@ -2023,16 +2023,16 @@ impl Vm {
             let v = {
                 let caller = self.frames.pooled(live.checked_sub(1)?)?;
                 let frame = self.frames.pooled(live)?;
-                if caller.calls.len() != calls_len || frame.args.len() != n {
+                if caller.calls().len() != calls_len || frame.args().len() != n {
                     return None;
                 }
                 let mut sent: [&Value; MAX] = [&Value::Null; MAX];
-                for (slot, arg) in sent.iter_mut().zip(&frame.args) {
+                for (slot, arg) in sent.iter_mut().zip(frame.args()) {
                     *slot = arg.as_ref()?;
                 }
                 crate::direct::eval(self, id, &sent[..n])?
             };
-            self.frames.pooled_at_mut(live).args.clear();
+            self.frames.pooled_at_mut(live).args_mut().clear();
             if let Some(caller) = self.frames.pooled_mut(live - 1) {
                 caller.set_ip(caller_ip);
             }

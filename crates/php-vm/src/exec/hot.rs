@@ -2233,7 +2233,7 @@ pub(super) fn assign_cv_in(f: &mut Frame, cv: u32, val: Operand, dst: Option<u32
         // through that checks or coerces to the property's type, which
         // the generic path does.
         Some(Some(Value::Reference(r)))
-            if !f.symtab_attached && !crate::typed_refs::has_type_sources(r) =>
+            if !f.symtab_attached() && !crate::typed_refs::has_type_sources(r) =>
         {
             (false, Some(r.clone()))
         }

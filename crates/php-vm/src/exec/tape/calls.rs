@@ -3282,9 +3282,9 @@ pub(crate) fn push_callback_from_native(
         // buffer after an empty entry for each bound one, as the prepared
         // call leaves a variadic's (`variadic_extras`): `func_get_args()`
         // and backtraces read them there.
-        frame.args.resize_with(bound, || None);
+        frame.args_mut().resize_with(bound, || None);
         frame
-            .args
+            .args_mut()
             .extend(args[bound..].iter_mut().map(|a| Some(std::mem::take(a))));
     }
     if let (Some(c), Some(d)) = (closure, cdata) {
@@ -3958,10 +3958,10 @@ pub(super) fn direct_now(
                     tmps[n] = Some(t);
                     caller.slots.tmps().get(t as usize)?
                 }
-                ArgSrc::Val(Operand::Cv(cv)) if !caller.symtab_attached => {
+                ArgSrc::Val(Operand::Cv(cv)) if !caller.symtab_attached() => {
                     caller.slots.cvs().get(cv as usize)?.get()?
                 }
-                ArgSrc::Place(pid) if !caller.symtab_attached => {
+                ArgSrc::Place(pid) if !caller.symtab_attached() => {
                     let cv = place_cv(caller.code(), pid)?;
                     caller.slots.cvs().get(cv as usize)?.get()?
                 }
@@ -4016,10 +4016,10 @@ fn generic_arg<'a>(caller: &'a crate::vm::Frame, src: &ArgSrc) -> Option<&'a Val
         ArgSrc::Val(Operand::Tmp(t)) | ArgSrc::CallResult(Operand::Tmp(t)) => {
             caller.slots.tmps().get(t as usize)?
         }
-        ArgSrc::Val(Operand::Cv(cv)) if !caller.symtab_attached => {
+        ArgSrc::Val(Operand::Cv(cv)) if !caller.symtab_attached() => {
             caller.slots.cvs().get(cv as usize)?.get()?
         }
-        ArgSrc::Place(pid) if !caller.symtab_attached => {
+        ArgSrc::Place(pid) if !caller.symtab_attached() => {
             let cv = place_cv(caller.code(), pid)?;
             caller.slots.cvs().get(cv as usize)?.get()?
         }
@@ -4056,7 +4056,7 @@ pub(super) fn generic_now(
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
     let (b, kind, n, required, upto, dst) = {
         let (caller, frame) = vm.frames.both_mut(live)?;
-        if !frame.args.is_empty() {
+        if !frame.args().is_empty() {
             return None;
         }
         let (b, kind, first_ref) = {
@@ -4125,7 +4125,7 @@ pub(super) fn generic_now(
         // Checked above: each one is pushed.
         for op in &ops[at + 1..at + 1 + n] {
             if let Op::Send { src } = op {
-                push_native_arg(caller, &mut frame.args, src);
+                push_native_arg(caller, frame.args_mut(), src);
             }
         }
         (b, kind, n, required, upto, dst)
@@ -4230,7 +4230,7 @@ pub(super) fn leaf_now(
                     None => return None,
                 }
             }
-            ArgSrc::Val(Operand::Cv(cv)) if !caller.symtab_attached => {
+            ArgSrc::Val(Operand::Cv(cv)) if !caller.symtab_attached() => {
                 match caller.slots.cvs().get(cv as usize).and_then(|s| s.get()) {
                     Some(v) => v,
                     None => return None,
@@ -4239,7 +4239,7 @@ pub(super) fn leaf_now(
             // `ZEND_SEND_VAR_EX` of a plain variable: by value (a leaf
             // function has no by-reference parameter). An undefined one
             // is the call's (its warning).
-            ArgSrc::Place(pid) if !caller.symtab_attached => {
+            ArgSrc::Place(pid) if !caller.symtab_attached() => {
                 let cv = match place_cv(caller.code(), pid) {
                     Some(cv) => cv,
                     None => return None,
@@ -4453,7 +4453,7 @@ pub(super) fn arr_mut_plain(
         _ => return None,
     };
     let caller = vm.frames.last_mut()?;
-    if caller.symtab_attached {
+    if caller.symtab_attached() {
         return None;
     }
     let Some(Op::Send {
@@ -4544,7 +4544,7 @@ pub(super) fn arr_mut_site(
     cv: usize,
     extra: Option<Value>,
 ) -> Option<Value> {
-    if f.symtab_attached {
+    if f.symtab_attached() {
         return None;
     }
     let slot = f.slots.cvs_mut().get_mut(cv)?;
@@ -4588,7 +4588,7 @@ pub(super) fn preg_site(
     pattern: &php_runtime::ZStr,
     subject: &php_runtime::ZStr,
 ) -> Option<Value> {
-    if f.symtab_attached {
+    if f.symtab_attached() {
         return None;
     }
     let slot = f.slots.cvs_mut().get_mut(cv)?.as_mut();
@@ -4621,7 +4621,7 @@ pub(super) fn preg_plain(
         _ => return None,
     };
     let caller = vm.frames.last_mut()?;
-    if caller.symtab_attached {
+    if caller.symtab_attached() {
         return None;
     }
     let Some(&Op::DoCall { dst }) = ops.get(at + 4) else {
@@ -4717,7 +4717,7 @@ pub(super) fn by_ref0_plain(
     };
     let natural = matches!(ip, in_place::NATSORT | in_place::NATCASESORT);
     let caller = vm.frames.last_mut()?;
-    if caller.symtab_attached {
+    if caller.symtab_attached() {
         return None;
     }
     let Some(Op::Send {
@@ -4938,7 +4938,7 @@ pub(super) fn by_ref0_site(
     s: &ByRef0Site,
     cv: usize,
 ) -> Option<Value> {
-    if f.symtab_attached {
+    if f.symtab_attached() {
         return None;
     }
     let (by_key, multisort) = (s.by_key, s.multisort);
@@ -5876,7 +5876,7 @@ pub(super) fn send_native_run(vm: &mut Vm, prep: &mut Prepared, ops: &[Op], star
                 // Pushed as it is read: unwrapping the value and wrapping
                 // it again moved it through the stack byte by byte (~25
                 // instructions an argument).
-                if !push_native_arg(caller, &mut frame.args, src) {
+                if !push_native_arg(caller, frame.args_mut(), src) {
                     break;
                 }
                 prep.n += 1;
@@ -6771,7 +6771,7 @@ pub(super) fn call_native(
         // all `Some` (`send`, `send_ref`).
         let table = b.accepts();
         if let Some(&last) = table.last() {
-            if !args_accepted(&frame.args, table, last, b) {
+            if !args_accepted(&frame.args(), table, last, b) {
                 return Err(prep);
             }
         }
@@ -6806,8 +6806,8 @@ pub(super) fn call_native(
         }
         if plain && frame.this().is_none() && frame.called().is_none() && frame.scope().is_none() {
             if leaf >= crate::direct::BASE {
-                if let Some(v) = crate::direct::eval(vm, leaf, &sent[..frame.args.len()]) {
-                    vm.frames.pooled_at_mut(live).args.clear();
+                if let Some(v) = crate::direct::eval(vm, leaf, &sent[..frame.args().len()]) {
+                    vm.frames.pooled_at_mut(live).args_mut().clear();
                     vm.frames.pooled_at_mut(live - 1).set_ip(caller_ip);
                     if let Err(e) = vm.check_interrupt() {
                         return Ok(Err(e));
@@ -6815,7 +6815,7 @@ pub(super) fn call_native(
                     vm.put_call_result(dst, v);
                     return Ok(Ok(()));
                 }
-            } else if vm.leaf_args(leaf, &sent[..frame.args.len()]) {
+            } else if vm.leaf_args(leaf, &sent[..frame.args().len()]) {
                 vm.frames.pooled_at_mut(live - 1).set_ip(caller_ip);
                 if let Some(r) = vm.frameless_handler_call(b, n, dst, live) {
                     return Ok(r);
@@ -6869,7 +6869,7 @@ fn native_call_tail(
     // the call (`CallBufs::take_args`; a nested builtin call meanwhile
     // takes the next one).
     let mut args = vm.call_bufs.take_args();
-    crate::func::push_sent_args(&mut args, &vm.frames.pooled_at(live).args);
+    crate::func::push_sent_args(&mut args, &vm.frames.pooled_at(live).args());
     while args.values.len() < upto {
         let i = args.values.len();
         match vm.builtin_default(&b, i) {
@@ -6898,7 +6898,7 @@ fn native_call_tail(
         if let Some(old) = std::mem::replace(frame.builtin_name_mut(), name) {
             drop(old);
         }
-        frame.observer_hidden = false;
+        frame.set_observer_hidden(false);
         // A method's `$this` and called scope, readied on the frame by
         // `prepare_method` (a function's frame has none).
         if let Some(this) = frame.this_ref() {
@@ -6971,8 +6971,8 @@ fn native_call_tail(
         // A method's `$this` and scopes go after the arguments, as
         // `zend_vm_stack_free_args()` runs before `OBJ_RELEASE(This)`.
         let frame = vm.frames.pooled_at_mut(live);
-        if frame.this().is_some() && !frame.args.is_empty() {
-            frame.args.clear();
+        if frame.this().is_some() && !frame.args().is_empty() {
+            frame.args_mut().clear();
         }
         if frame.this().is_some() || frame.scope().is_some() || frame.called().is_some() {
             *frame.this_mut() = None;
@@ -8487,10 +8487,10 @@ pub(super) unsafe fn light_materialize(vm: &mut Vm, plan: &Plan, slots: *mut Val
     let (ncv, ntmp) = (ncv as usize, ntmp as usize);
     let live = vm.frames.len();
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
-    let strict = vm.frames.last().is_some_and(|f| f.code.strict_types);
+    let strict = vm.frames.last().is_some_and(|f| f.code().strict_types);
     let frame = vm.frames.pooled_at_mut(live);
-    if frame.released_direct && frame.ufn_addr() == plan.uf_addr {
-        frame.released_direct = false;
+    if frame.released_direct() && frame.ufn_addr() == plan.uf_addr {
+        frame.set_released_direct(false);
     } else if let Some(uf) = plan.uf.upgrade() {
         ready_frame_slow(frame, &uf);
     }
@@ -8513,10 +8513,10 @@ pub(super) unsafe fn light_materialize(vm: &mut Vm, plan: &Plan, slots: *mut Val
         }
     }
     frame.set_ret(plan.dst.map_or(RetTarget::Discard, RetTarget::Tmp));
-    frame.caller_strict = strict;
+    frame.set_caller_strict(strict);
     frame.set_direct_argc(u32::from(plan.n));
     frame.set_ip(ip);
-    frame.direct = true;
-    frame.plain = true;
+    frame.set_direct(true);
+    frame.set_plain(true);
     vm.frames.enter_pooled(live);
 }

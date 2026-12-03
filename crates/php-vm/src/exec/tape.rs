@@ -2417,7 +2417,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, code: &OpArray, ip: usize) -> (
                     // would decline it (`placed`) and the `Return` arm
                     // after the loop would repeat it as the base's.
                     WHY_EXIT
-                        if f.plain
+                        if f.plain()
                             && prep.is_none()
                             && vm.tape_base == base + 1
                             && vm.frames.len() == base + 1

@@ -679,7 +679,7 @@ fn assign_dims_plain_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) ->
     };
     f.unsync_cv_from_symtab(cv);
     let res = assign_dims(arr.make_mut(), &mut keys[..n], v);
-    if f.symtab_attached {
+    if f.symtab_attached() {
         f.sync_cv_to_symtab(cv, &Value::Array(arr.clone()));
     }
     let Ok(old) = res else {
