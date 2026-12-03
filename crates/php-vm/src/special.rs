@@ -1273,7 +1273,7 @@ fn quick_fast_id(lc: &[u8]) -> Option<(u8, u32)> {
     let class = frameless_flags(lc) >> flags::FRAMELESS_SHIFT;
     if !matches!(
         class,
-        fl::TYPE_TEST | fl::OBJECT_ARG | fl::STRLEN | fl::COUNT
+        fl::TYPE_TEST | fl::OBJECT_ARG | fl::STRLEN | fl::COUNT | fl::IS_NUMERIC
     ) {
         return None;
     }
