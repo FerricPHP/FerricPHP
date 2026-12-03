@@ -52,7 +52,7 @@ as C's): uncached 2.71x, cached 4.06x with the JIT on both sides.
    | per-VM decode of the compiled script | none: not happening |
    | per-request recompile of the root script | none: not happening |
    | tape plans rebuilt per request | none: keeping them made no difference |
-   | run-time caches refilled per request | real, about 15-25%: the first pass over code in a request costs 2-3x our own warm pass; C's first pass costs about the same as its warm pass |
+   | run-time caches refilled per request | none: skipping the clear on every opcache hit (a throwaway switch) served the same page in 175 ms against 172 ms with it, best of 7 warm requests. The first-pass cost seen in micro-benchmarks is not the refill |
    | **per-operation interpreter cost** | **the dominant cause:** 773 M against 235 M instructions per request |
 
 ## Where the 773 M instructions go
@@ -95,17 +95,22 @@ measured with callgrind and `scripts/acceptance.sh`, with PHPT after each):
    as C's do, instead of copies in a separate `Args` buffer. A call site
    remembers after its first call that no shortcut applies. Target: the
    generic entry at 300 instructions or less (from about 1,200).
-3. **Run-time caches per request.** Reset in one step per request and
-   refilled lazily per op array (C's `ZEND_MAP_PTR` reset), not cleared
-   per unit on every opcache hit. Target: the first pass within 1.3x of
-   the warm pass.
+3. ~~**Run-time caches per request.**~~ Measured after this was written:
+   not clearing them at all gains nothing on WordPress (see the suspects
+   table), so this step is dropped.
 4. **Array fast paths.** Element read, write, `isset` and foreach on
    packed and hash tables, measured against C's per-op counts.
 5. **The allocator's free path.** Target: 20 instructions or less per
    small free (from about 60).
 
-Estimate: 3-6 weeks in all. None of it is started; it needs the
-owner's go-ahead.
+Estimate: 3-6 weeks in all.
+
+How much each step can gain is the open question. `REDESIGN-FRAMES.md`
+("Stage 3.4/3.5", "Estimate") puts the full frame redesign at -2% to -5%
+on the apps, because calls are 15-17% of the instructions; step 3 is
+measured at zero. Reaching 1.10x from 3.3x means removing 2/3 of all
+instructions, so no single step closes it: the per-op cost of every
+category in the table above has to come down to C's level.
 
 ## Measured on the way: the harness
 
