@@ -310,7 +310,7 @@ async fn handle(
     let (parts, incoming) = req.into_parts();
     if parts.method.as_str() == "PURGE" {
         let secure = tls::is_secure(&parts);
-        if let Begin::Answer(r) = state.responses.begin(&parts, peer, secure) {
+        if let Begin::Answer(r) = state.responses.begin(&parts, conn.peer(), secure) {
             return Ok(r);
         }
     }
