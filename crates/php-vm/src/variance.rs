@@ -1174,6 +1174,13 @@ pub(crate) fn check_class(vm: &Vm, cls: &Rc<Class>, out: &mut ClassCheck) {
     if out.error.is_some() {
         return;
     }
+    // Every method obligation below is towards a parent or an interface (an
+    // enum's implicit ones are among `interfaces` too): a class with
+    // neither has none. (~1,000 instructions a class, walking its methods
+    // to find nothing to check.)
+    if cls.parent.is_none() && cls.interfaces.is_empty() && !cls.is_enum() {
+        return;
+    }
     let mut protos: Vec<(Rc<Method>, Rc<Method>)> = Vec::new();
     // `zend_do_implement_interfaces` runs `do_interface_implementation` only
     // for the interfaces the declaration names. Each of those already holds
