@@ -358,20 +358,6 @@ fn array_replace_recursive(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 // set operations
 // ---------------------------------------------------------------------
 
-/// A set function of arrays compared by key alone (no value is looked at).
-macro_rules! by_key {
-    ($name:ident, $f:path) => {
-        fn $name(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-            if args.is_empty() {
-                return None;
-            }
-            let owned = owned_arrays(args)?;
-            let mut ctx = CollectingContext::new();
-            $f(&mut ctx, &owned[..args.len()]).ok().map(Value::Array)
-        }
-    };
-}
-
 /// A set function that compares values as strings: answered for integer
 /// and string members, whose conversion reports nothing.
 macro_rules! by_value {
@@ -391,8 +377,15 @@ macro_rules! by_value {
     };
 }
 
-by_key!(array_diff_key, sa::setops::array_diff_key);
-by_key!(array_intersect_key, sa::setops::array_intersect_key);
+/// `array_diff_key()`.
+fn array_diff_key(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    sa::setops::key_set_plain(args, false).map(Value::Array)
+}
+
+/// `array_intersect_key()`.
+fn array_intersect_key(_vm: &Vm, args: &[&Value]) -> Option<Value> {
+    sa::setops::key_set_plain(args, true).map(Value::Array)
+}
 by_value!(array_diff, sa::setops::array_diff);
 
 fn array_diff_assoc(_vm: &Vm, args: &[&Value]) -> Option<Value> {

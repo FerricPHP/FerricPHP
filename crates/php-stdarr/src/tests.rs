@@ -1677,3 +1677,35 @@ fn array_unique_string_comparison_keeps_first_keys() {
     let keys: Vec<ArrayKey> = out.keys().cloned().collect();
     assert_eq!(keys, [ArrayKey::from("x"), ArrayKey::from("z")]);
 }
+
+#[test]
+fn key_set_plain_agrees_with_the_general_key_functions() {
+    let first = Value::Array(ZArray::from_pairs([
+        (ArrayKey::from("a"), Value::Int(1)),
+        (ArrayKey::from("b"), Value::Int(2)),
+        (ArrayKey::Int(0), Value::Int(3)),
+        (ArrayKey::Int(1), Value::Int(4)),
+    ]));
+    let second = Value::Array(ZArray::from_pairs([
+        (ArrayKey::from("a"), Value::Int(9)),
+        (ArrayKey::Int(1), Value::Int(9)),
+    ]));
+    let third = Value::Array(ZArray::from_pairs([(ArrayKey::from("a"), Value::Null)]));
+    let mut ctx = Ctx::new();
+    for others in [vec![], vec![&second], vec![&second, &third]] {
+        let args: Vec<&Value> = std::iter::once(&first).chain(others).collect();
+        let owned: Vec<Value> = args.iter().map(|v| (*v).clone()).collect();
+        for intersect in [false, true] {
+            let plain = setops::key_set_plain(&args, intersect).unwrap();
+            let general = if intersect {
+                setops::array_intersect_key(&mut ctx, &owned)
+            } else {
+                setops::array_diff_key(&mut ctx, &owned)
+            }
+            .unwrap();
+            assert_eq!(format!("{plain:?}"), format!("{general:?}"));
+        }
+    }
+    assert!(setops::key_set_plain(&[&first, &Value::Int(1)], false).is_none());
+    assert!(setops::key_set_plain(&[], true).is_none());
+}

@@ -829,6 +829,38 @@ pub fn array_diff_assoc_plain(args: &[&Value]) -> Option<ZArray> {
     Some(ZArray::from_table(out))
 }
 
+/// `array_diff_key()` (`intersect` false) or `array_intersect_key()` of
+/// arrays, which compare no values: nothing is cloned or collected but the
+/// result. `None` for an argument that is not an array (the general call
+/// throws then).
+#[must_use]
+pub fn key_set_plain(args: &[&Value], intersect: bool) -> Option<ZArray> {
+    let (Value::Array(first), others) = args.split_first()? else {
+        return None;
+    };
+    if !others.iter().all(|o| matches!(o, Value::Array(_))) {
+        return None;
+    }
+    let mut out = HashTable::with_capacity(first.len());
+    for (k, raw) in first.iter() {
+        let mut keep = true;
+        for other in others {
+            let Value::Array(other) = other else {
+                return None;
+            };
+            if other.get(k).is_some() == intersect {
+                continue;
+            }
+            keep = false;
+            break;
+        }
+        if keep {
+            add_new(&mut out, k, copy_elem(raw));
+        }
+    }
+    Some(ZArray::from_table(out))
+}
+
 /// `array_diff_assoc(array $array, array ...$arrays): array`.
 pub fn array_diff_assoc<C: RuntimeContext + ?Sized>(
     ctx: &mut C,
