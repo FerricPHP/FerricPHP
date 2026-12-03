@@ -1742,7 +1742,19 @@ pub struct CachedFunc {
     pub scope: Option<std::rc::Weak<crate::class::Class>>,
     /// Called class (`static::class`).
     pub called: Option<std::rc::Weak<crate::class::Class>>,
+    /// What the tape's call of a builtin found at this site on its first
+    /// call (`exec::tape::calls::generic_now`): [`SITE_UNSETTLED`],
+    /// [`SITE_GENERIC`] (no shortcut applies: the call goes straight to
+    /// the handler) or [`SITE_SHORTCUT`] (one may: the call is prepared).
+    pub site: std::cell::Cell<u8>,
 }
+
+/// [`CachedFunc::site`]: not looked at yet.
+pub const SITE_UNSETTLED: u8 = 0;
+/// [`CachedFunc::site`]: a builtin none of the tape's shortcuts applies to.
+pub const SITE_GENERIC: u8 = 1;
+/// [`CachedFunc::site`]: a builtin with a shortcut, or no builtin.
+pub const SITE_SHORTCUT: u8 = 2;
 
 /// The cached function body.
 #[derive(Debug, Clone)]
@@ -1764,6 +1776,7 @@ impl CachedFunc {
             func,
             scope: None,
             called: None,
+            site: std::cell::Cell::new(SITE_UNSETTLED),
         }
     }
 
@@ -1781,6 +1794,7 @@ impl CachedFunc {
             func,
             scope: scope.map(Rc::downgrade),
             called: called.map(Rc::downgrade),
+            site: std::cell::Cell::new(SITE_UNSETTLED),
         }
     }
 

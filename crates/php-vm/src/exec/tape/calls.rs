@@ -3882,12 +3882,34 @@ pub(super) fn generic_now(
             return None;
         }
         let (b, kind, first_ref) = {
+            use crate::opcode::{SITE_GENERIC, SITE_SHORTCUT, SITE_UNSETTLED};
             let cache = caller.code().fcall_cache.borrow();
             let entry = cache.get(name as usize)?.as_ref()?;
+            // What the site's first call found (`CachedFunc::site`): a site
+            // with a shortcut is left at once; one without skips the tests.
+            let site = entry.site.get();
+            if site == SITE_SHORTCUT {
+                return None;
+            }
             let crate::opcode::CachedFuncKind::Builtin(b) = &entry.func else {
+                entry.site.set(SITE_SHORTCUT);
                 return None;
             };
-            let (kind, first_ref) = generic_only(b)?;
+            let (kind, first_ref) = if site == SITE_GENERIC {
+                b.plain_call_known()
+            } else {
+                debug_assert_eq!(site, SITE_UNSETTLED);
+                match generic_only(b) {
+                    Some(k) => {
+                        entry.site.set(SITE_GENERIC);
+                        k
+                    }
+                    None => {
+                        entry.site.set(SITE_SHORTCUT);
+                        return None;
+                    }
+                }
+            };
             (Rc::clone(b), kind, first_ref)
         };
         let limit = native_limit(&b).min(first_ref);
