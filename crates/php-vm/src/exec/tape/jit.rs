@@ -4773,28 +4773,28 @@ fn plan_scan(
             // `FetchObjPropTo` is scanned and emitted as its own row
             // (the read stores into its temporary and that row moves
             // it, mirroring the interpreted fall-through).
-            match plan_prop(scope, code, &tape[i]) {
-                Some(m) => (C_PROP, m, 1, None),
+            match plan_prop_row(scope, code, &tape[i], C_PROP, plan_prop) {
+                Some((c, m)) => (c, m, 1, None),
                 None => rej!(format!("[{i}] property read not inlinable")),
             }
         } else if tape[i].op == TOp::AssignObjProp {
-            match plan_prop_write(scope, code, &tape[i]) {
-                Some(m) => (C_PROPW, m, 1, None),
+            match plan_prop_row(scope, code, &tape[i], C_PROPW, plan_prop_write) {
+                Some((c, m)) => (c, m, 1, None),
                 None => rej!(format!("[{i}] property write not inlinable")),
             }
         } else if tape[i].op == TOp::IncDecObjProp {
-            match plan_prop_incdec(scope, code, &tape[i]) {
-                Some(m) => (C_PROPINC, m, 1, None),
+            match plan_prop_row(scope, code, &tape[i], C_PROPINC, plan_prop_incdec) {
+                Some((c, m)) => (c, m, 1, None),
                 None => rej!(format!("[{i}] property inc/dec not inlinable")),
             }
         } else if tape[i].op == TOp::IssetObjProp {
-            match plan_prop_isset(scope, code, &tape[i]) {
-                Some(m) => (C_PROPISSET, m, 1, None),
+            match plan_prop_row(scope, code, &tape[i], C_PROPISSET, plan_prop_isset) {
+                Some((c, m)) => (c, m, 1, None),
                 None => rej!(format!("[{i}] property isset/empty not inlinable")),
             }
         } else if tape[i].op == TOp::AssignOpObjProp {
-            match plan_prop_opa(scope, code, &tape[i]) {
-                Some(m) => (C_PROPOPA, m, 1, None),
+            match plan_prop_row(scope, code, &tape[i], C_PROPOPA, plan_prop_opa) {
+                Some((c, m)) => (c, m, 1, None),
                 None => rej!(format!("[{i}] property op= not inlinable")),
             }
         } else if tape[i].op == TOp::IncDecStatic {
@@ -4908,6 +4908,8 @@ fn plan_scan(
                 };
                 (c, m, c_step(c), None)
             } else if let Some((c, m, step)) = plan_row(code, i, &tape[i]) {
+                (c, m, step, None)
+            } else if let Some((c, m, step)) = plan_extra_row(code, &tape[i]) {
                 (c, m, step, None)
             } else {
                 rej!(format!("{:?} not whitelisted", tape[i].op))
@@ -5210,7 +5212,11 @@ fn plan_scan(
             // An offset that is no int is a key: the tape's own handler
             // for the row looks it up ([`C_DIMKEY`]; it takes the frame).
             let m = &meta[j];
-            if non_int(m.kb, m.slot) || (m.kb == KT && ts.kind(m.slot) == TmpKind::Val) {
+            // A value that is an array, string or object in a temporary
+            // (an array literal's table) is the tape's own handler's
+            // too: the inline write takes ints.
+            let val_tmp = class[j] == C_DIMW && m.sc == KT && ts.kind(m.sw) == TmpKind::Val;
+            if non_int(m.kb, m.slot) || (m.kb == KT && ts.kind(m.slot) == TmpKind::Val) || val_tmp {
                 class[j] = C_DIMKEY;
                 meta[j].class = C_DIMKEY;
                 frame = true;
@@ -11023,6 +11029,229 @@ unsafe fn edge_count(
     }
 }
 
+// ---- Generic handler rows for web-app loops --------------------------------
+//
+// Rows the inline planners have no code for but whose tape handlers exist:
+// array literals, `(int)`/`(string)`/... casts and the properties the
+// inline rows refuse (dynamic and typed ones, arrays and strings in
+// them, `.=`). Each is a [`C_ROW`]: the handler runs on the frame and
+// declines, having changed nothing, what it cannot do, which leaves the
+// trace by the row's side exit to the interpreter.
+
+/// `dims::init_array` as a trace calls it ([`plan_extra_row`]).
+///
+/// # Safety
+/// `frame` is the running frame and `inst` a `TOp::InitArrayT` row of its
+/// tape.
+unsafe extern "C" fn jit_row_init_array(frame: *mut crate::vm::Frame, inst: *const Inst) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { super::dims::init_array(frame, &*inst) }
+}
+
+/// `dims::array_add` as a trace calls it.
+///
+/// # Safety
+/// `frame` is the running frame and `inst` a `TOp::ArrayAddT` row of its
+/// tape.
+unsafe extern "C" fn jit_row_array_add(frame: *mut crate::vm::Frame, inst: *const Inst) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { super::dims::array_add(frame, &*inst) }
+}
+
+/// `dims::cast_str_tmp` as a trace calls it.
+///
+/// # Safety
+/// `frame` is the running frame and `inst` a `TOp::CastStrT` row of its
+/// tape.
+unsafe extern "C" fn jit_row_cast_str(frame: *mut crate::vm::Frame, inst: *const Inst) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { super::dims::cast_str_tmp(frame, &*inst) }
+}
+
+/// `scalar::cast` as a trace calls it.
+///
+/// # Safety
+/// `frame` is the running frame and `inst` a `TOp::CastX` row of its tape.
+unsafe extern "C" fn jit_row_cast(frame: *mut crate::vm::Frame, inst: *const Inst) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { super::scalar::cast(frame, &*inst) }
+}
+
+/// `props::fetch_prop` as a trace calls it: the value goes to the row's
+/// temporary (of a `FetchObjPropTo` too: the `AssignCv` after it is its
+/// own row).
+///
+/// # Safety
+/// `frame` is the running frame and `inst` a `TOp::FetchObjProp` or
+/// `TOp::FetchObjPropTo` row of its tape.
+unsafe extern "C" fn jit_row_fetch_prop(frame: *mut crate::vm::Frame, inst: *const Inst) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { super::props::fetch_prop(frame, &*inst) }
+}
+
+/// `props::prop_in` as a trace calls it: `$o->p = v`, `$o->p op= v`,
+/// `$o->p++`, `isset($o->p)`.
+///
+/// # Safety
+/// `frame` is the running frame and `inst` a row of its tape of one of
+/// those ops.
+unsafe extern "C" fn jit_row_prop(frame: *mut crate::vm::Frame, inst: *const Inst) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { super::props::prop_in(frame, &*inst) }
+}
+
+/// `props::concat_prop` as a trace calls it.
+///
+/// # Safety
+/// `frame` is the running frame and `inst` a `TOp::ConcatObjProp` row of
+/// its tape.
+unsafe extern "C" fn jit_row_concat_prop(frame: *mut crate::vm::Frame, inst: *const Inst) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { super::props::concat_prop(frame, &*inst) }
+}
+
+/// Whether `place` is `$cv->name` or `$this->name` with a literal name,
+/// and nothing more: no operand the handler would have to consume.
+fn plain_prop_place(code: &crate::opcode::OpArray, place: u32) -> bool {
+    code.places.get(place as usize).is_some_and(|p| {
+        matches!(p.base, PlaceBase::Cv(_) | PlaceBase::This)
+            && matches!(
+                p.segs.as_slice(),
+                [crate::opcode::Seg::Prop(Operand::Lit(_))]
+            )
+    })
+}
+
+/// The row at `inst` as a handler row ([`C_ROW`]) when it is one of those
+/// above: the class, its [`JitMeta`] (the result temporary and what it
+/// holds, the temporaries the handler consumes, whether the row polls
+/// afterwards) and the number of rows it covers. `None` for any other row
+/// (and for an operand outside the frame's tables).
+fn plan_extra_row(code: &crate::opcode::OpArray, inst: &Inst) -> Option<(u16, JitMeta, usize)> {
+    // The byte offset of the temporary `t` (an index) in the frame.
+    let tmp = |t: u32| -> Option<u32> {
+        (t < code.num_tmps && t < super::SLOT_LIMIT).then_some(t << SLOT_SHIFT)
+    };
+    let mut m = JitMeta {
+        ka: KI,
+        kb: KI,
+        db: NO_DST,
+        sb: NO_DST,
+        slot: NO_DST,
+        sw: NO_DST,
+        lit_c: -1,
+        inc: true,
+        ..JitMeta::default()
+    };
+    let handler: *const () = match inst.op {
+        // An array literal: the empty table in its temporary, then an
+        // element at a time (a value temporary is consumed).
+        TOp::InitArrayT => {
+            m.db = tmp(u32::try_from(inst.p).ok()?)?;
+            m.arith = ROW_VAL;
+            jit_row_init_array as *const ()
+        }
+        TOp::ArrayAddT => {
+            if super::dims::val_kind(inst) == super::dims::KIND_TMP {
+                m.sb = tmp(u32::try_from(inst.p).ok()?)?;
+            }
+            jit_row_array_add as *const ()
+        }
+        // `(string)$x`: a string or an int, else the interpreter's row.
+        TOp::CastStrT => {
+            if super::dims::dim_kind(inst) == super::dims::KIND_TMP {
+                m.sb = tmp(inst.a)?;
+            }
+            m.db = tmp(u32::try_from(inst.p).ok()?)?;
+            m.arith = ROW_VAL;
+            jit_row_cast_str as *const ()
+        }
+        // `(int)`, `(float)`, `(bool)`, `(array)` (the operand's kind in
+        // `k`, 1: a consumed temporary; the kind of cast in `e`).
+        TOp::CastX => {
+            if inst.k == 1 {
+                m.sb = tmp(inst.a)?;
+            }
+            m.db = tmp(inst.b)?;
+            m.arith = match inst.e {
+                0 => ROW_INT,
+                2 => ROW_BOOL,
+                _ => ROW_VAL,
+            };
+            jit_row_cast as *const ()
+        }
+        TOp::FetchObjProp | TOp::FetchObjPropTo => {
+            if !plain_prop_place(code, inst.a) {
+                return None;
+            }
+            m.db = tmp(inst.b)?;
+            m.arith = ROW_VAL;
+            jit_row_fetch_prop as *const ()
+        }
+        TOp::AssignObjProp
+        | TOp::AssignOpObjProp
+        | TOp::ConcatObjProp
+        | TOp::IncDecObjProp
+        | TOp::IssetObjProp => {
+            // The op the row was made from: the value operand it
+            // consumes and the result temporary it keeps.
+            let (place, val, dst, is_bool) = match code.ops.get(inst.d as usize)? {
+                Op::AssignObjProp { place, val, dst }
+                | Op::AssignOpObjProp {
+                    place, val, dst, ..
+                } => (*place, Some(*val), *dst, false),
+                Op::IncDecObjProp { place, dst, .. } => (*place, None, *dst, false),
+                Op::IssetObjProp { place, dst, .. } => (*place, None, Some(*dst), true),
+                _ => return None,
+            };
+            if place != inst.a || !plain_prop_place(code, place) {
+                return None;
+            }
+            if let Some(Operand::Tmp(t)) = val {
+                m.sb = tmp(t)?;
+            }
+            if let Some(t) = dst {
+                m.db = tmp(t)?;
+                m.arith = if is_bool { ROW_BOOL } else { ROW_VAL };
+            }
+            if inst.op == TOp::ConcatObjProp {
+                jit_row_concat_prop as *const ()
+            } else {
+                jit_row_prop as *const ()
+            }
+        }
+        _ => return None,
+    };
+    m.class = C_ROW;
+    m.lit_a = i64::try_from(handler as usize).ok()?;
+    Some((C_ROW, m, 1))
+}
+
+/// A property row for the region at `inst`: the inline planner's `planner`
+/// row of class `class`, else (the planner declined for good, not for a
+/// cache that holds no entry yet: [`soft`]) the handler row
+/// ([`plan_extra_row`]), which takes the properties the inline rows leave:
+/// dynamic ones, typed ones, strings, arrays.
+fn plan_prop_row(
+    scope: usize,
+    code: &crate::opcode::OpArray,
+    inst: &Inst,
+    class: u16,
+    planner: fn(usize, &crate::opcode::OpArray, &Inst) -> Option<JitMeta>,
+) -> Option<(u16, JitMeta)> {
+    let before = PLAN_SOFT.with(|s| s.replace(false));
+    let planned = planner(scope, code, inst);
+    let missed = PLAN_SOFT.with(Cell::get);
+    PLAN_SOFT.with(|s| s.set(before || missed));
+    if let Some(m) = planned {
+        return Some((class, m));
+    }
+    if missed {
+        return None;
+    }
+    plan_extra_row(code, inst).map(|(c, m, _)| (c, m))
+}
+
 #[cfg(test)]
 mod layout_tests {
     use super::*;
@@ -11204,6 +11433,37 @@ mod layout_tests {
         assert!(plan_row(&code, 0, &Inst::plain(TOp::Jmp)).is_none());
         // (A frameless call's row needs its op.)
         assert!(plan_row(&code, 0, &Inst::plain(TOp::FramelessQ)).is_none());
+        // The generic rows: the result temporary and what it holds, a
+        // consumed operand, and nothing for a temporary outside the frame.
+        let code = crate::opcode::OpArray {
+            num_tmps: 4,
+            ..crate::opcode::OpArray::default()
+        };
+        let cast = Inst {
+            k: 1,
+            a: 2,
+            b: 3,
+            e: 2,
+            ..Inst::plain(TOp::CastX)
+        };
+        let (class, m, step) = plan_extra_row(&code, &cast).expect("a handler row");
+        assert_eq!((class, step, m.inc), (C_ROW, 1, true));
+        assert_eq!(
+            (m.sb, m.db, m.arith),
+            (2 << SLOT_SHIFT, 3 << SLOT_SHIFT, ROW_BOOL)
+        );
+        let init = Inst {
+            p: 1,
+            ..Inst::plain(TOp::InitArrayT)
+        };
+        let (_, m, _) = plan_extra_row(&code, &init).expect("a handler row");
+        assert_eq!((m.db, m.arith, m.sb), (1 << SLOT_SHIFT, ROW_VAL, NO_DST));
+        let far = Inst {
+            p: 9,
+            ..Inst::plain(TOp::InitArrayT)
+        };
+        assert!(plan_extra_row(&code, &far).is_none());
+        assert!(plan_extra_row(&code, &Inst::plain(TOp::Jmp)).is_none());
     }
 
     /// The payload word of a `Value::Array`: its block's address, or the
