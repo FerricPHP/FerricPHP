@@ -1641,13 +1641,115 @@ pub(super) unsafe fn isset_dim(frame: *mut Frame, inst: &Inst) -> bool {
     isset_dim_cv_in(f, inst.a, dim, inst.c >> SLOT_SHIFT, inst.e != 0)
 }
 
-/// `TOp::IssetDimL`: `isset($cv[$key])` / `empty($cv[$key])` with an
-/// int or a string offset ([`isset_lean`]), else [`isset_dim`].
+/// `TOp::IssetDimL`: `isset($cv[$key])` / `empty($cv[$key])`: the common
+/// cases without a call ([`isset_quick`]), so without saving a register,
+/// else [`isset_dim_lean_rest`].
 ///
 /// # Safety
 /// As [`fetch_dim`].
 #[inline(never)]
 pub(super) unsafe fn isset_dim_lean(frame: *mut Frame, inst: &Inst) -> bool {
+    // SAFETY: as in `fetch_dim`.
+    if isset_quick(unsafe { &mut *frame }, inst).is_some() {
+        return true;
+    }
+    // SAFETY: the caller's contract, passed on; the quick path's borrow of
+    // the frame has ended, and it changed nothing when it declined.
+    unsafe { isset_dim_lean_rest(frame, inst) }
+}
+
+/// The part of [`isset_lean`] that needs no call, with its result stored:
+/// the array in the variable or behind its reference; an int offset, or a
+/// string offset with a known hash (a literal, or a variable or kept
+/// temporary not starting like a number) found by identity or by a short
+/// comparison ([`HashTable::quick_find`]); the result temporary holding a
+/// scalar; for `empty`, an element whose truth is one test. `None`,
+/// nothing changed, for anything else (a consumed string temporary,
+/// whose release is a call, included).
+#[inline(always)]
+#[allow(clippy::inline_always)] // the body of `isset_dim_lean`
+fn isset_quick(f: &mut Frame, inst: &Inst) -> Option<()> {
+    let r = {
+        let held;
+        let arr = match f.slots.cvs().get(inst.a as usize).and_then(CvSlot::get) {
+            Some(Value::Array(arr)) => arr,
+            Some(Value::Reference(r)) => {
+                held = r.try_borrow()?;
+                let Value::Array(arr) = &*held else {
+                    return None;
+                };
+                arr
+            }
+            _ => return None,
+        };
+        let kind = dim_kind(inst);
+        let key = match kind {
+            KIND_LIT => f.code().literals.get(inst.b as usize),
+            KIND_CV => f.slots.cvs().get(inst.b as usize).and_then(CvSlot::get),
+            KIND_TMP | KIND_TMPKEEP => f.slots.tmps().get(inst.b as usize),
+            _ => None,
+        };
+        let found = match key? {
+            Value::Int(i) => arr.lean_get_int(*i),
+            // A literal string is no integer key (see `isset_lean`); any
+            // other string is one only if it starts like a number.
+            Value::Str(s)
+                if kind == KIND_LIT || (kind != KIND_TMP && ArrayKey::surely_str(s.as_bytes())) =>
+            {
+                arr.quick_find(s, ArrayKey::known_hash(s)?)?
+            }
+            _ => return None,
+        };
+        let empty = inst.e != 0;
+        match found {
+            None => empty,
+            Some(v) if empty => !quick_truth(v)?,
+            Some(Value::Null) => false,
+            Some(Value::Reference(r)) => !r.try_borrow()?.is_null(),
+            Some(_) => true,
+        }
+    };
+    let slot = f
+        .slots
+        .tmps_mut()
+        .get_mut((inst.c >> SLOT_SHIFT) as usize)?;
+    if !matches!(
+        slot,
+        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+    ) {
+        return None;
+    }
+    // The old value is a scalar, which owns nothing: no drop.
+    std::mem::forget(std::mem::replace(slot, Value::Bool(r)));
+    Some(())
+}
+
+/// `zend_is_true` of an element when it is one test without a call:
+/// null, bool, int, string, array; `None` for the rest ([`isset_lean`]
+/// asks `plain_truth`).
+#[inline(always)]
+#[allow(clippy::inline_always)] // part of `isset_quick`
+fn quick_truth(v: &Value) -> Option<bool> {
+    Some(match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Int(i) => *i != 0,
+        Value::Str(s) => {
+            let b = s.as_bytes();
+            !(b.is_empty() || (b.len() == 1 && b[0] == b'0'))
+        }
+        Value::Array(a) => !a.is_empty(),
+        _ => return None,
+    })
+}
+
+/// [`isset_dim_lean`] beyond [`isset_quick`]: [`isset_lean`], else
+/// [`isset_dim`].
+///
+/// # Safety
+/// As [`fetch_dim`].
+#[inline(never)]
+unsafe fn isset_dim_lean_rest(frame: *mut Frame, inst: &Inst) -> bool {
     // SAFETY: as in `fetch_dim`.
     let f = unsafe { &mut *frame };
     if let Some(r) = isset_lean(f, inst) {

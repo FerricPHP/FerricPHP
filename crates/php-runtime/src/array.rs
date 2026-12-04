@@ -576,16 +576,97 @@ unsafe fn dup_value(p: *mut u8, source: *const HashTable) {
     // SAFETY: the caller's; a lone reference's copy is replaced without a
     // drop (it took no count), by a copy of its value, which takes one.
     unsafe {
-        if let Some(Value::Reference(r)) = &*p.cast::<Option<Value>>() {
-            if r.refcount() == 1 {
-                let inner = &*r.as_ptr();
-                if !matches!(inner, Value::Array(a) if std::ptr::eq(a.table(), source)) {
-                    p.cast::<Option<Value>>().write(Some(inner.clone()));
-                    return;
+        // `Z_REFCOUNTED` first, as `zend_array_dup_element`: a scalar or a
+        // hole costs one test, and only a handle asks whether it is a
+        // reference.
+        let tag = *p;
+        if tag.wrapping_sub(TAG_STR) > TAG_REFERENCE - TAG_STR {
+            return;
+        }
+        if tag == TAG_REFERENCE {
+            if let Some(Value::Reference(r)) = &*p.cast::<Option<Value>>() {
+                if r.refcount() == 1 {
+                    let inner = &*r.as_ptr();
+                    if !matches!(inner, Value::Array(a) if std::ptr::eq(a.table(), source)) {
+                        p.cast::<Option<Value>>().write(Some(inner.clone()));
+                        return;
+                    }
                 }
             }
         }
         addref_raw(p);
+    }
+}
+
+/// Arrays of up to this many elements are copied element by element in
+/// the pass that raises the counts (`zend_array_dup_elements`), larger ones
+/// by one `memcpy` before it.
+const DUP_IN_PASS: usize = 16;
+
+/// Copies `n` elements of `stride` bytes (16 for a list, 32 for buckets)
+/// from `src` to `dst` and raises what each holds ([`dup_value`]), and
+/// the counts of string keys when `str_keys`.
+///
+/// # Safety
+///
+/// `src` holds `n` initialised elements of the table at `source`; `dst`
+/// is writable for as many and overlaps nothing of `src`.
+#[inline(always)]
+unsafe fn dup_run(
+    src: *const u8,
+    dst: *mut u8,
+    n: usize,
+    stride: usize,
+    source: *const HashTable,
+    str_keys: bool,
+) {
+    // SAFETY: the caller's; every element is copied before its counts are
+    // raised, and raising a count cannot fail.
+    unsafe {
+        if n <= DUP_IN_PASS {
+            for i in 0..n {
+                let d = dst.add(i * stride);
+                ptr::copy_nonoverlapping(src.add(i * stride), d, stride);
+                dup_elem(d, source, str_keys);
+            }
+        } else {
+            ptr::copy_nonoverlapping(src, dst, n * stride);
+            for i in 0..n {
+                dup_elem(dst.add(i * stride), source, str_keys);
+            }
+        }
+    }
+}
+
+/// [`dup_value`] of the element copied to `d`, and its string key's count
+/// when `str_keys` (a bucket).
+#[inline(always)]
+unsafe fn dup_elem(d: *mut u8, source: *const HashTable, str_keys: bool) {
+    // SAFETY: the caller's: `d` is a copied element (a bucket when
+    // `str_keys`), its counts not raised yet.
+    unsafe {
+        dup_value(d, source);
+        if str_keys && *d.add(16) == K_STR as u8 {
+            key_addref(*d.add(24).cast::<u64>());
+        }
+    }
+}
+
+/// Copies the `cap` chain heads in front of a hash block (`HT_HASH_SIZE`
+/// bytes): the two common sizes as a fixed copy, without a call.
+///
+/// # Safety
+///
+/// Both pointers address `cap * 4` bytes, not overlapping.
+#[inline(always)]
+unsafe fn copy_heads(src: *const u8, dst: *mut u8, cap: u32) {
+    // SAFETY: the caller's.
+    unsafe {
+        match cap {
+            8 => ptr::copy_nonoverlapping(src, dst, 32),
+            16 => ptr::copy_nonoverlapping(src, dst, 64),
+            _ => ptr::copy_nonoverlapping(src, dst, cap as usize * 4),
+        }
     }
 }
 
@@ -3246,6 +3327,34 @@ impl ArrayKey {
     pub fn small_int(b: &[u8]) -> Option<i64> {
         numeric_key(b)
     }
+
+    /// `ZSTR_H` of a string key when it costs no call: an in-word string's
+    /// hash is computed from the handle, a block's is read if it has one
+    /// (an interned or literal string always has). `None` for a block not
+    /// hashed yet ([`ZStr::hash_value`] hashes it).
+    #[inline(always)]
+    #[must_use]
+    pub fn known_hash(s: &ZStr) -> Option<u64> {
+        if s.identity().1 != usize::MAX {
+            // An in-word string (`identity` leaves its origin bit out of
+            // the mask): `hash_value` computes it without a call.
+            return Some(s.hash_value());
+        }
+        // SAFETY: a block, whose handle is the address of its header (one
+        // past it when uncounted, which `ZStr::hash_value` reads the same
+        // way, unaligned); the hash is the word at offset 8 and has its top
+        // bit set, anything else there is no hash. `ZStr` is a transparent
+        // pointer.
+        let h = unsafe {
+            ptr::from_ref(s)
+                .cast::<*const u8>()
+                .read()
+                .add(8)
+                .cast::<u64>()
+                .read_unaligned()
+        };
+        ((h as i64) < 0).then_some(h)
+    }
 }
 
 impl HashTable {
@@ -3257,6 +3366,37 @@ impl HashTable {
         let b = self.find_str(s, h as u32);
         // SAFETY: a found bucket is live.
         (!b.is_null()).then(|| unsafe { &*chained_val(b) })
+    }
+
+    /// [`lean_find`](Self::lean_find) without a call: `None` when the
+    /// answer needs one, which is a block key of 32 bytes or more as long
+    /// as `s` and not the same block (compared out of line).
+    #[inline(always)]
+    #[must_use]
+    pub fn quick_find(&self, s: &ZStr, h: u64) -> Option<Option<&Value>> {
+        let want = kw_str(h as u32);
+        let (bits, same) = s.identity();
+        // SAFETY: as in `find_int`; a found bucket is live.
+        unsafe {
+            let mut i = *self.head(h as u32);
+            while i != INVALID {
+                let b = self.bucket(i);
+                if *b_kw(b) == want {
+                    if (*b_bits(b) as usize ^ bits) & same == 0 {
+                        return Some(Some(&*chained_val(b)));
+                    }
+                    if same == usize::MAX {
+                        match string::eq_quick(&*b_bits(b).cast::<ZStr>(), s) {
+                            Some(true) => return Some(Some(&*chained_val(b))),
+                            Some(false) => {}
+                            None => return None,
+                        }
+                    }
+                }
+                i = *b_next(b);
+            }
+        }
+        Some(None)
     }
 
     /// [`lean_find`](Self::lean_find), writable.
@@ -3627,31 +3767,52 @@ impl Clone for HashTable {
     /// `zend_array_dup`: the block copied, the counts of what it holds
     /// raised in one pass.
     fn clone(&self) -> HashTable {
-        let mut t = HashTable {
-            data: no_data(),
-            mask: MIN_MASK,
-            cap: 0,
-            used: self.used,
-            count: self.count,
-            pos: self.pos,
-            flags: self.flags & !(ITER_MASK | INDEX_RESET),
-            next_free: self.next_free,
-        };
-        if self.cap == 0 {
-            return t;
+        let mut t = std::mem::MaybeUninit::<HashTable>::uninit();
+        // SAFETY: `dup_into` writes the whole table.
+        unsafe {
+            self.dup_into(t.as_mut_ptr());
+            t.assume_init()
         }
+    }
+}
+
+impl HashTable {
+    /// `zend_array_dup` into the table at `t`, which holds nothing: the
+    /// header is written there directly (a copy-on-write writes it into the
+    /// new array's block, [`ZArray::separate`], not onto the stack first).
+    /// A list or a hash without holes is copied element by element in the
+    /// pass that raises the counts, the chain heads as they are; a hash with
+    /// holes is packed (`zend_array_dup_elements` with holes).
+    ///
+    /// # Safety
+    ///
+    /// `t` is valid for writing a `HashTable`; what it held is not dropped.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the body of `clone` and of `ZArray::separate`
+    unsafe fn dup_into(&self, t: *mut HashTable) {
         // SAFETY: the new block is as large as the old one; raising a count
         // cannot fail, so the copy is complete whenever control leaves.
         unsafe {
+            t.write(HashTable {
+                data: no_data(),
+                mask: MIN_MASK,
+                cap: 0,
+                used: self.used,
+                count: self.count,
+                pos: self.pos,
+                flags: self.flags & !(ITER_MASK | INDEX_RESET),
+                next_free: self.next_free,
+            });
+            if self.cap == 0 {
+                return;
+            }
+            let t = &mut *t;
             let src = self.data.as_ptr();
+            let source: *const HashTable = self;
             if self.is_packed() {
+                // `zend_array_dup_packed_elements`: holes are copied too.
                 t.packed_resize(self.cap);
-                let dst = t.data.as_ptr();
-                ptr::copy_nonoverlapping(src, dst, self.used as usize * 16);
-                let source: *const HashTable = self;
-                for i in 0..self.used as usize {
-                    dup_value(dst.add(i * 16), source);
-                }
+                dup_run(src, t.data.as_ptr(), self.used as usize, 16, source, false);
             } else if self.used == self.count {
                 // No holes: heads, links and buckets as they are.
                 let layout = hash_layout(self.cap);
@@ -3660,28 +3821,20 @@ impl Clone for HashTable {
                     alloc::handle_alloc_error(layout);
                 }
                 let heads = self.cap as usize * 4;
-                ptr::copy_nonoverlapping(src.sub(heads), p, heads + self.used as usize * 32);
+                copy_heads(src.sub(heads), p, self.cap);
                 let dst = p.add(heads);
                 t.data = NonNull::new_unchecked(dst);
                 t.cap = self.cap;
                 t.mask = self.mask;
-                let source: *const HashTable = self;
+                let n = self.used as usize;
+                if self.flags & STATIC_KEYS != 0 {
+                    dup_run(src, dst, n, 32, source, false);
+                } else {
+                    dup_run(src, dst, n, 32, source, true);
+                }
                 if self.flags & INDEX_RESET != 0 {
                     // The heads copied are all empty: the copy's are linked.
-                    t.used = self.used;
                     t.rechain();
-                }
-                if self.flags & STATIC_KEYS != 0 {
-                    for i in 0..self.used as usize {
-                        dup_value(dst.add(i * 32), source);
-                    }
-                } else {
-                    for i in 0..self.used as usize {
-                        dup_value(dst.add(i * 32), source);
-                        if *dst.add(i * 32 + 16) == K_STR as u8 {
-                            key_addref(*dst.add(i * 32 + 24).cast::<u64>());
-                        }
-                    }
                 }
             } else {
                 // Holes are left behind (`zend_array_dup` packs them out).
@@ -3713,7 +3866,6 @@ impl Clone for HashTable {
                 t.rechain();
             }
         }
-        t
     }
 }
 
@@ -4096,7 +4248,18 @@ impl ZArray {
             return unsafe { &mut (*self.0.as_ptr()).table };
         }
         let src = self.table();
-        let new = ZArray::boxed(src.clone());
+        // `zend_array_dup`: the array's block first, the table copied into
+        // it in place.
+        let mut b = Box::<ArrBox>::new_uninit();
+        let p = b.as_mut_ptr();
+        // SAFETY: every field of the block is written before it is assumed
+        // initialised; `dup_into` writes the whole table.
+        let new = unsafe {
+            (&raw mut (*p).count).write(Cell::new(1));
+            (&raw mut (*p).gc).write(Cell::new(0));
+            src.dup_into(&raw mut (*p).table);
+            ZArray(NonNull::from(Box::leak(b.assume_init())))
+        };
         if src.has_iterators() {
             let squeezed = !src.is_packed() && !src.is_without_holes();
             // SAFETY: just allocated, count 1.
@@ -5507,5 +5670,270 @@ mod tests {
         t.set_internal_pointer(p);
         t.move_prev();
         assert_eq!(t.current().and_then(Value::as_int), Some(2));
+    }
+
+    /// A counted string (one that needs a block).
+    fn counted(s: &str) -> ZStr {
+        let z = ZStr::from(format!("{s} -- long enough for a block"));
+        assert!(z.is_counted());
+        z
+    }
+
+    /// The array `a` separated from a second holder (`SEPARATE_ARRAY`):
+    /// the copy, and `a` left as it was.
+    fn separated(a: &ZArray) -> ZArray {
+        let mut b = a.clone();
+        assert_eq!(a.refcount(), 2);
+        b.make_mut();
+        assert_eq!(a.refcount(), 1);
+        assert!(!ZArray::ptr_eq(a, &b));
+        b
+    }
+
+    /// What a copy must keep of its source (`zend_array_dup`): elements,
+    /// order, form, size, next index and internal pointer.
+    fn assert_same_shape(a: &HashTable, b: &HashTable) {
+        assert_eq!(a, b);
+        assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>());
+        assert_eq!(a.is_packed(), b.is_packed());
+        assert_eq!(a.table_size(), b.table_size());
+        assert_eq!(a.next_free_element(), b.next_free_element());
+        assert_eq!(a.current_key(), b.current_key());
+    }
+
+    #[test]
+    fn dup_packed_raises_counts_and_keeps_the_shape() {
+        let s = counted("element");
+        let inner = ZArray::from_values([Value::Int(7)]);
+        let mut t = HashTable::new();
+        t.push(Value::Int(1)).unwrap();
+        t.push(Value::Str(s.clone())).unwrap();
+        t.push(Value::Array(inner.clone())).unwrap();
+        t.push(Value::Str(ZStr::from("short"))).unwrap();
+        t.push(Value::Null).unwrap();
+        t.move_next();
+        let a = ZArray::from_table(t);
+        assert_eq!((s.refcount(), inner.refcount()), (2, 2));
+        let b = separated(&a);
+        assert_same_shape(&a, &b);
+        assert!(b.is_packed());
+        assert_eq!(b.current().and_then(Value::as_str), Some(&s));
+        assert_eq!((s.refcount(), inner.refcount()), (3, 3));
+        drop(b);
+        assert_eq!((s.refcount(), inner.refcount()), (2, 2));
+        drop(a);
+        assert_eq!((s.refcount(), inner.refcount()), (1, 1));
+    }
+
+    #[test]
+    fn dup_packed_with_holes_keeps_them() {
+        let mut t = HashTable::new();
+        for i in 0..5 {
+            t.push(Value::Str(counted(&i.to_string()))).unwrap();
+        }
+        t.remove(&ArrayKey::Int(1));
+        t.remove(&ArrayKey::Int(4));
+        assert!(t.is_packed());
+        let a = ZArray::from_table(t);
+        let b = separated(&a);
+        assert_same_shape(&a, &b);
+        assert!(b.is_packed());
+        assert_eq!(b.len(), 3);
+        assert_eq!(b.next_index(), 5);
+        assert!(b.get_int(1).is_none() && b.get_int(4).is_none());
+        let mut b = b;
+        b.make_mut().push(Value::Int(9)).unwrap();
+        assert_eq!(b.get_int(5).and_then(Value::as_int), Some(9));
+        assert_eq!(a.len(), 3);
+    }
+
+    #[test]
+    fn dup_large_packed_copies_in_one_block() {
+        let s = counted("shared");
+        let a = ZArray::from_values((0..40).map(|_| Value::Str(s.clone())));
+        assert_eq!(s.refcount(), 41);
+        let b = separated(&a);
+        assert_same_shape(&a, &b);
+        assert_eq!(s.refcount(), 81);
+        drop(b);
+        assert_eq!(s.refcount(), 41);
+    }
+
+    #[test]
+    fn dup_hash_with_string_keys_raises_key_counts() {
+        for n in [2usize, 8, 40] {
+            let keys: Vec<ZStr> = (0..n).map(|i| counted(&format!("key{i}"))).collect();
+            let v = counted("value");
+            let mut t = HashTable::new();
+            for k in &keys {
+                t.insert(k.clone(), Value::Str(v.clone()));
+            }
+            t.insert(ZStr::from("short"), Value::Int(-1));
+            t.move_next();
+            let a = ZArray::from_table(t);
+            assert!(!a.is_packed());
+            assert!(keys.iter().all(|k| k.refcount() == 2));
+            let b = separated(&a);
+            assert_same_shape(&a, &b);
+            assert!(keys.iter().all(|k| k.refcount() == 3));
+            assert_eq!(v.refcount() as usize, 1 + 2 * n);
+            // The chains were copied: every key is found in the copy.
+            for k in &keys {
+                assert!(b.get_str(k).is_some());
+            }
+            assert_eq!(b.get_str("short").and_then(Value::as_int), Some(-1));
+            drop(b);
+            assert!(keys.iter().all(|k| k.refcount() == 2));
+            assert_eq!(v.refcount() as usize, 1 + n);
+        }
+    }
+
+    #[test]
+    fn dup_hash_with_int_keys_keeps_chains_and_next_index() {
+        let mut t = HashTable::new();
+        for k in [10i64, 5, 100, -3, 64] {
+            t.insert(k, Value::Int(k * 2));
+        }
+        t.move_next();
+        t.move_next();
+        let a = ZArray::from_table(t);
+        assert!(!a.is_packed());
+        let b = separated(&a);
+        assert_same_shape(&a, &b);
+        assert_eq!(b.next_index(), 101);
+        for k in [10i64, 5, 100, -3, 64] {
+            assert_eq!(b.get_int(k).and_then(Value::as_int), Some(k * 2));
+        }
+        assert_eq!(b.current_key(), Some(&ArrayKey::Int(100)));
+    }
+
+    #[test]
+    fn dup_hash_with_holes_packs_them_out() {
+        let mut t = HashTable::new();
+        let keys: Vec<ZStr> = (0..6).map(|i| counted(&format!("k{i}"))).collect();
+        for (i, k) in (0i64..).zip(&keys) {
+            t.insert(k.clone(), Value::Int(i));
+        }
+        t.remove(&ArrayKey::Str(keys[1].clone()));
+        t.remove(&ArrayKey::Str(keys[4].clone()));
+        let p = t.position_of(&ArrayKey::Str(keys[3].clone())).unwrap();
+        t.set_internal_pointer(p);
+        let a = ZArray::from_table(t);
+        assert!(!a.is_without_holes());
+        let b = separated(&a);
+        assert_same_shape(&a, &b);
+        assert!(b.is_without_holes());
+        assert_eq!(b.current().and_then(Value::as_int), Some(3));
+        assert_eq!(keys[0].refcount(), 3);
+        assert_eq!(keys[1].refcount(), 1);
+    }
+
+    #[test]
+    fn dup_copies_a_lone_reference_as_its_value() {
+        let s = counted("referenced");
+        let lone = crate::PhpRef::new(Value::Str(s.clone()));
+        let shared = crate::PhpRef::new(Value::Int(5));
+        let other = shared.clone();
+        for packed in [true, false] {
+            let mut t = HashTable::new();
+            if !packed {
+                t.insert(ZStr::from("x"), Value::Null);
+            }
+            t.push(Value::Reference(lone.clone())).unwrap();
+            t.push(Value::Reference(shared.clone())).unwrap();
+            let a = ZArray::from_table(t);
+            assert_eq!(a.is_packed(), packed);
+            assert_eq!(lone.refcount(), 2);
+            let b = separated(&a);
+            // `lone` has this handle too: it is no lone reference here.
+            assert!(b.get_int(0).is_some_and(Value::is_reference));
+            assert!(b.get_int(1).is_some_and(Value::is_reference));
+            assert_eq!(lone.refcount(), 3);
+            assert_eq!(shared.refcount(), 4);
+            drop(b);
+            drop(a);
+        }
+        assert_eq!(shared.refcount(), 2);
+        drop(other);
+        // A reference held by the array alone: the copy holds its value.
+        let mut t = HashTable::new();
+        t.push(Value::Reference(crate::PhpRef::new(Value::Str(s.clone()))))
+            .unwrap();
+        t.insert(
+            ZStr::from("key"),
+            Value::Reference(crate::PhpRef::new(Value::Int(3))),
+        );
+        drop(lone);
+        let a = ZArray::from_table(t);
+        assert_eq!(s.refcount(), 2);
+        let b = separated(&a);
+        assert!(a.get_int(0).is_some_and(Value::is_reference));
+        assert_eq!(b.get_int(0).and_then(Value::as_str), Some(&s));
+        assert_eq!(b.get_str("key").and_then(Value::as_int), Some(3));
+        assert!(a.get_str("key").is_some_and(Value::is_reference));
+        assert_eq!(s.refcount(), 3);
+    }
+
+    #[test]
+    fn dup_nested_arrays_share_the_inner_ones() {
+        let inner = ZArray::from_values([Value::Int(1), Value::Int(2)]);
+        let mut t = HashTable::new();
+        t.insert(ZStr::from("in"), Value::Array(inner.clone()));
+        t.insert(ZStr::from("empty"), Value::Array(ZArray::new()));
+        let a = ZArray::from_table(t);
+        assert_eq!(inner.refcount(), 2);
+        let b = separated(&a);
+        assert_same_shape(&a, &b);
+        assert_eq!(inner.refcount(), 3);
+        assert!(b
+            .get_str("in")
+            .and_then(Value::as_array)
+            .is_some_and(|x| ZArray::ptr_eq(x, &inner)));
+        // A write to the inner array of the copy separates it in turn.
+        let mut b = b;
+        if let Some(Value::Array(x)) = b.make_mut().get_str_mut("in") {
+            x.make_mut().push(Value::Int(3)).unwrap();
+        }
+        assert_eq!(inner.len(), 2);
+        assert_eq!(inner.refcount(), 2);
+        drop(b);
+        assert_eq!(inner.refcount(), 2);
+    }
+
+    #[test]
+    fn known_hash_is_the_hash_when_known() {
+        let short = ZStr::from("ab");
+        assert_eq!(ArrayKey::known_hash(&short), Some(short.hash_value()));
+        let interned = ZStr::intern("an interned key long enough");
+        assert_eq!(ArrayKey::known_hash(&interned), Some(interned.hash_value()));
+        let fresh = counted("fresh");
+        assert!(ArrayKey::known_hash(&fresh).is_none_or(|h| h == fresh.hash_value()));
+        let h = fresh.hash_value();
+        assert_eq!(ArrayKey::known_hash(&fresh), Some(h));
+    }
+
+    #[test]
+    fn quick_find_finds_by_identity_and_short_content() {
+        let mut t = HashTable::new();
+        let mid = counted("mid");
+        let long = ZStr::from(String::from(
+            "a key of thirty-two bytes or more, compared out of line",
+        ));
+        t.insert(mid.clone(), Value::Int(1));
+        t.insert(long.clone(), Value::Int(2));
+        t.insert(ZStr::from("abc"), Value::Int(3));
+        let q = |s: &ZStr| {
+            t.quick_find(s, s.hash_value())
+                .map(|v| v.and_then(Value::as_int))
+        };
+        assert_eq!(q(&mid), Some(Some(1)));
+        assert_eq!(q(&long), Some(Some(2)));
+        assert_eq!(q(&ZStr::from("abc")), Some(Some(3)));
+        // Another block of the same bytes: compared in line when short,
+        // left to the caller when long.
+        assert_eq!(q(&ZStr::new(mid.as_bytes())), Some(Some(1)));
+        assert_eq!(q(&ZStr::new(long.as_bytes())), None);
+        assert_eq!(q(&ZStr::from("abd")), Some(None));
+        assert_eq!(q(&counted("missing")), Some(None));
     }
 }
