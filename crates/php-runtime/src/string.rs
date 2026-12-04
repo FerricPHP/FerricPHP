@@ -3381,6 +3381,14 @@ pub struct ZStrFill<'a> {
     _buf: PhantomData<&'a mut &'a mut [u8]>,
 }
 
+impl std::fmt::Debug for ZStrFill<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ZStrFill")
+            .field("left", &self.left)
+            .finish_non_exhaustive()
+    }
+}
+
 #[cold]
 #[inline(never)]
 fn fill_overflow() -> ! {
