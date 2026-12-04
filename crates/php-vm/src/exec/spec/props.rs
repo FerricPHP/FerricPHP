@@ -73,7 +73,7 @@ fn write_hit_key(f: &Frame, pid: PlaceId) -> Option<Hit> {
     if f.kind() == FrameKind::Builtin {
         return None;
     }
-    // SAFETY: as in `plain_key_lean`: the entry's fields are copied out at
+    // SAFETY: as in `plain_hit`: the entry's fields are copied out at
     // once, and nothing runs meanwhile that could refill the cache.
     let cache = unsafe { f.code().prop_cache.try_borrow_unguarded() }.ok()?;
     let e = entry_for_base(f, cache.get(pid as usize)?);
@@ -100,7 +100,7 @@ fn hit_key(f: &Frame, pid: PlaceId, want: u16, refuse: u16) -> Option<Hit> {
     if f.kind() == FrameKind::Builtin {
         return None;
     }
-    // SAFETY: as in `plain_key_lean`: the entry's fields are copied out at
+    // SAFETY: as in `plain_hit`: the entry's fields are copied out at
     // once, and nothing runs meanwhile that could refill the cache. The
     // entry is the one filled for the base object's class (an alternate
     // of a polymorphic site: `CACHE_POLYMORPHIC_PTR`'s class compare,
@@ -462,16 +462,17 @@ fn slot_array<R>(slot: Option<&Value>, read: impl FnOnce(&ZArray) -> Option<R>) 
 /// dereferenced and copied; `None` otherwise.
 #[inline(always)]
 fn read_dim_hit(f: &Frame, pid: PlaceId, dim: Operand) -> Option<Value> {
-    let (class, slot, base, _) = plain_key(f, pid, PC_READ)?;
+    let (od, e) = plain_hit(f, pid, allows(PC_READ))?;
     let key = super::dim_ref_in(f, dim)?;
-    let od = plain_obj(f, base, class)?;
-    let slots = od.slots.try_borrow().ok()?;
-    let v = match slots.get(slot)? {
+    // SAFETY: the element is copied out (at most a count incremented);
+    // nothing runs that could borrow the slots mutably meanwhile.
+    let slots = unsafe { od.slots.peek() }?;
+    let v = match slots.get(e.slot)? {
         Some(Value::Array(a)) => elem_copy(a, key),
         Some(Value::Reference(r)) => elem_copy_ref(r, key),
         _ => None,
     };
-    drop(slots);
+    debug_assert!(!od.slots.is_mut_borrowed());
     v
 }
 
@@ -596,14 +597,17 @@ pub(in crate::exec) fn fetch_prop_dim_lean(
     }
     let tmps = f.slots.tmps_mut().as_mut_ptr();
     let f: &Frame = f;
-    let (class, slot, base) = plain_key_lean(f, pid, PC_READ)?;
+    let (od, e) = plain_hit(f, pid, allows(PC_READ))?;
     let key = super::dim_ref_in(f, dim)?;
-    let od = plain_obj(f, base, class)?;
-    let slots = od.slots.try_borrow().ok()?;
+    // SAFETY: the element is copied out (`store_copy_lean` clones it and
+    // releases at most a string or a scalar the destination held; the
+    // offset temporary it may clear holds a string): nothing runs that
+    // could borrow the slots mutably while `slots` is used.
+    let slots = unsafe { od.slots.peek() }?;
     // The array, directly or through a reference (left by `&$this->a`, a
     // by-reference argument or `foreach` by reference).
     let guard;
-    let a = match slots.get(slot) {
+    let a = match slots.get(e.slot) {
         Some(Some(Value::Array(a))) => a,
         Some(Some(Value::Reference(r))) => {
             guard = r.try_borrow()?;
@@ -651,13 +655,12 @@ pub(in crate::exec) fn fetch_prop_lean(
     }
     let tmps = f.slots.tmps_mut().as_mut_ptr();
     let f: &Frame = f;
-    let (class, slot, base) = plain_key_lean(f, pid, PC_READ)?;
-    let od = plain_obj(f, base, class)?;
+    let (od, e) = plain_hit(f, pid, allows(PC_READ))?;
     // SAFETY: the value is copied out (`store_copy_lean` clones it and
     // releases at most a string or a scalar the variable held): nothing
     // runs that could borrow the slots mutably while `slots` is used.
     let slots = unsafe { od.slots.peek() }?;
-    let r = match slots.get(slot)? {
+    let r = match slots.get(e.slot)? {
         None => None,
         // `ZVAL_COPY_DEREF` of a reference the slot holds (left by
         // `&$this->p`, a by-reference argument or `foreach` by reference):
@@ -793,18 +796,19 @@ fn is_dim_miss_hit(f: &Frame, pid: PlaceId, dim: Operand) -> bool {
 /// without conversions. `None` for the slower paths.
 #[inline(always)]
 fn isset_dim_hit(f: &Frame, pid: PlaceId, dim: Operand, empty: bool) -> Option<bool> {
-    let hit = hit_key(f, pid, PC_ISSET, PC_DYN)?;
+    let (od, e) = plain_hit(f, pid, allows(PC_ISSET))?;
     let key = super::dim_ref_in(f, dim)?;
-    let od = hit_data(f, &hit)?;
-    let slots = od.slots.try_borrow().ok()?;
-    let r = match slots.get(hit.slot)?.as_ref()? {
+    // SAFETY: only read (`plain_truth` of the element runs no code);
+    // nothing runs that could borrow the slots mutably meanwhile.
+    let slots = unsafe { od.slots.peek() }?;
+    let r = match slots.get(e.slot)?.as_ref()? {
         Value::Null => Some(empty),
         v => slot_array(Some(v), |a| match super::table_dim(a, key) {
             Some(el) => isset_deref(el, empty),
             None => Some(empty),
         }),
     };
-    drop(slots);
+    debug_assert!(!od.slots.is_mut_borrowed());
     r
 }
 
@@ -828,10 +832,11 @@ fn assign_dim_hit(
     dst: Option<u32>,
 ) -> bool {
     use super::dims::{assign_write_sep, WriteDim};
-    let Some((class, slot, base, _)) = plain_key(f, pid, PC_READ | PC_WRITE) else {
+    let Some((od, e)) = plain_hit(f, pid, allows(PC_READ | PC_WRITE)) else {
         std::hint::cold_path();
         return false;
     };
+    let slot = e.slot;
     let Some(v) = super::dim_value_in(f, val) else {
         std::hint::cold_path();
         return false;
@@ -847,10 +852,6 @@ fn assign_dim_hit(
                 return false;
             }
         }
-    };
-    let Some(od) = plain_obj(f, base, class) else {
-        std::hint::cold_path();
-        return false;
     };
     let ret = dst.map(|_| copy_value(&v));
     let Ok(mut slots) = od.slots.try_borrow_mut() else {
@@ -1373,14 +1374,13 @@ fn incdec_in(od: &ObjectData, slot: usize, kind: IncDecKind) -> Option<Value> {
 }
 
 /// [`incdec_in`] on a cache hit of place `pid` in frame `f`: the entry
-/// and the object as the plain hits take them ([`plain_key`],
-/// [`plain_obj`]); a base holding the object through a reference out of
-/// line ([`incdec_ref_base`]).
+/// and the object as the plain hits take them ([`plain_hit`]); a base
+/// holding the object through a reference out of line
+/// ([`incdec_ref_base`]).
 #[inline(always)]
 fn incdec_hit(f: &Frame, pid: PlaceId, kind: IncDecKind) -> Option<Value> {
-    let (class, slot, base, _) = plain_key(f, pid, PC_READ | PC_WRITE)?;
-    if let Some(od) = plain_obj(f, base, class) {
-        return incdec_in(od, slot, kind);
+    if let Some((od, e)) = plain_hit(f, pid, allows(PC_READ | PC_WRITE)) {
+        return incdec_in(od, e.slot, kind);
     }
     incdec_ref_base(f, pid, kind)
 }
@@ -1525,89 +1525,111 @@ fn entry_for_base<'c>(
     e
 }
 
-/// [`plain_key`] of a write: the entry allows a plain write ([`PC_WRITE`])
-/// or the initialization of an uninitialized slot ([`PC_INIT`]); its flags
-/// come with it.
-#[inline(always)]
-#[allow(clippy::inline_always)] // the key of every plain property write
-fn plain_write_key(f: &Frame, pid: PlaceId) -> Option<(usize, usize, u32, u32, u16, usize)> {
-    if f.kind() == FrameKind::Builtin {
-        return None;
-    }
-    // SAFETY: as in `plain_key_lean`.
-    let cache = unsafe { f.code().prop_cache.try_borrow_unguarded() }.ok()?;
-    let e = entry_for_base(f, cache.get(pid as usize)?);
-    if e.flags & (PC_WRITE | PC_INIT) == 0 || e.flags & PC_DYN != 0 || e.scope_addr != scope_addr(f)
-    {
-        return None;
-    }
-    Some((
-        e.class_addr,
-        e.slot as usize,
-        e.base,
-        e.accept,
-        e.flags,
-        e.ok_class_addr,
-    ))
+/// The fields of a property cache entry a plain hit uses, copied out of
+/// the cache (no borrow of it is held while the property is accessed).
+#[derive(Clone, Copy)]
+struct PlainEntry {
+    /// The declared property's slot (`prop_info->offset`).
+    slot: usize,
+    /// [`crate::opcode::PropCacheEntry::accept`].
+    accept: u32,
+    /// The entry's `PC_*` bits.
+    flags: u16,
+    /// [`crate::opcode::PropCacheEntry::ok_class_addr`].
+    ok_class: usize,
 }
 
-/// The cache entry of place `pid` in frame `f` when it is filled in `f`'s
-/// class scope for a declared property and allows every access in `want`:
-/// the object's class address, the slot, the place's base and the
-/// accepted types, read under one borrow of the cache (the plain hits
-/// below need nothing else of it). An unfilled entry's class address (0)
-/// matches no object, so it is not tested here.
+/// The object a place's base holds directly in frame `f`: `$this`
+/// ([`PROP_CACHE_THIS`]) or a compiled variable holding the object itself
+/// (`Z_OBJ_P(container)` of `IS_UNUSED` / an `IS_CV` holding an object).
 #[inline(always)]
-fn plain_key(f: &Frame, pid: PlaceId, want: u16) -> Option<(usize, usize, u32, u32)> {
-    if f.kind() == FrameKind::Builtin {
-        return None;
+fn base_obj(f: &Frame, base: u32) -> Option<&Obj> {
+    if base == PROP_CACHE_THIS {
+        f.this()
+    } else {
+        match f.slots.cvs().get(base as usize)?.get()? {
+            Value::Object(o) => Some(o),
+            _ => None,
+        }
     }
-    // SAFETY: as in `plain_key_lean`.
-    let cache = unsafe { f.code().prop_cache.try_borrow_unguarded() }.ok()?;
-    let e = entry_for_base(f, cache.get(pid as usize)?);
-    if e.flags & (want | PC_DYN) != want || e.scope_addr != scope_addr(f) {
-        return None;
-    }
-    Some((e.class_addr, e.slot as usize, e.base, e.accept))
 }
 
-/// [`plain_key`] without the cache's borrow count: the entry's fields are
-/// copied out at once, and nothing runs in between that could refill the
-/// cache (the lean reads' first step).
+/// The alternate of entry `e` (a polymorphic site,
+/// `place::propcache::store_entry`) filled for the class at address `cls`
+/// with the same base, if any.
 #[inline(always)]
-fn plain_key_lean(f: &Frame, pid: PlaceId, want: u16) -> Option<(usize, usize, u32)> {
+fn alt_entry(
+    e: &crate::opcode::PropCacheEntry,
+    cls: usize,
+) -> Option<&crate::opcode::PropCacheEntry> {
+    let mut node = e.alt.as_deref();
+    while let Some(a) = node {
+        if a.class_addr == cls && a.base == e.base {
+            return Some(a);
+        }
+        node = a.alt.as_deref();
+    }
+    None
+}
+
+/// The cache hit of the plain property paths, for place `pid` in frame
+/// `f`: the object the place's base holds directly (not through a
+/// reference), not lazy, and the entry (or its alternate,
+/// `CACHE_POLYMORPHIC_PTR`) filled for that object's class in `f`'s class
+/// scope whose `PC_*` bits pass `ok`. The object's class is compared once,
+/// with the entry's (`EXPECTED(zobj->ce == CACHED_PTR(cache_slot))`); an
+/// unfilled entry's class address (0) matches no object. The object is
+/// fetched before the entry is chosen, so that a polymorphic site reads
+/// it once.
+#[inline(always)]
+fn plain_hit(
+    f: &Frame,
+    pid: PlaceId,
+    ok: impl FnOnce(u16) -> bool,
+) -> Option<(&ObjectData, PlainEntry)> {
     if f.kind() == FrameKind::Builtin {
+        std::hint::cold_path();
         return None;
     }
     // SAFETY: the shared reference lives for the copies below only; no
-    // exclusive borrow of the cache can start meanwhile.
+    // exclusive borrow of the cache (a refill) can start meanwhile, since
+    // nothing runs here but reads.
     let cache = unsafe { f.code().prop_cache.try_borrow_unguarded() }.ok()?;
-    let e = entry_for_base(f, cache.get(pid as usize)?);
-    if e.flags & (want | PC_DYN) != want || e.scope_addr != scope_addr(f) {
+    let mut e = cache.get(pid as usize)?;
+    let od = object::data(base_obj(f, e.base)?);
+    let cls = Rc::as_ptr(&od.class) as usize;
+    if cls != e.class_addr {
+        e = alt_entry(e, cls)?;
+    }
+    // (`not_lazy`: the object's flag, not a borrow of the lazy state.)
+    if !ok(e.flags) || e.scope_addr != scope_addr(f) || !od.not_lazy() {
+        std::hint::cold_path();
         return None;
     }
-    Some((e.class_addr, e.slot as usize, e.base))
+    Some((
+        od,
+        PlainEntry {
+            slot: e.slot as usize,
+            accept: e.accept,
+            flags: e.flags,
+            ok_class: e.ok_class_addr,
+        },
+    ))
 }
 
-/// The data of the object the base `base` holds directly in frame `f`
-/// (`$this`, or a compiled variable holding the object itself) when it is
-/// of the class at address `class` and not lazy: `Z_OBJ_P(container)` and
-/// `EXPECTED(zobj->ce == CACHED_PTR(cache_slot))`.
+/// [`plain_hit`]'s test of a read: a declared property ([`PC_DYN`] clear)
+/// whose entry allows every access in `want`.
 #[inline(always)]
-fn plain_obj(f: &Frame, base: u32, class: usize) -> Option<&ObjectData> {
-    let obj: &Obj = if base == PROP_CACHE_THIS {
-        f.this()?
-    } else {
-        match f.slots.cvs().get(base as usize)?.get()? {
-            Value::Object(o) => o,
-            _ => return None,
-        }
-    };
-    let od = object::data(obj);
-    if Rc::as_ptr(&od.class) as usize != class || !od.not_lazy() {
-        return None;
-    }
-    Some(od)
+fn allows(want: u16) -> impl FnOnce(u16) -> bool {
+    move |flags| flags & (want | PC_DYN) == want
+}
+
+/// [`plain_hit`]'s test of a write: a declared property whose entry allows
+/// a plain write ([`PC_WRITE`]) or the initialization of an uninitialized
+/// slot ([`PC_INIT`]).
+#[inline(always)]
+fn allows_write(flags: u16) -> bool {
+    flags & (PC_WRITE | PC_INIT) != 0 && flags & PC_DYN == 0
 }
 
 /// `ZEND_ASSIGN_OBJ` with a plain `OP_DATA` on a cache hit in its
@@ -1620,10 +1642,6 @@ fn plain_obj(f: &Frame, base: u32, class: usize) -> Option<&ObjectData> {
 /// which [`assign_hit`] then tries.
 #[inline(always)]
 fn assign_plain(f: &mut Frame, pid: PlaceId, val: Operand, dst: Option<u32>) -> bool {
-    let Some((class, slot, base, accept, flags, ok_class)) = plain_write_key(f, pid) else {
-        std::hint::cold_path();
-        return false;
-    };
     // The temporaries, for the move out of a consumed one below.
     let tmps_len = f.slots.tmps().len();
     let tmps = f.slots.tmps_mut().as_mut_ptr();
@@ -1642,21 +1660,22 @@ fn assign_plain(f: &mut Frame, pid: PlaceId, val: Operand, dst: Option<u32>) -> 
         std::hint::cold_path();
         return false;
     };
+    let Some((od, e)) = plain_hit(f, pid, allows_write) else {
+        std::hint::cold_path();
+        return false;
+    };
     // `hit_accepts`: the builtin types the property takes as-is, or an
     // object of exactly the class last accepted for a class-typed property
     // (constructor promotion of `Foo $foo`); anything else (a subclass not
     // yet seen, a union, a coercion) is the general hit's.
-    let accepted = accepts(accept, src)
+    let accepted = accepts(e.accept, src)
         || matches!(src, Value::Object(o)
-            if ok_class != 0 && Rc::as_ptr(object::class_of(o)) as usize == ok_class);
+            if e.ok_class != 0 && Rc::as_ptr(object::class_of(o)) as usize == e.ok_class);
     if matches!(src, Value::Reference(_)) || !accepted {
         std::hint::cold_path();
         return false;
     }
-    let Some(od) = plain_obj(f, base, class) else {
-        std::hint::cold_path();
-        return false;
-    };
+    let (slot, flags) = (e.slot, e.flags);
     // `OBJ_PROP(zobj, prop_offset)`: the slot, with no borrow flag written.
     // SAFETY: until the slice's last use below, only values are cloned
     // (counts incremented), moved and forgotten; the old value is
@@ -1687,34 +1706,48 @@ fn assign_plain(f: &mut Frame, pid: PlaceId, val: Operand, dst: Option<u32>) -> 
             _ => None,
         }
     };
-    // The result for `dst`, set beside the store: the arms return only the
-    // old value still to release (a `(old, result)` pair of options was
-    // moved through the stack byte-wise, 30 instructions a write).
-    let mut result = None;
-    let old = match cell {
-        // An initialized slot: a plain write.
-        // (A reference nothing else holds is a plain value again: it is
-        // replaced with the value itself, see `shared_ref`.)
-        Some(cur) if flags & PC_WRITE != 0 && !shared_ref(cur) => {
-            let owns_nothing = matches!(
-                cur,
-                Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
-            );
-            let new_val = match take_tmp(owns_nothing) {
+    // The result for `dst` (`Null` when there is none), set beside the
+    // store: no `Option` of the old value or of the result is moved
+    // through the stack (each was copied byte-wise, 30 instructions a
+    // write); an old value that owns nothing is overwritten, one that owns
+    // something released in its own arm.
+    let mut result = Value::Null;
+    match cell {
+        // An initialized slot holding a scalar or null, which owns nothing:
+        // a plain write, with nothing to release.
+        Some(cur)
+            if flags & PC_WRITE != 0
+                && matches!(
+                    cur,
+                    Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+                ) =>
+        {
+            let new_val = match take_tmp(true) {
                 Some(v) => v,
                 None => copy_value(src),
             };
             if dst.is_some() {
-                result = Some(copy_value(&new_val));
+                result = copy_value(&new_val);
+            }
+            // SAFETY: `cur` is a valid, initialized value that owns
+            // nothing: overwriting it without a drop leaks nothing.
+            unsafe { std::ptr::write(cur, new_val) };
+        }
+        // An initialized slot holding a counted value: a plain write and
+        // the old value's release once the slots are no longer used (a
+        // destructor may touch the object); one that stays referenced
+        // becomes a possible root (`zval_ptr_dtor` of the old value:
+        // `$this->child = null` of a child in a cycle of its own was never
+        // collected).
+        // (A reference nothing else holds is a plain value again: it is
+        // replaced with the value itself, see `shared_ref`.)
+        Some(cur) if flags & PC_WRITE != 0 && !shared_ref(cur) => {
+            let new_val = copy_value(src);
+            if dst.is_some() {
+                result = copy_value(&new_val);
             }
             let old = std::mem::replace(cur, new_val);
-            if owns_nothing {
-                // A scalar or null owns nothing: there is nothing to release.
-                std::mem::forget(old);
-                None
-            } else {
-                Some(old)
-            }
+            release_slot_value(Some(old));
         }
         // An uninitialized one: its initialization (`PC_INIT`: no magic
         // applies, and a readonly property is written from its class). A
@@ -1729,32 +1762,30 @@ fn assign_plain(f: &mut Frame, pid: PlaceId, val: Operand, dst: Option<u32>) -> 
                 None => copy_value(src),
             };
             if dst.is_some() {
-                result = Some(copy_value(&new_val));
+                result = copy_value(&new_val);
             }
             *cell = Some(new_val);
             // (As `store_in`: the slot is no longer one `unset()` left.)
             od.set_slot_unset(slot, false);
-            None
         }
         _ => {
             std::hint::cold_path();
             return false;
         }
-    };
-    // The old value is released once the slots are no longer used (a
-    // destructor may touch the object); one that stays referenced becomes a possible
-    // root (`zval_ptr_dtor` of the old value: `$this->child = null` of a
-    // child in a cycle of its own was never collected).
-    release_slot_value(old);
+    }
     if let Operand::Tmp(t) = val {
         if let Some(slot) = f.slots.tmps_mut().get_mut(t as usize) {
             put_tmp(slot, Value::Null);
         }
     }
-    if let (Some(d), Some(r)) = (dst, result) {
-        if let Some(slot) = f.slots.tmps_mut().get_mut(d as usize) {
-            put_tmp(slot, r);
+    match dst {
+        Some(d) => {
+            if let Some(slot) = f.slots.tmps_mut().get_mut(d as usize) {
+                put_tmp(slot, result);
+            }
         }
+        // `result` is `Null`: nothing to drop.
+        None => std::mem::forget(result),
     }
     true
 }
@@ -2896,7 +2927,7 @@ fn dims_to_object(f: &Frame, cur: &Value, segs: &[crate::opcode::Seg]) -> Option
 fn read_tail_hit(f: &Frame, idx: usize, lit: u32, obj: &Obj) -> Option<Value> {
     let od = object::data(obj);
     let (slot, flags) = {
-        // SAFETY: as in `plain_key_lean`.
+        // SAFETY: as in `plain_hit`.
         let cache = unsafe { f.code().prop_cache.try_borrow_unguarded() }.ok()?;
         let e = cache.get(idx)?;
         if e.class_addr == 0
@@ -3022,7 +3053,7 @@ fn read_chain_is_miss_in(f: &mut Frame, pid: PlaceId) -> Option<Value> {
 fn tail_hit(f: &Frame, idx: usize, lit: u32, obj: &Obj, want: u16) -> Option<Hit> {
     let od = object::data(obj);
     let hit = {
-        // SAFETY: as in `plain_key_lean`.
+        // SAFETY: as in `plain_hit`.
         let cache = unsafe { f.code().prop_cache.try_borrow_unguarded() }.ok()?;
         let e = cache.get(idx)?;
         if e.class_addr == 0
@@ -3595,6 +3626,89 @@ echo implode(',', $r), "\n";"#);
         assert_eq!(
             out,
             "true/true,true/true,true/false,true/false,false,false\n"
+        );
+    }
+
+    /// The plain hits (`plain_hit`: the object fetched first, then the
+    /// entry or the alternate for its class) at polymorphic sites: a base
+    /// class's method writing, appending, reading, testing and
+    /// incrementing for its subclasses, and a `$cv->p` site over more
+    /// unrelated classes than the alternates hold, the property at a
+    /// different slot in each. Also a reference in the slot, `__get` of an
+    /// unset declared property, readonly and type errors, a dynamic
+    /// property, the assignment's result and copy-on-write of an array
+    /// property. Expected output from `/usr/bin/php8.5`.
+    #[test]
+    fn polymorphic_plain_hits_match_php() {
+        let out = run(r##"<?php
+class Base {
+    public $a = [];
+    public $n = 0;
+    public int $t = 0;
+    public function run($k, $v) {
+        $this->a[$k] = $v;
+        $this->a[] = $v;
+        $x = $this->a[$k];
+        $i = isset($this->a[$k]) ? 'Y' : 'N';
+        $e = empty($this->a['zz']) ? 'E' : 'F';
+        $r = $this->n = $v;
+        $this->n++;
+        $this->t = "7";
+        return $x . $i . $e . $r . $this->n . $this->t . count($this->a);
+    }
+}
+class A extends Base { public $pad1 = 1; }
+class B extends Base { public $pad1 = 1; public $pad2 = 2; }
+class C extends Base {
+    public function __get($name) { return "magic:$name"; }
+}
+$objs = [new Base, new A, new B, new C, new A, new B];
+for ($j = 0; $j < 3; $j++) {
+    foreach ($objs as $o) { echo get_class($o), ':', $o->run("k$j", $j), ' '; }
+    echo "\n";
+}
+$o = new A;
+$ref = &$o->n;
+echo $o->run('r', 5), ' ', $ref, "\n";
+unset($ref);
+echo $o->run('r', 6), "\n";
+$c = new C;
+unset($c->n);
+echo $c->n, "\n";
+class RO { public function __construct(public readonly int $v) {} public function set($x) { $this->v = $x; } }
+$r = new RO(1);
+try { $r->set(2); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+$b = new Base;
+try { $b->t = "x"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+#[AllowDynamicProperties]
+class Dyn { public function get() { return $this->d ?? 'none'; } public function set($v) { $this->d = $v; } }
+$d1 = new Dyn; $d2 = new Dyn;
+echo $d1->get(), ' '; $d1->set(3); echo $d1->get(), ' ', $d2->get(), "\n";
+$a = new A; $a->a = [1, 2]; $copy = $a->a; $a->run(0, 9); echo json_encode($copy), json_encode($a->a), "\n";
+class X1 { public $v = 'x1'; public $w = []; }
+class X2 { public $p = 0; public $v = 'x2'; public $w = []; }
+class X3 { public $p = 0; public $q = 0; public $v = 'x3'; public $w = []; }
+class X4 { public $p = 0; public $q = 0; public $r = 0; public $v = 'x4'; public $w = []; }
+class X5 { public $p = 0; public $q = 0; public $r = 0; public $s = 0; public $v = 'x5'; public $w = []; }
+function poke($o, $i) { $o->v = $o->v . $i; $o->w[] = $i; $o->w[$i] = $i; return $o->v . (isset($o->w[$i]) ? count($o->w) : '-'); }
+$xs = [new X1, new X2, new X3, new X4, new X5];
+for ($i = 0; $i < 3; $i++) { foreach ($xs as $x) { echo poke($x, $i), ' '; } echo "\n"; }
+"##);
+        assert_eq!(
+            out,
+            "Base:0YE0172 A:0YE0172 B:0YE0172 C:0YE0172 A:0YE0172 B:0YE0172 \n\
+             Base:1YE1274 A:1YE1274 B:1YE1274 C:1YE1274 A:1YE1274 B:1YE1274 \n\
+             Base:2YE2376 A:2YE2376 B:2YE2376 C:2YE2376 A:2YE2376 B:2YE2376 \n\
+             5YE5672 6\n\
+             6YE6773\n\
+             magic:n\n\
+             Cannot modify readonly property RO::$v\n\
+             Cannot assign string to property Base::$t of type int\n\
+             none 3 none\n\
+             [1,2][9,2,9]\n\
+             x101 x201 x301 x401 x501 \n\
+             x1012 x2012 x3012 x4012 x5012 \n\
+             x10123 x20123 x30123 x40123 x50123 \n"
         );
     }
 

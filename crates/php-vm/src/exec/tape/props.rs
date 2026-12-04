@@ -11,9 +11,12 @@
 //!
 //! A read carries its place, temporary and folded variable, and runs the
 //! cache hit `prop_op_in` runs for it (`read_hit`, then
-//! `store_fetched_in`). Any other property instruction carries the op
-//! index in `d`; its handler borrows the op from its own handle on the
-//! frame's `Rc<Code>` and runs `prop_op_in` on it — the exact entry
+//! `store_fetched_in`). `$o->p = v`, `$o->p[k] = v` and `isset($o->p[k])`
+//! carry their operands pre-decoded ([`operand_parts`]), as the reads do,
+//! and run their hits without reading the op array (`$o->p = v` keeps the
+//! op index in `d` for the JIT's plan). Any other property instruction
+//! carries the op index in `d`; its handler borrows the op from its own
+//! handle on the frame's `Rc<Code>` and runs `prop_op_in` on it — the exact entry
 //! point `hot::step` uses, so the family cannot diverge from the generic
 //! path. `prop_op_in` covers the prop cache, typed-property checks and
 //! `__get`/`__set` (it declines when object handlers must run). Every
@@ -46,6 +49,32 @@ fn val_ok(code: &OpArray, o: Operand) -> bool {
         Operand::Tmp(t) | Operand::TmpKeep(t) => t < code.num_tmps,
         Operand::Lit(l) => (l as usize) < code.literals.len(),
         Operand::Unused => true,
+    }
+}
+
+/// An operand as a pre-decoded instruction carries it: its kind (0 a
+/// variable, 1 a temporary, 2 a literal, 3 a kept temporary, 4 none) and
+/// its index ([`operand_of`] is the inverse).
+fn operand_parts(o: Operand) -> (u8, u32) {
+    match o {
+        Operand::Cv(i) => (0, i),
+        Operand::Tmp(t) => (1, t),
+        Operand::Lit(l) => (2, l),
+        Operand::TmpKeep(t) => (3, t),
+        Operand::Unused => (4, 0),
+    }
+}
+
+/// The operand of kind `kind` and index `idx` ([`operand_parts`]).
+#[inline(always)]
+#[allow(clippy::inline_always)] // a small select in each handler
+fn operand_of(kind: u8, idx: u32) -> Operand {
+    match kind {
+        0 => Operand::Cv(idx),
+        1 => Operand::Tmp(idx),
+        2 => Operand::Lit(idx),
+        3 => Operand::TmpKeep(idx),
+        _ => Operand::Unused,
     }
 }
 
@@ -119,13 +148,10 @@ pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
             {
                 return None;
             }
-            let (e, d) = match dim {
-                Operand::Cv(i) => (0, i),
-                Operand::Tmp(t) => (1, t),
-                Operand::Lit(l) => (2, l),
-                Operand::TmpKeep(t) => (3, t),
-                Operand::Unused => return None,
-            };
+            if dim == Operand::Unused {
+                return None;
+            }
+            let (e, d) = operand_parts(dim);
             let c = match to {
                 Some(_) => super::rel(code, i, u32::try_from(i + 2).ok()?)?,
                 None => 0,
@@ -140,9 +166,12 @@ pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
                 ..plain(TOp::FetchObjPropDim)
             }
         }
-        // `$obj->prop[dim] = val` / `$obj->prop[] = val` and
-        // `isset($obj->prop[dim])`: the op is read back from the op array
-        // (`d`).
+        // `$obj->prop[dim] = val` / `$obj->prop[] = val`, pre-decoded:
+        // `a` the place, `d` and `e` the offset operand ([`dim_operand`];
+        // `Unused` for an append), `b` and `k` the value operand
+        // ([`operand_of`]), `c` the result's temporary plus one (0:
+        // unused). A declined row's op is recovered from the tape
+        // position.
         Op::AssignObjPropDim {
             place,
             dim,
@@ -152,35 +181,63 @@ pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
             if !place_ok(code, place)
                 || !val_ok(code, dim)
                 || !val_ok(code, val)
-                || dst.is_some_and(|d| d >= code.num_tmps)
+                || dst.is_some_and(|d| d >= code.num_tmps || d == u32::MAX)
             {
                 return None;
             }
+            let (e, d) = operand_parts(dim);
+            let (k, b) = operand_parts(val);
             Inst {
                 a: place,
-                d: i as u32,
+                b,
+                c: dst.map_or(0, |d| d + 1),
+                d,
+                e,
+                k,
                 ..plain(TOp::AssignObjPropDim)
             }
         }
+        // `isset($obj->prop[dim])` / `empty(...)`, pre-decoded: `a` the
+        // place, `d` and `e` the offset operand ([`dim_operand`]), `b` the
+        // temporary, `k` whether it is `empty()`.
         Op::IssetObjPropDim {
-            place, dim, dst, ..
+            place,
+            dim,
+            dst,
+            empty,
         } => {
             if !place_ok(code, place) || !val_ok(code, dim) || dst >= code.num_tmps {
                 return None;
             }
+            let (e, d) = operand_parts(dim);
             Inst {
                 a: place,
-                d: i as u32,
+                b: dst,
+                d,
+                e,
+                k: u8::from(empty),
                 ..plain(TOp::IssetObjPropDim)
             }
         }
-        Op::AssignObjProp { place, val, .. } => {
-            if !place_ok(code, place) || !val_ok(code, val) {
+        // `$obj->prop = val`, pre-decoded: `a` the place, `b` and `e` the
+        // value operand ([`val_operand`]), `c` the result's temporary plus
+        // one (0: unused). `d` stays the op's index (the JIT's plan reads
+        // the op back from it).
+        Op::AssignObjProp { place, val, dst } => {
+            if !place_ok(code, place)
+                || !val_ok(code, val)
+                || dst.is_some_and(|d| d >= code.num_tmps || d == u32::MAX)
+            {
                 return None;
             }
+            // (`Unused`, an error form, is declined by the handler.)
+            let (e, b) = operand_parts(val);
             Inst {
                 a: place,
+                b,
+                c: dst.map_or(0, |d| d + 1),
                 d: i as u32,
+                e,
                 ..plain(TOp::AssignObjProp)
             }
         }
@@ -465,22 +522,19 @@ unsafe fn prop_other(frame: *mut Frame, inst: &Inst) -> bool {
 }
 
 /// `Op::AssignObjProp` (`ZEND_ASSIGN_OBJ` with a plain `OP_DATA` on a
-/// cache hit): the op's operands are copied out of the op array (they are
-/// `Copy`: no handle on it, no op built or dropped) and the hit is
-/// `prop_op_in`'s arm for the op (`Frame::prop_assign_hit`), its plainest
-/// case inline. Declines what that arm declines, having changed nothing.
+/// cache hit): the op's operands, pre-decoded by `lower` into the
+/// instruction (the op array is not read), and the hit is `prop_op_in`'s
+/// arm for the op (`Frame::prop_assign_hit`), its plainest case inline.
+/// Declines what that arm declines, having changed nothing.
 ///
 /// # Safety
-/// As [`prop_in`]; `inst.d` is the index of an `Op::AssignObjProp`.
+/// As [`prop_in`]; `inst` is an `AssignObjProp` instruction `lower` built.
 #[inline(never)]
 unsafe fn assign_prop(frame: *mut Frame, inst: &Inst) -> bool {
     // SAFETY: the caller's contract.
     let f = unsafe { &mut *frame };
-    let Some(&Op::AssignObjProp { place, val, dst }) = f.code().ops.get(inst.d as usize) else {
-        std::hint::cold_path();
-        return false;
-    };
-    f.prop_assign_hit(place, val, dst)
+    // The value operand is in `b` (index) and `e` (kind).
+    f.prop_assign_hit(inst.a, operand_of(inst.e, inst.b), inst.c.checked_sub(1))
 }
 
 /// `Op::IncDecObjProp` (`ZEND_PRE_INC_OBJ` & co. on a cache hit), as
@@ -539,56 +593,41 @@ fn fetch_prop_cold(f: &mut Frame, inst: &Inst) -> bool {
 /// (`$this->semStack[$pos] = $v`). Declines a miss.
 ///
 /// # Safety
-/// As [`prop_in`]; `inst.d` is the index of an `Op::AssignObjPropDim`.
+/// As [`prop_in`]; `inst` is an `AssignObjPropDim` instruction `lower`
+/// built (its operands pre-decoded: the op array is not read).
 #[inline(never)]
 pub(super) unsafe fn assign_prop_dim(frame: *mut Frame, inst: &Inst) -> bool {
     // SAFETY: the caller's contract.
     let f = unsafe { &mut *frame };
-    let Some(&Op::AssignObjPropDim {
-        place,
-        dim,
-        val,
-        dst,
-    }) = f.code().ops.get(inst.d as usize)
-    else {
-        std::hint::cold_path();
-        return false;
-    };
-    assign_prop_dim_in(f, place, dim, val, dst)
+    assign_prop_dim_in(
+        f,
+        inst.a,
+        dim_operand(inst),
+        operand_of(inst.k, inst.b),
+        inst.c.checked_sub(1),
+    )
 }
 
 /// `Op::IssetObjPropDim` on a property cache hit, as [`assign_prop_dim`]
 /// (`isset_prop_dim_in`).
 ///
 /// # Safety
-/// As [`prop_in`]; `inst.d` is the index of an `Op::IssetObjPropDim`.
+/// As [`prop_in`]; `inst` is an `IssetObjPropDim` instruction `lower`
+/// built.
 #[inline(never)]
 pub(super) unsafe fn isset_prop_dim(frame: *mut Frame, inst: &Inst) -> bool {
     // SAFETY: the caller's contract.
     let f = unsafe { &mut *frame };
-    let Some(&Op::IssetObjPropDim {
-        place,
-        dim,
-        dst,
-        empty,
-    }) = f.code().ops.get(inst.d as usize)
-    else {
-        return false;
-    };
-    isset_prop_dim_in(f, place, dim, dst, empty)
+    isset_prop_dim_in(f, inst.a, dim_operand(inst), inst.b, inst.k != 0)
 }
 
-/// The offset operand a `FetchObjPropDim` instruction carries in `d`
-/// (index) and `e` (kind), as `lower` wrote them.
+/// The offset operand a `FetchObjPropDim`, `AssignObjPropDim` or
+/// `IssetObjPropDim` instruction carries in `d` (index) and `e` (kind), as
+/// `lower` wrote them.
 #[inline(always)]
-#[allow(clippy::inline_always)] // a three-way select in each handler
+#[allow(clippy::inline_always)] // a small select in each handler
 fn dim_operand(inst: &Inst) -> Operand {
-    match inst.e {
-        0 => Operand::Cv(inst.d),
-        1 => Operand::Tmp(inst.d),
-        2 => Operand::Lit(inst.d),
-        _ => Operand::TmpKeep(inst.d),
-    }
+    operand_of(inst.e, inst.d)
 }
 
 /// `Op::FetchObjPropDim` (`ZEND_FETCH_OBJ_R` then `ZEND_FETCH_DIM_R`, or
@@ -675,5 +714,97 @@ fn fetch_prop_to_cold(f: &mut Frame, inst: &Inst) -> Br {
         Br::Jump
     } else {
         Br::Fall
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{dim_operand, operand_of, operand_parts};
+    use crate::compiler::{compile, CompileOptions};
+    use crate::exec::tape::{lower, TOp};
+    use crate::opcode::{Op, Operand};
+    use std::rc::Rc;
+
+    /// Every operand kind survives its pre-decoding.
+    #[test]
+    fn operands_round_trip() {
+        for o in [
+            Operand::Cv(3),
+            Operand::Tmp(7),
+            Operand::Lit(11),
+            Operand::TmpKeep(2),
+            Operand::Unused,
+        ] {
+            let (kind, idx) = operand_parts(o);
+            assert_eq!(operand_of(kind, idx), o);
+        }
+    }
+
+    /// `$o->p = v`, `$o->p[k] = v`, `$o->p[] = v` and `isset($o->p[k])`
+    /// lower to instructions that carry the op's own operands (the
+    /// handlers no longer read the op array), and `$o->p = v` keeps the
+    /// op's index in `d` for the JIT's plan.
+    #[test]
+    fn property_writes_and_isset_carry_their_operands() {
+        let src = "<?php
+            function f($o, $k, $v) {
+                $o->p = $v;
+                $r = $o->q = $k . 'x';
+                $o->a[$k] = $v;
+                $o->a[] = 1;
+                $s = ($o->a['z'] = $v);
+                return [isset($o->a[$k]), empty($o->a[0]), $r, $s];
+            }";
+        let program = php_parser::parse(src.as_bytes(), &php_parser::ParseOptions::default())
+            .expect("parse");
+        let opts = CompileOptions {
+            filename: "t.php".into(),
+            ..CompileOptions::default()
+        };
+        let unit = compile(&program, Rc::from(src.as_bytes()), opts).expect("compile");
+        let funcs = unit.decls.functions.borrow();
+        let code = &funcs.first().expect("f").code;
+        let tape = lower(code);
+        let mut seen = [0usize; 3];
+        for (i, op) in code.ops.iter().enumerate() {
+            let inst = &tape[i];
+            match *op {
+                Op::AssignObjProp { place, val, dst } if inst.op == TOp::AssignObjProp => {
+                    seen[0] += 1;
+                    assert_eq!(inst.a, place);
+                    assert_eq!(operand_of(inst.e, inst.b), val);
+                    assert_eq!(inst.c.checked_sub(1), dst);
+                    assert_eq!(inst.d as usize, i);
+                }
+                Op::AssignObjPropDim {
+                    place,
+                    dim,
+                    val,
+                    dst,
+                } if inst.op == TOp::AssignObjPropDim => {
+                    seen[1] += 1;
+                    assert_eq!(inst.a, place);
+                    assert_eq!(dim_operand(inst), dim);
+                    assert_eq!(operand_of(inst.k, inst.b), val);
+                    assert_eq!(inst.c.checked_sub(1), dst);
+                }
+                Op::IssetObjPropDim {
+                    place,
+                    dim,
+                    dst,
+                    empty,
+                } if inst.op == TOp::IssetObjPropDim => {
+                    seen[2] += 1;
+                    assert_eq!(inst.a, place);
+                    assert_eq!(dim_operand(inst), dim);
+                    assert_eq!(inst.b, dst);
+                    assert_eq!(inst.k != 0, empty);
+                }
+                _ => {}
+            }
+        }
+        // (Each form lowered at least once: `$o->p = v` and its use as a
+        // value, the keyed write, the append, `isset` / `empty`.)
+        assert!(seen.iter().all(|&n| n > 0), "{seen:?} {:?}", code.ops);
     }
 }
