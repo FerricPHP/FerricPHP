@@ -931,27 +931,6 @@ pub(super) fn plan_missing(code: &crate::opcode::Code, site: usize) -> bool {
     plan_slot(code, site).is_some_and(|slot| slot.try_borrow().is_ok_and(|p| p.is_none()))
 }
 
-/// Whether plan site `site` of the op array `frame` runs holds a call
-/// plan, for the core loop's call rows (`exec::tape::call_row`): such a
-/// site's call is [`call_plain`]'s, made by `run_tape`. A site with no
-/// plan, one not looked at yet, or one whose slot is being filled is not:
-/// `call_plain` would decline it.
-///
-/// # Safety
-/// `frame` is the frame the core loop runs (`St::f`).
-#[inline(always)]
-#[allow(clippy::inline_always)] // a few loads, once per call row
-pub(super) unsafe fn site_planned(frame: *const crate::vm::Frame, site: usize) -> bool {
-    // SAFETY: the caller's; the frame holds its op array.
-    let code: &crate::opcode::Code = unsafe { (*frame).code() };
-    let Some(slot) = plan_slot(code, site) else {
-        return false;
-    };
-    // SAFETY: as in `call_plain`: the slot is only read here, and no
-    // reference into it is kept.
-    matches!(unsafe { slot.try_borrow_unguarded() }, Ok(Some(Some(_))))
-}
-
 /// Fills a site's slot that is still empty (a slot in use is left as it is).
 fn set_plan(slot: &PlanSlot, plan: Option<Box<Plan>>) {
     if let Ok(mut p) = slot.try_borrow_mut() {

@@ -552,9 +552,7 @@ const WHY_EXIT: u8 = 1;
 /// [`hot::step`]'s core arms: it runs through [`hot::step_ext`].
 const WHY_EXT: u8 = 3;
 /// Why [`run_core`] stopped: the op at `ip` starts a call or passes an
-/// argument ([`calls`]), which [`run_tape`] runs with the VM at hand: a
-/// planned site's call ([`call_row`] leaves it), a generic row's declined
-/// fast path.
+/// argument ([`calls`]), which [`run_tape`] runs with the VM at hand.
 const WHY_CALL: u8 = 4;
 /// Why [`run_core`] stopped: the jump at `at` was taken (to `ip`) and a safe
 /// point is due.
@@ -562,15 +560,6 @@ const WHY_POLL: u8 = 2;
 /// Why [`run_core`] stopped: the op at `ip` is one [`run_vm_op`] runs with
 /// the VM at hand (a read through the global scope, a frameless call).
 const WHY_VM: u8 = 5;
-/// [`call_row`]'s answer to the core loop: the row's call op was run and
-/// the core goes on at `ip`. Never leaves [`run_core`].
-const WHY_GO: u8 = 6;
-/// Why [`run_core`] stopped: the call op at `ip` was run by [`call_row`]
-/// (`run_call`'s work), whose answer, in `run_call`'s terms, is the
-/// address of `at` ([`ENTERED`], [`DECLINED`], a builtin's call made or
-/// thrown, or an op index the core did not go on at because the frame
-/// changed): [`run_tape`] goes on from it as after its own `run_call`.
-const WHY_DONE: u8 = 7;
 
 /// Where and why [`run_core`] stopped.
 struct Out {
@@ -1205,24 +1194,12 @@ macro_rules! tape_ops {
                             }
                             return Out { ip, at: ip, why: WHY_CALL };
                         }
-                        // Any other call row: `run_call`'s work done from
-                        // here ([`call_row`]), as php-src's `ZEND_INIT_FCALL`
-                        // and `ZEND_SEND_*` handlers run in `execute_ex`;
-                        // the core goes on when the frame it runs is as it
-                        // was, and leaves with `run_call`'s answer (or
-                        // without running the row: a planned site, for
-                        // `run_tape`'s planned call) otherwise.
-                        if inst.k != calls::CALL_NEW {
-                            let o = call_row(st, ip);
-                            if o.why != WHY_GO {
-                                return o;
-                            }
-                            ip = o.ip;
-                            continue;
-                        }
                         // `new C` of a class without a constructor is no
                         // call: the object, then the jump over the
                         // constructor call's ops (with the jump's poll).
+                        if inst.k != calls::CALL_NEW {
+                            return Out { ip, at: ip, why: WHY_CALL };
+                        }
                         match calls::new_plain(st.f, inst) {
                             calls::NEW_MADE => take_jump!(ip, inst, st, JIT, ctx),
                             // Made in the block of the object the assigned
@@ -2424,11 +2401,6 @@ thread_local! {
     /// loop (`St` stays four words: the JIT builds it too). Only read while
     /// that core loop runs.
     static CORE_VM: std::cell::Cell<*mut Vm> = const { std::cell::Cell::new(std::ptr::null_mut()) };
-    /// The call [`run_tape`] holds prepared (its `prep`), for the call
-    /// rows ([`call_row`]): set with [`CORE_VM`], before each entry of the
-    /// core loop, and only read while that core loop runs.
-    static CORE_PREP: std::cell::Cell<*mut Option<calls::Prepared>> =
-        const { std::cell::Cell::new(std::ptr::null_mut()) };
 }
 
 /// A [`TOp::VmOp`] place row ([`place_row_inst`]), or the [`TOp::Exit`]
@@ -2800,17 +2772,6 @@ pub(crate) fn lower(code: &OpArray) -> Box<[Inst]> {
     dims::shape_literals(code, &mut tape);
     calls::number_new_sites(&mut tape);
     calls::number_plan_sites(&mut tape);
-    // The op index of each call row the core loop runs through
-    // `run_call` ([`call_row`]), in its `b` (free in these rows; an index
-    // past the ops, should one not fit, leaves the row to `run_tape`).
-    for (i, inst) in tape.iter_mut().enumerate() {
-        if matches!(inst.op, TOp::CallInit | TOp::CallSend)
-            && inst.k != calls::CALL_GENERIC
-            && inst.k != calls::CALL_NEW
-        {
-            inst.b = u32::try_from(i).unwrap_or(u32::MAX);
-        }
-    }
     // Entering the tape costs a call, a look at the frame and the way back
     // (about what one unspecialised hot op costs): worth it at a
     // specialised instruction when the tape also runs what follows it.
@@ -3035,13 +2996,9 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                     f: std::ptr::from_mut(f),
                 };
                 // The place rows reach the VM through `CORE_VM`
-                // ([`place_row`]), the call rows the prepared call as well
-                // through `CORE_PREP` ([`call_row`]): named before each
-                // entry.
+                // ([`place_row`]): named before each entry.
                 let core_vm = std::ptr::from_mut(vm);
                 CORE_VM.with(|c| c.set(core_vm));
-                let core_prep = std::ptr::from_mut(&mut prep);
-                CORE_PREP.with(|c| c.set(core_prep));
                 // SAFETY: the frame is `usable` for this tape (tested
                 // above; a hot op that attaches a symbol table sends the
                 // frame back through that test below), and `p` points into
@@ -3063,22 +3020,19 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                 #[allow(clippy::cast_sign_loss)]
                 let at = unsafe { out.ip.offset_from(tbase) } as usize;
                 let next = match out.why {
-                    // A call row the core left at (`WHY_CALL`: a planned
-                    // site, run here), or ran with the VM and left after
-                    // (`WHY_DONE`: `run_call`'s answer in `out.at`,
-                    // [`call_row`]).
-                    WHY_CALL | WHY_DONE => {
+                    WHY_CALL => {
                         // SAFETY: `out.ip` points into the tape (the
                         // instruction that stopped the core).
                         // A call site with a plan: the whole call, from
                         // its init to the callee's first op.
                         // (`call_plain` looks the site's plan up itself and
                         // declines, having changed nothing, when it has
-                        // none.)
+                        // none: no test of the plan beforehand, which
+                        // borrowed the site's slot a second time on every
+                        // planned call.)
                         // SAFETY: `out.ip` points into the tape.
                         let site = unsafe { (*out.ip).p };
-                        let planned = out.why == WHY_CALL
-                            && unsafe { (*out.ip).k } == calls::CALL_PLAN
+                        let planned = unsafe { (*out.ip).k } == calls::CALL_PLAN
                             && prep.is_none()
                             && calls::call_plain(vm, c, at, site);
                         // The callee's tape taken up right here, without a
@@ -3104,9 +3058,6 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                         }
                         let next = if planned {
                             ENTERED
-                        } else if out.why == WHY_DONE {
-                            // Already run ([`call_row`]).
-                            out.at.addr()
                         } else {
                             // SAFETY: as above.
                             run_call(vm, &mut prep, c, ops, lits, at, unsafe { &*out.ip })
@@ -3702,151 +3653,6 @@ fn flush(vm: &mut Vm, prep: &mut Option<calls::Prepared>) {
 fn flush_cold(vm: &mut Vm, prep: &mut Option<calls::Prepared>) {
     if let Some(call) = prep.take() {
         calls::materialize(vm, call);
-    }
-}
-
-/// The call row at `ip` (a `CallInit` or `CallSend` that is neither a
-/// [`calls::CALL_GENERIC`] nor a [`calls::CALL_NEW`] row) in the core loop
-/// running the frame of `st`: [`run_call`]'s work, with the VM and the
-/// prepared call [`run_tape`] named before entering the core ([`CORE_VM`],
-/// [`CORE_PREP`]), as php-src's `ZEND_INIT_FCALL`, `ZEND_SEND_VAL` /
-/// `ZEND_SEND_VAR` and `ZEND_DO_ICALL` handlers run in `execute_ex`,
-/// without the way out of the core and back (`run_tape`'s re-entry: the
-/// slot bases read again, the VM named again, ~60-80 instructions).
-///
-/// Answers, for the core:
-///
-/// * [`WHY_GO`] with `ip` where the core goes on: the op was run, the
-///   frame the core runs is still the current one, with the same slot
-///   vectors and no symbol table attached (the next op, a builtin's call
-///   made past its `DoCall`, or a jump target); with the safe point after
-///   it, as `run_tape` polls after `run_call`: [`WHY_POLL`] when it is due;
-/// * [`WHY_CALL`] at `ip`, nothing run: a site whose call plan
-///   `run_tape` makes ([`calls::call_plain`], then its take-up of the
-///   callee's tape), or no VM named;
-/// * [`WHY_DONE`] at `ip` with `run_call`'s answer in `at`: the call was
-///   entered, declined, thrown, or the frame changed (a builtin's callback
-///   attached a symbol table, ...): `run_tape` goes on from that answer as
-///   after its own `run_call`.
-///
-/// A builtin called here may run PHP code, whose own `run_tape` names its
-/// VM and prepared call: both are named again for this core after the
-/// call.
-///
-/// # Safety
-/// Called from [`run_core`] only, which [`run_tape`] entered after setting
-/// [`CORE_VM`] and [`CORE_PREP`]; `ip` points into the tape of the frame
-/// of `st`, at the row of op `b` ([`lower`] numbers these rows), and the
-/// core loop does not use its frame pointers while this runs (it reads
-/// them again from `st` after a [`WHY_GO`], which is only answered when
-/// they are still the frame's).
-#[inline(never)]
-unsafe fn call_row(st: St, ip: *const Inst) -> Out {
-    // SAFETY: the caller's: a row of the tape.
-    let inst = unsafe { &*ip };
-    let leave = Out {
-        ip,
-        at: ip,
-        why: WHY_CALL,
-    };
-    // A planned site: `run_tape` makes its call (and, on a decline, runs
-    // `run_call` itself), as before this row ran in the core. A test of
-    // the plan's slot, before the VM is looked at.
-    // SAFETY: `st.f` is the running frame.
-    if inst.k == calls::CALL_PLAN && unsafe { calls::site_planned(st.f, inst.p) } {
-        return leave;
-    }
-    let vm = CORE_VM.with(std::cell::Cell::get);
-    let prep = CORE_PREP.with(std::cell::Cell::get);
-    if vm.is_null() || prep.is_null() {
-        std::hint::cold_path();
-        return leave;
-    }
-    let at = inst.b as usize;
-    let (next, code) = {
-        // SAFETY: the caller's contract: `run_tape`'s VM and its prepared
-        // call, suspended in its call of the core loop.
-        let v = unsafe { &mut *vm };
-        let Some(f) = v.frames.last_mut() else {
-            std::hint::cold_path();
-            return leave;
-        };
-        if !std::ptr::eq::<Frame>(f, st.f) {
-            std::hint::cold_path();
-            return leave;
-        }
-        // SAFETY: as in `run_tape`: the op array is held by the current
-        // frame, which `run_call` neither pops nor gives another op array
-        // (a call it enters is pushed above it).
-        let code: *const Code = Rc::as_ptr(f.code());
-        let c: &Code = unsafe { &*code };
-        if at >= c.ops.len() {
-            std::hint::cold_path();
-            return leave;
-        }
-        // SAFETY: as above.
-        let next = run_call(v, unsafe { &mut *prep }, c, &c.ops, &c.literals, at, inst);
-        (next, code)
-    };
-    // Named again: a builtin's callback ran a `run_tape` of its own.
-    CORE_VM.with(|x| x.set(vm));
-    CORE_PREP.with(|x| x.set(prep));
-    let done = Out {
-        ip,
-        at: std::ptr::without_provenance(next),
-        why: WHY_DONE,
-    };
-    // `ENTERED`, `DECLINED`, a builtin's throw.
-    if next & (SWITCHED | CALL_THREW) != 0 {
-        return done;
-    }
-    {
-        // SAFETY: as above; nothing else uses the VM now.
-        let v = unsafe { &*vm };
-        let Some(f) = v.frames.last() else {
-            return done;
-        };
-        if !std::ptr::eq::<Frame>(f, st.f)
-            || f.symtab_attached()
-            || !std::ptr::eq(f.slots.cvs().as_ptr().cast::<u8>(), st.cvs.cast_const())
-            || !std::ptr::eq(f.slots.tmps().as_ptr().cast::<u8>(), st.tmps.cast_const())
-        {
-            std::hint::cold_path();
-            return done;
-        }
-    }
-    // A builtin's call made (`CALLED`, with its `DoCall`'s index): on
-    // after the `DoCall`, the safe point after the call; otherwise on at
-    // the op `run_call` answered, the safe point after this row (as
-    // `run_tape` after `run_call`).
-    let (to, last) = if next & CALLED != 0 {
-        let d = next & !CALLED;
-        (d + 1, d)
-    } else {
-        (next, at)
-    };
-    // SAFETY: the frame (still the current one) holds its op array.
-    if to > unsafe { &*code }.ops.len() {
-        std::hint::cold_path();
-        return done;
-    }
-    // SAFETY: `ip` is the tape's row `at`; `to` and `last` are op indexes
-    // of the same op array, at most its length: rows of the tape (whose
-    // last is the sentinel).
-    let base = unsafe { ip.sub(at) };
-    let to_ip = unsafe { base.add(to) };
-    if php_runtime::hint::unexpected(due()) {
-        return Out {
-            ip: to_ip,
-            // SAFETY: as above.
-            at: unsafe { base.add(last) },
-            why: WHY_POLL,
-        };
-    }
-    Out {
-        ip: to_ip,
-        at: to_ip,
-        why: WHY_GO,
     }
 }
 
