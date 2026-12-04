@@ -555,6 +555,13 @@ pub(crate) struct CallBufs {
     /// one and building the record on the stack cost ~105 instructions a
     /// call. A nested call takes the next one.
     pub(crate) args_pool: Vec<Box<crate::func::Args>>,
+    /// The record lent to the newest builtin call when it is home
+    /// ([`CallBufs::take_args`]): taken and given back with one pointer
+    /// load and store each way, where the pool's pop and push test and
+    /// store its length too. A nested call meanwhile takes from
+    /// [`CallBufs::args_pool`]; the first record given back fills the slot
+    /// again, the next ones go to the pool.
+    pub(crate) args_spare: Option<Box<crate::func::Args>>,
     /// Prewarmed and pooled user function frames.
     pub(crate) user_frames: Vec<Frame>,
     /// The run-time cache of `ZEND_INIT_METHOD_CALL`.
@@ -573,6 +580,7 @@ impl CallBufs {
             lent_values: Vec::with_capacity(8),
             lent_passed: Vec::with_capacity(8),
             args_pool: Vec::with_capacity(ARGS_POOL),
+            args_spare: Some(CallBufs::new_args()),
             user_frames: Vec::with_capacity(8),
             methods: crate::call::MethodCache::default(),
         };
@@ -586,11 +594,25 @@ impl CallBufs {
         b
     }
 
-    /// An empty argument record for a builtin call, taken whole from the
+    /// An empty argument record for a builtin call, taken whole: the spare
+    /// one ([`CallBufs::args_spare`]) when it is home, else one from the
     /// pool ([`CallBufs::args_pool`]); a new one when the calls in progress
-    /// hold them all.
-    #[inline]
+    /// hold them all. (php-src's handler reads its arguments in the call
+    /// frame, which `zend_vm_stack_push_call_frame` bumps the stack top
+    /// for: one store.)
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a load, a store and a test per builtin call
     pub(crate) fn take_args(&mut self) -> Box<crate::func::Args> {
+        match self.args_spare.take() {
+            Some(a) => a,
+            None => self.take_pooled_args(),
+        }
+    }
+
+    /// [`CallBufs::take_args`] of a nested call: the spare record is lent.
+    #[cold]
+    #[inline(never)]
+    fn take_pooled_args(&mut self) -> Box<crate::func::Args> {
         self.args_pool.pop().unwrap_or_else(CallBufs::new_args)
     }
 
@@ -600,6 +622,11 @@ impl CallBufs {
     #[allow(clippy::inline_always)] // a length test and a push, per builtin call
     pub(crate) fn put_args(&mut self, a: Box<crate::func::Args>) {
         debug_assert!(a.values.is_empty(), "the values were released");
+        // The spare slot first: empty unless a call is nested in this one.
+        if self.args_spare.is_none() {
+            self.args_spare = Some(a);
+            return;
+        }
         let len = self.args_pool.len();
         if len < ARGS_POOL {
             // The pool is made with room for `ARGS_POOL` records and never
@@ -1377,11 +1404,12 @@ impl FrameStack {
     /// the call's parts: the function, arguments, `$this`, scopes and names.
     ///
     /// A pooled frame at this depth is readied in place
-    /// ([`Frame::reinit_for_builtin`]): its buffers stay with it for the
+    /// ([`Frame::ready_builtin_bare`]): its buffers stay with it for the
     /// next user call made at this depth, and no `Frame` is built and
     /// copied. Otherwise an empty frame for `empty_code` sharing
     /// `empty_vars` is appended. Every field the caller does not set is
-    /// in its released state (that of [`Frame::clear_for_reuse`]).
+    /// in its released state (that of [`Frame::clear_for_reuse`]); the
+    /// function and its name are not set.
     #[inline]
     pub(crate) fn push_builtin(
         &mut self,
@@ -1390,11 +1418,35 @@ impl FrameStack {
     ) -> &mut Frame {
         let idx = self.live;
         if idx < self.vec.len() {
-            self.vec[idx].reinit_for_builtin(empty_code);
+            self.vec[idx].ready_builtin_bare(empty_code, empty_vars);
         } else {
             self.vec
                 .push(Box::new(Frame::empty_builtin(empty_code, empty_vars)));
         }
+        self.live = idx + 1;
+        &mut self.vec[idx]
+    }
+
+    /// [`FrameStack::push_builtin`] of a call of `b`, the frame readied
+    /// with the function and, when `named`, its name
+    /// ([`Frame::ready_builtin`]: nothing to store when the last call at
+    /// this depth was of `b` too).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // once per pooled builtin call
+    pub(crate) fn push_builtin_for(
+        &mut self,
+        empty_code: &Rc<Code>,
+        empty_vars: &Rc<RefCell<VarStore>>,
+        b: &Rc<crate::func::Builtin>,
+        named: bool,
+    ) -> &mut Frame {
+        let idx = self.live;
+        if idx >= self.vec.len() {
+            std::hint::cold_path();
+            self.vec
+                .push(Box::new(Frame::empty_builtin(empty_code, empty_vars)));
+        }
+        self.vec[idx].ready_builtin(empty_code, empty_vars, b, named);
         self.live = idx + 1;
         &mut self.vec[idx]
     }
@@ -2177,6 +2229,37 @@ pub(crate) mod call_info {
     /// in use: php-src's `ZEND_CALL_HAS_EXTRA_NAMED_PARAMS`,
     /// `ZEND_CALL_GENERATOR` and side tables, one bit here.
     pub(crate) const COLD: u32 = 1 << 3;
+    /// The frame has been given something a plain builtin call's frame
+    /// does not hold: `$this`, a class scope or called scope, a closure,
+    /// static variables, a `__call` name or a pending call. Set by the
+    /// accessors that can store one (`Frame::this_mut`, `scope_mut`,
+    /// `called_mut`, `closure_mut`, `statics_mut`, `magic_name_mut`,
+    /// `calls_mut`, `set_borrowed_scopes`), one `or` each; cleared only by
+    /// a release that leaves all of them empty. php-src's
+    /// `ZEND_CALL_RELEASE_THIS`, `ZEND_CALL_CLOSURE` and the like, which
+    /// `zend_vm_stack_free_call_frame`'s callers test in the same word
+    /// (ref: Zend/zend_vm_def.h `ZEND_DO_ICALL`). The bit may be set while
+    /// the fields are empty again (it only sends a builtin's release to
+    /// its full test); a field holding something while it is clear is a
+    /// bug, which `Frame::release_builtin` asserts in debug builds.
+    pub(crate) const HELD: u32 = 1 << 4;
+    /// A builtin frame released by `Frame::release_builtin`, which keeps
+    /// its function handle and name for the next builtin call at this
+    /// depth: `kind` is `Builtin`, the code is the empty op array, the
+    /// slot views are cut, `func` holds the builtin (`ufn` is `None`, the
+    /// code owned) and `builtin_name` its name or nothing, `VARS_USED`,
+    /// `HELD`, `COLD` and `HAS_SYMBOL_TABLE` are clear. A call of the same
+    /// builtin readies it with one pointer compare
+    /// (`Frame::ready_builtin`), as php-src's `zend_vm_init_call_frame`
+    /// stores `func` and nothing else changes. Cleared by every readying
+    /// and full release (`Frame::reinit_same_call` drops the kept handles
+    /// for a user call).
+    pub(crate) const BUILTIN_KEPT: u32 = 1 << 5;
+    /// What `Frame::release_builtin` tests at once: a builtin's frame that
+    /// acquired nothing (`HELD`), whose store nothing reached (`VARS_USED`),
+    /// without rare state or a symbol table, is released by
+    /// `zend_vm_stack_free_args` and the header stores alone.
+    pub(crate) const BUILTIN_RELEASE_MASK: u32 = HELD | VARS_USED | COLD | HAS_SYMBOL_TABLE;
     /// `ZEND_CALL_HAS_SYMBOL_TABLE`: a symbol table has been attached.
     pub(crate) const HAS_SYMBOL_TABLE: u32 = 1 << 20;
     /// What `Vm::return_plain` tests at once (`zend_leave_helper`'s
@@ -2273,7 +2356,7 @@ fn clear_arg_buffer(buffer: &mut Vec<Option<Value>>) {
 }
 
 /// [`clear_arg_buffer`] of a returning builtin's frame
-/// ([`Frame::release_native`]): every entry holds a sent argument, which
+/// ([`Frame::release_builtin`]): every entry holds a sent argument, which
 /// the caller's variable usually still holds too, so each is released as
 /// [`release_cv`] releases a compiled variable (a handle that is not the
 /// last decremented inline, without `Value`'s out-of-line drop glue: ~30
@@ -2770,7 +2853,11 @@ impl Frame {
     }
 
     /// The pending calls, the slots and the code at once (an argument is
-    /// sent from a slot or a literal into the pending call).
+    /// sent from a slot or a literal into the pending call). It does not
+    /// set `call_info::HELD` as [`Frame::calls_mut`] does: it is the
+    /// running user frame's, an op handler's (one per `SEND`), and a
+    /// builtin's frame runs no op (`Frame::release_builtin` asserts its
+    /// pending calls are empty in debug builds).
     #[inline(always)]
     #[allow(clippy::inline_always)] // three field accesses
     pub fn calls_slots_code_mut(
@@ -2798,6 +2885,7 @@ impl Frame {
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field access
     pub fn calls_mut(&mut self) -> &mut Vec<PendingCall> {
+        self.set_info(call_info::HELD, true);
         &mut self.calls
     }
 
@@ -2812,6 +2900,7 @@ impl Frame {
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field access
     pub fn closure_mut(&mut self) -> &mut Option<Obj> {
+        self.set_info(call_info::HELD, true);
         &mut self.closure
     }
 
@@ -2826,6 +2915,7 @@ impl Frame {
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field access
     pub fn statics_mut(&mut self) -> &mut Option<Rc<RefCell<Vec<Option<PhpRef>>>>> {
+        self.set_info(call_info::HELD, true);
         &mut self.statics
     }
 
@@ -3186,6 +3276,7 @@ impl Frame {
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field read
     pub fn magic_name_mut(&mut self) -> &mut Option<ZStr> {
+        self.set_info(call_info::HELD, true);
         &mut self.magic_name
     }
 
@@ -3219,6 +3310,7 @@ impl Frame {
         // (`$this` keeps borrowed scopes alive: once it may change, they
         // are counted.)
         self.own_scopes();
+        self.set_info(call_info::HELD, true);
         &mut self.this
     }
 
@@ -3243,6 +3335,7 @@ impl Frame {
     #[allow(clippy::inline_always)] // a field read
     pub fn scope_mut(&mut self) -> &mut Option<Rc<Class>> {
         self.own_scopes();
+        self.set_info(call_info::HELD, true);
         &mut self.scope
     }
 
@@ -3267,6 +3360,7 @@ impl Frame {
     #[allow(clippy::inline_always)] // a field read
     pub fn called_mut(&mut self) -> &mut Option<Rc<Class>> {
         self.own_scopes();
+        self.set_info(call_info::HELD, true);
         &mut self.called
     }
 
@@ -3324,6 +3418,7 @@ impl Frame {
             self.called = Some(Rc::from_raw(called));
         }
         self.scopes_borrowed = true;
+        self.set_info(call_info::HELD, true);
     }
 }
 
@@ -3613,7 +3708,12 @@ impl Frame {
         self.reset_ret();
         self.is_ctor = false;
         self.cold = None;
-        self.set_info(call_info::COLD, false);
+        // (Every field `HELD` stands for, and a kept builtin's handles,
+        // are released above.)
+        self.set_info(
+            call_info::COLD | call_info::HELD | call_info::BUILTIN_KEPT,
+            false,
+        );
         self.builtin_name = None;
         self.magic_name = None;
         self.caller_strict = false;
@@ -3767,6 +3867,233 @@ impl Frame {
         }
     }
 
+    /// `zend_vm_stack_push_call_frame` + `zend_vm_init_call_frame` of an
+    /// internal function's call in this pooled frame: the function `b`
+    /// and, when `named`, its name (backtraces, error prefixes) stored,
+    /// every other field as a release left it. `$this` and the scopes a
+    /// method's call readied on the frame before (`prepare_method`) are
+    /// kept, and so is `call_info::HELD`, which they set.
+    ///
+    /// A frame [`Frame::release_builtin`] released (`call_info::BUILTIN_KEPT`)
+    /// is in the builtin shape already and still holds its last function
+    /// and name: a call of the same builtin stores nothing but the flags
+    /// word (one pointer compare, as the user call's `is_released_for`
+    /// test), another builtin exchanges the handle and the name. Any other
+    /// released frame (a user call's, a full release's) is cut to the
+    /// builtin shape first ([`Frame::ready_builtin_cold`]).
+    ///
+    /// ref: Zend/zend_execute.h (`zend_vm_stack_push_call_frame_ex`,
+    /// `zend_vm_init_call_frame`)
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // once per pooled builtin call
+    pub(crate) fn ready_builtin(
+        &mut self,
+        empty_code: &Rc<Code>,
+        empty_vars: &Rc<RefCell<VarStore>>,
+        b: &Rc<crate::func::Builtin>,
+        named: bool,
+    ) {
+        let info = self.call_info.get();
+        if php_runtime::hint::unexpected(info & call_info::BUILTIN_KEPT == 0) {
+            self.ready_builtin_cold(empty_code, empty_vars, b, named);
+            return;
+        }
+        debug_assert!(self.kind == FrameKind::Builtin);
+        debug_assert!(Rc::ptr_eq(&self.code, empty_code) && !self.code_borrowed);
+        debug_assert!(self.ufn.is_none() && !self.released_direct && !self.observer_hidden);
+        debug_assert!(self.slots.tmps().is_empty() && self.slots.cvs().is_empty());
+        debug_assert!(info & call_info::VARS_USED == 0);
+        // `call->func = func`: the kept handle when it is `b`'s.
+        let same = matches!(&self.func, Some(Func::Builtin(kept)) if Rc::ptr_eq(kept, b));
+        if !same {
+            self.exchange_kept_builtin(b);
+        }
+        // The name: kept with the function (`b`'s when `same`).
+        if named != self.builtin_name.is_some() {
+            if named {
+                self.builtin_name = Some(b.name.clone());
+            } else {
+                release_name_field(&mut self.builtin_name);
+            }
+        }
+        // Live: no longer a released frame.
+        self.call_info.set(info & !call_info::BUILTIN_KEPT);
+    }
+
+    /// [`Frame::ready_builtin`]'s exchange of a kept builtin for `b`: the
+    /// handle and the name both replaced (the code is owned and `ufn` is
+    /// `None` in a kept frame, so `func` is written directly).
+    #[inline]
+    fn exchange_kept_builtin(&mut self, b: &Rc<crate::func::Builtin>) {
+        match self.func.replace(Func::Builtin(Rc::clone(b))) {
+            Some(Func::Builtin(old)) => drop(old),
+            None => {}
+            other => {
+                // Not a kept frame's (a user function): made consistent as
+                // `set_func` would, the code owned before the function it
+                // may borrow from is let go.
+                std::hint::cold_path();
+                self.own_code();
+                self.ufn = None;
+                drop(other);
+            }
+        }
+        release_name_field(&mut self.builtin_name);
+    }
+
+    /// [`Frame::ready_builtin`] of a frame that is not a kept builtin
+    /// frame: the builtin shape ([`Frame::reinit_for_builtin`]), the
+    /// variable store's state settled ([`Frame::ready_builtin_store`]), a
+    /// user frame's `observer_hidden` cleared, then the function and its
+    /// name stored. Its own function: inline, this transition (builtin and
+    /// user calls alternating at a depth, as in every framework
+    /// application) would grow every builtin call site.
+    #[inline(never)]
+    fn ready_builtin_cold(
+        &mut self,
+        empty_code: &Rc<Code>,
+        empty_vars: &Rc<RefCell<VarStore>>,
+        b: &Rc<crate::func::Builtin>,
+        named: bool,
+    ) {
+        self.ready_builtin_bare(empty_code, empty_vars);
+        if let Some(old) = self.set_func(Some(Func::Builtin(Rc::clone(b)))) {
+            drop(old);
+        }
+        let name = named.then(|| b.name.clone());
+        if let Some(old) = std::mem::replace(&mut self.builtin_name, name) {
+            drop(old);
+        }
+    }
+
+    /// The readying of [`FrameStack::push_builtin`]: the builtin shape,
+    /// without a function or name (the generic call stores them, with
+    /// `$this`, the scopes and the rest it has). A kept builtin frame
+    /// gives its function and name up ([`Frame::forget_kept_builtin`]);
+    /// any other is cut to the shape ([`Frame::reinit_for_builtin`]). The
+    /// variable store's state is settled as [`Frame::ready_builtin`]'s.
+    #[inline]
+    pub(crate) fn ready_builtin_bare(
+        &mut self,
+        empty_code: &Rc<Code>,
+        empty_vars: &Rc<RefCell<VarStore>>,
+    ) {
+        if self.has_info(call_info::BUILTIN_KEPT) {
+            self.forget_kept_builtin();
+            return;
+        }
+        self.reinit_for_builtin(empty_code);
+        if self.has_info(call_info::VARS_USED) {
+            self.ready_builtin_store(empty_vars);
+        }
+        // A user call's `HELD` (its `$this`, scopes, pending calls), which
+        // the user returns leave set to keep their one flags store: cleared
+        // when the fields are empty, so that the builtin's release tests
+        // the word alone. A method's `$this` and scopes readied for this
+        // call already (`prepare_method`) keep it set.
+        if self.has_info(call_info::HELD)
+            && self.this.is_none()
+            && self.closure.is_none()
+            && self.scope.is_none()
+            && self.called.is_none()
+            && self.statics.is_none()
+            && self.magic_name.is_none()
+            && self.calls.is_empty()
+        {
+            self.set_info(call_info::HELD, false);
+        }
+        if self.observer_hidden {
+            self.observer_hidden = false;
+        }
+        // A stale name left by a path that released the function only.
+        if self.builtin_name.is_some() {
+            release_name_field(&mut self.builtin_name);
+        }
+    }
+
+    /// Lets go of the function and name a kept builtin frame holds
+    /// (`call_info::BUILTIN_KEPT`) and clears the mark: before the frame
+    /// is readied for anything but a call of a builtin by
+    /// [`Frame::ready_builtin`] (a user call: [`Frame::reinit_same_call`];
+    /// the generic builtin call, which stores its own), and when the pool
+    /// is cut back ([`Frame::shrink_builtin`]).
+    #[cold]
+    #[inline(never)]
+    fn forget_kept_builtin(&mut self) {
+        self.set_info(call_info::BUILTIN_KEPT, false);
+        if self.func.is_some() {
+            drop(self.take_func());
+        }
+        release_name_field(&mut self.builtin_name);
+    }
+
+    /// The variable store of a frame being readied for a builtin whose
+    /// `call_info::VARS_USED` is set: cleared when the store is one a
+    /// builtin's release leaves as it is, so that the release need not
+    /// look at it ([`Frame::release_builtin`]'s one test). That is the
+    /// VM's shared empty store (never written through a builtin's frame;
+    /// a user call readied in the frame later gets a store of its own:
+    /// [`Frame::reinit_same_call`] finds it shared), or the frame's own
+    /// once it holds no value, own names or index, its slots (all
+    /// undefined) cut and the shared names forgotten, as
+    /// [`Frame::direct_releasable`] leaves a store whose bit it clears.
+    /// Any other store keeps the bit: the release then tests it as before
+    /// ([`Frame::holds_empty_store`]) and, holding something, takes the
+    /// full release.
+    #[cold]
+    #[inline(never)]
+    fn ready_builtin_store(&mut self, empty_vars: &Rc<RefCell<VarStore>>) {
+        let clean = if Rc::ptr_eq(&self.vars_store, empty_vars) {
+            true
+        } else if let Some(rc_mut) = Rc::get_mut(&mut self.vars_store) {
+            let vs = rc_mut.get_mut();
+            if vs.names.owned.is_empty()
+                && vs.index.is_none()
+                && vs.slots.iter().all(Option::is_none)
+            {
+                // Every slot is undefined: cut without dropping.
+                forget_released(&mut vs.slots, 0);
+                clear_opt(&mut vs.names.shared);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if clean {
+            self.set_info(call_info::VARS_USED, false);
+        }
+    }
+
+    /// Empties `$this`, the closure, the scopes and the `__call` name of a
+    /// pooled frame about to be readied for a plain builtin call
+    /// (`call::ready_plain_builtin_frame`), when `call_info::HELD` says
+    /// any may be set: a released frame normally holds none, and the bit
+    /// is then tested alone.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a bit test per pooled builtin call
+    pub(crate) fn clear_held(&mut self) {
+        if self.has_info(call_info::HELD) {
+            self.clear_held_slow();
+        }
+    }
+
+    /// [`Frame::clear_held`]'s release, in `ready_plain_builtin_frame`'s
+    /// former order; the bit is cleared when nothing it stands for is
+    /// left (static variables and pending calls are not released here).
+    #[cold]
+    #[inline(never)]
+    fn clear_held_slow(&mut self) {
+        clear_opt(&mut self.this);
+        clear_opt(&mut self.closure);
+        self.clear_scopes();
+        clear_opt(&mut self.magic_name);
+        if self.statics.is_none() && self.calls.is_empty() {
+            self.set_info(call_info::HELD, false);
+        }
+    }
+
     /// The frame [`FrameStack::push_builtin`] appends when no pooled frame
     /// is left: the frame `Frame::with_vars` makes for the empty op array,
     /// built without allocating.
@@ -3815,6 +4142,11 @@ impl Frame {
             if v.is_empty() && v.capacity() > 0 {
                 *v = Vec::new();
             }
+        }
+        // A kept builtin's handles (`Frame::release_builtin`) are let go
+        // with the rest.
+        if self.has_info(call_info::BUILTIN_KEPT) {
+            self.forget_kept_builtin();
         }
         // A pooled frame keeps its cleared slots at their length for the
         // next call of the same function; a builtin frame uses none, and
@@ -3928,7 +4260,14 @@ impl Frame {
         self.observed = false;
         self.observer_hidden = false;
         self.direct = false;
-        self.set_info(call_info::PLAIN, false);
+        // Both callers emptied the pending calls first
+        // (`clear_slots_for_reuse`), and everything else `HELD` stands for
+        // is released above; a kept builtin's handles too (`take_func`,
+        // `clear_rare_names`).
+        self.set_info(
+            call_info::PLAIN | call_info::HELD | call_info::BUILTIN_KEPT,
+            false,
+        );
         self.direct_argc = 0;
         self.released_direct = false;
     }
@@ -4030,7 +4369,9 @@ impl Frame {
         self.called_from_internal = false;
         self.direct = false;
         // `PLAIN` and `RET_UNPLACED` cleared in one read-modify-write (a
-        // bit the release itself set, `VARS_USED`, is kept).
+        // bit the release itself set, `VARS_USED`, is kept; so is `HELD`,
+        // which a builtin readied in the frame next settles:
+        // `Frame::ready_builtin_bare`).
         self.call_info
             .set(self.call_info.get() & !(call_info::PLAIN | call_info::RET_UNPLACED));
         self.direct_argc = 0;
@@ -4226,6 +4567,9 @@ impl Frame {
         self.is_ctor = false;
         self.caller_strict = false;
         self.direct = false;
+        // (`HELD` is left: a closure's frame may keep a `__call` name. A
+        // builtin readied in the frame next settles it:
+        // `Frame::ready_builtin_bare`.)
         self.set_info(call_info::PLAIN, false);
         self.direct_argc = 0;
         self.called_from_internal = false;
@@ -4290,7 +4634,7 @@ impl Frame {
     /// [`Frame::clear_for_reuse`]). A builtin's frame does not use it, and
     /// there is nothing in it to release.
     #[inline(always)]
-    #[allow(clippy::inline_always)] // part of `release_native`
+    #[allow(clippy::inline_always)] // part of `release_builtin`
     fn holds_empty_store(&mut self) -> bool {
         Rc::get_mut(&mut self.vars_store).is_some_and(|rc| {
             let vs = rc.get_mut();
@@ -4301,64 +4645,57 @@ impl Frame {
         })
     }
 
-    /// [`Frame::clear_builtin_for_reuse`] of the builtin frame the tape's
-    /// internal call made current (`exec/tape/calls.rs`, `call_native`):
-    /// that call set only its function, name and passed arguments, which
-    /// are released (`zend_vm_stack_free_args`); every other field is still
-    /// in the released state [`Frame::reinit_for_builtin`] left, which is
-    /// tested. `false`, having released nothing, when the handler left
-    /// more behind (a pending call, a symbol table, an `@`, named
-    /// arguments, a variable store that holds something): the full release
-    /// then runs.
+    /// `zend_vm_stack_free_args` + `zend_vm_stack_free_call_frame` of the
+    /// builtin frame a pooled builtin call made current
+    /// ([`Frame::ready_builtin`]: the tape's `native_call_tail`,
+    /// `Vm::run_pooled_builtin`): the passed arguments are released and the
+    /// header's fields put back in their released state. The function and
+    /// its name stay, marked `call_info::BUILTIN_KEPT`, for the next
+    /// builtin call at this depth (C's frame keeps `func` too: the next
+    /// push overwrites it).
     ///
-    /// The store is the shared empty one in a frame only builtins used,
-    /// and the frame's own in one a user function was called in before
-    /// ([`Frame::holds_empty_store`]): in an application nearly every
-    /// frame is of the second kind, and refusing those sent every builtin
-    /// call of a request through the full release (62,700 of 64,400).
+    /// One test of the flags word decides (`ZEND_DO_ICALL`'s
+    /// `call_info & (ZEND_CALL_HAS_EXTRA_NAMED_PARAMS | ...)`): with
+    /// nothing in [`call_info::BUILTIN_RELEASE_MASK`] set, the frame holds
+    /// no `$this`, scope, closure, statics, `__call` name or pending call
+    /// (`HELD`), its store is as the readying left it (`VARS_USED`), and it
+    /// has no rare state or symbol table. Otherwise the fields are tested
+    /// one by one ([`Frame::builtin_releasable`], what the release tested
+    /// on every call before: ~40 instructions), and `false`, having
+    /// released nothing, when the handler left more behind (a pending
+    /// call, a symbol table, an `@`, named arguments, a variable store that
+    /// holds something): the full release then runs.
     ///
     /// Always inline (its two callers, the tape's call and
-    /// `Vm::call_builtin_pooled`, run it once a call): out of line its
+    /// `Vm::run_pooled_builtin`, run it once a call): out of line its
     /// call, register saves and restores cost ~17 instructions a call.
+    ///
+    /// ref: Zend/zend_vm_def.h (`ZEND_DO_ICALL`), Zend/zend_execute.h
+    /// (`zend_vm_stack_free_args`, `zend_vm_stack_free_call_frame_ex`)
     #[inline(always)]
     #[allow(clippy::inline_always)]
-    pub(crate) fn release_native(&mut self, empty_vars: &Rc<RefCell<VarStore>>) -> bool {
-        if self.kind != FrameKind::Builtin
-            || self.has_info(call_info::HAS_SYMBOL_TABLE)
-            || !self.calls.is_empty()
-            || self.has_info(call_info::COLD)
-            || self.magic_name.is_some()
-            || self.this.is_some()
-            || self.closure.is_some()
-            || self.scope.is_some()
-            || self.called.is_some()
-            || self.statics.is_some()
-            || !self.slots.tmps().is_empty()
-            || !self.slots.cvs().is_empty()
-            // The VM's shared empty store, or the frame's own that
-            // nothing reached (`vars_used`) or that is found empty: the
-            // one a user function's call left at this depth, which the
-            // next one takes again (releasing it here, through the full
-            // release, cost this call ~260 instructions and the next
-            // user call a new store).
-            || !(Rc::ptr_eq(&self.vars_store, empty_vars)
-                || !self.has_info(call_info::VARS_USED)
-                || self.holds_empty_store())
+    pub(crate) fn release_builtin(&mut self, empty_vars: &Rc<RefCell<VarStore>>) -> bool {
+        if php_runtime::hint::unexpected(
+            self.call_info.get() & call_info::BUILTIN_RELEASE_MASK != 0,
+        ) && !self.builtin_releasable(empty_vars)
         {
             return false;
         }
+        // The fields the flags word stands for, in debug builds (a field
+        // set without `HELD` would leak into the next call at this depth).
+        debug_assert!(self.builtin_releasable(empty_vars));
+        debug_assert!(
+            !self.has_info(call_info::VARS_USED)
+                || Rc::ptr_eq(&self.vars_store, empty_vars)
+                || self.holds_empty_store()
+        );
+        // `zend_vm_stack_free_args`.
         clear_native_args(&mut self.args);
-        // The builtin's handle released in line (the function table holds
-        // the function too), where `Option<Func>`'s drop glue is an
-        // out-of-line call dispatching on the kind again.
-        match self.take_func() {
-            Some(Func::Builtin(b)) => drop(b),
-            None => {}
-            other => drop(other),
-        }
-        release_name_field(&mut self.builtin_name);
+        // The released state of the header's fields: stores, adjacent
+        // flags merged by the compiler. `func` and `builtin_name` are kept.
         self.ip = 0;
-        self.reset_ret();
+        self.ret = RetTarget::Discard;
+        self.return_value = None;
         self.is_ctor = false;
         self.caller_strict = false;
         self.called_from_internal = false;
@@ -4367,10 +4704,56 @@ impl Frame {
         self.direct = false;
         self.direct_argc = 0;
         self.released_direct = false;
+        // One read-modify-write: what the full test found empty (`HELD`),
+        // the store's mark (a store it took is one the next readying need
+        // not look at: the shared empty one or an empty own one), the
+        // return's bits, and the kept mark set.
+        self.call_info.set(
+            (self.call_info.get()
+                & !(call_info::HELD
+                    | call_info::VARS_USED
+                    | call_info::PLAIN
+                    | call_info::RET_UNPLACED))
+                | call_info::BUILTIN_KEPT,
+        );
         true
     }
 
-    /// [`Frame::release_native`] of a builtin frame made by the generic
+    /// The field-by-field test of [`Frame::release_builtin`]: whether the
+    /// builtin's frame holds nothing but its function, name and passed
+    /// arguments, and a variable store the release leaves as it is.
+    ///
+    /// The store is the shared empty one in a frame only builtins used,
+    /// and the frame's own in one a user function was called in before
+    /// ([`Frame::holds_empty_store`]): in an application nearly every
+    /// frame is of the second kind, and refusing those sent every builtin
+    /// call of a request through the full release (62,700 of 64,400).
+    #[inline(never)]
+    fn builtin_releasable(&mut self, empty_vars: &Rc<RefCell<VarStore>>) -> bool {
+        self.kind == FrameKind::Builtin
+            && !self.has_info(call_info::HAS_SYMBOL_TABLE)
+            && self.calls.is_empty()
+            && !self.has_info(call_info::COLD)
+            && self.magic_name.is_none()
+            && self.this.is_none()
+            && self.closure.is_none()
+            && self.scope.is_none()
+            && self.called.is_none()
+            && self.statics.is_none()
+            && self.slots.tmps().is_empty()
+            && self.slots.cvs().is_empty()
+            // The VM's shared empty store, or the frame's own that
+            // nothing reached (`vars_used`) or that is found empty: the
+            // one a user function's call left at this depth, which the
+            // next one takes again (releasing it here, through the full
+            // release, cost this call ~260 instructions and the next
+            // user call a new store).
+            && (Rc::ptr_eq(&self.vars_store, empty_vars)
+                || !self.has_info(call_info::VARS_USED)
+                || self.holds_empty_store())
+    }
+
+    /// [`Frame::release_builtin`] of a builtin frame made by the generic
     /// call (`Vm::call_builtin_impl`): an internal method called from
     /// native code (`FilterIterator::valid()` for a `foreach`, ...) also
     /// holds `$this`, its scope and called class, released here as
@@ -4413,7 +4796,9 @@ impl Frame {
         self.observed = false;
         self.observer_hidden = false;
         self.direct = false;
-        self.set_info(call_info::PLAIN, false);
+        // Everything `HELD` stands for is empty now (tested or released
+        // above).
+        self.set_info(call_info::PLAIN | call_info::HELD, false);
         self.direct_argc = 0;
         self.released_direct = false;
         true
@@ -4655,6 +5040,13 @@ impl Frame {
     /// Re-initializes an existing frame when `cvs` and `tmps` already have the right lengths.
     #[inline(always)]
     pub(crate) fn reinit_same_call(&mut self, code: &Rc<Code>, kind: FrameKind) {
+        // A builtin's frame released with its function and name kept
+        // (`Frame::release_builtin`): every user call readied in a pooled
+        // frame comes here (the only change of `kind`), so the handles go
+        // here.
+        if self.has_info(call_info::BUILTIN_KEPT) {
+            self.forget_kept_builtin();
+        }
         self.released_direct = false;
         self.kind = kind;
         self.ip = 0;
@@ -6408,17 +6800,23 @@ mod tests {
         let mut bufs = super::CallBufs::prewarmed(&code);
         let prewarmed = bufs.args_pool.len();
         assert_eq!(prewarmed, 4);
-        // Calls nested ten deep: the prewarmed records, then new ones.
+        assert!(bufs.args_spare.is_some());
+        // Calls nested ten deep: the spare record, the prewarmed ones,
+        // then new ones.
         let mut held: Vec<_> = (0..10).map(|_| bufs.take_args()).collect();
+        assert!(bufs.args_spare.is_none());
         assert!(bufs.args_pool.is_empty());
         for a in &held {
             assert!(a.values.is_empty() && a.values.capacity() >= 8);
             assert!(a.passed.is_empty() && a.passed.capacity() >= 8);
         }
-        // Back in the reverse order; the pool keeps eight.
+        // Back in the reverse order: the innermost call's record fills the
+        // spare slot; the pool keeps eight.
+        let innermost = held.last().map(|a| a.values.as_ptr());
         while let Some(a) = held.pop() {
             bufs.put_args(a);
         }
+        assert_eq!(bufs.args_spare.as_ref().map(|a| a.values.as_ptr()), innermost);
         assert_eq!(bufs.args_pool.len(), super::ARGS_POOL);
         // A record goes back with the capacity it has.
         let mut a = bufs.take_args();
@@ -6582,6 +6980,80 @@ mod tests {
         stack.push_in_place(&code, FrameKind::Function);
         assert!(!Rc::ptr_eq(&stack.vec[0].vars_store, &empty_vars));
         assert_eq!(Rc::strong_count(&stack.vec[0].vars_store), 1);
+    }
+
+    #[test]
+    fn a_released_builtin_frame_keeps_its_function_for_the_next_call() {
+        use super::call_info;
+        use crate::func::{Builtin, Func, Signature};
+        let empty = Code::new(OpArray::default());
+        let empty_vars = Rc::new(RefCell::new(super::VarStore::default()));
+        let builtin = |name: &str| {
+            Rc::new(Builtin::new(
+                ZStr::from(name),
+                Signature::default(),
+                0,
+                |_vm, _args| Ok(Value::Null),
+            ))
+        };
+        let (f, g) = (builtin("f"), builtin("g"));
+        let holds = |fr: &Frame, b: &Rc<Builtin>| {
+            matches!(&fr.func, Some(Func::Builtin(k)) if Rc::ptr_eq(k, b))
+        };
+        let name = |fr: &Frame| fr.builtin_name.as_ref().map(|n| n.as_bytes().to_vec());
+        let mut stack = super::FrameStack::new();
+        // A new frame readied for `f`, named; released in one test.
+        let fr = stack.push_builtin_for(&empty, &empty_vars, &f, true);
+        assert!(holds(fr, &f));
+        assert_eq!(name(fr), Some(b"f".to_vec()));
+        fr.args.push(Some(Value::Int(1)));
+        assert!(fr.release_builtin(&empty_vars));
+        stack.pop_cleared_top();
+        assert_eq!(stack.len(), 0);
+        // Released, it keeps the function and the name, and no argument.
+        let kept = &stack.vec[0];
+        assert!(kept.has_info(call_info::BUILTIN_KEPT));
+        assert!(kept.args.is_empty());
+        assert!(holds(kept, &f));
+        assert_eq!(name(kept), Some(b"f".to_vec()));
+        // The next call of `f` takes them as they are.
+        let count = Rc::strong_count(&f);
+        let fr = stack.push_builtin_for(&empty, &empty_vars, &f, true);
+        assert!(!fr.has_info(call_info::BUILTIN_KEPT));
+        assert_eq!(Rc::strong_count(&f), count);
+        assert_eq!(name(fr), Some(b"f".to_vec()));
+        // Something only the full release takes (a `__call` name) sets
+        // `HELD`: the release refuses the frame, and the full one empties
+        // it, kept handles and all.
+        *fr.magic_name_mut() = Some(ZStr::from("m"));
+        assert!(fr.has_info(call_info::HELD));
+        assert!(!fr.release_builtin(&empty_vars));
+        stack.release_builtin_top(&empty, &empty_vars);
+        let released = &stack.vec[0];
+        assert!(!released.has_info(call_info::BUILTIN_KEPT | call_info::HELD));
+        assert!(released.func.is_none() && released.builtin_name.is_none());
+        assert!(released.magic_name.is_none());
+        assert_eq!(Rc::strong_count(&f), count - 1);
+        // Another builtin, unnamed, then `f` again: exchanged each time.
+        let fr = stack.push_builtin_for(&empty, &empty_vars, &g, false);
+        assert!(holds(fr, &g) && name(fr).is_none());
+        assert!(fr.release_builtin(&empty_vars));
+        stack.pop_cleared_top();
+        let fr = stack.push_builtin_for(&empty, &empty_vars, &f, true);
+        assert!(holds(fr, &f));
+        assert_eq!(name(fr), Some(b"f".to_vec()));
+        assert!(fr.release_builtin(&empty_vars));
+        stack.pop_cleared_top();
+        // A user call readied in the kept frame lets go of both, and gets
+        // a variable store of its own.
+        let count = Rc::strong_count(&f);
+        let code = Code::new(OpArray::default());
+        stack.push_in_place(&code, FrameKind::Function);
+        let user = &stack.vec[0];
+        assert!(!user.has_info(call_info::BUILTIN_KEPT));
+        assert!(user.func.is_none() && user.builtin_name.is_none());
+        assert_eq!(Rc::strong_count(&f), count - 1);
+        assert!(!Rc::ptr_eq(&user.vars_store, &empty_vars));
     }
 
     #[test]

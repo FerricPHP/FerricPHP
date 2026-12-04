@@ -7556,9 +7556,9 @@ fn note_native_cold(b: &Builtin) {
 /// the typed-reference writes and the references' unwrapping out of the
 /// code. `METHOD`: the pooled frame may hold a method's `$this` and
 /// scopes (`prepare_method`); `false` for a function's call by name, whose
-/// frame holds none (a released frame's are empty: `Frame::release_native`
+/// frame holds none (a released frame's are empty: `Frame::release_builtin`
 /// refuses one that has them, and the full release then empties them). Were
-/// one there anyway, `release_native` refuses the frame and
+/// one there anyway, `release_builtin` refuses the frame and
 /// `Vm::pop_frames_to` releases it whole, as before. php-src specialises
 /// `ZEND_DO_ICALL` the same way: it has no `$this` and no by-reference
 /// bookkeeping of its own (ref: Zend/zend_vm_def.h `ZEND_DO_ICALL`).
@@ -7599,24 +7599,18 @@ fn native_call_tail<const REFS: bool, const METHOD: bool>(
         }
     }
     // `zend_vm_stack_push_call_frame` + `EG(current_execute_data) = call`:
-    // the frame as `FrameStack::push_builtin` leaves it.
-    //
-    // A released frame's `func` and `builtin_name` are empty
-    // (`Frame::release_native`), as `magic_call_name` normally is: each
-    // is stored through `replace`, whose old value is dropped only when
-    // there is one (a plain assignment called the out-of-line drop of the
-    // old `Option` every time).
+    // the frame readied for `b` (`Frame::ready_builtin`). A frame the last
+    // call of `b` at this depth released (`Frame::release_builtin`) still
+    // holds the function and its name: nothing but the flags word is
+    // stored.
     {
         let frame = vm.frames.pooled_at_mut(live);
-        frame.reinit_for_builtin(&vm.empty_code);
-        if let Some(old) = frame.set_func(Some(Func::Builtin(Rc::clone(&b)))) {
-            drop(old);
-        }
-        let name = (kind == PlainCall::Named).then(|| b.name.clone());
-        if let Some(old) = std::mem::replace(frame.builtin_name_mut(), name) {
-            drop(old);
-        }
-        frame.set_observer_hidden(false);
+        frame.ready_builtin(
+            &vm.empty_code,
+            &vm.empty_vars,
+            &b,
+            kind == PlainCall::Named,
+        );
         // A method's `$this` and called scope, readied on the frame by
         // `prepare_method` (a function's frame has none).
         if METHOD {
@@ -7682,8 +7676,9 @@ fn native_call_tail<const REFS: bool, const METHOD: bool>(
     // Emptied (`Args::release_in_place`), back to the pool.
     vm.call_bufs.put_args(args);
     // Popped off the VM stack, frames left above it (none, normally)
-    // first. Released in place (`release_native`), its argument buffer
-    // stays with the pooled frame for the next call at this depth.
+    // first. Released in place (`release_builtin`), its argument buffer,
+    // function and name stay with the pooled frame for the next call at
+    // this depth.
     if vm.frames.len() > live + 1 {
         vm.frames.truncate(live + 1);
     }
@@ -7702,7 +7697,7 @@ fn native_call_tail<const REFS: bool, const METHOD: bool>(
                 *frame.called_mut() = None;
             }
         }
-        frame.release_native(&vm.empty_vars)
+        frame.release_builtin(&vm.empty_vars)
     };
     if released {
         vm.frames.pop_cleared_top();

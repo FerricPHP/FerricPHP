@@ -3973,9 +3973,9 @@ impl Vm {
                 self.checked_callable = None;
             }
             let mut args = self.call_bufs.take_args();
-            // `FrameStack::push_builtin`'s readying of the pooled frame;
-            // it becomes the top one below (`enter_pooled`).
-            frame.reinit_for_builtin(&self.empty_code);
+            // The pooled frame is readied for the builtin below
+            // (`Frame::ready_builtin`), once the function is out of the
+            // call; it becomes the top one after (`enter_pooled`).
             if !frame.args().is_empty() {
                 frame.args_mut().clear();
             }
@@ -4014,7 +4014,10 @@ impl Vm {
             let Func::Builtin(b) = func else {
                 unreachable!("tested to be a builtin above")
             };
-            ready_plain_builtin_frame(frame, &b);
+            // `FrameStack::push_builtin_for`'s readying of the pooled
+            // frame, named (`PlainCall::Named`, tested above).
+            frame.ready_builtin(&self.empty_code, &self.empty_vars, &b, true);
+            ready_plain_builtin_frame(frame);
             (b, args, spare)
         };
         self.frames.enter_pooled(live);
@@ -4041,11 +4044,11 @@ impl Vm {
     /// as two statements).
     ///
     /// The builtin frame is the pooled one above the caller
-    /// (`FrameStack::push_builtin`), its argument buffer takes the
+    /// (`FrameStack::push_builtin_for`), its argument buffer takes the
     /// arguments (`ZEND_CALL_NUM_ARGS`, what backtraces and
     /// `func_get_args()` of callers read), the handler gets copies and the
     /// declared defaults of the omitted parameters, and the frame is
-    /// released in place (`Frame::release_native`). It applies to a call
+    /// released in place (`Frame::release_builtin`). It applies to a call
     /// with no named arguments, `$this`, scope, closure, `__call` name or
     /// partial application, not dynamic and not a constructor, with no
     /// observer, of a function `Builtin::plain_call_upto` answers
@@ -4147,7 +4150,11 @@ impl Vm {
         let mut args = self.call_bufs.take_args();
         let live = self.frames.len();
         let spare = {
-            let frame = self.frames.push_builtin(&self.empty_code, &self.empty_vars);
+            // Readied for `b`, named (tested above): nothing to store
+            // when the last call at this depth was of `b`.
+            let frame = self
+                .frames
+                .push_builtin_for(&self.empty_code, &self.empty_vars, b, true);
             if !frame.args().is_empty() {
                 frame.args_mut().clear();
             }
@@ -4167,7 +4174,7 @@ impl Vm {
             // The handler's copies (php-src's handler reads them in the
             // frame).
             crate::func::push_sent_args(&mut args, frame.args());
-            ready_plain_builtin_frame(frame, b);
+            ready_plain_builtin_frame(frame);
             spare
         };
         call.inline_count = 0;
@@ -4296,7 +4303,10 @@ impl Vm {
         let mut hargs = self.call_bufs.take_args();
         let live = self.frames.len();
         {
-            let frame = self.frames.push_builtin(&self.empty_code, &self.empty_vars);
+            // Readied for `b`, named (tested above).
+            let frame = self
+                .frames
+                .push_builtin_for(&self.empty_code, &self.empty_vars, b, true);
             if !frame.args().is_empty() {
                 frame.args_mut().clear();
             }
@@ -4304,7 +4314,7 @@ impl Vm {
                 frame.args_mut().push(Some(std::mem::take(a)));
             }
             crate::func::push_sent_args(&mut hargs, frame.args());
-            ready_plain_builtin_frame(frame, b);
+            ready_plain_builtin_frame(frame);
         }
         Some(match self.run_pooled_builtin(b, hargs, live, None) {
             Err(Throw::Exception(old)) => self.interrupt_after_throw(old),
@@ -4381,7 +4391,7 @@ impl Vm {
             && self
                 .frames
                 .pooled_at_mut(live)
-                .release_native(&self.empty_vars)
+                .release_builtin(&self.empty_vars)
         {
             self.frames.pop_cleared_top();
         } else {
@@ -7834,28 +7844,20 @@ fn set_opt<T>(slot: &mut Option<T>, v: Option<T>) {
     }
 }
 
-/// The builtin frame of a plain call of `b` ([`Vm::call_builtin_pooled`],
-/// [`Vm::call_prepared_builtin`]): no named arguments, `$this`, closure,
-/// scopes or `__call` name, the function and its name, the frame visible.
+/// The builtin frame of a plain call ([`Vm::call_builtin_pooled`],
+/// [`Vm::call_prepared_builtin`]), readied for its builtin already
+/// (`Frame::ready_builtin`: the function, its name, the frame visible): no
+/// named arguments, `$this`, closure, scopes or `__call` name. A released
+/// frame holds none of the last four, which `call_info::HELD` says in one
+/// test (`Frame::clear_held`); setting them to `None` through their
+/// accessors would set that bit and send the release to its full test.
 #[inline(always)]
 #[allow(clippy::inline_always)] // once per builtin call
-fn ready_plain_builtin_frame(frame: &mut Frame, b: &Rc<Builtin>) {
+fn ready_plain_builtin_frame(frame: &mut Frame) {
     if !frame.named().is_empty() {
         frame.cold_mut().named.clear();
     }
-    set_opt(frame.this_mut(), None);
-    set_opt(frame.closure_mut(), None);
-    set_opt(frame.scope_mut(), None);
-    set_opt(frame.called_mut(), None);
-    set_opt(frame.magic_name_mut(), None);
-    // The readied frame holds no function (`Frame::reinit_for_builtin`,
-    // `Frame::release_native`): the old one is tested in line, not passed
-    // to `Option<Func>`'s out-of-line drop glue.
-    if let Some(old) = frame.set_func(Some(Func::Builtin(Rc::clone(b)))) {
-        drop(old);
-    }
-    set_opt(frame.builtin_name_mut(), Some(b.name.clone()));
-    frame.set_observer_hidden(false);
+    frame.clear_held();
 }
 
 /// [`Vm::push_closure_user_call`] into the pending calls `calls` of the
