@@ -130,7 +130,7 @@ output buffer is the second, as every row above that echoes is slow.
 - **Several PHP threads in one process: implemented, not yet verified.**
   Build with `cargo build -p php-cli --features fast` (the `php-server`
   binary; the feature turns on the engine's per-thread state for it).
-  `--php-threads N` (default: CPUs − 1, at most `php_memlimit::MAX_THREADS`)
+  `--php-threads N` (default: the CPUs, at most `php_memlimit::MAX_THREADS`)
   starts N std threads:
   - each owns a VM (`prepare`, `run_request`, `request_reset`, as with one
     thread) and an allocator (`php_memlimit::attach_thread`), so

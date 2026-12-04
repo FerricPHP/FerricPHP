@@ -48,7 +48,7 @@
 //!   gzip follow `Accept-Encoding`; `Cache-Control`/`Expires` come from
 //!   config rules. Not yet: multiple ranges.
 //! - Step 1 (a VM per thread) is done by the engine's per-thread state:
-//!   `--php-threads N` (default: CPUs − 1) runs N PHP threads, one VM and
+//!   `--php-threads N` (default: the CPUs) runs N PHP threads, one VM and
 //!   allocator each, on one bounded queue ([`config::Config::php_threads`]).
 //!
 //! [`SERVER_PLAN.md`]: https://github.com/davidbuzz/buzzs-rust-php-project/blob/master/crates/servers/single-process/SERVER_PLAN.md

@@ -26,8 +26,7 @@ usage: php-server [options]
                             up to the nearest file or directory (its index.php or
                             index.html) with the rest as PATH_INFO; no front
                             controller
-      --php-threads N       PHP threads, one VM each (default: available CPUs - 1,
-                            at least 1)
+      --php-threads N       PHP threads, one VM each (default: the available CPUs)
       --worker FILE         worker mode: FILE (under the document root, or
                             absolute) boots the application once per PHP
                             thread and handles requests with
@@ -159,10 +158,13 @@ fn cpus() -> usize {
     std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
 }
 
-/// The PHP threads without `--php-threads`: the available CPUs less one,
-/// leaving a core for the network side.
+/// The PHP threads without `--php-threads`: one per available CPU. Measured
+/// on WordPress's front page with the server pinned to 5 cores (4 Dec 2026,
+/// `ab -c 16`): 4 threads 19.0 / 18.3 req/s, 5 threads 21.3 / 21.5, 8 threads
+/// 20.9 / 20.1, 10 threads 20.9 / 20.3. Leaving a core to the network side
+/// cost 12 %, and threads beyond the CPUs gained nothing.
 fn default_php_threads() -> usize {
-    cpus().saturating_sub(1).max(1)
+    cpus()
 }
 
 impl Default for Config {

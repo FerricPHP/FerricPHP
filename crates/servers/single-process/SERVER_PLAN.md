@@ -30,7 +30,7 @@ The yardsticks are nginx for static files, nginx with C's php-fpm for per-reques
 ```
 
 - Thread counts scale with the hardware unless the config says otherwise. "Available CPUs" means `std::thread::available_parallelism()`, which honours CPU affinity and cgroup CPU quotas, so containers get the right count.
-  - PHP threads: available CPUs − 1 (at least 1), leaving a core for the network side.
+  - PHP threads: one per available CPU (measured: leaving a core for the network side cost 12 % on WordPress, and threads beyond the CPUs gained nothing).
   - Network threads: a tokio multi-thread runtime with max(1, available CPUs ÷ 8) threads.
   - Both counts can be set explicitly in the config.
 - Each PHP thread owns a `PreparedVm` and stays bound to its own memory-limit heap.
@@ -153,7 +153,7 @@ HTTP/3 (quinn and h3), automatic TLS certificates (ACME), a Prometheus metrics e
 | 6. WebSockets | medium | 5 |
 | 7. Later | as needed | — |
 
-Status of step 1: the engine now keeps its per-thread state (cwd, environment, locale, umask, interrupt flag, timers and allocator heaps; one shared opcache segment) and the server uses it: `--php-threads N` (default: CPUs − 1) runs N PHP threads, each with its own VM, on one bounded queue, with opcache preload per thread and a replacement thread after a panic. Build the binary with `cargo build -p php-cli --features fast` (`php-server`). This is written but not yet verified by a build or a stress harness (see `todo.md`).
+Status of step 1: the engine now keeps its per-thread state (cwd, environment, locale, umask, interrupt flag, timers and allocator heaps; one shared opcache segment) and the server uses it: `--php-threads N` (default: the CPUs) runs N PHP threads, each with its own VM, on one bounded queue, with opcache preload per thread and a replacement thread after a panic. Build the binary with `cargo build -p php-cli --features fast` (`php-server`). This is written but not yet verified by a build or a stress harness (see `todo.md`).
 
 ## Considered and not used
 
