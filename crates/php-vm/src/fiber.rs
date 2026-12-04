@@ -482,7 +482,7 @@ impl Vm {
     ) -> VmResult<PendingCall> {
         call.args = args.into_iter().map(Some).collect();
         for (k, v) in named {
-            let pos = if call.magic_name.is_some() {
+            let pos = if call.magic_name().is_some() {
                 None
             } else {
                 call.func
@@ -504,13 +504,13 @@ impl Vm {
                 }
                 call.args[p] = Some(v);
             } else {
-                if !call.func.is_variadic() && call.magic_name.is_none() {
+                if !call.func.is_variadic() && call.magic_name().is_none() {
                     return Err(self.make_throw(
                         "Error",
                         &format!("Unknown named parameter ${}", k.to_string_lossy()),
                     ));
                 }
-                call.named.push((k, v));
+                call.named_mut().push((k, v));
             }
             call.has_named = true;
         }

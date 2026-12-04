@@ -790,7 +790,7 @@ pub(crate) fn bind_args(
                         &format!("Unknown named parameter ${}", k.to_string_lossy()),
                     ));
                 }
-                call.named.push((k, v));
+                call.named_mut().push((k, v));
             }
         }
         call.has_named = true;

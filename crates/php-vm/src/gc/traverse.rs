@@ -339,7 +339,7 @@ fn pending_call(v: &mut GcVisitor<'_>, c: &PendingCall) {
     }
     v.values(c.inline_args[..c.inline_count as usize].iter().flatten());
     v.values(c.args.iter().flatten());
-    v.values(c.named.iter().map(|(_, x)| x));
+    v.values(c.named().iter().map(|(_, x)| x));
     if let Some(o) = &c.closure {
         v.obj(o);
     }

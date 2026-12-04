@@ -829,13 +829,11 @@ fn plain_call(call: &PendingCall) -> bool {
     !call.has_named
         && !call.dynamic
         && !call.is_ctor
-        && call.named.is_empty()
-        && call.magic_name.is_none()
+        && !call.has_extra()
         && call.this.is_none()
         && call.scope.is_none()
         && call.called.is_none()
         && call.closure.is_none()
-        && call.pfa.is_none()
 }
 
 /// Whether the handler of frameless class `class` ([`fl`]) runs for
@@ -1107,13 +1105,11 @@ impl Vm {
         if self.magic_call_name.is_some() {
             self.magic_call_name = None;
         }
+        // (The rest of the call, a `plain_call` with no cold part to speak
+        // of, goes with `call`.)
         let PendingCall {
-            func,
-            args: mut sent,
-            named,
-            ..
+            func, args: mut sent, ..
         } = call;
-        forget_unallocated(named);
         let handle = match func {
             Func::Builtin(handle) => handle,
             Func::User(_) => b.clone(),
@@ -1834,14 +1830,12 @@ impl Vm {
         let PendingCall {
             func,
             args: spare,
-            named,
+            extra,
             inline_args,
             this,
             scope,
             called,
             closure,
-            magic_name,
-            pfa,
             ..
         } = frame.calls_mut().pop().expect("pending call");
         debug_assert!(
@@ -1849,14 +1843,18 @@ impl Vm {
                 && scope.is_none()
                 && called.is_none()
                 && closure.is_none()
-                && magic_name.is_none()
-                && pfa.is_none()
-                && named.is_empty()
+                && extra.as_ref().is_none_or(|e| e.named.is_empty()
+                    && e.magic_name.is_none()
+                    && e.pfa.is_none())
                 && spare.is_empty()
                 && inline_args.iter().all(Option::is_none)
         );
-        std::mem::forget((this, scope, called, closure, magic_name, pfa, inline_args));
-        forget_unallocated(named);
+        std::mem::forget((this, scope, called, closure, inline_args));
+        // An emptied cold part (`plain_call` tested it holds nothing).
+        if extra.is_some() {
+            std::hint::cold_path();
+            drop(extra);
+        }
         let spare = if spare.capacity() > 0 {
             Some(spare)
         } else {
@@ -2951,8 +2949,15 @@ mod tests {
         ctor.is_ctor = true;
         assert!(!frameless_call(&b, &ctor));
         let (b, mut magic) = call("abs", vec![Value::Int(1)]);
-        magic.magic_name = Some(ZStr::from("abs"));
+        magic.set_magic_name(Some(ZStr::from("abs")));
         assert!(!frameless_call(&b, &magic));
+        // An emptied cold part is no obstacle; a named argument is.
+        let (b, mut emptied) = call("abs", vec![Value::Int(1)]);
+        emptied.named_mut().push((ZStr::from("x"), Value::Int(1)));
+        assert!(!frameless_call(&b, &emptied));
+        drop(emptied.take_named());
+        assert!(emptied.extra.is_some() && !emptied.has_extra());
+        assert!(frameless_call(&b, &emptied));
     }
 
     #[test]

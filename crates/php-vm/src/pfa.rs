@@ -114,7 +114,11 @@ impl Vm {
             .calls_mut()
             .last_mut()
             .expect("pending call");
-        let pfa = call.pfa.get_or_insert_with(Box::default);
+        let pfa = call
+            .extra
+            .get_or_insert_with(Box::default)
+            .pfa
+            .get_or_insert_with(Box::default);
         match pos {
             Some(p) => {
                 if call.args.len() <= p {
@@ -163,7 +167,7 @@ impl Vm {
         pfa_name: ZStr,
     ) -> VmResult<Value> {
         call.materialize_args();
-        let pfa = call.pfa.take().map(|b| *b).unwrap_or_default();
+        let pfa = call.take_pfa().map(|b| *b).unwrap_or_default();
         let func = call.func.clone();
         if !func.is_user()
             && matches!(
@@ -184,13 +188,12 @@ impl Vm {
 
         // A `__call`/`__callStatic` trampoline: one variadic `$arguments`.
         let is_magic = call.is_magic_trampoline();
-        let magic = call.magic_name.clone();
+        let magic = call.magic_name().cloned();
         if is_magic {
             call.scope = self.find_class(b"Closure");
         }
         let is_closure_invoke = call
-            .magic_name
-            .as_deref()
+            .magic_name()
             .is_some_and(|m| m.eq_ignore_ascii_case(b"__invoke"))
             || (matches!(&func, Func::Builtin(b) if b.name.as_bytes() == b"__invoke")
                 && call
@@ -202,7 +205,7 @@ impl Vm {
             call.this = target;
             call.scope = self.find_class(b"Closure");
             call.called = self.find_class(b"Closure");
-            call.magic_name = Some(ZStr::from("__invoke"));
+            call.set_magic_name(Some(ZStr::from("__invoke")));
         }
         let params: Vec<ParamInfo> = if is_magic {
             vec![ParamInfo {
@@ -389,7 +392,7 @@ impl Vm {
             }
             names.params[i] = Some(cand);
         }
-        let extra_named: Vec<(ZStr, Value)> = std::mem::take(&mut call.named);
+        let extra_named: Vec<(ZStr, Value)> = call.take_named();
         if !extra_named.is_empty() {
             let mut cand = "extra_named_params".to_string();
             let mut n = 2;

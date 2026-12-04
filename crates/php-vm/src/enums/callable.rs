@@ -408,7 +408,7 @@ impl Vm {
                     && object::has_internal::<crate::closure::ClosureData>(&obj)
                 {
                     if let Some(mut c) = self.closure_method_call(&obj, lm.as_bytes()) {
-                        c.magic_name = Some(ZStr::from("__invoke"));
+                        c.set_magic_name(Some(ZStr::from("__invoke")));
                         handler = Some(Handler::Invoke(c));
                         via_handler = true;
                     }
@@ -498,8 +498,8 @@ impl Vm {
         }
         Ok(Ok(match handler {
             Handler::Invoke(mut c) => {
-                if c.magic_name.is_none() {
-                    c.magic_name = Some(ZStr::from("__invoke"));
+                if c.magic_name().is_none() {
+                    c.set_magic_name(Some(ZStr::from("__invoke")));
                 }
                 c
             }
@@ -519,7 +519,7 @@ impl Vm {
                     this: if is_static { None } else { fcc.object.clone() },
                     scope: Some(m.scope()),
                     called: fcc.called.clone(),
-                    magic_name: Some(crate::call::trampoline_name(&name)),
+                    extra: crate::vm::PendingCallExtra::magic(crate::call::trampoline_name(&name)),
                     ..PendingCall::new(m.func.clone())
                 }
             }

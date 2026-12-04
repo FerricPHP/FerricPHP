@@ -8195,13 +8195,11 @@ fn quick_method(f: &crate::vm::Frame, a: &php_runtime::ZArray) -> Option<Pending
 #[allow(clippy::result_large_err)] // the call given back is pushed as it is
 pub(super) fn prepare_pending(vm: &mut Vm, call: PendingCall) -> Result<Prepared, PendingCall> {
     if vm.observer.enabled
-        || call.magic_name.is_some()
-        || call.pfa.is_some()
+        || call.has_extra()
         || call.is_ctor
         || call.has_named
         || call.inline_count != 0
         || !call.args.is_empty()
-        || !call.named.is_empty()
     {
         std::hint::cold_path();
         return Err(call);

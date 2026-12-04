@@ -398,7 +398,7 @@ fn scope_bound(v: &Value, call: &PendingCall) -> bool {
 /// protected, or a `__call`/`__callStatic` trampoline standing in for a
 /// method `name` the resolving scope could not call.
 fn restricted_method(call: &PendingCall, name: &ZStr) -> bool {
-    if call.magic_name.is_some() {
+    if call.magic_name().is_some() {
         let class = match &call.this {
             Some(o) => Some(object::class_of(o).clone()),
             None => call.called.clone(),

@@ -1500,7 +1500,9 @@ impl Vm {
             }
             call.inline_count = 0;
             call.args.clear();
-            call.named.clear();
+            if let Some(e) = &mut call.extra {
+                e.named.clear();
+            }
             drop(call);
         }
         let n = u32::try_from(self.frame().iters().len()).unwrap_or(u32::MAX);
@@ -3062,7 +3064,7 @@ impl Vm {
             }
             Op::CallableConvert { dst, const_expr } => {
                 let call = self.frame_mut().calls_mut().pop().expect("pending call");
-                if *const_expr && call.magic_name.is_some() {
+                if *const_expr && call.magic_name().is_some() {
                     return Err(self.make_throw(
                         "Error",
                         "Creating a callable for the magic __callStatic() method is not supported in constant expressions",

@@ -130,7 +130,7 @@ impl Vm {
     // INIT
     // ------------------------------------------------------------------
 
-    /// Pushes a pending call. Always inlined: as a call, the ~140-byte
+    /// Pushes a pending call. Always inlined: as a call, the 184-byte
     /// `PendingCall` is copied once more on the way into `calls`.
     #[inline(always)]
     #[allow(clippy::inline_always)] // see above: one copy of the call less per INIT
@@ -141,7 +141,7 @@ impl Vm {
     /// Pushes the pending call `make` builds, built in place in the
     /// `calls` vector (php-src's `zend_vm_stack_push_call_frame` writes the
     /// call into the VM stack slot directly). `Vec::push` takes a finished
-    /// `PendingCall` (216 bytes), built on the native stack and then copied
+    /// `PendingCall` (184 bytes), built on the native stack and then copied
     /// with an out-of-line `memcpy`, because the vector may grow between
     /// the two; here the room is reserved first and the call is written
     /// straight into it.
@@ -432,7 +432,7 @@ impl Vm {
     /// built in place in `calls` ([`Vm::push_pending_with`]): only the
     /// handles the call takes from the closure are carried out of its
     /// data, not a whole `PendingCall` returned and pushed (two copies of
-    /// 216 bytes). Returns `false`, having pushed nothing, when the object
+    /// 184 bytes). Returns `false`, having pushed nothing, when the object
     /// is not a closure of a user function.
     #[inline]
     fn push_closure_user_call(&mut self, o: &Obj) -> bool {
@@ -701,7 +701,7 @@ impl Vm {
         };
         if name.eq_ignore_ascii_case(b"__invoke") {
             if let Some(mut call) = self.closure_user_call(&o) {
-                call.magic_name = Some(ZStr::from("__invoke"));
+                call.set_magic_name(Some(ZStr::from("__invoke")));
                 self.push_pending(call);
                 return Ok(());
             }
@@ -769,7 +769,7 @@ impl Vm {
         };
         if name.eq_ignore_ascii_case(b"__invoke") {
             if let Some(mut call) = self.closure_user_call(&o) {
-                call.magic_name = Some(ZStr::from("__invoke"));
+                call.set_magic_name(Some(ZStr::from("__invoke")));
                 self.push_pending(call);
                 return Ok(());
             }
@@ -815,8 +815,8 @@ impl Vm {
             // that answered the same name last time (lower-casing it, the
             // private-method rule, the method-table misses) decided it;
             // the entry carries the trampoline itself.
-            let magic_name = if magic {
-                Some(trampoline_name(&name))
+            let extra = if magic {
+                crate::vm::PendingCallExtra::magic(trampoline_name(&name))
             } else {
                 None
             };
@@ -824,7 +824,7 @@ impl Vm {
                 this,
                 scope: method_scope,
                 called: Some(called),
-                magic_name,
+                extra,
                 ..PendingCall::new(func)
             });
             return Ok(());
@@ -876,7 +876,7 @@ impl Vm {
         // pushes the called name with it (and so no name-literal path,
         // which would drop that name, takes it).
         let magic = call.is_magic_trampoline();
-        if !has_get_method && (call.magic_name.is_none() || magic) {
+        if !has_get_method && (call.magic_name().is_none() || magic) {
             let is_static = call.this.is_none();
             let entry = MethodCallCacheEntry {
                 class_addr: cls_addr,
@@ -935,7 +935,7 @@ impl Vm {
         }
         if name.eq_ignore_ascii_case(b"__invoke") {
             if let Some(mut call) = self.closure_user_call(o) {
-                call.magic_name = Some(ZStr::from("__invoke"));
+                call.set_magic_name(Some(ZStr::from("__invoke")));
                 return Ok(call);
             }
         }
@@ -1017,7 +1017,7 @@ impl Vm {
             ));
         }
         if let Some(mut c) = self.closure_method_call(o, lc) {
-            c.magic_name = Some(ZStr::from("__invoke"));
+            c.set_magic_name(Some(ZStr::from("__invoke")));
             return Ok(c);
         }
         if let Some(callm) = cls.magic.call.clone() {
@@ -1111,7 +1111,7 @@ impl Vm {
             this,
             scope: Some(m.scope()),
             called: Some(called),
-            magic_name: Some(trampoline_name(name)),
+            extra: crate::vm::PendingCallExtra::magic(trampoline_name(name)),
             ..PendingCall::new(m.func.clone())
         }
     }
@@ -1430,7 +1430,7 @@ impl Vm {
         self.static_call_fill(class, name_op, &cls, &call);
         if is_literal
             && call.this.is_none()
-            && call.magic_name.is_none()
+            && call.magic_name().is_none()
             && !cls.is_trait()
             && call.func.flags() & flags::VISIBILITY == flags::PUBLIC
         {
@@ -1439,7 +1439,7 @@ impl Vm {
         if cls.is_trait() {
             // `zend_std_get_static_method()`: the resolved method (or the
             // `__callStatic` trampoline) is scoped to the trait itself.
-            let fname = match &call.magic_name {
+            let fname = match call.magic_name() {
                 Some(n) => n.clone(),
                 None => cls
                     .find_method(name.as_bytes())
@@ -2034,8 +2034,7 @@ impl Vm {
                 call.has_named = true;
                 if call.args.len() > p && call.args[p].is_some() {
                     let what = if call
-                        .pfa
-                        .as_ref()
+                        .pfa()
                         .is_some_and(|x| x.placeholders.get(p).copied().unwrap_or(false))
                     {
                         "placeholder"
@@ -2067,7 +2066,7 @@ impl Vm {
             }
             (None, Some(n)) => {
                 call.has_named = true;
-                if call.named.iter().any(|(k, _)| *k == n) {
+                if call.named().iter().any(|(k, _)| *k == n) {
                     std::hint::cold_path();
                     return Err(self.make_throw(
                         "Error",
@@ -2077,7 +2076,7 @@ impl Vm {
                         ),
                     ));
                 }
-                call.named.push((n, value));
+                call.named_mut().push((n, value));
             }
             (None, None) => call.args.push(Some(value)),
         }
@@ -2140,9 +2139,9 @@ impl Vm {
         let start = call.inline_count as usize;
         if !call.args.is_empty()
             || call.has_named
-            || !call.named.is_empty()
-            || call.pfa.is_some()
-            || call.magic_name.is_some()
+            || !call.named().is_empty()
+            || call.pfa().is_some()
+            || call.magic_name().is_some()
             || start + n > call.inline_args.len()
             || !arr.is_list()
             || (start..start + n).any(|i| call.func.arg_by_ref(i))
@@ -2345,6 +2344,15 @@ impl Vm {
             }
             return Ok(false);
         }
+        // A builtin evaluated without its handler (`is_int($x)`,
+        // `strlen($s)`), also where the pending call lies.
+        if let Some(r) = self.fast_builtin_call_in_place() {
+            let v = r?;
+            if let Some(d) = dst {
+                self.set_tmp(d, v);
+            }
+            return Ok(false);
+        }
         let frame = self.frames.last_mut().expect("active frame");
         let strict = frame.code().strict_types;
         let mut call = frame.calls_mut().pop().expect("pending call");
@@ -2402,7 +2410,7 @@ impl Vm {
     /// (php-src's VM stack slot), and the arguments move from the call
     /// straight into the callee's compiled variables. Neither the
     /// `PendingCall` nor the `Frame` is moved (each move is an out-of-line
-    /// `memcpy` of 216 or 328 bytes), and the emptied call is not passed
+    /// `memcpy` of 184 or 328 bytes), and the emptied call is not passed
     /// to its drop glue (five out-of-line `drop_in_place` calls, ~140
     /// instructions per call, for fields that hold nothing by then).
     ///
@@ -2561,9 +2569,12 @@ impl Vm {
             } else {
                 None
             };
-            // Empty (`simple_ucall`), but it may own a buffer.
-            if call.named.capacity() > 0 {
-                drop(std::mem::take(&mut call.named));
+            // Its named arguments, `__call` name and partial application
+            // are empty (`simple_ucall`), but the cold part may be
+            // allocated (and own a buffer).
+            if call.extra.is_some() {
+                std::hint::cold_path();
+                drop(call.extra.take());
             }
             let closure = call.closure.take();
             // Every field but the slots, the passed arguments, the handles
@@ -2582,12 +2593,11 @@ impl Vm {
             frame.set_plain(plain_decl);
             // What is left of the call owns nothing but its function
             // handle: `this`, `scope`, `called`, `closure`, the argument
-            // buffer and the named arguments were taken above, the inline
+            // buffer and the cold part were taken above, the inline
             // arguments `..n` moved into the frame and those after `n` are
             // `None` (the inline buffer is filled in order: the
-            // `debug_assert` above, and what `gc::traverse` relies on),
-            // `magic_name` and `pfa` are `None` (`simple_ucall`), and the
-            // other fields are plain data.
+            // `debug_assert` above, and what `gc::traverse` relies on), and
+            // the other fields are plain data.
             //
             // SAFETY: `pending - 1` is the index of `call` (the last
             // element, `pending >= 1` as `last_mut` found it). Its `func` is
@@ -3492,7 +3502,7 @@ impl Vm {
                 }
             }
         }
-        let name = match (&call.magic_name, &call.scope) {
+        let name = match (call.magic_name(), &call.scope) {
             // The __call/__callStatic trampoline carries the called name.
             (Some(m), Some(sc)) => {
                 format!(
@@ -3550,7 +3560,7 @@ impl Vm {
                     (suffix, call.scope.clone(), crate::errors::level::DEPRECATED)
                 }
             };
-            let name = match (&call.magic_name, &scope) {
+            let name = match (call.magic_name(), &scope) {
                 // The __call/__callStatic trampoline carries the called name.
                 (Some(m), Some(sc)) => {
                     format!(
@@ -3606,14 +3616,21 @@ impl Vm {
             scope,
             called,
             mut args,
-            named,
+            extra,
             closure,
-            magic_name,
             is_ctor,
             mut inline_args,
             inline_count,
             ..
         } = call;
+        let (named, magic_name) = match extra {
+            None => (Vec::new(), None),
+            Some(e) => {
+                std::hint::cold_path();
+                let e = *e;
+                (e.named, e.magic_name)
+            }
+        };
         let Func::User(uf) = func else { unreachable!() };
 
         let passed_argc = if args.is_empty() {
@@ -3826,7 +3843,7 @@ impl Vm {
     /// stack, `ZEND_CALL_NUM_ARGS` of them), its function handle moves out
     /// and the vector is cut below it (`EX(call) = call->prev_execute_data`).
     /// [`Vm::call_builtin_pooled`] made the same call from a `PendingCall`
-    /// popped first: a 216-byte move, a second handle on the function, an
+    /// popped first: a 184-byte move, a second handle on the function, an
     /// out-of-line call returning `Option<VmResult>`, and the spent call's
     /// release after it.
     ///
@@ -3860,7 +3877,7 @@ impl Vm {
             return None;
         }
         self.frames.ensure_pooled(&self.empty_code, &self.empty_vars);
-        let (b, args, spare, named) = {
+        let (b, args, spare) = {
             let (caller, frame) = self.frames.both_mut(live)?;
             let pending = caller.calls().len();
             let call = caller.calls_mut().last_mut()?;
@@ -3868,18 +3885,19 @@ impl Vm {
                 std::hint::cold_path();
                 return None;
             };
+            // `call.extra`: no named arguments, `__call` name or partial
+            // application (one pointer test, as php-src's `call_info`
+            // flags; a cold part left empty goes the general way too).
             if b.fast_eval_id() != fe::NONE
                 || call.has_named
                 || call.dynamic
                 || call.is_ctor
                 || !call.args.is_empty()
-                || !call.named.is_empty()
-                || call.magic_name.is_some()
+                || call.extra.is_some()
                 || call.this.is_some()
                 || call.scope.is_some()
                 || call.called.is_some()
                 || call.closure.is_some()
-                || call.pfa.is_some()
             {
                 std::hint::cold_path();
                 return None;
@@ -3941,24 +3959,19 @@ impl Vm {
             // The handler's copies (php-src's handler reads them in the
             // frame).
             crate::func::push_sent_args(&mut args, frame.args());
-            // Empty (tested above), but either may own a buffer: released
-            // after the handler, as `release_spent_call` released them.
+            // Empty (tested above), but it may own a buffer: released
+            // after the handler, as `release_spent_call` released it.
             let spare = if call.args.capacity() > 0 {
                 Some(std::mem::take(&mut call.args))
-            } else {
-                None
-            };
-            let named = if call.named.capacity() > 0 {
-                Some(std::mem::take(&mut call.named))
             } else {
                 None
             };
             // What is left of the call owns nothing but its function
             // handle: the inline arguments `..n` moved into the frame and
             // those after `n` are `None` (the buffer is filled in order),
-            // the buffers were taken just above, and `$this`, the scopes,
-            // the closure, the `__call` name and the partial application
-            // are `None` (tested above); the other fields are plain data.
+            // the buffer was taken just above, and `$this`, the scopes,
+            // the closure and the cold part are `None` (tested above); the
+            // other fields are plain data.
             debug_assert!(call.inline_args.iter().all(Option::is_none));
             //
             // SAFETY: `pending - 1` is the index of `call` (the last
@@ -3975,15 +3988,12 @@ impl Vm {
                 unreachable!("tested to be a builtin above")
             };
             ready_plain_builtin_frame(frame, &b);
-            (b, args, spare, named)
+            (b, args, spare)
         };
         self.frames.enter_pooled(live);
         let r = self.run_pooled_builtin(&b, args, live, dst);
         drop(b);
         if let Some(v) = spare {
-            drop(v);
-        }
-        if let Some(v) = named {
             drop(v);
         }
         Some(r)
@@ -4031,13 +4041,13 @@ impl Vm {
         if call.has_named
             || call.dynamic
             || call.is_ctor
-            || !call.named.is_empty()
-            || call.magic_name.is_some()
+            || !call.named().is_empty()
+            || call.magic_name().is_some()
             || call.this.is_some()
             || call.scope.is_some()
             || call.called.is_some()
             || call.closure.is_some()
-            || call.pfa.is_some()
+            || call.pfa().is_some()
         {
             std::hint::cold_path();
             return None;
@@ -4146,7 +4156,7 @@ impl Vm {
     /// argument slice (moved out, left `null`) without the pending call
     /// that clones the template, is moved by value through `call_pending`,
     /// `call_pending_ex`, `call_builtin`, `call_builtin_framed` and
-    /// `call_builtin_impl` (216 bytes a move) and takes its arguments
+    /// `call_builtin_impl` (184 bytes a move) and takes its arguments
     /// through a pooled vector, and with the
     /// handler-less evaluation of the one-argument predicates
     /// ([`Vm::fast_builtin_call`]). The interrupt check and the
@@ -4170,13 +4180,13 @@ impl Vm {
             || template.has_named
             || template.dynamic
             || template.is_ctor
-            || template.magic_name.is_some()
+            || template.magic_name().is_some()
             || template.this.is_some()
             || template.scope.is_some()
             || template.called.is_some()
             || template.closure.is_some()
-            || template.pfa.is_some()
-            || !template.named.is_empty()
+            || template.pfa().is_some()
+            || !template.named().is_empty()
             || !template.args.is_empty()
             || template.inline_count != 0
         {
@@ -4616,9 +4626,9 @@ impl Vm {
         if id == fe::NONE
             || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
             || call.has_named
-            || !call.named.is_empty()
+            || !call.named().is_empty()
             || call.is_ctor
-            || call.magic_name.is_some()
+            || call.magic_name().is_some()
             || call.dynamic
             // The names are global functions': a method of the same name
             // (`BcMath\Number::sqrt`) is not one of them.
@@ -4650,9 +4660,87 @@ impl Vm {
             let args = std::mem::take(&mut call.args);
             self.put_arg_vec(args);
         }
-        let named = std::mem::take(&mut call.named);
-        forget_unallocated(named);
+        // (The cold part, `None` for nearly every call here, goes with the
+        // call: its drop is one pointer test.)
         Some(Ok(res))
+    }
+
+    /// [`Vm::fast_builtin_call`] of the running frame's newest pending
+    /// call, made where it lies: the call is read in place, and once
+    /// answered it is dropped where it lies (`Vec::truncate`) rather than
+    /// popped first, a 184-byte move per call (php-src's
+    /// `ZEND_DO_ICALL` reads its call frame on the VM stack and lowers
+    /// the stack top). The same tests, in the same order, and the same
+    /// releases: the interrupt check after the evaluation, then the
+    /// argument and the argument buffer (back to the pool), or on an
+    /// interrupt the whole call after the check. `None`, having changed
+    /// nothing, where `fast_builtin_call` would answer `None`, and while
+    /// observers are enabled (as `op_do_call` tried it).
+    #[inline(never)]
+    fn fast_builtin_call_in_place(&mut self) -> Option<VmResult<Value>> {
+        if php_runtime::hint::unexpected(self.observer.enabled) {
+            std::hint::cold_path();
+            return None;
+        }
+        let res = {
+            let frame = self.frames.last_mut()?;
+            let call = frame.calls_mut().last_mut()?;
+            let Func::Builtin(b) = &call.func else {
+                return None;
+            };
+            let id = b.fast_eval_id();
+            if id == fe::NONE
+                || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
+                || call.has_named
+                || !call.named().is_empty()
+                || call.is_ctor
+                || call.magic_name().is_some()
+                || call.dynamic
+                // The names are global functions': a method of the same
+                // name (`BcMath\Number::sqrt`) is not one of them.
+                || call.scope.is_some()
+                || call.this.is_some()
+            {
+                return None;
+            }
+            let raw = if call.inline_count == 1 && call.args.is_empty() {
+                call.inline_args[0].as_ref()?
+            } else if call.inline_count == 0 && call.args.len() == 1 {
+                call.args[0].as_ref()?
+            } else {
+                return None;
+            };
+            match raw {
+                Value::Reference(r) => {
+                    let borrowed = r.try_borrow()?;
+                    fast_eval(id, &borrowed)?
+                }
+                val => fast_eval(id, val)?,
+            }
+        };
+        let interrupted = self.check_interrupt();
+        let spare = {
+            let calls = self.frames.last_mut().expect("active frame").calls_mut();
+            let spare = match (&interrupted, calls.last_mut()) {
+                (Ok(()), Some(call)) => {
+                    call.inline_args[0] = None;
+                    call.inline_count = 0;
+                    if !call.args.is_empty() || call.args.capacity() > 0 {
+                        Some(std::mem::take(&mut call.args))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            let len = calls.len();
+            calls.truncate(len.saturating_sub(1));
+            spare
+        };
+        if let Some(args) = spare {
+            self.put_arg_vec(args);
+        }
+        Some(interrupted.map(|()| res))
     }
 }
 
@@ -4742,7 +4830,7 @@ fn inline_args_fit(call: &PendingCall, n: usize) -> bool {
     match &call.func {
         Func::User(uf) => {
             n <= call.inline_args.len()
-                && call.magic_name.is_none()
+                && call.magic_name().is_none()
                 && !uf.params.iter().any(|p| p.by_ref || p.variadic)
         }
         Func::Builtin(_) => false,
@@ -5059,7 +5147,7 @@ impl Vm {
     ) -> VmResult<Value> {
         // A native `__call`/`__callStatic` gets the called name through
         // `vm.magic_call_name()`.
-        self.magic_call_name = call.magic_name.take();
+        self.magic_call_name = call.take_magic_name();
         // A resolution left by an earlier builtin's callable argument is
         // not this call's.
         if self.checked_callable.is_some() {
@@ -5122,8 +5210,10 @@ impl Vm {
         // other field is in its released state.
         let magic_name = self.magic_call_name.clone();
         let frame = self.frames.push_builtin(&self.empty_code, &self.empty_vars);
-        if !call.named.is_empty() {
-            frame.cold_mut().named.clone_from(&call.named);
+        if !call.named().is_empty() {
+            let named = &mut frame.cold_mut().named;
+            named.clear();
+            named.extend_from_slice(call.named());
         }
         let spare_args = std::mem::replace(frame.args_mut(), pushed_args);
         set_opt(frame.this_mut(), call.this.clone());
@@ -5146,7 +5236,7 @@ impl Vm {
         let fname =
             |vm: &Self| vm.func_display(&Func::Builtin(b.clone()), vm.frames[depth - 1].scope());
         // Arity.
-        if npassed < b.required as usize && (!call.has_named || !call.named.is_empty()) {
+        if npassed < b.required as usize && (!call.has_named || !call.named().is_empty()) {
             let name = fname(self);
             let e = self.arg_count_error_builtin(&name, b, npassed);
             return self.builtin_arg_error(depth, e);
@@ -5263,7 +5353,7 @@ impl Vm {
                 frame_args(&values[..nframe_args], f.args_mut());
             }
             // Array variadics use Z_PARAM_VARIADIC, not Z_PARAM_VARIADIC_WITH_NAMED.
-            if !call.named.is_empty() && b.name.as_bytes().starts_with(b"array_") {
+            if !call.named().is_empty() && b.name.as_bytes().starts_with(b"array_") {
                 let e = self.make_throw(
                     "ArgumentCountError",
                     &format!(
@@ -5308,7 +5398,7 @@ impl Vm {
         let mut args = Args {
             values,
             passed,
-            named: call.named,
+            named: call.take_named(),
             this: call.this,
             called: call.called,
             func: Some(b.clone()),
@@ -6250,6 +6340,12 @@ impl Vm {
             }
         }
         if !call.is_magic_trampoline() {
+            // Read before the loops borrow the arguments (the `__call` name
+            // shares the cold part with the named ones).
+            let closure_invoke = call
+                .magic_name()
+                .is_some_and(|m| m.eq_ignore_ascii_case(b"__invoke"))
+                && call.func.is_closure();
             for (i, arg) in call.args.iter_mut().enumerate() {
                 let Some(value) = arg else { continue };
                 let param = call
@@ -6264,12 +6360,7 @@ impl Vm {
                         } else {
                             format!(" (${})", param.name)
                         };
-                        let fname = if call
-                            .magic_name
-                            .as_deref()
-                            .is_some_and(|m| m.eq_ignore_ascii_case(b"__invoke"))
-                            && call.func.is_closure()
-                        {
+                        let fname = if closure_invoke {
                             "Closure::__invoke".to_string()
                         } else {
                             self.func_display(&call.func, call.scope.as_ref())
@@ -6283,16 +6374,15 @@ impl Vm {
                     *value = value.deref();
                 }
             }
-            for (_, value) in &mut call.named {
+            let named: &mut [(ZStr, Value)] = match &mut call.extra {
+                Some(e) => &mut e.named,
+                None => &mut [],
+            };
+            for (_, value) in named {
                 let param = call.func.params().last().filter(|p| p.variadic);
                 if let Some(param) = param.filter(|p| p.by_ref) {
                     if !value.is_reference() && param.promote & crate::opcode::PREFER_REF == 0 {
-                        let fname = if call
-                            .magic_name
-                            .as_deref()
-                            .is_some_and(|m| m.eq_ignore_ascii_case(b"__invoke"))
-                            && call.func.is_closure()
-                        {
+                        let fname = if closure_invoke {
                             "Closure::__invoke".to_string()
                         } else {
                             self.func_display(&call.func, call.scope.as_ref())
@@ -6647,10 +6737,10 @@ impl Vm {
         let clean = n <= template.inline_args.len()
             && template.args.is_empty()
             && template.inline_count == 0
-            && template.named.is_empty()
+            && template.named().is_empty()
             && !template.has_named
-            && template.pfa.is_none()
-            && template.magic_name.is_none();
+            && template.pfa().is_none()
+            && template.magic_name().is_none();
         let inline = clean
             && match &template.func {
                 // (A plain declaration has no by-reference parameter.)
@@ -6676,10 +6766,10 @@ impl Vm {
             call_args.extend(args.iter_mut().map(|a| Some(std::mem::take(a))));
             let mut call = if template.args.is_empty()
                 && template.inline_count == 0
-                && template.named.is_empty()
+                && template.named().is_empty()
                 && !template.has_named
-                && template.pfa.is_none()
-                && template.magic_name.is_none()
+                && template.pfa().is_none()
+                && template.magic_name().is_none()
             {
                 // The template's handles only: a derived `clone` would copy
                 // six empty inline slots and two empty vectors per call.
@@ -6776,10 +6866,10 @@ impl Vm {
             || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
             || template.inline_count != 0
             || !template.args.is_empty()
-            || !template.named.is_empty()
+            || !template.named().is_empty()
             || template.has_named
-            || template.pfa.is_some()
-            || template.magic_name.is_some()
+            || template.pfa().is_some()
+            || template.magic_name().is_some()
             || template.this.is_some()
             || template.scope.is_some()
             || template.called.is_some()
@@ -7082,10 +7172,10 @@ impl Vm {
             // [`Vm::call_prepared`]'s direct frame for a plain user callee.
             if call.args.is_empty()
                 && call.inline_count == 0
-                && call.named.is_empty()
+                && call.named().is_empty()
                 && !call.has_named
-                && call.pfa.is_none()
-                && call.magic_name.is_none()
+                && call.pfa().is_none()
+                && call.magic_name().is_none()
             {
                 if let Some(r) = self.call_prepared_direct(&call, &mut args) {
                     return r;
@@ -7133,7 +7223,7 @@ impl Vm {
                             &format!("Unknown named parameter ${}", k.to_string_lossy()),
                         ));
                     }
-                    call.named.push((k, v));
+                    call.named_mut().push((k, v));
                 }
             }
             call.has_named = true;
@@ -7323,10 +7413,8 @@ impl Vm {
 /// such a callee).
 #[inline]
 fn takes_args_inline(call: &PendingCall) -> bool {
-    call.magic_name.is_none()
-        && call.named.is_empty()
+    !call.has_extra()
         && !call.has_named
-        && call.pfa.is_none()
         && match &call.func {
             Func::User(uf) => !uf.params.iter().any(|p| p.by_ref),
             Func::Builtin(_) => false,
@@ -7393,9 +7481,7 @@ fn simple_ucall(uf: &UserFunction, call: &PendingCall, n: usize) -> bool {
     // so every argument has its compiled variable, and a trailing variadic
     // parameter gets none (its `RECV_VARIADIC` collects nothing).
     if !call.args.is_empty()
-        || !call.named.is_empty()
-        || call.magic_name.is_some()
-        || call.pfa.is_some()
+        || call.has_extra()
         || n < uf.required as usize
         || n > call.inline_args.len()
     {
@@ -7673,10 +7759,10 @@ fn is_scalar(v: &Value) -> bool {
 
 /// Releases a pending call [`Vm::call_builtin_pooled`] has made: it owns
 /// nothing then but its function handle and possibly its two argument
-/// buffers (its inline arguments were moved out, and it has no `$this`,
-/// scope, closure, `__call` name or partial application, as that function
-/// checked), so the rest is forgotten rather than passed through the
-/// call's drop glue.
+/// buffer and an emptied cold part (its inline arguments were moved out,
+/// and it has no `$this`, scope, closure, `__call` name or partial
+/// application, as that function checked), so the rest is forgotten
+/// rather than passed through the call's drop glue.
 #[inline]
 fn release_spent_call(call: PendingCall) {
     let PendingCall {
@@ -7686,26 +7772,26 @@ fn release_spent_call(call: PendingCall) {
         called,
         args,
         inline_args,
-        named,
+        extra,
         closure,
-        magic_name,
-        pfa,
         ..
     } = call;
     drop(func);
     debug_assert!(inline_args.iter().all(Option::is_none));
     debug_assert!(this.is_none() && scope.is_none() && called.is_none());
-    debug_assert!(closure.is_none() && magic_name.is_none() && pfa.is_none());
-    std::mem::forget((this, scope, called, inline_args, closure, magic_name, pfa));
+    debug_assert!(closure.is_none());
+    debug_assert!(extra
+        .as_ref()
+        .is_none_or(|e| e.magic_name.is_none() && e.pfa.is_none()));
+    std::mem::forget((this, scope, called, inline_args, closure));
     if args.capacity() == 0 {
         std::mem::forget(args);
     } else {
         drop(args);
     }
-    if named.capacity() == 0 {
-        std::mem::forget(named);
-    } else {
-        drop(named);
+    if extra.is_some() {
+        std::hint::cold_path();
+        drop(extra);
     }
 }
 
@@ -7774,7 +7860,7 @@ fn push_closure_user_call_in(calls: &mut Vec<PendingCall>, o: &Obj) -> bool {
         scope: d.scope.clone(),
         called: d.called.clone(),
         closure: if d.fake { None } else { Some(o.clone()) },
-        magic_name: d.magic_name.clone(),
+        extra: crate::vm::PendingCallExtra::magic_opt(d.magic_name.clone()),
         dynamic: true,
         ..PendingCall::new(d.func.clone())
     });
@@ -8170,7 +8256,7 @@ pub(crate) fn send_in(frame: &mut Frame, src: &ArgSrc) -> bool {
     if idx >= call.inline_args.len()
         || !call.args.is_empty()
         || call.has_named
-        || call.magic_name.is_some()
+        || call.magic_name().is_some()
         || sends_by_ref(&call.func, idx)
     {
         std::hint::cold_path();
@@ -8806,7 +8892,7 @@ impl Vm {
     /// directly (bound to that object, or static, its called class the
     /// object's).
     pub(crate) fn remember_user_call(&self, cb: &Value, call: &PendingCall) {
-        if call.magic_name.is_some() || call.closure.is_some() || call.pfa.is_some() {
+        if call.magic_name().is_some() || call.closure.is_some() || call.pfa().is_some() {
             return;
         }
         let f = self.frame();
@@ -9140,8 +9226,7 @@ impl Vm {
             _ => String::new(),
         };
         let fname = if call
-            .magic_name
-            .as_deref()
+            .magic_name()
             .is_some_and(|m| m.eq_ignore_ascii_case(b"__invoke"))
             && call.func.is_closure()
         {

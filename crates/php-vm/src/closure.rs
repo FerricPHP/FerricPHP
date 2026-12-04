@@ -243,7 +243,7 @@ impl Vm {
         let cacheable = call.this.is_none()
             && call.scope.is_none()
             && call.called.is_none()
-            && call.magic_name.is_none()
+            && call.magic_name().is_none()
             && !matches!(&call.func, Func::User(u) if u.is_closure());
         let key = ZStr::from(format!(
             "\0fcc\0{}",
@@ -278,7 +278,7 @@ impl Vm {
             called: call.called,
             vars: Vec::new(),
             fake: true,
-            magic_name: call.magic_name,
+            magic_name: call.extra.and_then(|e| e.magic_name),
             partial_inner: None,
         };
         Value::Object(self.new_closure_object(data))
@@ -345,7 +345,7 @@ impl Vm {
                 scope: d.scope.clone(),
                 called: d.called.clone(),
                 closure: if d.fake { None } else { Some(o.clone()) },
-                magic_name: d.magic_name.clone(),
+                extra: crate::vm::PendingCallExtra::magic_opt(d.magic_name.clone()),
                 ..PendingCall::new(d.func.clone())
             })
         })
@@ -397,7 +397,7 @@ impl Vm {
             scope: d.scope.clone(),
             called: d.called.clone(),
             closure: if d.fake { None } else { Some(o.clone()) },
-            magic_name: d.magic_name.clone(),
+            extra: crate::vm::PendingCallExtra::magic_opt(d.magic_name.clone()),
             ..PendingCall::new(d.func.clone())
         })
     }
@@ -409,7 +409,7 @@ impl Vm {
             return None;
         }
         if let Some(mut c) = self.closure_user_call(o) {
-            c.magic_name = Some(ZStr::from("__invoke"));
+            c.set_magic_name(Some(ZStr::from("__invoke")));
             return Some(c);
         }
         let d = self.closure_data(o)?;
@@ -455,7 +455,7 @@ impl Vm {
             scope: cls.clone(),
             called: cls,
             closure: Some(o.clone()),
-            magic_name: Some(ZStr::from("__invoke")),
+            extra: crate::vm::PendingCallExtra::magic(ZStr::from("__invoke")),
             ..PendingCall::new(Func::Builtin(Rc::new(tramp)))
         })
     }

@@ -1399,7 +1399,7 @@ impl Vm {
         let Operand::Lit(l) = name else {
             return;
         };
-        if call.magic_name.is_some() || cls.is_trait() || matches!(spec, ClassSpec::Dyn(_)) {
+        if call.magic_name().is_some() || cls.is_trait() || matches!(spec, ClassSpec::Dyn(_)) {
             return;
         }
         let Some(n) = self.rt_lit_str(l) else {

@@ -973,7 +973,7 @@ fn fcc_equals(a: &crate::vm::PendingCall, b: &crate::vm::PendingCall) -> bool {
     }
     match (real_closure(a), real_closure(b)) {
         (Some(x), Some(y)) => Obj::ptr_eq(&x, &y),
-        (None, None) => crate::func::Func::ptr_eq(&a.func, &b.func) && a.magic_name == b.magic_name,
+        (None, None) => crate::func::Func::ptr_eq(&a.func, &b.func) && a.magic_name() == b.magic_name(),
         _ => false,
     }
 }

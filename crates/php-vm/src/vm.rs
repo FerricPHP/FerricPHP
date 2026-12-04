@@ -411,6 +411,18 @@ impl ClassLoader {
 }
 
 /// A call being prepared (`INIT_FCALL` .. `DO_FCALL`).
+///
+/// php-src's pending call is the callee's `zend_execute_data` header on
+/// the VM stack (`zend_vm_stack_push_call_frame`): the function,
+/// `This` with `num_args` and the `ZEND_CALL_*` flags, then the argument
+/// slots. What only some calls need (`extra_named_params`, the
+/// `__call` trampoline's name, a partial application's placeholders) is
+/// not in the header but behind one pointer, set when used. So here: the
+/// hot fields are the function, `$this` and the scopes, the closure, the
+/// argument buffers and the flags; the rare ones live in
+/// [`PendingCallExtra`], boxed and allocated only by the calls that use
+/// it, so the record built, read and moved per call is 184 bytes, and
+/// the in-place paths test one pointer for "nothing unusual".
 #[derive(Debug, Clone)]
 pub struct PendingCall {
     /// The function.
@@ -427,20 +439,19 @@ pub struct PendingCall {
     pub inline_args: [Option<Value>; 6],
     /// Count of inline arguments stored in `inline_args`.
     pub inline_count: u8,
-    /// Extra named arguments (collected by a variadic or `__call`).
-    pub named: Vec<(ZStr, Value)>,
+    /// The rare parts of the call (extra named arguments, the `__call`
+    /// name, a partial application), `None` for most calls. Declared
+    /// where the extra named arguments were, so that a dropped call
+    /// releases them in the same order.
+    pub extra: Option<Box<PendingCallExtra>>,
     /// The closure object being called.
     pub closure: Option<Obj>,
-    /// The original method name when calling `__call`/`__callStatic`.
-    pub magic_name: Option<ZStr>,
     /// Whether named arguments were used.
     pub has_named: bool,
     /// Whether `INIT_FCALL` resolved a statically named call.
     pub direct: bool,
     /// Whether this is a constructor call from `new`.
     pub is_ctor: bool,
-    /// Placeholders of a partial application.
-    pub pfa: Option<Box<crate::pfa::PfaArgs>>,
     /// Coerce arguments in strict mode (`ZEND_CALL_STRICT_TYPES` for calls
     /// made from Rust, e.g. attribute instantiation).
     pub strict: bool,
@@ -448,10 +459,63 @@ pub struct PendingCall {
     pub dynamic: bool,
 }
 
+// The record the call protocol builds, reads in place and (on the
+// general paths) moves: 16 (function) + 3 x 8 (`$this`, scopes) + 24
+// (spilled arguments) + 96 (inline arguments) + 8 (cold part) + 8
+// (closure) + 6 flag bytes, padded.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<PendingCall>() <= 184);
+
+/// The rare parts of a [`PendingCall`] (php-src keeps their equivalents
+/// out of the `zend_execute_data` header too: `extra_named_params`,
+/// `ZEND_CALL_HAS_EXTRA_NAMED_PARAMS`, the trampoline's
+/// `function_name`), allocated only by the calls that use them.
+#[derive(Debug, Clone, Default)]
+pub struct PendingCallExtra {
+    /// Extra named arguments (collected by a variadic or `__call`).
+    pub named: Vec<(ZStr, Value)>,
+    /// The original method name when calling `__call`/`__callStatic`.
+    pub magic_name: Option<ZStr>,
+    /// Placeholders of a partial application.
+    pub pfa: Option<Box<crate::pfa::PfaArgs>>,
+}
+
+impl PendingCallExtra {
+    /// The cold part of a `__call`/`__callStatic` trampoline call named
+    /// `name`.
+    #[must_use]
+    pub fn magic(name: ZStr) -> Option<Box<Self>> {
+        Some(Box::new(Self {
+            magic_name: Some(name),
+            ..Self::default()
+        }))
+    }
+
+    /// The cold part of a call whose `__call` name is `name`, if any
+    /// (`None` allocates nothing).
+    #[must_use]
+    pub fn magic_opt(name: Option<ZStr>) -> Option<Box<Self>> {
+        name.and_then(Self::magic)
+    }
+
+    /// The cold part holding extra named arguments `named` (`None` for an
+    /// empty list).
+    #[must_use]
+    pub fn with_named(named: Vec<(ZStr, Value)>) -> Option<Box<Self>> {
+        if named.is_empty() && named.capacity() == 0 {
+            return None;
+        }
+        Some(Box::new(Self {
+            named,
+            ..Self::default()
+        }))
+    }
+}
+
 /// What an internal function keeps of a closure of a plain user function
 /// to call it again and again (`array_map()`'s callback): the handles of
 /// the [`PendingCall`] [`Vm::prepare_call_value`] would build, without
-/// that call's 216 bytes (built, moved twice and dropped per builtin call).
+/// that call's 184 bytes (built, moved twice and dropped per builtin call).
 /// See [`Vm::prepare_plain_closure`], [`Vm::call_plain`].
 #[derive(Debug)]
 pub struct PlainClosure {
@@ -631,12 +695,10 @@ impl PendingCall {
             called: None,
             args: Vec::new(),
             closure: None,
-            named: Vec::new(),
-            magic_name: None,
+            extra: None,
             has_named: false,
             direct: false,
             is_ctor: false,
-            pfa: None,
             strict: false,
             dynamic: false,
             inline_args: [None, None, None, None, None, None],
@@ -666,15 +728,120 @@ impl PendingCall {
         }
     }
 
+    /// Whether the call has extra named arguments, a `__call` name or a
+    /// partial application: one pointer test for a call without a cold
+    /// part.
+    #[inline(always)]
+    #[must_use]
+    pub fn has_extra(&self) -> bool {
+        match &self.extra {
+            None => false,
+            Some(e) => !e.named.is_empty() || e.magic_name.is_some() || e.pfa.is_some(),
+        }
+    }
+
+    /// The cold part, allocated on first use.
+    #[inline]
+    pub fn extra_mut(&mut self) -> &mut PendingCallExtra {
+        self.extra.get_or_insert_with(Box::default)
+    }
+
+    /// Extra named arguments (collected by a variadic or `__call`).
+    #[inline]
+    #[must_use]
+    pub fn named(&self) -> &[(ZStr, Value)] {
+        match &self.extra {
+            Some(e) => &e.named,
+            None => &[],
+        }
+    }
+
+    /// The extra named arguments, to add to (allocates the cold part).
+    #[inline]
+    pub fn named_mut(&mut self) -> &mut Vec<(ZStr, Value)> {
+        &mut self.extra_mut().named
+    }
+
+    /// Takes the extra named arguments, leaving none.
+    #[inline]
+    pub fn take_named(&mut self) -> Vec<(ZStr, Value)> {
+        match &mut self.extra {
+            Some(e) => std::mem::take(&mut e.named),
+            None => Vec::new(),
+        }
+    }
+
+    /// Replaces the extra named arguments (an empty list allocates
+    /// nothing when there is no cold part yet).
+    #[inline]
+    pub fn set_named(&mut self, named: Vec<(ZStr, Value)>) {
+        if self.extra.is_none() && named.is_empty() && named.capacity() == 0 {
+            return;
+        }
+        self.extra_mut().named = named;
+    }
+
+    /// The original method name when calling `__call`/`__callStatic`.
+    #[inline]
+    #[must_use]
+    pub fn magic_name(&self) -> Option<&ZStr> {
+        self.extra.as_ref().and_then(|e| e.magic_name.as_ref())
+    }
+
+    /// Sets the `__call` name (`None` allocates nothing when there is no
+    /// cold part yet).
+    #[inline]
+    pub fn set_magic_name(&mut self, name: Option<ZStr>) {
+        if name.is_none() && self.extra.is_none() {
+            return;
+        }
+        self.extra_mut().magic_name = name;
+    }
+
+    /// Takes the `__call` name.
+    #[inline]
+    pub fn take_magic_name(&mut self) -> Option<ZStr> {
+        self.extra.as_mut().and_then(|e| e.magic_name.take())
+    }
+
+    /// Placeholders of a partial application.
+    #[inline]
+    #[must_use]
+    pub fn pfa(&self) -> Option<&crate::pfa::PfaArgs> {
+        self.extra.as_ref().and_then(|e| e.pfa.as_deref())
+    }
+
+    /// Placeholders of a partial application, to change.
+    #[inline]
+    pub fn pfa_mut(&mut self) -> Option<&mut crate::pfa::PfaArgs> {
+        self.extra.as_mut().and_then(|e| e.pfa.as_deref_mut())
+    }
+
+    /// Sets the placeholders of a partial application (`None` allocates
+    /// nothing when there is no cold part yet).
+    #[inline]
+    pub fn set_pfa(&mut self, pfa: Option<Box<crate::pfa::PfaArgs>>) {
+        if pfa.is_none() && self.extra.is_none() {
+            return;
+        }
+        self.extra_mut().pfa = pfa;
+    }
+
+    /// Takes the placeholders of a partial application.
+    #[inline]
+    pub fn take_pfa(&mut self) -> Option<Box<crate::pfa::PfaArgs>> {
+        self.extra.as_mut().and_then(|e| e.pfa.take())
+    }
+
     /// Whether this is a magic `__call` or `__callStatic` trampoline.
     #[inline(always)]
     pub fn is_magic_trampoline(&self) -> bool {
-        self.magic_name.is_some()
-            && !self.func.is_closure()
-            && !(self
-                .magic_name
-                .as_deref()
-                .is_some_and(|m| m.eq_ignore_ascii_case(b"__invoke"))
+        // One pointer test for the calls without a cold part.
+        let Some(magic) = self.magic_name() else {
+            return false;
+        };
+        !self.func.is_closure()
+            && !(magic.eq_ignore_ascii_case(b"__invoke")
                 && (self.closure.is_some()
                     || self
                         .scope
