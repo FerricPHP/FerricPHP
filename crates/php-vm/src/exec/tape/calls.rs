@@ -8986,18 +8986,27 @@ fn light_settle(plan: &Plan) -> bool {
     leaf_of(plan)
 }
 
-/// The planned call `plan` of a site of `code` (the current frame's)
-/// made on a light frame: the callee's compiled variables and temporaries
-/// in `slots` (`run_tape`'s buffer: variables first, then temporaries), its
-/// arguments copied or moved there, and nothing else readied, pushed or
-/// written but the caller's resume point. A plain function whose body is a
-/// leaf ([`leaf_of`]) only. `None`, nothing changed, for any other call.
+/// The planned call `plan` of a site of `code` (the frame `caller`'s, the
+/// current one) made on a light frame: the callee's compiled variables and
+/// temporaries in `slots` (`run_tape`'s buffer: variables first, then
+/// temporaries), its arguments copied or moved there, and nothing else
+/// readied, pushed or written but the caller's resume point. A plain
+/// function whose body is a leaf ([`leaf_of`]) only. `false`, nothing
+/// changed, for any other call.
+///
+/// What php-src's `ZEND_SEND_VAL`/`ZEND_SEND_VAR` (each argument written
+/// once into its slot: `ZVAL_COPY` of a variable, the temporary's value
+/// moved, a literal copied) and `i_init_func_execute_data` (the variables
+/// past the arguments undefined) do; inline in `super::light_run`, which
+/// found `caller` and tested the observer (the caller's frame, the slot
+/// bases and the plan are not looked up again here).
 ///
 /// # Safety
 /// `slots` points to [`LIGHT_SLOTS`] writable slots not in use.
-#[inline(never)]
+#[inline(always)]
+#[allow(clippy::inline_always)] // one path with `light_run`'s
 pub(super) unsafe fn light_call(
-    vm: &mut Vm,
+    caller: &mut crate::vm::Frame,
     code: &OpArray,
     plan: &Plan,
     slots: *mut Value,
@@ -9008,48 +9017,57 @@ pub(super) unsafe fn light_call(
         std::hint::cold_path();
         return false;
     }
-    if php_runtime::hint::unexpected(vm.observer.enabled) {
-        std::hint::cold_path();
-        return false;
-    }
-    let Some(caller) = vm.frames.last_mut() else {
-        std::hint::cold_path();
-        return false;
-    };
-    let n = plan.n as usize;
     let (_, _, _, ncv, ntmp) = plan.leaf_at.get();
     let (ncv, ntmp) = (ncv as usize, ntmp as usize);
+    let m = (plan.n as usize).min(ncv);
     let cvs = slots.cast::<Option<Value>>();
     // One pass: each argument goes straight into its compiled variable
-    // (a variable's value copied, a temporary's moved, a literal copied).
+    // (a variable's value copied, a temporary's moved, a literal copied),
+    // written in place (`ZVAL_COPY`: the 16 bytes and one count test).
     // A reference or an undefined variable declines; what was done is
     // undone first (temporaries moved back, copies dropped).
-    for i in 0..n.min(ncv) {
-        let idx = plan.idx[i] as usize;
-        let v = match plan.kinds[i] {
+    for (i, (&kind, &idx)) in plan.kinds.iter().zip(&plan.idx).take(m).enumerate() {
+        let idx = idx as usize;
+        // SAFETY: `i < ncv <= LIGHT_SLOTS` (`leaf_of`); the slot is free.
+        let dst = unsafe { cvs.add(i) };
+        let ok = match kind {
             PLAN_CV => match caller.slots.cvs().get(idx).and_then(crate::vm::CvSlot::get) {
-                Some(v) if !matches!(v, Value::Reference(_)) => Some(clone_value(v)),
-                _ => None,
+                Some(v) if !matches!(v, Value::Reference(_)) => {
+                    // SAFETY: as above.
+                    unsafe { dst.write(Some(v.clone())) };
+                    true
+                }
+                _ => false,
             },
             PLAN_TMP => match caller.slots.tmps_mut().get_mut(idx) {
-                Some(t) if !matches!(t, Value::Reference(_)) => Some(std::mem::take(t)),
-                _ => None,
+                Some(t) if !matches!(t, Value::Reference(_)) => {
+                    // SAFETY: as above.
+                    unsafe { dst.write(Some(std::mem::take(t))) };
+                    true
+                }
+                _ => false,
             },
-            _ => code.literals.get(idx).map(clone_value),
+            _ => match code.literals.get(idx) {
+                Some(v) => {
+                    // SAFETY: as above.
+                    unsafe { dst.write(Some(v.clone())) };
+                    true
+                }
+                None => false,
+            },
         };
-        let Some(v) = v else {
+        if !ok {
+            std::hint::cold_path();
             // SAFETY: slots `..i` were written by this loop.
             unsafe { light_undo(caller, plan, cvs, i) };
             return false;
-        };
-        // SAFETY: `ncv + ntmp <= LIGHT_SLOTS` (`leaf_of`); the slot is free.
-        unsafe { std::ptr::write(cvs.add(i), Some(v)) };
+        }
     }
     // SAFETY: the rest of the light slots, free: variables undefined,
     // temporaries null (a compiled variable is an `Option<Value>` of a
     // value's size, `CvSlot`).
     unsafe {
-        for i in n.min(ncv)..ncv {
+        for i in m..ncv {
             std::ptr::write(cvs.add(i), None);
         }
         for i in 0..ntmp {
@@ -9087,130 +9105,143 @@ unsafe fn light_undo(
     }
 }
 
-/// The return of the light frame `l` (`Op::Return` of `val`): the value
-/// moved into the caller's result slot, the light slots released.
-/// `false`, nothing changed, when that needs a real frame (an undefined
-/// variable returned, a result slot or a slot whose release may run user
-/// code): [`light_materialize`] then.
+/// The return of the light frame of `plan` (`Op::Return` of `val`) to
+/// `caller`: the value moved into the caller's result slot, the light
+/// slots released. `false`, nothing changed, when that needs a real frame
+/// (an undefined variable returned, a result slot or a slot whose release
+/// may run user code): [`light_materialize`] then.
+///
+/// php-src's `ZEND_RETURN` and `zend_leave_helper`: the value copied into
+/// `EX(return_value)` (here only over a scalar, which needs no release),
+/// then `i_free_compiled_variables`, which here is one pass over the
+/// light block (variables and temporaries are contiguous, a temporary read
+/// as the `Some` of an `Option<Value>`) that also proves no release runs
+/// user code, and a second, out-of-line pass only when a string is left
+/// to release. The light slots are `MaybeUninit`: what is moved or
+/// released is not reset. Inline in `super::light_run`, which found
+/// `caller`.
 ///
 /// # Safety
-/// `slots` holds the light frame of `l`.
-#[inline(never)]
+/// `slots` holds the light frame of `plan`.
+#[inline(always)]
+#[allow(clippy::inline_always)] // one path with `light_run`'s
 pub(super) unsafe fn light_return(
-    vm: &mut Vm,
+    caller: &mut crate::vm::Frame,
     plan: &Plan,
     slots: *mut Value,
     val: Operand,
 ) -> bool {
     let (_, _, lits, ncv, ntmp) = plan.leaf_at.get();
     let (ncv, ntmp) = (ncv as usize, ntmp as usize);
-    // SAFETY: the light frame's slots (see `light_call`).
-    let (cvs, tmps) = unsafe {
-        (
-            std::slice::from_raw_parts_mut(slots.cast::<Option<Value>>(), ncv),
-            std::slice::from_raw_parts_mut(slots.add(ncv), ntmp),
-        )
-    };
-    let Some(caller) = vm.frames.last_mut() else {
-        std::hint::cold_path();
-        return false;
-    };
-    // Releasing what is left must run no user code: scalars and strings.
-    let plain = |v: &Value| {
-        matches!(
-            v,
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
-        )
-    };
-    let dst = match plan.dst {
-        Some(t) => match caller.slots.tmps().get(t as usize) {
-            Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) => Some(t),
+    let block = slots.cast::<Option<Value>>();
+    // `EX(return_value)`: overwritten without a release, so only over a
+    // value that owns nothing.
+    let dst: *mut Value = match plan.dst {
+        Some(t) => match caller.slots.tmps_mut().get_mut(t as usize) {
+            Some(d)
+                if matches!(
+                    *d,
+                    Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+                ) =>
+            {
+                std::ptr::from_mut(d)
+            }
             _ => {
                 std::hint::cold_path();
                 return false;
             }
         },
-        None => None,
+        None => std::ptr::null_mut(),
     };
-    let v = match val {
-        Operand::Tmp(t) => match tmps.get(t as usize) {
-            Some(v) if plain(v) || dst.is_some() => (t as usize, true),
-            _ => {
-                std::hint::cold_path();
-                return false;
-            }
-        },
-        Operand::Cv(c) => match cvs.get(c as usize) {
-            Some(Some(v)) if plain(v) || dst.is_some() => (c as usize, false),
-            _ => {
-                std::hint::cold_path();
-                return false;
-            }
-        },
-        Operand::Lit(_) | Operand::Unused => (usize::MAX, false),
-        Operand::TmpKeep(_) => {
+    // The returned slot's index in the block, `usize::MAX` for a literal.
+    let ri = match val {
+        Operand::Cv(c) if (c as usize) < ncv => c as usize,
+        Operand::Tmp(t) if (t as usize) < ntmp => ncv + t as usize,
+        Operand::Lit(_) | Operand::Unused => usize::MAX,
+        _ => {
             std::hint::cold_path();
             return false;
         }
     };
-    // Every other slot must release without user code; whether any holds
-    // a string (the only plain value that owns something) is noted on the
-    // way, so that a frame of scalars is not passed over again.
-    let mut strings = false;
-    for (i, c) in cvs.iter().enumerate() {
-        if v == (i, false) {
-            continue;
+    if ri != usize::MAX {
+        // SAFETY: `ri < ncv + ntmp`, a slot `light_call` wrote.
+        match unsafe { &*block.add(ri) } {
+            // An undefined variable returned: the warning needs the frame.
+            None => {
+                std::hint::cold_path();
+                return false;
+            }
+            Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)) => {}
+            // Dropped without a result slot: that release may run user code.
+            Some(_) if dst.is_null() => {
+                std::hint::cold_path();
+                return false;
+            }
+            Some(_) => {}
         }
-        match c {
-            None => {}
-            Some(Value::Str(_)) => strings = true,
-            Some(x) if plain(x) => {}
+    }
+    // The slot moved to the result, skipped below; without a result slot
+    // the returned value is released with the others.
+    let skip = if dst.is_null() { usize::MAX } else { ri };
+    // Every other slot must release without user code (undefined, a
+    // scalar or a string); whether any holds a string (the only one of
+    // those that owns something) is noted on the way, so that a frame of
+    // scalars is not passed over again.
+    let total = ncv + ntmp;
+    let mut strings = false;
+    for i in 0..total {
+        // SAFETY: `i < ncv + ntmp`, a slot `light_call` wrote.
+        match unsafe { &*block.add(i) } {
+            None | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) => {}
+            Some(Value::Str(_)) if i != skip => strings = true,
+            // The value moved to the result slot (checked above).
+            Some(_) if i == skip => {}
             Some(_) => {
                 std::hint::cold_path();
                 return false;
             }
         }
     }
-    for (i, t) in tmps.iter().enumerate() {
-        if v == (i, true) {
-            continue;
-        }
-        match t {
-            Value::Str(_) => strings = true,
-            x if plain(x) => {}
-            _ => {
-                std::hint::cold_path();
-                return false;
-            }
-        }
+    // Committed: nothing below declines.
+    if !dst.is_null() {
+        let result = if ri != usize::MAX {
+            // SAFETY: the returned slot, defined (checked above), moved out
+            // once; it is skipped by the release.
+            unsafe { std::ptr::read(block.add(ri)) }.unwrap_or_default()
+        } else if let Operand::Lit(i) = val {
+            // SAFETY: the callee's literals, index from its op.
+            unsafe { (*lits.cast::<Value>().add(i as usize)).clone() }
+        } else {
+            Value::Null
+        };
+        // SAFETY: the caller's result temporary, holding a scalar (checked
+        // above): overwritten without a release.
+        unsafe { dst.write(result) };
     }
-    let result = match val {
-        Operand::Tmp(t) => std::mem::take(&mut tmps[t as usize]),
-        Operand::Cv(c) => cvs[c as usize].take().unwrap_or_default(),
-        Operand::Lit(i) => {
-            // SAFETY: the callee's literals (`Light::lits`), index from its op.
-            unsafe { clone_value(&*lits.cast::<Value>().add(i as usize)) }
-        }
-        _ => Value::Null,
-    };
-    // (Scalars own nothing; only strings are released.)
     if strings {
-        for c in cvs.iter_mut() {
-            if let Some(Value::Str(_)) = c {
-                drop(c.take());
-            }
-        }
-        for t in tmps.iter_mut() {
-            if let Value::Str(_) = t {
-                drop(std::mem::take(t));
-            }
-        }
-    }
-    match dst.and_then(|t| caller.slots.tmps_mut().get_mut(t as usize)) {
-        Some(d) => std::mem::forget(std::mem::replace(d, result)),
-        None => drop(result),
+        // SAFETY: the light frame's slots, each released once; `skip` was
+        // moved out.
+        unsafe { light_release(block, total, skip) };
     }
     true
+}
+
+/// [`light_return`]'s release of the light slots that hold strings: every
+/// slot of `block[..total]` but `skip` let go (`i_free_compiled_variables`;
+/// a scalar or an undefined slot costs the one tag test).
+///
+/// # Safety
+/// `block[..total]` holds the light frame's slots, none of them a value
+/// whose release runs user code; they are not used again.
+#[cold]
+#[inline(never)]
+unsafe fn light_release(block: *mut Option<Value>, total: usize, skip: usize) {
+    for i in 0..total {
+        if i != skip {
+            // SAFETY: the caller's.
+            Value::release_opt(unsafe { std::ptr::read(block.add(i)) });
+        }
+    }
 }
 
 /// Turns the light frame `l` into the real frame its call would have
@@ -9219,6 +9250,7 @@ pub(super) unsafe fn light_return(
 ///
 /// # Safety
 /// `slots` holds the light frame of `l`; afterwards it holds nothing.
+#[cold]
 #[inline(never)]
 pub(super) unsafe fn light_materialize(vm: &mut Vm, plan: &Plan, slots: *mut Value, ip: usize) {
     let (_, _, _, ncv, ntmp) = plan.leaf_at.get();

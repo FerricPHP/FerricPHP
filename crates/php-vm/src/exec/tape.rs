@@ -620,8 +620,9 @@ fn step_out(ip: *const Inst) -> Out {
 thread_local! {
     /// The address of this thread's safe-point flag
     /// (`interrupt::jit_poll_addr`, stable for the thread's lifetime), for
-    /// [`due`]. Set by [`arm_poll`] on every entry of [`run_tape`] and
-    /// [`light_run`], the only functions whose code polls through it.
+    /// [`due`]. Set by [`arm_poll`] on every entry of [`run_tape`], the
+    /// only function whose code polls through it (with [`light_run`],
+    /// which only `run_tape`'s loop calls).
     ///
     /// `interrupt::safe_point_due` reads the flag through the lazily
     /// initialised `THREAD_SIGNALS`: each of the ~460 polls the core loops
@@ -3474,30 +3475,45 @@ const LIGHT_FRAME: usize = usize::MAX - 1;
 /// light call in its loop cost every other planned call ~20 instructions
 /// of register shuffling).
 ///
+/// One function from the call to the return, as php-src's
+/// `ZEND_INIT_FCALL` .. `ZEND_DO_UCALL` and `ZEND_RETURN`'s
+/// `zend_leave_helper` are one straight path through `execute_ex`: the
+/// caller's frame is found once, the argument copies
+/// (`calls::light_call`) and the return (`calls::light_return`) are inline
+/// here, and only making the real frame (`calls::light_materialize`) is
+/// out of line. No `arm_poll`: the only caller is `run_tape`'s loop
+/// (through `calls::call_plain`), which armed this thread's poll flag on
+/// entry. The interrupt test is `ZEND_VM_ENTER`'s `ZEND_VM_INTERRUPT_CHECK`.
+///
 /// # Safety
 /// No light frame is running (they never nest: a leaf makes no call).
 #[inline(never)]
 unsafe fn light_run(vm: &mut Vm, code: &OpArray, plan: &calls::Plan) -> usize {
-    arm_poll();
-    if php_runtime::hint::unexpected(due()) {
+    if php_runtime::hint::unexpected(due() || vm.observer.enabled) {
         return LIGHT_NONE;
     }
+    let Some(caller) = vm.frames.last_mut() else {
+        std::hint::cold_path();
+        return LIGHT_NONE;
+    };
+    // The caller stays the current frame, boxed (its address is stable),
+    // until the light frame returns or is made real: the instructions a
+    // leaf runs push, pop and move no frame (`leaf_safe`).
+    let caller: *mut Frame = caller;
     let slots: *mut Value = vm.light_slots.as_mut_ptr().cast();
-    // SAFETY: the slots are free.
-    if !unsafe { calls::light_call(vm, code, plan, slots) } {
+    // SAFETY: the slots are free; `caller` is the current frame, not
+    // otherwise borrowed.
+    if !unsafe { calls::light_call(&mut *caller, code, plan, slots) } {
         return LIGHT_NONE;
     }
     let (lcode, ltape, lits, ncv, _) = plan.leaf_parts();
-    let Some(f) = vm.frames.last_mut() else {
-        return LIGHT_NONE;
-    };
     let st = St {
         cvs: slots.cast(),
         // SAFETY: within the light slots (`ncv + ntmp` fit).
         tmps: unsafe { slots.add(ncv as usize) }.cast(),
         lits,
         // (Not read by the instructions a leaf has: `leaf_safe`.)
-        f: std::ptr::from_mut(f),
+        f: caller,
     };
     // SAFETY: the callee's tape, from its first op; the light slots are
     // sized for its code.
@@ -3505,12 +3521,13 @@ unsafe fn light_run(vm: &mut Vm, code: &OpArray, plan: &calls::Plan) -> usize {
     // SAFETY: both point into the callee's tape.
     #[allow(clippy::cast_sign_loss)]
     let at = unsafe { out.ip.offset_from(ltape) } as usize;
-    // SAFETY: the callee's op array, held by its function.
-    let lc: &OpArray = unsafe { &*lcode };
     if out.why == WHY_EXIT {
+        // SAFETY: the callee's op array, held by its function.
+        let lc: &OpArray = unsafe { &*lcode };
         if let Some(&Op::Return { val }) = lc.ops.get(at) {
-            // SAFETY: the light frame's slots.
-            if unsafe { calls::light_return(vm, plan, slots, val) } {
+            // SAFETY: the light frame's slots; `caller` as above (the core
+            // holds no reference to it any more).
+            if unsafe { calls::light_return(&mut *caller, plan, slots, val) } {
                 return plan.done();
             }
         }
