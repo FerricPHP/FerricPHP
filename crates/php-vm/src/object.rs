@@ -1861,8 +1861,9 @@ pub fn new_native_object<T: 'static>(class: Rc<Class>, state: T, has_gc: bool) -
     STORE.with(|s| {
         let mut s = s.borrow_mut();
         let handle = s.take_handle();
-        let ops_ptr =
-            ptr::from_ref(&NativeBlock::<T>::OPS).cast::<Option<Value>>().cast_mut();
+        let ops_ptr = ptr::from_ref(&NativeBlock::<T>::OPS)
+            .cast::<Option<Value>>()
+            .cast_mut();
         // SAFETY: `NativeBlock<T>` is `repr(C)` starting with `ObjectData`,
         // `ops_ptr` is non-null and 8-aligned (`InlineNativeOps` is align(8)),
         // and the closure initializes every field of `NativeBlock<T>`.
@@ -1928,10 +1929,7 @@ pub fn has_internal<T: 'static>(o: &Obj) -> bool {
         let ops = unsafe { &*d.slots.first.get().as_ptr().cast::<InlineNativeOps>() };
         return ops.type_id == TypeId::of::<T>() && unsafe { (ops.has_state)(d) };
     }
-    d.internal
-        .borrow()
-        .as_ref()
-        .is_some_and(|x| x.is::<T>())
+    d.internal.borrow().as_ref().is_some_and(|x| x.is::<T>())
 }
 
 /// A class name as PHP prints it with `%s` (anonymous class names are cut

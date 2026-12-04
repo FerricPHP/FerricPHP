@@ -1081,7 +1081,7 @@ impl Vm {
             Err(t) => return self.handle_top_throw(t),
         };
         let globals = self.globals.clone();
-        let f = Frame::with_vars(unit.main.code.clone(), FrameKind::Main, globals, None);
+        let f = Frame::with_vars(unit.main_code_to_run(), FrameKind::Main, globals, None);
         self.frames.push(f);
         let base = self.frames.len() - 1;
         if let Err(t) = self.declare_hoisted(&unit) {
@@ -1118,7 +1118,7 @@ impl Vm {
         };
         self.declare_hoisted(&unit)?;
         let globals = self.globals.clone();
-        let f = Frame::with_vars(unit.main.code.clone(), FrameKind::Include, globals, None);
+        let f = Frame::with_vars(unit.main_code_to_run(), FrameKind::Include, globals, None);
         self.frames.push(f);
         self.observer_begin_top();
         let base = self.frames.len() - 1;
@@ -1554,7 +1554,7 @@ impl Vm {
         self.frame_mut().attach_symbol_table();
         self.frame_mut().sync_cvs_to_symtab();
         let vars = self.frame().vars().clone();
-        let mut f = Frame::with_vars(unit.main.code.clone(), kind, vars, None);
+        let mut f = Frame::with_vars(unit.main_code_to_run(), kind, vars, None);
         let cur = self.frame();
         *f.this_mut() = cur.this().cloned();
         *f.scope_mut() = cur.scope().cloned();
@@ -1586,7 +1586,7 @@ impl Vm {
         };
         self.declare_hoisted(&unit)?;
         let globals = self.globals.clone();
-        let f = Frame::with_vars(unit.main.code.clone(), FrameKind::Main, globals, None);
+        let f = Frame::with_vars(unit.main_code_to_run(), FrameKind::Main, globals, None);
         self.frames.push(f);
         self.observer_begin_top();
         let base = self.frames.len() - 1;
@@ -1784,6 +1784,19 @@ fn class_declared<V>(classes: &crate::class::NameMap<V>, name: &[u8]) -> bool {
 }
 
 impl CompiledUnit {
+    /// The main code, for a frame about to run it: the unit has run in
+    /// this request from here on (see [`CompiledUnit::clear_runtime_caches`]).
+    pub(crate) fn main_code_to_run(&self) -> Rc<crate::opcode::Code> {
+        self.note_seen();
+        self.main.code.clone()
+    }
+
+    /// Records that the unit was cleared or ran in this request; whether
+    /// it had not yet.
+    fn note_seen(&self) -> bool {
+        UNITS_SEEN.with(|u| u.borrow_mut().insert(std::ptr::from_ref(self) as usize))
+    }
+
     /// Clears run-time caches on all op arrays in this unit so the unit
     /// carries no request state: the main code, the functions and methods,
     /// and the code of every constant expression (class constants,
@@ -1793,79 +1806,105 @@ impl CompiledUnit {
     /// from a property default (`private static $x = A::LIST;`) found the
     /// earlier request's `A`, never declared in this one (no autoloading;
     /// its private constants then not accessible from it).
+    ///
+    /// A clear of a unit that already ran in this request (it is included again)
+    /// may find its code running, or suspended in a generator or fiber, or
+    /// held by a frame kept for the next call of the same function: such
+    /// code fills its caches again without being marked used again
+    /// ([`crate::opcode::Code::mark_used`]), so it keeps the mark, and the
+    /// next request's clear empties what it filled.
     pub fn clear_runtime_caches(&self) {
-        clear_function(&self.main);
+        let keep = !self.note_seen();
+        clear_function(&self.main, keep);
         for f in self.decls.functions.borrow().iter() {
-            clear_function(f);
+            clear_function(f, keep);
         }
         for c in self.decls.classes.borrow().iter() {
-            clear_attributes(&c.attributes);
+            clear_attributes(&c.attributes, keep);
             for k in &c.consts {
-                clear_expr(&k.value);
-                clear_attributes(&k.attributes);
+                clear_expr(&k.value, keep);
+                clear_attributes(&k.attributes, keep);
             }
             for p in &c.props {
                 if let Some(e) = &p.default {
-                    clear_expr(e);
+                    clear_expr(e, keep);
                 }
-                clear_attributes(&p.attributes);
+                clear_attributes(&p.attributes, keep);
                 if let Some(h) = &p.hooks {
                     for f in [&h.get, &h.set].into_iter().flatten() {
-                        clear_function(f);
+                        clear_function(f, keep);
                     }
                 }
             }
             for m in &c.methods {
-                clear_function(&m.func);
+                clear_function(&m.func, keep);
             }
             for (_, e, _) in &c.cases {
                 if let Some(e) = e {
-                    clear_expr(e);
+                    clear_expr(e, keep);
                 }
             }
             for a in &c.case_attributes {
-                clear_attributes(a);
+                clear_attributes(a, keep);
             }
         }
         for a in self.decls.const_attributes.borrow().iter() {
-            clear_attributes(a);
+            clear_attributes(a, keep);
         }
     }
 }
 
 /// [`CompiledUnit::clear_runtime_caches`] of a function: its code, its
 /// static variables, its parameters' defaults and attributes and its own.
-fn clear_function(f: &crate::func::UserFunction) {
+fn clear_function(f: &crate::func::UserFunction, keep: bool) {
     // Static variables are set only while the function runs (or through
     // `Code::mark_used`): without a run since the last clear they are
     // empty, and borrowing them would write to the function's page.
     if f.code.was_used() {
         f.statics.borrow_mut().clear();
     }
-    f.code.clear_runtime_caches();
+    f.code.clear_caches(keep);
     for p in &f.params {
         if let Some(e) = &p.default_expr {
-            clear_expr(e);
+            clear_expr(e, keep);
         }
-        clear_attributes(&p.attributes);
+        clear_attributes(&p.attributes, keep);
     }
-    clear_attributes(&f.attributes);
+    clear_attributes(&f.attributes, keep);
 }
 
 /// [`CompiledUnit::clear_runtime_caches`] of a constant expression's code.
-fn clear_expr(e: &crate::class::ConstExpr) {
+fn clear_expr(e: &crate::class::ConstExpr, keep: bool) {
     if let crate::class::ConstExpr::Code(code) = e {
-        code.clear_runtime_caches();
+        code.clear_caches(keep);
     }
 }
 
 /// [`clear_expr`] of attribute arguments.
-fn clear_attributes(attrs: &[crate::class::AttributeInfo]) {
+fn clear_attributes(attrs: &[crate::class::AttributeInfo], keep: bool) {
     for a in attrs {
         for (_, e) in &a.args {
-            clear_expr(e);
+            clear_expr(e, keep);
         }
     }
+}
+
+thread_local! {
+    /// The units cleared ([`CompiledUnit::clear_runtime_caches`]) or run
+    /// in this request, by address (emptied by [`forget_seen_units`]). An
+    /// address reused by another unit only keeps marks that need not be.
+    static UNITS_SEEN: std::cell::RefCell<rustc_hash::FxHashSet<usize>> =
+        std::cell::RefCell::default();
+}
+
+/// The end of a request: the next clear of each unit is its first.
+pub(crate) fn forget_seen_units() {
+    UNITS_SEEN.with(|u| {
+        let mut u = u.borrow_mut();
+        if !u.is_empty() {
+            u.clear();
+        }
+    });
 }
 
 #[cfg(test)]

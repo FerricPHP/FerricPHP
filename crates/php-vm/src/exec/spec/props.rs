@@ -34,8 +34,8 @@ use crate::opcode::{
     ClassSpec, FetchMode, IncDecKind, Op, Operand, PlaceBase, PlaceId, Seg, PROP_CACHE_THIS,
 };
 use crate::place::propcache::{
-    accepts, scope_addr, PC_DYN, PC_INIT, PC_ISSET, PC_NO_MAGIC_ISSET, PC_NO_MAGIC_SET,
-    PC_NO_SET, PC_READ, PC_WRITE,
+    accepts, scope_addr, PC_DYN, PC_INIT, PC_ISSET, PC_NO_MAGIC_ISSET, PC_NO_MAGIC_SET, PC_NO_SET,
+    PC_READ, PC_WRITE,
 };
 use crate::vm::{CvSlot, Frame, FrameKind, Vm, VmResult};
 use php_runtime::{ArrayKey, BinaryOp, Obj, Value, ZArray, ZStr};

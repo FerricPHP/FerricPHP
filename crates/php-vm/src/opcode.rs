@@ -1661,11 +1661,21 @@ impl Code {
     /// code still holds, so the code carries no request state. Code that
     /// did not run since the last clear is left alone (only read).
     pub fn clear_runtime_caches(&self) {
+        self.clear_caches(false);
+    }
+
+    /// [`Code::clear_runtime_caches`]; `keep_marked`: the code may still
+    /// run without a frame taking it again (a unit cleared a second time
+    /// in one request, see `CompiledUnit::clear_runtime_caches`), so it
+    /// stays marked and the next clear empties the caches again.
+    pub(crate) fn clear_caches(&self, keep_marked: bool) {
         self.data.clear_runtime_caches();
         if !self.used.get() {
             return;
         }
-        self.used.set(false);
+        if !keep_marked {
+            self.used.set(false);
+        }
         clear_if_used(&self.fcall_cache);
         clear_if_used(&self.class_cache);
         self.rt_cache.clear();

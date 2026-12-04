@@ -6290,9 +6290,10 @@ impl Vm {
             if let Some(f) = self.frames.get_mut(top) {
                 let mut mirrored = false;
                 if let Some(c) = f.slots.cvs_mut().get_mut(i) {
-                    if !c.get().is_some_and(|v| {
-                        matches!(v, Value::Reference(m) if PhpRef::ptr_eq(m, &r))
-                    }) {
+                    if !c
+                        .get()
+                        .is_some_and(|v| matches!(v, Value::Reference(m) if PhpRef::ptr_eq(m, &r)))
+                    {
                         if let Some(old) = c.set(Some(Value::Reference(r.clone()))) {
                             crate::gc::release_duplicate(old);
                         }

@@ -428,6 +428,7 @@ impl Vm {
 
         // 12. Execution state.
         self.frames.clear();
+        crate::include::forget_seen_units();
         self.included.clear();
         self.included_set.clear();
         self.attribute_call_sites.clear();
