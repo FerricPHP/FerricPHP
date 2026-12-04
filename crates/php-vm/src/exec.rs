@@ -2408,8 +2408,10 @@ impl Vm {
                             Some(o) => self.set_tmp(*dst, Value::Object(o)),
                             None => {
                                 std::hint::cold_path();
-                                return Err(self
-                                    .make_throw("Error", "Using $this when not in object context"));
+                                return Err(self.make_throw(
+                                    "Error",
+                                    "Using $this when not in object context",
+                                ));
                             }
                         }
                         Flow::Next

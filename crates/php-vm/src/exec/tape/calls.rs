@@ -9131,7 +9131,10 @@ pub(super) unsafe fn light_materialize(vm: &mut Vm, plan: &Plan, slots: *mut Val
             }
         }
     }
-    frame.set_return(plan.dst.map_or(RetTarget::Discard, RetTarget::Tmp), ret_addr);
+    frame.set_return(
+        plan.dst.map_or(RetTarget::Discard, RetTarget::Tmp),
+        ret_addr,
+    );
     frame.set_caller_strict(strict);
     frame.set_direct_argc(u32::from(plan.n));
     frame.set_ip(ip);
