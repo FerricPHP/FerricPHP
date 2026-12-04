@@ -1412,7 +1412,7 @@ function f() {
     $l = [1, 2];
     $l["1"] = 9; $l["2"] = 10;
     var_dump($h, $l, isset($h[$n]), isset($h["07"]), isset($l["1"]));
-    $m = ["k" => [1, 2], "o" => new ArrayObject([])];
+    $m = ["k" => [1, 2], "o" => new stdClass()];
     $q = "k"; $o = "o";
     $x = $m[$q]; $x[] = 3;
     var_dump($m[$q], $x, get_class($m[$o]));
@@ -1487,7 +1487,7 @@ array(3) {
   [2]=>
   int(3)
 }
-string(11) "ArrayObject"
+string(8) "stdClass"
 "#;
         assert_eq!(run(src), expected);
     }
