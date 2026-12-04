@@ -283,7 +283,7 @@ impl Vm {
         // (`Vm::global_main_cv`): their op arrays' allocations are not
         // kept past the request.
         for m in self.global_main_cv.iter_mut() {
-            *m = (0, std::rc::Weak::new(), 0);
+            *m = crate::vm::GlobalMainCv::default();
         }
 
         // 1. User functions: their static variables are cleared and they

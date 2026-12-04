@@ -94,6 +94,25 @@ impl VarNames {
         &mut self.owned
     }
 
+    /// Makes the interned string `name` the table's own name of slot
+    /// `idx` when that slot has the same name in another string: the
+    /// global table's names, made from bytes when a variable is added,
+    /// become the instance the compiled code's literals share, so that
+    /// the warm `global $x` bind ([`Vm::bind_global_cached`]) proves the
+    /// slot's name with one pointer compare (`p->key == varname`, php-src's
+    /// interned keys). Nothing changes while the names are shared with an
+    /// op array, or when `name` is not interned.
+    fn adopt_interned(&mut self, idx: usize, name: &ZStr) {
+        if self.shared.is_some() || !name.is_interned() {
+            return;
+        }
+        if let Some(n) = self.owned.get_mut(idx) {
+            if !ZStr::ptr_eq(n, name) && *n == *name {
+                *n = name.clone();
+            }
+        }
+    }
+
     /// The capacity of the owned list (0 while the names are shared and
     /// no buffer is kept).
     #[must_use]
@@ -2196,6 +2215,38 @@ impl FrameSlots {
 /// variable of the name.
 pub(crate) const NO_MAIN_CV: u32 = u32::MAX;
 
+/// An entry of [`Vm::global_main_cv`]: the compiled variable `cv` of op
+/// array `code` (the global-scope frame's) that global slot `idx` is the
+/// `IS_INDIRECT` entry of, or [`NO_MAIN_CV`].
+#[derive(Debug)]
+pub(crate) struct GlobalMainCv {
+    /// The slot of the global table.
+    pub(crate) idx: usize,
+    /// The op array's address, compared as it is (null: no entry). The
+    /// test the bind makes; a `Weak`'s own address needs a test of its
+    /// dangling state first.
+    pub(crate) code: *const Code,
+    /// The op array, held weakly: its allocation stays reserved, so no
+    /// other op array can take the address `code` while the entry names
+    /// it. Held, never read.
+    #[allow(dead_code)] // the reservation is the field's whole use
+    pub(crate) keep: std::rc::Weak<Code>,
+    /// The op array's compiled variable of the slot's name.
+    pub(crate) cv: u32,
+}
+
+impl Default for GlobalMainCv {
+    /// No entry: no op array has the null address.
+    fn default() -> Self {
+        GlobalMainCv {
+            idx: 0,
+            code: std::ptr::null(),
+            keep: std::rc::Weak::new(),
+            cv: NO_MAIN_CV,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Frame {
     /// The compiled variables and temporaries ([`FrameSlots`]).
@@ -3889,7 +3940,7 @@ impl Frame {
         // the flags stay set: three pointer stores, as `EX(func) = fbc`.
         // The general exchange below tested each old handle in turn and
         // stored each flag back.
-        if self.code_borrowed & self.func_borrowed && borrows_func(uf) {
+        if self.code_borrowed && self.func_borrowed && borrows_func(uf) {
             // SAFETY: as the general exchange's two copies below: the
             // code's stands for the handle `uf` owns, the function's for
             // the one its table holds (`borrows_func`); neither is ever
@@ -6073,6 +6124,32 @@ impl Frame {
         }
     }
 
+    /// Binds compiled variable `cv` to `v` (a reference): `Vm::cv_bind`'s
+    /// store, for a caller that holds the frame already (the warm
+    /// `global` bind, [`Vm::bind_global_cached`]), inline. `v` moves into
+    /// the slot after an attached symbol table got its copy, and the old
+    /// value is released last, as `Vm::cv_bind` releases it (a possible
+    /// GC root out of line, anything else inline).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the store of the warm `global` bind
+    pub(crate) fn bind_cv(&mut self, cv: u32, v: Value) {
+        let idx = cv as usize;
+        if idx < self.slots.cvs().len() {
+            self.sync_cv_to_symtab(cv, &v);
+            if let Some(slot) = self.slots.cvs_mut().get_mut(idx) {
+                let old = slot.set(Some(v));
+                if matches!(
+                    old,
+                    Some(Value::Array(_) | Value::Object(_) | Value::Reference(_))
+                ) {
+                    crate::exec::release_rooted(old);
+                } else {
+                    Value::release_opt(old);
+                }
+            }
+        }
+    }
+
     #[cold]
     #[inline(never)]
     fn sync_cv_to_symtab_slow(&self, cv: u32, v: &Value) {
@@ -6538,18 +6615,20 @@ pub struct Vm {
     /// `Vm::global_ref_lit`): (address, slot of the global table).
     pub(crate) global_slot_cache: [(usize, u32); crate::place::GLOBAL_SLOT_CACHE],
     /// The global-scope frame's compiled variable of a global slot's name,
-    /// as [`Vm::bind_global_cached`] last found it, by the slot's index
-    /// (modulo the size): (the slot's index, as the entry's own key, that
-    /// frame's op array, variable, or [`NO_MAIN_CV`] when it has none).
-    /// This is the slot's `IS_INDIRECT` target (`zend_attach_symbol_table`):
-    /// the bind reads that variable as the slot's value.
-    /// Keyed by the slot rather than by a statement, so every `global $x`
-    /// of one name shares the entry. Saves the by-name search
-    /// (`OpArray::cv_named`) on each `global` statement. The op
-    /// array is held weakly: its allocation stays reserved, so no other
-    /// op array can take its address while the entry names it.
-    pub(crate) global_main_cv:
-        Box<[(usize, std::rc::Weak<Code>, u32); crate::place::GLOBAL_SLOT_CACHE]>,
+    /// as [`Vm::bind_global_cached`] last found it ([`GlobalMainCv`]: the
+    /// slot's index and that frame's op array, as the entry's key, and the
+    /// variable, or [`NO_MAIN_CV`] when it has none). This is the slot's
+    /// `IS_INDIRECT` target (`zend_attach_symbol_table`): the bind reads
+    /// that variable as the slot's value.
+    ///
+    /// Entry `e` serves the statements whose literal is remembered in
+    /// entry `e` of [`Vm::global_slot_cache`] (one index computed for
+    /// both), and is keyed by the slot's index and the frame's op array:
+    /// the answer depends on nothing else, so a statement that takes the
+    /// slot cache's entry over keeps this one valid when it names the
+    /// same slot. Saves the by-name search (`OpArray::cv_named`) on each
+    /// `global` statement.
+    pub(crate) global_main_cv: Box<[GlobalMainCv; crate::place::GLOBAL_SLOT_CACHE]>,
     /// Source filter hook.
     pub source_filter: Option<crate::ext::SourceFilterFn>,
     /// Which scripts the source filter may rewrite.
@@ -6821,11 +6900,13 @@ impl Vm {
     ///    `Vm::global_ref_lit`, keyed by the literal's address).
     /// 2. `p->key == varname || zend_string_equal_content(...)`: the slot
     ///    still has that name (one word compare when the two are the same
-    ///    handle, as php-src's interned keys are).
+    ///    handle, as php-src's interned keys are: the refill of the
+    ///    statement's entry makes the table's name the literal's interned
+    ///    string, `refill_global_main_cv`).
     /// 3. `Z_ISREF_P(value)`: the slot already holds a reference (the cold
     ///    bind made it one, `ZVAL_MAKE_REF_EX`), bound as it is.
     /// 4. `ZVAL_REF(variable_ptr, ref)` with the old value released
-    ///    (`Vm::cv_bind`).
+    ///    (`Frame::bind_cv`, inline).
     ///
     /// php-src's global table holds, for each compiled variable of the
     /// attached global-scope frame (the main script's, or a top-level
@@ -6863,7 +6944,8 @@ impl Vm {
             };
             // `idx = (uintptr_t)CACHED_PTR(opline->extended_value) - 1`
             let addr = crate::place::global_slot_key(lit_value);
-            let (ca, ci) = self.global_slot_cache[crate::place::global_slot_entry(addr)];
+            let e = crate::place::global_slot_entry(addr);
+            let (ca, ci) = self.global_slot_cache[e];
             if ca != addr {
                 std::hint::cold_path();
                 return false;
@@ -6902,8 +6984,10 @@ impl Vm {
             };
             // The table slot's indirection: the main frame's compiled
             // variable of the slot's name (`NO_MAIN_CV`: a direct entry).
-            let entry = &mut self.global_main_cv[idx & (crate::place::GLOBAL_SLOT_CACHE - 1)];
-            if entry.0 != idx || !std::ptr::eq(entry.1.as_ptr(), Rc::as_ptr(&main.code)) {
+            // The entry of the statement's own (`e`, computed once for
+            // both caches).
+            let entry = &mut self.global_main_cv[e];
+            if entry.idx != idx || !std::ptr::eq(entry.code, Rc::as_ptr(&main.code)) {
                 // By the slot's own name, checked against the literal's
                 // (out of line, once per name and main frame).
                 if !refill_global_main_cv(entry, idx, &main.code, &self.globals, name) {
@@ -6911,7 +6995,7 @@ impl Vm {
                     return false;
                 }
             }
-            let mi = entry.2;
+            let mi = entry.cv;
             if mi == NO_MAIN_CV {
                 // A direct entry: the table's own slot.
                 // `p->key == varname || (p->h == ZSTR_H(varname) &&
@@ -6926,7 +7010,7 @@ impl Vm {
                 // frame's CV, and clones a reference handle (a count
                 // increment); no value is released and no PHP code runs.
                 // The bind that may release the CV's old value
-                // (`Vm::cv_bind`) runs after the block.
+                // (`Frame::bind_cv`) runs after the block.
                 let Ok(st) = (unsafe { self.globals.try_borrow_unguarded() }) else {
                     std::hint::cold_path();
                     return false;
@@ -6978,8 +7062,14 @@ impl Vm {
                 r.clone()
             }
         };
-        // `ZVAL_REF(variable_ptr, ref)`, the old value released.
-        self.cv_bind(cv, Value::Reference(r));
+        // `ZVAL_REF(variable_ptr, ref)`, the old value released: the
+        // store inline, where `Vm::cv_bind` was a call.
+        let Some(f) = self.frames.last_mut() else {
+            // (Unreachable: the running frame was read above.)
+            std::hint::cold_path();
+            return false;
+        };
+        f.bind_cv(cv, Value::Reference(r));
         true
     }
 }
@@ -6992,26 +7082,39 @@ impl Vm {
 /// the slot is not named `name` (the literal of the `global` statement:
 /// the cached index is stale) or the table is in use. Out of line: a
 /// by-name search, once per name and main frame.
+///
+/// The slot's name becomes `name`'s interned string when it is the same
+/// name in another string (`VarNames::adopt_interned`): the bind's test
+/// of the slot's name is then one pointer compare for every statement
+/// whose literal is that interned string. Not when the table is borrowed
+/// (the entry is refilled all the same).
 #[cold]
 #[inline(never)]
 fn refill_global_main_cv(
-    entry: &mut (usize, std::rc::Weak<Code>, u32),
+    entry: &mut GlobalMainCv,
     idx: usize,
     code: &Rc<Code>,
     globals: &RefCell<VarStore>,
     name: &ZStr,
 ) -> bool {
+    if let Ok(mut st) = globals.try_borrow_mut() {
+        if st.names.get(idx).is_none_or(|key| key != name) {
+            return false;
+        }
+        st.names.adopt_interned(idx, name);
+    }
     let Ok(st) = globals.try_borrow() else {
         return false;
     };
     if st.names.get(idx).is_none_or(|key| key != name) {
         return false;
     }
-    *entry = (
+    *entry = GlobalMainCv {
         idx,
-        Rc::downgrade(code),
-        code.cv_named(name.as_bytes()).unwrap_or(NO_MAIN_CV),
-    );
+        code: Rc::as_ptr(code),
+        keep: Rc::downgrade(code),
+        cv: code.cv_named(name.as_bytes()).unwrap_or(NO_MAIN_CV),
+    };
     true
 }
 
@@ -8180,6 +8283,61 @@ mod tests {
         assert_eq!(Rc::strong_count(&ub), b0);
         drop(f);
         assert_eq!(Rc::strong_count(&uclosure), c0);
+    }
+
+    /// A table's own name made from bytes becomes the literal's interned
+    /// string of the same name, so the warm `global` bind's name test is
+    /// a pointer compare; another name, a string not interned, or names
+    /// shared with an op array are left as they are.
+    #[test]
+    fn adopt_interned_takes_the_interned_string_of_the_same_name() {
+        let mut st = super::VarStore::default();
+        let i = st.find_or_add(b"a_long_global_name") as usize;
+        let j = st.find_or_add(b"another_long_name") as usize;
+        let lit = ZStr::intern("a_long_global_name");
+        assert!(lit.is_interned());
+        assert!(!ZStr::ptr_eq(&st.names[i], &lit));
+        st.names.adopt_interned(i, &lit);
+        assert!(ZStr::ptr_eq(&st.names[i], &lit));
+        // The lookup by name still finds it.
+        assert_eq!(st.find(b"a_long_global_name"), Some(i as u32));
+        // Another slot's name, or a counted string: nothing changes.
+        st.names.adopt_interned(j, &lit);
+        assert_eq!(st.names[j].as_bytes(), b"another_long_name");
+        let counted = ZStr::from("another_long_name");
+        let before = st.names[j].clone();
+        st.names.adopt_interned(j, &counted);
+        assert!(ZStr::ptr_eq(&st.names[j], &before));
+        // Names shared with an op array are the op array's.
+        let code = Code::new(OpArray {
+            cv_names: vec![ZStr::from("a_long_global_name")],
+            ..OpArray::default()
+        });
+        let mut shared = super::VarStore::for_code(&code);
+        shared.names.adopt_interned(0, &lit);
+        assert!(ZStr::ptr_eq(&shared.names[0], &code.cv_names[0]));
+    }
+
+    /// `Frame::bind_cv` stores the reference in the variable and releases
+    /// the old value: a reference bound before loses its handle.
+    #[test]
+    fn bind_cv_stores_the_reference_and_releases_the_old_value() {
+        let mut f = frame_with(&["x", "y"]);
+        let a = PhpRef::new(Value::Int(1));
+        let b = PhpRef::new(Value::Int(2));
+        f.bind_cv(1, Value::Reference(a.clone()));
+        assert_eq!(a.refcount(), 2);
+        f.bind_cv(1, Value::Reference(b.clone()));
+        assert_eq!(a.refcount(), 1);
+        assert_eq!(b.refcount(), 2);
+        assert!(matches!(
+            f.slots.cvs()[1].get(),
+            Some(Value::Reference(r)) if PhpRef::ptr_eq(r, &b)
+        ));
+        assert!(f.slots.cvs()[0].get().is_none());
+        // Past the variables: nothing stored, the handle released.
+        f.bind_cv(2, Value::Reference(a.clone()));
+        assert_eq!(a.refcount(), 1);
     }
 
     /// `fit_released` cuts by a length store, grows within the capacity

@@ -346,7 +346,9 @@ impl Vm {
             cv_root: None,
             cv_scratch: None,
             global_slot_cache: [(0, 0); crate::place::GLOBAL_SLOT_CACHE],
-            global_main_cv: Box::new(std::array::from_fn(|_| (0, std::rc::Weak::new(), 0))),
+            global_main_cv: Box::new(std::array::from_fn(|_| {
+                crate::vm::GlobalMainCv::default()
+            })),
             checked_callable: None,
             source_filter: None,
             source_filter_probe: None,
