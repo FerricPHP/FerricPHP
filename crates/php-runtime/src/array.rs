@@ -1,5 +1,8 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend_hash.c, Zend/zend_variables.h. Similarity metric to original: 6%
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+//   Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! PHP arrays: [`HashTable`], the ordered hash table of `Zend/zend_hash.c`,
 //! and [`ZArray`], the counted copy-on-write handle a [`Value`] holds
 //! (`zend_array*`).
@@ -58,6 +61,7 @@
 //!
 //! Every operation is measured against C by `perf/bench/array-bench`.
 
+use crate::hint::unexpected;
 use crate::numeric::handle_numeric_str;
 use crate::string::{self, ZStr};
 use crate::value::{addref_raw, addref_raw_n, drop_raw, Value};
@@ -3468,51 +3472,6 @@ impl Drop for HashTable {
 }
 
 impl HashTable {
-    /// [`destroy`](Self::destroy) with each array, object or reference
-    /// element handed to `release` (which owns it), in order, and anything
-    /// else released in place; the table is left empty, its block freed.
-    fn release_elements_with(&mut self, release: &mut dyn FnMut(Value)) {
-        /// One element slot (a value, or a hole: `None`).
-        ///
-        /// # Safety
-        /// `slot` is an initialised element slot, not used again.
-        #[inline(always)]
-        unsafe fn one(slot: *mut Option<Value>, release: &mut dyn FnMut(Value)) {
-            // SAFETY: the caller's.
-            match unsafe { ptr::read(slot) } {
-                Some(v @ (Value::Array(_) | Value::Object(_) | Value::Reference(_))) => release(v),
-                other => drop(other),
-            }
-        }
-        if self.cap == 0 {
-            return;
-        }
-        // SAFETY: every element below `used` is initialised; each is
-        // released once; the block has the layout it was allocated with.
-        // The table is emptied before anything else can see it.
-        unsafe {
-            let data = self.data.as_ptr();
-            let used = self.used as usize;
-            let packed = self.is_packed();
-            let static_keys = self.flags & STATIC_KEYS != 0;
-            for i in 0..used {
-                if packed {
-                    one(data.add(i * 16).cast(), release);
-                } else {
-                    one(data.add(i * 32).cast(), release);
-                    if !static_keys {
-                        ptr::drop_in_place(data.add(i * 32 + 16).cast::<ArrayKey>());
-                    }
-                }
-            }
-            self.free_block();
-        }
-        self.data = no_data();
-        self.cap = 0;
-        self.used = 0;
-        self.count = 0;
-    }
-
     #[inline(never)]
     fn destroy(&mut self) {
         // SAFETY: every element below `used` is initialised; each is
@@ -4325,13 +4284,16 @@ impl Drop for ZArray {
 
 impl ZArray {
     /// Releases this handle as dropping it does; when it is the last, the
-    /// table is destroyed element by element in order (`zend_array_destroy`:
-    /// `GC_REMOVE_FROM_BUFFER`, then `i_zval_ptr_dtor` of each element),
-    /// each array, object or reference handed to `release`, which owns it
-    /// and releases it (the collector's root buffering goes there: one pass
-    /// over the elements where a walk before the drop made two). Anything
-    /// else is released in place.
-    pub fn release_last_with(self, release: &mut dyn FnMut(Value)) {
+    /// table is destroyed as `zend_array_destroy` does it: out of the root
+    /// buffer if it is in it (`GC_REMOVE_FROM_BUFFER`), then
+    /// `i_zval_ptr_dtor` of each element in order. An element that is not
+    /// counted costs one test; a counted string or resource is released in
+    /// place; a counted array, object or reference is handed to `release`,
+    /// which owns it and releases it (the collector's root buffering:
+    /// `gc_check_possible_root`, or the nested array's own destruction).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a count test in front of the destroy
+    pub fn release_last_with<F: FnMut(Value)>(self, release: &mut F) {
         let this = std::mem::ManuallyDrop::new(self);
         if this.is_empty_handle() {
             return;
@@ -4346,26 +4308,115 @@ impl ZArray {
     }
 }
 
-/// [`free_array`] with the elements released through `release`
-/// ([`ZArray::release_last_with`]).
-#[inline(never)]
-fn free_array_with(p: NonNull<ArrBox>, release: &mut dyn FnMut(Value)) {
-    // SAFETY: the last handle is gone; the block came from a `Box`, and
-    // nothing else reaches its table.
+/// The tags of [`Value`] (`#[repr(u8)]`, php-src's type order) that the
+/// destroy loop of [`free_array_with`] tests: tags `TAG_STR` to
+/// `TAG_REFERENCE` hold a handle, as `value.rs` lays them out
+/// (`tag_layout_is_what_free_array_with_tests` pins them).
+const TAG_STR: u8 = 4;
+const TAG_RESOURCE: u8 = 7;
+const TAG_REFERENCE: u8 = 8;
+
+/// `i_zval_ptr_dtor` of the element slot at `slot` (a `Value`, or a hole:
+/// `None`) of a table being destroyed. `Z_REFCOUNTED` is one test of the
+/// tag and one of the handle's low bits (an interned or short string and
+/// the empty array are not counted); nothing else is done for the rest.
+///
+/// # Safety
+///
+/// `slot` is an initialised element slot, not used again.
+#[inline(always)]
+unsafe fn release_slot<F: FnMut(Value)>(slot: *mut u8, release: &mut F) {
+    // SAFETY: the caller's; the handle word is read only under a handle tag.
     unsafe {
-        let gc = (*p.as_ptr()).gc.get();
+        let tag = *slot;
+        if tag.wrapping_sub(TAG_STR) <= TAG_REFERENCE - TAG_STR
+            && slot.add(8).cast::<usize>().read() & 3 == 0
+        {
+            if tag == TAG_STR || tag == TAG_RESOURCE {
+                // `GC_DELREF`; `rc_dtor_func` at zero. Neither is a root.
+                drop_raw(slot);
+            } else {
+                release(ptr::read(slot.cast::<Value>()));
+            }
+        }
+    }
+}
+
+/// `zend_array_destroy` of the block `p`, whose last handle is gone: the
+/// elements released through `release` ([`ZArray::release_last_with`]),
+/// the data and the block freed.
+#[inline(never)]
+fn free_array_with<F: FnMut(Value)>(p: NonNull<ArrBox>, release: &mut F) {
+    // SAFETY: the last handle is gone; the block came from a `Box` of an
+    // `ArrBox`, and nothing else reaches its table. Every element below
+    // `used` is initialised and is released once; the data block has the
+    // layout of its kind and size. The table is not used after its data is
+    // freed, and the `ArrBox` is freed without its `Drop` running again.
+    unsafe {
+        let b = p.as_ptr();
+        // `GC_REMOVE_FROM_BUFFER`: one test of `GC_INFO`, which is 0 unless
+        // the array is buffered (or watched).
+        let gc = (*b).gc.get();
+        if unexpected(gc != 0) {
+            array_destroy_unbuffer(b, gc);
+        }
+        let t = &mut (*b).table;
+        let used = t.used as usize;
+        if used != 0 {
+            let data = t.data.as_ptr();
+            if t.is_packed() {
+                let mut zv = data;
+                let end = data.add(used * 16);
+                loop {
+                    release_slot(zv, release);
+                    zv = zv.add(16);
+                    if zv == end {
+                        break;
+                    }
+                }
+            } else if t.flags & STATIC_KEYS != 0 {
+                for i in 0..used {
+                    release_slot(data.add(i * 32), release);
+                }
+            } else {
+                for i in 0..used {
+                    release_slot(data.add(i * 32), release);
+                    ptr::drop_in_place(data.add(i * 32 + 16).cast::<ArrayKey>());
+                }
+            }
+        }
+        // `efree(HT_GET_DATA_ADDR(ht))`, unless it was never allocated
+        // (`HASH_FLAG_UNINITIALIZED`).
+        t.free_block();
+        if unexpected(t.flags & ITER_MASK != 0) {
+            iterators_remove(t.ident());
+        }
+        // `FREE_HASHTABLE`: the table's contents are released above.
+        alloc::dealloc(b.cast::<u8>(), Layout::new::<ArrBox>());
+    }
+}
+
+/// [`free_array_with`] of a buffered or watched array: out of the root
+/// buffer (`gc_remove_from_buffer`), no longer watched. `GC_TYPE_INFO` is
+/// cleared, as `zend_array_destroy` sets it to `GC_NULL`.
+///
+/// # Safety
+///
+/// `b` is the block of an array whose last handle is gone, and `gc` its
+/// `GC_INFO` word, not 0.
+#[cold]
+#[inline(never)]
+unsafe fn array_destroy_unbuffer(b: *mut ArrBox, gc: u32) {
+    // SAFETY: the caller's.
+    unsafe {
         if gc & WATCHED != 0 {
-            let _ = WATCHED_BLOCKS.try_with(|w| w.borrow_mut().remove(&(p.as_ptr() as usize)));
+            let _ = WATCHED_BLOCKS.try_with(|w| w.borrow_mut().remove(&(b as usize)));
         }
         let mark = gc & !WATCHED;
-        // Out of the buffer first, as `zend_array_destroy` takes it out
-        // before its elements are released.
         if mark != 0 {
-            crate::ref_roots::array_freed(p.as_ptr(), mark);
-            (*p.as_ptr()).gc.set(0);
+            crate::ref_roots::array_freed(b, mark);
         }
-        (*p.as_ptr()).table.release_elements_with(release);
-        drop(Box::from_raw(p.as_ptr()));
+        (*b).gc.set(0);
     }
 }
 
@@ -4468,6 +4519,93 @@ impl WeakZArray {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first byte of a value: its tag.
+    fn tag_of(v: &Value) -> u8 {
+        // SAFETY: `Value` is `#[repr(u8)]`: its first byte is the tag.
+        unsafe { *ptr::from_ref(v).cast::<u8>() }
+    }
+
+    /// The tags `release_slot` tests are those of `value.rs`.
+    #[test]
+    fn tag_layout_is_what_free_array_with_tests() {
+        assert_eq!(tag_of(&Value::Str(ZStr::from("a counted string"))), TAG_STR);
+        assert_eq!(
+            tag_of(&Value::Resource(crate::Resource::new("test", None))),
+            TAG_RESOURCE
+        );
+        assert_eq!(
+            tag_of(&Value::Reference(crate::PhpRef::new(Value::Null))),
+            TAG_REFERENCE
+        );
+        let tags = [
+            tag_of(&Value::Null),
+            tag_of(&Value::Bool(true)),
+            tag_of(&Value::Int(-1)),
+            tag_of(&Value::Float(1.5)),
+        ];
+        assert!(tags.iter().all(|t| *t < TAG_STR));
+        let hole: Option<Value> = None;
+        // SAFETY: `Option<Value>` is 16 bytes, its tag first, as a `Value`.
+        let hole_tag = unsafe { *ptr::from_ref(&hole).cast::<u8>() };
+        assert!(hole_tag.wrapping_sub(TAG_STR) > TAG_REFERENCE - TAG_STR);
+    }
+
+    /// `zend_array_destroy` through `release_last_with`: only counted
+    /// arrays, objects and references reach `release`, in order; strings
+    /// are released in place; a shared handle is not released early.
+    #[test]
+    fn release_last_with_hands_counted_containers_in_order() {
+        let s = ZStr::from(String::from("a string that needs a block"));
+        assert!(s.is_counted());
+        let inner = ZArray::from_values([Value::Int(2)]);
+        let r = crate::PhpRef::new(Value::Int(3));
+        let a = ZArray::from_values([
+            Value::Int(1),
+            Value::Str(s.clone()),
+            Value::Array(inner.clone()),
+            Value::Array(ZArray::new()),
+            Value::Null,
+            Value::Reference(r.clone()),
+        ]);
+        assert_eq!(s.refcount(), 2);
+        assert_eq!(inner.refcount(), 2);
+        let mut seen = Vec::new();
+        a.release_last_with(&mut |v: Value| {
+            seen.push(tag_of(&v));
+            drop(v);
+        });
+        assert_eq!(seen, vec![5, TAG_REFERENCE]);
+        assert_eq!(s.refcount(), 1);
+        assert_eq!(inner.refcount(), 1);
+        assert_eq!(r.refcount(), 1);
+
+        // A hash with counted string keys, and one with a hole.
+        let mut h = ZArray::new();
+        {
+            let t = h.make_mut();
+            let _ = t.insert("k1", Value::Array(inner.clone()));
+            let key = ZStr::from(String::from("a long counted key"));
+            let _ = t.insert(key, Value::Str(s.clone()));
+            let _ = t.insert(7i64, Value::Int(7));
+            let _ = t.remove(&ArrayKey::from(7i64));
+        }
+        let mut n = 0;
+        h.release_last_with(&mut |v: Value| {
+            n += 1;
+            drop(v);
+        });
+        assert_eq!(n, 1);
+        assert_eq!(s.refcount(), 1);
+        assert_eq!(inner.refcount(), 1);
+
+        // Not the last handle: only the count goes down.
+        let shared = ZArray::from_values([Value::Array(inner.clone())]);
+        let other = shared.clone();
+        shared.release_last_with(&mut |_v: Value| unreachable!());
+        assert_eq!(other.refcount(), 1);
+        assert_eq!(inner.refcount(), 2);
+    }
 
     /// The keys and integer values of `t` in order.
     fn key_order(t: &HashTable) -> Vec<(i64, i64)> {

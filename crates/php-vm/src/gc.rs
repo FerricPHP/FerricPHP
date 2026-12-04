@@ -1,5 +1,9 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend_gc.c, Zend/zend_gc.h, Zend/zend_variables.h. Similarity metric to original: 16%
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+//   Authors: David Wang <planetbeing@gmail.com>, Dmitry Stogov <dmitry@php.net>
+//   (Zend/zend_variables.h) Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! The cycle garbage collector (`Zend/zend_gc.c`).
 //!
 //! Values are reference counted with `Rc` ([`php_runtime::Obj`],
@@ -850,9 +854,9 @@ fn released_array(a: &php_runtime::ZArray) {
 /// Releases `v` (an old value at one of the engine's release sites:
 /// [`possible_root`], then its drop) with an array whose last handle this
 /// is destroyed in one pass (`zend_array_destroy`): each element released
-/// in order, an element still held elsewhere buffered as a possible root
-/// as it goes ([`release_element`]), where [`released_array`] walked the
-/// elements and the drop then walked them again.
+/// in order (`i_zval_ptr_dtor`), a scalar or a string in the destroy loop
+/// itself, a counted array, object or reference by [`release_element`],
+/// which buffers it as a possible root if it stays held.
 #[inline]
 pub(crate) fn release_rooted_value(v: Value) {
     match v {
@@ -866,19 +870,38 @@ pub(crate) fn release_rooted_value(v: Value) {
     }
 }
 
-/// `i_zval_ptr_dtor` of one element of an array being destroyed
-/// ([`release_rooted_value`]): an unshared non-empty array is destroyed
-/// the same way, in turn; anything else is buffered if it stays held
-/// ([`possible_root`]) and released.
+/// `i_zval_ptr_dtor` of a counted array, object or reference element of an
+/// array being destroyed ([`release_rooted_value`]; the destroy loop does
+/// the `Z_REFCOUNTED` test and releases everything else itself). An array
+/// whose last handle this is goes through `rc_dtor_func`, that is
+/// `zend_array_destroy` again; anything that stays held is
+/// `gc_check_possible_root`'d before its count goes down.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the body of the destroy loop
 fn release_element(v: Value) {
     match v {
-        Value::Array(a) if a.refcount() == 1 && !a.is_empty() => {
-            a.release_last_with(&mut release_element);
+        Value::Array(a) => {
+            if a.refcount() == 1 {
+                a.release_last_with(&mut release_element);
+            } else {
+                if a.gc_root_mark() == 0 {
+                    php_runtime::ref_roots::array_released(&a);
+                }
+                drop(a);
+            }
         }
-        other => {
-            possible_root(&other);
-            drop(other);
+        Value::Object(o) => {
+            root_obj(&o);
+            drop(o);
         }
+        Value::Reference(r) => {
+            // Releasing the last handle of a reference releases its value.
+            if r.refcount() == 1 {
+                released_ref(&r);
+            }
+            drop(r);
+        }
+        other => drop(other),
     }
 }
 
