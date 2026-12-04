@@ -1,5 +1,10 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend_vm_def.h, Zend/zend_execute.c. Similarity metric to original: 3%
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+//   Authors: Andi Gutmans <andi@php.net>
+//            Zeev Suraski <zeev@php.net>
+//            Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! The virtual machine: global state, frames and request lifecycle.
 
 use crate::class::{Class, NameMap};
@@ -1294,6 +1299,21 @@ impl FrameStack {
             if self.vec.len() > self.live + 128 {
                 self.trim_pool();
             }
+        }
+    }
+
+    /// [`FrameStack::pop_cleared_top`] of the frame at `idx`, the top one,
+    /// which its caller has just released in place and whose index it
+    /// knows (`Vm::return_plain`): `EG(vm_stack_top) = (zval*)execute_data`
+    /// of `zend_leave_helper`, the top lowered to the frame, without the
+    /// count read and tested again. The pool is cut as there.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // once per plain return
+    pub(crate) fn pop_returned(&mut self, idx: usize) {
+        debug_assert_eq!(self.live, idx + 1, "the returning frame is the top one");
+        self.live = idx;
+        if php_runtime::hint::unexpected(self.vec.len() > idx + 128) {
+            self.trim_pool();
         }
     }
 
@@ -3598,13 +3618,70 @@ impl Frame {
     /// root first) and scopes, as [`Frame::release_returning`] releases
     /// them, then the call's fields. A plan's frame has no closure and no
     /// argument buffer to release.
+    ///
+    /// ref: Zend/zend_vm_def.h (`zend_leave_helper`'s first branch),
+    /// Zend/zend_execute.c (`i_free_compiled_variables`).
     #[inline(always)]
     #[allow(clippy::inline_always)] // part of every planned return
     pub(crate) fn release_plain(&mut self, caller_this: Option<&Obj>) {
+        // TODO(ALIGNING_DATA.md step 1): C frees no temporary here
+        // (`zend_leave_helper` has no loop over them: every `TMP` is
+        // consumed, or freed by `ZEND_FREE`/`FE_FREE`, before `RETURN`).
+        // This sweep goes once that invariant, asserted in debug builds at
+        // the top of `release_direct_tmps`, is known to hold for our
+        // compiler's code.
         self.release_direct_tmps();
+        // `i_free_compiled_variables`: `i_zval_ptr_dtor` of each variable,
+        // in order.
         for slot in self.slots.cvs_mut() {
             release_cv_in_place(slot.as_mut());
         }
+        // `call_info & (ZEND_CALL_FREE_EXTRA_ARGS | ZEND_CALL_RELEASE_THIS
+        // | ZEND_CALL_CLOSURE)`: one test for everything a plain
+        // function's call does not hold (a variadic call's extra arguments,
+        // `$this`, a closure, a method's scopes), the fields or'ed without
+        // a branch each. Before, the extra arguments, the two handles and
+        // the scopes were three tests and a flag's store, taken on every
+        // return.
+        let handles = self.this.is_some()
+            | self.closure.is_some()
+            | self.scope.is_some()
+            | self.called.is_some()
+            | self.scopes_borrowed;
+        if handles | !self.args.is_empty() {
+            self.release_plain_held(caller_this);
+        }
+        // The released state of the call's fields. C writes nothing here:
+        // its next call initialises the frame header
+        // (`i_init_func_execute_data`, `ZEND_DO_UCALL`). Ours is a pooled
+        // frame that every protocol finds in this state: a builtin call
+        // made in it reads the fields it does not set
+        // (`FrameStack::push_builtin`), a planned call sets all but
+        // `is_ctor` and `called_from_internal` (`calls::call_planned`), and
+        // a readied frame that is never entered is recognised by them
+        // (`Frame::release_unentered`). Adjacent flags, stored together by
+        // the compiler (seven stores for the ten fields).
+        self.ip = 0;
+        self.ret = RetTarget::Discard;
+        self.is_ctor = false;
+        self.caller_strict = false;
+        // (Set by a call from native code, `calls::push_method_from_native`.)
+        self.called_from_internal = false;
+        self.direct = false;
+        self.plain = false;
+        self.direct_argc = 0;
+        self.released_direct = true;
+    }
+
+    /// [`Frame::release_plain`] of what a method's, a closure's or a
+    /// variadic call's frame holds besides its variables, in
+    /// `zend_leave_helper`'s order: the extra arguments
+    /// (`zend_vm_stack_free_extra_args_ex`), then the call's own handle
+    /// (`$this` or the closure's object, its possible root first:
+    /// `OBJ_RELEASE`), then the scopes.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // part of every method's planned return
+    fn release_plain_held(&mut self, caller_this: Option<&Obj>) {
         // A variadic call's extra arguments, after the compiled variables
         // (`zend_leave_helper`'s `zend_vm_stack_free_extra_args_ex`).
         if !self.args.is_empty() {
@@ -3618,16 +3695,6 @@ impl Frame {
             release_obj_field(&mut self.closure);
         }
         self.clear_scopes();
-        self.ip = 0;
-        self.ret = RetTarget::Discard;
-        self.is_ctor = false;
-        self.caller_strict = false;
-        // (Set by a call from native code, `calls::push_method_from_native`.)
-        self.called_from_internal = false;
-        self.direct = false;
-        self.plain = false;
-        self.direct_argc = 0;
-        self.released_direct = true;
     }
 
     /// The extra arguments of a variadic call ([`Frame::release_plain`]),

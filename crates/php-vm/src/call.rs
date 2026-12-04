@@ -1,5 +1,10 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend_vm_def.h, Zend/zend_execute.c. Similarity metric to original: 4%
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+//   Authors: Andi Gutmans <andi@php.net>
+//            Zeev Suraski <zeev@php.net>
+//            Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Function calls: `INIT_*`, `SEND_*`, `DO_FCALL`, `RECV*` and returns.
 
 use crate::class::Class;
@@ -2873,6 +2878,31 @@ impl Vm {
     /// `Vm::tape_base_value`, and the stack is left at `base`.
     /// `false`, nothing changed, for a frame, a value or a result slot it
     /// leaves to `return_simple`.
+    ///
+    /// ref: Zend/zend_vm_def.h (`ZEND_RETURN`, `zend_leave_helper`),
+    /// Zend/zend_execute.c (`i_free_compiled_variables`). What C does at a
+    /// return and what this does in its place:
+    /// - `retval_ptr`/`return_value`: the operand, `TMP` tested first; the
+    ///   result slot is the caller's temporary that `ret` names (C stores
+    ///   its address at the call, `EX(return_value)`).
+    /// - `ZVAL_COPY_VALUE(return_value, retval_ptr)` for a `TMP`: a move
+    ///   (the temporary left `null`), not a swap.
+    /// - `i_free_compiled_variables`: [`crate::vm::Frame::release_plain`]'s
+    ///   loop over the compiled variables, as C's.
+    /// - `call_info & (ZEND_CALL_RELEASE_THIS | ZEND_CALL_CLOSURE | ...)`:
+    ///   one test in `release_plain` for `$this`, a closure, scopes and
+    ///   extra arguments, which a plain function's return passes over.
+    /// - `EG(vm_stack_top) = (zval*)execute_data`: `FrameStack::pop_returned`
+    ///   lowers the top to the frame's index, known here.
+    ///
+    /// What is still more than C's: the tests of the frame and of the
+    /// result slot before anything is changed (C's handler is chosen for
+    /// the frame's kind by `call_info`; ours declines to `return_simple`),
+    /// the sweep of the temporaries (C has none, see
+    /// `Frame::release_plain`), and the stores of the released state of
+    /// the call's fields (C writes its frame header at the next call; our
+    /// pooled frame is shared with builtin calls and the call protocols
+    /// that read it as released, `Frame::release_plain`).
     #[inline(never)]
     pub(crate) fn return_plain<const AT_BASE: bool>(
         &mut self,
@@ -2896,7 +2926,8 @@ impl Vm {
         } else {
             fidx > base
         };
-        if !placed || self.observer.enabled {
+        // (C has an observer variant of the handler instead: `SPEC(OBSERVER)`.)
+        if !placed || php_runtime::hint::unexpected(self.observer.enabled) {
             std::hint::cold_path();
             return false;
         }
@@ -2946,8 +2977,12 @@ impl Vm {
         let takes = |v: &Value| {
             rt.is_none() || return_accepts_in(rt, v, in_scope.as_ref(), late_bound.as_ref())
         };
-        match val {
-            Operand::Tmp(s) => match slots.tmps_mut().get_mut(s as usize) {
+        // `ZEND_RETURN`'s `TMP` first, tested alone (the usual operand: a
+        // returned expression), before the dispatch on the others: as a
+        // `match` arm it was one target of a jump table every return
+        // loaded and jumped through.
+        if let Operand::Tmp(s) = val {
+            match slots.tmps_mut().get_mut(s as usize) {
                 // (An unused result whose release may run a destructor is
                 // `return_generic`'s.)
                 Some(slot)
@@ -2955,10 +2990,18 @@ impl Vm {
                         && takes(slot)
                         && (dst.is_some() || !may_destruct(slot)) =>
                 {
+                    // `ZVAL_COPY_VALUE(return_value, retval_ptr)`: the value
+                    // moved, the temporary left `null` (C leaves it as it
+                    // is: nothing reads a consumed `TMP`; the sweep below
+                    // must not see the value twice). The result slot holds
+                    // a scalar (tested above): overwritten, not dropped. A
+                    // swap of the two cost three more moves.
+                    let v = std::mem::take(slot);
                     match dst.as_deref_mut() {
-                        Some(d) => std::mem::swap(d, slot),
+                        Some(d) => std::mem::forget(std::mem::replace(d, v)),
+                        // `if (!return_value)`: released
+                        // (`Z_DELREF`, `rc_dtor_func`).
                         None => {
-                            let v = std::mem::take(slot);
                             if is_scalar(&v) {
                                 std::mem::forget(v);
                             } else {
@@ -2971,52 +3014,63 @@ impl Vm {
                     std::hint::cold_path();
                     return false;
                 }
-            },
-            Operand::Cv(cv) => {
-                let Some(slot) = slots.cvs_mut().get_mut(cv as usize) else {
-                    std::hint::cold_path();
-                    return false;
-                };
-                match (slot.as_mut(), dst.as_deref_mut()) {
-                    (Some(v), Some(d)) if returns_directly(v) && takes(v) => std::mem::swap(d, v),
-                    (Some(v @ (Value::Array(_) | Value::Object(_))), Some(d)) if takes(v) => {
-                        let copy = clone_value(v);
-                        std::mem::forget(std::mem::replace(d, copy));
+            }
+        } else {
+            match val {
+                Operand::Cv(cv) => {
+                    let Some(slot) = slots.cvs_mut().get_mut(cv as usize) else {
+                        std::hint::cold_path();
+                        return false;
+                    };
+                    match (slot.as_mut(), dst.as_deref_mut()) {
+                        (Some(v), Some(d)) if returns_directly(v) && takes(v) => {
+                            std::mem::swap(d, v);
+                        }
+                        (Some(v @ (Value::Array(_) | Value::Object(_))), Some(d)) if takes(v) => {
+                            let copy = clone_value(v);
+                            std::mem::forget(std::mem::replace(d, copy));
+                        }
+                        // Unused: the value stays in its variable, released
+                        // with the frame's.
+                        (Some(v), None) if !matches!(v, Value::Reference(_)) && takes(v) => {}
+                        _ => {
+                            std::hint::cold_path();
+                            return false;
+                        }
                     }
-                    // Unused: the value stays in its variable, released
-                    // with the frame's.
-                    (Some(v), None) if !matches!(v, Value::Reference(_)) && takes(v) => {}
+                }
+                Operand::Lit(l) => match code.literals.get(l as usize) {
+                    Some(lit) if !matches!(lit, Value::Reference(_)) && takes(lit) => {
+                        if let Some(d) = dst.as_deref_mut() {
+                            std::mem::forget(std::mem::replace(d, clone_value(lit)));
+                        }
+                    }
                     _ => {
                         std::hint::cold_path();
                         return false;
                     }
-                }
-            }
-            Operand::Lit(l) => match code.literals.get(l as usize) {
-                Some(lit) if !matches!(lit, Value::Reference(_)) && takes(lit) => {
+                },
+                Operand::Unused if rt.is_none_or(crate::types::TypeDecl::is_void) => {
                     if let Some(d) = dst.as_deref_mut() {
-                        std::mem::forget(std::mem::replace(d, clone_value(lit)));
+                        std::mem::forget(std::mem::replace(d, Value::Null));
                     }
                 }
                 _ => {
                     std::hint::cold_path();
                     return false;
                 }
-            },
-            Operand::Unused if rt.is_none_or(crate::types::TypeDecl::is_void) => {
-                if let Some(d) = dst.as_deref_mut() {
-                    std::mem::forget(std::mem::replace(d, Value::Null));
-                }
-            }
-            _ => {
-                std::hint::cold_path();
-                return false;
             }
         }
         // `SAVE_OPLINE()`: the release below may report this line.
         frame.set_ip(ip);
+        // `zend_leave_helper`'s fast path: `i_free_compiled_variables`, then
+        // the one test of `call_info` for the call's own handles
+        // (`ZEND_CALL_RELEASE_THIS`, `ZEND_CALL_CLOSURE`, extra arguments).
         frame.release_plain(caller.this());
-        self.frames.pop_cleared_top();
+        // `EG(vm_stack_top) = (zval*)execute_data`: the frame's index is
+        // known (`fidx`), so the top is lowered to it without reading and
+        // testing the count again.
+        self.frames.pop_returned(fidx);
         true
     }
 
