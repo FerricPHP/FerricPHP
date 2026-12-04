@@ -3738,6 +3738,23 @@ impl Frame {
     #[inline(always)]
     #[allow(clippy::inline_always)] // part of every direct return
     fn release_direct_tmps(&mut self) {
+        // C's invariant (`zend_leave_helper` frees no temporary): every
+        // temporary is consumed or freed (`ZEND_FREE`, `FE_FREE` before a
+        // `return` in a loop or `switch`) before `RETURN`. Checked here in
+        // debug builds before the sweep below relies on it.
+        debug_assert!(
+            !self.slots.tmps().iter().any(is_counted),
+            "a counted temporary at a plain return of {:?} (ip {}): {:?}",
+            self.code().filename,
+            self.ip,
+            self.slots
+                .tmps()
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| is_counted(t))
+                .map(|(i, t)| (i, std::mem::discriminant(t)))
+                .collect::<Vec<_>>()
+        );
         let (fours, rest) = self.slots.tmps_mut().as_chunks_mut::<4>();
         for four in fours {
             if four.iter().fold(false, |any, t| any | is_counted(t)) {
