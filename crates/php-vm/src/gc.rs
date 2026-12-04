@@ -657,9 +657,20 @@ fn is_protected() -> bool {
     PROTECTED.try_with(Cell::get).unwrap_or(true)
 }
 
+/// Runs `f` on the collector state. The roots `php-runtime` buffered in
+/// new slots under the headroom [`note_possible_root`] granted are counted
+/// first ([`GcState::ref_pending`], as one call each would have), and the
+/// grant is withdrawn: whatever `f` reads or changes, it sees the state a
+/// call per root would have left, and no grant outlives the state it was
+/// computed from.
 fn with_state<R>(f: impl FnOnce(&mut GcState) -> R) -> Option<R> {
     STATE
-        .try_with(|s| s.try_borrow_mut().ok().map(|mut s| f(&mut s)))
+        .try_with(|s| {
+            s.try_borrow_mut().ok().map(|mut s| {
+                s.ref_pending += php_runtime::ref_roots::take_deferred();
+                f(&mut s)
+            })
+        })
         .ok()
         .flatten()
 }
@@ -1253,9 +1264,18 @@ pub(crate) fn call_handle_released(f: &crate::vm::Frame, caller_this: Option<&Ob
     }
 }
 
-/// Called by root providers each time they are about to buffer a new
-/// possible root (*before* adding it, so that a threshold run sees the
-/// previous roots only, like `gc_possible_root_when_full`).
+/// Called by root providers when they are about to buffer a new possible
+/// root in a new slot (*before* adding it, so that a threshold run sees the
+/// previous roots only, like `gc_possible_root_when_full`), unless a grant
+/// from here lets them skip it.
+///
+/// Then grants `php-runtime` the headroom of the next new slots that would
+/// change nothing here but `GcState::ref_pending` (php-src's inline
+/// `GC_HAS_NEXT_UNUSED_UNDER_THRESHOLD()`): they neither grow the buffer
+/// nor make a run due. `with_state` counts them and withdraws the grant
+/// before anything else reads or changes the state, so the threshold, the
+/// buffer size, `gc_status()` and the moment a run becomes due are what a
+/// call per root gives.
 pub fn note_possible_root() {
     with_state(|s| {
         if s.protected {
@@ -1265,7 +1285,26 @@ pub fn note_possible_root() {
             note_new_slot(s);
         }
         s.ref_pending += 1;
+        php_runtime::ref_roots::grant_headroom(headroom(s));
     });
+}
+
+/// How many more roots of `php-runtime` may take a new slot, one after
+/// another with nothing else changing the state, before one of them would
+/// make [`note_new_slot`] grow the buffer or make a run due: the `k`-th
+/// (from 0) would count `used = first_unused + ref_pending + 1 + k`.
+fn headroom(s: &GcState) -> usize {
+    let next = s.roots.first_unused() + s.ref_pending + 1;
+    // `grow_buffer` changes nothing once the buffer is at its maximum.
+    let mut limit = if s.buf_size >= MAX_BUF_SIZE {
+        usize::MAX
+    } else {
+        s.buf_size
+    };
+    if s.enabled && !s.active && !s.due {
+        limit = limit.min(s.threshold);
+    }
+    limit.saturating_sub(next)
 }
 
 /// A new root is about to take a slot past those handed out (no freed slot

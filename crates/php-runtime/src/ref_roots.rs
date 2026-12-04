@@ -1,8 +1,11 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend_gc.c, Zend/zend_gc.h. Similarity metric to original: 0%
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+//   Authors: David Wang <planetbeing@gmail.com>, Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! The possible-root buffers for references and arrays
-//! (`gc_check_possible_root`, Zend/zend_gc.c), consumed by the VM's cycle
-//! collector.
+//! (`gc_check_possible_root`, `gc_possible_root`, `GC_REMOVE_FROM_BUFFER`,
+//! Zend/zend_gc.c), consumed by the VM's cycle collector.
 //!
 //! When a [`PhpRef`] handle is dropped while other handles remain, the
 //! reference may now be part of an unreachable cycle (`$a[] = &$a;
@@ -17,32 +20,105 @@
 //! As in php-src the buffer holds no count. A slot holds the block's
 //! address, and the block's `GC_INFO` word holds the slot number + 1
 //! ([`ZArray::gc_root_mark`], [`PhpRef::is_buffered`]), so "is it buffered
-//! already" is one load in the block's own header. A block leaves the
-//! buffer when it is freed (`GC_REMOVE_FROM_BUFFER`); its slot is then free
-//! for the next root, which takes it without a threshold check, as
-//! php-src's unused list hands it out (`GC_FETCH_UNUSED`).
+//! already" is one load in the block's own header (`GC_MAY_LEAK`). A block
+//! leaves the buffer when it is freed (`GC_REMOVE_FROM_BUFFER`): one
+//! indexed store links its slot into the unused list, threaded through the
+//! free slots themselves as php-src's is (`GC_LINK_UNUSED`), and the next
+//! root takes it without a threshold check (`GC_FETCH_UNUSED`).
+//!
+//! Buffering a root in a new slot is where php-src tests the threshold
+//! (`GC_HAS_NEXT_UNUSED_UNDER_THRESHOLD`, else
+//! `gc_possible_root_when_full`). The threshold and the object slots live
+//! in the VM's collector state, so the test is the collector's: it grants
+//! a *headroom*, the number of new slots the next roots may take before
+//! the buffer grows or a run is due, and those roots are buffered without
+//! calling it, each a decrement of the headroom. The collector counts them
+//! (and withdraws the headroom) whenever it next looks at its state
+//! ([`take_deferred`]), so what it sees is what one call per root would
+//! have shown it.
 
 use crate::array::{ArrBox, ZArray};
+use crate::hint::unexpected;
 use crate::reference::{PhpRef, RefBox};
 use crate::value::Value;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, UnsafeCell};
 
-thread_local! {
-    static RECORDING: Cell<bool> = const { Cell::new(false) };
-    static NOTIFY: Cell<Option<fn()>> = const { Cell::new(None) };
-    static REFS: RefCell<Roots<RefBox>> = const { RefCell::new(Roots::new()) };
-    static ARRAYS: RefCell<Roots<ArrBox>> = const { RefCell::new(Roots::new()) };
+/// The words a possible-root check reads or writes, in one thread-local
+/// without a destructor: each access is a load or store at a fixed offset
+/// from the thread pointer, with no state check (php-src's `GC_G()`).
+struct Hot {
+    /// Whether roots are recorded (`!GC_G(gc_protected)`, and no run is
+    /// active).
+    recording: Cell<bool>,
     /// Slots of roots freed while buffered since the buffer was last
     /// emptied: php-src takes a freed root out of the buffer
     /// (`GC_REMOVE_FROM_BUFFER`) and the next root reuses its slot
     /// (`GC_FETCH_UNUSED`), which hands out no new slot, so it neither
     /// moves nor checks the threshold. Each one lets the next root be
-    /// buffered without [`NOTIFY`].
-    static FREED: Cell<usize> = const { Cell::new(0) };
+    /// buffered without [`Hot::notify`].
+    freed: Cell<usize>,
+    /// New slots the collector lets roots take without its notice (see the
+    /// module documentation): it is under the threshold and the buffer
+    /// size for this many more.
+    headroom: Cell<usize>,
+    /// Roots buffered under [`Hot::headroom`] that the collector has not
+    /// counted yet.
+    deferred: Cell<usize>,
+    /// Called before a root takes a new slot with no headroom left
+    /// (`gc_possible_root_when_full`'s threshold test, the VM's).
+    notify: Cell<Option<fn()>>,
     /// Runs a buffer's growth outside `memory_get_usage()`, as php-src's
     /// root buffer is allocated persistently (set by the VM; without it
     /// the growth is counted).
-    static PERSISTENT: Cell<Option<fn(&mut dyn FnMut())>> = const { Cell::new(None) };
+    persistent: Cell<Option<fn(&mut dyn FnMut())>>,
+}
+
+impl Hot {
+    const fn new() -> Hot {
+        Hot {
+            recording: Cell::new(false),
+            freed: Cell::new(0),
+            headroom: Cell::new(0),
+            deferred: Cell::new(0),
+            notify: Cell::new(None),
+            persistent: Cell::new(None),
+        }
+    }
+}
+
+/// The two root buffers.
+struct Buffers {
+    refs: Roots<RefBox>,
+    arrays: Roots<ArrBox>,
+}
+
+thread_local! {
+    static HOT: Hot = const { Hot::new() };
+    static BUFFERS: UnsafeCell<Buffers> = const {
+        UnsafeCell::new(Buffers {
+            refs: Roots::new(),
+            arrays: Roots::new(),
+        })
+    };
+}
+
+/// Runs `f` on the root buffers (`None` once the thread's buffers are
+/// gone, at its exit).
+#[inline(always)]
+#[allow(clippy::inline_always)] // a thread-local address and a call
+fn with_buffers<R>(f: impl FnOnce(&mut Buffers) -> R) -> Option<R> {
+    BUFFERS
+        .try_with(|b| {
+            // SAFETY: the buffers are reached only through this function,
+            // and none of the closures passed to it calls anything that
+            // could reach them again: they move block addresses, slot
+            // numbers and marks, and the only call they make is a vector's
+            // growth or release (an allocation, in the `persistent` scope,
+            // which runs no PHP and releases no value). So this is the only
+            // reference to the buffers while it lives.
+            f(unsafe { &mut *b.get() })
+        })
+        .ok()
 }
 
 /// Sets the function a root buffer's growth runs in (the VM's
@@ -50,10 +126,10 @@ thread_local! {
 /// `memory_get_usage()`, as php-src allocates its root buffer with
 /// `pemalloc`).
 pub fn set_persistent_scope(f: Option<fn(&mut dyn FnMut())>) {
-    let _ = PERSISTENT.try_with(|p| p.set(f));
+    HOT.with(|h| h.persistent.set(f));
 }
 
-/// `v.push(x)`, growing `v` in the [`PERSISTENT`] scope.
+/// `v.push(x)`, growing `v` in the [`Hot::persistent`] scope.
 #[inline]
 fn push_persistent<T>(v: &mut Vec<T>, x: T) {
     if v.len() == v.capacity() {
@@ -62,22 +138,25 @@ fn push_persistent<T>(v: &mut Vec<T>, x: T) {
     v.push(x);
 }
 
-/// Grows `v` (amortized doubling) in the [`PERSISTENT`] scope.
+/// Grows `v` (amortized doubling) in the [`Hot::persistent`] scope
+/// (`gc_grow_root_buffer`).
 #[cold]
 #[inline(never)]
 fn reserve_persistent<T>(v: &mut Vec<T>) {
-    match PERSISTENT.try_with(Cell::get).ok().flatten() {
+    match HOT.with(|h| h.persistent.get()) {
         Some(scope) => scope(&mut || v.reserve(1)),
         None => v.reserve(1),
     }
 }
 
-/// One slot of a root buffer.
+/// One slot of a root buffer (`gc_root_buffer`).
 struct Slot<T> {
-    /// The buffered block; null while unused.
+    /// The buffered block; null while unused (`GC_UNUSED`).
     block: *const T,
-    /// 0 while the entry is in the buffer; otherwise the [`Stash`] it was
-    /// set aside in.
+    /// While the slot holds a block: 0 while the entry is in the buffer,
+    /// otherwise the [`Stash`] it was set aside in. While it is unused:
+    /// the next unused slot + 1, 0 at the end of the list
+    /// (`GC_LINK_UNUSED`).
     stash: u32,
 }
 
@@ -95,16 +174,18 @@ impl<T> Slot<T> {
     };
 }
 
-/// A root buffer: slot `i` is the one whose block's mark is `i + 1`. Freed
-/// slots are reused last-in first-out (`GC_FETCH_UNUSED`), and a
-/// collection takes the entries in slot order.
+/// A root buffer (`GC_G(buf)`): slot `i` is the one whose block's mark is
+/// `i + 1`. Freed slots are reused last-in first-out (`GC_FETCH_UNUSED`),
+/// and a collection takes the entries in slot order.
 struct Roots<T> {
     slots: Vec<Slot<T>>,
-    /// Unused slots below `slots.len()`, the last freed on top.
-    unused: Vec<u32>,
+    /// The most recently freed unused slot + 1, the head of the list the
+    /// unused slots thread through their [`Slot::stash`] (`GC_G(unused)`;
+    /// 0 for none, `GC_INVALID`).
+    unused: u32,
     /// Entries in the buffer (not set aside).
     live: usize,
-    /// Occupied slots (in the buffer or set aside).
+    /// Occupied slots (in the buffer or set aside; `GC_G(num_roots)`).
     used: usize,
     /// The last [`Stash`] number handed out.
     last_stash: u32,
@@ -114,26 +195,24 @@ impl<T> Roots<T> {
     const fn new() -> Roots<T> {
         Roots {
             slots: Vec::new(),
-            unused: Vec::new(),
+            unused: 0,
             live: 0,
             used: 0,
             last_stash: 0,
         }
     }
 
-    /// Buffers `block`; its mark, or `None` when the buffer cannot number
-    /// another slot.
+    /// Buffers `block` (`gc_possible_root` from `GC_HAS_UNUSED()` on): its
+    /// mark, or `None` when the buffer cannot number another slot.
+    #[inline]
     fn insert(&mut self, block: *const T) -> Option<u32> {
-        let i = match self.unused.pop() {
-            Some(i) => i,
-            None => {
-                let i = u32::try_from(self.slots.len()).ok()?;
-                if i >= ZArray::GC_IMMUTABLE - 1 {
-                    return None;
-                }
-                push_persistent(&mut self.slots, Slot::UNUSED);
-                i
-            }
+        let i = if self.unused != 0 {
+            // `GC_FETCH_UNUSED()`: the head of the unused list.
+            let i = self.unused - 1;
+            self.unused = self.slots[i as usize].stash;
+            i
+        } else {
+            self.next_unused()?
         };
         self.slots[i as usize] = Slot { block, stash: 0 };
         self.live += 1;
@@ -141,40 +220,54 @@ impl<T> Roots<T> {
         Some(i + 1)
     }
 
-    /// Frees slot `i` (its entry was taken or its block freed); whether
-    /// the entry was in the buffer (not set aside).
-    fn release(&mut self, i: usize) -> bool {
-        let in_buffer = self.slots[i].stash == 0;
-        self.slots[i] = Slot::UNUSED;
-        self.used -= 1;
-        if in_buffer {
+    /// `GC_FETCH_NEXT_UNUSED()`: a slot past those handed out.
+    #[inline]
+    fn next_unused(&mut self) -> Option<u32> {
+        let i = u32::try_from(self.slots.len()).ok()?;
+        if i >= ZArray::GC_IMMUTABLE - 1 {
+            return None;
+        }
+        push_persistent(&mut self.slots, Slot::UNUSED);
+        Some(i)
+    }
+
+    /// Frees slot `i` (its entry was taken or its block freed:
+    /// `gc_remove_from_roots`).
+    #[inline]
+    fn release(&mut self, i: usize) {
+        if self.slots[i].stash == 0 {
             self.live -= 1;
         }
+        self.used -= 1;
         if self.used == 0 {
             // Nothing left: the slots are numbered from the start again
             // (php-src compacts its buffer when a run empties it).
             self.slots.clear();
-            self.unused.clear();
+            self.unused = 0;
         } else {
+            // `GC_LINK_UNUSED`: the slot heads the unused list.
             #[allow(clippy::cast_possible_truncation)] // slots are numbered by u32
-            push_persistent(&mut self.unused, i as u32);
+            let link = i as u32 + 1;
+            self.slots[i] = Slot {
+                block: std::ptr::null(),
+                stash: self.unused,
+            };
+            self.unused = link;
         }
-        in_buffer
     }
 
     /// `GC_REMOVE_FROM_BUFFER` of `block`, whose mark is `mark`: whether a
-    /// slot was freed.
+    /// slot was freed (not when the slot holds another block).
+    #[inline]
     fn remove(&mut self, block: *const T, mark: u32) -> bool {
         let i = (mark - 1) as usize;
-        if !self
-            .slots
-            .get(i)
-            .is_some_and(|s| std::ptr::eq(s.block, block))
-        {
-            return false;
+        match self.slots.get(i) {
+            Some(s) if std::ptr::eq(s.block, block) => {
+                self.release(i);
+                true
+            }
+            _ => false,
         }
-        self.release(i);
-        true
     }
 
     /// Takes the blocks in the buffer (not those set aside), in slot order;
@@ -250,42 +343,66 @@ impl<T> Roots<T> {
 
 /// Whether roots are recorded.
 #[inline(always)]
+#[allow(clippy::inline_always)] // one thread-local load
 fn recording() -> bool {
-    RECORDING.try_with(Cell::get).unwrap_or(false)
+    HOT.with(|h| h.recording.get())
 }
 
-/// Before a new root is buffered: a slot freed by a root that died while
-/// buffered is reused; otherwise the collector may run (and empty the
-/// buffer) before the new root is added (`gc_possible_root_when_full`).
-fn before_new_root() {
-    if !reuse_freed_slot() {
-        if let Some(f) = NOTIFY.try_with(Cell::get).ok().flatten() {
-            f();
+/// A slot for a new root that needs no notice to the collector: one freed
+/// by a root that died while buffered ([`Hot::freed`]), else a new one
+/// within the collector's [`Hot::headroom`] (counted in
+/// [`Hot::deferred`]). `false` when there is neither: the collector must
+/// see the new slot first.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the common path of every new root
+fn fetch_quiet_slot() -> bool {
+    HOT.with(|h| {
+        let freed = h.freed.get();
+        if freed != 0 {
+            h.freed.set(freed - 1);
+            return true;
         }
+        let room = h.headroom.get();
+        if room != 0 {
+            h.headroom.set(room - 1);
+            h.deferred.set(h.deferred.get() + 1);
+            return true;
+        }
+        false
+    })
+}
+
+/// The new root takes a slot the collector has not granted: it is told
+/// first, and may make a run due (and set the buffered roots aside)
+/// before the root is added (`gc_possible_root_when_full`).
+#[inline(never)]
+fn possible_root_when_full() {
+    if let Some(f) = HOT.with(|h| h.notify.get()) {
+        f();
     }
 }
 
 /// `gc_check_possible_root` of an array one of whose handles is being
 /// released while others remain (the VM calls it at the release sites
 /// that check, never at the `_nogc` ones): buffers it unless it is
-/// buffered already or immutable (its mark, tested by the caller too) or
-/// nothing is recorded.
+/// buffered already or immutable (its mark, `GC_MAY_LEAK`, which the
+/// callers test inline too) or nothing is recorded (`gc_possible_root`).
 #[inline(never)]
 pub fn array_released(a: &ZArray) {
-    if a.gc_root_mark() != 0 || !recording() {
+    if a.gc_root_mark() != 0 || unexpected(!recording()) {
         return;
     }
-    before_new_root();
-    if a.gc_root_mark() != 0 {
-        return;
+    if unexpected(!fetch_quiet_slot()) {
+        possible_root_when_full();
+        if a.gc_root_mark() != 0 {
+            return;
+        }
     }
     let block = a.block();
-    let _ = ARRAYS.try_with(|b| {
-        if let Ok(mut b) = b.try_borrow_mut() {
-            if let Some(mark) = b.insert(block) {
-                // SAFETY: `a` keeps the block alive.
-                unsafe { ZArray::set_block_mark(block, mark) };
-            }
+    with_buffers(|b| {
+        if let Some(mark) = b.arrays.insert(block) {
+            // SAFETY: `a` keeps the block alive.
+            unsafe { ZArray::set_block_mark(block, mark) };
         }
     });
 }
@@ -298,23 +415,16 @@ pub(crate) fn array_freed(p: *const ArrBox, mark: u32) {
     if mark == ZArray::GC_IMMUTABLE {
         return;
     }
-    let freed = ARRAYS
-        .try_with(|b| b.try_borrow_mut().is_ok_and(|mut b| b.remove(p, mark)))
-        .unwrap_or(false);
-    if freed {
+    if with_buffers(|b| b.arrays.remove(p, mark)) == Some(true) {
         buffered_freed();
     }
 }
 
 /// `GC_REMOVE_FROM_BUFFER` of the reference block `p`, being freed, whose
 /// mark is `mark` (not 0).
-#[cold]
 #[inline(never)]
 pub(crate) fn ref_freed(p: *const RefBox, mark: u32) {
-    let freed = REFS
-        .try_with(|b| b.try_borrow_mut().is_ok_and(|mut b| b.remove(p, mark)))
-        .unwrap_or(false);
-    if freed {
+    if with_buffers(|b| b.refs.remove(p, mark)) == Some(true) {
         buffered_freed();
     }
 }
@@ -322,13 +432,7 @@ pub(crate) fn ref_freed(p: *const RefBox, mark: u32) {
 /// Forgets every buffered array, also those set aside, clearing their
 /// marks (the request's end: `gc_reset`). Takes no handle.
 pub fn clear_arrays() {
-    let blocks = ARRAYS
-        .try_with(|b| {
-            b.try_borrow_mut()
-                .map(|mut b| b.clear())
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
+    let blocks = with_buffers(|b| b.arrays.clear()).unwrap_or_default();
     for p in blocks {
         // SAFETY: an occupied slot's block is alive: it leaves the buffer
         // before it is freed.
@@ -337,22 +441,9 @@ pub fn clear_arrays() {
 }
 
 /// A buffered root was freed: its slot is free for the next root.
-#[cold]
+#[inline]
 fn buffered_freed() {
-    let _ = FREED.try_with(|n| n.set(n.get() + 1));
-}
-
-/// Takes one freed slot, if there is one (see [`FREED`]).
-fn reuse_freed_slot() -> bool {
-    FREED
-        .try_with(|n| {
-            let k = n.get();
-            if k > 0 {
-                n.set(k - 1);
-            }
-            k > 0
-        })
-        .unwrap_or(false)
+    HOT.with(|h| h.freed.set(h.freed.get() + 1));
 }
 
 /// `GC_HAS_UNUSED()` for a root of another kind (an object, which the VM
@@ -363,17 +454,48 @@ fn reuse_freed_slot() -> bool {
 #[inline]
 #[must_use]
 pub fn take_freed_slot() -> bool {
-    reuse_freed_slot()
+    HOT.with(|h| {
+        let k = h.freed.get();
+        if k > 0 {
+            h.freed.set(k - 1);
+        }
+        k > 0
+    })
 }
 
 /// The buffer was emptied: no freed slot is left to reuse.
 fn forget_freed_slots() {
-    let _ = FREED.try_with(|n| n.set(0));
+    HOT.with(|h| h.freed.set(0));
 }
 
-/// Called by `PhpRef::drop` when a handle is released, others remain and
-/// the reference is not buffered. Costs one thread-local load while
-/// recording is off.
+/// The collector grants `n` new slots to roots buffered from now on
+/// without its notice (see the module documentation): the next `n` roots
+/// that take a new slot neither grow the buffer nor reach the threshold.
+/// It counts them with [`take_deferred`].
+#[inline]
+pub fn grant_headroom(n: usize) {
+    HOT.with(|h| h.headroom.set(n));
+}
+
+/// The roots buffered in new slots under the collector's headroom since
+/// it last asked (each one it would have counted, had it been called),
+/// and the headroom withdrawn: the collector calls this whenever it looks
+/// at or changes its state, so a grant never outlives the state it was
+/// computed from.
+#[inline]
+#[must_use]
+pub fn take_deferred() -> usize {
+    HOT.with(|h| {
+        h.headroom.set(0);
+        h.deferred.replace(0)
+    })
+}
+
+/// Called by `PhpRef::drop` (and the inline value release) when a handle
+/// is released, others remain, and the reference is not buffered and
+/// holds an array or object (only those can close a cycle,
+/// `Z_COLLECTABLE`): the callers test both inline. Costs one
+/// thread-local load while recording is off.
 #[inline]
 pub(crate) fn released(r: &PhpRef) {
     if recording() {
@@ -381,23 +503,21 @@ pub(crate) fn released(r: &PhpRef) {
     }
 }
 
-/// [`released`] while recording: buffers the reference if it holds an
-/// array or object (only those can close a cycle, `Z_COLLECTABLE`).
+/// [`released`] while recording: buffers the reference
+/// (`gc_possible_root`).
 #[inline(never)]
 fn buffer(r: &PhpRef) {
-    if r.is_buffered() || !r.holds_collectable() {
-        return;
-    }
-    before_new_root();
-    if r.is_buffered() {
-        return;
+    debug_assert!(!r.is_buffered() && r.holds_collectable());
+    if unexpected(!fetch_quiet_slot()) {
+        possible_root_when_full();
+        if r.is_buffered() {
+            return;
+        }
     }
     let block = r.block();
-    let _ = REFS.try_with(|b| {
-        if let Ok(mut b) = b.try_borrow_mut() {
-            if let Some(mark) = b.insert(block) {
-                r.set_gc_mark(mark);
-            }
+    with_buffers(|b| {
+        if let Some(mark) = b.refs.insert(block) {
+            r.set_gc_mark(mark);
         }
     });
 }
@@ -406,7 +526,7 @@ fn buffer(r: &PhpRef) {
 /// variable holds after a collection (`zend_gc_check_root_tmpvars`):
 /// buffers it like a release of one of its handles would.
 pub fn check_possible_root(r: &PhpRef) {
-    if r.gc_mark() == 0 && recording() {
+    if r.gc_mark() == 0 && r.holds_collectable() && recording() {
         buffer(r);
     }
 }
@@ -416,12 +536,7 @@ pub fn check_possible_root(r: &PhpRef) {
 #[must_use]
 pub fn take() -> Vec<Value> {
     forget_freed_slots();
-    let refs = REFS
-        .try_with(|b| b.try_borrow_mut().map(|mut b| b.take()).unwrap_or_default())
-        .unwrap_or_default();
-    let arrays = ARRAYS
-        .try_with(|b| b.try_borrow_mut().map(|mut b| b.take()).unwrap_or_default())
-        .unwrap_or_default();
+    let (refs, arrays) = with_buffers(|b| (b.refs.take(), b.arrays.take())).unwrap_or_default();
     let mut out = Vec::with_capacity(refs.len() + arrays.len());
     for p in refs {
         // SAFETY: a block taken from its slot was alive: it leaves the
@@ -444,11 +559,7 @@ pub fn take() -> Vec<Value> {
 /// Number of buffered references and arrays (not set aside).
 #[must_use]
 pub fn len() -> usize {
-    REFS.try_with(|b| b.try_borrow().map_or(0, |b| b.live))
-        .unwrap_or(0)
-        + ARRAYS
-            .try_with(|b| b.try_borrow().map_or(0, |b| b.live))
-            .unwrap_or(0)
+    with_buffers(|b| b.refs.live + b.arrays.live).unwrap_or(0)
 }
 
 /// Roots set aside by [`stash`]: the roots a due collection will look at,
@@ -467,20 +578,23 @@ impl Stash {
     /// Number of set-aside references and arrays still alive.
     #[must_use]
     pub fn len(&self) -> usize {
-        let refs = if self.refs == 0 {
-            0
-        } else {
-            REFS.try_with(|b| b.try_borrow().map_or(0, |b| b.stashed(self.refs)))
-                .unwrap_or(0)
-        };
-        let arrays = if self.arrays == 0 {
-            0
-        } else {
-            ARRAYS
-                .try_with(|b| b.try_borrow().map_or(0, |b| b.stashed(self.arrays)))
-                .unwrap_or(0)
-        };
-        refs + arrays
+        if self.refs == 0 && self.arrays == 0 {
+            return 0;
+        }
+        with_buffers(|b| {
+            let refs = if self.refs == 0 {
+                0
+            } else {
+                b.refs.stashed(self.refs)
+            };
+            let arrays = if self.arrays == 0 {
+                0
+            } else {
+                b.arrays.stashed(self.arrays)
+            };
+            refs + arrays
+        })
+        .unwrap_or(0)
     }
 
     /// Whether no set-aside root is alive.
@@ -500,14 +614,11 @@ impl std::fmt::Debug for Stash {
 #[must_use]
 pub fn stash() -> Stash {
     forget_freed_slots();
-    Stash {
-        refs: REFS
-            .try_with(|b| b.try_borrow_mut().map_or(0, |mut b| b.stash()))
-            .unwrap_or(0),
-        arrays: ARRAYS
-            .try_with(|b| b.try_borrow_mut().map_or(0, |mut b| b.stash()))
-            .unwrap_or(0),
-    }
+    with_buffers(|b| Stash {
+        refs: b.refs.stash(),
+        arrays: b.arrays.stash(),
+    })
+    .unwrap_or_default()
 }
 
 /// Puts set-aside roots back in the buffer. They keep their slots, which
@@ -516,26 +627,24 @@ pub fn unstash(s: Stash) {
     // The collector counts the buffer afresh after this ([`len`]): a slot
     // freed before is no longer one to reuse.
     forget_freed_slots();
-    let _ = REFS.try_with(|b| {
-        if let Ok(mut b) = b.try_borrow_mut() {
-            b.unstash(s.refs);
-        }
-    });
-    let _ = ARRAYS.try_with(|b| {
-        if let Ok(mut b) = b.try_borrow_mut() {
-            b.unstash(s.arrays);
-        }
+    with_buffers(|b| {
+        b.refs.unstash(s.refs);
+        b.arrays.unstash(s.arrays);
     });
 }
 
 /// Turns recording on or off; returns the previous setting.
 pub fn set_recording(on: bool) -> bool {
-    RECORDING.try_with(|r| r.replace(on)).unwrap_or(false)
+    HOT.with(|h| h.recording.replace(on))
 }
 
-/// Sets the function called before a new root is buffered.
+/// Sets the function called before a new root takes a slot the collector
+/// has not granted; withdraws any grant.
 pub fn set_notify(f: Option<fn()>) {
-    let _ = NOTIFY.try_with(|n| n.set(f));
+    HOT.with(|h| {
+        h.notify.set(f);
+        h.headroom.set(0);
+    });
 }
 
 #[cfg(test)]
@@ -688,6 +797,70 @@ mod tests {
         drop((b, c));
     }
 
+    /// Roots taking new slots under a granted headroom are buffered without
+    /// a notify and counted by `take_deferred`, which withdraws the rest of
+    /// the grant; a freed slot is reused before the headroom is touched.
+    #[test]
+    fn headroom_buffers_new_roots_without_notice() {
+        set_recording(true);
+        drop(take());
+        set_notify(Some(count_notify));
+        NOTIFIED.with(|n| n.set(0));
+        grant_headroom(2);
+        let a = list(1);
+        let b = list(1);
+        let c = list(1);
+        release_copy(&a);
+        release_copy(&b);
+        assert_eq!((NOTIFIED.with(Cell::get), len()), (0, 2));
+        release_copy(&c);
+        assert_eq!((NOTIFIED.with(Cell::get), len()), (1, 3));
+        assert_eq!(take_deferred(), 2);
+        grant_headroom(5);
+        drop(a);
+        let d = list(1);
+        release_copy(&d);
+        assert_eq!((NOTIFIED.with(Cell::get), len()), (1, 3));
+        assert_eq!(take_deferred(), 0);
+        let e = list(1);
+        release_copy(&e);
+        assert_eq!((NOTIFIED.with(Cell::get), len()), (2, 4));
+        set_notify(None);
+        set_recording(false);
+        drop(take());
+        drop((b, c, d, e));
+    }
+
+    /// Freed slots are reused last freed first, and the slots taken in slot
+    /// order: a root buffered into a freed slot comes before later ones.
+    #[test]
+    fn freed_slots_are_reused_last_freed_first() {
+        set_recording(true);
+        drop(take());
+        let a = list(1);
+        let b = list(1);
+        let c = list(1);
+        let d = list(1);
+        release_copy(&a);
+        release_copy(&b);
+        release_copy(&c);
+        let (mb, mc) = (b.gc_root_mark(), c.gc_root_mark());
+        drop(b);
+        drop(c);
+        release_copy(&d);
+        assert_eq!(d.gc_root_mark(), mc);
+        let e = list(1);
+        release_copy(&e);
+        assert_eq!(e.gc_root_mark(), mb);
+        let roots = take();
+        assert!(matches!(&roots[0], Value::Array(x) if ZArray::ptr_eq(x, &a)));
+        assert!(matches!(&roots[1], Value::Array(x) if ZArray::ptr_eq(x, &e)));
+        assert!(matches!(&roots[2], Value::Array(x) if ZArray::ptr_eq(x, &d)));
+        set_recording(false);
+        drop(roots);
+        drop((a, d, e));
+    }
+
     /// A reference an array held is a possible root when the array goes
     /// and other holders remain (`zend_array_destroy` releases each element
     /// with `i_zval_ptr_dtor`).
@@ -713,6 +886,8 @@ mod tests {
         drop(r.clone());
         assert_eq!(len(), 0);
         assert!(!r.is_buffered());
+        check_possible_root(&r);
+        assert_eq!(len(), 0);
         set_recording(false);
     }
 
