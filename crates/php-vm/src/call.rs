@@ -3086,8 +3086,35 @@ impl Vm {
                             let copy = clone_value(v);
                             std::mem::forget(std::mem::replace(d, copy));
                         }
+                        // A variable bound by reference (`global $x; return
+                        // $x;`, a by-reference parameter): `retval_ptr =
+                        // Z_REFVAL_P(retval_ptr)`, `Z_ADDREF_P` of a counted
+                        // value, `ZVAL_COPY_VALUE(return_value, ...)`. The
+                        // reference stays in the variable and loses its
+                        // handle with the frame's variables below
+                        // (`i_free_compiled_variables`). It went to
+                        // `return_simple`, through a tape exit and
+                        // `Vm::run`'s `Return` arm, and the caller's tape
+                        // taken up again after it.
+                        (Some(Value::Reference(r)), Some(d)) => {
+                            let copy = {
+                                let inner: &Value = &PhpRef::borrow(r);
+                                if !takes(inner) {
+                                    std::hint::cold_path();
+                                    return false;
+                                }
+                                clone_value(inner)
+                            };
+                            std::mem::forget(std::mem::replace(d, copy));
+                        }
                         // Unused: the value stays in its variable, released
-                        // with the frame's.
+                        // with the frame's (a reference too: `if
+                        // (!return_value)` copies nothing out of a CV).
+                        (Some(Value::Reference(r)), None)
+                            if {
+                                let inner: &Value = &PhpRef::borrow(r);
+                                takes(inner)
+                            } => {}
                         (Some(v), None) if !matches!(v, Value::Reference(_)) && takes(v) => {}
                         _ => {
                             std::hint::cold_path();

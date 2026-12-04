@@ -2481,6 +2481,17 @@ fn release_cv_in_place(slot: &mut Option<Value>) {
             // Not reached: the slot held a string just above.
             other => drop(other),
         },
+        // A reference held elsewhere too (`global $x`, a by-reference
+        // parameter): `GC_DELREF` and `gc_check_possible_root`, which the
+        // handle's own release makes inline (a reference to an array or
+        // an object is recorded there). [`crate::gc::possible_root`] of
+        // such a handle records nothing, so the out-of-line call is not
+        // needed for it.
+        Some(Value::Reference(r)) if r.refcount() > 1 => match slot.take() {
+            Some(Value::Reference(r)) => drop(r),
+            // Not reached: the slot held a reference just above.
+            other => drop(other),
+        },
         Some(_) => release_rooted_cv(slot),
     }
 }
