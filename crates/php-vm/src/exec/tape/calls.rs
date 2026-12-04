@@ -1667,15 +1667,29 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
     // temporary moved) into its compiled variable. The first that is not
     // hands the call back (`failed`).
     let mut failed = None;
+    // The callee's first `n` compiled variables and the plan's first `n`
+    // sources, cut to that length once (the readied frame has at least
+    // `n` variables, `plan_takes`; `n <= PLAN_ARGS`, `plan_sends`), so that
+    // the loops below zip slices of one length: a counted loop over an
+    // index, where `take(n)` on one side kept the iterators' state on the
+    // stack, stored and loaded back on every argument (~10 instructions
+    // an argument). (A shape that does not fit hands the call back
+    // before any store.)
+    let (Some(slots), Some(kinds), Some(idxs)) = (
+        frame.slots.cvs_mut().get_mut(..n),
+        plan.kinds.get(..n),
+        plan.idx.get(..n),
+    ) else {
+        std::hint::cold_path();
+        unplan_args(frame, caller, plan, 0, &vm.empty_code);
+        return false;
+    };
     {
-        let slots = frame.slots.cvs_mut();
         if plan.all_cv && typed.is_none() {
             // Only variables, no declared types: without the dispatch on
             // the kind.
-            // (`take(n)`, not `idx[..n]`: the slice's end test is a
-            // compare a call.)
             let src = caller.slots.cvs();
-            for (i, (slot, &idx)) in slots.iter_mut().zip(plan.idx.iter().take(n)).enumerate() {
+            for (i, (slot, &idx)) in slots.iter_mut().zip(idxs).enumerate() {
                 match src.get(idx as usize).and_then(crate::vm::CvSlot::get) {
                     Some(Value::Reference(_)) | None => {
                         std::hint::cold_path();
@@ -1692,11 +1706,8 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
         } else {
             // (The kinds and slots zipped in: indexing them tested `i`
             // against their length on every argument.)
-            for (i, (slot, (&kind, &at_idx))) in slots
-                .iter_mut()
-                .zip(plan.kinds.iter().zip(plan.idx.iter()))
-                .take(n)
-                .enumerate()
+            for (i, (slot, (&kind, &at_idx))) in
+                slots.iter_mut().zip(kinds.iter().zip(idxs)).enumerate()
             {
                 let slot = slot.as_mut();
                 let idx = at_idx as usize;
