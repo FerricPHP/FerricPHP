@@ -17,7 +17,7 @@ thread_local! {
     static CLEAN_FUNCTIONS: RefCell<Option<(Weak<crate::opcode::Code>, usize)>> =
         const { RefCell::new(None) };
     /// The same for the class table: what the last full pass left.
-    static CLEAN_CLASSES: RefCell<Option<(Weak<crate::opcode::OpArray>, usize)>> =
+    static CLEAN_CLASSES: RefCell<Option<(Weak<crate::opcode::Code>, usize)>> =
         const { RefCell::new(None) };
 }
 

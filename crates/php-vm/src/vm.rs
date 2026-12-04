@@ -5112,7 +5112,7 @@ pub struct Vm {
     /// array is held weakly: its allocation stays reserved, so no other
     /// op array can take its address while the entry names it.
     pub(crate) global_main_cv:
-        Box<[(usize, std::rc::Weak<OpArray>, u32); crate::place::GLOBAL_SLOT_CACHE]>,
+        Box<[(usize, std::rc::Weak<Code>, u32); crate::place::GLOBAL_SLOT_CACHE]>,
     /// Source filter hook.
     pub source_filter: Option<crate::ext::SourceFilterFn>,
     /// Which scripts the source filter may rewrite.

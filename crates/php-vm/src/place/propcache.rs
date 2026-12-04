@@ -1247,7 +1247,7 @@ impl Vm {
         if frame.kind() == FrameKind::Builtin {
             return None;
         }
-        let code: &OpArray = frame.code();
+        let code: &crate::opcode::Code = frame.code();
         let key = Key::of(code, pid as usize)?;
         if key.class == 0 || key.flags & (PC_DYN | need) != (PC_DYN | need) {
             return None;

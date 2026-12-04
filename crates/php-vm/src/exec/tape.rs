@@ -3006,7 +3006,7 @@ fn run_call(
             // is then the plan's frameless read (`calls::getter_call`).
             if site_accessor == 2 && inst.k == calls::CALL_PLAN && calls::plan_missing(code, inst.p)
             {
-                plan_method_site(vm, code, obj, lit, at, inst.p);
+                plan_method_site(vm, obj, lit, at, inst.p);
             }
             let resolved = if site_accessor == 1 {
                 None

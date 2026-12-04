@@ -1175,7 +1175,7 @@ impl Vm {
         // the base frame returns (below, after the last use of `code`) or
         // the execution throws (`Vm::run_tape` does not pop it: it never
         // returns from the frame `base`).
-        let code: &crate::opcode::OpArray = unsafe { &*Rc::as_ptr(top.code()) };
+        let code: &crate::opcode::Code = unsafe { &*Rc::as_ptr(top.code()) };
         if !tape::worth_entering(code, ip) {
             return None;
         }
@@ -1209,7 +1209,7 @@ impl Vm {
         // SAFETY: the current frame's op array, held by that frame, which
         // stays current until `Vm::run` takes over (the safe point below
         // runs nested executions above it only).
-        let code: &crate::opcode::OpArray = if switched {
+        let code: &crate::opcode::Code = if switched {
             unsafe { &*Rc::as_ptr(self.frame().code()) }
         } else {
             code
@@ -1606,7 +1606,7 @@ impl Vm {
             // `ops` are reloaded from that frame below, before any use, as
             // here (the frame it left may have been freed with its op
             // array; `op` is not read again either).
-            let mut code: &crate::opcode::OpArray = unsafe { &*Rc::as_ptr(top.code()) };
+            let mut code: &crate::opcode::Code = unsafe { &*Rc::as_ptr(top.code()) };
             let mut ops: &[Op] = &code.ops;
             'ops: loop {
                 let at = ip;

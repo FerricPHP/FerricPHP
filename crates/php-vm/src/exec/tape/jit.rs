@@ -2058,7 +2058,7 @@ fn keyed_row_helper(op: TOp) -> usize {
 /// temporary owns; the row polls afterwards (a possible root is recorded,
 /// which may make a collection due). `None` when the row has no such
 /// shape.
-fn plan_new(code: &crate::opcode::OpArray, tape: &[Inst], i: usize) -> Option<(JitMeta, usize)> {
+fn plan_new(code: &crate::opcode::Code, tape: &[Inst], i: usize) -> Option<(JitMeta, usize)> {
     let inst = tape.get(i)?;
     if inst.b >= code.num_tmps {
         return None;
@@ -2197,7 +2197,7 @@ fn jit_builtin_safe(b: &crate::func::Builtin, n_args: usize) -> bool {
 /// Plans a `TOp::CallInit` targeting a cached `Func::Builtin` as a `C_ROW`
 /// calling [`jit_row_builtin`], so loops calling any pure/non-reentrant
 /// internal PHP function stay in native JIT code.
-fn plan_builtin_row(code: &crate::opcode::OpArray, i: usize) -> Option<(JitMeta, usize)> {
+fn plan_builtin_row(code: &crate::opcode::Code, i: usize) -> Option<(JitMeta, usize)> {
     if OBSERVER_ON.load(Ordering::Relaxed) {
         return None;
     }
@@ -2435,7 +2435,7 @@ fn plan_builtin_row(code: &crate::opcode::OpArray, i: usize) -> Option<(JitMeta,
 /// then holds in `arith`, the temporaries the handler consumes in `sb`,
 /// `slot` and `sw`, and a variable it writes in `lit_c` (-1: none).
 /// `None` for a row without a thin handler taken here.
-fn plan_row(code: &crate::opcode::OpArray, i: usize, inst: &Inst) -> Option<(u16, JitMeta, usize)> {
+fn plan_row(code: &crate::opcode::Code, i: usize, inst: &Inst) -> Option<(u16, JitMeta, usize)> {
     let mut m = JitMeta {
         ka: KI,
         kb: KI,
@@ -3409,7 +3409,7 @@ fn prop_common(
 /// The destination temporary of an `Option<u32>` result slot: `NO_DST`
 /// when the expression's value is discarded, the byte offset when it is
 /// kept (an out-of-range temporary rejects the plan).
-fn prop_dst(code: &crate::opcode::OpArray, dst: Option<u32>) -> Option<u32> {
+fn prop_dst(code: &crate::opcode::Code, dst: Option<u32>) -> Option<u32> {
     match dst {
         None => Some(NO_DST),
         Some(t) if t < code.num_tmps => Some(t << SLOT_SHIFT),
@@ -3549,7 +3549,7 @@ thread_local! {
 /// and the scan emits as two rows (the `FetchObjPropTo` convention:
 /// the read row stores into its temporary and the `AssignCv` row moves
 /// it, mirroring the interpreted fall-through).
-fn fold_ok(code: &crate::opcode::OpArray, i: usize, to: u32, tmp: u32) -> Option<()> {
+fn fold_ok(code: &crate::opcode::Code, i: usize, to: u32, tmp: u32) -> Option<()> {
     match code.ops.get(i + 1) {
         Some(Op::AssignCv {
             cv,
@@ -3571,7 +3571,7 @@ fn fold_ok(code: &crate::opcode::OpArray, i: usize, to: u32, tmp: u32) -> Option
 /// interpreted row, which re-checks everything itself.
 fn sprop_common(
     st: &St,
-    code: &crate::opcode::OpArray,
+    code: &crate::opcode::Code,
     place: u32,
     want_plain: bool,
 ) -> Option<JitMeta> {
@@ -3638,7 +3638,7 @@ fn sprop_common(
 /// plan time, and the emitted row re-checks the guards and the cell's
 /// `Int` tag per iteration (`static_cell_value` answers an `Int` cell
 /// directly; any other tag exits and the interpreted row decides).
-fn plan_sprop(st: &St, code: &crate::opcode::OpArray, i: usize) -> Option<JitMeta> {
+fn plan_sprop(st: &St, code: &crate::opcode::Code, i: usize) -> Option<JitMeta> {
     let Some(Op::FetchStaticProp {
         place,
         dst,
@@ -3668,7 +3668,7 @@ fn plan_sprop(st: &St, code: &crate::opcode::OpArray, i: usize) -> Option<JitMet
 /// `plan_prop_write` resolves them. A plain `Int` cell is unshared and
 /// uncoerced (`assign_static_prop_in`'s own gate), so the emitted row
 /// stores only the payload word.
-fn plan_sprop_write(st: &St, code: &crate::opcode::OpArray, i: usize) -> Option<JitMeta> {
+fn plan_sprop_write(st: &St, code: &crate::opcode::Code, i: usize) -> Option<JitMeta> {
     let Some(Op::AssignStaticProp { place, val, dst }) = code.ops.get(i) else {
         return None;
     };
@@ -3705,7 +3705,7 @@ fn plan_sprop_write(st: &St, code: &crate::opcode::OpArray, i: usize) -> Option<
 /// `fast_plain` entry, as for a write, holding an `Int` (re-checked per
 /// iteration). An overflow leaves before any store (the interpreted row
 /// makes the float). `inc` carries the direction and `kc` the post-ness.
-fn plan_sprop_incdec(st: &St, code: &crate::opcode::OpArray, i: usize) -> Option<JitMeta> {
+fn plan_sprop_incdec(st: &St, code: &crate::opcode::Code, i: usize) -> Option<JitMeta> {
     let Some(Op::IncDec { place, kind, dst }) = code.ops.get(i) else {
         return None;
     };
@@ -3721,7 +3721,7 @@ fn plan_sprop_incdec(st: &St, code: &crate::opcode::OpArray, i: usize) -> Option
 /// the pinned cell, then a branch on its tag (`Int`, `Null` or `Bool`
 /// answered inline exactly as `static_cell_isset` decides, anything
 /// else the interpreted row). `inc` carries `empty`.
-fn plan_sprop_isset(st: &St, code: &crate::opcode::OpArray, i: usize) -> Option<JitMeta> {
+fn plan_sprop_isset(st: &St, code: &crate::opcode::Code, i: usize) -> Option<JitMeta> {
     let Some(Op::IssetStaticProp { place, dst, empty }) = code.ops.get(i) else {
         return None;
     };
@@ -3746,7 +3746,7 @@ fn plan_sprop_isset(st: &St, code: &crate::opcode::OpArray, i: usize) -> Option<
 /// `static::` the running function's class as well — a recursive
 /// re-entry into the trace arrives with another frame, so those words
 /// are pinned and re-checked.
-fn plan_const(st: &St, code: &crate::opcode::OpArray, i: usize) -> Option<JitMeta> {
+fn plan_const(st: &St, code: &crate::opcode::Code, i: usize) -> Option<JitMeta> {
     // SAFETY: the frame outlives the plan (the trace runs in it).
     let f = unsafe { &*st.f };
     let (v, to, dst, class) = match code.ops.get(i) {
@@ -3854,7 +3854,7 @@ fn plan_const(st: &St, code: &crate::opcode::OpArray, i: usize) -> Option<JitMet
 /// hit the interpreted row takes). That value is the class's, as seen
 /// from the frame's scope: the emitted row re-checks both on every
 /// iteration (`ka == KTHIS` marks the class check, `lit_c` the class).
-fn plan_this_const(st: &St, code: &crate::opcode::OpArray, i: usize) -> Option<JitMeta> {
+fn plan_this_const(st: &St, code: &crate::opcode::Code, i: usize) -> Option<JitMeta> {
     // SAFETY: the frame outlives the plan (the trace runs in it).
     let f = unsafe { &*st.f };
     let (name, dst, to) = match code.ops.get(i + 1) {
@@ -3902,7 +3902,7 @@ fn plan_this_const(st: &St, code: &crate::opcode::OpArray, i: usize) -> Option<J
 /// the scan arm decodes `code.ops[i]` and dispatches. A tape-core `Ext`
 /// row always bails in `run_core`, so every `Ext` row a region scan
 /// reaches is one of these hot spec rows.
-fn plan_ext(st: &St, code: &crate::opcode::OpArray, i: usize) -> Option<(u16, JitMeta)> {
+fn plan_ext(st: &St, code: &crate::opcode::Code, i: usize) -> Option<(u16, JitMeta)> {
     let m = match code.ops.get(i) {
         Some(Op::FetchStaticProp { .. }) => plan_sprop(st, code, i)?,
         Some(Op::AssignStaticProp { .. }) => plan_sprop_write(st, code, i)?,
@@ -3974,7 +3974,7 @@ const DIM_OP_XOR: u32 = 10;
 /// or `KSKIP` for an append); `kc`/`db` a read's destination (`KC` the
 /// folded variable, `KT` the result temporary); `sc`/`sw`/`lit_c` and
 /// `consume` a write's value; `arith` a compound write's operator.
-fn plan_dim(st: &St, code: &crate::opcode::OpArray, inst: &Inst) -> Option<(u16, JitMeta, usize)> {
+fn plan_dim(st: &St, code: &crate::opcode::Code, inst: &Inst) -> Option<(u16, JitMeta, usize)> {
     // One operand: its kind, slot offset, literal address, and whether
     // the row consumes it (a `Tmp`, as opposed to a `TmpKeep`). A literal
     // must be an int, or (`key`: the offset of a read) a string.
@@ -4546,7 +4546,7 @@ unsafe extern "C" fn jit_row_fetch_dims(
 /// folded behind it, the variable then in `db` with `kc == KC`) or the read
 /// of a superglobal as a whole (`Op::Fetch`), the result temporary in `db`.
 /// `None` for any other op.
-fn plan_vm_read(code: &crate::opcode::OpArray, i: usize) -> Option<(JitMeta, usize)> {
+fn plan_vm_read(code: &crate::opcode::Code, i: usize) -> Option<(JitMeta, usize)> {
     let tmp = |t: u32| (t < code.num_tmps).then_some(t << SLOT_SHIFT);
     let (kc, db, step) = match *code.ops.get(i)? {
         Op::FetchGlobal {
@@ -4732,7 +4732,7 @@ fn plan(
 
 fn plan_scan(
     st: &St,
-    code: &crate::opcode::OpArray,
+    code: &crate::opcode::Code,
     tape: &[Inst],
     head: usize,
     close: usize,
@@ -9644,7 +9644,7 @@ fn native_int_class(c: u16) -> bool {
 /// An operand of a function compiled whole: a slot (`KC`/`KT` and its
 /// offset) or an int (`KL`, the value in `lit`). `None` for anything else
 /// (a literal that is no int, no operand at all).
-fn native_arg(code: &crate::opcode::OpArray, cst: &St, o: Operand) -> Option<Arg> {
+fn native_arg(code: &crate::opcode::Code, cst: &St, o: Operand) -> Option<Arg> {
     let (kind, off) = src(code, o)?;
     Some(match kind {
         KC | KT => Arg {
@@ -11223,7 +11223,7 @@ unsafe extern "C" fn jit_row_concat_prop(frame: *mut crate::vm::Frame, inst: *co
 
 /// Whether `place` is `$cv->name` or `$this->name` with a literal name,
 /// and nothing more: no operand the handler would have to consume.
-fn plain_prop_place(code: &crate::opcode::OpArray, place: u32) -> bool {
+fn plain_prop_place(code: &crate::opcode::Code, place: u32) -> bool {
     code.places.get(place as usize).is_some_and(|p| {
         matches!(p.base, PlaceBase::Cv(_) | PlaceBase::This)
             && matches!(
@@ -11238,7 +11238,7 @@ fn plain_prop_place(code: &crate::opcode::OpArray, place: u32) -> bool {
 /// holds, the temporaries the handler consumes, whether the row polls
 /// afterwards) and the number of rows it covers. `None` for any other row
 /// (and for an operand outside the frame's tables).
-fn plan_extra_row(code: &crate::opcode::OpArray, inst: &Inst) -> Option<(u16, JitMeta, usize)> {
+fn plan_extra_row(code: &crate::opcode::Code, inst: &Inst) -> Option<(u16, JitMeta, usize)> {
     // The byte offset of the temporary `t` (an index) in the frame.
     let tmp = |t: u32| -> Option<u32> {
         (t < code.num_tmps && t < super::SLOT_LIMIT).then_some(t << SLOT_SHIFT)
@@ -11350,10 +11350,10 @@ fn plan_extra_row(code: &crate::opcode::OpArray, inst: &Inst) -> Option<(u16, Ji
 /// dynamic ones, typed ones, strings, arrays.
 fn plan_prop_row(
     scope: usize,
-    code: &crate::opcode::OpArray,
+    code: &crate::opcode::Code,
     inst: &Inst,
     class: u16,
-    planner: fn(usize, &crate::opcode::OpArray, &Inst) -> Option<JitMeta>,
+    planner: fn(usize, &crate::opcode::Code, &Inst) -> Option<JitMeta>,
 ) -> Option<(u16, JitMeta)> {
     let before = PLAN_SOFT.with(|s| s.replace(false));
     let planned = planner(scope, code, inst);

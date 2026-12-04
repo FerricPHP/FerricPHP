@@ -306,7 +306,7 @@ pub(super) unsafe extern "C" fn frameless_quick(frame: *mut Frame, inst: *const 
 /// `FUNC_TABLE_VERSION`), so a JIT trace planned after it held, which
 /// checks that version, calls [`frameless_quick_known`] without it.
 #[inline]
-pub(super) fn frameless_site_known(code: &crate::opcode::OpArray, inst: &Inst) -> bool {
+pub(super) fn frameless_site_known(code: &crate::opcode::Code, inst: &Inst) -> bool {
     let p = inst.p as u64;
     let Ok(cache) = code.fcall_cache.try_borrow() else {
         return false;

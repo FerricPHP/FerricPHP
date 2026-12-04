@@ -8213,7 +8213,7 @@ impl Plan {
 fn leaf_of(plan: &Plan) -> bool {
     let ok = (|| {
         let uf = plan.uf.upgrade()?;
-        let code: &OpArray = &uf.code;
+        let code: &crate::opcode::Code = &uf.code;
         let tape = code.tape.get(code);
         if !code
             .tape
