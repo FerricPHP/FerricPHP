@@ -600,8 +600,21 @@ impl CallBufs {
     #[allow(clippy::inline_always)] // a length test and a push, per builtin call
     pub(crate) fn put_args(&mut self, a: Box<crate::func::Args>) {
         debug_assert!(a.values.is_empty(), "the values were released");
-        if self.args_pool.len() < ARGS_POOL {
-            self.args_pool.push(a);
+        let len = self.args_pool.len();
+        if len < ARGS_POOL {
+            // The pool is made with room for `ARGS_POOL` records and never
+            // reallocated, so the push needs no growth path (a `Vec::push`
+            // the compiler stopped inlining cost 16 instructions a call).
+            debug_assert!(self.args_pool.capacity() >= ARGS_POOL);
+            if let Some(slot) = self.args_pool.spare_capacity_mut().first_mut() {
+                slot.write(a);
+                // SAFETY: the slot just written is the one at `len`, within
+                // the capacity.
+                unsafe { self.args_pool.set_len(len + 1) };
+            } else {
+                std::hint::cold_path();
+                self.args_pool.push(a);
+            }
         } else {
             CallBufs::drop_args(a);
         }

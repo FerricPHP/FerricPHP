@@ -721,13 +721,14 @@ impl Vm {
     /// Runs the interrupt handlers when an interrupt was requested
     /// (`zend_interrupt_helper`). Called at the executor's safe point (once
     /// the combined flag is set) and at call boundaries.
-    #[inline]
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a flag load: out of line it cost a call on every builtin call
     pub(crate) fn check_interrupt(&mut self) -> VmResult<()> {
         #[cfg(not(feature = "zts"))]
         let pending = INTERRUPT.load(Ordering::Relaxed);
         #[cfg(feature = "zts")]
         let pending = THREAD_SIGNALS.with(|s| s.interrupt.load(Ordering::Relaxed));
-        if pending {
+        if php_runtime::hint::unexpected(pending) {
             self.handle_interrupt()?;
         }
         Ok(())
