@@ -925,16 +925,6 @@ fn plan_slot(code: &crate::opcode::Code, site: usize) -> Option<&PlanSlot> {
     code.tape.plans.get()?.get(site)
 }
 
-/// Whether plan site `site` has a plan: tested in line where the core
-/// loop's call exit is handled, so that a site without one (an
-/// accessor's, a builtin's) pays three loads and not a call.
-#[inline(always)]
-#[allow(clippy::inline_always)] // one test per call exit
-pub(super) fn has_plan(code: &crate::opcode::Code, site: usize) -> bool {
-    plan_slot(code, site)
-        .is_some_and(|slot| slot.try_borrow().is_ok_and(|p| matches!(*p, Some(Some(_)))))
-}
-
 /// Whether plan site `site` has not been looked at for a plan yet.
 #[inline]
 pub(super) fn plan_missing(code: &crate::opcode::Code, site: usize) -> bool {
