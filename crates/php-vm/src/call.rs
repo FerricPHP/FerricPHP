@@ -2336,6 +2336,15 @@ impl Vm {
             }
             return Ok(false);
         }
+        // `ZEND_DO_ICALL`: a plain builtin call, made where the pending
+        // call lies (not popped and moved first).
+        if let Some(r) = self.do_icall_in_place(dst) {
+            let v = r?;
+            if let Some(d) = dst {
+                self.set_tmp(d, v);
+            }
+            return Ok(false);
+        }
         let frame = self.frames.last_mut().expect("active frame");
         let strict = frame.code().strict_types;
         let mut call = frame.calls_mut().pop().expect("pending call");
@@ -3809,6 +3818,177 @@ impl Vm {
         self.call_builtin_framed(b, call, strict)
     }
 
+    /// `ZEND_DO_ICALL` (ref: Zend/zend_vm_def.h) of the running frame's
+    /// newest pending call, made where the call lies, as C's handler takes
+    /// `EX(call)` where `INIT_FCALL` pushed it: the call is read in place in
+    /// the caller's `calls`, its inline arguments move into the pooled
+    /// builtin frame above the caller (php-src's call frame on the VM
+    /// stack, `ZEND_CALL_NUM_ARGS` of them), its function handle moves out
+    /// and the vector is cut below it (`EX(call) = call->prev_execute_data`).
+    /// [`Vm::call_builtin_pooled`] made the same call from a `PendingCall`
+    /// popped first: a 216-byte move, a second handle on the function, an
+    /// out-of-line call returning `Option<VmResult>`, and the spent call's
+    /// release after it.
+    ///
+    /// It applies exactly where `op_do_call`'s [`Vm::call_builtin_pooled`]
+    /// applies, for a call whose arguments are all in the inline buffer and
+    /// whose function has no [`Vm::fast_builtin_call`] id (that one keeps
+    /// its handler-less evaluation, tried first as before): with no
+    /// observer, no named arguments, `$this`, scope, closure, `__call` name
+    /// or partial application, not dynamic and not a constructor, a
+    /// function `Builtin::plain_call_upto` answers
+    /// [`PlainCall::Named`](crate::func::PlainCall) for (neither deprecated
+    /// nor `#[\NoDiscard]`), at least its required arguments and none past
+    /// its parameters unless variadic, each accepted as it is, and no
+    /// frameless form for them. The steps after the frame holds the
+    /// arguments are [`Vm::run_pooled_builtin`]'s, in the same order; the
+    /// call's spare buffers and its function handle are released after the
+    /// handler, as `release_spent_call` released them. Returns `None`,
+    /// having changed nothing (but for a released frame appended to the
+    /// pool above the caller when there was none, as the call the general
+    /// path makes instead appends it), otherwise.
+    #[inline(never)]
+    #[allow(clippy::too_many_lines)] // the builtin call protocol, as `call_builtin_pooled`
+    fn do_icall_in_place(&mut self, dst: Option<u32>) -> Option<VmResult<Value>> {
+        if php_runtime::hint::unexpected(self.observer.enabled) {
+            std::hint::cold_path();
+            return None;
+        }
+        let live = self.frames.len();
+        if live == 0 {
+            std::hint::cold_path();
+            return None;
+        }
+        self.frames.ensure_pooled(&self.empty_code, &self.empty_vars);
+        let (b, args, spare, named) = {
+            let (caller, frame) = self.frames.both_mut(live)?;
+            let pending = caller.calls().len();
+            let call = caller.calls_mut().last_mut()?;
+            let Func::Builtin(b) = &call.func else {
+                std::hint::cold_path();
+                return None;
+            };
+            if b.fast_eval_id() != fe::NONE
+                || call.has_named
+                || call.dynamic
+                || call.is_ctor
+                || !call.args.is_empty()
+                || !call.named.is_empty()
+                || call.magic_name.is_some()
+                || call.this.is_some()
+                || call.scope.is_some()
+                || call.called.is_some()
+                || call.closure.is_some()
+                || call.pfa.is_some()
+            {
+                std::hint::cold_path();
+                return None;
+            }
+            let n = usize::from(call.inline_count);
+            let (kind, upto) = b.plain_call_upto();
+            if kind != crate::func::PlainCall::Named {
+                std::hint::cold_path();
+                return None;
+            }
+            let sig = b.signature();
+            if n < sig.required as usize
+                || (b.flags & flags::VARIADIC == 0 && n > sig.params.len())
+            {
+                std::hint::cold_path();
+                return None;
+            }
+            let sent = call.inline_args.get(..n)?;
+            let class = (b.flags & flags::FRAMELESS) >> flags::FRAMELESS_SHIFT;
+            if class != 0 && crate::special::frameless_args(class, sent) {
+                std::hint::cold_path();
+                return None;
+            }
+            // `call_builtin_pooled`'s test of each argument, the same way.
+            let table = b.accepts();
+            let last = table.last().copied().unwrap_or(u32::MAX);
+            let taken = sent.iter().enumerate().all(|(i, arg)| {
+                let Some(v) = arg else {
+                    std::hint::cold_path();
+                    return false;
+                };
+                if i >= upto {
+                    let (by_ref, prefer) = b.param_ref_at(i);
+                    if by_ref {
+                        return prefer && !matches!(v, Value::Reference(_));
+                    }
+                }
+                crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), b, i)
+            });
+            if !taken {
+                std::hint::cold_path();
+                return None;
+            }
+            // The call is made from here on.
+            if self.checked_callable.is_some() {
+                self.checked_callable = None;
+            }
+            let mut args = self.call_bufs.take_args();
+            // `FrameStack::push_builtin`'s readying of the pooled frame;
+            // it becomes the top one below (`enter_pooled`).
+            frame.reinit_for_builtin(&self.empty_code);
+            if !frame.args().is_empty() {
+                frame.args_mut().clear();
+            }
+            for arg in &mut call.inline_args[..n] {
+                frame.args_mut().push(arg.take());
+            }
+            call.inline_count = 0;
+            // The handler's copies (php-src's handler reads them in the
+            // frame).
+            crate::func::push_sent_args(&mut args, frame.args());
+            // Empty (tested above), but either may own a buffer: released
+            // after the handler, as `release_spent_call` released them.
+            let spare = if call.args.capacity() > 0 {
+                Some(std::mem::take(&mut call.args))
+            } else {
+                None
+            };
+            let named = if call.named.capacity() > 0 {
+                Some(std::mem::take(&mut call.named))
+            } else {
+                None
+            };
+            // What is left of the call owns nothing but its function
+            // handle: the inline arguments `..n` moved into the frame and
+            // those after `n` are `None` (the buffer is filled in order),
+            // the buffers were taken just above, and `$this`, the scopes,
+            // the closure, the `__call` name and the partial application
+            // are `None` (tested above); the other fields are plain data.
+            debug_assert!(call.inline_args.iter().all(Option::is_none));
+            //
+            // SAFETY: `pending - 1` is the index of `call` (the last
+            // element: `last_mut` found it, so `pending >= 1`). Its `func`
+            // is read out once and the vector's length is cut below the
+            // element right after, so the element is never dropped or read
+            // again and the handle is owned by `func` alone; nothing
+            // between the read and the length store can panic. Forgetting
+            // the rest of the element leaks nothing (see above).
+            let func = unsafe { std::ptr::read(&call.func) };
+            // SAFETY: as above.
+            unsafe { caller.calls_mut().set_len(pending - 1) };
+            let Func::Builtin(b) = func else {
+                unreachable!("tested to be a builtin above")
+            };
+            ready_plain_builtin_frame(frame, &b);
+            (b, args, spare, named)
+        };
+        self.frames.enter_pooled(live);
+        let r = self.run_pooled_builtin(&b, args, live, dst);
+        drop(b);
+        if let Some(v) = spare {
+            drop(v);
+        }
+        if let Some(v) = named {
+            drop(v);
+        }
+        Some(r)
+    }
+
     /// `ZEND_DO_ICALL` of a pending call of a builtin by name whose
     /// arguments are all by value and of the declared types as they are:
     /// the call the tape's prepared native call makes
@@ -4120,7 +4300,7 @@ impl Vm {
         while args.values.len() < upto {
             let i = args.values.len();
             match self.builtin_default(b, i) {
-                Some(d) if i >= b.signature().required as usize => {
+                Some(d) if i >= sig.required as usize => {
                     args.values.push(d);
                     args.passed.push(false);
                 }
@@ -4128,8 +4308,15 @@ impl Vm {
             }
         }
         self.pending_call_dst = dst;
-        self.magic_call_name = None;
-        args.func = Some(Rc::clone(b));
+        // Stored only when set: the assignment ran the out-of-line drop
+        // glue of the old `Option<ZStr>` on every call.
+        if self.magic_call_name.is_some() {
+            self.magic_call_name = None;
+        }
+        // The pooled record's `func` is empty (`Args::release_in_place`).
+        if let Some(old) = args.func.replace(Rc::clone(b)) {
+            drop(old);
+        }
         crate::callstats::note_native(b.name.as_bytes());
         let mut r = (b.handler)(self, &mut args);
         if r.is_ok() {
@@ -7548,7 +7735,12 @@ fn ready_plain_builtin_frame(frame: &mut Frame, b: &Rc<Builtin>) {
     set_opt(frame.scope_mut(), None);
     set_opt(frame.called_mut(), None);
     set_opt(frame.magic_name_mut(), None);
-    drop(frame.set_func(Some(Func::Builtin(Rc::clone(b)))));
+    // The readied frame holds no function (`Frame::reinit_for_builtin`,
+    // `Frame::release_native`): the old one is tested in line, not passed
+    // to `Option<Func>`'s out-of-line drop glue.
+    if let Some(old) = frame.set_func(Some(Func::Builtin(Rc::clone(b)))) {
+        drop(old);
+    }
     set_opt(frame.builtin_name_mut(), Some(b.name.clone()));
     frame.set_observer_hidden(false);
 }
