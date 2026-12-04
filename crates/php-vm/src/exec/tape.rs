@@ -581,6 +581,17 @@ struct Out {
 // comparison with zero.
 #[allow(clippy::inline_always, clippy::float_cmp)]
 fn tmp_truth(slot: &mut Value) -> Option<bool> {
+    // The bool a comparison into the temporary left (`ZEND_IS_SMALLER` &
+    // co. before the jump): nearly every jump of a temporary (measured on
+    // WordPress: 97%), on a test of its own. As one case of the match
+    // below, it was reached through a jump table on the tag, a second
+    // indirect jump in the row.
+    if let Value::Bool(b) = *slot {
+        // A scalar owns nothing: overwritten without the drop glue.
+        std::mem::forget(std::mem::take(slot));
+        return Some(b);
+    }
+    std::hint::cold_path();
     let truth = match *slot {
         Value::Bool(b) => b,
         Value::Int(i) => i != 0,
@@ -3014,11 +3025,15 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                         // instruction that stopped the core).
                         // A call site with a plan: the whole call, from
                         // its init to the callee's first op.
+                        // (`call_plain` looks the site's plan up itself and
+                        // declines, having changed nothing, when it has
+                        // none: no test of the plan beforehand, which
+                        // borrowed the site's slot a second time on every
+                        // planned call.)
                         // SAFETY: `out.ip` points into the tape.
                         let site = unsafe { (*out.ip).p };
                         let planned = unsafe { (*out.ip).k } == calls::CALL_PLAN
                             && prep.is_none()
-                            && calls::has_plan(c, site)
                             && calls::call_plain(vm, c, at, site);
                         // The callee's tape taken up right here, without a
                         // round through the frame loop (`ZEND_VM_ENTER`):
@@ -3026,8 +3041,10 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                         // hook, into one without it.
                         if planned && jctx.is_none() {
                             switched = SWITCHED;
-                            // SAFETY: the callee's frame is current.
-                            if let Some((nc, nf, nb, np)) = unsafe { take_up(vm) } {
+                            // SAFETY: the callee's frame (or the caller's,
+                            // after a light call) is current, made so by
+                            // the call (`FRESH`).
+                            if let Some((nc, nf, nb, np)) = unsafe { take_up::<true>(vm) } {
                                 code = nc;
                                 // SAFETY: held by the frame `nf`.
                                 c = unsafe { &*nc };
@@ -3165,7 +3182,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                         }
                         switched = SWITCHED;
                         // SAFETY: the caller's frame is current.
-                        if let Some((nc, nf, nb, np)) = unsafe { take_up(vm) } {
+                        if let Some((nc, nf, nb, np)) = unsafe { take_up::<false>(vm) } {
                             code = nc;
                             // SAFETY: held by the frame `nf`.
                             c = unsafe { &*nc };
@@ -3239,8 +3256,10 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                             }
                             switched = SWITCHED;
                             if jctx.is_none() {
-                                // SAFETY: the callee's frame is current.
-                                if let Some((nc, nf, nb, np)) = unsafe { take_up(vm) } {
+                                // SAFETY: the callee's frame, just pushed
+                                // (sized for its code, no symbol table: the
+                                // `fresh` below), is current.
+                                if let Some((nc, nf, nb, np)) = unsafe { take_up::<true>(vm) } {
                                     code = nc;
                                     // SAFETY: held by the frame `nf`.
                                     c = unsafe { &*nc };
@@ -3460,12 +3479,21 @@ fn keep_throw(vm: &mut Vm, t: crate::vm::Throw) {
 /// tables (the loop then needs the back-edge hook) or the frame is not
 /// [`usable`].
 ///
+/// `FRESH`: the frame was just made current by a call (`ZEND_VM_ENTER`):
+/// pushed for the callee, sized for its code with no symbol table, or the
+/// caller after a light call, which ran on the tape before it and which a
+/// leaf callee cannot change; [`usable`] holds without its three tests, as
+/// for the frame loop's `fresh`. A return (`ZEND_VM_LEAVE`) takes the
+/// caller up with them.
+///
 /// # Safety
 /// The op array returned is held by the frame; it is valid while the frame
 /// stays current, as `run_tape`'s `code` is.
 #[inline(always)]
-#[allow(clippy::inline_always)] // twice in `run_tape`, a few loads
-unsafe fn take_up(vm: &mut Vm) -> Option<(*const Code, *mut Frame, *const Inst, *const Inst)> {
+#[allow(clippy::inline_always)] // three times in `run_tape`, a few loads
+unsafe fn take_up<const FRESH: bool>(
+    vm: &mut Vm,
+) -> Option<(*const Code, *mut Frame, *const Inst, *const Inst)> {
     if php_runtime::hint::unexpected(due()) {
         std::hint::cold_path();
         return None;
@@ -3477,12 +3505,13 @@ unsafe fn take_up(vm: &mut Vm) -> Option<(*const Code, *mut Frame, *const Inst, 
     let tape = c.lowered.get()?;
     // This thread's tape state exists once it ran the tape here.
     c.tape.prepared.get()?;
+    debug_assert!(!FRESH || usable(f, c), "a frame a call made current is usable");
     if !c
         .tape
         .jit_cnt
         .load(std::sync::atomic::Ordering::Relaxed)
         .is_null()
-        || !usable(f, c)
+        || (!FRESH && !usable(f, c))
     {
         std::hint::cold_path();
         return None;
