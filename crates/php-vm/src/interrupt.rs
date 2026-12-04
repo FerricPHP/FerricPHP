@@ -1101,6 +1101,11 @@ pub(crate) fn set_time_limit(vm: &mut Vm, a: &mut crate::func::Args) -> VmResult
 mod tests {
     #[cfg(not(feature = "zts"))]
     use super::INTERRUPT;
+    #[cfg(feature = "zts")]
+    use super::{
+        current_signal_handle, jit_poll_addr, raise_safe_point, resync_safe_point, safe_point_due,
+        DUE, THREAD_SIGNALS,
+    };
     use super::{
         process_cpu_ns, request_interrupt, timer_tick, ExecutionGuard, SafePoint, Tick, TimerCells,
         EXECUTION_DEPTH, NS,
