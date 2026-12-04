@@ -2519,3 +2519,135 @@ PPPP P,4
 "
     );
 }
+
+/// `global $x` binds warm through the statement's run-time cache slot
+/// (`Code::global_binds`): repeated binds of a name the main script has a
+/// variable of and of one it has not (a direct entry of the table), an
+/// undefined name created as null, `unset($GLOBALS['x'])` and the name
+/// created again in another slot, `unset` of the local binding only, and
+/// the main script rebinding its variable to another reference.
+#[test]
+fn global_binds_through_the_statement_cache_slot() {
+    assert_eq!(
+        run(r#"<?php
+function g() { global $x; return $x; }
+function inc() { global $x; $x++; }
+function undef() { global $nope; var_dump($nope); $nope = "set"; }
+function dyn() { global $dyn; $dyn .= "+"; return $dyn; }
+function drop() { global $x; unset($x); return isset($x) ? "local" : "unbound"; }
+$x = 1;
+for ($i = 0; $i < 3; $i++) { inc(); echo g(), ","; }
+echo $x, ",", $GLOBALS['x'], "\n";
+undef(); undef();
+echo $nope, "\n";
+$GLOBALS['dyn'] = 'd';
+for ($i = 0; $i < 3; $i++) { echo dyn(), ","; }
+unset($GLOBALS['dyn']);
+$GLOBALS['other'] = 1;
+$GLOBALS['dyn'] = 'e';
+echo dyn(), ",", dyn(), "\n";
+echo drop(), ",", drop(), ",", $x, "\n";
+unset($GLOBALS['x']);
+echo g() ?? "null", ",";
+inc(); inc();
+echo $x, "\n";
+$y = 100;
+$x = &$y;
+echo g(), ",";
+inc();
+echo $y, ",", g(), "\n";
+"#),
+        "2,3,4,4,4
+NULL
+string(3) \"set\"
+set
+d+,d++,d+++,e+,e++
+unbound,unbound,4
+null,2
+100,101,101
+"
+    );
+}
+
+/// `global` binds seen from everywhere the global table is: references
+/// between globals, `$GLOBALS`' order, `get_defined_vars()` at the top
+/// level, `eval` inside a function, a generator and a fiber started at the
+/// top level, `debug_zval_dump` of a bound global, shutdown functions and
+/// a destructor after the main script ended.
+#[test]
+fn global_binds_seen_from_the_whole_request() {
+    assert_eq!(
+        run(r#"<?php
+function bindab() { global $a, $b, $late; $b = $b . "b"; $late = 1; }
+function keys() { $k = []; foreach ($GLOBALS as $n => $v) { if ($n[0] != '_' && $n != 'argv' && $n != 'argc') $k[] = $n; } return implode(" ", $k); }
+$a = "a";
+$b = &$a;
+bindab(); bindab();
+echo $a, " ", $b, " ", keys(), "\n";
+$vars = get_defined_vars();
+echo implode(" ", array_filter(array_keys($vars), fn($n) => $n[0] != '_' && $n != 'argv' && $n != 'argc')), "\n";
+function ev() { eval('global $a; $a .= "e";'); }
+ev(); ev();
+echo $a, "\n";
+function gen() { global $a; yield $a; $a .= "g"; yield $a; }
+foreach (gen() as $v) echo $v, ",";
+foreach (gen() as $v) echo $v, ",";
+echo $a, "\n";
+$f = new Fiber(function () { global $a; $a .= "f"; Fiber::suspend(); global $a; $a .= "F"; });
+$f->start(); echo $a, ","; $f->resume(); echo $a, "\n";
+class D { function __destruct() { global $a; echo "dtor ", $a, "\n"; } }
+function sd() { global $a; echo "shutdown ", $a, "\n"; $a .= "s"; }
+register_shutdown_function('sd');
+register_shutdown_function('sd');
+$s = str_repeat("z", 3);
+function dz() { global $s; debug_zval_dump($s); }
+dz(); dz();
+$d = new D;
+echo "end\n";
+"#),
+        "abb abb a b late
+a b late
+abbee
+abbee,abbeeg,abbeeg,abbeegg,abbeegg
+abbeeggf,abbeeggfF
+string(3) \"zzz\" refcount(2)
+string(3) \"zzz\" refcount(2)
+end
+shutdown abbeeggfF
+shutdown abbeeggfFs
+dtor abbeeggfFss
+"
+    );
+}
+
+/// The slow bind fills the statement's cache slot for the main script's
+/// op array: the main frame's variable of the name, or none (a direct
+/// entry, with the table's slot); the request's end empties it.
+#[test]
+fn global_bind_cache_slot_names_the_main_op_array() {
+    let sink = Sink::default();
+    let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+    vm.run_script(
+        b"<?php function f() { global $x, $dyn; return $x . $dyn; }\n\
+          $x = 'x'; $GLOBALS['dyn'] = 'd'; echo f(), f();",
+        "t.php",
+    );
+    assert_eq!(String::from_utf8_lossy(&sink.0.borrow()), "xdxd");
+    let Some(crate::func::Func::User(u)) = vm.functions.get(b"f".as_slice()) else {
+        panic!("no function f");
+    };
+    let code = u.code.clone();
+    let slots = code.global_binds.get().expect("the slow bind allocates the slots");
+    let filled: Vec<_> = slots.iter().filter(|s| !s.code.get().is_null()).collect();
+    assert_eq!(filled.len(), 2, "one slot per name: {slots:?}");
+    // `$x` is a variable of the main script, `$dyn` is not.
+    assert_eq!(
+        filled
+            .iter()
+            .filter(|s| s.cv.get() == crate::opcode::NO_MAIN_CV)
+            .count(),
+        1
+    );
+    code.clear_runtime_caches();
+    assert!(slots.iter().all(|s| s.code.get().is_null()));
+}

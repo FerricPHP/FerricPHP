@@ -1605,6 +1605,14 @@ pub struct Code {
     /// Monomorphic call-site cache of method calls (`InitMethodCall`),
     /// indexed by instruction pointer (op index).
     pub method_cache: RefCell<Vec<Option<MethodCallCacheEntry>>>,
+    /// The run-time cache slots of the op array's `global $name`
+    /// statements (php-src's `CACHE_ADDR(opline->extended_value)` of
+    /// `ZEND_BIND_GLOBAL`), indexed by the name literal: two statements of
+    /// one name share the literal and the answer. Allocated, one per
+    /// literal, by the first slow bind (`Vm::fill_global_bind`); a
+    /// `OnceCell`, so the warm bind (`Vm::bind_global_cached`) reads it
+    /// with one load and no borrow flag.
+    pub(crate) global_binds: std::cell::OnceCell<Box<[GlobalBindSlot]>>,
     /// This thread's state for the instructions the op array's tape holds:
     /// call plans, `new` sites, the trace JIT's tables.
     pub(crate) tape: crate::exec::tape::Tape,
@@ -1635,6 +1643,7 @@ impl Code {
             rt_cache: crate::rtcache::RuntimeCache::default(),
             prop_cache: RefCell::default(),
             method_cache: RefCell::default(),
+            global_binds: std::cell::OnceCell::new(),
             tape: crate::exec::tape::Tape::default(),
             used: Cell::new(false),
         })
@@ -1681,6 +1690,13 @@ impl Code {
         self.rt_cache.clear();
         clear_if_used(&self.prop_cache);
         clear_if_used(&self.method_cache);
+        // The `global` binds' slots name a global-scope op array by
+        // address and keep its allocation reserved.
+        if let Some(slots) = self.global_binds.get() {
+            for s in slots {
+                s.clear();
+            }
+        }
         // The call plans name classes and functions by address, as the
         // method cache does.
         self.tape.clear_plans();
@@ -1700,6 +1716,83 @@ impl std::ops::Deref for Code {
     #[allow(clippy::inline_always)] // a field read
     fn deref(&self) -> &OpArray {
         &self.data
+    }
+}
+
+/// [`GlobalBindSlot::cv`] of a name the global-scope op array has no
+/// compiled variable of: the global table's slot is a direct entry.
+pub(crate) const NO_MAIN_CV: u32 = u32::MAX;
+
+/// The run-time cache slot of a `global $name` statement
+/// ([`Code::global_binds`]; php-src's `CACHED_PTR(opline->extended_value)`
+/// of `ZEND_BIND_GLOBAL`, the bucket's offset in `EG(symbol_table)`).
+///
+/// php-src's global table holds, for each compiled variable of the
+/// attached global-scope frame, an `IS_INDIRECT` entry pointing at the
+/// variable (`zend_attach_symbol_table`); here the newest global-scope
+/// frame's variables are those entries' values (`Vm::bind_global_cached`).
+/// So the slot remembers, for the global-scope op array `code` (by
+/// address), that op array's compiled variable of the name (`cv`, the
+/// entry's target), or [`NO_MAIN_CV`] and the global table's slot `idx`
+/// (a direct entry). The answer depends on nothing but `code` and the
+/// statement's name: `code`'s compiled variables never change, so a slot
+/// whose `code` is the running global-scope frame's needs no other proof
+/// of `cv`; `idx` is proven by the table slot's name.
+pub(crate) struct GlobalBindSlot {
+    /// The global table's slot of the name, as the last slow bind found
+    /// it (also the slow bind's hint, `Vm::global_ref_lit`).
+    pub(crate) idx: Cell<u32>,
+    /// `code`'s compiled variable of the name, or [`NO_MAIN_CV`].
+    pub(crate) cv: Cell<u32>,
+    /// The global-scope op array's address (null: the slot is empty),
+    /// compared as it is.
+    pub(crate) code: Cell<*const Code>,
+    /// That op array, held weakly: its allocation stays reserved, so no
+    /// other op array can take the address `code` while the slot names
+    /// it. Held, never read.
+    keep: Cell<std::rc::Weak<Code>>,
+}
+
+impl Default for GlobalBindSlot {
+    /// An empty slot: no op array has the null address.
+    fn default() -> Self {
+        Self {
+            idx: Cell::new(u32::MAX),
+            cv: Cell::new(NO_MAIN_CV),
+            code: Cell::new(std::ptr::null()),
+            keep: Cell::new(std::rc::Weak::new()),
+        }
+    }
+}
+
+impl std::fmt::Debug for GlobalBindSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GlobalBindSlot")
+            .field("idx", &self.idx.get())
+            .field("cv", &self.cv.get())
+            .field("code", &self.code.get())
+            .finish_non_exhaustive()
+    }
+}
+
+impl GlobalBindSlot {
+    /// Remembers table slot `idx` and `code`'s compiled variable `cv`
+    /// (or [`NO_MAIN_CV`]) of the statement's name.
+    pub(crate) fn set(&self, idx: u32, code: &Rc<Code>, cv: u32) {
+        self.idx.set(idx);
+        self.cv.set(cv);
+        self.code.set(Rc::as_ptr(code));
+        // The old reservation is released after the new one is taken.
+        drop(self.keep.replace(Rc::downgrade(code)));
+    }
+
+    /// Empties the slot (the request's end): no op array's allocation is
+    /// kept past it.
+    pub(crate) fn clear(&self) {
+        self.idx.set(u32::MAX);
+        self.cv.set(NO_MAIN_CV);
+        self.code.set(std::ptr::null());
+        drop(self.keep.take());
     }
 }
 

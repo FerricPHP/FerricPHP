@@ -10,7 +10,7 @@
 use crate::class::{Class, NameMap};
 use crate::compiler::CompiledUnit;
 use crate::func::{Func, UserFunction};
-use crate::opcode::{Code, OpArray};
+use crate::opcode::{Code, OpArray, NO_MAIN_CV};
 use php_runtime::{HashTable, Obj, PhpRef, Value, ZStr};
 use php_support::ini::IniRegistry;
 use php_support::output::OutputStack;
@@ -2207,42 +2207,6 @@ impl FrameSlots {
                 std::slice::from_raw_parts_mut(self.cv_ptr.as_ptr(), self.ncv as usize),
                 std::slice::from_raw_parts_mut(self.tmp_ptr.as_ptr(), self.ntmp as usize),
             )
-        }
-    }
-}
-
-/// [`Vm::global_main_cv`]: the global-scope frame has no compiled
-/// variable of the name.
-pub(crate) const NO_MAIN_CV: u32 = u32::MAX;
-
-/// An entry of [`Vm::global_main_cv`]: the compiled variable `cv` of op
-/// array `code` (the global-scope frame's) that global slot `idx` is the
-/// `IS_INDIRECT` entry of, or [`NO_MAIN_CV`].
-#[derive(Debug)]
-pub(crate) struct GlobalMainCv {
-    /// The slot of the global table.
-    pub(crate) idx: usize,
-    /// The op array's address, compared as it is (null: no entry). The
-    /// test the bind makes; a `Weak`'s own address needs a test of its
-    /// dangling state first.
-    pub(crate) code: *const Code,
-    /// The op array, held weakly: its allocation stays reserved, so no
-    /// other op array can take the address `code` while the entry names
-    /// it. Held, never read.
-    #[allow(dead_code)] // the reservation is the field's whole use
-    pub(crate) keep: std::rc::Weak<Code>,
-    /// The op array's compiled variable of the slot's name.
-    pub(crate) cv: u32,
-}
-
-impl Default for GlobalMainCv {
-    /// No entry: no op array has the null address.
-    fn default() -> Self {
-        GlobalMainCv {
-            idx: 0,
-            code: std::ptr::null(),
-            keep: std::rc::Weak::new(),
-            cv: NO_MAIN_CV,
         }
     }
 }
@@ -6611,24 +6575,6 @@ pub struct Vm {
     /// The resolution of the running builtin's callable argument, made by
     /// its parameter check, for `call_user_func[_array]()` to take.
     pub(crate) checked_callable: Option<(Value, PendingCall)>,
-    /// `global $name` slots by the address of the name literal (see
-    /// `Vm::global_ref_lit`): (address, slot of the global table).
-    pub(crate) global_slot_cache: [(usize, u32); crate::place::GLOBAL_SLOT_CACHE],
-    /// The global-scope frame's compiled variable of a global slot's name,
-    /// as [`Vm::bind_global_cached`] last found it ([`GlobalMainCv`]: the
-    /// slot's index and that frame's op array, as the entry's key, and the
-    /// variable, or [`NO_MAIN_CV`] when it has none). This is the slot's
-    /// `IS_INDIRECT` target (`zend_attach_symbol_table`): the bind reads
-    /// that variable as the slot's value.
-    ///
-    /// Entry `e` serves the statements whose literal is remembered in
-    /// entry `e` of [`Vm::global_slot_cache`] (one index computed for
-    /// both), and is keyed by the slot's index and the frame's op array:
-    /// the answer depends on nothing else, so a statement that takes the
-    /// slot cache's entry over keeps this one valid when it names the
-    /// same slot. Saves the by-name search (`OpArray::cv_named`) on each
-    /// `global` statement.
-    pub(crate) global_main_cv: Box<[GlobalMainCv; crate::place::GLOBAL_SLOT_CACHE]>,
     /// Source filter hook.
     pub source_filter: Option<crate::ext::SourceFilterFn>,
     /// Which scripts the source filter may rewrite.
@@ -6895,14 +6841,15 @@ impl Vm {
     /// when its run-time cache slot is warm (ref: Zend/zend_vm_def.h,
     /// `ZEND_BIND_GLOBAL`). The steps follow the handler's:
     ///
-    /// 1. `idx = CACHED_PTR(...) - 1`: the global slot the literal found
-    ///    last time (`Vm::global_slot_cache`, filled by
-    ///    `Vm::global_ref_lit`, keyed by the literal's address).
-    /// 2. `p->key == varname || zend_string_equal_content(...)`: the slot
-    ///    still has that name (one word compare when the two are the same
-    ///    handle, as php-src's interned keys are: the refill of the
-    ///    statement's entry makes the table's name the literal's interned
-    ///    string, `refill_global_main_cv`).
+    /// 1. `CACHED_PTR(opline->extended_value)`: the statement's own
+    ///    run-time cache slot (`Code::global_binds`, by the name literal,
+    ///    filled by [`Vm::fill_global_bind`] after a slow bind), valid for
+    ///    the global-scope op array it names.
+    /// 2. `p->key == varname || zend_string_equal_content(...)`: for a
+    ///    direct entry, the table slot still has that name (one word
+    ///    compare when the two are the same handle, as php-src's interned
+    ///    keys are: the fill makes the table's name the literal's interned
+    ///    string).
     /// 3. `Z_ISREF_P(value)`: the slot already holds a reference (the cold
     ///    bind made it one, `ZVAL_MAKE_REF_EX`), bound as it is.
     /// 4. `ZVAL_REF(variable_ptr, ref)` with the old value released
@@ -6923,8 +6870,8 @@ impl Vm {
     /// (`Frame::sync_cvs_to_symtab` when attached, the lazy tie of
     /// `Vm::global_slot_lazy_ref` otherwise) and is the reference bound. So
     /// for a name the main frame has as a compiled variable, step 3 reads
-    /// that variable, through the cached indirection (`Vm::global_main_cv`:
-    /// the table slot's compiled variable of the main frame's op array),
+    /// that variable, through the cached indirection (the statement's
+    /// slot: the main frame's op array's compiled variable of the name),
     /// and binds its reference without looking at the table's copy, the
     /// two stores never compared. Only a name the main frame has no
     /// variable of is read from the table's own slot (a direct entry, as
@@ -6937,20 +6884,16 @@ impl Vm {
                 std::hint::cold_path();
                 return false;
             };
-            // `varname = Z_STR_P(GET_OP2_ZVAL_PTR(BP_VAR_R))`
-            let Some(lit_value @ Value::Str(name)) = cur.code.literals.get(lit as usize) else {
+            // `CACHED_PTR(opline->extended_value)`: the statement's slot.
+            let Some(slot) = cur
+                .code
+                .global_binds
+                .get()
+                .and_then(|s| s.get(lit as usize))
+            else {
                 std::hint::cold_path();
                 return false;
             };
-            // `idx = (uintptr_t)CACHED_PTR(opline->extended_value) - 1`
-            let addr = crate::place::global_slot_key(lit_value);
-            let e = crate::place::global_slot_entry(addr);
-            let (ca, ci) = self.global_slot_cache[e];
-            if ca != addr {
-                std::hint::cold_path();
-                return false;
-            }
-            let idx = ci as usize;
             // The newest global-scope frame, below the running one (a
             // `global` statement of the global scope itself, or one run
             // on a fiber's own stack, takes the generic bind): php-src's
@@ -6982,22 +6925,23 @@ impl Vm {
                     main
                 }
             };
-            // The table slot's indirection: the main frame's compiled
-            // variable of the slot's name (`NO_MAIN_CV`: a direct entry).
-            // The entry of the statement's own (`e`, computed once for
-            // both caches).
-            let entry = &mut self.global_main_cv[e];
-            if entry.idx != idx || !std::ptr::eq(entry.code, Rc::as_ptr(&main.code)) {
-                // By the slot's own name, checked against the literal's
-                // (out of line, once per name and main frame).
-                if !refill_global_main_cv(entry, idx, &main.code, &self.globals, name) {
-                    std::hint::cold_path();
-                    return false;
-                }
+            // The slot answers for one global-scope op array: the main
+            // frame's must be it.
+            if !std::ptr::eq(slot.code.get(), Rc::as_ptr(&main.code)) {
+                std::hint::cold_path();
+                return false;
             }
-            let mi = entry.cv;
+            // The table slot's indirection: the main frame's compiled
+            // variable of the name (`NO_MAIN_CV`: a direct entry).
+            let mi = slot.cv.get();
             if mi == NO_MAIN_CV {
                 // A direct entry: the table's own slot.
+                // `varname = Z_STR_P(GET_OP2_ZVAL_PTR(BP_VAR_R))`
+                let Some(Value::Str(name)) = cur.code.literals.get(lit as usize) else {
+                    std::hint::cold_path();
+                    return false;
+                };
+                let idx = slot.idx.get() as usize;
                 // `p->key == varname || (p->h == ZSTR_H(varname) &&
                 // zend_string_equal_content(p->key, varname))`
                 //
@@ -7033,14 +6977,10 @@ impl Vm {
                 r.clone()
             } else {
                 // `check_indirect`: `value = Z_INDIRECT_P(value)`, the
-                // main frame's variable. Its name is the literal's: that
-                // proves the cached slot index too, without the table (a
-                // stale index names another variable and misses here).
+                // main frame's variable. The slot's op array is the main
+                // frame's, whose variable of the name `mi` is: no other
+                // proof, and no look at the table.
                 let i = mi as usize;
-                if main.code.cv_names.get(i).is_none_or(|n| n != name) {
-                    std::hint::cold_path();
-                    return false;
-                }
                 // `Z_ISREF_P(value)`: `ref = Z_REF_P(value)`.
                 let Some(Value::Reference(r)) = main.slots.cvs().get(i).and_then(CvSlot::get)
                 else {
@@ -7072,50 +7012,79 @@ impl Vm {
         f.bind_cv(cv, Value::Reference(r));
         true
     }
-}
 
-/// Refills entry `entry` of [`Vm::global_main_cv`] for slot `idx` of the
-/// global table `globals` and the main frame's op array `code`: that op
-/// array's compiled variable of the slot's name, or [`NO_MAIN_CV`] (the
-/// slot is a direct entry), as `zend_attach_symbol_table` decides which
-/// entries become `IS_INDIRECT`. `false`, the entry left as it was, when
-/// the slot is not named `name` (the literal of the `global` statement:
-/// the cached index is stale) or the table is in use. Out of line: a
-/// by-name search, once per name and main frame.
-///
-/// The slot's name becomes `name`'s interned string when it is the same
-/// name in another string (`VarNames::adopt_interned`): the bind's test
-/// of the slot's name is then one pointer compare for every statement
-/// whose literal is that interned string. Not when the table is borrowed
-/// (the entry is refilled all the same).
-#[cold]
-#[inline(never)]
-fn refill_global_main_cv(
-    entry: &mut GlobalMainCv,
-    idx: usize,
-    code: &Rc<Code>,
-    globals: &RefCell<VarStore>,
-    name: &ZStr,
-) -> bool {
-    if let Ok(mut st) = globals.try_borrow_mut() {
-        if st.names.get(idx).is_none_or(|key| key != name) {
-            return false;
+    /// The hint [`Vm::global_ref_lit`] takes for `global $name` (`lit`,
+    /// the name's literal in the running code): the global table's slot
+    /// the statement's cache slot remembers, or `u32::MAX`.
+    #[inline]
+    pub(crate) fn global_bind_hint(&self, lit: u32) -> u32 {
+        self.frames
+            .last()
+            .and_then(|f| f.code.global_binds.get())
+            .and_then(|s| s.get(lit as usize))
+            .map_or(u32::MAX, |s| s.idx.get())
+    }
+
+    /// Fills the run-time cache slot of `global $name` (`lit`, the name's
+    /// literal in the running code) after the slow bind found the name in
+    /// slot `idx` of the global table (php-src's `CACHE_PTR(...,
+    /// (void*)(uintptr_t)(idx + 1))` in `ZEND_BIND_GLOBAL`): the newest
+    /// global-scope frame's op array and its compiled variable of the
+    /// name, or [`NO_MAIN_CV`] (the table slot is a direct entry), as
+    /// `zend_attach_symbol_table` decides which entries become
+    /// `IS_INDIRECT`. Nothing is filled when that frame is not below the
+    /// running one (a `global` statement of the global scope itself, or
+    /// on a fiber's own stack), or the slot is not named `name`: the next
+    /// bind takes the slow path again. Out of line: a by-name search,
+    /// once per statement and global-scope op array.
+    ///
+    /// The table slot's name becomes the literal's interned string when
+    /// it is the same name in another string (`VarNames::adopt_interned`):
+    /// the warm bind's test of a direct entry's name is then one pointer
+    /// compare. Not when the table is borrowed.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn fill_global_bind(&self, lit: u32, idx: u32) {
+        let Some(top) = self.global_scope_top() else {
+            return;
+        };
+        if top + 1 >= self.frames.len() {
+            return;
         }
-        st.names.adopt_interned(idx, name);
+        let Some(main) = self.frames.get(top) else {
+            return;
+        };
+        if !Rc::ptr_eq(&main.vars_store, &self.globals) {
+            return;
+        }
+        let main_code = main.code.clone();
+        let Some(cur) = self.frames.last() else {
+            return;
+        };
+        let code = cur.code.clone();
+        let Some(Value::Str(name)) = code.literals.get(lit as usize) else {
+            return;
+        };
+        {
+            let Ok(mut st) = self.globals.try_borrow_mut() else {
+                return;
+            };
+            if st.names.get(idx as usize).is_none_or(|key| key != name) {
+                return;
+            }
+            st.names.adopt_interned(idx as usize, name);
+        }
+        let slots = code.global_binds.get_or_init(|| {
+            (0..code.literals.len())
+                .map(|_| crate::opcode::GlobalBindSlot::default())
+                .collect()
+        });
+        let Some(slot) = slots.get(lit as usize) else {
+            return;
+        };
+        let mi = main_code.cv_named(name.as_bytes()).unwrap_or(NO_MAIN_CV);
+        slot.set(idx, &main_code, mi);
     }
-    let Ok(st) = globals.try_borrow() else {
-        return false;
-    };
-    if st.names.get(idx).is_none_or(|key| key != name) {
-        return false;
-    }
-    *entry = GlobalMainCv {
-        idx,
-        code: Rc::as_ptr(code),
-        keep: Rc::downgrade(code),
-        cv: code.cv_named(name.as_bytes()).unwrap_or(NO_MAIN_CV),
-    };
-    true
 }
 
 #[cfg(test)]

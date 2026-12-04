@@ -3411,18 +3411,18 @@ impl Vm {
     }
 
     /// `global $name` whose cached slot did not apply
-    /// ([`Vm::bind_global_cached`]): the symbol table's slot by name.
+    /// ([`Vm::bind_global_cached`]): the symbol table's slot by name, then
+    /// the statement's run-time cache slot filled for the next bind
+    /// ([`Vm::fill_global_bind`]).
     #[cold]
     #[inline(never)]
     fn bind_global_slow(&mut self, cv: u32, name: u32) {
         let n = self.lit_str(name);
-        let key = self
-            .frame()
-            .code()
-            .literals
-            .get(name as usize)
-            .map_or(0, crate::place::global_slot_key);
-        let r = self.global_ref_lit(&n, key);
+        let hint = self.global_bind_hint(name);
+        let (r, idx) = self.global_ref_lit(&n, hint);
+        // Filled before the bind: the old value's release may run a
+        // destructor, and with it any code, between the two.
+        self.fill_global_bind(name, idx);
         self.cv_bind(cv, Value::Reference(r));
     }
 

@@ -45,24 +45,15 @@ pub(crate) enum RBase {
     Undef(ZStr),
 }
 
-/// Entries of [`Vm::global_slot_cache`] (a power of two).
-pub(crate) const GLOBAL_SLOT_CACHE: usize = 64;
-
-/// The key [`Vm::global_slot_cache`] remembers a `global $name`
-/// statement's slot by: the address of the name's literal in its op array.
-/// Not the address of the name's bytes: a string of up to 7 bytes keeps
-/// them in its handle, so a copy of the handle (`Vm::lit_str`) has them
-/// elsewhere, and the cache filled from the copy was never hit.
-#[inline]
-pub(crate) fn global_slot_key(lit: &Value) -> usize {
-    std::ptr::from_ref(lit) as usize
-}
-
-/// The entry of [`Vm::global_slot_cache`] for key `addr`
-/// ([`global_slot_key`]; literals are 16 bytes apart).
-#[inline]
-pub(crate) fn global_slot_entry(addr: usize) -> usize {
-    (addr >> 4) & (GLOBAL_SLOT_CACHE - 1)
+/// The slot of the global table `st` named `name`, created when missing:
+/// `hint` when that slot has the name (a `global` statement's run-time
+/// cache slot, [`Vm::global_ref_lit`]), else by the search.
+fn global_slot_index(st: &mut VarStore, name: &[u8], hint: u32) -> u32 {
+    let i = hint as usize;
+    if i < st.slots.len() && st.names.get(i).is_some_and(|n| n.as_bytes() == name) {
+        return hint;
+    }
+    st.find_or_add(name)
 }
 
 /// A generic write to a place that starts at compiled variable `cv` of
@@ -6231,15 +6222,14 @@ impl Vm {
         self.global_slot_ref(&g, idx)
     }
 
-    /// [`Vm::global_ref`] for a `global $name` statement, whose name is a
-    /// literal of the op array: the slot found is remembered by `addr`,
-    /// the address of the literal's slot in the op array
-    /// ([`global_slot_key`]). A hit is checked against the name the slot
-    /// has (the global table's slots never move while it lives; a reused
-    /// address or a new table fails the check).
-    pub(crate) fn global_ref_lit(&mut self, name: &ZStr, addr: usize) -> PhpRef {
+    /// [`Vm::global_ref`] for a `global $name` statement: `hint` is the
+    /// global table's slot its run-time cache slot remembers
+    /// (`Vm::global_bind_hint`; `u32::MAX`, none), checked against the
+    /// name the slot has (the global table's slots never move while it
+    /// lives; a new table fails the check). Returns the reference and the
+    /// slot, for the statement's cache slot (`Vm::fill_global_bind`).
+    pub(crate) fn global_ref_lit(&mut self, name: &ZStr, hint: u32) -> (PhpRef, u32) {
         let bytes = name.as_bytes();
-        let e = global_slot_entry(addr);
         // Lazy bind: while the global-scope frame's symbol table is not
         // attached, one reference is shared between the global slot and
         // that frame's variable of the name, instead of attaching the
@@ -6258,48 +6248,16 @@ impl Vm {
                 .is_some_and(|f| !f.symtab_attached() && Rc::ptr_eq(&f.vars_store(), &self.globals))
             {
                 let g = self.globals.clone();
-                let (ca, ci) = self.global_slot_cache[e];
-                let idx = {
-                    let mut st = g.borrow_mut();
-                    if ca == addr
-                        && st
-                            .names
-                            .get(ci as usize)
-                            .is_some_and(|n| n.as_bytes() == bytes)
-                        && (ci as usize) < st.slots.len()
-                    {
-                        ci as usize
-                    } else {
-                        let i = st.find_or_add(bytes);
-                        self.global_slot_cache[e] = (addr, i);
-                        i as usize
-                    }
-                };
-                if let Some(r) = self.global_slot_lazy_ref(&g, idx, top, cv) {
-                    return r;
+                let idx = global_slot_index(&mut g.borrow_mut(), bytes, hint);
+                if let Some(r) = self.global_slot_lazy_ref(&g, idx as usize, top, cv) {
+                    return (r, idx);
                 }
             }
         }
         self.attach_globals_symbol_table();
         let g = self.globals.clone();
-        let (ca, ci) = self.global_slot_cache[e];
-        let idx = {
-            let mut st = g.borrow_mut();
-            if ca == addr
-                && st
-                    .names
-                    .get(ci as usize)
-                    .is_some_and(|n| n.as_bytes() == bytes)
-                && (ci as usize) < st.slots.len()
-            {
-                ci as usize
-            } else {
-                let i = st.find_or_add(bytes);
-                self.global_slot_cache[e] = (addr, i);
-                i as usize
-            }
-        };
-        self.global_slot_ref(&g, idx)
+        let idx = global_slot_index(&mut g.borrow_mut(), bytes, hint);
+        (self.global_slot_ref(&g, idx as usize), idx)
     }
 
     /// [`Self::global_slot_ref`] for a global-scope frame whose symbol

@@ -279,12 +279,6 @@ impl Vm {
         // whatever this one's shutdown (`Vm::ini_deactivate`) left.
         self.in_shutdown = false;
         self.executor_active = true;
-        // The global-scope variables `global` statements found
-        // (`Vm::global_main_cv`): their op arrays' allocations are not
-        // kept past the request.
-        for m in self.global_main_cv.iter_mut() {
-            *m = crate::vm::GlobalMainCv::default();
-        }
 
         // 1. User functions: their static variables are cleared and they
         // leave the table, internal functions stay; one pass over the
@@ -504,7 +498,7 @@ mod tests {
     }
 
     /// One function's `global $x` bound from the main script (which warms
-    /// the bind's memory of the main frame's variable, `Vm::global_main_cv`),
+    /// the statement's cache slot, `Code::global_binds`, for the main op array),
     /// then from a top-level `eval()` (another global-scope frame, with a
     /// variable of its own of that name), then from the main script again,
     /// with plain writes and `unset()` in each; twice, the second time after
