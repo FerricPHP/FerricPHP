@@ -1213,6 +1213,16 @@ macro_rules! tape_ops {
                         // without running the row: a planned site, for
                         // `run_tape`'s planned call) otherwise.
                         if inst.k != calls::CALL_NEW {
+                            // A planned site leaves at once, for
+                            // `run_tape`'s planned call: tested here, in
+                            // line, so a planned call pays no call of
+                            // `call_row` (as before the core ran these rows).
+                            // SAFETY: `st.f` is the running frame.
+                            if inst.k == calls::CALL_PLAN
+                                && unsafe { calls::site_planned(st.f, inst.p) }
+                            {
+                                return Out { ip, at: ip, why: WHY_CALL };
+                            }
                             let o = call_row(st, ip);
                             if o.why != WHY_GO {
                                 return o;
@@ -3753,9 +3763,7 @@ unsafe fn call_row(st: St, ip: *const Inst) -> Out {
     // `run_call` itself), as before this row ran in the core. A test of
     // the plan's slot, before the VM is looked at.
     // SAFETY: `st.f` is the running frame.
-    if inst.k == calls::CALL_PLAN && unsafe { calls::site_planned(st.f, inst.p) } {
-        return leave;
-    }
+    // (A planned site left the core loop before this call.)
     let vm = CORE_VM.with(std::cell::Cell::get);
     let prep = CORE_PREP.with(std::cell::Cell::get);
     if vm.is_null() || prep.is_null() {
