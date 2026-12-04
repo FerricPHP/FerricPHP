@@ -755,6 +755,31 @@ macro_rules! fam_arm {
             };
         }
     }};
+    // As `branch_poll_f`, but a handler that declines goes to the VM
+    // (`run_vm_op`), as `poll_vm_f`'s.
+    (branch_poll_vm_f, $h:expr, $n:literal, $st:ident, $inst:ident, $ip:ident, $ctx:ident) => {{
+        match ($h)($st.f, $inst) {
+            Br::Decline => {
+                return Out {
+                    ip: $ip,
+                    at: $ip,
+                    why: WHY_VM,
+                };
+            }
+            Br::Fall => {
+                let at = $ip;
+                $ip = $ip.add($n);
+                if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                    return Out {
+                        ip: $ip,
+                        at,
+                        why: WHY_POLL,
+                    };
+                }
+            }
+            Br::Jump => take_jump!($ip, $inst, $st, JIT, $ctx),
+        }
+    }};
     (branch_f, $h:expr, $n:literal, $st:ident, $inst:ident, $ip:ident, $ctx:ident) => {{
         match ($h)($st.f, $inst) {
             Br::Decline => return step_out($ip),
@@ -1052,10 +1077,36 @@ macro_rules! tape_ops {
             unsafe { loop {
                 let inst = &*ip;
                 match inst.op {
+                    // `unset($cv)` ([`PL_UNSET_CV`]: [`place_row`]); a
+                    // decline leaves for `Vm::run`, as a row without a
+                    // kind. (The sentinel has none.)
+                    TOp::Exit if inst.k != PL_NONE => {
+                        if !place_row(inst) {
+                            return Out { ip, at: ip, why: WHY_EXIT };
+                        }
+                        let at = ip;
+                        ip = ip.add(1);
+                        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                            return Out { ip, at, why: WHY_POLL };
+                        }
+                    }
                     TOp::Exit => {
                         return Out { ip, at: ip, why: WHY_EXIT };
                     }
                     TOp::Step => return step_out(ip),
+                    // `isset`/`empty` of an element of a temporary or of
+                    // `$cv[...]` ([`isset_place_row`]); a decline is
+                    // `hot::step_ext`'s, as for a row without a kind.
+                    TOp::Ext if inst.k != PL_NONE => {
+                        if !isset_place_row(st.f, inst) {
+                            return Out { ip, at: ip, why: WHY_EXT };
+                        }
+                        let at = ip;
+                        ip = ip.add(1);
+                        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                            return Out { ip, at, why: WHY_POLL };
+                        }
+                    }
                     TOp::Ext => {
                         return Out { ip, at: ip, why: WHY_EXT };
                     }
@@ -1094,6 +1145,22 @@ macro_rules! tape_ops {
                                 }
                             }
                             _ => return Out { ip, at: ip, why: WHY_CALL },
+                        }
+                    }
+                    // A nested place op with its one fast path named
+                    // ([`place_row`]), run here as php-src runs its
+                    // specialised handler; a decline is `run_vm_op`'s, as
+                    // for a row without a kind. A value released by the
+                    // op may have queued a destructor: the safe point
+                    // after it, as after `run_vm_op`.
+                    TOp::VmOp if inst.k != PL_NONE => {
+                        if !place_row(inst) {
+                            return Out { ip, at: ip, why: WHY_VM };
+                        }
+                        let at = ip;
+                        ip = ip.add(1);
+                        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                            return Out { ip, at, why: WHY_POLL };
                         }
                     }
                     TOp::VmOp | TOp::BindGlobalV | TOp::BindStaticV | TOp::EchoV => {
@@ -1566,9 +1633,13 @@ tape_ops! {
         // ---- props (exec/tape/props.rs) ----
         FetchObjProp = (props::fetch_prop, 1, poll_f),
         FetchObjPropTo = (props::fetch_prop_to, 1, branch_poll_f),
-        FetchObjPropDim = (props::fetch_prop_dim, 1, branch_poll_f),
-        AssignObjPropDim = (props::assign_prop_dim, 1, poll_f),
-        IssetObjPropDim = (props::isset_prop_dim, 1, poll_f),
+        // A miss (another class at the site, an unfilled entry) goes to
+        // `run_vm_op`, whose fast path refills the property cache; the
+        // old fast path `hot::step_ext` has none for these ops (it
+        // declined to `Vm::run`, which did the same).
+        FetchObjPropDim = (props::fetch_prop_dim, 1, branch_poll_vm_f),
+        AssignObjPropDim = (props::assign_prop_dim, 1, poll_vm_f),
+        IssetObjPropDim = (props::isset_prop_dim, 1, poll_vm_f),
         AssignObjProp = (props::prop_in, 1, poll_f),
         AssignOpObjProp = (props::prop_in, 1, poll_f),
         IncDecObjProp = (props::prop_in, 1, poll_f),
@@ -1924,6 +1995,460 @@ fn global_name_place(p: &crate::opcode::Place, in_range: &dyn Fn(Operand) -> boo
         && p.segs.is_empty()
 }
 
+// ---- place rows: the nested place ops run in the core loop ----
+//
+// php-src gives each place op a handler of its own, specialised on its
+// operands' kinds (`ZEND_FETCH_DIM_R_SPEC_*`, `ZEND_FETCH_OBJ_R_SPEC_*`,
+// `ZEND_ISSET_ISEMPTY_DIM_OBJ_SPEC_*`, `ZEND_ISSET_ISEMPTY_PROP_OBJ_SPEC_*`,
+// `ZEND_UNSET_DIM_SPEC_*`, `ZEND_UNSET_CV`, `ZEND_ASSIGN_DIM_SPEC_*`,
+// `ZEND_ASSIGN_OBJ_SPEC_*`, `Zend/zend_vm_def.h`), which the executor
+// runs where it is, without leaving `execute_ex`. Our nested forms of
+// those ops (`$this->p[$k][$j]`, `$this->a->b`, `$GLOBALS['n'][$k]`,
+// `A::$p[$k]`, `f()[$k]`, `$cv[$k][] = v`, `unset($cv[$k])`, ...) had a
+// fast path only out of the core loop: [`run_vm_op`] (an exit, the op's
+// decode and a cascade of fast paths, each looking at the place and
+// declining but one) or `hot::step_ext`. A place row carries what the op
+// is in the row itself, decided once by [`lower`]: which fast path serves
+// the place's shape (`Inst::k`, one of the `PL_*` kinds), the place
+// (`a`), the result temporary (`b`) and the mode or the `empty` flag
+// (`e`); the core loop runs that one path in place ([`place_row`],
+// [`isset_place_row`]). On a miss nothing has changed, and the row leaves
+// as it did before it had a kind: a [`TOp::VmOp`] row to `run_vm_op`, a
+// [`TOp::Ext`] row to `hot::step_ext`, which try every path and then the
+// generic op (the slow path, as C's handlers have theirs out of line).
+
+/// No place kind: the row leaves the core loop as its [`TOp`] says.
+const PL_NONE: u8 = 0;
+/// `Fetch` (`Read`/`Is`) of `$this->p[...]`, `$cv->p[...]` or a chain
+/// ending in a property (`ZEND_FETCH_OBJ_R` + `ZEND_FETCH_DIM_R` & co.):
+/// `Vm::fetch_prop_dims_fast`.
+const PL_FETCH_PROP: u8 = 1;
+/// `Fetch` (`Read`/`Is`) of `$GLOBALS['name'][...]` (`ZEND_FETCH_R` with
+/// `ZEND_FETCH_GLOBAL`, then `ZEND_FETCH_DIM_R`): `Vm::fetch_global_dims_fast`.
+const PL_FETCH_GLOBAL: u8 = 2;
+/// `Fetch` (`Read`/`Is`) of `$this->$name` / `$cv->$name`
+/// (`ZEND_FETCH_OBJ_R_SPEC_*_CV`): `Vm::fetch_dyn_prop_fast`.
+const PL_FETCH_DYN: u8 = 3;
+/// `Fetch` (`Read`/`Is`/`List`) of an element of a temporary, literal or
+/// variable read as a value (`ZEND_FETCH_DIM_R_SPEC_TMPVAR_*`,
+/// `ZEND_FETCH_LIST_R`): `spec::fetch_tmp_dims_in`.
+const PL_FETCH_TMP: u8 = 4;
+/// `Fetch` (`Read`/`Is`) of `A::$p[...]` (`ZEND_FETCH_STATIC_PROP_R` +
+/// `ZEND_FETCH_DIM_R`): `Vm::static_dim_fast` (`Read`), then
+/// `spec::fetch_static_dims_in`, in `run_vm_op`'s order.
+const PL_FETCH_STATIC: u8 = 5;
+/// `isset`/`empty` of a [`PL_FETCH_PROP`] place
+/// (`ZEND_ISSET_ISEMPTY_DIM_OBJ` / `_PROP_OBJ` after `ZEND_FETCH_OBJ_IS`):
+/// `Vm::isset_prop_dims_fast`.
+const PL_ISSET_PROP: u8 = 6;
+/// `isset($GLOBALS[$name])` (`ZEND_ISSET_ISEMPTY_VAR` with
+/// `ZEND_FETCH_GLOBAL`): `Vm::isset_global_fast`.
+const PL_ISSET_GLOBAL: u8 = 7;
+/// `isset`/`empty` of `A::$p[...]`: `spec::isset_static_dims_in`.
+const PL_ISSET_STATIC: u8 = 8;
+/// `unset($cv[...])`, `unset($this->p[...])` (`ZEND_UNSET_DIM`, after
+/// `ZEND_FETCH_DIM_UNSET` / `ZEND_FETCH_OBJ_UNSET`): `Vm::unset_dims_fast`.
+const PL_UNSET_DIMS: u8 = 9;
+/// `unset($cv)` (`ZEND_UNSET_CV`) of a function's variable holding no
+/// value or one whose release runs nothing: [`unset_cv_row`].
+const PL_UNSET_CV: u8 = 10;
+/// `Assign` to a [`PL_FETCH_PROP`] place or to `$cv[...]...` with `[]` or
+/// more than [`Op::AssignDimsCv`] covers (`ZEND_FETCH_OBJ_W` /
+/// `ZEND_FETCH_DIM_W` chain + `ZEND_ASSIGN_DIM` / `ZEND_ASSIGN_OBJ`):
+/// `Vm::assign_prop_dims_fast`.
+const PL_ASSIGN_PROP: u8 = 11;
+/// `Assign` to `A::$p[...]`: `spec::assign_static_dims_in`.
+const PL_ASSIGN_STATIC: u8 = 12;
+/// `Assign` to `$this->$name` / `$cv->$name`: `Vm::assign_dyn_prop_fast`.
+const PL_ASSIGN_DYN: u8 = 13;
+/// `isset`/`empty` of an element of a temporary ([`TOp::Ext`] row,
+/// `ZEND_ISSET_ISEMPTY_DIM_OBJ_SPEC_TMPVAR_*`): `spec::isset_tmp_dims_in`.
+const PL_ISSET_TMP: u8 = 14;
+/// `isset`/`empty` of `$cv[...]` the dims rows leave ([`TOp::Ext`] row,
+/// `ZEND_ISSET_ISEMPTY_DIM_OBJ_SPEC_CV_*`): `spec::isset_cv_dims_in`, the
+/// variable in `d`.
+const PL_ISSET_CV_DIMS: u8 = 15;
+
+/// A place row's `b` when the op's result is unused.
+const PL_NO_DST: u32 = u32::MAX;
+
+/// A fetch mode as a place row's `e`.
+const fn pl_mode_code(m: FetchMode) -> u8 {
+    match m {
+        FetchMode::Read => 0,
+        FetchMode::Is => 1,
+        FetchMode::List => 2,
+    }
+}
+
+/// The fetch mode of a place row's `e`.
+#[inline(always)]
+#[allow(clippy::inline_always)]
+fn pl_mode_of(e: u8) -> FetchMode {
+    match e {
+        0 => FetchMode::Read,
+        1 => FetchMode::Is,
+        _ => FetchMode::List,
+    }
+}
+
+/// An assigned value's operand as a place row's `(e, d)`; `None` for
+/// `Unused`.
+const fn pl_val_code(o: Operand) -> Option<(u8, u32)> {
+    match o {
+        Operand::Tmp(t) => Some((0, t)),
+        Operand::TmpKeep(t) => Some((1, t)),
+        Operand::Cv(c) => Some((2, c)),
+        Operand::Lit(l) => Some((3, l)),
+        Operand::Unused => None,
+    }
+}
+
+/// The operand of a place row's `(e, d)` ([`pl_val_code`]).
+#[inline(always)]
+#[allow(clippy::inline_always)]
+fn pl_val_of(e: u8, d: u32) -> Operand {
+    match e {
+        0 => Operand::Tmp(d),
+        1 => Operand::TmpKeep(d),
+        2 => Operand::Cv(d),
+        _ => Operand::Lit(d),
+    }
+}
+
+/// Whether `p` starts at `$this` or a variable.
+fn this_or_cv(p: &crate::opcode::Place) -> bool {
+    matches!(
+        p.base,
+        crate::opcode::PlaceBase::This | crate::opcode::PlaceBase::Cv(_)
+    )
+}
+
+/// `$GLOBALS['name'][$k]...` (the global shape of [`nested_place`]).
+fn globals_dims_place(p: &crate::opcode::Place) -> bool {
+    use crate::opcode::{PlaceBase, Seg};
+    matches!(
+        (&p.base, p.segs.as_slice()),
+        (PlaceBase::Global(Operand::Lit(_)), [Seg::Dim(_), ..])
+            | (
+                PlaceBase::GlobalsArray,
+                [Seg::Dim(Operand::Lit(_)), Seg::Dim(_), ..]
+            )
+    )
+}
+
+/// The place row of the op at `i`, lowered to a `row` without a kind:
+/// the kind of the one fast path its place's shape has (the first of
+/// [`run_vm_op`]'s or `hot::step_ext`'s that does not decline the shape
+/// outright, so a hit is the hit those would have had), and its operands.
+/// `None`, the row as it is, for any other op or shape.
+#[allow(clippy::too_many_lines)] // one arm per place op
+fn place_row_inst(code: &OpArray, i: usize, row: TOp) -> Option<Inst> {
+    use crate::opcode::{PlaceBase, Seg};
+    let op = code.ops.get(i)?;
+    let place_of = |pid: u32| code.places.get(pid as usize);
+    let tmp_ok = |t: u32| t < code.num_tmps;
+    let cv_ok = |c: u32| (c as usize) < code.cv_names.len();
+    let in_range = |o: Operand| match o {
+        Operand::Tmp(t) | Operand::TmpKeep(t) => t < code.num_tmps,
+        Operand::Cv(c) => (c as usize) < code.cv_names.len(),
+        Operand::Lit(l) => (l as usize) < code.literals.len(),
+        Operand::Unused => false,
+    };
+    let (k, a, b, d, e) = match (row, op) {
+        (TOp::VmOp, &Op::Fetch { place, mode, dst }) => {
+            let p = place_of(place)?;
+            if !tmp_ok(dst) {
+                return None;
+            }
+            let read_is = matches!(mode, FetchMode::Read | FetchMode::Is);
+            let k = if read_is && this_or_cv(p) && nested_place(p, false, true) {
+                PL_FETCH_PROP
+            } else if read_is && globals_dims_place(p) {
+                PL_FETCH_GLOBAL
+            } else if read_is && dyn_prop_place(p) {
+                PL_FETCH_DYN
+            } else if tmp_dims_place(p) {
+                PL_FETCH_TMP
+            } else if read_is && static_dims_place(p) {
+                PL_FETCH_STATIC
+            } else {
+                return None;
+            };
+            (k, place, dst, 0, pl_mode_code(mode))
+        }
+        (TOp::VmOp, &(Op::Isset { place, dst } | Op::Empty { place, dst })) => {
+            let empty = matches!(op, Op::Empty { .. });
+            let p = place_of(place)?;
+            if !tmp_ok(dst) {
+                return None;
+            }
+            let k = if this_or_cv(p) && nested_place(p, false, true) {
+                PL_ISSET_PROP
+            } else if static_dims_place(p) {
+                PL_ISSET_STATIC
+            } else if !empty && global_name_place(p, &in_range) {
+                PL_ISSET_GLOBAL
+            } else {
+                return None;
+            };
+            (k, place, dst, 0, u8::from(empty))
+        }
+        (TOp::VmOp, &Op::Unset { place }) => {
+            let p = place_of(place)?;
+            if !(this_or_cv(p) && nested_place(p, true, false)) {
+                return None;
+            }
+            (PL_UNSET_DIMS, place, PL_NO_DST, 0, 0)
+        }
+        // `unset($cv)`: not a hot op, so the row stays an exit (the trace
+        // JIT plans an exit row as a side exit; a `VmOp` row it would
+        // refuse with its whole loop), run in place by the core loop.
+        (TOp::Exit, &Op::Unset { place }) => {
+            let p = place_of(place)?;
+            let PlaceBase::Cv(cv) = p.base else {
+                return None;
+            };
+            if !p.segs.is_empty() || !cv_ok(cv) {
+                return None;
+            }
+            (PL_UNSET_CV, place, PL_NO_DST, cv, 0)
+        }
+        (TOp::VmOp, &Op::Assign { place, val, dst }) => {
+            let p = place_of(place)?;
+            if !in_range(val) || !dst.is_none_or(tmp_ok) {
+                return None;
+            }
+            let k = if static_dims_place(p) {
+                PL_ASSIGN_STATIC
+            } else if dyn_prop_place(p) {
+                PL_ASSIGN_DYN
+            } else if this_or_cv(p) && nested_place(p, true, true) {
+                PL_ASSIGN_PROP
+            } else {
+                return None;
+            };
+            let (e, d) = pl_val_code(val)?;
+            (k, place, dst.unwrap_or(PL_NO_DST), d, e)
+        }
+        // `hot::step_ext`'s `isset`/`empty` of a place that is not a bare
+        // variable: `isset_place_in`'s two shapes.
+        (TOp::Ext, &(Op::Isset { place, dst } | Op::Empty { place, dst })) => {
+            let empty = matches!(op, Op::Empty { .. });
+            let p = place_of(place)?;
+            if !tmp_ok(dst) {
+                return None;
+            }
+            let (k, d) = match p.base {
+                PlaceBase::Value(_) => (PL_ISSET_TMP, 0),
+                PlaceBase::Cv(cv)
+                    if cv_ok(cv)
+                        && !p.segs.is_empty()
+                        && p.segs.iter().all(|s| matches!(s, Seg::Dim(_))) =>
+                {
+                    (PL_ISSET_CV_DIMS, cv)
+                }
+                _ => return None,
+            };
+            (k, place, dst, d, u8::from(empty))
+        }
+        _ => return None,
+    };
+    Some(Inst {
+        k,
+        a,
+        b,
+        d,
+        e,
+        ..Inst::plain(row)
+    })
+}
+
+/// Gives the place ops of `tape` (as [`lower_op`] left them: a
+/// [`TOp::VmOp`], [`TOp::Ext`] or [`TOp::Exit`] row without a kind) their
+/// place rows ([`place_row_inst`]). `PHPRUST_TAPE_OFF=places` leaves them.
+fn place_rows(code: &OpArray, tape: &mut [Inst]) {
+    if switched_off("places") {
+        return;
+    }
+    for i in 0..code.ops.len() {
+        let Some(inst) = tape.get(i) else {
+            break;
+        };
+        if inst.k != PL_NONE || !matches!(inst.op, TOp::VmOp | TOp::Ext | TOp::Exit) {
+            continue;
+        }
+        if let Some(row) = place_row_inst(code, i, inst.op) {
+            tape[i] = row;
+        }
+    }
+}
+
+thread_local! {
+    /// The VM whose frame [`run_core`] is running, for the place rows
+    /// ([`place_row`]): set by [`run_tape`] before each entry of the core
+    /// loop (`St` stays four words: the JIT builds it too). Only read while
+    /// that core loop runs.
+    static CORE_VM: std::cell::Cell<*mut Vm> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+/// A [`TOp::VmOp`] place row ([`place_row_inst`]), or the [`TOp::Exit`]
+/// row of `unset($cv)`, in the core loop: the one fast path its kind
+/// names, the result stored as `run_vm_op` stores it. `false`, nothing
+/// changed, when that path declines (the row then goes to `run_vm_op`, or
+/// to `Vm::run`, as before it had a kind).
+///
+/// # Safety
+/// Called from [`run_core`] only, which [`run_tape`] entered after setting
+/// [`CORE_VM`] to its VM; the core loop does not use its frame pointers
+/// while this runs (the VM reaches the same frame through its stack), and
+/// none of these paths replaces the frame's slot vectors (they run no user
+/// code and attach no symbol table: `run_vm_op`'s contract for them).
+#[inline(never)]
+#[allow(clippy::too_many_lines)] // one short arm per kind
+unsafe fn place_row(inst: &Inst) -> bool {
+    let vm = CORE_VM.with(std::cell::Cell::get);
+    if vm.is_null() {
+        std::hint::cold_path();
+        return false;
+    }
+    // SAFETY: the caller's contract: `run_tape`'s VM, suspended in its
+    // call of the core loop.
+    let vm = unsafe { &mut *vm };
+    let place = inst.a;
+    match inst.k {
+        PL_FETCH_PROP | PL_FETCH_GLOBAL | PL_FETCH_DYN | PL_FETCH_TMP | PL_FETCH_STATIC => {
+            let mode = pl_mode_of(inst.e);
+            let v = match inst.k {
+                PL_FETCH_PROP => vm.fetch_prop_dims_fast(place, mode),
+                PL_FETCH_GLOBAL => vm.fetch_global_dims_fast(place, mode),
+                PL_FETCH_DYN => vm.fetch_dyn_prop_fast(place, mode),
+                PL_FETCH_TMP => {
+                    super::spec::fetch_tmp_dims_in(vm.frame_mut(), place, mode == FetchMode::Is)
+                }
+                _ if mode == FetchMode::Read => vm.static_dim_fast(place, false).or_else(|| {
+                    super::spec::fetch_static_dims_in(vm.frame_mut(), place, false)
+                }),
+                _ => super::spec::fetch_static_dims_in(vm.frame_mut(), place, true),
+            };
+            let Some(v) = v else {
+                std::hint::cold_path();
+                return false;
+            };
+            vm.set_tmp(inst.b, v);
+            true
+        }
+        PL_ISSET_PROP | PL_ISSET_GLOBAL | PL_ISSET_STATIC => {
+            let empty = inst.e != 0;
+            let r = match inst.k {
+                PL_ISSET_PROP => vm.isset_prop_dims_fast(place, empty),
+                PL_ISSET_GLOBAL => vm.isset_global_fast(place, false),
+                _ => super::spec::isset_static_dims_in(vm.frame_mut(), place, empty),
+            };
+            let Some(r) = r else {
+                std::hint::cold_path();
+                return false;
+            };
+            vm.set_tmp(inst.b, Value::Bool(r));
+            true
+        }
+        PL_UNSET_DIMS => vm.unset_dims_fast(place),
+        PL_UNSET_CV => unset_cv_row(vm.frame_mut(), inst.d),
+        PL_ASSIGN_PROP | PL_ASSIGN_STATIC | PL_ASSIGN_DYN => {
+            // The value as `run_vm_op` reads it (`read` + `copy_on_assign`).
+            let val = pl_val_of(inst.e, inst.d);
+            let Some(v) = super::spec::dim_value_in(vm.frame(), val) else {
+                std::hint::cold_path();
+                return false;
+            };
+            let stored = match inst.k {
+                PL_ASSIGN_PROP => vm.assign_prop_dims_fast(place, v),
+                PL_ASSIGN_STATIC => super::spec::assign_static_dims_in(vm.frame_mut(), place, v),
+                _ => vm.assign_dyn_prop_fast(place, v),
+            };
+            // A decline hands the value back: released here, as
+            // `run_vm_op` releases it (the generic op reads it afresh).
+            let Ok(r) = stored else {
+                std::hint::cold_path();
+                return false;
+            };
+            // A consumed temporary, released once the store is done.
+            if let Operand::Tmp(t) = val {
+                vm.set_tmp(t, Value::Null);
+            }
+            vm.set_dst((inst.b != PL_NO_DST).then_some(inst.b), r);
+            true
+        }
+        _ => {
+            std::hint::cold_path();
+            false
+        }
+    }
+}
+
+/// `ZEND_UNSET_CV` (`Zend/zend_vm_def.h`): the variable becomes undefined
+/// and its old value is released. Only where that is all it does: a
+/// function's frame (the main script's variables are the global scope's
+/// as well) without an attached symbol table, and an old value whose
+/// release runs nothing and buffers no GC root (none, null, a bool, a
+/// number, a string: php-src's `!Z_REFCOUNTED` case, plus strings).
+/// `false`, nothing changed, otherwise: a reference (`global`, `static`, a
+/// by-reference parameter: only the binding goes), an array or an object
+/// go to the generic op.
+#[inline]
+fn unset_cv_row(f: &mut Frame, cv: u32) -> bool {
+    if f.symtab_attached() || f.kind() != crate::vm::FrameKind::Function {
+        std::hint::cold_path();
+        return false;
+    }
+    let Some(slot) = f.slots.cvs_mut().get_mut(cv as usize) else {
+        std::hint::cold_path();
+        return false;
+    };
+    if !super::spec::is_plain_slot(slot.get()) {
+        std::hint::cold_path();
+        return false;
+    }
+    // A scalar owns nothing (forgotten, without the drop glue's call); a
+    // string's release has no side effect.
+    if let Some(old) = slot.set(None) {
+        if matches!(
+            old,
+            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+        ) {
+            std::mem::forget(old);
+        } else {
+            drop(old);
+        }
+    }
+    true
+}
+
+/// A [`TOp::Ext`] place row ([`PL_ISSET_TMP`], [`PL_ISSET_CV_DIMS`]) in
+/// the core loop: `hot::step_ext`'s `isset`/`empty` of the place, on the
+/// frame alone. `false`, nothing changed, when it declines (the row then
+/// goes to `hot::step_ext`, as before it had a kind).
+///
+/// # Safety
+/// `f` is the frame the core loop runs.
+#[inline(never)]
+unsafe fn isset_place_row(f: *mut Frame, inst: &Inst) -> bool {
+    // SAFETY: the caller's contract.
+    let f = unsafe { &mut *f };
+    let empty = inst.e != 0;
+    let r = match inst.k {
+        PL_ISSET_TMP => super::spec::isset_tmp_dims_in(f, inst.a, empty),
+        PL_ISSET_CV_DIMS => super::spec::isset_cv_dims_in(f, inst.d, inst.a, empty),
+        _ => None,
+    };
+    let Some(r) = r else {
+        std::hint::cold_path();
+        return false;
+    };
+    hot::set_tmp_in(f, inst.b, Value::Bool(r));
+    true
+}
+
 /// The numeric instruction ([`tape_ops!`]'s generated families) of the op
 /// at `i`, if it has one.
 #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
@@ -2132,6 +2657,7 @@ pub(crate) fn lower(code: &OpArray) -> Box<[Inst]> {
         }));
     }
     tape.push(Inst::plain(TOp::Exit));
+    place_rows(code, &mut tape);
     dims::shape_literals(code, &mut tape);
     calls::number_new_sites(&mut tape);
     calls::number_plan_sites(&mut tape);
@@ -2355,6 +2881,10 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                     lits: lits.as_ptr().cast(),
                     f: std::ptr::from_mut(f),
                 };
+                // The place rows reach the VM through `CORE_VM`
+                // ([`place_row`]): named before each entry.
+                let core_vm = std::ptr::from_mut(vm);
+                CORE_VM.with(|c| c.set(core_vm));
                 // SAFETY: the frame is `usable` for this tape (tested
                 // above; a hot op that attaches a symbol table sends the
                 // frame back through that test below), and `p` points into
