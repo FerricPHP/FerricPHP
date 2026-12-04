@@ -2259,11 +2259,15 @@ pub struct Frame {
     /// Called scope (`static`).
     called: Option<Rc<Class>>,
     /// Whether `scope` and `called` are uncounted (php-src's
-    /// `fbc->common.scope` and `Z_OBJCE(This)`, plain pointers): set by a
-    /// planned method call ([`Frame::set_borrowed_scopes`]), whose `$this`
-    /// keeps its class, and so the method's scope (an ancestor or the
-    /// class itself), alive. Any mutable access makes them counted first
-    /// ([`Frame::own_scopes`]); the frame's release forgets them.
+    /// `fbc->common.scope` and `Z_OBJCE(This)` or the `ce` in `This`,
+    /// plain pointers): set by a planned method or static call
+    /// ([`Frame::set_borrowed_scopes`]), whose classes are declared ones
+    /// that outlive the frame's call (a method's `$this` keeps its class,
+    /// and so the method's scope, alive; the class table holds a static
+    /// call's to the request's end). Any mutable access makes them counted
+    /// first ([`Frame::own_scopes`]), and so does a fiber taking the frame
+    /// off the stack ([`Frame::own_handles`]); the frame's release
+    /// forgets them.
     scopes_borrowed: bool,
     /// Where the return value goes.
     ret: RetTarget,
@@ -3696,14 +3700,19 @@ impl Frame {
     }
 
     /// Sets `scope` and `called` of a frame holding neither, uncounted
-    /// (php-src's plain pointers), for a call whose `$this` (already in the
-    /// frame, or set right after with no access in between) is an object of
-    /// `called`, and whose method's scope `scope` is `called` or an
-    /// ancestor: alive as long as `$this` is.
+    /// (php-src's plain pointers), for a call whose classes outlive it: a
+    /// method call whose `$this` (already in the frame, or set right after
+    /// with no access in between) is an object of `called`, and whose
+    /// method's scope `scope` is `called` or an ancestor, alive as long as
+    /// `$this` is; or a static call (`ZEND_INIT_STATIC_METHOD_CALL`) of
+    /// declared classes, which the class table holds to the request's end
+    /// (`Vm::request_reset`, after every frame of the request has
+    /// returned; `Vm::preload_link`'s failure path lets go only of a class
+    /// it registered itself, with no frame of its methods live).
     ///
     /// # Safety
-    /// `scope` and `called` point at live classes kept alive by the frame's
-    /// `$this`, as above.
+    /// `scope` and `called` point at live classes that stay alive while
+    /// the frame is live, as above.
     #[inline(always)]
     #[allow(clippy::inline_always)] // once per planned method call
     pub(crate) unsafe fn set_borrowed_scopes(&mut self, scope: *const Class, called: *const Class) {
@@ -3838,15 +3847,16 @@ impl Frame {
     }
 
     /// Both function handles counted ([`Frame::own_func`],
-    /// [`Frame::own_code`]), and a borrowed `$this` ([`Frame::own_this`]):
-    /// for a frame that leaves the call stack and may outlive the
-    /// request's tables or its caller's hold of the object (a suspended
-    /// fiber's, [`FrameStack::split_off`]).
+    /// [`Frame::own_code`]), a borrowed `$this` ([`Frame::own_this`]) and
+    /// borrowed scopes ([`Frame::own_scopes`]): for a frame that leaves
+    /// the call stack and may outlive the request's tables or its caller's
+    /// hold of the object (a suspended fiber's, [`FrameStack::split_off`]).
     #[inline]
     pub(crate) fn own_handles(&mut self) {
         self.own_func();
         self.own_code();
         self.own_this();
+        self.own_scopes();
     }
 
     /// Lets go of the function (`func` empty after): a counted handle is
@@ -8215,6 +8225,38 @@ mod tests {
         assert_eq!(o.refcount(), 2);
         drop(taken);
         assert_eq!(o.refcount(), 1);
+    }
+
+    /// A static call's scopes held uncounted (`Name::m()`, as php-src's
+    /// `ce` pointers): the releases forget them, and a fiber taking the
+    /// frame off the stack counts them (it may outlive the class table),
+    /// releasing them as counted handles after.
+    #[test]
+    fn borrowed_static_scopes_are_forgotten_or_counted_off_the_stack() {
+        let vm = crate::Vm::new(&crate::VmOptions::default(), Box::new(std::io::sink()));
+        let cls = vm.find_class(b"stdclass").expect("stdClass is declared");
+        let base = Rc::strong_count(&cls);
+        let empty = Code::new(OpArray::default());
+        let caller = Frame::new_pooled(empty.clone());
+        let mut f = Frame::new_pooled(empty.clone());
+        // SAFETY: `cls` (and the table) outlive `f`'s uses below.
+        unsafe { f.set_borrowed_scopes(Rc::as_ptr(&cls), Rc::as_ptr(&cls)) };
+        assert_eq!(Rc::strong_count(&cls), base);
+        f.release_plain(&caller);
+        assert!(f.scope().is_none() && f.called().is_none() && !f.scopes_borrowed);
+        assert_eq!(Rc::strong_count(&cls), base);
+        // SAFETY: as above.
+        unsafe { f.set_borrowed_scopes(Rc::as_ptr(&cls), Rc::as_ptr(&cls)) };
+        let mut stack = super::FrameStack::new();
+        stack.push(caller);
+        stack.push(f);
+        let taken = stack.split_off(1);
+        assert!(!taken[0].scopes_borrowed);
+        assert_eq!(Rc::strong_count(&cls), base + 2);
+        drop(stack);
+        drop(taken);
+        assert_eq!(Rc::strong_count(&cls), base);
+        drop(vm);
     }
 }
 

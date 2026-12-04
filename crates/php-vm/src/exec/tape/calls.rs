@@ -1254,12 +1254,44 @@ fn plan_takes_class(plan: &Plan, code: &crate::opcode::Code, at: usize, cls_addr
     }
 }
 
-/// The call's `$this`, class scope and called class.
-type PlanHandles = (
-    Option<Obj>,
-    Option<Rc<crate::class::Class>>,
-    Option<Rc<crate::class::Class>>,
-);
+/// The `$this`, class scope and called class of a static call's frame,
+/// uncounted, as php-src's `ZEND_INIT_STATIC_METHOD_CALL` stores them
+/// (`fbc->common.scope`, and in `This` either the called `ce` pointer or
+/// the caller's own object without `ZEND_CALL_RELEASE_THIS`): a null
+/// class is none.
+///
+/// The classes are declared ones, which the class table holds from their
+/// declaration to the request's end (it lets a class go only in
+/// `Vm::request_reset`, after the request's code has run, and in
+/// `Vm::preload_link`'s failure path, for a class that was registered by
+/// that same link and so has no frame of its methods live), past the
+/// call; the frame forgets them at its release
+/// (`Frame::set_borrowed_scopes`).
+#[derive(Clone, Copy)]
+struct StaticHandles {
+    /// Whether the callee's `$this` is the caller's own (an instance
+    /// method called as `self::` / `parent::` / `static::name()`).
+    this: bool,
+    scope: *const crate::class::Class,
+    called: *const crate::class::Class,
+}
+
+/// A live class of a plan's weak handle, uncounted: null for none, `None`
+/// for a class that is gone.
+#[inline(always)]
+#[allow(clippy::inline_always)] // part of `plan_static_handles`
+fn plan_class_ptr(
+    w: Option<&std::rc::Weak<crate::class::Class>>,
+) -> Option<*const crate::class::Class> {
+    match w {
+        Some(w) if w.strong_count() > 0 => Some(w.as_ptr()),
+        Some(_) => {
+            std::hint::cold_path();
+            None
+        }
+        None => Some(std::ptr::null()),
+    }
+}
 
 /// The handles of a static call's frame, as [`prepare_static`] and
 /// [`prepare_relative_static`] set them: for `Name::name()` the cached
@@ -1269,19 +1301,21 @@ type PlanHandles = (
 /// class when that is a subclass of it (the three specs forward it), an
 /// instance method the caller's `$this` when its class is one. `None`
 /// for anything else (the call is then made the usual way).
+///
+/// Read without a count ([`StaticHandles`]): two weak handles were
+/// upgraded at each call (a test and an increment each) and released at
+/// each return.
 #[inline(always)]
 #[allow(clippy::inline_always)] // part of `call_plain`
-fn plan_static_handles(plan: &Plan, caller: &crate::vm::Frame) -> Option<PlanHandles> {
-    let scope = match &plan.method_scope {
-        Some(w) => Some(w.upgrade()?),
-        None => None,
-    };
+fn plan_static_handles(plan: &Plan, caller: &crate::vm::Frame) -> Option<StaticHandles> {
+    let scope = plan_class_ptr(plan.method_scope.as_ref())?;
     let PlanKind::Relative(spec) = &plan.kind else {
-        let called = match &plan.called {
-            Some(w) => Some(w.upgrade()?),
-            None => None,
-        };
-        return Some((None, scope, called));
+        let called = plan_class_ptr(plan.called.as_ref())?;
+        return Some(StaticHandles {
+            this: false,
+            scope,
+            called,
+        });
     };
     if caller.kind() == FrameKind::Builtin {
         return None;
@@ -1293,17 +1327,71 @@ fn plan_static_handles(plan: &Plan, caller: &crate::vm::Frame) -> Option<PlanHan
     }
     if plan.is_static {
         let late_bound = match caller.called() {
-            Some(c) if c.is_subclass_of(cls) => Rc::clone(c),
-            _ => Rc::clone(cls),
+            Some(c) if c.is_subclass_of(cls) => Rc::as_ptr(c),
+            _ => Rc::as_ptr(cls),
         };
-        return Some((None, scope, Some(late_bound)));
+        return Some(StaticHandles {
+            this: false,
+            scope,
+            called: late_bound,
+        });
     }
     let this = caller.this()?;
     let late_bound = crate::object::class_of(this);
     if !late_bound.is_subclass_of(cls) {
         return None;
     }
-    Some((Some(this.clone()), scope, Some(Rc::clone(late_bound))))
+    Some(StaticHandles {
+        this: true,
+        scope,
+        called: Rc::as_ptr(late_bound),
+    })
+}
+
+/// Sets a planned static call's handles ([`plan_static_handles`]) on its
+/// readied frame `frame` once the arguments passed: the caller's `$this`
+/// borrowed for an instance method, the scopes borrowed when both are
+/// set, else counted (a call without a scope or called class).
+///
+/// # Safety
+/// `h` is what `plan_static_handles` found for `caller` in this call, and
+/// nothing has run since that could let its classes go (the arguments'
+/// checks and copies run no PHP code); `frame` is readied and entered
+/// right after as `caller`'s callee.
+#[inline(always)]
+#[allow(clippy::inline_always)] // part of `call_planned`
+unsafe fn plan_enter_static(
+    frame: &mut crate::vm::Frame,
+    caller: &crate::vm::Frame,
+    h: StaticHandles,
+) {
+    if h.this {
+        if let Some(o) = caller.this() {
+            // SAFETY: `o` is the calling frame's `$this`, held by it until
+            // `frame` (its callee, entered right after) has returned;
+            // `frame` holds no `$this` (readied).
+            unsafe { frame.set_borrowed_this(o) };
+        }
+    }
+    if !h.scope.is_null() && !h.called.is_null() {
+        // SAFETY: two live declared classes (the contract), which the
+        // class table holds past the call (`StaticHandles`); the frame
+        // holds neither (readied).
+        unsafe { frame.set_borrowed_scopes(h.scope, h.called) };
+        return;
+    }
+    let counted = |p: *const crate::class::Class| {
+        (!p.is_null()).then(|| {
+            // SAFETY: a live class (the contract): the count taken is the
+            // handle's own.
+            unsafe {
+                Rc::increment_strong_count(p);
+                Rc::from_raw(p)
+            }
+        })
+    };
+    fill(frame.scope_mut(), counted(h.scope));
+    fill(frame.called_mut(), counted(h.called));
 }
 
 /// The call of the planned site at `at` of `code`, the current frame's,
@@ -1572,7 +1660,7 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
     // What the call's frame holds besides its arguments. A method's
     // object must be of the plan's class, called from its scope; its
     // handle is taken after the arguments are known to pass.
-    let mut handles: Option<PlanHandles> = None;
+    let mut handles: Option<StaticHandles> = None;
     match &plan.kind {
         PlanKind::Function => {}
         PlanKind::Method(obj) => {
@@ -1779,10 +1867,11 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
         // (Out of line: its values kept in registers across the argument
         // loop cost every call spills.)
         plan_enter_this(frame, caller, plan, *obj);
-    } else if let Some((this, scope, called)) = handles {
-        fill(frame.this_mut(), this);
-        fill(frame.scope_mut(), scope);
-        fill(frame.called_mut(), called);
+    } else if let Some(h) = handles {
+        // SAFETY: `h` was found for `caller` above, and only the
+        // arguments' checks and copies ran since (no PHP code); the frame
+        // is entered below as `caller`'s callee.
+        unsafe { plan_enter_static(frame, caller, h) };
     }
     // `i_init_func_execute_data`: the header in one sequence, with
     // `EX(return_value)` the result slot's address, so the plain return
