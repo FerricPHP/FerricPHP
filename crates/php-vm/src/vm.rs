@@ -1070,6 +1070,33 @@ pub struct FrameStack {
     #[allow(clippy::vec_box)] // the boxes are the point: frames that never move
     vec: Vec<Box<Frame>>,
     live: usize,
+    /// One more than the index of the newest frame of the global scope
+    /// (`Vm::global_scope_top`) as the last walk down the stack found it;
+    /// `0`, none known. php-src has the attached global frame at hand
+    /// (`EG(symbol_table)`'s `IS_INDIRECT` slots point at its CVs); this
+    /// is the stack's memory of it, so that a `global` statement run
+    /// several calls above it does not walk the frames below each time
+    /// ([`FrameStack::hinted_global_top`] proves it in O(1)).
+    ///
+    /// It is cleared by every method that can place a frame of the global
+    /// scope on the stack (a `Main` frame, or one sharing the global
+    /// table: `push`, `push_box`, `insert`, `extend`, `splice`) or move
+    /// live frames below others (`drain`, `split_off`), and by `clear`.
+    /// The methods that only take frames off (the returns' `pop_returned`,
+    /// `leave_released`, `pop_cleared_top`, ...) and the call protocol's
+    /// pushes (`enter_pooled`, `push_in_place`, `push_builtin*`, and
+    /// `push_boxed` of a generator's frame) leave it: those pushes place
+    /// only function, builtin or generator frames, whose variable store
+    /// is their own or `empty_vars` (`Frame::reinit_for_call`,
+    /// `Frame::ready_builtin`, `Frame::clear_for_reuse` never keep a
+    /// shared store), never the global table, and never of kind `Main`.
+    /// So while it is set, the frames below the remembered one are those
+    /// the walk saw, all of the global scope: had one of them gone, the
+    /// remembered index would have been popped too, and only those
+    /// non-global pushes could have put a frame there again. Hence
+    /// `hinted_global_top` only checks the remembered frame and the one
+    /// above it. A `Cell`: the walk refreshes it through `&self`.
+    global_top: std::cell::Cell<usize>,
 }
 
 impl FrameStack {
@@ -1077,6 +1104,7 @@ impl FrameStack {
         Self {
             vec: Vec::with_capacity(128),
             live: 0,
+            global_top: std::cell::Cell::new(0),
         }
     }
 
@@ -1084,7 +1112,57 @@ impl FrameStack {
         Self {
             vec: Vec::with_capacity(cap),
             live: 0,
+            global_top: std::cell::Cell::new(0),
         }
+    }
+
+    /// The newest frame of the global scope and its index, from
+    /// [`FrameStack::global_top`]'s memory, when it is proven still to be
+    /// that frame: it shares the global table `globals`, and the frame
+    /// above it, if any, is not of the global scope (neither `Main` nor
+    /// sharing `globals`). `None` when nothing is remembered or the proof
+    /// fails: the caller walks ([`Vm::global_scope_top`]).
+    ///
+    /// The frames below it need no look (see `global_top`): the walk that
+    /// set the memory found them all of the global scope, and they are
+    /// still there. The remembered frame's own test is the strict one
+    /// (its store is `globals`, not only a `Main` kind): a table replaced
+    /// since (the request reset) fails it.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // once per warm `global` bind
+    pub(crate) fn hinted_global_top(
+        &self,
+        globals: *const RefCell<VarStore>,
+    ) -> Option<(usize, &Frame)> {
+        let h = self.global_top.get();
+        let live = self.as_slice();
+        let t = h.checked_sub(1)?;
+        let f = live.get(t)?;
+        if !std::ptr::eq(Rc::as_ptr(&f.vars_store), globals) {
+            return None;
+        }
+        let above_global = live.get(h).is_some_and(|n| {
+            n.kind == FrameKind::Main || std::ptr::eq(Rc::as_ptr(&n.vars_store), globals)
+        });
+        if above_global {
+            return None;
+        }
+        Some((t, &**f))
+    }
+
+    /// Remembers `top` as the newest frame of the global scope (the walk's
+    /// result, [`Vm::global_scope_top`]), or that there is none.
+    #[inline]
+    pub(crate) fn remember_global_top(&self, top: Option<usize>) {
+        self.global_top.set(top.map_or(0, |t| t + 1));
+    }
+
+    /// Forgets the newest frame of the global scope (a frame that may be
+    /// of the global scope was placed, or live frames moved).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a store
+    fn forget_global_top(&self) {
+        self.global_top.set(0);
     }
 
     #[inline(always)]
@@ -1274,6 +1352,7 @@ impl FrameStack {
         if crate::callstats::enabled() {
             crate::callstats::note_frame(frame.code(), frame.kind());
         }
+        self.forget_global_top();
         if self.live < self.vec.len() {
             *self.vec[self.live] = frame;
         } else {
@@ -1316,6 +1395,7 @@ impl FrameStack {
     /// released frames kept for the next calls stay, one place up.
     #[inline]
     pub(crate) fn push_box(&mut self, frame: Box<Frame>) {
+        self.forget_global_top();
         self.vec.insert(self.live, frame);
         self.live += 1;
     }
@@ -1362,6 +1442,7 @@ impl FrameStack {
 
     #[inline]
     pub fn clear(&mut self) {
+        self.forget_global_top();
         self.live = 0;
         self.vec.clear();
     }
@@ -1616,6 +1697,7 @@ impl FrameStack {
             std::ops::Bound::Unbounded => self.live,
         };
         let count = end.saturating_sub(start);
+        self.forget_global_top();
         self.live = self.live.saturating_sub(count);
         self.vec.drain(start..end)
     }
@@ -1624,6 +1706,7 @@ impl FrameStack {
     /// [`FrameStack::split_off`]), each in the place of the released frame
     /// kept at its depth, as [`FrameStack::push`] puts a frame there.
     pub fn extend<I: IntoIterator<Item = Box<Frame>>>(&mut self, iter: I) {
+        self.forget_global_top();
         for f in iter {
             if self.live < self.vec.len() {
                 self.vec[self.live] = f;
@@ -1640,6 +1723,7 @@ impl FrameStack {
             return Vec::new();
         }
         let count = self.live - at;
+        self.forget_global_top();
         self.live = at;
         self.vec.drain(at..(at + count)).collect()
     }
@@ -1651,6 +1735,7 @@ impl FrameStack {
         R: std::ops::RangeBounds<usize>,
         I: IntoIterator<Item = Box<Frame>>,
     {
+        self.forget_global_top();
         self.vec.truncate(self.live);
         let removed: Vec<Box<Frame>> = self.vec.splice(range, replace_with).collect();
         self.live = self.vec.len();
@@ -1658,6 +1743,7 @@ impl FrameStack {
     }
 
     pub fn insert(&mut self, index: usize, element: Frame) {
+        self.forget_global_top();
         self.vec.truncate(self.live);
         self.vec.insert(index, Box::new(element));
         self.live += 1;
@@ -1799,7 +1885,11 @@ impl std::ops::IndexMut<usize> for FrameStack {
 impl From<Vec<Box<Frame>>> for FrameStack {
     fn from(v: Vec<Box<Frame>>) -> Self {
         let live = v.len();
-        Self { vec: v, live }
+        Self {
+            vec: v,
+            live,
+            global_top: std::cell::Cell::new(0),
+        }
     }
 }
 
@@ -6143,8 +6233,31 @@ impl Vm {
     /// script's, or a top-level `include`/`eval` above it sharing the
     /// global table. Those frames form the bottom of the stack (see
     /// [`Vm::sync_global_frames`]). `None` when there is none.
+    ///
+    /// php-src has it at hand (the frame `EG(symbol_table)` is attached
+    /// to); here the stack remembers the last walk's answer
+    /// ([`FrameStack::hinted_global_top`], proven in O(1)) and walks only
+    /// when that fails.
     #[inline]
     pub(crate) fn global_scope_top(&self) -> Option<usize> {
+        if let Some((t, _)) = self.frames.hinted_global_top(Rc::as_ptr(&self.globals)) {
+            return Some(t);
+        }
+        self.global_scope_top_walk()
+    }
+
+    /// [`Vm::global_scope_top`] by walking up from the bottom of the stack,
+    /// its answer remembered for the next ([`FrameStack::remember_global_top`]).
+    #[inline(never)]
+    fn global_scope_top_walk(&self) -> Option<usize> {
+        let top = self.global_scope_top_by_walk();
+        self.frames.remember_global_top(top);
+        top
+    }
+
+    /// The walk of [`Vm::global_scope_top_walk`].
+    #[inline]
+    fn global_scope_top_by_walk(&self) -> Option<usize> {
         let globals = Rc::as_ptr(&self.globals);
         let global = |f: &Frame| {
             f.kind == FrameKind::Main || std::ptr::eq(Rc::as_ptr(&f.vars_store), globals)
@@ -6288,23 +6401,35 @@ impl Vm {
             let idx = ci as usize;
             // The newest global-scope frame, below the running one (a
             // `global` statement of the global scope itself, or one run
-            // on a fiber's own stack, takes the generic bind).
-            let Some(top) = self.global_scope_top() else {
-                std::hint::cold_path();
-                return false;
+            // on a fiber's own stack, takes the generic bind): php-src's
+            // attached frame, at hand as the stack remembers it
+            // (`FrameStack::hinted_global_top`: one load and the two
+            // frames' tests, no walk), its store the global table.
+            let main = match self.frames.hinted_global_top(Rc::as_ptr(&self.globals)) {
+                Some((top, main)) => {
+                    if top + 1 >= self.frames.len() {
+                        std::hint::cold_path();
+                        return false;
+                    }
+                    main
+                }
+                None => {
+                    std::hint::cold_path();
+                    let Some(top) = self.global_scope_top_walk() else {
+                        return false;
+                    };
+                    if top + 1 >= self.frames.len() {
+                        return false;
+                    }
+                    let Some(main) = self.frames.get(top) else {
+                        return false;
+                    };
+                    if !Rc::ptr_eq(&main.vars_store, &self.globals) {
+                        return false;
+                    }
+                    main
+                }
             };
-            if top + 1 >= self.frames.len() {
-                std::hint::cold_path();
-                return false;
-            }
-            let Some(main) = self.frames.get(top) else {
-                std::hint::cold_path();
-                return false;
-            };
-            if !Rc::ptr_eq(&main.vars_store, &self.globals) {
-                std::hint::cold_path();
-                return false;
-            }
             // The table slot's indirection: the main frame's compiled
             // variable of the slot's name (`NO_MAIN_CV`: a direct entry).
             let entry = &mut self.global_main_cv[idx & (crate::place::GLOBAL_SLOT_CACHE - 1)];
@@ -6321,7 +6446,18 @@ impl Vm {
                 // A direct entry: the table's own slot.
                 // `p->key == varname || (p->h == ZSTR_H(varname) &&
                 // zend_string_equal_content(p->key, varname))`
-                let Ok(st) = self.globals.try_borrow() else {
+                //
+                // A read of the table without counting a borrow, as
+                // php-src reads `EG(symbol_table)`: `Err` while it is
+                // borrowed mutably.
+                // SAFETY: `st` lives to the end of this block only, and
+                // nothing in it can borrow the table mutably: it compares
+                // the slot's name, reads its value and the running
+                // frame's CV, and clones a reference handle (a count
+                // increment); no value is released and no PHP code runs.
+                // The bind that may release the CV's old value
+                // (`Vm::cv_bind`) runs after the block.
+                let Ok(st) = (unsafe { self.globals.try_borrow_unguarded() }) else {
                     std::hint::cold_path();
                     return false;
                 };
@@ -6491,6 +6627,51 @@ mod tests {
         assert!(matches!(&v, Some(Value::Str(s)) if s.as_bytes() == b"abc"));
         // The slot still holds its value.
         assert!(f.peek_cv(0, |s| matches!(s, Some(Value::Str(_)))));
+    }
+
+    #[test]
+    fn the_remembered_global_top_is_proven_and_forgotten_on_pushes() {
+        let empty = Code::new(OpArray::default());
+        let globals = Rc::new(RefCell::new(super::VarStore::default()));
+        let g = Rc::as_ptr(&globals);
+        let global_frame = |kind| Frame::with_vars(empty.clone(), kind, globals.clone(), None);
+        let top = |s: &super::FrameStack| s.hinted_global_top(g).map(|(t, _)| t);
+
+        let mut stack = super::FrameStack::new();
+        stack.push(global_frame(FrameKind::Main));
+        stack.push(global_frame(FrameKind::Include));
+        stack.push(frame_with(&["a"]));
+        // Nothing remembered yet.
+        assert_eq!(top(&stack), None);
+        stack.remember_global_top(Some(1));
+        assert_eq!(top(&stack), Some(1));
+        // A frame above the remembered one that is of the global scope
+        // disproves it: index 0 is not the newest.
+        stack.remember_global_top(Some(0));
+        assert_eq!(top(&stack), None);
+        stack.remember_global_top(Some(1));
+        // A function's frame released and taken off: still proven, the
+        // remembered frame now the top one.
+        stack.release_top(&empty);
+        assert_eq!(top(&stack), Some(1));
+        // A push forgets it (it may place a frame of the global scope).
+        stack.push(global_frame(FrameKind::Include));
+        assert_eq!(top(&stack), None);
+        stack.remember_global_top(Some(2));
+        assert_eq!(top(&stack), Some(2));
+        // The global table replaced (the request reset): disproven.
+        let other = Rc::new(RefCell::new(super::VarStore::default()));
+        assert!(stack.hinted_global_top(Rc::as_ptr(&other)).is_none());
+        // Moving live frames forgets it too.
+        drop(stack.split_off(2));
+        assert_eq!(top(&stack), None);
+        stack.remember_global_top(Some(1));
+        stack.clear();
+        assert_eq!(top(&stack), None);
+        // `None` remembered: nothing proven.
+        stack.push(global_frame(FrameKind::Main));
+        stack.remember_global_top(None);
+        assert_eq!(top(&stack), None);
     }
 
     #[test]
