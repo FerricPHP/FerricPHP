@@ -941,8 +941,6 @@ pub(super) fn plan_missing(code: &crate::opcode::Code, site: usize) -> bool {
 /// `frame` is the frame the core loop runs (`St::f`).
 #[inline(always)]
 #[allow(clippy::inline_always)] // a few loads, once per call row
-#[inline(always)]
-#[allow(clippy::inline_always)] // a test in the core loop's call arm
 pub(super) unsafe fn site_planned(frame: *const crate::vm::Frame, site: usize) -> bool {
     // SAFETY: the caller's; the frame holds its op array.
     let code: &crate::opcode::Code = unsafe { (*frame).code() };
