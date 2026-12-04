@@ -1,5 +1,8 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend_object_handlers.c, Zend/zend_vm_def.h. Similarity metric to original: 1%
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+//   Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Handlers of the dedicated property ops ([`Op::FetchObjProp`],
 //! [`Op::FetchObjPropDim`], [`Op::AssignObjProp`], [`Op::AssignObjPropDim`],
 //! [`Op::AssignOpObjProp`], [`Op::AssignOpObjPropDim`], [`Op::IncDecObjProp`],
@@ -70,8 +73,10 @@ fn write_hit_key(f: &Frame, pid: PlaceId) -> Option<Hit> {
     if f.kind() == FrameKind::Builtin {
         return None;
     }
-    let cache = f.code().prop_cache.try_borrow().ok()?;
-    let e = cache.get(pid as usize)?;
+    // SAFETY: as in `plain_key_lean`: the entry's fields are copied out at
+    // once, and nothing runs meanwhile that could refill the cache.
+    let cache = unsafe { f.code().prop_cache.try_borrow_unguarded() }.ok()?;
+    let e = entry_for_base(f, cache.get(pid as usize)?);
     if e.class_addr == 0 || e.flags & (PC_WRITE | PC_INIT) == 0 || e.scope_addr != scope_addr(f) {
         return None;
     }
@@ -95,8 +100,13 @@ fn hit_key(f: &Frame, pid: PlaceId, want: u16, refuse: u16) -> Option<Hit> {
     if f.kind() == FrameKind::Builtin {
         return None;
     }
-    let cache = f.code().prop_cache.try_borrow().ok()?;
-    let e = cache.get(pid as usize)?;
+    // SAFETY: as in `plain_key_lean`: the entry's fields are copied out at
+    // once, and nothing runs meanwhile that could refill the cache. The
+    // entry is the one filled for the base object's class (an alternate
+    // of a polymorphic site: `CACHE_POLYMORPHIC_PTR`'s class compare,
+    // without swapping the entries).
+    let cache = unsafe { f.code().prop_cache.try_borrow_unguarded() }.ok()?;
+    let e = entry_for_base(f, cache.get(pid as usize)?);
     if e.class_addr == 0 || e.flags & (want | refuse) != want || e.scope_addr != scope_addr(f) {
         return None;
     }
@@ -151,9 +161,8 @@ fn with_hit_obj<R>(
         }
     };
     let od = object::data(obj);
-    if Rc::as_ptr(&od.class) as usize != hit.class
-        || !od.lazy.try_borrow().is_ok_and(|l| l.is_none())
-    {
+    // (`not_lazy`: the object's flag, not a borrow of the lazy state.)
+    if Rc::as_ptr(&od.class) as usize != hit.class || !od.not_lazy() {
         std::hint::cold_path();
         return None;
     }
@@ -228,9 +237,8 @@ fn hit_data<'a>(f: &'a Frame, hit: &Hit) -> Option<&'a ObjectData> {
         }
     };
     let od = object::data(obj);
-    if Rc::as_ptr(&od.class) as usize != hit.class
-        || !od.lazy.try_borrow().is_ok_and(|l| l.is_none())
-    {
+    // (`not_lazy`: the object's flag, not a borrow of the lazy state.)
+    if Rc::as_ptr(&od.class) as usize != hit.class || !od.not_lazy() {
         std::hint::cold_path();
         return None;
     }
@@ -249,26 +257,85 @@ fn base_is_ref(f: &Frame, hit: &Hit) -> bool {
         )
 }
 
-/// The (dereferenced) value of the property `hit` describes in `od`,
-/// copied: an initialized declared slot, or the existing dynamic property
-/// `dyn_prop`.
+/// The (dereferenced) value of the property in `od` that entry `idx` of
+/// frame `f`'s property cache describes, copied: the initialized declared
+/// slot `slot`, or the existing dynamic property `dyn_prop` (whose bucket
+/// position `slot` caches, [`dyn_find`]). The slots and the table are read
+/// as C reads `OBJ_PROP` and `zobj->properties`, without counting a borrow.
 #[inline(always)]
-fn read_in(od: &ObjectData, slot: usize, dyn_prop: Option<&ZStr>) -> Option<Value> {
+fn read_in(
+    f: &Frame,
+    idx: usize,
+    od: &ObjectData,
+    slot: usize,
+    dyn_prop: Option<&ZStr>,
+) -> Option<Value> {
     if let Some(name) = dyn_prop {
-        let table = od.dynamic.try_borrow().ok()?;
-        let v = match table.as_deref()?.get_str(name)? {
+        // SAFETY: the value is copied out (at most a count incremented)
+        // and nothing else runs while the table is used.
+        let table = unsafe { od.dynamic_peek() }?;
+        return match dyn_find(f, idx, od, slot, table, name)? {
             Value::Reference(r) => r.try_borrow().map(|inner| copy_value(&inner)),
             v => Some(copy_value(v)),
         };
-        return v;
     }
-    let slots = od.slots.try_borrow().ok()?;
-    let v = match slots.get(slot)? {
+    // SAFETY: as for the table, for the slots.
+    let slots = unsafe { od.slots.peek() }?;
+    match slots.get(slot)? {
         Some(Value::Reference(r)) => r.try_borrow().map(|inner| copy_value(&inner)),
         Some(v) => Some(copy_value(v)),
         None => None,
-    };
-    v
+    }
+}
+
+/// The value of the existing dynamic property `name` in `table`, the
+/// property table of `od`: first the bucket at position `pos`, the
+/// position entry `idx` of frame `f`'s property cache remembers, when its
+/// key is `name` (`ZEND_FETCH_OBJ_R`'s `IS_DYNAMIC_PROPERTY_OFFSET` branch:
+/// `p->key == name`, else equal hash and content; ref:
+/// `Zend/zend_vm_def.h`), else the hash lookup ([`dyn_find_slow`]).
+#[inline(always)]
+fn dyn_find<'t>(
+    f: &Frame,
+    idx: usize,
+    od: &ObjectData,
+    pos: usize,
+    table: &'t php_runtime::HashTable,
+    name: &ZStr,
+) -> Option<&'t Value> {
+    if let Ok(pos) = u32::try_from(pos) {
+        if let Some((v, Some(ArrayKey::Str(k)))) = table.entry_at(pos) {
+            if k == name {
+                return Some(v);
+            }
+        }
+    }
+    dyn_find_slow(f, idx, od, table, name)
+}
+
+/// [`dyn_find`] by hash (`zend_hash_find`), remembering the bucket's
+/// position in the cache entry (`zend_std_read_property`'s
+/// `CACHE_PTR_EX(cache_slot + 1, ZEND_ENCODE_DYN_PROP_OFFSET(idx))`; ref:
+/// `Zend/zend_object_handlers.c`).
+#[inline(never)]
+fn dyn_find_slow<'t>(
+    f: &Frame,
+    idx: usize,
+    od: &ObjectData,
+    table: &'t php_runtime::HashTable,
+    name: &ZStr,
+) -> Option<&'t Value> {
+    let v = table.get_str(name)?;
+    if let Some(pos) = table.position_of(&ArrayKey::Str(name.clone())) {
+        crate::place::propcache::remember_dyn_offset(
+            f.code(),
+            idx,
+            Rc::as_ptr(&od.class) as usize,
+            scope_addr(f),
+            pos,
+        );
+    }
+    Some(v)
 }
 
 /// `ZEND_FETCH_OBJ_IS` (`$obj->name ?? x`) of a dynamic property the
@@ -290,7 +357,8 @@ pub(in crate::exec) fn is_miss_hit(f: &Frame, pid: PlaceId) -> bool {
         if od.class.magic.get.is_some() || od.class.magic.isset.is_some() {
             return Some(false);
         }
-        let table = od.dynamic.try_borrow().ok()?;
+        // SAFETY: the table is only read while it is used.
+        let table = unsafe { od.dynamic.try_borrow_unguarded() }.ok()?;
         Some(table.as_deref().is_none_or(|t| t.get_str(name).is_none()))
     };
     if let Some(od) = hit_data(f, &hit) {
@@ -339,13 +407,14 @@ pub(in crate::exec) fn read_hit(f: &Frame, pid: PlaceId) -> Option<Value> {
         return None;
     }
     let slot = hit.slot;
+    let idx = pid as usize;
     if let Some(od) = hit_data(f, &hit) {
-        return read_in(od, slot, dyn_prop);
+        return read_in(f, idx, od, slot, dyn_prop);
     }
     if !base_is_ref(f, &hit) {
         return None;
     }
-    with_hit_obj(f, &hit, |od| read_in(od, slot, dyn_prop))
+    with_hit_obj(f, &hit, |od| read_in(f, idx, od, slot, dyn_prop))
 }
 
 /// `isset()` (or, with `empty`, `empty()`) of a plain value.
@@ -589,7 +658,16 @@ pub(in crate::exec) fn fetch_prop_lean(
     // runs that could borrow the slots mutably while `slots` is used.
     let slots = unsafe { od.slots.peek() }?;
     let r = match slots.get(slot)? {
-        Some(Value::Reference(_)) | None => None,
+        None => None,
+        // `ZVAL_COPY_DEREF` of a reference the slot holds (left by
+        // `&$this->p`, a by-reference argument or `foreach` by reference):
+        // the referenced value, which is never a reference itself.
+        Some(Value::Reference(rf)) => {
+            let inner = rf.try_borrow()?;
+            // SAFETY: as below; the release `store_copy_lean` may do (a
+            // string or a scalar) cannot reach the reference.
+            unsafe { store_copy_lean(f, tmps, dst, to, &inner) }
+        }
         // SAFETY: `tmps` is `f.tmps`' buffer and `dst` was checked above.
         Some(v) => unsafe { store_copy_lean(f, tmps, dst, to, v) },
     };
@@ -908,6 +986,8 @@ fn incdec_dim_hit(f: &mut Frame, pid: PlaceId, dim: Operand, kind: IncDecKind) -
 /// `dyn_prop`.
 #[inline(always)]
 fn isset_in(
+    f: &Frame,
+    idx: usize,
     od: &ObjectData,
     slot: usize,
     dyn_prop: Option<&ZStr>,
@@ -915,8 +995,13 @@ fn isset_in(
     no_magic: bool,
 ) -> Option<bool> {
     if let Some(name) = dyn_prop {
-        let table = od.dynamic.try_borrow().ok()?;
-        match table.as_deref().and_then(|t| t.get_str(name)) {
+        // SAFETY: the table is only read (no value released, nothing run)
+        // while it is used.
+        let table = unsafe { od.dynamic.try_borrow_unguarded() }.ok()?;
+        match table
+            .as_deref()
+            .and_then(|t| dyn_find(f, idx, od, slot, t, name))
+        {
             Some(v) => isset_deref(v, empty),
             // A magic-free dynamic name that is absent: simply not set
             // (`zend_std_has_property` returning without a handler).
@@ -924,7 +1009,8 @@ fn isset_in(
             None => None,
         }
     } else {
-        let slots = od.slots.try_borrow().ok()?;
+        // SAFETY: as for the table, for the slots.
+        let slots = unsafe { od.slots.peek() }?;
         match slots.get(slot)? {
             Some(v) => isset_deref(v, empty),
             None => None,
@@ -947,14 +1033,17 @@ fn isset_hit(f: &Frame, pid: PlaceId, empty: bool) -> Option<bool> {
         return None;
     }
     let slot = hit.slot;
+    let idx = pid as usize;
     let no_magic = hit.flags & PC_NO_MAGIC_ISSET != 0;
     if let Some(od) = hit_data(f, &hit) {
-        return isset_in(od, slot, dyn_prop, empty, no_magic);
+        return isset_in(f, idx, od, slot, dyn_prop, empty, no_magic);
     }
     if !base_is_ref(f, &hit) {
         return None;
     }
-    with_hit_obj(f, &hit, |od| isset_in(od, slot, dyn_prop, empty, no_magic))
+    with_hit_obj(f, &hit, |od| {
+        isset_in(f, idx, od, slot, dyn_prop, empty, no_magic)
+    })
 }
 
 /// Whether `v` is a reference something else holds too. A reference with
@@ -1077,7 +1166,12 @@ fn assign_hit(f: &mut Frame, pid: PlaceId, val: Operand, dst: Option<u32>) -> bo
     };
     if matches!(src, Value::Reference(_))
         || !(hit_accepts(&hit, src)
-            || crate::place::propcache::learn_accepted_class(f.code(), pid as usize, src))
+            || crate::place::propcache::learn_accepted_class(
+                f.code(),
+                pid as usize,
+                hit.class,
+                src,
+            ))
     {
         std::hint::cold_path();
         return false;
@@ -1440,22 +1534,21 @@ fn plain_write_key(f: &Frame, pid: PlaceId) -> Option<(usize, usize, u32, u32, u
     if f.kind() == FrameKind::Builtin {
         return None;
     }
-    let cache = f.code().prop_cache.try_borrow().ok()?;
+    // SAFETY: as in `plain_key_lean`.
+    let cache = unsafe { f.code().prop_cache.try_borrow_unguarded() }.ok()?;
     let e = entry_for_base(f, cache.get(pid as usize)?);
     if e.flags & (PC_WRITE | PC_INIT) == 0 || e.flags & PC_DYN != 0 || e.scope_addr != scope_addr(f)
     {
         return None;
     }
-    let key = (
+    Some((
         e.class_addr,
         e.slot as usize,
         e.base,
         e.accept,
         e.flags,
         e.ok_class_addr,
-    );
-    drop(cache);
-    Some(key)
+    ))
 }
 
 /// The cache entry of place `pid` in frame `f` when it is filled in `f`'s
@@ -1469,14 +1562,13 @@ fn plain_key(f: &Frame, pid: PlaceId, want: u16) -> Option<(usize, usize, u32, u
     if f.kind() == FrameKind::Builtin {
         return None;
     }
-    let cache = f.code().prop_cache.try_borrow().ok()?;
+    // SAFETY: as in `plain_key_lean`.
+    let cache = unsafe { f.code().prop_cache.try_borrow_unguarded() }.ok()?;
     let e = entry_for_base(f, cache.get(pid as usize)?);
     if e.flags & (want | PC_DYN) != want || e.scope_addr != scope_addr(f) {
         return None;
     }
-    let key = (e.class_addr, e.slot as usize, e.base, e.accept);
-    drop(cache);
-    Some(key)
+    Some((e.class_addr, e.slot as usize, e.base, e.accept))
 }
 
 /// [`plain_key`] without the cache's borrow count: the entry's fields are
@@ -1565,7 +1657,11 @@ fn assign_plain(f: &mut Frame, pid: PlaceId, val: Operand, dst: Option<u32>) -> 
         std::hint::cold_path();
         return false;
     };
-    let Ok(mut slots) = od.slots.try_borrow_mut() else {
+    // `OBJ_PROP(zobj, prop_offset)`: the slot, with no borrow flag written.
+    // SAFETY: until the slice's last use below, only values are cloned
+    // (counts incremented), moved and forgotten; the old value is
+    // released after it, and nothing else reads or writes the slots.
+    let Some(slots) = (unsafe { od.slots.peek_mut() }) else {
         std::hint::cold_path();
         return false;
     };
@@ -1645,9 +1741,8 @@ fn assign_plain(f: &mut Frame, pid: PlaceId, val: Operand, dst: Option<u32>) -> 
             return false;
         }
     };
-    drop(slots);
-    // The old value is released once nothing is borrowed (a destructor
-    // may touch the object); one that stays referenced becomes a possible
+    // The old value is released once the slots are no longer used (a
+    // destructor may touch the object); one that stays referenced becomes a possible
     // root (`zval_ptr_dtor` of the old value: `$this->child = null` of a
     // child in a cycle of its own was never collected).
     release_slot_value(old);
@@ -2801,7 +2896,8 @@ fn dims_to_object(f: &Frame, cur: &Value, segs: &[crate::opcode::Seg]) -> Option
 fn read_tail_hit(f: &Frame, idx: usize, lit: u32, obj: &Obj) -> Option<Value> {
     let od = object::data(obj);
     let (slot, flags) = {
-        let cache = f.code().prop_cache.try_borrow().ok()?;
+        // SAFETY: as in `plain_key_lean`.
+        let cache = unsafe { f.code().prop_cache.try_borrow_unguarded() }.ok()?;
         let e = cache.get(idx)?;
         if e.class_addr == 0
             || e.lit != lit
@@ -2814,7 +2910,7 @@ fn read_tail_hit(f: &Frame, idx: usize, lit: u32, obj: &Obj) -> Option<Value> {
         }
         (e.slot as usize, e.flags)
     };
-    if !od.lazy.try_borrow().is_ok_and(|l| l.is_none()) {
+    if !od.not_lazy() {
         std::hint::cold_path();
         return None;
     }
@@ -2829,7 +2925,7 @@ fn read_tail_hit(f: &Frame, idx: usize, lit: u32, obj: &Obj) -> Option<Value> {
             }
         }
     };
-    read_in(od, slot, dyn_prop)
+    read_in(f, idx, od, slot, dyn_prop)
 }
 
 /// The object a place ending in `->name` (literal `lit`) holds that last
@@ -2926,7 +3022,8 @@ fn read_chain_is_miss_in(f: &mut Frame, pid: PlaceId) -> Option<Value> {
 fn tail_hit(f: &Frame, idx: usize, lit: u32, obj: &Obj, want: u16) -> Option<Hit> {
     let od = object::data(obj);
     let hit = {
-        let cache = f.code().prop_cache.try_borrow().ok()?;
+        // SAFETY: as in `plain_key_lean`.
+        let cache = unsafe { f.code().prop_cache.try_borrow_unguarded() }.ok()?;
         let e = cache.get(idx)?;
         if e.class_addr == 0
             || e.lit != lit
@@ -2946,7 +3043,7 @@ fn tail_hit(f: &Frame, idx: usize, lit: u32, obj: &Obj, want: u16) -> Option<Hit
             flags: e.flags,
         }
     };
-    if !od.lazy.try_borrow().is_ok_and(|l| l.is_none()) {
+    if !od.not_lazy() {
         return None;
     }
     Some(hit)

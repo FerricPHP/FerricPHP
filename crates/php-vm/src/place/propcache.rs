@@ -1,5 +1,8 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend_object_handlers.c, Zend/zend_vm_def.h. Similarity metric to original: 4%
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+//   Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Per-place runtime cache of property lookups: php-src's
 //! `CACHE_ADDR(opline->extended_value)` slot of `ZEND_FETCH_OBJ_R`/`_IS`/
 //! `_W`/`_RW`, `ZEND_ASSIGN_OBJ`, `ZEND_ASSIGN_OBJ_OP`,
@@ -164,10 +167,11 @@ impl Key {
     /// that large yet, or is being filled).
     #[inline(always)]
     fn of(code: &crate::opcode::Code, idx: usize) -> Option<Key> {
-        let cache = code.prop_cache.try_borrow().ok()?;
-        let key = cache.get(idx).map(Key::from_entry);
-        drop(cache);
-        key
+        // SAFETY: the entry's fields are copied out at once, and nothing
+        // runs meanwhile that could refill the cache (no borrow counted:
+        // `CACHED_PTR` is a plain load in C).
+        let cache = unsafe { code.prop_cache.try_borrow_unguarded() }.ok()?;
+        cache.get(idx).map(Key::from_entry)
     }
 
     /// Whether the entry was filled for the class of the object `data`
@@ -386,14 +390,99 @@ fn class_accepts(code: &crate::opcode::Code, idx: usize, key: &Key, value: &Valu
 /// (`exec::spec::props::assign_hit`): whether the entry's class-typed
 /// property takes it, remembering its class when it does, so that the
 /// next write of an object of that class passes the entry's one test.
+///
+/// `entry_class` is the class address of the entry the write hit: entry
+/// `idx` itself or one of its alternates (`exec::spec::props::hit_key`
+/// takes the one filled for the object's class), whose type is the one
+/// to test and whose accepted class is remembered.
 #[cold]
 #[inline(never)]
-pub(crate) fn learn_accepted_class(code: &crate::opcode::Code, idx: usize, value: &Value) -> bool {
+pub(crate) fn learn_accepted_class(
+    code: &crate::opcode::Code,
+    idx: usize,
+    entry_class: usize,
+    value: &Value,
+) -> bool {
     let Value::Object(obj) = value else {
         return false;
     };
     let cls = object::class_of(obj);
-    class_accepts_slow(code, idx, cls, Rc::as_ptr(cls) as usize)
+    let addr = Rc::as_ptr(cls) as usize;
+    let named = code.prop_cache.try_borrow().ok().and_then(|cache| {
+        entry_of_class(cache.get(idx)?, entry_class).and_then(|e| e.class_lc.clone())
+    });
+    let Some(lc) = named else {
+        return false;
+    };
+    if !cls.instance_of_name(lc.as_bytes()) {
+        return false;
+    }
+    if let Ok(mut cache) = code.prop_cache.try_borrow_mut() {
+        if let Some(e) = cache
+            .get_mut(idx)
+            .and_then(|e| entry_of_class_mut(e, entry_class))
+        {
+            e.ok_class_addr = addr;
+            e.ok_class = Rc::downgrade(cls);
+        }
+    }
+    true
+}
+
+/// `e`, or the alternate in its chain, filled for the class at address
+/// `class`.
+fn entry_of_class(e: &PropCacheEntry, class: usize) -> Option<&PropCacheEntry> {
+    let mut node = Some(e);
+    while let Some(n) = node {
+        if n.class_addr == class {
+            return Some(n);
+        }
+        node = n.alt.as_deref();
+    }
+    None
+}
+
+/// [`entry_of_class`], writable.
+fn entry_of_class_mut(mut e: &mut PropCacheEntry, class: usize) -> Option<&mut PropCacheEntry> {
+    loop {
+        if e.class_addr == class {
+            return Some(e);
+        }
+        e = e.alt.as_deref_mut()?;
+    }
+}
+
+/// Remembers where the dynamic property of entry `idx` (or of its
+/// alternate for the class at address `class`, filled in the class scope
+/// at address `scope`) was found in an object's property table: bucket
+/// position `pos`, kept in the entry's `slot`, which a dynamic entry
+/// (`PC_DYN`) does not use otherwise. php-src's `zend_std_read_property`
+/// stores `ZEND_ENCODE_DYN_PROP_OFFSET(idx)` in the same run-time cache
+/// slot as a declared property's offset (ref: `Zend/zend_object_handlers.c`),
+/// and `ZEND_FETCH_OBJ_R` tries that bucket before hashing
+/// (`IS_DYNAMIC_PROPERTY_OFFSET`, ref: `Zend/zend_vm_def.h`). The position
+/// is only a hint: a reader compares the bucket's key with the name.
+#[cold]
+#[inline(never)]
+pub(crate) fn remember_dyn_offset(
+    code: &crate::opcode::Code,
+    idx: usize,
+    class: usize,
+    scope: usize,
+    pos: u32,
+) {
+    let Ok(mut cache) = code.prop_cache.try_borrow_mut() else {
+        return;
+    };
+    let Some(e) = cache
+        .get_mut(idx)
+        .and_then(|e| entry_of_class_mut(e, class))
+    else {
+        return;
+    };
+    if e.flags & PC_DYN != 0 && e.scope_addr == scope {
+        e.slot = pos;
+    }
 }
 
 /// [`class_accepts`] by name, remembering an accepted class.
@@ -918,7 +1007,7 @@ impl Vm {
             if !key.matches(data, scope) {
                 return Probe::Miss;
             }
-            if key.flags & need != need || data.lazy.borrow().is_some() {
+            if key.flags & need != need || !data.not_lazy() {
                 return Probe::Slow;
             }
             access(&key, obj, data, code)
@@ -1208,7 +1297,7 @@ impl Vm {
                             let fast_val = with_base_obj(frame, entry.base, |obj| {
                                 let data = object::data(obj);
                                 if Rc::as_ptr(&data.class) as usize == entry.class_addr
-                                    && data.lazy.borrow().is_none()
+                                    && data.not_lazy()
                                 {
                                     let slot = entry.slot as usize;
                                     if let Ok(slots) = data.slots.try_borrow() {
@@ -1271,7 +1360,7 @@ impl Vm {
         with_base_obj(frame, key.base, |obj| {
             let data = object::data(obj);
             if Rc::as_ptr(&data.class) as usize != key.class
-                || data.lazy.borrow().is_some()
+                || !data.not_lazy()
                 || data
                     .dynamic
                     .borrow()
@@ -1405,7 +1494,7 @@ impl Vm {
             Some(key) if key.lit == lit && key.matches(data, scope_addr(frame)) => key,
             _ => self.prop_cache_fill_tail(pid, idx, obj, lit)?,
         };
-        if key.flags & need != need || data.lazy.borrow().is_some() {
+        if key.flags & need != need || !data.not_lazy() {
             return None;
         }
         match access(&key, data, code, idx) {
@@ -1552,7 +1641,7 @@ impl Vm {
                                 let stored = with_base_obj(frame, base, |obj| {
                                     let data = object::data(obj);
                                     if Rc::as_ptr(&data.class) as usize == class_addr
-                                        && data.lazy.borrow().is_none()
+                                        && data.not_lazy()
                                     {
                                         if let Ok(mut slots) = data.slots.try_borrow_mut() {
                                             if let Some(cell) = slots.get_mut(slot) {
@@ -1809,7 +1898,7 @@ impl Vm {
         // have run an error handler that changed the object: the direct
         // store needs the property as it was, anything else goes through
         // the property handlers.
-        if accepts(key.accept, &new) && object::data(&obj).lazy.borrow().is_none() {
+        if accepts(key.accept, &new) && object::data(&obj).not_lazy() {
             let code: &OpArray = self.frame().code();
             let stored = with_value_mut(&key, object::data(&obj), code, |slot| {
                 store_over(slot, &new)

@@ -1,5 +1,8 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend_objects.c, Zend/zend_types.h. Similarity metric to original: 0%
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+//   Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Dmitry Stogov <dmitry@php.net>, Xinchen Hui <laruence@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Objects (`zend_object`): property slots, dynamic properties, handles and
 //! destructor scheduling.
 //!
@@ -148,6 +151,26 @@ impl ObjectData {
         let not_lazy = self.flags.get() & oflags::LAZY == 0;
         debug_assert!(!not_lazy || self.lazy.try_borrow().is_ok_and(|l| l.is_none()));
         not_lazy
+    }
+
+    /// The dynamic property table (`zobj->properties`), read without
+    /// counting a borrow of its cell (C reads the pointer and nothing
+    /// else): `None` when the object has none or the table is being
+    /// changed.
+    ///
+    /// # Safety
+    /// As [`Slots::peek`], for the table: nothing that can change it (PHP
+    /// code, a destructor, the release of an object or array) may run
+    /// while the reference is used; copying values out is fine.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the dynamic property read's table access
+    #[must_use]
+    pub unsafe fn dynamic_peek(&self) -> Option<&HashTable> {
+        // SAFETY: the caller's contract; a live exclusive borrow makes
+        // this fail.
+        unsafe { self.dynamic.try_borrow_unguarded() }
+            .ok()?
+            .as_deref()
     }
 
     /// Whether declared slot `idx` was explicitly unset (`unset()` on a
@@ -364,6 +387,33 @@ impl Slots {
         // slots are not written meanwhile; they live as long as the object,
         // which `&self` keeps alive.
         Some(unsafe { self.slice().as_ref() })
+    }
+
+    /// The slots, writable, unless they are borrowed at all, without
+    /// marking an exclusive borrow (the test of [`Slots::try_borrow_mut`]
+    /// without its two writes of the flag): `OBJ_PROP(zobj, prop_offset)`
+    /// of `ZEND_ASSIGN_OBJ`'s fast path (ref: `Zend/zend_vm_def.h`), which
+    /// replaces one value and is done with the slice before the old value
+    /// is released.
+    ///
+    /// # Safety
+    /// As [`Slots::peek`], and stricter: while the slice is used nothing
+    /// else may read or write these slots, and no value may be released
+    /// that could run code (a destructor) or free an object (the caller
+    /// releases the replaced value once it no longer uses the slice).
+    /// Cloning a value (a count increment) is fine.
+    /// [`Slots::is_mut_borrowed`] stays `false` meanwhile.
+    #[inline(always)]
+    #[allow(clippy::inline_always, clippy::mut_from_ref)] // the property write's slot access
+    pub unsafe fn peek_mut(&self) -> Option<&mut [Option<Value>]> {
+        if self.borrow.get() != 0 {
+            return None;
+        }
+        // SAFETY: no borrow is live (tested above) and none starts while
+        // the slice is used (the caller's contract), so this reference is
+        // unique; the slots live as long as the object, which `&self`
+        // keeps alive.
+        Some(unsafe { self.slice().as_mut() })
     }
 
     /// Whether the slots are mutably borrowed now (for debug assertions).
