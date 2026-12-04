@@ -3170,9 +3170,7 @@ impl Vm {
                     );
                 }
             }
-        } else if matches!(val, Operand::Unused)
-            && rt.is_none_or(crate::types::TypeDecl::is_void)
-        {
+        } else if matches!(val, Operand::Unused) && rt.is_none_or(crate::types::TypeDecl::is_void) {
             // `return;` and the implicit one at a body's end: `null` stored
             // over the result slot's scalar (it owns nothing: tested above).
             if let Some(d) = dst.as_deref_mut() {

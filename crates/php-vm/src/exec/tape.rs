@@ -3268,9 +3268,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                                 // SAFETY: the callee's frame, just pushed
                                 // (sized for its code, no symbol table: the
                                 // `fresh` below), is current.
-                                if let Some((nc, nf, nb, np)) =
-                                    unsafe { take_up::<UP_FRESH>(vm) }
-                                {
+                                if let Some((nc, nf, nb, np)) = unsafe { take_up::<UP_FRESH>(vm) } {
                                     code = nc;
                                     // SAFETY: held by the frame `nf`.
                                     c = unsafe { &*nc };
@@ -3537,7 +3535,10 @@ unsafe fn take_up<const MODE: u8>(
     let tape = c.lowered.get()?;
     // This thread's tape state exists once it ran the tape here.
     if MODE == UP_LEAVE {
-        debug_assert!(c.tape.prepared.get().is_some(), "a taped caller's tape is prepared");
+        debug_assert!(
+            c.tape.prepared.get().is_some(),
+            "a taped caller's tape is prepared"
+        );
         debug_assert!(
             f.slots.cvs().len() >= c.cv_names.len() && f.slots.tmps().len() >= c.num_tmps as usize,
             "a taped caller's slots fit its code"
@@ -3545,7 +3546,10 @@ unsafe fn take_up<const MODE: u8>(
     } else {
         c.tape.prepared.get()?;
     }
-    debug_assert!(MODE != UP_FRESH || usable(f, c), "a frame a call made current is usable");
+    debug_assert!(
+        MODE != UP_FRESH || usable(f, c),
+        "a frame a call made current is usable"
+    );
     let unusable = match MODE {
         UP_FRESH => false,
         UP_LEAVE => f.symtab_attached(),

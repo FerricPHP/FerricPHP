@@ -46,10 +46,16 @@ fn return_from_foreach_frees_the_iterator() {
         "{ops:?}"
     );
     // Its iterator is the loop's.
-    let (Some(Op::FeFreeOnReturn { iter, .. }), Some(Op::FeReset { iter: loop_iter, .. })) = (
+    let (
+        Some(Op::FeFreeOnReturn { iter, .. }),
+        Some(Op::FeReset {
+            iter: loop_iter, ..
+        }),
+    ) = (
         ops.get(at),
         ops.iter().find(|op| matches!(op, Op::FeReset { .. })),
-    ) else {
+    )
+    else {
         panic!("{ops:?}");
     };
     assert_eq!(iter, loop_iter);
@@ -72,7 +78,9 @@ fn return_from_switch_frees_the_subject() {
             s[i..].split(')').next()?.parse().ok()
         })
         .collect();
-    let subject = *kept.first().unwrap_or_else(|| panic!("no kept subject: {ops:?}"));
+    let subject = *kept
+        .first()
+        .unwrap_or_else(|| panic!("no kept subject: {ops:?}"));
     let frees: Vec<usize> = ops
         .iter()
         .enumerate()
@@ -117,9 +125,8 @@ fn unused_results_are_freed_or_elided() {
 /// jump's handler is what frees the string.
 #[test]
 fn if_condition_consumes_its_temporary() {
-    let ops = first_function(
-        "<?php function f($a) { if (strchr($a, 'x')) { return 1; } return 0; }",
-    );
+    let ops =
+        first_function("<?php function f($a) { if (strchr($a, 'x')) { return 1; } return 0; }");
     let (at, t) = ops
         .iter()
         .enumerate()

@@ -2254,7 +2254,8 @@ echo count($g['arr']), $v, "\n";
     let tape = check(&arrays[1]);
     let rows = |op: TOp| tape.iter().filter(|inst| inst.op == op).count();
     assert_eq!((rows(TOp::IssetDimL), rows(TOp::IssetDimC)), (10, 0));
-    let pass = "true,false,true,false,true,false,true,true,true,true,'str',1,10,'dflt',1,10,'px!','px',2";
+    let pass =
+        "true,false,true,false,true,false,true,true,true,true,'str',1,10,'dflt',1,10,'px!','px',2";
     assert_eq!(
         run(src),
         format!(

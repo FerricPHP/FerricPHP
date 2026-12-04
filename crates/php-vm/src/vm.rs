@@ -4817,11 +4817,10 @@ impl Frame {
         // bit the release itself set, `VARS_USED`, is kept; so is `HELD`,
         // which a builtin readied in the frame next settles:
         // `Frame::ready_builtin_bare`).
-        self.call_info
-            .set(
-                self.call_info.get()
-                    & !(call_info::PLAIN | call_info::CALLER_TAPED | call_info::RET_UNPLACED),
-            );
+        self.call_info.set(
+            self.call_info.get()
+                & !(call_info::PLAIN | call_info::CALLER_TAPED | call_info::RET_UNPLACED),
+        );
         self.direct_argc = 0;
         self.released_direct = true;
     }
@@ -7528,7 +7527,10 @@ mod tests {
         while let Some(a) = held.pop() {
             bufs.put_args(a);
         }
-        assert_eq!(bufs.args_spare.as_ref().map(|a| a.values.as_ptr()), innermost);
+        assert_eq!(
+            bufs.args_spare.as_ref().map(|a| a.values.as_ptr()),
+            innermost
+        );
         assert_eq!(bufs.args_pool.len(), super::ARGS_POOL);
         // A record goes back with the capacity it has.
         let mut a = bufs.take_args();
@@ -7709,9 +7711,7 @@ mod tests {
             ))
         };
         let (f, g) = (builtin("f"), builtin("g"));
-        let holds = |fr: &Frame, b: &Rc<Builtin>| {
-            matches!(&fr.func, Some(Func::Builtin(k)) if Rc::ptr_eq(k, b))
-        };
+        let holds = |fr: &Frame, b: &Rc<Builtin>| matches!(&fr.func, Some(Func::Builtin(k)) if Rc::ptr_eq(k, b));
         let name = |fr: &Frame| fr.builtin_name.as_ref().map(|n| n.as_bytes().to_vec());
         let mut stack = super::FrameStack::new();
         // A new frame readied for `f`, named; released in one test.

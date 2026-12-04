@@ -7741,8 +7741,7 @@ fn native_leaf_late(
 /// relaxed load and a compare a call, where `callstats::note_native`'s
 /// `LazyLock` deref was an out-of-line call into `Once::call_once_force`
 /// on every builtin call (php-src's `ZEND_DO_ICALL` counts nothing).
-static CALL_STATS: std::sync::atomic::AtomicU8 =
-    std::sync::atomic::AtomicU8::new(STATS_UNKNOWN);
+static CALL_STATS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(STATS_UNKNOWN);
 const STATS_UNKNOWN: u8 = 0;
 const STATS_OFF: u8 = 1;
 const STATS_ON: u8 = 2;
@@ -7835,12 +7834,7 @@ fn native_call_tail<const REFS: bool, const METHOD: bool>(
     // stored.
     {
         let frame = vm.frames.pooled_at_mut(live);
-        frame.ready_builtin(
-            &vm.empty_code,
-            &vm.empty_vars,
-            &b,
-            kind == PlainCall::Named,
-        );
+        frame.ready_builtin(&vm.empty_code, &vm.empty_vars, &b, kind == PlainCall::Named);
         // A method's `$this` and called scope, readied on the frame by
         // `prepare_method` (a function's frame has none).
         if METHOD {
@@ -9464,7 +9458,9 @@ pub(super) unsafe fn light_return(
                 std::hint::cold_path();
                 return false;
             }
-            Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)) => {}
+            Some(
+                Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_),
+            ) => {}
             // Dropped without a result slot: that release may run user code.
             Some(_) if dst.is_null() => {
                 std::hint::cold_path();

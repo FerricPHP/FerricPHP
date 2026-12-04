@@ -755,8 +755,8 @@ mod tests {
                 $s = ($o->a['z'] = $v);
                 return [isset($o->a[$k]), empty($o->a[0]), $r, $s];
             }";
-        let program = php_parser::parse(src.as_bytes(), &php_parser::ParseOptions::default())
-            .expect("parse");
+        let program =
+            php_parser::parse(src.as_bytes(), &php_parser::ParseOptions::default()).expect("parse");
         let opts = CompileOptions {
             filename: "t.php".into(),
             ..CompileOptions::default()
