@@ -1,5 +1,8 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend_vm_def.h, Zend/zend_execute.h. Similarity metric to original: 2%
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+//   Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Tape instructions for calls of user functions: php-src's call protocol.
 //!
 //! php-src prepares a call's frame when the call starts: `ZEND_INIT_FCALL`
@@ -32,6 +35,15 @@
 //! call would treat specially (an argument it would coerce or reject, a
 //! function with a by-reference parameter, a deprecated or `#[\NoDiscard]`
 //! one, an observer) take the generic path.
+//!
+//! A call the tape does not prepare (an argument is itself a call, or is
+//! not at hand) is the generic pending call, as `Vm::run` makes it, but
+//! its start and sends run in the core loop itself ([`CALL_GENERIC`] rows,
+//! [`generic_row`]: `ZEND_INIT_FCALL`, `ZEND_SEND_VAL`/`ZEND_SEND_VAR` on
+//! their fast paths), and its `DoCall` in `run_tape`'s loop
+//! (`ZEND_DO_UCALL`: `Vm::push_simple_ucall` and the callee's tape taken
+//! up in place; `ZEND_DO_ICALL`: `Vm::op_do_call`), so such a call never
+//! leaves the loop on its fast paths.
 //!
 //! At most one call is prepared at a time, and only by the tape loop
 //! (`run_tape`), which holds it in a local ([`Prepared`]). Whenever
@@ -241,7 +253,190 @@ fn lower_call(code: &OpArray, i: usize) -> Option<Inst> {
         {
             Some(plain(TOp::CallSend))
         }
+        // A call the tape does not prepare (an argument is itself a call,
+        // or is not at hand: `f(g($x))`, `f($a[$k] ?? 0)`): its start and
+        // its sends run in the core loop ([`generic_row`]), as php-src's
+        // `ZEND_INIT_FCALL` and `ZEND_SEND_*` handlers run in its executor.
+        Op::InitFCall { .. }
+        | Op::InitMethodCall {
+            name: Operand::Lit(_),
+            ..
+        }
+        | Op::InitStaticCall {
+            class: ClassSpec::SelfClass | ClassSpec::Parent | ClassSpec::Static,
+            name: Operand::Lit(_),
+        } if generic_start(code, i) => generic_init_row(code, i),
+        Op::Send { .. } if call_start_at(code, i).is_some_and(|s| generic_start(code, s)) => {
+            Some(Inst {
+                k: CALL_GENERIC,
+                e: GEN_OP,
+                d: u32::try_from(i).ok()?,
+                ..plain(TOp::CallSend)
+            })
+        }
         _ => None,
+    }
+}
+
+/// The mark (`k`) of a `CallSend` row that starts a call the tape does not
+/// prepare, or passes one of its arguments: the pending call in the frame,
+/// as `hot::step_ext` builds it, but from the core loop ([`generic_row`]).
+pub(super) const CALL_GENERIC: u8 = 4;
+/// The `e` of a [`CALL_GENERIC`] row: `ZEND_INIT_FCALL`, the function's
+/// name literal in `a`.
+const GEN_FCALL: u8 = 0;
+/// The `e` of a [`CALL_GENERIC`] row: `ZEND_INIT_NS_FCALL_BY_NAME`, the
+/// name literal in `a` and the site's cache slot in `b`.
+const GEN_NS_FCALL: u8 = 1;
+/// The `e` of a [`CALL_GENERIC`] row: another start (`$o->m()`,
+/// `self::m()`) or a `Send`, the op's index in `d`.
+const GEN_OP: u8 = 2;
+
+/// Whether the call started at `s` runs as [`CALL_GENERIC`] rows: a call
+/// by name, of a method by name or of `self::`/`parent::`/`static::` that
+/// [`lower_call`] gives no instruction of its own (not quick, not
+/// prepared), and that no call which may be prepared encloses.
+///
+/// The core loop writes into the frame's newest pending call and cannot
+/// see the call `run_tape` holds prepared ([`Prepared`]). So the rows go
+/// only where no call can be prepared while they run: the only calls the
+/// tape prepares around another call's start are `new` and
+/// `call_user_func()` (every other prepared call has no call inside it:
+/// [`stays_prepared`], [`quick_call`]), and a prepared call ends at its
+/// `DoCall`. Every other call's sends follow it, so its start and sends
+/// then always address the newest pending call, as php-src's
+/// `EX(call)`.
+fn generic_start(code: &OpArray, s: usize) -> bool {
+    let Some(op) = code.ops.get(s) else {
+        return false;
+    };
+    let start = match op {
+        Op::InitFCall { .. } => quick_call(code, s).is_none(),
+        Op::InitMethodCall {
+            name: Operand::Lit(_),
+            ..
+        }
+        | Op::InitStaticCall {
+            class: ClassSpec::SelfClass | ClassSpec::Parent | ClassSpec::Static,
+            name: Operand::Lit(_),
+        } => true,
+        _ => false,
+    };
+    start && !(preparable(op) && stays_prepared(code, s)) && !prepared_around(code, s)
+}
+
+/// Whether a call enclosing the one started at `s` (it is an argument of
+/// that call, or of a call in that call's arguments) may be held prepared
+/// by `run_tape` while the call at `s` starts: see [`generic_start`].
+fn prepared_around(code: &OpArray, s: usize) -> bool {
+    let mut at = s;
+    while let Some(o) = call_start_at(code, at) {
+        let Some(op) = code.ops.get(o) else {
+            return true;
+        };
+        if matches!(op, Op::New { .. } | Op::InitUserCall { .. })
+            || quick_call(code, o).is_some()
+            || (preparable(op) && stays_prepared(code, o))
+        {
+            return true;
+        }
+        at = o;
+    }
+    false
+}
+
+/// The [`CALL_GENERIC`] row of the call start at `i`.
+fn generic_init_row(code: &OpArray, i: usize) -> Option<Inst> {
+    let row = Inst {
+        k: CALL_GENERIC,
+        d: u32::try_from(i).ok()?,
+        ..Inst::plain(TOp::CallSend)
+    };
+    Some(match code.ops.get(i)? {
+        Op::InitFCall {
+            name,
+            fallback: None,
+            ..
+        } => Inst {
+            e: GEN_FCALL,
+            a: *name,
+            ..row
+        },
+        // The site's own cache slot is past the literals, at the op's
+        // index (`Vm::fallback_site_slot`, as `hot::step_ext` computes it).
+        Op::InitFCall {
+            name,
+            fallback: Some(_),
+            ..
+        } => Inst {
+            e: GEN_NS_FCALL,
+            a: *name,
+            b: u32::try_from(code.literals.len() + i + 1).ok()?,
+            ..row
+        },
+        _ => Inst { e: GEN_OP, ..row },
+    })
+}
+
+/// Runs the [`CALL_GENERIC`] row `inst` of the running frame `frame` from
+/// the core loop: `ZEND_INIT_FCALL`, `ZEND_INIT_NS_FCALL_BY_NAME`,
+/// `ZEND_INIT_METHOD_CALL` and `ZEND_INIT_STATIC_METHOD_CALL` on a run-time
+/// cache hit (the pending call pushed in place), and `ZEND_SEND_VAL` /
+/// `ZEND_SEND_VAR` of a positional by-value argument into the newest
+/// pending call (ref: `Zend/zend_vm_def.h` `ZEND_INIT_FCALL`,
+/// `ZEND_SEND_VAL`, `ZEND_SEND_VAR`). The same fast paths `hot::step_ext`
+/// runs for these ops (`call::init_fcall_in`, `call::send_in`, ...),
+/// without the way out of the core loop and back (about a hundred
+/// instructions an op). Returns `false`, having changed nothing, when the
+/// fast path declines: the row then goes to `run_tape`, which hands the op
+/// to the generic code.
+///
+/// None of them runs user code, and none touches the frame's slot vectors
+/// but to move a temporary out of its slot (the core loop's slot bases stay
+/// valid), nor its op array.
+///
+/// # Safety
+/// `frame` is the frame the core loop runs (`St::f`), and nothing else
+/// borrows it while this runs.
+#[inline(never)]
+pub(super) unsafe fn generic_row(frame: *mut crate::vm::Frame, inst: &Inst) -> bool {
+    // SAFETY: the caller's.
+    let f = unsafe { &mut *frame };
+    match inst.e {
+        GEN_FCALL => crate::call::init_fcall_in(f, inst.a),
+        GEN_NS_FCALL => crate::call::init_ns_fcall_in(f, inst.a, inst.b as usize),
+        _ => generic_op(f, inst.d as usize),
+    }
+}
+
+/// [`generic_row`] of the op at `at`, read from the frame's op array.
+#[inline(always)]
+#[allow(clippy::inline_always)] // once, in `generic_row`
+fn generic_op(f: &mut crate::vm::Frame, at: usize) -> bool {
+    let code: *const crate::opcode::Code = Rc::as_ptr(f.code());
+    // SAFETY: the frame holds its op array (`Frame::code`) and none of the
+    // fast paths below replaces it, so the op stays where it is while they
+    // change the frame's pending calls.
+    let code: &crate::opcode::Code = unsafe { &*code };
+    let ops: &[Op] = &code.ops;
+    let Some(op) = ops.get(at) else {
+        std::hint::cold_path();
+        return false;
+    };
+    match op {
+        Op::Send { src } => crate::call::send_in(f, src),
+        &Op::InitMethodCall {
+            obj,
+            name: Operand::Lit(lit),
+        } => crate::call::init_method_call_in(f, obj, lit, at),
+        Op::InitStaticCall {
+            class,
+            name: Operand::Lit(lit),
+        } => crate::call::init_relative_static_in(f, class, *lit, at),
+        _ => {
+            std::hint::cold_path();
+            false
+        }
     }
 }
 

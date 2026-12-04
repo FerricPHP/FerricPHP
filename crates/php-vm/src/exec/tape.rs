@@ -1060,6 +1060,17 @@ macro_rules! tape_ops {
                         return Out { ip, at: ip, why: WHY_EXT };
                     }
                     TOp::CallInit | TOp::CallSend => {
+                        // The start or an argument of a call the tape does
+                        // not prepare: `ZEND_INIT_FCALL` / `ZEND_SEND_VAR`
+                        // into the frame's pending call, here; a declined
+                        // fast path goes to the generic op.
+                        if inst.k == calls::CALL_GENERIC {
+                            if php_runtime::hint::expected(calls::generic_row(st.f, inst)) {
+                                ip = ip.add(1);
+                                continue;
+                            }
+                            return Out { ip, at: ip, why: WHY_CALL };
+                        }
                         // `new C` of a class without a constructor is no
                         // call: the object, then the jump over the
                         // constructor call's ops (with the jump's poll).
@@ -2273,6 +2284,9 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
     let mut reload = false;
     // The plain return just tried in the loop declined: not tried again.
     let mut ret_declined = false;
+    // The generic user call's push just tried in the loop declined: not
+    // tried again.
+    let mut call_declined = false;
     'frames: loop {
         let Some(f) = vm.frames.last_mut() else {
             if reload {
@@ -2535,6 +2549,89 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                         reload = true;
                         continue 'frames;
                     }
+                    // `ZEND_DO_FCALL` of the frame's newest pending call, none
+                    // being prepared (a call `InitFCall` & co. started as the
+                    // generic pending call: `calls::generic_row`), made right
+                    // here as php-src's handler specialised on the callee
+                    // makes it.
+                    WHY_EXIT
+                        if prep.is_none() && matches!(ops.get(at), Some(Op::DoCall { .. })) =>
+                    {
+                        let Some(&Op::DoCall { dst }) = ops.get(at) else {
+                            break at;
+                        };
+                        if pending_builtin(vm) {
+                            // `ZEND_DO_ICALL` (or `ZEND_FRAMELESS_ICALL_n`):
+                            // the handler runs here (`Vm::op_do_call`, the
+                            // resume point stored first: `SAVE_OPLINE()`),
+                            // and the tape goes on after the call, as after a
+                            // builtin's call `run_call` made (the frame is
+                            // looked at afresh below: the handler may have
+                            // attached its symbol table).
+                            if let Some(f) = vm.frames.last_mut() {
+                                f.set_ip(at + 1);
+                            }
+                            match vm.op_do_call(dst) {
+                                Ok(false) => {}
+                                // (A user frame pushed after all: as after
+                                // the `DoCall` arm's call below.)
+                                Ok(true) => {
+                                    std::hint::cold_path();
+                                    switched = SWITCHED;
+                                    if php_runtime::hint::unexpected(
+                                        crate::interrupt::safe_point_due(),
+                                    ) {
+                                        return (0, LEFT);
+                                    }
+                                    reload = true;
+                                    continue 'frames;
+                                }
+                                Err(t) => {
+                                    vm.tape_throw = Some(t);
+                                    return (at | switched, hot::THREW);
+                                }
+                            }
+                            let Some(f) = vm.frames.last_mut() else {
+                                return (0, NO_SAFE_POINT);
+                            };
+                            fp = f;
+                            at + 1
+                        } else {
+                            // `ZEND_DO_UCALL`: the callee's frame pushed
+                            // (`Vm::push_simple_ucall`) and, from a tape
+                            // without the JIT's back-edge hook into one
+                            // without it, its tape taken up right here
+                            // (`ZEND_VM_ENTER`), as a planned call's.
+                            if !vm.push_simple_ucall(dst, at + 1) {
+                                call_declined = true;
+                                break at;
+                            }
+                            switched = SWITCHED;
+                            if jctx.is_none() {
+                                // SAFETY: the callee's frame is current.
+                                if let Some((nc, nf, nb, np)) = unsafe { take_up(vm) } {
+                                    code = nc;
+                                    // SAFETY: held by the frame `nf`.
+                                    c = unsafe { &*nc };
+                                    ops = &c.ops;
+                                    lits = &c.literals;
+                                    tbase = nb;
+                                    fp = nf;
+                                    p = np;
+                                    continue;
+                                }
+                            }
+                            if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                                return (0, LEFT);
+                            }
+                            // As after the `DoCall` arm's call below: the
+                            // callee's frame is sized for its code, with no
+                            // symbol table.
+                            fresh = true;
+                            reload = true;
+                            continue 'frames;
+                        }
+                    }
                     WHY_POLL => {
                         flush(vm, &mut prep);
                         // SAFETY: as above.
@@ -2642,58 +2739,43 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                             vm.push_simple_ucall(dst, at + 1)
                         }
                     },
-                    // `ZEND_FRAMELESS_ICALL_n` of a pending call the tape
-                    // did not prepare (one started while another was
-                    // being prepared): in place, as `Vm::op_do_call` runs
-                    // it, and the caller goes on as after a builtin's call
-                    // above.
-                    None => match frameless_pending(vm, dst, at + 1) {
-                        Some(Ok(())) => {
+                    // The pending call the generic path made (a frame the
+                    // tape could not run on; or a user call whose push the
+                    // loop's `DoCall` arm just saw decline, which then
+                    // leaves for `Vm::run`'s generic `DoCall`).
+                    None => {
+                        let tried = std::mem::take(&mut call_declined);
+                        if pending_builtin(vm) {
+                            // `ZEND_DO_ICALL` / `ZEND_FRAMELESS_ICALL_n` of a
+                            // builtin the generic call path made pending
+                            // (a method of a builtin class, a function its
+                            // `InitFCall` left pending): run here as
+                            // `Vm::run`'s generic `DoCall` arm runs it,
+                            // instead of a way out to `Vm::run` and back.
                             fresh = false;
-                            if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
-                                return ((at + 1) | switched, at);
+                            if let Some(f) = vm.frames.last_mut() {
+                                f.set_ip(at + 1);
                             }
-                            ip = at + 1;
-                            continue 'frames;
-                        }
-                        Some(Err(t)) => {
-                            vm.tape_throw = Some(t);
-                            return (at | switched, hot::THREW);
-                        }
-                        None => {
-                            let ok = vm.push_simple_ucall(dst, at + 1);
-                            if !ok && pending_builtin(vm) {
-                                // `ZEND_DO_ICALL` of a builtin the generic
-                                // call path makes (a method of a builtin
-                                // class, a function its `InitFCall` left
-                                // pending): run here as `Vm::run`'s generic
-                                // `DoCall` arm runs it, instead of a way out
-                                // to `Vm::run` and back.
-                                fresh = false;
-                                if let Some(f) = vm.frames.last_mut() {
-                                    f.set_ip(at + 1);
-                                }
-                                match vm.op_do_call(dst) {
-                                    Ok(false) => {
-                                        if php_runtime::hint::unexpected(
-                                            crate::interrupt::safe_point_due(),
-                                        ) {
-                                            return ((at + 1) | switched, at);
-                                        }
-                                        ip = at + 1;
-                                        continue 'frames;
+                            match vm.op_do_call(dst) {
+                                Ok(false) => {
+                                    if php_runtime::hint::unexpected(
+                                        crate::interrupt::safe_point_due(),
+                                    ) {
+                                        return ((at + 1) | switched, at);
                                     }
-                                    Ok(true) => true,
-                                    Err(t) => {
-                                        vm.tape_throw = Some(t);
-                                        return (at | switched, hot::THREW);
-                                    }
+                                    ip = at + 1;
+                                    continue 'frames;
                                 }
-                            } else {
-                                ok
+                                Ok(true) => true,
+                                Err(t) => {
+                                    vm.tape_throw = Some(t);
+                                    return (at | switched, hot::THREW);
+                                }
                             }
+                        } else {
+                            !tried && vm.push_simple_ucall(dst, at + 1)
                         }
-                    },
+                    }
                 }
             }
             Some(&Op::Return { val }) => {
@@ -2871,34 +2953,6 @@ fn pending_builtin(vm: &Vm) -> bool {
         .is_some_and(|c| matches!(c.func, crate::func::Func::Builtin(_)))
 }
 
-/// `ZEND_FRAMELESS_ICALL_n` of the current frame's newest pending call
-/// (`Vm::frameless_icall_in_place`), its result stored in `dst`; the
-/// frame's resume point is `caller_ip` (`SAVE_OPLINE()`, which
-/// `Vm::run` stores before its own generic `DoCall`). `None`, the call
-/// untouched, when it is not a frameless one.
-#[inline(never)]
-fn frameless_pending(
-    vm: &mut Vm,
-    dst: Option<u32>,
-    caller_ip: usize,
-) -> Option<crate::vm::VmResult<()>> {
-    let frame = vm.frames.last_mut()?;
-    if !matches!(
-        frame.calls().last().map(|c| &c.func),
-        Some(crate::func::Func::Builtin(b)) if b.flags & crate::func::flags::FRAMELESS != 0
-    ) {
-        std::hint::cold_path();
-        return None;
-    }
-    frame.set_ip(caller_ip);
-    let r = vm.frameless_icall_in_place(dst)?;
-    Some(r.map(|v| {
-        if let Some(d) = dst {
-            vm.set_tmp(d, v);
-        }
-    }))
-}
-
 /// Turns a prepared call back into the generic pending call
 /// ([`calls::materialize`]).
 #[inline(always)]
@@ -2926,6 +2980,7 @@ fn flush_cold(vm: &mut Vm, prep: &mut Option<calls::Prepared>) {
 /// (`hot::step_ext`: `init_fcall_in`, `send_in`). Returns where execution
 /// continues, or [`DECLINED`].
 #[inline(never)]
+#[allow(clippy::too_many_lines)] // one arm per call op
 fn run_call(
     vm: &mut Vm,
     prep: &mut Option<calls::Prepared>,
@@ -2935,6 +2990,14 @@ fn run_call(
     at: usize,
     inst: &Inst,
 ) -> usize {
+    // A generic call's row whose fast path the core loop ran and saw
+    // decline (`calls::generic_row`: a run-time cache miss, an argument
+    // by reference, ...): the generic op, as after `hot::step_ext`'s
+    // decline, without running that fast path again.
+    if inst.k == calls::CALL_GENERIC {
+        std::hint::cold_path();
+        return DECLINED;
+    }
     match ops.get(at) {
         Some(&Op::InitFCall {
             name,
@@ -2956,6 +3019,17 @@ fn run_call(
                 }
                 return send_and_enter(vm, prep, call, ops, at);
             }
+            // `ZEND_INIT_NS_FCALL_BY_NAME` as the pending call
+            // (`hot::step_ext`'s arm, without its dispatch).
+            let Some(f) = vm.frames.last_mut() else {
+                std::hint::cold_path();
+                return DECLINED;
+            };
+            return if crate::call::init_ns_fcall_in(f, name, lits.len() + at + 1) {
+                at + 1
+            } else {
+                DECLINED
+            };
         }
         Some(&Op::InitFCall { name, .. }) => {
             flush(vm, prep);
@@ -2998,6 +3072,17 @@ fn run_call(
                 }
                 return send_and_enter(vm, prep, call, ops, at);
             }
+            // `ZEND_INIT_FCALL` as the pending call (`hot::step_ext`'s arm,
+            // without its dispatch).
+            let Some(f) = vm.frames.last_mut() else {
+                std::hint::cold_path();
+                return DECLINED;
+            };
+            return if crate::call::init_fcall_in(f, name) {
+                at + 1
+            } else {
+                DECLINED
+            };
         }
         Some(&Op::InitMethodCall {
             obj,
@@ -3190,6 +3275,17 @@ fn run_call(
                 }
             }
             flush(vm, prep);
+            // `ZEND_SEND_VAL` / `ZEND_SEND_VAR` into the pending call
+            // (`hot::step_ext`'s arm, without its dispatch).
+            let Some(f) = vm.frames.last_mut() else {
+                std::hint::cold_path();
+                return DECLINED;
+            };
+            return if crate::call::send_in(f, src) {
+                at + 1
+            } else {
+                DECLINED
+            };
         }
         _ => {}
     }

@@ -824,6 +824,9 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
         // `ZEND_INIT_FCALL` on a run-time cache hit and `ZEND_SEND_VAL` /
         // `ZEND_SEND_VAR` of a positional by-value argument: the pending
         // call lives in the frame (`Vm::init_fcall_fast`, `Vm::send_fast`).
+        // (The tape runs the same fast paths in its core loop for the calls
+        // it does not prepare: `tape::calls::generic_row`. These arms serve
+        // `Vm::run` and the frames the tape cannot run on.)
         Op::InitFCall {
             name,
             fallback: None,
