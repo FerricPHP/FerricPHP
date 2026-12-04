@@ -58,11 +58,29 @@ C's already. The executor layer (`php-vm`: frames, the stack, the symbol
 table, dispatch, the run-time cache) is not, and that is where the
 instructions go: calls and returns 163 M, dispatch 186 M, of 753 M.
 
-## The steps, in order of payoff
+## The steps: worst first
 
-Each step lists the C it ports, the target layout, and when it is done.
+Only what is measured slower than C is ported; a structure or path at
+C's cost is left as it is. The order is the excess over C in a warm
+WordPress request (instructions, callgrind, ours less C's equivalent).
+C's binary leaves its handlers unnamed, so C's side of each area is
+taken from the per-operation costs (`percall.sh`) times our call counts,
+or from C's named functions; the figures are estimates to rank by, and
+each step measures its own before and after.
 
-### 1. The frame and the VM stack (`zend_execute_data`, `zend_vm_stack`)
+| # | Area | Ours | C (est.) | Excess (est.) | Step |
+|---|---|---:|---:|---:|---|
+| 1 | calls and returns | 163 M | about 17 M (about 120 k calls at 142) | **about 146 M** | frames and the VM stack |
+| 2 | array operations | 202 M | 40 M named, about 70 M with what is inline in handlers | **about 130 M** | the array handlers' paths and the array release |
+| 3 | dispatch: the tape loop and its exits | 186 M | `execute_ex` 53 M plus a share of 113 M of unnamed handlers | **about 60-100 M** | rows for the ops that leave the tape |
+| 4 | allocation and freeing | 35 M | 15 M | about 20 M | the free path |
+| 5 | strings and memcpy | 26 M | 9 M | about 17 M | the string paths that copy |
+| 6 | value release (drop glue, element release) | about 26 M | inline in C | about 15 M | the release inline |
+| 7 | properties and objects | 15 M | 4 M | about 11 M | the object layout |
+| 8 | `global` binds | 9 M (54 k at 167) | about 2 M | about 7 M | the global symbol table |
+| - | run-time cache, `zval` `u2` | not seen in the profile | | not measured | only if a measurement shows a cost |
+
+### 1. Calls and returns: the frame and the VM stack (`zend_execute_data`, `zend_vm_stack`)
 
 - **C:** `Zend/zend_compile.h` (`struct _zend_execute_data`),
   `Zend/zend_execute.h` (`zend_vm_stack_push_call_frame`,
@@ -87,30 +105,24 @@ Each step lists the C it ports, the target layout, and when it is done.
   instructions (`percall.sh`), and WordPress's calls and returns within
   1.10x of C's share of a request.
 
-### 2. Releasing a value (`i_zval_ptr_dtor`, `zend_array_destroy`)
+### 2. Array operations (`zend_fetch_dimension_address_*`, `zend_array_destroy`)
 
-- **C:** `Zend/zend_variables.h` (`i_zval_ptr_dtor`), `Zend/zend_hash.c`
-  (`zend_array_destroy`), `Zend/zend_gc.h` (`gc_check_possible_root`).
-- **Layout:** the release inline at the call site: a refcounted test, the
-  decrement, then the destroy (out of line, cold) at zero or the
-  possible-root check otherwise. The destroy walks and frees the table
-  without the root bookkeeping C does not do there.
-- **Done when:** no out-of-line drop-glue call on the hot paths, and
-  freeing a small array within 1.10x C's 99 instructions.
+The table and bucket layout are C's already; the paths over them are not.
 
-### 3. The global symbol table (`IS_INDIRECT`)
+- **C:** `Zend/zend_execute.c` (`zend_fetch_dimension_address_inner`,
+  `zend_fetch_dimension_address_read_R`, `zend_assign_to_variable`),
+  `Zend/zend_vm_def.h` (`ZEND_FETCH_DIM_R`, `ZEND_ASSIGN_DIM`,
+  `ZEND_ISSET_ISEMPTY_DIM_OBJ`, `ZEND_FE_FETCH_R`), `Zend/zend_hash.c`
+  (`zend_array_destroy`, `zend_array_dup`).
+- **Paths:** the read, write, `isset` and `foreach` steps as C's handlers
+  run them, one lookup each; nested writes (`spec::write_keys_in`, 143
+  instructions each) as C's chain of `FETCH_DIM_W`; the last release as
+  `zend_array_destroy` (walk and free, no root bookkeeping: 261
+  instructions for a two-element array against C's 99).
+- **Done when:** each of those operations within 1.10x C's per-op count,
+  and WordPress's array share within 1.10x of C's.
 
-- **C:** `Zend/zend_execute_API.c` (`zend_attach_symbol_table`,
-  `zend_detach_symbol_table`), `Zend/zend_vm_def.h` (`ZEND_BIND_GLOBAL`,
-  `ZEND_FETCH_R` of a global).
-- **Layout:** the global table's entries for the main script's
-  variables are indirect slots pointing at the main frame's CVs, so the
-  two are one store; `global $x` binds through the cached bucket.
-- **Done when:** a `global $x` bind within 1.10x C's instructions, and
-  the main-frame synchronisation code (`attach_globals_symbol_table`'s
-  copies, `global_main_cv`, `bind_global_cached`'s checks) is gone.
-
-### 4. Ops that leave the tape (`zend_vm_execute.h`'s specialised handlers)
+### 3. Dispatch: ops that leave the tape (`zend_vm_execute.h`'s handlers)
 
 - **C:** the handlers in `Zend/zend_vm_def.h` for the ops
   `perf/bench/callstats.sh` lists as leaving the tape most (on WordPress:
@@ -119,18 +131,37 @@ Each step lists the C it ports, the target layout, and when it is done.
 - **Layout:** a row per op and operand-type combination, as C's
   specialiser generates (`CONST`, `TMP`, `CV`), with the handler's fast
   path in the row and its slow path cold.
-- **Done when:** fewer than 10,000 tape exits a WordPress request.
+- **Done when:** fewer than 10,000 tape exits a WordPress request (about
+  245,000 today, at about 95 instructions each).
 
-### 5. The run-time cache (`run_time_cache`)
+### 4. Allocation and freeing (`zend_alloc.c`)
 
-- **C:** `Zend/zend_compile.c` (cache-slot allocation),
-  `Zend/zend_execute.h` (`CACHE_ADDR`, `CACHED_PTR`, `CACHE_PTR`).
-- **Layout:** one array of pointer-sized slots per op array, slot offsets
-  stored in the ops at compile time; no `RefCell`.
-- **Done when:** every cache read is one indexed load, and `Code` holds
-  one cache array instead of five vectors.
+- **C:** `Zend/zend_alloc.c` (`zend_mm_alloc_small`, `zend_mm_free_small`,
+  the `_emalloc_N`/`_efree_N` size-class entry points).
+- **Paths:** a small allocation or free as C's: the size class known at
+  the call site where it is constant, one free-list push or pop.
+- **Done when:** a small free within 1.10x C's 17-32 instructions (ours
+  60) and an allocation within 1.10x C's 27-43 (ours 48).
 
-### 6. Objects and classes (`zend_object`, `zend_class_entry`)
+### 5. Strings and memcpy
+
+- **C:** `Zend/zend_string.h`, `Zend/zend_operators.c` (`concat_function`,
+  `zend_string_extend`), `ext/standard/string.c` for the hot builtins.
+- **Paths:** the string-building paths that copy where C extends in place
+  (concatenation, `.=`, `implode`), from the profile's `memcpy` callers.
+- **Done when:** strings and memcpy within 1.10x of C's share.
+
+### 6. Releasing a value (`i_zval_ptr_dtor`)
+
+- **C:** `Zend/zend_variables.h` (`i_zval_ptr_dtor`), `Zend/zend_gc.h`
+  (`gc_check_possible_root`).
+- **Layout:** the release inline at the call site: a refcounted test, the
+  decrement, then the destroy (out of line, cold) at zero or the
+  possible-root check otherwise.
+- **Done when:** no out-of-line drop-glue call on the hot paths
+  (`drop_glue::<Value>` is 10.9 M a request today).
+
+### 7. Objects (`zend_object`, `zend_class_entry`)
 
 - **C:** `Zend/zend_types.h` (`struct _zend_object`),
   `Zend/zend_objects.c`, `Zend/zend_object_handlers.c`
@@ -142,14 +173,21 @@ Each step lists the C it ports, the target layout, and when it is done.
 - **Done when:** a declared-property read and write within 1.10x C's
   instructions (`percall.sh`).
 
-### 7. The `zval` `u2` word
+### 8. The global symbol table (`IS_INDIRECT`)
 
-- **C:** `Zend/zend_types.h` (`struct _zval_struct`, `u2`).
-- **Layout:** `Value` keeps its 16 bytes; the spare bytes of its tag word
-  carry what C keeps in `u2` (`fe_pos`, `num_args`, `cache_slot`), where
-  that saves a side table.
-- **Done when:** `foreach` positions and argument counts are read from
-  the value or frame slot as C reads them, with no side table.
+- **C:** `Zend/zend_execute_API.c` (`zend_attach_symbol_table`,
+  `zend_detach_symbol_table`), `Zend/zend_vm_def.h` (`ZEND_BIND_GLOBAL`).
+- **Layout:** the global table's entries for the main script's
+  variables are indirect slots pointing at the main frame's CVs, so the
+  two are one store; `global $x` binds through the cached bucket.
+- **Done when:** a `global $x` bind within 1.10x C's instructions (ours
+  167).
+
+### Not scheduled
+
+The run-time cache's five vectors and `zval`'s `u2` word differ from C
+but do not show in the profile. They are ported only if a measurement
+shows them costing time.
 
 ## What stays ours
 
