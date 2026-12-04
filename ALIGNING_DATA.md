@@ -93,10 +93,11 @@ however much faster its paths have become.
 
 | C structure | Ours | Aligned | What differs |
 |---|---|---|---|
-| `zval` (16 bytes: value, `u1` type info, `u2`) | `Value`, a 16-byte enum; `Option<Value>` 16 bytes, `None` as `IS_UNDEF` | no | no `u2` word (C keeps `next`, `cache_slot`, `num_args`, `fe_pos`, `fe_iter_idx`, `property_guard` there) |
+| `zval` (16 bytes: `value` at offset 0, `u1.type_info` at 8, `u2` at 12) | `Value`, a `#[repr(u8)]` enum: the tag at offset 0, the payload at 8; `Option<Value>` 16 bytes, `None` as `IS_UNDEF` | no | the value and the type are in the other order; no `u2` word (C keeps `next`, `cache_slot`, `num_args`, `fe_pos`, `fe_iter_idx`, `property_guard` there). Every structure that holds a `zval` (`Bucket`, `zend_reference`, the frame's CVs and temporaries, `properties_table`) inherits the difference: none of them can be C's until `zval` is |
 | `zend_refcounted_h` (refcount, type info) | `count: Cell<u32>`, `gc: Cell<u32>` on `ArrBox`, `RefBox`, the string header | yes | |
 | `zend_string` (refcount, flags, hash, len, bytes) | `ZStr`: a tagged word over a 24-byte `zend_string` header, the bytes and a NUL; short strings inline in the word | out of scope | inline short strings are ours (C interns them); measured not slower |
-| `zend_array` / `Bucket` | `HashTable` (40 bytes, `zend_array`'s fields), `Bucket` (32 bytes), packed lists of 16-byte values | yes | |
+| `zend_array` | `HashTable` (40 bytes, `zend_array`'s fields) | yes | |
+| `Bucket` (`zval val`, `zend_ulong h`, `zend_string *key`) | `Bucket { val: Option<Value>, key: ArrayKey }`, 32 bytes; packed lists of 16-byte `Value`s | no | its value is our `Value`, not C's `zval` (see `zval`): same size, different layout |
 | `zend_reference` | `RefBox`: count, GC info, value, typed sources, a borrow-state word | no | a borrow-state word C does not have |
 | `zend_object` (gc, handle, `ce`, handlers, `properties`, `properties_table[]`) | `ObjectData`: handle, `class: Rc<Class>`, inline slots, `dynamic: RefCell<Option<Box<HashTable>>>`, `internal: RefCell<Option<Box<dyn Any>>>`, flags | no | the class is a counted `Rc`, not a pointer; no `handlers` pointer; dynamic properties and internal state behind `RefCell`s; freed handles are not reused as C reuses them |
 | `zend_execute_data` (`opline`, `call`, `return_value`, `func`, `This` with `num_args` and `call_info`, `prev_execute_data`, `symbol_table`, `run_time_cache`) followed by the CVs and temporaries | `Frame`: 34 fields, slots in separate `Vec`s (`FrameSlots`), `iters`, `fins`, `calls`, `args` vectors, `Rc<RefCell<VarStore>>`, pooled in `FrameStack` | no | not one block; not C's header; slots not at fixed offsets from the frame |
@@ -121,21 +122,37 @@ zero.
 
 ## The steps: worst first
 
-The order is the excess over C in a warm WordPress request (instructions,
+Each step is one structure, ported whole and exactly. `zval` comes
+first, whatever its measured cost: every other structure in scope holds
+`zval`s, so none of them can be exactly C's before it is. After it, the
+order is the excess over C in a warm WordPress request (instructions,
 callgrind, ours less C's equivalent), as measured when this spec was
-first written. Each step is one structure, ported whole and exactly.
+first written.
 
 | # | Area | Structure that becomes C's |
 |---|---|---|
-| 1 | calls and returns | `zend_execute_data` and `zend_vm_stack` |
-| 2 | dispatch | `zend_op` and the specialised handlers |
-| 3 | `global` binds | `EG(symbol_table)` with `IS_INDIRECT` |
-| 4 | properties and objects | `zend_object`, `zend_class_entry` by pointer |
-| 5 | value release | `zval` with its `u2` word; `i_zval_ptr_dtor` inline |
+| 1 | the value, and its release | `zval` with its `u2` word; `i_zval_ptr_dtor` inline; with it `Bucket` |
+| 2 | calls and returns | `zend_execute_data` and `zend_vm_stack` |
+| 3 | dispatch | `zend_op` and the specialised handlers |
+| 4 | `global` binds | `EG(symbol_table)` with `IS_INDIRECT` |
+| 5 | properties and objects | `zend_object`, `zend_class_entry` by pointer |
 | 6 | references | `zend_reference` without the borrow-state word |
 | 7 | the run-time cache | one `void*` array per op array |
 
-### 1. The frame and the VM stack (`zend_execute_data`, `zend_vm_stack`)
+### 1. The value (`zval` and its release), and `Bucket`
+
+- **C:** `Zend/zend_types.h` (`struct _zval_struct`, `u1`, `u2`),
+  `Zend/zend_variables.h` (`i_zval_ptr_dtor`), `Zend/zend_gc.h`
+  (`gc_check_possible_root`).
+- **Layout, exactly:** 16 bytes: the value, `u1` (type, type flags,
+  extra), `u2` (used where C uses it). The release is `i_zval_ptr_dtor`
+  inline at every site C inlines it; no Rust drop glue on any path C
+  releases explicitly.
+- **Done when:** `const` asserts pin `zval`'s and `Bucket`'s layouts to C's (`value` at 0, `u1` at 8, `u2` at 12; `Bucket`: `val` at 0, `h` at 16, `key` at 24); no
+  `drop_glue::<Value>` call on a path where C calls `i_zval_ptr_dtor`;
+  the PHPT gate is unchanged.
+
+### 2. The frame and the VM stack (`zend_execute_data`, `zend_vm_stack`)
 
 - **C:** `Zend/zend_compile.h` (`struct _zend_execute_data`),
   `Zend/zend_execute.h` (`zend_vm_stack_push_call_frame`,
@@ -161,7 +178,7 @@ first written. Each step is one structure, ported whole and exactly.
   `offsetof` values taken from php-src on x86-64); the stack is C's;
   no `Frame`, `FrameStack` or pool remains; the PHPT gate is unchanged.
 
-### 2. Dispatch (`zend_op`, `zend_vm_execute.h`'s handlers)
+### 3. Dispatch (`zend_op`, `zend_vm_execute.h`'s handlers)
 
 - **C:** `Zend/zend_compile.h` (`struct _zend_op`, `znode_op`),
   `Zend/zend_vm_def.h`, `Zend/zend_vm_gen.php` (the specialisation by
@@ -174,7 +191,7 @@ first written. Each step is one structure, ported whole and exactly.
   opcode C has is a handler of ours with C's specialisations; `Vm::run`,
   `step_ext` and `run_vm_op` are deleted; the PHPT gate is unchanged.
 
-### 3. The global symbol table (`IS_INDIRECT`)
+### 4. The global symbol table (`IS_INDIRECT`)
 
 - **C:** `Zend/zend_execute_API.c` (`zend_attach_symbol_table`,
   `zend_detach_symbol_table`, `zend_rebuild_symbol_table`),
@@ -189,7 +206,7 @@ first written. Each step is one structure, ported whole and exactly.
   $x` is `ZEND_BIND_GLOBAL` through one run-time-cache slot; the PHPT gate
   is unchanged.
 
-### 4. Objects (`zend_object`, `zend_class_entry`)
+### 5. Objects (`zend_object`, `zend_class_entry`)
 
 - **C:** `Zend/zend_types.h` (`struct _zend_object`),
   `Zend/zend_objects.c`, `Zend/zend_objects_API.c` (the handle store and
@@ -203,19 +220,6 @@ first written. Each step is one structure, ported whole and exactly.
 - **Done when:** the object is C's to the byte (`const` asserts); no
   `Rc<Class>`, no `RefCell` in it; handles match C's in every PHPT test
   that prints them; the PHPT gate is unchanged.
-
-### 5. The value (`zval` and its release)
-
-- **C:** `Zend/zend_types.h` (`struct _zval_struct`, `u1`, `u2`),
-  `Zend/zend_variables.h` (`i_zval_ptr_dtor`), `Zend/zend_gc.h`
-  (`gc_check_possible_root`).
-- **Layout, exactly:** 16 bytes: the value, `u1` (type, type flags,
-  extra), `u2` (used where C uses it). The release is `i_zval_ptr_dtor`
-  inline at every site C inlines it; no Rust drop glue on any path C
-  releases explicitly.
-- **Done when:** `const` asserts pin `zval`'s layout to C's; no
-  `drop_glue::<Value>` call on a path where C calls `i_zval_ptr_dtor`;
-  the PHPT gate is unchanged.
 
 ### 6. References (`zend_reference`)
 
