@@ -616,6 +616,64 @@ fn step_out(ip: *const Inst) -> Out {
     }
 }
 
+#[cfg(feature = "zts")]
+thread_local! {
+    /// The address of this thread's safe-point flag
+    /// (`interrupt::jit_poll_addr`, stable for the thread's lifetime), for
+    /// [`due`]. Set by [`arm_poll`] on every entry of [`run_tape`] and
+    /// [`light_run`], the only functions whose code polls through it.
+    ///
+    /// `interrupt::safe_point_due` reads the flag through the lazily
+    /// initialised `THREAD_SIGNALS`: each of the ~460 polls the core loops
+    /// inline then carried the initialisation test and a call to its slow
+    /// path, ~30 bytes apiece (the C executor's `EG(vm_interrupt)` test is
+    /// one compare). Through this constant-initialised cell a poll is two
+    /// loads and a branch, with nothing out of line.
+    static POLL_FLAG: std::cell::Cell<*const std::sync::atomic::AtomicBool> =
+        const { std::cell::Cell::new(std::ptr::null()) };
+}
+
+/// Points [`POLL_FLAG`] at this thread's safe-point flag: on every entry of
+/// a function that polls with [`due`] (so a thread whose signal state is
+/// gone fails here, as `safe_point_due` would, rather than reading a stale
+/// address).
+#[inline(always)]
+#[allow(clippy::inline_always)] // one store on the way into the loops
+fn arm_poll() {
+    #[cfg(feature = "zts")]
+    POLL_FLAG.with(|c| c.set(crate::interrupt::jit_poll_addr().cast()));
+}
+
+/// `interrupt::safe_point_due`, for the code of [`run_tape`],
+/// [`run_core`] and [`light_run`] (after [`arm_poll`]): the same relaxed
+/// load of the same flag.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the per-instruction poll
+fn due() -> bool {
+    #[cfg(not(feature = "zts"))]
+    {
+        crate::interrupt::safe_point_due()
+    }
+    #[cfg(feature = "zts")]
+    {
+        let flag = POLL_FLAG.with(std::cell::Cell::get);
+        debug_assert!(!flag.is_null(), "poll before arm_poll");
+        // SAFETY: `arm_poll` stored the address of this thread's flag on
+        // entry of the function polling (it lives as long as the thread),
+        // and the cell is only read by those functions' code.
+        unsafe { (*flag).load(std::sync::atomic::Ordering::Relaxed) }
+    }
+}
+
+/// A row that declined (its operands are not what it handles): the way
+/// out to the generic step, laid out off the core loop's straight path.
+#[inline(always)]
+#[allow(clippy::inline_always)]
+fn declined(ip: *const Inst) -> Out {
+    std::hint::cold_path();
+    step_out(ip)
+}
+
 /// The instruction after a fused loop step that did not jump back (its
 /// smart branch and jump op skipped): out of line and cold, so that the
 /// compiler lays the loop's jump back out as the straight path (inline, it
@@ -638,7 +696,7 @@ macro_rules! take_jump {
         {
             $ip = $ip.byte_offset($inst.c as i32 as isize);
         }
-        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+        if php_runtime::hint::unexpected(due()) {
             return Out {
                 ip: $ip,
                 at,
@@ -671,7 +729,7 @@ macro_rules! take_jump {
             // that allocates): it is serviced before the next instruction
             // runs, as the check above does for an interpreted jump, and
             // reported at the row the trace named.
-            if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+            if php_runtime::hint::unexpected(due()) {
                 return Out {
                     ip: $ip,
                     at: (&*$ctx).poll_at(at),
@@ -717,17 +775,17 @@ macro_rules! fam_arm {
     // more such arms put the variables' base of every op on the stack.
     (plain_f, $h:expr, $n:literal, $st:ident, $inst:ident, $ip:ident, $ctx:ident) => {{
         if !($h)($st.f, $inst) {
-            return step_out($ip);
+            return declined($ip);
         }
         $ip = $ip.add($n);
     }};
     (poll_f, $h:expr, $n:literal, $st:ident, $inst:ident, $ip:ident, $ctx:ident) => {{
         if !($h)($st.f, $inst) {
-            return step_out($ip);
+            return declined($ip);
         }
         let at = $ip;
         $ip = $ip.add($n);
-        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+        if php_runtime::hint::unexpected(due()) {
             return Out {
                 ip: $ip,
                 at,
@@ -747,7 +805,7 @@ macro_rules! fam_arm {
         }
         let at = $ip;
         $ip = $ip.add($n);
-        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+        if php_runtime::hint::unexpected(due()) {
             return Out {
                 ip: $ip,
                 at,
@@ -769,7 +827,7 @@ macro_rules! fam_arm {
             Br::Fall => {
                 let at = $ip;
                 $ip = $ip.add($n);
-                if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                if php_runtime::hint::unexpected(due()) {
                     return Out {
                         ip: $ip,
                         at,
@@ -782,18 +840,18 @@ macro_rules! fam_arm {
     }};
     (branch_f, $h:expr, $n:literal, $st:ident, $inst:ident, $ip:ident, $ctx:ident) => {{
         match ($h)($st.f, $inst) {
-            Br::Decline => return step_out($ip),
+            Br::Decline => return declined($ip),
             Br::Fall => $ip = $ip.add($n),
             Br::Jump => take_jump!($ip, $inst, $st, JIT, $ctx),
         }
     }};
     (branch_poll_f, $h:expr, $n:literal, $st:ident, $inst:ident, $ip:ident, $ctx:ident) => {{
         match ($h)($st.f, $inst) {
-            Br::Decline => return step_out($ip),
+            Br::Decline => return declined($ip),
             Br::Fall => {
                 let at = $ip;
                 $ip = $ip.add($n);
-                if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                if php_runtime::hint::unexpected(due()) {
                     return Out {
                         ip: $ip,
                         at,
@@ -811,11 +869,11 @@ macro_rules! fam_arm {
     (switch_f, $h:expr, $n:literal, $st:ident, $inst:ident, $ip:ident, $ctx:ident) => {{
         let off = ($h)($st.f, $inst);
         if off == 0 {
-            return step_out($ip);
+            return declined($ip);
         }
         let at = $ip;
         $ip = $ip.byte_offset(off);
-        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+        if php_runtime::hint::unexpected(due()) {
             return Out {
                 ip: $ip,
                 at,
@@ -825,17 +883,17 @@ macro_rules! fam_arm {
     }};
     (plain, $h:expr, $n:literal, $st:ident, $inst:ident, $ip:ident, $ctx:ident) => {{
         if !($h)($st, $inst) {
-            return step_out($ip);
+            return declined($ip);
         }
         $ip = $ip.add($n);
     }};
     (poll, $h:expr, $n:literal, $st:ident, $inst:ident, $ip:ident, $ctx:ident) => {{
         if !($h)($st, $inst) {
-            return step_out($ip);
+            return declined($ip);
         }
         let at = $ip;
         $ip = $ip.add($n);
-        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+        if php_runtime::hint::unexpected(due()) {
             return Out {
                 ip: $ip,
                 at,
@@ -845,18 +903,18 @@ macro_rules! fam_arm {
     }};
     (branch, $h:expr, $n:literal, $st:ident, $inst:ident, $ip:ident, $ctx:ident) => {{
         match ($h)($st, $inst) {
-            Br::Decline => return step_out($ip),
+            Br::Decline => return declined($ip),
             Br::Fall => $ip = $ip.add($n),
             Br::Jump => take_jump!($ip, $inst, $st, JIT, $ctx),
         }
     }};
     (branch_poll, $h:expr, $n:literal, $st:ident, $inst:ident, $ip:ident, $ctx:ident) => {{
         match ($h)($st, $inst) {
-            Br::Decline => return step_out($ip),
+            Br::Decline => return declined($ip),
             Br::Fall => {
                 let at = $ip;
                 $ip = $ip.add($n);
-                if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                if php_runtime::hint::unexpected(due()) {
                     return Out {
                         ip: $ip,
                         at,
@@ -1086,7 +1144,7 @@ macro_rules! tape_ops {
                         }
                         let at = ip;
                         ip = ip.add(1);
-                        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                        if php_runtime::hint::unexpected(due()) {
                             return Out { ip, at, why: WHY_POLL };
                         }
                     }
@@ -1103,7 +1161,7 @@ macro_rules! tape_ops {
                         }
                         let at = ip;
                         ip = ip.add(1);
-                        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                        if php_runtime::hint::unexpected(due()) {
                             return Out { ip, at, why: WHY_POLL };
                         }
                     }
@@ -1140,7 +1198,7 @@ macro_rules! tape_ops {
                                 {
                                     ip = ip.byte_offset(inst.c as i32 as isize).add(1);
                                 }
-                                if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                                if php_runtime::hint::unexpected(due()) {
                                     return Out { ip, at, why: WHY_POLL };
                                 }
                             }
@@ -1159,7 +1217,7 @@ macro_rules! tape_ops {
                         }
                         let at = ip;
                         ip = ip.add(1);
-                        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                        if php_runtime::hint::unexpected(due()) {
                             return Out { ip, at, why: WHY_POLL };
                         }
                     }
@@ -1192,7 +1250,7 @@ macro_rules! tape_ops {
                         match cv_slot(st, inst.a) {
                             Some(Value::Int(i)) => {
                                 let Some(n) = i.checked_add(1) else {
-                                    return step_out(ip);
+                                    return declined(ip);
                                 };
                                 *i = n;
                             }
@@ -1211,7 +1269,7 @@ macro_rules! tape_ops {
                         match cv_slot(st, inst.a) {
                             Some(Value::Int(i)) => {
                                 let Some(n) = i.checked_sub(1) else {
-                                    return step_out(ip);
+                                    return declined(ip);
                                 };
                                 *i = n;
                             }
@@ -1240,7 +1298,7 @@ macro_rules! tape_ops {
                                 let old = *i;
                                 let n = if inc { old.checked_add(1) } else { old.checked_sub(1) };
                                 let Some(n) = n else {
-                                    return step_out(ip);
+                                    return declined(ip);
                                 };
                                 *i = n;
                                 std::ptr::write(d, Value::Int(if post { old } else { n }));
@@ -1280,7 +1338,7 @@ macro_rules! tape_ops {
                             }
                             let at = ip;
                             ip = ip.add(1);
-                            if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                            if php_runtime::hint::unexpected(due()) {
                                 return Out { ip, at, why: WHY_POLL };
                             }
                             continue;
@@ -1307,7 +1365,7 @@ macro_rules! tape_ops {
                             }
                             let at = ip;
                             ip = ip.add(1);
-                            if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                            if php_runtime::hint::unexpected(due()) {
                                 return Out { ip, at, why: WHY_POLL };
                             }
                             continue;
@@ -1373,7 +1431,7 @@ macro_rules! tape_ops {
                             };
                             let n = if $iinc { i.checked_add(1) } else { i.checked_sub(1) };
                             let Some(n) = n else {
-                                return step_out(ip);
+                                return declined(ip);
                             };
                             *i = n;
                             if int_test::<$im>(n, y) {
@@ -1407,7 +1465,7 @@ macro_rules! tape_ops {
                                 Some(Num::Int(x)) => match num::<{ $akb }>(st, inst.b) {
                                     Some(Num::Int(y)) => {
                                         let Some(r) = int_arith!($aop, x, y) else {
-                                            return step_out(ip);
+                                            return declined(ip);
                                         };
                                         std::ptr::write(d, Value::Int(r));
                                     }
@@ -1438,7 +1496,7 @@ macro_rules! tape_ops {
                                 Some(Num::Int(x)) => match num::<{ $vkb }>(st, inst.b) {
                                     Some(Num::Int(y)) => {
                                         let Some(r) = int_arith!($vop, x, y) else {
-                                            return step_out(ip);
+                                            return declined(ip);
                                         };
                                         Num::Int(r)
                                     }
@@ -1479,7 +1537,7 @@ macro_rules! tape_ops {
                                 (Some(Value::Int(i)), Num::Int(y)) => {
                                     // An overflow is `num_bin`'s (a float).
                                     let Some(r) = int_arith!($oop, *i, y) else {
-                                        return step_out(ip);
+                                        return declined(ip);
                                     };
                                     *i = r;
                                 }
@@ -2787,6 +2845,9 @@ fn usable(f: &Frame, code: &OpArray) -> bool {
 #[inline(never)]
 #[allow(clippy::too_many_lines)]
 pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
+    // Every poll below (and in `run_core`) reads this thread's flag
+    // through `POLL_FLAG`.
+    arm_poll();
     let mut switched = 0;
     // The current frame's code: taken from the frame on the first round,
     // which looks the frame up anyway.
@@ -2948,7 +3009,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                             // below (sized for its code, no symbol table).
                             fresh = true;
                             switched = SWITCHED;
-                            if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                            if php_runtime::hint::unexpected(due()) {
                                 return (0, LEFT);
                             }
                             reload = true;
@@ -2971,7 +3032,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                             // afresh: the handler may have attached its
                             // symbol table).
                             let d = next & !CALLED;
-                            if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                            if php_runtime::hint::unexpected(due()) {
                                 return ((d + 1) | switched, d);
                             }
                             d + 1
@@ -3073,7 +3134,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                             p = np;
                             continue;
                         }
-                        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                        if php_runtime::hint::unexpected(due()) {
                             return (0, LEFT);
                         }
                         reload = true;
@@ -3108,16 +3169,14 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                                 Ok(true) => {
                                     std::hint::cold_path();
                                     switched = SWITCHED;
-                                    if php_runtime::hint::unexpected(
-                                        crate::interrupt::safe_point_due(),
-                                    ) {
+                                    if php_runtime::hint::unexpected(due()) {
                                         return (0, LEFT);
                                     }
                                     reload = true;
                                     continue 'frames;
                                 }
                                 Err(t) => {
-                                    vm.tape_throw = Some(t);
+                                    keep_throw(vm, t);
                                     return (at | switched, hot::THREW);
                                 }
                             }
@@ -3151,7 +3210,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                                     continue;
                                 }
                             }
-                            if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                            if php_runtime::hint::unexpected(due()) {
                                 return (0, LEFT);
                             }
                             // As after the `DoCall` arm's call below: the
@@ -3191,12 +3250,12 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                 } else {
                     next
                 };
-                if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                if php_runtime::hint::unexpected(due()) {
                     flush(vm, &mut prep);
                     return (next | switched, at);
                 }
                 // SAFETY: as above; `fp` is current.
-                if unsafe { (*fp).symtab_attached() } {
+                if php_runtime::hint::unexpected(unsafe { (*fp).symtab_attached() }) {
                     // The op attached a symbol table: the frame leaves the
                     // tape.
                     flush(vm, &mut prep);
@@ -3235,15 +3294,14 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                         fresh = false;
                         match calls::call_native(vm, call, dst, at + 1) {
                             Ok(Ok(())) => {
-                                if php_runtime::hint::unexpected(crate::interrupt::safe_point_due())
-                                {
+                                if php_runtime::hint::unexpected(due()) {
                                     return ((at + 1) | switched, at);
                                 }
                                 ip = at + 1;
                                 continue 'frames;
                             }
                             Ok(Err(t)) => {
-                                vm.tape_throw = Some(t);
+                                keep_throw(vm, t);
                                 return (at | switched, hot::THREW);
                             }
                             Err(call) => {
@@ -3256,7 +3314,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                     // machine code and is done, as the builtin's above.
                     Some(call) if calls::compiled(vm, &call, dst) => {
                         fresh = false;
-                        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+                        if php_runtime::hint::unexpected(due()) {
                             return ((at + 1) | switched, at);
                         }
                         ip = at + 1;
@@ -3288,9 +3346,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                             }
                             match vm.op_do_call(dst) {
                                 Ok(false) => {
-                                    if php_runtime::hint::unexpected(
-                                        crate::interrupt::safe_point_due(),
-                                    ) {
+                                    if php_runtime::hint::unexpected(due()) {
                                         return ((at + 1) | switched, at);
                                     }
                                     ip = at + 1;
@@ -3298,7 +3354,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                                 }
                                 Ok(true) => true,
                                 Err(t) => {
-                                    vm.tape_throw = Some(t);
+                                    keep_throw(vm, t);
                                     return (at | switched, hot::THREW);
                                 }
                             }
@@ -3337,13 +3393,22 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
         // The frame's op array may be freed with it: `ops`, `lits` and
         // the op are not read again before they are reloaded above.
         switched = SWITCHED;
-        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+        if php_runtime::hint::unexpected(due()) {
             return (0, LEFT);
         }
         // `LOAD_OPLINE()` of the new current frame, as `Vm::run` does: at
         // the top of the loop.
         reload = true;
     }
+}
+
+/// The throw of a call [`run_tape`] made, kept for `Vm::run` to raise
+/// (with [`hot::THREW`]): out of line, with the release of the slot's old
+/// value, off the loop's code (`ZEND_COLD`, as C's exception paths).
+#[cold]
+#[inline(never)]
+fn keep_throw(vm: &mut Vm, t: crate::vm::Throw) {
+    vm.tape_throw = Some(t);
 }
 
 /// The current frame of `vm`, which a call or a return just made current,
@@ -3359,7 +3424,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
 #[inline(always)]
 #[allow(clippy::inline_always)] // twice in `run_tape`, a few loads
 unsafe fn take_up(vm: &mut Vm) -> Option<(*const Code, *mut Frame, *const Inst, *const Inst)> {
-    if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+    if php_runtime::hint::unexpected(due()) {
         std::hint::cold_path();
         return None;
     }
@@ -3413,7 +3478,8 @@ const LIGHT_FRAME: usize = usize::MAX - 1;
 /// No light frame is running (they never nest: a leaf makes no call).
 #[inline(never)]
 unsafe fn light_run(vm: &mut Vm, code: &OpArray, plan: &calls::Plan) -> usize {
-    if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+    arm_poll();
+    if php_runtime::hint::unexpected(due()) {
         return LIGHT_NONE;
     }
     let slots: *mut Value = vm.light_slots.as_mut_ptr().cast();

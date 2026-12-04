@@ -711,40 +711,22 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
                 return DECLINED;
             }
         },
-        // `ZEND_FETCH_THIS` in a method (without `$this`, the generic op
-        // throws).
-        Op::FetchThis { dst } => {
-            let Some(this) = f.this().cloned() else {
-                std::hint::cold_path();
-                return DECLINED;
-            };
-            set_tmp_in(f, dst, Value::Object(this));
-        }
-        Op::FetchStaticProp {
-            place,
-            dst,
-            to,
-            mode,
-        } => match spec::fetch_static_prop_in(f, place, dst, to, mode) {
-            Some(true) => ip += 1,
-            Some(false) => {}
-            None => {
-                std::hint::cold_path();
-                return DECLINED;
-            }
-        },
-        Op::AssignStaticProp { place, val, dst } => {
-            if !spec::assign_static_prop_in(f, place, val, dst) {
-                std::hint::cold_path();
-                return DECLINED;
-            }
-        }
-        Op::IssetStaticProp { place, dst, empty } => {
-            if !spec::isset_static_prop_in(f, place, dst, empty) {
-                std::hint::cold_path();
-                return DECLINED;
-            }
-        }
+        // The ops whose fast paths are bulky and run less often than the
+        // ones below: out of line ([`step_ext_more`]), so that this
+        // function's code is the common ops' (`ZEND_VM_COLD`-style layout).
+        Op::FetchThis { .. }
+        | Op::FetchStaticProp { .. }
+        | Op::AssignStaticProp { .. }
+        | Op::IssetStaticProp { .. }
+        | Op::InstanceOf { .. }
+        | Op::AssignOpDimCv { .. }
+        | Op::AssignOpDimsCv { .. }
+        | Op::IncDecDimCv { .. }
+        | Op::FeFreeOnReturn { .. }
+        | Op::RecvDefault { .. }
+        | Op::FuncNumArgs { .. }
+        | Op::MakeRef { .. }
+        | Op::AssignRef { .. } => return step_ext_more(f, lits, op, at),
         Op::FetchObjProp { .. }
         | Op::AssignObjProp { .. }
         | Op::AssignOpObjProp { .. }
@@ -754,13 +736,6 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
             if !spec::prop_op_in(f, op, &mut ip) {
                 std::hint::cold_path();
                 return DECLINED;
-            }
-        }
-        // `ZEND_FUNC_NUM_ARGS`.
-        Op::FuncNumArgs { dst } => {
-            if let Some(d) = dst {
-                let n = i64::try_from(f.num_args()).unwrap_or(i64::MAX);
-                set_tmp_in(f, d, Value::Int(n));
             }
         }
         // `ZEND_STRLEN` of a string, `ZEND_COUNT` of an array.
@@ -786,23 +761,6 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
                 return DECLINED;
             };
             set_dst_in(f, dst, Value::Bool(r));
-        }
-        // `ZEND_INSTANCEOF` of a named class the run-time cache has found
-        // before (the generic op fills it; it never autoloads).
-        Op::InstanceOf {
-            a,
-            class:
-                ref class @ (ClassSpec::Named(_)
-                | ClassSpec::SelfClass
-                | ClassSpec::Static
-                | ClassSpec::Parent),
-            dst,
-        } => {
-            let Some(r) = instanceof_in(f, lits, a, class) else {
-                std::hint::cold_path();
-                return DECLINED;
-            };
-            set_tmp_in(f, dst, Value::Bool(r));
         }
         // `ZEND_ISSET_ISEMPTY_CV`.
         Op::Isset { place, dst } => {
@@ -881,27 +839,6 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
             }
         }
         // `ZEND_FREE` of a temporary whose release has no side effect.
-        // `ZEND_MAKE_REF` of a plain variable: it becomes (or already
-        // is) a reference, in its slot.
-        Op::MakeRef { place, dst } => {
-            let Some(r) = ref_cv_in(f, place) else {
-                std::hint::cold_path();
-                return DECLINED;
-            };
-            set_tmp_in(f, dst, Value::Reference(r));
-        }
-        // `ZEND_ASSIGN_REF` to a plain variable from a reference (`$a =
-        // &$b`, the binding of `foreach (... as &$v)`).
-        Op::AssignRef {
-            place,
-            src: Operand::Tmp(src),
-            dst,
-        } => {
-            if !assign_ref_cv_in(f, place, src, dst) {
-                std::hint::cold_path();
-                return DECLINED;
-            }
-        }
         Op::Free(Operand::Tmp(t)) => {
             let Some(slot) = f.slots.tmps_mut().get_mut(t as usize) else {
                 std::hint::cold_path();
@@ -988,42 +925,6 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
             if !assign_dims_cv_in(f, cv, place, val) {
                 std::hint::cold_path();
                 return DECLINED;
-            }
-        }
-        Op::AssignOpDimCv {
-            cv,
-            dim,
-            op: kind,
-            val,
-            ..
-        } => {
-            if !assign_op_dim_cv_in(f, cv, dim, kind, val) {
-                std::hint::cold_path();
-                return DECLINED;
-            }
-        }
-        Op::AssignOpDimsCv {
-            cv,
-            op: kind,
-            val,
-            place,
-        } => {
-            if !assign_op_dims_cv_in(f, cv, kind, place, val) {
-                std::hint::cold_path();
-                return DECLINED;
-            }
-        }
-        Op::IncDecDimCv {
-            cv, dim, kind, dst, ..
-        } => {
-            let Some(r) = incdec_dim_cv_in(f, cv, dim, kind) else {
-                std::hint::cold_path();
-                return DECLINED;
-            };
-            // The result is an int or a float: an unused one needs no
-            // release.
-            if let Some(d) = dst {
-                set_tmp_in(f, d, r);
             }
         }
         Op::ConcatCv { cv, val, dst, .. } => {
@@ -1139,6 +1040,124 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
                 return DECLINED;
             }
         }
+        // `RECV_INIT` of a parameter the call did not pass, whose default
+        // is a literal (the `RecvDefault` right after it); one computed by
+        // code (a constant, a class constant, an expression) is computed
+        // by the ops that follow, so the `RecvInit` only goes on to them.
+        Op::RecvInit { n, cv, .. } => match recv_literal_default_in(f, ops, lits, at, n, cv) {
+            Some(next) => ip = next,
+            None if (n as usize) >= f.num_args() => {}
+            None => {
+                std::hint::cold_path();
+                return DECLINED;
+            }
+        },
+        _ => {
+            std::hint::cold_path();
+            return DECLINED;
+        }
+    }
+    ip
+}
+
+/// [`step_ext`]'s arms for the hot ops that run less often or whose fast
+/// paths are bulky (`instanceof`, the static-property cache hits, the
+/// compound dimension writes, references, ...): out of line so that
+/// `step_ext`'s code holds the common ops' paths (`ZEND_VM_COLD`'s purpose
+/// in php-src). Same contract as `step_ext`. Not `#[cold]`: a function
+/// called rarely still runs some of these in its loops.
+#[inline(never)]
+#[allow(clippy::too_many_lines)] // one arm per op, like `step_ext`
+fn step_ext_more(f: &mut Frame, lits: &[Value], op: &Op, at: usize) -> usize {
+    let mut ip = at + 1;
+    match *op {
+        // `ZEND_FETCH_THIS` in a method (without `$this`, the generic op
+        // throws).
+        Op::FetchThis { dst } => {
+            let Some(this) = f.this().cloned() else {
+                std::hint::cold_path();
+                return DECLINED;
+            };
+            set_tmp_in(f, dst, Value::Object(this));
+        }
+        Op::FetchStaticProp {
+            place,
+            dst,
+            to,
+            mode,
+        } => match spec::fetch_static_prop_in(f, place, dst, to, mode) {
+            Some(true) => ip += 1,
+            Some(false) => {}
+            None => {
+                std::hint::cold_path();
+                return DECLINED;
+            }
+        },
+        Op::AssignStaticProp { place, val, dst } => {
+            if !spec::assign_static_prop_in(f, place, val, dst) {
+                std::hint::cold_path();
+                return DECLINED;
+            }
+        }
+        Op::IssetStaticProp { place, dst, empty } => {
+            if !spec::isset_static_prop_in(f, place, dst, empty) {
+                std::hint::cold_path();
+                return DECLINED;
+            }
+        }
+        // `ZEND_INSTANCEOF` of a named class the run-time cache has found
+        // before (the generic op fills it; it never autoloads).
+        Op::InstanceOf {
+            a,
+            class:
+                ref class @ (ClassSpec::Named(_)
+                | ClassSpec::SelfClass
+                | ClassSpec::Static
+                | ClassSpec::Parent),
+            dst,
+        } => {
+            let Some(r) = instanceof_in(f, lits, a, class) else {
+                std::hint::cold_path();
+                return DECLINED;
+            };
+            set_tmp_in(f, dst, Value::Bool(r));
+        }
+        Op::AssignOpDimCv {
+            cv,
+            dim,
+            op: kind,
+            val,
+            ..
+        } => {
+            if !assign_op_dim_cv_in(f, cv, dim, kind, val) {
+                std::hint::cold_path();
+                return DECLINED;
+            }
+        }
+        Op::AssignOpDimsCv {
+            cv,
+            op: kind,
+            val,
+            place,
+        } => {
+            if !assign_op_dims_cv_in(f, cv, kind, place, val) {
+                std::hint::cold_path();
+                return DECLINED;
+            }
+        }
+        Op::IncDecDimCv {
+            cv, dim, kind, dst, ..
+        } => {
+            let Some(r) = incdec_dim_cv_in(f, cv, dim, kind) else {
+                std::hint::cold_path();
+                return DECLINED;
+            };
+            // The result is an int or a float: an unused one needs no
+            // release.
+            if let Some(d) = dst {
+                set_tmp_in(f, d, r);
+            }
+        }
         // The `FE_FREE` before a `return` inside a `foreach` of an array
         // by value. The generic op then runs the destructors the release
         // queued, at once: when it queued any, it is declined with the
@@ -1154,25 +1173,42 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
                 return DECLINED;
             }
         }
-        // `RECV_INIT` of a parameter the call did not pass, whose default
-        // is a literal (the `RecvDefault` right after it); one computed by
-        // code (a constant, a class constant, an expression) is computed
-        // by the ops that follow, so the `RecvInit` only goes on to them.
-        Op::RecvInit { n, cv, .. } => match recv_literal_default_in(f, ops, lits, at, n, cv) {
-            Some(next) => ip = next,
-            None if (n as usize) >= f.num_args() => {}
-            None => {
-                std::hint::cold_path();
-                return DECLINED;
-            }
-        },
-        // The default those ops computed into a temporary, bound.
+        // The default the ops after a `RecvInit` computed into a
+        // temporary, bound.
         Op::RecvDefault {
             n,
             cv,
             val: Operand::Tmp(t),
         } => {
             if !recv_computed_default_in(f, n, cv, t) {
+                std::hint::cold_path();
+                return DECLINED;
+            }
+        }
+        // `ZEND_FUNC_NUM_ARGS`.
+        Op::FuncNumArgs { dst } => {
+            if let Some(d) = dst {
+                let n = i64::try_from(f.num_args()).unwrap_or(i64::MAX);
+                set_tmp_in(f, d, Value::Int(n));
+            }
+        }
+        // `ZEND_MAKE_REF` of a plain variable: it becomes (or already
+        // is) a reference, in its slot.
+        Op::MakeRef { place, dst } => {
+            let Some(r) = ref_cv_in(f, place) else {
+                std::hint::cold_path();
+                return DECLINED;
+            };
+            set_tmp_in(f, dst, Value::Reference(r));
+        }
+        // `ZEND_ASSIGN_REF` to a plain variable from a reference (`$a =
+        // &$b`, the binding of `foreach (... as &$v)`).
+        Op::AssignRef {
+            place,
+            src: Operand::Tmp(src),
+            dst,
+        } => {
+            if !assign_ref_cv_in(f, place, src, dst) {
                 std::hint::cold_path();
                 return DECLINED;
             }
