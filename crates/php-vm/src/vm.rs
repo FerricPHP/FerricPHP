@@ -2737,8 +2737,10 @@ const CV_HANDLE_TAGS: u8 = 5;
 /// tags, and the test below is one subtraction and one compare of the tag
 /// byte where the value is (`Z_REFCOUNTED_P`). An undefined variable or a
 /// scalar then costs the store of the undefined state; a string an inline
-/// count decrement; an array, an object, a resource or a reference one
-/// call ([`release_rooted_cv`]). Written as a `matches!` of the five
+/// count decrement; an array or a reference held elsewhere too a count
+/// decrement and the possible-root test inline; a last array or reference
+/// handle, an object or a resource one call ([`release_rooted_cv`]).
+/// Written as a `matches!` of the five
 /// variants, the compiler tested the tag with a chain of compares (a
 /// scalar, then a string, a reference, the undefined state in turn: ~11
 /// instructions for an undefined variable, against 8 now).
@@ -2769,22 +2771,47 @@ fn release_cv_in_place(slot: &mut Option<Value>) {
         )
     );
     if counted {
-        // A string's handle read out of the slot where it is, the slot
-        // left undefined (its tag byte), then the count decremented
-        // (`GC_DELREF`): the tag is one of the five, so the string test is
-        // one compare. `take()` copied the whole 16 bytes to the stack and
-        // read the tag back from there before the dispatch (~5
-        // instructions a counted variable). The other four kinds go out of
-        // line by the slot's address, which takes them out there.
-        if let Some(Value::Str(s)) = slot {
-            // SAFETY: the handle is moved out of its slot, which is then
-            // overwritten (without dropping the old value) with `None`, so
-            // it is owned, and released, exactly once.
-            let s = unsafe { std::ptr::read(s) };
-            unsafe { std::ptr::write(slot, None) };
-            drop(s);
-        } else {
-            release_rooted_cv(slot);
+        // Each handle is read out of the slot where it is, the slot left
+        // undefined (its tag byte), then the count decremented
+        // (`GC_DELREF`): the tag is one of the five, so each kind's test
+        // is one compare. `take()` copied the whole 16 bytes to the stack
+        // and read the tag back from there before the dispatch (~5
+        // instructions a counted variable).
+        //
+        // php-src's loop does `if (!GC_DELREF(ref)) rc_dtor_func(ref);
+        // else gc_check_possible_root(ref);` inline for every kind. So
+        // does this for the handles a return releases most (a WordPress
+        // request: 4 in 10 counted variables an array still held
+        // elsewhere, 3 in 10 a reference still held elsewhere: `global`
+        // binds, by-reference parameters): no call, ~10 instructions,
+        // where the out-of-line release ([`release_rooted_cv`]) cost ~45.
+        // The rest (a last handle, an object, a resource) goes out of
+        // line by the slot's address, which takes it out there.
+        match slot {
+            Some(Value::Str(s)) => {
+                // SAFETY: the handle is moved out of its slot, which is
+                // then overwritten (without dropping the old value) with
+                // `None`, so it is owned, and released, exactly once.
+                let s = unsafe { std::ptr::read(s) };
+                unsafe { std::ptr::write(slot, None) };
+                drop(s);
+            }
+            Some(Value::Array(a)) if a.refcount() > 1 => {
+                // SAFETY: as the string's, above.
+                let a = unsafe { std::ptr::read(a) };
+                unsafe { std::ptr::write(slot, None) };
+                release_shared_array(a);
+            }
+            Some(Value::Reference(r)) if r.refcount() > 1 => {
+                // SAFETY: as the string's, above.
+                let r = unsafe { std::ptr::read(r) };
+                unsafe { std::ptr::write(slot, None) };
+                // `GC_DELREF`; the handle's own release does the
+                // reference's `gc_check_possible_root` (as
+                // `release_rooted_cv` drops it).
+                drop(r);
+            }
+            _ => release_rooted_cv(slot),
         }
     } else {
         // Undefined, or a scalar that owns nothing: the undefined state
@@ -2793,8 +2820,25 @@ fn release_cv_in_place(slot: &mut Option<Value>) {
     }
 }
 
-/// [`release_cv_in_place`] of an array, an object, a resource or a
-/// reference: taken out of its slot (left undefined first, as `take`
+/// The release of a compiled variable's array handle that is not the
+/// last one (`refcount() > 1`), already out of its slot:
+/// `gc_check_possible_root` (the array buffered as a possible root
+/// unless it has a mark: one flag test inline, the buffering out of line)
+/// then `GC_DELREF`, in [`release_rooted_cv`]'s order ([`crate::gc::possible_root`]
+/// of the handle before its drop). An empty array's shared handle
+/// (count 2, an immutable mark) is neither buffered nor counted.
+#[inline(always)]
+#[allow(clippy::inline_always)] // once per shared array of a return
+fn release_shared_array(a: php_runtime::ZArray) {
+    debug_assert!(a.refcount() > 1);
+    if a.gc_root_mark() == 0 {
+        php_runtime::ref_roots::array_released(&a);
+    }
+    drop(a);
+}
+
+/// [`release_cv_in_place`] of an array's last handle, an object, a
+/// resource or a reference's last handle: taken out of its slot (left undefined first, as `take`
 /// leaves it), then what `crate::gc::cvs_released` records for it
 /// ([`crate::gc::possible_root`]: a handle released to a non-zero count,
 /// or the elements of an array whose last handle goes), then its release.
@@ -5056,9 +5100,11 @@ impl Frame {
     /// A directly entered frame ([`Frame::direct_releasable`]) is released
     /// in one pass over its compiled variables, as
     /// `i_free_compiled_variables` releases them: a scalar is a tag test
-    /// and a store, a string an inline count decrement, and an array, an
-    /// object or a reference calls out once ([`release_rooted_cv`]: its
-    /// possible root, then its release), in variable order; then the
+    /// and a store, a string or an array or reference held elsewhere too
+    /// an inline count decrement (with the array's possible-root test),
+    /// and a last array or reference handle or an object calls out once
+    /// ([`release_rooted_cv`]: its possible root, then its release), in
+    /// variable order; then the
     /// passed arguments, then the call's own handle (`$this`, a closure:
     /// [`crate::gc::call_handle_released`], then its release), as
     /// `zend_leave_helper` releases them after the variables. The roots
@@ -7320,6 +7366,44 @@ mod tests {
         assert_eq!(s.refcount(), 1);
         assert_eq!(arr.refcount(), 1);
         assert_eq!(r.refcount(), 1);
+    }
+
+    /// `release_cv_in_place` of handles that stay held elsewhere, released
+    /// inline: a shared array is buffered as a possible root
+    /// (`gc_check_possible_root`) exactly as the out-of-line release
+    /// buffers it (`gc::possible_root` before the drop), once; the empty
+    /// array's shared handle is neither buffered nor counted; a shared
+    /// reference loses one count.
+    #[test]
+    fn release_cv_in_place_roots_shared_handles_inline() {
+        let was = php_runtime::ref_roots::set_recording(true);
+        let arr = php_runtime::ZArray::from_values(vec![Value::Int(1)]);
+        let other = php_runtime::ZArray::from_values(vec![Value::Int(2)]);
+        let empty = php_runtime::ZArray::new();
+        let r = PhpRef::new(Value::Int(3));
+        assert_eq!(arr.gc_root_mark(), 0);
+        let mut slots: Vec<Option<Value>> = vec![
+            Some(Value::Array(arr.clone())),
+            Some(Value::Array(arr.clone())),
+            Some(Value::Array(empty.clone())),
+            Some(Value::Reference(r.clone())),
+        ];
+        for slot in &mut slots {
+            super::release_cv_in_place(slot);
+        }
+        assert!(slots.iter().all(Option::is_none));
+        assert_eq!(arr.refcount(), 1);
+        assert_ne!(arr.gc_root_mark(), 0, "buffered as a possible root");
+        assert_eq!(r.refcount(), 1);
+        // The out-of-line path's record of the same release.
+        let held = Value::Array(other.clone());
+        crate::gc::possible_root(&held);
+        drop(held);
+        assert_eq!(other.refcount(), 1);
+        assert_ne!(other.gc_root_mark(), 0);
+        assert_eq!(empty.gc_root_mark(), php_runtime::ZArray::GC_IMMUTABLE);
+        drop((arr, other, empty));
+        php_runtime::ref_roots::set_recording(was);
     }
 
     /// `release_cv_in_place` of a last handle: a string is freed where it
