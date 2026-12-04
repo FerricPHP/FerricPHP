@@ -696,6 +696,9 @@ pub(super) struct Plan {
     dflt: [(u32, u32); PLAN_DEFAULTS],
     ndflt: u8,
     dflt_more: bool,
+    /// `defaults || bound < n`: whether the frame needs anything after its
+    /// header ([`call_planned`]'s one test for both).
+    tail: bool,
     /// Whether the method is static (no `$this`).
     is_static: bool,
     /// Whether an argument is read from a place or is `$this`
@@ -1005,6 +1008,7 @@ fn plan_store(code: &crate::opcode::Code, at: usize, site: usize, callee: Option
         dflt: [(0, 0); PLAN_DEFAULTS],
         ndflt: 0,
         dflt_more: false,
+        tail: false,
         is_static: false,
         fetches: kinds[..n]
             .iter()
@@ -1047,6 +1051,7 @@ fn plan_store(code: &crate::opcode::Code, at: usize, site: usize, callee: Option
         _ => false,
     };
     plan.defaults = n < c.uf.params.len();
+    plan.tail = plan.defaults || plan.bound < plan.n;
     plan.is_static = c.is_static;
     plan.first_op = c.uf.plain_first_op(n);
     if plan.defaults {
@@ -1324,14 +1329,19 @@ pub(super) fn call_plain(vm: &mut Vm, code: &crate::opcode::Code, at: usize, sit
         std::hint::cold_path();
         return false;
     };
-    // Borrowed while the frame is set up only: no PHP code runs in between
-    // (a nested call of the same site finds the slot borrowed and is made
-    // the usual way).
-    let Ok(plan) = slot.try_borrow() else {
-        std::hint::cold_path();
-        return false;
-    };
-    let Some(Some(plan)) = &*plan else {
+    // The plan read as php-src reads its run-time cache slot: without a
+    // borrow count (the guard's increment, its store and the decrement at
+    // the end, with the guard's address kept across the call, cost every
+    // planned call ~7 instructions).
+    // SAFETY: a filled slot is never written while the request runs:
+    // `set_plan` fills only an empty one, and `Tape::clear_plans` empties
+    // them between requests or when an include takes up a cached unit
+    // again (`Code::clear_caches`), neither of which anything below
+    // reaches before the plan's last use. The planned call runs no PHP
+    // code until the callee is entered (`call_planned`, `getter_call`:
+    // a property cache hit); the leaf's light frame does, and borrows
+    // the slot for it, below.
+    let Ok(Some(Some(plan))) = (unsafe { slot.try_borrow_unguarded() }) else {
         std::hint::cold_path();
         return false;
     };
@@ -1339,9 +1349,17 @@ pub(super) fn call_plain(vm: &mut Vm, code: &crate::opcode::Code, at: usize, sit
     // (`super::light_run`); the call counts as entered: the tape takes up
     // the current frame, the caller after the call (or the real frame made
     // for what the light frame could not run).
-    // SAFETY: no light frame runs (a leaf makes no call).
-    if plan.leaf.get() != 2 && unsafe { super::light_run(vm, code, plan) } != super::LIGHT_NONE {
-        return true;
+    if plan.leaf.get() != 2 {
+        // Borrowed while the leaf runs (a nested call of the same site
+        // finds the slot borrowed and is made the usual way).
+        let Ok(_held) = slot.try_borrow() else {
+            std::hint::cold_path();
+            return false;
+        };
+        // SAFETY: no light frame runs (a leaf makes no call).
+        if unsafe { super::light_run(vm, code, plan) } != super::LIGHT_NONE {
+            return true;
+        }
     }
     if plan.fetches {
         return call_plain_fetching(vm, code, at, plan);
@@ -1439,8 +1457,8 @@ fn call_plain_fetching(vm: &mut Vm, code: &OpArray, at: usize, plan: &Plan) -> b
 }
 
 /// The plan's function, without taking a count: `None` once it is gone.
-/// The planned call reads its parameter types and readies the frame for
-/// it, and keeps no handle of its own (php-src's `fbc`, a plain pointer
+/// The planned call readies a frame for it (whose function it then reads
+/// the parameter types through), and keeps no handle of its own (php-src's `fbc`, a plain pointer
 /// the function table keeps valid): the frame's `func` takes the counted
 /// one when it changes. Before, the call upgraded the weak handle and
 /// dropped it again (an increment, a decrement and a test of the count
@@ -1556,16 +1574,11 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
         return true;
     }
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
-    // (Split by hand: `both_mut` costs this sequence two instructions,
-    // its pair's null test not folded.)
-    let (callers, pool) = vm.frames.split_pooled_mut(live);
-    let (Some(caller), Some(frame)) = (
-        callers.last_mut().map(|f| &mut **f),
-        pool.first_mut().map(|f| &mut **f),
-    ) else {
-        std::hint::cold_path();
-        return false;
-    };
+    // `EX(prev_execute_data)` and the frame above it, two loads: the
+    // split and the two slices' end tests cost five compares a call.
+    // SAFETY: `1 <= live` (tested above), and `ensure_pooled` left a
+    // released frame at `live`.
+    let (caller, frame) = unsafe { vm.frames.calling_pair_mut(live) };
     // What the call's frame holds besides its arguments. A method's
     // object must be of the plan's class, called from its scope; its
     // handle is taken after the arguments are known to pass.
@@ -1636,22 +1649,26 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
     // readied out of line (its inlined readying cost the sequence more in
     // register spills than its prologue).
     let same = frame.released_direct() && frame.ufn_addr() == plan.uf_addr;
-    let uf = if php_runtime::hint::expected(same) && !plan.typed {
-        None
-    } else {
+    if !same {
         let Some(uf) = plan_fn(plan) else {
             std::hint::cold_path();
             return false;
         };
-        if !same {
-            ready_frame_slow(frame, &uf);
-        }
-        Some(uf)
-    };
+        ready_frame_slow(frame, &uf);
+    }
     // The callee when a parameter declares a type: each argument is then
-    // tested against its parameter's.
+    // tested against its parameter's. Read through the frame's function
+    // (`EX(func)`), without the plan's weak handle and its two tests.
     let typed: Option<&UserFunction> = if plan.typed {
-        uf.as_deref().map(Rc::as_ref)
+        // SAFETY: the frame holds a counted handle of the function at
+        // `plan.uf_addr` now: it held it already (`same`: its `ufn` is
+        // that address, and `ufn` mirrors the counted `func`), or the
+        // readying just made it the frame's function (`ready_frame_slow`).
+        // The plan's weak handle keeps the allocation, so no other
+        // function has that address. The frame keeps its function until
+        // its release, after the last use of `typed` (a hand-back's
+        // `release_unentered` comes after the loop).
+        Some(unsafe { &*std::ptr::with_exposed_provenance::<UserFunction>(plan.uf_addr) })
     } else {
         None
     };
@@ -1665,27 +1682,40 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
         if plan.all_cv && typed.is_none() {
             // Only variables, no declared types: without the dispatch on
             // the kind.
+            // (`take(n)`, not `idx[..n]`: the slice's end test is a
+            // compare a call.)
             let src = caller.slots.cvs();
-            for (i, (slot, &idx)) in slots.iter_mut().zip(&plan.idx[..n]).enumerate() {
+            for (i, (slot, &idx)) in slots.iter_mut().zip(plan.idx.iter().take(n)).enumerate() {
                 match src.get(idx as usize).and_then(crate::vm::CvSlot::get) {
                     Some(Value::Reference(_)) | None => {
                         std::hint::cold_path();
                         failed = Some(i);
                         break;
                     }
-                    Some(v) => plan_put(slot.as_mut(), clone_value(v)),
+                    // `ZVAL_COPY`: the 16 bytes and the increment
+                    // (`Value::clone`); `clone_value`'s match rebuilt a
+                    // scalar field by field through a jump table (~15
+                    // instructions an argument).
+                    Some(v) => plan_put(slot.as_mut(), v.clone()),
                 }
             }
         } else {
-            for (i, slot) in slots.iter_mut().enumerate().take(n) {
+            // (The kinds and slots zipped in: indexing them tested `i`
+            // against their length on every argument.)
+            for (i, (slot, (&kind, &at_idx))) in slots
+                .iter_mut()
+                .zip(plan.kinds.iter().zip(plan.idx.iter()))
+                .take(n)
+                .enumerate()
+            {
                 let slot = slot.as_mut();
-                let idx = plan.idx[i] as usize;
-                let ok = match plan.kinds[i] {
+                let idx = at_idx as usize;
+                let ok = match kind {
                     PLAN_CV => match caller.slots.cvs().get(idx).and_then(crate::vm::CvSlot::get) {
                         Some(v)
                             if !matches!(v, Value::Reference(_)) && plan_accepts(typed, i, v) =>
                         {
-                            plan_put(slot, clone_value(v));
+                            plan_put(slot, v.clone());
                             true
                         }
                         _ => false,
@@ -1704,10 +1734,10 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
                         // (A plan without such arguments is never here:
                         // `Plan::fetches`.)
                         let v = if FETCHES {
-                            match plan.kinds[i] {
+                            match kind {
                                 PLAN_THIS => caller.this().map(|o| Value::Object(o.clone())),
-                                PLAN_PLACE => caller.send_place_hit(plan.idx[i]),
-                                _ => plan_class_const(code, caller, plan.idx[i]),
+                                PLAN_PLACE => caller.send_place_hit(at_idx),
+                                _ => plan_class_const(code, caller, at_idx),
                             }
                         } else {
                             None
@@ -1725,7 +1755,7 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
                     }
                     _ => match code.literals.get(idx) {
                         Some(v) if plan_accepts(typed, i, v) => {
-                            plan_put(slot, clone_value(v));
+                            plan_put(slot, v.clone());
                             true
                         }
                         _ => false,
@@ -1745,49 +1775,10 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
     }
     frame.set_released_direct(false);
     if let PlanKind::Method(obj) = &plan.kind {
-        // `$this`: the temporary's handle moved out, else a copy.
-        let this = match *obj {
-            Operand::Tmp(t) => match caller
-                .slots
-                .tmps_mut()
-                .get_mut(t as usize)
-                .map(std::mem::take)
-            {
-                Some(Value::Object(o)) => Some(o),
-                _ => None,
-            },
-            Operand::Cv(cv) => match caller
-                .slots
-                .cvs()
-                .get(cv as usize)
-                .and_then(crate::vm::CvSlot::get)
-            {
-                Some(Value::Object(o)) => Some(o.clone()),
-                _ => None,
-            },
-            _ => caller.this().cloned(),
-        };
-        // The scope and the called class uncounted, as php-src keeps them
-        // (`fbc->common.scope`, `Z_OBJCE(This)`): `$this` keeps its class,
-        // and so the method's scope (that class or an ancestor), alive.
-        // Two handles taken and released per call before.
-        if let (Some(o), Some(ms)) = (&this, &plan.method_scope) {
-            let cls_ptr: *const crate::class::Class = Rc::as_ptr(crate::object::class_of(o));
-            let scope_ptr = ms.as_ptr();
-            fill(frame.this_mut(), this);
-            // SAFETY: `$this` was just set: an object of `called`, whose
-            // method's scope `scope` is `called` or an ancestor (the plan
-            // was made for that class, `plan_takes_class` for another
-            // one whose lookup found the same method), all alive while
-            // `$this` is held; the frame held neither (readied).
-            unsafe { frame.set_borrowed_scopes(scope_ptr, cls_ptr) };
-        } else {
-            let called_cls = this.as_ref().map(|o| Rc::clone(crate::object::class_of(o)));
-            let scope = plan.method_scope.as_ref().and_then(std::rc::Weak::upgrade);
-            handles = Some((this, scope, called_cls));
-        }
-    }
-    if let Some((this, scope, called)) = handles {
+        // (Out of line: its values kept in registers across the argument
+        // loop cost every call spills.)
+        plan_enter_this(frame, caller, plan, *obj);
+    } else if let Some((this, scope, called)) = handles {
         fill(frame.this_mut(), this);
         fill(frame.scope_mut(), scope);
         fill(frame.called_mut(), called);
@@ -1802,17 +1793,80 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
         u32::from(plan.n),
         plan.first_op,
     );
-    if plan.defaults {
-        bind_planned_defaults(frame, plan, n);
-    }
-    // A variadic call's extras, put into the compiled variables after the
-    // bound ones by the loop above, go to the argument buffer.
-    if plan.bound < plan.n {
-        variadic_extras_of(plan, frame);
+    // Defaults to bind or variadic extras: one test for both
+    // (`Plan::tail`), as php-src's `i_init_func_execute_data` tests
+    // `num_args < op_array->num_args` once.
+    if plan.tail {
+        if plan.defaults {
+            bind_planned_defaults(frame, plan, n);
+        }
+        // A variadic call's extras, put into the compiled variables after
+        // the bound ones by the loop above, go to the argument buffer.
+        if plan.bound < plan.n {
+            variadic_extras_of(plan, frame);
+        }
     }
     caller.set_ip(plan.done);
     vm.frames.enter_pooled(live);
     true
+}
+
+/// A planned method call's `$this`, class scope and called class set on
+/// its readied frame `frame` once the arguments passed: the receiver
+/// `obj` of `caller` (a temporary's handle moved out, else a copy), the
+/// scope and the called class borrowed when the method's scope is known
+/// (`ZEND_INIT_METHOD_CALL` keeps `fbc->common.scope` and `Z_OBJCE(This)`
+/// uncounted), else counted handles.
+#[inline(never)]
+fn plan_enter_this(
+    frame: &mut crate::vm::Frame,
+    caller: &mut crate::vm::Frame,
+    plan: &Plan,
+    obj: Operand,
+) {
+    // `$this`: the temporary's handle moved out, else a copy.
+    let this = match obj {
+        Operand::Tmp(t) => match caller
+            .slots
+            .tmps_mut()
+            .get_mut(t as usize)
+            .map(std::mem::take)
+        {
+            Some(Value::Object(o)) => Some(o),
+            _ => None,
+        },
+        Operand::Cv(cv) => match caller
+            .slots
+            .cvs()
+            .get(cv as usize)
+            .and_then(crate::vm::CvSlot::get)
+        {
+            Some(Value::Object(o)) => Some(o.clone()),
+            _ => None,
+        },
+        _ => caller.this().cloned(),
+    };
+    // The scope and the called class uncounted, as php-src keeps them
+    // (`fbc->common.scope`, `Z_OBJCE(This)`): `$this` keeps its class,
+    // and so the method's scope (that class or an ancestor), alive.
+    // Two handles taken and released per call before.
+    if let (Some(o), Some(ms)) = (&this, &plan.method_scope) {
+        let cls_ptr: *const crate::class::Class = Rc::as_ptr(crate::object::class_of(o));
+        let scope_ptr = ms.as_ptr();
+        fill(frame.this_mut(), this);
+        // SAFETY: `$this` was just set: an object of `called`, whose
+        // method's scope `scope` is `called` or an ancestor (the plan
+        // was made for that class, `plan_takes_class` for another
+        // one whose lookup found the same method), all alive while
+        // `$this` is held; the frame held neither (readied).
+        unsafe { frame.set_borrowed_scopes(scope_ptr, cls_ptr) };
+    } else {
+        let called_cls = this.as_ref().map(|o| Rc::clone(crate::object::class_of(o)));
+        let scope = plan.method_scope.as_ref().and_then(std::rc::Weak::upgrade);
+        fill(frame.this_mut(), this);
+        fill(frame.scope_mut(), scope);
+        fill(frame.called_mut(), called_cls);
+    }
 }
 
 /// The arguments of a planned variadic call past the declared parameters

@@ -1215,19 +1215,25 @@ impl FrameStack {
         Some((&self.vec[i - 1], &self.vec[i]))
     }
 
-    /// The frames below `i` and from `i` on (live, then released), in
-    /// their boxes, for the planned call and the plain return alone
-    /// (`exec::tape::calls`, `Vm::return_plain`), where
-    /// [`FrameStack::both_mut`]'s pair costs a null test the compiler does
-    /// not fold. A later stage that moves the frames onto a VM stack
-    /// replaces it with that sequence's own view.
+    /// The caller (`live - 1`, the top frame) and the released frame
+    /// above it (`live`) a planned call is readied in, for
+    /// `exec::tape::calls::call_planned`: `EX(prev_execute_data)` and the
+    /// call's frame, read as two loads, without the bounds tests of
+    /// `split_at_mut` and of the two slices' ends (five compares a call).
     ///
-    /// # Panics
-    /// When `i` is past the frames kept.
+    /// # Safety
+    ///
+    /// `1 <= live < self.vec.len()`: the caller is live and a released
+    /// frame sits above it (`FrameStack::ensure_pooled`).
     #[inline(always)]
-    #[allow(clippy::inline_always)] // part of every planned call and return
-    pub(crate) fn split_pooled_mut(&mut self, i: usize) -> (&mut [Box<Frame>], &mut [Box<Frame>]) {
-        self.vec.split_at_mut(i)
+    #[allow(clippy::inline_always)] // two loads per planned call
+    pub(crate) unsafe fn calling_pair_mut(&mut self, live: usize) -> (&mut Frame, &mut Frame) {
+        debug_assert!(live >= 1 && live < self.vec.len());
+        let p = self.vec.as_mut_ptr();
+        // SAFETY: `live - 1` and `live` are distinct indices below
+        // `vec.len()` (the caller's contract), so both boxes exist; each
+        // frame is its own heap block, borrowed mutably with `self`.
+        unsafe { (&mut **p.add(live - 1), &mut **p.add(live)) }
     }
 
     /// The caller (`idx - 1`) and the returning top frame (`idx`), for
