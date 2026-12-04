@@ -277,3 +277,69 @@ fn owner_fast_paths_count_exactly() {
     .join()
     .expect("thread");
 }
+
+/// A large and a small block of the thread that owns its allocator, both
+/// through the program's global allocator (`ThreadAlloc`: `OWNED`'s fast
+/// path serves the small one, the general path behind it the large one),
+/// zeroed or not: `memory_get_usage()`, the raw count and the peak move
+/// by exactly their size classes, and come back exactly when they are
+/// freed (the small one by the owner fast path, the large one by the
+/// general path). An attached thread's allocator counts that thread
+/// alone, so nothing else can move the figures.
+#[test]
+fn owner_large_and_small_blocks_count_exactly() {
+    use std::alloc::{alloc, alloc_zeroed, dealloc, Layout};
+
+    let _memlimit_guard = crate::lock();
+    thread::spawn(|| {
+        let _attached = php_memlimit::attach_thread().expect("a free slot");
+        php_memlimit::request_start(None).expect("no limit");
+        let a = php_memlimit::current();
+        assert!(a.is_bound_to_current_thread());
+        let small = Layout::from_size_align(40, 8).expect("layout");
+        let large = Layout::from_size_align(M, 8).expect("layout");
+        let charge = php_memlimit::zend_size(40) + php_memlimit::zend_size(M);
+        assert_eq!(charge, 40 + M);
+        for zeroed in [false, true, false] {
+            let usage0 = php_memlimit::usage();
+            let base = a.stats();
+            // SAFETY: non-zero sizes.
+            let (s, l) = unsafe {
+                if zeroed {
+                    (alloc_zeroed(small), alloc_zeroed(large))
+                } else {
+                    (alloc(small), alloc(large))
+                }
+            };
+            assert!(!s.is_null() && !l.is_null());
+            if zeroed {
+                // SAFETY: the blocks hold their layouts' sizes.
+                let (sb, lb) = unsafe {
+                    (
+                        std::slice::from_raw_parts(s, small.size()),
+                        std::slice::from_raw_parts(l, large.size()),
+                    )
+                };
+                assert!(sb.iter().chain(lb).all(|&b| b == 0));
+            }
+            assert_eq!(php_memlimit::usage(), usage0 + charge, "zeroed {zeroed}");
+            assert_eq!(a.stats().current, base.current + charge);
+            assert!(php_memlimit::peak() >= usage0 + charge);
+            // SAFETY: allocated just above with these layouts.
+            unsafe {
+                dealloc(l, large);
+                dealloc(s, small);
+            }
+            assert_eq!(php_memlimit::usage(), usage0, "zeroed {zeroed}");
+            let s = a.stats();
+            assert_eq!(s.current, base.current);
+            // The large block took the general path both ways.
+            assert!(s.allocs > base.allocs && s.frees > base.frees);
+        }
+        php_memlimit::request_end();
+    })
+    .join()
+    .expect("thread");
+}
+
+const M: usize = 1 << 20;

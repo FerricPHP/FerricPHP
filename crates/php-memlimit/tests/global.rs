@@ -7,9 +7,32 @@
 use std::hint::black_box;
 const M: usize = 1024 * 1024;
 
+/// What other threads may free meanwhile. `GLOBAL` counts every thread
+/// that is not attached: the previous test's thread, still running its
+/// thread-local destructors after it released the lock, and the tests
+/// that take no lock. Their frees lower `usage()`; far below the 1 MiB a
+/// missing charge would show as.
+const SLACK: usize = 256 << 10;
+
+/// Gives `GLOBAL` up if the test panics while the thread holds it: a
+/// thread that dies owning the heap leaves it owned by its token, so
+/// every later test of the binary would run as a non-owner (no heap, no
+/// `transient`) and fail for this test's sake.
+struct ReleaseOnPanic;
+
+impl Drop for ReleaseOnPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            php_memlimit::request_end();
+            php_memlimit::unbind_current_thread();
+        }
+    }
+}
+
 #[test]
 fn global_allocator_lifecycle() {
     let _memlimit_guard = crate::lock();
+    let _release = ReleaseOnPanic;
     assert!(php_memlimit::GLOBAL.is_active());
 
     // Request start: usage restarts at the PHP baseline.
@@ -38,11 +61,15 @@ fn global_allocator_lifecycle() {
         php_memlimit::CHUNK_SIZE
     );
 
-    // Deltas are visible to memory_get_usage().
+    // Deltas are visible to memory_get_usage() (measured around the one
+    // allocation, other threads' frees allowed for).
+    let before = php_memlimit::usage();
     let v = black_box(vec![1u8; M]);
-    assert!(php_memlimit::usage() >= start + M);
+    let after = php_memlimit::usage();
+    assert!(after + SLACK >= before + M, "{before} -> {after}");
     drop(v);
-    assert!(php_memlimit::memory_get_peak_usage(false) >= start + M);
+    let peak = php_memlimit::memory_get_peak_usage(false);
+    assert!(peak + SLACK >= before + M, "peak {peak}, {before} before");
     php_memlimit::reset_peak();
     assert!(php_memlimit::memory_get_peak_usage(false) < start + M);
 
