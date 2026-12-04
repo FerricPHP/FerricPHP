@@ -2927,7 +2927,8 @@ impl Vm {
     /// What is still more than C's: the frame's position and the result
     /// slot's scalar tested before anything is changed (C's handler is
     /// chosen for the frame's kind by `call_info`; ours declines to
-    /// `return_simple`), and the stores of the released state of
+    /// `return_simple`), the sweep of the temporaries (C has none, see
+    /// `Frame::release_plain`), and the stores of the released state of
     /// the call's fields (C writes its frame header at the next call; our
     /// pooled frame is shared with builtin calls and the call protocols
     /// that read it as released, `Frame::release_plain`).

@@ -2682,11 +2682,29 @@ fn release_slot(v: Value) {
 }
 
 /// Whether `v` is counted: anything but `null`, a boolean or a number.
+#[inline(always)]
+#[allow(clippy::inline_always)] // once per temporary of a return
 fn is_counted(v: &Value) -> bool {
     !matches!(
         v,
         Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
     )
+}
+
+/// Releases a temporary of a returning frame in place
+/// ([`Frame::release_direct_tmps`]): `null` costs the test alone, a
+/// scalar the store of `null`, and only a counted value is moved out and
+/// dropped.
+#[inline(always)]
+#[allow(clippy::inline_always)] // once per temporary of a return
+fn release_tmp_in_place(t: &mut Value) {
+    match t {
+        Value::Null => {}
+        Value::Bool(_) | Value::Int(_) | Value::Float(_) => {
+            std::mem::forget(std::mem::replace(t, Value::Null));
+        }
+        _ => drop(std::mem::take(t)),
+    }
 }
 
 /// The tag byte of `Value::Str`, the first of the five handle variants
@@ -2695,6 +2713,32 @@ fn is_counted(v: &Value) -> bool {
 const CV_TAG_STR: u8 = 4;
 /// How many handle variants follow from [`CV_TAG_STR`] on.
 const CV_HANDLE_TAGS: u8 = 5;
+
+/// [`release_tmp_in_place`] of four adjacent temporaries
+/// ([`Frame::release_direct_tmps`]), in order. Four `null`s, the usual
+/// four, cost one test of their tags or'ed together; scalars are
+/// overwritten with `null` (they own nothing); only when one is counted
+/// is each released in turn.
+#[inline(always)]
+#[allow(clippy::inline_always)] // once per four temporaries of a return
+fn release_four_tmps(four: &mut [Value; 4]) {
+    if !four
+        .iter()
+        .fold(false, |any, t| any | !matches!(t, Value::Null))
+    {
+        return;
+    }
+    if four.iter().fold(false, |any, t| any | is_counted(t)) {
+        for t in four {
+            release_tmp_in_place(t);
+        }
+    } else {
+        for t in four {
+            // A scalar owns nothing: overwritten, not dropped.
+            std::mem::forget(std::mem::replace(t, Value::Null));
+        }
+    }
+}
 
 /// Releases a compiled variable of a returning frame in place
 /// (`i_free_compiled_variables`, with its `gc_check_possible_root`).
@@ -4586,9 +4630,8 @@ impl Frame {
     }
 
     /// The release of a [`Frame::plain_releasable`] frame at its return:
-    /// the compiled variables (with their possible roots, in variable
-    /// order; no temporary: the ops and the compiler freed them,
-    /// [`Frame::debug_assert_tmps_released`]), then a method's `$this` (its possible
+    /// the temporaries and the compiled variables (with their possible
+    /// roots, in variable order), then a method's `$this` (its possible
     /// root first) and scopes, as [`Frame::release_returning`] releases
     /// them, then the call's fields. A plan's frame has no closure and no
     /// argument buffer to release. `caller` is the calling frame, whose
@@ -4600,13 +4643,12 @@ impl Frame {
     #[inline(always)]
     #[allow(clippy::inline_always)] // part of every planned return
     pub(crate) fn release_plain(&mut self, caller: &Frame) {
-        // C frees no temporary here (`zend_leave_helper` has no loop over
-        // them): every `TMP` is consumed by the op that reads it
-        // (`FREE_OP1`/`FREE_OP2`), or freed by `ZEND_FREE`/`FE_FREE` before
-        // the `RETURN` (`zend_handle_loops_and_finally`). Ours are too: what
-        // a handler may leave is a scalar (a number it read in place), which
-        // owns nothing, and every later use of the slot writes it first.
-        self.debug_assert_tmps_released();
+        // TODO(ALIGNING_DATA.md step 1): C frees no temporary here
+        // (`zend_leave_helper` has no loop over them: every `TMP` is
+        // consumed, or freed by `ZEND_FREE`/`FE_FREE`, before `RETURN`).
+        // This sweep goes once that invariant holds for our compiler's code
+        // and handlers (see `release_direct_tmps` for one that does not).
+        self.release_direct_tmps();
         // `i_free_compiled_variables`: `i_zval_ptr_dtor` of each variable,
         // in order.
         for slot in self.slots.cvs_mut() {
@@ -4722,9 +4764,9 @@ impl Frame {
         if !self.direct_releasable() {
             return false;
         }
-        // In `release_returning`'s order: the compiled variables, the
-        // passed arguments (the temporaries are released already).
-        self.debug_assert_tmps_released();
+        // In `clear_for_reuse`'s order: the temporaries, the compiled
+        // variables, the passed arguments.
+        self.release_direct_tmps();
         for slot in self.slots.cvs_mut() {
             if let Some(old) = slot.as_mut().take() {
                 release_cv(old);
@@ -4782,48 +4824,52 @@ impl Frame {
         vs.names.owned.is_empty() && vs.index.is_none() && !vs.slots.iter().any(Option::is_some)
     }
 
-    /// The temporaries of a returning frame ([`Frame::release_plain`],
-    /// [`Frame::release_returning`]), which a return does not release:
-    /// `zend_leave_helper` has no loop over them, because every handler
-    /// frees the temporary operands it reads (`FREE_OP1`/`FREE_OP2`) and the
-    /// compiler frees the ones live across a `return`
-    /// (`zend_handle_loops_and_finally`: `FE_FREE` of a `foreach`, `FREE`
-    /// of a `switch` subject). A temporary may still hold a scalar an op
-    /// read in place (it owns nothing, and the slot's next use writes it
-    /// first), never a counted value: that one would be released late,
-    /// with its destructor, when the slot is next written. Debug builds
-    /// check it and panic naming the function, the line and the
-    /// temporary; release builds test nothing.
+    /// [`Frame::release_returning`]'s release of the temporaries.
+    ///
+    /// The tag is tested where the value is, as for the compiled
+    /// variables ([`release_cv_in_place`]): most temporaries of a
+    /// returning frame are `null` already (the op that read one took it),
+    /// which costs the test alone, a scalar costs the store of `null`,
+    /// and only a counted value is moved out and dropped. Taking every
+    /// slot first moved each value to the stack and stored `null` before
+    /// its tag was looked at (~11 instructions a temporary, a third of a
+    /// return's instructions in a framework application's request).
+    ///
+    /// Four at a time: nearly nine in ten of a returning frame's
+    /// temporaries are `null`, the rest scalars a test left behind, and a
+    /// counted one is the exception (a `return` inside a `switch` or a
+    /// `foreach`). Four tags are tested together and, when none is
+    /// counted, `null` is stored in all four; one by one each temporary
+    /// cost ten instructions of the loop.
     #[inline(always)]
-    #[allow(clippy::inline_always)] // nothing in a release build
-    fn debug_assert_tmps_released(&self) {
-        if cfg!(debug_assertions) {
-            if let Some(t) = self.slots.tmps().iter().position(is_counted) {
-                self.leaked_tmp(t);
+    #[allow(clippy::inline_always)] // part of every direct return
+    fn release_direct_tmps(&mut self) {
+        // php-src frees no temporary at `RETURN` (its handlers free each
+        // temporary operand as they read it, e.g. `ZEND_JMPZ`'s `FREE_OP1`);
+        // ours do not all do so yet, and this sweep releases what they
+        // leave (a string `strchr()` returned into an `if` condition's
+        // temporary, ext/standard/tests/file/userstreams.phpt).
+        let tmps = self.slots.tmps_mut();
+        let rem = tmps.len() % 4;
+        for four in tmps.as_chunks_mut::<4>().0 {
+            release_four_tmps(four);
+        }
+        if rem != 0 {
+            // The last one to three temporaries: the last four, which
+            // overlap the chunks swept above (those are `null` now, and a
+            // second pass over a `null` stores `null` again), so that the
+            // temporaries are released in order by one more chunk instead
+            // of a loop of its own (~18 instructions a return for its
+            // setup and one to three steps). A frame with fewer than four
+            // takes them one by one.
+            if tmps.len() < 4 {
+                for t in tmps {
+                    release_tmp_in_place(t);
+                }
+            } else if let Some(four) = tmps.last_chunk_mut::<4>() {
+                release_four_tmps(four);
             }
         }
-    }
-
-    /// [`Frame::debug_assert_tmps_released`]'s failure.
-    #[cold]
-    #[inline(never)]
-    fn leaked_tmp(&self, t: usize) -> ! {
-        let name = self
-            .ufunc()
-            .map_or_else(|| "{main}".to_owned(), |u| u.name.to_string_lossy());
-        let code = self.code();
-        let line = code
-            .lines
-            .get(self.ip.min(code.lines.len().saturating_sub(1)))
-            .copied()
-            .unwrap_or(0);
-        let kind = self.slots.tmps().get(t).map(Value::type_name);
-        panic!(
-            "T{t} ({kind:?}) left in a temporary at the return of {name}() ({}:{line}): \
-             the op reading it must free it (FREE_OP), or the compiler must free it \
-             before the return (zend_handle_loops_and_finally)",
-            code.filename.to_string_lossy(),
-        );
     }
 
     /// [`Frame::release_returning`]'s release of the passed arguments.
@@ -4903,9 +4949,7 @@ impl Frame {
     #[allow(clippy::inline_always)] // part of every return
     pub(crate) fn release_returning(&mut self, caller_this: Option<&Obj>, empty_code: &Rc<Code>) {
         if self.direct_releasable() {
-            // No loop over the temporaries, as `zend_leave_helper` has none
-            // (see `release_plain`).
-            self.debug_assert_tmps_released();
+            self.release_direct_tmps();
             for slot in self.slots.cvs_mut() {
                 release_cv_in_place(slot.as_mut());
             }
@@ -5399,7 +5443,7 @@ impl Frame {
     /// move into them, [`crate::call`]'s `init_cvs`).
     ///
     /// A pooled frame is released ([`Frame::slots_released`]: every
-    /// temporary owns nothing, every compiled variable, iterator and
+    /// temporary holds `null`, every compiled variable, iterator and
     /// finally state nothing), so only the lengths change: each slot vector
     /// is cut or grown to the code's count, and the slots it keeps are not
     /// written again (php-src's `i_init_func_execute_data` sets the
@@ -5420,16 +5464,14 @@ impl Frame {
     }
 
     /// Whether every slot of the frame is in its released state: the
-    /// temporaries owning nothing (`null`, or a scalar an op read in place
-    /// and a return leaves: [`Frame::release_plain`]), the compiled
-    /// variables undefined, the foreach iterators and finally states
-    /// empty. Every release leaves a frame so
-    /// ([`Frame::release_returning`], [`Frame::clear_for_reuse`],
+    /// temporaries `null`, the compiled variables undefined, the foreach
+    /// iterators and finally states empty. Every release leaves a frame
+    /// so ([`Frame::release_returning`], [`Frame::clear_for_reuse`],
     /// [`Frame::clear_builtin_for_reuse`], [`Frame::clear_for_pool`] and a
     /// newly built frame); [`Frame::reinit_for_call`] relies on it. For
     /// debug assertions.
     pub(crate) fn slots_released(&self) -> bool {
-        !self.slots.tmps().iter().any(is_counted)
+        self.slots.tmps().iter().all(Value::is_null)
             && self.slots.cvs().iter().all(CvSlot::is_none)
             && self.iters.iter().all(Option::is_none)
             && self.fins.iter().all(|f| matches!(f, FinState::None))
@@ -7049,8 +7091,8 @@ mod tests {
 
     /// `release_returning` of a directly entered frame releases every
     /// variable in one pass (scalars, a string, a shared array, a shared
-    /// reference, each released to its other holders' count) and the
-    /// extra arguments (no temporary: see `release_plain`), and leaves the frame in the
+    /// reference, each released to its other holders' count), the
+    /// temporaries and the extra arguments, and leaves the frame in the
     /// state `release_direct` leaves (`is_released_for`).
     #[test]
     fn release_returning_releases_a_direct_frame_in_one_pass() {
@@ -7080,18 +7122,16 @@ mod tests {
         f.slots.cvs[2].set(Some(Value::Str(s.clone())));
         f.slots.cvs[3].set(Some(held.clone()));
         f.slots.cvs[4].set(Some(Value::Reference(r.clone())));
-        // A scalar an op read in place: a return does not release
-        // temporaries (`zend_leave_helper`), and it owns nothing.
-        f.slots.tmps[0] = Value::Int(9);
+        f.slots.tmps[0] = Value::Str(s.clone());
         f.args.push(Some(Value::Str(s.clone())));
-        assert_eq!(s.refcount(), 4);
+        assert_eq!(s.refcount(), 5);
         assert_eq!(r.refcount(), 2);
         f.release_returning(None, &empty);
         assert_eq!(s.refcount(), 2, "the array keeps its element");
         assert_eq!(r.refcount(), 1);
         assert!(matches!(&held, Value::Array(a) if a.refcount() == 1));
         assert!(f.slots.cvs().iter().all(super::CvSlot::is_none));
-        assert!(matches!(f.slots.tmps()[0], Value::Int(9)));
+        assert!(f.slots.tmps().iter().all(Value::is_null));
         assert!(f.args.is_empty());
         assert!(f.released_direct);
         assert!(f.is_released_for(&uf));
@@ -7142,43 +7182,32 @@ mod tests {
         assert_eq!(r.refcount(), 1);
     }
 
-    /// A return releases no temporary (`zend_leave_helper` has no loop
-    /// over them): the plain release leaves the scalars an op read in
-    /// place where they are, and passes the check of
-    /// `debug_assert_tmps_released`.
+    /// `release_direct_tmps` releases every temporary, for every count
+    /// (fewer than four, a multiple of four, and the last one to three
+    /// swept again by an overlapping chunk), whatever position holds a
+    /// counted value, and leaves them all `null`.
     #[test]
-    fn release_plain_leaves_scalar_temporaries() {
-        let empty = Code::new(OpArray::default());
-        let caller = Frame::new_pooled(empty.clone());
-        let mut f = Frame::new_pooled(empty);
-        f.slots.edit_tmps_storage(|v| {
-            *v = vec![
-                Value::Null,
-                Value::Bool(true),
-                Value::Int(3),
-                Value::Float(0.5),
-            ];
-        });
-        f.release_plain(&caller);
-        assert!(matches!(f.slots.tmps()[2], Value::Int(3)));
-    }
-
-    /// A counted value left in a temporary at a return is a missing
-    /// `FREE_OP`/`FREE`: debug builds panic naming it.
-    #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "T1 (Some(\"string\")) left in a temporary at the return")]
-    fn release_plain_panics_on_a_counted_temporary() {
-        let empty = Code::new(OpArray::default());
-        let caller = Frame::new_pooled(empty.clone());
-        let mut f = Frame::new_pooled(empty);
-        f.slots.edit_tmps_storage(|v| {
-            *v = vec![
-                Value::Int(1),
-                Value::Str(ZStr::from("a counted string left in a temporary")),
-            ];
-        });
-        f.release_plain(&caller);
+    fn release_direct_tmps_releases_every_count_and_position() {
+        let s = ZStr::from("a counted string left in a temporary");
+        for n in 0..=11usize {
+            for at in 0..n.max(1) {
+                let mut f = Frame::new_pooled(Code::new(OpArray::default()));
+                f.slots.edit_tmps_storage(|v| {
+                    *v = (0..n)
+                        .map(|i| match i % 3 {
+                            _ if i == at => Value::Str(s.clone()),
+                            0 => Value::Null,
+                            1 => Value::Int(i64::try_from(i).unwrap_or(0)),
+                            _ => Value::Bool(true),
+                        })
+                        .collect();
+                });
+                assert_eq!(s.refcount(), if n == 0 { 1 } else { 2 });
+                f.release_direct_tmps();
+                assert!(f.slots.tmps().iter().all(Value::is_null), "{n} {at}");
+                assert_eq!(s.refcount(), 1, "{n} {at}");
+            }
+        }
     }
 
     /// The plain release clears `call_info::HELD` once nothing it stands
