@@ -29,6 +29,7 @@ use crate::opcode::{
     cmp_outcome, ArgSrc, BinKind, ClassSpec, FetchMode, FramelessCall, IncDecKind, Literal, Op,
     OpArray, Operand, Place, PlaceBase, PlaceId, Seg, UnKind,
 };
+use php_runtime::Kind;
 use php_runtime::{BinaryOp, Value};
 
 /// How many tests of a short-circuit result [`result_leads_to`] follows. A
@@ -971,7 +972,7 @@ fn spread_frameless_call_at(oa: &OpArray, i: usize) -> Option<(FramelessCall, us
         Some(fb) => (fb, Some(name)),
         None => (name, None),
     };
-    let Some(Value::Str(lc)) = oa.literals.get(name as usize) else {
+    let Some(lc) = oa.literals.get(name as usize).and_then(Value::as_str) else {
         return None;
     };
     if crate::special::frameless_flags(lc.as_bytes()) == 0
@@ -1096,7 +1097,7 @@ fn frameless_call_at(oa: &OpArray, i: usize) -> Option<(FramelessCall, usize)> {
         Some(fb) => (fb, Some(name)),
         None => (name, None),
     };
-    let Some(Value::Str(lc)) = oa.literals.get(name as usize) else {
+    let Some(lc) = oa.literals.get(name as usize).and_then(Value::as_str) else {
         return None;
     };
     if crate::special::frameless_flags(lc.as_bytes()) == 0 {
@@ -1275,10 +1276,10 @@ fn is_abs_call(op: &Op, literals: &[Literal]) -> bool {
     if fallback.is_some() {
         return false;
     }
-    match literals.get(*name as usize) {
+    match literals.get(*name as usize).map(Value::kind) {
         // `abs` is the internal function unless `disable_functions`
         // removed it, which lets user code declare its own `abs()`.
-        Some(Value::Str(s)) => {
+        Some(Kind::Str(s)) => {
             s.as_bytes().eq_ignore_ascii_case(b"abs")
                 && !super::optimizer::is_disabled_function(b"abs")
         }

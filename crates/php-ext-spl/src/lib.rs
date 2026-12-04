@@ -55,12 +55,12 @@ impl Extension for Spl {
 /// `PHP_MINFO_FUNCTION(spl)`: the interface and class lists in
 /// `spl_classes()` order.
 fn info(_vm: &mut Vm) -> Vec<InfoItem> {
-    let php_runtime::Value::Array(all) = php_spl::functions::spl_classes() else {
+    let Ok(all) = php_spl::functions::spl_classes().try_into_array() else {
         return Vec::new();
     };
     let (mut interfaces, mut classes) = (Vec::new(), Vec::new());
     for name in all.values() {
-        let php_runtime::Value::Str(n) = name else {
+        let Some(n) = name.as_str() else {
             continue;
         };
         let n = n.to_string_lossy();

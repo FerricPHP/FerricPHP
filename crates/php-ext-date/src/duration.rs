@@ -6,6 +6,7 @@
 //! The arithmetic is a port of timelib's `duration.c`; it lives here until
 //! `php-date` grows a duration module.
 
+use php_runtime::{KeyRef, Kind, Owned};
 use std::cell::RefCell;
 
 use php_date::parse::parse_iso_interval;
@@ -241,7 +242,7 @@ fn write_slot(o: &Obj, name: &str, v: Value) {
     if let Some(pi) = d.class.prop_map.get(&ZStr::from(name)) {
         let slot = pi.slot as usize;
         if let Some(s) = d.slots.borrow_mut().get_mut(slot) {
-            *s = Some(v);
+            *s = v;
         }
         d.set_slot_unset(slot, true);
     }
@@ -249,10 +250,14 @@ fn write_slot(o: &Obj, name: &str, v: Value) {
 
 fn slot_initialized(o: &Obj, name: &str) -> bool {
     let d = object::data(o);
-    d.class
-        .prop_map
-        .get(&ZStr::from(name))
-        .is_some_and(|pi| matches!(d.slots.borrow().get(pi.slot as usize), Some(Some(_))))
+    d.class.prop_map.get(&ZStr::from(name)).is_some_and(|pi| {
+        d.slots
+            .borrow()
+            .get(pi.slot as usize)
+            .and_then(Value::as_opt)
+            .map(Value::kind)
+            .is_some()
+    })
 }
 
 /// `sync_properties()` on a fresh object.
@@ -284,7 +289,7 @@ fn create(vm: &mut Vm, seconds: u64, nanoseconds: u64) -> VmResult<Value> {
         return Ok(Value::Object(o));
     }
     let v = make(vm, Duration::new(seconds, nanoseconds, false))?;
-    if let Value::Object(o) = &v {
+    if let Kind::Object(o) = v.kind() {
         let d = duration_of(o);
         CACHE.with(|c| *c.borrow_mut() = Some((d, o.clone())));
     }
@@ -347,8 +352,8 @@ fn check_payload(
     h: &php_runtime::ZArray,
 ) -> Result<Duration, Option<(&'static str, String)>> {
     let names = ["seconds", "nanoseconds", "negative"];
-    for (k, v) in h.iter() {
-        let ArrayKey::Str(name) = k else {
+    for (k, v) in h {
+        let KeyRef::Str(name) = k.kind() else {
             return Err(None);
         };
         let n = name.to_string_lossy();
@@ -364,15 +369,15 @@ fn check_payload(
                 format!("Cannot modify readonly property {CLASS}::${field}"),
             )));
         }
-        if matches!(v, Value::Reference(_)) {
+        if matches!(v.kind(), Kind::Reference(_)) {
             return Err(Some((
                 "Error",
                 format!("Cannot indirectly modify readonly property {CLASS}::${field}"),
             )));
         }
         let ok = match *field {
-            "negative" => matches!(v, Value::Bool(_)),
-            _ => matches!(v, Value::Int(_)),
+            "negative" => matches!(v.kind(), Kind::Bool(_)),
+            _ => matches!(v.kind(), Kind::Int(_)),
         };
         if !ok {
             let ty = if *field == "negative" { "bool" } else { "int" };
@@ -386,9 +391,12 @@ fn check_payload(
         }
     }
     let get = |n: &str| h.get(&ArrayKey::Str(ZStr::from(n))).map(Value::deref);
-    let (Some(Value::Int(s)), Some(Value::Int(ns)), Some(Value::Bool(neg))) =
-        (get("seconds"), get("nanoseconds"), get("negative"))
-    else {
+    let (gs, gn, gneg) = (get("seconds"), get("nanoseconds"), get("negative"));
+    let (Some(s), Some(ns), Some(neg)) = (
+        gs.as_ref().and_then(Value::as_int),
+        gn.as_ref().and_then(Value::as_int),
+        gneg.as_ref().and_then(Value::as_bool),
+    ) else {
         return Err(None);
     };
     if s < 0 || ns < 0 || ns >= NSECS_PER_SEC.cast_signed_compat() {
@@ -412,13 +420,13 @@ fn check_payload(
 }
 
 fn type_name(v: &Value) -> &'static str {
-    match v {
-        Value::Null => "null",
-        Value::Bool(_) => "bool",
-        Value::Int(_) => "int",
-        Value::Float(_) => "float",
-        Value::Str(_) => "string",
-        Value::Array(_) => "array",
+    match v.kind() {
+        Kind::Undef | Kind::Null => "null",
+        Kind::Bool(_) => "bool",
+        Kind::Int(_) => "int",
+        Kind::Float(_) => "float",
+        Kind::Str(_) => "string",
+        Kind::Array(_) => "array",
         _ => "object",
     }
 }
@@ -511,8 +519,8 @@ fn absolute(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn other(a: &Args, n: usize) -> Duration {
-    match a.at(n) {
-        Value::Object(o) => duration_of(&o),
+    match a.at(n).into_owned() {
+        Owned::Object(o) => duration_of(&o),
         _ => Duration::default(),
     }
 }
@@ -558,7 +566,7 @@ fn clone_hook(_vm: &mut Vm, old: &Obj, new: &Obj) -> VmResult<()> {
 }
 
 fn compare(_vm: &mut Vm, a: &Value, b: &Value) -> VmResult<Option<i32>> {
-    let (Value::Object(x), Value::Object(y)) = (a, b) else {
+    let (Kind::Object(x), Kind::Object(y)) = (a.kind(), b.kind()) else {
         return Ok(None);
     };
     if !object::has_internal::<Duration>(x) || !object::has_internal::<Duration>(y) {

@@ -8,6 +8,7 @@
 
 use super::Entry;
 use crate::vm::Vm;
+use php_runtime::Kind;
 use php_runtime::{Value, ZStr};
 use php_stdstr::{compare, search};
 
@@ -36,7 +37,7 @@ fn ctype(s: &[u8], is: impl Fn(u8) -> bool) -> Option<Value> {
 macro_rules! ctype_fn {
     ($($name:ident => $is:expr),* $(,)?) => {$(
         fn $name(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-            let [Value::Str(s)] = args else {
+            let &[Kind::Str(s)] = php_runtime::Kinds::of(args).as_slice() else {
                 return None;
             };
             ctype(s.as_bytes(), $is)
@@ -65,7 +66,7 @@ ctype_fn! {
 macro_rules! compare_fn {
     ($($name:ident => $f:expr),* $(,)?) => {$(
         fn $name(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-            let [Value::Str(a), Value::Str(b)] = args else {
+            let &[Kind::Str(a), Kind::Str(b)] = php_runtime::Kinds::of(args).as_slice() else {
                 return None;
             };
             let f: fn(&[u8], &[u8]) -> i64 = $f;
@@ -84,7 +85,7 @@ compare_fn! {
 macro_rules! ncompare_fn {
     ($($name:ident => $f:expr),* $(,)?) => {$(
         fn $name(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-            let [Value::Str(a), Value::Str(b), Value::Int(n)] = args else {
+            let &[Kind::Str(a), Kind::Str(b), Kind::Int(n)] = php_runtime::Kinds::of(args).as_slice() else {
                 return None;
             };
             // A negative length is the ValueError.
@@ -102,14 +103,16 @@ ncompare_fn! {
 
 /// `substr_compare($haystack, $needle, $offset, ?$length, $case_insensitive)`.
 fn substr_compare(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (h, n, offset, length, ci) = match args {
-        [Value::Str(h), Value::Str(n), Value::Int(o)] => (h, n, *o, None, false),
-        [Value::Str(h), Value::Str(n), Value::Int(o), Value::Int(l)] => (h, n, *o, Some(*l), false),
-        [Value::Str(h), Value::Str(n), Value::Int(o), Value::Null] => (h, n, *o, None, false),
-        [Value::Str(h), Value::Str(n), Value::Int(o), Value::Int(l), Value::Bool(ci)] => {
+    let (h, n, offset, length, ci) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(h), Kind::Str(n), Kind::Int(o)] => (h, n, *o, None, false),
+        [Kind::Str(h), Kind::Str(n), Kind::Int(o), Kind::Int(l)] => (h, n, *o, Some(*l), false),
+        [Kind::Str(h), Kind::Str(n), Kind::Int(o), Kind::Undef | Kind::Null] => {
+            (h, n, *o, None, false)
+        }
+        [Kind::Str(h), Kind::Str(n), Kind::Int(o), Kind::Int(l), Kind::Bool(ci)] => {
             (h, n, *o, Some(*l), *ci)
         }
-        [Value::Str(h), Value::Str(n), Value::Int(o), Value::Null, Value::Bool(ci)] => {
+        [Kind::Str(h), Kind::Str(n), Kind::Int(o), Kind::Undef | Kind::Null, Kind::Bool(ci)] => {
             (h, n, *o, None, *ci)
         }
         _ => return None,
@@ -126,15 +129,13 @@ fn substr_compare(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// The arguments `(string, string, int $offset = 0, ?int $length = null)`.
 #[inline]
 fn window<'a>(args: &[&'a Value]) -> Option<(&'a [u8], &'a [u8], i64, Option<i64>)> {
-    match args {
-        [Value::Str(a), Value::Str(b)] => Some((a.as_bytes(), b.as_bytes(), 0, None)),
-        [Value::Str(a), Value::Str(b), Value::Int(o)] => {
-            Some((a.as_bytes(), b.as_bytes(), *o, None))
-        }
-        [Value::Str(a), Value::Str(b), Value::Int(o), Value::Int(l)] => {
+    match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(a), Kind::Str(b)] => Some((a.as_bytes(), b.as_bytes(), 0, None)),
+        [Kind::Str(a), Kind::Str(b), Kind::Int(o)] => Some((a.as_bytes(), b.as_bytes(), *o, None)),
+        [Kind::Str(a), Kind::Str(b), Kind::Int(o), Kind::Int(l)] => {
             Some((a.as_bytes(), b.as_bytes(), *o, Some(*l)))
         }
-        [Value::Str(a), Value::Str(b), Value::Int(o), Value::Null] => {
+        [Kind::Str(a), Kind::Str(b), Kind::Int(o), Kind::Undef | Kind::Null] => {
             Some((a.as_bytes(), b.as_bytes(), *o, None))
         }
         _ => None,
@@ -144,9 +145,9 @@ fn window<'a>(args: &[&'a Value]) -> Option<(&'a [u8], &'a [u8], i64, Option<i64
 /// The arguments `(string, string, int $offset = 0)`.
 #[inline]
 fn offset_args<'a>(args: &[&'a Value]) -> Option<(&'a [u8], &'a [u8], i64)> {
-    match args {
-        [Value::Str(a), Value::Str(b)] => Some((a.as_bytes(), b.as_bytes(), 0)),
-        [Value::Str(a), Value::Str(b), Value::Int(o)] => Some((a.as_bytes(), b.as_bytes(), *o)),
+    match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(a), Kind::Str(b)] => Some((a.as_bytes(), b.as_bytes(), 0)),
+        [Kind::Str(a), Kind::Str(b), Kind::Int(o)] => Some((a.as_bytes(), b.as_bytes(), *o)),
         _ => None,
     }
 }
@@ -194,9 +195,9 @@ fn strcspn(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// The arguments `(string, string, bool $before = false)`.
 #[inline]
 fn before_args<'a>(args: &[&'a Value]) -> Option<(&'a ZStr, &'a ZStr, bool)> {
-    match args {
-        [Value::Str(a), Value::Str(b)] => Some((a, b, false)),
-        [Value::Str(a), Value::Str(b), Value::Bool(before)] => Some((a, b, *before)),
+    match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(a), Kind::Str(b)] => Some((a, b, false)),
+        [Kind::Str(a), Kind::Str(b), Kind::Bool(before)] => Some((a, b, *before)),
         _ => None,
     }
 }
@@ -242,7 +243,7 @@ fn strrchr(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 fn strpbrk(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Str(s), Value::Str(chars)] = args else {
+    let &[Kind::Str(s), Kind::Str(chars)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     // An empty character list is the ValueError.
@@ -267,7 +268,7 @@ fn is_utf8_name(enc: &[u8]) -> bool {
 
 /// `mb_strwidth($s, 'UTF-8')`.
 fn mb_strwidth(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Str(s), Value::Str(enc)] = args else {
+    let &[Kind::Str(s), Kind::Str(enc)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     if !is_utf8_name(enc.as_bytes()) {
@@ -279,7 +280,7 @@ fn mb_strwidth(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// `mb_preferred_mime_name($encoding)` of a known encoding that has one.
 fn mb_preferred_mime_name(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Str(name)] = args else {
+    let &[Kind::Str(name)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     let enc = php_mbstring::encoding::by_cname(name.as_bytes())?;
@@ -291,8 +292,8 @@ const LARGE: usize = 64 * 1024;
 
 /// `mb_strcut($s, $start, $length, 'UTF-8')`.
 fn mb_strcut(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Str(s), Value::Int(start), len @ (Value::Int(_) | Value::Null), Value::Str(enc)] =
-        args
+    let &[Kind::Str(s), Kind::Int(start), len @ (Kind::Int(_) | Kind::Null), Kind::Str(enc)] =
+        php_runtime::Kinds::of(args).as_slice()
     else {
         return None;
     };
@@ -303,7 +304,7 @@ fn mb_strcut(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let slen = i64::try_from(sb.len()).ok()?;
     let mut from = *start;
     let mut length = match len {
-        Value::Int(l) => *l,
+        Kind::Int(l) => *l,
         _ => slen,
     };
     if from < 0 {
@@ -366,14 +367,28 @@ pub(super) const ENTRIES: &[Entry] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn ctype_declines_a_locale_byte() {
         let is = |c: u8| c.is_ascii_alphabetic();
-        assert!(matches!(ctype(b"abc", is), Some(Value::Bool(true))));
-        assert!(matches!(ctype(b"ab1", is), Some(Value::Bool(false))));
-        assert!(matches!(ctype(b"", is), Some(Value::Bool(false))));
+        assert!(matches!(
+            ctype(b"abc", is).map(Value::into_owned),
+            Some(Owned::Bool(true))
+        ));
+        assert!(matches!(
+            ctype(b"ab1", is).map(Value::into_owned),
+            Some(Owned::Bool(false))
+        ));
+        assert!(matches!(
+            ctype(b"", is).map(Value::into_owned),
+            Some(Owned::Bool(false))
+        ));
         assert!(ctype(b"ab\xe9", is).is_none());
-        assert!(matches!(ctype(b"1\xe9", is), Some(Value::Bool(false))));
+        assert!(matches!(
+            ctype(b"1\xe9", is).map(Value::into_owned),
+            Some(Owned::Bool(false))
+        ));
     }
 }

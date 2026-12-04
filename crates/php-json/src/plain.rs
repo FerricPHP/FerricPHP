@@ -19,7 +19,8 @@ use crate::flags::{
     UNESCAPED_LINE_TERMINATORS, UNESCAPED_SLASHES, UNESCAPED_UNICODE,
 };
 use php_runtime::string::{format_long, ZStrBuilder, LONG_MAX_LEN};
-use php_runtime::{ArrayKey, Value, ZArray, ZStr};
+use php_runtime::{KeyRef, Kind};
+use php_runtime::{Value, ZArray, ZStr};
 
 /// The flags [`encode_plain`] answers.
 pub const PLAIN_FLAGS: i64 = HEX_TAG
@@ -72,14 +73,14 @@ pub fn encode_plain(
 
 impl Plain<'_> {
     fn value(&mut self, v: &Value, level: i64) -> bool {
-        match v {
-            Value::Int(i) => self.long(*i),
-            Value::Str(s) => return self.string(s, self.flags),
-            Value::Array(a) => return self.array(a, level + 1),
-            Value::Null => self.buf.push_bytes(b"null"),
-            Value::Bool(true) => self.buf.push_bytes(b"true"),
-            Value::Bool(false) => self.buf.push_bytes(b"false"),
-            Value::Float(d) if d.is_finite() => {
+        match v.kind() {
+            Kind::Int(i) => self.long(*i),
+            Kind::Str(s) => return self.string(s, self.flags),
+            Kind::Array(a) => return self.array(a, level + 1),
+            Kind::Null => self.buf.push_bytes(b"null"),
+            Kind::Bool(true) => self.buf.push_bytes(b"true"),
+            Kind::Bool(false) => self.buf.push_bytes(b"false"),
+            Kind::Float(d) if d.is_finite() => {
                 let s = format_double(*d, self.precision, self.flags);
                 self.buf.push_bytes(s.as_bytes());
             }
@@ -107,17 +108,17 @@ impl Plain<'_> {
         self.buf.push(if as_object { b'{' } else { b'[' });
         let mut first = true;
         if as_object {
-            for (key, data) in a.iter() {
+            for (key, data) in a {
                 if !std::mem::take(&mut first) {
                     self.buf.push(b',');
                 }
-                match key {
-                    ArrayKey::Str(k) => {
+                match key.kind() {
+                    KeyRef::Str(k) => {
                         if !self.string(k, self.flags & !NUMERIC_CHECK) {
                             return false;
                         }
                     }
-                    ArrayKey::Int(i) => {
+                    KeyRef::Int(i) => {
                         self.buf.push(b'"');
                         self.long(*i);
                         self.buf.push(b'"');
@@ -226,7 +227,7 @@ fn u_escape(buf: &mut ZStrBuilder, us: u32) {
 mod tests {
     use super::*;
     use crate::flags::DEFAULT_DEPTH;
-    use php_runtime::{CollectingContext, PhpRef};
+    use php_runtime::{ArrayKey, CollectingContext, PhpRef};
 
     fn array_of(entries: Vec<(ArrayKey, Value)>) -> Value {
         Value::Array(ZArray::from_pairs(entries))

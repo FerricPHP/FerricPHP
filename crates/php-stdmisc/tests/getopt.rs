@@ -4,6 +4,8 @@
 //! processes with real argv) plus the hand-ported phpt expectations.
 
 use super::common;
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 use common::{fixture_lines, show, unhex};
 use php_runtime::serialize::{serialize, unserialize, UnserializeOptions};
@@ -41,8 +43,8 @@ fn getopt_matches_oracle() {
 fn no_argv() {
     let mut ctx = CollectingContext::new();
     let (v, rest) = getopt(b"a", None, None, &mut ctx).unwrap();
-    assert!(matches!(v, Value::Bool(false)));
+    assert!(matches!(v.into_owned(), Owned::Bool(false)));
     assert_eq!(rest, 1);
     let (v, _) = getopt(b"a", None, Some(&Value::from("x")), &mut ctx).unwrap();
-    assert!(matches!(v, Value::Bool(false)));
+    assert!(matches!(v.into_owned(), Owned::Bool(false)));
 }

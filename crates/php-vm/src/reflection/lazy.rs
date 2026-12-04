@@ -17,6 +17,7 @@ use crate::lazy::LazyInfo;
 use crate::object::{self, oflags};
 use crate::vm::{Throw, Vm, VmResult};
 use php_runtime::{HashTable, Obj, Value, ZStr};
+use php_runtime::{Kind, Owned};
 use std::rc::Rc;
 
 /// `ZEND_LAZY_OBJECT_SKIP_INITIALIZATION_ON_SERIALIZE`.
@@ -133,7 +134,7 @@ fn clear_destructed(o: &Obj) {
 
 /// Snapshot of an object's properties for reverting a failed init.
 struct Snapshot {
-    slots: Vec<Option<Value>>,
+    slots: Vec<Value>,
     dynamic: Option<Box<HashTable>>,
 }
 
@@ -221,16 +222,16 @@ fn init_uninit(vm: &mut Vm, o: &Obj, i: &LazyInfo) -> VmResult<Obj> {
                 return Err(e);
             }
         };
-        let inst = match &retval {
-            Value::Object(x) => x.clone(),
-            other => {
+        let inst = match retval.kind() {
+            Kind::Object(x) => x.clone(),
+            _ => {
                 revert(o, snap);
                 return Err(vm.make_throw(
                     "TypeError",
                     &format!(
                         "Lazy proxy factory must return an instance of a class compatible with {}, {} returned",
                         super::dn(&cls.name),
-                        value_name(other)
+                        value_name(&retval)
                     ),
                 ));
             }
@@ -255,7 +256,7 @@ fn init_uninit(vm: &mut Vm, o: &Obj, i: &LazyInfo) -> VmResult<Obj> {
         let d = object::data(o);
         *d.dynamic.borrow_mut() = None;
         for s in d.slots.borrow_mut().iter_mut() {
-            *s = None;
+            *s = Value::UNDEF;
         }
         // `zend_object_dtor_dynamic_properties(obj); obj->properties = NULL`.
         d.flags
@@ -289,7 +290,7 @@ fn init_uninit(vm: &mut Vm, o: &Obj, i: &LazyInfo) -> VmResult<Obj> {
         let mut slots = d.slots.borrow_mut();
         for (k, s) in slots.iter_mut().enumerate() {
             if i.lazy_slots.get(k).copied().unwrap_or(false) {
-                *s = defaults.get(k).cloned().flatten();
+                *s = Value::from_opt(defaults.get(k).cloned().and_then(Value::into_opt));
             }
         }
     }
@@ -322,9 +323,9 @@ fn init_uninit(vm: &mut Vm, o: &Obj, i: &LazyInfo) -> VmResult<Obj> {
 }
 
 fn value_name(v: &Value) -> String {
-    match v {
-        Value::Object(o) => super::dn(&object::class_of(o).name),
-        other => crate::typecheck::given_type(other),
+    match v.kind() {
+        Kind::Object(o) => super::dn(&object::class_of(o).name),
+        _ => crate::typecheck::given_type(v),
     }
 }
 
@@ -404,7 +405,7 @@ fn make_lazy(
                 vm.instantiate(cls)?;
             }
             update_class_constants(vm, cls)?;
-            let o = object::new_object(cls.clone(), vec![None; cls.props.len()]);
+            let o = object::new_object(cls.clone(), vec![Value::UNDEF; cls.props.len()]);
             let slots = all_slots(cls);
             (o, slots)
         }
@@ -438,7 +439,7 @@ fn make_lazy(
                 crate::lazy::mark_props_built(d);
             }
             if let Some(frozen) = crate::lazy::stale_slots(d) {
-                let prev = crate::lazy::set_stale_slots(d, Some(vec![None; frozen.len()]));
+                let prev = crate::lazy::set_stale_slots(d, Some(vec![Value::UNDEF; frozen.len()]));
                 drop((frozen, prev));
             }
             *d.dynamic.borrow_mut() = None;
@@ -458,14 +459,14 @@ fn make_lazy(
                         continue;
                     }
                     let k = p.slot as usize;
-                    if slots.get(k).is_some_and(Option::is_some)
+                    if slots.get(k).is_some_and(Value::is_def)
                         && p.flags & flags::READONLY != 0
                         && (oc.flags & cflags::FINAL != 0 || p.flags & flags::FINAL != 0)
                     {
                         continue;
                     }
                     if let Some(s) = slots.get_mut(k) {
-                        *s = None;
+                        *s = Value::UNDEF;
                     }
                     if let Some(l) = lazy.get_mut(k) {
                         *l = true;
@@ -524,8 +525,8 @@ fn unmark(o: &Obj, slot: usize) {
 // ---------------------------------------------------------------------
 
 fn check_options(vm: &mut Vm, a: &Args, idx: usize, method: &str, reset: bool) -> VmResult<i64> {
-    let opts = match a.get(idx) {
-        Some(Value::Int(i)) => i,
+    let opts = match a.get(idx).map(Value::into_owned) {
+        Some(Owned::Int(i)) => i,
         _ => 0,
     };
     let argn = idx + 1;
@@ -548,15 +549,15 @@ fn check_options(vm: &mut Vm, a: &Args, idx: usize, method: &str, reset: bool) -
 
 /// `Z_PARAM_OBJ_OF_CLASS(object, ce)`.
 fn obj_of_class(vm: &mut Vm, a: &Args, idx: usize, c: &Rc<Class>, method: &str) -> VmResult<Obj> {
-    match a.at(idx) {
-        Value::Object(o) if object::class_of(&o).is_subclass_of(c) => Ok(o),
+    match a.at(idx).into_owned() {
+        Owned::Object(o) if object::class_of(&o).is_subclass_of(c) => Ok(o),
         v => Err(vm.make_throw(
             "TypeError",
             &format!(
                 "ReflectionClass::{method}(): Argument #{} ($object) must be of type {}, {} given",
                 idx + 1,
                 super::dn(&c.name),
-                value_name(&v)
+                value_name(&Value::from(v))
             ),
         )),
     }
@@ -627,7 +628,7 @@ pub(crate) fn rc_mark_lazy_object_as_initialized(vm: &mut Vm, a: &mut Args) -> V
             let d = object::data(&o);
             for (k, s) in d.slots.borrow_mut().iter_mut().enumerate() {
                 if i.lazy_slots.get(k).copied().unwrap_or(false) {
-                    *s = defaults.get(k).cloned().flatten();
+                    *s = Value::from_opt(defaults.get(k).cloned().and_then(Value::into_opt));
                 }
             }
             set_info(&o, None);
@@ -676,14 +677,14 @@ fn real(o: &Obj) -> Obj {
 }
 
 fn prop_obj(vm: &mut Vm, a: &Args, p: &PropRef, method: &str) -> VmResult<Obj> {
-    match a.at(0) {
-        Value::Object(o) if object::class_of(&o).is_subclass_of(&p.class) => Ok(o),
+    match a.at(0).into_owned() {
+        Owned::Object(o) if object::class_of(&o).is_subclass_of(&p.class) => Ok(o),
         v => Err(vm.make_throw(
             "TypeError",
             &format!(
                 "ReflectionProperty::{method}(): Argument #1 ($object) must be of type {}, {} given",
                 super::dn(&p.class.name),
-                value_name(&v)
+                value_name(&Value::from(v))
             ),
         )),
     }
@@ -758,7 +759,7 @@ fn set_slot_raw(vm: &mut Vm, p: &PropRef, o: &Obj, slot: usize, v: Value) -> VmR
             .slots
             .borrow()
             .get(slot)
-            .is_some_and(Option::is_some)
+            .is_some_and(Value::is_def)
     {
         return Err(vm.make_throw(
             "Error",
@@ -771,7 +772,7 @@ fn set_slot_raw(vm: &mut Vm, p: &PropRef, o: &Obj, slot: usize, v: Value) -> VmR
     }
     let v = vm.coerce_prop(Some(o), &pi, v)?;
     if let Some(s) = object::data(o).slots.borrow_mut().get_mut(slot) {
-        *s = Some(v);
+        *s = v;
     }
     Ok(())
 }
@@ -793,7 +794,7 @@ pub(crate) fn rp_set_raw_value_without_lazy_initialization(
             .slots
             .borrow()
             .get(slot)
-            .is_some_and(Option::is_none)
+            .is_some_and(Value::is_undef)
         && is_uninit(&o)
     {
         with_info(&o, |i| {
@@ -820,7 +821,7 @@ pub(crate) fn rp_skip_lazy_initialization(vm: &mut Vm, a: &mut Args) -> VmResult
     let cls = object::class_of(&o).clone();
     let defaults = vm.class_defaults(&cls)?;
     if let Some(s) = object::data(&o).slots.borrow_mut().get_mut(slot) {
-        *s = defaults.get(slot).cloned().flatten();
+        *s = Value::from_opt(defaults.get(slot).cloned().and_then(Value::into_opt));
     }
     unmark(&o, slot);
     after_slot_unmarked(&o);
@@ -882,11 +883,11 @@ pub(crate) fn clone_lazy(vm: &mut Vm, o: &Obj) -> VmResult<Option<Value>> {
     // `zend_lazy_object_clone()`: the new proxy is made first, then the
     // clone of the real instance (the order their handle numbers are
     // taken in).
-    let np = object::new_object(cls.clone(), vec![None; cls.props.len()]);
+    let np = object::new_object(cls.clone(), vec![Value::UNDEF; cls.props.len()]);
     let d = object::data(&np);
     d.flags.set(d.flags.get() | oflags::DESTRUCTED);
     let new_inst = vm.clone_value(Value::Object(inst))?;
-    let Value::Object(new_inst) = new_inst else {
+    let Owned::Object(new_inst) = new_inst.into_owned() else {
         return Ok(None);
     };
     set_info(

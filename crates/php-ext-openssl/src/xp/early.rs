@@ -3,6 +3,7 @@
 //! TLS 1.3 early data (0-RTT): the client `early_data` payload and the
 //! server `max_early_data` / `early_data_cb` options.
 
+use php_runtime::Owned;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::net::TcpStream;
@@ -50,9 +51,9 @@ pub(super) fn reset_request() {
 /// `php_openssl_setup_client_early_data`: the payload, or `Err(())` after
 /// queueing the `TypeError`.
 pub(crate) fn client_payload(vm: &mut Vm, opts: &SslOpts) -> Result<Option<Vec<u8>>, ()> {
-    match opts.get("early_data") {
+    match opts.get("early_data").map(Value::into_owned) {
         None => Ok(None),
-        Some(Value::Str(s)) => Ok((!s.is_empty()).then(|| s.as_bytes().to_vec())),
+        Some(Owned::Str(s)) => Ok((!s.is_empty()).then(|| s.as_bytes().to_vec())),
         Some(_) => {
             super::sess::set_pending(vm.throw("TypeError", "early_data must be a string"));
             Err(())

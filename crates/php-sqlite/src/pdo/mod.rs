@@ -51,6 +51,7 @@ use crate::ffi::{
 use crate::host::Cx;
 use php_runtime::numeric::{is_numeric_string, Number};
 use php_runtime::{ArrayKey, HashTable, PhpRef, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -164,10 +165,10 @@ impl ConnectError {
 
 /// `pdo_get_long_param()`: `None` after raising the `TypeError`.
 pub fn get_long_param(cx: &mut Cx<'_>, v: &Value) -> Option<i64> {
-    match v.deref() {
-        Value::Int(i) => Some(i),
-        Value::Bool(b) => Some(i64::from(b)),
-        Value::Str(s) => {
+    match v.deref().into_owned() {
+        Owned::Int(i) => Some(i),
+        Owned::Bool(b) => Some(i64::from(b)),
+        Owned::Str(s) => {
             if let Some(Number::Int(i)) = is_numeric_string(s.as_bytes(), true) {
                 return Some(i);
             }
@@ -258,7 +259,7 @@ struct Aggregate {
 /// `do_callback(..., is_agg)`: the context is passed by reference; the
 /// outer `None` means no call context, the inner one an `UNDEF` result.
 fn invoke_aggregate(callable: &Value, state: &mut AggregateState, args: Vec<ArgValue>) -> Invoked {
-    let ctx_ref = if let Some(Value::Reference(r)) = &state.context {
+    let ctx_ref = if let Some(Kind::Reference(r)) = state.context.as_ref().map(Value::kind) {
         r.clone()
     } else {
         let r = PhpRef::new(Value::Null);
@@ -290,7 +291,7 @@ enum Invoked {
 impl AggregateFunction for Aggregate {
     fn step(&self, state: &mut AggregateState, args: Vec<ArgValue>) -> FnResult {
         if let Invoked::Returned(Some(ret)) = invoke_aggregate(&self.step, state, args) {
-            if let Some(Value::Reference(r)) = &state.context {
+            if let Some(Kind::Reference(r)) = &state.context.as_ref().map(Value::kind) {
                 r.set(ret.deref());
             }
         }
@@ -320,11 +321,14 @@ impl CollationFunction for Collation {
             let Some(cx) = cx else {
                 return 0;
             };
-            match cx.call(
-                &self.callable,
-                &[Value::Str(ZStr::from(a)), Value::Str(ZStr::from(b))],
-            ) {
-                Some(Value::Int(i)) => match i.cmp(&0) {
+            match cx
+                .call(
+                    &self.callable,
+                    &[Value::Str(ZStr::from(a)), Value::Str(ZStr::from(b))],
+                )
+                .map(Value::into_owned)
+            {
+                Some(Owned::Int(i)) => match i.cmp(&0) {
                     std::cmp::Ordering::Less => -1,
                     std::cmp::Ordering::Equal => 0,
                     std::cmp::Ordering::Greater => 1,
@@ -335,7 +339,7 @@ impl CollationFunction for Collation {
                         ExceptionClass::TypeError,
                         format!(
                             "{func}(): Return value of the collation callback must be of type int, {} returned",
-                            other.value_name()
+                            Value::from(other).value_name()
                         ),
                         0,
                     );
@@ -378,9 +382,9 @@ impl AuthorizerFunction for Authorizer {
                 nullable_str(args[2]),
                 nullable_str(args[3]),
             ];
-            match cx.call(&callable, &argv) {
+            match cx.call(&callable, &argv).map(Value::into_owned) {
                 None => SQLITE_DENY,
-                Some(Value::Int(v)) => {
+                Some(Owned::Int(v)) => {
                     if v == i64::from(SQLITE_OK)
                         || v == i64::from(SQLITE_IGNORE)
                         || v == i64::from(SQLITE_DENY)
@@ -402,7 +406,7 @@ impl AuthorizerFunction for Authorizer {
                         ExceptionClass::TypeError,
                         format!(
                             "{func}(): Return value of the authorizer callback must be of type int, {} returned",
-                            other.value_name()
+                            Value::from(other).value_name()
                         ),
                         0,
                     );
@@ -1054,15 +1058,15 @@ impl PdoSqliteStmt {
             }
             PARAM_LOB => {
                 let v = param.parameter.deref();
-                let bytes = match &v {
-                    Value::Resource(_) => match cx.host().read_stream(&v) {
+                let bytes = match v.kind() {
+                    Kind::Resource(_) => match cx.host().read_stream(&v) {
                         Some(mem) => {
                             set_slot(&mut param.parameter, Value::Str(ZStr::from(mem.clone())));
                             mem
                         }
                         None => return Err(HookError::Impl("HY105", "Expected a stream resource")),
                     },
-                    Value::Null => {
+                    Kind::Null => {
                         return if self.stmt.bind_null(idx) == SQLITE_OK {
                             Ok(())
                         } else {
@@ -1169,7 +1173,7 @@ impl PdoSqliteStmt {
         if attr != PDO_SQLITE_ATTR_EXPLAIN_STATEMENT {
             return false;
         }
-        let Value::Int(mode) = val.deref() else {
+        let Owned::Int(mode) = val.deref().into_owned() else {
             cx.throw_new(
                 ExceptionClass::TypeError,
                 format!(

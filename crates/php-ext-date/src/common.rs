@@ -311,6 +311,8 @@ pub(crate) fn ini_double(vm: &Vm, name: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn strtod_prefixes() {
@@ -354,9 +356,12 @@ mod tests {
     #[test]
     fn conversion() {
         let v = api::date_parse(b"2006-12-12");
-        let Value::Array(a) = to_php(&v) else {
+        let Owned::Array(a) = to_php(&v).into_owned() else {
             panic!("array expected")
         };
-        assert!(matches!(get_str(&a, "year"), Some(Value::Int(2006))));
+        assert!(matches!(
+            get_str(&a, "year").map(Value::kind),
+            Some(Kind::Int(2006))
+        ));
     }
 }

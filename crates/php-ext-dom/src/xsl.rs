@@ -4,6 +4,7 @@
 //! (`php_ext_xsl::access::DomAccess`, i.e. `php_libxml_import_node` and
 //! `php_dom_create_object` for ext/xsl) and `dom_import_simplexml()`.
 
+use php_runtime::Owned;
 use std::any::Any;
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -177,7 +178,7 @@ pub(crate) fn family_of(shared: &SharedDocument) -> Option<bool> {
 /// is locked to the family it was first imported as).
 pub(crate) fn import_simplexml(vm: &mut Vm, a: &Args) -> VmResult<Value> {
     let bad = |vm: &mut Vm, a: &Args| a.type_error(vm, 1, "is not a valid node type");
-    let Value::Object(o) = a.at(0) else {
+    let Owned::Object(o) = a.at(0).into_owned() else {
         return Err(bad(vm, a));
     };
     let modern = a.func_name().to_ascii_lowercase().starts_with("dom\\");

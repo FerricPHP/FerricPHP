@@ -23,6 +23,7 @@ use php_runtime::{
     ArrayKey, CastTarget, CollectingContext, Diagnostic, ErrorLevel, Obj, RtResult, RuntimeContext,
     RuntimeError, Value, ZArray, ZStr,
 };
+use php_runtime::{Kind, Owned};
 use std::collections::VecDeque;
 
 const FIXTURE: &str = include_str!("../tests/fixtures/oracle.txt");
@@ -47,11 +48,11 @@ fn marker_key(a: &ZArray, key: &str) -> Option<Value> {
 
 /// Rebuilds objects, closures and resources from their marker arrays.
 fn decode(v: Value) -> Value {
-    match v {
-        Value::Array(a) => {
+    match v.into_owned() {
+        Owned::Array(a) => {
             if let Some(class) = marker_key(&a, "\0obj") {
-                let to_string = match marker_key(&a, "\0str") {
-                    Some(Value::Str(s)) => Some(s),
+                let to_string = match marker_key(&a, "\0str").map(Value::into_owned) {
+                    Some(Owned::Str(s)) => Some(s),
                     _ => None,
                 };
                 let class = class.as_str().cloned().unwrap_or_default();
@@ -60,24 +61,24 @@ fn decode(v: Value) -> Value {
             if marker_key(&a, "\0callable").is_some() {
                 return Value::Array(a);
             }
-            if let Some(Value::Str(t)) = marker_key(&a, "\0res") {
+            if let Some(Owned::Str(t)) = marker_key(&a, "\0res").map(Value::into_owned) {
                 let kind: &'static str = Box::leak(t.to_string_lossy().into_boxed_str());
                 return Value::Resource(php_runtime::Resource::new(kind, None));
             }
             let mut out = ZArray::new();
-            for (k, v) in a.iter() {
+            for (k, v) in &a {
                 out.make_mut().insert(k.clone(), decode(v.clone()));
             }
             Value::Array(out)
         }
-        other => other,
+        other => Value::from(other),
     }
 }
 
 /// The inverse of [`decode`] for comparing results.
 fn encode(v: &Value) -> Value {
-    match v {
-        Value::Object(o) => {
+    match v.kind() {
+        Kind::Object(o) => {
             let t = o.downcast_ref::<TestObject>().expect("test object");
             let mut a = ZArray::new();
             a.make_mut().insert(
@@ -90,15 +91,15 @@ fn encode(v: &Value) -> Value {
             );
             Value::Array(a)
         }
-        Value::Array(a) => {
+        Kind::Array(a) => {
             let mut out = ZArray::new();
-            for (k, v) in a.iter() {
+            for (k, v) in a {
                 out.make_mut().insert(k.clone(), encode(v));
             }
             Value::Array(out)
         }
-        Value::Reference(r) => encode(&r.get()),
-        other => other.clone(),
+        Kind::Reference(r) => encode(&r.get()),
+        _ => v.clone(),
     }
 }
 
@@ -193,30 +194,30 @@ fn level_label(l: ErrorLevel) -> &'static str {
 /// Mini zpp for `int` parameters (weak mode). `None`: a zpp `TypeError`,
 /// which the VM produces (the record is skipped).
 fn zpp_long(v: Option<&Value>, default: i64) -> Option<i64> {
-    match v.map(Value::deref) {
-        None | Some(Value::Null) => Some(default),
-        Some(Value::Int(i)) => Some(i),
-        Some(Value::Bool(b)) => Some(i64::from(b)),
+    match v.map(Value::deref).map(Value::into_owned) {
+        None | Some(Owned::Undef | Owned::Null) => Some(default),
+        Some(Owned::Int(i)) => Some(i),
+        Some(Owned::Bool(b)) => Some(i64::from(b)),
         #[allow(clippy::cast_possible_truncation)]
-        Some(Value::Float(f)) if f.fract() == 0.0 && f.is_finite() && f.abs() < 9.2e18 => {
+        Some(Owned::Float(f)) if f.fract() == 0.0 && f.is_finite() && f.abs() < 9.2e18 => {
             Some(f as i64)
         }
-        Some(Value::Str(s)) => s.to_str().and_then(|t| t.trim().parse().ok()),
+        Some(Owned::Str(s)) => s.to_str().and_then(|t| t.trim().parse().ok()),
         _ => None,
     }
 }
 
 fn zpp_args(v: Option<&Value>, default: i64) -> Option<FilterArgs> {
-    match v.map(Value::deref) {
-        Some(Value::Array(a)) => Some(FilterArgs::Array(a)),
-        other => zpp_long(other.as_ref(), default).map(FilterArgs::Long),
+    match v.map(Value::deref).map(Value::into_owned) {
+        Some(Owned::Array(a)) => Some(FilterArgs::Array(a)),
+        other => zpp_long(other.map(Value::from).as_ref(), default).map(FilterArgs::Long),
     }
 }
 
 fn zpp_str(v: Option<&Value>) -> Option<Vec<u8>> {
-    match v.map(Value::deref) {
-        Some(Value::Str(s)) => Some(s.as_bytes().to_vec()),
-        Some(Value::Int(i)) => Some(i.to_string().into_bytes()),
+    match v.map(Value::deref).map(Value::into_owned) {
+        Some(Owned::Str(s)) => Some(s.as_bytes().to_vec()),
+        Some(Owned::Int(i)) => Some(i.to_string().into_bytes()),
         _ => None,
     }
 }
@@ -252,8 +253,8 @@ struct Record<'a> {
 
 fn parse_record(line_no: usize, line: &str) -> Record<'_> {
     let f: Vec<&str> = line.split('\t').collect();
-    let args = match decode(unser(&unhex(f[1]))) {
-        Value::Array(a) => a.values().cloned().collect(),
+    let args = match decode(unser(&unhex(f[1]))).into_owned() {
+        Owned::Array(a) => a.values().cloned().collect(),
         _ => panic!("args"),
     };
     let diags: Vec<String> = {
@@ -263,8 +264,8 @@ fn parse_record(line_no: usize, line: &str) -> Record<'_> {
     let extras = if f[5].is_empty() {
         None
     } else {
-        match unser(&unhex(f[5])) {
-            Value::Array(a) => Some(a),
+        match unser(&unhex(f[5])).into_owned() {
+            Owned::Array(a) => Some(a),
             _ => None,
         }
     };
@@ -325,27 +326,27 @@ fn host_for(rec: &Record<'_>) -> ReplayHost {
     let Some(extras) = &rec.extras else {
         return host;
     };
-    if let Some(Value::Array(cb)) = marker_key(extras, "cb") {
+    if let Some(Owned::Array(cb)) = marker_key(extras, "cb").map(Value::into_owned) {
         for pair in cb.values() {
-            if let Value::Array(p) = pair {
+            if let Kind::Array(p) = pair.kind() {
                 let arg = decode(p.get_int(0).cloned().unwrap_or(Value::Null));
                 let ret = decode(p.get_int(1).cloned().unwrap_or(Value::Null));
                 host.callbacks.push_back((arg, ret));
             }
         }
     }
-    if let Some(Value::Array(c)) = marker_key(extras, "callables") {
+    if let Some(Owned::Array(c)) = marker_key(extras, "callables").map(Value::into_owned) {
         host.callables = c.values().map(|v| ser(&decode(v.clone()))).collect();
     }
-    if let Some(Value::Array(re)) = marker_key(extras, "re") {
+    if let Some(Owned::Array(re)) = marker_key(extras, "re").map(Value::into_owned) {
         for r in re.values() {
-            let Value::Array(r) = r else { continue };
-            let s = |i| match r.get_int(i) {
-                Some(Value::Str(s)) => unhex(&s.to_string_lossy()),
+            let Kind::Array(r) = r.kind() else { continue };
+            let s = |i| match r.get_int(i).map(Value::kind) {
+                Some(Kind::Str(s)) => unhex(&s.to_string_lossy()),
                 _ => Vec::new(),
             };
-            let warnings = match r.get_int(3) {
-                Some(Value::Array(w)) => w
+            let warnings = match r.get_int(3).map(Value::kind) {
+                Some(Kind::Array(w)) => w
                     .values()
                     .map(|v| {
                         String::from_utf8_lossy(&unhex(
@@ -369,12 +370,17 @@ fn host_for(rec: &Record<'_>) -> ReplayHost {
 
 fn inputs_for(rec: &Record<'_>) -> FilterInputs {
     let mut inputs = FilterInputs::default();
-    let Some(Value::Array(inp)) = rec.extras.as_ref().and_then(|e| marker_key(e, "in")) else {
+    let Some(Owned::Array(inp)) = rec
+        .extras
+        .as_ref()
+        .and_then(|e| marker_key(e, "in"))
+        .map(Value::into_owned)
+    else {
         return inputs;
     };
-    for (k, v) in inp.iter() {
-        let Value::Str(hex) = v else { continue };
-        let Value::Array(a) = unser(&unhex(&hex.to_string_lossy())) else {
+    for (k, v) in &inp {
+        let Kind::Str(hex) = v.kind() else { continue };
+        let Owned::Array(a) = unser(&unhex(&hex.to_string_lossy())).into_owned() else {
             continue;
         };
         match k.to_bytes().as_slice() {
@@ -402,11 +408,13 @@ fn replay(rec: &Record<'_>, host: &mut ReplayHost) -> Option<RtResult<Value>> {
         }
         "filter_var_array" => {
             host.fname = "filter_var_array";
-            let Value::Array(arr) = a.first()?.deref() else {
+            let Owned::Array(arr) = a.first()?.deref().into_owned() else {
                 return None;
             };
             let opts = zpp_args(a.get(1), crate::constants::FILTER_DEFAULT)?;
-            let add_empty = a.get(2).is_none_or(|v| !matches!(v, Value::Bool(false)));
+            let add_empty = a
+                .get(2)
+                .is_none_or(|v| !matches!(v.kind(), Kind::Bool(false)));
             crate::filter_var_array(host, &arr, &opts, add_empty)
         }
         "filter_input" => {
@@ -423,7 +431,9 @@ fn replay(rec: &Record<'_>, host: &mut ReplayHost) -> Option<RtResult<Value>> {
             let inputs = inputs_for(rec);
             let t = zpp_long(a.first(), -1)?;
             let opts = zpp_args(a.get(1), crate::constants::FILTER_DEFAULT)?;
-            let add_empty = a.get(2).is_none_or(|v| !matches!(v, Value::Bool(false)));
+            let add_empty = a
+                .get(2)
+                .is_none_or(|v| !matches!(v.kind(), Kind::Bool(false)));
             crate::filter_input_array(host, &inputs, t, &opts, add_empty)
         }
         "filter_has_var" => {

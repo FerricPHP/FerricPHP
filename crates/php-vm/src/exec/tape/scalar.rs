@@ -16,6 +16,7 @@ use crate::exec::spec::plain_truth;
 use crate::opcode::{BinKind, CastKind, ClassSpec, ForeachKind, Op, OpArray, Operand, UnKind};
 use crate::vm::Frame;
 use php_runtime::{BinaryOp, Value};
+use php_runtime::{Kind, Owned};
 use std::rc::Rc;
 
 /// The operators of [`num_bin_tmp`], by their code in an instruction's `e`:
@@ -103,10 +104,9 @@ pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
             val: Operand::Lit(l),
             dst: None,
         } => {
-            if !matches!(
-                code.literals.get(l as usize)?,
-                Value::Str(_) | Value::Array(_)
-            ) {
+            if !(code.literals.get(l as usize)?)
+                .ty_in(php_runtime::tymask::STRING | php_runtime::tymask::ARRAY)
+            {
                 return None;
             }
             Inst {
@@ -220,7 +220,7 @@ pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
                 Operand::Tmp(t) => (MOVE_TMP, tmp_off(code, t)?),
                 Operand::TmpKeep(t) => (MOVE_KEEP, tmp_off(code, t)?),
                 Operand::Lit(l) => {
-                    if matches!(code.literals.get(l as usize)?, Value::Reference(_)) {
+                    if (code.literals.get(l as usize)?).ty_in(php_runtime::tymask::REFERENCE) {
                         return None;
                     }
                     (MOVE_LIT, lit_off(l)?)
@@ -250,7 +250,7 @@ pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
                 Operand::Cv(cv) => (EQ_CV, cv_off(code, cv)?),
                 Operand::TmpKeep(t) => (EQ_KEEP, tmp_off(code, t)?),
                 Operand::Lit(l) => {
-                    if matches!(code.literals.get(l as usize)?, Value::Reference(_)) {
+                    if (code.literals.get(l as usize)?).ty_in(php_runtime::tymask::REFERENCE) {
                         return None;
                     }
                     (MATCH_LIT, lit_off(l)?)
@@ -536,14 +536,16 @@ pub(super) unsafe fn instance_of(frame: *mut Frame, inst: &Inst) -> bool {
 /// keeps its class alive, and a live `Weak` keeps the class's block from
 /// being reused, so an equal address is that class (a dangling entry,
 /// `Weak::new()`, has an address no class has).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the hit of `instance_of`
 fn is_cached_class(f: &Frame, cv: u32, lit: u32) -> bool {
-    let Some(Value::Object(o)) = f
+    let Some(Kind::Object(o)) = f
         .slots
         .cvs()
         .get(cv as usize)
         .and_then(crate::vm::CvSlot::get)
+        .map(Value::kind)
     else {
         return false;
     };
@@ -612,10 +614,11 @@ pub(super) unsafe fn fe_reset(frame: *mut Frame, inst: &Inst) -> Br {
         std::hint::cold_path();
         return Br::Decline;
     }
-    let Some(Value::Array(a)) = slots
+    let Some(Kind::Array(a)) = slots
         .cvs()
         .get(cv as usize)
         .and_then(crate::vm::CvSlot::get)
+        .map(Value::kind)
     else {
         // SAFETY: as above.
         return unsafe { fe_reset_any(frame, inst) };
@@ -899,15 +902,14 @@ pub(super) const MOVE_NULL: u8 = 4;
 
 /// A copy of `v` (`ZVAL_COPY`): a scalar's bits, any other value's
 /// reference count raised (out of line).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 fn copy_of(v: &Value) -> Value {
-    match v {
-        Value::Null => Value::Null,
-        Value::Bool(b) => Value::Bool(*b),
-        Value::Int(i) => Value::Int(*i),
-        Value::Float(x) => Value::Float(*x),
-        other => other.clone(),
+    if v.is_undef() {
+        Value::Null
+    } else {
+        v.clone()
     }
 }
 
@@ -937,18 +939,21 @@ pub(super) unsafe extern "C" fn move_tmp(frame: *mut crate::vm::Frame, inst: *co
     }
     let v = match inst.k {
         // SAFETY: `a` is a validated variable offset.
-        MOVE_CV => match unsafe { &*cv_slot(st, inst.a) } {
-            None | Some(Value::Reference(_)) => {
+        MOVE_CV => match unsafe { &*cv_slot(st, inst.a) }
+            .as_opt()
+            .map(|v| (v, v.kind()))
+        {
+            None | Some((_, Kind::Reference(_))) => {
                 std::hint::cold_path();
                 return false;
             }
-            Some(v) => copy_of(v),
+            Some((v, _)) => copy_of(v),
         },
         MOVE_TMP | MOVE_KEEP => {
             // SAFETY: `a` is a validated temporary offset.
             let from = unsafe { st.tmps.add(inst.a as usize).cast::<Value>() };
             // SAFETY: `from` points at a live temporary.
-            if matches!(unsafe { &*from }, Value::Reference(_)) {
+            if (unsafe { &*from }).ty_in(php_runtime::tymask::REFERENCE) {
                 std::hint::cold_path();
                 return false;
             }
@@ -991,31 +996,28 @@ pub(super) unsafe fn assign_res(frame: *mut crate::vm::Frame, inst: &Inst) -> bo
     // SAFETY: `a` is a validated variable offset, `c` a temporary's.
     let (cv, res) = unsafe {
         (
-            st.cvs.add(inst.a as usize).cast::<Option<Value>>(),
+            st.cvs.add(inst.a as usize).cast::<Value>(),
             st.tmps.add(inst.c as usize).cast::<Value>(),
         )
     };
     // SAFETY: both point at live slots; these shared references end with
     // the checks, before anything writes through the pointers.
     let (cur, old) = unsafe { (&*cv, &*res) };
-    if !matches!(
-        cur,
-        None | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_))
-    ) || !is_scalar(old)
-    {
+    if cur.is_refcounted() || !is_scalar(old) {
         std::hint::cold_path();
         return false;
     }
     let from: *mut Value = match inst.k {
         // SAFETY: `b` is a validated variable offset; a defined variable's
         // slot is its value.
-        MOVE_CV => match unsafe { &mut *cv_slot(st, inst.b) } {
-            Some(v) => v,
-            None => {
+        MOVE_CV => {
+            if let Some(v) = unsafe { &mut *cv_slot(st, inst.b) }.as_opt_mut() {
+                v
+            } else {
                 std::hint::cold_path();
                 return false;
             }
-        },
+        }
         // SAFETY: `b` is a validated temporary offset.
         MOVE_TMP => unsafe { st.tmps.add(inst.b as usize).cast::<Value>() },
         // SAFETY: `b` is a validated literal offset (a scalar: `lower`);
@@ -1037,7 +1039,7 @@ pub(super) unsafe fn assign_res(frame: *mut crate::vm::Frame, inst: &Inst) -> bo
             std::ptr::write(from, Value::Null);
         }
         std::ptr::write(res, copy);
-        std::ptr::write(cv, Some(v));
+        std::ptr::write(cv, v);
     }
     true
 }
@@ -1056,7 +1058,7 @@ pub(super) unsafe fn jmp_set_cv(frame: *mut crate::vm::Frame, inst: &Inst) -> Br
     // SAFETY: the caller's contract.
     let st = unsafe { frame_st(frame) };
     // SAFETY: `a` is a validated variable offset.
-    let Some(v) = (unsafe { &*cv_slot(st, inst.a) }) else {
+    let Some(v) = (unsafe { &*cv_slot(st, inst.a) }).as_opt() else {
         std::hint::cold_path();
         return Br::Decline;
     };
@@ -1150,7 +1152,7 @@ pub(super) unsafe fn match_jump(frame: *mut Frame, inst: &Inst) -> isize {
     let st = unsafe { frame_st(frame) };
     let v: &Value = match inst.k {
         // SAFETY: `a` is a validated variable offset.
-        EQ_CV => match unsafe { &*cv_slot(st, inst.a) } {
+        EQ_CV => match unsafe { &*cv_slot(st, inst.a) }.as_opt() {
             Some(v) => v,
             None => return 0,
         },
@@ -1159,7 +1161,7 @@ pub(super) unsafe fn match_jump(frame: *mut Frame, inst: &Inst) -> isize {
         // SAFETY: `a` is a validated literal offset; it is only read.
         _ => unsafe { &*st.lits.add(inst.a as usize).cast::<Value>() },
     };
-    if matches!(v, Value::Reference(_)) {
+    if v.ty_in(php_runtime::tymask::REFERENCE) {
         return 0;
     }
     // SAFETY: the caller's contract: the table lives in the op array the
@@ -1193,12 +1195,14 @@ pub(super) unsafe fn free_tmp(frame: *mut Frame, inst: &Inst) -> bool {
     let st = unsafe { frame_st(frame) };
     // SAFETY: `a` is a validated temporary offset.
     let slot = unsafe { tmp_slot(st, inst.a) };
-    let plain = match &*slot {
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) => true,
-        Value::Array(a) => a.refcount() >= 2,
+    let plain = match slot.kind() {
+        Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) | Kind::Str(_) => {
+            true
+        }
+        Kind::Array(a) => a.refcount() >= 2,
         // `zval_ptr_dtor_nogc` buffers no root: the release is the
         // object's own (`OBJ_RELEASE`).
-        Value::Object(_) => true,
+        Kind::Object(_) => true,
         _ => false,
     };
     if plain {
@@ -1221,7 +1225,7 @@ pub(super) unsafe fn clone_cv(frame: *mut Frame, inst: &Inst) -> bool {
     // SAFETY: the caller's contract.
     let st = unsafe { frame_st(frame) };
     // SAFETY: `a` is a validated variable offset.
-    let Some(Value::Object(o)) = (unsafe { &*cv_slot(st, inst.a) }) else {
+    let Some(Kind::Object(o)) = (unsafe { &*cv_slot(st, inst.a) }).as_opt().map(Value::kind) else {
         std::hint::cold_path();
         return false;
     };
@@ -1252,10 +1256,10 @@ pub(super) unsafe fn clone_cv(frame: *mut Frame, inst: &Inst) -> bool {
 /// class does not cast it. `None`, nothing changed, for anything else.
 #[inline(never)]
 pub(super) fn rc_tmp_truth(slot: &mut Value) -> Option<bool> {
-    let releasable = match &*slot {
-        Value::Str(_) => true,
-        Value::Array(a) => a.refcount() > 1 || a.is_empty(),
-        Value::Object(o) => o.refcount() > 1,
+    let releasable = match slot.kind() {
+        Kind::Str(_) => true,
+        Kind::Array(a) => a.refcount() > 1 || a.is_empty(),
+        Kind::Object(o) => o.refcount() > 1,
         _ => false,
     };
     if !releasable {
@@ -1307,13 +1311,16 @@ pub(super) unsafe fn coalesce_cv(frame: *mut crate::vm::Frame, inst: &Inst) -> B
     // SAFETY: the caller's contract.
     let st = unsafe { frame_st(frame) };
     // SAFETY: `a` is a validated variable offset.
-    match unsafe { &*cv_slot(st, inst.a) } {
-        None | Some(Value::Null) => Br::Fall,
-        Some(Value::Reference(_)) => {
+    match unsafe { &*cv_slot(st, inst.a) }
+        .as_opt()
+        .map(|v| (v, v.kind()))
+    {
+        None | Some((_, Kind::Undef | Kind::Null)) => Br::Fall,
+        Some((_, Kind::Reference(_))) => {
             std::hint::cold_path();
             Br::Decline
         }
-        Some(v) => {
+        Some((v, _)) => {
             // SAFETY: `b` is a validated temporary offset.
             let dst = unsafe { tmp_slot(st, inst.b) };
             if !is_scalar(dst) {
@@ -1350,9 +1357,9 @@ pub(super) unsafe fn coalesce_tmp(frame: *mut crate::vm::Frame, inst: &Inst) -> 
         )
     };
     // SAFETY: `from` points at a live temporary.
-    match unsafe { &*from } {
-        Value::Null => Br::Fall,
-        Value::Reference(_) => {
+    match unsafe { &*from }.kind() {
+        Kind::Undef | Kind::Null => Br::Fall,
+        Kind::Reference(_) => {
             std::hint::cold_path();
             Br::Decline
         }
@@ -1398,9 +1405,9 @@ pub(super) unsafe extern "C" fn assign_cv_any(
     // SAFETY: the caller's contract.
     let st = unsafe { frame_st(frame) };
     // SAFETY: `a` is a validated variable offset.
-    let dst = unsafe { st.cvs.add(inst.a as usize).cast::<Option<Value>>() };
+    let dst = unsafe { st.cvs.add(inst.a as usize).cast::<Value>() };
     // SAFETY: `dst` points at a live slot.
-    if unsafe { &*dst }.as_ref().is_none_or(Value::is_plain) {
+    if unsafe { &*dst }.as_opt().is_none_or(Value::is_plain) {
         let v = if from_tmp {
             // SAFETY: `b` is a validated temporary offset.
             let from = unsafe { &mut *st.tmps.add(inst.b as usize).cast::<Value>() };
@@ -1408,18 +1415,21 @@ pub(super) unsafe extern "C" fn assign_cv_any(
             from.is_plain().then(|| std::mem::take(from))
         } else {
             // SAFETY: `b` is a validated variable offset.
-            match unsafe { &*st.cvs.add(inst.b as usize).cast::<Option<Value>>() } {
-                Some(Value::Str(s)) => Some(Value::Str(s.clone())),
-                Some(v) if is_scalar(v) => Some(copy_of(v)),
+            match unsafe { &*st.cvs.add(inst.b as usize).cast::<Value>() }
+                .as_opt()
+                .map(|v| (v, v.kind()))
+            {
+                Some((_, Kind::Str(s))) => Some(Value::Str(s.clone())),
+                Some((v, _)) if is_scalar(v) => Some(copy_of(v)),
                 _ => None,
             }
         };
         if let Some(v) = v {
             // SAFETY: `dst` is valid for writes and holds nothing, a scalar
             // or a string (seen above; the source's copy was made first).
-            let old = unsafe { std::ptr::replace(dst, Some(v)) };
-            match old {
-                Some(Value::Str(s)) => drop(s),
+            let old = unsafe { std::ptr::replace(dst, v) };
+            match old.into_opt().map(Value::into_owned) {
+                Some(Owned::Str(s)) => drop(s),
                 other => std::mem::forget(other),
             }
             return true;
@@ -1429,15 +1439,23 @@ pub(super) unsafe extern "C" fn assign_cv_any(
     // variable whose old value may be a root, without its general steps
     // (no symbol table mirrors the variables of a frame the tape runs).
     // SAFETY: `dst` points at a live slot.
-    if from_tmp && matches!(unsafe { &*dst }, Some(Value::Object(_))) {
+    if from_tmp
+        && matches!(
+            unsafe { &*dst }.as_opt().map(Value::kind),
+            Some(Kind::Object(_))
+        )
+    {
         // SAFETY: `b` is a validated temporary offset.
         let from = unsafe { &mut *st.tmps.add(inst.b as usize).cast::<Value>() };
-        if !matches!(from, Value::Reference(_)) {
+        if !from.ty_in(php_runtime::tymask::REFERENCE) {
             // Moved out: the temporary is consumed.
             let v = std::mem::take(from);
             // SAFETY: `dst` is valid for writes; the object it held is
             // released below, the slot already holding the new value.
-            if let Some(Value::Object(old)) = unsafe { std::ptr::replace(dst, Some(v)) } {
+            if let Some(Owned::Object(old)) = unsafe { std::ptr::replace(dst, v) }
+                .into_opt()
+                .map(Value::into_owned)
+            {
                 crate::exec::release_object(old);
             }
             return true;
@@ -1474,30 +1492,28 @@ pub(super) unsafe extern "C" fn assign_cv_plain(
     // SAFETY: the caller's contract.
     let st = unsafe { frame_st(frame) };
     // SAFETY: `a` is a validated variable offset.
-    let dst = unsafe { st.cvs.add(inst.a as usize).cast::<Option<Value>>() };
+    let dst = unsafe { st.cvs.add(inst.a as usize).cast::<Value>() };
     // SAFETY: `dst` points at a live slot; the shared reference ends with
     // the test.
-    if !unsafe { &*dst }.as_ref().is_none_or(Value::is_plain) {
+    // The variable holds nothing, a scalar or a string (`IS_UNDEF` to
+    // `IS_STRING`: one compare of its type byte).
+    if unsafe { &*dst }.ty() > php_runtime::ty::STRING {
         std::hint::cold_path();
         return false;
     }
     // SAFETY: `b` is a validated variable offset.
-    let v = match unsafe { &*st.cvs.add(inst.b as usize).cast::<Option<Value>>() } {
-        Some(Value::Str(s)) => Value::Str(s.clone()),
-        Some(v) if is_scalar(v) => copy_of(v),
-        _ => {
-            std::hint::cold_path();
-            return false;
-        }
-    };
-    // SAFETY: `dst` is valid for writes and holds nothing, a scalar or a
-    // string (seen above; the source's copy was made first, so `$x = $x`
-    // is safe).
-    let old = unsafe { std::ptr::replace(dst, Some(v)) };
-    match old {
-        Some(Value::Str(s)) => drop(s),
-        other => std::mem::forget(other),
+    let src = unsafe { &*st.cvs.add(inst.b as usize).cast::<Value>() };
+    // A defined scalar or string (`IS_NULL` to `IS_STRING`).
+    if !src.is_plain() {
+        std::hint::cold_path();
+        return false;
     }
+    // `ZVAL_COPY`: the 16 bytes and one increment for a counted string;
+    // made first, so `$x = $x` is safe.
+    let v = src.clone();
+    // SAFETY: `dst` is valid for writes; what it held owns nothing or is a
+    // string, released by its drop (`Z_REFCOUNTED_P` test inline).
+    drop(unsafe { std::ptr::replace(dst, v) });
     true
 }
 
@@ -1519,18 +1535,19 @@ pub(super) unsafe fn assign_lit_cv(frame: *mut Frame, inst: &Inst) -> bool {
     // SAFETY: the caller's contract.
     let st = unsafe { frame_st(frame) };
     // SAFETY: `a` is a validated variable offset.
-    let dst = unsafe { st.cvs.add(inst.a as usize).cast::<Option<Value>>() };
+    let dst = unsafe { st.cvs.add(inst.a as usize).cast::<Value>() };
     // SAFETY: `dst` points at a live slot; the shared reference ends with
     // the test.
     if !matches!(
-        unsafe { &*dst },
+        unsafe { &*dst }.as_opt().map(Value::kind),
         None | Some(
-            Value::Null
-                | Value::Bool(_)
-                | Value::Int(_)
-                | Value::Float(_)
-                | Value::Str(_)
-                | Value::Array(_)
+            Kind::Undef
+                | Kind::Null
+                | Kind::Bool(_)
+                | Kind::Int(_)
+                | Kind::Float(_)
+                | Kind::Str(_)
+                | Kind::Array(_)
         )
     ) {
         std::hint::cold_path();
@@ -1538,20 +1555,21 @@ pub(super) unsafe fn assign_lit_cv(frame: *mut Frame, inst: &Inst) -> bool {
     }
     // SAFETY: `b` is a validated literal offset (a string or an array:
     // `lower`); it is only read.
-    let v = match unsafe { &*st.lits.add(inst.b as usize).cast::<Value>() } {
-        Value::Str(s) => Value::Str(s.clone()),
-        Value::Array(a) => Value::Array(a.clone()),
-        // Not reached: `lower` saw a string or an array.
-        _ => {
-            std::hint::cold_path();
-            return false;
-        }
-    };
+    let lit = unsafe { &*st.lits.add(inst.b as usize).cast::<Value>() };
+    // Not reached otherwise: `lower` saw a string or an array.
+    if !lit.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::ARRAY) {
+        std::hint::cold_path();
+        return false;
+    }
+    let v = lit.clone();
     // SAFETY: `dst` is valid for writes; the old value is released below,
     // the slot already holding the new one (as `ZEND_ASSIGN` does).
-    match unsafe { std::ptr::replace(dst, Some(v)) } {
-        Some(Value::Str(s)) => drop(s),
-        old @ Some(Value::Array(_)) => crate::exec::release_rooted(old),
+    match unsafe { std::ptr::replace(dst, v) }
+        .into_opt()
+        .map(Value::into_owned)
+    {
+        Some(Owned::Str(s)) => drop(s),
+        old @ Some(Owned::Array(_)) => crate::exec::release_rooted(old.map(Value::from)),
         // Nothing or a scalar: nothing to drop.
         old => std::mem::forget(old),
     }
@@ -1613,10 +1631,10 @@ fn lower_eq_lit(code: &OpArray, i: usize) -> Option<Inst> {
             return None;
         }
     };
-    let usable = match code.literals.get(l as usize)? {
-        Value::Null | Value::Bool(_) => true,
-        Value::Array(x) => x.is_empty(),
-        Value::Str(s) => {
+    let usable = match code.literals.get(l as usize)?.kind() {
+        Kind::Undef | Kind::Null | Kind::Bool(_) => true,
+        Kind::Array(x) => x.is_empty(),
+        Kind::Str(s) => {
             ident || php_runtime::numeric::is_numeric_string_ex(s.as_bytes(), false).is_none()
         }
         _ => false,
@@ -1675,41 +1693,70 @@ fn lower_eq_lit(code: &OpArray, i: usize) -> Option<Inst> {
 /// `false`). `None` for the rest: a reference, a NaN, an object, a
 /// resource, a float against a string (`INF == 'INF'`), which the generic
 /// comparison decides.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always, clippy::float_cmp)] // a float's truth is its comparison with zero
 fn eq_lit(v: &Value, lit: &Value, ident: bool) -> Option<bool> {
-    Some(match (v, lit) {
-        (Value::Reference(_), _) => {
+    // The common case, both of one type, decided on the two type bytes
+    // (`ZEND_IS_IDENTICAL`'s `Z_TYPE_P(op1) != Z_TYPE_P(op2)` test first);
+    // anything else in [`eq_lit_mixed`].
+    let t = v.ty();
+    if t == lit.ty() {
+        match t {
+            php_runtime::ty::STRING => {
+                if let (Some(s), Some(l)) = (v.as_str(), lit.as_str()) {
+                    return Some(php_runtime::ZStr::ptr_eq(s, l) || s.as_bytes() == l.as_bytes());
+                }
+            }
+            // One type is one value: `null`, `false`, `true`.
+            php_runtime::ty::NULL | php_runtime::ty::FALSE | php_runtime::ty::TRUE => {
+                return Some(true)
+            }
+            // The literal is the empty array.
+            php_runtime::ty::ARRAY => return v.as_array().map(|a| a.is_empty()),
+            _ => {}
+        }
+    }
+    eq_lit_mixed(v, lit, ident)
+}
+
+/// [`eq_lit`] of operands of two types (or of one type it does not
+/// decide alone).
+#[inline]
+#[allow(clippy::float_cmp)] // a float's truth is its comparison with zero
+fn eq_lit_mixed(v: &Value, lit: &Value, ident: bool) -> Option<bool> {
+    Some(match (v.kind(), lit.kind()) {
+        (Kind::Reference(_), _) => {
             std::hint::cold_path();
             return None;
         }
-        (Value::Str(s), Value::Str(t)) => {
+        (Kind::Str(s), Kind::Str(t)) => {
             php_runtime::ZStr::ptr_eq(s, t) || s.as_bytes() == t.as_bytes()
         }
-        (Value::Null, Value::Null) => true,
-        (Value::Bool(p), Value::Bool(q)) => p == q,
+        (Kind::Undef | Kind::Null, Kind::Undef | Kind::Null) => true,
+        (Kind::Bool(p), Kind::Bool(q)) => p == q,
         // The literal is the empty array.
-        (Value::Array(x), Value::Array(_)) => x.is_empty(),
+        (Kind::Array(x), Kind::Array(_)) => x.is_empty(),
         // Two types: never identical.
         _ if ident => false,
-        (_, Value::Null) => match v {
-            Value::Bool(b) => !b,
-            Value::Int(i) => *i == 0,
-            Value::Float(x) if !x.is_nan() => *x == 0.0,
-            Value::Str(s) => s.is_empty(),
-            Value::Array(x) => x.is_empty(),
+        (_, Kind::Undef | Kind::Null) => match v.kind() {
+            Kind::Bool(b) => !b,
+            Kind::Int(i) => *i == 0,
+            Kind::Float(x) if !x.is_nan() => *x == 0.0,
+            Kind::Str(s) => s.is_empty(),
+            Kind::Array(x) => x.is_empty(),
             _ => {
                 std::hint::cold_path();
                 return None;
             }
         },
-        (_, Value::Bool(b)) => {
-            let truth = match v {
-                Value::Null => false,
-                Value::Int(i) => *i != 0,
-                Value::Float(x) if !x.is_nan() => *x != 0.0,
-                Value::Str(s) => !(s.is_empty() || s.as_bytes() == b"0"),
-                Value::Array(x) => !x.is_empty(),
+        (_, Kind::Bool(b)) => {
+            let truth = match v.kind() {
+                Kind::Undef | Kind::Null => false,
+                Kind::Int(i) => *i != 0,
+                Kind::Float(x) if !x.is_nan() => *x != 0.0,
+                Kind::Str(s) => !(s.is_empty() || s.as_bytes() == b"0"),
+                Kind::Array(x) => !x.is_empty(),
                 _ => {
                     std::hint::cold_path();
                     return None;
@@ -1717,20 +1764,20 @@ fn eq_lit(v: &Value, lit: &Value, ident: bool) -> Option<bool> {
             };
             truth == *b
         }
-        (_, Value::Str(t)) => match v {
-            Value::Null => t.is_empty(),
-            Value::Bool(b) => *b == !(t.is_empty() || t.as_bytes() == b"0"),
+        (_, Kind::Str(t)) => match v.kind() {
+            Kind::Undef | Kind::Null => t.is_empty(),
+            Kind::Bool(b) => *b != (t.is_empty() || t.as_bytes() == b"0"),
             // An int's digits are numeric, the literal is not.
-            Value::Int(_) => false,
+            Kind::Int(_) => false,
             _ => {
                 std::hint::cold_path();
                 return None;
             }
         },
-        (_, Value::Array(_)) => match v {
-            Value::Null => true,
-            Value::Bool(b) => !b,
-            Value::Int(_) | Value::Float(_) | Value::Str(_) => false,
+        (_, Kind::Array(_)) => match v.kind() {
+            Kind::Undef | Kind::Null => true,
+            Kind::Bool(b) => !b,
+            Kind::Int(_) | Kind::Float(_) | Kind::Str(_) => false,
             _ => {
                 std::hint::cold_path();
                 return None;
@@ -1755,7 +1802,8 @@ fn eq_lit(v: &Value, lit: &Value, ident: bool) -> Option<bool> {
 /// # Safety
 /// `inst` is an equality row [`lower`] built for the frame of `st`, with
 /// a slot of kind `K`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always, clippy::cast_ptr_alignment)] // a slot offset from a slot vector's base
 unsafe fn eq_lit_result<const K: u8>(st: St, inst: &Inst) -> Option<bool> {
     // SAFETY: `b` is a validated literal offset; it is only read.
@@ -1763,16 +1811,16 @@ unsafe fn eq_lit_result<const K: u8>(st: St, inst: &Inst) -> Option<bool> {
     let ident = inst.k & EQ_IDENT != 0;
     let same = match K {
         // SAFETY: `a` is a validated variable offset.
-        EQ_CV => eq_lit(unsafe { &*cv_slot(st, inst.a) }.as_ref()?, lit, ident)?,
+        EQ_CV => eq_lit(unsafe { &*cv_slot(st, inst.a) }.as_opt()?, lit, ident)?,
         // SAFETY: `a` is a validated temporary offset.
         EQ_KEEP => eq_lit(unsafe { tmp_slot(st, inst.a) }, lit, ident)?,
         _ => {
             // SAFETY: `a` is a validated temporary offset.
             let slot = unsafe { tmp_slot(st, inst.a) };
-            let frees_more = match &*slot {
-                Value::Array(x) => x.refcount() <= 1 && !x.is_empty(),
-                Value::Object(o) => o.refcount() <= 1,
-                Value::Resource(_) => true,
+            let frees_more = match slot.kind() {
+                Kind::Array(x) => x.refcount() <= 1 && !x.is_empty(),
+                Kind::Object(o) => o.refcount() <= 1,
+                Kind::Resource(_) => true,
                 _ => false,
             };
             if frees_more {
@@ -1866,8 +1914,10 @@ pub(super) unsafe fn eq_lit_cv<const K: u8>(frame: *mut Frame, inst: &Inst) -> b
     let st = unsafe { frame_st(frame) };
     // SAFETY: `c` is a validated variable offset.
     if !matches!(
-        unsafe { &*cv_slot(st, inst.c) },
-        None | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_))
+        unsafe { &*cv_slot(st, inst.c) }.as_opt().map(Value::kind),
+        None | Some(
+            Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) | Kind::Str(_)
+        )
     ) {
         std::hint::cold_path();
         return false;
@@ -1880,8 +1930,11 @@ pub(super) unsafe fn eq_lit_cv<const K: u8>(frame: *mut Frame, inst: &Inst) -> b
     // SAFETY: as above; the comparison is done with the variable, which
     // holds nothing, a scalar or a string (released here: no side
     // effect).
-    match unsafe { cv_slot(st, inst.c) }.replace(Value::Bool(r)) {
-        Some(Value::Str(s)) => drop(s),
+    match unsafe { cv_slot(st, inst.c) }
+        .replace(Value::Bool(r))
+        .map(Value::into_owned)
+    {
+        Some(Owned::Str(s)) => drop(s),
         old => std::mem::forget(old),
     }
     true
@@ -1892,7 +1945,8 @@ pub(super) unsafe fn eq_lit_cv<const K: u8>(frame: *mut Frame, inst: &Inst) -> b
 ///
 /// # Safety
 /// As [`num`]: `x` is a validated offset of the kind `kind` names.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 unsafe fn num_of_kind(st: St, kind: u8, x: u32) -> Option<Num> {
     // SAFETY: the caller's contract.
@@ -1954,7 +2008,8 @@ pub(super) unsafe extern "C" fn num_bin_tmp(
 ///
 /// # Safety
 /// As [`num_bin_tmp`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 unsafe fn num_result(st: St, inst: &Inst) -> Option<php_runtime::Value> {
     // SAFETY: the caller's contract.
@@ -1973,7 +2028,8 @@ unsafe fn num_result(st: St, inst: &Inst) -> Option<php_runtime::Value> {
 /// floats first and then matches the operator's nested enum). `None` for
 /// what `num_bin` declines: a zero divisor, `PHP_INT_MIN / -1`, a negative
 /// or too wide shift.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the int case of `num_result`
 fn int_result(e: u8, x: i64, y: i64) -> Option<php_runtime::Value> {
     use php_runtime::Value;
@@ -2011,7 +2067,8 @@ fn int_result(e: u8, x: i64, y: i64) -> Option<php_runtime::Value> {
 
 /// Whether a compiled variable holds nothing to release: undefined or a
 /// scalar (a store over it is a plain write, as `hot::is_plain_slot`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 fn plain_cv(v: Option<&php_runtime::Value>) -> bool {
     v.is_none_or(is_scalar)
@@ -2031,7 +2088,7 @@ pub(super) unsafe fn num_bin_cv(frame: *mut crate::vm::Frame, inst: &Inst) -> bo
     // SAFETY: the caller's contract.
     let st = unsafe { frame_st(frame) };
     // SAFETY: `d` is a validated variable offset.
-    if !plain_cv(unsafe { &*cv_slot(st, inst.d) }.as_ref()) {
+    if !plain_cv(unsafe { &*cv_slot(st, inst.d) }.as_opt()) {
         std::hint::cold_path();
         return false;
     }
@@ -2081,12 +2138,13 @@ const NUM_EQUAL: u8 = 9;
 ///
 /// # Safety
 /// As [`num_of_kind`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 unsafe fn eq_slot<'a>(st: St, kind: u8, x: u32) -> Option<&'a Value> {
     let v: &Value = match kind {
         // SAFETY: the caller's contract.
-        KC => unsafe { &*cv_slot(st, x) }.as_ref()?,
+        KC => unsafe { &*cv_slot(st, x) }.as_opt()?,
         // SAFETY: the caller's contract.
         KT => unsafe { tmp_slot(st, x) },
         _ => {
@@ -2094,9 +2152,9 @@ unsafe fn eq_slot<'a>(st: St, kind: u8, x: u32) -> Option<&'a Value> {
             return None;
         }
     };
-    match v {
-        Value::Reference(_) => None,
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => Some(v),
+    match v.kind() {
+        Kind::Reference(_) => None,
+        Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) => Some(v),
         _ if kind == KC => Some(v),
         _ => None,
     }
@@ -2112,7 +2170,8 @@ unsafe fn eq_slot<'a>(st: St, kind: u8, x: u32) -> Option<&'a Value> {
 ///
 /// # Safety
 /// As [`num_bin_tmp`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 unsafe fn eq_slots(st: St, inst: &Inst) -> Option<bool> {
     let ident = match inst.e.checked_sub(NUM_EQUAL)? {
@@ -2127,14 +2186,14 @@ unsafe fn eq_slots(st: St, inst: &Inst) -> Option<bool> {
     let x = unsafe { eq_slot(st, inst.k >> 4, inst.a) }?;
     // SAFETY: the caller's contract.
     let y = unsafe { eq_slot(st, inst.k & 0xf, inst.b) }?;
-    let same = match (x, y) {
-        (Value::Null, Value::Null) => true,
-        (Value::Bool(p), Value::Bool(q)) => p == q,
-        (Value::Array(p), Value::Array(q)) if p.is_empty() || q.is_empty() => {
+    let same = match (x.kind(), y.kind()) {
+        (Kind::Undef | Kind::Null, Kind::Undef | Kind::Null) => true,
+        (Kind::Bool(p), Kind::Bool(q)) => p == q,
+        (Kind::Array(p), Kind::Array(q)) if p.is_empty() || q.is_empty() => {
             p.is_empty() && q.is_empty()
         }
-        (Value::Object(p), Value::Object(q)) if ident => php_runtime::Obj::ptr_eq(p, q),
-        (Value::Str(s), Value::Str(t)) => {
+        (Kind::Object(p), Kind::Object(q)) if ident => php_runtime::Obj::ptr_eq(p, q),
+        (Kind::Str(s), Kind::Str(t)) => {
             php_runtime::ZStr::ptr_eq(s, t)
                 || if ident {
                     s.as_bytes() == t.as_bytes()
@@ -2142,8 +2201,11 @@ unsafe fn eq_slots(st: St, inst: &Inst) -> Option<bool> {
                     php_runtime::ops::smart_streq(s.as_bytes(), t.as_bytes())
                 }
         }
-        (p, q) => {
-            if !ident || std::mem::discriminant(p) == std::mem::discriminant(q) {
+        _ => {
+            if !ident || {
+                let (kx, ky) = (x.kind(), y.kind());
+                std::mem::discriminant(&kx) == std::mem::discriminant(&ky)
+            } {
                 std::hint::cold_path();
                 return None;
             }
@@ -2240,7 +2302,8 @@ pub(super) unsafe fn abs_num(frame: *mut crate::vm::Frame, inst: &Inst) -> bool 
 ///
 /// # Safety
 /// None needed; `unsafe` for the handler signature.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 pub(super) unsafe fn nop(_st: St, _inst: &Inst) -> bool {
     true
@@ -2252,12 +2315,13 @@ pub(super) unsafe fn nop(_st: St, _inst: &Inst) -> bool {
 ///
 /// # Safety
 /// `inst` is an instruction [`lower`] built for the frame of `st`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 pub(super) unsafe fn jmpz_cv(st: St, inst: &Inst) -> Br {
     // SAFETY: the caller's contract: `a` is a validated variable offset.
     match unsafe { cv_slot(st, inst.a) }
-        .as_ref()
+        .as_opt()
         .and_then(plain_truth)
     {
         Some(true) => Br::Fall,
@@ -2274,12 +2338,13 @@ pub(super) unsafe fn jmpz_cv(st: St, inst: &Inst) -> Br {
 ///
 /// # Safety
 /// As [`jmpz_cv`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 pub(super) unsafe fn jmpnz_cv(st: St, inst: &Inst) -> Br {
     // SAFETY: as in `jmpz_cv`.
     match unsafe { cv_slot(st, inst.a) }
-        .as_ref()
+        .as_opt()
         .and_then(plain_truth)
     {
         Some(true) => Br::Jump,
@@ -2297,7 +2362,8 @@ pub(super) unsafe fn jmpnz_cv(st: St, inst: &Inst) -> Br {
 ///
 /// # Safety
 /// As [`jmpz_cv`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 pub(super) unsafe fn not_jmpz_cv(st: St, inst: &Inst) -> Br {
     // SAFETY: as in `jmpz_cv`.
@@ -2309,7 +2375,8 @@ pub(super) unsafe fn not_jmpz_cv(st: St, inst: &Inst) -> Br {
 ///
 /// # Safety
 /// As [`jmpz_cv`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 pub(super) unsafe fn not_jmpnz_cv(st: St, inst: &Inst) -> Br {
     // SAFETY: as in `jmpz_cv`.
@@ -2326,16 +2393,17 @@ pub(super) unsafe fn not_jmpnz_cv(st: St, inst: &Inst) -> Br {
 ///
 /// # Safety
 /// As [`jmpz_cv`]; `a` and `d` are validated temporary offsets.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 pub(super) unsafe fn unary_bool_tmp(st: St, inst: &Inst) -> bool {
     // SAFETY: the caller's contract.
     let src = unsafe { tmp_slot(st, inst.a) };
-    let b = match *src {
-        Value::Null => false,
-        Value::Bool(b) => b,
-        Value::Int(i) => i != 0,
-        Value::Float(x) if !x.is_nan() => x != 0.0,
+    let b = match src.kind() {
+        Kind::Undef | Kind::Null => false,
+        Kind::Bool(b) => *b,
+        Kind::Int(i) => *i != 0,
+        Kind::Float(x) if !x.is_nan() => *x != 0.0,
         // A string, an array, an object: out of line.
         // SAFETY: the caller's contract.
         _ => return unsafe { unary_rc_tmp(st.f, inst) },
@@ -2359,12 +2427,13 @@ pub(super) unsafe fn unary_bool_tmp(st: St, inst: &Inst) -> bool {
 ///
 /// # Safety
 /// As [`jmpz_cv`]; `d` is a validated temporary offset.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 pub(super) unsafe fn unary_bool_cv(st: St, inst: &Inst) -> bool {
     // SAFETY: the caller's contract.
     match unsafe { cv_slot(st, inst.a) }
-        .as_ref()
+        .as_opt()
         .and_then(plain_truth)
     {
         // SAFETY: the caller's contract.
@@ -2378,7 +2447,8 @@ pub(super) unsafe fn unary_bool_cv(st: St, inst: &Inst) -> bool {
 ///
 /// # Safety
 /// `d` is a validated temporary offset of the current frame.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 unsafe fn store_bool(st: St, inst: &Inst, b: bool) -> bool {
     // SAFETY: the caller's contract.
@@ -2399,7 +2469,8 @@ unsafe fn store_bool(st: St, inst: &Inst, b: bool) -> bool {
 ///
 /// # Safety
 /// As [`jmpz_cv`]; `d` is a validated temporary offset.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 unsafe fn jmp_ex(st: St, inst: &Inst, b: bool, jump_on: bool) -> Br {
     if b != jump_on {
@@ -2421,12 +2492,13 @@ unsafe fn jmp_ex(st: St, inst: &Inst, b: bool, jump_on: bool) -> Br {
 ///
 /// # Safety
 /// As [`jmp_ex`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 pub(super) unsafe fn jmpz_ex_cv(st: St, inst: &Inst) -> Br {
     // SAFETY: the caller's contract.
     match unsafe { cv_slot(st, inst.a) }
-        .as_ref()
+        .as_opt()
         .and_then(plain_truth)
     {
         // SAFETY: the caller's contract.
@@ -2442,12 +2514,13 @@ pub(super) unsafe fn jmpz_ex_cv(st: St, inst: &Inst) -> Br {
 ///
 /// # Safety
 /// As [`jmp_ex`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 pub(super) unsafe fn jmpnz_ex_cv(st: St, inst: &Inst) -> Br {
     // SAFETY: the caller's contract.
     match unsafe { cv_slot(st, inst.a) }
-        .as_ref()
+        .as_opt()
         .and_then(plain_truth)
     {
         // SAFETY: the caller's contract.
@@ -2465,7 +2538,8 @@ pub(super) unsafe fn jmpnz_ex_cv(st: St, inst: &Inst) -> Br {
 ///
 /// # Safety
 /// As [`jmp_ex`]; `a` is a validated temporary offset.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 pub(super) unsafe fn jmpz_ex_tmp(st: St, inst: &Inst) -> Br {
     // SAFETY: the caller's contract.
@@ -2476,7 +2550,8 @@ pub(super) unsafe fn jmpz_ex_tmp(st: St, inst: &Inst) -> Br {
 ///
 /// # Safety
 /// As [`jmpz_ex_tmp`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 pub(super) unsafe fn jmpnz_ex_tmp(st: St, inst: &Inst) -> Br {
     // SAFETY: the caller's contract.
@@ -2487,12 +2562,13 @@ pub(super) unsafe fn jmpnz_ex_tmp(st: St, inst: &Inst) -> Br {
 ///
 /// # Safety
 /// As [`jmpz_ex_tmp`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 unsafe fn jmp_ex_tmp(st: St, inst: &Inst, jump_on: bool) -> Br {
     // SAFETY: the caller's contract.
     let src = unsafe { tmp_slot(st, inst.a) };
-    let Value::Bool(b) = *src else {
+    let Some(b) = src.as_bool() else {
         std::hint::cold_path();
         return Br::Decline;
     };

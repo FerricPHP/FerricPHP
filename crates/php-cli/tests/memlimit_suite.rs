@@ -1,5 +1,11 @@
 // Consolidated memlimit integration test suite (all 15 php_memlimit allocator tests in 1 binary).
-#![allow(dead_code, unused_imports, unused_macros, clippy::all, clippy::pedantic)]
+#![allow(
+    dead_code,
+    unused_imports,
+    unused_macros,
+    clippy::all,
+    clippy::pedantic
+)]
 
 php_memlimit::install_global_allocator!();
 

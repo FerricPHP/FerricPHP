@@ -107,7 +107,7 @@ fn limit_handshake(key: usize) {
         }
         let stream = super::sess::current_stream();
         match super::sess::call_guarded(vm, &cb, vec![stream]) {
-            Ok(Value::Bool(true)) => true,
+            Ok(v) if v.as_bool() == Some(true) => true,
             Ok(_) => false,
             Err(t) => {
                 php_ext_streams::bridge::set_pending(t);

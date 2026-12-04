@@ -31,6 +31,7 @@ use crate::compiler::{CompiledUnit, FunctionTable};
 use crate::func::flags;
 use crate::types::TypeDecl;
 use php_runtime::Value;
+use php_runtime::{KeyRef, Kind};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -1377,7 +1378,7 @@ fn is_allocation_def(lines: &[ZLine], ssa: &Ssa, vars: &[Info], k: usize, var: u
         return match l.op {
             "INIT_ARRAY" => true,
             "QM_ASSIGN" => {
-                matches!(l.op1, Z::Const(Value::Array(_)))
+                l.op1.const_array().is_some()
                     || (matches!(l.op1, Z::Cv(_)) && op1_info(lines, ssa, vars, k) & t::ARRAY != 0)
             }
             "ASSIGN" => matches!(l.op1, Z::Cv(_)) && op1_info(lines, ssa, vars, k) & t::ARRAY != 0,
@@ -1387,7 +1388,7 @@ fn is_allocation_def(lines: &[ZLine], ssa: &Ssa, vars: &[Info], k: usize, var: u
     if op.op1_def == Some(var) {
         return match l.op {
             "ASSIGN" => {
-                matches!(l.op2, Z::Const(Value::Array(_)))
+                l.op2.const_array().is_some()
                     || (matches!(l.op2, Z::Cv(_))
                         && op_type_of(&l.op2, op.op2_use, vars) & t::ARRAY != 0)
             }
@@ -1493,15 +1494,11 @@ fn is_escape_use(lines: &[ZLine], ssa: &Ssa, vars: &[Info], k: usize, var: u32) 
             return true;
         }
     }
-    if op.result_use == Some(var)
+    op.result_use == Some(var)
         && !matches!(
             l.op,
             "ASSIGN" | "QM_ASSIGN" | "INIT_ARRAY" | "ADD_ARRAY_ELEMENT"
         )
-    {
-        return true;
-    }
-    false
 }
 
 /// `zend_ssa_escape_analysis`: the arrays a function makes that nothing
@@ -1713,7 +1710,7 @@ fn escape_analysis(
 /// The range of an operand (`OP1_HAS_RANGE` and friends).
 fn op_range(z: &Z, u: Option<u32>, vars: &[Info]) -> Option<Range> {
     match z {
-        Z::Const(Value::Int(i)) => Some(Range::new(*i, *i)),
+        z if z.const_int().is_some() => z.const_int().map(|i| Range::new(i, i)),
         Z::Cv(_) | Z::Tmp(_) => u.and_then(|u| vars.get(u as usize)).and_then(|x| x.range),
         _ => None,
     }
@@ -1732,25 +1729,25 @@ fn op_type_of(z: &Z, u: Option<u32>, vars: &[Info]) -> u32 {
 
 /// `_const_op_type`.
 fn const_type(v: &Value) -> u32 {
-    match v {
-        Value::Null => t::NULL,
-        Value::Bool(false) => t::FALSE,
-        Value::Bool(true) => t::TRUE,
-        Value::Int(_) => t::LONG,
-        Value::Float(_) => t::DOUBLE,
-        Value::Str(_) => t::STRING,
-        Value::Array(a) => {
+    match v.kind() {
+        Kind::Undef | Kind::Null => t::NULL,
+        Kind::Bool(false) => t::FALSE,
+        Kind::Bool(true) => t::TRUE,
+        Kind::Int(_) => t::LONG,
+        Kind::Float(_) => t::DOUBLE,
+        Kind::Str(_) => t::STRING,
+        Kind::Array(a) => {
             // `zend_array_type_info`.
             let mut r = t::ARRAY;
             if a.is_empty() {
                 return r | t::EMPTY;
             }
             let packed = a.is_packed();
-            for (key, val) in a.iter() {
+            for (key, val) in a {
                 if !packed {
-                    r |= match key {
-                        php_runtime::ArrayKey::Int(_) => t::NUMERIC_HASH,
-                        php_runtime::ArrayKey::Str(_) => t::STRING_HASH,
+                    r |= match key.kind() {
+                        KeyRef::Int(_) => t::NUMERIC_HASH,
+                        KeyRef::Str(_) => t::STRING_HASH,
                     };
                 }
                 r |= (const_type(val) & (t::ANY | t::REF)) << t::OF_SHIFT;
@@ -1760,9 +1757,9 @@ fn const_type(v: &Value) -> u32 {
             }
             r
         }
-        Value::Object(_) => t::OBJECT,
-        Value::Resource(_) => t::RESOURCE,
-        Value::Reference(_) => t::UNKNOWN | t::REF,
+        Kind::Object(_) => t::OBJECT,
+        Kind::Resource(_) => t::RESOURCE,
+        Kind::Reference(_) => t::UNKNOWN | t::REF,
     }
 }
 
@@ -2643,8 +2640,8 @@ fn op_type(
                 } else {
                     ce_of(op.op1_use).and_then(|c| class_by_name(f.res, &c.name))
                 };
-                let prop = match (&l.op2, ce) {
-                    (Z::Const(Value::Str(name)), Some(ce)) => {
+                let prop = match (l.op2.const_str(), ce) {
+                    (Some(name), Some(ce)) => {
                         lookup_prop(f.res, &ce, name.as_bytes(), scope.as_ref())
                             .filter(|(c, i)| c.props[*i].flags & flags::STATIC == 0)
                     }
@@ -2726,29 +2723,29 @@ fn return_info(
             }),
             _ => None,
         });
-        match &l.op1 {
-            Z::Const(Value::Int(i)) => match has_range {
+        match (&l.op1, l.op1.const_int()) {
+            (_, Some(i)) => match has_range {
                 None => {
                     has_range = Some(true);
-                    range = Range::new(*i, *i);
+                    range = Range::new(i, i);
                 }
                 Some(true) => {
                     if !range.underflow {
-                        range.min = range.min.min(*i);
+                        range.min = range.min.min(i);
                     }
                     if !range.overflow {
-                        range.max = range.max.max(*i);
+                        range.max = range.max.max(i);
                     }
                 }
                 Some(false) => {}
             },
-            Z::Cv(_) | Z::Tmp(_) if op.op1_use.is_some() => {
-                match op
+            (Z::Cv(_) | Z::Tmp(_), _) if op.op1_use.is_some() => {
+                if let Some(r) = op
                     .op1_use
                     .and_then(|u| vars.get(u as usize))
                     .and_then(|x| x.range)
                 {
-                    Some(r) => match has_range {
+                    match has_range {
                         None => {
                             has_range = Some(true);
                             range = r;
@@ -2768,11 +2765,10 @@ fn return_info(
                             }
                         }
                         Some(false) => {}
-                    },
-                    None => {
-                        has_range = Some(true);
-                        range = Range::FULL;
                     }
+                } else {
+                    has_range = Some(true);
+                    range = Range::FULL;
                 }
             }
             _ => has_range = Some(false),
@@ -3095,13 +3091,13 @@ fn write_line(
         if i == 0 {
             if let Some(jt) = &l.jt {
                 for (key, _) in jt {
-                    match key {
-                        Value::Str(s) => {
+                    match key.kind() {
+                        Kind::Str(s) => {
                             out.extend_from_slice(b" \"");
                             out.extend_from_slice(s.as_bytes());
                             out.extend_from_slice(b"\":");
                         }
-                        Value::Int(i) => out.extend_from_slice(format!(" {i}:").as_bytes()),
+                        Kind::Int(i) => out.extend_from_slice(format!(" {i}:").as_bytes()),
                         _ => {}
                     }
                     write_succ(out, block, &mut n);

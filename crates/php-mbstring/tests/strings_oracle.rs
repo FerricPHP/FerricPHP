@@ -69,7 +69,9 @@ fn show(v: &V) -> String {
 
 #[test]
 fn replay_string_function_oracle() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../php-mbstring",
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../php-mbstring",
         "/tests/fixtures/strings/oracle.tsv"
     );
     let data = std::fs::read_to_string(path).expect("fixture");

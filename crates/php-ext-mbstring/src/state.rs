@@ -9,6 +9,7 @@
 //! a call back into the VM — so user callbacks and error handlers may
 //! re-enter `mb_*` functions freely.
 
+use php_runtime::Owned;
 use std::cell::RefCell;
 
 use php_mbstring::{Level, MbError, MbResult, MbState};
@@ -110,8 +111,8 @@ pub(crate) fn bytes(v: impl Into<Vec<u8>>) -> Value {
 
 /// `?string` argument `n` (passed and not null).
 pub(crate) fn opt_str(a: &Args, n: usize) -> Option<ZStr> {
-    match a.opt(n) {
-        Some(Value::Str(s)) => Some(s),
+    match a.opt(n).map(Value::into_owned) {
+        Some(Owned::Str(s)) => Some(s),
         _ => None,
     }
 }
@@ -134,8 +135,10 @@ pub(crate) fn rt_throw(vm: &mut Vm, e: php_runtime::RuntimeError) -> php_vm::Thr
     }
     let class = e.builtin_class();
     match e {
-        E::Thrown(Value::Object(o)) => php_vm::Throw::Exception(o),
-        E::Thrown(_) => php_vm::Throw::Fatal,
+        E::Thrown(v) => match v.try_into_obj() {
+            Ok(o) => php_vm::Throw::Exception(o),
+            Err(_) => php_vm::Throw::Fatal,
+        },
         E::Fatal(m) => vm.fatal(&m),
         E::Custom { class, message } => vm.throw(&class.to_string_lossy(), &message),
         E::Error(m)

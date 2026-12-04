@@ -5,6 +5,8 @@
 
 use php_runtime::dump::{print_r, var_dump, var_export};
 use php_runtime::{ArrayKey, CollectingContext, HashTable, PhpRef, Value, ZArray};
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 fn sample() -> Value {
     let mut t = HashTable::new();
@@ -60,7 +62,7 @@ fn dumps_match_php() {
     let aref = PhpRef::new(Value::empty_array());
     {
         let mut inner = aref.get();
-        if let Value::Array(arr) = &mut inner {
+        if let KindMut::Array(arr) = &mut inner.kind_mut() {
             arr.make_mut().push(Value::Reference(aref.clone())).unwrap();
             arr.make_mut().insert(ArrayKey::from("k"), Value::Int(1));
         }

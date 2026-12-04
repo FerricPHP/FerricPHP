@@ -10,6 +10,7 @@ use php_runtime::{
     ArrayKey, CollectingContext, HashTable, Obj, PhpObject, PhpRef, RtResult, RuntimeError, Value,
     ZArray, ZStr,
 };
+use php_runtime::{KeyRef, Kind, KindMut, Owned};
 
 type Ctx = CollectingContext;
 
@@ -22,17 +23,17 @@ fn ints(v: &[i64]) -> Value {
 }
 
 fn arr_of(v: &Value) -> ZArray {
-    match v {
-        Value::Array(a) => a.clone(),
-        Value::Reference(r) => arr_of(&r.get()),
-        other => panic!("not an array: {other:?}"),
+    match v.kind() {
+        Kind::Array(a) => a.clone(),
+        Kind::Reference(r) => arr_of(&r.get()),
+        _ => panic!("not an array: {v:?}"),
     }
 }
 
 fn int_vals(a: &HashTable) -> Vec<i64> {
     a.values()
-        .map(|v| match util::deref(v) {
-            Value::Int(i) => i,
+        .map(|v| match util::deref(v).into_owned() {
+            Owned::Int(i) => i,
             other => panic!("not int: {other:?}"),
         })
         .collect()
@@ -40,9 +41,9 @@ fn int_vals(a: &HashTable) -> Vec<i64> {
 
 fn keys(a: &HashTable) -> Vec<String> {
     a.keys()
-        .map(|k| match k {
-            ArrayKey::Int(i) => i.to_string(),
-            ArrayKey::Str(s) => format!("'{}'", s.to_string_lossy()),
+        .map(|k| match k.kind() {
+            KeyRef::Int(i) => i.to_string(),
+            KeyRef::Str(s) => format!("'{}'", s.to_string_lossy()),
         })
         .collect()
 }
@@ -51,7 +52,7 @@ fn keys(a: &HashTable) -> Vec<String> {
 fn self_ref(vals: Value) -> PhpRef {
     let r = PhpRef::new(vals);
     let me = Value::Reference(r.clone());
-    if let Value::Array(a) = &mut *r.borrow_mut() {
+    if let KindMut::Array(mut a) = r.borrow_mut().kind_mut() {
         a.make_mut().push(me).unwrap();
     }
     r
@@ -81,7 +82,7 @@ fn merge_recursive_detects_cycles() {
     let mut ctx = Ctx::new();
     let r = PhpRef::new(Value::Array(ZArray::from_pairs([("x", ints(&[1]))])));
     let me = Value::Reference(r.clone());
-    if let Value::Array(a) = &mut *r.borrow_mut() {
+    if let KindMut::Array(mut a) = r.borrow_mut().kind_mut() {
         a.make_mut().insert("y", me);
     }
     let v = r.get();
@@ -93,7 +94,7 @@ fn merge_recursive_detects_cycles() {
 fn replace_recursive_detects_cycles() {
     let r = PhpRef::new(Value::Array(ZArray::from_pairs([("k", Value::Int(1))])));
     let me = Value::Reference(r.clone());
-    if let Value::Array(a) = &mut *r.borrow_mut() {
+    if let KindMut::Array(mut a) = r.borrow_mut().kind_mut() {
         a.make_mut().insert("r", me);
     }
     let v = r.get();
@@ -147,17 +148,19 @@ fn internal_pointer_walk() {
     assert_eq!(pointer::next(&mut ctx, &r).unwrap().as_int(), Some(2));
     assert_eq!(pointer::next(&mut ctx, &r).unwrap().as_int(), Some(3));
     assert!(matches!(
-        pointer::next(&mut ctx, &r).unwrap(),
-        Value::Bool(false)
+        pointer::next(&mut ctx, &r).unwrap().into_owned(),
+        Owned::Bool(false)
     ));
     assert!(matches!(
-        pointer::current(&mut ctx, "current", &r.get()).unwrap(),
-        Value::Bool(false)
+        pointer::current(&mut ctx, "current", &r.get())
+            .unwrap()
+            .into_owned(),
+        Owned::Bool(false)
     ));
     assert!(pointer::key(&mut ctx, &r.get()).unwrap().is_null());
     assert!(matches!(
-        pointer::prev(&mut ctx, &r).unwrap(),
-        Value::Bool(false)
+        pointer::prev(&mut ctx, &r).unwrap().into_owned(),
+        Owned::Bool(false)
     ));
     assert_eq!(pointer::reset(&mut ctx, &r).unwrap().as_int(), Some(1));
     assert_eq!(pointer::end(&mut ctx, &r).unwrap().as_int(), Some(3));
@@ -166,12 +169,14 @@ fn internal_pointer_walk() {
 
     let e = PhpRef::new(Value::empty_array());
     assert!(matches!(
-        pointer::end(&mut ctx, &e).unwrap(),
-        Value::Bool(false)
+        pointer::end(&mut ctx, &e).unwrap().into_owned(),
+        Owned::Bool(false)
     ));
     assert!(matches!(
-        pointer::current(&mut ctx, "pos", &e.get()).unwrap(),
-        Value::Bool(false)
+        pointer::current(&mut ctx, "pos", &e.get())
+            .unwrap()
+            .into_owned(),
+        Owned::Bool(false)
     ));
 
     // Holes are skipped.
@@ -192,8 +197,10 @@ fn pointer_on_self_reference_does_not_panic() {
     let r = self_ref(ints(&[1]));
     pointer::end(&mut ctx, &r).unwrap();
     assert!(matches!(
-        pointer::current(&mut ctx, "current", &r.get()).unwrap(),
-        Value::Array(_)
+        pointer::current(&mut ctx, "current", &r.get())
+            .unwrap()
+            .into_owned(),
+        Owned::Array(_)
     ));
 }
 
@@ -225,8 +232,10 @@ fn object_arguments() {
     let mut ctx = Ctx::new();
     let o = Value::Object(Obj::new(TestObj));
     assert!(matches!(
-        pointer::current(&mut ctx, "current", &o).unwrap(),
-        Value::Bool(false)
+        pointer::current(&mut ctx, "current", &o)
+            .unwrap()
+            .into_owned(),
+        Owned::Bool(false)
     ));
     let r = PhpRef::new(o.clone());
     let mut cb = |_: &mut Ctx, _: &[Value]| Ok(Value::Null);
@@ -283,7 +292,11 @@ fn reference_semantics() {
         ],
     )
     .unwrap();
-    if let Some(Value::Reference(r)) = m.make_mut().get_mut(&ArrayKey::from("a")) {
+    if let Some(KindMut::Reference(r)) = m
+        .make_mut()
+        .get_mut(&ArrayKey::from("a"))
+        .map(php_runtime::Slot::kind_mut)
+    {
         r.set(Value::Int(9));
     } else {
         panic!("reference lost");
@@ -307,7 +320,7 @@ fn reference_semantics() {
     // array_walk modifies through the reference it passes.
     let w = PhpRef::new(ints(&[1, 2]));
     let mut cb = |c: &mut Ctx, a: &[Value]| {
-        if let Value::Reference(r) = &a[0] {
+        if let Kind::Reference(r) = a[0].kind() {
             let v = php_runtime::ops::mul(&r.get(), &Value::Int(10), c)?;
             r.set(v);
         }
@@ -331,7 +344,7 @@ fn walk_sees_appended_elements_and_stops_on_non_array() {
         let v = util::deref(&a[0]).as_int().unwrap_or(0);
         seen.push(v);
         if v == 1 {
-            if let Value::Array(t) = &mut *target.borrow_mut() {
+            if let KindMut::Array(mut t) = target.borrow_mut().kind_mut() {
                 t.make_mut().push(Value::Int(3)).unwrap();
             }
         }
@@ -403,7 +416,10 @@ impl SymbolTable for TestVars {
     }
     fn assign(&mut self, name: &ZStr, value: Value) -> RtResult<()> {
         match self.0.iter_mut().find(|(n, _)| n == name) {
-            Some((_, VarSlot::Defined(Value::Reference(r)))) => {
+            Some((_, VarSlot::Defined(v))) if v.is_reference() => {
+                let Kind::Reference(r) = v.kind() else {
+                    unreachable!()
+                };
                 r.set(value);
             }
             Some((_, slot)) => *slot = VarSlot::Defined(value),
@@ -440,7 +456,7 @@ fn extract_refs_binds_to_elements() {
     let mut vars = TestVars::default();
     let n = symbols::extract(&mut vars, &Value::Reference(src.clone()), EXTR_REFS, None).unwrap();
     assert_eq!(n, 2);
-    let Some(Value::Reference(a)) = vars.get("a") else {
+    let Some(Owned::Reference(a)) = vars.get("a").map(Value::into_owned) else {
         panic!("not bound by reference")
     };
     a.set(Value::Int(42));
@@ -717,7 +733,7 @@ fn walk_recursive_with_outer_unset() {
     let mut cb = |_: &mut Ctx, a: &[Value]| {
         let k = a[1].as_int().unwrap_or(-1);
         seen.push(k);
-        if let Value::Array(t) = &mut *target.borrow_mut() {
+        if let KindMut::Array(mut t) = target.borrow_mut().kind_mut() {
             t.make_mut().remove(&ArrayKey::Int(k));
         }
         Ok(Value::Null)
@@ -822,20 +838,22 @@ fn frameless_min_max() {
     let mut ctx = Ctx::new();
     let (i, f) = (Value::Int(1), Value::Float(1.0));
     assert!(matches!(
-        basic::min2(&mut ctx, &i, &f).unwrap(),
-        Value::Float(_)
+        basic::min2(&mut ctx, &i, &f).unwrap().into_owned(),
+        Owned::Float(_)
     ));
     assert!(matches!(
-        basic::min(&mut ctx, &[i.clone(), f.clone()]).unwrap(),
-        Value::Int(_)
+        basic::min(&mut ctx, &[i.clone(), f.clone()])
+            .unwrap()
+            .into_owned(),
+        Owned::Int(_)
     ));
     assert!(matches!(
-        basic::max2(&mut ctx, &i, &f).unwrap(),
-        Value::Int(_)
+        basic::max2(&mut ctx, &i, &f).unwrap().into_owned(),
+        Owned::Int(_)
     ));
     assert!(matches!(
-        basic::max2(&mut ctx, &f, &i).unwrap(),
-        Value::Float(_)
+        basic::max2(&mut ctx, &f, &i).unwrap().into_owned(),
+        Owned::Float(_)
     ));
     let a = Value::from("a");
     let b = Value::from("b");
@@ -861,8 +879,10 @@ fn clamp_mixed_values_and_nan_bounds() {
     let min = Value::Float(1.3);
     let max = Value::Float(3.4);
     assert!(matches!(
-        basic::clamp(&mut ctx, &Value::Int(2), &min, &max).unwrap(),
-        Value::Int(2)
+        basic::clamp(&mut ctx, &Value::Int(2), &min, &max)
+            .unwrap()
+            .into_owned(),
+        Owned::Int(2)
     ));
     assert!(php_runtime::ops::is_identical(
         &basic::clamp(&mut ctx, &Value::Int(0), &min, &max).unwrap(),
@@ -870,8 +890,8 @@ fn clamp_mixed_values_and_nan_bounds() {
     )
     .unwrap());
     assert!(matches!(
-        basic::clamp(&mut ctx, &Value::Float(f64::NAN), &min, &max).unwrap(),
-        Value::Float(f) if f.is_nan()
+        basic::clamp(&mut ctx, &Value::Float(f64::NAN), &min, &max).unwrap().into_owned(),
+        Owned::Float(f) if f.is_nan()
     ));
     assert_eq!(
         basic::clamp(&mut ctx, &Value::Null, &Value::Int(-1), &Value::Int(1))
@@ -887,8 +907,8 @@ fn clamp_mixed_values_and_nan_bounds() {
     .unwrap());
     let r = PhpRef::new(Value::from("d"));
     assert!(matches!(
-        basic::clamp(&mut ctx, &Value::Reference(r), &Value::from("c"), &Value::from("g")).unwrap(),
-        Value::Str(s) if s.as_bytes() == b"d"
+        basic::clamp(&mut ctx, &Value::Reference(r), &Value::from("c"), &Value::from("g")).unwrap().into_owned(),
+        Owned::Str(s) if s.as_bytes() == b"d"
     ));
     for (min, max, message) in [
         (
@@ -937,7 +957,7 @@ fn find_derefs_and_unique_propagates_errors() {
     let t = list([Value::Reference(r.clone()), Value::Reference(r)]);
     let mut yes = |_: &mut Ctx, _: &[Value]| Ok(Value::Bool(true));
     let v = callback::array_find(&mut ctx, &t, &mut yes).unwrap();
-    assert!(matches!(v, Value::Str(_)));
+    assert!(matches!(v.kind(), Kind::Str(_)));
     let objs = list([
         Value::Object(Obj::new(TestObj)),
         Value::Object(Obj::new(TestObj)),
@@ -984,14 +1004,14 @@ fn sort_self_referencing_array_in_place() {
         Value::from("2"),
     ])));
     let me = Value::Reference(r.clone());
-    if let Value::Array(a) = &mut *r.borrow_mut() {
+    if let KindMut::Array(mut a) = r.borrow_mut().kind_mut() {
         a.make_mut().push(me).unwrap();
     }
     sort::natcasesort(&mut ctx, &r).unwrap();
     let out = arr_of(&r.get());
     assert_eq!(keys(&out), ["0", "3", "1", "4", "2"]);
     assert!(
-        matches!(out.get(&ArrayKey::Int(4)), Some(Value::Reference(x)) if PhpRef::ptr_eq(x, &r))
+        matches!(out.get(&ArrayKey::Int(4)).map(Value::kind), Some(Kind::Reference(x)) if PhpRef::ptr_eq(x, &r))
     );
 }
 
@@ -1008,7 +1028,7 @@ fn sort_discards_result_when_variable_is_written() {
             self.inner.diagnostic(l, m)
         }
         fn cast_object(&mut self, _: &Obj, _: php_runtime::CastTarget) -> RtResult<Option<Value>> {
-            if let Value::Array(a) = &mut *self.target.borrow_mut() {
+            if let KindMut::Array(mut a) = self.target.borrow_mut().kind_mut() {
                 for i in 0..4 {
                     a.make_mut().insert(i, Value::Int(i));
                 }
@@ -1038,8 +1058,8 @@ fn callbacks_receive_arguments_by_value() {
     let mut refcounts = Vec::new();
     let mut cb = OwnedArgs(|_: &mut Ctx, mut args: Vec<Value>| {
         let val = args.pop().unwrap_or_default();
-        let mut acc = match args.pop() {
-            Some(Value::Array(a)) => a,
+        let mut acc = match args.pop().map(Value::into_owned) {
+            Some(Owned::Array(a)) => a,
             _ => ZArray::new(),
         };
         refcounts.push(acc.refcount());
@@ -1097,7 +1117,7 @@ fn walk_object_properties() {
     };
     let obj = PhpRef::new(Value::Object(Obj::new(TestObj)));
     let mut cb = |c: &mut ObjCtx, a: &[Value]| {
-        if let Value::Reference(r) = &a[0] {
+        if let Kind::Reference(r) = a[0].kind() {
             if a[1].as_str().map(ZStr::as_bytes) != Some(&b"c"[..]) {
                 let v = php_runtime::ops::mul(&r.get(), &Value::Int(10), c)?;
                 r.set(v);
@@ -1119,7 +1139,7 @@ fn walk_object_properties() {
         ctx.props = ZArray::from_pairs([("a", Value::Int(1)), ("b", Value::Int(2))]);
         ctx.writes.clear();
         let mut cb = |_: &mut ObjCtx, a: &[Value]| {
-            if let Value::Reference(r) = &a[0] {
+            if let Kind::Reference(r) = a[0].kind() {
                 r.set(Value::Int(99));
             }
             Err(RuntimeError::Error("callback failed".to_string()))
@@ -1214,7 +1234,7 @@ fn walk_object_initializes_before_walking_cast_table() {
                 c.slots.retain(|(k, _)| k != &ArrayKey::from("removed"));
                 c.slots.push((ArrayKey::from("added"), added.clone()));
             }
-            if let Value::Reference(r) = &args[0] {
+            if let Kind::Reference(r) = args[0].kind() {
                 let v = php_runtime::ops::mul(&r.get(), &Value::Int(10), c)?;
                 r.set(v);
             }
@@ -1263,7 +1283,7 @@ fn self_referencing_array_sorts_in_place() {
             ])),
         )])));
         let me = Value::Reference(r.clone());
-        if let Value::Array(a) = &mut *r.borrow_mut() {
+        if let KindMut::Array(mut a) = r.borrow_mut().kind_mut() {
             a.make_mut().insert("s", me);
         }
         if reverse {
@@ -1276,8 +1296,8 @@ fn self_referencing_array_sorts_in_place() {
         // The sorted table is what the reference holds, its element is still
         // that reference, and its index works again.
         assert!(matches!(
-            out.get(&ArrayKey::from("s")),
-            Some(Value::Reference(x)) if PhpRef::ptr_eq(x, &r)
+            out.get(&ArrayKey::from("s")).map(Value::kind),
+            Some(Kind::Reference(x)) if PhpRef::ptr_eq(x, &r)
         ));
         assert!(ctx.messages().is_empty());
     }
@@ -1431,10 +1451,10 @@ fn callbacks_use_call_slice() {
             self.arities.push(args.len());
             let first = std::mem::take(&mut args[0]);
             let second = args.get_mut(1).map(std::mem::take);
-            Ok(match (first, second) {
-                (Value::Int(a), Some(Value::Int(b))) => Value::Int(a - b),
-                (Value::Int(a), _) => Value::Int(a * 10),
-                (_, Some(Value::Int(b))) => Value::Int(-b),
+            Ok(match (first.into_owned(), second.map(Value::into_owned)) {
+                (Owned::Int(a), Some(Owned::Int(b))) => Value::Int(a - b),
+                (Owned::Int(a), _) => Value::Int(a * 10),
+                (_, Some(Owned::Int(b))) => Value::Int(-b),
                 _ => Value::Null,
             })
         }
@@ -1512,28 +1532,28 @@ fn range_fill_and_key_set_ops_build_lists_directly() {
     // A counted string and an array are shared, their counts raised by the
     // size (the one the filled array's 0 and the source value hold included).
     let long = Value::str("a string long enough not to be interned, 0123456789");
-    let before = if let Value::Str(s) = &long {
+    let before = if let Kind::Str(s) = long.kind() {
         s.refcount()
     } else {
         0
     };
     let out = basic::array_fill(0, 20, &long).unwrap();
     assert_eq!(out.len(), 20);
-    if let Value::Str(s) = &long {
+    if let Kind::Str(s) = long.kind() {
         assert_eq!(s.refcount(), before + 20);
     }
     drop(out);
-    if let Value::Str(s) = &long {
+    if let Kind::Str(s) = long.kind() {
         assert_eq!(s.refcount(), before);
     }
     let arr = Value::Array(ZArray::from_values([Value::Int(1), Value::Int(2)]));
     let out = basic::array_fill(0, 9, &arr).unwrap();
     assert_eq!(out.len(), 9);
-    if let Value::Array(a) = &arr {
+    if let Kind::Array(a) = arr.kind() {
         assert_eq!(a.refcount(), 10);
     }
     drop(out);
-    if let Value::Array(a) = &arr {
+    if let Kind::Array(a) = arr.kind() {
         assert_eq!(a.refcount(), 1);
     }
     assert!(basic::array_fill(0, 0, &arr).unwrap().is_empty());

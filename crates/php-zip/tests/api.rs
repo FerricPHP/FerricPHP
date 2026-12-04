@@ -3,6 +3,8 @@
 //! Direct tests of the Rust API (lifecycle, streams, tables) that the
 //! scenario transcripts do not cover.
 
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
@@ -137,7 +139,10 @@ fn consts_rdonly() -> i64 {
 #[test]
 fn properties_and_errors() {
     let z = ZipArchive::new();
-    assert!(matches!(z.read_property(b"lastId"), Some(Value::Int(-1))));
+    assert!(matches!(
+        z.read_property(b"lastId").map(Value::into_owned),
+        Some(Owned::Int(-1))
+    ));
     assert!(z.read_property(b"bogus").is_none());
     assert!(ZipArchive::is_virtual_property(b"comment"));
     assert_eq!(z.has_property(b"status", false), Some(true));
@@ -194,7 +199,10 @@ fn stat_array_shape() {
             "encryption_method"
         ]
     );
-    assert!(matches!(arr.get_str(b"crc"), Some(Value::Int(77_771_753))));
+    assert!(matches!(
+        arr.get_str(b"crc").map(Value::kind),
+        Some(Kind::Int(77_771_753))
+    ));
     assert_eq!(
         z.get_external_attributes_index(0, 0).unwrap(),
         Some((3, 0o100_664 << 16)),
@@ -210,9 +218,9 @@ trait Lossy {
 
 impl Lossy for Value {
     fn to_string_lossy_vec(&self) -> Vec<u8> {
-        match self {
-            Value::Str(s) => s.as_bytes().to_vec(),
-            Value::Int(i) => i.to_string().into_bytes(),
+        match self.kind() {
+            Kind::Str(s) => s.as_bytes().to_vec(),
+            Kind::Int(i) => i.to_string().into_bytes(),
             _ => Vec::new(),
         }
     }

@@ -3,6 +3,7 @@
 //! `DatePeriod`: construction overloads, ISO 8601 strings, iteration,
 //! the read-only property handlers and (un)serialisation.
 
+use php_runtime::{Kind, Owned};
 use std::rc::Rc;
 
 use php_date::api::{self, Interval, IntervalKind};
@@ -198,15 +199,15 @@ fn create_from_iso(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// Weak `l` coercion for the overload detection (no diagnostics).
 fn quiet_long(v: &Value) -> Option<i64> {
-    match v {
-        Value::Int(i) => Some(*i),
-        Value::Bool(b) => Some(i64::from(*b)),
+    match v.kind() {
+        Kind::Int(i) => Some(*i),
+        Kind::Bool(b) => Some(i64::from(*b)),
         #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-        Value::Float(f) if f.is_finite() && f.fract() == 0.0 && f.abs() < 9.2e18 => Some(*f as i64),
-        Value::Str(s) => std::str::from_utf8(s.as_bytes())
+        Kind::Float(f) if f.is_finite() && f.fract() == 0.0 && f.abs() < 9.2e18 => Some(*f as i64),
+        Kind::Str(s) => std::str::from_utf8(s.as_bytes())
             .ok()
             .and_then(|s| s.trim_start().parse::<i64>().ok()),
-        Value::Null => Some(0),
+        Kind::Undef | Kind::Null => Some(0),
         _ => None,
     }
 }
@@ -230,7 +231,7 @@ fn parse_overload(a: &Args) -> Option<Overload> {
         let start = value_instance_of(&a.at(0), b"datetimeinterface");
         let iv = value_instance_of(&a.at(1), b"dateinterval");
         if let (Some(s), Some(i)) = (start, iv) {
-            if !matches!(a.at(2), Value::Object(_)) {
+            if !matches!(a.at(2).into_owned(), Owned::Object(_)) {
                 if let (Some(r), Some(o)) = (quiet_long(&a.at(2)), opt(3)) {
                     return Some(Overload::Recurrences(s, i, r, o));
                 }
@@ -242,10 +243,10 @@ fn parse_overload(a: &Args) -> Option<Overload> {
         }
     }
     if (1..=2).contains(&n) {
-        let s = match a.at(0) {
-            Value::Str(s) => Some(s.as_bytes().to_vec()),
-            Value::Int(i) => Some(i.to_string().into_bytes()),
-            Value::Null => Some(Vec::new()),
+        let s = match a.at(0).into_owned() {
+            Owned::Str(s) => Some(s.as_bytes().to_vec()),
+            Owned::Int(i) => Some(i.to_string().into_bytes()),
+            Owned::Undef | Owned::Null => Some(Vec::new()),
             _ => None,
         };
         if let (Some(s), Some(o)) = (s, opt(1)) {
@@ -264,7 +265,7 @@ fn construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let mut p = PeriodObj::default();
     let (options, rec) = match ov {
         Overload::Iso(s, options) => {
-            if matches!(a.at(0), Value::Null) {
+            if a.at(0).is_null() {
                 vm.php_deprecated(
                     "Passing null to parameter #1 ($start) of type string is deprecated",
                 )?;
@@ -382,7 +383,7 @@ fn add_period_props(vm: &mut Vm, props: &mut ZArray, p: &PeriodObj) -> VmResult<
 /// invalid data.
 fn hash_date(h: &ZArray, key: &str) -> Result<Option<(Time, Rc<Class>)>, ()> {
     match get_str(h, key).map(Value::deref) {
-        Some(Value::Null) => Ok(None),
+        Some(v) if v.is_null() => Ok(None),
         Some(v) => match value_instance_of(&v, b"datetimeinterface") {
             Some(o) => match time_of(&o) {
                 Some(t) => Ok(Some((t, object::class_of(&o).clone()))),
@@ -422,8 +423,11 @@ fn from_hash(p: &mut PeriodObj, h: &ZArray) -> bool {
         }
         p.current = Some(t);
     }
-    match get_str(h, "interval").map(Value::deref) {
-        Some(Value::Object(o)) if object::class_of(&o).lc_name.as_bytes() == b"dateinterval" => {
+    match get_str(h, "interval")
+        .map(Value::deref)
+        .map(Value::into_owned)
+    {
+        Some(Owned::Object(o)) if object::class_of(&o).lc_name.as_bytes() == b"dateinterval" => {
             match interval_of(&o) {
                 Some(iv) => p.interval = Some(iv.rel),
                 None => return false,
@@ -431,16 +435,25 @@ fn from_hash(p: &mut PeriodObj, h: &ZArray) -> bool {
         }
         _ => return false,
     }
-    match get_str(h, "recurrences").map(Value::deref) {
-        Some(Value::Int(r)) if (0..=i64::from(i32::MAX)).contains(&r) => p.recurrences = r,
+    match get_str(h, "recurrences")
+        .map(Value::deref)
+        .map(Value::into_owned)
+    {
+        Some(Owned::Int(r)) if (0..=i64::from(i32::MAX)).contains(&r) => p.recurrences = r,
         _ => return false,
     }
-    match get_str(h, "include_start_date").map(Value::deref) {
-        Some(Value::Bool(b)) => p.include_start_date = b,
+    match get_str(h, "include_start_date")
+        .map(Value::deref)
+        .map(Value::into_owned)
+    {
+        Some(Owned::Bool(b)) => p.include_start_date = b,
         _ => return false,
     }
-    match get_str(h, "include_end_date").map(Value::deref) {
-        Some(Value::Bool(b)) => p.include_end_date = b,
+    match get_str(h, "include_end_date")
+        .map(Value::deref)
+        .map(Value::into_owned)
+    {
+        Some(Owned::Bool(b)) => p.include_end_date = b,
         _ => return false,
     }
     p.initialized = true;
@@ -576,7 +589,7 @@ fn has_property(vm: &mut Vm, o: &Obj, name: &ZStr, check_empty: bool) -> VmResul
     if check_empty {
         Ok(Some(vm.value_to_bool(&v)?))
     } else {
-        Ok(Some(!matches!(v, Value::Null)))
+        Ok(Some(!v.is_null()))
     }
 }
 
@@ -718,7 +731,7 @@ fn user_iterator(vm: &mut Vm, o: &Obj) -> VmResult<Obj> {
     let mut cur = o.clone();
     loop {
         let r = vm.call_method_by_name(&cur, "getIterator", Vec::new())?;
-        let Value::Object(it) = r else {
+        let Owned::Object(it) = r.into_owned() else {
             let cls = object::display_name(&object::class_of(o).name).to_string_lossy();
             return Err(vm.throw(
                 "Exception",

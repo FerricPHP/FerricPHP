@@ -12,6 +12,7 @@ use crate::func::{flags, Func, Method, UserFunction};
 use crate::object;
 use crate::opcode::ClassSpec;
 use crate::vm::{Frame, FrameKind, Throw, Vm, VmResult};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Value, ZStr};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -141,7 +142,7 @@ impl Vm {
             let arg = Value::Str(name.clone());
             match loader.fcc.clone() {
                 Some(mut call) => {
-                    call.args = vec![Some(arg)];
+                    call.args = vec![arg];
                     self.call_pending(call)?;
                 }
                 None => {
@@ -235,9 +236,9 @@ impl Vm {
             }
             ClassSpec::Dyn(op) => {
                 let v = self.read(*op)?;
-                match v {
-                    Value::Object(o) => Ok(object::class_of(&o).clone()),
-                    Value::Str(s) => self.lookup_class_or_error(&s),
+                match v.into_owned() {
+                    Owned::Object(o) => Ok(object::class_of(&o).clone()),
+                    Owned::Str(s) => self.lookup_class_or_error(&s),
                     _ => {
                         Err(self
                             .make_throw("Error", "Class name must be a valid object or a string"))
@@ -276,8 +277,9 @@ impl Vm {
                 .cvs()
                 .get(*cv as usize)
                 .and_then(crate::vm::CvSlot::get)?
+                .kind()
             {
-                Value::Object(o) => Some(Value::Str(object::class_of(o).name.clone())),
+                Kind::Object(o) => Some(Value::Str(object::class_of(o).name.clone())),
                 _ => None,
             };
         }
@@ -298,15 +300,18 @@ impl Vm {
     ) -> VmResult<Value> {
         if let ClassSpec::Dyn(op) = spec {
             let v = self.read(*op)?;
-            return match v {
-                Value::Object(o) => Ok(Value::Str(object::class_of(&o).name.clone())),
-                other => Err(self.make_throw(
-                    "TypeError",
-                    &format!(
-                        "Cannot use \"::class\" on {}",
-                        crate::typecheck::given_type(&other)
-                    ),
-                )),
+            return match v.into_owned() {
+                Owned::Object(o) => Ok(Value::Str(object::class_of(&o).name.clone())),
+                other => {
+                    let other = Value::from(other);
+                    Err(self.make_throw(
+                        "TypeError",
+                        &format!(
+                            "Cannot use \"::class\" on {}",
+                            crate::typecheck::given_type(&other)
+                        ),
+                    ))
+                }
             };
         }
         // `ZEND_FETCH_CLASS_NAME` (and `ZEND_AST_CLASS_NAME` in constant
@@ -367,18 +372,18 @@ impl Vm {
         }
         let v = f.slots.cvs().get(a as usize)?.get()?;
         let c = f.slots.cvs().get(b as usize)?.get()?;
-        if matches!(v, Value::Reference(_)) {
+        if v.ty_in(php_runtime::tymask::REFERENCE) {
             return None;
         }
-        match c {
-            Value::Object(co) => Some(match v {
-                Value::Object(o) => object::class_of(o).is_subclass_of(object::class_of(co)),
+        match c.kind() {
+            Kind::Object(co) => Some(match v.kind() {
+                Kind::Object(o) => object::class_of(o).is_subclass_of(object::class_of(co)),
                 _ => false,
             }),
             // By name first; else the class table (no autoloading, as
             // `ZEND_INSTANCEOF`): an alias or another class, or none.
-            Value::Str(s) => Some(match v {
-                Value::Object(o) => {
+            Kind::Str(s) => Some(match v.kind() {
+                Kind::Object(o) => {
                     let cls = object::class_of(o);
                     cls.instance_of_name_ci(s.as_bytes())
                         || self
@@ -411,14 +416,14 @@ impl Vm {
             }
             ClassSpec::Dyn(op) => {
                 let c = self.read(*op)?;
-                match c {
-                    Value::Object(o) => object::class_of(&o).clone(),
+                match c.into_owned() {
+                    Owned::Object(o) => object::class_of(&o).clone(),
                     // An object of the named class, a subclass or an
                     // implementation answers by name, without the class
                     // table lookup; anything else (an alias, another
                     // class, no object) is looked up.
-                    Value::Str(s) => {
-                        if let Value::Object(o) = v {
+                    Owned::Str(s) => {
+                        if let Some(o) = v.as_object() {
                             if object::class_of(o).instance_of_name_ci(s.as_bytes()) {
                                 return Ok(true);
                             }
@@ -436,8 +441,8 @@ impl Vm {
             }
             other => self.resolve_class_spec(other)?,
         };
-        Ok(match v {
-            Value::Object(o) => object::class_of(o).is_subclass_of(&cls),
+        Ok(match v.kind() {
+            Kind::Object(o) => object::class_of(o).is_subclass_of(&cls),
             _ => false,
         })
     }
@@ -474,16 +479,17 @@ impl Vm {
         // `ZEND_FETCH_CLASS_CONSTANT` fetches the class before checking the
         // name's type.
         let cls = self.resolve_class_spec(spec)?;
-        let name = match name {
-            Value::Str(s) => s,
+        let name = match name.into_owned() {
+            Owned::Str(s) => s,
             other => {
+                let other = Value::from(other);
                 return Err(self.make_throw(
                     "TypeError",
                     &format!(
                         "Cannot use value of type {} as class constant name",
                         crate::typecheck::given_type(&other)
                     ),
-                ))
+                ));
             }
         };
         // Trait constants are only reachable through a using class.
@@ -642,7 +648,7 @@ impl Vm {
     }
 
     /// Defines a global constant (`const X = ...;` / `define`), as
-    /// `zend_register_constant()` (Zend/zend_constants.c) does. php-src
+    /// `zend_register_constant()` (`Zend/zend_constants.c`) does. php-src
     /// keys the table by the name with its namespace part lowercased; here
     /// the key keeps the spelling the caller gives (`define()` passes the
     /// lowercased form, `const` the declared one), and a constant whose
@@ -681,7 +687,7 @@ impl Vm {
     }
 
     /// Finds a global constant by name the way `zend_get_constant_ex()`
-    /// (Zend/zend_constants.c) does for a non-class name: the namespace
+    /// (`Zend/zend_constants.c`) does for a non-class name: the namespace
     /// part of a namespaced name is case-insensitive, the constant's own
     /// name is not (`defined('NS\\nc')` does not find `NS\\NC`). Returns
     /// the table's key and the value.
@@ -733,7 +739,7 @@ impl Vm {
     }
 
     /// Reads a global constant (`ZEND_FETCH_CONSTANT`,
-    /// `zend_quick_get_constant()`, Zend/zend_execute.c): the name, its
+    /// `zend_quick_get_constant()`, `Zend/zend_execute.c)`: the name, its
     /// namespace part case-insensitive (php-src looks up the literal with
     /// the namespace lowercased that `zend_add_const_name_literal()` adds),
     /// then the unqualified fallback of a name compiled inside a namespace.
@@ -3881,7 +3887,7 @@ struct FreshState {
     statics: Vec<FreshStatic>,
     /// Each own constant, and whether it was evaluated at link time.
     consts: Vec<(Rc<ClassConst>, bool)>,
-    defaults: Option<Vec<Option<Value>>>,
+    defaults: Option<Vec<Value>>,
 }
 
 /// An own static property as linking left it.
@@ -3897,9 +3903,10 @@ impl FreshState {
     /// value that cannot be put back as it was (an object, a reference).
     fn take(cls: &Rc<Class>) -> Option<FreshState> {
         fn plain(v: &Value) -> bool {
-            !matches!(
-                v,
-                Value::Object(_) | Value::Reference(_) | Value::Resource(_)
+            !v.ty_in(
+                php_runtime::tymask::OBJECT
+                    | php_runtime::tymask::REFERENCE
+                    | php_runtime::tymask::RESOURCE,
             )
         }
         let shared_cell = |cell: &Rc<RefCell<Value>>| {
@@ -3952,7 +3959,11 @@ impl FreshState {
             consts.push((k.clone(), evaluated));
         }
         let defaults = cls.defaults.borrow().clone();
-        if defaults.iter().flatten().flatten().any(|v| !plain(v))
+        if defaults
+            .iter()
+            .flatten()
+            .filter(|v| v.is_def())
+            .any(|v| !plain(v))
             || !cls.enum_cases.borrow().is_empty()
         {
             return None;
@@ -4217,7 +4228,7 @@ impl Vm {
 }
 
 /// The constant table's key for the global constant `name`
-/// (`zend_register_constant()`, Zend/zend_constants.c): the namespace
+/// (`zend_register_constant()`, `Zend/zend_constants.c)`: the namespace
 /// part, everything before the last backslash, lowercased; the constant's
 /// own name keeps its case. Borrowed when `name` is already its own key.
 pub(crate) fn constant_key(name: &[u8]) -> std::borrow::Cow<'_, [u8]> {

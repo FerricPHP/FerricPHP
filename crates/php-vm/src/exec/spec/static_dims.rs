@@ -13,13 +13,14 @@
 //! op without a diagnostic or user code, or changes nothing (beyond a
 //! separation the generic write repeats) and leaves it to the generic op.
 //!
-//! ref: Zend/zend_vm_def.h `ZEND_FETCH_STATIC_PROP_*`,
-//! Zend/zend_execute.c `zend_fetch_static_property_address`.
+//! ref: `Zend/zend_vm_def.h` `ZEND_FETCH_STATIC_PROP_*`,
+//! `Zend/zend_execute.c` `zend_fetch_static_property_address`.
 
 use super::dims::{is_dims_value, isset_dims_test, plain_dims};
 use super::{assign_dims, dims_value_of, release_place_str_tmps, write_refs_in};
 use crate::opcode::{ClassSpec, Operand, PlaceBase, PlaceId, Seg};
 use crate::vm::Frame;
+use php_runtime::KindMut;
 use php_runtime::Value;
 
 /// Whether place `pid` of frame `f` is `A::$name[d1]...[dn]`: a static
@@ -136,13 +137,10 @@ pub(in crate::exec) fn assign_static_dims_in(
         let Ok(mut slot) = cell.try_borrow_mut() else {
             return Err(v);
         };
-        let Value::Array(arr) = &mut *slot else {
+        let KindMut::Array(mut arr) = slot.kind_mut() else {
             return Err(v);
         };
-        match assign_dims(arr.make_mut(), &keys[..n], v) {
-            Ok(old) => old,
-            Err(v) => return Err(v),
-        }
+        assign_dims(arr.make_mut(), &keys[..n], v)?
     };
     drop(cell);
     super::super::release_rooted(Some(old));

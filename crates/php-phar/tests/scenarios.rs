@@ -21,6 +21,8 @@
     clippy::format_push_string
 )]
 
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -134,18 +136,18 @@ fn dump(v: &V, w: &str) -> String {
 
 fn runtime_to_v(v: &php_runtime::Value) -> V {
     use php_runtime::{ArrayKey, Value};
-    match v {
-        Value::Null => V::Null,
-        Value::Bool(b) => V::Bool(*b),
-        Value::Int(i) => V::Int(*i),
-        Value::Str(s) => V::Str(s.as_bytes().to_vec()),
-        Value::Array(a) => V::Arr(
+    match v.kind() {
+        Kind::Undef | Kind::Null => V::Null,
+        Kind::Bool(b) => V::Bool(*b),
+        Kind::Int(i) => V::Int(*i),
+        Kind::Str(s) => V::Str(s.as_bytes().to_vec()),
+        Kind::Array(a) => V::Arr(
             a.iter()
                 .map(|(k, x)| {
                     (
-                        match k {
-                            ArrayKey::Int(i) => V::Int(*i),
-                            ArrayKey::Str(s) => V::Str(s.as_bytes().to_vec()),
+                        match k.kind() {
+                            KeyRef::Int(i) => V::Int(*i),
+                            KeyRef::Str(s) => V::Str(s.as_bytes().to_vec()),
                         },
                         runtime_to_v(x),
                     )

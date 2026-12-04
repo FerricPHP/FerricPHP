@@ -4,6 +4,8 @@
 
 use php_intl::collator::{Collator, SortValue};
 use php_intl::{Error, UErrorCode};
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut};
 use php_runtime::{Obj, Value, ZArray, ZStr};
 use php_vm::ext::{Args, NativeFn, VmResult};
 use php_vm::Vm;
@@ -161,13 +163,13 @@ pub(crate) fn has_to_string(o: &Obj) -> bool {
 }
 
 fn owned(vm: &mut Vm, v: &Value, flags: i64) -> VmResult<Owned> {
-    Ok(match v.deref() {
-        Value::Null => Owned::Null,
-        Value::Bool(b) => Owned::Bool(b),
-        Value::Int(i) => Owned::Int(i),
-        Value::Float(f) => Owned::Float(f),
-        Value::Str(z) => Owned::Str(z),
-        Value::Object(o) => {
+    Ok(match v.deref().into_owned() {
+        php_runtime::Owned::Undef | php_runtime::Owned::Null => Owned::Null,
+        php_runtime::Owned::Bool(b) => Owned::Bool(b),
+        php_runtime::Owned::Int(i) => Owned::Int(i),
+        php_runtime::Owned::Float(f) => Owned::Float(f),
+        php_runtime::Owned::Str(z) => Owned::Str(z),
+        php_runtime::Owned::Object(o) => {
             if has_to_string(&o) || flags == php_intl::collator::sort_flags::STRING {
                 // `zval_get_string()`: throws for objects without `__toString`.
                 let z = vm.value_to_string(&Value::Object(o))?;
@@ -176,7 +178,9 @@ fn owned(vm: &mut Vm, v: &Value, flags: i64) -> VmResult<Owned> {
                 Owned::Object(None)
             }
         }
-        Value::Array(_) | Value::Resource(_) | Value::Reference(_) => Owned::Array,
+        php_runtime::Owned::Array(_)
+        | php_runtime::Owned::Resource(_)
+        | php_runtime::Owned::Reference(_) => Owned::Array,
     })
 }
 
@@ -203,8 +207,8 @@ fn sort_impl(vm: &mut Vm, a: &Args, renumber: bool, with_keys: bool) -> VmResult
         }
         return Err(vm.throw("Error", "Object not initialized"));
     }
-    let arr = match a.at(off) {
-        Value::Array(arr) => arr,
+    let arr = match a.at(off).into_owned() {
+        php_runtime::Owned::Array(arr) => arr,
         _ => ZArray::new(),
     };
     let flags = if with_keys { 0 } else { a.int(off + 1) };

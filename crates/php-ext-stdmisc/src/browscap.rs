@@ -3,6 +3,7 @@
 //! `get_browser()` (`ext/standard/browscap.c`): loads the `browscap` INI
 //! file once and matches user agents with [`php_stdmisc::browscap`].
 
+use php_runtime::Owned;
 use php_runtime::{HashTable, Value, ZArray, ZStr};
 use php_stdmisc::browscap::{Browscap, LoadDiagnostic};
 use php_support::ini::{parse_ini, EnvHooks, IniParserCallback, IniScalar, ScannerMode};
@@ -95,8 +96,8 @@ fn load_table(vm: &mut Vm, file: &[u8]) -> VmResult<Option<Rc<Browscap>>> {
 fn server_user_agent(vm: &Vm) -> Option<Value> {
     let mut g = vm.globals.borrow_mut();
     let i = g.find(b"_SERVER")?;
-    match g.slots.get(i as usize)?.as_ref()?.deref() {
-        Value::Array(a) => a.get_str(b"HTTP_USER_AGENT").map(Value::deref),
+    match g.slots.get(i as usize)?.as_opt()?.deref().into_owned() {
+        Owned::Array(a) => a.get_str(b"HTTP_USER_AGENT").map(Value::deref),
         _ => None,
     }
 }

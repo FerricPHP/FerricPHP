@@ -275,7 +275,7 @@ const CHUNK_SHIFT: u32 = CHUNK_SIZE.trailing_zeros();
 
 /// Chunks are tracked for addresses below `2^ADDRESS_BITS`: the whole
 /// 48-bit user address space. x86-64 gives user space the lower half of
-/// it (47 bits), but AArch64 Linux with 48-bit virtual addresses gives
+/// it (47 bits), but `AArch64` Linux with 48-bit virtual addresses gives
 /// user space all of it and maps from the top down, so with 47 bits every
 /// chunk there was refused and each small allocation cost a fresh 2 MiB
 /// mapping. A chunk the inner allocator places above that (52-bit
@@ -801,12 +801,7 @@ impl Heap {
         // SAFETY: `chunk` is the live chunk holding `p` (contract) and
         // `page < PAGES`; the page map is the owner's (the caller), and
         // only this entry is read, through a raw pointer.
-        let info = unsafe {
-            ptr::addr_of!((*chunk).map)
-                .cast::<u32>()
-                .add(page)
-                .read()
-        };
+        let info = unsafe { ptr::addr_of!((*chunk).map).cast::<u32>().add(page).read() };
         let bin = info_bin(info);
         // SAFETY: a page of a live small run holds its run's bin, below
         // `BINS`; `p` is a block of that bin, given up (contract).
@@ -884,21 +879,20 @@ impl Heap {
     unsafe fn take_run<A: GlobalAlloc>(&self, inner: &A, bin: usize) -> Option<*mut u8> {
         let pages = usize::from(BIN_PAGES[bin]);
         // SAFETY: forwarded contract.
-        let (chunk, page) = match unsafe { self.find_pages(pages) } {
-            Some(found) => found,
-            None => {
-                // SAFETY: forwarded contract.
-                let chunk = unsafe { self.new_chunk(inner) };
-                if chunk.is_null() {
-                    return None;
-                }
-                // A fresh chunk has every usable page free, more than any
-                // run needs.
-                // SAFETY: a live chunk of this heap, no header reference
-                // outstanding.
-                let page = unsafe { chunk_take(chunk, pages) }?;
-                (chunk, page)
+        let (chunk, page) = if let Some(found) = unsafe { self.find_pages(pages) } {
+            found
+        } else {
+            // SAFETY: forwarded contract.
+            let chunk = unsafe { self.new_chunk(inner) };
+            if chunk.is_null() {
+                return None;
             }
+            // A fresh chunk has every usable page free, more than any
+            // run needs.
+            // SAFETY: a live chunk of this heap, no header reference
+            // outstanding.
+            let page = unsafe { chunk_take(chunk, pages) }?;
+            (chunk, page)
         };
         self.current.store(chunk, Relaxed);
         // SAFETY: `chunk` is a live chunk of this heap and `page..page +

@@ -17,6 +17,8 @@
     clippy::many_single_char_names
 )]
 
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use std::fs::File;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -347,9 +349,9 @@ fn count(v: &Value) -> Value {
 }
 
 fn echo_value(out: &mut Out, v: &Value) {
-    match v {
-        Value::Str(s) => out.echo(s.as_bytes()),
-        Value::Int(i) => out.echo(i.to_string()),
+    match v.kind() {
+        Kind::Str(s) => out.echo(s.as_bytes()),
+        Kind::Int(i) => out.echo(i.to_string()),
         _ => {}
     }
 }
@@ -520,8 +522,8 @@ fn cases() -> Vec<(&'static str, Script)> {
             o.echo("Test\n");
             let v = read(o, "bug64739.jpg", None, false, false, false);
             for k in ["Title", "Author"] {
-                let first = match get(&v, k) {
-                    Value::Str(s) => s.as_bytes().first() == Some(&b'?'),
+                let first = match get(&v, k).into_owned() {
+                    Owned::Str(s) => s.as_bytes().first() == Some(&b'?'),
                     _ => false,
                 };
                 o.var_dump(&Value::Bool(first));
@@ -633,7 +635,7 @@ fn cases() -> Vec<(&'static str, Script)> {
         Box::new(|o: &mut Out| {
             for f in ["bug50660/bug50660-1.jpg", "bug50660/bug50660-2.jpg"] {
                 let v = read(o, f, None, false, false, false);
-                o.var_dump(&Value::Bool(!matches!(v, Value::Bool(false))));
+                o.var_dump(&Value::Bool(!matches!(v.into_owned(), Owned::Bool(false))));
             }
         }),
     ));
@@ -670,7 +672,7 @@ fn cases() -> Vec<(&'static str, Script)> {
         "bug71534.phpt",
         Box::new(|o: &mut Out| {
             let v = read(o, "bug71534.tiff", None, false, false, true);
-            o.var_dump(&Value::Bool(matches!(v, Value::Bool(false))));
+            o.var_dump(&Value::Bool(matches!(v.into_owned(), Owned::Bool(false))));
         }),
     ));
     c.push((

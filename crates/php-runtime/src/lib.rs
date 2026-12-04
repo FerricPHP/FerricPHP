@@ -49,7 +49,7 @@ pub mod sort;
 pub mod string;
 pub mod value;
 
-pub use array::{ArrayKey, HashTable, IterId, WeakZArray, ZArray};
+pub use array::{ArrayKey, HashTable, IterId, KeyOwned, KeyRef, WeakZArray, ZArray};
 pub use error::{
     BinaryOp, CastTarget, CollectingContext, Diagnostic, ErrorLevel, ObjectDump, ObjectKind,
     PropertyPurpose, PropertySlot, RtResult, RuntimeContext, RuntimeError,
@@ -57,4 +57,7 @@ pub use error::{
 pub use ops::{GuardKind, RecursionGuard};
 pub use plain::PlainObject;
 pub use string::{InternScope, ZStr};
-pub use value::{Obj, ObjWeak, PhpObject, PhpRef, Resource, Value};
+pub use value::{
+    ty, tymask, HandleMut, Kind, KindMut, Kinds, Obj, ObjWeak, Owned, PhpObject, PhpRef, Resource,
+    Slot, TakenHandle, ToKind, Value, ZendValue,
+};

@@ -1,13 +1,14 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Pass 1, 2, 4: Local optimizations, strength reduction, and function call optimization:
-//! - Pass 1 (ZEND_OPTIMIZER_PASS_1): Local constant folding, constant branches, echo folding.
-//! - Pass 2 (ZEND_OPTIMIZER_PASS_2): Constant conversion and typecheck strength reduction.
-//! - Pass 4 (ZEND_OPTIMIZER_PASS_4): Function call optimization on pure built-ins with constant arguments.
+//! - Pass 1 (`ZEND_OPTIMIZER_PASS_1)`: Local constant folding, constant branches, echo folding.
+//! - Pass 2 (`ZEND_OPTIMIZER_PASS_2)`: Constant conversion and typecheck strength reduction.
+//! - Pass 4 (`ZEND_OPTIMIZER_PASS_4)`: Function call optimization on pure built-ins with constant arguments.
 
 use super::{add_or_find_literal, PASS_2, PASS_4};
 use crate::opcode::{type_mask, ArgSrc, BinKind, CastKind, Op, OpArray, Operand, UnKind};
 use php_runtime::error::CollectingContext;
+use php_runtime::Kind;
 use php_runtime::{BinaryOp, Value, ZStr};
 
 /// Runs Pass 1 (and Pass 2) on `op_array`. Returns `true` if any instruction was changed.
@@ -39,7 +40,9 @@ pub(crate) fn run_pass1(op_array: &mut OpArray, level: u32) -> bool {
                 } else if *bin_op == BinKind::Arith(BinaryOp::Concat) {
                     // String concat identity: "" . $b -> (string)$b, $a . "" -> (string)$a
                     if let Operand::Lit(la) = a {
-                        if let Some(Value::Str(s)) = op_array.literals.get(*la as usize) {
+                        if let Some(Kind::Str(s)) =
+                            op_array.literals.get(*la as usize).map(Value::kind)
+                        {
                             if s.is_empty() {
                                 replacement = Some(Op::Cast {
                                     kind: CastKind::String,
@@ -49,7 +52,9 @@ pub(crate) fn run_pass1(op_array: &mut OpArray, level: u32) -> bool {
                             }
                         }
                     } else if let Operand::Lit(lb) = b {
-                        if let Some(Value::Str(s)) = op_array.literals.get(*lb as usize) {
+                        if let Some(Kind::Str(s)) =
+                            op_array.literals.get(*lb as usize).map(Value::kind)
+                        {
                             if s.is_empty() {
                                 replacement = Some(Op::Cast {
                                     kind: CastKind::String,
@@ -63,7 +68,10 @@ pub(crate) fn run_pass1(op_array: &mut OpArray, level: u32) -> bool {
                     // Strength reduction: $x === null -> TypeCheck(NULL)
                     if *bin_op == BinKind::Identical {
                         if let Operand::Lit(lb) = b {
-                            if matches!(op_array.literals.get(*lb as usize), Some(Value::Null)) {
+                            if matches!(
+                                op_array.literals.get(*lb as usize).map(Value::kind),
+                                Some(Kind::Undef | Kind::Null)
+                            ) {
                                 replacement = Some(Op::TypeCheck {
                                     a: *a,
                                     mask: type_mask::NULL,
@@ -71,7 +79,10 @@ pub(crate) fn run_pass1(op_array: &mut OpArray, level: u32) -> bool {
                                 });
                             }
                         } else if let Operand::Lit(la) = a {
-                            if matches!(op_array.literals.get(*la as usize), Some(Value::Null)) {
+                            if matches!(
+                                op_array.literals.get(*la as usize).map(Value::kind),
+                                Some(Kind::Undef | Kind::Null)
+                            ) {
                                 replacement = Some(Op::TypeCheck {
                                     a: *b,
                                     mask: type_mask::NULL,
@@ -117,7 +128,9 @@ pub(crate) fn run_pass1(op_array: &mut OpArray, level: u32) -> bool {
 
             Op::Strlen { a, dst } => {
                 if let Operand::Lit(la) = a {
-                    let len = if let Some(Value::Str(s)) = op_array.literals.get(*la as usize) {
+                    let len = if let Some(Kind::Str(s)) =
+                        op_array.literals.get(*la as usize).map(Value::kind)
+                    {
                         Some(s.len() as i64)
                     } else {
                         None
@@ -137,8 +150,8 @@ pub(crate) fn run_pass1(op_array: &mut OpArray, level: u32) -> bool {
 
             Op::Count { a, dst, .. } => {
                 if let Operand::Lit(la) = a {
-                    let count_opt = match op_array.literals.get(*la as usize) {
-                        Some(Value::Array(arr)) => Some(arr.len() as i64),
+                    let count_opt = match op_array.literals.get(*la as usize).map(Value::kind) {
+                        Some(Kind::Array(arr)) => Some(arr.len() as i64),
                         _ => None,
                     };
                     if let Some(count) = count_opt {
@@ -174,12 +187,12 @@ pub(crate) fn run_pass1(op_array: &mut OpArray, level: u32) -> bool {
                 if let Operand::Lit(lc) = cond {
                     if let Some(vc) = op_array.literals.get(*lc as usize) {
                         if let Some(truthy) = crate::compiler::expr::const_truthiness(vc) {
-                            if !truthy {
-                                // Falsy condition: branch is unconditionally taken
-                                replacement = Some(Op::Jmp(*target));
-                            } else {
+                            if truthy {
                                 // Truthy condition: branch is never taken
                                 replacement = Some(Op::Nop);
+                            } else {
+                                // Falsy condition: branch is unconditionally taken
+                                replacement = Some(Op::Jmp(*target));
                             }
                         }
                     }
@@ -238,19 +251,19 @@ pub(crate) fn run_pass1(op_array: &mut OpArray, level: u32) -> bool {
                         Nop,
                         Preconvert(Value),
                     }
-                    let action = match op_array.literals.get(*l as usize) {
-                        Some(Value::Str(s)) if s.is_empty() => Some(EchoAction::Nop),
-                        Some(Value::Null) => Some(EchoAction::Nop),
-                        Some(Value::Bool(b)) => {
+                    let action = match op_array.literals.get(*l as usize).map(Value::kind) {
+                        Some(Kind::Str(s)) if s.is_empty() => Some(EchoAction::Nop),
+                        Some(Kind::Undef | Kind::Null) => Some(EchoAction::Nop),
+                        Some(Kind::Bool(b)) => {
                             Some(EchoAction::Preconvert(Value::Str(ZStr::from(if *b {
                                 "1"
                             } else {
                                 ""
                             }))))
                         }
-                        Some(Value::Int(n)) => Some(EchoAction::Preconvert(Value::Str(
-                            ZStr::from(n.to_string()),
-                        ))),
+                        Some(Kind::Int(n)) => Some(EchoAction::Preconvert(Value::Str(ZStr::from(
+                            n.to_string(),
+                        )))),
                         _ => None,
                     };
                     match action {
@@ -283,11 +296,11 @@ pub(crate) fn run_pass1(op_array: &mut OpArray, level: u32) -> bool {
     changed
 }
 
-/// Runs Pass 2: Constant conversion and typecheck strength reduction (ZEND_OPTIMIZER_PASS_2).
+/// Runs Pass 2: Constant conversion and typecheck strength reduction (`ZEND_OPTIMIZER_PASS_2`).
 ///
-/// - Fold type checks on constants (Op::TypeCheck on literals, and is_null/is_int/etc. built-in calls on constants).
+/// - Fold type checks on constants (`Op::TypeCheck` on literals, and `is_null/is_int/etc`. built-in calls on constants).
 /// - Strength reduction: $x === null -> TypeCheck(NULL), null === $x -> TypeCheck(NULL).
-/// - Constant conversion: (bool)$x -> Unary::Bool, literal casts folded.
+/// - Constant conversion: (bool)$x -> `Unary::Bool`, literal casts folded.
 pub(crate) fn run_pass2(op_array: &mut OpArray) -> bool {
     let mut changed = false;
     let len = op_array.ops.len();
@@ -322,7 +335,10 @@ pub(crate) fn run_pass2(op_array: &mut OpArray) -> bool {
                 // Strength reduction: $x === null -> TypeCheck(NULL)
                 if *bin_op == BinKind::Identical {
                     if let Operand::Lit(lb) = b {
-                        if matches!(op_array.literals.get(*lb as usize), Some(Value::Null)) {
+                        if matches!(
+                            op_array.literals.get(*lb as usize).map(Value::kind),
+                            Some(Kind::Undef | Kind::Null)
+                        ) {
                             replacement = Some(Op::TypeCheck {
                                 a: *a,
                                 mask: type_mask::NULL,
@@ -330,7 +346,10 @@ pub(crate) fn run_pass2(op_array: &mut OpArray) -> bool {
                             });
                         }
                     } else if let Operand::Lit(la) = a {
-                        if matches!(op_array.literals.get(*la as usize), Some(Value::Null)) {
+                        if matches!(
+                            op_array.literals.get(*la as usize).map(Value::kind),
+                            Some(Kind::Undef | Kind::Null)
+                        ) {
                             replacement = Some(Op::TypeCheck {
                                 a: *b,
                                 mask: type_mask::NULL,
@@ -375,10 +394,10 @@ pub(crate) fn run_pass2(op_array: &mut OpArray) -> bool {
     changed
 }
 
-/// Runs Pass 4: Function call optimization (ZEND_OPTIMIZER_PASS_4).
+/// Runs Pass 4: Function call optimization (`ZEND_OPTIMIZER_PASS_4`).
 ///
 /// - Evaluate pure built-in calls at compile-time when all arguments are known constants
-///   (e.g. strlen, chr, ord, abs, min, max, is_null, is_string, etc.).
+///   (e.g. strlen, chr, ord, abs, min, max, `is_null`, `is_string`, etc.).
 pub(crate) fn run_pass4(op_array: &mut OpArray) -> bool {
     let mut changed = false;
 
@@ -432,8 +451,8 @@ fn fold_builtin_calls(op_array: &mut OpArray, filter: impl Fn(&[u8]) -> bool) ->
                 name,
                 fallback: None,
                 ..
-            } => match op_array.literals.get(*name as usize) {
-                Some(Value::Str(s)) if !s.as_bytes().contains(&b'\\') => s.clone(),
+            } => match op_array.literals.get(*name as usize).map(Value::kind) {
+                Some(Kind::Str(s)) if !s.as_bytes().contains(&b'\\') => s.clone(),
                 _ => continue,
             },
             _ => continue,
@@ -544,11 +563,11 @@ fn hex_digit(b: u8) -> Option<u8> {
 }
 
 fn hex2bin(s: &[u8]) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     let mut out = Vec::with_capacity(s.len() / 2);
-    for chunk in s.chunks_exact(2) {
+    for chunk in s.as_chunks::<2>().0 {
         let hi = hex_digit(chunk[0])?;
         let lo = hex_digit(chunk[1])?;
         out.push((hi << 4) | lo);
@@ -588,8 +607,8 @@ fn evaluate_pure_builtin(name: &[u8], args: &[&Value]) -> Option<Value> {
         }
     }
     match name {
-        b"strlen" => match args {
-            [Value::Str(s)] => Some(Value::Int(i64::try_from(s.len()).ok()?)),
+        b"strlen" => match php_runtime::Kinds::of(args).as_slice() {
+            &[Kind::Str(s)] => Some(Value::Int(i64::try_from(s.len()).ok()?)),
             _ => None,
         },
         // `@compile-time-eval` in `zend_builtin_functions.stub.php`.
@@ -598,11 +617,11 @@ fn evaluate_pure_builtin(name: &[u8], args: &[&Value]) -> Option<Value> {
             .then(|| Value::Str(ZStr::from(crate::ZEND_VERSION.as_bytes()))),
         // sccp.c `can_ct_eval_func_call` evaluates `dirname` on POSIX; a
         // level below 1 throws, which discards the evaluation.
-        b"dirname" => match args {
-            [Value::Str(p)] => Some(Value::Str(ZStr::from(
+        b"dirname" => match *php_runtime::Kinds::of(args).as_slice() {
+            [Kind::Str(p)] => Some(Value::Str(ZStr::from(
                 php_stdstr::transform::dirname(p.as_bytes(), 1).ok()?,
             ))),
-            [Value::Str(p), Value::Int(levels)] if *levels >= 1 => Some(Value::Str(ZStr::from(
+            [Kind::Str(p), Kind::Int(levels)] if *levels >= 1 => Some(Value::Str(ZStr::from(
                 php_stdstr::transform::dirname(p.as_bytes(), *levels).ok()?,
             ))),
             _ => None,
@@ -610,8 +629,8 @@ fn evaluate_pure_builtin(name: &[u8], args: &[&Value]) -> Option<Value> {
         // `abs(PHP_INT_MIN)` is the float `-(float) PHP_INT_MIN`, silently
         // (the other ints and floats are answered by `quick_eval`).
         #[allow(clippy::cast_precision_loss)]
-        b"abs" => match args {
-            [Value::Int(i64::MIN)] => Some(Value::Float(-(i64::MIN as f64))),
+        b"abs" => match php_runtime::Kinds::of(args).as_slice() {
+            &[Kind::Int(&i64::MIN)] => Some(Value::Float(-(i64::MIN as f64))),
             _ => None,
         },
         // Of ints only: `min()` keeps the second of two equal values and
@@ -619,12 +638,12 @@ fn evaluate_pure_builtin(name: &[u8], args: &[&Value]) -> Option<Value> {
         // mix of types (`min(1, "1")`, `min(1.0, 1)`) or two zero floats
         // of different signs can.
         b"min" | b"max" => {
-            let mut best = match args.first() {
-                Some(Value::Int(i)) if args.len() >= 2 => *i,
+            let mut best = match args.first().map(|v| v.kind()) {
+                Some(Kind::Int(i)) if args.len() >= 2 => *i,
                 _ => return None,
             };
             for arg in &args[1..] {
-                let Value::Int(i) = arg else {
+                let Kind::Int(i) = arg.kind() else {
                     return None;
                 };
                 best = if name == b"min" {
@@ -636,48 +655,52 @@ fn evaluate_pure_builtin(name: &[u8], args: &[&Value]) -> Option<Value> {
             Some(Value::Int(best))
         }
         b"is_null" => match args {
-            [v] => Some(Value::Bool(matches!(v, Value::Null))),
+            [v] => Some(Value::Bool(
+                v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::NULL),
+            )),
             _ => None,
         },
         b"is_bool" => match args {
-            [v] => Some(Value::Bool(matches!(v, Value::Bool(_)))),
+            [v] => Some(Value::Bool(v.ty_in(php_runtime::tymask::BOOL))),
             _ => None,
         },
         b"is_int" => match args {
-            [v] => Some(Value::Bool(matches!(v, Value::Int(_)))),
+            [v] => Some(Value::Bool(v.ty_in(php_runtime::tymask::LONG))),
             _ => None,
         },
         b"is_float" => match args {
-            [v] => Some(Value::Bool(matches!(v, Value::Float(_)))),
+            [v] => Some(Value::Bool(v.ty_in(php_runtime::tymask::DOUBLE))),
             _ => None,
         },
         b"is_string" => match args {
-            [v] => Some(Value::Bool(matches!(v, Value::Str(_)))),
+            [v] => Some(Value::Bool(v.ty_in(php_runtime::tymask::STRING))),
             _ => None,
         },
         b"is_array" => match args {
-            [v] => Some(Value::Bool(matches!(v, Value::Array(_)))),
+            [v] => Some(Value::Bool(v.ty_in(php_runtime::tymask::ARRAY))),
             _ => None,
         },
         b"is_object" => match args {
-            [v] => Some(Value::Bool(matches!(v, Value::Object(_)))),
+            [v] => Some(Value::Bool(v.ty_in(php_runtime::tymask::OBJECT))),
             _ => None,
         },
         b"is_resource" => match args {
-            [v] => Some(Value::Bool(matches!(v, Value::Resource(_)))),
+            [v] => Some(Value::Bool(v.ty_in(php_runtime::tymask::RESOURCE))),
             _ => None,
         },
         b"is_scalar" => match args {
-            [v] => Some(Value::Bool(matches!(
-                v,
-                Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
+            [v] => Some(Value::Bool(v.ty_in(
+                php_runtime::tymask::BOOL
+                    | php_runtime::tymask::LONG
+                    | php_runtime::tymask::DOUBLE
+                    | php_runtime::tymask::STRING,
             ))),
             _ => None,
         },
         b"is_numeric" => match args {
-            [v] => Some(Value::Bool(match v {
-                Value::Int(_) | Value::Float(_) => true,
-                Value::Str(s) => php_runtime::numeric::is_numeric(s.as_bytes()),
+            [v] => Some(Value::Bool(match v.kind() {
+                Kind::Int(_) | Kind::Float(_) => true,
+                Kind::Str(s) => php_runtime::numeric::is_numeric(s.as_bytes()),
                 _ => false,
             })),
             _ => None,
@@ -700,8 +723,8 @@ fn evaluate_pure_builtin(name: &[u8], args: &[&Value]) -> Option<Value> {
         },
         // The alias of `rtrim()` (`quick_eval` answers `rtrim` itself),
         // with the same default list.
-        b"chop" => match args {
-            [Value::Str(s)] => {
+        b"chop" => match php_runtime::Kinds::of(args).as_slice() {
+            &[Kind::Str(s)] => {
                 let mut notices = php_stdstr::error::Notices::new();
                 let r = php_stdstr::transform::trim(
                     s.as_bytes(),
@@ -713,38 +736,38 @@ fn evaluate_pure_builtin(name: &[u8], args: &[&Value]) -> Option<Value> {
             }
             _ => None,
         },
-        b"bin2hex" => match args {
-            [Value::Str(s)] => Some(Value::Str(ZStr::from(bin2hex(s.as_bytes())))),
+        b"bin2hex" => match php_runtime::Kinds::of(args).as_slice() {
+            &[Kind::Str(s)] => Some(Value::Str(ZStr::from(bin2hex(s.as_bytes())))),
             _ => None,
         },
         // An odd length or a non-hex digit warns and gives false: left to
         // the call.
-        b"hex2bin" => match args {
-            [Value::Str(s)] => Some(Value::Str(ZStr::from(hex2bin(s.as_bytes())?))),
+        b"hex2bin" => match php_runtime::Kinds::of(args).as_slice() {
+            &[Kind::Str(s)] => Some(Value::Str(ZStr::from(hex2bin(s.as_bytes())?))),
             _ => None,
         },
-        b"substr" => match args {
-            [Value::Str(st), Value::Int(offset)]
-            | [Value::Str(st), Value::Int(offset), Value::Null] => Some(Value::Str(ZStr::from(
-                php_stdstr::search::substr(st.as_bytes(), *offset, None),
-            ))),
-            [Value::Str(st), Value::Int(offset), Value::Int(len)] => Some(Value::Str(ZStr::from(
+        b"substr" => match php_runtime::Kinds::of(args).as_slice() {
+            &[Kind::Str(st), Kind::Int(offset)]
+            | &[Kind::Str(st), Kind::Int(offset), Kind::Undef | Kind::Null] => Some(Value::Str(
+                ZStr::from(php_stdstr::search::substr(st.as_bytes(), *offset, None)),
+            )),
+            &[Kind::Str(st), Kind::Int(offset), Kind::Int(len)] => Some(Value::Str(ZStr::from(
                 php_stdstr::search::substr(st.as_bytes(), *offset, Some(*len)),
             ))),
             _ => None,
         },
         // sccp.c `can_ct_eval_func_call`: a result under 64 KiB (a negative
         // count throws).
-        b"str_repeat" => match args {
-            [Value::Str(s), Value::Int(times)] => {
+        b"str_repeat" => match php_runtime::Kinds::of(args).as_slice() {
+            &[Kind::Str(s), Kind::Int(times)] => {
                 let times = usize::try_from(*times).ok()?;
                 let total = s.len().checked_mul(times)?;
                 (total < 64 * 1024).then(|| Value::Str(ZStr::from(s.as_bytes().repeat(times))))
             }
             _ => None,
         },
-        b"intdiv" => match args {
-            [Value::Int(a), Value::Int(b)] if *b != 0 && !(*a == i64::MIN && *b == -1) => {
+        b"intdiv" => match php_runtime::Kinds::of(args).as_slice() {
+            &[Kind::Int(a), Kind::Int(b)] if *b != 0 && !(*a == i64::MIN && *b == -1) => {
                 Some(Value::Int(*a / *b))
             }
             _ => None,
@@ -759,15 +782,14 @@ fn evaluate_pure_builtin(name: &[u8], args: &[&Value]) -> Option<Value> {
 pub(crate) fn fold_bin_op(op: BinKind, a: &Value, b: &Value) -> Option<Value> {
     // Never fold compound types, references, or resources
     if matches!(
-        (a, b),
-        (Value::Array(_), _)
-            | (_, Value::Array(_))
-            | (Value::Object(_), _)
-            | (_, Value::Object(_))
-            | (Value::Reference(_), _)
-            | (_, Value::Reference(_))
-            | (Value::Resource(_), _)
-            | (_, Value::Resource(_))
+        (a.kind(), b.kind()),
+        (
+            Kind::Array(_) | Kind::Object(_) | Kind::Reference(_) | Kind::Resource(_),
+            _
+        ) | (
+            _,
+            Kind::Array(_) | Kind::Object(_) | Kind::Reference(_) | Kind::Resource(_)
+        )
     ) {
         return None;
     }
@@ -901,7 +923,7 @@ pub(crate) fn fold_cast(kind: CastKind, a: &Value) -> Option<Value> {
         }
         CastKind::String => {
             // Avoid folding float to string to avoid precision / locale differences
-            if matches!(a, Value::Float(_)) {
+            if a.ty_in(php_runtime::tymask::DOUBLE) {
                 return None;
             }
             let mut ctx = CollectingContext::new();
@@ -920,6 +942,8 @@ pub(crate) fn fold_cast(kind: CastKind, a: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     /// GH-17733: a function removed by `disable_functions` is not in the
     /// function table, so php-src never evaluates a call to it at compile
@@ -937,17 +961,19 @@ mod tests {
     }
 
     /// `zend_version()` and `dirname()` are evaluated at compile time
-    /// (ext/opcache/tests/zend_version.phpt, ct_eval_frameless_001.phpt);
+    /// (`ext/opcache/tests/zend_version.phpt`, `ct_eval_frameless_001.phpt`);
     /// expectations from `/usr/bin/php8.5`.
     #[test]
     fn zend_version_and_dirname_are_evaluated() {
         assert!(matches!(
-            evaluate_pure_builtin(b"zend_version", &[]),
-            Some(Value::Str(s)) if s.as_bytes() == crate::ZEND_VERSION.as_bytes()
+            evaluate_pure_builtin(b"zend_version", &[]).map(Value::into_owned),
+            Some(Owned::Str(s)) if s.as_bytes() == crate::ZEND_VERSION.as_bytes()
         ));
         let p = Value::Str(ZStr::from(&b"/a/b/c/"[..]));
-        let dir = |args: &[&Value]| match evaluate_pure_builtin(b"dirname", args) {
-            Some(Value::Str(s)) => Some(s.as_bytes().to_vec()),
+        let dir = |args: &[&Value]| match evaluate_pure_builtin(b"dirname", args)
+            .map(Value::into_owned)
+        {
+            Some(Owned::Str(s)) => Some(s.as_bytes().to_vec()),
             _ => None,
         };
         assert_eq!(dir(&[&p]), Some(b"/a/b".to_vec()));
@@ -967,8 +993,8 @@ mod tests {
     }
 
     fn eval_bytes(name: &[u8], args: &[&Value]) -> Option<Vec<u8>> {
-        match evaluate_pure_builtin(name, args) {
-            Some(Value::Str(s)) => Some(s.as_bytes().to_vec()),
+        match evaluate_pure_builtin(name, args).map(Value::into_owned) {
+            Some(Owned::Str(s)) => Some(s.as_bytes().to_vec()),
             _ => None,
         }
     }
@@ -985,9 +1011,9 @@ mod tests {
 
     /// A call that reports something at run time is left to the call:
     /// `chr(256)`, `chr(-1)`, `ord('')` and `ord('Hello')` deprecate
-    /// (chr_out_of_range.phpt, ord_not_1_byte.phpt), and the deprecated
-    /// aliases deprecate themselves (is_float_alias.phpt,
-    /// is_int_aliases.phpt). Expectations from `/usr/bin/php8.5`.
+    /// (`chr_out_of_range.phpt`, `ord_not_1_byte.phpt`), and the deprecated
+    /// aliases deprecate themselves (`is_float_alias.phpt`,
+    /// `is_int_aliases.phpt`). Expectations from `/usr/bin/php8.5`.
     #[test]
     fn calls_with_diagnostics_are_not_evaluated() {
         assert_eq!(ev(b"chr", &[&Value::Int(256)]), None);

@@ -42,7 +42,7 @@ fn run_array_lookup(src: &str) -> String {
         let array = args.array(1);
         let name = args.func_name();
         let n = vm.frames.len();
-        if matches!(key, Value::Array(_) | Value::Object(_))
+        if key.ty_in(php_runtime::tymask::ARRAY | php_runtime::tymask::OBJECT)
             && n >= 2
             && vm.frames[n - 2].kind() != FrameKind::Builtin
         {

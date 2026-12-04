@@ -30,6 +30,7 @@ mod files;
 use php_hash::{
     Diagnostic, DiagnosticLevel, ErrorClass, HashError, HashOptions, SecretOption, SeedOption,
 };
+use php_runtime::{Kind, Owned};
 use php_runtime::{Value, ZArray, ZStr};
 use php_vm::ext::{Args, Extension, ModuleBuilder, Throw, VmResult};
 use php_vm::Vm;
@@ -130,8 +131,8 @@ fn options(vm: &mut Vm, algo: &[u8], opts: Option<&ZArray>) -> VmResult<HashOpti
         return Ok(out);
     };
     if let Some(seed) = opts.get_str(b"seed") {
-        out.seed = Some(match seed.deref() {
-            Value::Int(i) => SeedOption::Int(i),
+        out.seed = Some(match seed.deref().into_owned() {
+            Owned::Int(i) => SeedOption::Int(i),
             _ => SeedOption::NonInt,
         });
     }
@@ -153,7 +154,7 @@ fn options(vm: &mut Vm, algo: &[u8], opts: Option<&ZArray>) -> VmResult<HashOpti
             // PHP emits this deprecation *before* converting the value (whose
             // `__toString()` may throw), so it is emitted here, exactly once,
             // and the library is told the value was a string.
-            if !matches!(secret, Value::Str(_)) {
+            if !matches!(secret.kind(), Kind::Str(_)) {
                 vm.php_deprecated(
                     "Passing a secret of a type other than string is deprecated because it implicitly converts to a string, potentially hiding bugs",
                 )?;
@@ -169,8 +170,8 @@ fn options(vm: &mut Vm, algo: &[u8], opts: Option<&ZArray>) -> VmResult<HashOpti
 }
 
 fn opt_array(a: &Args, n: usize) -> Option<ZArray> {
-    match a.opt(n) {
-        Some(Value::Array(arr)) => Some(arr),
+    match a.opt(n).map(Value::into_owned) {
+        Some(Owned::Array(arr)) => Some(arr),
         _ => None,
     }
 }
@@ -288,7 +289,7 @@ fn hash_update_file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let path = a.str(1);
     files::check_path(vm, a, 2, path.as_bytes())?;
     if let Some(ctx) = a.get(2) {
-        if !matches!(ctx, Value::Resource(_) | Value::Null) {
+        if !matches!(ctx.kind(), Kind::Resource(_) | Kind::Undef | Kind::Null) {
             let msg = format!(
                 "must be of type resource or null, {} given",
                 ctx.value_name()
@@ -385,12 +386,12 @@ fn hash_hkdf(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn hash_equals(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (known, user) = (a.at(0), a.at(1));
     for (n, v) in [(1, &known), (2, &user)] {
-        if !matches!(v, Value::Str(_)) {
+        if !matches!(v.kind(), Kind::Str(_)) {
             let msg = format!("must be of type string, {} given", v.value_name());
             return Err(a.type_error(vm, n, &msg));
         }
     }
-    let (Value::Str(k), Value::Str(u)) = (known, user) else {
+    let (Kind::Str(k), Kind::Str(u)) = (known.kind(), user.kind()) else {
         return Ok(Value::Bool(false));
     };
     Ok(Value::Bool(php_hash::hash_equals(

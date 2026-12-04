@@ -152,8 +152,7 @@ impl IniFiles {
 #[must_use]
 pub fn get_cfg_var(entry: Option<&Value>) -> Value {
     match entry {
-        Some(v @ (Value::Str(_) | Value::Array(_))) => v.clone(),
-        Some(other) => other.clone(),
+        Some(v) => v.clone(),
         None => Value::Bool(false),
     }
 }
@@ -162,6 +161,8 @@ pub fn get_cfg_var(entry: Option<&Value>) -> Value {
 mod tests {
     use super::*;
     use php_runtime::CollectingContext;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn assert_options_table() {
@@ -200,7 +201,10 @@ mod tests {
     #[test]
     fn ini_files() {
         let f = IniFiles::default();
-        assert!(matches!(f.php_ini_loaded_file(), Value::Bool(false)));
-        assert!(matches!(get_cfg_var(None), Value::Bool(false)));
+        assert!(matches!(
+            f.php_ini_loaded_file().into_owned(),
+            Owned::Bool(false)
+        ));
+        assert!(matches!(get_cfg_var(None).into_owned(), Owned::Bool(false)));
     }
 }

@@ -12,6 +12,7 @@
 
 use crate::object::{self, oflags, ObjectData};
 use crate::vm::{Vm, VmResult};
+use php_runtime::Kind;
 use php_runtime::{ArrayKey, Obj, Value, ZStr};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -50,7 +51,7 @@ pub struct LazyInfo {
 thread_local! {
     /// Frozen declared-property values by object handle, for objects
     /// flagged [`oflags::STALE_PROPS`] (see [`separate_props`]).
-    static STALE: RefCell<HashMap<u32, Rc<Vec<Option<Value>>>>> = RefCell::new(HashMap::new());
+    static STALE: RefCell<HashMap<u32, Rc<Vec<Value>>>> = RefCell::new(HashMap::new());
 }
 
 /// Resets lazy object stale property cache for a new request.
@@ -104,7 +105,7 @@ pub(crate) fn property_table(o: &Obj, make_refs: bool) -> Vec<(ArrayKey, Option<
             if pi.is_virtual() {
                 continue;
             }
-            let Some(Some(value)) = frozen.get_mut(pi.slot as usize) else {
+            let Some(value) = frozen.get_mut(pi.slot as usize).and_then(Value::as_opt_mut) else {
                 continue;
             };
             let value = if make_refs {
@@ -124,7 +125,10 @@ pub(crate) fn property_table(o: &Obj, make_refs: bool) -> Vec<(ArrayKey, Option<
             if pi.is_virtual() {
                 continue;
             }
-            let value = slots.get(pi.slot as usize).cloned().flatten();
+            let value = slots
+                .get(pi.slot as usize)
+                .cloned()
+                .and_then(Value::into_opt);
             out.push((crate::props::mangle(pi), value, Some(pi.slot)));
         }
     }
@@ -160,7 +164,7 @@ pub(crate) fn property_table(o: &Obj, make_refs: bool) -> Vec<(ArrayKey, Option<
 /// declared properties had at that moment while property reads and writes
 /// use the slots.
 #[must_use]
-pub(crate) fn stale_slots(d: &ObjectData) -> Option<Rc<Vec<Option<Value>>>> {
+pub(crate) fn stale_slots(d: &ObjectData) -> Option<Rc<Vec<Value>>> {
     if d.flags.get() & oflags::STALE_PROPS == 0 {
         return None;
     }
@@ -169,7 +173,7 @@ pub(crate) fn stale_slots(d: &ObjectData) -> Option<Rc<Vec<Option<Value>>>> {
 
 #[cold]
 #[inline(never)]
-fn stale_slots_cold(handle: u32) -> Option<Rc<Vec<Option<Value>>>> {
+fn stale_slots_cold(handle: u32) -> Option<Rc<Vec<Value>>> {
     STALE
         .try_with(|m| m.borrow().get(&handle).cloned())
         .ok()
@@ -180,8 +184,8 @@ fn stale_slots_cold(handle: u32) -> Option<Rc<Vec<Option<Value>>>> {
 /// the previous ones for the caller to drop outside the table borrow.
 pub(crate) fn set_stale_slots(
     d: &ObjectData,
-    frozen: Option<Vec<Option<Value>>>,
-) -> Option<Rc<Vec<Option<Value>>>> {
+    frozen: Option<Vec<Value>>,
+) -> Option<Rc<Vec<Value>>> {
     let handle = d.handle.get();
     if let Some(values) = frozen {
         d.flags.set(d.flags.get() | oflags::STALE_PROPS);
@@ -202,7 +206,7 @@ pub(crate) fn set_stale_slots(
 /// separated table discarded); the caller drops them.
 #[cold]
 #[inline(never)]
-pub(crate) fn take_stale_slots(handle: u32) -> Option<Rc<Vec<Option<Value>>>> {
+pub(crate) fn take_stale_slots(handle: u32) -> Option<Rc<Vec<Value>>> {
     STALE
         .try_with(|m| m.try_borrow_mut().ok().and_then(|mut m| m.remove(&handle)))
         .ok()
@@ -271,15 +275,15 @@ fn separate_shared_props(d: &ObjectData) {
         }
         i.props_separated = true;
     }
-    let frozen: Vec<Option<Value>> = d
+    let frozen: Vec<Value> = d
         .slots
         .borrow()
         .iter()
         .map(|s| {
-            s.as_ref().map(|v| match v {
-                Value::Reference(r) if r.refcount() == 1 => r.get(),
-                v => v.clone(),
-            })
+            Value::from_opt(s.as_opt().map(|v| match v.kind() {
+                Kind::Reference(r) if r.refcount() == 1 => r.get(),
+                _ => v.clone(),
+            }))
         })
         .collect();
     let prev = set_stale_slots(d, Some(frozen));

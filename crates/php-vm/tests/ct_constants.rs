@@ -8,6 +8,8 @@
 //! commutative-operand swap of `zend_vm_set_opcode_handler` does not move
 //! it in front of another constant
 //! (`Zend/tests/runtime_compile_time_binary_operands.phpt`).
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use php_vm::{Vm, VmOptions};
 use std::cell::RefCell;
 use std::io::Write;
@@ -140,8 +142,8 @@ fn magic_constants_fold_into_compile_time_arrays() {
     let arr = code
         .literals
         .iter()
-        .find_map(|v| match v {
-            Value::Array(a) => Some(a.clone()),
+        .find_map(|v| match v.kind() {
+            Kind::Array(a) => Some(a.clone()),
             _ => None,
         })
         .expect("an array literal");

@@ -9,6 +9,7 @@
 //! `mysqlnd_ps_fetch_functions`) and the statistics they collect
 //! (ref: `mysqlnd_wireprotocol.c`, `mysqlnd_ps_codec.c`).
 
+use php_runtime::{Kind, Owned};
 use php_runtime::{Value, ZStr};
 
 use crate::consts::{
@@ -421,8 +422,8 @@ pub fn decode_binary_row(row: &[u8], fields: &[Field], stats: &mut Stats) -> Opt
             }
             (binary_value(f, &mut r)?, binary_stat(f.type_))
         };
-        let bytes = match &v {
-            Value::Str(s) => s.len() as u64,
+        let bytes = match v.kind() {
+            Kind::Str(s) => s.len() as u64,
             _ => (r.pos() - before) as u64,
         };
         inc_conn(stats, stat, 1);
@@ -460,12 +461,12 @@ pub fn decode_text_row(
         inc_conn(stats, Stat::BytesReceivedPureDataText, len as u64);
         let (php_type, pack_len) = perm_bind(f.type_);
         let v = if f.type_ == MYSQL_TYPE_BIT {
-            match from_1_to_8_bytes(f, data) {
+            match from_1_to_8_bytes(f, data).into_owned() {
                 #[allow(clippy::cast_sign_loss)]
-                Value::Int(i) if !as_int_or_float => {
+                Owned::Int(i) if !as_int_or_float => {
                     Value::Str(ZStr::from((i as u64).to_string().into_bytes()))
                 }
-                v => v,
+                v => Value::from(v),
             }
         } else if as_int_or_float && php_type == PhpType::Long && f.flags & ZEROFILL_FLAG == 0 {
             if pack_len < 8 {
@@ -493,6 +494,8 @@ pub fn decode_text_row(
 #[allow(clippy::float_cmp)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     fn field(t: u8, flags: u32) -> Field {
         Field {
@@ -528,7 +531,7 @@ mod tests {
     }
 
     /// `ZVAL_STRINGL_FAST`: empty and one-byte values are interned
-    /// (mysqli_result_references_mysqlnd).
+    /// (`mysqli_result_references_mysqlnd`).
     #[test]
     fn text_short_strings_interned() {
         let mut st = Stats::default();
@@ -541,7 +544,7 @@ mod tests {
         let v = decode_text_row(&row, &f, false, &mut st).unwrap();
         let interned: Vec<bool> = v
             .iter()
-            .map(|v| matches!(v, Value::Str(s) if s.is_interned()))
+            .map(|v| matches!(v.kind(), Kind::Str(s) if s.is_interned()))
             .collect();
         assert_eq!(interned, [true, true, false]);
     }

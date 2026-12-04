@@ -28,6 +28,7 @@ use crate::compiler::specialise;
 use crate::compiler::CompiledUnit;
 use crate::opcode::Code;
 use crate::opcode::{ArgSrc, ClassSpec, Label, Op, OpArray, Operand, Place, PlaceBase, Seg};
+use php_runtime::Kind;
 use php_runtime::Value;
 use std::rc::Rc;
 
@@ -189,8 +190,8 @@ fn local_objects(op_array: &OpArray, ctx: &OptContext<'_>) -> Vec<LocalObject> {
             continue;
         };
         let named = matches!(
-            op_array.literals.get(*lit as usize),
-            Some(Value::Str(name)) if plain(&name.as_bytes().to_ascii_lowercase())
+            op_array.literals.get(*lit as usize).map(Value::kind),
+            Some(Kind::Str(name)) if plain(&name.as_bytes().to_ascii_lowercase())
         );
         if !named || *skip as usize != i + 2 {
             continue;
@@ -224,7 +225,7 @@ fn only_through_props(op_array: &OpArray, cv: u32, def: usize) -> bool {
                 && matches!(
                     pl.segs.as_slice(),
                     [Seg::Prop(Operand::Lit(l))]
-                        if matches!(op_array.literals.get(*l as usize), Some(Value::Str(_)))
+                        if matches!(op_array.literals.get(*l as usize).map(Value::kind), Some(Kind::Str(_)))
                 )
         })
     };
@@ -414,8 +415,8 @@ fn inline_literal_calls(op_array: &mut OpArray, ctx: &OptContext<'_>) -> bool {
             i += 1;
             continue;
         };
-        let value = match op_array.literals.get(name as usize) {
-            Some(Value::Str(lc)) => {
+        let value = match op_array.literals.get(name as usize).map(Value::kind) {
+            Some(Kind::Str(lc)) => {
                 let sent = u32::try_from(sends.len()).unwrap_or(u32::MAX);
                 inline(lc.as_bytes(), sent, dst.is_some())
             }
@@ -1076,13 +1077,11 @@ pub(crate) fn clear_def_tmp(op: &mut Op) -> bool {
         | Op::AssignStaticProp { dst, .. }
         | Op::AssignOpStaticProp { dst, .. }
         | Op::ConcatCv { dst, .. }
-        | Op::Abs { dst, .. } => {
-            if dst.is_some() {
-                *dst = None;
-                true
-            } else {
-                false
-            }
+        | Op::Abs { dst, .. }
+            if dst.is_some() =>
+        {
+            *dst = None;
+            true
         }
         // Not `DoCall`: a call keeps its result: `DoCall { dst: Some }` + `FREE` is how
         // `(void)f()` marks the value as used (`ZEND_FREE_VOID_CAST`, which
@@ -1104,12 +1103,12 @@ pub(crate) fn add_or_find_literal(literals: &mut Vec<Value>, val: Value) -> u32 
 }
 
 pub(crate) fn literals_equal(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Null, Value::Null) => true,
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::Int(a), Value::Int(b)) => a == b,
-        (Value::Float(a), Value::Float(b)) => a.to_bits() == b.to_bits(),
-        (Value::Str(a), Value::Str(b)) => a.as_bytes() == b.as_bytes(),
+    match (a.kind(), b.kind()) {
+        (Kind::Undef | Kind::Null, Kind::Undef | Kind::Null) => true,
+        (Kind::Bool(a), Kind::Bool(b)) => a == b,
+        (Kind::Int(a), Kind::Int(b)) => a == b,
+        (Kind::Float(a), Kind::Float(b)) => a.to_bits() == b.to_bits(),
+        (Kind::Str(a), Kind::Str(b)) => a.as_bytes() == b.as_bytes(),
         _ => false,
     }
 }
@@ -1179,6 +1178,8 @@ pub(crate) fn count_tmp_uses(op_array: &OpArray, counts: &mut [u32]) {
 mod tests {
     use super::*;
     use crate::compiler::{compile, CompileOptions};
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     fn compile_src(src: &str, level: u32) -> CompiledUnit {
         let program =
@@ -1267,8 +1268,8 @@ mod tests {
                 Op::InArray { a, set, strict, .. } => Some((
                     *a,
                     *strict,
-                    match code.literals.get(*set as usize) {
-                        Some(Value::Array(set)) => set.len(),
+                    match code.literals.get(*set as usize).map(Value::kind) {
+                        Some(Kind::Array(set)) => set.len(),
                         _ => usize::MAX,
                     },
                 )),
@@ -1343,7 +1344,7 @@ mod tests {
         assert!(matches!(code.ops[1], Op::Nop));
         assert!(
             matches!(code.ops[2], Op::Move { src: Operand::Lit(l), dst: 0 }
-                if matches!(code.literals[l as usize], Value::Int(42)))
+                if code.literals[l as usize].as_int() == Some(42))
         );
         // `foo(T1);`: the temporary freed, no result.
         let mut code = call(vec![ArgSrc::Val(Operand::Tmp(1))], None);
@@ -1411,7 +1412,7 @@ mod tests {
             .expect("function")
     }
 
-    fn named<'a>(name: &'a [u8]) -> impl Fn(&crate::func::UserFunction) -> bool + 'a {
+    fn named(name: &[u8]) -> impl Fn(&crate::func::UserFunction) -> bool + '_ {
         move |f| f.name.as_bytes() == name
     }
 
@@ -1440,7 +1441,7 @@ mod tests {
 
     /// A `Catch` followed by its body's `Jmp` used to share one block, so
     /// the CFG lost the edge to the next clause and DCE dropped the
-    /// `Rethrow`: an exception no clause matched vanished (jit/assign_055).
+    /// `Rethrow`: an exception no clause matched vanished (`jit/assign_055`).
     #[test]
     fn unmatched_exception_is_still_rethrown() {
         let unit = compile_src(
@@ -1457,7 +1458,7 @@ mod tests {
 
     /// The exit edge of `FE_FETCH` mid-block was lost the same way, so the
     /// code after a foreach saw only the value from before the loop
-    /// (jit/qm_assign_004, jit/loop_vm_interrupt_001, jit/gh20838).
+    /// (`jit/qm_assign_004`, `jit/loop_vm_interrupt_001`, jit/gh20838).
     #[test]
     fn code_after_foreach_sees_assignments_in_the_loop() {
         let unit = compile_src(
@@ -1468,7 +1469,10 @@ mod tests {
         let folded = code.ops.iter().any(|op| match op {
             Op::Return {
                 val: Operand::Lit(l),
-            } => matches!(code.literals.get(*l as usize), Some(Value::Int(0))),
+            } => matches!(
+                code.literals.get(*l as usize).map(Value::kind),
+                Some(Kind::Int(0))
+            ),
             _ => false,
         });
         assert!(
@@ -1480,8 +1484,8 @@ mod tests {
 
     /// Pass 13 keeps an append made in a loop, as php-src's DCE does (an
     /// append may throw): with it gone, `while (true) { $a[] = 'x'; }`
-    /// became an empty endless loop instead of reaching memory_limit
-    /// (Zend/tests/oom_error_get_last.phpt at the default level).
+    /// became an empty endless loop instead of reaching `memory_limit`
+    /// (`Zend/tests/oom_error_get_last.phpt` at the default level).
     #[test]
     fn appends_in_a_loop_are_kept() {
         let unit = compile_src(
@@ -1521,7 +1525,7 @@ mod tests {
     }
 
     /// Pass 13 keeps a write to a by-reference `use` variable, which the
-    /// enclosing scope sees (jit/assign_dim_op_006).
+    /// enclosing scope sees (`jit/assign_dim_op_006`).
     #[test]
     fn by_reference_use_assignment_is_kept() {
         let unit = compile_src(
@@ -1705,10 +1709,12 @@ mod tests {
             .ops
             .iter()
             .filter_map(|op| match op {
-                Op::SendPlaceholder { name: Some(n) } => match code.literals.get(*n as usize) {
-                    Some(Value::Str(s)) => Some(s.as_bytes()),
-                    other => panic!("placeholder name literal {other:?}: {:?}", code.ops),
-                },
+                Op::SendPlaceholder { name: Some(n) } => {
+                    match code.literals.get(*n as usize).map(Value::kind) {
+                        Some(Kind::Str(s)) => Some(s.as_bytes()),
+                        other => panic!("placeholder name literal {other:?}: {:?}", code.ops),
+                    }
+                }
                 _ => None,
             })
             .collect();
@@ -1716,7 +1722,10 @@ mod tests {
         for op in &code.ops {
             if let Op::InArray { set, .. } = op {
                 assert!(
-                    matches!(code.literals.get(*set as usize), Some(Value::Array(_))),
+                    matches!(
+                        code.literals.get(*set as usize).map(Value::kind),
+                        Some(Kind::Array(_))
+                    ),
                     "in_array set literal {:?}",
                     code.literals.get(*set as usize)
                 );
@@ -1784,7 +1793,7 @@ mod tests {
         if let Some(Op::Echo(Operand::Lit(l))) = ops.iter().find(|op| matches!(op, Op::Echo(_))) {
             let lit = &unit.main.code.literals[*l as usize];
             assert!(
-                matches!(lit, Value::Str(s) if s.as_bytes() == b"hello world!"),
+                matches!(lit.kind(), Kind::Str(s) if s.as_bytes() == b"hello world!"),
                 "Expected 'hello world!', got: {lit:?}"
             );
         }
@@ -1825,7 +1834,7 @@ mod tests {
             f.ops.iter().any(|op| matches!(
                 op,
                 Op::Echo(Operand::Lit(l))
-                    if matches!(f.literals.get(*l as usize), Some(Value::Str(s)) if s.as_bytes() == b"o")
+                    if matches!(f.literals.get(*l as usize).map(Value::kind), Some(Kind::Str(s)) if s.as_bytes() == b"o")
             )),
             "{:?}",
             f.ops
@@ -1921,8 +1930,8 @@ mod tests {
             .ops
             .iter()
             .filter_map(|op| match op {
-                Op::Echo(Operand::Lit(l)) => match &f.literals[*l as usize] {
-                    Value::Str(s) => Some(String::from_utf8_lossy(s.as_bytes()).into_owned()),
+                Op::Echo(Operand::Lit(l)) => match &f.literals[*l as usize].kind() {
+                    Kind::Str(s) => Some(String::from_utf8_lossy(s.as_bytes()).into_owned()),
                     _ => None,
                 },
                 _ => None,
@@ -2052,9 +2061,9 @@ mod tests {
                 .any(|op| matches!(op, Op::Free(Operand::Cv(_)) | Op::JmpZ(Operand::Cv(_), _)))
         };
         let f = find_code(&unit, named(b"f"));
-        assert!(!reads_cv(&*f), "{:?}", f.ops);
+        assert!(!reads_cv(&f), "{:?}", f.ops);
         let g = find_code(&unit, named(b"g"));
-        assert!(reads_cv(&*g), "{:?}", g.ops);
+        assert!(reads_cv(&g), "{:?}", g.ops);
     }
 
     /// `$a[0] = $x; $a[1] = 5;` on a local that starts undefined builds a
@@ -2075,11 +2084,11 @@ mod tests {
                 .count()
         };
         let foo = find_code(&unit, named(b"foo"));
-        assert_eq!(fetches(&*foo), 1, "{:?}", foo.ops);
+        assert_eq!(fetches(&foo), 1, "{:?}", foo.ops);
         let bar = find_code(&unit, named(b"bar"));
-        assert_eq!(fetches(&*bar), 1, "{:?}", bar.ops);
+        assert_eq!(fetches(&bar), 1, "{:?}", bar.ops);
         let baz = find_code(&unit, named(b"baz"));
-        assert_eq!(fetches(&*baz), 1, "{:?}", baz.ops);
+        assert_eq!(fetches(&baz), 1, "{:?}", baz.ops);
     }
 
     /// `yield from []` (directly or through a local holding `[]`) yields
@@ -2125,7 +2134,7 @@ mod tests {
         if let Some(Op::Echo(Operand::Lit(l))) = ops.iter().find(|op| matches!(op, Op::Echo(_))) {
             let lit = &unit.main.code.literals[*l as usize];
             assert!(
-                matches!(lit, Value::Str(s) if s.as_bytes() == b"yes"),
+                matches!(lit.kind(), Kind::Str(s) if s.as_bytes() == b"yes"),
                 "Expected 'yes', got: {lit:?}"
             );
         }
@@ -2143,7 +2152,7 @@ mod tests {
         if let Some(Op::Echo(Operand::Lit(l))) = ops.iter().find(|op| matches!(op, Op::Echo(_))) {
             let lit = &unit.main.code.literals[*l as usize];
             assert!(
-                matches!(lit, Value::Str(s) if s.as_bytes() == b"5"),
+                matches!(lit.kind(), Kind::Str(s) if s.as_bytes() == b"5"),
                 "Expected '5', got: {lit:?}"
             );
         }
@@ -2238,7 +2247,10 @@ mod tests {
         );
         let code = find_code(&unit, named(b"foo"));
         assert!(
-            matches!(returned_lit(&code), Some(Value::Int(4))),
+            matches!(
+                returned_lit(&code).map(Value::into_owned),
+                Some(Owned::Int(4))
+            ),
             "{:?}",
             code.ops
         );
@@ -2254,7 +2266,7 @@ mod tests {
         let code = find_code(&unit, named(b"f"));
         // 1 * 10 + 3, when folded at all.
         if let Some(v) = returned_lit(&code) {
-            assert!(matches!(v, Value::Int(13)), "{v:?} in {:?}", code.ops);
+            assert!(matches!(v.kind(), Kind::Int(13)), "{v:?} in {:?}", code.ops);
         }
     }
 
@@ -2269,7 +2281,7 @@ mod tests {
         );
         let f = find_code(&unit, named(b"f"));
         assert!(
-            matches!(returned_lit(&f), Some(Value::Str(s)) if s.as_bytes() == b"c"),
+            matches!(returned_lit(&f).map(Value::into_owned), Some(Owned::Str(s)) if s.as_bytes() == b"c"),
             "{:?}",
             f.ops
         );
@@ -2288,7 +2300,7 @@ mod tests {
         );
         let f = find_code(&unit, named(b"f"));
         assert!(
-            matches!(returned_lit(&f), Some(Value::Int(2))),
+            matches!(returned_lit(&f).map(Value::into_owned), Some(Owned::Int(2))),
             "{:?}",
             f.ops
         );
@@ -2318,19 +2330,31 @@ mod tests {
             DEFAULT_OPTIMIZATION_LEVEL,
         );
         let t = find_code(&unit, named(b"t"));
-        let Some(Value::Array(arr)) = returned_lit(&t) else {
+        let Some(Owned::Array(arr)) = returned_lit(&t).map(Value::into_owned) else {
             panic!("{:?}", t.ops);
         };
         assert_eq!(arr.len(), 2);
-        assert!(matches!(arr.get_int(0), Some(Value::Int(-1))));
-        assert!(matches!(arr.get_int(1), Some(Value::Int(1))));
+        assert!(matches!(
+            arr.get_int(0).map(Value::kind),
+            Some(Kind::Int(-1))
+        ));
+        assert!(matches!(
+            arr.get_int(1).map(Value::kind),
+            Some(Kind::Int(1))
+        ));
         let u = find_code(&unit, named(b"u"));
-        let Some(Value::Array(arr)) = returned_lit(&u) else {
+        let Some(Owned::Array(arr)) = returned_lit(&u).map(Value::into_owned) else {
             panic!("{:?}", u.ops);
         };
         assert_eq!(arr.len(), 2);
-        assert!(matches!(arr.get_int(1), Some(Value::Int(1))));
-        assert!(matches!(arr.get_sym(b"x"), Some(Value::Int(2))));
+        assert!(matches!(
+            arr.get_int(1).map(Value::kind),
+            Some(Kind::Int(1))
+        ));
+        assert!(matches!(
+            arr.get_sym(b"x").map(Value::kind),
+            Some(Kind::Int(2))
+        ));
     }
 
     /// Keys that warn or deprecate (null, float), and an append after
@@ -2347,7 +2371,10 @@ mod tests {
         for name in [&b"n"[..], b"f", b"m"] {
             let code = find_code(&unit, named(name));
             assert!(
-                !matches!(returned_lit(&code), Some(Value::Array(_))),
+                !matches!(
+                    returned_lit(&code).map(Value::into_owned),
+                    Some(Owned::Array(_))
+                ),
                 "{:?}",
                 code.ops
             );
@@ -2365,7 +2392,10 @@ mod tests {
         );
         let f = find_code(&unit, named(b"f"));
         assert!(
-            matches!(returned_lit(&f), Some(Value::Int(12))),
+            matches!(
+                returned_lit(&f).map(Value::into_owned),
+                Some(Owned::Int(12))
+            ),
             "{:?}",
             f.ops
         );
@@ -2410,7 +2440,7 @@ mod tests {
         ] {
             let code = find_code(&unit, named(name));
             assert!(
-                matches!(returned_lit(&code), Some(Value::Bool(b)) if b == want),
+                matches!(returned_lit(&code).map(Value::into_owned), Some(Owned::Bool(b)) if b == want),
                 "{}: {:?}",
                 String::from_utf8_lossy(name),
                 code.ops
@@ -2438,7 +2468,7 @@ mod tests {
         ] {
             let code = find_code(&unit, named(name));
             assert!(
-                matches!(returned_lit(&code), Some(Value::Str(s)) if s.as_bytes() == want),
+                matches!(returned_lit(&code).map(Value::into_owned), Some(Owned::Str(s)) if s.as_bytes() == want),
                 "{}: {:?}",
                 String::from_utf8_lossy(name),
                 code.ops
@@ -2543,11 +2573,11 @@ mod tests {
             (b"d", crate::opcode::UnKind::Not),
         ] {
             let code = find_code(&unit, named(name));
-            assert!(!has_identical(&*code), "{:?}", code.ops);
-            assert_eq!(unary(&*code), Some(want), "{:?}", code.ops);
+            assert!(!has_identical(&code), "{:?}", code.ops);
+            assert_eq!(unary(&code), Some(want), "{:?}", code.ops);
         }
         let e = find_code(&unit, named(b"e"));
-        assert!(has_identical(&*e), "{:?}", e.ops);
+        assert!(has_identical(&e), "{:?}", e.ops);
     }
 
     /// `JMP_SET` of a falsy literal falls through without writing its

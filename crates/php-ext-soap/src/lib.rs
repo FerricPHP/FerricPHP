@@ -287,12 +287,17 @@ impl Extension for Soap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn prop_defaults() {
         let p = php_soap::classes::CLIENT_PROPERTIES;
-        assert!(matches!(prop_default(&p[0]), Some(Value::Null)));
-        assert!(matches!(prop_default(&p[4]), Some(Value::Bool(false))));
+        assert!(prop_default(&p[0]).is_some_and(|v| v.is_null()));
+        assert!(matches!(
+            prop_default(&p[4]).map(Value::into_owned),
+            Some(Owned::Bool(false))
+        ));
         let soap_version = p.iter().find(|p| p.name == "_soap_version");
         assert!(soap_version.is_some_and(|p| prop_default(p).is_none()));
     }

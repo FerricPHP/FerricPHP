@@ -5,6 +5,7 @@
 //! `php_period_obj`, uninitialised-object errors, raw clones, the standard
 //! property table).
 
+use php_runtime::Kind;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -308,13 +309,13 @@ fn write_numeric_table(o: &Obj, keys: &[ZStr; 11], vals: [Value; 10]) -> Result<
     match dynamic.as_mut() {
         Some(t) if t.len() == vals.len() && t.get_str(&keys[0]).is_some() => {
             for (slot, v) in t.values_mut().zip(vals) {
-                *slot = v;
+                slot.set(v);
             }
         }
         None => {
             let mut t = NUMERIC_TEMPLATE.with(|t| Box::new(t.clone()));
             for (slot, v) in t.values_mut().zip(vals) {
-                *slot = v;
+                slot.set(v);
             }
             *dynamic = Some(t);
         }
@@ -330,7 +331,7 @@ fn write_table_key(o: &Obj, key: &ZStr, v: Value) {
     if let Some(pi) = d.class.prop_map.get(key) {
         if pi.flags & flags::STATIC == 0 && !pi.is_virtual() {
             if let Some(s) = d.slots.borrow_mut().get_mut(pi.slot as usize) {
-                *s = Some(v);
+                *s = v;
                 return;
             }
         }
@@ -366,8 +367,8 @@ pub(crate) fn instance_of(o: &Obj, lc: &[u8]) -> bool {
 
 /// Whether `v` is an object instance of `lc`.
 pub(crate) fn value_instance_of(v: &Value, lc: &[u8]) -> Option<Obj> {
-    match v {
-        Value::Object(o) if instance_of(o, lc) => Some(o.clone()),
+    match v.kind() {
+        Kind::Object(o) if instance_of(o, lc) => Some(o.clone()),
         _ => None,
     }
 }
@@ -572,7 +573,7 @@ pub(crate) fn std_props(o: &Obj) -> ZArray {
             if pi.is_virtual() || pi.flags & flags::STATIC != 0 {
                 continue;
             }
-            if let Some(Some(v)) = slots.get(pi.slot as usize) {
+            if let Some(v) = slots.get(pi.slot as usize).and_then(Value::as_opt) {
                 t.insert(ArrayKey::Str(mangle(pi)), v.deref());
             }
         }

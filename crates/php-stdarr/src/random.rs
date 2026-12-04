@@ -7,7 +7,8 @@
 
 use crate::util::{arg_value_error, with_bound_array};
 use crate::RangeFn;
-use php_runtime::{ArrayKey, HashTable, PhpRef, RtResult, RuntimeError, Value, ZArray};
+use php_runtime::{HashTable, PhpRef, RtResult, RuntimeError, Value, ZArray};
+use php_runtime::{KeyRef, Kind, Owned};
 
 /// `PHP_RANDOM_RANGE_ATTEMPTS`.
 pub const RANGE_ATTEMPTS: u32 = 50;
@@ -61,13 +62,13 @@ pub fn shuffle_table(ht: &mut HashTable, rng: &mut RangeFn<'_>) -> RtResult<()> 
 /// back. `None`, nothing changed, for any other value.
 fn shuffle_list_in_place(array: &PhpRef, rng: &mut RangeFn<'_>) -> Option<RtResult<()>> {
     let is_list = matches!(
-        &*array.borrow(),
-        Value::Array(a) if a.is_packed() && a.is_without_holes() && !a.is_empty()
+        array.borrow().kind(),
+        Kind::Array(a) if a.is_packed() && a.is_without_holes() && !a.is_empty()
     );
     if !is_list {
         return None;
     }
-    let Value::Array(mut work) = array.replace(Value::Null) else {
+    let Owned::Array(mut work) = array.replace(Value::Null).into_owned() else {
         return None;
     };
     let table = work.make_mut();
@@ -160,9 +161,9 @@ pub fn array_rand(array: &HashTable, num: i64, rng: &mut RangeFn<'_>) -> RtResul
     let mut out = HashTable::with_capacity(idx(num));
     for (j, k) in array.keys().enumerate() {
         if bitset[j] ^ negative {
-            let _ = out.push(match k {
-                ArrayKey::Int(i) => Value::Int(*i),
-                ArrayKey::Str(s) => Value::Str(s.clone()),
+            let _ = out.push(match k.kind() {
+                KeyRef::Int(i) => Value::Int(*i),
+                KeyRef::Str(s) => Value::Str(s.clone()),
             });
         }
     }

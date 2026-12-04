@@ -6,6 +6,7 @@
 //! `compare` and dimension handlers.
 
 use php_runtime::{BinaryOp, CastTarget, Obj, Value};
+use php_runtime::{Kind, Owned};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, ClassHooks, ModuleBuilder, VmResult};
 use php_vm::Vm;
 
@@ -16,13 +17,13 @@ fn slot(o: &Obj, n: usize) -> Value {
         .borrow()
         .get(n)
         .cloned()
-        .flatten()
+        .and_then(Value::into_opt)
         .unwrap_or_default()
 }
 
 fn set_slot(o: &Obj, n: usize, v: Value) {
     if let Some(s) = php_vm::object::data(o).slots.borrow_mut().get_mut(n) {
-        *s = Some(v);
+        *s = v;
     }
 }
 
@@ -48,8 +49,8 @@ fn ctor(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn is_class(v: &Value, name: &[u8]) -> Option<Obj> {
-    match v {
-        Value::Object(o) if php_vm::object::class_of(o).instance_of_name(name) => Some(o.clone()),
+    match v.kind() {
+        Kind::Object(o) if php_vm::object::class_of(o).instance_of_name(name) => Some(o.clone()),
         _ => None,
     }
 }
@@ -62,8 +63,8 @@ fn donc_do_operation(vm: &mut Vm, op: BinaryOp, a: &Value, b: &Value) -> VmResul
     }
     let mut val = |v: &Value| -> VmResult<i64> {
         match is_class(v, b"dooperationnocast") {
-            Some(o) => Ok(match slot(&o, 0) {
-                Value::Int(i) => i,
+            Some(o) => Ok(match slot(&o, 0).into_owned() {
+                Owned::Int(i) => i,
                 _ => 0,
             }),
             None => vm.value_to_int(v),
@@ -105,8 +106,8 @@ fn interrupt_compare(_vm: &mut Vm, a: &Value, b: &Value) -> VmResult<Option<i32>
         return Ok(None);
     };
     php_vm::interrupt::request_interrupt();
-    let n = |o: &Obj| match slot(o, 0) {
-        Value::Int(i) => i,
+    let n = |o: &Obj| match slot(o, 0).into_owned() {
+        Owned::Int(i) => i,
         _ => 0,
     };
     Ok(Some(match n(&x).cmp(&n(&y)) {
@@ -138,7 +139,7 @@ fn dim_read(vm: &mut Vm, o: &Obj, k: &Value) -> VmResult<Option<Value>> {
     use php_vm::ext::DimensionCtx;
     let ctx = vm.dimension_context();
     let appended = matches!(ctx, DimensionCtx::Append | DimensionCtx::AppendRw);
-    let offset = (!matches!(k, Value::Null) || !appended).then_some(k);
+    let offset = (!k.is_null() || !appended).then_some(k);
     dim_common(o, offset, READ);
     // BP_VAR_R / W / RW / IS / FUNC_ARG / UNSET.
     let ty = match ctx {

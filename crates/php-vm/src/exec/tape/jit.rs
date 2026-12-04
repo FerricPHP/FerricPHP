@@ -20,7 +20,7 @@
 //! instruction against the whitelist (`Jmp`, `++`/`--`, the small-int
 //! and int-literal assignments, the fused comparison-and-branch, the
 //! fused `++`-compare, and the fused `+ - *` into a variable), and
-//! `emit` writes one region of x86-64 code (on AArch64 Linux, the `a64`
+//! `emit` writes one region of x86-64 code (on `AArch64` Linux, the `a64`
 //! backend's A64 code, from the same plan) that runs the whole loop,
 //! jumping back internally at the close. Nothing else is compiled in
 //! this version; a region with anything else in it is not compiled.
@@ -64,6 +64,7 @@
 //! (a program's loops are few, and unloading machine code a thread may
 //! be running is a solved problem this version does not need).
 
+use php_runtime::{Kind, KindMut, Owned};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::os::raw::c_void;
@@ -114,18 +115,22 @@ const KTHIS: u8 = 7;
 /// inline argument buffer, `calls.rs`'s `MAX_ARGS`).
 const MAX_CALL_ARGS: usize = 6;
 
-/// A `Value`/`Option<Value>` slot's tag byte (offset 0 of the slot): the
-/// enum discriminant, pinned by the layout tests' `value_layout` below.
-const TAG_NULL: u8 = 0;
-const TAG_BOOL: u8 = 1;
-const TAG_INT: u8 = 2;
-/// The last of the scalar tags (`Null`, `Bool`, `Int`, `Float`): a tag
-/// above it is a reference-counted value, or nothing (`TAG_NONE`).
-const TAG_FLOAT: u8 = 3;
-const TAG_STR: u8 = 4;
-const TAG_ARRAY: u8 = 5;
-const TAG_OBJECT: u8 = 6;
-const TAG_RESOURCE: u8 = 7;
+/// A slot's type byte (`Z_TYPE`, the low byte of `u1.type_info`, at
+/// [`TYPE`] in the slot): php-src's type codes, which the slots hold
+/// exactly (`php_runtime::ty`). `IS_UNDEF` (an unset variable) is 0,
+/// below every value; `false` and `true` are types of their own.
+const TAG_UNDEF: u8 = php_runtime::ty::UNDEF;
+const TAG_NULL: u8 = php_runtime::ty::NULL;
+const TAG_FALSE: u8 = php_runtime::ty::FALSE;
+const TAG_TRUE: u8 = php_runtime::ty::TRUE;
+const TAG_INT: u8 = php_runtime::ty::LONG;
+/// The last of the scalar types (`IS_UNDEF` through `IS_DOUBLE`): a type
+/// above it is a string, an array, an object, a resource or a reference.
+const TAG_FLOAT: u8 = php_runtime::ty::DOUBLE;
+const TAG_STR: u8 = php_runtime::ty::STRING;
+const TAG_ARRAY: u8 = php_runtime::ty::ARRAY;
+const TAG_OBJECT: u8 = php_runtime::ty::OBJECT;
+const TAG_RESOURCE: u8 = php_runtime::ty::RESOURCE;
 /// Byte offset of an `Obj` handle's payload (`ObjectData`) in its
 /// allocation, from the handle pointer (the `ObjCell<T>` header):
 /// computed by `php-runtime`'s `obj_payload_offset` from the type itself.
@@ -181,8 +186,8 @@ const REF_BORROWS: Option<u32> = match php_runtime::PhpRef::BORROWS_OFFSET {
     Some(o) => Some(o as u32),
     None => None,
 };
-/// The tag of a `Value::Reference`.
-const TAG_REF: u8 = 8;
+/// The type of a reference (`IS_REFERENCE`).
+const TAG_REF: u8 = php_runtime::ty::REFERENCE;
 /// Byte offset of an array's element count (a `u32`) from the handle word
 /// of a `Value::Array`. The count of handles is the `u32` at the handle
 /// itself. Pinned by the layout tests' `array_handle_layout`.
@@ -224,34 +229,26 @@ const OBJ_LAZY: u32 = OBJ_PAYLOAD + std::mem::offset_of!(crate::object::ObjectDa
 /// Inside an inline `RefCell<T>`: the borrow source at 0, the value at 8.
 const REFCELL_BORROW: u32 = 0;
 const REFCELL_VALUE: u32 = 8;
-/// `Option::None` of a slot: a `Value` tag never reaches it. Which byte
-/// the compiler picks for the niche is its choice (9, the first value
-/// after the last variant, with older compilers; 255 with rustc 1.100), so
-/// it is read from the layout itself here, at compile time. The layout
-/// tests' `value_layout` pins it above every `Value` tag.
-const TAG_NONE: u8 = {
-    union Bytes {
-        slot: std::mem::ManuallyDrop<Option<php_runtime::Value>>,
-        bytes: [std::mem::MaybeUninit<u8>; 16],
-    }
-    let none = Bytes {
-        slot: std::mem::ManuallyDrop::new(None),
-    };
-    // SAFETY: byte 0 of a `None` slot is its niche tag, initialized (the
-    // compile-time evaluator rejects a read of an uninitialized byte).
-    unsafe { none.bytes[0].assume_init() }
-};
-// Every guard that tells "nothing" from a value relies on this: `None`
-// reads above every `Value` tag (above `Str`, the first non-scalar).
-const _: () = assert!(TAG_NONE > TAG_REF);
-/// The byte offset of an `Int` payload (the slot's `i64`) in its slot.
-const PAYLOAD: u32 = 8;
-/// The byte offset of a `Bool`'s value in its slot: the `bool` is the
-/// byte right after the tag (the variant's one field, of alignment 1),
-/// *not* the low byte of the payload word an `Int` uses. Every row that
-/// reads or writes a `Bool` goes through this (the layout tests'
-/// `value_layout` pins it).
-const BOOL_BYTE: u32 = 1;
+/// Byte offset of a slot's payload (`zval.value`: an int, a double's
+/// bits, a handle).
+const PAYLOAD: u32 = 0;
+/// Byte offset of a slot's type info (`zval.u1.type_info`, a `u32`): the
+/// type byte, then the type flags (`IS_TYPE_REFCOUNTED`,
+/// `IS_TYPE_COLLECTABLE`) and the extra byte. A store writes the whole
+/// word (`Z_TYPE_INFO_P(zv) = IS_LONG`), so no stale flag survives it.
+const TYPE: u32 = 8;
+const _: () = assert!(php_runtime::value::TYPE_OFFSET as u32 == TYPE);
+
+/// The type byte of the slot at `p` (`Z_TYPE_P`), read where the plan or
+/// a helper looks at a slot by address.
+///
+/// # Safety
+/// `p` points at a live 16-byte slot.
+#[inline(always)]
+unsafe fn ty_at(p: *const u8) -> u8 {
+    // SAFETY: the caller's contract; the type byte is inside the slot.
+    unsafe { *p.add(TYPE as usize) }
+}
 /// `size_of::<Inst>()`: a jump operand is a signed byte offset, and the
 /// plan works in instruction indexes.
 const INST_SIZE: i64 = 32;
@@ -308,8 +305,8 @@ impl JitCtx {
         let (cnt, tr) = {
             use std::sync::atomic::Ordering::Relaxed;
             (
-                tape.jit_cnt.load(Relaxed) as *const AtomicI32,
-                tape.jit_tr.load(Relaxed) as *const AtomicUsize,
+                tape.jit_cnt.load(Relaxed).cast_const(),
+                tape.jit_tr.load(Relaxed).cast_const(),
             )
         };
         if cnt.is_null() || tr.is_null() {
@@ -484,7 +481,7 @@ pub(crate) fn has_loop_close(tape: &[Inst]) -> bool {
 /// `foreach` step (`FeFetch*`), which no trace can take (the planner has
 /// no row for it: such a region is always refused). A tape whose loops
 /// are all of this kind gets no tables, and its frames run without the
-/// back-edge hook (on MediaWiki's tests, where no loop is ever compiled,
+/// back-edge hook (on `MediaWiki`'s tests, where no loop is ever compiled,
 /// counting them cost ~0.25%).
 fn iterates(tape: &[Inst], close: usize) -> bool {
     let head = jump_target(tape, close);
@@ -1387,19 +1384,19 @@ fn plan_move(st: &St, inst: &Inst) -> Option<JitMeta> {
         MOVE_CV => (KC, 0, 0),
         MOVE_TMP | MOVE_KEEP => (KT, 0, 0),
         MOVE_LIT => {
-            // SAFETY: a validated literal offset into a table of `Value`s
-            // (tag byte, then for a `Bool` its value byte, payload word),
-            // alive as long as the op array.
+            // SAFETY: a validated literal offset into a table of zvals
+            // (payload word, then type info), alive as long as the op
+            // array.
             unsafe {
                 let p = st.lits.add(inst.a as usize);
-                match *p {
+                match ty_at(p) {
                     TAG_INT => (
                         KL,
                         CONST_INT,
                         std::ptr::read_unaligned(p.add(PAYLOAD as usize).cast::<i64>()),
                     ),
                     TAG_NULL => (KL, CONST_NULL, 0),
-                    TAG_BOOL => (KL, CONST_BOOL, i64::from(*p.add(BOOL_BYTE as usize))),
+                    t @ (TAG_FALSE | TAG_TRUE) => (KL, CONST_BOOL, i64::from(t == TAG_TRUE)),
                     _ => {
                         std::hint::cold_path();
                         return None;
@@ -1430,7 +1427,7 @@ fn cv_holds_other(st: &St, off: u32) -> bool {
     // SAFETY: as in `cv_holds_array`.
     !st.cvs.is_null()
         && matches!(
-            unsafe { *st.cvs.add(off as usize) },
+            unsafe { ty_at(st.cvs.add(off as usize)) },
             TAG_STR | TAG_OBJECT | TAG_RESOURCE
         )
 }
@@ -1547,7 +1544,7 @@ impl BuiltinSite {
             SiteArg::Cv(cv) => f.slots.cvs().get(cv as usize)?.get()?,
             SiteArg::Tmp(t) => f.slots.tmps().get(t as usize)?,
         };
-        if matches!(v, php_runtime::Value::Reference(_)) {
+        if v.ty_in(php_runtime::tymask::REFERENCE) {
             return None;
         }
         Some(v)
@@ -1581,10 +1578,12 @@ impl BuiltinSite {
 #[inline(always)]
 #[allow(clippy::inline_always)] // once per consumed temporary and result
 fn put_tmp(slot: &mut php_runtime::Value, v: php_runtime::Value) {
-    use php_runtime::Value;
-    if matches!(
-        slot,
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+    if slot.ty_in(
+        php_runtime::tymask::UNDEF
+            | php_runtime::tymask::NULL
+            | php_runtime::tymask::BOOL
+            | php_runtime::tymask::LONG
+            | php_runtime::tymask::DOUBLE,
     ) {
         // Owns nothing: a plain store.
         std::mem::forget(std::mem::replace(slot, v));
@@ -1608,7 +1607,7 @@ fn jit_site_direct(
 ) -> Option<bool> {
     const MAX: usize = 4;
     let v = {
-        let mut sent: [&php_runtime::Value; MAX] = [&php_runtime::Value::Null; MAX];
+        let mut sent: [&php_runtime::Value; MAX] = [php_runtime::Value::null_ref(); MAX];
         for (slot, &a) in sent.iter_mut().zip(&s.args[..s.n]) {
             *slot = BuiltinSite::sent(a, f)?;
         }
@@ -1616,10 +1615,7 @@ fn jit_site_direct(
     };
     f.set_ip(s.ip);
     s.finish(f, v);
-    if crate::object::has_pending_destructors() && vm.run_pending_destructors().is_err() {
-        return Some(false);
-    }
-    Some(true)
+    Some(!(crate::object::has_pending_destructors() && vm.run_pending_destructors().is_err()))
 }
 
 /// Pure/non-reentrant builtin call executed directly from a JIT trace
@@ -1710,26 +1706,26 @@ fn jit_site_in_place(
             let pattern = match s.args[0] {
                 // SAFETY: a literal of the tape's op array, which outlives
                 // the frame running the trace.
-                SiteArg::Lit(p) => match unsafe { &*p } {
-                    php_runtime::Value::Str(z) => z,
-                    _ => {
+                SiteArg::Lit(p) => {
+                    if let php_runtime::Kind::Str(z) = unsafe { &*p }.kind() {
+                        z
+                    } else {
                         std::hint::cold_path();
                         return None;
                     }
-                },
-                a => match BuiltinSite::sent(a, f)? {
-                    php_runtime::Value::Str(z) => {
+                }
+                a => {
+                    if let php_runtime::Kind::Str(z) = BuiltinSite::sent(a, f)?.kind() {
                         pattern_owned = z.clone();
                         &pattern_owned
-                    }
-                    _ => {
+                    } else {
                         std::hint::cold_path();
                         return None;
                     }
-                },
+                }
             };
             // Held apart from the frame: the subject may be `$matches`.
-            let php_runtime::Value::Str(subject) = BuiltinSite::sent(s.args[1], f)? else {
+            let php_runtime::Kind::Str(subject) = BuiltinSite::sent(s.args[1], f)?.kind() else {
                 std::hint::cold_path();
                 return None;
             };
@@ -2392,8 +2388,8 @@ fn plan_builtin_row(code: &crate::opcode::Code, i: usize) -> Option<(JitMeta, us
         let mut defaults = Vec::new();
         let mut idx = n_args;
         while idx < upto {
-            match b.defaults.get(idx) {
-                Some(Some(d)) if idx >= required => defaults.push(crate::call::clone_value(d)),
+            match b.defaults.get(idx).and_then(php_runtime::Value::as_opt) {
+                Some(d) if idx >= required => defaults.push(crate::call::clone_value(d)),
                 _ => break,
             }
             idx += 1;
@@ -2707,7 +2703,7 @@ fn cv_holds_array(st: &St, off: u32) -> bool {
     // SAFETY: `off` is a variable offset the tape validated for the frame
     // `st` describes, whose slots are alive while the plan is made; the
     // first byte of a slot is its tag.
-    !st.cvs.is_null() && unsafe { *st.cvs.add(off as usize) } == TAG_ARRAY
+    !st.cvs.is_null() && unsafe { ty_at(st.cvs.add(off as usize)) } == TAG_ARRAY
 }
 
 /// What the compiled variable at byte offset `off` of the frame a plan is
@@ -2727,7 +2723,11 @@ fn cv_now(st: &St, off: u32) -> Option<&php_runtime::Value> {
 /// that holds a float right now: the row is then decided by its operands'
 /// tags ([`J_CMPS`]), not as two ints.
 fn cv_holds_float(st: &St, kind: u8, off: u32) -> bool {
-    kind == KC && matches!(cv_now(st, off), Some(php_runtime::Value::Float(_)))
+    kind == KC
+        && matches!(
+            cv_now(st, off).map(php_runtime::Value::kind),
+            Some(php_runtime::Kind::Float(_))
+        )
 }
 
 /// Whether the element rows of the compiled variable at `off` take the
@@ -2738,11 +2738,11 @@ fn cv_holds_float(st: &St, kind: u8, off: u32) -> bool {
 /// computes with unchecked).
 fn dim_wide_now(st: &St, off: u32) -> bool {
     use php_runtime::Value;
-    match cv_now(st, off) {
-        Some(Value::Reference(_)) => true,
-        Some(Value::Array(a)) => matches!(
-            a.values().next(),
-            Some(Value::Float(_) | Value::Bool(_) | Value::Null)
+    match cv_now(st, off).map(Value::kind) {
+        Some(Kind::Reference(_)) => true,
+        Some(Kind::Array(a)) => matches!(
+            a.values().next().map(Value::kind),
+            Some(Kind::Float(_) | Kind::Bool(_) | Kind::Undef | Kind::Null)
         ),
         _ => false,
     }
@@ -2755,7 +2755,7 @@ fn resolved_lit(st: &St, off: u32) -> Option<i64> {
     // (tag word then payload word), alive as long as the op array.
     unsafe {
         let p = st.lits.add(off as usize);
-        if *p == TAG_INT {
+        if ty_at(p) == TAG_INT {
             Some(std::ptr::read_unaligned(
                 p.add(PAYLOAD as usize).cast::<i64>(),
             ))
@@ -2771,7 +2771,7 @@ fn float_lit(st: &St, off: u32) -> Option<i64> {
     // SAFETY: as `resolved_lit`.
     unsafe {
         let p = st.lits.add(off as usize);
-        if *p == TAG_FLOAT {
+        if ty_at(p) == TAG_FLOAT {
             Some(std::ptr::read_unaligned(
                 p.add(PAYLOAD as usize).cast::<i64>(),
             ))
@@ -3341,8 +3341,8 @@ fn plan_prop_write(scope: usize, code: &crate::opcode::Code, inst: &Inst) -> Opt
         Operand::Tmp(t) | Operand::TmpKeep(t) if *t < code.num_tmps => {
             (KT, *t << SLOT_SHIFT, 0, matches!(val, Operand::Tmp(_)))
         }
-        Operand::Lit(l) => match code.literals.get(*l as usize) {
-            Some(php_runtime::Value::Int(v)) => (KL, 0, *v, false),
+        Operand::Lit(l) => match code.literals.get(*l as usize).map(php_runtime::Value::kind) {
+            Some(php_runtime::Kind::Int(v)) => (KL, 0, *v, false),
             _ => return None,
         },
         _ => return None,
@@ -3530,8 +3530,8 @@ fn plan_prop_opa(scope: usize, code: &crate::opcode::Code, inst: &Inst) -> Optio
         Operand::Tmp(t) | Operand::TmpKeep(t) if *t < code.num_tmps => {
             (KT, *t << SLOT_SHIFT, 0, matches!(val, Operand::Tmp(_)))
         }
-        Operand::Lit(l) => match code.literals.get(*l as usize) {
-            Some(php_runtime::Value::Int(v)) => (KL, 0, *v, false),
+        Operand::Lit(l) => match code.literals.get(*l as usize).map(php_runtime::Value::kind) {
+            Some(php_runtime::Kind::Int(v)) => (KL, 0, *v, false),
             _ => return None,
         },
         _ => return None,
@@ -3711,8 +3711,8 @@ fn plan_sprop_write(st: &St, code: &crate::opcode::Code, i: usize) -> Option<Jit
         Operand::Tmp(t) | Operand::TmpKeep(t) if *t < code.num_tmps => {
             (KT, *t << SLOT_SHIFT, 0, matches!(val, Operand::Tmp(_)))
         }
-        Operand::Lit(l) => match code.literals.get(*l as usize) {
-            Some(php_runtime::Value::Int(v)) => (KL, 0, *v, false),
+        Operand::Lit(l) => match code.literals.get(*l as usize).map(php_runtime::Value::kind) {
+            Some(php_runtime::Kind::Int(v)) => (KL, 0, *v, false),
             _ => return None,
         },
         _ => return None,
@@ -3822,10 +3822,10 @@ fn plan_const(st: &St, code: &crate::opcode::Code, i: usize) -> Option<JitMeta> 
     // The folded value: an int, or the `null`, `true` or `false` a
     // constant is as often defined to (`define('DEBUG', false)`). Anything
     // else (a float, a string, an array) is the interpreted row's.
-    let (kind, v) = match v {
-        php_runtime::Value::Int(v) => (CONST_INT, v),
-        php_runtime::Value::Null => (CONST_NULL, 0),
-        php_runtime::Value::Bool(b) => (CONST_BOOL, i64::from(b)),
+    let (kind, v) = match v.kind() {
+        Kind::Int(v) => (CONST_INT, *v),
+        Kind::Null => (CONST_NULL, 0),
+        Kind::Bool(b) => (CONST_BOOL, i64::from(*b)),
         _ => return None,
     };
     let mut m = JitMeta {
@@ -3852,7 +3852,7 @@ fn plan_const(st: &St, code: &crate::opcode::Code, i: usize) -> Option<JitMeta> 
                 .as_ref()
                 .map_or(0, |s| Rc::as_ptr(s) as i64 - i64::from(RC_VALUE_OFFSET));
         }
-        Some(ClassSpec::SelfClass) | Some(ClassSpec::Parent) => {
+        Some(ClassSpec::SelfClass | ClassSpec::Parent) => {
             m.sg = true;
             m.lit_b = (*f.scope_ref())
                 .as_ref()
@@ -3903,10 +3903,10 @@ fn plan_this_const(st: &St, code: &crate::opcode::Code, i: usize) -> Option<JitM
     };
     let this = f.this()?;
     let v = crate::rtcache::class_const_hit_obj_in(f, this, name).or_else(soft)?;
-    let (kind, v) = match v {
-        php_runtime::Value::Int(v) => (CONST_INT, v),
-        php_runtime::Value::Null => (CONST_NULL, 0),
-        php_runtime::Value::Bool(b) => (CONST_BOOL, i64::from(b)),
+    let (kind, v) = match v.kind() {
+        Kind::Int(v) => (CONST_INT, *v),
+        Kind::Null => (CONST_NULL, 0),
+        Kind::Bool(b) => (CONST_BOOL, i64::from(*b)),
         _ => return None,
     };
     if let Some(to) = to {
@@ -4020,14 +4020,18 @@ fn plan_dim(st: &St, code: &crate::opcode::Code, inst: &Inst) -> Option<(u16, Ji
             DIM_TMP | DIM_TMPKEEP if idx < code.num_tmps => {
                 Some((KT, idx << SLOT_SHIFT, 0, kind == DIM_TMP))
             }
-            DIM_LIT => match code.literals.get(idx as usize) {
-                Some(php_runtime::Value::Int(_)) => {
+            DIM_LIT => match code
+                .literals
+                .get(idx as usize)
+                .map(php_runtime::Value::kind)
+            {
+                Some(php_runtime::Kind::Int(_)) => {
                     // SAFETY: a literal of this op array's table, which
                     // `st.lits` is the base of (16 bytes each).
                     let p = unsafe { st.lits.add((idx << SLOT_SHIFT) as usize) };
                     Some((KL, 0, p as i64, false))
                 }
-                Some(php_runtime::Value::Str(_)) if key => {
+                Some(php_runtime::Kind::Str(_)) if key => {
                     // SAFETY: as above.
                     let p = unsafe { st.lits.add((idx << SLOT_SHIFT) as usize) };
                     Some((KL, 0, p as i64, false))
@@ -4050,7 +4054,10 @@ fn plan_dim(st: &St, code: &crate::opcode::Code, inst: &Inst) -> Option<(u16, Ji
             // leave at this row in every iteration until it is switched
             // off, its compile wasted (`read_str_offset` in
             // Zend/micro_bench.php).
-            if matches!(cv_now(st, sb), Some(php_runtime::Value::Str(_))) {
+            if matches!(
+                cv_now(st, sb).map(php_runtime::Value::kind),
+                Some(php_runtime::Kind::Str(_))
+            ) {
                 std::hint::cold_path();
                 return None;
             }
@@ -4077,8 +4084,10 @@ fn plan_dim(st: &St, code: &crate::opcode::Code, inst: &Inst) -> Option<(u16, Ji
             // helper right now.
             let str_key = dk == DIM_LIT
                 && matches!(
-                    code.literals.get(inst.b as usize),
-                    Some(php_runtime::Value::Str(_))
+                    code.literals
+                        .get(inst.b as usize)
+                        .map(php_runtime::Value::kind),
+                    Some(php_runtime::Kind::Str(_))
                 );
             let m = JitMeta {
                 class: C_DIMR,
@@ -4157,7 +4166,8 @@ const DIM_GET_EXACT_KEY: u32 = 2;
 unsafe fn slot_int(p: *const u8) -> Option<i64> {
     // SAFETY: the caller's contract.
     unsafe {
-        (*p == TAG_INT).then(|| std::ptr::read_unaligned(p.add(PAYLOAD as usize).cast::<i64>()))
+        (ty_at(p) == TAG_INT)
+            .then(|| std::ptr::read_unaligned(p.add(PAYLOAD as usize).cast::<i64>()))
     }
 }
 
@@ -4186,55 +4196,44 @@ unsafe extern "C" fn jit_dim_get(
     // SAFETY: the caller's contract; the element is copied out before the
     // destination, which may be any slot, is written.
     unsafe {
-        let Some(Value::Array(a)) = (*arr).get() else {
+        let Some(a) = (*arr).value().as_array() else {
             return 1;
         };
         // The offset: an int key, or a string looked up as a key (a
         // numeric string names its int key, as everywhere).
-        let found = match *idx {
+        let found = match ty_at(idx) {
             TAG_INT => a.get_int(std::ptr::read_unaligned(
                 idx.add(PAYLOAD as usize).cast::<i64>(),
             )),
             // A slot holding a string is a `Value::Str` whatever kind of
             // slot it is (a variable's `Some` has its value's layout).
-            TAG_STR => match &*idx.cast::<Value>() {
+            TAG_STR => match (*idx.cast::<Value>()).as_str() {
                 // A literal key the tape already found to be no integer
                 // key (`FetchDimSC`) is looked up as it is.
-                Value::Str(s) if flags & DIM_GET_EXACT_KEY != 0 => a.get_str(s),
-                Value::Str(s) => a.get_sym(s),
-                _ => None,
+                Some(s) if flags & DIM_GET_EXACT_KEY != 0 => a.get_str(s),
+                Some(s) => a.get_sym(s),
+                None => None,
             },
             _ => None,
         };
-        let Some(Value::Int(v)) = found else {
+        let Some(v) = found.and_then(Value::as_int) else {
             return 1;
         };
-        let v = *v;
-        if flags & DIM_GET_TO_CV != 0 {
-            // The destination slot, exclusively: the frame's other slots
-            // are read through `arr`/`key`, never this one's value.
-            let slot = &mut *dst.cast::<crate::vm::CvSlot>();
-            if matches!(
-                slot.get(),
-                Some(Value::Array(_) | Value::Object(_) | Value::Reference(_) | Value::Resource(_))
-            ) {
-                return 1;
-            }
-            // What was there is nothing, a scalar (it owns nothing: no
-            // drop glue for it) or a string, which is released.
-            match slot.set(Some(Value::Int(v))) {
-                old @ Some(Value::Str(_)) => drop(old),
-                old => std::mem::forget(old),
-            }
+        // The destination slot, exclusively: the frame's other slots are
+        // read through `arr`/`key`, never this one's value. `ZVAL_LONG`
+        // over a value that owns nothing (`Z_REFCOUNTED_P` clear), or over
+        // a string, which is released; anything else is the row's.
+        let slot = if flags & DIM_GET_TO_CV != 0 {
+            (*dst.cast::<crate::vm::CvSlot>()).as_mut()
         } else {
-            let slot = &mut *dst.cast::<Value>();
-            if !slot.is_plain() {
-                return 1;
-            }
-            match std::mem::replace(slot, Value::Int(v)) {
-                old @ Value::Str(_) => drop(old),
-                old => std::mem::forget(old),
-            }
+            &mut *dst.cast::<Value>()
+        };
+        if !slot.is_refcounted() {
+            std::mem::forget(slot.assign(Value::Int(v)));
+        } else if slot.ty() == php_runtime::ty::STRING {
+            drop(slot.assign(Value::Int(v)));
+        } else {
+            return 1;
         }
         0
     }
@@ -4269,11 +4268,11 @@ unsafe extern "C" fn jit_quick_tail(
             return 1;
         };
         let slot = &mut *dst.cast::<Value>();
-        if !slot.is_plain() || !matches!(v, Value::Int(_) | Value::Float(_)) {
+        if !slot.is_plain() || !v.ty_in(php_runtime::tymask::LONG | php_runtime::tymask::DOUBLE) {
             return 1;
         }
-        match std::mem::replace(slot, v) {
-            old @ Value::Str(_) => drop(old),
+        match std::mem::replace(slot, v).into_owned() {
+            old @ Owned::Str(_) => drop(old),
             old => std::mem::forget(old),
         }
         0
@@ -4329,15 +4328,15 @@ unsafe extern "C" fn jit_dim_get_wide(
                 return 1;
             };
             let through;
-            let arr = match held {
-                Value::Array(arr) => arr,
-                Value::Reference(r) => {
+            let arr = match held.kind() {
+                Kind::Array(arr) => arr,
+                Kind::Reference(r) => {
                     let Some(inner) = r.try_borrow() else {
                         return 1;
                     };
                     through = inner;
-                    match &*through {
-                        Value::Array(arr) => arr,
+                    match through.kind() {
+                        Kind::Array(arr) => arr,
                         _ => return 1,
                     }
                 }
@@ -4346,9 +4345,12 @@ unsafe extern "C" fn jit_dim_get_wide(
             let Some(elem) = super::dims::int_elem(arr, i) else {
                 return 1;
             };
-            if !matches!(
-                elem,
-                Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+            if !elem.ty_in(
+                php_runtime::tymask::UNDEF
+                    | php_runtime::tymask::NULL
+                    | php_runtime::tymask::BOOL
+                    | php_runtime::tymask::LONG
+                    | php_runtime::tymask::DOUBLE,
             ) {
                 return 1;
             }
@@ -4356,9 +4358,9 @@ unsafe extern "C" fn jit_dim_get_wide(
         };
         // What the destination holds, by its tag: a scalar (or nothing, in
         // a variable) is written over, a string released first.
-        match *dst {
-            TAG_NULL | TAG_BOOL | TAG_INT | TAG_FLOAT => {}
-            TAG_NONE if word & DIM_WIDE_TO_CV != 0 => {}
+        match ty_at(dst) {
+            // `IS_UNDEF` through `IS_DOUBLE`: nothing to release.
+            TAG_UNDEF..=TAG_FLOAT => {}
             TAG_STR if word & DIM_WIDE_TO_CV != 0 => {
                 drop((*dst.cast::<crate::vm::CvSlot>()).set(None));
             }
@@ -4393,7 +4395,7 @@ unsafe extern "C" fn jit_dim_set_wide(
     // variable's `Some` has its value's layout).
     unsafe {
         let v = match *val {
-            TAG_NULL | TAG_BOOL | TAG_INT | TAG_FLOAT => std::ptr::read(val.cast::<Value>()),
+            TAG_NULL..=TAG_FLOAT => std::ptr::read(val.cast::<Value>()),
             _ => return 1,
         };
         let key = if idx.is_null() {
@@ -4427,23 +4429,22 @@ unsafe extern "C" fn jit_dim_get_key(
     // SAFETY: the caller's contract; the element is copied out before the
     // destination is written.
     unsafe {
-        let (Some(Value::Array(a)), Value::Str(k)) = ((*arr).get(), &*key) else {
+        let (Some(a), Some(k)) = ((*arr).value().as_array(), (*key).as_str()) else {
             return 1;
         };
-        let Some(Value::Int(v)) = a.get_str(k) else {
+        let Some(v) = a.get_str(k).and_then(Value::as_int) else {
             return 1;
         };
-        let v = *v;
-        // The destination slot, exclusively (as above).
-        let slot = &mut *dst;
-        match slot.get() {
-            // Nothing or a scalar: it owns nothing.
-            None | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) => {
-                std::mem::forget(slot.set(Some(Value::Int(v))));
-            }
-            // A string is released.
-            Some(Value::Str(_)) => drop(slot.set(Some(Value::Int(v)))),
-            Some(_) => return 1,
+        // The destination slot, exclusively (as above): `ZVAL_LONG` over a
+        // value that owns nothing (`Z_REFCOUNTED_P` clear), or over a
+        // string, which is released; anything else is the row's.
+        let slot = (*dst).as_mut();
+        if !slot.is_refcounted() {
+            std::mem::forget(slot.assign(Value::Int(v)));
+        } else if slot.ty() == php_runtime::ty::STRING {
+            drop(slot.assign(Value::Int(v)));
+        } else {
+            return 1;
         }
         0
     }
@@ -4482,7 +4483,8 @@ unsafe extern "C" fn jit_dim_set(
                 None => return 1,
             }
         };
-        let Some(Value::Array(a)) = (*arr).as_mut() else {
+        let Some(KindMut::Array(mut a)) = ((*arr).as_mut()).as_opt_mut().map(Value::kind_mut)
+        else {
             return 1;
         };
         let Some(tbl) = a.get_mut_unshared() else {
@@ -4513,19 +4515,15 @@ unsafe extern "C" fn jit_dim_op(
     val: *const u8,
     op: u32,
 ) -> u32 {
-    use php_runtime::Value;
     // SAFETY: the caller's contract; as in `jit_dim_set`.
     unsafe {
         let (Some(i), Some(y)) = (slot_int(idx), slot_int(val)) else {
             return 1;
         };
-        let Some(Value::Array(a)) = (*arr).as_mut() else {
+        let Some(tbl) = (*arr).as_mut().array_mut_unshared() else {
             return 1;
         };
-        let Some(tbl) = a.get_mut_unshared() else {
-            return 1;
-        };
-        let Some(Value::Int(x)) = tbl.get_int_mut(i) else {
+        let Some(x) = tbl.get_int_mut(i).and_then(php_runtime::Slot::as_int_mut) else {
             return 1;
         };
         let r = match op {
@@ -4634,11 +4632,10 @@ fn global_tag_now(st: &St, at: usize) -> Option<u8> {
     }
     // SAFETY: `TRACE_VM` names the VM of the frame the plan is made in
     // ([`back_edge_slow`] set it on the way here), which nothing else uses
-    // meanwhile; the address returned is of a live slot, whose first byte
-    // is its tag.
+    // meanwhile; the address returned is of a live slot.
     unsafe {
         let addr = super::global_slot_addr(&*vm, &*st.f, at);
-        (addr != 0).then(|| *(addr as *const u8))
+        (addr != 0).then(|| ty_at(addr as *const u8))
     }
 }
 
@@ -4715,8 +4712,9 @@ unsafe extern "C" fn jit_row_vm_read(
                         f.slots
                             .cvs()
                             .get(cv as usize)
-                            .and_then(crate::vm::CvSlot::get),
-                        Some(php_runtime::Value::Reference(_))
+                            .and_then(crate::vm::CvSlot::get)
+                            .map(php_runtime::Value::kind),
+                        Some(php_runtime::Kind::Reference(_))
                     )
                 });
                 if by_ref {
@@ -4742,7 +4740,7 @@ unsafe extern "C" fn jit_row_vm_read(
 /// index `i`, for the classes that jump.
 fn jump_target(tape: &[Inst], i: usize) -> usize {
     #[allow(clippy::cast_possible_wrap)]
-    let off = (tape[i].c as i32) as i64;
+    let off = i64::from(tape[i].c as i32);
     (i as i64 + off / INST_SIZE) as usize
 }
 
@@ -4819,9 +4817,10 @@ fn plan_scan(
                 op: step_op,
                 ..tape[i]
             };
-            match classify(st, &row) {
-                Some((c, m)) => (c, m, 1, None),
-                None => rej!(format!("[{i}] step of a split row not whitelisted")),
+            if let Some((c, m)) = classify(st, &row) {
+                (c, m, 1, None)
+            } else {
+                rej!(format!("[{i}] step of a split row not whitelisted"))
             }
         } else if tape[i].op == TOp::CallInit {
             if tape[i].k == super::calls::CALL_NEW {
@@ -4845,42 +4844,51 @@ fn plan_scan(
             // `FetchObjPropTo` is scanned and emitted as its own row
             // (the read stores into its temporary and that row moves
             // it, mirroring the interpreted fall-through).
-            match plan_prop_row(scope, code, &tape[i], C_PROP, plan_prop) {
-                Some((c, m)) => (c, m, 1, None),
-                None => rej!(format!("[{i}] property read not inlinable")),
+            if let Some((c, m)) = plan_prop_row(scope, code, &tape[i], C_PROP, plan_prop) {
+                (c, m, 1, None)
+            } else {
+                rej!(format!("[{i}] property read not inlinable"))
             }
         } else if tape[i].op == TOp::AssignObjProp {
-            match plan_prop_row(scope, code, &tape[i], C_PROPW, plan_prop_write) {
-                Some((c, m)) => (c, m, 1, None),
-                None => rej!(format!("[{i}] property write not inlinable")),
+            if let Some((c, m)) = plan_prop_row(scope, code, &tape[i], C_PROPW, plan_prop_write) {
+                (c, m, 1, None)
+            } else {
+                rej!(format!("[{i}] property write not inlinable"))
             }
         } else if tape[i].op == TOp::IncDecObjProp {
-            match plan_prop_row(scope, code, &tape[i], C_PROPINC, plan_prop_incdec) {
-                Some((c, m)) => (c, m, 1, None),
-                None => rej!(format!("[{i}] property inc/dec not inlinable")),
+            if let Some((c, m)) = plan_prop_row(scope, code, &tape[i], C_PROPINC, plan_prop_incdec)
+            {
+                (c, m, 1, None)
+            } else {
+                rej!(format!("[{i}] property inc/dec not inlinable"))
             }
         } else if tape[i].op == TOp::IssetObjProp {
-            match plan_prop_row(scope, code, &tape[i], C_PROPISSET, plan_prop_isset) {
-                Some((c, m)) => (c, m, 1, None),
-                None => rej!(format!("[{i}] property isset/empty not inlinable")),
+            if let Some((c, m)) = plan_prop_row(scope, code, &tape[i], C_PROPISSET, plan_prop_isset)
+            {
+                (c, m, 1, None)
+            } else {
+                rej!(format!("[{i}] property isset/empty not inlinable"))
             }
         } else if tape[i].op == TOp::AssignOpObjProp {
-            match plan_prop_row(scope, code, &tape[i], C_PROPOPA, plan_prop_opa) {
-                Some((c, m)) => (c, m, 1, None),
-                None => rej!(format!("[{i}] property op= not inlinable")),
+            if let Some((c, m)) = plan_prop_row(scope, code, &tape[i], C_PROPOPA, plan_prop_opa) {
+                (c, m, 1, None)
+            } else {
+                rej!(format!("[{i}] property op= not inlinable"))
             }
         } else if tape[i].op == TOp::IncDecStatic {
-            match plan_sprop_incdec(st, code, i) {
-                Some(m) => (C_SPROPINC, m, 1, None),
-                None => rej!(format!("[{i}] static property ++/-- not inlinable")),
+            if let Some(m) = plan_sprop_incdec(st, code, i) {
+                (C_SPROPINC, m, 1, None)
+            } else {
+                rej!(format!("[{i}] static property ++/-- not inlinable"))
             }
         } else if matches!(tape[i].op, TOp::ThisConst | TOp::ThisConstTo) {
             // The row covers the `FetchThis` and the constant read; the
             // folded `AssignCv` of a `ThisConstTo` is its own row, as after
             // a property read.
-            match plan_this_const(st, code, i) {
-                Some(m) => (C_CONSTI, m, 2, None),
-                None => rej!(format!("[{i}] $this::NAME not foldable")),
+            if let Some(m) = plan_this_const(st, code, i) {
+                (C_CONSTI, m, 2, None)
+            } else {
+                rej!(format!("[{i}] $this::NAME not foldable"))
             }
         } else if tape[i].op == TOp::VmOp {
             // A read through the global scope; any other `VmOp` (a
@@ -4890,7 +4898,9 @@ fn plan_scan(
             };
             // The slot holds a scalar or an array right now: the trace
             // reads it itself. Else the tape's read, through its helper.
-            if global_tag_now(st, i).is_some_and(|tag| tag <= TAG_FLOAT || tag == TAG_ARRAY) {
+            if global_tag_now(st, i)
+                .is_some_and(|tag| (TAG_NULL..=TAG_FLOAT).contains(&tag) || tag == TAG_ARRAY)
+            {
                 m.class = C_GREAD;
                 m.slot = greads;
                 greads += 1;
@@ -4915,9 +4925,10 @@ fn plan_scan(
             };
             (C_DIMSR, m, 1, None)
         } else if is_dim_row(tape[i].op) {
-            match plan_dim(st, code, &tape[i]) {
-                Some((c, m, step)) => (c, m, step, None),
-                None => rej!(format!("[{i}] array row not inlinable")),
+            if let Some((c, m, step)) = plan_dim(st, code, &tape[i]) {
+                (c, m, step, None)
+            } else {
+                rej!(format!("[{i}] array row not inlinable"))
             }
         } else if matches!(
             tape[i].op,
@@ -4936,9 +4947,10 @@ fn plan_scan(
             // itself is still at this index, so the planners
             // decode it (static properties and constants inline; anything
             // else stays the interpreted row).
-            match plan_ext(st, code, i) {
-                Some((c, m)) => (c, m, 1, None),
-                None => rej!(format!("[{i}] spec row not inlinable")),
+            if let Some((c, m)) = plan_ext(st, code, i) {
+                (c, m, 1, None)
+            } else {
+                rej!(format!("[{i}] spec row not inlinable"))
             }
         } else {
             // No code of the trace's own: the tape's handler, if the row
@@ -5076,7 +5088,7 @@ fn plan_scan(
     // by its own known-Int analysis, so they get no entry guard; its
     // *caller* operands (the `Send` sources) are read as ints by the
     // trace, and its result temporary is fully written.
-    let has_calls = calls.iter().any(|c| c.is_some());
+    let has_calls = calls.iter().any(std::option::Option::is_some);
     // Some inlined method call re-checks the frame's calling scope (and
     // reads a `$this` receiver through the frame), or a property read
     // re-checks the scope: keep the frame pointer (entry argument `rdx`)
@@ -5856,10 +5868,13 @@ fn plan_call(st: &St, code: &crate::opcode::Code, init: usize) -> Option<CallPla
                     // `f($x)` passes a plain variable as a *place*; the
                     // plain shapes have no by-ref parameter, so it is
                     // just a value read of that compiled variable.
-                    ArgSrc::Place(pid) => match super::calls::place_cv(code, *pid) {
-                        Some(cv) => Operand::Cv(cv),
-                        None => rj!("place arg is not a plain variable"),
-                    },
+                    ArgSrc::Place(pid) => {
+                        if let Some(cv) = super::calls::place_cv(code, *pid) {
+                            Operand::Cv(cv)
+                        } else {
+                            rj!("place arg is not a plain variable")
+                        }
+                    }
                     _ => rj!("send arg is not a plain value"),
                 };
                 let (kind, off) = match o {
@@ -5868,10 +5883,13 @@ fn plan_call(st: &St, code: &crate::opcode::Code, init: usize) -> Option<CallPla
                     // resolved below if the send turns out to be live;
                     // a dead send is dropped whatever it holds.
                     Operand::Lit(l) if l < super::SLOT_LIMIT => (KL, l << SLOT_SHIFT),
-                    _ => match src(code, o) {
-                        Some(ko) => ko,
-                        None => rj!("send arg {o:?} has no inlinable source"),
-                    },
+                    _ => {
+                        if let Some(ko) = src(code, o) {
+                            ko
+                        } else {
+                            rj!("send arg {o:?} has no inlinable source")
+                        }
+                    }
                 };
                 if kind == KI {
                     // A small-int constant operand: `src` carried its
@@ -5940,10 +5958,13 @@ fn plan_call(st: &St, code: &crate::opcode::Code, init: usize) -> Option<CallPla
         let (kind, off) = match obj {
             // `$this` is not a slot: the guard reads the frame field.
             Operand::Unused => (KTHIS, 0),
-            _ => match src(code, *obj) {
-                Some((kind @ (KC | KT), off)) => (kind, off),
-                _ => rj!("method-call receiver has no inlinable source"),
-            },
+            _ => {
+                if let Some((kind @ (KC | KT), off)) = src(code, *obj) {
+                    (kind, off)
+                } else {
+                    rj!("method-call receiver has no inlinable source")
+                }
+            }
         };
         let cache = code.method_cache.borrow();
         let Some(cached) = cache.get(init).and_then(|c| c.as_ref()) else {
@@ -5974,9 +5995,10 @@ fn plan_call(st: &St, code: &crate::opcode::Code, init: usize) -> Option<CallPla
         } else {
             scope as i64 - i64::from(RC_VALUE_OFFSET)
         };
-        let cls = match cached.class.upgrade() {
-            Some(c) => c,
-            None => rjs!("cached receiver class is dead"),
+        let cls = if let Some(c) = cached.class.upgrade() {
+            c
+        } else {
+            rjs!("cached receiver class is dead")
         };
         if cls.hooks.as_ref().and_then(|h| h.get_method).is_some() {
             rj!("receiver class has a get_method hook");
@@ -6010,11 +6032,12 @@ fn plan_call(st: &St, code: &crate::opcode::Code, init: usize) -> Option<CallPla
         let off = cv << SLOT_SHIFT;
         // SAFETY: the frame outlives the plan (the trace runs in it).
         let f = unsafe { &*st.f };
-        let Some(php_runtime::Value::Object(o)) = f
+        let Some(php_runtime::Kind::Object(o)) = f
             .slots
             .cvs()
             .get(cv as usize)
             .and_then(crate::vm::CvSlot::get)
+            .map(php_runtime::Value::kind)
         else {
             rjs!("the called variable holds no object");
         };
@@ -6211,14 +6234,17 @@ fn plan_call(st: &St, code: &crate::opcode::Code, init: usize) -> Option<CallPla
             let Some((rk, roff, cls)) = recv else {
                 rj!("callee row {bc} ({:?}) without a receiver", row.op);
             };
-            match plan_callee_prop(&uf.code, &row, callee_scope, cls as usize, rk, roff) {
-                Some(cm) => cm,
-                None => rj!("callee property row {bc} ({:?}) not inlinable", row.op),
+            if let Some(cm) = plan_callee_prop(&uf.code, &row, callee_scope, cls as usize, rk, roff)
+            {
+                cm
+            } else {
+                rj!("callee property row {bc} ({:?}) not inlinable", row.op)
             }
         } else {
-            let (c, m) = match classify(&cst, &row) {
-                Some(cm) => cm,
-                None => rj!("callee row {bc} ({:?}) not classifiable", row.op),
+            let (c, m) = if let Some(cm) = classify(&cst, &row) {
+                cm
+            } else {
+                rj!("callee row {bc} ({:?}) not classifiable", row.op)
             };
             if !matches!(
                 c,
@@ -6533,9 +6559,10 @@ fn plan_call(st: &St, code: &crate::opcode::Code, init: usize) -> Option<CallPla
             chk: false,
         },
         o => {
-            let (mut kind, mut off) = match src(&uf.code, o) {
-                Some(ko) => ko,
-                None => rj!("callee return {o:?} has no inlinable source"),
+            let (mut kind, mut off) = if let Some(ko) = src(&uf.code, o) {
+                ko
+            } else {
+                rj!("callee return {o:?} has no inlinable source")
             };
             if kind == KI {
                 let v = i64::from(off as i32);
@@ -6756,18 +6783,14 @@ impl Emitter {
         self.put(&b);
     }
 
-    /// `cmp byte [base + off], imm8` (`80 /7`, disp32): base 0 = `rdi`
-    /// (rm 111, modrm 0xBF), 1 = `rsi` (rm 110, modrm 0xBE). `rm=110`
-    /// is `rsi` *without* any REX; `REX.B` would name `r14`.
+    /// `cmp byte [base + off + TYPE], imm8` (`80 /7`, disp32): the type
+    /// byte of the slot at `off`. Base 0 = `rdi` (rm 111, modrm 0xBF), 1 =
+    /// `rsi` (rm 110, modrm 0xBE). `rm=110` is `rsi` *without* any REX;
+    /// `REX.B` would name `r14`.
     fn cmpb(&mut self, base: u8, off: u32, imm: u8) {
         self.put(&[0x80, if base == 1 { 0xBE } else { 0xBF }]);
-        self.put(&off.to_le_bytes());
+        self.put(&off.wrapping_add(TYPE).to_le_bytes());
         self.put(&[imm]);
-    }
-
-    /// Bytes `cmpb` emits for `base` (the guard-skip maths needs this).
-    fn cmpb_len(_base: u8) -> usize {
-        7
     }
 
     /// `mov rax, [base + off + 8]`: the payload of a slot already known
@@ -6882,12 +6905,12 @@ impl Emitter {
         self.put(&imm.to_le_bytes());
     }
 
-    /// `cmp byte [rax + disp32], imm8` (`80 B8 d32 imm8`): the tag byte
-    /// of the slot array already dereferenced into `rax`. `rm = 000` is
-    /// `rax` without any REX.
+    /// `cmp byte [rax + off + TYPE], imm8` (`80 B8 d32 imm8`): the type
+    /// byte of the slot at `off` of the slot array already dereferenced
+    /// into `rax`. `rm = 000` is `rax` without any REX.
     fn cmpb_rax(&mut self, off: u32, imm: u8) {
         self.put(&[0x80, 0xB8]);
-        self.put(&off.to_le_bytes());
+        self.put(&off.wrapping_add(TYPE).to_le_bytes());
         self.put(&[imm]);
     }
 
@@ -6897,7 +6920,7 @@ impl Emitter {
         self.put(&[REX_W | REX_R, 0x39, 0xC8]);
     }
 
-    /// The `mod=10, disp32` ModRM byte for memory base `rdi` (KC),
+    /// The `mod=10, disp32` `ModRM` byte for memory base `rdi` (KC),
     /// `rsi` (KT) or `rdx` (KR), with `reg` from the high three bits
     /// (`0` = `rax`, 1 = `r9`): the three fields are `mod`, `reg`, `rm`.
     fn rm3(base: u8, reg: u8) -> u8 {
@@ -6962,30 +6985,57 @@ impl Emitter {
         self.put(&v.to_le_bytes());
     }
 
-    /// `mov byte [rdi/rsi/rdx + off], imm8`: the tag store (always
-    /// after the payload store: a slot is only ever read as a value at
-    /// a safe point, between compiled calls, where the pair is stable)
-    /// with an explicit base (`rsi` for a temporary, `rdx` for a scratch
-    /// slot) and value (`C6 /0`: modrm 0x87/0x86/0x82).
+    /// `mov dword [rdi/rsi/rdx + off + TYPE], imm32` (`C7 /0`): the type
+    /// info store of a scalar (`Z_TYPE_INFO_P(zv) = IS_LONG` & co.: the
+    /// type byte with no flags), always after the payload store (a slot
+    /// is only ever read as a value at a safe point, between compiled
+    /// calls, where the pair is stable), with an explicit base (`rsi` for
+    /// a temporary, `rdx` for a scratch slot).
     fn store_tag_base(&mut self, base: u8, off: u32, tag: u8) {
-        self.put(&[0xC6, Self::rm3(base, 0)]);
-        self.put(&off.to_le_bytes());
-        self.put(&[tag]);
+        debug_assert!(tag <= TAG_FLOAT, "only a scalar's type info is a bare type");
+        self.put(&[0xC7, Self::rm3(base, 0)]);
+        self.put(&off.wrapping_add(TYPE).to_le_bytes());
+        self.put(&u32::from(tag).to_le_bytes());
     }
 
-    /// `mov byte [base + off], cl` (`88 /r` with the `reg` field `001` =
-    /// `cl`; no REX, so the bases stay `rdi`/`rsi`/`rdx`): one byte of a
-    /// slot, used for a `Bool`'s value at `BOOL_BYTE`.
-    fn store_cl_base(&mut self, base: u8, off: u32) {
-        self.put(&[0x88, Self::rm3(base, 1)]);
-        self.put(&off.to_le_bytes());
-    }
-
-    /// `movzx ecx, byte [base + off]` (`0F B6 /r` with the `reg` field
-    /// `001` = `ecx`): one byte of a slot, zero-extended.
-    fn load_cl_base(&mut self, base: u8, off: u32) {
+    /// `movzx ecx, byte [base + off + TYPE]` (`0F B6 /r` with the `reg`
+    /// field `001` = `ecx`): the type byte of a slot, zero-extended.
+    fn load_type_cl(&mut self, base: u8, off: u32) {
         self.put(&[0x0F, 0xB6, Self::rm3(base, 1)]);
-        self.put(&off.to_le_bytes());
+        self.put(&off.wrapping_add(TYPE).to_le_bytes());
+    }
+
+    /// The type info word of one slot copied into another (`mov ecx,
+    /// [from + TYPE]`, `mov [to + TYPE], ecx`: `8B`/`89 /r`, no REX, 32
+    /// bits): what moves a bool (whose value is its type).
+    fn copy_type_info(&mut self, from_base: u8, from: u32, to_base: u8, to: u32) {
+        self.put(&[0x8B, Self::rm3(from_base, 1)]);
+        self.put(&from.wrapping_add(TYPE).to_le_bytes());
+        self.put(&[0x89, Self::rm3(to_base, 1)]);
+        self.put(&to.wrapping_add(TYPE).to_le_bytes());
+    }
+
+    /// `sub ecx, 2` (`83 E9 02`): a bool's type (`IS_FALSE` 2, `IS_TRUE`
+    /// 3) in `ecx` made its value (0, 1); any other type lands above 1
+    /// (unsigned) for a following `cmp ecx, 1`.
+    fn bool_of_type_ecx(&mut self) {
+        self.put(&[0x83, 0xE9, TAG_FALSE]);
+    }
+
+    /// `cmp ecx, 1` (`83 F9 01`): after [`Self::bool_of_type_ecx`], `ja`
+    /// leaves for a type that is no bool.
+    fn cmp_ecx_1(&mut self) {
+        self.put(&[0x83, 0xF9, 0x01]);
+    }
+
+    /// The bool in `ecx` (0 or 1) stored into the slot at `off` as its
+    /// type info (`ZVAL_BOOL`: `IS_FALSE` + value; a bool has no payload):
+    /// `add ecx, 2` (`83 C1 02`), `mov [base + off + TYPE], ecx` (`89 /r`,
+    /// no REX: 32 bits). `ecx` holds the type afterwards.
+    fn store_bool_ecx(&mut self, base: u8, off: u32) {
+        self.put(&[0x83, 0xC1, TAG_FALSE]);
+        self.put(&[0x89, Self::rm3(base, 1)]);
+        self.put(&off.wrapping_add(TYPE).to_le_bytes());
     }
 }
 impl Emitter {
@@ -7042,12 +7092,12 @@ impl Emitter {
         self.put(&off.to_le_bytes());
     }
 
-    /// `mov [base + off], rcx` (`48 89 /r` with `reg` = `rcx`): the first
-    /// word of a slot, its tag byte with the bytes after it
-    /// ([`Self::store_rcx_base`] writes the payload word).
-    fn store_rcx_first(&mut self, base: u8, off: u32) {
-        self.put(&[REX_W, 0x89, Self::rm3(base, 1)]);
-        self.put(&off.to_le_bytes());
+    /// `mov [base + off + TYPE], ecx` (`89 /r` with `reg` = `ecx`, no
+    /// REX: 32 bits): a slot's type info word (`ZVAL_COPY_VALUE` copies
+    /// it, not `u2`; [`Self::store_rcx_base`] writes the payload word).
+    fn store_type_ecx(&mut self, base: u8, off: u32) {
+        self.put(&[0x89, Self::rm3(base, 1)]);
+        self.put(&off.wrapping_add(TYPE).to_le_bytes());
     }
 
     /// `mov rcx, [rax + off]` (`48 8B 88 d32`): a word of the slot
@@ -7259,21 +7309,22 @@ impl Emitter {
             // read and left null as the interpreted row leaves it.
             C_JMPZT | C_JMPNZT => {
                 if m.ca {
-                    let (is_bool, tested) = (self.synth_label(), self.synth_label());
-                    self.cmpb(KT, inst.a, TAG_BOOL);
-                    self.jcc(0x84, Target::Label(is_bool)); // je
+                    let tested = self.synth_label();
+                    // `ecx` = type - IS_FALSE: 0 or 1 for a bool, its value.
+                    self.load_type_cl(KT, inst.a);
+                    self.bool_of_type_ecx();
+                    self.cmp_ecx_1();
+                    self.jcc(0x86, Target::Label(tested)); // jbe
                     self.cmpb(KT, inst.a, TAG_INT);
                     self.jcc(0x85, Target::Side(i)); // jne
                     self.load_int(KT, inst.a);
                     self.put(&[0x31, 0xC9]); // xor ecx, ecx
                     self.put(&[REX_W, 0x85, 0xC0]); // test rax, rax
                     self.put(&[0x0F, 0x95, 0xC1]); // setne cl
-                    self.jmp(Target::Label(tested));
-                    self.set_label(is_bool);
-                    self.load_cl_base(KT, inst.a.wrapping_add(BOOL_BYTE));
                     self.set_label(tested);
                 } else {
-                    self.load_cl_base(KT, inst.a.wrapping_add(BOOL_BYTE));
+                    self.load_type_cl(KT, inst.a);
+                    self.bool_of_type_ecx();
                 }
                 self.store_imm_base(KT, inst.a, 0);
                 self.store_tag_base(KT, inst.a, TAG_NULL);
@@ -7334,10 +7385,9 @@ impl Emitter {
             // is the interpreted row's.
             C_COALESCE => {
                 let end = self.synth_label();
+                // `IS_UNDEF` (0) or `IS_NULL` (1).
                 self.cmpb(KC, inst.a, TAG_NULL);
-                self.jcc(0x84, Target::Label(end)); // je
-                self.cmpb(KC, inst.a, TAG_NONE);
-                self.jcc(0x84, Target::Label(end)); // je
+                self.jcc(0x86, Target::Label(end)); // jbe
                 self.copy_cv_value(inst.a, inst.b, m.arr, Target::Side(i));
                 self.jmp(self.jump_tgt(j));
                 self.set_label(end);
@@ -7460,13 +7510,10 @@ impl Emitter {
             // (null it, as the interpreted row does).
             J_ASSIGN_T => {
                 if m.mask == BOOL_SRC {
-                    // A `Bool` from the region's own `isset()`/`empty()`
-                    // row: its value is the byte after the tag
-                    // (`BOOL_BYTE`), not the payload word, so that byte
-                    // is what moves; then the tag.
-                    self.load_cl_base(m.kb, inst.b.wrapping_add(BOOL_BYTE));
-                    self.store_cl_base(m.ka, inst.a.wrapping_add(BOOL_BYTE));
-                    self.store_tag_base(m.ka, inst.a, TAG_BOOL);
+                    // A bool from the region's own `isset()`/`empty()`
+                    // row: its value is its type (`IS_FALSE`/`IS_TRUE`),
+                    // so the type info is what moves.
+                    self.copy_type_info(m.kb, inst.b, m.ka, inst.a);
                 } else if m.mask == NULL_SRC {
                     // The `Null` of an inlined call that returned
                     // nothing: a zero payload and the tag.
@@ -7484,10 +7531,9 @@ impl Emitter {
                     // row's, like a string, an object or a reference
                     // there). Nothing is changed before the last test.
                     let store = self.synth_label();
+                    // `IS_UNDEF` through `IS_DOUBLE`: owns nothing.
                     self.cmpb(KC, inst.a, TAG_FLOAT);
-                    self.jcc(0x86, Target::Label(store)); // jbe: a scalar
-                    self.cmpb(KC, inst.a, TAG_NONE);
-                    self.jcc(0x84, Target::Label(store)); // je: undefined
+                    self.jcc(0x86, Target::Label(store)); // jbe
                     self.cmpb(KC, inst.a, TAG_ARRAY);
                     self.jcc(0x85, jo); // jne
                     self.load_int(KC, inst.a);
@@ -7776,12 +7822,11 @@ impl Emitter {
                 // payload into the variable at the same offset.)
                 KL => {
                     let v = cp.ret.lit;
-                    match i32::try_from(v) {
-                        Ok(v32) => self.store_imm_base(KT, d, v32),
-                        Err(_) => {
-                            self.movabs(true, v);
-                            self.store_int_r9_base(KT, d);
-                        }
+                    if let Ok(v32) = i32::try_from(v) {
+                        self.store_imm_base(KT, d, v32)
+                    } else {
+                        self.movabs(true, v);
+                        self.store_int_r9_base(KT, d);
                     }
                     self.store_tag_base(KT, d, TAG_INT);
                 }
@@ -7808,17 +7853,18 @@ impl Emitter {
         self.put(&[imm.to_le_bytes()[0]]);
     }
 
-    /// Copies a whole slot (the tag word and the payload word) through
-    /// `rax` and `rcx`: a scalar, whatever its kind.
+    /// Copies a scalar from one slot into another through `rax` and
+    /// `rcx` (`ZVAL_COPY_VALUE`: the payload word and the type info word,
+    /// not `u2`), whatever its kind.
     fn copy_slot(&mut self, from_base: u8, from: u32, to_base: u8, to: u32) {
-        // `mov rax, [from]`, `mov rcx, [from + 8]`.
+        // `mov rax, [from + PAYLOAD]`, `mov rcx, [from + TYPE]`.
         self.put(&[REX_W, 0x8B, Self::rm3(from_base, 0)]);
-        self.put(&from.to_le_bytes());
-        self.movrcx_at(from_base, from.wrapping_add(PAYLOAD));
-        // `mov [to], rax`, `mov [to + 8], rcx`.
+        self.put(&from.wrapping_add(PAYLOAD).to_le_bytes());
+        self.movrcx_at(from_base, from.wrapping_add(TYPE));
+        // `mov [to + PAYLOAD], rax`, `mov [to + TYPE], ecx`.
         self.put(&[REX_W, 0x89, Self::rm3(to_base, 0)]);
-        self.put(&to.to_le_bytes());
-        self.store_rcx_base(to_base, to);
+        self.put(&to.wrapping_add(PAYLOAD).to_le_bytes());
+        self.store_type_ecx(to_base, to);
     }
 
     /// `cmp dword [rax + disp32], imm8` (`83 /7 ib` with mod `10` and rm
@@ -7887,10 +7933,14 @@ impl Emitter {
         self.put(&[REX_W | REX_R, 0x8B, 0x08]); // mov r9, [rax]
         self.put(&[REX_W | REX_R | REX_B, 0x85, 0xC9]); // test r9, r9
         self.jcc(0x84, side); // jz: not resolved
-        self.put(&[REX | REX_B, 0x0F, 0xB6, 0x09]); // movzx ecx, byte [r9]: the tag
+                              // movzx ecx, byte [r9 + TYPE]: the type (`41 0F B6 49 d8`).
+        #[allow(clippy::cast_possible_truncation)] // TYPE is 8
+        self.put(&[REX | REX_B, 0x0F, 0xB6, 0x49, TYPE as u8]);
         let known = self.synth_label();
         self.put(&[0x80, 0xF9, TAG_ARRAY]); // cmp cl, TAG_ARRAY
         self.jcc(0x84, Target::Label(known)); // je
+        self.put(&[0x84, 0xC9]); // test cl, cl
+        self.jcc(0x84, side); // jz: `IS_UNDEF`, the interpreted row's
         self.put(&[0x80, 0xF9, TAG_FLOAT]); // cmp cl, TAG_FLOAT
         self.jcc(0x87, side); // ja: not a scalar
         self.set_label(known);
@@ -7899,10 +7949,9 @@ impl Emitter {
             // this one; the last handle, a string, an object, a reference:
             // the interpreted row.
             let store = self.synth_label();
+            // `IS_UNDEF` through `IS_DOUBLE`: owns nothing.
             self.cmpb(KC, m.db, TAG_FLOAT);
-            self.jcc(0x86, Target::Label(store)); // jbe: a scalar
-            self.cmpb(KC, m.db, TAG_NONE);
-            self.jcc(0x84, Target::Label(store)); // je: undefined
+            self.jcc(0x86, Target::Label(store)); // jbe
             self.cmpb(KC, m.db, TAG_ARRAY);
             self.jcc(0x85, side); // jne
             self.load_int(KC, m.db);
@@ -7920,17 +7969,19 @@ impl Emitter {
         let copy = self.synth_label();
         self.put(&[0x80, 0xF9, TAG_ARRAY]); // cmp cl, TAG_ARRAY
         self.jcc(0x85, Target::Label(copy)); // jne
-        self.put(&[REX_W | REX_B, 0x8B, 0x41, 0x08]); // mov rax, [r9 + 8]
+        self.put(&[REX_W | REX_B, 0x8B, 0x01]); // mov rax, [r9]: the handle
         self.test_al(EMPTY_ARRAY);
         self.jcc(0x85, Target::Label(copy)); // jnz: the empty array, not counted
         self.count_op(0, 1); // add dword [rax], 1
         self.set_label(copy);
+        // The payload word into `rax`, the type info into `ecx`
+        // (`ZVAL_COPY_VALUE`).
         self.put(&[REX_W | REX_B, 0x8B, 0x01]); // mov rax, [r9]
-        self.put(&[REX_W | REX_B, 0x8B, 0x49, 0x08]); // mov rcx, [r9 + 8]
-                                                      // `mov [base + off], rax`, then the payload word from `rcx`.
+        #[allow(clippy::cast_possible_truncation)] // TYPE is 8
+        self.put(&[REX | REX_B, 0x8B, 0x49, TYPE as u8]); // mov ecx, [r9 + TYPE]
         self.put(&[REX_W, 0x89, Self::rm3(m.kc, 0)]);
-        self.put(&m.db.to_le_bytes());
-        self.store_rcx_base(m.kc, m.db);
+        self.put(&m.db.wrapping_add(PAYLOAD).to_le_bytes());
+        self.store_type_ecx(m.kc, m.db);
     }
 
     /// Copies the compiled variable at `from` into the temporary at `to`
@@ -7952,14 +8003,16 @@ impl Emitter {
             self.set_label(other);
         }
         self.cmpb(KC, from, TAG_FLOAT);
-        self.jcc(0x87, jo); // ja: not a scalar (or undefined)
+        self.jcc(0x87, jo); // ja: not a scalar
+        self.cmpb(KC, from, TAG_UNDEF);
+        self.jcc(0x84, jo); // je: undefined (the interpreted row warns)
         self.set_label(copy);
         self.copy_slot(KC, from, KT, to);
     }
 
     /// Branches on the truth of the compiled variable at `off`, decided
     /// as `plain_truth` decides it for what the trace handles: a bool by
-    /// its value byte, an int by its payload, null false, and with `arr`
+    /// its type, an int by its payload, null false, and with `arr`
     /// an array by its element count (tested first: the variable held one
     /// when the plan was made). Anything else (a float, a string, an
     /// object, an undefined variable) leaves through `jo`. Every path ends
@@ -7984,13 +8037,10 @@ impl Emitter {
             self.jmp(on_false);
             self.set_label(other);
         }
-        let not_bool = self.synth_label();
-        self.cmpb(KC, off, TAG_BOOL);
-        self.jcc(0x85, Target::Label(not_bool)); // jne
-        self.cmpb(KC, off.wrapping_add(BOOL_BYTE), 0);
-        self.jcc(0x85, on_true); // jne: true
-        self.jmp(on_false);
-        self.set_label(not_bool);
+        self.cmpb(KC, off, TAG_TRUE);
+        self.jcc(0x84, on_true); // je
+        self.cmpb(KC, off, TAG_FALSE);
+        self.jcc(0x84, on_false); // je
         let not_int = self.synth_label();
         self.cmpb(KC, off, TAG_INT);
         self.jcc(0x85, Target::Label(not_int)); // jne
@@ -8016,6 +8066,8 @@ impl Emitter {
                 if m.ca {
                     self.cmpb(KT, inst.a, TAG_FLOAT);
                     self.jcc(0x87, jo); // ja: not a scalar
+                    self.cmpb(KT, inst.a, TAG_UNDEF);
+                    self.jcc(0x84, jo); // je: nothing
                 }
                 self.copy_slot(KT, inst.a, KT, inst.c);
                 if m.consume && inst.a != inst.c {
@@ -8029,9 +8081,11 @@ impl Emitter {
                     self.store_tag_base(KT, inst.c, TAG_NULL);
                 }
                 CONST_BOOL => {
-                    self.mov_ecx(u32::from(m.lit_c != 0));
-                    self.store_cl_base(KT, inst.c.wrapping_add(BOOL_BYTE));
-                    self.store_tag_base(KT, inst.c, TAG_BOOL);
+                    self.store_tag_base(
+                        KT,
+                        inst.c,
+                        if m.lit_c != 0 { TAG_TRUE } else { TAG_FALSE },
+                    );
                 }
                 _ => {
                     if let Ok(v) = i32::try_from(m.lit_c) {
@@ -8284,10 +8338,14 @@ impl Emitter {
         self.cmpb_rax(so, TAG_NULL);
         let l_null = self.synth_label();
         self.jcc(0x84, Target::Label(l_null)); // je
-        self.cmpb_rax(so, TAG_BOOL);
-        let l_bool = self.synth_label();
-        self.jcc(0x84, Target::Label(l_bool)); // je
-        self.jmp(jo); // any other tag: the interpreted row decides
+                                               // `false`: set, and empty.
+        self.cmpb_rax(so, TAG_FALSE);
+        let l_false = self.synth_label();
+        self.jcc(0x84, Target::Label(l_false)); // je
+        self.cmpb_rax(so, TAG_TRUE);
+        let l_true = self.synth_label();
+        self.jcc(0x84, Target::Label(l_true)); // je
+        self.jmp(jo); // any other type: the interpreted row decides
                       // `Int`: set, and empty only when the payload is 0.
         self.set_label(l_int);
         if m.inc {
@@ -8304,22 +8362,15 @@ impl Emitter {
         self.set_label(l_null);
         self.mov_ecx(u32::from(m.inc));
         self.jmp(Target::Label(l_end));
-        // `Bool`: set; empty only when its value byte is 0.
-        self.set_label(l_bool);
-        if m.inc {
-            // The `Bool`'s value byte (`BOOL_BYTE`, right after the tag;
-            // the payload word of a `Bool` slot is leftover bytes).
-            self.cmpb_rax(so.wrapping_add(BOOL_BYTE), 0);
-            self.mov_ecx(0);
-            self.put(&[0x0F, 0x94, 0xC1]); // sete cl
-        } else {
-            self.mov_ecx(1);
-        }
-        // Store the clean `Bool` into the result temporary: its value
-        // byte, then the tag.
+        self.set_label(l_false);
+        self.mov_ecx(1);
+        self.jmp(Target::Label(l_end));
+        // `true`: set, and not empty.
+        self.set_label(l_true);
+        self.mov_ecx(u32::from(!m.inc));
+        // The bool into the result temporary: its type (`ZVAL_BOOL`).
         self.set_label(l_end);
-        self.store_cl_base(KT, m.db.wrapping_add(BOOL_BYTE));
-        self.store_tag_base(KT, m.db, TAG_BOOL);
+        self.store_bool_ecx(KT, m.db);
     }
 
     /// Emit one property compound write (`C_PROPOPA`): the guards of a
@@ -8524,10 +8575,13 @@ impl Emitter {
         self.cmpb_rax(REFCELL_VALUE, TAG_NULL);
         let l_null = self.synth_label();
         self.jcc(0x84, Target::Label(l_null)); // je
-        self.cmpb_rax(REFCELL_VALUE, TAG_BOOL);
-        let l_bool = self.synth_label();
-        self.jcc(0x84, Target::Label(l_bool)); // je
-        self.jmp(jo); // any other tag: the interpreted row decides
+        self.cmpb_rax(REFCELL_VALUE, TAG_FALSE);
+        let l_false = self.synth_label();
+        self.jcc(0x84, Target::Label(l_false)); // je
+        self.cmpb_rax(REFCELL_VALUE, TAG_TRUE);
+        let l_true = self.synth_label();
+        self.jcc(0x84, Target::Label(l_true)); // je
+        self.jmp(jo); // any other type: the interpreted row decides
                       // `Int`: set, and empty only when the payload is 0.
         self.set_label(l_int);
         if m.inc {
@@ -8544,21 +8598,16 @@ impl Emitter {
         self.set_label(l_null);
         self.mov_ecx(u32::from(m.inc));
         self.jmp(Target::Label(l_end));
-        // `Bool`: set; empty only when its value byte is 0.
-        self.set_label(l_bool);
-        if m.inc {
-            // The `Bool`'s value byte, as in `emit_propisset`.
-            self.cmpb_rax(REFCELL_VALUE.wrapping_add(BOOL_BYTE), 0);
-            self.mov_ecx(0);
-            self.put(&[0x0F, 0x94, 0xC1]); // sete cl
-        } else {
-            self.mov_ecx(1);
-        }
-        // Store the clean `Bool` into the result temporary: its value
-        // byte, then the tag.
+        // `false`: set, and empty.
+        self.set_label(l_false);
+        self.mov_ecx(1);
+        self.jmp(Target::Label(l_end));
+        // `true`: set, and not empty.
+        self.set_label(l_true);
+        self.mov_ecx(u32::from(!m.inc));
+        // The bool into the result temporary: its type (`ZVAL_BOOL`).
         self.set_label(l_end);
-        self.store_cl_base(KT, m.db.wrapping_add(BOOL_BYTE));
-        self.store_tag_base(KT, m.db, TAG_BOOL);
+        self.store_bool_ecx(KT, m.db);
     }
 
     /// Emit a plan-time-folded `Int` constant (`C_CONSTI`): the
@@ -8588,19 +8637,16 @@ impl Emitter {
                 self.store_imm_base(KT, m.db, 0);
                 self.store_tag_base(KT, m.db, TAG_NULL);
             }
-            // `true`/`false`: the value byte (`BOOL_BYTE`), then the tag.
+            // `true`/`false`: the type alone (`ZVAL_BOOL`).
             CONST_BOOL => {
-                self.mov_ecx(u32::from(m.lit_a != 0));
-                self.store_cl_base(KT, m.db.wrapping_add(BOOL_BYTE));
-                self.store_tag_base(KT, m.db, TAG_BOOL);
+                self.store_tag_base(KT, m.db, if m.lit_a != 0 { TAG_TRUE } else { TAG_FALSE });
             }
             _ => {
-                match i32::try_from(m.lit_a) {
-                    Ok(v) => self.store_imm_base(KT, m.db, v),
-                    Err(_) => {
-                        self.movabs(true, m.lit_a);
-                        self.store_int_r9_base(KT, m.db);
-                    }
+                if let Ok(v) = i32::try_from(m.lit_a) {
+                    self.store_imm_base(KT, m.db, v)
+                } else {
+                    self.movabs(true, m.lit_a);
+                    self.store_int_r9_base(KT, m.db);
                 }
                 self.store_tag_base(KT, m.db, TAG_INT);
             }
@@ -9102,14 +9148,14 @@ impl Emitter {
         let lit_words = if m.sc == KL {
             // SAFETY: a `KL` value of an array row is the address of a
             // literal of the op array the plan was made for (`plan_dim`).
-            match unsafe { &*(m.lit_c as *const Value) } {
-                Value::Int(v) => Some((i64::from(TAG_INT), *v)),
-                Value::Float(x) if !int_only => {
+            match unsafe { &*(m.lit_c as *const Value) }.kind() {
+                Kind::Int(v) => Some((i64::from(TAG_INT), *v)),
+                Kind::Float(x) if !int_only => {
                     Some((i64::from(TAG_FLOAT), i64::from_ne_bytes(x.to_ne_bytes())))
                 }
-                Value::Null if !int_only => Some((i64::from(TAG_NULL), 0)),
-                Value::Bool(b) if !int_only => {
-                    Some((i64::from(TAG_BOOL) | (i64::from(*b) << (8 * BOOL_BYTE)), 0))
+                Kind::Undef | Kind::Null if !int_only => Some((i64::from(TAG_NULL), 0)),
+                Kind::Bool(b) if !int_only => {
+                    Some((i64::from(if *b { TAG_TRUE } else { TAG_FALSE }), 0))
                 }
                 _ => return,
             }
@@ -9126,14 +9172,15 @@ impl Emitter {
             }
             KL => {
                 // SAFETY: as above, for the offset.
-                let Value::Int(at) = (unsafe { &*(m.lit_b as *const Value) }) else {
+                let Kind::Int(at) = (unsafe { &*(m.lit_b as *const Value) }).kind() else {
                     return;
                 };
                 self.movabs(true, *at);
             }
             _ => return,
         }
-        // The value in its slot: a scalar.
+        // The value in its slot: a scalar (`IS_NULL` through `IS_DOUBLE`;
+        // an undefined variable is the helper's, which warns).
         if lit_words.is_none() {
             if int_only {
                 self.cmpb(m.sc, m.sw, TAG_INT);
@@ -9141,6 +9188,8 @@ impl Emitter {
             } else {
                 self.cmpb(m.sc, m.sw, TAG_FLOAT);
                 self.jcc(0x87, slow); // ja
+                self.cmpb(m.sc, m.sw, TAG_UNDEF);
+                self.jcc(0x84, slow); // je
             }
         }
         let (direct, store, append) = (self.synth_label(), self.synth_label(), self.synth_label());
@@ -9171,18 +9220,23 @@ impl Emitter {
         self.mov_rax_rax(LIST_ELEMS);
         self.shl_r9(4);
         self.add_rax_r9();
-        // The element: a scalar is written over.
+        // The element: a scalar is written over (a hole, `IS_UNDEF`, is
+        // the helper's: the count changes).
         self.cmpb_rax(0, TAG_FLOAT);
         self.jcc(0x87, slow); // ja
+        self.cmpb_rax(0, TAG_UNDEF);
+        self.jcc(0x84, slow); // je
         self.set_label(store);
-        if let Some((first, second)) = lit_words {
-            self.movabs_rcx(first);
-            self.movabs(true, second);
+        // The type info word into `ecx`, the payload into `r9`
+        // (`ZVAL_COPY_VALUE`: `u2` is not copied).
+        if let Some((type_info, payload)) = lit_words {
+            self.movabs_rcx(type_info);
+            self.movabs(true, payload);
         } else {
-            self.movrcx_at(m.sc, m.sw);
+            self.movrcx_at(m.sc, m.sw.wrapping_add(TYPE));
             self.to_r9(m.sc, m.sw, 0);
         }
-        self.store_rcx_at_rax(0);
+        self.store_ecx_at_rax(TYPE);
         self.store_r9_at_rax(PAYLOAD);
         self.jmp(Target::Label(done));
         // The list's next element (the flags are the length test's: past
@@ -9232,7 +9286,7 @@ impl Emitter {
                 // literal of the op array the plan was made for
                 // (`plan_dim`), alive as long as the trace.
                 let lit = unsafe { &*(m.lit_b as *const php_runtime::Value) };
-                let php_runtime::Value::Int(at) = lit else {
+                let php_runtime::Kind::Int(at) = lit.kind() else {
                     std::hint::cold_path();
                     return false;
                 };
@@ -9268,20 +9322,23 @@ impl Emitter {
         self.mov_rax_rax(LIST_ELEMS);
         self.shl_r9(4);
         self.add_rax_r9();
-        // The element (a hole's tag is above every value's).
+        // The element: `IS_NULL` through `IS_DOUBLE` (a hole, `IS_UNDEF`,
+        // is the helper's: it warns).
         if int_only {
             self.cmpb_rax(0, TAG_INT);
             self.jcc(0x85, slow); // jne
         } else {
             self.cmpb_rax(0, TAG_FLOAT);
             self.jcc(0x87, slow); // ja
+            self.cmpb_rax(0, TAG_UNDEF);
+            self.jcc(0x84, slow); // je
         }
-        // The destination: a scalar is written over.
+        // The destination: a scalar (or nothing) is written over.
         self.cmpb(m.kc, m.db, TAG_FLOAT);
         self.jcc(0x87, slow); // ja
-        self.movrcx_at_rax(0);
+        self.movrcx_at_rax(TYPE);
         self.mov_r9_rax(PAYLOAD);
-        self.store_rcx_first(m.kc, m.db);
+        self.store_type_ecx(m.kc, m.db);
         self.store_int_r9_base(m.kc, m.db);
         true
     }
@@ -9366,24 +9423,20 @@ impl Emitter {
                 self.cmpb(g.base, g.off, TAG_INT);
                 self.jcc(0x85, Target::Disarm(self.plan.head)); // jne
             } else if g.plain && g.defined {
-                // A scalar, and a value: the tags below `Str` (`None`
-                // reads as `TAG_NONE`, above it).
+                // A scalar, and a value: `IS_NULL` through `IS_DOUBLE`.
                 self.cmpb(g.base, g.off, TAG_STR);
                 self.jcc(0x83, Target::Disarm(self.plan.head)); // jae
+                self.cmpb(g.base, g.off, TAG_UNDEF);
+                self.jcc(0x84, Target::Disarm(self.plan.head)); // je
             } else if g.defined {
                 // Any value, but not nothing.
-                self.cmpb(g.base, g.off, TAG_NONE);
+                self.cmpb(g.base, g.off, TAG_UNDEF);
                 self.jcc(0x84, Target::Disarm(self.plan.head)); // je
             } else {
-                // A scalar (below `Str`) or nothing: what the
-                // interpreter's own store test accepts.
+                // A scalar or nothing (`IS_UNDEF` through `IS_DOUBLE`):
+                // what the interpreter's own store test accepts.
                 self.cmpb(g.base, g.off, TAG_STR);
-                // jb over the next pair: jb (6) + cmpb (`cmpb_len`) +
-                // jne (6) (`code.len()` is read before the jb is emitted).
-                let skip = self.code.len() + 6 + Self::cmpb_len(g.base) + 6;
-                self.jcc(0x82, Target::At(skip));
-                self.cmpb(g.base, g.off, TAG_NONE);
-                self.jcc(0x85, Target::Disarm(self.plan.head)); // jne
+                self.jcc(0x83, Target::Disarm(self.plan.head)); // jae
             }
         }
         // A `$this` receiver guard or a property read's scope check
@@ -10025,25 +10078,30 @@ fn plan_native_in(
             continue;
         }
         let row = match &code.ops[i] {
-            Op::Return { .. } | Op::Move { .. } => match nx::decode_op(code, &cst, &code.ops[i]) {
-                Some(g) => NRow::G(g),
-                None => no!("op {i} returns or moves something that is no number"),
-            },
+            Op::Return { .. } | Op::Move { .. } => {
+                if let Some(g) = nx::decode_op(code, &cst, &code.ops[i]) {
+                    NRow::G(g)
+                } else {
+                    no!("op {i} returns or moves something that is no number")
+                }
+            }
             Op::InitFCall { .. } => {
                 if let Some(undecided) = early.as_deref_mut() {
                     *undecided = true;
                     return None;
                 }
-                match native_call_seq(uf, &cst, tape, i, &mut rows, &mut inside) {
-                    Some(next) => work.push(next),
-                    None => no!("the call at op {i} is not one of an int function compiled whole"),
+                if let Some(next) = native_call_seq(uf, &cst, tape, i, &mut rows, &mut inside) {
+                    work.push(next)
+                } else {
+                    no!("the call at op {i} is not one of an int function compiled whole")
                 }
                 continue;
             }
             _ if cfg!(target_arch = "x86_64") && nx::decode(&cst, tape, i).is_some() => {
-                match nx::decode(&cst, tape, i) {
-                    Some(g) => NRow::G(g),
-                    None => no!("op {i} is no row"),
+                if let Some(g) = nx::decode(&cst, tape, i) {
+                    NRow::G(g)
+                } else {
+                    no!("op {i} is no row")
                 }
             }
             _ => {
@@ -10613,7 +10671,7 @@ static TRACES: AtomicUsize = AtomicUsize::new(0);
 /// `mmap` use and any future arena simple).
 static COMPILE: Mutex<()> = Mutex::new(());
 
-/// Whether to dump compile decisions to stderr (BUZZS_JIT_DEBUG).
+/// Whether to dump compile decisions to stderr (`BUZZS_JIT_DEBUG`).
 fn debug_on() -> bool {
     static DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *DBG.get_or_init(|| std::env::var_os("BUZZS_JIT_DEBUG").is_some_and(|v| v != "0"))
@@ -10693,22 +10751,21 @@ fn attempt(st: &St, ctx: &JitCtx, head: usize, close: usize) -> usize {
         }
     }
     PLAN_SOFT.with(|s| s.set(false));
-    let mut p = match plan(st, code, tape, head, close) {
-        Some(p) => p,
-        None => {
-            let again = PLAN_SOFT.with(Cell::get);
-            if debug_on() {
-                eprintln!(
-                    "jit: region {head}..={close} rejected by plan{}",
-                    if again {
-                        " (a cache miss: may be planned again)"
-                    } else {
-                        ""
-                    }
-                );
-            }
-            return if again { REFUSED_FOR_NOW } else { usize::MAX };
+    let mut p = if let Some(p) = plan(st, code, tape, head, close) {
+        p
+    } else {
+        let again = PLAN_SOFT.with(Cell::get);
+        if debug_on() {
+            eprintln!(
+                "jit: region {head}..={close} rejected by plan{}",
+                if again {
+                    " (a cache miss: may be planned again)"
+                } else {
+                    ""
+                }
+            );
         }
+        return if again { REFUSED_FOR_NOW } else { usize::MAX };
     };
     if cfg!(target_arch = "aarch64") && !a64::supports(&p) {
         if debug_on() {
@@ -10749,11 +10806,9 @@ fn attempt(st: &St, ctx: &JitCtx, head: usize, close: usize) -> usize {
             Some(ptr) => {
                 scratch = ptr as i64;
                 let mut base = 0u32;
-                for cp in &mut p.calls {
-                    if let Some(cp) = cp {
-                        cp.set_base(base);
-                        base = base.wrapping_add(cp.size);
-                    }
+                for cp in p.calls.iter_mut().flatten() {
+                    cp.set_base(base);
+                    base = base.wrapping_add(cp.size);
                 }
             }
             None => {
@@ -10817,10 +10872,7 @@ fn attempt(st: &St, ctx: &JitCtx, head: usize, close: usize) -> usize {
         );
         eprintln!(
             "jit: bytes {}",
-            code.iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<Vec<_>>()
-                .join("")
+            code.iter().map(|b| format!("{b:02x}")).collect::<String>()
         );
     }
     match place(&code) {
@@ -10914,7 +10966,7 @@ pub(super) unsafe fn back_edge(
 }
 
 /// How many hot limits a refused loop runs on before its tape is given up
-/// ([`refused_edge`]). One: on MediaWiki's tests, where the JIT compiles
+/// ([`refused_edge`]). One: on `MediaWiki`'s tests, where the JIT compiles
 /// no loop at all (every region is refused), the eight it was cost 0.13%
 /// in back edges counted for nothing.
 const GIVE_UP: i32 = 1;
@@ -11009,7 +11061,7 @@ unsafe fn back_edge_slow(
         if debug_on() {
             static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let k = RUNS.fetch_add(1, Ordering::Relaxed);
-            if k < 60 || k % 100_000 == 0 {
+            if k < 60 || k.is_multiple_of(100_000) {
                 eprintln!("jit: trace run #{k} at={idx} r={r}");
             }
             if k < 12 {
@@ -11131,7 +11183,7 @@ unsafe fn edge_count(
     if debug_on() {
         static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let k = N.fetch_add(1, Ordering::Relaxed);
-        if k < 40 || k % 1_000_000 == 0 {
+        if k < 40 || k.is_multiple_of(1_000_000) {
             // SAFETY: `target` is a row of the tape `ctx.tbase` starts (the caller's contract).
             let head = unsafe { target.offset_from(ctx.tbase) };
             eprintln!("jit: count #{k} at={idx} head={head} tlen={}", ctx.tlen);
@@ -11161,7 +11213,7 @@ unsafe fn edge_count(
             let wait = hot.saturating_mul(8i32.saturating_pow(tries as u32));
             // SAFETY: the counters cover the whole tape.
             unsafe {
-                (*ctx.jcnt.get().add(idx)).store(hot.saturating_sub(wait), Ordering::Relaxed)
+                (*ctx.jcnt.get().add(idx)).store(hot.saturating_sub(wait), Ordering::Relaxed);
             };
             return target;
         }
@@ -11454,30 +11506,38 @@ mod layout_tests {
         // The raw field word: the `NonNull<RcInner<T>>` `std::rc::Rc`
         // stores, i.e. the allocation base.
         // SAFETY: `h.class` is a live `Rc`, one pointer wide: its word is initialized.
-        let raw = unsafe { *(std::ptr::addr_of!(h.class) as *const usize) };
+        let raw = unsafe { *std::ptr::addr_of!(h.class).cast::<usize>() };
         let value = std::rc::Rc::as_ptr(&h.class) as usize;
         assert_eq!(value - raw, usize::try_from(RC_VALUE_OFFSET).unwrap());
     }
 
-    /// The slot layout every emitted row assumes: the tag byte at offset
-    /// 0 with these values, an `Int`'s payload word at `PAYLOAD`, a
-    /// `Bool`'s value in the byte right after the tag (`BOOL_BYTE`, *not*
-    /// the payload word: a row that wrote the payload word left the
-    /// previous bool in place), and `None` reading as `TAG_NONE`.
+    /// The slot layout every emitted row assumes, php-src's `zval`: the
+    /// payload word at `PAYLOAD` (0), the type info at `TYPE` (8) with the
+    /// type byte first and php-src's type codes; a bool's value is its
+    /// type (`IS_FALSE`/`IS_TRUE`), and an unset slot is `IS_UNDEF` (0).
     #[test]
     fn value_layout() {
         use php_runtime::Value;
         assert_eq!(std::mem::size_of::<Value>(), 16);
-        assert_eq!(std::mem::size_of::<Option<Value>>(), 16);
-        // SAFETY: `v` is a live 16-byte `Value`, whose first byte is its initialized tag.
-        let tag = |v: &Value| unsafe { *std::ptr::from_ref(v).cast::<u8>() };
+        // SAFETY: `v` is a live 16-byte zval; its type byte is initialized.
+        let tag = |v: &Value| unsafe { ty_at(std::ptr::from_ref(v).cast::<u8>()) };
+        assert_eq!(tag(&Value::UNDEF), TAG_UNDEF);
         assert_eq!(tag(&Value::Null), TAG_NULL);
-        assert_eq!(tag(&Value::Bool(true)), TAG_BOOL);
+        assert_eq!(tag(&Value::Bool(false)), TAG_FALSE);
+        assert_eq!(tag(&Value::Bool(true)), TAG_TRUE);
         assert_eq!(tag(&Value::Int(1)), TAG_INT);
+        assert_eq!(tag(&Value::Float(1.0)), TAG_FLOAT);
         assert_eq!(tag(&Value::Str(php_runtime::ZStr::from("x"))), TAG_STR);
+        assert_eq!(
+            (TAG_UNDEF, TAG_NULL, TAG_FALSE, TAG_TRUE, TAG_INT, TAG_FLOAT),
+            (0, 1, 2, 3, 4, 5)
+        );
+        assert_eq!(
+            (TAG_STR, TAG_ARRAY, TAG_OBJECT, TAG_RESOURCE, TAG_REF),
+            (6, 7, 8, 9, 10)
+        );
         let i = Value::Int(0x0102_0304_0506_0708);
-        // SAFETY: the 8 bytes at `PAYLOAD` are inside the live `Int` `i`, its initialized
-        // payload.
+        // SAFETY: the 8 bytes at `PAYLOAD` are inside the live int `i`, its payload.
         let word = unsafe {
             std::ptr::read_unaligned(
                 std::ptr::from_ref(&i)
@@ -11487,16 +11547,17 @@ mod layout_tests {
             )
         };
         assert_eq!(word, 0x0102_0304_0506_0708);
-        for b in [false, true] {
-            let v = Value::Bool(b);
-            // SAFETY: `BOOL_BYTE` is inside the live `Bool` `v`, its initialized value byte.
-            let byte = unsafe { *std::ptr::from_ref(&v).cast::<u8>().add(BOOL_BYTE as usize) };
-            assert_eq!(byte, u8::from(b));
-        }
-        let none: Option<Value> = None;
-        // SAFETY: `none` is a live 16-byte `Option<Value>`, whose first byte is its initialized
-        // niche tag.
-        assert_eq!(unsafe { *std::ptr::from_ref(&none).cast::<u8>() }, TAG_NONE);
+        // A scalar's type info word is its bare type (no flags).
+        // SAFETY: the 4 bytes at `TYPE` are inside the live int `i`.
+        let info = unsafe {
+            std::ptr::read_unaligned(
+                std::ptr::from_ref(&i)
+                    .cast::<u8>()
+                    .add(TYPE as usize)
+                    .cast::<u32>(),
+            )
+        };
+        assert_eq!(info, u32::from(TAG_INT));
     }
 
     /// A temporary is what its last store made it: re-stored as an `Int`
@@ -11552,20 +11613,21 @@ mod layout_tests {
                 let mut em = Emitter::new(plan(class, m), vec![row(op)], 0);
                 em.emit_instr(0);
                 let mut want = emitter();
+                // `ecx` = the type - `IS_FALSE`: a bool's value.
+                want.load_type_cl(KT, 0x30);
+                want.bool_of_type_ecx();
                 if checked {
-                    want.cmpb(KT, 0x30, TAG_BOOL);
-                    want.put(&[0x0F, 0x84, 0, 0, 0, 0]); // je: a bool
+                    want.cmp_ecx_1();
+                    want.put(&[0x0F, 0x86, 0, 0, 0, 0]); // jbe: a bool
                     want.cmpb(KT, 0x30, TAG_INT);
                     want.put(&[0x0F, 0x85, 0, 0, 0, 0]); // jne out
-                    want.put(&[0x48, 0x8B, 0x86, 0x38, 0, 0, 0]); // mov rax, [rsi + 0x38]
+                    want.put(&[0x48, 0x8B, 0x86, 0x30, 0, 0, 0]); // mov rax, [rsi + 0x30]
                     want.put(&[0x31, 0xC9]); // xor ecx, ecx
                     want.put(&[0x48, 0x85, 0xC0]); // test rax, rax
                     want.put(&[0x0F, 0x95, 0xC1]); // setne cl
-                    want.put(&[0xE9, 0, 0, 0, 0]); // jmp past the bool's read
                 }
-                want.put(&[0x0F, 0xB6, 0x8E, 0x31, 0, 0, 0]); // movzx ecx, byte [rsi + 0x31]
-                want.put(&[0x48, 0xC7, 0x86, 0x38, 0, 0, 0, 0, 0, 0, 0]); // mov qword [rsi + 0x38], 0
-                want.put(&[0xC6, 0x86, 0x30, 0, 0, 0, TAG_NULL]); // mov byte [rsi + 0x30], 0
+                want.put(&[0x48, 0xC7, 0x86, 0x30, 0, 0, 0, 0, 0, 0, 0]); // mov qword [rsi + 0x30], 0
+                want.store_tag_base(KT, 0x30, TAG_NULL); // mov dword [rsi + 0x38], IS_NULL
                 want.put(&[0x85, 0xC9]); // test ecx, ecx
                 want.put(&[0x0F, cc, 0, 0, 0, 0]); // jz / jnz to the target
                 assert_eq!(em.code, want.code, "{op:?} checked={checked}");
@@ -11721,12 +11783,14 @@ mod layout_tests {
             .make_mut()
             .insert(php_runtime::ArrayKey::Int(1 << 40), Value::Int(1));
         assert!(!packed(&Value::Array(sparse)));
-        // A hole reads as `TAG_NONE`, above `TAG_FLOAT`.
-        let hole: Option<Value> = None;
-        // SAFETY: `hole` is a live 16-byte `Option<Value>`, whose first byte is its initialized
-        // niche tag.
-        assert!(unsafe { *std::ptr::from_ref(&hole).cast::<u8>() } > TAG_FLOAT);
-        assert_eq!(std::mem::size_of::<Option<Value>>(), 16);
+        // A hole is `IS_UNDEF`, which the element rows leave to the helper.
+        let hole = Value::UNDEF;
+        // SAFETY: `hole` is a live 16-byte zval; its type byte is initialized.
+        assert_eq!(
+            unsafe { ty_at(std::ptr::from_ref(&hole).cast::<u8>()) },
+            TAG_UNDEF
+        );
+        assert_eq!(std::mem::size_of::<Value>(), 16);
     }
 
     /// What the element write in place relies on: the block of a
@@ -11744,7 +11808,7 @@ mod layout_tests {
         drop(slot);
         let slot = Value::Array(a);
         assert_eq!(count(&slot), 1);
-        let Value::Array(mut alone) = slot else {
+        let Owned::Array(mut alone) = slot.into_owned() else {
             unreachable!()
         };
         assert!(alone.get_mut_unshared().is_some());
@@ -11786,7 +11850,10 @@ mod layout_tests {
                 let h = array_handle(&slot);
                 let elems = std::ptr::read_unaligned(h.add(LIST_ELEMS as usize).cast::<*mut u8>());
                 let at = elems.add(16 * usize::try_from(n).expect("fits"));
-                std::ptr::write_unaligned(at.cast::<i64>(), i64::from(TAG_FLOAT));
+                std::ptr::write_unaligned(
+                    at.add(TYPE as usize).cast::<u32>(),
+                    u32::from(TAG_FLOAT),
+                );
                 std::ptr::write_unaligned(
                     at.add(PAYLOAD as usize).cast::<i64>(),
                     i64::from_ne_bytes(2.5f64.to_ne_bytes()),
@@ -11800,7 +11867,7 @@ mod layout_tests {
                     std::ptr::read_unaligned(count.cast::<u32>()) + 1,
                 );
             }
-            let Value::Array(mut made) = slot else {
+            let Owned::Array(mut made) = slot.into_owned() else {
                 unreachable!()
             };
             let mut same = ZArray::from_values((0..n).map(Value::Int));
@@ -11809,11 +11876,14 @@ mod layout_tests {
             assert!(made.is_list() && made.is_without_holes());
             assert_eq!(made.next_free_element(), same.next_free_element());
             assert!(
-                matches!(made.get_packed(n), Some(Value::Float(x)) if x.to_bits() == 2.5f64.to_bits())
+                matches!(made.get_packed(n).map(Value::kind), Some(Kind::Float(x)) if x.to_bits() == 2.5f64.to_bits())
             );
             // And it goes on as a list.
             made.make_mut().push(Value::Int(5)).expect("appended");
-            assert!(matches!(made.get_packed(n + 1), Some(Value::Int(5))));
+            assert!(matches!(
+                made.get_packed(n + 1).map(Value::kind),
+                Some(Kind::Int(5))
+            ));
         }
     }
 
@@ -11857,13 +11927,13 @@ mod layout_tests {
         let (tag, cell) = unsafe {
             let words = std::ptr::from_ref(&slot).cast::<u8>();
             (
-                *words,
+                *words.add(TYPE as usize),
                 std::ptr::read_unaligned(words.add(PAYLOAD as usize).cast::<*const u8>()),
             )
         };
         assert_eq!(tag, TAG_REF);
         // SAFETY: `cell` is the live block of `r` (held by the test); the offset is inside it.
-        let value_tag = || unsafe { *cell.add(REF_VALUE as usize) };
+        let value_tag = || unsafe { *cell.add((REF_VALUE + TYPE) as usize) };
         // SAFETY: as above.
         let payload = || unsafe {
             std::ptr::read_unaligned(cell.add((REF_VALUE + PAYLOAD) as usize).cast::<i64>())
@@ -11904,11 +11974,11 @@ mod layout_tests {
         let a = ZArray::from_values([Value::Int(7), Value::Int(8), Value::Int(9)]);
         let slot = Value::Array(a.clone());
         let words = std::ptr::from_ref(&slot).cast::<u8>();
-        // SAFETY: a `Value` is a tag byte and a payload word
+        // SAFETY: a `Value` is a payload word and a type word
         // (`value_layout`); the words read are inside the live array's
         // block.
         unsafe {
-            assert_eq!(*words, TAG_ARRAY);
+            assert_eq!(*words.add(TYPE as usize), TAG_ARRAY);
             let handle = array_handle(&slot);
             let strong = || std::ptr::read_unaligned(handle.cast::<u32>());
             assert_eq!(strong(), a.refcount());
@@ -11980,26 +12050,37 @@ mod layout_tests {
         assert_eq!(cleared.kind(0), TmpKind::Unknown);
     }
 
-    /// The `Bool` value byte moves through `cl`: `mov byte [base + d32],
-    /// cl` (`88 /r`, `reg = 001`) and `movzx ecx, byte [base + d32]`
-    /// (`0F B6 /r`), with `rdi` (`rm = 111`) for a compiled variable and
+    /// A bool's value is its type: `movzx ecx, byte [base + d32 + 8]`
+    /// (`0F B6 /r`) reads the type, `sub ecx, 2` makes it 0/1, `add ecx,
+    /// 2` then `mov [base + d32 + 8], ecx` (`89 /r`, 32 bits) stores it
+    /// back as the type info; `rdi` (`rm = 111`) for a compiled variable,
     /// `rsi` (`rm = 110`) for a temporary, and no REX prefix (one would
-    /// rename the base or the byte register).
+    /// rename the base or the register).
     #[test]
-    fn bool_byte_encodings() {
+    fn bool_type_encodings() {
         let mut em = emitter();
-        em.store_cl_base(KT, 0x21);
-        assert_eq!(em.code, vec![0x88, 0x8E, 0x21, 0x00, 0x00, 0x00]);
+        em.load_type_cl(KT, 0x20);
+        assert_eq!(em.code, vec![0x0F, 0xB6, 0x8E, 0x28, 0x00, 0x00, 0x00]);
         em.code.clear();
-        em.store_cl_base(KC, 0x11);
-        assert_eq!(em.code, vec![0x88, 0x8F, 0x11, 0x00, 0x00, 0x00]);
+        em.bool_of_type_ecx();
+        assert_eq!(em.code, vec![0x83, 0xE9, 0x02]);
         em.code.clear();
-        em.load_cl_base(KT, 0x21);
-        assert_eq!(em.code, vec![0x0F, 0xB6, 0x8E, 0x21, 0x00, 0x00, 0x00]);
+        em.store_bool_ecx(KC, 0x10);
+        assert_eq!(
+            em.code,
+            vec![0x83, 0xC1, 0x02, 0x89, 0x8F, 0x18, 0x00, 0x00, 0x00]
+        );
         em.code.clear();
-        // `cmp byte [rax + d32], 0`: the `empty()` test of a `Bool` slot.
-        em.cmpb_rax(0x31, 0);
-        assert_eq!(em.code, vec![0x80, 0xB8, 0x31, 0x00, 0x00, 0x00, 0x00]);
+        // `mov dword [rsi + d32 + 8], imm32`: a scalar's type info store.
+        em.store_tag_base(KT, 0x40, TAG_INT);
+        assert_eq!(
+            em.code,
+            vec![0xC7, 0x86, 0x48, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00]
+        );
+        em.code.clear();
+        // `cmp byte [rax + d32 + 8], imm8`: a slot's type in a slot array.
+        em.cmpb_rax(0x30, TAG_TRUE);
+        assert_eq!(em.code, vec![0x80, 0xB8, 0x38, 0x00, 0x00, 0x00, 0x03]);
     }
 
     /// The loads of a float comparison ([`Emitter::emit_cmps`]): a double
@@ -12010,32 +12091,32 @@ mod layout_tests {
     #[test]
     fn float_compare_encodings() {
         let mut em = emitter();
-        // movsd xmm0, [rdi + 0x18]
+        // movsd xmm0, [rdi + 0x10]
         em.movsd_slot(0, KC, 0x10);
         assert_eq!(
             em.code,
-            vec![0xF2, 0x0F, 0x10, 0x87, 0x18, 0x00, 0x00, 0x00]
+            vec![0xF2, 0x0F, 0x10, 0x87, 0x10, 0x00, 0x00, 0x00]
         );
         em.code.clear();
-        // movsd xmm1, [rsi + 0x28]
+        // movsd xmm1, [rsi + 0x20]
         em.movsd_slot(1, KT, 0x20);
         assert_eq!(
             em.code,
-            vec![0xF2, 0x0F, 0x10, 0x8E, 0x28, 0x00, 0x00, 0x00]
+            vec![0xF2, 0x0F, 0x10, 0x8E, 0x20, 0x00, 0x00, 0x00]
         );
         em.code.clear();
-        // cvtsi2sd xmm0, qword [rdi + 0x18]
+        // cvtsi2sd xmm0, qword [rdi + 0x10]
         em.cvtsi2sd_slot(0, KC, 0x10);
         assert_eq!(
             em.code,
-            vec![0xF2, 0x48, 0x0F, 0x2A, 0x87, 0x18, 0x00, 0x00, 0x00]
+            vec![0xF2, 0x48, 0x0F, 0x2A, 0x87, 0x10, 0x00, 0x00, 0x00]
         );
         em.code.clear();
-        // cvtsi2sd xmm1, qword [rsi + 0x28]
+        // cvtsi2sd xmm1, qword [rsi + 0x20]
         em.cvtsi2sd_slot(1, KT, 0x20);
         assert_eq!(
             em.code,
-            vec![0xF2, 0x48, 0x0F, 0x2A, 0x8E, 0x28, 0x00, 0x00, 0x00]
+            vec![0xF2, 0x48, 0x0F, 0x2A, 0x8E, 0x20, 0x00, 0x00, 0x00]
         );
         em.code.clear();
         // cvtsi2sd xmm1, rax
@@ -12195,9 +12276,9 @@ mod layout_tests {
         em.cmp_rax_imm(0x140);
         assert_eq!(em.code, vec![REX_W, 0x3D, 0x40, 0x01, 0x00, 0x00]);
         em.code.clear();
-        // `cmp byte [rax + disp32], imm8`: the slot's tag byte.
+        // `cmp byte [rax + disp32 + 8], imm8`: the slot's type byte.
         em.cmpb_rax(0x50, TAG_INT);
-        assert_eq!(em.code, vec![0x80, 0xB8, 0x50, 0x00, 0x00, 0x00, TAG_INT]);
+        assert_eq!(em.code, vec![0x80, 0xB8, 0x58, 0x00, 0x00, 0x00, TAG_INT]);
         em.code.clear();
         // `mov rcx, [rsi + disp32]`: a source temporary's payload while
         // `rax` holds the slot array (`8B` with `reg` field `001`, no
@@ -12205,9 +12286,9 @@ mod layout_tests {
         em.movrcx_at(KT, 0x28);
         assert_eq!(em.code, vec![REX_W, 0x8B, 0x8E, 0x28, 0x00, 0x00, 0x00]);
         em.code.clear();
-        // `mov [rsi + off + 8], rcx`: the result temporary's payload.
+        // `mov [rsi + off], rcx`: the result temporary's payload.
         em.store_rcx_base(KT, 0x10);
-        assert_eq!(em.code, vec![REX_W, 0x89, 0x8E, 0x18, 0x00, 0x00, 0x00]);
+        assert_eq!(em.code, vec![REX_W, 0x89, 0x8E, 0x10, 0x00, 0x00, 0x00]);
         em.code.clear();
         // `mov [rax + disp32], rcx`: the property slot's payload word.
         em.store_rcx_at_rax(0x48);
@@ -12353,8 +12434,8 @@ mod layout_tests {
 
     /// The array a test's variable slot holds.
     fn held(slot: &crate::vm::CvSlot) -> &php_runtime::ZArray {
-        match slot.get() {
-            Some(php_runtime::Value::Array(a)) => a,
+        match slot.get().map(php_runtime::Value::kind) {
+            Some(Kind::Array(a)) => a,
             _ => panic!("the slot holds no array"),
         }
     }
@@ -12376,7 +12457,8 @@ mod layout_tests {
         let tmp = std::cell::UnsafeCell::new(Value::Null);
         let t = tmp.get().cast::<u8>();
         // SAFETY: used between helper calls only, when nothing else accesses `tmp`.
-        let tmp_is = |want: i64| matches!(unsafe { &*tmp.get() }, Value::Int(v) if *v == want);
+        let tmp_is =
+            |want: i64| matches!(unsafe { &*tmp.get() }.kind(), Kind::Int(v) if *v == want);
         // An `Int` element into a temporary.
         // SAFETY: test-owned stand-ins for the slots `jit_dim_get` requires (variable,
         // temporary or variable, a live key `Value`), alive for the call.
@@ -12395,14 +12477,14 @@ mod layout_tests {
         // SAFETY: test-owned stand-ins for the slots `jit_dim_get` requires (variable,
         // temporary or variable, a live key `Value`), alive for the call.
         assert_eq!(unsafe { jit_dim_get(p, at(&Value::Int(0)), d, 1) }, 0);
-        assert!(matches!(to.get(), Some(Value::Int(10))));
+        assert!(matches!(to.get().map(Value::kind), Some(Kind::Int(10))));
         // A variable holding an array is not overwritten here.
         let busy = CvSlot::new(Some(Value::Array(ZArray::from_values([Value::Int(1)]))));
         let b = std::ptr::from_ref(&busy).cast_mut().cast::<u8>();
         // SAFETY: test-owned stand-ins for the slots `jit_dim_get` requires (variable,
         // temporary or variable, a live key `Value`), alive for the call.
         assert_eq!(unsafe { jit_dim_get(p, at(&Value::Int(0)), b, 1) }, 1);
-        assert!(matches!(busy.get(), Some(Value::Array(_))));
+        assert!(matches!(busy.get().map(Value::kind), Some(Kind::Array(_))));
         // A hash table's int keys are found too.
         let hash = CvSlot::new(Some(Value::Array(ZArray::from_pairs([
             (9i64, Value::Int(90)),
@@ -12448,11 +12530,11 @@ mod layout_tests {
         // SAFETY: test-owned stand-ins for the slots `jit_dim_get_key` requires (variables and
         // a live key `Value`), alive for the call.
         assert_eq!(unsafe { jit_dim_get_key(np, &raw const kb, d2, 0) }, 0);
-        assert!(matches!(to2.get(), Some(Value::Int(2))));
+        assert!(matches!(to2.get().map(Value::kind), Some(Kind::Int(2))));
         // SAFETY: test-owned stand-ins for the slots `jit_dim_get_key` requires (variables and
         // a live key `Value`), alive for the call.
         assert_eq!(unsafe { jit_dim_get_key(np, &raw const kg, d2, 0) }, 1);
-        assert!(matches!(to2.get(), Some(Value::Int(2))));
+        assert!(matches!(to2.get().map(Value::kind), Some(Kind::Int(2))));
         let mut held_text = CvSlot::new(Some(key("old")));
         assert_eq!(
             // SAFETY: test-owned stand-ins for the slots `jit_dim_get_key` requires (variables
@@ -12460,7 +12542,10 @@ mod layout_tests {
             unsafe { jit_dim_get_key(np, &raw const kb, &raw mut held_text, 0) },
             0
         );
-        assert!(matches!(held_text.get(), Some(Value::Int(2))));
+        assert!(matches!(
+            held_text.get().map(Value::kind),
+            Some(Kind::Int(2))
+        ));
         let mut held_arr = CvSlot::new(Some(Value::Array(ZArray::from_values([Value::Int(1)]))));
         assert_eq!(
             // SAFETY: test-owned stand-ins for the slots `jit_dim_get_key` requires (variables
@@ -12468,7 +12553,10 @@ mod layout_tests {
             unsafe { jit_dim_get_key(np, &raw const kb, &raw mut held_arr, 0) },
             1
         );
-        assert!(matches!(held_arr.get(), Some(Value::Array(_))));
+        assert!(matches!(
+            held_arr.get().map(Value::kind),
+            Some(Kind::Array(_))
+        ));
         // A string the destination holds is released, not leaked.
         let text = CvSlot::new(Some(key("old")));
         let tp = std::ptr::from_ref(&text).cast_mut().cast::<u8>();
@@ -12478,7 +12566,7 @@ mod layout_tests {
             unsafe { jit_dim_get(np, at(&key("beta")), tp, DIM_GET_TO_CV) },
             0
         );
-        assert!(matches!(text.get(), Some(Value::Int(2))));
+        assert!(matches!(text.get().map(Value::kind), Some(Kind::Int(2))));
         // No array in the variable at all.
         let none = CvSlot::new(None);
         let n = std::ptr::from_ref(&none).cast_mut();
@@ -12518,10 +12606,10 @@ mod layout_tests {
         );
         let a = held(&arr);
         assert_eq!(a.len(), 4);
-        assert!(matches!(a.get_int(0), Some(Value::Int(7))));
-        assert!(matches!(a.get_int(1), Some(Value::Int(2))));
-        assert!(matches!(a.get_int(2), Some(Value::Int(8))));
-        assert!(matches!(a.get_int(40), Some(Value::Int(9))));
+        assert!(matches!(a.get_int(0).map(Value::kind), Some(Kind::Int(7))));
+        assert!(matches!(a.get_int(1).map(Value::kind), Some(Kind::Int(2))));
+        assert!(matches!(a.get_int(2).map(Value::kind), Some(Kind::Int(8))));
+        assert!(matches!(a.get_int(40).map(Value::kind), Some(Kind::Int(9))));
         // A value or an offset that is no int.
         assert_eq!(
             // SAFETY: test-owned stand-ins for the slots `jit_dim_set` requires (a variable,
@@ -12535,7 +12623,10 @@ mod layout_tests {
             unsafe { jit_dim_set(p, at(&Value::Null), at(&Value::Int(1)), 0) },
             1
         );
-        assert!(matches!(held(&arr).get_int(0), Some(Value::Int(7))));
+        assert!(matches!(
+            held(&arr).get_int(0).map(Value::kind),
+            Some(Kind::Int(7))
+        ));
         // A second handle on the table: the write must separate first.
         let other = held(&arr).clone();
         assert_eq!(
@@ -12547,7 +12638,10 @@ mod layout_tests {
         // SAFETY: test-owned stand-ins for the slots `jit_dim_set` requires (a variable, live
         // key and value `Value`s), alive for the call.
         assert_eq!(unsafe { jit_dim_set(p, null, at(&Value::Int(5)), 0) }, 1);
-        assert!(matches!(other.get_int(0), Some(Value::Int(7))));
+        assert!(matches!(
+            other.get_int(0).map(Value::kind),
+            Some(Kind::Int(7))
+        ));
         assert_eq!(other.len(), 4);
         drop(other);
         // An element that owns something is not replaced here.
@@ -12561,7 +12655,10 @@ mod layout_tests {
             unsafe { jit_dim_set(n, at(&Value::Int(0)), at(&Value::Int(5)), 0) },
             1
         );
-        assert!(matches!(held(&nested).get_int(0), Some(Value::Array(_))));
+        assert!(matches!(
+            held(&nested).get_int(0).map(Value::kind),
+            Some(Kind::Array(_))
+        ));
     }
 
     /// `jit_dim_op`: the int-int operators on an `Int` element; an
@@ -12580,8 +12677,8 @@ mod layout_tests {
         // SAFETY: test-owned stand-ins for the slots `jit_dim_op` requires (a variable, live
         // key and operand `Value`s), alive for the call.
         let run = |op: u32, y: i64| unsafe { jit_dim_op(p, at(&k0), at(&Value::Int(y)), op) };
-        let elem = |slot: &CvSlot| match held(slot).get_int(0) {
-            Some(Value::Int(v)) => *v,
+        let elem = |slot: &CvSlot| match held(slot).get_int(0).map(Value::kind) {
+            Some(Kind::Int(v)) => *v,
             _ => panic!("no int element"),
         };
         assert_eq!(run(DIM_OP_ADD, 4), 0);
@@ -12607,7 +12704,10 @@ mod layout_tests {
             unsafe { jit_dim_op(p, at(&k1), at(&Value::Int(1)), DIM_OP_ADD) },
             1
         );
-        assert!(matches!(held(&arr).get_int(1), Some(Value::Int(i64::MAX))));
+        assert!(matches!(
+            held(&arr).get_int(1).map(Value::kind),
+            Some(Kind::Int(&i64::MAX))
+        ));
         let k9 = Value::Int(9);
         assert_eq!(
             // SAFETY: test-owned stand-ins for the slots `jit_dim_op` requires (a variable,
@@ -12850,10 +12950,10 @@ mod layout_tests {
         assert_eq!(
             em.code,
             [
-                0x48, 0x8B, 0x87, 0x10, 0, 0, 0, // mov rax, [rdi + 0x10]
-                0x48, 0x8B, 0x8F, 0x18, 0, 0, 0, // mov rcx, [rdi + 0x18]
+                0x48, 0x8B, 0x87, 0x10, 0, 0, 0, // mov rax, [rdi + 0x10]: the payload
+                0x48, 0x8B, 0x8F, 0x18, 0, 0, 0, // mov rcx, [rdi + 0x18]: the type info
                 0x48, 0x89, 0x86, 0x20, 0, 0, 0, // mov [rsi + 0x20], rax
-                0x48, 0x89, 0x8E, 0x28, 0, 0, 0, // mov [rsi + 0x28], rcx
+                0x89, 0x8E, 0x28, 0, 0, 0, // mov [rsi + 0x28], ecx (not `u2`)
             ]
         );
         let mut em = emitter();
@@ -12863,7 +12963,7 @@ mod layout_tests {
         em.cmpq_slot(KT, 0x8, 0);
         assert_eq!(em.code, [0x48, 0x83, 0xBE, 0x08, 0, 0, 0, 0]);
 
-        // The truth dispatch: three tag tests, each path ending in a jump.
+        // The truth dispatch: the type tests, each path ending in a jump.
         let mut em = emitter();
         em.emit_cv_truth(
             0x30,
@@ -12873,13 +12973,10 @@ mod layout_tests {
             Target::Side(3),
         );
         let mut want = emitter();
-        let not_bool = want.synth_label();
-        want.cmpb(KC, 0x30, TAG_BOOL);
-        want.jcc(0x85, Target::Label(not_bool));
-        want.cmpb(KC, 0x30 + BOOL_BYTE, 0);
-        want.jcc(0x85, Target::Stub(1));
-        want.jmp(Target::Stub(2));
-        want.set_label(not_bool);
+        want.cmpb(KC, 0x30, TAG_TRUE);
+        want.jcc(0x84, Target::Stub(1));
+        want.cmpb(KC, 0x30, TAG_FALSE);
+        want.jcc(0x84, Target::Stub(2));
         let not_int = want.synth_label();
         want.cmpb(KC, 0x30, TAG_INT);
         want.jcc(0x85, Target::Label(not_int));
@@ -12909,9 +13006,7 @@ mod layout_tests {
         };
         em.emit_move(lit, &inst, Target::Side(0));
         let mut want = emitter();
-        want.mov_ecx(1);
-        want.store_cl_base(KT, 0x40 + BOOL_BYTE);
-        want.store_tag_base(KT, 0x40, TAG_BOOL);
+        want.store_tag_base(KT, 0x40, TAG_TRUE);
         assert_eq!(em.code, want.code);
 
         let mut em = emitter();
@@ -12929,6 +13024,8 @@ mod layout_tests {
         let mut want = emitter();
         want.cmpb(KC, 0x10, TAG_FLOAT);
         want.jcc(0x87, Target::Side(0));
+        want.cmpb(KC, 0x10, TAG_UNDEF);
+        want.jcc(0x84, Target::Side(0));
         want.copy_slot(KC, 0x10, KT, 0x40);
         assert_eq!(em.code, want.code);
 
@@ -12943,13 +13040,15 @@ mod layout_tests {
         let mut want = emitter();
         want.cmpb(KC, 0x10, TAG_ARRAY);
         want.put(&[0x0F, 0x85, 0, 0, 0, 0]); // jne to the scalar test
-        want.put(&[0x48, 0x8B, 0x87, 0x18, 0, 0, 0]); // mov rax, [rdi + 0x18]
+        want.put(&[0x48, 0x8B, 0x87, 0x10, 0, 0, 0]); // mov rax, [rdi + 0x10]: the handle
         want.put(&[0xA8, 0x01]); // test al, 1: the empty array
         want.put(&[0x0F, 0x85, 0, 0, 0, 0]); // jnz to the copy
         want.put(&[0x83, 0x00, 0x01]); // add dword [rax], 1
         want.put(&[0xE9, 0, 0, 0, 0]); // jmp to the copy
         want.cmpb(KC, 0x10, TAG_FLOAT);
         want.put(&[0x0F, 0x87, 0, 0, 0, 0]); // ja out
+        want.cmpb(KC, 0x10, TAG_UNDEF);
+        want.put(&[0x0F, 0x84, 0, 0, 0, 0]); // je out: undefined
         want.copy_slot(KC, 0x10, KT, 0x40);
         assert_eq!(em.code, want.code);
         let mut em = emitter();
@@ -12985,7 +13084,8 @@ mod layout_tests {
         em.chk_int(false, 0x20, Target::Side(0));
         assert!(em.code.is_empty());
         em.chk_int(true, 0x20, Target::Side(0));
-        assert_eq!(&em.code[..7], [0x80, 0xBE, 0x20, 0, 0, 0, TAG_INT]);
+        // `cmp byte [rsi + 0x20 + 8], Int`: the type byte.
+        assert_eq!(&em.code[..7], [0x80, 0xBE, 0x28, 0, 0, 0, TAG_INT]);
         assert_eq!(em.fixups.len(), 1);
     }
 
@@ -13079,8 +13179,8 @@ mod layout_tests {
             0x0F, 0x85, 0xD6, 0xFF, 0xFF, 0xFF,             // jne poll
             0x48, 0x89, 0xE7,                               // mov rdi, rsp
             0x48, 0x8D, 0xB4, 0x24, 16, 0, 0, 0,            // lea rsi, [rsp + 16]
-            0x48, 0x89, 0x87, 8, 0, 0, 0,                   // mov [rdi + 8], rax
-            0x48, 0x8B, 0x87, 8, 0, 0, 0,                   // return: mov rax, [rdi + 8]
+            0x48, 0x89, 0x87, 0, 0, 0, 0,                   // mov [rdi + 0], rax (payload)
+            0x48, 0x8B, 0x87, 0, 0, 0, 0,                   // return: mov rax, [rdi + 0]
             0x48, 0x81, 0xC4, 40, 0, 0, 0,                  // add rsp, 40
             0x5E, 0x5F, 0xC3,                               // pop rsi; pop rdi; ret
         ]);
@@ -13109,14 +13209,14 @@ mod layout_tests {
         em.emit_op(J_NUMBIN_T, m, &inst, Target::Side(0));
         #[rustfmt::skip]
         let want: Vec<u8> = vec![
-            0x48, 0x8B, 0x87, 0x18, 0, 0, 0,          // mov rax, [rdi + 0x10 + 8]
+            0x48, 0x8B, 0x87, 0x10, 0, 0, 0,          // mov rax, [rdi + 0x10] (payload)
             0x49, 0xB9, 3, 0, 0, 0, 0, 0, 0, 0,       // movabs r9, 3
             0x49, 0x83, 0xF9, 0x3F,                   // cmp r9, 63
             0x0F, 0x87, 0, 0, 0, 0,                   // ja (the interpreted row)
             0x4C, 0x89, 0xC9,                         // mov rcx, r9
             0x48, 0xD3, 0xE0,                         // shl rax, cl
-            0x48, 0x89, 0x86, 0x28, 0, 0, 0,          // mov [rsi + 0x20 + 8], rax
-            0xC6, 0x86, 0x20, 0, 0, 0, 0x02,          // mov byte [rsi + 0x20], Int
+            0x48, 0x89, 0x86, 0x20, 0, 0, 0,          // mov [rsi + 0x20], rax (payload)
+            0xC7, 0x86, 0x28, 0, 0, 0, 4, 0, 0, 0,    // mov dword [rsi + 0x20 + 8], IS_LONG
         ];
         assert_eq!(em.code, want);
         // `>>` is the arithmetic shift, and `&` one instruction.
@@ -13144,6 +13244,7 @@ mod layout_tests {
             Target::Side(0),
         );
         assert_eq!(em.code[17..20], [0x4C, 0x21, 0xC8]); // and rax, r9
-        assert_eq!(em.code.len(), 17 + 3 + 7 + 7);
+                                                         // payload store (7 bytes), then the `type_info` dword store (10).
+        assert_eq!(em.code.len(), 17 + 3 + 7 + 10);
     }
 }

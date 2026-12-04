@@ -5,6 +5,7 @@
 //! The fetch type the C handlers receive (`BP_VAR_R`/`W`/`RW`/`IS`) comes
 //! from `Vm::property_context` / `Vm::dimension_context`.
 
+use php_runtime::Kind;
 use php_runtime::{CastTarget, Obj, PhpRef, PropertyPurpose, RtResult, Value, ZArray, ZStr};
 use php_simplexml::{CheckKind, FetchMode, PropertyPtr, Sxe, SxeRef};
 use php_vm::ext::{ClassHooks, DimensionCtx, NativeIterator, PropCtx, Throw, VmResult};
@@ -91,7 +92,7 @@ fn get_properties(vm: &mut Vm, o: &Obj) -> VmResult<Option<ZArray>> {
 }
 
 fn compare(vm: &mut Vm, a: &Value, b: &Value) -> VmResult<Option<i32>> {
-    let (Value::Object(x), Value::Object(y)) = (a.deref(), b.deref()) else {
+    let (Ok(x), Ok(y)) = (a.deref().try_into_obj(), b.deref().try_into_obj()) else {
         return Ok(None);
     };
     let (Some(sx), Some(sy)) = (sxe_of(&x), sxe_of(&y)) else {
@@ -152,10 +153,10 @@ fn read_property(vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<Option<Value>> {
 /// `&$sxe->p`: the VM binds a reference only when the handler answers
 /// with one (PHP references the temporary element zval).
 fn as_ref_if(ctx: PropCtx, v: Value) -> Value {
-    match v {
-        Value::Reference(_) => v,
-        v if ctx == PropCtx::Ref => Value::Reference(PhpRef::new(v)),
-        v => v,
+    if v.is_reference() || ctx != PropCtx::Ref {
+        v
+    } else {
+        Value::Reference(PhpRef::new(v))
     }
 }
 
@@ -174,9 +175,11 @@ fn write_property(vm: &mut Vm, o: &Obj, name: &ZStr, v: &Value) -> VmResult<bool
 /// A value `sxe_prop_dim_write` refuses ("not possible to assign a complex
 /// type"): anything but a scalar, null or a `SimpleXMLElement` itself.
 fn is_complex_write_value(v: &Value) -> bool {
-    match v {
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) => false,
-        Value::Object(o) => o.class_name().as_bytes() != b"SimpleXMLElement",
+    match v.kind() {
+        Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) | Kind::Str(_) => {
+            false
+        }
+        Kind::Object(o) => o.class_name().as_bytes() != b"SimpleXMLElement",
         _ => true,
     }
 }
@@ -244,7 +247,7 @@ fn read_dimension(vm: &mut Vm, o: &Obj, k: &Value) -> VmResult<Option<Value>> {
     let key = k.deref();
     let offset = (!matches!(ctx, DimensionCtx::Append | DimensionCtx::AppendRw)).then_some(&key);
     let v = direct(vm, |h| Sxe::read_dimension(&st, h, offset, mode))?;
-    if mode == FetchMode::Write && !matches!(v, Value::Object(_) | Value::Reference(_)) {
+    if mode == FetchMode::Write && !matches!(v.kind(), Kind::Object(_) | Kind::Reference(_)) {
         // `zend_fetch_dimension_address` on an object in a write context.
         vm.raise(
             8,

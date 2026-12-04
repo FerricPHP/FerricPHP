@@ -141,7 +141,7 @@ pub fn filter_encoded(s: &[u8], flags: i64) -> Vec<u8> {
 pub fn filter_special_chars(s: &[u8], flags: i64) -> Vec<u8> {
     let stripped = strip(s, flags);
     let mut enc = [false; 256];
-    for c in [b'\'', b'"', b'<', b'>', b'&'] {
+    for c in *b"'\"<>&" {
         enc[usize::from(c)] = true;
     }
     enc[..32].fill(true);
@@ -395,6 +395,8 @@ pub fn strip_tags(rbuf: &mut [u8]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     fn st(s: &str) -> String {
         let mut b = s.as_bytes().to_vec();
@@ -425,12 +427,9 @@ mod tests {
             b"1234.53"
         );
         assert_eq!(add_slashes(b"a'b\"c\\\0"), b"a\\'b\\\"c\\\\\\0");
-        assert!(matches!(
-            filter_unsafe_raw(b"", FILTER_FLAG_EMPTY_STRING_NULL),
-            Value::Null
-        ));
+        assert!(filter_unsafe_raw(b"", FILTER_FLAG_EMPTY_STRING_NULL).is_null());
         assert!(
-            matches!(filter_string(b"<b>x</b>'", 0), Value::Str(s) if s.as_bytes() == b"x&#39;")
+            matches!(filter_string(b"<b>x</b>'", 0).into_owned(), Owned::Str(s) if s.as_bytes() == b"x&#39;")
         );
         assert_eq!(filter_email(b"a(b)@c.d"), b"ab@c.d");
         assert_eq!(filter_url(b"http://a b"), b"http://ab");

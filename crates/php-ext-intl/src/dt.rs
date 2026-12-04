@@ -5,6 +5,7 @@
 
 use php_intl::calendar::PhpDateTime;
 use php_intl::timezone::{DateTimeZoneSpec, PhpZone};
+use php_runtime::Owned;
 use php_runtime::{Obj, Value, ZStr};
 use php_vm::ext::{Throw, VmResult};
 use php_vm::Vm;
@@ -61,8 +62,8 @@ pub(crate) fn php_datetime(vm: &mut Vm, dt: &Obj) -> VmResult<PhpDateTime> {
     let us = vm.call_method_by_name(dt, "format", vec![Value::Str(ZStr::from("u"))])?;
     let microseconds = vm.value_to_int(&us)?;
     let tz = vm.call_method_by_name(dt, "getTimezone", Vec::new())?;
-    let zone = match tz {
-        Value::Object(o) => Some(php_zone(vm, &o)?),
+    let zone = match tz.into_owned() {
+        Owned::Object(o) => Some(php_zone(vm, &o)?),
         _ => None,
     };
     Ok(PhpDateTime {

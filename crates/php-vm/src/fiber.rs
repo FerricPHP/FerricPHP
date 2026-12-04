@@ -27,6 +27,7 @@ use crate::func::{flags, Args};
 use crate::object;
 use crate::observer::FiberContext;
 use crate::vm::{Frame, FrameKind, PendingCall, Throw, Vm, VmResult};
+use php_runtime::Owned;
 use php_runtime::{Obj, Value, ZStr};
 use stack::{Coroutine, StackError, Suspender};
 use std::cell::RefCell;
@@ -480,7 +481,7 @@ impl Vm {
         args: Vec<Value>,
         named: Vec<(ZStr, Value)>,
     ) -> VmResult<PendingCall> {
-        call.args = args.into_iter().map(Some).collect();
+        call.args = args.into_iter().collect();
         for (k, v) in named {
             let pos = if call.magic_name().is_some() {
                 None
@@ -492,8 +493,8 @@ impl Vm {
             };
             if let Some(p) = pos {
                 if call.args.len() <= p {
-                    call.args.resize(p + 1, None);
-                } else if call.args[p].is_some() {
+                    call.args.resize(p + 1, Value::UNDEF);
+                } else if call.args[p].is_def() {
                     return Err(self.make_throw(
                         "Error",
                         &format!(
@@ -502,7 +503,7 @@ impl Vm {
                         ),
                     ));
                 }
-                call.args[p] = Some(v);
+                call.args[p] = v;
             } else {
                 if !call.func.is_variadic() && call.magic_name().is_none() {
                     return Err(self.make_throw(
@@ -727,7 +728,7 @@ fn fiber_resume(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn fiber_throw(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     check_switch(vm)?;
     let o = a.this_obj();
-    let Value::Object(e) = a.at(0) else {
+    let Owned::Object(e) = a.at(0).into_owned() else {
         return Ok(Value::Null);
     };
     if state_of(&o) != FiberState::Suspended {

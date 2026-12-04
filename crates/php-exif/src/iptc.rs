@@ -11,6 +11,7 @@
 )]
 
 use php_runtime::{ArrayKey, HashTable, Value, ZArray};
+use php_runtime::{Kind, KindMut};
 
 /// `iptcparse($iptc_block)`: `Value::Bool(false)` when no tag is found,
 /// otherwise `["2#005" => [..values], ...]`.
@@ -56,10 +57,10 @@ pub fn iptcparse(buf: &[u8]) -> Value {
         }
         let key = ArrayKey::from_bytes(format!("{dataset}#{recnum:03}").as_bytes());
         let slot = out.lookup(key);
-        if !matches!(slot, Value::Array(_)) {
-            *slot = Value::empty_array();
+        if !matches!(slot.kind(), Kind::Array(_)) {
+            slot.set(Value::empty_array());
         }
-        if let Value::Array(a) = slot {
+        if let KindMut::Array(mut a) = slot.kind_mut() {
             let _ = a.make_mut().push(Value::string(&buf[inx..inx + n]));
         }
         inx += n;
@@ -255,12 +256,17 @@ pub fn iptcembed(iptcdata: &[u8], jpeg: &[u8], spool: i64) -> IptcEmbed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn parse_basic() {
-        assert!(matches!(iptcparse(b""), Value::Bool(false)));
+        assert!(matches!(iptcparse(b"").into_owned(), Owned::Bool(false)));
         // bug67250
-        assert!(matches!(iptcparse(b"\x1C\x02_\x80___"), Value::Bool(false)));
+        assert!(matches!(
+            iptcparse(b"\x1C\x02_\x80___").into_owned(),
+            Owned::Bool(false)
+        ));
         let v = iptcparse(b"\x1C\x02x\x00\x04Test\x1C\x02x\x00\x01Z");
         let a = v.as_array().expect("array");
         let list = a.get_str(b"2#120").and_then(Value::as_array).expect("list");

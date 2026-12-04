@@ -5,6 +5,7 @@
 //! context notification callback, `get_headers()` and
 //! `http_get_last_response_headers()` / `http_clear_last_response_headers()`.
 
+use php_runtime::{Kind, KindMut};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -116,7 +117,7 @@ impl HttpEnv for VmEnv {
             crate::streams::unset_option(c, b"ssl", b"peer_name");
         }
         match r {
-            Some(Ok((Value::Bool(true), replacement))) => Some(match replacement {
+            Some(Ok((ok, replacement))) if ok.as_bool() == Some(true) => Some(match replacement {
                 Some(new) => {
                     // The TLS stream took over the descriptor.
                     stream.add_flags(php_streams::stream::flags::NO_CLOSE);
@@ -241,12 +242,12 @@ fn get_headers(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
             Some(prev) => {
                 // Repeated headers become a list.
-                if !matches!(prev, Value::Array(_)) {
+                if !matches!(prev.kind(), Kind::Array(_)) {
                     let mut list = ZArray::new();
                     let _ = list.make_mut().push(prev.clone());
-                    *prev = Value::Array(list);
+                    prev.set(Value::Array(list));
                 }
-                if let Value::Array(list) = prev {
+                if let KindMut::Array(mut list) = prev.kind_mut() {
                     let _ = list.make_mut().push(value);
                 }
             }
@@ -301,11 +302,15 @@ pub fn register(m: &mut ModuleBuilder<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn list_of_headers() {
         let v = header_list(&[b"HTTP/1.0 200 OK".to_vec(), b"A: b".to_vec()]);
-        let Value::Array(a) = v else { panic!() };
+        let Owned::Array(a) = v.into_owned() else {
+            panic!()
+        };
         assert_eq!(a.len(), 2);
     }
 }

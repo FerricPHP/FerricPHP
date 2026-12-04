@@ -1,10 +1,10 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! Pass 5: CFG basic block pass (ZEND_OPTIMIZER_PASS_5)
+//! Pass 5: CFG basic block pass (`ZEND_OPTIMIZER_PASS_5`)
 //!
 //! - Basic block discovery based on branches, targets, try regions, and live ranges.
 //! - Intra-block unused expression result + Free(Tmp(t)) elision.
-//! - Intra-block boolean negation & branch condition simplification (Not + JmpZ -> JmpNz).
+//! - Intra-block boolean negation & branch condition simplification (Not + `JmpZ` -> `JmpNz`).
 //! - Consecutive constant Echo merging (echo "a"; echo "b"; -> echo "ab";).
 //! - Redundant string cast before Echo elision.
 //! - Unused `static` variables with a constant initializer: their
@@ -13,6 +13,7 @@
 use super::{add_or_find_literal, clear_def_tmp, def_tmp, for_each_label, for_each_label_mut};
 use crate::compiler::expr::const_truthiness;
 use crate::opcode::{ArgSrc, BinKind, CastKind, Label, Op, OpArray, Operand, UnKind};
+use php_runtime::Kind;
 use php_runtime::{Value, ZStr};
 
 /// Finds all basic block leaders in `op_array`.
@@ -61,10 +62,10 @@ pub(crate) fn find_leaders(op_array: &OpArray) -> Vec<bool> {
             | Op::FastRet { .. }
             | Op::CmpJmp { .. }
             | Op::BinAssignCvJmp { .. }
-            | Op::AssignOpCvJmp { .. } => {
-                if i + 1 <= len {
-                    leaders[i + 1] = true;
-                }
+            | Op::AssignOpCvJmp { .. }
+                if i < len =>
+            {
+                leaders[i + 1] = true;
             }
             _ => {}
         }
@@ -161,7 +162,10 @@ fn fold_null_jumps(op_array: &mut OpArray) -> bool {
         else {
             continue;
         };
-        if !matches!(op_array.literals.get(l as usize), Some(Value::Null)) {
+        if !matches!(
+            op_array.literals.get(l as usize).map(Value::kind),
+            Some(Kind::Undef | Kind::Null)
+        ) {
             continue;
         }
         let end = target as usize;
@@ -404,11 +408,12 @@ pub(crate) fn run_block_pass(op_array: &mut OpArray, merge_echoes: bool) -> bool
                 let next_i = next_op(&op_array.ops, &skip, i + 1, b_end);
                 if next_i < b_end {
                     if let Op::Free(Operand::Tmp(ft)) = op_array.ops[next_i] {
-                        if ft == t && use_counts.get(t as usize).copied().unwrap_or(0) <= 1 {
-                            if clear_def_tmp(&mut op_array.ops[i]) {
-                                op_array.ops[next_i] = Op::Nop;
-                                changed = true;
-                            }
+                        if ft == t
+                            && use_counts.get(t as usize).copied().unwrap_or(0) <= 1
+                            && clear_def_tmp(&mut op_array.ops[i])
+                        {
+                            op_array.ops[next_i] = Op::Nop;
+                            changed = true;
                         }
                     }
                 }
@@ -421,7 +426,7 @@ pub(crate) fn run_block_pass(op_array: &mut OpArray, merge_echoes: bool) -> bool
                 Op::JmpZ(Operand::Lit(l), target) => {
                     if let Some(va) = op_array.literals.get(l as usize) {
                         if let Some(truthy) = const_truthiness(va) {
-                            op_array.ops[i] = if !truthy { Op::Jmp(target) } else { Op::Nop };
+                            op_array.ops[i] = if truthy { Op::Nop } else { Op::Jmp(target) };
                             changed = true;
                         }
                     }
@@ -448,22 +453,23 @@ pub(crate) fn run_block_pass(op_array: &mut OpArray, merge_echoes: bool) -> bool
                 Op::Coalesce {
                     a: Operand::Lit(l), ..
                 } => {
-                    if matches!(op_array.literals.get(l as usize), Some(Value::Null)) {
+                    if matches!(
+                        op_array.literals.get(l as usize).map(Value::kind),
+                        Some(Kind::Undef | Kind::Null)
+                    ) {
                         op_array.ops[i] = Op::Nop;
                         changed = true;
                     }
                 }
                 Op::JmpNull {
                     a: Operand::Lit(l), ..
-                } => {
-                    if op_array
-                        .literals
-                        .get(l as usize)
-                        .is_some_and(|v| !v.is_null())
-                    {
-                        op_array.ops[i] = Op::Nop;
-                        changed = true;
-                    }
+                } if op_array
+                    .literals
+                    .get(l as usize)
+                    .is_some_and(|v| !v.is_null()) =>
+                {
+                    op_array.ops[i] = Op::Nop;
+                    changed = true;
                 }
                 _ => {}
             }
@@ -590,7 +596,7 @@ pub(crate) fn run_block_pass(op_array: &mut OpArray, merge_echoes: bool) -> bool
                 ) if t1 == t2 && use_counts.get(*t1 as usize).copied().unwrap_or(0) <= 1 => {
                     if let Some(va) = op_array.literals.get(*l as usize) {
                         if let Some(truthy) = const_truthiness(va) {
-                            op_array.ops[next_i] = if !truthy { Op::Jmp(*target) } else { Op::Nop };
+                            op_array.ops[next_i] = if truthy { Op::Nop } else { Op::Jmp(*target) };
                             op_array.ops[i] = Op::Nop;
                             changed = true;
                         }
@@ -667,12 +673,12 @@ pub(crate) fn run_block_pass(op_array: &mut OpArray, merge_echoes: bool) -> bool
                 let next_i = next_op(&op_array.ops, &skip, i + 1, b_end);
                 if next_i < b_end {
                     if let Op::Echo(Operand::Lit(l2)) = op_array.ops[next_i] {
-                        let s1_opt = match op_array.literals.get(l1 as usize) {
-                            Some(Value::Str(s)) => Some(s.clone()),
+                        let s1_opt = match op_array.literals.get(l1 as usize).map(Value::kind) {
+                            Some(Kind::Str(s)) => Some(s.clone()),
                             _ => None,
                         };
-                        let s2_opt = match op_array.literals.get(l2 as usize) {
-                            Some(Value::Str(s)) => Some(s.clone()),
+                        let s2_opt = match op_array.literals.get(l2 as usize).map(Value::kind) {
+                            Some(Kind::Str(s)) => Some(s.clone()),
                             _ => None,
                         };
                         if let (Some(s1), Some(s2)) = (s1_opt, s2_opt) {
@@ -747,8 +753,8 @@ fn fold_bool_identical(
             (Operand::Tmp(u), Operand::Lit(l)) | (Operand::Lit(l), Operand::Tmp(u)) if u == t => l,
             _ => continue,
         };
-        let want = match op_array.literals.get(lit as usize) {
-            Some(Value::Bool(v)) => *v,
+        let want = match op_array.literals.get(lit as usize).map(Value::kind) {
+            Some(Kind::Bool(v)) => *v,
             _ => continue,
         };
         let op = if (src_op == UnKind::Bool) == want {
@@ -797,7 +803,7 @@ fn reads_tmp(op_array: &OpArray, at: usize, t: u32) -> bool {
 
 /// `T1 = OP ...` directly followed by `T2 = QM_ASSIGN T1`, with `T1`
 /// defined and used nowhere else, becomes `T2 = OP ...` (php-src
-/// `block_pass.c`, `ZEND_QM_ASSIGN`: "T1 = ..., T2 = QM_ASSIGN(T1) to
+/// `block_pass.c`, `ZEND_QM_ASSIGN`: "T1 = ..., T2 = `QM_ASSIGN(T1)` to
 /// T2 = ..., NOP").
 fn fold_tmp_copy(op_array: &mut OpArray, b_start: usize, b_end: usize, use_counts: &[u32]) -> bool {
     let mut changed = false;

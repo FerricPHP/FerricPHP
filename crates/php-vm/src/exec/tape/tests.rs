@@ -527,7 +527,7 @@ fn unspecialised_ops_keep_their_place() {
             binop,
             crate::opcode::BinKind::Arith(php_runtime::BinaryOp::Div | php_runtime::BinaryOp::Mod)
         ) && matches!(b, crate::opcode::Operand::Lit(l)
-            if matches!(code.literals[l as usize], php_runtime::Value::Int(_)));
+            if code.literals[l as usize].as_int().is_some());
         let concat = binop == crate::opcode::BinKind::Arith(php_runtime::BinaryOp::Concat);
         if by_number {
             assert!(
@@ -1786,8 +1786,7 @@ fn frameless_calls() {
     let quick = |name: &str| {
         code.ops.iter().zip(tape.iter()).any(|(op, inst)| {
             matches!(op, Op::FramelessICall(fc)
-                if matches!(&code.literals[fc.name as usize],
-                    php_runtime::Value::Str(lc) if lc.as_bytes() == name.as_bytes()))
+                if code.literals[fc.name as usize].as_str().is_some_and(|lc| lc.as_bytes() == name.as_bytes()))
                 && inst.op == TOp::FramelessQ
         })
     };
@@ -1803,8 +1802,7 @@ fn frameless_calls() {
             .enumerate()
             .find(|(_, (op, _))| {
                 matches!(op, Op::FramelessICall(fc)
-                    if matches!(&code.literals[fc.name as usize],
-                        php_runtime::Value::Str(lc) if lc.as_bytes() == name.as_bytes()))
+                    if code.literals[fc.name as usize].as_str().is_some_and(|lc| lc.as_bytes() == name.as_bytes()))
             })
             .map(|(i, (op, inst))| {
                 let Op::FramelessICall(fc) = op else {
@@ -2639,7 +2637,10 @@ fn global_bind_cache_slot_names_the_main_op_array() {
         panic!("no function f");
     };
     let code = u.code.clone();
-    let slots = code.global_binds.get().expect("the slow bind allocates the slots");
+    let slots = code
+        .global_binds
+        .get()
+        .expect("the slow bind allocates the slots");
     let filled: Vec<_> = slots.iter().filter(|s| !s.code.get().is_null()).collect();
     assert_eq!(filled.len(), 2, "one slot per name: {slots:?}");
     // `$x` is a variable of the main script, `$dyn` is not.

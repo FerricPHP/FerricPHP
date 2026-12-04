@@ -4,6 +4,7 @@
 //! provides: `ini_get_all`, `parse_ini_string`, `parse_ini_file`, and
 //! `get_included_files` (`zend_builtin_functions.c`).
 
+use php_runtime::Kind;
 use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
 use php_support::ini::{self, IniHooks, IniKey, IniMap, IniScalar, IniValue, ScannerMode};
 use php_support::{Diagnostic, ErrorLevel};
@@ -77,12 +78,12 @@ struct VmHooks<'a> {
 impl IniHooks for VmHooks<'_> {
     fn constant(&mut self, name: &[u8]) -> Option<Vec<u8>> {
         let v = self.vm.constants.get(&ZStr::from(name))?;
-        Some(match v {
-            Value::Str(s) => s.as_bytes().to_vec(),
-            Value::Int(i) => i.to_string().into_bytes(),
-            Value::Bool(true) => b"1".to_vec(),
-            Value::Bool(false) | Value::Null => Vec::new(),
-            Value::Float(f) => {
+        Some(match v.kind() {
+            Kind::Str(s) => s.as_bytes().to_vec(),
+            Kind::Int(i) => i.to_string().into_bytes(),
+            Kind::Bool(true) => b"1".to_vec(),
+            Kind::Bool(false) | Kind::Undef | Kind::Null => Vec::new(),
+            Kind::Float(f) => {
                 php_runtime::float::double_to_string(*f, self.vm.precision).into_bytes()
             }
             _ => return None,

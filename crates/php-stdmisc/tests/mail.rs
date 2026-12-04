@@ -4,6 +4,8 @@
 //! `sendmail_path="cat > FILE"`), plus header validation and `error_log`.
 
 use super::common;
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 use common::{fields, fixture_lines, show, unhex};
 use php_runtime::serialize::{unserialize, UnserializeOptions};
@@ -18,8 +20,9 @@ fn tmpfile(tag: &str) -> std::path::PathBuf {
 #[allow(clippy::many_single_char_names, clippy::too_many_lines)]
 fn mail_matches_oracle() {
     let out = tmpfile("mail");
-    let uid =
-        php_stdmisc::system::PageInfo::for_script(Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-stdmisc").as_bytes()));
+    let uid = php_stdmisc::system::PageInfo::for_script(Some(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../php-stdmisc").as_bytes(),
+    ));
     let script = ScriptInfo {
         filename: b"/some/dir/mail_child.php".to_vec(),
         lineno: 1,
@@ -48,10 +51,10 @@ fn mail_matches_oracle() {
         };
         let (to, subject, message) = (s(0), s(1), s(2));
         let headers_v = case.get_int(3).unwrap().clone();
-        let headers = match &headers_v {
-            Value::Null => HeadersArg::None,
-            Value::Str(h) => HeadersArg::Str(h.as_bytes()),
-            Value::Array(a) => HeadersArg::Array(a),
+        let headers = match &headers_v.kind() {
+            Kind::Null => HeadersArg::None,
+            Kind::Str(h) => HeadersArg::Str(h.as_bytes()),
+            Kind::Array(a) => HeadersArg::Array(a),
             _ => unreachable!(),
         };
         let extra = case

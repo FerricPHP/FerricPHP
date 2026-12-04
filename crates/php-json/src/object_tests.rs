@@ -14,10 +14,13 @@ use php_runtime::{dump, HashTable, Resource, RuntimeError, Value, ZArray, ZStr};
 fn enc(host: &mut TestHost, v: &Value, flags: i64) -> (String, i64, String) {
     let mut state = JsonState::new();
     let r = json_encode(&mut state, host, v, flags, 512).expect("no exception");
-    let out = match r {
-        Value::Str(s) => s.to_string_lossy(),
-        Value::Bool(false) => "false".to_string(),
-        other => panic!("unexpected {other:?}"),
+    let out = match r.into_owned() {
+        php_runtime::Owned::Str(s) => s.to_string_lossy(),
+        php_runtime::Owned::Bool(false) => "false".to_string(),
+        other => {
+            let other = Value::from(other);
+            panic!("unexpected {other:?}")
+        }
     };
     (out, json_last_error(&state), json_last_error_msg(&state))
 }
@@ -256,7 +259,10 @@ fn resources_are_unsupported() {
     );
     // bug73254.phpt: the error does not leak into the next call.
     let ok = json_encode(&mut JsonState::new(), &mut h, &Value::Int(1), 0, 512);
-    assert!(matches!(ok, Ok(Value::Str(_))));
+    assert!(matches!(
+        ok.as_ref().map(Value::kind),
+        Ok(php_runtime::Kind::Str(_))
+    ));
 }
 
 #[test]
@@ -317,7 +323,7 @@ fn throw_on_error() {
         THROW_ON_ERROR | PARTIAL_OUTPUT_ON_ERROR,
         512,
     );
-    assert!(matches!(r, Ok(Value::Str(s)) if s == "0"));
+    assert!(matches!(r.as_ref().map(Value::kind), Ok(php_runtime::Kind::Str(s)) if s == "0"));
     assert_eq!(json_last_error(&state), 7);
     // A successful decode clears the error.
     let _ = json_decode(&mut state, &mut h, b"1", None, 512, 0);
@@ -347,7 +353,7 @@ fn argument_errors() {
     // The empty string is checked before the depth.
     assert!(matches!(
         json_decode(&mut state, &mut h, b"", None, 0, 0),
-        Ok(Value::Null)
+        Ok(ref v) if v.is_null()
     ));
     assert_eq!(json_last_error_msg(&state), "Syntax error");
 }
@@ -415,13 +421,13 @@ fn large_strings_are_reserved_first() {
     let v = decode(long.as_bytes(), Some(true), 512, 0, &mut h).expect("decode");
     assert_eq!(h.reserved, [5032, 4128]);
     assert!(!h.oom_pending);
-    let Value::Array(a) = v else {
+    let php_runtime::Owned::Array(a) = v.clone().into_owned() else {
         panic!("not an array: {v:?}");
     };
     let lens: Vec<usize> = a
         .values()
-        .map(|v| match v {
-            Value::Str(s) => s.len(),
+        .map(|v| match v.kind() {
+            php_runtime::Kind::Str(s) => s.len(),
             _ => 0,
         })
         .collect();
@@ -446,7 +452,7 @@ fn large_strings_are_reserved_first() {
     )
     .expect("decode");
     assert_eq!(h.reserved, [5032]);
-    assert!(matches!(&v, Value::Str(s) if s.as_bytes() == digits.as_bytes()));
+    assert!(matches!(v.kind(), php_runtime::Kind::Str(s) if s.as_bytes() == digits.as_bytes()));
     h.reserve_limit = Some(5000);
     let r = decode(
         digits.as_bytes(),
@@ -529,12 +535,14 @@ fn collecting_context_is_a_host() {
         b"[\"a\\/b\",0.1]"
     );
     assert!(matches!(
-        decode(b"{}", Some(false), 512, 0, &mut ctx),
-        Ok(Value::Object(_))
+        decode(b"{}", Some(false), 512, 0, &mut ctx)
+            .as_ref()
+            .map(Value::kind),
+        Ok(php_runtime::Kind::Object(_))
     ));
     assert!(matches!(
-        decode(b"{}", Some(true), 512, 0, &mut ctx),
-        Ok(Value::Array(a)) if a.is_empty()
+        decode(b"{}", Some(true), 512, 0, &mut ctx).as_ref().map(Value::kind),
+        Ok(php_runtime::Kind::Array(a)) if a.is_empty()
     ));
 }
 

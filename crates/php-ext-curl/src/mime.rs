@@ -6,7 +6,8 @@
 use crate::setopt::basedir_denied;
 use crate::state::Curl;
 use php_curl::{MimePart, MimeSource};
-use php_runtime::{ArrayKey, Value};
+use php_runtime::Value;
+use php_runtime::{KeyRef, Kind, Owned};
 use php_streams::stream::Stream;
 use php_vm::ext::VmResult;
 use php_vm::{object, Vm};
@@ -61,8 +62,8 @@ fn instance_of(o: &php_runtime::Obj, lc: &[u8]) -> bool {
 
 fn prop_string(vm: &mut Vm, o: &php_runtime::Obj, name: &str) -> VmResult<Option<Vec<u8>>> {
     let v = vm.get_property(o, name)?;
-    Ok(match v.deref() {
-        Value::Str(s) => Some(s.as_bytes().to_vec()),
+    Ok(match v.deref().into_owned() {
+        Owned::Str(s) => Some(s.as_bytes().to_vec()),
         _ => None,
     })
 }
@@ -78,7 +79,7 @@ fn add_form_field(
     postfields: &Value,
 ) -> VmResult<Result<(), i32>> {
     let current = current.deref();
-    if let Value::Array(_) = current {
+    if current.is_array() {
         curl.err_no.set(CURLE_BAD_FUNCTION_ARGUMENT);
         return Err(vm.throw(
             "TypeError",
@@ -88,7 +89,7 @@ fn add_form_field(
             ),
         ));
     }
-    if let Value::Object(o) = &current {
+    if let Kind::Object(o) = current.kind() {
         if instance_of(o, b"curlfile") {
             let Some(name) = prop_string(vm, o, "name")? else {
                 vm.php_warning(&format!(
@@ -165,16 +166,16 @@ pub(crate) fn build_from_hash(
     curl: &Curl,
     postfields: &Value,
 ) -> VmResult<bool> {
-    let Value::Array(arr) = postfields else {
+    let Kind::Array(arr) = postfields.kind() else {
         return Ok(false);
     };
     let mut parts = Vec::new();
-    for (k, v) in arr.iter() {
-        let key = match k {
-            ArrayKey::Int(i) => i.to_string().into_bytes(),
-            ArrayKey::Str(s) => s.as_bytes().to_vec(),
+    for (k, v) in arr {
+        let key = match k.kind() {
+            KeyRef::Int(i) => i.to_string().into_bytes(),
+            KeyRef::Str(s) => s.as_bytes().to_vec(),
         };
-        let r = if let Value::Array(inner) = v.deref() {
+        let r = if let Owned::Array(inner) = v.deref().into_owned() {
             let mut r = Ok(());
             for e in inner.values() {
                 r = add_form_field(vm, fname, curl, &mut parts, &key, e, postfields)?;

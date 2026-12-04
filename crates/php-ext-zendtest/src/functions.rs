@@ -5,6 +5,7 @@
 use crate::patch::{deprecate_function, edit_function};
 use crate::state;
 use crate::util::{attribute, s, value_name, E_ERROR, E_WARNING};
+use php_runtime::{KeyRef, Kind, Owned};
 use php_runtime::{Value, ZArray, ZStr};
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
 use php_vm::func::flags;
@@ -76,9 +77,9 @@ fn create_unterminated_string(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `zend_leak_variable(mixed $variable)`.
 fn leak_variable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let refcounted = matches!(
-        a.at(0),
-        Value::Array(_) | Value::Object(_) | Value::Resource(_) | Value::Reference(_)
-    ) || matches!(a.at(0), Value::Str(ref st) if !st.is_empty());
+        a.at(0).into_owned(),
+        Owned::Array(_) | Owned::Object(_) | Owned::Resource(_) | Owned::Reference(_)
+    ) || matches!(a.at(0).into_owned(), Owned::Str(ref st) if !st.is_empty());
     if !refcounted {
         vm.raise(E_WARNING, "Cannot leak variable that is not refcounted")?;
         return Ok(Value::Null);
@@ -164,7 +165,7 @@ fn test_callback(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `zend_weakmap_attach(object $object, mixed $value)`.
 fn weakmap_attach(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Value::Object(o) = a.at(0) else {
+    let Owned::Object(o) = a.at(0).into_owned() else {
         return Ok(Value::Bool(false));
     };
     Ok(Value::Bool(state::weakmap_attach(&o, a.at(1))))
@@ -172,7 +173,7 @@ fn weakmap_attach(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `zend_weakmap_remove(object $object)`.
 fn weakmap_remove(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Value::Object(o) = a.at(0) else {
+    let Owned::Object(o) = a.at(0).into_owned() else {
         return Ok(Value::Bool(false));
     };
     Ok(Value::Bool(state::weakmap_remove(&o)))
@@ -223,9 +224,9 @@ fn call_method(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             args.push(v);
         }
     }
-    let callable = match &target {
-        Value::Object(_) => Value::Array(ZArray::from_values([target.clone(), Value::Str(method)])),
-        Value::Str(cn) => {
+    let callable = match target.kind() {
+        Kind::Object(_) => Value::Array(ZArray::from_values([target.clone(), Value::Str(method)])),
+        Kind::Str(cn) => {
             let Some(c) = vm.lookup_class(cn)? else {
                 vm.raise(
                     E_ERROR,
@@ -243,11 +244,14 @@ fn call_method(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 Value::Str(method),
             ]))
         }
-        other => {
+        _ => {
             return Err(a.type_error(
                 vm,
                 1,
-                &format!("must be of type object|string, {} given", value_name(other)),
+                &format!(
+                    "must be of type object|string, {} given",
+                    value_name(&target)
+                ),
             ));
         }
     };
@@ -262,9 +266,9 @@ fn object_init_with_constructor_array(vm: &mut Vm, a: &mut Args) -> VmResult<Val
     let table = a.array(1);
     let mut positional = vec![a.at(0)];
     let mut named = Vec::new();
-    for (k, v) in table.iter() {
-        match k {
-            php_runtime::ArrayKey::Int(_) => {
+    for (k, v) in &table {
+        match k.kind() {
+            KeyRef::Int(_) => {
                 if !named.is_empty() {
                     return Err(vm.throw(
                         "Error",
@@ -273,7 +277,7 @@ fn object_init_with_constructor_array(vm: &mut Vm, a: &mut Args) -> VmResult<Val
                 }
                 positional.push(v.clone());
             }
-            php_runtime::ArrayKey::Str(s) => named.push((s.clone(), v.clone())),
+            KeyRef::Str(s) => named.push((s.clone(), v.clone())),
         }
     }
     a.values = positional;
@@ -355,7 +359,7 @@ fn ctor_failed(o: &php_runtime::Obj) {
 
 /// `zend_call_method_if_exists(object $obj, string $method, mixed ...$args)`.
 fn call_method_if_exists(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Value::Object(o) = a.at(0) else {
+    let Owned::Object(o) = a.at(0).into_owned() else {
         return Ok(Value::Null);
     };
     let method = a.str(1);
@@ -365,9 +369,9 @@ fn call_method_if_exists(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Ok(Value::Null);
     }
     let r = vm.call_value(&callable, args)?;
-    Ok(match r {
-        Value::Reference(r) => r.get(),
-        v => v,
+    Ok(match r.into_owned() {
+        Owned::Reference(r) => r.get(),
+        v => Value::from(v),
     })
 }
 
@@ -387,7 +391,7 @@ fn call_with_consumed_args(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let mut actual = 0_i64;
     for (i, v) in list.iter().enumerate().take(32) {
         if consumed & (1_i64 << i) != 0
-            && !matches!(v, Value::Reference(_))
+            && !matches!(v.kind(), Kind::Reference(_))
             && !vm.callable_arg_by_ref(&cb, i)?
         {
             actual |= 1_i64 << i;
@@ -405,10 +409,10 @@ fn call_with_consumed_args(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// string counts like `debug_zval_dump()` does, without this call's own
 /// copies (the frame's argument copy and `a.at(0)`'s clone).
 fn refcount(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(match a.at(0) {
-        Value::Array(arr) => Value::Int(i64::try_from(arr.refcount()).unwrap_or(1)),
-        Value::Object(o) => Value::Int(i64::try_from(o.refcount()).unwrap_or(1)),
-        Value::Str(st) if !st.is_empty() && !st.is_interned() => {
+    Ok(match a.at(0).into_owned() {
+        Owned::Array(arr) => Value::Int(i64::try_from(arr.refcount()).unwrap_or(1)),
+        Owned::Object(o) => Value::Int(i64::try_from(o.refcount()).unwrap_or(1)),
+        Owned::Str(st) if !st.is_empty() && !st.is_interned() => {
             Value::Int(i64::try_from(st.refcount().saturating_sub(2).max(1)).unwrap_or(1))
         }
         _ => Value::Int(-1),
@@ -526,10 +530,10 @@ fn raise_and_throw(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `zend_test_fill_packed_array(array &$array)`.
 fn fill_packed_array(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Some(Value::Reference(r)) = a.values.first().cloned() else {
+    let Some(Owned::Reference(r)) = a.values.first().cloned().map(Value::into_owned) else {
         return Ok(Value::Null);
     };
-    let Value::Array(mut arr) = r.get() else {
+    let Owned::Array(mut arr) = r.get().into_owned() else {
         return Ok(Value::Null);
     };
     if !arr.is_packed() {
@@ -653,14 +657,15 @@ fn set_local_var(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             return Ok(Value::Bool(false));
         };
         let i = i as usize;
-        match st.slots.get(i).cloned().flatten() {
-            Some(Value::Reference(r)) => Some(r.replace(value)),
-            other => {
-                if let Some(s) = st.slots.get_mut(i) {
-                    *s = Some(value);
+        match st.slots.get_mut(i) {
+            Some(s) => {
+                if let Kind::Reference(r) = s.kind() {
+                    Some(r.replace(value))
+                } else {
+                    s.replace(value)
                 }
-                other
             }
+            None => None,
         }
     };
     vm.sync_symbol_table_writes(&vars);
@@ -672,7 +677,7 @@ fn set_local_var(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `zend_test_internal_dnf_arguments(Iterator|(Traversable&Countable) $arg)`.
 fn internal_dnf_arguments(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let v = a.at(0);
-    let Value::Object(o) = &v else {
+    let Kind::Object(o) = v.kind() else {
         return Err(a.type_error(
             vm,
             1,

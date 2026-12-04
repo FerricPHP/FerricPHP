@@ -7,7 +7,8 @@ use php_openssl::constants::{OPENSSL_CIPHER_AES_128_CBC, OPENSSL_ENCODING_SMIME,
 use php_openssl::pkcs12::Pkcs12Options;
 use php_openssl::pkcs7::{Header, Recipients};
 use php_openssl::BoolOrInt;
-use php_runtime::{ArrayKey, Value, ZArray};
+use php_runtime::{KeyRef, Kind, Owned};
+use php_runtime::{Value, ZArray};
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
 use php_vm::Vm;
 
@@ -24,10 +25,10 @@ fn headers(vm: &mut Vm, a: &Args, n: usize) -> VmResult<Option<Vec<Header>>> {
         return Ok(None);
     };
     let mut out = Vec::with_capacity(arr.len());
-    for (k, v) in arr.iter() {
-        let name = match k {
-            ArrayKey::Str(s) => Some(s.as_bytes().to_vec()),
-            ArrayKey::Int(_) => None,
+    for (k, v) in &arr {
+        let name = match k.kind() {
+            KeyRef::Str(s) => Some(s.as_bytes().to_vec()),
+            KeyRef::Int(_) => None,
         };
         let value = to_bytes(vm, &v.deref())?;
         out.push(Header { name, value });
@@ -51,7 +52,7 @@ impl RecipientsHold {
 }
 
 fn recipients(vm: &mut Vm, v: &Value) -> VmResult<RecipientsHold> {
-    if let Value::Array(arr) = v {
+    if let Kind::Array(arr) = v.kind() {
         let mut out = Vec::with_capacity(arr.len());
         for item in arr.values() {
             out.push(cert_hold(vm, &item.deref())?);
@@ -205,9 +206,9 @@ fn cms_encrypt(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let hdrs = headers(vm, a, 3)?;
     let flags = a.int(4);
     let encoding = int_or(a, 5, OPENSSL_ENCODING_SMIME);
-    let (name, id) = match a.get(6) {
-        Some(Value::Str(s)) => (Some(s.as_bytes().to_vec()), 0),
-        Some(Value::Int(i)) => (None, i),
+    let (name, id) = match a.get(6).map(Value::into_owned) {
+        Some(Owned::Str(s)) => (Some(s.as_bytes().to_vec()), 0),
+        Some(Owned::Int(i)) => (None, i),
         _ => (None, OPENSSL_CIPHER_AES_128_CBC),
     };
     let ok = run(vm, a, |s| {
@@ -300,19 +301,23 @@ fn pkcs12_options(vm: &mut Vm, opts: Option<&ZArray>) -> VmResult<Pkcs12Hold> {
     let Some(opts) = opts else {
         return Ok(out);
     };
-    if let Some(Value::Str(s)) = opts.get_str(b"friendly_name").map(Value::deref) {
+    if let Some(Owned::Str(s)) = opts
+        .get_str(b"friendly_name")
+        .map(Value::deref)
+        .map(Value::into_owned)
+    {
         out.friendly_name = Some(s.as_bytes().to_vec());
     }
     if let Some(v) = opts.get_str(b"extracerts").map(Value::deref) {
-        out.extracerts = Some(match &v {
-            Value::Array(arr) => {
+        out.extracerts = Some(match v.kind() {
+            Kind::Array(arr) => {
                 let mut list = Vec::with_capacity(arr.len());
                 for item in arr.values() {
                     list.push(cert_hold(vm, &item.deref())?);
                 }
                 (list, true)
             }
-            other => (vec![cert_hold(vm, other)?], false),
+            _ => (vec![cert_hold(vm, &v)?], false),
         });
     }
     Ok(out)

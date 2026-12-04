@@ -22,6 +22,7 @@ use crate::opcode::{
 };
 use crate::types::TypeDecl;
 use php_runtime::{BinaryOp, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -408,14 +409,14 @@ pub(crate) fn literal_return_value(
     if let Some(rt) = &f.return_type {
         let mixed =
             rt.classes.is_empty() && rt.intersections.is_empty() && rt.mask & m::ANY == m::ANY;
-        let bit = match &v {
-            Value::Null => m::NULL | m::VOID,
-            Value::Bool(false) => m::FALSE,
-            Value::Bool(true) => m::TRUE,
-            Value::Int(_) => m::LONG,
-            Value::Float(_) => m::DOUBLE,
-            Value::Str(_) => m::STRING,
-            Value::Array(_) => m::ARRAY,
+        let bit = match v.kind() {
+            Kind::Undef | Kind::Null => m::NULL | m::VOID,
+            Kind::Bool(false) => m::FALSE,
+            Kind::Bool(true) => m::TRUE,
+            Kind::Int(_) => m::LONG,
+            Kind::Float(_) => m::DOUBLE,
+            Kind::Str(_) => m::STRING,
+            Kind::Array(_) => m::ARRAY,
             _ => 0,
         };
         if !mixed && rt.mask & bit == 0 {
@@ -493,14 +494,14 @@ fn user_call(call: &mut Call) {
 /// parameter may go missing). The argument's number when the called
 /// function is known (or the argument is positional), and its name.
 fn resolve_arg(call: &mut Call, name: Option<Value>) -> (Option<u32>, Option<Value>) {
-    let Some(Value::Str(nm)) = &name else {
+    let Some(Kind::Str(nm)) = &name.as_ref().map(Value::kind) else {
         call.count += 1;
         return (Some(call.count), name);
     };
     let at = call
         .names
         .as_ref()
-        .and_then(|ps| ps.iter().position(|p| p == nm))
+        .and_then(|ps| ps.iter().position(|p| p.as_bytes() == nm.as_bytes()))
         .and_then(|p| u32::try_from(p + 1).ok());
     if !call.undef && at == Some(call.count + 1) {
         call.count += 1;
@@ -752,8 +753,8 @@ impl<'a> Lower<'a> {
     }
 
     fn lit_bytes(&self, l: u32) -> Vec<u8> {
-        match self.oa.literals.get(l as usize) {
-            Some(Value::Str(s)) => s.as_bytes().to_vec(),
+        match self.oa.literals.get(l as usize).map(Value::kind) {
+            Some(Kind::Str(s)) => s.as_bytes().to_vec(),
             _ => Vec::new(),
         }
     }
@@ -1187,8 +1188,8 @@ impl<'a> Lower<'a> {
                 // `zend_optimizer_get_called_func`: a closure's op array has
                 // no scope there.
                 let closure = self.func.flags & crate::func::flags::CLOSURE != 0;
-                let found = match (&o, &nm, &self.scope) {
-                    (Z::Text(t), Z::Const(Value::Str(m)), Some(cls)) if t == "THIS" && !closure => {
+                let found = match (&o, nm.const_str(), &self.scope) {
+                    (Z::Text(t), Some(m), Some(cls)) if t == "THIS" && !closure => {
                         let mlc = m.as_bytes().to_ascii_lowercase();
                         self.res.method(cls, &mlc)
                     }
@@ -1229,8 +1230,8 @@ impl<'a> Lower<'a> {
                     ClassSpec::SelfClass => self.scope.clone(),
                     _ => None,
                 };
-                let known = match (&class_lc, &nm) {
-                    (Some(c), Z::Const(Value::Str(m))) => {
+                let known = match (&class_lc, nm.const_str()) {
+                    (Some(c), Some(m)) => {
                         let mlc = m.as_bytes().to_ascii_lowercase();
                         self.res.method(c, &mlc).and_then(|(k, mf, _)| {
                             use crate::func::flags;
@@ -1624,8 +1625,8 @@ impl<'a> Lower<'a> {
             }
             Op::FetchClassConst { class, name, dst } => {
                 let n = self.z(name);
-                let found = match &n {
-                    Z::Const(Value::Str(s)) => {
+                let found = match n.const_str() {
+                    Some(s) => {
                         let class_name = match class {
                             ClassSpec::Named(l) => Some(self.lit_bytes(*l)),
                             _ => None,
@@ -1742,12 +1743,15 @@ impl<'a> Lower<'a> {
                     // A literal that replaced a temporary is converted to a
                     // string, and an empty one echoes nothing
                     // (`zend_optimizer_update_op1_const`).
-                    Z::Const(v) if folded => match v {
-                        Value::Int(n) => Z::Const(Value::Str(ZStr::from(n.to_string().as_bytes()))),
-                        Value::Bool(true) => Z::Const(Value::Str(ZStr::from(&b"1"[..]))),
-                        Value::Bool(false) | Value::Null => return,
-                        Value::Str(s) if s.as_bytes().is_empty() => return,
-                        other => Z::Const(other),
+                    Z::Const(v) if folded => match v.into_owned() {
+                        Owned::Int(n) => Z::Const(Value::Str(ZStr::from(n.to_string().as_bytes()))),
+                        Owned::Bool(true) => Z::Const(Value::Str(ZStr::from(&b"1"[..]))),
+                        Owned::Bool(false) | Owned::Undef | Owned::Null => return,
+                        Owned::Str(s) if s.as_bytes().is_empty() => return,
+                        other => {
+                            let other = Value::from(other);
+                            Z::Const(other)
+                        }
                     },
                     z => z,
                 };
@@ -1890,16 +1894,12 @@ impl<'a> Lower<'a> {
                     .position(|&c| c == b'(')
                     .map_or(&m[..0], |p| &m[..p])
                     .to_vec();
-                let argn = m
-                    .iter()
-                    .position(|&c| c == b'#')
-                    .map(|p| {
-                        m[p + 1..]
-                            .iter()
-                            .take_while(|c| c.is_ascii_digit())
-                            .fold(0u32, |acc, c| acc * 10 + u32::from(c - b'0'))
-                    })
-                    .unwrap_or(0);
+                let argn = m.iter().position(|&c| c == b'#').map_or(0, |p| {
+                    m[p + 1..]
+                        .iter()
+                        .take_while(|c| c.is_ascii_digit())
+                        .fold(0u32, |acc, c| acc * 10 + u32::from(c - b'0'))
+                });
                 let v = self.z(val);
                 let f = self.zs(&fname);
                 self.push(
@@ -1991,14 +1991,14 @@ impl<'a> Lower<'a> {
             return Some(Z::Tmp(t));
         }
         if let Z::Const(c) = &v {
-            let bit = match c {
-                Value::Null => m::NULL,
-                Value::Bool(false) => m::FALSE,
-                Value::Bool(true) => m::TRUE,
-                Value::Int(_) => m::LONG,
-                Value::Float(_) => m::DOUBLE,
-                Value::Str(_) => m::STRING,
-                Value::Array(_) => m::ARRAY,
+            let bit = match c.kind() {
+                Kind::Undef | Kind::Null => m::NULL,
+                Kind::Bool(false) => m::FALSE,
+                Kind::Bool(true) => m::TRUE,
+                Kind::Int(_) => m::LONG,
+                Kind::Float(_) => m::DOUBLE,
+                Kind::Str(_) => m::STRING,
+                Kind::Array(_) => m::ARRAY,
                 _ => 0,
             };
             // `ZEND_TYPE_CONTAINS_CODE`: `bool` contains both `true` and
@@ -2522,7 +2522,7 @@ impl Lower<'_> {
         if pl.segs.is_empty() {
             match &pl.base {
                 PlaceBase::Cv(c) => {
-                    self.push(ZLine::new(incdec_name(kind, "")).ot(dst).a(Z::Cv(*c)))
+                    self.push(ZLine::new(incdec_name(kind, "")).ot(dst).a(Z::Cv(*c)));
                 }
                 PlaceBase::StaticProp { class, name } => {
                     let n = self.z(name);

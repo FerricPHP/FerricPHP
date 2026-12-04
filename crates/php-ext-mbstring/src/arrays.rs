@@ -9,6 +9,7 @@ use php_mbstring::encoding::EncodingNo;
 use php_mbstring::strings::check_str_encoding;
 use php_mbstring::{Encoding, MbState};
 use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
+use php_runtime::{KeyRef, Kind, Owned};
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
 use php_vm::Vm;
 
@@ -113,12 +114,12 @@ impl Converter<'_> {
             return Ok(None);
         }
         let mut out = HashTable::with_capacity(input.len());
-        for (key, entry) in input.iter() {
+        for (key, entry) in input {
             if mem::pending() {
                 break;
             }
-            let key = match key {
-                ArrayKey::Str(k) => {
+            let key = match key.kind() {
+                KeyRef::Str(k) => {
                     let conv = self.string(k.as_bytes());
                     state::flush_diagnostics(vm)?;
                     match conv {
@@ -126,18 +127,20 @@ impl Converter<'_> {
                         None => continue,
                     }
                 }
-                ArrayKey::Int(i) => ArrayKey::Int(*i),
+                KeyRef::Int(i) => ArrayKey::Int(*i),
             };
-            let item = match entry.deref() {
-                Value::Str(s) => {
+            let item = match entry.deref().into_owned() {
+                Owned::Str(s) => {
                     let conv = self.string(s.as_bytes());
                     state::flush_diagnostics(vm)?;
                     conv.map_or(Item::Skip, |c| Item::Keep(bytes(c)))
                 }
-                v @ (Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) => {
-                    Item::Keep(v)
-                }
-                Value::Array(inner) => {
+                v @ (Owned::Undef
+                | Owned::Null
+                | Owned::Bool(_)
+                | Owned::Int(_)
+                | Owned::Float(_)) => Item::Keep(Value::from(v)),
+                Owned::Array(inner) => {
                     let t = self.array(vm, &inner)?;
                     Item::Keep(Value::Array(t.map_or_else(ZArray::new, ZArray::from_table)))
                 }
@@ -171,9 +174,9 @@ fn ascii_transparent(enc: &Encoding) -> bool {
 /// the conversion cannot change it. `None` leaves the call to the general
 /// path, which then reports anything unusual.
 fn convert_str_fast(vm: &mut Vm, a: &Args, s: &ZStr, to: &ZStr) -> VmResult<Option<Value>> {
-    let from = match a.opt(2) {
+    let from = match a.opt(2).map(Value::into_owned) {
         None => None,
-        Some(Value::Str(f)) => Some(f),
+        Some(Owned::Str(f)) => Some(f),
         Some(_) => return Ok(None),
     };
     let pair = call(vm, a, |st| {
@@ -198,7 +201,7 @@ fn convert_str_fast(vm: &mut Vm, a: &Args, s: &ZStr, to: &ZStr) -> VmResult<Opti
 fn mb_convert_encoding(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let input = a.at(0);
     let to = a.str(1);
-    if let Value::Str(s) = &input {
+    if let Kind::Str(s) = input.kind() {
         if let Some(v) = convert_str_fast(vm, a, s, &to)? {
             return Ok(v);
         }
@@ -210,7 +213,7 @@ fn mb_convert_encoding(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             // strings with their warnings: an invalid target throws first.
             // The lookup is cached (`last_used_encoding`), so the call below
             // neither repeats it nor its deprecation.
-            if matches!(v, Value::Array(_)) {
+            if matches!(v.kind(), Kind::Array(_)) {
                 call(vm, a, |st| {
                     st.get_encoding(Some(to.as_bytes()), 2, "to_encoding")
                         .map(|_| ())
@@ -223,8 +226,8 @@ fn mb_convert_encoding(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (to_enc, from_list) = call(vm, a, |st| {
         st.convert_encoding_args(to.as_bytes(), from.as_ref().map(OwnedList::as_list))
     })?;
-    match input {
-        Value::Array(arr) => {
+    match input.into_owned() {
+        Owned::Array(arr) => {
             let mut c = Converter {
                 to: to_enc,
                 from: &from_list,
@@ -235,6 +238,7 @@ fn mb_convert_encoding(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             mem::result(vm, mem::value_size(&Value::Array(arr)), v)
         }
         other => {
+            let other = Value::from(other);
             let s = vm.value_to_string(&other)?;
             let r = state::with(|st| st.convert_encoding_value(s.as_bytes(), to_enc, &from_list));
             state::flush_diagnostics(vm)?;
@@ -275,25 +279,25 @@ fn check_recursive(
         return Ok(false);
     }
     let mut valid = true;
-    for (key, entry) in arr.iter() {
-        if let ArrayKey::Str(k) = key {
-            if !check_str(&k, enc) {
+    for (key, entry) in arr {
+        if let KeyRef::Str(k) = key.kind() {
+            if !check_str(k, enc) {
                 valid = false;
                 break;
             }
         }
-        match entry.deref() {
-            Value::Str(s) => {
+        match entry.deref().into_owned() {
+            Owned::Str(s) => {
                 if !check_str(&s, enc) {
                     valid = false;
                 }
             }
-            Value::Array(inner) => {
+            Owned::Array(inner) => {
                 if !check_recursive(vm, &inner, enc, guard)? {
                     valid = false;
                 }
             }
-            Value::Int(_) | Value::Float(_) | Value::Null | Value::Bool(_) => {}
+            Owned::Int(_) | Owned::Float(_) | Owned::Undef | Owned::Null | Owned::Bool(_) => {}
             _ => valid = false,
         }
     }
@@ -304,15 +308,15 @@ fn check_recursive(
 fn mb_check_encoding(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let enc_name = opt_str(a, 1);
     let enc_arg = enc_name.as_ref().map(ZStr::as_bytes);
-    match a.opt(0) {
+    match a.opt(0).map(Value::into_owned) {
         None => call(vm, a, |st| st.mb_check_encoding_noarg(enc_arg)).map(Value::Bool),
-        Some(Value::Array(arr)) => {
+        Some(Owned::Array(arr)) => {
             let enc = call(vm, a, |st| st.get_encoding(enc_arg, 2, "encoding"))?;
             let mut guard = Guard::for_vm(vm);
             check_recursive(vm, &arr, enc, &mut guard).map(Value::Bool)
         }
         Some(v) => {
-            let s = vm.value_to_string(&v)?;
+            let s = vm.value_to_string(&Value::from(v))?;
             let enc = call(vm, a, |st| st.get_encoding(enc_arg, 2, "encoding"))?;
             Ok(Value::Bool(check_str(&s, enc)))
         }
@@ -323,16 +327,16 @@ fn mb_check_encoding(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `mb_recursive_find_strings`; `false` means recursion was detected.
 fn find_strings(v: &Value, out: &mut Vec<ZStr>, guard: &mut Guard) -> bool {
-    match v.deref() {
-        Value::Str(s) => {
+    match v.deref().into_owned() {
+        Owned::Str(s) => {
             out.push(s);
             true
         }
-        Value::Array(arr) => {
+        Owned::Array(arr) => {
             if !guard.enter(arr.addr()) {
                 return false;
             }
-            for (_, e) in arr.iter() {
+            for (_, e) in &arr {
                 if !find_strings(e, out, guard) {
                     return false;
                 }
@@ -340,7 +344,7 @@ fn find_strings(v: &Value, out: &mut Vec<ZStr>, guard: &mut Guard) -> bool {
             guard.leave();
             true
         }
-        Value::Object(o) => {
+        Owned::Object(o) => {
             if !guard.enter(o.handle() as usize | (1 << 62)) {
                 return false;
             }
@@ -359,7 +363,13 @@ fn find_strings(v: &Value, out: &mut Vec<ZStr>, guard: &mut Guard) -> bool {
 /// The property values of an object (declared slots, then dynamic ones).
 fn object_values(o: &php_runtime::Obj) -> Vec<Value> {
     let d = php_vm::object::data(o);
-    let mut vals: Vec<Value> = d.slots.borrow().iter().flatten().cloned().collect();
+    let mut vals: Vec<Value> = d
+        .slots
+        .borrow()
+        .iter()
+        .filter(|v| v.is_def())
+        .cloned()
+        .collect();
     if let Some(dynamic) = d.dynamic.borrow().as_ref() {
         vals.extend(dynamic.values().cloned());
     }
@@ -377,12 +387,12 @@ enum Stop {
 const STACK_DEPTH: usize = 10_000;
 
 fn zval_type_name(v: &Value) -> &'static str {
-    match v {
-        Value::Null => "null",
-        Value::Bool(_) => "bool",
-        Value::Int(_) => "int",
-        Value::Float(_) => "float",
-        Value::Resource(_) => "resource",
+    match v.kind() {
+        Kind::Undef | Kind::Null => "null",
+        Kind::Bool(_) => "bool",
+        Kind::Int(_) => "int",
+        Kind::Float(_) => "float",
+        Kind::Resource(_) => "resource",
         _ => "mixed",
     }
 }
@@ -413,13 +423,13 @@ impl VarConverter {
         arg_num: usize,
         slot: &mut Value,
     ) -> VmResult<Result<(), Stop>> {
-        if let Value::Reference(r) = slot {
+        if let Kind::Reference(r) = slot.kind() {
             let r = r.clone();
             if self.refs.iter().any(|x| php_runtime::PhpRef::ptr_eq(x, &r)) {
                 return Ok(Err(Stop::Recursion));
             }
             let inner = r.get();
-            if let Value::Str(s) = &inner {
+            if let Kind::Str(s) = inner.kind() {
                 *slot = self.string(s.as_bytes());
                 return Ok(Ok(()));
             }
@@ -463,9 +473,9 @@ impl VarConverter {
         if self.depth > STACK_DEPTH {
             return Err(stack_limit_error(vm));
         }
-        match v {
-            Value::Str(s) => Ok(Ok(self.string(s.as_bytes()))),
-            Value::Array(mut arr) => {
+        match v.into_owned() {
+            Owned::Str(s) => Ok(Ok(self.string(s.as_bytes()))),
+            Owned::Array(mut arr) => {
                 let addr = arr.addr();
                 if self.arrays.contains(&addr) {
                     return Ok(Err(Stop::Recursion));
@@ -474,12 +484,12 @@ impl VarConverter {
                 let t = arr.make_mut();
                 let keys: Vec<ArrayKey> = t.keys().cloned().collect();
                 for k in keys {
-                    let Some(mut e) = t.get_mut(&k).map(std::mem::take) else {
+                    let Some(mut e) = t.get_mut(&k).map(php_runtime::Slot::take) else {
                         continue;
                     };
                     let res = self.slot(vm, arg_num, &mut e);
                     if let Some(s) = t.get_mut(&k) {
-                        *s = e;
+                        s.set(e);
                     }
                     if mem::pending() {
                         self.arrays.pop();
@@ -493,7 +503,7 @@ impl VarConverter {
                 self.arrays.pop();
                 Ok(Ok(Value::Array(arr)))
             }
-            Value::Object(o) => {
+            Owned::Object(o) => {
                 vm.php_deprecated(&format!(
                     "Passing an object for argument #{arg_num} $vars to mb_convert_variables() is deprecated, call get_object_vars() first instead"
                 ))?;
@@ -505,12 +515,12 @@ impl VarConverter {
                 let d = php_vm::object::data(&o);
                 let n = d.slots.borrow().len();
                 for i in 0..n {
-                    let Some(mut e) = d.slots.borrow_mut().get_mut(i).and_then(Option::take) else {
+                    let Some(mut e) = d.slots.borrow_mut().get_mut(i).and_then(Value::take) else {
                         continue;
                     };
                     let res = self.slot(vm, arg_num, &mut e);
                     if let Some(s) = d.slots.borrow_mut().get_mut(i) {
-                        *s = Some(e);
+                        *s = e;
                     }
                     if res?.is_err() {
                         self.arrays.pop();
@@ -528,14 +538,14 @@ impl VarConverter {
                         .dynamic
                         .borrow_mut()
                         .as_mut()
-                        .and_then(|t| t.get_mut(&k).map(std::mem::take))
+                        .and_then(|t| t.get_mut(&k).map(php_runtime::Slot::take))
                     else {
                         continue;
                     };
                     let res = self.slot(vm, arg_num, &mut e);
                     if let Some(t) = d.dynamic.borrow_mut().as_mut() {
                         if let Some(s) = t.get_mut(&k) {
-                            *s = e;
+                            s.set(e);
                         }
                     }
                     if res?.is_err() {
@@ -547,6 +557,7 @@ impl VarConverter {
                 Ok(Ok(Value::Object(o)))
             }
             other => {
+                let other = Value::from(other);
                 vm.php_warning(&format!(
                     "Argument #{arg_num} must be of type string|array|object or only contain entries of type string|array|object, {} given",
                     zval_type_name(&other)
@@ -616,7 +627,7 @@ fn mb_convert_variables(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         depth: 0,
     };
     for (i, v) in vars.iter().enumerate() {
-        let Value::Reference(r) = v else {
+        let Kind::Reference(r) = v.kind() else {
             continue;
         };
         conv.refs.push(r.clone());
@@ -717,7 +728,7 @@ try { mb_convert_encoding("abc", "UTF-8", [[1]]); } catch (ValueError $e) { echo
         assert!(check_str(&s, utf8));
         assert!(s.is_valid_utf8());
         assert!(check_str(&s.clone(), utf8));
-        let bad = ZStr::new(b"caf\xe9 au lait".to_vec());
+        let bad = ZStr::new(b"caf\xe9 au lait");
         assert!(!check_str(&bad, utf8));
         assert!(!bad.is_valid_utf8());
         let latin1 = php_mbstring::encoding::by_cname(b"ISO-8859-1").expect("ISO-8859-1");

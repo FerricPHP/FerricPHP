@@ -3,10 +3,11 @@
 //! The `XSLTProcessor` class: registration, object handlers and methods
 //! (`ext/xsl/xsltprocessor.c`, `ext/xsl/php_xsl.c`).
 
+use php_runtime::{KeyRef, Kind, Owned};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use php_runtime::{ArrayKey, Obj, Value, ZStr};
+use php_runtime::{Obj, Value, ZStr};
 use php_vm::class::Class;
 use php_vm::ext::{acc, Args, ClassBuilder, ClassHooks, PropCtx};
 use php_vm::object::{self, oflags};
@@ -77,7 +78,7 @@ fn slot(o: &Obj, name: &str) -> Option<Value> {
     let slots = d.slots.borrow();
     slots
         .get(usize::try_from(pi.slot).ok()?)?
-        .as_ref()
+        .as_opt()
         .map(Value::deref)
 }
 
@@ -89,11 +90,11 @@ fn set_slot(o: &Obj, name: &str, v: Value) {
     let d = object::data(o);
     let mut slots = d.slots.borrow_mut();
     if let Some(s) = usize::try_from(pi.slot).ok().and_then(|i| slots.get_mut(i)) {
-        match s {
-            Some(Value::Reference(r)) => {
+        match s.kind() {
+            Kind::Reference(r) => {
                 r.set(v);
             }
-            other => *other = Some(v),
+            _ => *s = v,
         }
     }
 }
@@ -110,8 +111,8 @@ fn sync_properties(vm: &mut Vm, o: &Obj, p: &Processor) -> VmResult<()> {
     p.set_do_xinclude(flag(vm, PROPERTY_NAMES[0])?);
     p.set_clone_document(flag(vm, PROPERTY_NAMES[1])?);
     let defaults = p.properties();
-    let int = |name: &str, default: i64| match slot(o, name) {
-        Some(Value::Int(i)) if i >= 0 => i,
+    let int = |name: &str, default: i64| match slot(o, name).map(Value::into_owned) {
+        Some(Owned::Int(i)) if i >= 0 => i,
         _ => default,
     };
     let _ = p.set_max_template_depth(int(MAX_TEMPLATE_DEPTH, defaults.max_template_depth));
@@ -158,7 +159,7 @@ fn write_property(vm: &mut Vm, o: &Obj, name: &ZStr, v: &Value) -> VmResult<bool
         let _guard = StdWriteGuard::enter();
         vm.set_property(o, prop, v.clone())?;
     }
-    if let Some(Value::Int(n)) = slot(o, prop) {
+    if let Some(Owned::Int(n)) = slot(o, prop).map(Value::into_owned) {
         if n < 0 {
             if let Some(old) = old {
                 set_slot(o, prop, old);
@@ -223,7 +224,7 @@ fn input_document(
     a: &Args,
     method: &'static str,
 ) -> VmResult<(Obj, &'static dyn DomAccess, XmlSource)> {
-    let Value::Object(obj) = a.at(0) else {
+    let Owned::Object(obj) = a.at(0).into_owned() else {
         return Err(throw_xsl(vm, &XslError::invalid_node(method)));
     };
     match access::import(vm, &obj)? {
@@ -243,11 +244,11 @@ fn clone_object(vm: &mut Vm, o: &Obj) -> VmResult<Obj> {
     {
         let src = object::data(o);
         let dst = object::data(&n);
-        let slots: Vec<Option<Value>> = src
+        let slots: Vec<Value> = src
             .slots
             .borrow()
             .iter()
-            .map(|s| s.as_ref().map(Value::deref))
+            .map(|s| Value::from_opt(s.as_opt().map(Value::deref)))
             .collect();
         // The new object's slots (as many: same class) take the copies.
         for (slot, v) in dst.slots.borrow_mut().iter_mut().zip(slots) {
@@ -280,7 +281,7 @@ fn import_stylesheet(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             "Cannot call XSLTProcessor::importStylesheet() while a transformation is in progress",
         ));
     }
-    let Value::Object(obj) = a.at(0) else {
+    let Owned::Object(obj) = a.at(0).into_owned() else {
         return Err(throw_xsl(vm, &XslError::invalid_node(M)));
     };
     let Some((provider, found)) = access::import(vm, &obj)? else {
@@ -431,19 +432,19 @@ fn transform_to_xml(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn set_parameter(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (_this, p) = processor(vm, a)?;
     let namespace = a.str(0);
-    let value = a.opt(2).map(|v| match v {
-        Value::Str(s) => s,
+    let value = a.opt(2).map(|v| match v.into_owned() {
+        Owned::Str(s) => s,
         _ => ZStr::from(""),
     });
     let value = value.as_ref().map(ZStr::as_bytes);
-    match a.at(1) {
-        Value::Array(entries) => {
+    match a.at(1).into_owned() {
+        Owned::Array(entries) => {
             let list: Vec<(ParamKey, Value)> = entries
                 .iter()
                 .map(|(k, v)| {
-                    let key = match k {
-                        ArrayKey::Int(i) => ParamKey::Int(*i),
-                        ArrayKey::Str(s) => ParamKey::Str(s.as_bytes().to_vec()),
+                    let key = match k.kind() {
+                        KeyRef::Int(i) => ParamKey::Int(*i),
+                        KeyRef::Str(s) => ParamKey::Str(s.as_bytes().to_vec()),
                     };
                     (key, v.deref())
                 })
@@ -462,7 +463,7 @@ fn set_parameter(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
         }
         name => {
-            let name = vm.value_to_string(&name)?;
+            let name = vm.value_to_string(&Value::from(name))?;
             let r = p.set_parameter(namespace.as_bytes(), name.as_bytes(), value);
             xsl(vm, r).map(Value::Bool)
         }
@@ -500,15 +501,15 @@ fn resolve_callable(vm: &mut Vm, v: &Value) -> Result<Value, String> {
 
 fn register_php_functions(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (_this, p) = processor(vm, a)?;
-    match a.at(0) {
-        Value::Null => p.register_php_functions_all(),
-        Value::Array(entries) => {
+    match a.at(0).into_owned() {
+        Owned::Null => p.register_php_functions_all(),
+        Owned::Array(entries) => {
             let list: Vec<(Option<Vec<u8>>, Value)> = entries
                 .iter()
                 .map(|(k, v)| {
-                    let key = match k {
-                        ArrayKey::Int(_) => None,
-                        ArrayKey::Str(s) => Some(s.as_bytes().to_vec()),
+                    let key = match k.kind() {
+                        KeyRef::Int(_) => None,
+                        KeyRef::Str(s) => Some(s.as_bytes().to_vec()),
                     };
                     (key, v.deref())
                 })
@@ -530,7 +531,7 @@ fn register_php_functions(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
         }
         other => {
-            let name = vm.value_to_string(&other)?;
+            let name = vm.value_to_string(&Value::from(other))?;
             let r = p.register_php_functions_name(name.as_bytes(), |n| {
                 resolve_callable(vm, &Value::Str(ZStr::from(n)))
             });

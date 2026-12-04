@@ -8,6 +8,7 @@ use crate::ext::{http_last_headers, intl_fn, intl_in_place};
 use crate::func::flags;
 use crate::object;
 use crate::vm::Vm;
+use php_runtime::Kind;
 use php_runtime::{Value, ZArray};
 
 use super::Entry;
@@ -18,11 +19,14 @@ fn is_callable(vm: &Vm, args: &[&Value]) -> Option<Value> {
     let [v] = args else {
         return None;
     };
-    match v {
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Resource(_) => {
-            Some(Value::Bool(false))
-        }
-        Value::Str(s) => {
+    match v.kind() {
+        Kind::Undef
+        | Kind::Null
+        | Kind::Bool(_)
+        | Kind::Int(_)
+        | Kind::Float(_)
+        | Kind::Resource(_) => Some(Value::Bool(false)),
+        Kind::Str(s) => {
             let b = s.as_bytes();
             if b.is_empty() || b.contains(&b':') || b[0] == b'\\' {
                 return None;
@@ -31,7 +35,7 @@ fn is_callable(vm: &Vm, args: &[&Value]) -> Option<Value> {
                 vm.functions.contains_key(lc)
             })))
         }
-        Value::Object(o) => {
+        Kind::Object(o) => {
             let cls = object::class_of(o);
             if crate::typecheck::is_closure_class(cls) {
                 return Some(Value::Bool(true));
@@ -50,7 +54,7 @@ fn is_callable(vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// `get_cfg_var(string $option)`.
 fn get_cfg_var(vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Str(name)] = args else {
+    let &[Kind::Str(name)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     Some(
@@ -63,7 +67,7 @@ fn get_cfg_var(vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// already materialised, holds only strings, and has no leading `-x` option
 /// argument (`php_getopt()` returns EOF immediately at `optind = 1`).
 fn getopt(vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Str(_)] = args else {
+    let &[Kind::Str(_)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     // Only answer when `$_SERVER` is already materialised (otherwise the
@@ -71,26 +75,26 @@ fn getopt(vm: &Vm, args: &[&Value]) -> Option<Value> {
     let mut globals = vm.globals.try_borrow_mut().ok()?;
     let server_idx = globals.find(b"_SERVER")?;
     let argv_idx = globals.find(b"argv");
-    let server = globals.slots.get(server_idx as usize)?.as_ref()?;
-    let argv = match server {
-        Value::Array(s) => s.get_str(b"argv"),
+    let server = globals.slots.get(server_idx as usize)?.as_opt()?;
+    let argv = match server.kind() {
+        Kind::Array(s) => s.get_str(b"argv"),
         _ => None,
     }
-    .or_else(|| argv_idx.and_then(|i| globals.slots.get(i as usize)?.as_ref()))?;
-    let Value::Array(arg_list) = argv else {
+    .or_else(|| argv_idx.and_then(|i| globals.slots.get(i as usize)?.as_opt()))?;
+    let Some(arg_list) = argv.as_array() else {
         return None;
     };
     let mut iter = arg_list.values();
     let Some(first) = iter.next() else {
         return Some(Value::Array(ZArray::new()));
     };
-    if !matches!(first, Value::Str(_)) {
+    if !first.ty_in(php_runtime::tymask::STRING) {
         return None;
     }
     let Some(second) = iter.next() else {
         return Some(Value::Array(ZArray::new()));
     };
-    let Value::Str(s1) = second else {
+    let Some(s1) = second.as_str() else {
         return None;
     };
     let b1 = s1.as_bytes();
@@ -99,7 +103,7 @@ fn getopt(vm: &Vm, args: &[&Value]) -> Option<Value> {
     if b1.first().copied() == Some(b'-') && b1.get(1).copied().is_some_and(|c| c != 0) {
         return None;
     }
-    if !iter.all(|v| matches!(v, Value::Str(_))) {
+    if !iter.all(|v| v.ty_in(php_runtime::tymask::STRING)) {
         return None;
     }
     Some(Value::Array(ZArray::new()))

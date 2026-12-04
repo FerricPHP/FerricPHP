@@ -109,12 +109,18 @@ fn bound_column_type_overrides() {
     h.bind_column(&st, ParamId::Position(3), &c, PARAM_INT)
         .unwrap();
     assert!(matches!(
-        h.fetch(&st, FETCH_BOUND).unwrap(),
-        Value::Bool(true)
+        h.fetch(&st, FETCH_BOUND).unwrap().into_owned(),
+        php_runtime::Owned::Bool(true)
     ));
-    assert!(matches!(a.get(), Value::Bool(true)));
-    assert!(matches!(b.get(), Value::Resource(_)));
-    assert!(matches!(c.get(), Value::Int(1)));
+    assert!(matches!(
+        a.get().into_owned(),
+        php_runtime::Owned::Bool(true)
+    ));
+    assert!(matches!(
+        b.get().into_owned(),
+        php_runtime::Owned::Resource(_)
+    ));
+    assert!(matches!(c.get().into_owned(), php_runtime::Owned::Int(1)));
     // bound columns are 1-based positions
     let e = h
         .bind_column(&st, ParamId::Position(0), &a, PARAM_STR)
@@ -178,8 +184,8 @@ fn fetch_modes_overview() {
     // after the end, fetch returns false without an error
     let q = h.query(&db, "SELECT a FROM t WHERE 0").unwrap();
     assert!(matches!(
-        h.fetch(&q, FETCH_NUM).unwrap(),
-        Value::Bool(false)
+        h.fetch(&q, FETCH_NUM).unwrap().into_owned(),
+        php_runtime::Owned::Bool(false)
     ));
     let info = h.stmt_error_info(&q).unwrap();
     assert_eq!(
@@ -210,12 +216,14 @@ fn exec_quote_last_insert_id() {
     let mut h = TestHost::new();
     let db = db_with_rows(&mut h);
     assert!(matches!(
-        h.exec(&db, "UPDATE t SET b = 'y' WHERE 0").unwrap(),
-        Value::Int(0)
+        h.exec(&db, "UPDATE t SET b = 'y' WHERE 0")
+            .unwrap()
+            .into_owned(),
+        php_runtime::Owned::Int(0)
     ));
     assert!(matches!(
-        h.exec(&db, "UPDATE t SET b = 'y'").unwrap(),
-        Value::Int(2)
+        h.exec(&db, "UPDATE t SET b = 'y'").unwrap().into_owned(),
+        php_runtime::Owned::Int(2)
     ));
     let e = h.exec(&db, "").unwrap_err();
     assert_eq!(
@@ -293,20 +301,22 @@ fn attributes() {
     let name = h.get_attr(&db, ATTR_DRIVER_NAME).unwrap();
     assert_eq!(name.as_str().unwrap().as_bytes(), b"sqlite");
     assert!(matches!(
-        h.get_attr(&db, ATTR_ERRMODE).unwrap(),
-        Value::Int(ERRMODE_EXCEPTION)
+        h.get_attr(&db, ATTR_ERRMODE).unwrap().into_owned(),
+        php_runtime::Owned::Int(ERRMODE_EXCEPTION)
     ));
     assert!(matches!(
-        h.get_attr(&db, ATTR_DEFAULT_FETCH_MODE).unwrap(),
-        Value::Int(FETCH_BOTH)
+        h.get_attr(&db, ATTR_DEFAULT_FETCH_MODE)
+            .unwrap()
+            .into_owned(),
+        php_runtime::Owned::Int(FETCH_BOTH)
     ));
     assert!(matches!(
-        h.get_attr(&db, ATTR_PERSISTENT).unwrap(),
-        Value::Bool(false)
+        h.get_attr(&db, ATTR_PERSISTENT).unwrap().into_owned(),
+        php_runtime::Owned::Bool(false)
     ));
     assert!(matches!(
-        h.get_attr(&db, ATTR_SERVER_VERSION).unwrap(),
-        Value::Str(_)
+        h.get_attr(&db, ATTR_SERVER_VERSION).unwrap().into_owned(),
+        php_runtime::Owned::Str(_)
     ));
     let e = h.set_attr(&db, ATTR_ERRMODE, i(7)).unwrap_err();
     assert_eq!(
@@ -341,7 +351,7 @@ fn attributes() {
     let v = TestHost::stmt(&st)
         .get_attribute(&mut h, ATTR_EMULATE_PREPARES)
         .unwrap();
-    assert!(matches!(v, Value::Bool(false)));
+    assert!(matches!(v.into_owned(), php_runtime::Owned::Bool(false)));
     let e = TestHost::stmt(&st).get_attribute(&mut h, 4242).unwrap_err();
     assert_eq!(
         TestHost::error_message(&e),
@@ -357,8 +367,8 @@ fn column_meta_and_rowsets() {
     let stmt = TestHost::stmt(&st);
     // not executed yet: plain false
     assert!(matches!(
-        stmt.get_column_meta(&mut h, 0).unwrap(),
-        Value::Bool(false)
+        stmt.get_column_meta(&mut h, 0).unwrap().into_owned(),
+        php_runtime::Owned::Bool(false)
     ));
     h.execute(&st, None).unwrap();
     let m = stmt.get_column_meta(&mut h, 1).unwrap();
@@ -420,7 +430,7 @@ fn bind_param_names_and_errors() {
     let var = PhpRef::new(i(5));
     h.bind_param(&st, ParamId::Name(z(":a")), &var, PARAM_STR)
         .unwrap();
-    assert!(matches!(var.get(), Value::Str(_)));
+    assert!(matches!(var.get().into_owned(), php_runtime::Owned::Str(_)));
     // PARAM_INPUT_OUTPUT flags are kept (as a C int)
     let d = TestHost::stmt(&st).debug_dump_bytes();
     let d = String::from_utf8_lossy(&d).into_owned();
@@ -501,8 +511,8 @@ fn persistent_connections_are_shared() {
         .persistent
         .contains(b"PDO:DBH:DSN=sqlite::memory::::mykey"));
     assert!(matches!(
-        h.get_attr(&b, ATTR_PERSISTENT).unwrap(),
-        Value::Bool(true)
+        h.get_attr(&b, ATTR_PERSISTENT).unwrap().into_owned(),
+        php_runtime::Owned::Bool(true)
     ));
     drop(a);
     drop(b);
@@ -579,7 +589,7 @@ fn emulated_prepares() {
     let v = TestHost::stmt(&st)
         .get_attribute(&mut h, ATTR_EMULATE_PREPARES)
         .unwrap();
-    assert!(matches!(v, Value::Bool(true)));
+    assert!(matches!(v.into_owned(), php_runtime::Owned::Bool(true)));
     // typed parameters
     let st = h.prepare(&db, "SELECT :i, :b, :n, :l").unwrap();
     h.bind_value(&st, ParamId::Name(z(":i")), s("12abc"), PARAM_INT)
@@ -644,8 +654,8 @@ fn constructor_turns_warnings_into_exceptions() {
         "PDO::__construct(): SQLSTATE[HY000]: General error: PDO::ATTR_STATEMENT_CLASS cannot be used with persistent PDO instances"
     );
     assert!(matches!(
-        TestHost::error_prop(&e, "code"),
-        Some(Value::Int(0))
+        TestHost::error_prop(&e, "code").map(Value::into_owned),
+        Some(php_runtime::Owned::Int(0))
     ));
     // nothing was printed
     assert_eq!(h.output(), "");

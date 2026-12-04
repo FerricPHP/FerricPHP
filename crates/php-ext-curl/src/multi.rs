@@ -13,6 +13,7 @@ use php_curl::consts::{
     CURLMOPT_MAX_TOTAL_CONNECTIONS, CURLMOPT_PIPELINING, CURLMOPT_PUSHFUNCTION,
 };
 use php_curl::Multi;
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, Value, ZArray};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, ClassHooks, ModuleBuilder, VmResult};
 use php_vm::{object, Vm};
@@ -23,7 +24,7 @@ use std::rc::Rc;
 const CURLM_UNKNOWN_OPTION: i32 = 6;
 
 fn multi_arg(vm: &mut Vm, a: &Args, n: usize) -> VmResult<(Obj, Rc<CurlMulti>)> {
-    if let Value::Object(o) = a.at(n) {
+    if let Owned::Object(o) = a.at(n).into_owned() {
         if let Some(m) = multi_of(&o) {
             return Ok((o, m));
         }
@@ -136,11 +137,11 @@ fn curl_multi_exec(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let cur = a.at(1);
     // `zval_try_get_long()`.
-    let running = match &cur {
-        Value::Int(i) => Some(*i),
-        Value::Null => Some(0),
-        Value::Bool(b) => Some(i64::from(*b)),
-        Value::Float(_) | Value::Str(_) => vm.parse_long_weak(&cur)?,
+    let running = match cur.kind() {
+        Kind::Int(i) => Some(*i),
+        Kind::Undef | Kind::Null => Some(0),
+        Kind::Bool(b) => Some(i64::from(*b)),
+        Kind::Float(_) | Kind::Str(_) => vm.parse_long_weak(&cur)?,
         _ => None,
     };
     let Some(running) = running else {

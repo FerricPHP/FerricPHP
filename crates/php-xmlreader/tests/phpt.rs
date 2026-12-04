@@ -12,7 +12,8 @@ use php_xmlreader::{
 use std::path::PathBuf;
 
 fn fixtures() -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-xmlreader")).join("../../modules/php-src/ext/xmlreader/tests")
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-xmlreader"))
+        .join("../../modules/php-src/ext/xmlreader/tests")
 }
 
 fn fixture(name: &str) -> Vec<u8> {

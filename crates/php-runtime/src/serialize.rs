@@ -9,11 +9,14 @@
 //! involve `__serialize`, `__sleep`, `__wakeup`, `Serializable` and class
 //! lookup, which live in the VM.
 
-use crate::array::{ArrayKey, HashTable, ZArray};
+#[allow(unused_imports)]
+use crate::array::{ArrayKey, HashTable, KeyOwned, KeyRef, ZArray};
 use crate::error::{ErrorLevel, RtResult, RuntimeContext, RuntimeError};
 use crate::float::zend_gcvt;
 use crate::numeric::{handle_numeric_str, strtod};
 use crate::string::ZStr;
+#[allow(unused_imports)]
+use crate::value::{Kind, KindMut, Owned};
 use crate::value::{PhpRef, Value};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -88,7 +91,7 @@ pub fn serialize_locked<R>(f: impl FnOnce() -> R) -> R {
 /// Runs `f` with an isolated serializer context and lock held.
 pub fn serialize_isolated<R>(f: impl FnOnce() -> R) -> R {
     let saved_lock = SER_LOCK.with(|l| l.replace(1));
-    let saved_ctx = SER_CTX.with(|c| std::mem::replace(&mut *c.borrow_mut(), (0, None)));
+    let saved_ctx = SER_CTX.with(|c| std::mem::take(&mut *c.borrow_mut()));
     struct IsoGuard {
         lock: u32,
         ctx: (u32, Option<SerRc>),
@@ -175,20 +178,20 @@ fn write_string(out: &mut Vec<u8>, s: &[u8]) {
 }
 
 fn write_key(out: &mut Vec<u8>, k: &ArrayKey) {
-    match k {
-        ArrayKey::Int(i) => out.extend_from_slice(format!("i:{i};").as_bytes()),
-        ArrayKey::Str(s) => write_string(out, s.as_bytes()),
+    match k.kind() {
+        KeyRef::Int(i) => out.extend_from_slice(format!("i:{i};").as_bytes()),
+        KeyRef::Str(s) => write_string(out, s.as_bytes()),
     }
 }
 
 impl Serializer {
     fn value(&mut self, v: &Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<()> {
-        let key = match v {
-            Value::Reference(r) => match &*r.borrow() {
-                Value::Object(o) => Some(o.addr()),
+        let key = match v.kind() {
+            Kind::Reference(r) => match r.borrow().kind() {
+                Kind::Object(o) => Some(o.addr()),
                 _ => Some(r.addr()),
             },
-            Value::Object(o) => Some(o.addr()),
+            Kind::Object(o) => Some(o.addr()),
             _ => None,
         };
         {
@@ -215,20 +218,20 @@ impl Serializer {
             }
         }
         let v = v.deref();
-        match &v {
-            Value::Null | Value::Resource(_) => {
+        match v.kind() {
+            Kind::Undef | Kind::Null | Kind::Resource(_) => {
                 // Resources serialize as integer 0 in PHP ("i:0;").
-                if matches!(v, Value::Resource(_)) {
+                if v.ty_in(crate::tymask::RESOURCE) {
                     self.out.extend_from_slice(b"i:0;");
                 } else {
                     self.out.extend_from_slice(b"N;");
                 }
             }
-            Value::Bool(b) => self
+            Kind::Bool(b) => self
                 .out
                 .extend_from_slice(if *b { b"b:1;" } else { b"b:0;" }),
-            Value::Int(i) => self.out.extend_from_slice(format!("i:{i};").as_bytes()),
-            Value::Float(d) => {
+            Kind::Int(i) => self.out.extend_from_slice(format!("i:{i};").as_bytes()),
+            Kind::Float(d) => {
                 // `php_gcvt(d, (int) PG(serialize_precision), ...)`.
                 let p = crate::float::precision_digits(ctx.serialize_precision());
                 self.out.extend_from_slice(b"d:");
@@ -236,9 +239,9 @@ impl Serializer {
                     .extend_from_slice(zend_gcvt(*d, p, b'.', b'E').as_bytes());
                 self.out.push(b';');
             }
-            Value::Str(s) => write_string(&mut self.out, s.as_bytes()),
-            Value::Array(a) => self.table(b"a", None, a, ctx)?,
-            Value::Object(o) => {
+            Kind::Str(s) => write_string(&mut self.out, s.as_bytes()),
+            Kind::Array(a) => self.table(b"a", None, a, ctx)?,
+            Kind::Object(o) => {
                 let is_recursive = ACTIVE_OBJECTS.with(|ao| !ao.borrow_mut().insert(o.addr()));
                 if is_recursive {
                     self.context.borrow_mut().seen.insert(o.addr(), -1);
@@ -282,7 +285,7 @@ impl Serializer {
                     }
                 }
             }
-            Value::Reference(_) => unreachable!("dereferenced"),
+            Kind::Reference(_) => unreachable!("dereferenced"),
         }
         Ok(())
     }
@@ -326,24 +329,24 @@ impl Serializer {
     ) -> RtResult<()> {
         for (k, v) in t {
             write_key(&mut self.out, k);
-            let is_own = match v {
-                Value::Reference(r) if r.refcount() == 1 => {
+            let is_own = match v.kind() {
+                Kind::Reference(r) if r.refcount() == 1 => {
                     let inner = r.get();
-                    matches!(inner, Value::Array(ref e) if Some(e.addr()) == own || self.active_arrays.contains(&e.addr()))
+                    matches!(inner.kind(), Kind::Array(e) if Some(e.addr()) == own || self.active_arrays.contains(&e.addr()))
                 }
-                Value::Array(e) => Some(e.addr()) == own || self.active_arrays.contains(&e.addr()),
+                Kind::Array(e) => Some(e.addr()) == own || self.active_arrays.contains(&e.addr()),
                 _ => false,
             };
             if is_own {
                 self.context.borrow_mut().n += 1;
                 self.out.extend_from_slice(b"N;");
             } else {
-                match v {
-                    Value::Reference(r) if r.refcount() == 1 => {
+                match v.kind() {
+                    Kind::Reference(r) if r.refcount() == 1 => {
                         let inner = r.get();
                         self.value(&inner, ctx)?;
                     }
-                    other => self.value(other, ctx)?,
+                    _ => self.value(v, ctx)?,
                 }
             }
         }
@@ -935,16 +938,19 @@ impl<'a> Parser<'a> {
             // the host converts them to property names when filling
             // properties.
             let key = match &self.nodes[k] {
-                Node::Scalar(Value::Int(i)) => ArrayKey::Int(*i),
-                Node::Scalar(Value::Str(s)) => {
-                    if object && self.opts.incomplete_classes_only && is_reserved_member(s) {
-                        return Err(Fail);
+                Node::Scalar(sv) => match sv.kind() {
+                    Kind::Int(i) => ArrayKey::Int(*i),
+                    Kind::Str(s) => {
+                        if object && self.opts.incomplete_classes_only && is_reserved_member(s) {
+                            return Err(Fail);
+                        }
+                        match handle_numeric_str(s.as_bytes()) {
+                            Some(i) => ArrayKey::Int(i),
+                            None => ArrayKey::Str(s.clone()),
+                        }
                     }
-                    match handle_numeric_str(s.as_bytes()) {
-                        Some(i) => ArrayKey::Int(i),
-                        None => ArrayKey::Str(s.clone()),
-                    }
-                }
+                    _ => return Err(Fail),
+                },
                 _ => return Err(Fail),
             };
             let existing = index.get(&key).copied();
@@ -1360,11 +1366,11 @@ impl Builder<'_> {
         }
         for (k, v) in items {
             let val = self.build(*v, ctx)?;
-            match k {
-                ArrayKey::Str(s) => {
+            match k.kind() {
+                KeyRef::Str(s) => {
                     t.insert_str_raw(s.clone(), val);
                 }
-                ArrayKey::Int(i) => {
+                KeyRef::Int(i) => {
                     t.insert(*i, val);
                 }
             }
@@ -1466,9 +1472,10 @@ mod tests {
         assert!(msgs.is_empty());
         let v = v.unwrap();
         let arr = v.as_array().unwrap();
-        let (Some(Value::Reference(r0)), Some(Value::Reference(r1))) =
-            (arr.get_int(0), arr.get_int(1))
-        else {
+        let (Some(Kind::Reference(r0)), Some(Kind::Reference(r1))) = (
+            arr.get_int(0).map(Value::kind),
+            arr.get_int(1).map(Value::kind),
+        ) else {
             panic!("expected references")
         };
         assert!(PhpRef::ptr_eq(r0, r1));
@@ -1753,23 +1760,23 @@ mod tests {
         fn table(t: &HashTable) -> String {
             t.iter()
                 .map(|(k, v)| {
-                    let k = match k {
-                        ArrayKey::Int(i) => i.to_string(),
-                        ArrayKey::Str(s) => s.to_string_lossy(),
+                    let k = match k.kind() {
+                        KeyRef::Int(i) => i.to_string(),
+                        KeyRef::Str(s) => s.to_string_lossy(),
                     };
                     format!("{k}=>{}", render(v))
                 })
                 .collect::<Vec<_>>()
                 .join(",")
         }
-        match v.deref() {
-            Value::Null => "null".into(),
-            Value::Bool(b) => b.to_string(),
-            Value::Int(i) => i.to_string(),
-            Value::Float(f) => format!("{f}"),
-            Value::Str(s) => s.to_string_lossy(),
-            Value::Array(a) => format!("[{}]", table(&a)),
-            Value::Object(o) => {
+        match v.deref().into_owned() {
+            Owned::Undef | Owned::Null => "null".into(),
+            Owned::Bool(b) => b.to_string(),
+            Owned::Int(i) => i.to_string(),
+            Owned::Float(f) => format!("{f}"),
+            Owned::Str(s) => s.to_string_lossy(),
+            Owned::Array(a) => format!("[{}]", table(&a)),
+            Owned::Object(o) => {
                 let props = o
                     .downcast_ref::<crate::plain::PlainObject>()
                     .map(|p| table(&p.props()))
@@ -1940,7 +1947,9 @@ mod tests {
         .unwrap()
         .unwrap();
         let a = v.as_array().unwrap();
-        let (Some(Value::Object(x)), Some(Value::Object(y))) = (a.get_int(0), a.get_int(1)) else {
+        let (Some(Kind::Object(x)), Some(Kind::Object(y))) =
+            (a.get_int(0).map(Value::kind), a.get_int(1).map(Value::kind))
+        else {
             panic!("expected objects");
         };
         assert_eq!(x.addr(), y.addr());

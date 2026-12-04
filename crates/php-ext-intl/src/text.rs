@@ -3,6 +3,7 @@
 //! `grapheme_*()`, `idn_to_*()` and `Normalizer`.
 
 use php_intl::{grapheme, idn, normalizer};
+use php_runtime::Owned;
 use php_runtime::{Value, ZArray, ZStr};
 use php_vm::ext::{Args, NativeFn, VmResult};
 use php_vm::Vm;
@@ -65,7 +66,13 @@ fn strripos(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn substr(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
     let _loc = path(vm, a, 3)?;
-    let len = a.opt(2).map(|v| if let Value::Int(i) = v { i } else { 0 });
+    let len = a.opt(2).map(|v| {
+        if let Owned::Int(i) = v.into_owned() {
+            i
+        } else {
+            0
+        }
+    });
     let r = grapheme::substr(a.str(0).as_bytes(), a.int(1), len);
     finish(vm, a, r, bytes, Value::Bool(false))
 }

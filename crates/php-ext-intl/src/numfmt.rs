@@ -3,6 +3,7 @@
 //! `NumberFormatter` and the `numfmt_*()` functions.
 
 use php_intl::numfmt::{Number, NumberFormatter, Parsed};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, Value, ZStr};
 use php_vm::ext::{Args, NativeFn, VmResult};
 use php_vm::Vm;
@@ -18,8 +19,8 @@ fn ctor(vm: &mut Vm, a: &Args, o: &Obj) -> VmResult<bool> {
     {
         return Err(vm.throw("Error", "NumberFormatter object is already constructed"));
     }
-    let pattern = match a.opt(2) {
-        Some(Value::Str(z)) => Some(z),
+    let pattern = match a.opt(2).map(Value::into_owned) {
+        Some(Owned::Str(z)) => Some(z),
         _ => None,
     };
     match NumberFormatter::new(&loc, a.int(1), pattern.as_ref().map(ZStr::as_bytes)) {
@@ -76,10 +77,10 @@ fn run<T>(
 
 /// An `int|float` argument.
 pub(crate) fn number(v: &Value) -> Number {
-    match v {
-        Value::Float(f) => Number::Float(*f),
-        Value::Int(i) => Number::Int(*i),
-        Value::Bool(b) => Number::Int(i64::from(*b)),
+    match v.kind() {
+        Kind::Float(f) => Number::Float(*f),
+        Kind::Int(i) => Number::Int(*i),
+        Kind::Bool(b) => Number::Int(i64::from(*b)),
         _ => Number::Int(0),
     }
 }
@@ -151,7 +152,7 @@ fn offset_arg(vm: &mut Vm, a: &Args, n: usize) -> VmResult<Option<i64>> {
         return Ok(None);
     }
     match a.at(n) {
-        Value::Null => Ok(None),
+        null_v if null_v.is_null() => Ok(None),
         v => Ok(Some(vm.value_to_int(&v)?)),
     }
 }

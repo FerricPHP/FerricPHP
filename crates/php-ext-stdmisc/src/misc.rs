@@ -5,6 +5,7 @@
 
 use crate::credits;
 use crate::ctx::{global, RtExt};
+use php_runtime::{Kind, Owned};
 use php_runtime::{RtResult, Value, ZArray, ZStr};
 use php_stdmisc::info::{self, InfoModule, InfoPrinter, InfoSource};
 use php_stdmisc::mail::{self, ErrorLogSettings, HeadersArg, LogTarget, MailSettings, ScriptInfo};
@@ -46,11 +47,15 @@ fn log_date(vm: &mut Vm, ts: i64) -> String {
     if vm.native_function("date").is_none() {
         return mail::format_log_date_utc(ts);
     }
-    match vm.call_value(
-        &Value::from("date"),
-        vec![Value::from("d-M-Y H:i:s e"), Value::Int(ts)],
-    ) {
-        Ok(Value::Str(s)) => s.to_string_lossy(),
+    match vm
+        .call_value(
+            &Value::from("date"),
+            vec![Value::from("d-M-Y H:i:s e"), Value::Int(ts)],
+        )
+        .as_ref()
+        .map(Value::kind)
+    {
+        Ok(Kind::Str(s)) => s.to_string_lossy(),
         _ => mail::format_log_date_utc(ts),
     }
 }
@@ -65,9 +70,9 @@ fn mail_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (to, subject, message) = (a.str(0), a.str(1), a.str(2));
     let headers = a.at(3);
     let params = a.has(4).then(|| a.str(4));
-    let harg = match &headers {
-        Value::Str(s) => HeadersArg::Str(s.as_bytes()),
-        Value::Array(arr) => HeadersArg::Array(arr),
+    let harg = match headers.kind() {
+        Kind::Str(s) => HeadersArg::Str(s.as_bytes()),
+        Kind::Array(arr) => HeadersArg::Array(arr),
         _ => HeadersArg::None,
     };
     let settings = mail_settings(vm);
@@ -373,11 +378,15 @@ fn ini_rows(vm: &Vm, module: &str, as_text: bool) -> Vec<(Vec<u8>, Vec<u8>, Vec<
 /// (`stream_get_wrappers()` & co.), or `default`.
 fn string_list(vm: &mut Vm, func: &str, default: &[&str]) -> Vec<Vec<u8>> {
     if vm.native_function(func).is_some() {
-        if let Ok(Value::Array(a)) = vm.call_value(&Value::from(func), Vec::new()) {
+        if let Ok(Kind::Array(a)) = vm
+            .call_value(&Value::from(func), Vec::new())
+            .as_ref()
+            .map(Value::kind)
+        {
             return a
                 .values()
-                .filter_map(|v| match v {
-                    Value::Str(s) => Some(s.as_bytes().to_vec()),
+                .filter_map(|v| match v.kind() {
+                    Kind::Str(s) => Some(s.as_bytes().to_vec()),
                     _ => None,
                 })
                 .collect();
@@ -387,8 +396,8 @@ fn string_list(vm: &mut Vm, func: &str, default: &[&str]) -> Vec<Vec<u8>> {
 }
 
 fn constant_str(vm: &Vm, name: &str, default: &str) -> String {
-    match vm.constants.get(&ZStr::from(name)) {
-        Some(Value::Str(s)) => s.to_string_lossy(),
+    match vm.constants.get(&ZStr::from(name)).map(Value::kind) {
+        Some(Kind::Str(s)) => s.to_string_lossy(),
         _ => default.to_string(),
     }
 }
@@ -466,13 +475,17 @@ const ENGINE_ROWS: &[(&str, &str)] = &[
 /// shown in the "PHP Variables" section.
 #[allow(clippy::type_complexity)]
 fn request_vars(vm: &Vm) -> (Vec<(&'static str, Vec<u8>)>, Vec<(&'static str, ZArray)>) {
-    let server = match global(vm, b"_SERVER") {
-        Some(Value::Array(s)) => s,
+    let server = match global(vm, b"_SERVER").map(Value::into_owned) {
+        Some(Owned::Array(s)) => s,
         _ => ZArray::new(),
     };
     let mut php_vars = Vec::new();
     for k in ["PHP_SELF", "PHP_AUTH_USER", "PHP_AUTH_PW", "PHP_AUTH_TYPE"] {
-        if let Some(Value::Str(s)) = server.get_str(k.as_bytes()).map(Value::deref) {
+        if let Some(Owned::Str(s)) = server
+            .get_str(k.as_bytes())
+            .map(Value::deref)
+            .map(Value::into_owned)
+        {
             php_vars.push((k, s.as_bytes().to_vec()));
         }
     }
@@ -480,7 +493,7 @@ fn request_vars(vm: &Vm) -> (Vec<(&'static str, Vec<u8>)>, Vec<(&'static str, ZA
     for k in [
         "_REQUEST", "_GET", "_POST", "_COOKIE", "_FILES", "_SERVER", "_ENV",
     ] {
-        if let Some(Value::Array(arr)) = global(vm, k.as_bytes()) {
+        if let Some(Owned::Array(arr)) = global(vm, k.as_bytes()).map(Value::into_owned) {
             if !arr.is_empty() || k == "_SERVER" {
                 gpcse.push((k, arr));
             }

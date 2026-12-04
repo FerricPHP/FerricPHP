@@ -6,6 +6,7 @@
 //! The on-disk cache of PHP (`wsdl_cache_*` files in `soap.wsdl_cache_dir`)
 //! is not implemented; `WSDL_CACHE_DISK` behaves like `WSDL_CACHE_NONE`.
 
+use php_runtime::Owned;
 use std::rc::Rc;
 
 use php_runtime::{Obj, Value};
@@ -128,12 +129,12 @@ pub fn same_origin(source: &str, uri: &str) -> bool {
 }
 
 fn flatten_headers(h: &Value) -> Vec<u8> {
-    match h.deref() {
-        Value::Str(s) => s.as_bytes().to_vec(),
-        Value::Array(a) => {
+    match h.deref().into_owned() {
+        Owned::Str(s) => s.as_bytes().to_vec(),
+        Owned::Array(a) => {
             let mut out = Vec::new();
             for v in a.values() {
-                if let Value::Str(s) = v.deref() {
+                if let Owned::Str(s) = v.deref().into_owned() {
                     if !s.is_empty() {
                         if !out.is_empty() {
                             out.extend_from_slice(b"\r\n");
@@ -220,8 +221,12 @@ fn basic_auth(login: &[u8], password: Option<&[u8]>) -> Vec<u8> {
 }
 
 fn slot_str(host: &mut dyn SoapHost, obj: &Obj, name: &str) -> Option<Vec<u8>> {
-    match host.read_slot(obj, name).map(|v| v.deref()) {
-        Some(Value::Str(s)) => Some(s.as_bytes().to_vec()),
+    match host
+        .read_slot(obj, name)
+        .map(|v| v.deref())
+        .map(Value::into_owned)
+    {
+        Some(Owned::Str(s)) => Some(s.as_bytes().to_vec()),
         _ => None,
     }
 }
@@ -233,7 +238,10 @@ fn wsdl_context(host: &mut dyn SoapHost, client: Option<&Obj>, uri: &str) -> Val
     let mut has_authorization = false;
     let mut has_proxy_authorization = false;
     if let Some(this) = client {
-        if let Some(Value::Resource(r)) = host.read_slot(this, "_stream_context").map(|v| v.deref())
+        if let Some(Owned::Resource(r)) = host
+            .read_slot(this, "_stream_context")
+            .map(|v| v.deref())
+            .map(Value::into_owned)
         {
             context = Some(Value::Resource(r));
         }
@@ -243,8 +251,12 @@ fn wsdl_context(host: &mut dyn SoapHost, client: Option<&Obj>, uri: &str) -> Val
             headers.extend_from_slice(b"\r\n");
         }
         let proxy_host = slot_str(host, this, "_proxy_host");
-        let proxy_port = match host.read_slot(this, "_proxy_port").map(|v| v.deref()) {
-            Some(Value::Int(p)) => Some(p),
+        let proxy_port = match host
+            .read_slot(this, "_proxy_port")
+            .map(|v| v.deref())
+            .map(Value::into_owned)
+        {
+            Some(Owned::Int(p)) => Some(p),
             _ => None,
         };
         if let (Some(ph), Some(pp)) = (proxy_host, proxy_port) {
@@ -263,8 +275,10 @@ fn wsdl_context(host: &mut dyn SoapHost, client: Option<&Obj>, uri: &str) -> Val
             }
         }
         let use_digest = matches!(
-            host.read_slot(this, "_use_digest").map(|v| v.deref()),
-            Some(Value::Bool(true))
+            host.read_slot(this, "_use_digest")
+                .map(|v| v.deref())
+                .map(Value::into_owned),
+            Some(Owned::Bool(true))
         );
         if let (Some(login), false) = (slot_str(host, this, "_login"), use_digest) {
             has_authorization = true;
@@ -330,8 +344,11 @@ pub fn get_sdl(
     let context = Some(wsdl_context(host, client, &uri));
     let old = globals::set_error_code(Some("WSDL"));
     let result = {
-        let keep_headers = match client.and_then(|c| host.read_slot(c, "_keep_headers")) {
-            Some(Value::Int(k)) => k,
+        let keep_headers = match client
+            .and_then(|c| host.read_slot(c, "_keep_headers"))
+            .map(Value::into_owned)
+        {
+            Some(Owned::Int(k)) => k,
             _ => 0,
         };
         let mut loader = HostLoader {

@@ -10,6 +10,7 @@ use crate::object;
 use crate::opcode::{Op, Operand, ParamInfo, PlaceBase};
 use crate::vm::{FrameKind, PendingCall, PlainClosure, Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, Obj, PhpRef, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -139,19 +140,17 @@ impl Vm {
             if u.by_ref {
                 let fr = self.frame_mut();
                 let idx = u.parent_cv as usize;
-                let r = match fr
+                let r = if let Some(v) = fr
                     .slots
                     .cvs_mut()
                     .get_mut(idx)
-                    .and_then(|c| c.as_mut().as_mut())
+                    .and_then(|c| c.as_mut().as_opt_mut())
                 {
-                    Some(Value::Reference(r)) => r.clone(),
-                    Some(v) => v.make_ref(),
-                    None => {
-                        let r = PhpRef::new(Value::Null);
-                        fr.slots.cvs_mut()[idx].set(Some(Value::Reference(r.clone())));
-                        r
-                    }
+                    v.make_ref()
+                } else {
+                    let r = PhpRef::new(Value::Null);
+                    fr.slots.cvs_mut()[idx].set(Some(Value::Reference(r.clone())));
+                    r
                 };
                 // The parent CV now points at a reference (created by
                 // `make_ref` or the `None` arm above). If the frame has an
@@ -193,7 +192,7 @@ impl Vm {
             None
         };
         if let Some(r) = &cached {
-            if let Value::Object(o) = r.get() {
+            if let Owned::Object(o) = r.get().into_owned() {
                 let same = object::internal::<ClosureData, _>(&o, |d| {
                     same_class(d.called.as_ref(), called.as_ref())
                 });
@@ -297,25 +296,28 @@ impl Vm {
             Ok(call) => call,
             Err(reason) => return Ok(Err(reason)),
         };
-        Ok(Ok(match v.deref() {
-            Value::Str(s) if !s.as_bytes().windows(2).any(|w| w == b"::") => v.deref(),
-            Value::Object(o) if object::has_internal::<ClosureData>(&o) => Value::Object(o),
+        Ok(Ok(match v.deref().into_owned() {
+            Owned::Str(s) if !s.as_bytes().windows(2).any(|w| w == b"::") => v.deref(),
+            Owned::Object(o) if object::has_internal::<ClosureData>(&o) => Value::Object(o),
             _ => self.fake_closure(call),
         }))
     }
 
     /// `Closure::fromCallable()`.
     pub(crate) fn closure_from_callable_value(&mut self, v: &Value) -> VmResult<Value> {
-        if let Value::Array(a) = v {
-            if let (Some(Value::Object(o)), Some(Value::Str(m))) = (
+        if let Some(a) = v.as_array() {
+            let (t0, t1) = (
                 a.get(&ArrayKey::Int(0)).map(Value::deref),
                 a.get(&ArrayKey::Int(1)).map(Value::deref),
-            ) {
+            );
+            if let (Some(Kind::Object(o)), Some(Kind::Str(m))) =
+                (t0.as_ref().map(Value::kind), t1.as_ref().map(Value::kind))
+            {
                 if a.len() == 2
                     && m.eq_ignore_ascii_case(b"__invoke")
-                    && object::has_internal::<ClosureData>(&o)
+                    && object::has_internal::<ClosureData>(o)
                 {
-                    return Ok(Value::Object(o));
+                    return Ok(Value::Object(o.clone()));
                 }
             }
         }
@@ -441,7 +443,7 @@ impl Vm {
         let tramp = Builtin::new(
             ZStr::from("__invoke"),
             crate::func::Signature {
-                defaults: vec![None; params.len()],
+                defaults: vec![Value::UNDEF; params.len()],
                 params,
                 required: 0,
                 return_type: None,
@@ -640,16 +642,15 @@ impl Vm {
         let statics = statics_snapshot(d);
         let mut vars = d.vars.clone();
         if let Some(inner_cv) = d.partial_inner {
-            if let Some((_, Value::Object(inner))) = vars.iter_mut().find(|(cv, _)| *cv == inner_cv)
-            {
-                if let Some(inner_data) = self.closure_data(inner) {
+            if let Some((_, inner)) = vars.iter_mut().find(|(cv, _)| *cv == inner_cv) {
+                if let Some(inner_data) = inner.as_object().and_then(|o| self.closure_data(o)) {
                     let rebound = self.rebound_closure(
                         &inner_data,
                         inner_data.scope.clone(),
                         called.clone(),
                         this.clone(),
                     );
-                    *inner = self.new_closure_object(rebound);
+                    *inner = Value::Object(self.new_closure_object(rebound));
                 }
             }
         }
@@ -676,12 +677,12 @@ impl Vm {
         let Some(d) = self.closure_data(c) else {
             return Ok(Value::Null);
         };
-        let scope: Option<Rc<Class>> = match new_scope {
-            Value::Object(o) => Some(object::class_of(o).clone()),
-            Value::Null => None,
-            Value::Str(s) if s.as_bytes() == b"static" => d.scope.clone(),
-            v => {
-                let s = self.to_zstr(v)?;
+        let scope: Option<Rc<Class>> = match new_scope.kind() {
+            Kind::Object(o) => Some(object::class_of(o).clone()),
+            Kind::Undef | Kind::Null => None,
+            Kind::Str(s) if s.as_bytes() == b"static" => d.scope.clone(),
+            _ => {
+                let s = self.to_zstr(new_scope)?;
                 let Some(c) = self.lookup_class(&s)? else {
                     self.warning(&format!("Class \"{}\" not found", s.to_string_lossy()))?;
                     return Ok(Value::Null);
@@ -766,11 +767,11 @@ fn scope_arg(a: &Args, n: usize) -> Value {
 }
 
 fn closure_bind(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Value::Object(c) = a.at(0) else {
+    let Owned::Object(c) = a.at(0).into_owned() else {
         return Ok(Value::Null);
     };
-    let this = match a.at(1) {
-        Value::Object(o) => Some(o),
+    let this = match a.at(1).into_owned() {
+        Owned::Object(o) => Some(o),
         _ => None,
     };
     vm.bind_closure(&c, this, &scope_arg(a, 2))
@@ -778,8 +779,8 @@ fn closure_bind(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn closure_bind_to(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let c = a.this_obj();
-    let this = match a.at(0) {
-        Value::Object(o) => Some(o),
+    let this = match a.at(0).into_owned() {
+        Owned::Object(o) => Some(o),
         _ => None,
     };
     vm.bind_closure(&c, this, &scope_arg(a, 1))
@@ -790,7 +791,7 @@ fn closure_call_method(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Some(d) = vm.closure_data(&c) else {
         return Ok(Value::Null);
     };
-    let Value::Object(this) = a.at(0) else {
+    let Owned::Object(this) = a.at(0).into_owned() else {
         return Ok(Value::Null);
     };
     let cls = object::class_of(&this).clone();
@@ -827,7 +828,7 @@ fn closure_call_method(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn closure_from_callable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let v = a.at(0);
-    if let Value::Object(o) = &v {
+    if let Some(o) = v.as_object() {
         if object::has_internal::<ClosureData>(o) {
             return Ok(v);
         }
@@ -924,9 +925,9 @@ fn str_key(s: &str) -> ArrayKey {
 /// A static variable as shown by `var_dump` (references held only by the
 /// closure are shown as plain values).
 fn static_display(v: &Value) -> Value {
-    match v {
-        Value::Reference(r) if r.refcount() == 1 => r.get(),
-        other => other.clone(),
+    match v.kind() {
+        Kind::Reference(r) if r.refcount() == 1 => r.get(),
+        _ => v.clone(),
     }
 }
 

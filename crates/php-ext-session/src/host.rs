@@ -16,6 +16,7 @@
 //! afterwards ([`VmHost::parked`]), so the nested entry point sees the same
 //! state — exactly the role of PHP's `PS()` globals.
 
+use php_runtime::Owned;
 use std::cell::{Cell, RefCell};
 
 use php_runtime::serialize::SerializedObject;
@@ -117,8 +118,10 @@ pub(crate) fn to_throw(vm: &mut Vm, e: RuntimeError) -> Throw {
     }
     let class = e.builtin_class();
     match e {
-        RuntimeError::Thrown(Value::Object(o)) => Throw::Exception(o),
-        RuntimeError::Thrown(_) => Throw::Fatal,
+        RuntimeError::Thrown(v) => match v.try_into_obj() {
+            Ok(o) => Throw::Exception(o),
+            Err(_) => Throw::Fatal,
+        },
         RuntimeError::Fatal(m) => {
             if m.is_empty() {
                 Throw::Fatal
@@ -480,7 +483,7 @@ impl SessionHost for VmHost<'_> {
         let old = {
             let mut g = self.vm.globals.borrow_mut();
             let i = g.find_or_add(b"_SESSION") as usize;
-            std::mem::replace(&mut g.slots[i], slot.map(Value::Reference))
+            std::mem::replace(&mut g.slots[i], Value::from_opt(slot.map(Value::Reference)))
         };
         // Release the previous value outside the borrow (destructors).
         drop(old);
@@ -522,8 +525,14 @@ impl SessionHost for VmHost<'_> {
     fn request_global(&mut self, name: &str) -> Option<ZArray> {
         let mut g = self.vm.globals.borrow_mut();
         let i = g.find(name.as_bytes())? as usize;
-        match g.slots.get(i).and_then(Option::as_ref).map(Value::deref) {
-            Some(Value::Array(a)) => Some(a),
+        match g
+            .slots
+            .get(i)
+            .and_then(Value::as_opt)
+            .map(Value::deref)
+            .map(Value::into_owned)
+        {
+            Some(Owned::Array(a)) => Some(a),
             _ => None,
         }
     }

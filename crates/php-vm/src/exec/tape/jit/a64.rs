@@ -37,6 +37,7 @@
 // classes, meta flags, layout constants and helpers.
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use php_runtime::Kind;
 use std::collections::HashMap;
 
 /// An index or a code position as a signed word (both are far below
@@ -277,7 +278,7 @@ impl A64 {
             (Width::B, true) => (0x3940_0000, 0x3860_6800, 1),
             (Width::B, false) => (0x3900_0000, 0x3820_6800, 1),
         };
-        if off % scale == 0 && off / scale < 4096 {
+        if off.is_multiple_of(scale) && off / scale < 4096 {
             self.put(imm | ((off / scale) << 10) | (rn << 5) | rt);
         } else {
             self.mov_imm(T0, i64::from(off));
@@ -295,9 +296,10 @@ impl A64 {
         self.put(0xEB00_001F | (rm << 16) | (rn << 5));
     }
 
-    /// `T0` = the tag byte of slot `base + off`, compared with `imm`.
+    /// `T0` = the type byte of slot `base + off` (at `TYPE`), compared
+    /// with `imm`.
     fn cmp_tag(&mut self, kind: u8, off: u32, imm: u8) {
-        self.mem(true, Width::B, T0, base_reg(kind), off);
+        self.mem(true, Width::B, T0, base_reg(kind), off.wrapping_add(TYPE));
         self.cmp_w_imm(T0, u32::from(imm));
     }
 
@@ -333,13 +335,16 @@ impl A64 {
         }
     }
 
-    /// The tag store (after the payload store, as on x86-64).
+    /// The type info store of a scalar (`Z_TYPE_INFO_P(zv) = tag`: the
+    /// whole 32-bit word, no flags), after the payload store, as on
+    /// x86-64.
     fn store_tag(&mut self, kind: u8, off: u32, tag: u8) {
+        debug_assert!(tag <= TAG_FLOAT, "only a scalar's type info is a bare type");
         if tag == 0 {
-            self.mem(false, Width::B, ZR, base_reg(kind), off);
+            self.mem(false, Width::W, ZR, base_reg(kind), off.wrapping_add(TYPE));
         } else {
             self.put(0x5280_0000 | (u32::from(tag) << 5) | T1); // movz w17, #tag
-            self.mem(false, Width::B, T1, base_reg(kind), off);
+            self.mem(false, Width::W, T1, base_reg(kind), off.wrapping_add(TYPE));
         }
     }
 
@@ -364,6 +369,12 @@ impl A64 {
     fn bcond(&mut self, cond: u32, t: Target) {
         self.fixups.push((self.code.len(), Fix::I19, t));
         self.put(0x5400_0000 | cond);
+    }
+
+    /// `cbz wt, t`.
+    fn cbz_w(&mut self, rt: u32, t: Target) {
+        self.fixups.push((self.code.len(), Fix::I19, t));
+        self.put(0x3400_0000 | rt);
     }
 
     /// `cbnz wt, t`.
@@ -557,20 +568,21 @@ impl A64 {
             }
             C_JMPZT | C_JMPNZT => {
                 if m.ca {
-                    let (is_bool, tested) = (self.synth_label(), self.synth_label());
-                    self.cmp_tag(KT, inst.a, TAG_BOOL);
-                    self.bcond(EQ, Target::Label(is_bool));
-                    self.cmp_w_imm(T0, u32::from(TAG_INT));
+                    let tested = self.synth_label();
+                    // `w11` = type - IS_FALSE: 0 or 1 for a bool, its value.
+                    self.load_type_rc(KT, inst.a);
+                    self.bool_of_type_rc();
+                    self.cmp_w_imm(RC, 1);
+                    self.bcond(LS, Target::Label(tested));
+                    self.cmp_tag(KT, inst.a, TAG_INT);
                     self.bcond(NE, Target::Side(i));
                     self.load_payload(RA, KT, inst.a);
                     self.cmp_x_imm(RA, 0);
                     self.put(0x1A9F_07E0 | RC); // cset w11, ne
-                    self.b(Target::Label(tested));
-                    self.set_label(is_bool);
-                    self.ldb_rc(KT, inst.a.wrapping_add(BOOL_BYTE));
                     self.set_label(tested);
                 } else {
-                    self.ldb_rc(KT, inst.a.wrapping_add(BOOL_BYTE));
+                    self.load_type_rc(KT, inst.a);
+                    self.bool_of_type_rc();
                 }
                 self.store_imm(KT, inst.a, 0);
                 self.store_tag(KT, inst.a, TAG_NULL);
@@ -607,10 +619,9 @@ impl A64 {
             }
             C_COALESCE => {
                 let end = self.synth_label();
+                // `IS_UNDEF` (0) or `IS_NULL` (1).
                 self.cmp_tag(KC, inst.a, TAG_NULL);
-                self.bcond(EQ, Target::Label(end));
-                self.cmp_w_imm(T0, u32::from(TAG_NONE));
-                self.bcond(EQ, Target::Label(end));
+                self.bcond(LS, Target::Label(end));
                 self.copy_cv_value(inst.a, inst.b, m.arr, Target::Side(i));
                 self.b(self.jump_tgt(j));
                 self.set_label(end);
@@ -688,9 +699,8 @@ impl A64 {
             // consumed.
             J_ASSIGN_T => {
                 if m.mask == BOOL_SRC {
-                    self.ldb_rc(m.kb, inst.b.wrapping_add(BOOL_BYTE));
-                    self.stb_rc(m.ka, inst.a.wrapping_add(BOOL_BYTE));
-                    self.store_tag(m.ka, inst.a, TAG_BOOL);
+                    // A bool's value is its type: the type info moves.
+                    self.copy_type_rc(m.kb, inst.b, m.ka, inst.a);
                 } else if m.mask == NULL_SRC {
                     self.store_imm(m.ka, inst.a, 0);
                     self.store_tag(m.ka, inst.a, TAG_NULL);
@@ -701,10 +711,9 @@ impl A64 {
                     // a handle, unless it is the last; nothing changes
                     // before the last test.
                     let store = self.synth_label();
+                    // `IS_UNDEF` through `IS_DOUBLE`: owns nothing.
                     self.cmp_tag(KC, inst.a, TAG_FLOAT);
-                    self.bcond(LS, Target::Label(store)); // a scalar
-                    self.cmp_w_imm(T0, u32::from(TAG_NONE));
-                    self.bcond(EQ, Target::Label(store)); // undefined
+                    self.bcond(LS, Target::Label(store));
                     self.cmp_w_imm(T0, u32::from(TAG_ARRAY));
                     self.bcond(NE, jo);
                     self.load_payload(RA, KC, inst.a);
@@ -813,12 +822,25 @@ impl A64 {
         self.mem(false, Width::X, rs, base_reg(kind), off);
     }
 
-    /// Copies a whole slot (the tag word and the payload word).
+    /// Copies a scalar from one slot into another (`ZVAL_COPY_VALUE`:
+    /// the payload word and the 32-bit type info, not `u2`).
     fn copy_slot(&mut self, from_base: u8, from: u32, to_base: u8, to: u32) {
-        self.ld(RA, from_base, from);
-        self.ld(RC, from_base, from.wrapping_add(PAYLOAD));
-        self.st(RA, to_base, to);
-        self.st(RC, to_base, to.wrapping_add(PAYLOAD));
+        self.ld(RA, from_base, from.wrapping_add(PAYLOAD));
+        self.mem(
+            true,
+            Width::W,
+            RC,
+            base_reg(from_base),
+            from.wrapping_add(TYPE),
+        );
+        self.st(RA, to_base, to.wrapping_add(PAYLOAD));
+        self.mem(
+            false,
+            Width::W,
+            RC,
+            base_reg(to_base),
+            to.wrapping_add(TYPE),
+        );
     }
 
     /// `tst x9, #1; b.ne t`: the empty array's handle (odd, no block,
@@ -850,13 +872,41 @@ impl A64 {
         self.put(0xB900_0000 | (RA << 5) | T0); // str w16, [x9]
     }
 
-    /// `ldrb w11, [base + off]` / `strb w11, [base + off]`.
-    fn ldb_rc(&mut self, kind: u8, off: u32) {
-        self.mem(true, Width::B, RC, base_reg(kind), off);
+    /// `ldrb w11, [base + off + TYPE]`: a slot's type byte.
+    fn load_type_rc(&mut self, kind: u8, off: u32) {
+        self.mem(true, Width::B, RC, base_reg(kind), off.wrapping_add(TYPE));
     }
 
-    fn stb_rc(&mut self, kind: u8, off: u32) {
-        self.mem(false, Width::B, RC, base_reg(kind), off);
+    /// `sub w11, w11, #2`: a bool's type (`IS_FALSE`, `IS_TRUE`) in `w11`
+    /// made its value (0, 1); any other type lands above 1 (unsigned).
+    fn bool_of_type_rc(&mut self) {
+        self.put(0x5100_0000 | (u32::from(TAG_FALSE) << 10) | (RC << 5) | RC);
+    }
+
+    /// The bool in `w11` (0 or 1) stored as the slot's type info
+    /// (`ZVAL_BOOL`): `add w11, w11, #2`, `str w11, [base + off + TYPE]`.
+    fn store_bool_rc(&mut self, kind: u8, off: u32) {
+        self.put(0x1100_0000 | (u32::from(TAG_FALSE) << 10) | (RC << 5) | RC);
+        self.mem(false, Width::W, RC, base_reg(kind), off.wrapping_add(TYPE));
+    }
+
+    /// The 32-bit type info of one slot copied into another (a bool's
+    /// value is its type).
+    fn copy_type_rc(&mut self, from_base: u8, from: u32, to_base: u8, to: u32) {
+        self.mem(
+            true,
+            Width::W,
+            RC,
+            base_reg(from_base),
+            from.wrapping_add(TYPE),
+        );
+        self.mem(
+            false,
+            Width::W,
+            RC,
+            base_reg(to_base),
+            to.wrapping_add(TYPE),
+        );
     }
 
     /// `ldr d<x>, [slot payload]`.
@@ -898,7 +948,8 @@ impl A64 {
             self.set_label(other);
         }
         self.cmp_tag(KC, from, TAG_FLOAT);
-        self.bcond(HI, jo); // not a scalar (or undefined)
+        self.bcond(HI, jo); // not a scalar
+        self.cbz_w(T0, jo); // `IS_UNDEF`: the interpreted row warns
         self.set_label(copy);
         self.copy_slot(KC, from, KT, to);
     }
@@ -924,13 +975,10 @@ impl A64 {
             self.b(on_false);
             self.set_label(other);
         }
-        let not_bool = self.synth_label();
-        self.cmp_tag(KC, off, TAG_BOOL);
-        self.bcond(NE, Target::Label(not_bool));
-        self.mem(true, Width::B, T0, CVS, off.wrapping_add(BOOL_BYTE));
-        self.cbnz_w(T0, on_true);
-        self.b(on_false);
-        self.set_label(not_bool);
+        self.cmp_tag(KC, off, TAG_TRUE);
+        self.bcond(EQ, on_true);
+        self.cmp_w_imm(T0, u32::from(TAG_FALSE));
+        self.bcond(EQ, on_false);
         let not_int = self.synth_label();
         self.cmp_tag(KC, off, TAG_INT);
         self.bcond(NE, Target::Label(not_int));
@@ -951,6 +999,7 @@ impl A64 {
                 if m.ca {
                     self.cmp_tag(KT, inst.a, TAG_FLOAT);
                     self.bcond(HI, jo);
+                    self.cbz_w(T0, jo); // `IS_UNDEF`
                 }
                 self.copy_slot(KT, inst.a, KT, inst.c);
                 if m.consume && inst.a != inst.c {
@@ -964,9 +1013,7 @@ impl A64 {
                     self.store_tag(KT, inst.c, TAG_NULL);
                 }
                 CONST_BOOL => {
-                    self.put(0x5280_0000 | (u32::from(m.lit_c != 0) << 5) | RC); // mov w11, #b
-                    self.stb_rc(KT, inst.c.wrapping_add(BOOL_BYTE));
-                    self.store_tag(KT, inst.c, TAG_BOOL);
+                    self.store_tag(KT, inst.c, if m.lit_c != 0 { TAG_TRUE } else { TAG_FALSE });
                 }
                 _ => {
                     self.store_imm(KT, inst.c, m.lit_c);
@@ -1218,7 +1265,7 @@ impl A64 {
                 // literal of the op array the plan was made for
                 // (`plan_dim`), alive as long as the trace.
                 let lit = unsafe { &*(m.lit_b as *const php_runtime::Value) };
-                let php_runtime::Value::Int(at) = lit else {
+                let php_runtime::Kind::Int(at) = lit.kind() else {
                     return false;
                 };
                 self.mov_imm(RB, *at);
@@ -1248,7 +1295,7 @@ impl A64 {
                 self.bcond(EQ, slow); // being written
             }
         }
-        self.mem(true, Width::B, T0, RA, REF_VALUE);
+        self.mem(true, Width::B, T0, RA, REF_VALUE + TYPE);
         self.cmp_w_imm(T0, u32::from(TAG_ARRAY));
         self.bcond(NE, slow);
         self.mem(true, Width::X, RA, RA, REF_VALUE + PAYLOAD);
@@ -1272,19 +1319,22 @@ impl A64 {
         self.cmp_x(RB, T0);
         self.bcond(HS, slow); // unsigned: a negative offset is outside
         self.elem_addr();
-        self.mem(true, Width::B, T0, RA, 0);
+        // The element: `IS_NULL` through `IS_DOUBLE` (a hole is the
+        // helper's: it warns).
+        self.mem(true, Width::B, T0, RA, TYPE);
         if int_only {
             self.cmp_w_imm(T0, u32::from(TAG_INT));
             self.bcond(NE, slow);
         } else {
             self.cmp_w_imm(T0, u32::from(TAG_FLOAT));
             self.bcond(HI, slow);
+            self.cbz_w(T0, slow);
         }
         self.cmp_tag(m.kc, m.db, TAG_FLOAT);
         self.bcond(HI, slow);
-        self.mem(true, Width::X, RC, RA, 0);
+        self.mem(true, Width::W, RC, RA, TYPE);
         self.mem(true, Width::X, RB, RA, PAYLOAD);
-        self.st(RC, m.kc, m.db);
+        self.mem(false, Width::W, RC, base_reg(m.kc), m.db.wrapping_add(TYPE));
         self.store_payload(RB, m.kc, m.db);
         true
     }
@@ -1296,14 +1346,14 @@ impl A64 {
         let lit_words = if m.sc == KL {
             // SAFETY: a `KL` value of an array row is the address of a
             // literal of the op array the plan was made for (`plan_dim`).
-            match unsafe { &*(m.lit_c as *const Value) } {
-                Value::Int(v) => Some((i64::from(TAG_INT), *v)),
-                Value::Float(x) if !int_only => {
+            match unsafe { &*(m.lit_c as *const Value) }.kind() {
+                Kind::Int(v) => Some((i64::from(TAG_INT), *v)),
+                Kind::Float(x) if !int_only => {
                     Some((i64::from(TAG_FLOAT), i64::from_ne_bytes(x.to_ne_bytes())))
                 }
-                Value::Null if !int_only => Some((i64::from(TAG_NULL), 0)),
-                Value::Bool(b) if !int_only => {
-                    Some((i64::from(TAG_BOOL) | (i64::from(*b) << (8 * BOOL_BYTE)), 0))
+                Kind::Undef | Kind::Null if !int_only => Some((i64::from(TAG_NULL), 0)),
+                Kind::Bool(b) if !int_only => {
+                    Some((i64::from(if *b { TAG_TRUE } else { TAG_FALSE }), 0))
                 }
                 _ => return,
             }
@@ -1322,6 +1372,7 @@ impl A64 {
             } else {
                 self.cmp_tag(m.sc, m.sw, TAG_FLOAT);
                 self.bcond(HI, slow);
+                self.cbz_w(T0, slow); // `IS_UNDEF`: the helper warns
             }
         }
         let (store, append) = (self.synth_label(), self.synth_label());
@@ -1334,18 +1385,23 @@ impl A64 {
         self.cmp_x(RB, T0);
         self.bcond(HS, Target::Label(append));
         self.elem_addr();
-        self.mem(true, Width::B, T0, RA, 0);
+        // A scalar element is written over (a hole, `IS_UNDEF`, is the
+        // helper's: the count changes).
+        self.mem(true, Width::B, T0, RA, TYPE);
         self.cmp_w_imm(T0, u32::from(TAG_FLOAT));
         self.bcond(HI, slow);
+        self.cbz_w(T0, slow);
         self.set_label(store);
-        if let Some((first, second)) = lit_words {
-            self.mov_imm(RC, first);
-            self.mov_imm(RB, second);
+        // The type info into `w11`, the payload into `x10`
+        // (`ZVAL_COPY_VALUE`: `u2` is not copied).
+        if let Some((type_info, payload)) = lit_words {
+            self.mov_imm(RC, type_info);
+            self.mov_imm(RB, payload);
         } else {
-            self.ld(RC, m.sc, m.sw);
+            self.mem(true, Width::W, RC, base_reg(m.sc), m.sw.wrapping_add(TYPE));
             self.load_payload(RB, m.sc, m.sw);
         }
-        self.mem(false, Width::X, RC, RA, 0);
+        self.mem(false, Width::W, RC, RA, TYPE);
         self.mem(false, Width::X, RB, RA, PAYLOAD);
         self.b(Target::Label(done));
         // The next element: the flags are the length test's.
@@ -1466,19 +1522,19 @@ impl A64 {
         self.mov_imm(RA, self.gtable + 8 * i64::from(m.slot));
         self.mem(true, Width::X, RB, RA, 0);
         self.cbz_x(RB, side); // not resolved
-        self.mem(true, Width::B, RC, RB, 0); // the tag
+        self.mem(true, Width::B, RC, RB, TYPE); // the type
         let known = self.synth_label();
         self.cmp_w_imm(RC, u32::from(TAG_ARRAY));
         self.bcond(EQ, Target::Label(known));
+        self.cbz_w(RC, side); // `IS_UNDEF`: the interpreted row's
         self.cmp_w_imm(RC, u32::from(TAG_FLOAT));
         self.bcond(HI, side);
         self.set_label(known);
         if m.kc == KC {
             let store = self.synth_label();
+            // `IS_UNDEF` through `IS_DOUBLE`: owns nothing.
             self.cmp_tag(KC, m.db, TAG_FLOAT);
             self.bcond(LS, Target::Label(store));
-            self.cmp_w_imm(T0, u32::from(TAG_NONE));
-            self.bcond(EQ, Target::Label(store));
             self.cmp_w_imm(T0, u32::from(TAG_ARRAY));
             self.bcond(NE, side);
             self.load_payload(RA, KC, m.db);
@@ -1493,10 +1549,10 @@ impl A64 {
         self.if_empty_array(Target::Label(copy));
         self.count_inc();
         self.set_label(copy);
-        self.mem(true, Width::X, RA, RB, 0);
-        self.mem(true, Width::X, RC, RB, PAYLOAD);
-        self.st(RA, m.kc, m.db);
-        self.store_payload(RC, m.kc, m.db);
+        self.mem(true, Width::X, RA, RB, PAYLOAD);
+        self.mem(true, Width::W, RC, RB, TYPE);
+        self.store_payload(RA, m.kc, m.db);
+        self.mem(false, Width::W, RC, base_reg(m.kc), m.db.wrapping_add(TYPE));
     }
 
     // ------------------------------------------------------ properties
@@ -1602,7 +1658,7 @@ impl A64 {
         if m.bare {
             return;
         }
-        self.mem(true, Width::B, T0, RA, m.slot << SLOT_SHIFT);
+        self.mem(true, Width::B, T0, RA, (m.slot << SLOT_SHIFT) + TYPE);
         self.cmp_w_imm(T0, u32::from(TAG_INT));
         self.bcond(NE, jo);
     }
@@ -1677,22 +1733,25 @@ impl A64 {
     }
 
     /// `isset()`/`empty()` (`m.inc`) of the value at `[x9 + at]` by its
-    /// tag (`Int`, `Null`, `Bool` inline, anything else `jo`), the clean
-    /// `Bool` into the temporary `m.db`.
+    /// type (an int, null, `false` and `true` inline, anything else `jo`),
+    /// the bool into the temporary `m.db`.
     fn isset_at(&mut self, m: JitMeta, at: u32, jo: Target) {
-        let (l_int, l_null, l_bool, l_end) = (
+        let (l_int, l_null, l_false, l_true, l_end) = (
+            self.synth_label(),
             self.synth_label(),
             self.synth_label(),
             self.synth_label(),
             self.synth_label(),
         );
-        self.mem(true, Width::B, T0, RA, at);
+        self.mem(true, Width::B, T0, RA, at.wrapping_add(TYPE));
         self.cmp_w_imm(T0, u32::from(TAG_INT));
         self.bcond(EQ, Target::Label(l_int));
         self.cmp_w_imm(T0, u32::from(TAG_NULL));
         self.bcond(EQ, Target::Label(l_null));
-        self.cmp_w_imm(T0, u32::from(TAG_BOOL));
-        self.bcond(EQ, Target::Label(l_bool));
+        self.cmp_w_imm(T0, u32::from(TAG_FALSE));
+        self.bcond(EQ, Target::Label(l_false));
+        self.cmp_w_imm(T0, u32::from(TAG_TRUE));
+        self.bcond(EQ, Target::Label(l_true));
         self.b(jo);
         self.set_label(l_int);
         if m.inc {
@@ -1706,17 +1765,15 @@ impl A64 {
         self.set_label(l_null);
         self.mov_w(RC, u32::from(m.inc));
         self.b(Target::Label(l_end));
-        self.set_label(l_bool);
-        if m.inc {
-            self.mem(true, Width::B, T0, RA, at.wrapping_add(BOOL_BYTE));
-            self.cmp_w_imm(T0, 0);
-            self.cset_eq(RC);
-        } else {
-            self.mov_w(RC, 1);
-        }
+        // `false`: set, and empty.
+        self.set_label(l_false);
+        self.mov_w(RC, 1);
+        self.b(Target::Label(l_end));
+        // `true`: set, and not empty.
+        self.set_label(l_true);
+        self.mov_w(RC, u32::from(!m.inc));
         self.set_label(l_end);
-        self.stb_rc(KT, m.db.wrapping_add(BOOL_BYTE));
-        self.store_tag(KT, m.db, TAG_BOOL);
+        self.store_bool_rc(KT, m.db);
     }
 
     fn emit_propisset(&mut self, m: JitMeta, jo: Target) {
@@ -1788,7 +1845,7 @@ impl A64 {
 
     /// The cell's value must be an `Int`.
     fn sprop_int(&mut self, jo: Target) {
-        self.mem(true, Width::B, T0, RA, REFCELL_VALUE);
+        self.mem(true, Width::B, T0, RA, REFCELL_VALUE + TYPE);
         self.cmp_w_imm(T0, u32::from(TAG_INT));
         self.bcond(NE, jo);
     }
@@ -1854,9 +1911,7 @@ impl A64 {
                 self.store_tag(KT, m.db, TAG_NULL);
             }
             CONST_BOOL => {
-                self.mov_w(RC, u32::from(m.lit_a != 0));
-                self.stb_rc(KT, m.db.wrapping_add(BOOL_BYTE));
-                self.store_tag(KT, m.db, TAG_BOOL);
+                self.store_tag(KT, m.db, if m.lit_a != 0 { TAG_TRUE } else { TAG_FALSE });
             }
             _ => {
                 self.store_imm(KT, m.db, m.lit_a);
@@ -1912,7 +1967,7 @@ impl A64 {
             self.obj_state_checks(&cp.prop_slots, top.wrapping_add(1), side);
             self.mem(true, Width::X, RA, RB, SLOTS_FIRST);
             for &slot in &cp.prop_slots {
-                self.mem(true, Width::B, T0, RA, slot << SLOT_SHIFT);
+                self.mem(true, Width::B, T0, RA, (slot << SLOT_SHIFT) + TYPE);
                 self.cmp_w_imm(T0, u32::from(TAG_INT));
                 self.bcond(NE, side);
             }
@@ -1992,20 +2047,17 @@ impl A64 {
                 self.cmp_tag(g.base, g.off, TAG_INT);
                 self.bcond(NE, disarm);
             } else if g.plain && g.defined {
-                // A scalar, and a value: the tags below `Str`.
+                // A scalar, and a value: `IS_NULL` through `IS_DOUBLE`.
                 self.cmp_tag(g.base, g.off, TAG_STR);
                 self.bcond(HS, disarm);
+                self.cbz_w(T0, disarm);
             } else if g.defined {
-                self.cmp_tag(g.base, g.off, TAG_NONE);
+                self.cmp_tag(g.base, g.off, TAG_UNDEF);
                 self.bcond(EQ, disarm);
             } else {
-                // A scalar or nothing.
-                let ok = self.synth_label();
+                // A scalar or nothing (`IS_UNDEF` through `IS_DOUBLE`).
                 self.cmp_tag(g.base, g.off, TAG_STR);
-                self.bcond(LO, Target::Label(ok));
-                self.cmp_w_imm(T0, u32::from(TAG_NONE));
-                self.bcond(NE, disarm);
-                self.set_label(ok);
+                self.bcond(HS, disarm);
             }
         }
         if self.plan.has_calls {
@@ -2442,17 +2494,17 @@ mod tests {
     #[test]
     fn slot_access_encodings() {
         let mut e = em();
-        e.load_payload(RA, KC, 0x10); // ldr x9, [x19, #0x18]
-        e.store_payload(RA, KT, 0x20); // str x9, [x20, #0x28]
-        e.cmp_tag(KC, 0x30, TAG_INT); // ldrb w16, [x19, #0x30]; cmp w16, #2
-        e.store_tag(KT, 0x20, TAG_INT); // mov w17, #2; strb w17, [x20, #0x20]
-        e.store_tag(KT, 0x20, TAG_NULL); // strb wzr, [x20, #0x20]
-        e.load_payload(RA, KC, 0x10_0000); // mov x16, #0x100008; ldr x9, [x19, x16]
+        e.load_payload(RA, KC, 0x10); // ldr x9, [x19, #0x10]
+        e.store_payload(RA, KT, 0x20); // str x9, [x20, #0x20]
+        e.cmp_tag(KC, 0x30, TAG_INT); // ldrb w16, [x19, #0x38]; cmp w16, #4
+        e.store_tag(KT, 0x20, TAG_INT); // mov w17, #4; str w17, [x20, #0x28]
+        e.store_tag(KT, 0x20, TAG_NULL); // mov w17, #1; str w17, [x20, #0x28]
+        e.load_payload(RA, KC, 0x10_0000); // movz x16, #0x10, lsl #16; ldr x9, [x19, x16]
         assert_eq!(
             e.code,
             [
-                0xF9400E69, 0xF9001689, 0x3940C270, 0x71000A1F, 0x52800051, 0x39008291, 0x3900829F,
-                0xD2800110, 0xF2A00210, 0xF8706A69,
+                0xF9400A69, 0xF9001289, 0x3940E270, 0x7100121F, 0x52800091, 0xB9002A91, 0x52800031,
+                0xB9002A91, 0xD2A00210, 0xF8706A69,
             ]
         );
     }
@@ -2848,7 +2900,7 @@ $t = 0; for ($i = -150; $i < 150; $i++) { $t += ab($i); } var_dump($t, ab(PHP_IN
         // The last row: `return $a`.
         assert_eq!(
             words[words.len() - 5..],
-            [0xF9400660, 0x910083FF, 0xA8C153F3, 0xA8C17BFD, 0xD65F03C0]
+            [0xF9400260, 0x910083FF, 0xA8C153F3, 0xA8C17BFD, 0xD65F03C0] // ldr x0, [x19] (payload); ...
         );
     }
 }

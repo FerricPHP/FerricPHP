@@ -10,6 +10,7 @@
 
 use php_runtime::numeric::{is_numeric_string, Number};
 use php_runtime::{ArrayKey, RtResult, RuntimeContext, Value, ZArray, ZStr};
+use php_runtime::{Kind, KindMut, Owned};
 
 /// `opt_struct` (field names kept from the C code).
 #[derive(Clone, Debug)]
@@ -228,11 +229,11 @@ fn add(result: &mut ZArray, name: &[u8], val: Value) {
     };
     let t = result.make_mut();
     if let Some(existing) = t.get_mut(&key) {
-        if !matches!(existing, Value::Array(_)) {
-            let old = std::mem::replace(existing, Value::Null);
-            *existing = Value::Array(ZArray::from_values([old]));
+        if !matches!(existing.kind(), Kind::Array(_)) {
+            let old = existing.replace(Value::Null);
+            existing.set(Value::Array(ZArray::from_values([old])));
         }
-        if let Value::Array(a) = existing {
+        if let KindMut::Array(mut a) = existing.kind_mut() {
             let _ = a.make_mut().push(val);
         }
     } else {
@@ -252,7 +253,7 @@ pub fn getopt(
     argv: Option<&Value>,
     ctx: &mut (impl RuntimeContext + ?Sized),
 ) -> RtResult<(Value, i64)> {
-    let Some(Value::Array(arg_list)) = argv.map(Value::deref) else {
+    let Some(Owned::Array(arg_list)) = argv.map(Value::deref).map(Value::into_owned) else {
         return Ok((Value::Bool(false), 1));
     };
     // Fast path: when there are no long options and every argv entry is a
@@ -260,14 +261,14 @@ pub fn getopt(
     // is no `argv[1]` or `argv[1]` does not start with `-<non-NUL>`.
     if long_options.is_none_or(|l| l.is_empty()) {
         let mut iter = arg_list.values();
-        let all_str_eof = match (iter.next(), iter.next()) {
+        let all_str_eof = match (iter.next().map(Value::kind), iter.next().map(Value::kind)) {
             (None, _) => true,
-            (Some(Value::Str(_)), None) => true,
-            (Some(Value::Str(_)), Some(Value::Str(s1))) => {
+            (Some(Kind::Str(_)), None) => true,
+            (Some(Kind::Str(_)), Some(Kind::Str(s1))) => {
                 let b1 = s1.as_bytes();
-                let is_opt = b1.first().copied() == Some(b'-')
-                    && b1.get(1).copied().is_some_and(|c| c != 0);
-                !is_opt && iter.all(|v| matches!(v, Value::Str(_)))
+                let is_opt =
+                    b1.first().copied() == Some(b'-') && b1.get(1).copied().is_some_and(|c| c != 0);
+                !is_opt && iter.all(|v| matches!(v.kind(), Kind::Str(_)))
             }
             _ => false,
         };

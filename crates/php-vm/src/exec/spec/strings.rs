@@ -4,7 +4,7 @@
 //! `ZEND_ROPE_INIT` / `ZEND_ROPE_ADD` / `ZEND_ROPE_END`) and `ZEND_CONCAT`
 //! ([`Op::Bin`] / [`Op::BinAssignCv`] with `.`) whose operands are strings
 //! or integers held directly by a literal, a defined compiled variable or
-//! a temporary (ref: Zend/zend_vm_def.h `ZEND_ROPE_END`, `ZEND_CONCAT`,
+//! a temporary (ref: `Zend/zend_vm_def.h` `ZEND_ROPE_END`, `ZEND_CONCAT`,
 //! `ZEND_FAST_CONCAT`), and `(string)` ([`Op::Cast`], `ZEND_CAST`) of
 //! such a value.
 //!
@@ -26,6 +26,7 @@ use crate::opcode::Operand;
 use crate::vm::{CvSlot, Frame};
 use php_runtime::convert::long_to_zstr;
 use php_runtime::string::{long_str_len, ZStrFill};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Value, ZStr};
 
 /// The value operand `op` of frame `f` holds when it is a string or an
@@ -43,16 +44,17 @@ fn peek_str_int<'a>(f: &'a Frame, lits: &'a [Value], op: Operand) -> Option<&'a 
             return None;
         }
     };
-    matches!(v, Value::Str(_) | Value::Int(_)).then_some(v)
+    v.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::LONG)
+        .then_some(v)
 }
 
 /// The length of the string form of a string or integer part.
 #[inline(always)]
 #[allow(clippy::inline_always)]
 fn part_len(v: &Value) -> usize {
-    match v {
-        Value::Str(s) => s.len(),
-        Value::Int(i) => long_str_len(*i),
+    match v.kind() {
+        Kind::Str(s) => s.len(),
+        Kind::Int(i) => long_str_len(*i),
         _ => 0,
     }
 }
@@ -62,9 +64,9 @@ fn part_len(v: &Value) -> usize {
 #[inline(always)]
 #[allow(clippy::inline_always)]
 fn push_part(out: &mut ZStrFill<'_>, v: &Value) {
-    match v {
-        Value::Str(s) => out.push(s.as_bytes()),
-        Value::Int(i) => out.push_long(*i),
+    match v.kind() {
+        Kind::Str(s) => out.push(s.as_bytes()),
+        Kind::Int(i) => out.push_long(*i),
         _ => {}
     }
 }
@@ -75,7 +77,7 @@ fn push_part(out: &mut ZStrFill<'_>, v: &Value) {
 fn consume_tmp(f: &mut Frame, op: Operand) {
     if let Operand::Tmp(t) = op {
         if let Some(slot) = f.slots.tmps_mut().get_mut(t as usize) {
-            if !matches!(slot, Value::Int(_)) {
+            if !slot.ty_in(php_runtime::tymask::LONG) {
                 drop(std::mem::take(slot));
             }
         }
@@ -147,13 +149,21 @@ pub(in crate::exec) fn concat_in(
     // A left temporary holding a string: moved out, so that a unique one
     // is extended in place (`zend_string_extend`).
     if let Operand::Tmp(ta) = a {
-        if matches!(f.slots.tmps().get(ta as usize), Some(Value::Str(_))) {
-            let Some(Value::Str(s)) = f.slots.tmps_mut().get_mut(ta as usize).map(std::mem::take)
+        if matches!(
+            f.slots.tmps().get(ta as usize).map(Value::kind),
+            Some(Kind::Str(_))
+        ) {
+            let Some(Owned::Str(s)) = f
+                .slots
+                .tmps_mut()
+                .get_mut(ta as usize)
+                .map(std::mem::take)
+                .map(Value::into_owned)
             else {
                 return None;
             };
-            let r = match peek_str_int(f, lits, b) {
-                Some(Value::Str(t)) => Ok(if s.is_empty() {
+            let r = match peek_str_int(f, lits, b).map(Value::kind) {
+                Some(Kind::Str(t)) => Ok(if s.is_empty() {
                     t.clone()
                 } else if t.is_empty() && !matches!(b, Operand::Lit(_)) {
                     s
@@ -168,7 +178,7 @@ pub(in crate::exec) fn concat_in(
                 } else {
                     s.concat_owned_str_spare(t)
                 }),
-                Some(Value::Int(i)) => Ok(s.concat_owned_long_spare(*i)),
+                Some(Kind::Int(i)) => Ok(s.concat_owned_long_spare(*i)),
                 // Unreachable (checked above, and `b` cannot be the
                 // temporary just taken): the string goes back.
                 _ => Err(s),
@@ -188,8 +198,8 @@ pub(in crate::exec) fn concat_in(
     }
     let x = peek_str_int(f, lits, a)?;
     let y = peek_str_int(f, lits, b)?;
-    let r = match (x, y) {
-        (Value::Str(s), Value::Str(t)) => {
+    let r = match (x.kind(), y.kind()) {
+        (Kind::Str(s), Kind::Str(t)) => {
             if s.is_empty() && !matches!(a, Operand::Lit(_)) {
                 t.clone()
             } else if t.is_empty() && !matches!(b, Operand::Lit(_)) {
@@ -220,9 +230,9 @@ pub(in crate::exec) fn concat_in(
 /// `None`, nothing changed, for any other operand.
 #[inline]
 pub(in crate::exec) fn cast_string_in(f: &mut Frame, lits: &[Value], a: Operand) -> Option<ZStr> {
-    let r = match peek_str_int(f, lits, a)? {
-        Value::Str(s) => s.clone(),
-        Value::Int(i) => long_to_zstr(*i),
+    let r = match peek_str_int(f, lits, a)?.kind() {
+        Kind::Str(s) => s.clone(),
+        Kind::Int(i) => long_to_zstr(*i),
         _ => return None,
     };
     consume_tmp(f, a);

@@ -10,6 +10,7 @@ use php_curl::consts::{
     CURL_LOCK_DATA_DNS, CURL_LOCK_DATA_PSL, CURL_LOCK_DATA_SSL_SESSION,
 };
 use php_curl::Share;
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, Value, ZArray};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, ClassHooks, ModuleBuilder, VmResult};
 use php_vm::{object, Vm};
@@ -20,7 +21,7 @@ use std::rc::Rc;
 const CURLSHE_BAD_OPTION: i32 = 1;
 
 fn share_arg(vm: &mut Vm, a: &Args, n: usize) -> VmResult<(Obj, Rc<CurlShare>)> {
-    if let Value::Object(o) = a.at(n) {
+    if let Owned::Object(o) = a.at(n).into_owned() {
         if let Some(s) = share_of(&o) {
             return Ok((o, s));
         }
@@ -121,11 +122,11 @@ fn curl_share_init_persistent(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let mut id: u64 = 0;
     for v in opts.values() {
         let v = v.deref();
-        let n = match &v {
-            Value::Int(i) => Some(*i),
-            Value::Null => Some(0),
-            Value::Bool(b) => Some(i64::from(*b)),
-            Value::Float(_) | Value::Str(_) => vm.parse_long_weak(&v)?,
+        let n = match v.kind() {
+            Kind::Int(i) => Some(*i),
+            Kind::Undef | Kind::Null => Some(0),
+            Kind::Bool(b) => Some(i64::from(*b)),
+            Kind::Float(_) | Kind::Str(_) => vm.parse_long_weak(&v)?,
             _ => None,
         };
         let Some(n) = n else {

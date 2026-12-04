@@ -391,7 +391,10 @@ fn constructor_option_argnum() {
             );
         }
         let m = h.get_attr(&db, ATTR_DEFAULT_FETCH_MODE).unwrap();
-        h.dump(&Value::Bool(matches!(m, Value::Int(FETCH_NUM))));
+        h.dump(&Value::Bool(matches!(
+            m.into_owned(),
+            php_runtime::Owned::Int(FETCH_NUM)
+        )));
     }
     assert_phpt!(h, "pdo_constructor_option_argnum.phpt");
 }

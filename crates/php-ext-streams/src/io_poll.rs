@@ -4,6 +4,7 @@
 //! `Io\Poll\Watcher`, `StreamPollHandle`, the `Backend`/`Event` enums and
 //! the exception hierarchy, over the library's [`PollCtx`].
 
+use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::os::fd::RawFd;
@@ -145,11 +146,11 @@ fn enum_case(vm: &mut Vm, enum_name: &str, case: &str) -> VmResult<Value> {
 }
 
 fn case_name(vm: &mut Vm, v: &Value) -> VmResult<Option<String>> {
-    let Value::Object(o) = v.deref() else {
+    let Owned::Object(o) = v.deref().into_owned() else {
         return Ok(None);
     };
-    match vm.get_property(&o, "name")? {
-        Value::Str(s) => Ok(Some(s.to_string_lossy())),
+    match vm.get_property(&o, "name")?.into_owned() {
+        Owned::Str(s) => Ok(Some(s.to_string_lossy())),
         _ => Ok(None),
     }
 }
@@ -158,9 +159,9 @@ fn case_name(vm: &mut Vm, v: &Value) -> VmResult<Option<String>> {
 /// but `Event` cases.
 fn events_of(vm: &mut Vm, arr: &ZArray) -> VmResult<u32> {
     let mut events = 0;
-    for (_, v) in arr.iter() {
+    for (_, v) in arr {
         let v = v.deref();
-        let is_event = matches!(&v, Value::Object(o)
+        let is_event = matches!(&v.kind(), Kind::Object(o)
             if o.class_name().to_string_lossy().eq_ignore_ascii_case(&format!("{NS}Event")));
         if !is_event {
             return Ok(0);
@@ -524,7 +525,7 @@ fn this_context(vm: &mut Vm, a: &Args) -> VmResult<CtxRef> {
 
 fn context_add(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let ctx = this_context(vm, a)?;
-    let Value::Object(handle) = a.at(0) else {
+    let Owned::Object(handle) = a.at(0).into_owned() else {
         return Ok(Value::Null);
     };
     let events = events_arg(vm, a, 1)?;
@@ -612,18 +613,21 @@ fn context_add(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// The `?Time\Duration $timeout` argument.
 fn timeout_arg(vm: &mut Vm, a: &Args) -> VmResult<Option<Duration>> {
-    let Some(Value::Object(d)) = a.opt(0) else {
+    let Some(Owned::Object(d)) = a.opt(0).map(Value::into_owned) else {
         return Ok(None);
     };
-    if matches!(vm.get_property(&d, "negative")?.deref(), Value::Bool(true)) {
+    if matches!(
+        vm.get_property(&d, "negative")?.deref().into_owned(),
+        Owned::Bool(true)
+    ) {
         return Err(a.value_error(vm, 1, "must not be negative"));
     }
-    let secs = match vm.get_property(&d, "seconds")?.deref() {
-        Value::Int(s) => u64::try_from(s).unwrap_or(0),
+    let secs = match vm.get_property(&d, "seconds")?.deref().into_owned() {
+        Owned::Int(s) => u64::try_from(s).unwrap_or(0),
         _ => 0,
     };
-    let nanos = match vm.get_property(&d, "nanoseconds")?.deref() {
-        Value::Int(n) => u32::try_from(n).unwrap_or(0),
+    let nanos = match vm.get_property(&d, "nanoseconds")?.deref().into_owned() {
+        Owned::Int(n) => u32::try_from(n).unwrap_or(0),
         _ => 0,
     };
     Ok(Some(Duration::new(secs, nanos)))

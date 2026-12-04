@@ -14,6 +14,7 @@ use php_mbstring::encoding::EncodingNo;
 use php_mbstring::state::EncodingList;
 use php_mbstring::strings::{self, StrposError, StrstrVariant};
 use php_mbstring::{Encoding, MbResult, MbState};
+use php_runtime::Kind;
 use php_runtime::{Value, ZArray, ZStr};
 
 /// The input size above which the handlers reserve `memory_limit`: left to them.
@@ -43,41 +44,42 @@ fn state<R>(enc: Option<&[u8]>, f: impl FnOnce(&mut MbState) -> MbResult<R>) -> 
 fn is_utf8(enc: Option<&[u8]>) -> bool {
     match enc {
         Some(e) => e.eq_ignore_ascii_case(b"utf-8") || e.eq_ignore_ascii_case(b"utf8"),
-        None => php_mbstring::state::current_internal_encoding().is_some_and(|e| e.is_utf8()),
+        None => php_mbstring::state::current_internal_encoding()
+            .is_some_and(php_mbstring::Encoding::is_utf8),
     }
 }
 
 /// The string argument `i`.
 fn str_at<'a>(args: &[&'a Value], i: usize) -> Option<&'a ZStr> {
-    match args.get(i) {
-        Some(Value::Str(s)) => Some(s),
+    match args.get(i).map(|v| v.kind()) {
+        Some(Kind::Str(s)) => Some(s),
         _ => None,
     }
 }
 
 /// The int argument `i`, `default` if omitted.
 fn int_or(args: &[&Value], i: usize, default: i64) -> Option<i64> {
-    match args.get(i) {
+    match args.get(i).map(|v| v.kind()) {
         None => Some(default),
-        Some(Value::Int(n)) => Some(*n),
+        Some(Kind::Int(n)) => Some(*n),
         _ => None,
     }
 }
 
 /// The `?int` argument `i`.
 fn opt_int(args: &[&Value], i: usize) -> Option<Option<i64>> {
-    match args.get(i) {
-        None | Some(Value::Null) => Some(None),
-        Some(Value::Int(n)) => Some(Some(*n)),
+    match args.get(i).map(|v| v.kind()) {
+        None | Some(Kind::Null) => Some(None),
+        Some(Kind::Int(n)) => Some(Some(*n)),
         _ => None,
     }
 }
 
 /// The `?string` argument `i`.
 fn opt_str<'a>(args: &[&'a Value], i: usize) -> Option<Option<&'a [u8]>> {
-    match args.get(i) {
-        None | Some(Value::Null) => Some(None),
-        Some(Value::Str(s)) => Some(Some(s.as_bytes())),
+    match args.get(i).map(|v| v.kind()) {
+        None | Some(Kind::Null) => Some(None),
+        Some(Kind::Str(s)) => Some(Some(s.as_bytes())),
         _ => None,
     }
 }
@@ -212,9 +214,9 @@ fn strstr(args: &[&Value], variant: StrstrVariant) -> Option<Value> {
     if h.len() > LARGE || n.len() > LARGE {
         return None;
     }
-    let before = match args.get(2) {
+    let before = match args.get(2).map(|v| v.kind()) {
         None => false,
-        Some(Value::Bool(b)) => *b,
+        Some(Kind::Bool(b)) => *b,
         _ => return None,
     };
     let enc = opt_str(args, 3)?;
@@ -336,9 +338,9 @@ fn mb_str_pad(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     }
     let s = str_at(args, 0)?;
     let len = int_or(args, 1, 0)?;
-    let pad = match args.get(2) {
+    let pad = match args.get(2).map(|v| v.kind()) {
         None => b" ".as_slice(),
-        Some(Value::Str(p)) => p.as_bytes(),
+        Some(Kind::Str(p)) => p.as_bytes(),
         _ => return None,
     };
     let ty = int_or(args, 3, strings::STR_PAD_RIGHT)?;
@@ -389,9 +391,9 @@ fn mb_strimwidth(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     }
     let s = str_at(args, 0)?;
     let (start, width) = (int_or(args, 1, 0)?, int_or(args, 2, 0)?);
-    let marker = match args.get(3) {
+    let marker = match args.get(3).map(|v| v.kind()) {
         None => b"".as_slice(),
-        Some(Value::Str(m)) => m.as_bytes(),
+        Some(Kind::Str(m)) => m.as_bytes(),
         _ => return None,
     };
     let enc = opt_str(args, 4)?;
@@ -536,7 +538,7 @@ fn mb_rtrim(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// Whether `args` call a getter (no argument, or `null`).
 fn is_getter(args: &[&Value]) -> bool {
-    matches!(args, [] | [Value::Null])
+    matches!(args, [] | [_]) && args.first().is_none_or(|v| v.is_null())
 }
 
 /// `mb_internal_encoding()`.
@@ -587,9 +589,9 @@ fn mb_convert_encoding(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     }
     let s = str_at(args, 0)?;
     let to = str_at(args, 1)?;
-    let from = match args.get(2) {
+    let from = match args.get(2).map(|v| v.kind()) {
         None => None,
-        Some(Value::Str(f)) => Some(f.as_bytes()),
+        Some(Kind::Str(f)) => Some(f.as_bytes()),
         Some(_) => return None,
     };
     state(Some(to.as_bytes()), |st| {
@@ -626,9 +628,9 @@ fn mb_detect_encoding(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     }
     let s = str_at(args, 0)?;
     let list = opt_str(args, 1)?;
-    let strict = match args.get(2) {
+    let strict = match args.get(2).map(|v| v.kind()) {
         None => None,
-        Some(Value::Bool(b)) => Some(*b),
+        Some(Kind::Bool(b)) => Some(*b),
         Some(_) => return None,
     };
     state(None, |st| {

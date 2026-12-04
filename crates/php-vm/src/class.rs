@@ -603,7 +603,7 @@ pub struct Class {
     /// Magic methods.
     pub magic: Magic,
     /// Default slot values, resolved on first instantiation.
-    pub defaults: ResetCell<Option<Vec<Option<Value>>>>,
+    pub defaults: ResetCell<Option<Vec<Value>>>,
     /// Enum backing type mask.
     pub backing: Option<u32>,
     /// Enum case objects by name.

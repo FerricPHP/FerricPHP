@@ -12,6 +12,7 @@ use crate::util::{private_prop, this_obj, to_long};
 use php_runtime::{
     ArrayKey, ErrorLevel, HashTable, Obj, RtResult, RuntimeError, Value, ZArray, ZStr,
 };
+use php_runtime::{Kind, Owned};
 use php_streams::diag::{Diagnostic, Severity};
 use php_streams::filestat::{php_stat, FsType, StatResult};
 use php_streams::stream::Stream;
@@ -473,8 +474,8 @@ fn create_type_file(host: &mut dyn SplHost, st: &SplObject, args: &[Value]) -> R
     )?;
     let mode = a.opt_str(host, 0, "r")?;
     let use_include_path = a.opt_bool(host, 1, false)?;
-    match a.raw(2) {
-        Value::Null | Value::Resource(_) => {}
+    match a.raw(2).into_owned() {
+        Owned::Undef | Owned::Null | Owned::Resource(_) => {}
         _ => return Err(a.type_error(2, "resource or null")),
     }
     let obj = host.create_object(&file_class)?;
@@ -636,7 +637,7 @@ fn read_line_ex(
             return Ok(false);
         }
         let r = host.call_method(this, "getCurrentLine", &[])?;
-        let Value::Str(s) = r.deref() else {
+        let Owned::Str(s) = r.deref().into_owned() else {
             return Err(type_error(format!(
                 "{}::getCurrentLine(): Return value must be of type string, {} returned",
                 this.class_name(),
@@ -774,10 +775,13 @@ fn class_arg(
     if v.is_null() && nullable {
         return Ok(None);
     }
-    let name = match &v {
-        Value::Str(s) => s.clone(),
-        Value::Object(o) => {
-            if let Some(Value::Str(s)) = host.cast_object(o, php_runtime::CastTarget::String)? {
+    let name = match v.kind() {
+        Kind::Str(s) => s.clone(),
+        Kind::Object(o) => {
+            if let Some(Owned::Str(s)) = host
+                .cast_object(o, php_runtime::CastTarget::String)?
+                .map(Value::into_owned)
+            {
                 s
             } else {
                 let what = if nullable {
@@ -1282,8 +1286,8 @@ pub(crate) fn call(
                 let file_name = a.path(host, 0)?;
                 let mode = a.opt_str(host, 1, "r")?;
                 let use_include_path = a.opt_bool(host, 2, false)?;
-                match a.raw(3) {
-                    Value::Null | Value::Resource(_) => {}
+                match a.raw(3).into_owned() {
+                    Owned::Undef | Owned::Null | Owned::Resource(_) => {}
                     _ => return Err(a.type_error(3, "resource or null")),
                 }
                 if st.file(|f| f.stream.is_some())? {
@@ -1621,7 +1625,7 @@ pub(crate) fn call(
                 if !(1..=3).contains(&act) {
                     return Err(a.value_error(0, "must be one of LOCK_SH, LOCK_EX, or LOCK_UN"));
                 }
-                if let Some(Value::Reference(r)) = a.raw_ref(1) {
+                if let Some(Kind::Reference(r)) = a.raw_ref(1).map(Value::kind) {
                     r.set(Value::Int(0));
                 }
                 let r = st.file(|f| {
@@ -1706,7 +1710,9 @@ pub(crate) fn call(
                     }
                     php_stdstr::scanf::SscanfResult::Assigned { values, count } => {
                         for (i, v) in values.into_iter().enumerate() {
-                            if let (Some(v), Some(Value::Reference(r))) = (v, args.get(i + 1)) {
+                            if let (Some(v), Some(Kind::Reference(r))) =
+                                (v, args.get(i + 1).map(Value::kind))
+                            {
                                 r.set(scan_value(Some(v)));
                             }
                         }

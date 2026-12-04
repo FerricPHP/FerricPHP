@@ -14,6 +14,8 @@
 )]
 
 use super::common;
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 use common::{fixture, s, T};
 use php_runtime::Value;
@@ -94,7 +96,7 @@ fn bug35785_autovivification() {
     t.echo(st);
     let xml = t.load_string("<root></root>");
     let bla = t.prop_mode(&xml, "bla", FetchMode::IsSet);
-    let isset = matches!(bla, Value::Object(_)) && t.isset_prop(&bla, "posts");
+    let isset = bla.is_object() && t.isset_prop(&bla, "posts");
     t.var_dump(&Value::Bool(isset));
     let bla = t.prop_w(&xml, "bla");
     let posts = t.prop_w(&bla, "posts");
@@ -509,7 +511,7 @@ fn bug46003_isset_nested() {
         ("o", "xx"),
     ] {
         let first = t.prop_mode(&x, a, FetchMode::IsSet);
-        let r = matches!(first, Value::Object(_)) && t.isset_prop(&first, b);
+        let r = first.is_object() && t.isset_prop(&first, b);
         t.var_dump(&Value::Bool(r));
     }
     t.expect("bug46003.phpt");

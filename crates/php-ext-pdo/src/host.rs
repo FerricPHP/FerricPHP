@@ -10,6 +10,7 @@ use php_runtime::{
     BinaryOp, CastTarget, ErrorLevel, Obj, ObjectDump, PropertyPurpose, RtResult, RuntimeContext,
     RuntimeError, Value, ZArray, ZStr,
 };
+use php_runtime::{KeyRef, Kind, Owned};
 use php_sqlite::{ExceptionClass, PhpError};
 use php_vm::class::{cflags, Class};
 use php_vm::func::flags;
@@ -56,8 +57,10 @@ pub fn rt_throw(vm: &mut Vm, e: RuntimeError) -> Throw {
     }
     let class = e.builtin_class();
     match e {
-        RuntimeError::Thrown(Value::Object(o)) => Throw::Exception(o),
-        RuntimeError::Thrown(_) => Throw::Fatal,
+        RuntimeError::Thrown(v) => match v.try_into_obj() {
+            Ok(o) => Throw::Exception(o),
+            Err(_) => Throw::Fatal,
+        },
         RuntimeError::Fatal(m) => {
             if m.is_empty() {
                 Throw::Fatal
@@ -110,7 +113,7 @@ pub fn raw_prop(o: &Obj, name: &str) -> Option<Value> {
             .borrow()
             .get(pi.slot as usize)
             .cloned()
-            .flatten();
+            .and_then(Value::into_opt);
     }
     None
 }
@@ -123,8 +126,8 @@ pub fn set_previous(exc: &Obj, prev: &Obj) {
     }
     let mut cur = exc.clone();
     for _ in 0..10_000 {
-        match raw_prop(&cur, "previous") {
-            Some(Value::Object(p)) => {
+        match raw_prop(&cur, "previous").map(Value::into_owned) {
+            Some(Owned::Object(p)) => {
                 if Obj::ptr_eq(&p, prev) {
                     return;
                 }
@@ -137,7 +140,7 @@ pub fn set_previous(exc: &Obj, prev: &Obj) {
     let n = ZStr::from("previous");
     if let Some(pi) = cls.props.iter().rev().find(|p| p.name == n) {
         if let Some(slot) = data(&cur).slots.borrow_mut().get_mut(pi.slot as usize) {
-            *slot = Some(Value::Object(prev.clone()));
+            *slot = Value::Object(prev.clone());
         }
     }
 }
@@ -265,9 +268,9 @@ fn class_info_of(cls: &Rc<Class>) -> ClassInfo {
 /// a `Closure` now, so that calling them later (from a database callback,
 /// in another scope) still works.
 pub fn bind_callable(vm: &mut Vm, callable: Value) -> Value {
-    let is_method = match &callable {
-        Value::Array(_) => true,
-        Value::Str(s) => s.as_bytes().windows(2).any(|w| w == b"::"),
+    let is_method = match callable.kind() {
+        Kind::Array(_) => true,
+        Kind::Str(s) => s.as_bytes().windows(2).any(|w| w == b"::"),
         _ => false,
     };
     if !is_method {
@@ -277,7 +280,7 @@ pub fn bind_callable(vm: &mut Vm, callable: Value) -> Value {
         &Value::from("Closure::fromCallable"),
         vec![callable.clone()],
     ) {
-        Ok(v @ Value::Object(_)) => v,
+        Ok(v) if v.is_object() => v,
         _ => callable,
     }
 }
@@ -520,7 +523,7 @@ impl PdoHost for VmHost<'_> {
     }
 
     fn call_constructor(&mut self, obj: &Value, args: Option<&ZArray>) -> RtResult<()> {
-        let Value::Object(o) = obj else {
+        let Kind::Object(o) = obj.kind() else {
             return Ok(());
         };
         if class_of(o).magic.construct.is_none() {
@@ -534,9 +537,9 @@ impl PdoHost for VmHost<'_> {
             .map(|a| a.iter().collect::<Vec<_>>())
             .unwrap_or_default()
         {
-            match k {
-                php_runtime::ArrayKey::Str(n) => named.push((n.clone(), v.clone())),
-                php_runtime::ArrayKey::Int(_) => {
+            match k.kind() {
+                KeyRef::Str(n) => named.push((n.clone(), v.clone())),
+                KeyRef::Int(_) => {
                     if !named.is_empty() {
                         return Err(RuntimeError::Error(
                             "Cannot use positional argument after named argument".into(),
@@ -562,7 +565,7 @@ impl PdoHost for VmHost<'_> {
         name: &ZStr,
         value: Value,
     ) -> RtResult<()> {
-        let Value::Object(o) = obj else {
+        let Kind::Object(o) = obj.kind() else {
             return Ok(());
         };
         let scope = scope.and_then(|s| self.vm.find_class(s.as_bytes()));
@@ -597,7 +600,7 @@ impl PdoHost for VmHost<'_> {
     }
 
     fn std_write_property(&mut self, obj: &Value, name: &ZStr, value: Value) -> RtResult<()> {
-        if let Value::Object(o) = obj {
+        if let Kind::Object(o) = obj.kind() {
             self.vm.set_property_raw(o, &name.to_string_lossy(), value);
         }
         Ok(())

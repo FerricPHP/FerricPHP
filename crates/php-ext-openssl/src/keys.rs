@@ -7,6 +7,7 @@ use php_openssl::asym::DigestAlgo;
 use php_openssl::constants::{
     OPENSSL_ALGO_SHA1, OPENSSL_PKCS1_PADDING, OPENSSL_RSA_PSS_SALTLEN_AUTO,
 };
+use php_runtime::Owned;
 use php_runtime::{Value, ZArray};
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
 use php_vm::Vm;
@@ -19,8 +20,8 @@ use crate::state::{check_paths, deprecated_function, run, run_ok};
 
 /// The `OpenSSLAsymmetricKey` of a typed parameter.
 fn key_obj(a: &Args, n: usize) -> Option<std::rc::Rc<php_openssl::AsymmetricKey>> {
-    match a.at(n) {
-        Value::Object(o) => key_of(&o),
+    match a.at(n).into_owned() {
+        Owned::Object(o) => key_of(&o),
         _ => None,
     }
 }
@@ -165,9 +166,9 @@ fn public_decrypt(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `string|int $algorithm = OPENSSL_ALGO_SHA1`.
 fn algo(a: &Args, n: usize) -> (Option<Vec<u8>>, i64) {
-    match a.get(n) {
-        Some(Value::Str(s)) => (Some(s.as_bytes().to_vec()), 0),
-        Some(Value::Int(i)) => (None, i),
+    match a.get(n).map(Value::into_owned) {
+        Some(Owned::Str(s)) => (Some(s.as_bytes().to_vec()), 0),
+        Some(Owned::Int(i)) => (None, i),
         _ => (None, OPENSSL_ALGO_SHA1),
     }
 }

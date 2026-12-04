@@ -4,6 +4,8 @@
 //! ports of the `max_input_vars`/nesting phpt expectations.
 
 use super::common;
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 use common::{fields, fixture_lines, show, unhex};
 use php_runtime::serialize::{serialize, unserialize, UnserializeOptions};
@@ -48,7 +50,7 @@ fn encode_plain_matches_oracle() {
         if f[0] != "hbq" {
             continue;
         }
-        let Value::Array(data) = unser(&unhex(f[1]), &mut ctx) else {
+        let Owned::Array(data) = unser(&unhex(f[1]), &mut ctx).into_owned() else {
             continue;
         };
         let prefix = unhex(f[2]);
@@ -72,11 +74,11 @@ fn encode_plain_declines_what_needs_a_context() {
             Value::Array(ZArray::from_pairs([("k", v)]))
         })
     };
-    let Value::Array(deep) = nested(70) else {
+    let Owned::Array(deep) = nested(70).into_owned() else {
         unreachable!()
     };
     assert!(query::encode_plain(&deep, b"", b"&", 1, 14).is_none());
-    let Value::Array(shallow) = nested(3) else {
+    let Owned::Array(shallow) = nested(3).into_owned() else {
         unreachable!()
     };
     assert_eq!(

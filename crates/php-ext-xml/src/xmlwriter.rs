@@ -8,6 +8,7 @@
 //! PHP streams (URIs opened through the stream hooks, `toStream()`
 //! resources, `php://output`) can reach the VM.
 
+use php_runtime::Owned;
 use std::io::Write;
 use std::rc::Rc;
 
@@ -35,8 +36,8 @@ fn writer_of(vm: &mut Vm, a: &Args, off: usize) -> VmResult<Rc<XmlWriter>> {
     let obj = if off == 0 {
         a.this.clone()
     } else {
-        match a.at(0) {
-            Value::Object(o) => Some(o),
+        match a.at(0).into_owned() {
+            Owned::Object(o) => Some(o),
             _ => None,
         }
     };
@@ -70,8 +71,8 @@ fn s(a: &Args, n: usize) -> Vec<u8> {
 }
 
 fn os(a: &Args, n: usize) -> Option<Vec<u8>> {
-    match a.opt(n) {
-        Some(Value::Str(z)) => Some(z.as_bytes().to_vec()),
+    match a.opt(n).map(Value::into_owned) {
+        Some(Owned::Str(z)) => Some(z.as_bytes().to_vec()),
         _ => None,
     }
 }
@@ -191,9 +192,10 @@ fn check_path(vm: &mut Vm, a: &Args, uri: &[u8]) -> VmResult<()> {
 
 fn cwd() -> std::path::PathBuf {
     use std::os::unix::ffi::OsStrExt;
-    php_streams::sys::getcwd()
-        .map(|b| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&b)))
-        .unwrap_or_else(|| std::path::PathBuf::from("/"))
+    php_streams::sys::getcwd().map_or_else(
+        || std::path::PathBuf::from("/"),
+        |b| std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&b)),
+    )
 }
 
 fn open_uri(vm: &mut Vm, a: &Args) -> VmResult<Option<XmlWriter>> {
@@ -300,7 +302,7 @@ impl Write for ResourceSink {
 }
 
 fn to_stream(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Value::Resource(r) = a.at(0) else {
+    let Owned::Resource(r) = a.at(0).into_owned() else {
         let given = a.at(0).type_name();
         return Err(a.type_error(vm, 1, &format!("must be of type resource, {given} given")));
     };

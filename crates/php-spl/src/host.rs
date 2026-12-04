@@ -10,6 +10,7 @@
 
 use crate::object::SplObject;
 use php_runtime::serialize::UnserializeOptions;
+use php_runtime::Kind;
 use php_runtime::{Obj, RtResult, RuntimeError, Value, ZArray, ZStr};
 use php_stdarr::ArrayContext;
 use std::any::Any;
@@ -183,7 +184,7 @@ pub trait SplHost: ArrayContext {
     /// typed-property checks and the dynamic-property deprecation. The
     /// default writes each member with `property_write`.
     fn properties_load(&mut self, obj: &Obj, props: &ZArray) -> RtResult<()> {
-        for (k, v) in props.iter() {
+        for (k, v) in props {
             self.property_write(obj, &k.to_zstr(), v.clone())?;
         }
         Ok(())
@@ -347,7 +348,7 @@ impl ObjectIterator for HostIterator {
     }
     fn valid(&mut self, host: &mut dyn SplHost) -> RtResult<bool> {
         let v = host.drive_native(self.inner.as_mut(), NativeOp::Valid)?;
-        Ok(matches!(v, Value::Bool(true)))
+        Ok(matches!(v.kind(), Kind::Bool(true)))
     }
     fn current(&mut self, host: &mut dyn SplHost) -> RtResult<Option<Value>> {
         host.drive_native(self.inner.as_mut(), NativeOp::Current)

@@ -56,6 +56,7 @@ use crate::object;
 use crate::opcode::ParamInfo;
 use crate::types::TypeDecl;
 use crate::vm::{Throw, Vm, VmResult};
+use php_runtime::Owned;
 use php_runtime::{Obj, PhpRef, Value, ZStr};
 use std::rc::Rc;
 
@@ -412,12 +413,12 @@ pub(crate) fn set_name_props(o: &Obj, name: Option<&ZStr>, class: Option<&ZStr>)
     };
     if let (Some(n), Some(i)) = (name, name_slot) {
         if let Some(s) = slots.get_mut(i as usize) {
-            *s = Some(Value::Str(n.clone()));
+            *s = Value::Str(n.clone());
         }
     }
     if let (Some(c), Some(i)) = (class, class_slot) {
         if let Some(s) = slots.get_mut(i as usize) {
-            *s = Some(Value::Str(c.clone()));
+            *s = Value::Str(c.clone());
         }
     }
 }
@@ -576,9 +577,9 @@ pub(crate) fn function_value(vm: &mut Vm, f: FnRef) -> VmResult<Value> {
 
 /// Extracts a string argument (already coerced by the stub signature).
 pub(crate) fn str_arg(a: &Args, n: usize) -> ZStr {
-    match a.at(n) {
-        Value::Str(s) => s,
-        Value::Int(i) => ZStr::from(i.to_string()),
+    match a.at(n).into_owned() {
+        Owned::Str(s) => s,
+        Owned::Int(i) => ZStr::from(i.to_string()),
         _ => ZStr::empty(),
     }
 }

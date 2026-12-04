@@ -148,15 +148,14 @@ fn refresh_env(vm: &mut Vm) {
             match g
                 .slots
                 .get(i as usize)
-                .and_then(Option::as_ref)
+                .and_then(Value::as_opt)
                 .map(Value::deref)
+                .and_then(|v| v.try_into_array().ok())
             {
-                Some(Value::Array(a)) => {
-                    match a.get(&ArrayKey::from("HTTP_HOST")).map(Value::deref) {
-                        Some(Value::Str(s)) => Some(s.as_bytes().to_vec()),
-                        _ => None,
-                    }
-                }
+                Some(a) => a
+                    .get(&ArrayKey::from("HTTP_HOST"))
+                    .and_then(|v| v.deref().try_into_str().ok())
+                    .map(|s| s.as_bytes().to_vec()),
                 _ => None,
             }
         })

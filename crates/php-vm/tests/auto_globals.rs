@@ -5,6 +5,8 @@
 //! `$_REQUEST` exists only once compiled code names it. Expected outputs
 //! come from the C implementation (`php -n`, auto_globals_jit=1).
 
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use php_runtime::{Value, ZArray, ZStr};
 use php_vm::{Vm, VmOptions};
 use std::cell::RefCell;
@@ -34,7 +36,7 @@ fn create(vm: &mut Vm, name: &[u8]) {
     );
     let mut g = vm.globals.borrow_mut();
     let i = g.find_or_add(name) as usize;
-    g.slots[i] = Some(Value::Array(arr));
+    g.slots[i] = Value::Array(arr);
 }
 
 /// Runs `source` with `$_ENV` and `$_REQUEST` armed (and a plain `$_SERVER`).
@@ -44,7 +46,7 @@ fn run(source: &str) -> String {
     {
         let mut g = vm.globals.borrow_mut();
         let i = g.find_or_add(b"_SERVER") as usize;
-        g.slots[i] = Some(Value::Array(ZArray::new()));
+        g.slots[i] = Value::Array(ZArray::new());
     }
     assert!(vm.arm_auto_global(b"_ENV", create));
     assert!(vm.arm_auto_global(b"_REQUEST", create));
@@ -110,12 +112,12 @@ fn is_auto_global_creates_an_armed_global_once() {
     {
         let mut g = vm.globals.borrow_mut();
         let i = g.find(b"_ENV").expect("created") as usize;
-        g.slots[i] = Some(Value::Int(7));
+        g.slots[i] = Value::Int(7);
     }
     // Disarmed: asking again does not recreate it.
     assert!(vm.is_auto_global(b"_ENV"));
     assert!(!vm.is_auto_global(b"GLOBALS"));
     let mut g = vm.globals.borrow_mut();
     let i = g.find(b"_ENV").expect("still there") as usize;
-    assert!(matches!(g.slots[i], Some(Value::Int(7))));
+    assert!(g.slots[i].as_int() == Some(7));
 }

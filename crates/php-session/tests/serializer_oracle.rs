@@ -5,6 +5,8 @@
 
 use php_runtime::serialize::{unserialize, UnserializeOptions};
 use php_runtime::{CollectingContext, Value, ZArray};
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use php_session::serializer::{decode, encode, Decoded, Serializer};
 
 fn unhex(s: &str) -> Vec<u8> {
@@ -55,8 +57,11 @@ fn rows() -> Vec<Row> {
 }
 
 fn shape(row: &Row, ctx: &mut CollectingContext) -> ZArray {
-    match unserialize(&row.whole, &UnserializeOptions::default(), ctx).unwrap() {
-        Some(Value::Array(a)) => a,
+    match unserialize(&row.whole, &UnserializeOptions::default(), ctx)
+        .unwrap()
+        .map(Value::into_owned)
+    {
+        Some(Owned::Array(a)) => a,
         other => panic!("{}: {other:?}", row.name),
     }
 }
@@ -145,7 +150,9 @@ fn decode_round_trips() {
             panic!()
         };
         assert!(ok);
-        let Value::Array(a) = value else { panic!() };
+        let Owned::Array(a) = value.into_owned() else {
+            panic!()
+        };
         let again = encode(Serializer::PhpSerialize, &a, &mut ctx).unwrap();
         assert_eq!(
             again.data.as_deref(),

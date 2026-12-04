@@ -6,6 +6,7 @@
 
 use super::{compile, CompileOptions, CompiledUnit, CtConstants};
 use crate::opcode::{BinKind, Op};
+use php_runtime::Kind;
 use php_runtime::{BinaryOp, Value, ZStr};
 use std::rc::Rc;
 
@@ -44,8 +45,8 @@ fn magic_constant_concat_folds_to_one_echo() {
     };
     let f = &unit.decls.functions.borrow()[0];
     assert!(matches!(
-        f.code.literals.get(*i as usize),
-        Some(Value::Str(s)) if s.as_bytes() == b"foo\n"
+        f.code.literals.get(*i as usize).map(Value::kind),
+        Some(Kind::Str(s)) if s.as_bytes() == b"foo\n"
     ));
 }
 

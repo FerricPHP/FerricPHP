@@ -4,6 +4,7 @@
 //! `Uri\WhatWg\UrlValidationError` and `Uri\WhatWg\url_percent_encode()`
 //! (ref: `ext/uri/php_uri.c`, `ext/uri/uri_parser_whatwg.c`).
 
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, Value};
 use php_uri::api::whatwg::{self as api, WhatWgUrl};
 use php_uri::whatwg::UrlPercentEncodingMode;
@@ -59,8 +60,8 @@ fn this(vm: &mut Vm, a: &Args) -> VmResult<WhatWgUrl> {
 }
 
 fn url_arg(a: &Args, n: usize) -> Option<WhatWgUrl> {
-    match a.opt(n) {
-        Some(Value::Object(o)) => state_of(&o),
+    match a.opt(n).map(Value::into_owned) {
+        Some(Owned::Object(o)) => state_of(&o),
         _ => None,
     }
 }
@@ -179,8 +180,8 @@ fn with(
     let u = this(vm, a)?;
     let cls = php_vm::object::class_of(&a.this_obj()).clone();
     let o = vm.new_object(&cls)?;
-    let extra = match a.at(0) {
-        Value::Str(s) => memory::whatwg(s.as_bytes()),
+    let extra = match a.at(0).into_owned() {
+        Owned::Str(s) => memory::whatwg(s.as_bytes()),
         _ => 0,
     };
     memory::check(vm, 2 * held(&u) + extra)?;
@@ -356,8 +357,8 @@ fn b_set_fragment(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 #[allow(clippy::many_single_char_names)] // a: args, u: URL, o: object, ...
 fn b_build(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let o = a.this_obj();
-    let s = |n: &str| match raw_prop(&o, n) {
-        Value::Str(s) => Some(s.as_bytes().to_vec()),
+    let s = |n: &str| match raw_prop(&o, n).into_owned() {
+        Owned::Str(s) => Some(s.as_bytes().to_vec()),
         _ => None,
     };
     let (scheme, username, password, host, path, query, fragment) = (
@@ -369,8 +370,8 @@ fn b_build(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         s("query"),
         s("fragment"),
     );
-    let port = match raw_prop(&o, "port") {
-        Value::Int(n) => Some(n),
+    let port = match raw_prop(&o, "port").into_owned() {
+        Owned::Int(n) => Some(n),
         _ => None,
     };
     let base = url_arg(a, 0);
@@ -429,8 +430,8 @@ fn exception_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let errors = a.array(1);
         let class = common::class(vm, common::VALIDATION_ERROR_CLASS)?;
         let ok = errors.is_list()
-            && errors.iter().all(|(_, v)| match v {
-                Value::Object(e) => php_vm::object::class_of(e).is_subclass_of(&class),
+            && errors.iter().all(|(_, v)| match v.kind() {
+                Kind::Object(e) => php_vm::object::class_of(e).is_subclass_of(&class),
                 _ => false,
             });
         if !ok {

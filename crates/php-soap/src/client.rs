@@ -11,6 +11,7 @@
 //! [`SoapHost::read_slot`]/[`SoapHost::write_slot`]) plus the typemap kept
 //! in [`SoapObject::Client`].
 
+use php_runtime::{KeyRef, Kind, Owned};
 use std::rc::Rc;
 
 use php_runtime::array::ArrayKey;
@@ -46,7 +47,10 @@ fn slot(host: &mut dyn SoapHost, this: &Obj, name: &str) -> Value {
 }
 
 fn exceptions_enabled(host: &mut dyn SoapHost, this: &Obj) -> bool {
-    !matches!(slot(host, this, "_exceptions"), Value::Bool(false))
+    !matches!(
+        slot(host, this, "_exceptions").into_owned(),
+        Owned::Bool(false)
+    )
 }
 
 /// The client error handler: converts an aborted operation according to
@@ -93,21 +97,21 @@ fn docref_fatal(method: &str, msg: &str) -> SoapError {
 
 /// Whether a class map has only string keys.
 fn class_map_has_only_string_keys(a: &ZArray) -> bool {
-    a.keys().all(|k| matches!(k, ArrayKey::Str(_)))
+    a.keys().all(|k| matches!(k.kind(), KeyRef::Str(_)))
 }
 
 /// `zend_zval_type_name`.
 pub fn zend_type_name(v: &Value) -> &'static str {
-    match v.deref() {
-        Value::Null => "null",
-        Value::Bool(_) => "bool",
-        Value::Int(_) => "int",
-        Value::Float(_) => "float",
-        Value::Str(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-        Value::Resource(_) => "resource",
-        Value::Reference(_) => "reference",
+    match v.deref().into_owned() {
+        Owned::Undef | Owned::Null => "null",
+        Owned::Bool(_) => "bool",
+        Owned::Int(_) => "int",
+        Owned::Float(_) => "float",
+        Owned::Str(_) => "string",
+        Owned::Array(_) => "array",
+        Owned::Object(_) => "object",
+        Owned::Resource(_) => "resource",
+        Owned::Reference(_) => "reference",
     }
 }
 
@@ -120,18 +124,18 @@ pub fn construct(
     options: Option<&ZArray>,
 ) -> RtResult<()> {
     if let Some(cm) = opt(options, "classmap") {
-        match &cm {
-            Value::Array(a) => {
+        match cm.kind() {
+            Kind::Array(a) => {
                 if !class_map_has_only_string_keys(a) {
                     return Err(RuntimeError::ValueError(
                         "SoapClient::__construct(): Argument #2 ($options) \"classmap\" option must be an associative array".into(),
                     ));
                 }
             }
-            other => {
+            _ => {
                 return Err(RuntimeError::TypeError(format!(
                     "SoapClient::__construct(): Argument #2 ($options) \"classmap\" option must be of type array, {} given",
-                    zend_type_name(other)
+                    zend_type_name(&cm)
                 )))
             }
         }
@@ -143,8 +147,8 @@ pub fn construct(
         let mut typemap_ht = None;
         if let Some(options) = options {
             if wsdl.is_none() {
-                match opt(Some(options), "uri") {
-                    Some(Value::Str(s)) => host.write_slot(this, "uri", Value::Str(s)),
+                match opt(Some(options), "uri").map(Value::into_owned) {
+                    Some(Owned::Str(s)) => host.write_slot(this, "uri", Value::Str(s)),
                     _ => {
                         return Err(docref_fatal(
                             "__construct",
@@ -152,19 +156,19 @@ pub fn construct(
                         ))
                     }
                 }
-                if let Some(Value::Int(s)) = opt(Some(options), "style") {
+                if let Some(Owned::Int(s)) = opt(Some(options), "style").map(Value::into_owned) {
                     if s == SOAP_RPC || s == SOAP_DOCUMENT {
                         host.write_slot(this, "style", Value::Int(s));
                     }
                 }
-                if let Some(Value::Int(u)) = opt(Some(options), "use") {
+                if let Some(Owned::Int(u)) = opt(Some(options), "use").map(Value::into_owned) {
                     if u == SOAP_LITERAL || u == SOAP_ENCODED {
                         host.write_slot(this, "use", Value::Int(u));
                     }
                 }
             }
-            match opt(Some(options), "location") {
-                Some(Value::Str(s)) => host.write_slot(this, "location", Value::Str(s)),
+            match opt(Some(options), "location").map(Value::into_owned) {
+                Some(Owned::Str(s)) => host.write_slot(this, "location", Value::Str(s)),
                 _ => {
                     if wsdl.is_none() {
                         return Err(docref_fatal(
@@ -174,44 +178,48 @@ pub fn construct(
                     }
                 }
             }
-            if let Some(Value::Int(v)) = opt(Some(options), "soap_version") {
+            if let Some(Owned::Int(v)) = opt(Some(options), "soap_version").map(Value::into_owned) {
                 if v == SOAP_1_1 || v == SOAP_1_2 {
                     soap_version = v;
                 }
             }
-            if let Some(Value::Str(login)) = opt(Some(options), "login") {
+            if let Some(Owned::Str(login)) = opt(Some(options), "login").map(Value::into_owned) {
                 host.write_slot(this, "_login", Value::Str(login));
-                if let Some(Value::Str(p)) = opt(Some(options), "password") {
+                if let Some(Owned::Str(p)) = opt(Some(options), "password").map(Value::into_owned) {
                     host.write_slot(this, "_password", Value::Str(p));
                 }
-                if let Some(Value::Int(SOAP_AUTHENTICATION_DIGEST)) =
-                    opt(Some(options), "authentication")
+                if let Some(Owned::Int(SOAP_AUTHENTICATION_DIGEST)) =
+                    opt(Some(options), "authentication").map(Value::into_owned)
                 {
                     host.write_slot(this, "_use_digest", Value::Bool(true));
                 }
             }
-            if let Some(Value::Str(ph)) = opt(Some(options), "proxy_host") {
+            if let Some(Owned::Str(ph)) = opt(Some(options), "proxy_host").map(Value::into_owned) {
                 host.write_slot(this, "_proxy_host", Value::Str(ph));
                 if let Some(pp) = opt(Some(options), "proxy_port") {
                     let port = pp.to_long(host)?;
                     host.write_slot(this, "_proxy_port", Value::Int(port));
                 }
-                if let Some(Value::Str(pl)) = opt(Some(options), "proxy_login") {
+                if let Some(Owned::Str(pl)) =
+                    opt(Some(options), "proxy_login").map(Value::into_owned)
+                {
                     host.write_slot(this, "_proxy_login", Value::Str(pl));
-                    if let Some(Value::Str(pw)) = opt(Some(options), "proxy_password") {
+                    if let Some(Owned::Str(pw)) =
+                        opt(Some(options), "proxy_password").map(Value::into_owned)
+                    {
                         host.write_slot(this, "_proxy_password", Value::Str(pw));
                     }
                 }
             }
             if matches!(
-                opt(Some(options), "trace"),
-                Some(Value::Bool(true) | Value::Int(1))
+                opt(Some(options), "trace").map(Value::into_owned),
+                Some(Owned::Bool(true) | Owned::Int(1))
             ) {
                 host.write_slot(this, "trace", Value::Bool(true));
             }
             if matches!(
-                opt(Some(options), "exceptions"),
-                Some(Value::Bool(false) | Value::Int(0))
+                opt(Some(options), "exceptions").map(Value::into_owned),
+                Some(Owned::Bool(false) | Owned::Int(0))
             ) {
                 host.write_slot(this, "_exceptions", Value::Bool(false));
                 globals::with(|g| {
@@ -220,7 +228,7 @@ pub fn construct(
                     }
                 });
             }
-            if let Some(Value::Int(c)) = opt(Some(options), "compression") {
+            if let Some(Owned::Int(c)) = opt(Some(options), "compression").map(Value::into_owned) {
                 let all = [
                     "gzinflate",
                     "gzdeflate",
@@ -234,7 +242,7 @@ pub fn construct(
                     host.write_slot(this, "compression", Value::Int(c));
                 }
             }
-            if let Some(Value::Str(enc)) = opt(Some(options), "encoding") {
+            if let Some(Owned::Str(enc)) = opt(Some(options), "encoding").map(Value::into_owned) {
                 if Charset::find(enc.as_bytes()).is_none() {
                     return Err(docref_fatal(
                         "__construct",
@@ -243,25 +251,27 @@ pub fn construct(
                 }
                 host.write_slot(this, "_encoding", Value::Str(enc));
             }
-            if let Some(Value::Array(cm)) = opt(Some(options), "classmap") {
+            if let Some(Owned::Array(cm)) = opt(Some(options), "classmap").map(Value::into_owned) {
                 host.write_slot(this, "_classmap", Value::Array(cm));
             }
-            let context = match opt(Some(options), "stream_context") {
-                Some(Value::Resource(r)) => Value::Resource(r),
+            let context = match opt(Some(options), "stream_context").map(Value::into_owned) {
+                Some(Owned::Resource(r)) => Value::Resource(r),
                 _ => host.context_create(),
             };
-            if let Some(Value::Str(lc)) = opt(Some(options), "local_cert") {
+            if let Some(Owned::Str(lc)) = opt(Some(options), "local_cert").map(Value::into_owned) {
                 host.context_set_option(&context, "ssl", "local_cert", Value::Str(lc));
-                if let Some(Value::Str(pp)) = opt(Some(options), "passphrase") {
+                if let Some(Owned::Str(pp)) =
+                    opt(Some(options), "passphrase").map(Value::into_owned)
+                {
                     host.context_set_option(&context, "ssl", "passphrase", Value::Str(pp));
                 }
             }
-            if let Some(Value::Array(tm)) = opt(Some(options), "typemap") {
+            if let Some(Owned::Array(tm)) = opt(Some(options), "typemap").map(Value::into_owned) {
                 if !tm.is_empty() {
                     typemap_ht = Some(tm);
                 }
             }
-            if let Some(Value::Int(f)) = opt(Some(options), "features") {
+            if let Some(Owned::Int(f)) = opt(Some(options), "features").map(Value::into_owned) {
                 host.write_slot(this, "_features", Value::Int(f));
             }
             if let Some(ct) = opt(Some(options), "connection_timeout") {
@@ -270,38 +280,40 @@ pub fn construct(
                     host.write_slot(this, "_connection_timeout", Value::Int(l));
                 }
             }
-            if !matches!(context, Value::Null) {
+            if !context.is_null() {
                 host.write_slot(this, "_stream_context", context);
             }
-            if let Some(Value::Int(c)) = opt(Some(options), "cache_wsdl") {
+            if let Some(Owned::Int(c)) = opt(Some(options), "cache_wsdl").map(Value::into_owned) {
                 cache_wsdl = c;
             }
-            if let Some(Value::Str(ua)) = opt(Some(options), "user_agent") {
+            if let Some(Owned::Str(ua)) = opt(Some(options), "user_agent").map(Value::into_owned) {
                 host.write_slot(this, "_user_agent", Value::Str(ua));
             }
             if matches!(
-                opt(Some(options), "keep_alive"),
-                Some(Value::Bool(false) | Value::Int(0))
+                opt(Some(options), "keep_alive").map(Value::into_owned),
+                Some(Owned::Bool(false) | Owned::Int(0))
             ) {
                 host.write_slot(this, "_keep_alive", Value::Bool(false));
             }
             if matches!(
-                opt(Some(options), "follow_cross_origin_redirects"),
-                Some(Value::Bool(true) | Value::Int(1))
+                opt(Some(options), "follow_cross_origin_redirects").map(Value::into_owned),
+                Some(Owned::Bool(true) | Owned::Int(1))
             ) {
                 host.write_slot(this, "_follow_cross_origin_redirects", Value::Bool(true));
             }
-            if let Some(Value::Int(m)) = opt(Some(options), "ssl_method") {
+            if let Some(Owned::Int(m)) = opt(Some(options), "ssl_method").map(Value::into_owned) {
                 host.write_slot(this, "_ssl_method", Value::Int(m));
                 host.diagnostic(
                     ErrorLevel::Deprecated,
                     "SoapClient::__construct(): The \"ssl_method\" option is deprecated. Use \"ssl\" stream context options instead",
                 )?;
             }
-            if let Some(Value::Array(kh)) = opt(Some(options), "keep_headers") {
+            if let Some(Owned::Array(kh)) =
+                opt(Some(options), "keep_headers").map(Value::into_owned)
+            {
                 let mut keep = 0;
                 for v in kh.values() {
-                    if let Value::Str(s) = v.deref() {
+                    if let Owned::Str(s) = v.deref().into_owned() {
                         let b = s.as_bytes();
                         if b.eq_ignore_ascii_case(b"authorization") {
                             keep |= WSDL_HEADER_KEEP_AUTHORIZATION;
@@ -351,7 +363,7 @@ pub fn construct(
 
 /// The SDL of a client (`FETCH_THIS_SDL`).
 pub fn client_sdl(host: &mut dyn SoapHost, this: &Obj) -> Option<Rc<Sdl>> {
-    let Value::Object(o) = slot(host, this, "sdl") else {
+    let Owned::Object(o) = slot(host, this, "sdl").into_owned() else {
         return None;
     };
     let state = host.soap_state(&o)?;
@@ -382,7 +394,7 @@ fn do_request(
     version: i64,
     one_way: bool,
 ) -> SoapResult<Option<Vec<u8>>> {
-    let trace = matches!(slot(host, this, "trace"), Value::Bool(true));
+    let trace = matches!(slot(host, this, "trace").into_owned(), Owned::Bool(true));
     if trace {
         host.write_slot(this, "__last_request", Value::from(request));
     }
@@ -398,12 +410,15 @@ fn do_request(
         MethodCall::NotCallable(_) => Value::Null,
     };
     let mut ret = None;
-    if let Value::Str(s) = &response {
+    if let Kind::Str(s) = response.kind() {
         if trace {
             host.write_slot(this, "__last_response", Value::Str(s.clone()));
         }
         ret = Some(s.as_bytes().to_vec());
-    } else if !matches!(slot(host, this, "__soap_fault"), Value::Object(_)) {
+    } else if !matches!(
+        slot(host, this, "__soap_fault").into_owned(),
+        Owned::Object(_)
+    ) {
         add_soap_fault(
             host,
             this,
@@ -413,7 +428,12 @@ fn do_request(
             ),
         )?;
     }
-    if ret.is_some() && matches!(slot(host, this, "__soap_fault"), Value::Object(_)) {
+    if ret.is_some()
+        && matches!(
+            slot(host, this, "__soap_fault").into_owned(),
+            Owned::Object(_)
+        )
+    {
         ret = None;
     }
     Ok(ret)
@@ -444,11 +464,14 @@ pub fn do_soap_call(
     opts: &CallOptions,
 ) -> RtResult<(Value, ZArray)> {
     client_scope(host, this, |host| {
-        if matches!(slot(host, this, "trace"), Value::Bool(true)) {
+        if matches!(slot(host, this, "trace").into_owned(), Owned::Bool(true)) {
             host.write_slot(this, "__last_request", Value::Null);
             host.write_slot(this, "__last_response", Value::Null);
         }
-        let soap_version = if matches!(slot(host, this, "_soap_version"), Value::Int(SOAP_1_2)) {
+        let soap_version = if matches!(
+            slot(host, this, "_soap_version").into_owned(),
+            Owned::Int(SOAP_1_2)
+        ) {
             SOAP_1_2
         } else {
             SOAP_1_1
@@ -456,32 +479,32 @@ pub fn do_soap_call(
         let location: Option<Vec<u8>> =
             opts.location
                 .clone()
-                .or_else(|| match slot(host, this, "location") {
-                    Value::Str(s) => Some(s.as_bytes().to_vec()),
+                .or_else(|| match slot(host, this, "location").into_owned() {
+                    Owned::Str(s) => Some(s.as_bytes().to_vec()),
                     _ => None,
                 });
         let sdl = client_sdl(host, this);
         let typemap = client_typemap(host, this);
         host.write_slot(this, "__soap_fault", Value::Null);
         globals::set_soap_version(soap_version);
-        let charset = match slot(host, this, "_encoding") {
-            Value::Str(s) => Charset::find(s.as_bytes()),
+        let charset = match slot(host, this, "_encoding").into_owned() {
+            Owned::Str(s) => Charset::find(s.as_bytes()),
             _ => None,
         };
-        let class_map = match slot(host, this, "_classmap") {
-            Value::Array(a) => Some(a),
+        let class_map = match slot(host, this, "_classmap").into_owned() {
+            Owned::Array(a) => Some(a),
             _ => None,
         };
-        let features = match slot(host, this, "_features") {
-            Value::Int(f) => f,
+        let features = match slot(host, this, "_features").into_owned() {
+            Owned::Int(f) => f,
             _ => 0,
         };
-        let style = match slot(host, this, "style") {
-            Value::Int(s) => Some(s),
+        let style = match slot(host, this, "style").into_owned() {
+            Owned::Int(s) => Some(s),
             _ => None,
         };
-        let use_ = match slot(host, this, "use") {
-            Value::Int(u) => Some(u),
+        let use_ = match slot(host, this, "use").into_owned() {
+            Owned::Int(u) => Some(u),
             _ => None,
         };
         let old_features = globals::with(|g| std::mem::replace(&mut g.features, features));
@@ -574,8 +597,8 @@ pub fn do_soap_call(
                     }
                 }
             } else {
-                let uri = match slot(host, this, "uri") {
-                    Value::Str(s) => Some(s.as_bytes().to_vec()),
+                let uri = match slot(host, this, "uri").into_owned() {
+                    Owned::Str(s) => Some(s.as_bytes().to_vec()),
                     _ => None,
                 };
                 if uri.is_none() {
@@ -644,7 +667,7 @@ pub fn do_soap_call(
         let (mut value, headers, ok) = result?;
         let fault = slot(host, this, "__soap_fault");
         if !ok {
-            value = if matches!(fault, Value::Object(_)) {
+            value = if matches!(fault.kind(), Kind::Object(_)) {
                 fault
             } else {
                 Value::Object(add_soap_fault(
@@ -653,10 +676,10 @@ pub fn do_soap_call(
                     &FaultSpec::en("Client", "Unknown Error"),
                 )?)
             };
-        } else if matches!(fault, Value::Object(_)) {
+        } else if matches!(fault.kind(), Kind::Object(_)) {
             value = fault;
         }
-        if let Value::Object(o) = &value {
+        if let Kind::Object(o) = value.kind() {
             if host.instance_of(o, "SoapFault") && exceptions_enabled(host, this) {
                 return Err(SoapError::Runtime(RuntimeError::Thrown(value.clone())));
             }
@@ -666,8 +689,8 @@ pub fn do_soap_call(
 }
 
 fn verify_soap_headers(host: &mut dyn SoapHost, a: &ZArray) -> bool {
-    a.values().all(|v| match v.deref() {
-        Value::Object(o) => host.instance_of(&o, "SoapHeader"),
+    a.values().all(|v| match v.deref().into_owned() {
+        Owned::Object(o) => host.instance_of(&o, "SoapHeader"),
         _ => false,
     })
 }
@@ -678,13 +701,13 @@ fn with_default_headers(
     this: &Obj,
     headers: Option<Vec<Value>>,
 ) -> Option<Vec<Value>> {
-    match slot(host, this, "__default_headers") {
-        Value::Array(d) => match headers {
+    match slot(host, this, "__default_headers").into_owned() {
+        Owned::Array(d) => match headers {
             Some(mut h) => {
                 h.extend(
                     d.values()
                         .map(Value::deref)
-                        .filter(|v| matches!(v, Value::Object(_))),
+                        .filter(|v| matches!(v.kind(), Kind::Object(_))),
                 );
                 Some(h)
             }
@@ -717,32 +740,32 @@ pub fn soap_call(
     output_headers: Option<&mut Value>,
 ) -> RtResult<Value> {
     let mut opts = CallOptions::default();
-    if let Some(Value::Str(s)) = opt(options, "location") {
+    if let Some(Owned::Str(s)) = opt(options, "location").map(Value::into_owned) {
         opts.location = Some(s.as_bytes().to_vec());
     }
-    if let Some(Value::Str(s)) = opt(options, "soapaction") {
+    if let Some(Owned::Str(s)) = opt(options, "soapaction").map(Value::into_owned) {
         opts.soap_action = Some(s.as_bytes().to_vec());
     }
-    if let Some(Value::Str(s)) = opt(options, "uri") {
+    if let Some(Owned::Str(s)) = opt(options, "uri").map(Value::into_owned) {
         opts.uri = Some(s.as_bytes().to_vec());
     }
     let mut out_slot = output_headers;
     if let Some(o) = out_slot.as_deref_mut() {
         *o = Value::Array(ZArray::new());
     }
-    let headers = match input_headers.map(Value::deref) {
-        None | Some(Value::Null) => None,
-        Some(Value::Array(a)) => {
+    let headers = match input_headers.map(Value::deref).map(Value::into_owned) {
+        None | Some(Owned::Undef | Owned::Null) => None,
+        Some(Owned::Array(a)) => {
             if !verify_soap_headers(host, &a) {
                 return Err(RuntimeError::Fatal("SoapClient::__soapCall(): Invalid SOAP header".into()));
             }
             Some(a.values().map(Value::deref).collect())
         }
-        Some(Value::Object(o)) if host.instance_of(&o, "SoapHeader") => Some(vec![Value::Object(o)]),
+        Some(Owned::Object(o)) if host.instance_of(&o, "SoapHeader") => Some(vec![Value::Object(o)]),
         Some(other) => {
             return Err(RuntimeError::TypeError(format!(
                 "SoapClient::__soapCall(): Argument #4 ($inputHeaders) must be of type SoapHeader|array|null, {} given",
-                zend_type_name(&other)
+                zend_type_name(&Value::from(other))
             )))
         }
     };
@@ -788,8 +811,8 @@ pub fn get_last(host: &mut dyn SoapHost, this: &Obj, which: &str) -> Value {
 
 /// `SoapClient::__setCookie(string $name, ?string $value = null)`.
 pub fn set_cookie(host: &mut dyn SoapHost, this: &Obj, name: &[u8], value: Option<&[u8]>) {
-    let mut cookies = match slot(host, this, "_cookies") {
-        Value::Array(a) => a,
+    let mut cookies = match slot(host, this, "_cookies").into_owned() {
+        Owned::Array(a) => a,
         _ => ZArray::new(),
     };
     let key = ArrayKey::from_bytes(name);
@@ -817,21 +840,21 @@ pub fn set_soap_headers(
     this: &Obj,
     headers: Option<&Value>,
 ) -> RtResult<bool> {
-    match headers.map(Value::deref) {
-        None | Some(Value::Null) => host.write_slot(this, "__default_headers", Value::Null),
-        Some(Value::Array(a)) => {
+    match headers.map(Value::deref).map(Value::into_owned) {
+        None | Some(Owned::Undef | Owned::Null) => host.write_slot(this, "__default_headers", Value::Null),
+        Some(Owned::Array(a)) => {
             if !verify_soap_headers(host, &a) {
                 return Err(RuntimeError::Fatal("SoapClient::__setSoapHeaders(): Invalid SOAP header".into()));
             }
             host.write_slot(this, "__default_headers", Value::Array(a));
         }
-        Some(Value::Object(o)) if host.instance_of(&o, "SoapHeader") => {
+        Some(Owned::Object(o)) if host.instance_of(&o, "SoapHeader") => {
             host.write_slot(this, "__default_headers", Value::Array(ZArray::from_values([Value::Object(o)])));
         }
         Some(other) => {
             return Err(RuntimeError::TypeError(format!(
                 "SoapClient::__setSoapHeaders(): Argument #1 ($headers) must be of type SoapHeader|array|null, {} given",
-                zend_type_name(&other)
+                zend_type_name(&Value::from(other))
             )))
         }
     }

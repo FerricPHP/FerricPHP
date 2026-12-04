@@ -28,6 +28,7 @@ use php_runtime::float::zend_gcvt;
 use php_runtime::numeric::{handle_numeric_str, strtod};
 use php_runtime::serialize::{AllowedClasses, UnserializeOptions};
 use php_runtime::{ArrayKey, HashTable, Obj, PhpRef, PropertyPurpose, Value, ZArray, ZStr};
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -49,7 +50,7 @@ const HT_MAX_SIZE: i64 = 0x4000_0000;
 /// `var_hash` find by pointer: a 128-bit multiply fold of the address,
 /// whose low and high bits both depend on every bit (the low bits of an
 /// address are zero; the table takes its buckets from the low bits and its
-/// tags from the high ones). The default SipHash cost ~460 instructions an
+/// tags from the high ones). The default `SipHash` cost ~460 instructions an
 /// insert, one per value unserialized. Nothing iterates these in an order
 /// that shows.
 #[derive(Default, Clone, Copy)]
@@ -236,16 +237,16 @@ fn ser_destroy() {
 fn add_var_hash(d: &SerRc, var: &Value) -> i64 {
     let mut d = d.borrow_mut();
     d.n += 1;
-    let key = match var {
-        Value::Reference(r) => match &*r.borrow() {
-            Value::Object(o) => o.addr(),
+    let key = match var.kind() {
+        Kind::Reference(r) => match r.borrow().kind() {
+            Kind::Object(o) => o.addr(),
             _ => r.addr(),
         },
-        Value::Object(o) => o.addr(),
+        Kind::Object(o) => o.addr(),
         _ => return 0,
     };
     if let Some(&id) = d.seen.get(&key) {
-        if matches!(var, Value::Reference(_)) && id != -1 {
+        if var.ty_in(php_runtime::tymask::REFERENCE) && id != -1 {
             d.n -= 1;
         }
         return id;
@@ -319,9 +320,9 @@ fn put_string(buf: &mut Vec<u8>, s: &[u8]) {
 }
 
 fn put_key(buf: &mut Vec<u8>, k: &ArrayKey) {
-    match k {
-        ArrayKey::Int(i) => put_long(buf, *i),
-        ArrayKey::Str(s) => put_string(buf, s.as_bytes()),
+    match k.kind() {
+        KeyRef::Int(i) => put_long(buf, *i),
+        KeyRef::Str(s) => put_string(buf, s.as_bytes()),
     }
 }
 
@@ -335,10 +336,14 @@ fn put_class_header(buf: &mut Vec<u8>, name: &[u8]) {
 fn incomplete_name(o: &Obj) -> Option<ZStr> {
     let d = object::data(o);
     let dynp = d.dynamic.borrow();
-    match dynp.as_ref()?.get(&ArrayKey::Str(ZStr::from(MAGIC_MEMBER))) {
-        Some(Value::Str(s)) => Some(s.clone()),
-        Some(Value::Reference(r)) => match r.get() {
-            Value::Str(s) => Some(s),
+    match dynp
+        .as_ref()?
+        .get(&ArrayKey::Str(ZStr::from(MAGIC_MEMBER)))
+        .map(Value::kind)
+    {
+        Some(Kind::Str(s)) => Some(s.clone()),
+        Some(Kind::Reference(r)) => match r.get().into_owned() {
+            Owned::Str(s) => Some(s),
             _ => None,
         },
         _ => None,
@@ -352,9 +357,9 @@ fn is_incomplete(cls: &Class) -> bool {
 /// The value written for an element: references nobody else holds are
 /// serialized as plain values.
 fn element(v: &Value) -> Value {
-    match v {
-        Value::Reference(r) if r.refcount() == 1 => r.get(),
-        other => other.clone(),
+    match v.kind() {
+        Kind::Reference(r) if r.refcount() == 1 => r.get(),
+        _ => v.clone(),
     }
 }
 
@@ -375,16 +380,16 @@ impl Serializer<'_> {
     ) -> VmResult<()> {
         put_len(&mut self.buf, b"", count, b":{");
         if count > 0 {
-            for (k, v) in t.iter() {
+            for (k, v) in t {
                 if skip_magic
-                    && matches!(k, ArrayKey::Str(s) if s.as_bytes() == MAGIC_MEMBER.as_bytes())
+                    && matches!(k.kind(), KeyRef::Str(s) if s.as_bytes() == MAGIC_MEMBER.as_bytes())
                 {
                     skip_magic = false;
                     continue;
                 }
                 put_key(&mut self.buf, k);
                 let data = element(v);
-                if let (Some(p), Value::Array(a)) = (parent, &data) {
+                if let (Some(p), Kind::Array(a)) = (parent, &data.kind()) {
                     if ZArray::ptr_eq(p, a) {
                         add_var_hash(self.d, &Value::Array(p.clone()));
                         self.buf.extend_from_slice(b"N;");
@@ -409,21 +414,21 @@ impl Serializer<'_> {
                 self.buf.extend_from_slice(b"N;");
                 return Ok(());
             }
-            if matches!(v, Value::Reference(_)) {
+            if v.ty_in(php_runtime::tymask::REFERENCE) {
                 put_num(&mut self.buf, b"R:", already, b";");
                 return Ok(());
             }
-            if matches!(v, Value::Object(_)) {
+            if v.ty_in(php_runtime::tymask::OBJECT) {
                 put_num(&mut self.buf, b"r:", already, b";");
                 return Ok(());
             }
         }
-        match v.deref() {
-            Value::Bool(false) => self.buf.extend_from_slice(b"b:0;"),
-            Value::Bool(true) => self.buf.extend_from_slice(b"b:1;"),
-            Value::Null => self.buf.extend_from_slice(b"N;"),
-            Value::Int(i) => put_long(&mut self.buf, i),
-            Value::Float(f) => {
+        match v.deref().into_owned() {
+            Owned::Bool(false) => self.buf.extend_from_slice(b"b:0;"),
+            Owned::Bool(true) => self.buf.extend_from_slice(b"b:1;"),
+            Owned::Undef | Owned::Null => self.buf.extend_from_slice(b"N;"),
+            Owned::Int(i) => put_long(&mut self.buf, i),
+            Owned::Float(f) => {
                 // `php_gcvt(d, (int) PG(serialize_precision), ...)`.
                 let p = php_runtime::float::precision_digits(vm.ini_long("serialize_precision"));
                 self.buf.extend_from_slice(b"d:");
@@ -431,14 +436,14 @@ impl Serializer<'_> {
                     .extend_from_slice(zend_gcvt(f, p, b'.', b'E').as_bytes());
                 self.buf.push(b';');
             }
-            Value::Str(s) => put_string(&mut self.buf, s.as_bytes()),
-            Value::Array(a) => {
+            Owned::Str(s) => put_string(&mut self.buf, s.as_bytes()),
+            Owned::Array(a) => {
                 self.buf.extend_from_slice(b"a:");
                 let a2 = a.clone();
                 self.nested(vm, Some(&a2), &a, a.len(), false)?;
             }
-            Value::Object(o) => self.object(vm, &o)?,
-            Value::Resource(_) | Value::Reference(_) => self.buf.extend_from_slice(b"i:0;"),
+            Owned::Object(o) => self.object(vm, &o)?,
+            Owned::Resource(_) | Owned::Reference(_) => self.buf.extend_from_slice(b"i:0;"),
         }
         Ok(())
     }
@@ -470,8 +475,8 @@ impl Serializer<'_> {
         if native.is_some() || cls.magic.serialize.is_some() {
             let data = if let Some(m) = cls.magic.serialize.clone() {
                 let r = locked(|| vm.call_method(o, &m, Vec::new()))?;
-                match r.deref() {
-                    Value::Array(a) => Some(a),
+                match r.deref().into_owned() {
+                    Owned::Array(a) => Some(a),
                     _ => {
                         return Err(vm.make_throw(
                             "TypeError",
@@ -491,7 +496,7 @@ impl Serializer<'_> {
                 put_class_header(&mut self.buf, cls.name.as_bytes());
                 self.buf
                     .extend_from_slice(format!("{}:{{", data.len()).as_bytes());
-                for (k, v) in data.iter() {
+                for (k, v) in &data {
                     put_key(&mut self.buf, k);
                     self.value(vm, &element(v))?;
                 }
@@ -503,8 +508,8 @@ impl Serializer<'_> {
         // `serialize()` calls share this context.
         if cls.instance_of_name(b"serializable") && !is_incomplete(&cls) {
             let r = vm.call_method_name(o, "serialize", Vec::new())?;
-            match r {
-                Value::Str(data) => {
+            match r.into_owned() {
+                Owned::Str(data) => {
                     self.buf
                         .extend_from_slice(format!("C:{}:\"", cls.name.len()).as_bytes());
                     self.buf.extend_from_slice(cls.name.as_bytes());
@@ -513,7 +518,7 @@ impl Serializer<'_> {
                     self.buf.extend_from_slice(data.as_bytes());
                     self.buf.push(b'}');
                 }
-                Value::Null => {
+                Owned::Undef | Owned::Null => {
                     // Later references to this object become `N;`.
                     if let Some(id) = self.d.borrow_mut().seen.get_mut(&o.addr()) {
                         *id = -1;
@@ -532,7 +537,7 @@ impl Serializer<'_> {
         if !is_incomplete(&cls) {
             if let Some(m) = cls.magic.sleep.clone() {
                 let r = locked(|| vm.call_method(o, &m, Vec::new()))?;
-                let Value::Array(names) = r.deref() else {
+                let Owned::Array(names) = r.deref().into_owned() else {
                     vm.docref(
                         E_WARNING,
                         &format!(
@@ -571,9 +576,9 @@ impl Serializer<'_> {
     fn sleep_props(vm: &mut Vm, o: &Obj, cls: &Rc<Class>, names: &ZArray) -> VmResult<HashTable> {
         let props = serialize_table(vm, o)?;
         let mut out = HashTable::new();
-        for (_, nv) in names.iter() {
+        for (_, nv) in names {
             let nv = nv.deref();
-            if !matches!(nv, Value::Str(_)) {
+            if !nv.ty_in(php_runtime::tymask::STRING) {
                 vm.docref(
                     E_WARNING,
                     &format!(
@@ -661,7 +666,7 @@ fn uninit_typed(o: &Obj, cls: &Class, mangled: &[u8]) -> bool {
             .slots
             .borrow()
             .get(pi.slot as usize)
-            .is_none_or(Option::is_none)
+            .is_none_or(Value::is_undef)
 }
 
 /// The declared property whose mangled name is exactly `key`.
@@ -690,7 +695,7 @@ impl Vm {
     /// holds is a plain value). Returns one payload per value.
     pub fn serialize_values(&mut self, values: &[&Value]) -> VmResult<Vec<Vec<u8>>> {
         php_runtime::serialize::serialize_isolated(|| {
-            let saved_ser = SER.with(|s| std::mem::replace(&mut *s.borrow_mut(), (0, None)));
+            let saved_ser = SER.with(|s| std::mem::take(&mut *s.borrow_mut()));
             let saved_lock = LOCK.with(|l| l.replace(0));
             struct VmSerGuard {
                 ser: (u32, Option<SerRc>),
@@ -929,9 +934,9 @@ impl Unserializer<'_> {
             }
             _ => {}
         }
-        Ok(match self.scalar(vm, true)? {
-            Some(Value::Int(i)) => Some(ArrayKey::Int(i)),
-            Some(Value::Str(s)) => Some(ArrayKey::Str(s)),
+        Ok(match self.scalar(vm, true)?.map(Value::into_owned) {
+            Some(Owned::Int(i)) => Some(ArrayKey::Int(i)),
+            Some(Owned::Str(s)) => Some(ArrayKey::Str(s)),
             _ => None,
         })
     }
@@ -1128,8 +1133,8 @@ impl Unserializer<'_> {
         };
         match target {
             Some(t) if PhpRef::ptr_eq(&t, cell) => None,
-            Some(t) => match t.get() {
-                Value::Object(o) => Some(Value::Object(o)),
+            Some(t) => match t.get().into_owned() {
+                Owned::Object(o) => Some(Value::Object(o)),
                 _ => None,
             },
             None => None,
@@ -1159,15 +1164,15 @@ impl Unserializer<'_> {
             let Some(key) = self.key(vm)? else {
                 return Ok(None);
             };
-            let key = match key {
-                ArrayKey::Str(s) => match handle_numeric_str(s.as_bytes()) {
+            let key = match key.into_owned() {
+                KeyOwned::Str(s) => match handle_numeric_str(s.as_bytes()) {
                     Some(i) => ArrayKey::Int(i),
                     None => ArrayKey::Str(s),
                 },
-                k @ ArrayKey::Int(_) => k,
+                KeyOwned::Int(i) => ArrayKey::Int(i),
             };
-            let loc = match t.get(&key) {
-                Some(Value::Reference(c)) => Some(c.clone()),
+            let loc = match t.get(&key).map(Value::kind) {
+                Some(Kind::Reference(c)) => Some(c.clone()),
                 _ => None,
             };
             let Some(v) = self.value(vm, loc)? else {
@@ -1281,7 +1286,7 @@ impl Unserializer<'_> {
                 ));
             }
         };
-        call.args = vec![Some(Value::Str(name.clone()))];
+        call.args = vec![Value::Str(name.clone())];
         locked(|| vm.call_pending(call))?;
         if let Some(c) = locked(|| vm.lookup_class(name))? {
             Ok(Some((c, false)))
@@ -1438,17 +1443,23 @@ impl Unserializer<'_> {
             let Some(key) = self.key(vm)? else {
                 return Ok(false);
             };
-            let key = match key {
-                ArrayKey::Str(s) => s,
-                ArrayKey::Int(i) => ZStr::from(i.to_string()),
+            let key = match key.into_owned() {
+                KeyOwned::Str(s) => s,
+                KeyOwned::Int(i) => ZStr::from(i.to_string()),
             };
             let Some(target) = Self::prop_target(vm, o, &cls, &key)? else {
                 return Ok(false);
             };
             let loc = match &target {
                 Target::Declared(pi) => {
-                    match object::data(o).slots.borrow().get(pi.slot as usize) {
-                        Some(Some(Value::Reference(c))) if self.own(c) => Some(c.clone()),
+                    match object::data(o)
+                        .slots
+                        .borrow()
+                        .get(pi.slot as usize)
+                        .and_then(Value::as_opt)
+                        .map(Value::kind)
+                    {
+                        Some(Kind::Reference(c)) if self.own(c) => Some(c.clone()),
                         _ => None,
                     }
                 }
@@ -1457,8 +1468,9 @@ impl Unserializer<'_> {
                     .borrow()
                     .as_ref()
                     .and_then(|t| t.get(&ArrayKey::Str(k.clone())).cloned())
+                    .map(Value::into_owned)
                 {
-                    Some(Value::Reference(c)) if self.own(&c) => Some(c),
+                    Some(Owned::Reference(c)) if self.own(&c) => Some(c),
                     _ => None,
                 },
             };
@@ -1470,8 +1482,8 @@ impl Unserializer<'_> {
             };
             match &target {
                 Target::Declared(pi) => {
-                    let cell = match &v {
-                        Value::Reference(c) => Some(c.clone()),
+                    let cell = match v.kind() {
+                        Kind::Reference(c) => Some(c.clone()),
                         _ => None,
                     };
                     let typed_ref = !reused
@@ -1491,7 +1503,7 @@ impl Unserializer<'_> {
                         vm.verify_prop_assignable_by_ref_strict(&info, &mut checked)?;
                     } else if let Some(ty) = pi.ty.clone() {
                         let mut inner = v.deref();
-                        let was_int = matches!(inner, Value::Int(_));
+                        let was_int = inner.ty_in(php_runtime::tymask::LONG);
                         let decl = vm.find_class(pi.class.as_bytes());
                         let ctx = TypeCtx {
                             scope: decl.as_ref(),
@@ -1516,7 +1528,7 @@ impl Unserializer<'_> {
                             ));
                         }
                         // The strict-mode int -> float coercion is kept.
-                        if was_int && matches!(inner, Value::Float(_)) {
+                        if was_int && inner.ty_in(php_runtime::tymask::DOUBLE) {
                             if let Some(c) = &cell {
                                 c.set(inner);
                             }
@@ -1527,7 +1539,8 @@ impl Unserializer<'_> {
                     if let Some(s) = slots.get_mut(pi.slot as usize) {
                         let old = s.replace(v);
                         drop(slots);
-                        if let Some(old) = old.filter(|o| !matches!(o, Value::Reference(_))) {
+                        if let Some(old) = old.filter(|o| !o.ty_in(php_runtime::tymask::REFERENCE))
+                        {
                             self.push_dtor(Dtor::Keep(old));
                         }
                     } else {
@@ -1551,7 +1564,7 @@ impl Unserializer<'_> {
                     let old = t.get(&key).cloned();
                     t.insert(key, v);
                     drop(dynp);
-                    if let Some(old) = old.filter(|o| !matches!(o, Value::Reference(_))) {
+                    if let Some(old) = old.filter(|o| !o.ty_in(php_runtime::tymask::REFERENCE)) {
                         self.push_dtor(Dtor::Keep(old));
                     }
                 }
@@ -1919,35 +1932,39 @@ impl Unwrapper {
         let mut dtors = std::mem::take(&mut d.borrow_mut().dtors);
         for dt in &mut dtors {
             if let Dtor::Unserialize(_, data) = dt {
-                self.value(data);
+                self.value(php_runtime::Slot::from_mut(data));
             }
         }
         d.borrow_mut().dtors = dtors;
     }
 
-    fn value(&mut self, v: &mut Value) {
-        match v {
-            Value::Reference(r) => {
-                let in_table = self.slot_counts.get(&r.addr()).copied().unwrap_or(0);
-                if r.refcount() as usize <= in_table + 1 {
-                    let mut inner = r.replace(Value::Null);
-                    self.value(&mut inner);
-                    r.set(inner.clone());
-                    without_root_recording(|| *v = inner);
-                } else if self.seen_refs.insert(r.addr()) {
-                    let mut inner = r.replace(Value::Null);
-                    self.value(&mut inner);
-                    r.set(inner);
-                }
+    fn value(&mut self, v: &mut php_runtime::Slot) {
+        if let Some(r) = v.as_php_ref() {
+            let (addr, rc) = (r.addr(), r.refcount() as usize);
+            let in_table = self.slot_counts.get(&addr).copied().unwrap_or(0);
+            let lone = rc <= in_table + 1;
+            if !lone && !self.seen_refs.insert(addr) {
+                return;
             }
-            Value::Array(a) => {
-                let t = a.make_mut();
-                for (_, e) in t.iter_mut() {
-                    self.value(e);
-                }
+            let mut inner = r.replace(Value::Null);
+            self.value(php_runtime::Slot::from_mut(&mut inner));
+            if let Some(r) = v.as_php_ref() {
+                r.set(inner.clone());
             }
-            Value::Object(o) => self.object(o),
-            _ => {}
+            if lone {
+                without_root_recording(|| v.set(inner));
+            }
+            return;
+        }
+        if let Some(o) = v.as_object() {
+            self.object(o);
+            return;
+        }
+        if let KindMut::Array(mut a) = v.kind_mut() {
+            let t = a.make_mut();
+            for (_, e) in t.iter_mut() {
+                self.value(e);
+            }
         }
     }
 
@@ -1960,8 +1977,8 @@ impl Unwrapper {
         for i in 0..n {
             let taken = d.slots.borrow_mut()[i].take();
             if let Some(mut v) = taken {
-                self.value(&mut v);
-                d.slots.borrow_mut()[i] = Some(v);
+                self.value(php_runtime::Slot::from_mut(&mut v));
+                d.slots.borrow_mut()[i] = v;
             }
         }
         let dynp = d.dynamic.borrow_mut().take();
@@ -2123,7 +2140,9 @@ fn unser_destroy(vm: &mut Vm, d: &UnserRc, outermost: bool, run: bool) -> VmResu
                     locked(|| vm.with_reinitable_props(&o, |vm| vm.call_method(&o, &m, vec![data])))
                         .map(|_| ())
                 } else if let Some(f) = cls.hooks.as_ref().and_then(|h| h.unserialize) {
-                    let Value::Array(a) = data else { continue };
+                    let Owned::Array(a) = data.into_owned() else {
+                        continue;
+                    };
                     locked(|| f(vm, &o, a)).map(|_| ())
                 } else {
                     Ok(())
@@ -2161,12 +2180,12 @@ fn abandon_for_oom(vm: &mut Vm, d: &UnserRc, rest: impl Iterator<Item = Dtor>) -
 fn apply_options(vm: &mut Vm, d: &UnserRc, opts: &ZArray, func: &str) -> VmResult<()> {
     if let Some(classes) = opts.get(&ArrayKey::Str(ZStr::from("allowed_classes"))) {
         let classes = classes.deref();
-        match &classes {
-            Value::Array(list) => {
+        match classes.kind() {
+            Kind::Array(list) => {
                 let mut set = HashSet::new();
-                for (_, e) in list.iter() {
+                for (_, e) in list {
                     let e = e.deref();
-                    if !matches!(e, Value::Str(_) | Value::Object(_)) {
+                    if !e.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::OBJECT) {
                         return Err(vm.make_throw(
                             "TypeError",
                             &format!(
@@ -2189,21 +2208,21 @@ fn apply_options(vm: &mut Vm, d: &UnserRc, opts: &ZArray, func: &str) -> VmResul
                 }
                 d.borrow_mut().allowed = Some(set);
             }
-            Value::Bool(true) => {}
-            Value::Bool(false) => d.borrow_mut().allowed = Some(HashSet::new()),
-            other => {
+            Kind::Bool(true) => {}
+            Kind::Bool(false) => d.borrow_mut().allowed = Some(HashSet::new()),
+            _ => {
                 return Err(vm.make_throw(
                     "TypeError",
                     &format!(
                         "{func}(): Option \"allowed_classes\" must be of type array|bool, {} given",
-                        given_type(other)
+                        given_type(&classes)
                     ),
                 ))
             }
         }
     }
     if let Some(md) = opts.get(&ArrayKey::Str(ZStr::from("max_depth"))) {
-        let Value::Int(n) = md.deref() else {
+        let Owned::Int(n) = md.deref().into_owned() else {
             return Err(vm.make_throw(
                 "TypeError",
                 &format!(
@@ -2535,7 +2554,7 @@ fn unserialize_with_options(
     };
     let mut uw = Unwrapper::new(Some(&d));
     if let Some(v) = value.as_mut() {
-        uw.value(v);
+        uw.value(php_runtime::Slot::from_mut(v));
     }
     if outermost {
         uw.pending(&d);
@@ -2666,7 +2685,7 @@ impl Vm {
         };
         let mut uw = Unwrapper::new(active.as_ref());
         for v in values {
-            uw.value(v);
+            uw.value(php_runtime::Slot::from_mut(v));
         }
     }
 }
@@ -2711,7 +2730,7 @@ fn unserialize_one(
     };
     if unwrap {
         if let Some(v) = value.as_mut() {
-            Unwrapper::new(Some(&d)).value(v);
+            Unwrapper::new(Some(&d)).value(php_runtime::Slot::from_mut(v));
         }
     }
     unser_destroy(vm, &d, outermost, true)?;
@@ -2744,6 +2763,8 @@ mod tests {
     use super::{unescape, valid_class_name};
     use crate::{Vm, VmOptions};
     use php_runtime::{ArrayKey, PhpRef, Value};
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
     use std::cell::RefCell;
     use std::io::Write;
     use std::rc::Rc;
@@ -2785,7 +2806,7 @@ mod tests {
         };
         let (foo, end) = parse(&mut vm, 4);
         assert_eq!(end, 34);
-        assert!(matches!(foo, Value::Reference(_)));
+        assert!(foo.ty_in(php_runtime::tymask::REFERENCE));
         let (guff, end) = parse(&mut vm, 39);
         assert_eq!(end, 43);
         let (bar, end) = parse(&mut vm, 47);
@@ -2801,28 +2822,29 @@ mod tests {
             panic!()
         };
         // `guff|R:1;` made foo's cell a reference both entries share.
-        let (Value::Reference(f), Value::Reference(g)) = (foo, guff) else {
+        let (Kind::Reference(f), Kind::Reference(g)) = (foo.kind(), guff.kind()) else {
             panic!("{foo:?} {guff:?}")
         };
         assert!(PhpRef::ptr_eq(f, g));
         assert_eq!(f.refcount(), 2);
-        let Value::Array(shared) = f.get() else {
+        let Owned::Array(shared) = f.get().into_owned() else {
             panic!("{foo:?}")
         };
         assert_eq!(shared.len(), 3);
         // `baz|R:6;` targeted bar's element 0: bar stays a plain array whose
         // element is the reference baz shares.
-        let Value::Array(b) = bar else {
+        let Some(b) = bar.as_array() else {
             panic!("{bar:?}")
         };
-        let (Some(Value::Reference(e)), Value::Reference(z)) = (b.get(&ArrayKey::Int(0)), baz)
+        let (Some(Kind::Reference(e)), Kind::Reference(z)) =
+            (b.get(&ArrayKey::Int(0)).map(Value::kind), baz.kind())
         else {
             panic!("{bar:?} {baz:?}")
         };
         assert!(PhpRef::ptr_eq(e, z));
-        assert!(matches!(e.get(), Value::Int(5)));
+        assert!(matches!(e.get().into_owned(), Owned::Int(5)));
         // Nothing referred to x: a plain value.
-        assert!(matches!(x, Value::Int(7)));
+        assert!(matches!(x.kind(), Kind::Int(7)));
     }
 
     #[test]

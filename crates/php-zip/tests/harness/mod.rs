@@ -13,6 +13,8 @@
     dead_code
 )]
 
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::fs;
@@ -52,24 +54,24 @@ impl V {
 }
 
 fn from_value(v: &Value) -> V {
-    match v {
-        Value::Null => V::Null,
-        Value::Bool(b) => V::Bool(*b),
-        Value::Int(i) => V::Int(*i),
-        Value::Float(f) => V::Float(*f),
-        Value::Str(s) => V::Str(s.as_bytes().to_vec()),
-        Value::Array(a) => V::Arr(
+    match v.kind() {
+        Kind::Undef | Kind::Null => V::Null,
+        Kind::Bool(b) => V::Bool(*b),
+        Kind::Int(i) => V::Int(*i),
+        Kind::Float(f) => V::Float(*f),
+        Kind::Str(s) => V::Str(s.as_bytes().to_vec()),
+        Kind::Array(a) => V::Arr(
             a.iter()
                 .map(|(k, x)| {
-                    let kv = match k.to_value() {
-                        Value::Int(i) => V::Int(i),
-                        other => V::Str(other.to_string_lossy_bytes()),
+                    let kv = match k.to_value().into_owned() {
+                        Owned::Int(i) => V::Int(i),
+                        other => V::Str(Value::from(other).to_string_lossy_bytes()),
                     };
                     (kv, from_value(x))
                 })
                 .collect(),
         ),
-        Value::Reference(r) => from_value(&r.get()),
+        Kind::Reference(r) => from_value(&r.get()),
         other => V::Raw(other.type_name().to_string()),
     }
 }
@@ -80,9 +82,9 @@ trait LossyBytes {
 
 impl LossyBytes for Value {
     fn to_string_lossy_bytes(&self) -> Vec<u8> {
-        match self {
-            Value::Str(s) => s.as_bytes().to_vec(),
-            Value::Int(i) => i.to_string().into_bytes(),
+        match self.kind() {
+            Kind::Str(s) => s.as_bytes().to_vec(),
+            Kind::Int(i) => i.to_string().into_bytes(),
             _ => Vec::new(),
         }
     }
@@ -187,14 +189,14 @@ impl RuntimeContext for Host {
 
 impl ZipHost for Host {
     fn call(&mut self, callable: &Value, args: &[Value]) -> RtResult<Value> {
-        let Value::Str(spec) = callable else {
+        let Kind::Str(spec) = callable.kind() else {
             return Ok(Value::Null);
         };
         let spec = String::from_utf8_lossy(spec.as_bytes()).to_string();
         let spec = spec.strip_prefix("cb:").unwrap_or(&spec).to_string();
         let parts: Vec<&str> = spec.split(':').collect();
-        let r = match args.first() {
-            Some(Value::Float(f)) => Some(*f),
+        let r = match args.first().map(Value::kind) {
+            Some(Kind::Float(f)) => Some(*f),
             _ => None,
         };
         match parts[0] {
@@ -405,8 +407,13 @@ impl Args<'_> {
         to_value(self.st, &self.a[i])
     }
     fn arr(&self, i: usize) -> Option<ZArray> {
-        match self.a.get(i).map(|j| to_value(self.st, j)) {
-            Some(Value::Array(a)) => Some(a),
+        match self
+            .a
+            .get(i)
+            .map(|j| to_value(self.st, j))
+            .map(Value::into_owned)
+        {
+            Some(Owned::Array(a)) => Some(a),
             _ => None,
         }
     }

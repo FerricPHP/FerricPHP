@@ -22,9 +22,9 @@ mod filter;
 mod ini;
 
 use php_iconv::{
-    ConstValue, Diagnostic, HeaderValue, Iconv, MimeEncodePrefs, ObOp, Outcome,
-    SapiMime,
+    ConstValue, Diagnostic, HeaderValue, Iconv, MimeEncodePrefs, ObOp, Outcome, SapiMime,
 };
+use php_runtime::Owned;
 use php_runtime::{ArrayKey, Value, ZArray, ZStr};
 use php_vm::ext::{Args, Extension, ModuleBuilder, VmResult};
 use php_vm::Vm;
@@ -104,8 +104,8 @@ fn finish<T>(
 
 /// A `?string` argument as bytes.
 fn opt_str(a: &Args, n: usize) -> Option<ZStr> {
-    match a.at(n) {
-        Value::Str(s) => Some(s),
+    match a.at(n).into_owned() {
+        Owned::Str(s) => Some(s),
         _ => None,
     }
 }
@@ -133,7 +133,7 @@ fn iconv_substr(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let s = a.str(0);
     let offset = a.int(1);
     let length = match a.at(2) {
-        Value::Null => None,
+        v if v.is_null() => None,
         _ => Some(a.int(2)),
     };
     let enc = opt_str(a, 3);
@@ -179,8 +179,8 @@ fn iconv_strrpos(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// lookups by exact key).
 fn mime_prefs(vm: &mut Vm, opts: &ZArray) -> VmResult<MimeEncodePrefs> {
     let find = |k: &str| opts.get_str(k.as_bytes()).map(Value::deref);
-    let string = |v: Option<Value>| match v {
-        Some(Value::Str(s)) => Some(s.as_bytes().to_vec()),
+    let string = |v: Option<Value>| match v.map(Value::into_owned) {
+        Some(Owned::Str(s)) => Some(s.as_bytes().to_vec()),
         _ => None,
     };
     let mut prefs = MimeEncodePrefs {
@@ -193,9 +193,12 @@ fn mime_prefs(vm: &mut Vm, opts: &ZArray) -> VmResult<MimeEncodePrefs> {
         prefs.line_length = Some(vm.value_to_int(&v)?);
     }
     if let Some(v) = find("line-break-chars") {
-        let s = match v {
-            Value::Str(s) => s,
-            other => vm.value_to_string(&other)?,
+        let s = match v.into_owned() {
+            Owned::Str(s) => s,
+            other => {
+                let other = Value::from(other);
+                vm.value_to_string(&other)?
+            }
         };
         prefs.line_break_chars = Some(c_str(s.as_bytes()).to_vec());
     }
@@ -204,8 +207,8 @@ fn mime_prefs(vm: &mut Vm, opts: &ZArray) -> VmResult<MimeEncodePrefs> {
 
 fn iconv_mime_encode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (name, value) = (a.str(0), a.str(1));
-    let prefs = match a.at(2) {
-        Value::Array(opts) => mime_prefs(vm, &opts)?,
+    let prefs = match a.at(2).into_owned() {
+        Owned::Array(opts) => mime_prefs(vm, &opts)?,
         _ => MimeEncodePrefs::default(),
     };
     let st = ini::state(vm, name.len() + value.len());

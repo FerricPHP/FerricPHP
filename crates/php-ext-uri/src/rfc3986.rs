@@ -3,6 +3,7 @@
 //! `Uri\Rfc3986\Uri` and `Uri\Rfc3986\UriBuilder` (ref: `ext/uri/php_uri.c`,
 //! `ext/uri/uri_parser_rfc3986.c`).
 
+use php_runtime::Owned;
 use php_runtime::{Obj, Value};
 use php_uri::api::rfc3986::{self as api, Rfc3986Uri};
 use php_uri::UriError;
@@ -68,8 +69,8 @@ fn new_uri(vm: &mut Vm, uri: Rfc3986Uri) -> VmResult<Value> {
 
 /// The optional `?Uri\Rfc3986\Uri $baseUrl` argument `n`.
 fn base_arg(a: &Args, n: usize) -> Option<Rfc3986Uri> {
-    match a.opt(n) {
-        Some(Value::Object(o)) => state_of(&o),
+    match a.opt(n).map(Value::into_owned) {
+        Some(Owned::Object(o)) => state_of(&o),
         _ => None,
     }
 }
@@ -389,12 +390,12 @@ fn b_set_fragment(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn b_build(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let o = a.this_obj();
-    let s = |n: &str| match raw_prop(&o, n) {
-        Value::Str(s) => Some(s.as_bytes().to_vec()),
+    let s = |n: &str| match raw_prop(&o, n).into_owned() {
+        Owned::Str(s) => Some(s.as_bytes().to_vec()),
         _ => None,
     };
-    let port = match raw_prop(&o, "port") {
-        Value::Int(n) => Some(n),
+    let port = match raw_prop(&o, "port").into_owned() {
+        Owned::Int(n) => Some(n),
         _ => None,
     };
     let base = base_arg(a, 0);

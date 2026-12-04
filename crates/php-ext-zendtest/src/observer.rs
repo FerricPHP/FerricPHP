@@ -9,6 +9,7 @@
 //! `<foo>` ... `</foo>` lines indented by the nesting depth, optionally
 //! with their return value or type.
 
+use php_runtime::{KeyRef, Kind, Owned};
 use php_runtime::{Value, ZStr};
 use php_vm::ext::{
     FiberContext, FiberState, ModuleBuilder, ObservedFrame, ObserverHooks, VmResult,
@@ -163,20 +164,20 @@ fn begin(vm: &mut Vm, f: &ObservedFrame) {
 
 /// `php_var_export_ex(retval, level, buf)`.
 fn var_export(vm: &Vm, v: &Value, level: usize, buf: &mut String) {
-    match v {
-        Value::Null | Value::Resource(_) => buf.push_str("NULL"),
-        Value::Bool(b) => buf.push_str(if *b { "true" } else { "false" }),
-        Value::Int(i) => {
+    match v.kind() {
+        Kind::Undef | Kind::Null | Kind::Resource(_) => buf.push_str("NULL"),
+        Kind::Bool(b) => buf.push_str(if *b { "true" } else { "false" }),
+        Kind::Int(i) => {
             let _ = write!(buf, "{i}");
         }
-        Value::Float(f) => {
+        Kind::Float(f) => {
             buf.push_str(&php_runtime::float::format_double(
                 *f,
                 vm.serialize_precision,
                 true,
             ));
         }
-        Value::Str(s) => {
+        Kind::Str(s) => {
             buf.push('\'');
             for &b in s.as_bytes() {
                 match b {
@@ -188,19 +189,19 @@ fn var_export(vm: &Vm, v: &Value, level: usize, buf: &mut String) {
             }
             buf.push('\'');
         }
-        Value::Array(a) => {
+        Kind::Array(a) => {
             if level > 1 {
                 buf.push('\n');
                 buf.push_str(&" ".repeat(level - 1));
             }
             buf.push_str("array (\n");
-            for (k, val) in a.iter() {
+            for (k, val) in a {
                 buf.push_str(&" ".repeat(level + 1));
-                match k {
-                    php_runtime::ArrayKey::Int(i) => {
+                match k.kind() {
+                    KeyRef::Int(i) => {
                         let _ = write!(buf, "{i}");
                     }
-                    php_runtime::ArrayKey::Str(s) => {
+                    KeyRef::Str(s) => {
                         var_export(vm, &Value::Str(s.clone()), level, buf);
                     }
                 }
@@ -213,14 +214,14 @@ fn var_export(vm: &Vm, v: &Value, level: usize, buf: &mut String) {
             }
             buf.push(')');
         }
-        Value::Object(o) => {
+        Kind::Object(o) => {
             let _ = write!(
                 buf,
                 "\\{}::__set_state(array(\n))",
                 o.class_name().to_string_lossy()
             );
         }
-        Value::Reference(r) => var_export(vm, &r.get(), level, buf),
+        Kind::Reference(r) => var_export(vm, &r.get(), level, buf),
     }
 }
 
@@ -231,13 +232,13 @@ fn retval_info(vm: &Vm, retval: Option<&Value>) -> String {
         return String::new();
     }
     let mut s = String::from(":");
-    let v = retval.map(|v| match v {
-        Value::Reference(r) => r.get(),
-        v => v.clone(),
+    let v = retval.map(|v| match v.kind() {
+        Kind::Reference(r) => r.get(),
+        _ => v.clone(),
     });
-    match v {
+    match v.map(Value::into_owned) {
         None => s.push_str("NULL"),
-        Some(Value::Object(o)) if show_value => {
+        Some(Owned::Object(o)) if show_value => {
             let _ = write!(
                 s,
                 "object({})#{}",
@@ -246,9 +247,9 @@ fn retval_info(vm: &Vm, retval: Option<&Value>) -> String {
             );
         }
         Some(v) if show_value => {
-            var_export(vm, &v, 2 * DEPTH.with(Cell::get) + 3, &mut s);
+            var_export(vm, &Value::from(v), 2 * DEPTH.with(Cell::get) + 3, &mut s);
         }
-        Some(v) => s.push_str(&crate::util::type_name(&v)),
+        Some(v) => s.push_str(&crate::util::type_name(&Value::from(v))),
     }
     s
 }

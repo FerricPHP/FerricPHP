@@ -4,6 +4,7 @@
 //! cloneable, not constructible from PHP; each instance carries its
 //! library value behind an `Rc`.
 
+use php_runtime::{Kind, Owned};
 use std::rc::Rc;
 
 use php_gd::{Font, Image};
@@ -39,7 +40,7 @@ fn font_ctor(vm: &mut Vm, _o: &Obj) -> VmResult<()> {
 /// `zend_objects_not_comparable` (identity still compares equal).
 #[allow(clippy::unnecessary_wraps)]
 fn not_comparable(_vm: &mut Vm, a: &Value, b: &Value) -> VmResult<Option<i32>> {
-    if let (Value::Object(x), Value::Object(y)) = (a, b) {
+    if let (Kind::Object(x), Kind::Object(y)) = (a.kind(), b.kind()) {
         if Obj::ptr_eq(x, y) {
             return Ok(Some(0));
         }
@@ -101,8 +102,8 @@ pub(crate) fn new_font(vm: &mut Vm, f: Font) -> VmResult<Value> {
 
 /// The image of a `GdImage` value.
 pub(crate) fn image_of(v: &Value) -> Option<Rc<Image>> {
-    match v.deref() {
-        Value::Object(o) => object::internal::<ImageState, _>(&o, |s| Rc::clone(&s.0)),
+    match v.deref().into_owned() {
+        Owned::Object(o) => object::internal::<ImageState, _>(&o, |s| Rc::clone(&s.0)),
         _ => None,
     }
 }
@@ -123,9 +124,9 @@ pub(crate) fn image_arg(vm: &mut Vm, a: &Args, n: usize) -> VmResult<Rc<Image>> 
 /// `php_find_gd_font()` for argument `n` (0-based), declared `GdFont|int`.
 pub(crate) fn font_arg(vm: &mut Vm, a: &Args, n: usize) -> VmResult<Rc<Font>> {
     let v = a.at(n);
-    match &v {
-        Value::Int(i) => Ok(Rc::new(Font::builtin(*i))),
-        Value::Object(o) => match object::internal::<FontState, _>(o, |s| Rc::clone(&s.0)) {
+    match v.kind() {
+        Kind::Int(i) => Ok(Rc::new(Font::builtin(*i))),
+        Kind::Object(o) => match object::internal::<FontState, _>(o, |s| Rc::clone(&s.0)) {
             Some(f) => Ok(f),
             None => Err(a.type_error(
                 vm,
@@ -133,8 +134,8 @@ pub(crate) fn font_arg(vm: &mut Vm, a: &Args, n: usize) -> VmResult<Rc<Font>> {
                 &format!("must be of type GdFont|int, {} given", v.value_name()),
             )),
         },
-        other => {
-            let i = vm.value_to_int(other)?;
+        _ => {
+            let i = vm.value_to_int(&v)?;
             Ok(Rc::new(Font::builtin(i)))
         }
     }

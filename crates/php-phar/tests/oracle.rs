@@ -574,7 +574,8 @@ fn php_reads_our_archives() {
 }
 
 fn php_src_tests() -> PathBuf {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-phar")).join("../../modules/php-src/ext/phar/tests")
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-phar"))
+        .join("../../modules/php-src/ext/phar/tests")
 }
 
 fn php_src_listing_dir() -> PathBuf {

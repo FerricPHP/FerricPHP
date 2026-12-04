@@ -375,7 +375,7 @@ fn compressed_protocol() {
     )
     .unwrap();
     let row = r.fetch_row().unwrap().unwrap();
-    let php_runtime::Value::Str(big) = row.get_int(0).unwrap() else {
+    let Some(big) = row.get_int(0).unwrap().as_str() else {
         panic!()
     };
     assert_eq!(big.len(), 300_000);
@@ -402,7 +402,7 @@ fn compressed_protocol() {
     }
     st.execute(&mut Ctx).unwrap();
     let row = st.fetch().unwrap().unwrap();
-    assert!(matches!(&row[0], php_runtime::Value::Str(s) if s.len() == 70_000));
+    assert!(row[0].as_str().is_some_and(|s| s.len() == 70_000));
 }
 
 #[test]
@@ -427,7 +427,7 @@ fn big_packets_over_16mb() {
     let Some(c) = connect() else { return };
     let mut r = query(&c, "SELECT @@max_allowed_packet").unwrap();
     let row = r.fetch_row().unwrap().unwrap();
-    let php_runtime::Value::Str(m) = row.get_int(0).unwrap() else {
+    let Some(m) = row.get_int(0).unwrap().as_str() else {
         panic!()
     };
     let max: usize = m.to_string_lossy().parse().unwrap();
@@ -439,7 +439,11 @@ fn big_packets_over_16mb() {
     }
     let mut r = query(&c, "SELECT REPEAT('x', 17000000)").unwrap();
     let row = r.fetch_row().unwrap().unwrap();
-    assert!(matches!(row.get_int(0).unwrap(), php_runtime::Value::Str(s) if s.len() == 17_000_000));
+    assert!(row
+        .get_int(0)
+        .unwrap()
+        .as_str()
+        .is_some_and(|s| s.len() == 17_000_000));
 }
 
 #[test]

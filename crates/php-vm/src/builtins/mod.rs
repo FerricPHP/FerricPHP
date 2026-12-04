@@ -22,6 +22,7 @@ mod var;
 
 use crate::func::{flags, Builtin, BuiltinFn, Func};
 use crate::vm::Vm;
+use php_runtime::Kind;
 use php_runtime::{Value, ZStr};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -183,10 +184,14 @@ pub(crate) fn log_time_string(vm: &mut Vm) -> String {
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
-        if let Ok(Value::Str(s)) = vm.call_value(
-            &Value::Str(date),
-            vec![Value::from("d-M-Y H:i:s e"), Value::Int(secs)],
-        ) {
+        if let Ok(Kind::Str(s)) = vm
+            .call_value(
+                &Value::Str(date),
+                vec![Value::from("d-M-Y H:i:s e"), Value::Int(secs)],
+            )
+            .as_ref()
+            .map(Value::kind)
+        {
             return s.to_string_lossy();
         }
     }

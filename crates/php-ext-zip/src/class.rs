@@ -4,6 +4,7 @@
 //! and the object handlers (virtual read-only properties, `var_dump()`
 //! shape, no cloning, closing on destruction).
 
+use php_runtime::{Kind, Owned};
 use std::rc::Rc;
 
 use php_ext_streams::res;
@@ -114,8 +115,8 @@ fn s_or(a: &Args, n: usize, default: &[u8]) -> Vec<u8> {
 
 /// An optional `array` argument.
 fn arr_opt(a: &Args, n: usize) -> Option<ZArray> {
-    match a.at(n) {
-        Value::Array(arr) => Some(arr),
+    match a.at(n).into_owned() {
+        Owned::Array(arr) => Some(arr),
         _ => None,
     }
 }
@@ -320,9 +321,9 @@ fn extract_to(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let p = s(a, 0);
     let files = a.at(1);
     with_zip(vm, a, |z, _| {
-        let sel = match &files {
-            Value::Str(f) => ExtractFiles::One(f.as_bytes()),
-            Value::Array(arr) => ExtractFiles::Many(arr),
+        let sel = match files.kind() {
+            Kind::Str(f) => ExtractFiles::One(f.as_bytes()),
+            Kind::Array(arr) => ExtractFiles::Many(arr),
             _ => ExtractFiles::All,
         };
         z.extract_to(&p, sel)
@@ -528,7 +529,7 @@ fn properties_for(_vm: &mut Vm, o: &Obj, purpose: PropertyPurpose) -> VmResult<O
             let key = mangle(pi);
             if let Some(v) = z.read_property(key.as_bytes()) {
                 t.insert(ArrayKey::Str(key), v);
-            } else if let Some(Some(v)) = slots.get(pi.slot as usize) {
+            } else if let Some(v) = slots.get(pi.slot as usize).and_then(Value::as_opt) {
                 t.insert(ArrayKey::Str(key), v.deref());
             }
         }

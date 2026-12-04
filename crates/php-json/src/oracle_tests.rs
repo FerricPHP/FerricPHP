@@ -125,17 +125,17 @@ fn mini_unserialize(d: &[u8], pos: &mut usize, host: &mut TestHost) -> Option<Va
             for _ in 0..n {
                 let k = mini_unserialize(d, pos, host)?;
                 let v = mini_unserialize(d, pos, host)?;
-                match (k, class.is_some()) {
-                    (Value::Int(i), false) => {
+                match (k.into_owned(), class.is_some()) {
+                    (php_runtime::Owned::Int(i), false) => {
                         t.insert(ArrayKey::Int(i), v);
                     }
-                    (Value::Int(i), true) => {
+                    (php_runtime::Owned::Int(i), true) => {
                         t.insert_str_raw(ZStr::from(i.to_string()), v);
                     }
-                    (Value::Str(s), false) => {
+                    (php_runtime::Owned::Str(s), false) => {
                         t.insert(ArrayKey::Str(s), v);
                     }
-                    (Value::Str(s), true) => {
+                    (php_runtime::Owned::Str(s), true) => {
                         t.insert_str_raw(s, v);
                     }
                     _ => return None,
@@ -175,16 +175,19 @@ fn run_encode(f: &[&str]) -> Result<(), String> {
     let expected_out = unhex(f[5]);
     let code = num(f[6]);
     let result = json_encode(&mut state, &mut host, &value, flags, depth);
-    match (kind.as_str(), &result) {
+    match (kind.as_str(), result.as_ref().map(Value::kind)) {
         ("X", Err(e)) => return check_exception(e, &text(f[5]), code),
-        ("S", Ok(Value::Str(s))) if s.as_bytes() == expected_out.as_slice() => {}
-        ("F", Ok(Value::Bool(false))) => {}
+        ("S", Ok(php_runtime::Kind::Str(s))) if s.as_bytes() == expected_out.as_slice() => {}
+        ("F", Ok(php_runtime::Kind::Bool(false))) => {}
         _ => {
             return Err(format!(
                 "result {:?}, expected {kind} {:?}",
-                result.map(|v| match v {
-                    Value::Str(s) => s.to_string_lossy(),
-                    other => format!("{other:?}"),
+                result.map(|v| match v.into_owned() {
+                    php_runtime::Owned::Str(s) => s.to_string_lossy(),
+                    other => {
+                        let other = Value::from(other);
+                        format!("{other:?}")
+                    }
                 }),
                 String::from_utf8_lossy(&expected_out)
             ))

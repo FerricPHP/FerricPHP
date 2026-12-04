@@ -14,6 +14,8 @@
 )]
 
 use super::common;
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 use common::{fixture, s, T};
 use php_runtime::Value;
@@ -28,7 +30,7 @@ enum P {
 fn fetch(t: &mut T, base: &Value, path: &[P], mode: FetchMode) -> Value {
     let mut cur = base.clone();
     for seg in path {
-        if !matches!(cur, Value::Object(_)) {
+        if !cur.is_object() {
             return Value::Null;
         }
         cur = match seg {
@@ -44,7 +46,7 @@ fn isset_path(t: &mut T, base: &Value, path: &[P]) -> bool {
         return true;
     };
     let parent = fetch(t, base, init, FetchMode::IsSet);
-    if !matches!(parent, Value::Object(_)) {
+    if !parent.is_object() {
         return false;
     }
     let sx = t.sxe(&parent);
@@ -115,9 +117,9 @@ fn t000_isset_bool_count_dump() {
         drop(v);
         if isset {
             let v = fetch(&mut t, &sxe, &path, FetchMode::Read);
-            let c = match &v {
-                Value::Object(_) => t.count(&v),
-                Value::Null => 0,
+            let c = match &v.kind() {
+                Kind::Object(_) => t.count(&v),
+                Kind::Null => 0,
                 _ => 1,
             };
             drop(v);
@@ -280,7 +282,7 @@ fn get_doc_namespaces_invalid_xml() {
     if let Ok(v) = r {
         let sx = t.sxe(&v);
         let ns = Sxe::get_doc_namespaces(&sx, false, true).unwrap();
-        assert!(matches!(ns, Value::Bool(false)), "{out}");
+        assert!(ns.as_bool() == Some(false), "{out}");
     }
 }
 
@@ -603,8 +605,8 @@ fn modern_documents_count_xmlns_attributes() {
     let legacy = Sxe::get_doc_namespaces(&sx, false, true).unwrap();
     sx.set_modern_document(true);
     let modern = Sxe::get_doc_namespaces(&sx, false, true).unwrap();
-    let has_d = |v: &Value| match v {
-        Value::Array(a) => a.get_str(b"d").is_some(),
+    let has_d = |v: &Value| match v.kind() {
+        Kind::Array(a) => a.get_str(b"d").is_some(),
         _ => false,
     };
     assert!(!has_d(&legacy));

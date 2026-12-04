@@ -3,6 +3,7 @@
 //! `ext/standard/file.c`: opening, reading and writing streams, whole-file
 //! helpers, and the path functions that do not stat.
 
+use php_runtime::Kind;
 use std::rc::Rc;
 
 use php_runtime::{Value, ZArray};
@@ -383,24 +384,24 @@ fn file_put_contents(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let path = path_arg(vm, a, 0)?;
     let data = a.at(1);
     let flags = a.int(2);
-    let src = match &data {
-        Value::Resource(r) => Some(res::stream_of_resource(vm, a, r)?),
+    let src = match &data.kind() {
+        Kind::Resource(r) => Some(res::stream_of_resource(vm, a, r)?),
         _ => None,
     };
     let ctx = context_arg(vm, a, 3, flags & lib::FILE_NO_DEFAULT_CONTEXT != 0)?;
     if path.is_empty() {
         return Err(vm.throw("ValueError", open::EMPTY_PATH_ERROR));
     }
-    let owned = match &data {
-        Value::Resource(_) => Owned::Stream,
-        Value::Array(arr) => {
+    let owned = match data.kind() {
+        Kind::Resource(_) => Owned::Stream,
+        Kind::Array(arr) => {
             let mut chunks = Vec::with_capacity(arr.len());
-            for (_, v) in arr.iter() {
+            for (_, v) in arr {
                 chunks.push(vm.value_to_string(v)?.as_bytes().to_vec());
             }
             Owned::Chunks(chunks)
         }
-        Value::Object(o) => {
+        Kind::Object(o) => {
             let cls = php_vm::object::class_of(o).clone();
             if cls.magic.to_string.is_some() {
                 Owned::Bytes(vm.value_to_string(&data)?.as_bytes().to_vec())
@@ -408,7 +409,7 @@ fn file_put_contents(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 Owned::Invalid
             }
         }
-        other => Owned::Bytes(vm.value_to_string(other)?.as_bytes().to_vec()),
+        _ => Owned::Bytes(vm.value_to_string(&data)?.as_bytes().to_vec()),
     };
     crate::userwrap::clear_last_object();
     let r = bridge::run(vm, || {
@@ -532,13 +533,13 @@ fn is_upload(vm: &Vm, path: &[u8]) -> bool {
         .any(|f| f.as_os_str().as_bytes() == path)
 }
 
-/// `is_uploaded_file()` (ext/standard/basic_functions.c).
+/// `is_uploaded_file()` (`ext/standard/basic_functions.c`).
 fn is_uploaded_file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let path = path_arg(vm, a, 0)?;
     Ok(Value::Bool(is_upload(vm, &path)))
 }
 
-/// `move_uploaded_file()` (ext/standard/basic_functions.c): renames the
+/// `move_uploaded_file()` (`ext/standard/basic_functions.c)`: renames the
 /// upload (then applies `0666 & ~umask`), or copies it and unlinks the
 /// original; the moved file stops being an upload.
 fn move_uploaded_file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -782,7 +783,7 @@ fn fputcsv(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let opts = csv_opts(vm, a, 2)?;
     let eol = a.get(5).map(|_| str_arg(a, 5));
     let mut strs = Vec::with_capacity(fields.len());
-    for (_, v) in fields.iter() {
+    for (_, v) in &fields {
         strs.push(vm.value_to_string(v)?.as_bytes().to_vec());
     }
     let line = php_stdstr::csv::fputcsv_line(&strs, &opts, eol.as_deref());
@@ -831,7 +832,7 @@ fn fscanf(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         Ok(SscanfResult::Assigned { values, count }) => {
             for (i, v) in values.into_iter().enumerate() {
                 if let Some(v) = v {
-                    if let Some(Value::Reference(r)) = a.values.get(i + 2) {
+                    if let Some(Kind::Reference(r)) = a.values.get(i + 2).map(Value::kind) {
                         r.set(scan_value(v));
                     }
                 }
@@ -870,8 +871,8 @@ fn format(vm: &mut Vm, fmt: &[u8], vals: &[Value], variadic: bool) -> VmResult<V
     let mut args = Vec::with_capacity(vals.len());
     for v in vals {
         let v = v.deref();
-        let s = match &v {
-            Value::Array(_) => b"Array".to_vec(),
+        let s = match &v.kind() {
+            Kind::Array(_) => b"Array".to_vec(),
             _ => vm.value_to_string(&v)?.as_bytes().to_vec(),
         };
         args.push(PArg {

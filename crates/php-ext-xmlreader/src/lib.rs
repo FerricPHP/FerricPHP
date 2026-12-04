@@ -19,6 +19,7 @@
 //!   diagnostics as `XMLReader::method(): ...` warnings (or records them
 //!   with `libxml_use_internal_errors(true)`).
 
+use php_runtime::Owned;
 use std::cell::RefCell;
 use std::io::Read;
 use std::rc::Rc;
@@ -88,8 +89,8 @@ fn with_reader<R>(
 }
 
 fn opt_bytes(a: &Args, n: usize) -> Option<Vec<u8>> {
-    a.opt(n).map(|v| match v {
-        Value::Str(s) => s.as_bytes().to_vec(),
+    a.opt(n).map(|v| match v.into_owned() {
+        Owned::Str(s) => s.as_bytes().to_vec(),
         _ => Vec::new(),
     })
 }
@@ -201,7 +202,7 @@ fn std_properties(o: &Obj) -> HashTable {
             if pi.flags & flags::STATIC != 0 || pi.is_virtual() {
                 continue;
             }
-            if let Some(Some(v)) = slots.get(pi.slot as usize) {
+            if let Some(v) = slots.get(pi.slot as usize).and_then(Value::as_opt) {
                 t.insert(
                     ArrayKey::Str(mangle(pi.flags, &pi.class, &pi.name)),
                     v.clone(),
@@ -409,8 +410,8 @@ fn expand(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Err(vm.throw("Error", NO_DOM));
     }
     // The copy goes into the base node's document (or none).
-    let base = match a.opt(0) {
-        Some(Value::Object(o)) => {
+    let base = match a.opt(0).map(Value::into_owned) {
+        Some(Owned::Object(o)) => {
             let Some(b) = php_ext_dom::interop::import_node(&o) else {
                 // `NODE_GET_OBJ`: an unconstructed DOM object.
                 let class = php_vm::object::display_name(&o.class_name());
@@ -582,12 +583,12 @@ fn path_or_null(vm: &mut Vm, a: &Args, n: usize, name: &str) -> VmResult<Option<
 }
 
 fn from_stream(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let res = match a.at(0) {
-        Value::Resource(r) => r,
+    let res = match a.at(0).into_owned() {
+        Owned::Resource(r) => r,
         other => {
             let msg = format!(
                 "XMLReader::fromStream(): Argument #1 ($stream) must be of type resource, {} given",
-                php_ext_streams::bridge::given_type(&other)
+                php_ext_streams::bridge::given_type(&Value::from(other))
             );
             return Err(vm.throw("TypeError", &msg));
         }
@@ -673,6 +674,8 @@ impl Extension for XmlReaderExt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn mangling() {
@@ -685,12 +688,18 @@ mod tests {
 
     #[test]
     fn prop_values() {
-        assert!(matches!(prop_value(PropValue::Int(3)), Value::Int(3)));
         assert!(matches!(
-            prop_value(PropValue::Bool(true)),
-            Value::Bool(true)
+            prop_value(PropValue::Int(3)).into_owned(),
+            Owned::Int(3)
         ));
-        assert!(matches!(opt_str_value(None), Value::Null));
-        assert!(matches!(opt_str_value(Some(b"x".to_vec())), Value::Str(_)));
+        assert!(matches!(
+            prop_value(PropValue::Bool(true)).into_owned(),
+            Owned::Bool(true)
+        ));
+        assert!(opt_str_value(None).is_null());
+        assert!(matches!(
+            opt_str_value(Some(b"x".to_vec())).into_owned(),
+            Owned::Str(_)
+        ));
     }
 }

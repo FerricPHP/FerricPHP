@@ -9,6 +9,7 @@ use crate::func::Method;
 use crate::object;
 use crate::vm::{FrameKind, PendingCall, Vm, VmResult};
 use php_runtime::{ArrayKey, Obj, Value, ZStr};
+use php_runtime::{Kind, Owned};
 use std::rc::Rc;
 
 /// `zend_fcall_info_cache` while resolving.
@@ -101,12 +102,12 @@ impl Vm {
         v: &Value,
         suppress_deprecations: bool,
     ) -> VmResult<Resolved> {
-        match v {
-            Value::Reference(r) => {
+        match v.kind() {
+            Kind::Reference(r) => {
                 let inner = r.get();
                 self.zend_is_callable(&inner, suppress_deprecations)
             }
-            Value::Str(s) => {
+            Kind::Str(s) => {
                 let name = s.as_bytes().strip_prefix(b"\\").unwrap_or(s.as_bytes());
                 // A name that is already lowercase ASCII needs no copy to
                 // look up (`NameMap` keys a borrowed slice); only one with
@@ -124,7 +125,7 @@ impl Vm {
                 let mut fcc = Fcc::default();
                 self.callable_check_func(s, &mut fcc, false, suppress_deprecations)
             }
-            Value::Array(a) => {
+            Kind::Array(a) => {
                 if a.len() != 2 {
                     return Ok(Err("array callback must have exactly two members".into()));
                 }
@@ -134,8 +135,8 @@ impl Vm {
                     return Ok(Err("array callback has to contain indices 0 and 1".into()));
                 };
                 let target = target.deref();
-                let Value::Str(method) = method.deref() else {
-                    if !matches!(target, Value::Str(_) | Value::Object(_)) {
+                let Owned::Str(method) = method.deref().into_owned() else {
+                    if !target.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::OBJECT) {
                         return Ok(Err(
                             "first array member is not a valid class name or object".into(),
                         ));
@@ -144,8 +145,8 @@ impl Vm {
                 };
                 let mut fcc = Fcc::default();
                 let mut strict = false;
-                match target {
-                    Value::Str(cn) => {
+                match target.into_owned() {
+                    Owned::Str(cn) => {
                         let ctx = self.callable_frame_ctx();
                         if let Err(e) = self.callable_check_class(
                             &cn,
@@ -157,7 +158,7 @@ impl Vm {
                             return Ok(Err(e));
                         }
                     }
-                    Value::Object(o) => {
+                    Owned::Object(o) => {
                         fcc.calling = Some(object::class_of(&o).clone());
                         fcc.object = Some(o);
                     }
@@ -169,7 +170,7 @@ impl Vm {
                 }
                 self.callable_check_func(&method, &mut fcc, strict, suppress_deprecations)
             }
-            Value::Object(o) => {
+            Kind::Object(o) => {
                 if let Some(c) = self.closure_call(o) {
                     return Ok(Ok(c));
                 }

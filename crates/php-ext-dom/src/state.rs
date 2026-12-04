@@ -11,6 +11,7 @@
 //! object (`$doc->documentElement === $doc->documentElement`), exactly like
 //! PHP's `_private` back-pointer.
 
+use php_runtime::{KeyRef, Kind};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -263,26 +264,26 @@ fn namespace_info(vm: &mut Vm, ni: NamespaceInfo) -> VmResult<Value> {
 
 /// Converts a VM value to a php-dom value.
 pub(crate) fn to_dom(vm: &mut Vm, v: &Value) -> DomValue {
-    match v {
-        Value::Null => DomValue::Null,
-        Value::Bool(b) => DomValue::Bool(*b),
-        Value::Int(i) => DomValue::Int(*i),
-        Value::Float(f) => DomValue::Float(*f),
-        Value::Str(s) => DomValue::Str(s.as_bytes().to_vec()),
-        Value::Reference(r) => to_dom(vm, &r.get()),
-        Value::Resource(_) => DomValue::Other("resource".into()),
-        Value::Array(a) => DomValue::Array(
+    match v.kind() {
+        Kind::Undef | Kind::Null => DomValue::Null,
+        Kind::Bool(b) => DomValue::Bool(*b),
+        Kind::Int(i) => DomValue::Int(*i),
+        Kind::Float(f) => DomValue::Float(*f),
+        Kind::Str(s) => DomValue::Str(s.as_bytes().to_vec()),
+        Kind::Reference(r) => to_dom(vm, &r.get()),
+        Kind::Resource(_) => DomValue::Other("resource".into()),
+        Kind::Array(a) => DomValue::Array(
             a.iter()
                 .map(|(k, v)| {
-                    let key = match k {
-                        ArrayKey::Int(i) => DomKey::Int(*i),
-                        ArrayKey::Str(s) => DomKey::Str(s.as_bytes().to_vec()),
+                    let key = match k.kind() {
+                        KeyRef::Int(i) => DomKey::Int(*i),
+                        KeyRef::Str(s) => DomKey::Str(s.as_bytes().to_vec()),
                     };
                     (key, to_dom(vm, v))
                 })
                 .collect(),
         ),
-        Value::Object(o) => {
+        Kind::Object(o) => {
             if let Some(d) = dom_object(o) {
                 return match d {
                     DomObject::Node(n) => DomValue::Node(n),
@@ -298,7 +299,7 @@ pub(crate) fn to_dom(vm: &mut Vm, v: &Value) -> DomValue {
                 return DomValue::Callable(Rc::new(v.clone()));
             }
             if cls.lc_name.as_bytes() == b"dom\\adjacentposition" {
-                if let Ok(Value::Str(name)) = vm.get_property(o, "name") {
+                if let Ok(Kind::Str(name)) = vm.get_property(o, "name").as_ref().map(Value::kind) {
                     if let Some(c) = php_dom::classes::find_class("Dom\\AdjacentPosition") {
                         if let Some((case, _)) = c
                             .enum_cases

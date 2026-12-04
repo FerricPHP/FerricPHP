@@ -356,6 +356,8 @@ impl Extension for Calendar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn local_ymd_of_epoch_is_1970_or_1969() {
@@ -375,7 +377,7 @@ mod tests {
     #[test]
     fn info_array_has_php_keys() {
         let info = cal::CalInfo::for_calendar(cal::Calendar::Gregorian);
-        let Value::Array(a) = info_array(&info) else {
+        let Owned::Array(a) = info_array(&info).into_owned() else {
             panic!("not an array");
         };
         let keys: Vec<String> = a.keys().map(|k| format!("{k:?}")).collect();

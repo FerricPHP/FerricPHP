@@ -4,6 +4,7 @@
 
 use php_intl::locale::{self as lib, LookupEntry, Subtag};
 use php_intl::Result;
+use php_runtime::{KeyRef, Owned};
 use php_runtime::{Value, ZArray, ZStr};
 use php_vm::ext::{Args, NativeFn, VmResult};
 use php_vm::Vm;
@@ -31,8 +32,8 @@ pub(crate) fn path(vm: &mut Vm, a: &Args, n: usize) -> VmResult<String> {
 
 /// A `Z_PARAM_PATH_OR_NULL` argument.
 pub(crate) fn opt_path(vm: &mut Vm, a: &Args, n: usize) -> VmResult<Option<String>> {
-    match a.opt(n) {
-        Some(Value::Str(z)) => {
+    match a.opt(n).map(Value::into_owned) {
+        Some(Owned::Str(z)) => {
             if z.as_bytes().contains(&0) {
                 return Err(core::value_error(
                     vm,
@@ -176,18 +177,18 @@ fn compose(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let arr = a.array(0);
     // Materialise the string views first (the closure borrows them).
     let mut entries: Vec<ComposeEntry> = Vec::new();
-    for (k, v) in arr.iter() {
-        let key = match k {
-            php_runtime::ArrayKey::Int(i) => i.to_string(),
-            php_runtime::ArrayKey::Str(z) => text(z),
+    for (k, v) in &arr {
+        let key = match k.kind() {
+            KeyRef::Int(i) => i.to_string(),
+            KeyRef::Str(z) => text(z),
         };
-        match v.deref() {
-            Value::Str(z) => entries.push((key, None, Some(text(&z)))),
-            Value::Array(items) => {
+        match v.deref().into_owned() {
+            Owned::Str(z) => entries.push((key, None, Some(text(&z)))),
+            Owned::Array(items) => {
                 let list = items
                     .values()
-                    .map(|x| match x.deref() {
-                        Value::Str(z) => Some(text(&z)),
+                    .map(|x| match x.deref().into_owned() {
+                        Owned::Str(z) => Some(text(&z)),
                         _ => None,
                     })
                     .collect();
@@ -252,8 +253,8 @@ fn filter_matches(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn entries(arr: &ZArray) -> Vec<Option<ZStr>> {
     arr.values()
-        .map(|v| match v.deref() {
-            Value::Str(z) => Some(z),
+        .map(|v| match v.deref().into_owned() {
+            Owned::Str(z) => Some(z),
             _ => None,
         })
         .collect()
@@ -299,8 +300,8 @@ fn accept_from_http(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // The per-element checks of php-src, including the bogus-locale one.
     if let Some(arr) = &available {
         for v in arr.values() {
-            match v.deref() {
-                Value::Str(z)
+            match v.deref().into_owned() {
+                Owned::Str(z)
                     if !z.as_bytes().contains(&0)
                         && z.len() <= php_intl::common::INTL_MAX_LOCALE_LEN =>
                 {

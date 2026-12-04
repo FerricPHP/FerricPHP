@@ -21,6 +21,7 @@
 use crate::class::Class;
 use crate::func::{flags, Builtin, Func, Method};
 use crate::vm::Vm;
+use php_runtime::Kind;
 use php_runtime::{
     ArrayKey, BinaryOp, CastTarget, Obj, PhpRef, PropertyPurpose, Value, ZArray, ZStr,
 };
@@ -403,7 +404,7 @@ pub(crate) fn http_build_query_leaf(vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// warning, error or `memory_limit` overrun can follow, and what the
 /// variable holds can be dropped without running any PHP code. The call
 /// then runs as the framed one.
-pub type PregMatchInPlaceFn = fn(&ZStr, &ZStr, bool, &mut Option<Value>) -> Option<Value>;
+pub type PregMatchInPlaceFn = fn(&ZStr, &ZStr, bool, &mut Value) -> Option<Value>;
 
 thread_local! {
     static PREG_MATCH_HOOK: std::cell::Cell<Option<PregMatchInPlaceFn>> =
@@ -421,7 +422,7 @@ pub(crate) fn preg_match_in_place(
     pattern: &ZStr,
     subject: &ZStr,
     global: bool,
-    slot: &mut Option<Value>,
+    slot: &mut Value,
 ) -> Option<Value> {
     let f = PREG_MATCH_HOOK
         .try_with(std::cell::Cell::get)
@@ -1293,7 +1294,7 @@ impl Vm {
     /// so observers never see it.
     pub fn response_headers_sent(&mut self) -> VmResult<bool> {
         let sent = self.call_function("headers_sent", Vec::new())?;
-        Ok(matches!(sent, Value::Bool(true)))
+        Ok(matches!(sent.kind(), Kind::Bool(true)))
     }
 
     /// Synchronizes the SAPI's MIME state, including default-header emission.
@@ -1561,7 +1562,7 @@ impl Vm {
     /// For a parameter marked `@unchecked` in a signature whose function
     /// parses an earlier argument itself: php-src's
     /// `ZEND_PARSE_PARAMETERS_START` parses the arguments in order and
-    /// stops at the first failure (Zend/zend_API.h), so a later argument's
+    /// stops at the first failure (`Zend/zend_API.h`), so a later argument's
     /// deprecation must not come before an earlier argument's error. The
     /// handler checks the earlier argument, then calls this for each later
     /// one, in order. An argument not passed, or a parameter without a type,
@@ -1616,11 +1617,11 @@ impl Vm {
             return Err(self.make_throw("TypeError", &msg));
         }
         if let Some(slot) = a.values.get_mut(n) {
-            match slot {
-                Value::Reference(r) => {
+            match slot.kind() {
+                Kind::Reference(r) => {
                     r.set(v);
                 }
-                other => *other = v,
+                _ => *slot = v,
             }
         }
         Ok(())
@@ -1709,7 +1710,7 @@ impl Vm {
         let call = crate::vm::PendingCall {
             scope: Some(m.scope()),
             called: Some(class.clone()),
-            args: args.into_iter().map(Some).collect(),
+            args: args.into_iter().collect(),
             ..crate::vm::PendingCall::new(m.func.clone())
         };
         Some(self.call_pending(call))
@@ -1894,7 +1895,7 @@ impl Vm {
         let n = ZStr::from(name);
         let cls = crate::object::class_of(o).clone();
         if let Some(pi) = cls.props.iter().rev().find(|p| p.name == n) {
-            crate::object::data(o).slots.borrow_mut()[pi.slot as usize] = Some(v);
+            crate::object::data(o).slots.borrow_mut()[pi.slot as usize] = v;
             return;
         }
         self.write_dynamic_prop(o, n, v);
@@ -1960,8 +1961,8 @@ impl Args {
     /// String argument `n` (declared `string`; already coerced).
     #[inline]
     pub fn str(&self, n: usize) -> ZStr {
-        match self.values.get(n) {
-            Some(Value::Str(s)) => s.clone(),
+        match self.values.get(n).map(Value::kind) {
+            Some(Kind::Str(s)) => s.clone(),
             _ => crate::builtins::util::s(self, n),
         }
     }
@@ -1971,8 +1972,8 @@ impl Args {
     /// without taking a reference), else [`Args::str`]'s owned string.
     #[inline]
     pub fn zstr(&self, n: usize) -> std::borrow::Cow<'_, ZStr> {
-        match self.values.get(n) {
-            Some(Value::Str(s)) => std::borrow::Cow::Borrowed(s),
+        match self.values.get(n).map(Value::kind) {
+            Some(Kind::Str(s)) => std::borrow::Cow::Borrowed(s),
             _ => std::borrow::Cow::Owned(crate::builtins::util::s(self, n)),
         }
     }
@@ -1985,9 +1986,9 @@ impl Args {
         if !self.has(n) {
             return None;
         }
-        match self.values.get(n) {
-            Some(Value::Int(i)) => Some(*i),
-            Some(Value::Null) | None => None,
+        match self.values.get(n).map(Value::kind) {
+            Some(Kind::Int(i)) => Some(*i),
+            Some(Kind::Undef | Kind::Null) | None => None,
             Some(_) => self.opt(n).map(|_| self.int(n)),
         }
     }
@@ -2001,8 +2002,8 @@ impl Args {
     /// Integer argument `n` (declared `int`).
     #[inline]
     pub fn int(&self, n: usize) -> i64 {
-        match self.values.get(n) {
-            Some(Value::Int(i)) => *i,
+        match self.values.get(n).map(Value::kind) {
+            Some(Kind::Int(i)) => *i,
             _ => crate::builtins::util::i(self, n),
         }
     }
@@ -2010,8 +2011,8 @@ impl Args {
     /// Float argument `n` (declared `float`).
     #[inline]
     pub fn float(&self, n: usize) -> f64 {
-        match self.values.get(n) {
-            Some(Value::Float(f)) => *f,
+        match self.values.get(n).map(Value::kind) {
+            Some(Kind::Float(f)) => *f,
             _ => crate::builtins::util::f(self, n),
         }
     }
@@ -2020,8 +2021,8 @@ impl Args {
     /// (`Z_PARAM_BOOL`'s fast path) before the general helper.
     #[inline]
     pub fn bool(&self, n: usize) -> bool {
-        match self.values.get(n) {
-            Some(Value::Bool(b)) => *b,
+        match self.values.get(n).map(Value::kind) {
+            Some(Kind::Bool(b)) => *b,
             _ => crate::builtins::util::b(self, n),
         }
     }
@@ -2038,8 +2039,8 @@ impl Args {
     /// [`Args::array`]'s owned array.
     #[inline]
     pub fn array_ref(&self, n: usize) -> std::borrow::Cow<'_, ZArray> {
-        match self.values.get(n) {
-            Some(Value::Array(x)) => std::borrow::Cow::Borrowed(x),
+        match self.values.get(n).map(Value::kind) {
+            Some(Kind::Array(x)) => std::borrow::Cow::Borrowed(x),
             _ => std::borrow::Cow::Owned(crate::builtins::util::arr(self, n)),
         }
     }
@@ -2049,9 +2050,9 @@ impl Args {
     /// [`Args::at`] returns, without copying a plain value.
     #[inline]
     pub fn at_ref(&self, n: usize) -> std::borrow::Cow<'_, Value> {
-        match self.values.get(n) {
-            Some(Value::Reference(r)) => std::borrow::Cow::Owned(r.get()),
-            Some(v) => std::borrow::Cow::Borrowed(v),
+        match self.values.get(n).map(|v| (v, v.kind())) {
+            Some((_, Kind::Reference(r))) => std::borrow::Cow::Owned(r.get()),
+            Some((v, _)) => std::borrow::Cow::Borrowed(v),
             None => std::borrow::Cow::Owned(Value::Null),
         }
     }
@@ -2070,13 +2071,13 @@ impl Args {
         if !self.has(n) {
             return None;
         }
-        match self.values.get(n) {
-            Some(Value::Null) | None => None,
-            Some(Value::Reference(r)) => {
+        match self.values.get(n).map(|v| (v, v.kind())) {
+            Some((_, Kind::Undef | Kind::Null)) | None => None,
+            Some((_, Kind::Reference(r))) => {
                 let v = r.get();
                 (!v.is_null()).then_some(std::borrow::Cow::Owned(v))
             }
-            Some(v) => Some(std::borrow::Cow::Borrowed(v)),
+            Some((v, _)) => Some(std::borrow::Cow::Borrowed(v)),
         }
     }
 
@@ -2128,6 +2129,9 @@ pub fn check_signature_borrowed(sig: &str) -> (&str, usize) {
     let _ = flags::PUBLIC;
     (s.name, s.params.len())
 }
+
+/// The entries of [`Vm::method_name_cache`].
+const METHOD_NAME_CACHE: usize = 4;
 
 #[cfg(test)]
 mod tests {
@@ -2252,6 +2256,3 @@ mod tests {
         );
     }
 }
-
-/// The entries of [`Vm::method_name_cache`].
-const METHOD_NAME_CACHE: usize = 4;

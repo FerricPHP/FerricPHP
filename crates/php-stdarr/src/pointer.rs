@@ -10,6 +10,7 @@
 
 use crate::util::deprecated;
 use crate::ArrayContext;
+use php_runtime::Kind;
 use php_runtime::{HashTable, PhpRef, PropertyPurpose, RtResult, RuntimeError, Value, ZArray};
 
 fn object_table<C: ArrayContext + ?Sized>(
@@ -17,9 +18,9 @@ fn object_table<C: ArrayContext + ?Sized>(
     func: &str,
     v: &Value,
 ) -> RtResult<Option<ZArray>> {
-    match v {
-        Value::Array(a) => Ok(Some(a.clone())),
-        Value::Object(o) => {
+    match v.kind() {
+        Kind::Array(a) => Ok(Some(a.clone())),
+        Kind::Object(o) => {
             deprecated(
                 ctx,
                 func,
@@ -30,10 +31,10 @@ fn object_table<C: ArrayContext + ?Sized>(
                     .unwrap_or_default(),
             ))
         }
-        Value::Reference(r) => object_table(ctx, func, &r.get()),
-        other => Err(RuntimeError::TypeError(format!(
+        Kind::Reference(r) => object_table(ctx, func, &r.get()),
+        _ => Err(RuntimeError::TypeError(format!(
             "{func}(): Argument #1 ($array) must be of type array, {} given",
-            other.value_name()
+            v.value_name()
         ))),
     }
 }
@@ -56,19 +57,23 @@ fn move_pointer<C: ArrayContext + ?Sized>(
     // value out first only to test its type cost a clone and a drop.
     {
         let mut slot = array.borrow_mut();
-        if let Value::Array(a) = &mut *slot {
-            if a.is_empty() {
+        if slot.as_array().is_some() {
+            if slot.as_array().is_some_and(|a| a.is_empty()) {
                 return Ok(Value::Bool(false));
             }
-            let ht = a.make_mut();
+            let Some(ht) = slot.as_array_mut() else {
+                unreachable!("an array")
+            };
             op(ht);
             // `php_array_iter_return_current()`'s `ZVAL_COPY_DEREF`: a
             // plain element is copied once; a reference (it may be to this
             // very variable) is read after the borrow ends.
             let r = match ht.current() {
                 None => return Ok(Value::Bool(false)),
-                Some(Value::Reference(r)) => r.clone(),
-                Some(v) => return Ok(v.clone()),
+                Some(v) => match v.kind() {
+                    Kind::Reference(r) => r.clone(),
+                    _ => return Ok(v.clone()),
+                },
             };
             drop(slot);
             return Ok(r.get());
@@ -113,7 +118,7 @@ pub fn current<C: ArrayContext + ?Sized>(
     func: &str,
     array: &Value,
 ) -> RtResult<Value> {
-    if let Value::Array(a) = array {
+    if let Kind::Array(a) = array.kind() {
         return Ok(current_value(a));
     }
     Ok(object_table(ctx, func, array)?.map_or(Value::Bool(false), |a| current_value(&a)))
@@ -125,7 +130,7 @@ pub fn key<C: ArrayContext + ?Sized>(ctx: &mut C, array: &Value) -> RtResult<Val
         a.current_key()
             .map_or(Value::Null, php_runtime::ArrayKey::to_value)
     };
-    if let Value::Array(a) = array {
+    if let Kind::Array(a) = array.kind() {
         return Ok(k(a));
     }
     Ok(object_table(ctx, "key", array)?.map_or(Value::Null, |a| k(&a)))

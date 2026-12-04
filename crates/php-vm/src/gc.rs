@@ -67,6 +67,7 @@ pub use traverse::{register_traverse, register_traverse_with, GcTraverse, GcVisi
 use crate::object::{oflags, ObjectData};
 use crate::vm::{Vm, VmResult};
 use php_runtime::array::ElementRelease;
+use php_runtime::Kind;
 use php_runtime::{Obj, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -760,11 +761,11 @@ pub fn add_root_provider(p: RootProvider) {
 /// already buffered a count test and a test of its mark.
 #[inline]
 pub fn possible_root(v: &Value) {
-    match v {
-        Value::Object(o) => root_obj(o),
+    match v.kind() {
+        Kind::Object(o) => root_obj(o),
         // Releasing the last handle of a reference releases its value.
-        Value::Reference(r) if r.refcount() == 1 => released_ref(r),
-        Value::Array(a) => {
+        Kind::Reference(r) if r.refcount() == 1 => released_ref(r),
+        Kind::Array(a) => {
             if a.refcount() == 1 {
                 if !a.is_empty() {
                     released_array(a);
@@ -819,10 +820,10 @@ pub(crate) use traverse::{is_traversed, root_frame, root_native_state};
 #[inline(never)]
 fn released_ref(r: &php_runtime::PhpRef) {
     if let Some(inner) = r.try_borrow() {
-        match &*inner {
-            Value::Object(o) => root_obj(o),
+        match inner.kind() {
+            Kind::Object(o) => root_obj(o),
             // `zend_reference` freed: `i_zval_ptr_dtor` of its array.
-            Value::Array(a) if a.refcount() >= 2 && a.gc_root_mark() == 0 => {
+            Kind::Array(a) if a.refcount() >= 2 && a.gc_root_mark() == 0 => {
                 php_runtime::ref_roots::array_released(a);
             }
             _ => {}
@@ -847,13 +848,13 @@ fn released_array(a: &php_runtime::ZArray) {
     loop {
         // Only the elements that can be or hold a root: a table of scalars
         // and strings costs a tag test an element.
-        arr.for_each_counted(|v| match v {
-            Value::Array(inner) if inner.refcount() == 1 => {
+        arr.for_each_counted(|v| match v.kind() {
+            Kind::Array(inner) if inner.refcount() == 1 => {
                 if !inner.is_empty() {
                     pending.push(inner);
                 }
             }
-            Value::Array(_) | Value::Object(_) | Value::Reference(_) => possible_root(v),
+            Kind::Array(_) | Kind::Object(_) | Kind::Reference(_) => possible_root(v),
             _ => {}
         });
         let Some(next) = pending.pop() else {
@@ -877,11 +878,15 @@ fn released_array(a: &php_runtime::ZArray) {
 /// and scalars are [`Value::release`].
 #[inline]
 pub(crate) fn release_rooted_value(v: Value) {
-    match v {
-        Value::Array(a) if a.refcount() == 1 && !a.is_empty() && !is_protected() => {
-            a.release_last_with::<ReleaseElement>();
-        }
-        Value::Array(a) => {
+    // One switch on the type byte (`i_zval_ptr_dtor`'s), the handle taken
+    // out by its known type.
+    match v.ty() {
+        php_runtime::ty::ARRAY => {
+            let Ok(a) = v.try_into_array() else { return };
+            if a.refcount() == 1 && !a.is_empty() && !is_protected() {
+                a.release_last_with::<ReleaseElement>();
+                return;
+            }
             // `possible_root` of an array that is empty, protected or held
             // elsewhere.
             if a.refcount() == 1 {
@@ -893,18 +898,21 @@ pub(crate) fn release_rooted_value(v: Value) {
             }
             drop(a);
         }
-        Value::Object(o) => {
+        php_runtime::ty::OBJECT => {
+            let Ok(o) = v.try_into_obj() else { return };
             root_obj(&o);
             drop(o);
         }
-        Value::Reference(r) => {
+        php_runtime::ty::REFERENCE => {
+            let Ok(r) = v.try_into_ref() else { return };
             // Releasing the last handle of a reference releases its value.
             if r.refcount() == 1 {
                 released_ref(&r);
             }
             drop(r);
         }
-        other => other.release(),
+        // A string (its decrement) or a value that owns nothing.
+        _ => drop(v),
     }
 }
 
@@ -960,11 +968,12 @@ impl ElementRelease for ReleaseElement {
 /// releasing it is no `GC_DELREF`.
 #[inline]
 pub(crate) fn release_duplicate(v: Value) {
-    let quiet = match &v {
-        Value::Reference(r) => {
+    let quiet = match v.kind() {
+        Kind::Reference(r) => {
             r.refcount() > 1
-                && r.try_borrow()
-                    .is_some_and(|x| matches!(*x, Value::Array(_) | Value::Object(_)))
+                && r.try_borrow().is_some_and(|x| {
+                    x.ty_in(php_runtime::tymask::ARRAY | php_runtime::tymask::OBJECT)
+                })
         }
         _ => false,
     };
@@ -985,13 +994,13 @@ pub(crate) fn release_duplicate(v: Value) {
 /// found alive only through such a holder would otherwise leak once the
 /// holder is released (`Zend/tests/gc/gc_047`).
 pub(crate) fn root_live_value(v: &Value) {
-    match v {
-        Value::Object(o) => root_live_obj(o),
-        Value::Array(a) => root_live_array(a),
-        Value::Reference(r) => match r.try_borrow().as_deref() {
-            Some(Value::Object(o)) => root_live_obj(o),
+    match v.kind() {
+        Kind::Object(o) => root_live_obj(o),
+        Kind::Array(a) => root_live_array(a),
+        Kind::Reference(r) => match r.try_borrow().as_deref().map(Value::kind) {
+            Some(Kind::Object(o)) => root_live_obj(o),
             // A reference to an array is the root in this model.
-            Some(Value::Array(_)) => php_runtime::ref_roots::check_possible_root(r),
+            Some(Kind::Array(_)) => php_runtime::ref_roots::check_possible_root(r),
             _ => {}
         },
         _ => {}
@@ -1236,7 +1245,7 @@ pub fn frame_released(f: &crate::vm::Frame, caller_this: Option<&Obj>) {
     cvs_released(f.slots.cvs());
     if f.symtab_attached() && Rc::strong_count(f.vars_store()) == 1 {
         if let Ok(vars) = f.vars_store().try_borrow() {
-            for v in vars.slots.iter().flatten() {
+            for v in vars.slots.iter().filter(|v| v.is_def()) {
                 possible_root(v);
             }
         }
@@ -1256,8 +1265,14 @@ pub fn frame_released(f: &crate::vm::Frame, caller_this: Option<&Obj>) {
 #[allow(clippy::inline_always)] // the loop of every returning frame with roots
 pub(crate) fn cvs_released(cvs: &[crate::vm::CvSlot]) {
     for slot in cvs {
-        if let Some(v @ (Value::Object(_) | Value::Array(_) | Value::Reference(_))) = slot.get() {
-            possible_root(v);
+        if let Some(v) = slot.get() {
+            if v.ty_in(
+                php_runtime::tymask::OBJECT
+                    | php_runtime::tymask::ARRAY
+                    | php_runtime::tymask::REFERENCE,
+            ) {
+                possible_root(v);
+            }
         }
     }
 }

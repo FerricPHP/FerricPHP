@@ -4,6 +4,7 @@
 
 use php_openssl::csr::CsrNewReturn;
 use php_openssl::BoolOrInt;
+use php_runtime::Owned;
 use php_runtime::Value;
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
 use php_vm::Vm;
@@ -126,7 +127,7 @@ fn csr_export(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn csr_sign(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let csr = csr_hold(vm, &a.at(0))?;
     let ca = match a.at(1) {
-        Value::Null => None,
+        null_v if null_v.is_null() => None,
         v => Some(cert_hold(vm, &v)?),
     };
     let key = key_hold(vm, &a.at(2))?;
@@ -155,7 +156,7 @@ fn csr_new(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let dn = to_php_array(&a.array(0));
     let current = a.at(1);
     let key = match current {
-        Value::Null => None,
+        null_v if null_v.is_null() => None,
         v => Some(key_hold(vm, &v)?),
     };
     let options = opt_array(a, 2).map(|o| to_php_array(&o));
@@ -192,7 +193,7 @@ fn csr_get_public_key(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn spki_new(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Value::Object(o) = a.at(0) else {
+    let Owned::Object(o) = a.at(0).into_owned() else {
         return Ok(Value::Bool(false));
     };
     let Some(key) = crate::objects::key_of(&o) else {

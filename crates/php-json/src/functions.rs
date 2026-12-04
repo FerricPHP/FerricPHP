@@ -13,6 +13,7 @@ use crate::encode::Encoder;
 use crate::error::{DecodeError, ErrorCode, JsonError};
 use crate::flags::{INVALID_UTF8_IGNORE, PARTIAL_OUTPUT_ON_ERROR, THROW_ON_ERROR};
 use crate::host::JsonHost;
+use php_runtime::Kind;
 use php_runtime::{RtResult, RuntimeError, Value, ZStr};
 
 /// The per-request JSON state: the details of the last error
@@ -84,9 +85,9 @@ pub fn json_encode(
 /// byte up (each step a reallocation and a `memory_limit` check).
 #[inline]
 fn initial_capacity(value: &Value) -> usize {
-    match value {
-        Value::Array(_) | Value::Object(_) => 128,
-        Value::Str(s) if s.len() <= 4096 => s.len() + 16,
+    match value.kind() {
+        Kind::Array(_) | Kind::Object(_) => 128,
+        Kind::Str(s) if s.len() <= 4096 => s.len() + 16,
         _ => 32,
     }
 }

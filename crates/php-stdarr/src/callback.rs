@@ -14,6 +14,7 @@ use php_runtime::{
     ops, ArrayKey, HashTable, IterId, Obj, PhpRef, PropertyPurpose, RtResult, RuntimeContext,
     RuntimeError, Value, ZArray,
 };
+use php_runtime::{Kind, KindMut, Owned};
 
 // ---------------------------------------------------------------------------
 // array_walk
@@ -23,7 +24,7 @@ use php_runtime::{
 /// iterator's position, advancing the iterator. `Ok(None)` at the end.
 fn walk_fetch(target: &PhpRef, iter: IterId) -> RtResult<Option<(ArrayKey, PhpRef)>> {
     let mut slot = target.borrow_mut();
-    let Value::Array(a) = &mut *slot else {
+    let KindMut::Array(mut a) = slot.kind_mut() else {
         return Err(RuntimeError::TypeError(
             "Iterated value is no longer an array or object".to_string(),
         ));
@@ -55,17 +56,18 @@ fn walk_element<C: ArrayContext + ?Sized>(
     recursive: bool,
     guard: &mut Guard,
 ) -> RtResult<()> {
-    let is_array = matches!(&*elem.borrow(), Value::Array(_));
+    let is_array = matches!(elem.borrow().kind(), Kind::Array(_));
     if recursive && is_array {
         let addr = {
             let mut b = elem.borrow_mut();
-            match &mut *b {
-                Value::Array(a) => {
+            let addr = match b.kind_mut() {
+                KindMut::Array(mut a) => {
                     a.make_mut();
                     a.addr()
                 }
                 _ => 0,
-            }
+            };
+            addr
         };
         if guard.contains(addr) {
             return Err(RuntimeError::Error("Recursion detected".to_string()));
@@ -95,7 +97,7 @@ fn walk_inner<C: ArrayContext + ?Sized>(
 ) -> RtResult<()> {
     let iter = {
         let mut slot = target.borrow_mut();
-        let Value::Array(a) = &mut *slot else {
+        let KindMut::Array(mut a) = slot.kind_mut() else {
             return Ok(());
         };
         if a.is_empty() {
@@ -121,7 +123,7 @@ fn walk_inner<C: ArrayContext + ?Sized>(
         }
     }
     if let Some(mut slot) = target.try_borrow_mut() {
-        if let Value::Array(a) = &mut *slot {
+        if let KindMut::Array(mut a) = slot.kind_mut() {
             a.make_mut().iterator_del(iter);
         }
     }
@@ -193,9 +195,9 @@ fn php_walk<C: ArrayContext + ?Sized>(
     recursive: bool,
 ) -> RtResult<()> {
     let mut guard = Guard::default();
-    match array.get() {
-        Value::Array(_) => walk_inner(ctx, array, callback, userdata, recursive, &mut guard),
-        Value::Object(o) => {
+    match array.get().into_owned() {
+        Owned::Array(_) => walk_inner(ctx, array, callback, userdata, recursive, &mut guard),
+        Owned::Object(o) => {
             deprecated(
                 ctx,
                 func,
@@ -205,7 +207,7 @@ fn php_walk<C: ArrayContext + ?Sized>(
             )?;
             walk_object(ctx, &o, callback, userdata, recursive, &mut guard)
         }
-        other => Err(not_array_error(func, 1, Some("array"), &other)),
+        other => Err(not_array_error(func, 1, Some("array"), &Value::from(other))),
     }
 }
 
@@ -247,7 +249,7 @@ pub fn array_map<C: RuntimeContext + ?Sized>(
 ) -> RtResult<ZArray> {
     const F: &str = "array_map";
     if let [single] = arrays {
-        let Value::Array(input) = single else {
+        let Kind::Array(input) = single.kind() else {
             return Err(not_array_error(F, 2, Some("array"), single));
         };
         let Some(cb) = callback else {
@@ -283,7 +285,7 @@ pub fn array_map<C: RuntimeContext + ?Sized>(
             }
         } else {
             out = HashTable::with_capacity(input.len());
-            for (k, v) in input.iter() {
+            for (k, v) in input {
                 let r = cb.call_slice(ctx, &mut [v.clone()])?;
                 add_new(&mut out, k, r);
             }
@@ -293,7 +295,7 @@ pub fn array_map<C: RuntimeContext + ?Sized>(
     let mut tables = Vec::with_capacity(arrays.len());
     let mut maxlen = 0usize;
     for (i, a) in arrays.iter().enumerate() {
-        let Value::Array(t) = a else {
+        let Kind::Array(t) = a.kind() else {
             return Err(not_array_error(
                 F,
                 i + 2,
@@ -384,12 +386,12 @@ pub fn array_filter<C: RuntimeContext + ?Sized>(
 /// may warn about NaN, and everything else take [`Value::to_bool`]).
 #[inline]
 fn is_true<C: RuntimeContext + ?Sized>(ctx: &mut C, v: &Value) -> RtResult<bool> {
-    Ok(match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Int(i) => *i != 0,
-        Value::Str(s) => !(s.is_empty() || s.as_bytes() == b"0"),
-        other => other.to_bool(ctx)?,
+    Ok(match v.kind() {
+        Kind::Null => false,
+        Kind::Bool(b) => *b,
+        Kind::Int(i) => *i != 0,
+        Kind::Str(s) => !(s.is_empty() || s.as_bytes() == b"0"),
+        _ => v.to_bool(ctx)?,
     })
 }
 

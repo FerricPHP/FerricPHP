@@ -29,6 +29,7 @@
 
 mod host;
 
+use php_runtime::Owned;
 use std::cell::RefCell;
 
 use host::{rt_throw, VmFilterHost};
@@ -55,10 +56,8 @@ thread_local! {
 fn superglobal(vm: &Vm, name: &[u8]) -> Option<ZArray> {
     let mut g = vm.globals.borrow_mut();
     let i = g.find(name)?;
-    match g.slots.get(i as usize)?.as_ref()?.deref() {
-        Value::Array(a) => Some(a),
-        _ => None,
-    }
+    let v = g.slots.get(i as usize)?.as_opt()?.deref();
+    v.try_into_array().ok()
 }
 
 /// Replaces a superglobal array.
@@ -66,7 +65,7 @@ fn set_superglobal(vm: &Vm, name: &[u8], value: ZArray) {
     let mut g = vm.globals.borrow_mut();
     let i = g.find_or_add(name) as usize;
     if let Some(slot) = g.slots.get_mut(i) {
-        *slot = Some(Value::Array(value));
+        *slot = Value::Array(value);
     }
 }
 
@@ -90,14 +89,14 @@ fn filter_superglobal(vm: &mut Vm, name: &[u8], filter: i64, flags: i64) -> VmRe
 /// remaining values are not registered.
 fn filter_array(vm: &mut Vm, arr: &ZArray, filter: i64, flags: i64) -> VmResult<ZArray> {
     let mut out = ZArray::new();
-    for (k, v) in arr.iter() {
-        let v = match v.deref() {
-            Value::Str(raw) if !default_output_fits(raw.as_bytes(), filter) => Value::from(""),
-            Value::Str(raw) => run(vm, |h| {
+    for (k, v) in arr {
+        let v = match v.deref().into_owned() {
+            Owned::Str(raw) if !default_output_fits(raw.as_bytes(), filter) => Value::from(""),
+            Owned::Str(raw) => run(vm, |h| {
                 php_filter::apply_default_filter(h, raw.as_bytes(), filter, flags)
             })?,
-            Value::Array(inner) => Value::Array(filter_array(vm, &inner, filter, flags)?),
-            other => other,
+            Owned::Array(inner) => Value::Array(filter_array(vm, &inner, filter, flags)?),
+            other => Value::from(other),
         };
         out.make_mut().insert(k.clone(), v);
         if php_memlimit::is_pending() {
@@ -241,9 +240,9 @@ const EXPANDING: [i64; 3] = [
 /// Whether `filter`/`options` (any nesting) select an [`EXPANDING`] filter.
 fn uses_expanding(filter: Option<i64>, options: &FilterArgs) -> bool {
     fn scan(v: &Value) -> bool {
-        match v.deref() {
-            Value::Int(i) => EXPANDING.contains(&i),
-            Value::Array(a) => a.values().any(scan),
+        match v.deref().into_owned() {
+            Owned::Int(i) => EXPANDING.contains(&i),
+            Owned::Array(a) => a.values().any(scan),
             _ => false,
         }
     }
@@ -257,13 +256,13 @@ fn uses_expanding(filter: Option<i64>, options: &FilterArgs) -> bool {
 /// Upper bound of the encoded size of the strings in `v`: every byte that
 /// is not ASCII alphanumeric may become a 6-byte entity (`&#255;`).
 fn encoded_bound(v: &Value) -> usize {
-    match v.deref() {
-        Value::Str(s) => s
+    match v.deref().into_owned() {
+        Owned::Str(s) => s
             .as_bytes()
             .iter()
             .map(|b| if b.is_ascii_alphanumeric() { 1 } else { 6 })
             .sum(),
-        Value::Array(a) => a.values().map(encoded_bound).sum(),
+        Owned::Array(a) => a.values().map(encoded_bound).sum(),
         _ => 0,
     }
 }
@@ -291,9 +290,9 @@ fn storage_of(inputs: &FilterInputs, input_type: i64) -> Option<&ZArray> {
 
 /// The `array|int $options` argument (`default` when not passed).
 fn options(a: &Args, n: usize, default: i64) -> FilterArgs {
-    match a.get(n) {
-        Some(Value::Array(arr)) => FilterArgs::Array(arr),
-        Some(Value::Int(i)) => FilterArgs::Long(i),
+    match a.get(n).map(Value::into_owned) {
+        Some(Owned::Array(arr)) => FilterArgs::Array(arr),
+        Some(Owned::Int(i)) => FilterArgs::Long(i),
         _ => FilterArgs::Long(default),
     }
 }
@@ -342,7 +341,7 @@ fn filter_input(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let filter = int_or(a, 2, php_filter::constants::FILTER_DEFAULT);
     let opts = options(a, 3, 0);
     if let Some(value) = storage_of(&inputs, ty).and_then(|s| s.get_str(name.as_bytes())) {
-        if !reserve_output(&value, Some(filter), &opts) {
+        if !reserve_output(value, Some(filter), &opts) {
             return Ok(Value::Null);
         }
     }

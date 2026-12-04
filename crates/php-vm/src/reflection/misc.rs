@@ -13,6 +13,7 @@ use crate::object;
 use crate::types::{mask, TypeDecl};
 use crate::vm::{Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, Obj, Value, ZArray, ZStr};
+use php_runtime::{KeyRef, Kind, Owned};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -337,7 +338,11 @@ impl GenFrame {
             args: f
                 .args()
                 .iter()
-                .map(|a| a.clone().map(|v| v.deref()).unwrap_or_default())
+                .map(|a| {
+                    a.as_opt()
+                        .map(php_runtime::Value::deref)
+                        .unwrap_or_default()
+                })
                 .collect(),
         }
     }
@@ -399,7 +404,7 @@ fn gen_closed(vm: &mut Vm) -> crate::vm::Throw {
 
 fn rg_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let o = this(a);
-    let Value::Object(g) = a.at(0) else {
+    let Owned::Object(g) = a.at(0).into_owned() else {
         return Ok(Value::Null);
     };
     let f = gen_frame(vm, &g).and_then(|f| gen_fnref(&f));
@@ -456,8 +461,8 @@ fn gen_fnref_by_name(vm: &mut Vm, g: &Obj) -> Option<FnRef> {
     let props = vm
         .props_for(g, php_runtime::PropertyPurpose::Debug)
         .ok()??;
-    let name = match props.get(&ArrayKey::from("function"))? {
-        Value::Str(s) => s.clone(),
+    let name = match props.get(&ArrayKey::from("function"))?.kind() {
+        Kind::Str(s) => s.clone(),
         _ => return None,
     };
     if let Some(p) = crate::call::find_double_colon(name.as_bytes()) {
@@ -516,8 +521,8 @@ fn rg_is_closed(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn rg_get_trace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let g = this_gen(vm, a)?;
-    let options = match a.get(0) {
-        Some(Value::Int(i)) => i,
+    let options = match a.get(0).map(Value::into_owned) {
+        Some(Owned::Int(i)) => i,
         _ => 1,
     };
     if gen_frame(vm, &g).is_none() {
@@ -654,7 +659,7 @@ fn fiber_check(vm: &mut Vm, f: &Obj) -> VmResult<()> {
 
 fn rfb_construct(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let o = this(a);
-    if let Value::Object(f) = a.at(0) {
+    if let Owned::Object(f) = a.at(0).into_owned() {
         object::set_internal(&o, Refl::Fiber(f));
     }
     Ok(Value::Null)
@@ -690,8 +695,8 @@ fn rfb_get_callable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn rfb_get_trace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let f = this_fiber(vm, a)?;
     fiber_check(vm, &f)?;
-    let options = match a.get(0) {
-        Some(Value::Int(i)) => i,
+    let options = match a.get(0).map(Value::into_owned) {
+        Some(Owned::Int(i)) => i,
         _ => 1,
     };
     let (ignore_args, provide_object) = (options & 2 != 0, options & 1 != 0);
@@ -763,18 +768,18 @@ thread_local! {
 }
 
 fn rr_from_array_element(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Value::Array(arr) = a.at(0) else {
+    let Owned::Array(arr) = a.at(0).into_owned() else {
         return Ok(Value::Null);
     };
-    let key = match a.at(1) {
-        Value::Int(i) => ArrayKey::Int(i),
-        Value::Str(s) => ArrayKey::from_zstr(&s),
+    let key = match a.at(1).into_owned() {
+        Owned::Int(i) => ArrayKey::Int(i),
+        Owned::Str(s) => ArrayKey::from_zstr(&s),
         _ => return Ok(Value::Null),
     };
-    match arr.get(&key) {
+    match arr.get(&key).map(Value::kind) {
         None => Err(rexc(vm, "Array key not found")),
-        Some(Value::Reference(r)) => {
-            let self_ref = matches!(&*r.borrow(), Value::Array(x) if ZArray::ptr_eq(x, &arr));
+        Some(Kind::Reference(r)) => {
+            let self_ref = matches!(r.borrow().kind(), Kind::Array(x) if ZArray::ptr_eq(x, &arr));
             if r.refcount() == 1 && !self_ref {
                 return Ok(Value::Null);
             }
@@ -874,8 +879,12 @@ fn re_get_version(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// The functions of extension `m` in registration order
 /// (`get_extension_funcs()`).
 fn ext_functions(vm: &mut Vm, m: &str) -> Vec<(ZStr, Func)> {
-    let names = match vm.call_function("get_extension_funcs", vec![Value::Str(ZStr::from(m))]) {
-        Ok(Value::Array(a)) => a
+    let names = match vm
+        .call_function("get_extension_funcs", vec![Value::Str(ZStr::from(m))])
+        .as_ref()
+        .map(Value::kind)
+    {
+        Ok(Kind::Array(a)) => a
             .values()
             .filter_map(|v| v.as_str().cloned())
             .collect::<Vec<_>>(),
@@ -905,22 +914,20 @@ fn re_get_functions(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// The constants of extension `m` in registration order
 /// (`get_defined_constants(true)[$m]`).
 fn ext_constants(vm: &mut Vm, m: &str) -> Vec<(ZStr, Value)> {
-    let Ok(Value::Array(all)) = vm.call_function("get_defined_constants", vec![Value::Bool(true)])
-    else {
+    let all = vm.call_function("get_defined_constants", vec![Value::Bool(true)]);
+    let Ok(Kind::Array(all)) = all.as_ref().map(Value::kind) else {
         return Vec::new();
     };
-    let group = all.iter().find_map(|(k, v)| match (k, v) {
-        (ArrayKey::Str(s), Value::Array(a)) if s.eq_ignore_ascii_case(m.as_bytes()) => {
-            Some(a.clone())
-        }
+    let group = all.iter().find_map(|(k, v)| match (k.kind(), v.kind()) {
+        (KeyRef::Str(s), Kind::Array(a)) if s.eq_ignore_ascii_case(m.as_bytes()) => Some(a.clone()),
         _ => None,
     });
     group
         .map(|g| {
             g.iter()
-                .filter_map(|(k, v)| match k {
-                    ArrayKey::Str(s) => Some((s.clone(), v.clone())),
-                    ArrayKey::Int(_) => None,
+                .filter_map(|(k, v)| match k.kind() {
+                    KeyRef::Str(s) => Some((s.clone(), v.clone())),
+                    KeyRef::Int(_) => None,
                 })
                 .collect()
         })

@@ -13,6 +13,7 @@
 //! object state (`&SxeRef`) and the [`SxeHost`]; they mirror the C object
 //! handlers one to one.
 
+use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -264,14 +265,16 @@ impl Iter {
 }
 
 fn add_prop(rv: &mut HashTable, name: &[u8], value: Value) {
-    let key = ArrayKey::Str(ZStr::new(name.to_vec()));
+    let key = ArrayKey::Str(ZStr::new(name));
     match rv.get_mut(&key) {
-        Some(Value::Array(arr)) => {
-            let _ = arr.make_mut().push(value);
+        Some(existing) if existing.as_array().is_some() => {
+            if let Some(arr) = existing.as_array_mut() {
+                let _ = arr.push(value);
+            }
         }
         Some(existing) => {
-            let old = std::mem::replace(existing, Value::Null);
-            *existing = Value::Array(ZArray::from_values([old, value]));
+            let old = existing.take();
+            existing.set(Value::Array(ZArray::from_values([old, value])));
         }
         None => {
             rv.insert(key, value);
@@ -395,9 +398,9 @@ fn wrap(
 
 /// The state behind a value holding a `SimpleXML` object.
 fn state_of(host: &mut dyn SxeHost, v: &Value) -> Option<SxeRef> {
-    match v {
-        Value::Object(o) => host.sxe_unwrap(o),
-        Value::Reference(r) => {
+    match v.kind() {
+        Kind::Object(o) => host.sxe_unwrap(o),
+        Kind::Reference(r) => {
             let inner = r.get();
             state_of(host, &inner)
         }
@@ -406,11 +409,11 @@ fn state_of(host: &mut dyn SxeHost, v: &Value) -> Option<SxeRef> {
 }
 
 fn member_for_read(host: &mut dyn SxeHost, v: &Value) -> RtResult<Member> {
-    match v {
-        Value::Int(i) => Ok(Member::Long(*i)),
-        Value::Str(s) => Ok(Member::Str(s.as_bytes().to_vec())),
-        Value::Reference(r) => member_for_read(host, &r.get()),
-        other => Ok(Member::Str(other.to_zstr(host)?.as_bytes().to_vec())),
+    match v.kind() {
+        Kind::Int(i) => Ok(Member::Long(*i)),
+        Kind::Str(s) => Ok(Member::Str(s.as_bytes().to_vec())),
+        Kind::Reference(r) => member_for_read(host, &r.get()),
+        _ => Ok(Member::Str(v.to_zstr(host)?.as_bytes().to_vec())),
     }
 }
 
@@ -663,36 +666,36 @@ impl Sxe {
     }
 
     fn member_for_write(host: &mut dyn SxeHost, v: &Value) -> RtResult<Member> {
-        Ok(match v {
-            Value::Int(i) => Member::Long(*i),
-            Value::Str(s) => Member::Str(s.as_bytes().to_vec()),
-            Value::Reference(r) => return Self::member_for_write(host, &r.get()),
-            other => Member::Str(php_trim(other.to_zstr(host)?.as_bytes()).to_vec()),
+        Ok(match v.kind() {
+            Kind::Int(i) => Member::Long(*i),
+            Kind::Str(s) => Member::Str(s.as_bytes().to_vec()),
+            Kind::Reference(r) => return Self::member_for_write(host, &r.get()),
+            _ => Member::Str(php_trim(v.to_zstr(host)?.as_bytes()).to_vec()),
         })
     }
 
     /// The string a written value is converted to (`zval_get_string` for
     /// scalars, the `SimpleXML` cast for `SimpleXMLElement` objects).
     fn value_string(host: &mut dyn SxeHost, value: &Value, access: Access) -> RtResult<Vec<u8>> {
-        match value {
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) => {
+        match value.kind() {
+            Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) | Kind::Str(_) => {
                 Ok(value.to_zstr(host)?.as_bytes().to_vec())
             }
-            Value::Reference(r) => Self::value_string(host, &r.get(), access),
-            Value::Object(o) if o.class_name().as_bytes() == b"SimpleXMLElement" => {
+            Kind::Reference(r) => Self::value_string(host, &r.get(), access),
+            Kind::Object(o) if o.class_name().as_bytes() == b"SimpleXMLElement" => {
                 match host.sxe_unwrap(o) {
                     Some(s) => Ok(Self::cast_contents(&s)?.unwrap_or_default()),
                     None => Ok(Vec::new()),
                 }
             }
-            other => Err(RuntimeError::TypeError(format!(
+            _ => Err(RuntimeError::TypeError(format!(
                 "It's not possible to assign a complex type to {}, {} given",
                 if access == Access::Attribs {
                     "attributes"
                 } else {
                     "properties"
                 },
-                other.value_name()
+                value.value_name()
             ))),
         }
     }
@@ -1218,9 +1221,10 @@ impl Sxe {
             CastTarget::String => Some(Value::Str(base.to_zstr(host)?)),
             CastTarget::Int => Some(Value::Int(base.to_long(host)?)),
             CastTarget::Float => Some(Value::Float(base.to_double(host)?)),
-            CastTarget::Number => Some(match base {
-                Value::Null => Value::Int(0),
-                other => other.to_number(host)?,
+            CastTarget::Number => Some(if base.is_null() {
+                Value::Int(0)
+            } else {
+                base.to_number(host)?
             }),
             _ => None,
         })
@@ -1228,8 +1232,8 @@ impl Sxe {
 
     /// `SimpleXMLElement::__toString()`.
     pub fn to_string(this: &SxeRef, host: &mut dyn SxeHost) -> RtResult<ZStr> {
-        match Self::cast(this, host, CastTarget::String)? {
-            Some(Value::Str(s)) => Ok(s),
+        match Self::cast(this, host, CastTarget::String)?.map(Value::into_owned) {
+            Some(Owned::Str(s)) => Ok(s),
             _ => Ok(ZStr::empty()),
         }
     }
@@ -2195,9 +2199,9 @@ fn split_qname(qname: &[u8]) -> (Vec<u8>, Option<Vec<u8>>) {
 
 /// `sxe_add_namespace_name_raw`: first binding of a prefix wins.
 fn add_ns_name(out: &mut HashTable, prefix: Option<&[u8]>, href: &[u8]) {
-    let key = ArrayKey::Str(ZStr::new(prefix.unwrap_or_default().to_vec()));
+    let key = ArrayKey::Str(ZStr::new(prefix.unwrap_or_default()));
     if out.get(&key).is_none() {
-        out.insert(key, Value::Str(ZStr::new(href.to_vec())));
+        out.insert(key, Value::Str(ZStr::new(href)));
     }
 }
 

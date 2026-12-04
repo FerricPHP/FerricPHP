@@ -27,9 +27,9 @@ fn print_err(h: &mut TestHost, e: &RuntimeError) {
 }
 
 fn sv(v: &Value) -> String {
-    match v {
-        Value::Str(s) => s.to_string_lossy(),
-        Value::Int(n) => n.to_string(),
+    match v.kind() {
+        php_runtime::Kind::Str(s) => s.to_string_lossy(),
+        php_runtime::Kind::Int(n) => n.to_string(),
         _ => String::new(),
     }
 }
@@ -100,7 +100,7 @@ fn setfetchmode_atomic() {
     }
     let r = h.fetch(&st, FETCH_DEFAULT).unwrap();
     h.echo("into object preserved: ");
-    let same = matches!((&r, &row), (Value::Object(a), Value::Object(b)) if php_runtime::Obj::ptr_eq(a, b));
+    let same = matches!((&r.kind(), &row.kind()), (php_runtime::Kind::Object(a), php_runtime::Kind::Object(b)) if php_runtime::Obj::ptr_eq(a, b));
     h.dump(&Value::Bool(same));
     let iv = sv(&TestHost::get_prop(&row, "i").unwrap());
     h.echo(&format!("into value: {iv}\n"));
@@ -142,7 +142,7 @@ fn setfetchmode_reentrant_fetch() {
     h.autoload = Some(Rc::new(move |h: &mut TestHost, class| {
         let row = h.fetch(&st2, FETCH_DEFAULT).unwrap();
         h.echo("into re-entry preserved: ");
-        let same = matches!((&row, &into2), (Value::Object(a), Value::Object(b)) if php_runtime::Obj::ptr_eq(a, b));
+        let same = matches!((&row.kind(), &into2.kind()), (php_runtime::Kind::Object(a), php_runtime::Kind::Object(b)) if php_runtime::Obj::ptr_eq(a, b));
         h.dump(&Value::Bool(same));
         let name = class.to_string_lossy();
         h.add_class(Class::new(&name).typed("i", "int"));

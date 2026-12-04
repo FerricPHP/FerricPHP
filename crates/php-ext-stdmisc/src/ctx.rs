@@ -39,8 +39,10 @@ pub(crate) fn rt_throw(vm: &mut Vm, e: RuntimeError) -> Throw {
     }
     let class = e.builtin_class();
     match e {
-        RuntimeError::Thrown(Value::Object(o)) => Throw::Exception(o),
-        RuntimeError::Thrown(_) => Throw::Fatal,
+        RuntimeError::Thrown(v) => match v.try_into_obj() {
+            Ok(o) => Throw::Exception(o),
+            Err(_) => Throw::Fatal,
+        },
         RuntimeError::Fatal(m) => vm.fatal(&m),
         RuntimeError::Custom { class, message } => vm.throw(&class.to_string_lossy(), &message),
         RuntimeError::Error(m)
@@ -81,7 +83,7 @@ pub(crate) fn global(vm: &Vm, name: &[u8]) -> Option<Value> {
     g.slots
         .get(i as usize)
         .cloned()
-        .flatten()
+        .and_then(Value::into_opt)
         .map(|v| v.deref())
 }
 
@@ -196,7 +198,11 @@ impl QueryContext for VmQuery<'_> {
                 if pi.is_virtual() || !self.accessible(&pi.class, pi.visibility()) {
                     continue;
                 }
-                if let Some(v) = slots.get(pi.slot as usize).cloned().flatten() {
+                if let Some(v) = slots
+                    .get(pi.slot as usize)
+                    .cloned()
+                    .and_then(Value::into_opt)
+                {
                     out.push((ArrayKey::Str(pi.name.clone()), v));
                 }
             }

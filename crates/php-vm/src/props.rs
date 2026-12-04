@@ -13,6 +13,7 @@ use crate::place::{PropContainer, StaticWrite};
 use crate::typecheck::{given_type, TypeCtx};
 use crate::vm::{Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, Obj, PhpRef, Value, ZArray, ZStr};
+use php_runtime::{KeyOwned, KeyRef, Kind, Owned};
 use std::rc::Rc;
 
 /// Class flags that make `new` fail (`object_init_ex` checks them in one
@@ -400,7 +401,7 @@ impl Vm {
             called: Some(object::class_of(o).clone()),
             ..crate::vm::PendingCall::new(crate::func::Func::User(f.clone()))
         };
-        call.args = args.into_iter().map(Some).collect();
+        call.args = args.into_iter().collect();
         self.call_pending(call)
     }
 
@@ -472,10 +473,10 @@ impl Vm {
             return None;
         }
         let slot = pi.slot as usize;
-        match data.slots.borrow().get(slot) {
-            Some(Some(value)) if !matches!(value, Value::Reference(_)) => Some(slot),
-            Some(None) if write && cls.magic.set.is_none() => Some(slot),
-            _ => None,
+        match data.slots.borrow().get(slot).map(Value::kind) {
+            Some(Kind::Undef) => (write && cls.magic.set.is_none()).then_some(slot),
+            Some(Kind::Reference(_)) | None => None,
+            Some(_) => Some(slot),
         }
     }
 
@@ -536,10 +537,10 @@ impl Vm {
             return None;
         }
         let slot = pi.slot as usize;
-        match data.slots.borrow().get(slot) {
-            Some(Some(value)) if !matches!(value, Value::Reference(_)) => Some(slot),
-            Some(None) if write && cls.magic.set.is_none() => Some(slot),
-            _ => None,
+        match data.slots.borrow().get(slot).map(Value::kind) {
+            Some(Kind::Undef) => (write && cls.magic.set.is_none()).then_some(slot),
+            Some(Kind::Reference(_)) | None => None,
+            Some(_) => Some(slot),
         }
     }
 
@@ -554,11 +555,12 @@ impl Vm {
         let [Seg::Prop(Operand::Cv(n))] = p.segs.as_slice() else {
             return None;
         };
-        let Some(Value::Str(name)) = f
+        let Some(Kind::Str(name)) = f
             .slots
             .cvs()
             .get(*n as usize)
             .and_then(crate::vm::CvSlot::get)
+            .map(Value::kind)
         else {
             return None;
         };
@@ -569,8 +571,9 @@ impl Vm {
                 .cvs()
                 .get(c as usize)
                 .and_then(crate::vm::CvSlot::get)
+                .map(Value::kind)
             {
-                Some(Value::Object(o)) => o.clone(),
+                Some(Kind::Object(o)) => o.clone(),
                 _ => return None,
             },
             _ => return None,
@@ -592,7 +595,7 @@ impl Vm {
         let (o, name) = self.dyn_prop_target(pid)?;
         let slot = Self::dyn_prop_slot(&o, &name, false, self.frame().scope())?;
         let slots = object::data(&o).slots.borrow();
-        slots.get(slot).cloned().flatten()
+        slots.get(slot).cloned().and_then(Value::into_opt)
     }
 
     /// `$this->$name = v` / `$cv->$name = v` (`Assign` to the place `pid`)
@@ -604,7 +607,7 @@ impl Vm {
         pid: crate::opcode::PlaceId,
         v: Value,
     ) -> Result<Value, Value> {
-        if matches!(v, Value::Reference(_)) {
+        if v.ty_in(php_runtime::tymask::REFERENCE) {
             std::hint::cold_path();
             return Err(v);
         }
@@ -643,9 +646,7 @@ impl Vm {
         mode: FetchMode,
     ) -> VmResult<Value> {
         if let Some(slot) = Self::plain_property_slot(o, name, false) {
-            return Ok(object::data(o).slots.borrow()[slot]
-                .clone()
-                .expect("initialized slot"));
+            return Ok(object::data(o).slots.borrow()[slot].clone());
         }
         if self.reads_through_magic(o, name, mode) {
             return self.magic_read(o, name, mode);
@@ -705,7 +706,7 @@ impl Vm {
                     o
                 };
                 let v = object::data(o).slots.borrow()[pi.slot as usize].clone();
-                if let Some(v) = v {
+                if let Some(v) = v.into_opt() {
                     return Ok(v.deref());
                 }
                 let was_unset = object::data(o).slot_unset(pi.slot as usize);
@@ -914,7 +915,7 @@ impl Vm {
         match self.lookup_prop(&cls, name, scope.as_ref()) {
             PropLookup::Found(pi) if !pi.is_virtual() => object::data(o).slots.borrow()
                 [pi.slot as usize]
-                .as_ref()
+                .as_opt()
                 .map(Value::deref),
             PropLookup::NotFound => object::data(o)
                 .dynamic
@@ -1019,7 +1020,7 @@ impl Vm {
             StaticWrite::Indirect => "indirectly modify",
             StaticWrite::Fetch | StaticWrite::FetchUnset => {
                 // An object is handed out as is (`copy_deref`).
-                if matches!(Value::deref(&cell.borrow()), Value::Object(_)) {
+                if matches!(Value::deref(&cell.borrow()).into_owned(), Owned::Object(_)) {
                     return Ok(false);
                 }
                 if sw == StaticWrite::FetchUnset && crate::typed_refs::static_cell_uninit(cell) {
@@ -1100,11 +1101,12 @@ impl Vm {
     /// Clears `IS_PROP_REINITABLE` after a readonly property was written
     /// during cloning.
     fn consume_reinit(&mut self, o: &Obj, pi: &PropInfo) {
-        if pi.flags & flags::READONLY != 0 && object::data(o).flags.get() & oflags::CLONING != 0 {
-            if !self.prop_guards.contains(o.handle(), &pi.name, G_REINIT) {
-                self.prop_guards
-                    .insert(o.handle(), pi.name.clone(), G_REINIT);
-            }
+        if pi.flags & flags::READONLY != 0
+            && object::data(o).flags.get() & oflags::CLONING != 0
+            && !self.prop_guards.contains(o.handle(), &pi.name, G_REINIT)
+        {
+            self.prop_guards
+                .insert(o.handle(), pi.name.clone(), G_REINIT);
         }
     }
 
@@ -1187,20 +1189,20 @@ impl Vm {
     /// loaded), or a throwing deprecation handler.
     pub fn object_properties_load(&mut self, o: &Obj, props: &ZArray) -> VmResult<()> {
         let cls = object::class_of(o).clone();
-        for (k, v) in props.iter() {
-            let declared = match k {
-                ArrayKey::Str(s) => Self::load_target(&cls, s),
-                ArrayKey::Int(_) => None,
+        for (k, v) in props {
+            let declared = match k.kind() {
+                KeyRef::Str(s) => Self::load_target(&cls, s),
+                KeyRef::Int(_) => None,
             };
             if let Some(pi) = declared {
                 self.load_declared(o, &cls, &pi, v)?;
                 continue;
             }
-            let shown = match k {
-                ArrayKey::Str(s) => {
+            let shown = match k.kind() {
+                KeyRef::Str(s) => {
                     ZStr::from(php_runtime::dump::unmangle_property_name(s.as_bytes()).1)
                 }
-                ArrayKey::Int(i) => ZStr::from(i.to_string()),
+                KeyRef::Int(i) => ZStr::from(i.to_string()),
             };
             if cls.flags & (cflags::NO_DYNAMIC_PROPERTIES | cflags::READONLY) != 0 {
                 std::hint::cold_path();
@@ -1220,9 +1222,9 @@ impl Vm {
                     shown.to_string_lossy()
                 ))?;
             }
-            let key = match k {
-                ArrayKey::Str(s) => s.clone(),
-                ArrayKey::Int(i) => ZStr::from(i.to_string()),
+            let key = match k.kind() {
+                KeyRef::Str(s) => s.clone(),
+                KeyRef::Int(i) => ZStr::from(i.to_string()),
             };
             self.write_dynamic_prop(o, key, v.clone());
         }
@@ -1273,12 +1275,12 @@ impl Vm {
         }
         let mut val = v.clone();
         if pi.ty.is_some() {
-            let is_ref = matches!(v, Value::Reference(_));
+            let is_ref = v.ty_in(php_runtime::tymask::REFERENCE);
             let initialized = object::data(o)
                 .slots
                 .borrow()
                 .get(pi.slot as usize)
-                .is_some_and(Option::is_some);
+                .is_some_and(Value::is_def);
             if pi.is_readonly() && (is_ref || initialized) {
                 let msg = if is_ref {
                     "Cannot indirectly modify readonly property"
@@ -1347,13 +1349,13 @@ impl Vm {
         v: Value,
         caller_temps: usize,
     ) -> VmResult<Value> {
-        if !matches!(v, Value::Reference(_)) {
+        if !v.ty_in(php_runtime::tymask::REFERENCE) {
             if let Some(slot) = Self::plain_property_slot(o, name, true) {
                 let data = object::data(o);
                 let mut slots = data.slots.borrow_mut();
                 if let Some(cell) = slots.get_mut(slot) {
                     let mut old = None;
-                    match cell {
+                    match cell.as_opt_mut() {
                         Some(cur) => {
                             if cur.is_plain() && v.is_plain() {
                                 *cur = v.clone();
@@ -1362,7 +1364,7 @@ impl Vm {
                             }
                         }
                         None => {
-                            *cell = Some(v.clone());
+                            *cell = v.clone();
                         }
                     }
                     drop(slots);
@@ -1419,7 +1421,7 @@ impl Vm {
                     o
                 };
                 let idx = pi.slot as usize;
-                let cur_defined = object::data(o).slots.borrow()[idx].is_some();
+                let cur_defined = object::data(o).slots.borrow()[idx].is_def();
                 let magic_ok = !cur_defined && (pi.ty.is_none() || object::data(o).slot_unset(idx));
                 if magic_ok && self.has_magic(o, name, G_SET) {
                     return self.magic_write(o, name, v);
@@ -1429,7 +1431,7 @@ impl Vm {
                 // temporaries, `lazy_target` and the hooked `backing`.
                 let release_check = caller_temps > 0
                     && pi.ty.is_some()
-                    && matches!(v, Value::Object(_))
+                    && v.ty_in(php_runtime::tymask::OBJECT)
                     && Obj::ptr_eq(caller, o);
                 let temps = caller_temps + 1 + usize::from(pi.hooks.is_some());
                 let rc_before = o.refcount();
@@ -1449,9 +1451,11 @@ impl Vm {
                 let old = {
                     let d = object::data(o);
                     let mut slots = d.slots.borrow_mut();
-                    match &mut slots[idx] {
-                        Some(Value::Reference(r)) => Some(r.replace(v.clone())),
-                        slot => slot.replace(v.clone()),
+                    let slot = &mut slots[idx];
+                    if let Some(r) = slot.as_php_ref() {
+                        Some(r.replace(v.clone()))
+                    } else {
+                        slot.replace(v.clone())
                     }
                 };
                 drop(old);
@@ -1503,8 +1507,8 @@ impl Vm {
                     let d = object::data(o);
                     let mut dynp = d.dynamic.borrow_mut();
                     let t = dynp.get_or_insert_with(Box::default);
-                    match t.get_mut(&key) {
-                        Some(Value::Reference(r)) => Some(r.replace(v.clone())),
+                    match t.get_mut(&key).map(|v| v.kind()) {
+                        Some(Kind::Reference(r)) => Some(r.replace(v.clone())),
                         _ => t.insert(key, v.clone()),
                     }
                 };
@@ -1639,12 +1643,17 @@ impl Vm {
 
     /// Makes `$o->name` a reference and returns it.
     pub(crate) fn property_ref(&mut self, o: &Obj, name: &ZStr) -> VmResult<PhpRef> {
-        match self.native_read_property(o, name, crate::ext::PropCtx::Ref)? {
-            Some(Value::Reference(r)) => return Ok(r),
+        match self
+            .native_read_property(o, name, crate::ext::PropCtx::Ref)?
+            .map(Value::into_owned)
+        {
+            Some(Owned::Reference(r)) => return Ok(r),
             // `get_property_ptr_ptr` NULL on a native property:
             // `read_property`'s temporary (`foreach ($el->classList as &$v)`
             // reaches the iterator's by-reference check).
-            Some(v) if Self::native_prop_without_ptr(o, name) => return Ok(PhpRef::new(v)),
+            Some(v) if Self::native_prop_without_ptr(o, name) => {
+                return Ok(PhpRef::new(Value::from(v)))
+            }
             _ => {}
         }
         // The slot of the real instance (a lazy proxy forwards).
@@ -1686,9 +1695,12 @@ impl Vm {
                 let t = dynp.get_or_insert_with(Box::default);
                 Ok(t.lookup(key).make_ref())
             }
-            PropContainer::Value(v) => match v {
-                Value::Reference(r) => Ok(r),
-                other => Ok(PhpRef::new(other)),
+            PropContainer::Value(v) => match v.into_owned() {
+                Owned::Reference(r) => Ok(r),
+                other => {
+                    let other = Value::from(other);
+                    Ok(PhpRef::new(other))
+                }
             },
         }
     }
@@ -1726,7 +1738,7 @@ impl Vm {
                     }
                 }
                 let idx = pi.slot as usize;
-                let defined = object::data(o).slots.borrow()[idx].is_some();
+                let defined = object::data(o).slots.borrow()[idx].is_def();
                 let uninit = !defined && pi.ty.is_some() && !self.slot_was_unset(o, idx);
                 let magic = !defined && !uninit && self.has_magic(o, name, G_GET);
                 if !defined && !magic && rw {
@@ -1737,8 +1749,8 @@ impl Vm {
                     self.undefined_property_warning(o, name)?;
                     let d = object::data(o);
                     let mut slots = d.slots.borrow_mut();
-                    if slots[idx].is_none() {
-                        slots[idx] = Some(Value::Null);
+                    if slots[idx].is_undef() {
+                        slots[idx] = Value::Null;
                     }
                 }
                 // `read_property` with a write fetch: objects are handed
@@ -1746,9 +1758,9 @@ impl Vm {
                 // not be modified indirectly.
                 if self.write_restricted(&pi) {
                     let cur = object::data(o).slots.borrow()[idx]
-                        .as_ref()
+                        .as_opt()
                         .map(Value::deref);
-                    if let Some(Value::Object(x)) = cur {
+                    if let Some(Owned::Object(x)) = cur.map(Value::into_owned) {
                         return Ok(PropContainer::Value(Value::Object(x)));
                     }
                     return Err(self.indirect_modification_error(&pi));
@@ -1855,8 +1867,8 @@ impl Vm {
         h: &crate::class::PropHooks,
     ) -> VmResult<PropContainer> {
         let v = self.hooked_write_fetch(o, pi, h)?;
-        match v {
-            Value::Object(_) | Value::Reference(_) => Ok(PropContainer::Value(v)),
+        match v.kind() {
+            Kind::Object(_) | Kind::Reference(_) => Ok(PropContainer::Value(v)),
             _ => Err(self.make_throw(
                 "Error",
                 &format!(
@@ -1889,7 +1901,7 @@ impl Vm {
             None => {
                 let b = self.lazy_backing(o, pi)?;
                 let cur = object::data(&b).slots.borrow()[pi.slot as usize].clone();
-                match cur {
+                match cur.into_opt() {
                     Some(v) => v.deref(),
                     None => return Err(self.uninit_prop_error(pi)),
                 }
@@ -1899,10 +1911,11 @@ impl Vm {
 
     fn magic_container(&mut self, o: &Obj, name: &ZStr) -> VmResult<PropContainer> {
         let v = self.call_magic_get(o, name)?;
-        match v {
-            Value::Reference(r) => Ok(PropContainer::Value(Value::Reference(r))),
-            Value::Object(o2) => Ok(PropContainer::Value(Value::Object(o2))),
+        match v.into_owned() {
+            Owned::Reference(r) => Ok(PropContainer::Value(Value::Reference(r))),
+            Owned::Object(o2) => Ok(PropContainer::Value(Value::Object(o2))),
             other => {
+                let other = Value::from(other);
                 self.notice(&format!(
                     "Indirect modification of overloaded property {}::${} has no effect",
                     object::display_name(&object::class_of(o).name),
@@ -1925,8 +1938,8 @@ impl Vm {
             return Ok(());
         }
         let plain = matches!(
-            object::data(o).slots.borrow().get(pi.slot as usize),
-            Some(Some(v)) if !matches!(v, Value::Reference(_))
+            object::data(o).slots.borrow().get(pi.slot as usize).and_then(Value::as_opt).map(Value::kind),
+            Some(v) if !matches!(v, Kind::Reference(_))
         );
         if !plain {
             return Ok(());
@@ -2087,7 +2100,9 @@ impl Vm {
             return None;
         }
         let idx = pi.slot as usize;
-        object::data(o).slots.borrow()[idx].is_none().then_some(idx)
+        object::data(o).slots.borrow()[idx]
+            .is_undef()
+            .then_some(idx)
     }
 
     /// `unset($o->name)`.
@@ -2108,7 +2123,7 @@ impl Vm {
                     return Err(self.virtual_error(o, &pi, "Cannot unset hooked property"));
                 }
                 let idx = pi.slot as usize;
-                let defined = object::data(o).slots.borrow()[idx].is_some();
+                let defined = object::data(o).slots.borrow()[idx].is_def();
                 // `IS_PROP_UNINIT`: never initialized nor unset since.
                 let uninit = !defined && pi.ty.is_some() && !self.slot_was_unset(o, idx);
                 // `zend_std_unset_property`: the readonly / set-visibility
@@ -2238,20 +2253,23 @@ impl Vm {
                 let idx = pi.slot as usize;
                 if self.write_restricted(&pi) {
                     let cur = object::data(o).slots.borrow()[idx]
-                        .as_ref()
+                        .as_opt()
                         .map(Value::deref);
-                    return match cur {
+                    return match cur.map(Value::into_owned) {
                         None => Ok(None),
-                        Some(Value::Object(x)) => Ok(Some(Value::Object(x))),
+                        Some(Owned::Object(x)) => Ok(Some(Value::Object(x))),
                         Some(_) => Err(self.indirect_modification_error(&pi)),
                     };
                 }
                 let d = object::data(o);
                 let mut slots = d.slots.borrow_mut();
-                match &mut slots[idx] {
-                    Some(v @ Value::Array(_)) => Ok(Some(Value::Reference(v.make_ref()))),
-                    Some(v) => Ok(Some(v.clone())),
-                    None => Ok(None),
+                let slot = &mut slots[idx];
+                if slot.is_undef() {
+                    Ok(None)
+                } else if slot.is_array() {
+                    Ok(Some(Value::Reference(slot.make_ref())))
+                } else {
+                    Ok(Some(slot.clone()))
                 }
             }
             PropLookup::Inaccessible(_) => {
@@ -2265,8 +2283,8 @@ impl Vm {
                 let d = object::data(o);
                 let mut dynp = d.dynamic.borrow_mut();
                 match dynp.as_mut().and_then(|t| t.get_mut(&key)) {
-                    Some(v @ Value::Array(_)) => Ok(Some(Value::Reference(v.make_ref()))),
-                    Some(v) => Ok(Some(v.clone())),
+                    Some(v) if v.is_array() => Ok(Some(Value::Reference(v.make_ref()))),
+                    Some(v) => Ok(Some(Value::clone(v))),
                     None => {
                         drop(dynp);
                         if self.has_magic(o, name, G_GET) {
@@ -2289,16 +2307,16 @@ impl Vm {
         if let Some(slot) = Self::plain_property_slot(o, name, false) {
             let data = object::data(o);
             let slots = data.slots.borrow();
-            if let Some(Some(v)) = slots.get(slot) {
+            if let Some(v) = slots.get(slot).and_then(Value::as_opt) {
                 return if empty {
-                    Ok(match v {
-                        Value::Null => true,
-                        Value::Bool(b) => !*b,
-                        Value::Int(i) => *i == 0,
-                        Value::Float(f) if !f.is_nan() => *f == 0.0,
-                        Value::Str(s) => s.is_empty() || s.as_bytes() == b"0",
-                        Value::Array(a) => a.is_empty(),
-                        other => !self.to_bool(other)?,
+                    Ok(match v.kind() {
+                        Kind::Undef | Kind::Null => true,
+                        Kind::Bool(b) => !*b,
+                        Kind::Int(i) => *i == 0,
+                        Kind::Float(f) if !f.is_nan() => *f == 0.0,
+                        Kind::Str(s) => s.is_empty() || s.as_bytes() == b"0",
+                        Kind::Array(a) => a.is_empty(),
+                        _ => !self.to_bool(v)?,
                     })
                 } else {
                     Ok(!v.is_null())
@@ -2352,7 +2370,7 @@ impl Vm {
                 }
                 let idx = pi.slot as usize;
                 let v = object::data(o).slots.borrow()[idx].clone();
-                match v {
+                match v.into_opt() {
                     Some(v) => Some(Some(v.deref())),
                     // Uninitialized typed properties skip `__isset()`.
                     None if pi.ty.is_some() && !self.slot_was_unset(o, idx) => {
@@ -2416,7 +2434,7 @@ impl Vm {
     // ------------------------------------------------------------------
 
     /// Default slot values of a class (evaluated once).
-    pub(crate) fn class_defaults(&mut self, cls: &Rc<Class>) -> VmResult<Vec<Option<Value>>> {
+    pub(crate) fn class_defaults(&mut self, cls: &Rc<Class>) -> VmResult<Vec<Value>> {
         if let Some(d) = cls.defaults.borrow().as_deref() {
             return Ok(object::copy_slots(d));
         }
@@ -2451,7 +2469,7 @@ impl Vm {
                     }
                 }
             };
-            out.push(v);
+            out.push(Value::from_opt(v));
         }
         // `zend_update_class_constants` then evaluates the static property
         // initializers.
@@ -2556,12 +2574,11 @@ impl Vm {
             .borrow()
             .as_deref()
             .map(|d| object::new_object_from_defaults(cls.clone(), d));
-        let o = match cached {
-            Some(o) => o,
-            None => {
-                let slots = self.class_defaults(cls)?;
-                object::new_object(cls.clone(), slots)
-            }
+        let o = if let Some(o) = cached {
+            o
+        } else {
+            let slots = self.class_defaults(cls)?;
+            object::new_object(cls.clone(), slots)
         };
         if cls.internal == InternalKind::Throwable {
             self.init_throwable(&o)?;
@@ -2577,7 +2594,7 @@ impl Vm {
     /// `(object)` cast of an array.
     pub(crate) fn array_to_object(&mut self, a: &ZArray) -> VmResult<Value> {
         let o = self.create_std_object_vm()?;
-        if let Value::Object(obj) = &o {
+        if let Some(obj) = o.as_object() {
             let t = a.to_proptable();
             *object::data(obj).dynamic.borrow_mut() = Some(Box::new(t));
         }
@@ -2643,8 +2660,14 @@ impl Vm {
                 continue;
             }
             let v = match &stale {
-                Some(frozen) => frozen.get(pi.slot as usize).cloned().flatten(),
-                None => slots.get(pi.slot as usize).cloned().flatten(),
+                Some(frozen) => frozen
+                    .get(pi.slot as usize)
+                    .cloned()
+                    .and_then(Value::into_opt),
+                None => slots
+                    .get(pi.slot as usize)
+                    .cloned()
+                    .and_then(Value::into_opt),
             };
             if v.is_none() && !(include_uninit && pi.ty.is_some()) {
                 continue;
@@ -2681,8 +2704,8 @@ impl Vm {
             None => ZArray::new(),
             Some(t)
                 if t.iter().all(|(k, v)| {
-                    !matches!(v, Value::Reference(_))
-                        && !matches!(k, ArrayKey::Str(s)
+                    !v.ty_in(php_runtime::tymask::REFERENCE)
+                        && !matches!(k.kind(), KeyRef::Str(s)
                             if php_runtime::numeric::handle_numeric_str(s.as_bytes()).is_some())
                 }) =>
             {
@@ -2730,20 +2753,20 @@ impl Vm {
             .as_ref()
             .is_some_and(|t| !t.is_empty());
         let numeric = entries.iter().any(
-            |(k, _, _)| matches!(k, ArrayKey::Str(s) if matches!(ArrayKey::from_zstr(s), ArrayKey::Int(_))),
+            |(k, _, _)| matches!(k.kind(), KeyRef::Str(s) if matches!(ArrayKey::from_zstr(s).into_owned(), KeyOwned::Int(_))),
         );
         let unref = !object::class_of(o).props.is_empty() || !has_dynamic || numeric;
         let mut t = HashTable::new();
         for (k, v, _) in entries {
             let Some(v) = v else { continue };
-            let k = match k {
-                ArrayKey::Str(s) => ArrayKey::from_zstr(&s),
-                k => k,
+            let k = match k.into_owned() {
+                KeyOwned::Str(s) => ArrayKey::from_zstr(&s),
+                KeyOwned::Int(i) => ArrayKey::Int(i),
             };
-            let v = match v {
+            let v = match v.into_owned() {
                 // The property's handle plus this snapshot's.
-                Value::Reference(r) if unref && r.refcount() <= 2 => r.get(),
-                v => v,
+                Owned::Reference(r) if unref && r.refcount() <= 2 => r.get(),
+                v => Value::from(v),
             };
             t.insert(k, v);
         }
@@ -2752,10 +2775,11 @@ impl Vm {
 
     /// Clones an object (`clone $o`).
     pub(crate) fn clone_value(&mut self, v: Value) -> VmResult<Value> {
-        let o = match v {
-            Value::Object(o) => o,
-            Value::Reference(r) => return self.clone_value(r.get()),
+        let o = match v.into_owned() {
+            Owned::Object(o) => o,
+            Owned::Reference(r) => return self.clone_value(r.get()),
             other => {
+                let other = Value::from(other);
                 // `ZEND_CLONE`, kept in sync with the `clone()` function.
                 return Err(self.make_throw(
                     "TypeError",
@@ -2821,17 +2845,20 @@ impl Vm {
         let mut kept_ref = false;
         let n = {
             let src = d.slots.borrow();
-            if src.iter().any(|s| matches!(s, Some(Value::Reference(_)))) {
-                let slots: Vec<Option<Value>> = src
+            if src
+                .iter()
+                .any(|s| matches!(s.as_opt().map(Value::kind), Some(Kind::Reference(_))))
+            {
+                let slots: Vec<Value> = src
                     .iter()
                     .map(|s| {
-                        s.as_ref().map(|v| match v {
-                            Value::Reference(r) if r.refcount() == 1 => r.get(),
-                            v => {
-                                kept_ref |= matches!(v, Value::Reference(_));
+                        Value::from_opt(s.as_opt().map(|v| match v.kind() {
+                            Kind::Reference(r) if r.refcount() == 1 => r.get(),
+                            _ => {
+                                kept_ref |= v.ty_in(php_runtime::tymask::REFERENCE);
                                 v.clone()
                             }
-                        })
+                        }))
                     })
                     .collect();
                 drop(src);
@@ -2868,8 +2895,8 @@ impl Vm {
     /// `clone $cv` of a variable holding an object [`Vm::clone_plain`]
     /// handles; `None` (nothing changed) otherwise.
     pub(crate) fn clone_cv_plain(&mut self, cv: u32) -> Option<Value> {
-        let o = self.frame().peek_cv(cv, |s| match s {
-            Some(Value::Object(o)) => Some(o.clone()),
+        let o = self.frame().peek_cv(cv, |s| match s.map(Value::kind) {
+            Some(Kind::Object(o)) => Some(o.clone()),
             _ => None,
         })?;
         self.clone_plain(&o).map(Value::Object)
@@ -2929,7 +2956,10 @@ pub(crate) fn clone_plain_raw(o: &Obj) -> Option<Obj> {
     }
     let n = {
         let src = d.slots.borrow();
-        if src.iter().any(|s| matches!(s, Some(Value::Reference(_)))) {
+        if src
+            .iter()
+            .any(|s| matches!(s.as_opt().map(Value::kind), Some(Kind::Reference(_))))
+        {
             return None;
         }
         object::new_object_from_defaults(cls.clone(), &src)
@@ -2989,7 +3019,7 @@ fn parent_backing_get(vm: &mut Vm, a: &mut crate::func::Args) -> VmResult<Value>
             return Err(vm.virtual_error(&o, &pi, "Must not read from virtual property"));
         }
         let v = object::data(&o).slots.borrow()[pi.slot as usize].clone();
-        return match v {
+        return match v.into_opt() {
             Some(v) => Ok(v.deref()),
             // `read_property` from the trampoline: an unset backing slot
             // falls back to `__get()`, whose result must fit the type.
@@ -3026,9 +3056,11 @@ fn parent_backing_set(vm: &mut Vm, a: &mut crate::func::Args) -> VmResult<Value>
         let old = {
             let d = object::data(&o);
             let mut slots = d.slots.borrow_mut();
-            match &mut slots[pi.slot as usize] {
-                Some(Value::Reference(r)) => Some(r.replace(v.clone())),
-                slot => slot.replace(v.clone()),
+            let slot = &mut slots[pi.slot as usize];
+            if let Some(r) = slot.as_php_ref() {
+                Some(r.replace(v.clone()))
+            } else {
+                slot.replace(v.clone())
             }
         };
         drop(old);
@@ -3076,46 +3108,43 @@ impl Vm {
             .hooks
             .as_ref()
             .and_then(|h| if set { h.set.clone() } else { h.get.clone() });
-        let call = match hook {
-            Some(f) => {
-                let decl = self.class_by_name(f.class_name.as_ref().unwrap_or(&pi.class));
-                crate::vm::PendingCall {
-                    this,
-                    scope: decl,
-                    called: self.frame().called().cloned(),
-                    ..crate::vm::PendingCall::new(crate::func::Func::User(f))
-                }
+        let call = if let Some(f) = hook {
+            let decl = self.class_by_name(f.class_name.as_ref().unwrap_or(&pi.class));
+            crate::vm::PendingCall {
+                this,
+                scope: decl,
+                called: self.frame().called().cloned(),
+                ..crate::vm::PendingCall::new(crate::func::Func::User(f))
             }
-            None => {
-                let sig = if set {
-                    "set(mixed $value): mixed"
+        } else {
+            let sig = if set {
+                "set(mixed $value): mixed"
+            } else {
+                "get(): mixed"
+            };
+            let s = crate::builtins::sig::parse_sig_borrowed(sig);
+            let b = crate::func::Builtin::new(
+                ZStr::from(format!("${prop}::{}", if set { "set" } else { "get" })),
+                crate::func::Signature {
+                    params: s.params,
+                    defaults: s.defaults,
+                    required: s.required,
+                    return_type: None,
+                },
+                0,
+                if set {
+                    parent_backing_set
                 } else {
-                    "get(): mixed"
-                };
-                let s = crate::builtins::sig::parse_sig_borrowed(sig);
-                let b = crate::func::Builtin::new(
-                    ZStr::from(format!("${prop}::{}", if set { "set" } else { "get" })),
-                    crate::func::Signature {
-                        params: s.params,
-                        defaults: s.defaults,
-                        required: s.required,
-                        return_type: None,
-                    },
-                    0,
-                    if set {
-                        parent_backing_set
-                    } else {
-                        parent_backing_get
-                    },
-                );
-                // `zend_get_property_hook_trampoline`: scoped to the
-                // declaring class of the parent property.
-                let decl = self.class_by_name(&pi.class).unwrap_or(parent);
-                crate::vm::PendingCall {
-                    this,
-                    scope: Some(decl),
-                    ..crate::vm::PendingCall::new(crate::func::Func::Builtin(Rc::new(b)))
-                }
+                    parent_backing_get
+                },
+            );
+            // `zend_get_property_hook_trampoline`: scoped to the
+            // declaring class of the parent property.
+            let decl = self.class_by_name(&pi.class).unwrap_or(parent);
+            crate::vm::PendingCall {
+                this,
+                scope: Some(decl),
+                ..crate::vm::PendingCall::new(crate::func::Func::Builtin(Rc::new(b)))
             }
         };
         self.frame_mut().calls_mut().push(call);

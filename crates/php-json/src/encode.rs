@@ -11,7 +11,8 @@ use crate::flags::{
 use crate::host::{GuardKey, JsonHost};
 use php_runtime::float::zend_gcvt;
 use php_runtime::numeric::{is_numeric_string, Number};
-use php_runtime::{ArrayKey, Obj, RtResult, Value, ZArray};
+use php_runtime::{KeyRef, Kind};
+use php_runtime::{Obj, RtResult, Value, ZArray};
 
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
@@ -213,12 +214,12 @@ impl<'h> Encoder<'h> {
 
     /// `php_json_encode_zval`.
     pub(crate) fn encode_zval(&mut self, buf: &mut Vec<u8>, val: &Value, options: i64) -> Step {
-        match val {
-            Value::Null => self.append_output(buf, b"null")?,
-            Value::Bool(true) => self.append_output(buf, b"true")?,
-            Value::Bool(false) => self.append_output(buf, b"false")?,
-            Value::Int(i) => self.append_long(buf, *i)?,
-            Value::Float(d) => {
+        match val.kind() {
+            Kind::Undef | Kind::Null => self.append_output(buf, b"null")?,
+            Kind::Bool(true) => self.append_output(buf, b"true")?,
+            Kind::Bool(false) => self.append_output(buf, b"false")?,
+            Kind::Int(i) => self.append_long(buf, *i)?,
+            Kind::Float(d) => {
                 if d.is_finite() {
                     self.append_output(buf, format_double(*d, self.precision, options).as_bytes())?;
                 } else {
@@ -226,8 +227,8 @@ impl<'h> Encoder<'h> {
                     self.push_output(buf, b'0')?;
                 }
             }
-            Value::Str(s) => return self.escape_string(buf, s.as_bytes(), options),
-            Value::Object(o) => {
+            Kind::Str(s) => return self.escape_string(buf, s.as_bytes(), options),
+            Kind::Object(o) => {
                 if self.host.is_json_serializable(o) {
                     return self.encode_serializable_object(buf, o, options);
                 }
@@ -236,12 +237,12 @@ impl<'h> Encoder<'h> {
                 }
                 return self.encode_array(buf, val, options);
             }
-            Value::Array(_) => return self.encode_array(buf, val, options),
-            Value::Reference(r) => {
+            Kind::Array(_) => return self.encode_array(buf, val, options),
+            Kind::Reference(r) => {
                 let inner = r.get();
                 return self.encode_zval(buf, &inner, options);
             }
-            Value::Resource(_) => {
+            Kind::Resource(_) => {
                 self.error = ErrorCode::UnsupportedType;
                 if options & PARTIAL_OUTPUT_ON_ERROR != 0 {
                     self.append_output(buf, b"null")?;
@@ -269,7 +270,7 @@ impl<'h> Encoder<'h> {
                 return Err(e);
             }
         };
-        if let Value::Object(r) = &retval {
+        if let Kind::Object(r) = retval.kind() {
             if Obj::ptr_eq(r, obj) {
                 // `return $this;`: encode the properties directly.
                 self.host.json_unprotect(guard);
@@ -304,17 +305,17 @@ impl<'h> Encoder<'h> {
             }
             return Ok(false);
         }
-        let native = match val {
-            Value::Object(o) => self.host.json_native_properties(o)?,
+        let native = match val.kind() {
+            Kind::Object(o) => self.host.json_native_properties(o)?,
             _ => None,
         };
-        let (guard, encode_as_object, is_object) = match val {
-            Value::Array(a) => (
+        let (guard, encode_as_object, is_object) = match val.kind() {
+            Kind::Array(a) => (
                 GuardKey::array(a),
                 options & FORCE_OBJECT != 0 || !a.is_list(),
                 false,
             ),
-            Value::Object(o) => (
+            Kind::Object(o) => (
                 native
                     .as_ref()
                     .map_or_else(|| GuardKey::object(o), |(_, key)| *key),
@@ -325,10 +326,13 @@ impl<'h> Encoder<'h> {
         };
         // An array holding only scalars can neither reach itself nor run
         // code while it is written, so its recursion guard is never seen.
-        let guarded = match val {
-            Value::Array(a) => a
-                .values()
-                .any(|v| matches!(v, Value::Array(_) | Value::Object(_) | Value::Reference(_))),
+        let guarded = match val.kind() {
+            Kind::Array(a) => a.values().any(|v| {
+                matches!(
+                    v.kind(),
+                    Kind::Array(_) | Kind::Object(_) | Kind::Reference(_)
+                )
+            }),
             _ => true,
         };
         if guarded && !self.host.json_protect(guard) {
@@ -336,10 +340,10 @@ impl<'h> Encoder<'h> {
             self.append_output(buf, b"null")?;
             return Ok(false);
         }
-        let table: Option<ZArray> = match (val, native) {
+        let table: Option<ZArray> = match (val.kind(), native) {
             (_, Some((table, _))) => Some(table),
-            (Value::Array(a), _) => Some(a.clone()),
-            (Value::Object(o), _) => match self.host.json_properties(o) {
+            (Kind::Array(a), _) => Some(a.clone()),
+            (Kind::Object(o), _) => match self.host.json_properties(o) {
                 Ok(t) => t,
                 Err(e) => {
                     self.host.json_unprotect(guard);
@@ -407,10 +411,10 @@ impl<'h> Encoder<'h> {
             }
             return Ok(Some(empty));
         }
-        for (key, data) in table.iter() {
+        for (key, data) in table {
             if encode_as_object {
-                match key {
-                    ArrayKey::Str(k) => {
+                match key.kind() {
+                    KeyRef::Str(k) => {
                         let k = k.as_bytes();
                         if is_object && k.first() == Some(&0) {
                             // Skip protected and private members.
@@ -427,7 +431,7 @@ impl<'h> Encoder<'h> {
                             self.append_output(buf, b"\"\"")?;
                         }
                     }
-                    ArrayKey::Int(i) => {
+                    KeyRef::Int(i) => {
                         self.pretty_char(buf, options, b'\n')?;
                         self.pretty_indent(buf, options)?;
                         self.push_output(buf, b'"')?;

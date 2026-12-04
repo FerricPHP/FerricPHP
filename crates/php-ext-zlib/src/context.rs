@@ -6,6 +6,7 @@
 //! `InflateContext` classes carrying the native state.
 
 use php_ext_streams::bridge;
+use php_runtime::Owned;
 use php_runtime::{Obj, Value, ZStr};
 use php_streams::value::{Key, Value as SValue};
 use std::cell::Cell;
@@ -33,16 +34,16 @@ struct InflateState(InflateContext);
 /// raise the deprecation first and contribute their visible properties
 /// (PHP's `HASH_OF()`).
 fn options_arg(vm: &mut Vm, a: &Args, func: &str) -> VmResult<Vec<(Key, SValue)>> {
-    let v = match a.opt(1) {
+    let v = match a.opt(1).map(Value::into_owned) {
         None => return Ok(Vec::new()),
-        Some(Value::Object(o)) => {
+        Some(Owned::Object(o)) => {
             vm.php_deprecated(&object_options_deprecation(func))?;
             vm.call_value(
                 &Value::Str(ZStr::from("get_object_vars")),
                 vec![Value::Object(o)],
             )?
         }
-        Some(v) => v,
+        Some(v) => Value::from(v),
     };
     Ok(match bridge::to_lib(&v) {
         SValue::Array(items) => items,
@@ -107,7 +108,7 @@ fn deflate_init(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn deflate_add(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Value::Object(o) = a.at(0) else {
+    let Owned::Object(o) = a.at(0).into_owned() else {
         return Ok(Value::Bool(false));
     };
     let data = a.str(1);
@@ -140,8 +141,8 @@ fn inflate_init(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// Runs `f` on the native state of the `InflateContext` argument.
 fn with_inflate<R>(vm: &mut Vm, a: &Args, f: impl FnOnce(&mut InflateContext) -> R) -> VmResult<R> {
-    let r = match a.at(0) {
-        Value::Object(o) => object::internal::<InflateState, _>(&o, |s| f(&mut s.0)),
+    let r = match a.at(0).into_owned() {
+        Owned::Object(o) => object::internal::<InflateState, _>(&o, |s| f(&mut s.0)),
         _ => None,
     };
     r.ok_or_else(|| vm.throw("Error", "InflateContext is not initialized"))

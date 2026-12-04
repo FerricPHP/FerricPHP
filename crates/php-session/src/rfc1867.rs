@@ -11,6 +11,7 @@
 use crate::host::SessionHost;
 use crate::state::{self, rinit_globals, rinit_session, rshutdown_globals, SessionStatus};
 use php_runtime::{ArrayKey, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 
 /// One file entry of the progress array.
 #[derive(Debug, Clone, PartialEq)]
@@ -114,8 +115,8 @@ pub fn start(h: &mut dyn SessionHost, content_length: i64) -> Option<UploadProgr
 /// Looks the session name up in an early-parsed superglobal.
 fn early_find(h: &mut dyn SessionHost, global: &str) -> Option<ZStr> {
     let name = h.session().config.session_name.clone();
-    match h.request_global(global)?.get_str(name.as_bytes())? {
-        Value::Str(s) => Some(s.clone()),
+    match h.request_global(global)?.get_str(name.as_bytes())?.kind() {
+        Kind::Str(s) => Some(s.clone()),
         _ => None,
     }
 }
@@ -301,8 +302,8 @@ fn update(h: &mut dyn SessionHost, p: &mut UploadProgress, force: bool) {
         let mut v = r.borrow_mut();
         if let Some(t) = v.as_array_mut() {
             let cancel = matches!(
-                t.get(&ArrayKey::from_bytes(&key)).map(Value::deref),
-                Some(Value::Array(a)) if matches!(a.get_str(b"cancel_upload"), Some(Value::Bool(true)))
+                t.get(&ArrayKey::from_bytes(&key)).map(Value::deref).map(Value::into_owned),
+                Some(Owned::Array(a)) if matches!(a.get_str(b"cancel_upload").map(Value::kind), Some(Kind::Bool(true)))
             );
             p.cancel_upload |= cancel;
             t.insert_str_raw(ZStr::from(key), Value::Array(p.to_array()));

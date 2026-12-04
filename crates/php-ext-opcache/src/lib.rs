@@ -9,7 +9,7 @@
 //! `ext/opcache` for the phprust VM: binds the `php-opcache` library
 //! through the `php_vm::ext` extension API.
 //!
-//! ref: ext/opcache/zend_accelerator_module.c, ext/opcache/ZendAccelerator.c,
+//! ref: `ext/opcache/zend_accelerator_module.c`, ext/opcache/ZendAccelerator.c,
 //! ext/opcache/opcache.stub.php
 
 use php_opcache::blacklist::Blacklist;
@@ -17,6 +17,7 @@ use php_opcache::file_cache;
 use php_opcache::shm::{self, Added, LogEvent, RestartReason, SharedScript, Shm, StartupError};
 use php_opcache::PreloadStats;
 pub use php_opcache::{JitBuffer, JitConfig, JitTraceInfo, JitTraceTracker};
+use php_runtime::Kind;
 use php_runtime::{Value, ZArray, ZStr};
 use php_support::ini::{Access, IniDirective, ModifyHandler};
 use php_vm::compiler::CompiledUnit;
@@ -804,7 +805,7 @@ fn on_update_enable(vm: &mut Vm, value: &[u8]) -> VmResult<bool> {
         let fpm = vm
             .constants
             .get(&ZStr::from("PHP_SAPI"))
-            .is_some_and(|v| matches!(v, Value::Str(s) if s.as_bytes() == b"fpm-fcgi"));
+            .is_some_and(|v| matches!(v.kind(), Kind::Str(s) if s.as_bytes() == b"fpm-fcgi"));
         accel_log_warning(
             vm,
             if fpm {
@@ -1222,7 +1223,7 @@ fn format_ctime(ts: i64) -> String {
     let era = if day >= 0 { day } else { day - 146_096 } / 146_097;
     let doe = (day - era * 146_097) as u32;
     let yoe = (doe - doe / 1020 + doe / 1461 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
+    let y = i64::from(yoe) + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
@@ -1248,7 +1249,7 @@ fn format_iso8601_utc(ts: i64) -> String {
     let era = if day >= 0 { day } else { day - 146_096 } / 146_097;
     let doe = (day - era * 146_097) as u32;
     let yoe = (doe - doe / 1020 + doe / 1461 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
+    let y = i64::from(yoe) + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
@@ -1306,10 +1307,10 @@ fn module_info(vm: &mut Vm) -> Vec<InfoItem> {
         ),
         row(
             "SHM Cache",
-            if !file_cache_only {
-                "Enabled"
-            } else {
+            if file_cache_only {
                 "Disabled"
+            } else {
+                "Enabled"
             },
         ),
         row(
@@ -1425,7 +1426,7 @@ fn sync_preload_stats() {
                 .iter()
                 .filter_map(|s| {
                     shm.find(s.as_bytes(), root_hash)
-                        .map(|e| e.memory_consumption())
+                        .map(php_opcache::shm::SharedScript::memory_consumption)
                 })
                 .sum()
         } else {
@@ -2814,16 +2815,15 @@ fn opcache_compile_file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Ok(Value::Bool(true));
     }
 
-    let src = match std::fs::read(&realpath) {
-        Ok(s) => s,
-        Err(_) => {
-            ZCG.with(|g| {
-                let mut g = g.borrow_mut();
-                g.pending_key = None;
-                g.hydrate_hit = None;
-            });
-            return Ok(Value::Bool(false));
-        }
+    let src = if let Ok(s) = std::fs::read(&realpath) {
+        s
+    } else {
+        ZCG.with(|g| {
+            let mut g = g.borrow_mut();
+            g.pending_key = None;
+            g.hydrate_hit = None;
+        });
+        return Ok(Value::Bool(false));
     };
 
     // Pass through `opcache_compile_hook` so misses, blacklist,
@@ -2888,7 +2888,7 @@ fn opcache_invalidate(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             };
             if stale {
                 shm.discard(script, max_wasted, force_timeout, request_time, &mut |ev| {
-                    log_shm_event(vm, ev)
+                    log_shm_event(vm, ev);
                 });
             }
             file_found = true;

@@ -23,6 +23,7 @@ use crate::exec::Flow;
 use crate::func::{flags, Args};
 use crate::object;
 use crate::vm::{Frame, FrameKind, RetTarget, Throw, Vm, VmResult};
+use php_runtime::Owned;
 use php_runtime::{ArrayKey, HashTable, Obj, Value, ZArray, ZStr};
 use std::cell::Cell;
 
@@ -165,7 +166,7 @@ fn remove_child(parent: &Obj, child: &Obj) {
     let target = child.downgrade();
     with(parent, |d| {
         d.children
-            .retain(|w| !php_runtime::ObjWeak::ptr_eq(w, &target) && w.strong_count() > 0)
+            .retain(|w| !php_runtime::ObjWeak::ptr_eq(w, &target) && w.strong_count() > 0);
     });
 }
 
@@ -277,12 +278,12 @@ fn is_graceful(e: &Obj) -> bool {
 pub(crate) fn strip_graceful_previous(e: &Obj) {
     let mut cur = e.clone();
     for _ in 0..10_000 {
-        match crate::exceptions::get_base_prop(&cur, "previous") {
-            Some(Value::Object(p)) if is_graceful(&p) => {
+        match crate::exceptions::get_base_prop(&cur, "previous").map(Value::into_owned) {
+            Some(Owned::Object(p)) if is_graceful(&p) => {
                 crate::exceptions::set_base_prop(&cur, "previous", Value::Null);
                 return;
             }
-            Some(Value::Object(p)) => cur = p,
+            Some(Owned::Object(p)) => cur = p,
             _ => return,
         }
     }
@@ -427,9 +428,11 @@ impl Vm {
         // dereference it; a reference nothing else holds reads as its value
         // elsewhere (`iterator_to_array`).
         let v = if by_ref {
-            match v {
-                Value::Reference(_) => v,
-                other => Value::Reference(php_runtime::PhpRef::new(other)),
+            if let Some(_) = v.as_php_ref() {
+                v
+            } else {
+                let other = v;
+                Value::Reference(php_runtime::PhpRef::new(other))
             }
         } else {
             v.deref()
@@ -440,7 +443,7 @@ impl Vm {
         }
         Ok(self.gen_suspend_frame(base, move |d| {
             if let Some(k) = key {
-                if let Value::Int(i) = k {
+                if let Some(i) = k.as_int() {
                     if i > d.largest_key {
                         d.largest_key = i;
                     }
@@ -471,9 +474,10 @@ impl Vm {
         dst: Option<u32>,
         base: usize,
     ) -> VmResult<Flow> {
-        let val = match val {
-            Value::Reference(r) if call => Value::Reference(r),
+        let val = match val.into_owned() {
+            Owned::Reference(r) if call => Value::Reference(r),
             other => {
+                let other = Value::from(other);
                 let live = self
                     .running_generator()
                     .is_some_and(|g| !with(&g, |d| d.forced_close).unwrap_or(false));
@@ -503,11 +507,11 @@ impl Vm {
                 "Cannot use \"yield from\" in a force-closed generator",
             ));
         }
-        match src.deref() {
-            Value::Array(a) => {
+        match src.deref().into_owned() {
+            Owned::Array(a) => {
                 with(&g, |d| d.values = Some(Delegate::Array(a, 0)));
             }
-            Value::Object(o) if object::has_internal::<GenData>(&o) => {
+            Owned::Object(o) if object::has_internal::<GenData>(&o) => {
                 if finished(&o) {
                     let ret = with(&o, |d| d.ret.clone()).flatten();
                     let Some(r) = ret else {
@@ -534,7 +538,7 @@ impl Vm {
                     d.do_init = true;
                 });
             }
-            Value::Object(o) if self.instance_of(&o, b"traversable") => {
+            Owned::Object(o) if self.instance_of(&o, b"traversable") => {
                 let it = self.get_iterator(&o)?;
                 self.call_method_name(&it, "rewind", Vec::new())?;
                 with(&g, |d| d.values = Some(Delegate::Iter(it, 0)));
@@ -1120,7 +1124,7 @@ impl Vm {
         // argument evaluation is never destructed (gh9750-008).
         with(g, |d| {
             if let Some(f) = &d.frame {
-                crate::exec::ctor_failed_unfinished(&f.calls());
+                crate::exec::ctor_failed_unfinished(f.calls());
             }
         });
         let in_finally_scope = with(g, |d| {
@@ -1214,7 +1218,7 @@ fn g_send(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn g_throw(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let g = gen_obj(a);
-    let Value::Object(e) = a.at(0) else {
+    let Owned::Object(e) = a.at(0).into_owned() else {
         return Ok(Value::Null);
     };
     vm.gen_throw(&g, e)

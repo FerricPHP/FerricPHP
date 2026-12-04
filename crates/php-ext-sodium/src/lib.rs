@@ -21,6 +21,7 @@
 #![allow(clippy::unnecessary_wraps)]
 
 use php_runtime::{ArrayKey, Obj, Value, ZArray, ZStr};
+use php_runtime::{KindMut, Owned};
 use php_sodium::{
     aead, boxes, consts, error, hash, pwhash, ristretto, secretbox, secretstream, sign, util, Error,
 };
@@ -54,12 +55,12 @@ fn scrub_trace(o: &Obj) {
     };
     let data = php_vm::object::data(o);
     let mut slots = data.slots.borrow_mut();
-    let Some(Some(Value::Array(trace))) = slots.get_mut(slot) else {
+    let Some(KindMut::Array(mut trace)) = slots.get_mut(slot).map(Value::kind_mut) else {
         return;
     };
     let key = ArrayKey::from("args");
     for (_, frame) in trace.make_mut().iter_mut() {
-        if let Value::Array(frame) = frame {
+        if let KindMut::Array(mut frame) = frame.kind_mut() {
             if frame.contains_key(&key) {
                 frame.make_mut().insert("args", Value::Array(ZArray::new()));
             }
@@ -144,8 +145,8 @@ fn with_warnings<T>(vm: &mut Vm, f: impl FnOnce(&mut dyn FnMut(&str)) -> T) -> V
 /// The string held by the by-reference argument `n`, or `err` (a
 /// `SodiumException`) when the variable is not a string.
 fn ref_string(vm: &mut Vm, a: &Args, n: usize, err: impl FnOnce() -> Error) -> VmResult<Vec<u8>> {
-    match a.at(n) {
-        Value::Str(s) => Ok(s.as_bytes().to_vec()),
+    match a.at(n).into_owned() {
+        Owned::Str(s) => Ok(s.as_bytes().to_vec()),
         _ => Err(throw(vm, &err())),
     }
 }
@@ -719,6 +720,8 @@ impl Extension for Sodium {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn every_library_function_is_bound_once() {
@@ -762,7 +765,9 @@ mod tests {
             let p = &s.params[0];
             assert!(p.by_ref, "{name}");
             assert_eq!(
-                p.ty.as_ref().map(|t| t.to_php_string()).as_deref(),
+                p.ty.as_ref()
+                    .map(php_vm::types::TypeDecl::to_php_string)
+                    .as_deref(),
                 Some("string"),
                 "{name}"
             );
@@ -782,10 +787,12 @@ mod tests {
 
     #[test]
     fn helpers() {
-        let Value::Array(a) = pair(Value::Int(1), Value::Int(2)) else {
+        let Owned::Array(a) = pair(Value::Int(1), Value::Int(2)).into_owned() else {
             panic!("not an array");
         };
         assert_eq!(a.len(), 2);
-        assert!(matches!(bytes(b"ab".to_vec()), Value::Str(s) if s.as_bytes() == b"ab"));
+        assert!(
+            matches!(bytes(b"ab".to_vec()).into_owned(), Owned::Str(s) if s.as_bytes() == b"ab")
+        );
     }
 }

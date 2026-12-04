@@ -3,15 +3,16 @@
 //! `crypt()` and the `password_*` API.
 
 use crate::ctx::RtExt;
+use php_runtime::Kind;
 use php_runtime::{Value, ZArray, ZStr};
 use php_stdmisc::crypt::{self, password, password::AlgoArg};
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
 use php_vm::Vm;
 
 fn algo_arg(v: &Value) -> AlgoArg<'_> {
-    match v {
-        Value::Str(s) => AlgoArg::Str(s.as_bytes()),
-        Value::Int(i) => AlgoArg::Int(*i),
+    match v.kind() {
+        Kind::Str(s) => AlgoArg::Str(s.as_bytes()),
+        Kind::Int(i) => AlgoArg::Int(*i),
         _ => AlgoArg::Null,
     }
 }

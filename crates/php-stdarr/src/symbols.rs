@@ -10,6 +10,7 @@ use crate::{
     EXTR_PREFIX_SAME, EXTR_REFS, EXTR_SKIP,
 };
 use php_runtime::{ArrayKey, HashTable, PhpRef, RtResult, RuntimeError, Value, ZArray, ZStr};
+use php_runtime::{KeyRef, Kind, KindMut, Owned};
 
 /// The state of a variable in a symbol table.
 #[derive(Debug, Clone)]
@@ -73,15 +74,15 @@ impl Source {
     fn entry(&self, key: &ArrayKey, refs: bool) -> Value {
         if refs {
             let mut slot = self.holder.borrow_mut();
-            if let Value::Array(a) = &mut *slot {
+            if let KindMut::Array(mut a) = slot.kind_mut() {
                 if let Some(v) = a.make_mut().get_mut(key) {
                     return Value::Reference(v.make_ref());
                 }
             }
             return Value::Null;
         }
-        let v = match &*self.holder.borrow() {
-            Value::Array(a) => a.get(key).cloned().unwrap_or_default(),
+        let v = match self.holder.borrow().kind() {
+            Kind::Array(a) => a.get(key).cloned().unwrap_or_default(),
             _ => Value::Null,
         };
         crate::util::deref(&v)
@@ -141,22 +142,27 @@ pub fn extract(
         }
     }
     let prefix = prefix.map_or(&[][..], ZStr::as_bytes);
-    let holder = match array {
-        Value::Reference(r) if refs => r.clone(),
-        other => PhpRef::new(crate::util::deref(other)),
+    let holder = match array.kind() {
+        Kind::Reference(r) if refs => r.clone(),
+        _ => PhpRef::new(crate::util::deref(array)),
     };
-    let keys: Vec<ArrayKey> = match &*holder.borrow() {
-        Value::Array(a) => a.keys().cloned().collect(),
-        other => {
-            return Err(crate::util::not_array_error(F, 1, Some("array"), other));
+    let keys: Vec<ArrayKey> = match holder.borrow().kind() {
+        Kind::Array(a) => a.keys().cloned().collect(),
+        _ => {
+            return Err(crate::util::not_array_error(
+                F,
+                1,
+                Some("array"),
+                &holder.get(),
+            ));
         }
     };
     let src = Source { holder };
     let mut count = 0i64;
     for key in &keys {
-        let name = match key {
-            ArrayKey::Str(s) => Some(s.clone()),
-            ArrayKey::Int(_) => None,
+        let name = match key.kind() {
+            KeyRef::Str(s) => Some(s.clone()),
+            KeyRef::Int(_) => None,
         };
         match kind {
             EXTR_IF_EXISTS => {
@@ -225,8 +231,8 @@ pub fn extract(
                 }
             }
             EXTR_PREFIX_ALL | EXTR_PREFIX_INVALID => {
-                let fin = match key {
-                    ArrayKey::Str(s) => {
+                let fin = match key.kind() {
+                    KeyRef::Str(s) => {
                         if kind == EXTR_PREFIX_ALL {
                             if s.is_empty() {
                                 continue;
@@ -238,7 +244,7 @@ pub fn extract(
                             s.clone()
                         }
                     }
-                    ArrayKey::Int(i) => prefixed(prefix, i.to_string().as_bytes()),
+                    KeyRef::Int(i) => prefixed(prefix, i.to_string().as_bytes()),
                 };
                 if !valid_var_name(fin.as_bytes()) {
                     continue;
@@ -276,8 +282,8 @@ fn compact_var<C: ArrayContext + ?Sized>(
     pos: usize,
     guard: &mut Guard,
 ) -> RtResult<()> {
-    match crate::util::deref(entry) {
-        Value::Str(name) => match sym.lookup(&name) {
+    match crate::util::deref(entry).into_owned() {
+        Owned::Str(name) => match sym.lookup(&name) {
             VarSlot::Defined(v) => {
                 out.insert_str_raw(name, crate::util::deref(&v));
             }
@@ -296,7 +302,7 @@ fn compact_var<C: ArrayContext + ?Sized>(
                 )?;
             }
         },
-        Value::Array(a) => {
+        Owned::Array(a) => {
             let addr = a.addr();
             if guard.contains(addr) {
                 return Err(RuntimeError::Error("Recursion detected".to_string()));
@@ -318,7 +324,7 @@ fn compact_var<C: ArrayContext + ?Sized>(
                 "compact",
                 &format!(
                     "Argument #{pos} must be string or array of strings, {} given",
-                    other.value_name()
+                    Value::from(other).value_name()
                 ),
             )?;
         }

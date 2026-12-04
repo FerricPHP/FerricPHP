@@ -15,6 +15,7 @@ use crate::opcode::{ArgSrc, ClassSpec, FetchMode, MethodCallCacheEntry, Op, Oper
 use crate::typecheck::{given_type, TypeCtx};
 use crate::vm::{Frame, FrameKind, PendingCall, PlainClosure, RetTarget, Throw, Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, Obj, PhpRef, Value, ZArray, ZStr};
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use std::rc::Rc;
 
 thread_local! {
@@ -58,11 +59,11 @@ impl Vm {
         match target {
             CallTarget::Func(name) => {
                 let bytes = name.as_bytes();
-                let f = if !bytes.iter().any(u8::is_ascii_uppercase) {
-                    self.functions.get(bytes).cloned()
-                } else {
+                let f = if bytes.iter().any(u8::is_ascii_uppercase) {
                     let lc = name.to_ascii_lowercase();
                     self.functions.get(lc.as_bytes()).cloned()
+                } else {
+                    self.functions.get(bytes).cloned()
                 };
                 let Some(f) = f else {
                     std::hint::cold_path();
@@ -170,7 +171,7 @@ impl Vm {
             }
             call.args.reserve(n);
             for i in 0..n {
-                call.args.push(call.inline_args[i].take());
+                call.args.push(Value::from_opt(call.inline_args[i].take()));
             }
             call.inline_count = 0;
         }
@@ -185,7 +186,7 @@ impl Vm {
     /// Returns an argument buffer to the pool, keeping larger capacities when
     /// small Rust-origin callback buffers compete with prewarmed buffers.
     #[inline]
-    pub(crate) fn put_arg_vec(&mut self, mut v: Vec<Option<Value>>) {
+    pub(crate) fn put_arg_vec(&mut self, mut v: Vec<Value>) {
         if v.capacity() > 0 && v.capacity() <= 256 {
             v.clear();
             if self.call_bufs.args.len() < 4 {
@@ -374,7 +375,7 @@ impl Vm {
         let callee = callee.deref();
         // `$closure()` (`zend_init_dynamic_call_object` of a closure): the
         // call is built straight from the closure's data.
-        if let Value::Object(o) = &callee {
+        if let Some(o) = callee.as_object() {
             if self.push_closure_user_call(o) {
                 return Ok(());
             }
@@ -413,13 +414,14 @@ impl Vm {
             .cvs()
             .get(cv as usize)
             .and_then(crate::vm::CvSlot::get)
+            .map(Value::kind)
         {
-            Some(Value::Object(o)) => push_closure_user_call_in(calls, o),
+            Some(Kind::Object(o)) => push_closure_user_call_in(calls, o),
             // `global $c;` leaves the closure behind the lazy global
             // reference: the call goes through it.
-            Some(Value::Reference(r)) => match r.try_borrow() {
-                Some(inner) => match &*inner {
-                    Value::Object(o) => push_closure_user_call_in(calls, o),
+            Some(Kind::Reference(r)) => match r.try_borrow() {
+                Some(inner) => match inner.kind() {
+                    Kind::Object(o) => push_closure_user_call_in(calls, o),
                     _ => false,
                 },
                 None => false,
@@ -448,22 +450,25 @@ impl Vm {
     /// only `zend_is_callable_ex` splits such names, for `call_user_func()`
     /// and `Z_PARAM_FUNC`.
     fn resolve_dyn_callable(&mut self, callee: &Value) -> VmResult<PendingCall> {
-        let class_method = match callee {
-            Value::Str(s) => find_double_colon(s.as_bytes()).map(|p| {
+        let class_method = match callee.kind() {
+            Kind::Str(s) => find_double_colon(s.as_bytes()).map(|p| {
                 (
                     ZStr::from(&s.as_bytes()[..p]),
                     ZStr::from(&s.as_bytes()[p + 2..]),
                 )
             }),
-            Value::Array(a) if a.len() == 2 => {
+            Kind::Array(a) if a.len() == 2 => {
                 let target = a.get(&ArrayKey::Int(0)).map(Value::deref);
                 let method = a.get(&ArrayKey::Int(1)).map(Value::deref);
-                match (target, method) {
-                    (Some(Value::Str(c)), Some(Value::Str(m))) => Some((c, m)),
-                    (Some(Value::Object(o)), Some(Value::Str(m)))
+                match (
+                    target.as_ref().map(Value::kind),
+                    method.as_ref().map(Value::kind),
+                ) {
+                    (Some(Kind::Str(c)), Some(Kind::Str(m))) => Some((c.clone(), m.clone())),
+                    (Some(Kind::Object(o)), Some(Kind::Str(m)))
                         if find_double_colon(m.as_bytes()).is_some() =>
                     {
-                        return self.method_call(&o, &m);
+                        return self.method_call(o, m);
                     }
                     _ => None,
                 }
@@ -471,7 +476,7 @@ impl Vm {
             _ => None,
         };
         let Some((cls_name, m)) = class_method else {
-            if let Value::Object(o) = callee.deref() {
+            if let Owned::Object(o) = callee.deref().into_owned() {
                 if let Some(c) = self.closure_user_call(&o) {
                     return Ok(c);
                 }
@@ -484,8 +489,8 @@ impl Vm {
 
     /// Resolves a callable value for a dynamic call (`$f()`).
     pub(crate) fn resolve_callable_for_call(&mut self, callee: &Value) -> VmResult<PendingCall> {
-        match callee {
-            Value::Str(s) => {
+        match callee.kind() {
+            Kind::Str(s) => {
                 if let Some(p) = find_double_colon(s.as_bytes()) {
                     let cls_name = ZStr::from(&s.as_bytes()[..p]);
                     let m = ZStr::from(&s.as_bytes()[p + 2..]);
@@ -493,11 +498,11 @@ impl Vm {
                     return self.static_method_call(&cls, &m, false);
                 }
                 let name = s.as_bytes().strip_prefix(b"\\").unwrap_or(s.as_bytes());
-                let f = if !name.iter().any(u8::is_ascii_uppercase) {
-                    self.functions.get(name).cloned()
-                } else {
+                let f = if name.iter().any(u8::is_ascii_uppercase) {
                     let lc = name.to_ascii_lowercase();
                     self.functions.get(lc.as_slice()).cloned()
+                } else {
+                    self.functions.get(name).cloned()
                 };
                 match f {
                     Some(f) => Ok(PendingCall::new(f)),
@@ -507,7 +512,7 @@ impl Vm {
                     )),
                 }
             }
-            Value::Array(a) => {
+            Kind::Array(a) => {
                 if a.len() != 2 {
                     std::hint::cold_path();
                     return Err(
@@ -526,21 +531,21 @@ impl Vm {
                 let method = method.deref();
                 // `zend_init_dynamic_call_array`: the target is checked
                 // before the method name.
-                if !matches!(target, Value::Object(_) | Value::Str(_)) {
+                if !target.ty_in(php_runtime::tymask::OBJECT | php_runtime::tymask::STRING) {
                     std::hint::cold_path();
                     return Err(self.make_throw(
                         "Error",
                         "First array member is not a valid class name or object",
                     ));
                 }
-                let Value::Str(m) = method else {
+                let Owned::Str(m) = method.into_owned() else {
                     std::hint::cold_path();
                     return Err(
                         self.make_throw("Error", "Second array member is not a valid method")
                     );
                 };
-                match target {
-                    Value::Object(o) => {
+                match target.into_owned() {
+                    Owned::Object(o) => {
                         if let Some(p) = find_double_colon(m.as_bytes()) {
                             // `[$obj, 'parent::m']` split like
                             // `zend_is_callable_ex` does: reached by the
@@ -562,7 +567,7 @@ impl Vm {
                         }
                         self.method_call(&o, &m)
                     }
-                    Value::Str(cn) => {
+                    Owned::Str(cn) => {
                         let cls = self.lookup_class_or_error(&cn)?;
                         self.static_method_call(&cls, &m, false)
                     }
@@ -572,7 +577,7 @@ impl Vm {
                     )),
                 }
             }
-            Value::Object(o) => {
+            Kind::Object(o) => {
                 if let Some(c) = self.closure_user_call(o) {
                     return Ok(c);
                 }
@@ -596,9 +601,9 @@ impl Vm {
                     )),
                 }
             }
-            other => Err(self.make_throw(
+            _ => Err(self.make_throw(
                 "Error",
-                &format!("Value of type {} is not callable", other.type_name()),
+                &format!("Value of type {} is not callable", callee.type_name()),
             )),
         }
     }
@@ -667,9 +672,12 @@ impl Vm {
     /// non-object.
     #[inline]
     fn init_cached_method_call(&mut self, obj: Value, lit: u32) -> Result<(), Value> {
-        let Value::Object(o) = obj else {
-            std::hint::cold_path();
-            return Err(obj);
+        let o = match obj.try_into_obj() {
+            Ok(o) => o,
+            Err(obj) => {
+                std::hint::cold_path();
+                return Err(obj);
+            }
         };
         let cls = object::class_of(&o);
         if cls.hooks.as_ref().and_then(|h| h.get_method).is_some() {
@@ -695,7 +703,7 @@ impl Vm {
             return Ok(());
         }
 
-        let Some(Value::Str(name)) = f.code().literals.get(lit as usize) else {
+        let Some(name) = f.code().literals.get(lit as usize).and_then(Value::as_str) else {
             std::hint::cold_path();
             return Err(Value::Object(o));
         };
@@ -752,20 +760,23 @@ impl Vm {
     }
 
     pub(crate) fn op_init_method_call(&mut self, obj: Value, name: Value) -> VmResult<()> {
-        let Value::Str(name) = name else {
+        let Owned::Str(name) = name.into_owned() else {
             std::hint::cold_path();
             return Err(self.make_throw("Error", "Method name must be a string"));
         };
-        let Value::Object(o) = obj else {
-            std::hint::cold_path();
-            return Err(self.make_throw(
-                "Error",
-                &format!(
-                    "Call to a member function {}() on {}",
-                    name.to_string_lossy(),
-                    obj.value_name()
-                ),
-            ));
+        let o = match obj.try_into_obj() {
+            Ok(o) => o,
+            Err(obj) => {
+                std::hint::cold_path();
+                return Err(self.make_throw(
+                    "Error",
+                    &format!(
+                        "Call to a member function {}() on {}",
+                        name.to_string_lossy(),
+                        obj.value_name()
+                    ),
+                ));
+            }
         };
         if name.eq_ignore_ascii_case(b"__invoke") {
             if let Some(mut call) = self.closure_user_call(&o) {
@@ -781,7 +792,9 @@ impl Vm {
         let scope = self.frame().scope().cloned();
         let scope_addr = scope.as_ref().map_or(0, |s| Rc::as_ptr(s) as usize);
 
-        let hit = if !has_get_method {
+        let hit = if has_get_method {
+            None
+        } else {
             if let Some(Some(cached)) = self.frame().code().method_cache.borrow().get(slot) {
                 if cached.class_addr == cls_addr
                     && cached.scope_addr == scope_addr
@@ -804,8 +817,6 @@ impl Vm {
             } else {
                 None
             }
-        } else {
-            None
         };
 
         if let Some((func, method_scope, is_static, magic)) = hit {
@@ -1150,7 +1161,7 @@ impl Vm {
             .find(|f| f.kind() != FrameKind::Builtin)
             .and_then(|f| f.called().cloned());
         let lc = if name.as_bytes().iter().any(u8::is_ascii_uppercase) {
-            ZStr::from(name.to_ascii_lowercase())
+            name.to_ascii_lowercase()
         } else {
             name.clone()
         };
@@ -1324,9 +1335,9 @@ impl Vm {
         hit: &crate::rtcache::StaticCallHit,
     ) {
         let f = self.frame();
-        let (Some(cls), Some(Value::Str(name))) = (
+        let (Some(cls), Some(Kind::Str(name))) = (
             relative_spec_class(f, spec),
-            f.code().literals.get(lit as usize),
+            f.code().literals.get(lit as usize).map(Value::kind),
         ) else {
             return;
         };
@@ -1415,7 +1426,7 @@ impl Vm {
         // The class is fetched before the method name operand is read
         // (FETCH_CLASS / INIT_STATIC_METHOD_CALL).
         let cls = self.resolve_class_spec(class)?;
-        let Value::Str(name) = self.read(name)? else {
+        let Owned::Str(name) = self.read(name)?.into_owned() else {
             std::hint::cold_path();
             return Err(self.make_throw("Error", "Method name must be a string"));
         };
@@ -1596,7 +1607,7 @@ impl Vm {
         if by_val {
             if call.args.is_empty() && (call.inline_count as usize) < call.inline_args.len() {
                 let idx = call.inline_count as usize;
-                call.inline_args[idx] = Some(v);
+                call.inline_args[idx] = v;
                 call.inline_count += 1;
                 return Ok(());
             }
@@ -1607,7 +1618,7 @@ impl Vm {
                 }
                 call.args.reserve(n + 1);
                 for i in 0..n {
-                    call.args.push(call.inline_args[i].take());
+                    call.args.push(Value::from_opt(call.inline_args[i].take()));
                 }
                 call.inline_count = 0;
             } else if call.args.capacity() == 0 {
@@ -1615,7 +1626,7 @@ impl Vm {
                     install_buffer(&mut call.args, buf);
                 }
             }
-            call.args.push(Some(v));
+            call.args.push(v);
             return Ok(());
         }
         let pos = Some(arg_idx);
@@ -1652,166 +1663,170 @@ impl Vm {
         // Fast path: a positional by-value argument of an ordinary call
         // (the general path below computes the same thing in more steps).
         if name.is_none() {
-            let by_val = {
-                let frame = self.frames.last_mut().expect("active frame");
-                let symtab_attached = frame.symtab_attached();
-                let (calls, slots, code) = frame.calls_slots_code_mut();
-                let call = calls.last_mut().expect("pending call");
-                let arg_idx = call.arg_count();
-                let by_val = !call.is_magic_trampoline()
-                    && !call.has_named
-                    && !call.func.arg_by_ref(arg_idx);
-                if by_val {
-                    if call.args.is_empty() && (call.inline_count as usize) < call.inline_args.len()
-                    {
-                        let idx = call.inline_count as usize;
-                        match src {
-                            ArgSrc::Val(Operand::Lit(i)) => {
-                                let v = code.literals[*i as usize].clone();
-                                call.inline_args[idx] = Some(v);
-                                call.inline_count += 1;
-                                return Ok(());
-                            }
-                            ArgSrc::Val(Operand::Tmp(t)) => {
-                                let v = match std::mem::take(&mut slots.tmps_mut()[*t as usize]) {
-                                    Value::Reference(r) => r.get(),
-                                    v => v,
-                                };
-                                call.inline_args[idx] = Some(v);
-                                call.inline_count += 1;
-                                return Ok(());
-                            }
-                            ArgSrc::Val(Operand::Cv(cv)) => {
-                                if !symtab_attached {
-                                    if let Some(val) = slots
-                                        .cvs()
-                                        .get(*cv as usize)
-                                        .and_then(crate::vm::CvSlot::get)
-                                    {
-                                        let v = match val {
-                                            Value::Reference(r) => r.get(),
-                                            v => v.clone(),
-                                        };
-                                        call.inline_args[idx] = Some(v);
-                                        call.inline_count += 1;
-                                        return Ok(());
-                                    }
+            let by_val =
+                {
+                    let frame = self.frames.last_mut().expect("active frame");
+                    let symtab_attached = frame.symtab_attached();
+                    let (calls, slots, code) = frame.calls_slots_code_mut();
+                    let call = calls.last_mut().expect("pending call");
+                    let arg_idx = call.arg_count();
+                    let by_val = !call.is_magic_trampoline()
+                        && !call.has_named
+                        && !call.func.arg_by_ref(arg_idx);
+                    if by_val {
+                        if call.args.is_empty()
+                            && (call.inline_count as usize) < call.inline_args.len()
+                        {
+                            let idx = call.inline_count as usize;
+                            match src {
+                                ArgSrc::Val(Operand::Lit(i)) => {
+                                    let v = code.literals[*i as usize].clone();
+                                    call.inline_args[idx] = v;
+                                    call.inline_count += 1;
+                                    return Ok(());
                                 }
-                            }
-                            ArgSrc::Place(pid) => {
-                                if let Some(cv) =
-                                    code.places.get(*pid as usize).and_then(|p| {
-                                        match (&p.base, p.segs.is_empty()) {
-                                            (crate::opcode::PlaceBase::Cv(cv), true) => Some(*cv),
-                                            _ => None,
-                                        }
-                                    })
-                                {
+                                ArgSrc::Val(Operand::Tmp(t)) => {
+                                    let v = match std::mem::take(&mut slots.tmps_mut()[*t as usize])
+                                        .into_owned()
+                                    {
+                                        Owned::Reference(r) => r.get(),
+                                        v => Value::from(v),
+                                    };
+                                    call.inline_args[idx] = v;
+                                    call.inline_count += 1;
+                                    return Ok(());
+                                }
+                                ArgSrc::Val(Operand::Cv(cv)) => {
                                     if !symtab_attached {
                                         if let Some(val) = slots
                                             .cvs()
-                                            .get(cv as usize)
+                                            .get(*cv as usize)
                                             .and_then(crate::vm::CvSlot::get)
                                         {
-                                            let v = match val {
-                                                Value::Reference(r) => r.get(),
-                                                v => v.clone(),
+                                            let v = match val.kind() {
+                                                Kind::Reference(r) => r.get(),
+                                                _ => val.clone(),
                                             };
-                                            call.inline_args[idx] = Some(v);
+                                            call.inline_args[idx] = v;
                                             call.inline_count += 1;
                                             return Ok(());
                                         }
                                     }
                                 }
-                            }
-                            ArgSrc::CallResult(Operand::Tmp(t)) => {
-                                let v = match std::mem::take(&mut slots.tmps_mut()[*t as usize]) {
-                                    Value::Reference(r) => r.get(),
-                                    v => v,
-                                };
-                                call.inline_args[idx] = Some(v);
-                                call.inline_count += 1;
-                                return Ok(());
-                            }
-                            _ => {}
-                        }
-                    } else {
-                        if call.inline_count > 0 {
-                            let n = call.inline_count as usize;
-                            if let Some(v) = self.call_bufs.args.pop() {
-                                install_buffer(&mut call.args, v);
-                            }
-                            call.args.reserve(n + 1);
-                            for i in 0..n {
-                                call.args.push(call.inline_args[i].take());
-                            }
-                            call.inline_count = 0;
-                        } else if call.args.capacity() == 0 {
-                            if let Some(v) = self.call_bufs.args.pop() {
-                                install_buffer(&mut call.args, v);
-                            }
-                        }
-                        match src {
-                            ArgSrc::Val(Operand::Lit(i)) => {
-                                let v = code.literals[*i as usize].clone();
-                                call.args.push(Some(v));
-                                return Ok(());
-                            }
-                            ArgSrc::Val(Operand::Tmp(t)) => {
-                                let v = match std::mem::take(&mut slots.tmps_mut()[*t as usize]) {
-                                    Value::Reference(r) => r.get(),
-                                    v => v,
-                                };
-                                call.args.push(Some(v));
-                                return Ok(());
-                            }
-                            ArgSrc::Val(Operand::Cv(cv)) => {
-                                if !symtab_attached {
-                                    if let Some(val) = slots
-                                        .cvs()
-                                        .get(*cv as usize)
-                                        .and_then(crate::vm::CvSlot::get)
-                                    {
-                                        let v = match val {
-                                            Value::Reference(r) => r.get(),
-                                            v => v.clone(),
-                                        };
-                                        call.args.push(Some(v));
-                                        return Ok(());
-                                    }
-                                }
-                            }
-                            ArgSrc::Place(pid) => {
-                                if let Some(cv) =
-                                    code.places.get(*pid as usize).and_then(|p| {
+                                ArgSrc::Place(pid) => {
+                                    if let Some(cv) = code.places.get(*pid as usize).and_then(|p| {
                                         match (&p.base, p.segs.is_empty()) {
                                             (crate::opcode::PlaceBase::Cv(cv), true) => Some(*cv),
                                             _ => None,
                                         }
-                                    })
-                                {
+                                    }) {
+                                        if !symtab_attached {
+                                            if let Some(val) = slots
+                                                .cvs()
+                                                .get(cv as usize)
+                                                .and_then(crate::vm::CvSlot::get)
+                                            {
+                                                let v = match val.kind() {
+                                                    Kind::Reference(r) => r.get(),
+                                                    _ => val.clone(),
+                                                };
+                                                call.inline_args[idx] = v;
+                                                call.inline_count += 1;
+                                                return Ok(());
+                                            }
+                                        }
+                                    }
+                                }
+                                ArgSrc::CallResult(Operand::Tmp(t)) => {
+                                    let v = match std::mem::take(&mut slots.tmps_mut()[*t as usize])
+                                        .into_owned()
+                                    {
+                                        Owned::Reference(r) => r.get(),
+                                        v => Value::from(v),
+                                    };
+                                    call.inline_args[idx] = v;
+                                    call.inline_count += 1;
+                                    return Ok(());
+                                }
+                                _ => {}
+                            }
+                        } else {
+                            if call.inline_count > 0 {
+                                let n = call.inline_count as usize;
+                                if let Some(v) = self.call_bufs.args.pop() {
+                                    install_buffer(&mut call.args, v);
+                                }
+                                call.args.reserve(n + 1);
+                                for i in 0..n {
+                                    call.args.push(Value::from_opt(call.inline_args[i].take()));
+                                }
+                                call.inline_count = 0;
+                            } else if call.args.capacity() == 0 {
+                                if let Some(v) = self.call_bufs.args.pop() {
+                                    install_buffer(&mut call.args, v);
+                                }
+                            }
+                            match src {
+                                ArgSrc::Val(Operand::Lit(i)) => {
+                                    let v = code.literals[*i as usize].clone();
+                                    call.args.push(v);
+                                    return Ok(());
+                                }
+                                ArgSrc::Val(Operand::Tmp(t)) => {
+                                    let v = match std::mem::take(&mut slots.tmps_mut()[*t as usize])
+                                        .into_owned()
+                                    {
+                                        Owned::Reference(r) => r.get(),
+                                        v => Value::from(v),
+                                    };
+                                    call.args.push(v);
+                                    return Ok(());
+                                }
+                                ArgSrc::Val(Operand::Cv(cv)) => {
                                     if !symtab_attached {
                                         if let Some(val) = slots
                                             .cvs()
-                                            .get(cv as usize)
+                                            .get(*cv as usize)
                                             .and_then(crate::vm::CvSlot::get)
                                         {
-                                            let v = match val {
-                                                Value::Reference(r) => r.get(),
-                                                v => v.clone(),
+                                            let v = match val.kind() {
+                                                Kind::Reference(r) => r.get(),
+                                                _ => val.clone(),
                                             };
-                                            call.args.push(Some(v));
+                                            call.args.push(v);
                                             return Ok(());
                                         }
                                     }
                                 }
+                                ArgSrc::Place(pid) => {
+                                    if let Some(cv) = code.places.get(*pid as usize).and_then(|p| {
+                                        match (&p.base, p.segs.is_empty()) {
+                                            (crate::opcode::PlaceBase::Cv(cv), true) => Some(*cv),
+                                            _ => None,
+                                        }
+                                    }) {
+                                        if !symtab_attached {
+                                            if let Some(val) = slots
+                                                .cvs()
+                                                .get(cv as usize)
+                                                .and_then(crate::vm::CvSlot::get)
+                                            {
+                                                let v = match val.kind() {
+                                                    Kind::Reference(r) => r.get(),
+                                                    _ => val.clone(),
+                                                };
+                                                call.args.push(v);
+                                                return Ok(());
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {}
                             }
-                            _ => {}
                         }
                     }
-                }
-                by_val
-            };
+                    by_val
+                };
             if by_val {
                 let v = match src {
                     ArgSrc::Val(op) => self.read(*op)?,
@@ -1828,7 +1843,7 @@ impl Vm {
                 let call = frame.calls_mut().last_mut().expect("pending call");
                 if call.args.is_empty() && (call.inline_count as usize) < call.inline_args.len() {
                     let idx = call.inline_count as usize;
-                    call.inline_args[idx] = Some(v);
+                    call.inline_args[idx] = v;
                     call.inline_count += 1;
                 } else {
                     if call.inline_count > 0 {
@@ -1838,11 +1853,11 @@ impl Vm {
                         }
                         call.args.reserve(n + 1);
                         for i in 0..n {
-                            call.args.push(call.inline_args[i].take());
+                            call.args.push(Value::from_opt(call.inline_args[i].take()));
                         }
                         call.inline_count = 0;
                     }
-                    call.args.push(Some(v));
+                    call.args.push(v);
                 }
                 return Ok(());
             }
@@ -1904,9 +1919,9 @@ impl Vm {
 #[inline(always)]
 #[allow(dead_code)]
 fn deref_cv(s: Option<&Value>) -> Option<Value> {
-    match s {
-        Some(Value::Reference(r)) => Some(r.get()),
-        Some(v) => Some(v.clone()),
+    match s.map(|v| (v, v.kind())) {
+        Some((_, Kind::Reference(r))) => Some(r.get()),
+        Some((v, _)) => Some(v.clone()),
         None => None,
     }
 }
@@ -1936,10 +1951,11 @@ impl Vm {
             ArgSrc::CallResult(op) => {
                 let v = self.read_raw(*op)?;
                 if by_ref {
-                    match v {
-                        Value::Reference(r) => Value::Reference(r),
-                        other if prefer_ref => other,
+                    match v.into_owned() {
+                        Owned::Reference(r) => Value::Reference(r),
+                        other if prefer_ref => Value::from(other),
                         other => {
+                            let other = Value::from(other);
                             self.notice("Only variables should be passed by reference")?;
                             Value::Reference(PhpRef::new(other))
                         }
@@ -2025,14 +2041,14 @@ impl Vm {
             }
             call.args.reserve(n);
             for i in 0..n {
-                call.args.push(call.inline_args[i].take());
+                call.args.push(Value::from_opt(call.inline_args[i].take()));
             }
             call.inline_count = 0;
         }
         match (pos, name) {
             (Some(p), Some(n)) => {
                 call.has_named = true;
-                if call.args.len() > p && call.args[p].is_some() {
+                if call.args.len() > p && call.args[p].is_def() {
                     let what = if call
                         .pfa()
                         .is_some_and(|x| x.placeholders.get(p).copied().unwrap_or(false))
@@ -2050,9 +2066,9 @@ impl Vm {
                     ));
                 }
                 if call.args.len() <= p {
-                    call.args.resize(p + 1, None);
+                    call.args.resize(p + 1, Value::UNDEF);
                 }
-                call.args[p] = Some(value);
+                call.args[p] = value;
             }
             (Some(_), None) => {
                 if call.has_named && !unpacked {
@@ -2062,7 +2078,7 @@ impl Vm {
                         "Cannot use positional argument after named argument",
                     ));
                 }
-                call.args.push(Some(value));
+                call.args.push(value);
             }
             (None, Some(n)) => {
                 call.has_named = true;
@@ -2078,7 +2094,7 @@ impl Vm {
                 }
                 call.named_mut().push((n, value));
             }
-            (None, None) => call.args.push(Some(value)),
+            (None, None) => call.args.push(value),
         }
         Ok(())
     }
@@ -2107,25 +2123,28 @@ impl Vm {
             return false;
         }
         let arr = match src {
-            Operand::Cv(cv) => match f
-                .slots
-                .cvs()
-                .get(cv as usize)
-                .and_then(crate::vm::CvSlot::get)
-            {
-                Some(Value::Array(a)) => a.clone(),
-                _ => {
+            Operand::Cv(cv) => {
+                if let Some(Kind::Array(a)) = f
+                    .slots
+                    .cvs()
+                    .get(cv as usize)
+                    .and_then(crate::vm::CvSlot::get)
+                    .map(Value::kind)
+                {
+                    a.clone()
+                } else {
                     std::hint::cold_path();
                     return false;
                 }
-            },
-            Operand::Tmp(t) => match f.slots.tmps().get(t as usize) {
-                Some(Value::Array(a)) => a.clone(),
-                _ => {
+            }
+            Operand::Tmp(t) => {
+                if let Some(a) = f.slots.tmps().get(t as usize).and_then(Value::as_array) {
+                    a.clone()
+                } else {
                     std::hint::cold_path();
                     return false;
                 }
-            },
+            }
             _ => {
                 std::hint::cold_path();
                 return false;
@@ -2153,7 +2172,7 @@ impl Vm {
             .iter_mut()
             .zip(arr.values())
         {
-            *slot = Some(v.deref());
+            *slot = v.deref();
         }
         #[allow(clippy::cast_possible_truncation)] // at most the six slots
         {
@@ -2180,9 +2199,9 @@ impl Vm {
             _ => self.read_raw(src)?,
         };
         let mut v = raw.deref();
-        let items: Vec<(Value, Value)> = match &v {
-            Value::Array(a) => a.iter().map(|(k, v)| (k.to_value(), v.clone())).collect(),
-            Value::Object(o) if self.instance_of(o, b"traversable") => {
+        let items: Vec<(Value, Value)> = match v.kind() {
+            Kind::Array(a) => a.iter().map(|(k, v)| (k.to_value(), v.clone())).collect(),
+            Kind::Object(o) if self.instance_of(o, b"traversable") => {
                 // Each element is sent as the iterator yields it: its
                 // by-reference warning or argument error comes before the
                 // iterator moves on, and when an exception ends the walk the
@@ -2213,8 +2232,8 @@ impl Vm {
             changed |= self.send_unpacked(k, val, Some(&mut v), &mut have_named)?;
         }
         if changed {
-            match raw {
-                Value::Reference(r) => {
+            match raw.into_owned() {
+                Owned::Reference(r) => {
                     self.assign_ref(&r, v)?;
                 }
                 _ => {
@@ -2243,19 +2262,19 @@ impl Vm {
         let traversable = array.is_none();
         // ZEND_SEND_UNPACK: a Traversable's numeric string keys
         // (ZEND_HANDLE_NUMERIC) are positional (GH-18581).
-        let k = match k {
-            Value::Str(s) if traversable => match ArrayKey::from_zstr(&s) {
-                ArrayKey::Int(i) => Value::Int(i),
-                ArrayKey::Str(s) => Value::Str(s),
+        let k = match k.into_owned() {
+            Owned::Str(s) if traversable => match ArrayKey::from_zstr(&s).into_owned() {
+                KeyOwned::Int(i) => Value::Int(i),
+                KeyOwned::Str(s) => Value::Str(s),
             },
-            k => k,
+            k => Value::from(k),
         };
-        let (pos, name) = match &k {
-            Value::Str(s) => {
+        let (pos, name) = match k.kind() {
+            Kind::Str(s) => {
                 *have_named = true;
                 (self.arg_position(s)?, Some(s.clone()))
             }
-            Value::Int(_) => {
+            Kind::Int(_) => {
                 // `have_named_params` is the one `ZEND_SEND_UNPACK`'s own: a
                 // later unpack's positional elements follow a named one.
                 if *have_named {
@@ -2289,14 +2308,17 @@ impl Vm {
         };
         let mut changed = false;
         let val = if by_ref && !traversable {
-            let value = match val {
-                Value::Reference(r) => Value::Reference(r),
-                other => Value::Reference(PhpRef::new(other)),
+            let value = match val.into_owned() {
+                Owned::Reference(r) => Value::Reference(r),
+                other => {
+                    let other = Value::from(other);
+                    Value::Reference(PhpRef::new(other))
+                }
             };
-            if let Some(Value::Array(a)) = array {
-                let key = match &k {
-                    Value::Str(s) => ArrayKey::Str(s.clone()),
-                    Value::Int(i) => ArrayKey::Int(*i),
+            if let Some(KindMut::Array(mut a)) = array.map(Value::kind_mut) {
+                let key = match k.kind() {
+                    Kind::Str(s) => ArrayKey::Str(s.clone()),
+                    Kind::Int(i) => ArrayKey::Int(*i),
                     _ => unreachable!("validated unpack key"),
                 };
                 a.make_mut().insert(key, value.clone());
@@ -2483,7 +2505,7 @@ impl Vm {
                     uf.call_shape(),
                     crate::func::CallShape::UNTYPED | crate::func::CallShape::TYPED
                 ) && uf.flags & (flags::VARIADIC | flags::RETURN_REF | flags::GENERATOR) == 0;
-            debug_assert!(call.inline_args[n..].iter().all(Option::is_none));
+            debug_assert!(call.inline_args[n..].iter().all(Value::is_undef));
             let code = &uf.code;
             let same_func = frame.ufn_addr() == Rc::as_ptr(uf) as usize;
             // `FrameStack::push_in_place`; nothing to ready in a frame the
@@ -2550,7 +2572,7 @@ impl Vm {
                 // out-of-line `Vec::extend_trusted` call of ~30
                 // instructions per call.
                 for _ in 0..bound {
-                    frame.args_mut().push(None);
+                    frame.args_mut().push(Value::UNDEF);
                 }
                 variadic_extras(frame.args_mut(), &mut call.inline_args[bound..n]);
             }
@@ -2606,7 +2628,7 @@ impl Vm {
             // the handle is owned by `func` alone; nothing between the read
             // and the length store can panic. Forgetting the rest of the
             // element leaks nothing (see above).
-            let func = unsafe { std::ptr::read(&call.func) };
+            let func = unsafe { std::ptr::read(&raw const call.func) };
             // (`ready_released_for` above may have given the frame this
             // function's handles.)
             let same_func = same_func
@@ -2759,29 +2781,29 @@ impl Vm {
                     let Some(slot) = frame.slots.cvs_mut().get_mut(cv as usize) else {
                         return self.return_generic::<false>(val, base, ip);
                     };
-                    match slot.get() {
-                        Some(v) if returns_directly(v) => {
+                    match slot.get().map(|v| (v, v.kind())) {
+                        Some((v, _)) if returns_directly(v) => {
                             if rt.is_some() && !return_accepts(rt, v) {
                                 return self.return_generic::<false>(val, base, ip);
                             }
-                            Ok(slot.as_mut().as_mut()?)
+                            Ok(slot.as_mut().as_opt_mut()?)
                         }
                         // The copies are inline count increments (the
                         // handles' own `clone`), where `Value::clone` is an
                         // out-of-line call dispatching on the tag again.
-                        Some(v @ Value::Array(a)) => {
+                        Some((v, Kind::Array(a))) => {
                             if rt.is_some() && !return_accepts(rt, v) {
                                 return self.return_generic::<false>(val, base, ip);
                             }
                             Err(Value::Array(a.clone()))
                         }
-                        Some(v @ Value::Object(o)) => {
+                        Some((v, Kind::Object(o))) => {
                             if rt.is_some() && !return_accepts(rt, v) {
                                 return self.return_generic::<false>(val, base, ip);
                             }
                             Err(Value::Object(o.clone()))
                         }
-                        Some(Value::Reference(r)) => {
+                        Some((_, Kind::Reference(r))) => {
                             let v = r.get();
                             if rt.is_some() && !return_accepts(rt, &v) {
                                 return self.return_generic::<false>(val, base, ip);
@@ -2793,7 +2815,7 @@ impl Vm {
                 }
                 Operand::Tmp(t) => match frame.slots.tmps_mut().get_mut(t as usize) {
                     Some(slot)
-                        if !matches!(slot, Value::Reference(_))
+                        if !slot.ty_in(php_runtime::tymask::REFERENCE)
                             && (dst.is_some() || !may_destruct(slot))
                             && (rt.is_none() || return_accepts(rt, slot)) =>
                     {
@@ -2803,7 +2825,7 @@ impl Vm {
                 },
                 Operand::Lit(l) => match frame.code().literals.get(l as usize) {
                     Some(lit)
-                        if !matches!(lit, Value::Reference(_))
+                        if !lit.ty_in(php_runtime::tymask::REFERENCE)
                             && (rt.is_none() || return_accepts(rt, lit)) =>
                     {
                         Err(clone_value(lit))
@@ -2901,8 +2923,8 @@ impl Vm {
     /// `false`, nothing changed, for a frame, a value or a result slot it
     /// leaves to `return_simple`.
     ///
-    /// ref: Zend/zend_vm_def.h (`ZEND_RETURN`, `zend_leave_helper`),
-    /// Zend/zend_execute.c (`i_free_compiled_variables`). What C does at a
+    /// ref: `Zend/zend_vm_def.h` (`ZEND_RETURN`, `zend_leave_helper`),
+    /// `Zend/zend_execute.c` (`i_free_compiled_variables`). What C does at a
     /// return and what this does in its place:
     /// - `retval_ptr`/`return_value`: the operand, `TMP` tested first; the
     ///   result slot's address was stored at the call, as C's
@@ -3037,7 +3059,7 @@ impl Vm {
             };
             // (An unused result whose release may run a destructor is
             // `return_generic`'s.)
-            if matches!(slot, Value::Reference(_))
+            if slot.ty_in(php_runtime::tymask::REFERENCE)
                 || !takes(slot)
                 || (dst.is_none() && may_destruct(slot))
             {
@@ -3087,7 +3109,7 @@ impl Vm {
                 return false;
             };
             match (slot.as_mut(), dst.as_deref_mut()) {
-                (Some(v), Some(d)) if returns_directly(v) && takes(v) => {
+                (v, Some(d)) if returns_directly(v) && takes(v) => {
                     // The value moved to the result slot and the slot's old
                     // scalar into the variable, released with it below. An
                     // untyped exchange of the 16 bytes (two words each
@@ -3104,7 +3126,10 @@ impl Vm {
                         );
                     }
                 }
-                (Some(v @ (Value::Array(_) | Value::Object(_))), Some(d)) if takes(v) => {
+                (v, Some(d))
+                    if v.ty_in(php_runtime::tymask::ARRAY | php_runtime::tymask::OBJECT)
+                        && takes(v) =>
+                {
                     let copy = clone_value(v);
                     std::mem::forget(std::mem::replace(d, copy));
                 }
@@ -3117,7 +3142,10 @@ impl Vm {
                 // `return_simple`, through a tape exit and `Vm::run`'s
                 // `Return` arm, and the caller's tape taken up again after
                 // it.
-                (Some(Value::Reference(r)), Some(d)) => {
+                (v, Some(d)) if v.is_reference() => {
+                    let Some(r) = v.as_php_ref() else {
+                        return false;
+                    };
                     let copy = {
                         let inner: &Value = &PhpRef::borrow(r);
                         if !takes(inner) {
@@ -3131,12 +3159,15 @@ impl Vm {
                 // Unused: the value stays in its variable, released with
                 // the frame's (a reference too: `if (!return_value)` copies
                 // nothing out of a CV).
-                (Some(Value::Reference(r)), None)
-                    if {
-                        let inner: &Value = &PhpRef::borrow(r);
-                        takes(inner)
+                (v, None)
+                    if match v.kind() {
+                        Kind::Reference(r) => {
+                            let inner: &Value = &PhpRef::borrow(r);
+                            takes(inner)
+                        }
+                        Kind::Undef => false,
+                        _ => takes(v),
                     } => {}
-                (Some(v), None) if !matches!(v, Value::Reference(_)) && takes(v) => {}
                 _ => {
                     std::hint::cold_path();
                     return false;
@@ -3207,7 +3238,8 @@ impl Vm {
         base: usize,
         ip: usize,
     ) -> Option<Value> {
-        if self.frames.len() != base + 1 || !self.frames.last().is_some_and(|f| f.plain()) {
+        if self.frames.len() != base + 1 || !self.frames.last().is_some_and(super::vm::Frame::plain)
+        {
             std::hint::cold_path();
             return None;
         }
@@ -3285,41 +3317,40 @@ impl Vm {
             let v = match val {
                 Operand::Cv(cv) => {
                     let slot = slots.cvs_mut().get_mut(cv as usize)?.as_mut();
-                    match slot.as_ref()? {
-                        Value::Reference(r) => {
-                            let v = r.get();
-                            if !return_accepts_in(rt, &v, scope, late) {
-                                return None;
-                            }
-                            v
+                    let cur = slot.as_opt()?;
+                    if let Some(r) = cur.as_php_ref() {
+                        let v = r.get();
+                        if !return_accepts_in(rt, &v, scope, late) {
+                            return None;
                         }
-                        v => {
-                            if !return_accepts_in(rt, v, scope, late) {
-                                return None;
-                            }
-                            // The frame is released below and nothing else
-                            // reads its variables (no symbol table is
-                            // attached): a value that cannot be a garbage
-                            // collection root moves out of its slot instead
-                            // of being copied and then released with the
-                            // frame (a reference count up and down for a
-                            // string). Arrays and objects are copied, so
-                            // that `gc::frame_released` still buffers them
-                            // as possible roots, as `zend_leave_helper`'s
-                            // release of the variables does.
-                            // (The copies are the handles' own inline
-                            // count increments, not `Value::clone`.)
-                            match v {
-                                Value::Array(a) => Value::Array(a.clone()),
-                                Value::Object(o) => Value::Object(o.clone()),
-                                _ => slot.take()?,
-                            }
+                        v
+                    } else {
+                        let v = cur;
+                        if !return_accepts_in(rt, v, scope, late) {
+                            return None;
+                        }
+                        // The frame is released below and nothing else
+                        // reads its variables (no symbol table is
+                        // attached): a value that cannot be a garbage
+                        // collection root moves out of its slot instead
+                        // of being copied and then released with the
+                        // frame (a reference count up and down for a
+                        // string). Arrays and objects are copied, so
+                        // that `gc::frame_released` still buffers them
+                        // as possible roots, as `zend_leave_helper`'s
+                        // release of the variables does.
+                        // (The copies are the handles' own inline
+                        // count increments, not `Value::clone`.)
+                        match v.kind() {
+                            Kind::Array(a) => Value::Array(a.clone()),
+                            Kind::Object(o) => Value::Object(o.clone()),
+                            _ => slot.take()?,
                         }
                     }
                 }
                 Operand::Tmp(t) => {
                     let slot = slots.tmps_mut().get_mut(t as usize)?;
-                    if matches!(slot, Value::Reference(_))
+                    if slot.ty_in(php_runtime::tymask::REFERENCE)
                         || !return_accepts_in(rt, slot, scope, late)
                     {
                         return None;
@@ -3337,7 +3368,7 @@ impl Vm {
                 // frees nothing.
                 Operand::Lit(i) => {
                     let lit = code.literals.get(i as usize)?;
-                    if matches!(lit, Value::Reference(_))
+                    if lit.ty_in(php_runtime::tymask::REFERENCE)
                         || !return_accepts_in(rt, lit, scope, late)
                     {
                         return None;
@@ -3442,14 +3473,14 @@ impl Vm {
         let key = {
             let call = self.frame().calls().last().expect("pending call");
             let first_arg = if call.inline_count == 1 && call.args.is_empty() {
-                call.inline_args[0].as_ref()
+                call.inline_args[0].as_opt()
             } else if call.inline_count == 0 && call.args.len() == 1 {
-                call.args[0].as_ref()
+                call.args[0].as_opt()
             } else {
                 None
             };
-            match (&call.func, first_arg) {
-                (Func::Builtin(b), Some(Value::Float(f)))
+            match (&call.func, first_arg.map(Value::kind)) {
+                (Func::Builtin(b), Some(Kind::Float(f)))
                     if b.name.as_bytes() == b"array_key_exists"
                         && b.flags & (flags::DEPRECATED | flags::NODISCARD) == 0
                         && (!f.is_finite() || !php_runtime::convert::double_fits_long(*f)) =>
@@ -3472,17 +3503,17 @@ impl Vm {
             }
             self.cv_get(*cv).map(|v| v.deref())
         });
-        if let (Some(f), Some(Value::Array(a))) = (key, array) {
+        if let (Some(f), Some(Kind::Array(a))) = (key, array.as_ref().map(Value::kind)) {
             let mut call = self.frame_mut().calls_mut().pop().expect("pending call");
             for slot in &mut call.inline_args[..call.inline_count as usize] {
-                *slot = None;
+                *slot = Value::UNDEF;
             }
             call.inline_count = 0;
             self.put_arg_vec(std::mem::take(&mut call.args));
             // This snapshot is Zend's temporary addref, not a surviving owner.
             let had_owner = a.refcount() > 1;
             let found =
-                php_stdarr::basic::array_key_exists(self, "array_key_exists", &Value::Float(f), &a)
+                php_stdarr::basic::array_key_exists(self, "array_key_exists", &Value::Float(f), a)
                     .map_err(|e| self.rt_throw(e))?;
             let lost_owner = had_owner && a.refcount() == 1;
             if let Some(d) = dst {
@@ -3559,7 +3590,9 @@ impl Vm {
                 if let Some(cls) = self.find_class(b"NoDiscard") {
                     let info = info.clone();
                     let o = self.attribute_object(&info, &cls, call.scope.as_ref())?;
-                    if let Ok(Value::Str(m)) = self.get_property(&o, "message") {
+                    if let Ok(Kind::Str(m)) =
+                        self.get_property(&o, "message").as_ref().map(Value::kind)
+                    {
                         if !m.is_empty() {
                             suffix.extend_from_slice(b", ");
                             suffix.extend_from_slice(m.as_bytes());
@@ -3617,7 +3650,7 @@ impl Vm {
                 Func::Builtin(b) => {
                     let suffix = self
                         .builtin_deprecations
-                        .get(&ZStr::from(b.name.to_ascii_lowercase()))
+                        .get(&b.name.to_ascii_lowercase())
                         .cloned()
                         .unwrap_or_default();
                     if !suffix.is_empty() && self.observer.enabled {
@@ -3724,7 +3757,7 @@ impl Vm {
                 .all(|(i, p)| match &p.ty {
                     None => true,
                     Some(ty) => inline_args[i]
-                        .as_ref()
+                        .as_opt()
                         .is_some_and(|v| param_accepts(ty, v)),
                 })
         {
@@ -3742,7 +3775,7 @@ impl Vm {
             f.set_is_ctor(is_ctor);
 
             f.args_mut().clear();
-            f.args_mut().resize(passed_argc, None);
+            f.args_mut().resize(passed_argc, Value::UNDEF);
 
             for i in 0..passed_argc {
                 if let Some(slot) = f.slots.cvs_mut().get_mut(i) {
@@ -3787,7 +3820,7 @@ impl Vm {
             let spare = if inline_count > 0 {
                 let n = inline_count as usize;
                 f.args_mut().clear();
-                f.args_mut().resize(n, None);
+                f.args_mut().resize(n, Value::UNDEF);
                 let (slots, code) = f.slots_code_mut();
                 let ncv = code.cv_names.len();
                 let ops = &code.ops;
@@ -3823,7 +3856,7 @@ impl Vm {
                     }
                 }
                 for j in bound_count..n {
-                    f.args_mut()[j] = inline_args[j].take();
+                    f.args_mut()[j] = Value::from_opt(inline_args[j].take());
                 }
                 f.set_ip(first_op);
                 None
@@ -3835,16 +3868,15 @@ impl Vm {
                         // unwrap references for a trampoline (bug #50394), the
                         // VM's sends already passed values.
                         let mut arr = HashTable::new();
-                        for a in args.drain(..).flatten() {
+                        for a in args.drain(..).filter(php_runtime::Value::is_def) {
                             let _ = arr.push(a);
                         }
                         for (k, v) in named {
                             arr.insert(ArrayKey::Str(k), v);
                         }
                         f.args_mut().clear();
-                        f.args_mut().push(Some(Value::Str(name)));
-                        f.args_mut()
-                            .push(Some(Value::Array(ZArray::from_table(arr))));
+                        f.args_mut().push(Value::Str(name));
+                        f.args_mut().push(Value::Array(ZArray::from_table(arr)));
                         args
                     }
                     _ => {
@@ -3901,7 +3933,7 @@ impl Vm {
         self.call_builtin_framed(b, call, strict)
     }
 
-    /// `ZEND_DO_ICALL` (ref: Zend/zend_vm_def.h) of the running frame's
+    /// `ZEND_DO_ICALL` (ref: `Zend/zend_vm_def.h`) of the running frame's
     /// newest pending call, made where the call lies, as C's handler takes
     /// `EX(call)` where `INIT_FCALL` pushed it: the call is read in place in
     /// the caller's `calls`, its inline arguments move into the pooled
@@ -3991,14 +4023,14 @@ impl Vm {
             let table = b.accepts();
             let last = table.last().copied().unwrap_or(u32::MAX);
             let taken = sent.iter().enumerate().all(|(i, arg)| {
-                let Some(v) = arg else {
+                let Some(v) = arg.as_opt() else {
                     std::hint::cold_path();
                     return false;
                 };
                 if i >= upto {
                     let (by_ref, prefer) = b.param_ref_at(i);
                     if by_ref {
-                        return prefer && !matches!(v, Value::Reference(_));
+                        return prefer && !v.ty_in(php_runtime::tymask::REFERENCE);
                     }
                 }
                 crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), b, i)
@@ -4019,7 +4051,7 @@ impl Vm {
                 frame.args_mut().clear();
             }
             for arg in &mut call.inline_args[..n] {
-                frame.args_mut().push(arg.take());
+                frame.args_mut().push(Value::from_opt(arg.take()));
             }
             call.inline_count = 0;
             // The handler's copies (php-src's handler reads them in the
@@ -4038,7 +4070,7 @@ impl Vm {
             // the buffer was taken just above, and `$this`, the scopes,
             // the closure and the cold part are `None` (tested above); the
             // other fields are plain data.
-            debug_assert!(call.inline_args.iter().all(Option::is_none));
+            debug_assert!(call.inline_args.iter().all(Value::is_undef));
             //
             // SAFETY: `pending - 1` is the index of `call` (the last
             // element: `last_mut` found it, so `pending >= 1`). Its `func`
@@ -4047,7 +4079,7 @@ impl Vm {
             // again and the handle is owned by `func` alone; nothing
             // between the read and the length store can panic. Forgetting
             // the rest of the element leaks nothing (see above).
-            let func = unsafe { std::ptr::read(&call.func) };
+            let func = unsafe { std::ptr::read(&raw const call.func) };
             // SAFETY: as above.
             unsafe { caller.calls_mut().set_len(pending - 1) };
             let Func::Builtin(b) = func else {
@@ -4145,7 +4177,7 @@ impl Vm {
             std::hint::cold_path();
             return None;
         }
-        let sent: &[Option<Value>] = if from_vec {
+        let sent: &[Value] = if from_vec {
             &call.args
         } else {
             call.inline_args.get(..n)?
@@ -4163,17 +4195,17 @@ impl Vm {
         // reference sent by the generic `Send` is the general call's
         // (typed-reference writes, `flush_typed_arg_writes`).
         let taken = sent.iter().enumerate().all(|(i, arg)| {
-            let Some(v) = arg else {
+            let Some(v) = arg.as_opt() else {
                 std::hint::cold_path();
                 return false;
             };
             if i >= upto {
                 let (by_ref, prefer) = b.param_ref_at(i);
                 if by_ref {
-                    return prefer && !matches!(v, Value::Reference(_));
+                    return prefer && !v.ty_in(php_runtime::tymask::REFERENCE);
                 }
             }
-            crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), &b, i)
+            crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), b, i)
         });
         if !taken {
             std::hint::cold_path();
@@ -4206,7 +4238,7 @@ impl Vm {
                 ))
             } else {
                 for arg in call.inline_args.iter_mut().take(n) {
-                    frame.args_mut().push(arg.take());
+                    frame.args_mut().push(Value::from_opt(arg.take()));
                 }
                 None
             };
@@ -4288,7 +4320,7 @@ impl Vm {
         // runs no PHP code; anything else gets `None` and the framed call.
         let leaf = b.leaf_id();
         if leaf >= crate::direct::BASE && n <= DIRECT_ARGS && !b.sends_ref_within(n) {
-            let mut sent: [&Value; DIRECT_ARGS] = [&Value::Null; DIRECT_ARGS];
+            let mut sent: [&Value; DIRECT_ARGS] = [Value::null_ref(); DIRECT_ARGS];
             for (slot, a) in sent.iter_mut().zip(args.iter()) {
                 *slot = a;
             }
@@ -4327,7 +4359,7 @@ impl Vm {
                     return prefer;
                 }
             }
-            crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), &b, i)
+            crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), b, i)
         });
         if !taken {
             std::hint::cold_path();
@@ -4350,7 +4382,7 @@ impl Vm {
                 frame.args_mut().clear();
             }
             for a in args.iter_mut() {
-                frame.args_mut().push(Some(std::mem::take(a)));
+                frame.args_mut().push(std::mem::take(a));
             }
             crate::func::push_sent_args(&mut hargs, frame.args());
             ready_plain_builtin_frame(frame);
@@ -4488,7 +4520,7 @@ impl Vm {
         }
         // By-value arguments are passed dereferenced (`call_pending_ex`).
         for a in &mut args {
-            if let Value::Reference(r) = a {
+            if let Some(r) = a.as_php_ref() {
                 let v = r.get();
                 *a = v;
             }
@@ -4496,14 +4528,14 @@ impl Vm {
         let table = b.accepts();
         let last = table.last().copied().unwrap_or(u32::MAX);
         if !args.iter().enumerate().all(|(i, v)| {
-            crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), &b, i)
+            crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), b, i)
         }) {
             std::hint::cold_path();
             return Err(args);
         }
         let class = (b.flags & flags::FRAMELESS) >> flags::FRAMELESS_SHIFT;
         if class != 0 {
-            let sent: Vec<Option<Value>> = args.iter().cloned().map(Some).collect();
+            let sent: Vec<Value> = args.to_vec();
             if crate::special::frameless_args(class, &sent) {
                 std::hint::cold_path();
                 return Err(args);
@@ -4524,7 +4556,7 @@ impl Vm {
                 frame.args_mut().clear();
             }
             hargs.values.extend(args.iter().map(crate::func::copy_arg));
-            frame.args_mut().extend(args.drain(..).map(Some));
+            frame.args_mut().append(&mut args);
             if !frame.named().is_empty() {
                 frame.cold_mut().named.clear();
             }
@@ -4587,7 +4619,7 @@ impl Vm {
             }
         }
         if let Some(f) = self.frames.get(live) {
-            root_released_args(&f.args());
+            root_released_args(f.args());
         }
         self.pop_frames_to(live + 1);
         Ok(match r {
@@ -4613,7 +4645,7 @@ impl Vm {
                 }
                 call.args.reserve(n);
                 for i in 0..n {
-                    call.args.push(call.inline_args[i].take());
+                    call.args.push(Value::from_opt(call.inline_args[i].take()));
                 }
                 call.inline_count = 0;
             }
@@ -4630,7 +4662,7 @@ impl Vm {
             }
             call.args.reserve(n);
             for i in 0..n {
-                call.args.push(call.inline_args[i].take());
+                call.args.push(Value::from_opt(call.inline_args[i].take()));
             }
             call.inline_count = 0;
         }
@@ -4676,9 +4708,10 @@ impl Vm {
             std::hint::cold_path();
             return None;
         }
-        let v = match frame.args()[0].as_ref()? {
-            Value::Reference(r) => fast_eval(id, &*r.try_borrow()?)?,
-            val => fast_eval(id, val)?,
+        let a0 = frame.args()[0].as_opt()?;
+        let v = match a0.kind() {
+            Kind::Reference(r) => fast_eval(id, &*r.try_borrow()?)?,
+            _ => fast_eval(id, a0)?,
         };
         caller.set_ip(caller_ip);
         frame.args_mut().clear();
@@ -4714,23 +4747,23 @@ impl Vm {
             return None;
         }
         let raw = if call.inline_count == 1 && call.args.is_empty() {
-            call.inline_args[0].as_ref()?
+            call.inline_args[0].as_opt()?
         } else if call.inline_count == 0 && call.args.len() == 1 {
-            call.args[0].as_ref()?
+            call.args[0].as_opt()?
         } else {
             return None;
         };
-        let res = match raw {
-            Value::Reference(r) => {
+        let res = match raw.kind() {
+            Kind::Reference(r) => {
                 let borrowed = r.try_borrow()?;
                 fast_eval(id, &borrowed)?
             }
-            val => fast_eval(id, val)?,
+            _ => fast_eval(id, raw)?,
         };
         if let Err(e) = self.check_interrupt() {
             return Some(Err(e));
         }
-        call.inline_args[0] = None;
+        call.inline_args[0] = Value::UNDEF;
         call.inline_count = 0;
         if !call.args.is_empty() || call.args.capacity() > 0 {
             let args = std::mem::take(&mut call.args);
@@ -4780,18 +4813,18 @@ impl Vm {
                 return None;
             }
             let raw = if call.inline_count == 1 && call.args.is_empty() {
-                call.inline_args[0].as_ref()?
+                call.inline_args[0].as_opt()?
             } else if call.inline_count == 0 && call.args.len() == 1 {
-                call.args[0].as_ref()?
+                call.args[0].as_opt()?
             } else {
                 return None;
             };
-            match raw {
-                Value::Reference(r) => {
+            match raw.kind() {
+                Kind::Reference(r) => {
                     let borrowed = r.try_borrow()?;
                     fast_eval(id, &borrowed)?
                 }
-                val => fast_eval(id, val)?,
+                _ => fast_eval(id, raw)?,
             }
         };
         let interrupted = self.check_interrupt();
@@ -4799,7 +4832,7 @@ impl Vm {
             let calls = self.frames.last_mut().expect("active frame").calls_mut();
             let spare = match (&interrupted, calls.last_mut()) {
                 (Ok(()), Some(call)) => {
-                    call.inline_args[0] = None;
+                    call.inline_args[0] = Value::UNDEF;
                     call.inline_count = 0;
                     if !call.args.is_empty() || call.args.capacity() > 0 {
                         Some(std::mem::take(&mut call.args))
@@ -4918,10 +4951,10 @@ fn inline_args_fit(call: &PendingCall, n: usize) -> bool {
 fn fill_inline_args(call: &mut PendingCall, args: impl IntoIterator<Item = Value>) {
     let mut n = 0u8;
     for (slot, v) in call.inline_args.iter_mut().zip(args) {
-        *slot = Some(match v {
-            Value::Reference(r) => r.get(),
-            v => v,
-        });
+        *slot = match v.try_into_ref() {
+            Ok(r) => r.get(),
+            Err(v) => v,
+        };
         n += 1;
     }
     call.inline_count = n;
@@ -4940,55 +4973,59 @@ pub(crate) fn fast_eval(id: u8, val: &Value) -> Option<Value> {
         fe::INTVAL => crate::exec::plain_cast(crate::opcode::CastKind::Int, val),
         fe::FLOATVAL => crate::exec::plain_cast(crate::opcode::CastKind::Float, val),
         fe::BOOLVAL => crate::exec::plain_cast(crate::opcode::CastKind::Bool, val),
-        fe::IS_INT => Some(Value::Bool(matches!(val, Value::Int(_)))),
-        fe::IS_STRING => Some(Value::Bool(matches!(val, Value::Str(_)))),
-        fe::IS_ARRAY => Some(Value::Bool(matches!(val, Value::Array(_)))),
-        fe::IS_BOOL => Some(Value::Bool(matches!(val, Value::Bool(_)))),
-        fe::IS_NULL => Some(Value::Bool(matches!(val, Value::Null))),
-        fe::IS_FLOAT => Some(Value::Bool(matches!(val, Value::Float(_)))),
-        fe::IS_OBJECT => Some(Value::Bool(matches!(val, Value::Object(_)))),
-        fe::IS_RESOURCE => Some(Value::Bool(
-            matches!(val, Value::Resource(r) if !r.is_closed()),
+        fe::IS_INT => Some(Value::Bool(val.ty_in(php_runtime::tymask::LONG))),
+        fe::IS_STRING => Some(Value::Bool(val.ty_in(php_runtime::tymask::STRING))),
+        fe::IS_ARRAY => Some(Value::Bool(val.ty_in(php_runtime::tymask::ARRAY))),
+        fe::IS_BOOL => Some(Value::Bool(val.ty_in(php_runtime::tymask::BOOL))),
+        fe::IS_NULL => Some(Value::Bool(
+            val.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::NULL),
         )),
-        fe::IS_SCALAR => Some(Value::Bool(matches!(
-            val,
-            Value::Int(_) | Value::Float(_) | Value::Str(_) | Value::Bool(_)
+        fe::IS_FLOAT => Some(Value::Bool(val.ty_in(php_runtime::tymask::DOUBLE))),
+        fe::IS_OBJECT => Some(Value::Bool(val.ty_in(php_runtime::tymask::OBJECT))),
+        fe::IS_RESOURCE => Some(Value::Bool(
+            matches!(val.kind(), Kind::Resource(r) if !r.is_closed()),
+        )),
+        fe::IS_SCALAR => Some(Value::Bool(val.ty_in(
+            php_runtime::tymask::LONG
+                | php_runtime::tymask::DOUBLE
+                | php_runtime::tymask::STRING
+                | php_runtime::tymask::BOOL,
         ))),
-        fe::IS_NUMERIC => Some(Value::Bool(match val {
-            Value::Int(_) | Value::Float(_) => true,
-            Value::Str(s) => php_runtime::numeric::is_numeric(s.as_bytes()),
+        fe::IS_NUMERIC => Some(Value::Bool(match val.kind() {
+            Kind::Int(_) | Kind::Float(_) => true,
+            Kind::Str(s) => php_runtime::numeric::is_numeric(s.as_bytes()),
             _ => false,
         })),
-        fe::STRLEN => match val {
-            Value::Str(s) => Some(Value::Int(i64::try_from(s.len()).unwrap_or(i64::MAX))),
+        fe::STRLEN => match val.kind() {
+            Kind::Str(s) => Some(Value::Int(i64::try_from(s.len()).unwrap_or(i64::MAX))),
             _ => None,
         },
-        fe::COUNT => match val {
-            Value::Array(a) => Some(Value::Int(i64::try_from(a.len()).unwrap_or(i64::MAX))),
+        fe::COUNT => match val.kind() {
+            Kind::Array(a) => Some(Value::Int(i64::try_from(a.len()).unwrap_or(i64::MAX))),
             _ => None,
         },
-        fe::ABS => match val {
-            Value::Int(i) if *i != i64::MIN => Some(Value::Int(i.abs())),
-            Value::Float(f) => Some(Value::Float(f.abs())),
+        fe::ABS => match val.kind() {
+            Kind::Int(i) if *i != i64::MIN => Some(Value::Int(i.abs())),
+            Kind::Float(f) => Some(Value::Float(f.abs())),
             _ => None,
         },
-        fe::ORD => match val {
-            Value::Str(s) if s.len() == 1 => Some(Value::Int(i64::from(s.as_bytes()[0]))),
+        fe::ORD => match val.kind() {
+            Kind::Str(s) if s.len() == 1 => Some(Value::Int(i64::from(s.as_bytes()[0]))),
             _ => None,
         },
-        fe::CHR => match val {
+        fe::CHR => match val.kind() {
             // The shared one-character string (`ZSTR_CHAR`), as the
             // handler returns it.
-            Value::Int(c) => u8::try_from(*c)
+            Kind::Int(c) => u8::try_from(*c)
                 .ok()
                 .map(|c| Value::Str(ZStr::from_byte(c))),
             _ => None,
         },
         // `is_iterable()`, `is_countable()` (`mixed`): an array, or an
         // object of a class implementing the interface.
-        fe::IS_ITERABLE | fe::IS_COUNTABLE => Some(Value::Bool(match val {
-            Value::Array(_) => true,
-            Value::Object(o) => {
+        fe::IS_ITERABLE | fe::IS_COUNTABLE => Some(Value::Bool(match val.kind() {
+            Kind::Array(_) => true,
+            Kind::Object(o) => {
                 crate::object::class_of(o).instance_of_name(if id == fe::IS_ITERABLE {
                     b"traversable"
                 } else {
@@ -5000,16 +5037,16 @@ pub(crate) fn fast_eval(id: u8, val: &Value) -> Option<Value> {
         fe::GETTYPE => Some(Value::Str(ZStr::from(val.legacy_type_name()))),
         // The ones taking an object, or an array: any other argument is
         // the handler's to refuse (its `TypeError`).
-        fe::GET_CLASS => match val {
-            Value::Object(o) => Some(Value::Str(crate::object::class_of(o).name.clone())),
+        fe::GET_CLASS => match val.kind() {
+            Kind::Object(o) => Some(Value::Str(crate::object::class_of(o).name.clone())),
             _ => None,
         },
-        fe::SPL_OBJECT_ID => match val {
-            Value::Object(o) => Some(Value::Int(i64::from(o.handle()))),
+        fe::SPL_OBJECT_ID => match val.kind() {
+            Kind::Object(o) => Some(Value::Int(i64::from(o.handle()))),
             _ => None,
         },
-        fe::ARRAY_IS_LIST => match val {
-            Value::Array(a) => Some(Value::Bool(a.is_list())),
+        fe::ARRAY_IS_LIST => match val.kind() {
+            Kind::Array(a) => Some(Value::Bool(a.is_list())),
             _ => None,
         },
         id if id >= fe::FLOAT_BASE => float_fn_eval(id - fe::FLOAT_BASE, val),
@@ -5115,20 +5152,18 @@ pub(crate) fn float_fn_id(name: &[u8]) -> Option<u8> {
 #[inline]
 pub(crate) fn float_fn_eval(id: u8, val: &Value) -> Option<Value> {
     use php_stdstr::math as m;
-    let x = match val {
-        Value::Float(f) => *f,
-        Value::Int(i) => {
-            // `Z_PARAM_NUMBER`: `floor()`/`ceil()`/`round()` of an int are
-            // `(double) $num` (`round()` with no places:
-            // `math::round_long(num, 0)`).
-            #[allow(clippy::cast_precision_loss)]
-            let f = *i as f64;
-            if matches!(id, ff::FLOOR | ff::CEIL | ff::ROUND) {
-                return Some(Value::Float(f));
-            }
-            f
+    let x = if let Some(f) = val.as_float() {
+        f
+    } else {
+        // `Z_PARAM_NUMBER`: `floor()`/`ceil()`/`round()` of an int are
+        // `(double) $num` (`round()` with no places:
+        // `math::round_long(num, 0)`).
+        #[allow(clippy::cast_precision_loss)]
+        let f = val.as_int()? as f64;
+        if matches!(id, ff::FLOOR | ff::CEIL | ff::ROUND) {
+            return Some(Value::Float(f));
         }
-        _ => return None,
+        f
     };
     let r = match id {
         ff::SQRT => x.sqrt(),
@@ -5333,7 +5368,7 @@ impl Vm {
                 } else {
                     &b.params[nparams - 1]
                 };
-                let mut v = self.frames[depth - 1].args()[i].as_ref().unwrap().clone();
+                let mut v = self.frames[depth - 1].args()[i].as_opt().unwrap().clone();
                 let accepted = match &p.ty {
                     None => true,
                     Some(ty) => {
@@ -5372,27 +5407,24 @@ impl Vm {
             }
         } else {
             for i in 0..npassed {
-                match self.frames[depth - 1].args()[i].clone() {
-                    Some(v) => {
-                        values.push(v);
-                        passed.push(true);
+                if let Some(v) = self.frames[depth - 1].args()[i].clone().into_opt() {
+                    values.push(v);
+                    passed.push(true);
+                } else {
+                    if i < b.required as usize {
+                        let pname = b
+                            .params
+                            .get(i)
+                            .map_or_else(String::new, |p| p.name.to_string_lossy());
+                        let fname = fname(self);
+                        let e = self.make_throw(
+                            "ArgumentCountError",
+                            &format!("{fname}(): Argument #{} (${pname}) not passed", i + 1),
+                        );
+                        return self.builtin_arg_error(depth, e);
                     }
-                    None => {
-                        if i < b.required as usize {
-                            let pname = b
-                                .params
-                                .get(i)
-                                .map_or_else(String::new, |p| p.name.to_string_lossy());
-                            let fname = fname(self);
-                            let e = self.make_throw(
-                                "ArgumentCountError",
-                                &format!("{fname}(): Argument #{} (${pname}) not passed", i + 1),
-                            );
-                            return self.builtin_arg_error(depth, e);
-                        }
-                        values.push(self.builtin_default(b, i).unwrap_or_default());
-                        passed.push(false);
-                    }
+                    values.push(self.builtin_default(b, i).unwrap_or_default());
+                    passed.push(false);
                 }
             }
             // Omitted trailing optional parameters get their declared defaults
@@ -5517,7 +5549,7 @@ impl Vm {
             }
         }
         if let Some(f) = self.frames.get(depth - 1) {
-            root_released_args(&f.args());
+            root_released_args(f.args());
         }
         self.pop_frames_to(depth);
         if let Some(t) = &ctor_this {
@@ -5580,7 +5612,7 @@ impl Vm {
         {
             // A Closure is always callable, and its resolution has no
             // effect.
-            if let Value::Object(o) = v {
+            if let KindMut::Object(o) = v.kind_mut() {
                 if object::class_of(o).lc_name.as_bytes() == b"closure" {
                     return Ok(());
                 }
@@ -5642,13 +5674,13 @@ impl Vm {
         // (`zend_parse_arg_str_weak`), which backtraces show; other scalar
         // conversions only fill C locals, leaving the argument as passed
         // (`NULL` for a deprecated null-to-int).
-        if matches!(v, Value::Str(_)) && i < nframe_args {
+        if v.ty_in(php_runtime::tymask::STRING) && i < nframe_args {
             if let Some(slot) = self
                 .frames
                 .get_mut(depth - 1)
                 .and_then(|f| f.args_mut().get_mut(i))
             {
-                *slot = Some(v.clone());
+                *slot = v.clone();
             }
         }
         Ok(())
@@ -5661,7 +5693,7 @@ impl Vm {
     /// line; only a default given by name goes out of line.
     #[inline]
     pub(crate) fn builtin_default(&mut self, b: &Builtin, i: usize) -> Option<Value> {
-        if let Some(Some(v)) = b.defaults.get(i) {
+        if let Some(v) = b.defaults.get(i).and_then(Value::as_opt) {
             return Some(clone_value(v));
         }
         self.builtin_default_named(b, i)
@@ -5973,8 +6005,8 @@ impl Vm {
             // php-src already holds the rejected value in the CV, so
             // the TypeError's trace shows it: keep it visible.
             if let Some(slot) = self.frame_mut().args_mut().get_mut(n as usize) {
-                if slot.is_none() {
-                    *slot = Some(v.clone());
+                if slot.is_undef() {
+                    *slot = v.clone();
                 }
             }
             return Err(self.recv_type_error(n, &v));
@@ -6062,7 +6094,7 @@ impl Vm {
         let f = self.frame_mut();
         let n_idx = n as usize;
         if let Some(slot) = f.args_mut().get_mut(n_idx) {
-            if slot.is_none() {
+            if slot.is_undef() {
                 // Bound by init_cvs
                 let c_idx = cv as usize;
                 if let Some(v) = f.slots.cvs().get(c_idx).and_then(crate::vm::CvSlot::get) {
@@ -6162,7 +6194,7 @@ impl Vm {
         let f = self.frame_mut();
         let n_idx = n as usize;
         if let Some(slot) = f.args_mut().get_mut(n_idx) {
-            if slot.is_none() {
+            if slot.is_undef() {
                 // Bound by init_cvs, or a named-argument gap (default).
                 let c_idx = cv as usize;
                 if let Some(v) = f.slots.cvs().get(c_idx).and_then(crate::vm::CvSlot::get) {
@@ -6199,11 +6231,11 @@ impl Vm {
         let passed = self.frame().args().len();
         let mut arr = HashTable::new();
         for i in n as usize..passed {
-            let Some(v) = self.frame().args()[i].clone() else {
+            let Some(v) = self.frame().args()[i].clone().into_opt() else {
                 continue;
             };
             let v = self.recv_check(u32::try_from(i).unwrap_or(n), v)?;
-            self.frame_mut().args_mut()[i] = Some(v.clone());
+            self.frame_mut().args_mut()[i] = v.clone();
             let _ = arr.push(v);
         }
         for i in 0..self.frame().named().len() {
@@ -6241,7 +6273,7 @@ impl Vm {
             std::hint::cold_path();
             return false;
         }
-        let extra = f.args().iter().skip(n as usize).flatten();
+        let extra = f.args().iter().skip(n as usize).filter(|v| v.is_def());
         // A typed variadic parameter (`string ...$ids`): each argument
         // its type takes as it is (no coercion, so the same value in
         // strict and coercive mode); anything else is the generic op's to
@@ -6399,21 +6431,19 @@ impl Vm {
         // `zend_call_function` services pending interrupts (async signals)
         // before entering user code from internal code.
         self.check_interrupt()?;
-        if call.inline_count > 0 {
-            if call.args.is_empty() && takes_args_inline(&call) {
-                // Every parameter by value (`fill_call_args`): the arguments
-                // are dereferenced in the inline buffer, and the frame is
-                // readied from it by `push_user_call`'s plain entry.
-                let n = call.inline_count as usize;
-                for slot in &mut call.inline_args[..n] {
-                    let v = match slot {
-                        Some(Value::Reference(r)) => r.get(),
-                        _ => continue,
-                    };
-                    *slot = Some(v);
-                }
-                return self.call_user_inline(call, from_internal);
+        if call.inline_count > 0 && call.args.is_empty() && takes_args_inline(&call) {
+            // Every parameter by value (`fill_call_args`): the arguments
+            // are dereferenced in the inline buffer, and the frame is
+            // readied from it by `push_user_call`'s plain entry.
+            let n = call.inline_count as usize;
+            for slot in &mut call.inline_args[..n] {
+                let v = match slot.as_opt_mut().map(Value::kind_mut) {
+                    Some(KindMut::Reference(r)) => r.get(),
+                    _ => continue,
+                };
+                *slot = v;
             }
+            return self.call_user_inline(call, from_internal);
         }
         if !call.is_magic_trampoline() {
             // Read before the loops borrow the arguments (the `__call` name
@@ -6423,7 +6453,9 @@ impl Vm {
                 .is_some_and(|m| m.eq_ignore_ascii_case(b"__invoke"))
                 && call.func.is_closure();
             for (i, arg) in call.args.iter_mut().enumerate() {
-                let Some(value) = arg else { continue };
+                let Some(value) = arg.as_opt_mut() else {
+                    continue;
+                };
                 let param = call
                     .func
                     .params()
@@ -6530,7 +6562,7 @@ impl Vm {
             && takes_args_inline(call)
         {
             for (slot, a) in call.inline_args.iter_mut().zip(args) {
-                *slot = Some(a);
+                *slot = a;
             }
             #[allow(clippy::cast_possible_truncation)] // n <= 6
             let count = n as u8;
@@ -6540,7 +6572,7 @@ impl Vm {
         let mut call_args = self.call_bufs.args.pop().unwrap_or_default();
         call_args.clear();
         call_args.reserve(n);
-        call_args.extend(args.into_iter().map(Some));
+        call_args.extend(args);
         call.args = call_args;
     }
 
@@ -6561,7 +6593,7 @@ impl Vm {
             && takes_args_inline(call)
         {
             for (slot, a) in call.inline_args.iter_mut().zip(args.iter_mut()) {
-                *slot = Some(std::mem::take(a));
+                *slot = std::mem::take(a);
             }
             #[allow(clippy::cast_possible_truncation)] // n <= 6
             let count = n as u8;
@@ -6571,7 +6603,7 @@ impl Vm {
         let mut call_args = self.call_bufs.args.pop().unwrap_or_default();
         call_args.clear();
         call_args.reserve(n);
-        call_args.extend(args.iter_mut().map(|a| Some(std::mem::take(a))));
+        call_args.extend(args.iter_mut().map(std::mem::take));
         call.args = call_args;
     }
 
@@ -6635,7 +6667,7 @@ impl Vm {
         }
         // By-value arguments are passed dereferenced (`call_pending`).
         for a in args.iter_mut() {
-            if let Value::Reference(r) = a {
+            if let Some(r) = a.as_php_ref() {
                 let v = r.get();
                 *a = v;
             }
@@ -6693,12 +6725,12 @@ impl Vm {
     /// class, `"C::m"` and `[$obj, "P::m"]` bind that frame's `$this`, and
     /// method visibility is judged from that frame. A value the port
     /// rejects keeps the dynamic-call resolution for its error ("Call to
-    /// undefined function f()").
+    /// undefined function `f()`").
     ///
     /// [`Vm::resolve_callable`]: crate::Vm::resolve_callable
     /// [`Vm::is_callable`]: crate::Vm::is_callable
     pub fn call_value(&mut self, callable: &Value, args: Vec<Value>) -> VmResult<Value> {
-        if let Value::Object(o) = callable.deref() {
+        if let Owned::Object(o) = callable.deref().into_owned() {
             if let Some(mut call) = self.closure_user_call(&o) {
                 self.fill_call_args(&mut call, args);
                 return self.call_pending(call);
@@ -6722,7 +6754,7 @@ impl Vm {
     /// `$this` and scope (fixed for the closure's lifetime), or the
     /// `zend_is_callable_ex` port in the calling frame's scope.
     pub fn prepare_call_value(&mut self, callable: &Value) -> VmResult<Option<PendingCall>> {
-        if let Value::Object(o) = callable.deref() {
+        if let Owned::Object(o) = callable.deref().into_owned() {
             if let Some(call) = self.closure_user_call(&o) {
                 return Ok(Some(call));
             }
@@ -6734,8 +6766,8 @@ impl Vm {
     /// without the pending call: what [`Vm::call_plain`] calls.
     #[must_use]
     pub fn prepare_plain_closure(&self, callable: &Value) -> Option<PlainClosure> {
-        match callable {
-            Value::Object(o) => self.closure_plain_call(o),
+        match callable.kind() {
+            Kind::Object(o) => self.closure_plain_call(o),
             _ => None,
         }
     }
@@ -6839,7 +6871,7 @@ impl Vm {
             let mut call_args = self.call_bufs.args.pop().unwrap_or_default();
             call_args.clear();
             call_args.reserve(n);
-            call_args.extend(args.iter_mut().map(|a| Some(std::mem::take(a))));
+            call_args.extend(args.iter_mut().map(std::mem::take));
             let mut call = if template.args.is_empty()
                 && template.inline_count == 0
                 && template.named().is_empty()
@@ -6886,7 +6918,7 @@ impl Vm {
         // argument buffers, named arguments, `__call` name and placeholders
         // are empty here (tested above), so a derived `clone` would copy
         // six empty inline slots and two empty vectors per call.
-        debug_assert!(template.inline_args.iter().all(Option::is_none));
+        debug_assert!(template.inline_args.iter().all(Value::is_undef));
         let mut call = PendingCall {
             this: template.this.clone(),
             scope: template.scope.clone(),
@@ -6899,10 +6931,10 @@ impl Vm {
             ..PendingCall::new(template.func.clone())
         };
         for (slot, a) in call.inline_args.iter_mut().zip(args.iter_mut()) {
-            *slot = Some(match std::mem::take(a) {
-                Value::Reference(r) => r.get(),
-                v => v,
-            });
+            *slot = match std::mem::take(a).try_into_ref() {
+                Ok(r) => r.get(),
+                Err(v) => v,
+            };
         }
         #[allow(clippy::cast_possible_truncation)] // n <= 6
         let count = n as u8;
@@ -6967,7 +6999,7 @@ impl Vm {
             ..PendingCall::new(template.func.clone())
         };
         for (slot, a) in call.inline_args.iter_mut().zip(args.iter_mut()) {
-            *slot = Some(std::mem::take(a));
+            *slot = std::mem::take(a);
         }
         #[allow(clippy::cast_possible_truncation)] // n <= 6
         let count = n as u8;
@@ -7067,7 +7099,7 @@ impl Vm {
                     }
                     continue;
                 }
-                if let Value::Reference(r) = &*v {
+                if let Some(r) = v.as_php_ref() {
                     let d = r.get();
                     *v = d;
                 }
@@ -7080,14 +7112,14 @@ impl Vm {
         } else if shape == crate::func::CallShape::UNTYPED {
             // (No parameter's type to pass: `mixed` or none.)
             for v in args.iter_mut() {
-                if let Value::Reference(r) = &*v {
+                if let Some(r) = v.as_php_ref() {
                     let d = r.get();
                     *v = d;
                 }
             }
         } else {
             for (i, v) in args.iter_mut().enumerate() {
-                if let Value::Reference(r) = &*v {
+                if let Some(r) = v.as_php_ref() {
                     let d = r.get();
                     *v = d;
                 }
@@ -7129,7 +7161,7 @@ impl Vm {
         frame.set_called_from_internal(true);
         frame.set_is_ctor(false);
         frame.args_mut().clear();
-        frame.args_mut().resize(n, None);
+        frame.args_mut().resize(n, Value::UNDEF);
         for (i, v) in args.iter_mut().enumerate() {
             if let Some(slot) = frame.slots.cvs_mut().get_mut(i) {
                 slot.set(Some(std::mem::take(v)));
@@ -7191,9 +7223,9 @@ impl Vm {
         let mut ints = [0i64; jit::NATIVE_MAX_ARGS];
         let mut sig = 0u8;
         for (k, (slot, a)) in ints.iter_mut().zip(args[..n].iter()).enumerate() {
-            match a {
-                Value::Int(i) => *slot = *i,
-                Value::Float(f) => {
+            match a.kind() {
+                Kind::Int(i) => *slot = *i,
+                Kind::Float(f) => {
                     *slot = i64::from_ne_bytes(f.to_bits().to_ne_bytes());
                     sig |= 1 << k;
                 }
@@ -7222,7 +7254,7 @@ impl Vm {
         args: Vec<Value>,
         named: Vec<(ZStr, Value)>,
     ) -> VmResult<Value> {
-        if let Value::Object(o) = callable.deref() {
+        if let Owned::Object(o) = callable.deref().into_owned() {
             if let Some(call) = self.closure_user_call(&o) {
                 return self.call_resolved_named(call, args, named);
             }
@@ -7264,7 +7296,7 @@ impl Vm {
         let mut call_args = self.call_bufs.args.pop().unwrap_or_default();
         call_args.clear();
         call_args.reserve(args.len());
-        call_args.extend(args.into_iter().map(Some));
+        call_args.extend(args);
         call.args = call_args;
         for (k, v) in named {
             let pos = if call.is_magic_trampoline() {
@@ -7275,32 +7307,29 @@ impl Vm {
                     .iter()
                     .position(|p| p.name == k && !p.variadic)
             };
-            match pos {
-                Some(p) => {
-                    if call.args.len() <= p {
-                        call.args.resize(p + 1, None);
-                    } else if call.args[p].is_some() {
-                        std::hint::cold_path();
-                        return Err(self.make_throw(
-                            "Error",
-                            &format!(
-                                "Named parameter ${} overwrites previous argument",
-                                k.to_string_lossy()
-                            ),
-                        ));
-                    }
-                    call.args[p] = Some(v);
+            if let Some(p) = pos {
+                if call.args.len() <= p {
+                    call.args.resize(p + 1, Value::UNDEF);
+                } else if call.args[p].is_def() {
+                    std::hint::cold_path();
+                    return Err(self.make_throw(
+                        "Error",
+                        &format!(
+                            "Named parameter ${} overwrites previous argument",
+                            k.to_string_lossy()
+                        ),
+                    ));
                 }
-                None => {
-                    if !call.func.is_variadic() && !call.is_magic_trampoline() {
-                        std::hint::cold_path();
-                        return Err(self.make_throw(
-                            "Error",
-                            &format!("Unknown named parameter ${}", k.to_string_lossy()),
-                        ));
-                    }
-                    call.named_mut().push((k, v));
+                call.args[p] = v;
+            } else {
+                if !call.func.is_variadic() && !call.is_magic_trampoline() {
+                    std::hint::cold_path();
+                    return Err(self.make_throw(
+                        "Error",
+                        &format!("Unknown named parameter ${}", k.to_string_lossy()),
+                    ));
                 }
+                call.named_mut().push((k, v));
             }
             call.has_named = true;
         }
@@ -7430,7 +7459,7 @@ impl Vm {
         &mut self,
         o: &Obj,
         name: &str,
-        args: Vec<Option<Value>>,
+        args: Vec<Value>,
     ) -> VmResult<Value> {
         let cls = object::class_of(o).clone();
         let m = class_method_lc(&cls, name);
@@ -7457,11 +7486,11 @@ impl Vm {
 
     /// Calls a function by name.
     pub fn call_function(&mut self, name: &str, args: Vec<Value>) -> VmResult<Value> {
-        let f = if !name.as_bytes().iter().any(u8::is_ascii_uppercase) {
-            self.functions.get(name.as_bytes()).cloned()
-        } else {
+        let f = if name.as_bytes().iter().any(u8::is_ascii_uppercase) {
             let lc = name.to_ascii_lowercase();
             self.functions.get(lc.as_bytes()).cloned()
+        } else {
+            self.functions.get(name.as_bytes()).cloned()
         };
         let Some(f) = f else {
             std::hint::cold_path();
@@ -7578,7 +7607,7 @@ fn simple_ucall(uf: &UserFunction, call: &PendingCall, n: usize) -> bool {
         // out-of-line `try_fold` call per check.
         for (p, arg) in uf.params.iter().zip(&call.inline_args[..n]) {
             if let Some(ty) = &p.ty {
-                if !arg.as_ref().is_some_and(|v| param_accepts(ty, v)) {
+                if !arg.as_opt().is_some_and(|v| param_accepts(ty, v)) {
                     return false;
                 }
             }
@@ -7615,12 +7644,12 @@ fn simple_ucall(uf: &UserFunction, call: &PendingCall, n: usize) -> bool {
 /// call skips would check (anything else, a coercion or a `TypeError`, is
 /// the generic call's). A trailing variadic parameter's arguments are left
 /// to its `RECV_VARIADIC`, which runs in the callee.
-pub(crate) fn near_args_accepted(uf: &UserFunction, args: &[Option<Value>]) -> bool {
+pub(crate) fn near_args_accepted(uf: &UserFunction, args: &[Value]) -> bool {
     uf.params.iter().zip(args).all(|(p, arg)| {
         p.variadic
             || p.ty
                 .as_ref()
-                .is_none_or(|ty| arg.as_ref().is_some_and(|v| param_accepts(ty, v)))
+                .is_none_or(|ty| arg.as_opt().is_some_and(|v| param_accepts(ty, v)))
     })
 }
 
@@ -7635,9 +7664,9 @@ pub(crate) fn near_plain(uf: &UserFunction, n: usize) -> bool {
 /// buffer where its `RECV_VARIADIC` collects them (`Vm::op_recv_variadic`).
 #[cold]
 #[inline(never)]
-fn variadic_extras(args: &mut Vec<Option<Value>>, extra: &mut [Option<Value>]) {
+fn variadic_extras(args: &mut Vec<Value>, extra: &mut [Value]) {
     for a in extra {
-        args.push(a.take());
+        args.push(Value::from_opt(a.take()));
     }
 }
 
@@ -7672,7 +7701,7 @@ fn return_accepts_in(
                 && !rt.is_never()
                 && (rt.is_mixed()
                     || accepts_without_coercion(rt.mask, v)
-                    || matches!(v, Value::Object(o) if object_accepts(rt, o, scope, called)))
+                    || matches!(v.kind(), Kind::Object(o) if object_accepts(rt, o, scope, called)))
         }
     }
 }
@@ -7716,7 +7745,7 @@ fn object_accepts(
         }
         return true;
     }
-    let named = |c: &Rc<Class>| Rc::ptr_eq(&cls, c) || cls.instance_of_name(c.lc_name.as_bytes());
+    let named = |c: &Rc<Class>| Rc::ptr_eq(cls, c) || cls.instance_of_name(c.lc_name.as_bytes());
     refs.classes.iter().any(|c| match c {
         crate::types::ClassRef::Named(_) => false,
         crate::types::ClassRef::Scope => scope.is_some_and(named),
@@ -7729,17 +7758,17 @@ fn object_accepts(
 /// object with a plain method name (`self::`/`parent::`/`static::` forms
 /// and `Class::method` strings are left out).
 fn plain_callable(v: &Value) -> bool {
-    match v {
-        Value::Str(s) => !s.as_bytes().contains(&b':'),
-        Value::Object(_) => true,
-        Value::Array(a) => {
+    match v.kind() {
+        Kind::Str(s) => !s.as_bytes().contains(&b':'),
+        Kind::Object(_) => true,
+        Kind::Array(a) => {
             a.len() == 2
                 && matches!(
-                    a.get(&php_runtime::ArrayKey::Int(0)),
-                    Some(Value::Object(_))
+                    a.get(&php_runtime::ArrayKey::Int(0)).map(Value::kind),
+                    Some(Kind::Object(_))
                 )
-                && matches!(a.get(&php_runtime::ArrayKey::Int(1)),
-                    Some(Value::Str(m)) if !m.as_bytes().contains(&b':'))
+                && matches!(a.get(&php_runtime::ArrayKey::Int(1)).map(Value::kind),
+                    Some(Kind::Str(m)) if !m.as_bytes().contains(&b':'))
         }
         _ => false,
     }
@@ -7747,10 +7776,10 @@ fn plain_callable(v: &Value) -> bool {
 
 /// Whether `a` and `b` are the same callable value (the same handle).
 pub(crate) fn same_callable(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Str(x), Value::Str(y)) => ZStr::ptr_eq(x, y),
-        (Value::Object(x), Value::Object(y)) => php_runtime::Obj::ptr_eq(x, y),
-        (Value::Array(x), Value::Array(y)) => php_runtime::ZArray::ptr_eq(x, y),
+    match (a.kind(), b.kind()) {
+        (Kind::Str(x), Kind::Str(y)) => ZStr::ptr_eq(x, y),
+        (Kind::Object(x), Kind::Object(y)) => php_runtime::Obj::ptr_eq(x, y),
+        (Kind::Array(x), Kind::Array(y)) => php_runtime::ZArray::ptr_eq(x, y),
         _ => false,
     }
 }
@@ -7760,12 +7789,10 @@ pub(crate) fn same_callable(a: &Value, b: &Value) -> bool {
 #[inline(always)]
 #[allow(clippy::inline_always)] // an argument or result per call
 pub(crate) fn clone_value(v: &Value) -> Value {
-    match v {
-        Value::Null => Value::Null,
-        Value::Bool(b) => Value::Bool(*b),
-        Value::Int(i) => Value::Int(*i),
-        Value::Float(f) => Value::Float(*f),
-        _ => v.clone(),
+    if v.is_undef() {
+        Value::Null
+    } else {
+        v.clone()
     }
 }
 
@@ -7775,11 +7802,11 @@ pub(crate) fn clone_value(v: &Value) -> Value {
 /// (`zend_array_destroy`), buffering the objects still referenced
 /// elsewhere as possible roots; the arguments themselves are not buffered.
 #[inline]
-fn root_released_args(args: &[Option<Value>]) {
-    for v in args.iter().flatten() {
-        let last = match v {
-            Value::Array(a) => a.refcount() == 1,
-            Value::Reference(r) => r.refcount() == 1,
+fn root_released_args(args: &[Value]) {
+    for v in args.iter().filter(|v| v.is_def()) {
+        let last = match v.kind() {
+            Kind::Array(a) => a.refcount() == 1,
+            Kind::Reference(r) => r.refcount() == 1,
             _ => false,
         };
         if last {
@@ -7834,7 +7861,7 @@ fn return_plain_other(
     match val {
         Operand::Lit(l) => match lits.get(l as usize) {
             Some(lit)
-                if !matches!(lit, Value::Reference(_))
+                if !lit.ty_in(php_runtime::tymask::REFERENCE)
                     && return_plain_takes(rt, lit, scope, called) =>
             {
                 if let Some(d) = dst {
@@ -7860,9 +7887,12 @@ fn return_plain_other(
 #[inline(always)]
 #[allow(clippy::inline_always)] // one test per return
 fn returns_directly(v: &Value) -> bool {
-    matches!(
-        v,
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
+    v.ty_in(
+        php_runtime::tymask::NULL
+            | php_runtime::tymask::BOOL
+            | php_runtime::tymask::LONG
+            | php_runtime::tymask::DOUBLE
+            | php_runtime::tymask::STRING,
     )
 }
 
@@ -7872,9 +7902,9 @@ fn returns_directly(v: &Value) -> bool {
 #[inline(always)]
 #[allow(clippy::inline_always)] // one tag test per discarded return
 fn may_destruct(v: &Value) -> bool {
-    match v {
-        Value::Object(o) => o.refcount() == 1,
-        Value::Array(a) => a.refcount() == 1 && !a.is_empty(),
+    match v.kind() {
+        Kind::Object(o) => o.refcount() == 1,
+        Kind::Array(a) => a.refcount() == 1 && !a.is_empty(),
         _ => false,
     }
 }
@@ -7883,9 +7913,12 @@ fn may_destruct(v: &Value) -> bool {
 #[inline(always)]
 #[allow(clippy::inline_always)] // one tag test per return
 fn is_scalar(v: &Value) -> bool {
-    matches!(
-        v,
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+    v.ty_in(
+        php_runtime::tymask::UNDEF
+            | php_runtime::tymask::NULL
+            | php_runtime::tymask::BOOL
+            | php_runtime::tymask::LONG
+            | php_runtime::tymask::DOUBLE,
     )
 }
 
@@ -7909,7 +7942,7 @@ fn release_spent_call(call: PendingCall) {
         ..
     } = call;
     drop(func);
-    debug_assert!(inline_args.iter().all(Option::is_none));
+    debug_assert!(inline_args.iter().all(Value::is_undef));
     debug_assert!(this.is_none() && scope.is_none() && called.is_none());
     debug_assert!(closure.is_none());
     debug_assert!(extra
@@ -8078,34 +8111,41 @@ pub(crate) fn init_relative_static_in(
 pub(crate) fn init_method_call_in(frame: &mut Frame, obj: Operand, lit: u32, slot: usize) -> bool {
     let o = match obj {
         Operand::Cv(cv) if !frame.symtab_attached() => {
-            match frame
+            if let Some(Kind::Object(o)) = frame
                 .slots
                 .cvs()
                 .get(cv as usize)
                 .and_then(crate::vm::CvSlot::get)
+                .map(Value::kind)
             {
-                Some(Value::Object(o)) => o,
-                _ => {
-                    std::hint::cold_path();
-                    return false;
-                }
+                o
+            } else {
+                std::hint::cold_path();
+                return false;
             }
         }
-        Operand::Tmp(t) => match frame.slots.tmps().get(t as usize) {
-            Some(Value::Object(o)) => o,
-            _ => {
+        Operand::Tmp(t) => {
+            if let Some(o) = frame
+                .slots
+                .tmps()
+                .get(t as usize)
+                .and_then(Value::as_object)
+            {
+                o
+            } else {
                 std::hint::cold_path();
                 return false;
             }
-        },
+        }
         // `$this->name()` (op1 `IS_UNUSED`): the frame's `$this`.
-        Operand::Unused => match frame.this() {
-            Some(o) => o,
-            None => {
+        Operand::Unused => {
+            if let Some(o) = frame.this() {
+                o
+            } else {
                 std::hint::cold_path();
                 return false;
             }
-        },
+        }
         _ => {
             std::hint::cold_path();
             return false;
@@ -8139,8 +8179,9 @@ pub(crate) fn init_method_call_in(frame: &mut Frame, obj: Operand, lit: u32, slo
             .tmps_mut()
             .get_mut(t as usize)
             .map(std::mem::take)
+            .map(Value::into_owned)
         {
-            Some(Value::Object(held)) if !is_static => (Some(held), None),
+            Some(Owned::Object(held)) if !is_static => (Some(held), None),
             other => (None, other),
         },
         _ if is_static => (None, None),
@@ -8392,7 +8433,7 @@ pub(crate) fn send_in(frame: &mut Frame, src: &ArgSrc) -> bool {
                 std::hint::cold_path();
                 return false;
             };
-            call.inline_args[idx] = Some(clone_value(v));
+            call.inline_args[idx] = clone_value(v);
             call.inline_count += 1;
             return true;
         }
@@ -8401,11 +8442,11 @@ pub(crate) fn send_in(frame: &mut Frame, src: &ArgSrc) -> bool {
                 std::hint::cold_path();
                 return false;
             };
-            let v = match std::mem::take(slot) {
-                Value::Reference(r) => r.get(),
-                v => v,
+            let v = match std::mem::take(slot).try_into_ref() {
+                Ok(r) => r.get(),
+                Err(v) => v,
             };
-            call.inline_args[idx] = Some(v);
+            call.inline_args[idx] = v;
             call.inline_count += 1;
             return true;
         }
@@ -8439,15 +8480,16 @@ pub(crate) fn send_in(frame: &mut Frame, src: &ArgSrc) -> bool {
         .cvs()
         .get(cv as usize)
         .and_then(crate::vm::CvSlot::get)
+        .map(|v| (v, v.kind()))
     {
-        Some(Value::Reference(r)) => r.get(),
-        Some(v) => clone_value(v),
+        Some((_, Kind::Reference(r))) => r.get(),
+        Some((v, _)) => clone_value(v),
         None => {
             std::hint::cold_path();
             return false;
         }
     };
-    call.inline_args[idx] = Some(v);
+    call.inline_args[idx] = v;
     call.inline_count += 1;
     true
 }
@@ -8470,7 +8512,7 @@ fn send_place_in(frame: &mut Frame, pid: crate::opcode::PlaceId, idx: usize) -> 
         std::hint::cold_path();
         return false;
     };
-    call.inline_args[idx] = Some(v);
+    call.inline_args[idx] = v;
     call.inline_count += 1;
     true
 }
@@ -8709,8 +8751,8 @@ pub(crate) fn param_accepts(ty: &crate::types::TypeDecl, v: &Value) -> bool {
     if ty.is_mixed() || accepts_without_coercion(ty.mask, v) {
         return true;
     }
-    match v {
-        Value::Object(o) if ty.intersections.is_empty() => {
+    match v.kind() {
+        Kind::Object(o) if ty.intersections.is_empty() => {
             let class = object::class_of(o);
             // The class of the last object this type took: one address to
             // compare.
@@ -8743,34 +8785,43 @@ pub(crate) fn param_accepts(ty: &crate::types::TypeDecl, v: &Value) -> bool {
 #[inline(always)]
 pub(crate) fn accepts_without_coercion(m: u32, v: &Value) -> bool {
     use crate::types::mask;
-    match v {
-        Value::Int(_) => m & mask::LONG != 0,
-        Value::Float(_) => m & mask::DOUBLE != 0,
-        Value::Str(_) => m & mask::STRING != 0,
-        Value::Bool(b) => {
-            let bit = if *b { mask::TRUE } else { mask::FALSE };
-            m & bit != 0
-        }
-        Value::Null => m & mask::NULL != 0,
-        Value::Array(_) => m & (mask::ARRAY | mask::ITERABLE) != 0,
+    use php_runtime::ty;
+    const _: () = assert!(
+        mask::NULL == 1 << (ty::NULL - 1)
+            && mask::FALSE == 1 << (ty::FALSE - 1)
+            && mask::TRUE == 1 << (ty::TRUE - 1)
+            && mask::LONG == 1 << (ty::LONG - 1)
+            && mask::DOUBLE == 1 << (ty::DOUBLE - 1)
+            && mask::STRING == 1 << (ty::STRING - 1)
+    );
+    // `ZEND_TYPE_CONTAINS_CODE`: null, the booleans, int, float and string
+    // have their type's bit, one shift and one `and` on the type byte.
+    let t = v.ty();
+    if (ty::NULL..=ty::STRING).contains(&t) {
+        return m & (1 << (t - 1)) != 0;
+    }
+    match v.kind() {
+        Kind::Undef => m & mask::NULL != 0,
+        Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) | Kind::Str(_) => false,
+        Kind::Array(_) => m & (mask::ARRAY | mask::ITERABLE) != 0,
         // A Closure is callable as it is (`zend_is_callable` of a closure
         // checks nothing and has no effect).
-        Value::Object(o) => {
+        Kind::Object(o) => {
             m & mask::OBJECT != 0
                 || (m & mask::CALLABLE != 0
                     && crate::typecheck::is_closure_class(object::class_of(o)))
         }
-        Value::Resource(_) => m & mask::RESOURCE != 0,
-        Value::Reference(_) => false,
+        Kind::Resource(_) => m & mask::RESOURCE != 0,
+        Kind::Reference(_) => false,
     }
 }
 
 /// The backtrace copy of a builtin's arguments (a plain loop: the iterator
 /// chain this replaces is a dozen non-inlined calls per element in debug).
-fn frame_args(values: &[Value], out: &mut Vec<Option<Value>>) {
+fn frame_args(values: &[Value], out: &mut Vec<Value>) {
     out.clear();
     for v in values {
-        out.push(Some(v.clone()));
+        out.push(v.clone());
     }
 }
 
@@ -8846,12 +8897,16 @@ fn scrub_trace_args(o: &Obj) {
     };
     let data = object::data(o);
     let mut slots = data.slots.borrow_mut();
-    let Some(Some(Value::Array(trace))) = slots.get_mut(slot) else {
+    let Some(KindMut::Array(mut trace)) = slots
+        .get_mut(slot)
+        .and_then(Value::as_opt_mut)
+        .map(Value::kind_mut)
+    else {
         return;
     };
     let key = ArrayKey::from("args");
     for (_, frame) in trace.make_mut().iter_mut() {
-        if let Value::Array(frame) = frame {
+        if let KindMut::Array(mut frame) = frame.kind_mut() {
             if frame.contains_key(&key) {
                 frame.make_mut().insert("args", Value::Array(ZArray::new()));
             }
@@ -8917,8 +8972,8 @@ impl Vm {
     #[inline]
     fn user_call_cached(&self, cb: &Value) -> Option<PendingCall> {
         let f = self.frame();
-        match cb {
-            Value::Str(s) => {
+        match cb.kind() {
+            Kind::Str(s) => {
                 let name = s.as_bytes();
                 if let Some(p) = find_double_colon(name) {
                     return user_call_static_call(f, &name[..p], &name[p + 2..]);
@@ -8934,19 +8989,25 @@ impl Vm {
                 call.dynamic = true;
                 Some(call)
             }
-            Value::Array(a) if a.len() == 2 => {
-                let (Some(Value::Object(o)), Some(Value::Str(m))) = (
+            Kind::Array(a) if a.len() == 2 => {
+                let (t0, t1) = (
                     a.get(&ArrayKey::Int(0)).map(Value::deref),
                     a.get(&ArrayKey::Int(1)).map(Value::deref),
-                ) else {
-                    return match (a.get(&ArrayKey::Int(0)), a.get(&ArrayKey::Int(1))) {
-                        (Some(Value::Str(c)), Some(Value::Str(m))) => {
+                );
+                let (Some(Kind::Object(o)), Some(Kind::Str(m))) =
+                    (t0.as_ref().map(Value::kind), t1.as_ref().map(Value::kind))
+                else {
+                    return match (
+                        a.get(&ArrayKey::Int(0)).map(Value::kind),
+                        a.get(&ArrayKey::Int(1)).map(Value::kind),
+                    ) {
+                        (Some(Kind::Str(c)), Some(Kind::Str(m))) => {
                             user_call_static_call(f, c.as_bytes(), m.as_bytes())
                         }
                         _ => None,
                     };
                 };
-                let cls = object::class_of(&o);
+                let cls = object::class_of(o);
                 let slot = f.ip().checked_sub(1)?;
                 let cache = f.code().method_cache.borrow();
                 let e = cache.get(slot)?.as_ref()?;
@@ -9020,8 +9081,8 @@ impl Vm {
             return;
         }
         let f = self.frame();
-        match cb {
-            Value::Str(s) => {
+        match cb.kind() {
+            Kind::Str(s) => {
                 let name = s.as_bytes();
                 if let Some(p) = find_double_colon(name) {
                     self.remember_user_call_static(&name[..p], &name[p + 2..], call);
@@ -9044,19 +9105,23 @@ impl Vm {
                 }
                 cache[slot] = Some(crate::opcode::CachedFunc::new(&call.func));
             }
-            Value::Array(a) if a.len() == 2 => {
-                let (Some(Value::Object(o)), Some(Value::Str(m))) = (
+            Kind::Array(a) if a.len() == 2 => {
+                let (t0, t1) = (
                     a.get(&ArrayKey::Int(0)).map(Value::deref),
                     a.get(&ArrayKey::Int(1)).map(Value::deref),
-                ) else {
-                    if let (Some(Value::Str(c)), Some(Value::Str(m))) =
-                        (a.get(&ArrayKey::Int(0)), a.get(&ArrayKey::Int(1)))
-                    {
+                );
+                let (Some(Kind::Object(o)), Some(Kind::Str(m))) =
+                    (t0.as_ref().map(Value::kind), t1.as_ref().map(Value::kind))
+                else {
+                    if let (Some(Kind::Str(c)), Some(Kind::Str(m))) = (
+                        a.get(&ArrayKey::Int(0)).map(Value::kind),
+                        a.get(&ArrayKey::Int(1)).map(Value::kind),
+                    ) {
                         self.remember_user_call_static(c.as_bytes(), m.as_bytes(), call);
                     }
                     return;
                 };
-                let cls = object::class_of(&o);
+                let cls = object::class_of(o);
                 if find_double_colon(m.as_bytes()).is_some()
                     || cls.hooks.as_ref().and_then(|h| h.get_method).is_some()
                     || !call
@@ -9065,7 +9130,7 @@ impl Vm {
                         .as_bytes()
                         .eq_ignore_ascii_case(m.as_bytes())
                     || !call.called.as_ref().is_some_and(|c| Rc::ptr_eq(c, cls))
-                    || call.this.as_ref().is_some_and(|t| !Obj::ptr_eq(t, &o))
+                    || call.this.as_ref().is_some_and(|t| !Obj::ptr_eq(t, o))
                 {
                     return;
                 }
@@ -9190,8 +9255,8 @@ impl Vm {
     /// warning. With `len` not [`Operand::Unused`], the elements are
     /// those `array_slice($args, skip, len)` would give, all positional.
     pub(crate) fn op_send_array(&mut self, src: Operand, len: Operand, skip: u32) -> VmResult<()> {
-        let ht = match self.read(src)? {
-            Value::Array(ht) => ht,
+        let ht = match self.read(src)?.into_owned() {
+            Owned::Array(ht) => ht,
             other => {
                 // `FREE_OP2`: a temporary length is released unread.
                 if let Operand::Tmp(t) = len {
@@ -9203,7 +9268,7 @@ impl Vm {
                     "TypeError",
                     &format!(
                         "call_user_func_array(): Argument #2 ($args) must be of type array, {} given",
-                        given_type(&other)
+                        given_type(&Value::from(other))
                     ),
                 ));
             }
@@ -9212,13 +9277,13 @@ impl Vm {
             return self.send_array_slice(&ht, len, skip);
         }
         let mut have_named = false;
-        for (k, arg) in ht.iter() {
-            let (pos, name) = match k {
-                ArrayKey::Str(name) => {
+        for (k, arg) in &ht {
+            let (pos, name) = match k.kind() {
+                KeyRef::Str(name) => {
                     have_named = true;
                     (self.arg_position(name)?, Some(name.clone()))
                 }
-                ArrayKey::Int(_) => {
+                KeyRef::Int(_) => {
                     if have_named {
                         std::hint::cold_path();
                         return Err(self.make_throw(
@@ -9252,27 +9317,29 @@ impl Vm {
         let lv = self.read(len)?;
         let count = ht.len();
         let skip = skip as usize;
-        let mut len = match lv {
-            Value::Int(l) => l,
-            Value::Null => i64::try_from(count.wrapping_sub(skip)).unwrap_or(i64::MAX),
+        let mut len = match lv.into_owned() {
+            Owned::Int(l) => l,
+            Owned::Undef | Owned::Null => {
+                i64::try_from(count.wrapping_sub(skip)).unwrap_or(i64::MAX)
+            }
             other => {
+                let other = Value::from(other);
                 let parsed = if self.frame().code().strict_types {
                     None
                 } else {
                     self.parse_arg_long_weak(&other)?
                 };
-                match parsed {
-                    Some(l) => l,
-                    None => {
-                        std::hint::cold_path();
-                        return Err(self.make_throw(
-                            "TypeError",
-                            &format!(
+                if let Some(l) = parsed {
+                    l
+                } else {
+                    std::hint::cold_path();
+                    return Err(self.make_throw(
+                        "TypeError",
+                        &format!(
                             "array_slice(): Argument #3 ($length) must be of type ?int, {} given",
                             given_type(&other)
                         ),
-                        ));
-                    }
+                    ));
                 }
             }
         };
@@ -9328,7 +9395,7 @@ impl Vm {
     }
 
     /// `zend_param_must_be_ref` for argument `i` (0-based) of the pending
-    /// call: "f(): Argument #1 ($x) must be passed by reference, value
+    /// call: "`f()`: Argument #1 ($x) must be passed by reference, value
     /// given".
     #[cold]
     fn param_must_be_ref(&mut self, i: usize) -> VmResult<()> {
@@ -9367,16 +9434,20 @@ impl Vm {
 
 /// Whether the callable's class part (of `"C::m"` or `["C", "m"]`) is `self`, `parent` or `static`.
 fn names_callable_keyword(cb: &Value) -> bool {
-    let class = match cb.deref() {
-        Value::Str(s) => {
+    let class = match cb.deref().into_owned() {
+        Owned::Str(s) => {
             let b = s.as_bytes();
             match b.windows(2).rposition(|w| w == b"::") {
                 Some(p) => b[..p].to_ascii_lowercase(),
                 None => return false,
             }
         }
-        Value::Array(a) => match a.get(&ArrayKey::Int(0)).map(Value::deref) {
-            Some(Value::Str(c)) => c.as_bytes().to_ascii_lowercase(),
+        Owned::Array(a) => match a
+            .get(&ArrayKey::Int(0))
+            .map(Value::deref)
+            .map(Value::into_owned)
+        {
+            Some(Owned::Str(c)) => c.as_bytes().to_ascii_lowercase(),
             _ => return false,
         },
         _ => return false,
@@ -9414,7 +9485,7 @@ fn same_func(a: &Func, b: &Func) -> bool {
 /// it can be (`ZEND_SEND_PREFER_REF`, `ARG_MAY_BE_SENT_BY_REF`).
 /// The minimum argument count a builtin's zpp asks for, where it is more
 /// than its stub's required parameters: the callback variants of
-/// array_diff() and array_intersect() take `array $array, ...$rest` in
+/// `array_diff()` and `array_intersect()` take `array $array, ...$rest` in
 /// their stubs and parse with `"+f"` (an array and a callback) or `"+ff"`
 /// (an array and two callbacks), so `array_udiff()` "expects at least 2
 /// arguments" (ref: ext/standard/array.c `php_array_diff`,
@@ -9435,7 +9506,7 @@ fn zpp_min_args(name: &[u8]) -> Option<usize> {
 }
 
 /// The exact argument count of a builtin whose zpp depends on how many
-/// arguments it got, for a count its stub's range refuses: strtr()
+/// arguments it got, for a count its stub's range refuses: `strtr()`
 /// parses `(2, 2)` for up to two arguments and `(3, 3)` for more, so it
 /// "expects exactly 2 arguments, 1 given" and "exactly 3 arguments, 4
 /// given" (ref: ext/standard/string.c `PHP_FUNCTION(strtr)`).
@@ -9452,7 +9523,7 @@ fn zpp_exact_count(name: &[u8], given: usize) -> Option<usize> {
 /// `Z_EXPECTED_ARRAY` ("array", or "?array" when null is accepted), as
 /// `key()`, `current()`, `end()`, `array_walk()`, `http_build_query()`,
 /// `deflate_init()` and `ArrayObject::__construct()` do
-/// (ref: Zend/zend_API.h `Z_PARAM_ARRAY_OR_OBJECT_EX`, Zend/zend_API.c
+/// (ref: `Zend/zend_API.h` `Z_PARAM_ARRAY_OR_OBJECT_EX`, `Zend/zend_API.c`
 /// `zend_parse_arg_impl`).
 fn builtin_param_type_name(ty: &crate::types::TypeDecl) -> String {
     use crate::types::mask;
@@ -9493,7 +9564,10 @@ mod buffer_tests {
         assert!(vm.builtin_default(&mt_rand, 0).is_none());
         assert!(vm.builtin_default(&mt_rand, 1).is_none());
         let round = builtin(&vm, "round");
-        assert!(matches!(vm.builtin_default(&round, 1), Some(Value::Int(0))));
+        assert!(matches!(
+            vm.builtin_default(&round, 1).map(Value::into_owned),
+            Some(Owned::Int(0))
+        ));
         assert!(vm.builtin_default(&round, 0).is_none(), "required");
         assert!(vm.builtin_default(&round, 9).is_none(), "no such parameter");
     }
@@ -9520,31 +9594,31 @@ mod buffer_tests {
         ));
         for _ in 0..2 {
             assert!(matches!(
-                vm.builtin_default(&ob_start, 2),
-                Some(Value::Int(112))
+                vm.builtin_default(&ob_start, 2).map(Value::into_owned),
+                Some(Owned::Int(112))
             ));
             assert!(matches!(
                 ob_start.cached_default(2),
-                NamedDefault::Value(Value::Int(112))
+                NamedDefault::Value(v) if v.as_int() == Some(112)
             ));
         }
         let str_pad = builtin(&vm, "str_pad");
         assert!(matches!(
-            vm.builtin_default(&str_pad, 3),
-            Some(Value::Int(1))
+            vm.builtin_default(&str_pad, 3).map(Value::into_owned),
+            Some(Owned::Int(1))
         ));
         assert!(matches!(
             str_pad.cached_default(3),
-            NamedDefault::Value(Value::Int(1))
+            NamedDefault::Value(v) if v.as_int() == Some(1)
         ));
         let log = builtin(&vm, "log");
         assert!(matches!(
-            vm.builtin_default(&log, 1),
-            Some(Value::Float(e)) if e.to_bits() == std::f64::consts::E.to_bits()
+            vm.builtin_default(&log, 1).map(Value::into_owned),
+            Some(Owned::Float(e)) if e.to_bits() == std::f64::consts::E.to_bits()
         ));
         assert!(matches!(
-            vm.builtin_default(&log, 1),
-            Some(Value::Float(e)) if e.to_bits() == std::f64::consts::E.to_bits()
+            vm.builtin_default(&log, 1).map(Value::into_owned),
+            Some(Owned::Float(e)) if e.to_bits() == std::f64::consts::E.to_bits()
         ));
         let mt_rand = builtin(&vm, "mt_rand");
         for _ in 0..2 {
@@ -9606,7 +9680,7 @@ restore_error_handler();
             None,
         );
         *frame.args_mut() = vm.call_bufs.args.pop().expect("prewarmed buffer");
-        frame.args_mut().push(Some(Value::Str(held.clone())));
+        frame.args_mut().push(Value::Str(held.clone()));
         vm.frames.push(frame);
         let depth = vm.frames.len();
         vm.pop_frames_to(depth);
@@ -9623,8 +9697,8 @@ restore_error_handler();
         let before = capacities(&vm);
         let mut borrowed = vm.call_bufs.args.pop().expect("prewarmed buffer");
         let held = ZStr::from("temporary argument");
-        borrowed.push(Some(Value::Str(held.clone())));
-        vm.put_arg_vec(vec![Some(Value::Str(held.clone()))]);
+        borrowed.push(Value::Str(held.clone()));
+        vm.put_arg_vec(vec![Value::Str(held.clone())]);
         vm.put_arg_vec(borrowed);
         assert_eq!(capacities(&vm), before);
         assert_eq!(held.refcount(), 1);
@@ -9644,7 +9718,7 @@ restore_error_handler();
             None,
         );
         *frame.args_mut() = vm.call_bufs.args.pop().expect("prewarmed buffer");
-        frame.args_mut().push(Some(Value::Str(arg.clone())));
+        frame.args_mut().push(Value::Str(arg.clone()));
         frame
             .slots
             .edit_tmps_storage(|t| t.push(Value::Str(tmp.clone())));
@@ -9690,27 +9764,27 @@ restore_error_handler();
     #[test]
     fn install_buffer_replaces_and_releases_the_old_buffer() {
         let held = ZStr::from("old buffer value");
-        let mut slot: Vec<Option<Value>> = Vec::new();
+        let mut slot: Vec<Value> = Vec::new();
         install_buffer(&mut slot, Vec::with_capacity(8));
         assert!(slot.is_empty());
         assert_eq!(slot.capacity(), 8);
-        slot.push(Some(Value::Str(held.clone())));
+        slot.push(Value::Str(held.clone()));
         assert_eq!(held.refcount(), 2);
-        install_buffer(&mut slot, vec![Some(Value::Int(1))]);
+        install_buffer(&mut slot, vec![Value::Int(1)]);
         assert_eq!(held.refcount(), 1);
-        assert!(matches!(slot.as_slice(), [Some(Value::Int(1))]));
+        assert!(matches!(slot.as_slice(), [v] if v.as_int() == Some(1)));
     }
 
     #[test]
     fn backtrace_refresh_preserves_capacity_and_releases_old_values() {
         let held = ZStr::from("old argument");
         let mut args = Vec::with_capacity(8);
-        args.push(Some(Value::Str(held.clone())));
+        args.push(Value::Str(held.clone()));
         let capacity = args.capacity();
         frame_args(&[Value::Int(123)], &mut args);
         assert_eq!(args.capacity(), capacity);
         assert_eq!(held.refcount(), 1);
-        assert!(matches!(args.as_slice(), [Some(Value::Int(123))]));
+        assert!(matches!(args.as_slice(), [v] if v.as_int() == Some(123)));
     }
 }
 
@@ -9722,7 +9796,7 @@ mod fast_builtin_tests {
 
     fn float(name: &str, v: Value) -> f64 {
         match fast_builtin_eval(name.as_bytes(), &v) {
-            Some(Value::Float(f)) => f,
+            Some(r) if r.as_float().is_some() => r.as_float().unwrap_or_default(),
             other => panic!("{name}: {other:?}"),
         }
     }
@@ -9770,12 +9844,13 @@ mod fast_builtin_tests {
             9.223_372_036_854_776e18
         );
         assert!(matches!(
-            fast_builtin_eval(b"is_finite", &Value::Float(f64::INFINITY)),
-            Some(Value::Bool(false))
+            fast_builtin_eval(b"is_finite", &Value::Float(f64::INFINITY)).and_then(|v| v.as_bool()),
+            Some(false)
         ));
         assert!(matches!(
-            fast_builtin_eval(b"is_infinite", &Value::Float(f64::NEG_INFINITY)),
-            Some(Value::Bool(true))
+            fast_builtin_eval(b"is_infinite", &Value::Float(f64::NEG_INFINITY))
+                .and_then(|v| v.as_bool()),
+            Some(true)
         ));
     }
 

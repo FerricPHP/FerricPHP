@@ -14,6 +14,8 @@
 )]
 
 use super::common;
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 use common::{fixture, s, trim, T};
 use php_runtime::Value;
@@ -276,8 +278,8 @@ fn t009_children_foreach() {
     let c = t.children(&sxe, None, false);
     t.foreach(&c, |t, k, v| {
         t.var_dump(&k);
-        let class = match &v {
-            Value::Object(o) => o.class_name().to_string_lossy(),
+        let class = match &v.kind() {
+            Kind::Object(o) => o.class_name().to_string_lossy(),
             _ => String::new(),
         };
         t.var_dump(&s(&class));
@@ -839,7 +841,7 @@ fn t027_create_elements() {
     traverse2(&mut t, &people, "");
     let p = t.prop_w(&people, "person");
     let p3 = t.dim_mode(&p, Some(Value::Int(3)), php_simplexml::FetchMode::Write);
-    if matches!(p3, Value::Object(_)) {
+    if p3.is_object() {
         t.set_dim(&p3, Some(s("gender")), s("error"));
     }
     traverse2(&mut t, &people, "");

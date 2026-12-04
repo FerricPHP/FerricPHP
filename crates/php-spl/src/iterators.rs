@@ -18,6 +18,7 @@ use crate::util::{this_obj, to_long};
 use php_runtime::{
     ArrayKey, ErrorLevel, HashTable, Obj, RtResult, RuntimeError, Value, ZArray, ZStr,
 };
+use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
@@ -345,8 +346,8 @@ const REGIT_MODE_MSG: &str = "must be RegexIterator::MATCH, RegexIterator::GET_M
 /// `spl_get_iterator_from_aggregate`.
 fn iterator_from_aggregate(host: &mut dyn SplHost, obj: &Obj, class: &ZStr) -> RtResult<Obj> {
     let r = host.call_method(obj, "getIterator", &[])?;
-    match r.deref() {
-        Value::Object(o) if host.instance_of(&o, "Traversable") => Ok(o),
+    match r.deref().into_owned() {
+        Owned::Object(o) if host.instance_of(&o, "Traversable") => Ok(o),
         _ => Err(logic(format!(
             "{class}::getIterator() must return an object that implements Traversable"
         ))),
@@ -754,7 +755,7 @@ fn append_next_iterator(host: &mut dyn SplHost, st: &SplObject) -> RtResult<bool
         return Ok(false);
     }
     let cur = it_call(&ait, host, |i, h| i.current(h))?.unwrap_or_default();
-    let Value::Object(o) = cur.deref() else {
+    let Owned::Object(o) = cur.deref().into_owned() else {
         return Ok(false);
     };
     let it = new_it(host, &o)?;
@@ -834,7 +835,7 @@ fn regex_accept(host: &mut dyn SplHost, this: &Obj, st: &SplObject) -> RtResult<
     let subject = if flags & REGIT_USE_KEY != 0 {
         key.unwrap_or_default().to_zstr(host)?
     } else {
-        if matches!(data, Value::Array(_)) {
+        if matches!(data.kind(), Kind::Array(_)) {
             return Ok(false);
         }
         data.to_zstr(host)?
@@ -1350,9 +1351,9 @@ pub(crate) fn call_named(
             ("RegexIterator", "accept") => regex_accept(host, this, &st).map(Value::Bool),
             ("RecursiveRegexIterator", "accept") => {
                 let data = st.dual(|d| d.data.clone())?;
-                match data {
+                match data.map(Value::into_owned) {
                     None => Ok(Value::Bool(false)),
-                    Some(Value::Array(a)) => Ok(Value::Bool(!a.is_empty())),
+                    Some(Owned::Array(a)) => Ok(Value::Bool(!a.is_empty())),
                     Some(_) => regex_accept(host, this, &st).map(Value::Bool),
                 }
             }
@@ -1713,8 +1714,8 @@ fn rit_move_forward(host: &mut dyn SplHost, this: &Obj, st: &SplObject) -> RtRes
                         return Err(e);
                     }
                 };
-                let child_obj = match child.deref() {
-                    Value::Object(o) if host.instance_of(&o, "RecursiveIterator") => o,
+                let child_obj = match child.deref().into_owned() {
+                    Owned::Object(o) if host.instance_of(&o, "RecursiveIterator") => o,
                     _ => {
                         return Err(unexpected_value(
                             "Objects returned by RecursiveIterator::getChildren() must implement RecursiveIterator",
@@ -1843,7 +1844,7 @@ fn tree_prefix(host: &mut dyn SplHost, st: &SplObject) -> RtResult<ZStr> {
     let n = levels.len();
     for (i, s) in levels.iter().enumerate() {
         let has_next = host.call_method(&s.obj, "hasNext", &[])?;
-        let is_true = matches!(has_next, Value::Bool(true));
+        let is_true = matches!(has_next.kind(), Kind::Bool(true));
         let part = if i + 1 < n {
             if is_true {
                 &prefix[1]
@@ -1866,9 +1867,9 @@ fn tree_entry(host: &mut dyn SplHost, st: &SplObject) -> RtResult<Option<ZStr>> 
     let Some(data) = it_call(&cur.it, host, |i, h| i.current(h))? else {
         return Ok(None);
     };
-    match data.deref() {
-        Value::Array(_) => Ok(Some(ZStr::from("Array"))),
-        v => v.to_zstr(host).map(Some),
+    match data.deref().into_owned() {
+        Owned::Array(_) => Ok(Some(ZStr::from("Array"))),
+        v => Value::from(v).to_zstr(host).map(Some),
     }
 }
 
@@ -2124,7 +2125,7 @@ pub fn method_target(host: &mut dyn SplHost, obj: &Obj) -> RtResult<Option<Obj>>
 /// for tests).
 #[must_use]
 pub fn is_array_entry(v: &Value) -> bool {
-    matches!(v, Value::Array(_))
+    matches!(v.kind(), Kind::Array(_))
 }
 
 #[cfg(test)]

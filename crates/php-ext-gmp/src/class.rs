@@ -11,6 +11,7 @@ use php_runtime::numeric::{is_numeric_string_ex, Number};
 use php_runtime::{
     ArrayKey, BinaryOp, CastTarget, HashTable, Obj, PropertyPurpose, Value, ZArray, ZStr,
 };
+use php_runtime::{KeyRef, Kind, Owned};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, ClassHooks, ModuleBuilder, VmResult};
 use php_vm::object::{data, set_internal};
 use php_vm::Vm;
@@ -39,16 +40,16 @@ fn deprecate_fraction(vm: &mut Vm, d: f64) -> VmResult<()> {
 /// `gmp_zend_parse_arg_into_mpz_ex(..., is_operator = true)`: `None` is a
 /// failure without exception.
 fn operand(vm: &mut Vm, v: &Value) -> VmResult<Option<Mpz>> {
-    Ok(match v {
-        Value::Reference(r) => return operand(vm, &r.get()),
-        Value::Object(o) if is_gmp(o) => mpz_of(o),
-        Value::Str(s) => match gmp::parse_str(s.as_bytes(), 0, 0) {
+    Ok(match v.kind() {
+        Kind::Reference(r) => return operand(vm, &r.get()),
+        Kind::Object(o) if is_gmp(o) => mpz_of(o),
+        Kind::Str(s) => match gmp::parse_str(s.as_bytes(), 0, 0) {
             Ok(m) => Some(m),
             Err(e) => return Err(op_throw(vm, &e)),
         },
-        Value::Int(i) => Some(Mpz::from(*i)),
-        Value::Bool(b) => Some(Mpz::from(i64::from(*b))),
-        Value::Float(d) => {
+        Kind::Int(i) => Some(Mpz::from(*i)),
+        Kind::Bool(b) => Some(Mpz::from(i64::from(*b))),
+        Kind::Float(d) => {
             if d.is_nan() || !double_fits_long(*d) {
                 None
             } else {
@@ -80,14 +81,14 @@ fn shift_op(vm: &mut Vm, op: GmpOp, l: &Value, r: &Value) -> VmResult<Value> {
             &GmpError::unsupported_operands(&l.type_name(), op, &r.type_name()),
         )
     };
-    let amount = match r.deref() {
-        Value::Int(i) => CountOperand::Int(i),
-        Value::Object(o) if is_gmp(&o) => {
+    let amount = match r.deref().into_owned() {
+        Owned::Int(i) => CountOperand::Int(i),
+        Owned::Object(o) if is_gmp(&o) => {
             let m = mpz_of(&o).unwrap_or_default();
             let count = gmp::shift_amount(op, CountOperand::Gmp(&m));
             return finish_shift(vm, op, l, count, unsupported);
         }
-        Value::Float(d) => {
+        Owned::Float(d) => {
             let lval = if double_fits_long(d) {
                 dval_to_lval_silent(d)
             } else {
@@ -98,7 +99,7 @@ fn shift_op(vm: &mut Vm, op: GmpOp, l: &Value, r: &Value) -> VmResult<Value> {
             }
             CountOperand::Int(lval)
         }
-        Value::Str(s) => match is_numeric_string_ex(s.as_bytes(), true) {
+        Owned::Str(s) => match is_numeric_string_ex(s.as_bytes(), true) {
             Some(n) if n.overflow == 0 => match n.value {
                 Number::Int(i) => CountOperand::Int(i),
                 Number::Float(_) => return Err(op_throw(vm, &GmpError::not_integer_string())),
@@ -151,7 +152,7 @@ fn do_operation_impl(vm: &mut Vm, op: BinaryOp, l: &Value, r: &Value) -> VmResul
         BinaryOp::BitAnd => GmpOp::BitAnd,
         BinaryOp::BitXor => GmpOp::BitXor,
         BinaryOp::BitNot => {
-            let Value::Object(o) = l.deref() else {
+            let Owned::Object(o) = l.deref().into_owned() else {
                 return Ok(None);
             };
             let Some(m) = mpz_of(&o) else {
@@ -176,9 +177,9 @@ fn compare(vm: &mut Vm, l: &Value, r: &Value) -> VmResult<Option<i32>> {
 
 fn compare_impl(vm: &mut Vm, l: &Value, r: &Value) -> VmResult<Option<i32>> {
     let (l, r) = (l.deref(), r.deref());
-    match (&l, &r) {
-        (Value::Null, _) => return Ok(Some(-1)),
-        (_, Value::Null) => return Ok(Some(1)),
+    match (l.kind(), r.kind()) {
+        (Kind::Undef | Kind::Null, _) => return Ok(Some(-1)),
+        (_, Kind::Undef | Kind::Null) => return Ok(Some(1)),
         _ => {}
     }
     let a = operand_or_type_error(vm, &l)?;
@@ -225,12 +226,12 @@ fn std_props(o: &Obj) -> HashTable {
 fn property_table_copy(props: &HashTable) -> HashTable {
     let mut t = HashTable::new();
     for (k, v) in props {
-        match k {
-            ArrayKey::Str(s) => {
+        match k.kind() {
+            KeyRef::Str(s) => {
                 t.insert_str_raw(s.clone(), v.clone());
             }
-            k @ ArrayKey::Int(_) => {
-                t.insert(k.clone(), v.clone());
+            KeyRef::Int(i) => {
+                t.insert(ArrayKey::Int(*i), v.clone());
             }
         }
     }
@@ -284,10 +285,10 @@ fn serialize(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `object_properties_load`: writes `props` as (dynamic) properties,
 /// with the usual dynamic-property deprecation.
 fn load_props(vm: &mut Vm, o: &Obj, props: &ZArray) -> VmResult<()> {
-    for (k, v) in props.iter() {
-        let name = match k {
-            ArrayKey::Int(i) => i.to_string(),
-            ArrayKey::Str(s) => s.to_string_lossy(),
+    for (k, v) in props {
+        let name = match k.kind() {
+            KeyRef::Int(i) => i.to_string(),
+            KeyRef::Str(s) => s.to_string_lossy(),
         };
         vm.set_property(o, &name, v.clone())?;
     }
@@ -304,15 +305,15 @@ fn unserialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             .or_else(|| data.get_str(i.to_string().as_bytes()))
             .map(Value::deref)
     };
-    let num = match element(0) {
-        Some(Value::Str(s)) => Some(s),
+    let num = match element(0).map(Value::into_owned) {
+        Some(Owned::Str(s)) => Some(s),
         _ => None,
     };
     let m =
         gmp::unserialize_number(num.as_ref().map(ZStr::as_bytes)).map_err(|e| op_throw(vm, &e))?;
     set_internal(&o, GmpState(m));
     if let Some(props) = element(1) {
-        let Value::Array(props) = props else {
+        let Owned::Array(props) = props.into_owned() else {
             return Err(op_throw(vm, &gmp::unserialize_properties_error()));
         };
         load_props(vm, &o, &props)?;
@@ -348,13 +349,13 @@ fn unserialize_legacy(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         } else {
             Value::Null
         };
-        let Value::Array(props) = props else {
+        let Owned::Array(props) = props.into_owned() else {
             return Err(op_throw(vm, &gmp::unserialize_properties_error()));
         };
         // `zend_hash_copy` into the property table (no deprecation).
         let mut dynamic = data(&o).dynamic.borrow_mut();
         let t = dynamic.get_or_insert_with(Box::default);
-        for (k, v) in props.iter() {
+        for (k, v) in &props {
             t.insert(k.clone(), v.clone());
         }
     }

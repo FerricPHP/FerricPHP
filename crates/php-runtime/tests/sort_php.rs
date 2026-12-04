@@ -8,15 +8,17 @@
 //! ```
 
 use php_runtime::{ops, ArrayKey, CollectingContext, HashTable, Value, ZArray};
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 fn json(t: &HashTable) -> String {
-    let item = |v: &Value| match v {
-        Value::Null => "null".to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Int(i) => i.to_string(),
-        Value::Float(f) => f.to_string(),
-        Value::Str(s) => format!("\"{s}\""),
-        Value::Array(_) => "[]".to_string(),
+    let item = |v: &Value| match v.kind() {
+        Kind::Undef | Kind::Null => "null".to_string(),
+        Kind::Bool(b) => b.to_string(),
+        Kind::Int(i) => i.to_string(),
+        Kind::Float(f) => f.to_string(),
+        Kind::Str(s) => format!("\"{s}\""),
+        Kind::Array(_) => "[]".to_string(),
         _ => "?".to_string(),
     };
     if t.is_list() {

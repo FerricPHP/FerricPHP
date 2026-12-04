@@ -3,6 +3,7 @@
 //! Constructors of the value classes (`SoapParam`, `SoapHeader`,
 //! `SoapVar`) and the global functions.
 
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, RtResult, RuntimeError, Value, ZStr};
 
 use crate::consts::*;
@@ -113,7 +114,7 @@ pub fn soap_var_construct(
             }
         }
     }
-    if !matches!(data, Value::Null) {
+    if !matches!(data.kind(), Kind::Null) {
         host.write_slot(this, "enc_value", data.clone());
     }
     for (slot, v) in [
@@ -133,8 +134,8 @@ pub fn soap_var_construct(
 
 /// `is_soap_fault(mixed $object): bool`.
 pub fn is_soap_fault(host: &mut dyn SoapHost, v: &Value) -> bool {
-    match v.deref() {
-        Value::Object(o) => host.instance_of(&o, "SoapFault"),
+    match v.deref().into_owned() {
+        Owned::Object(o) => host.instance_of(&o, "SoapFault"),
         _ => false,
     }
 }

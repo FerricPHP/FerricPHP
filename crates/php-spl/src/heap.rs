@@ -12,6 +12,7 @@ use crate::exceptions::{exception, runtime};
 use crate::host::{ObjectIterator, SplHost};
 use crate::object::{state_of, SplObject};
 use crate::util::{private_prop, this_obj, to_long};
+use php_runtime::Owned;
 use php_runtime::{ops, ArrayKey, HashTable, Obj, RtResult, RuntimeError, Value, ZArray, ZStr};
 use std::rc::Rc;
 
@@ -548,18 +549,22 @@ fn unserialize(
     if data.len() != 2 {
         return Err(invalid());
     }
-    let Some(Value::Array(props)) = data.get_int(0).map(Value::deref) else {
+    let Some(Owned::Array(props)) = data.get_int(0).map(Value::deref).map(Value::into_owned) else {
         return Err(invalid());
     };
-    for (k, v) in props.iter() {
+    for (k, v) in &props {
         if host.property_write(this, &k.to_zstr(), v.clone()).is_err() {
             return Err(invalid());
         }
     }
-    let Some(Value::Array(state)) = data.get_int(1).map(Value::deref) else {
+    let Some(Owned::Array(state)) = data.get_int(1).map(Value::deref).map(Value::into_owned) else {
         return Err(invalid());
     };
-    let Some(Value::Int(mut flags)) = state.get_str(b"flags").map(Value::deref) else {
+    let Some(Owned::Int(mut flags)) = state
+        .get_str(b"flags")
+        .map(Value::deref)
+        .map(Value::into_owned)
+    else {
         return Err(invalid());
     };
     if pq {
@@ -571,12 +576,16 @@ fn unserialize(
         return Err(invalid());
     }
     st.heap(|h| h.flags = flags)?;
-    let Some(Value::Array(elements)) = state.get_str(b"heap_elements").map(Value::deref) else {
+    let Some(Owned::Array(elements)) = state
+        .get_str(b"heap_elements")
+        .map(Value::deref)
+        .map(Value::into_owned)
+    else {
         return Err(invalid());
     };
     for v in elements.values() {
         let elem = if pq {
-            let Value::Array(e) = v.deref() else {
+            let Owned::Array(e) = v.deref().into_owned() else {
                 return Err(invalid());
             };
             if e.len() != 2 {

@@ -11,6 +11,7 @@ use super::{alias, constant, reg};
 use crate::func::Args;
 use crate::vm::{Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 use php_stdstr::error::{Level, Notices, StdError, StdResult};
 use php_stdstr::{analysis, compare, html, math, search, slashes, transform};
 
@@ -45,43 +46,44 @@ fn bytes(v: Vec<u8>) -> Value {
 
 fn implode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let first = a.at(0);
-    let (sep, pieces) = match a.get(1) {
-        None | Some(Value::Null) => match first {
-            Value::Array(p) => (ZStr::empty(), p),
+    let (sep, pieces) = match a.get(1).map(Value::into_owned) {
+        None | Some(Owned::Undef | Owned::Null) => match first.into_owned() {
+            Owned::Array(p) => (ZStr::empty(), p),
             other => {
+                let other = Value::from(other);
                 return Err(vm.make_throw(
                     "TypeError",
                     &format!(
                         "implode(): Argument #1 ($array) must be of type array, {} given",
                         crate::typecheck::given_type(&other)
                     ),
-                ))
+                ));
             }
         },
-        Some(Value::Array(p)) => (vm.to_zstr(&first)?, p),
+        Some(Owned::Array(p)) => (vm.to_zstr(&first)?, p),
         Some(other) => {
             return Err(vm.make_throw(
                 "TypeError",
                 &format!(
                     "implode(): Argument #2 ($array) must be of type ?array, {} given",
-                    crate::typecheck::given_type(&other)
+                    crate::typecheck::given_type(&Value::from(other))
                 ),
             ))
         }
     };
     let mut out: Vec<u8> = Vec::new();
     let mut first = true;
-    for (_, v) in pieces.iter() {
+    for (_, v) in &pieces {
         if !first {
             out.extend_from_slice(sep.as_bytes());
         }
         first = false;
         let v = v.deref();
-        match &v {
-            Value::Str(x) => out.extend_from_slice(x.as_bytes()),
-            Value::Int(n) => out.extend_from_slice(n.to_string().as_bytes()),
-            other => {
-                let z = vm.to_zstr(other)?;
+        match v.kind() {
+            Kind::Str(x) => out.extend_from_slice(x.as_bytes()),
+            Kind::Int(n) => out.extend_from_slice(n.to_string().as_bytes()),
+            _ => {
+                let z = vm.to_zstr(&v)?;
                 out.extend_from_slice(z.as_bytes());
             }
         }
@@ -101,12 +103,12 @@ fn explode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn str_slice<'a>(a: &'a Args, i: usize, fallback: &'a mut Option<ZStr>) -> &'a [u8] {
-    match a.values.get(i) {
-        Some(Value::Str(s)) => s.as_bytes(),
-        Some(Value::Reference(r)) => {
-            *fallback = match &*r.borrow() {
-                Value::Str(s) => Some(s.clone()),
-                Value::Int(n) => Some(ZStr::from(n.to_string())),
+    match a.values.get(i).map(Value::kind) {
+        Some(Kind::Str(s)) => s.as_bytes(),
+        Some(Kind::Reference(r)) => {
+            *fallback = match r.borrow().kind() {
+                Kind::Str(s) => Some(s.clone()),
+                Kind::Int(n) => Some(ZStr::from(n.to_string())),
                 _ => Some(ZStr::empty()),
             };
             fallback.as_ref().unwrap().as_bytes()
@@ -119,14 +121,14 @@ fn str_slice<'a>(a: &'a Args, i: usize, fallback: &'a mut Option<ZStr>) -> &'a [
 }
 
 fn strlen(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let len = match a.values.get(0) {
-        Some(Value::Str(s)) => s.len(),
-        Some(Value::Reference(r)) => match &*r.borrow() {
-            Value::Str(s) => s.len(),
-            Value::Int(n) => n.to_string().len(),
+    let len = match a.values.first().map(Value::kind) {
+        Some(Kind::Str(s)) => s.len(),
+        Some(Kind::Reference(r)) => match r.borrow().kind() {
+            Kind::Str(s) => s.len(),
+            Kind::Int(n) => n.to_string().len(),
             _ => s(a, 0).len(),
         },
-        Some(Value::Int(n)) => n.to_string().len(),
+        Some(Kind::Int(n)) => n.to_string().len(),
         _ => s(a, 0).len(),
     };
     Ok(Value::Int(i64::try_from(len).unwrap_or(0)))
@@ -266,34 +268,33 @@ fn substr_replace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let off = a.at(2);
     let len = a.get(3).filter(|v| !v.is_null());
     let one = |vm: &mut Vm, st: &[u8], idx: usize| -> VmResult<Vec<u8>> {
-        let r = match &rep {
-            Value::Array(ra) => ra
+        let r = match rep.kind() {
+            Kind::Array(ra) => ra
                 .iter()
                 .nth(idx)
-                .map(|(_, v)| v.deref())
-                .unwrap_or(Value::Str(ZStr::empty())),
-            v => v.clone(),
+                .map_or(Value::Str(ZStr::empty()), |(_, v)| v.deref()),
+            _ => rep.clone(),
         };
         let r = vm.to_zstr(&r)?;
-        let o = match &off {
-            Value::Array(oa) => oa
+        let o = match off.kind() {
+            Kind::Array(oa) => oa
                 .iter()
                 .nth(idx)
                 .map_or(0, |(_, v)| v.deref().as_int().unwrap_or(0)),
-            v => vm.to_long(v)?,
+            _ => vm.to_long(&off)?,
         };
-        let l = match &len {
-            Some(Value::Array(la)) => la
+        let l = match len.as_ref().map(|v| (v, v.kind())) {
+            Some((_, Kind::Array(la))) => la
                 .iter()
                 .nth(idx)
                 .map(|(_, v)| v.deref().as_int().unwrap_or(0)),
-            Some(v) => Some(vm.to_long(v)?),
+            Some((v, _)) => Some(vm.to_long(v)?),
             None => None,
         };
         Ok(search::substr_replace(st, r.as_bytes(), o, l))
     };
-    match subj {
-        Value::Array(sa) => {
+    match subj.into_owned() {
+        Owned::Array(sa) => {
             let mut t = HashTable::new();
             for (n, (k, v)) in sa.iter().enumerate() {
                 let st = vm.to_zstr(&v.deref())?;
@@ -303,6 +304,7 @@ fn substr_replace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             Ok(Value::Array(ZArray::from_table(t)))
         }
         other => {
+            let other = Value::from(other);
             let st = vm.to_zstr(&other)?;
             Ok(bytes(one(vm, st.as_bytes(), 0)?))
         }
@@ -431,7 +433,7 @@ fn strtr(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             s(a, 2).as_bytes(),
         )));
     }
-    let Value::Array(pairs) = a.at(1) else {
+    let Owned::Array(pairs) = a.at(1).into_owned() else {
         return Err(super::util::type_error(
             vm,
             a,
@@ -440,7 +442,7 @@ fn strtr(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         ));
     };
     let mut ps: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-    for (k, v) in pairs.iter() {
+    for (k, v) in &pairs {
         let vs = vm.to_zstr(&v.deref())?;
         ps.push((k.to_bytes(), vs.as_bytes().to_vec()));
     }
@@ -455,10 +457,10 @@ fn str_replace_impl(vm: &mut Vm, a: &mut Args, ci: bool) -> VmResult<Value> {
     let replace_v = a.at(1);
     let subject = a.at(2);
     let mut total = 0i64;
-    let search_list: Option<Vec<Vec<u8>>> = match &search_v {
-        Value::Array(x) => {
+    let search_list: Option<Vec<Vec<u8>>> = match search_v.kind() {
+        Kind::Array(x) => {
             let mut v = Vec::new();
-            for (_, e) in x.iter() {
+            for (_, e) in x {
                 v.push(vm.to_zstr(&e.deref())?.as_bytes().to_vec());
             }
             Some(v)
@@ -470,10 +472,10 @@ fn str_replace_impl(vm: &mut Vm, a: &mut Args, ci: bool) -> VmResult<Value> {
     } else {
         ZStr::empty()
     };
-    let replace_list: Option<Vec<Vec<u8>>> = match &replace_v {
-        Value::Array(x) => {
+    let replace_list: Option<Vec<Vec<u8>>> = match replace_v.kind() {
+        Kind::Array(x) => {
             let mut v = Vec::new();
-            for (_, e) in x.iter() {
+            for (_, e) in x {
                 v.push(vm.to_zstr(&e.deref())?.as_bytes().to_vec());
             }
             Some(v)
@@ -499,16 +501,16 @@ fn str_replace_impl(vm: &mut Vm, a: &mut Args, ci: bool) -> VmResult<Value> {
         total += n;
         Ok(out)
     };
-    let result = match subject {
-        Value::Array(sa) => {
+    let result = match subject.into_owned() {
+        Owned::Array(sa) => {
             let mut t = HashTable::new();
-            for (k, v) in sa.iter() {
+            for (k, v) in &sa {
                 let v = v.deref();
-                match &v {
-                    Value::Array(_) | Value::Object(_) => {
+                match (&v, v.kind()) {
+                    (_, Kind::Array(_) | Kind::Object(_)) => {
                         t.insert(k.clone(), v.clone());
                     }
-                    other => {
+                    (other, _) => {
                         let st = vm.to_zstr(other)?;
                         let r = do_one(vm, st.as_bytes())?;
                         t.insert(k.clone(), bytes(r));
@@ -518,6 +520,7 @@ fn str_replace_impl(vm: &mut Vm, a: &mut Args, ci: bool) -> VmResult<Value> {
             Value::Array(ZArray::from_table(t))
         }
         other => {
+            let other = Value::from(other);
             let st = vm.to_zstr(&other)?;
             bytes(do_one(vm, st.as_bytes())?)
         }
@@ -741,9 +744,12 @@ fn number_format(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let dec = i(a, 1);
     let dp = if a.has(2) { s(a, 2) } else { ZStr::from(".") };
     let ts = if a.has(3) { s(a, 3) } else { ZStr::from(",") };
-    let num = match n {
-        Value::Int(x) => php_support::fmt::Number::Int(x),
-        other => php_support::fmt::Number::Float(vm.to_double(&other)?),
+    let num = match n.into_owned() {
+        Owned::Int(x) => php_support::fmt::Number::Int(x),
+        other => {
+            let other = Value::from(other);
+            php_support::fmt::Number::Float(vm.to_double(&other)?)
+        }
     };
     let dec = i32::try_from(dec.clamp(i64::from(i32::MIN), i64::from(i32::MAX))).unwrap_or(0);
     Ok(bytes(php_support::fmt::number_format(

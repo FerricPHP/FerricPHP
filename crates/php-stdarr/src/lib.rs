@@ -40,7 +40,7 @@
 //! # Example
 //!
 //! ```
-//! use php_runtime::{ops, CollectingContext, PhpRef, Value, ZArray};
+//! use php_runtime::{ops, CollectingContext, Owned, PhpRef, Value, ZArray};
 //! use php_stdarr::{callback, sort, SORT_STRING};
 //!
 //! let mut ctx = CollectingContext::new();
@@ -52,7 +52,7 @@
 //! ])));
 //! sort::sort(&mut ctx, &a, SORT_STRING).unwrap();
 //! // array_map(fn($x) => $x * 2, $a)
-//! let Value::Array(sorted) = a.get() else { unreachable!() };
+//! let Owned::Array(sorted) = a.get().into_owned() else { unreachable!() };
 //! let mut double = |c: &mut CollectingContext, args: &[Value]| ops::mul(&args[0], &Value::Int(2), c);
 //! let mapped = callback::array_map(&mut ctx, Some(&mut double), &[Value::Array(sorted)]).unwrap();
 //! let values: Vec<i64> = mapped.values().filter_map(Value::as_int).collect();
@@ -78,6 +78,7 @@ pub mod stack;
 pub mod symbols;
 pub mod util;
 
+use php_runtime::Kind;
 use php_runtime::{
     ArrayKey, CollectingContext, Obj, PhpRef, PropertyPurpose, RtResult, RuntimeContext, Value,
     ZStr,
@@ -200,9 +201,9 @@ pub trait ArrayContext: RuntimeContext {
     fn property_reference(&mut self, obj: &Obj, key: &ArrayKey) -> RtResult<Option<PropertyRef>> {
         let table = self.object_properties(obj, PropertyPurpose::ArrayCast)?;
         Ok(table.and_then(|t| {
-            t.get(key).map(|v| match v {
-                Value::Reference(r) => PropertyRef::Bound(r.clone()),
-                other => PropertyRef::Detached(PhpRef::new(other.clone())),
+            t.get(key).map(|v| match v.kind() {
+                Kind::Reference(r) => PropertyRef::Bound(r.clone()),
+                _ => PropertyRef::Detached(PhpRef::new(v.clone())),
             })
         }))
     }

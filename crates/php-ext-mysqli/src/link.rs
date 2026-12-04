@@ -8,6 +8,7 @@
 //! `mysqli` connection functions (ref: `mysqli_nonapi.c`
 //! `mysqli_common_connect`, `mysqli_api.c`).
 
+use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -135,7 +136,11 @@ fn common_connect(vm: &mut Vm, a: &Args, is_real_connect: bool, in_ctor: bool) -
         let (o, base) = recv(vm, a)?;
         let (my, _) = fetch_link(vm, &o, Status::Initialized)?;
         let fl = a.at(base + 6);
-        let fl = if let Value::Int(i) = fl { i } else { 0 };
+        let fl = if let Owned::Int(i) = fl.into_owned() {
+            i
+        } else {
+            0
+        };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let fl = (fl as u32) & !CLIENT_MULTI_STATEMENTS;
         (Some(o), base, my, fl)
@@ -776,9 +781,9 @@ pub fn options(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let s = vm.value_to_string(&v)?;
         c.set_option(opt32, OptionValue::Str(s.as_bytes()))
     } else {
-        let i = match &v {
-            Value::Int(i) => *i,
-            other => vm.value_to_int(other)?,
+        let i = match v.kind() {
+            Kind::Int(i) => *i,
+            _ => vm.value_to_int(&v)?,
         };
         // `unsigned int l_value = Z_LVAL_P(...)`
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -1027,7 +1032,7 @@ fn poll_array(vm: &mut Vm, arr: &ZArray) -> VmResult<Vec<(Value, Connection)>> {
     let mut out = Vec::new();
     for (i, v) in arr.values().enumerate() {
         let v = v.deref();
-        let Value::Object(o) = &v else {
+        let Kind::Object(o) = v.kind() else {
             let msg = format!(
                 "mysqli_poll(): Argument #{} must be an instance of mysqli, {} given",
                 i + 1,
@@ -1059,12 +1064,12 @@ pub fn poll(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if usec < 0 {
         return Err(a.value_error(vm, 5, "must be greater than or equal to 0"));
     }
-    let r_arr = match a.at(0) {
-        Value::Array(x) => Some(x),
+    let r_arr = match a.at(0).into_owned() {
+        Owned::Array(x) => Some(x),
         _ => None,
     };
-    let e_arr = match a.at(1) {
-        Value::Array(x) => Some(x),
+    let e_arr = match a.at(1).into_owned() {
+        Owned::Array(x) => Some(x),
         _ => None,
     };
     if r_arr.is_none() && e_arr.is_none() {
@@ -1126,14 +1131,14 @@ fn fetch_warnings(conn: &Connection) -> Vec<crate::objects::Warning> {
         return out;
     };
     while let Ok(Some(row)) = rs.fetch_row_values() {
-        let errno = row.get(1).map_or(0, |v| match v {
-            Value::Int(i) => *i,
-            Value::Str(s) => s.to_string_lossy().trim().parse().unwrap_or(0),
+        let errno = row.get(1).map_or(0, |v| match v.kind() {
+            Kind::Int(i) => *i,
+            Kind::Str(s) => s.to_string_lossy().trim().parse().unwrap_or(0),
             _ => 0,
         });
-        let msg = match row.get(2) {
-            Some(Value::Str(s)) => Value::Str(s.clone()),
-            Some(Value::Int(i)) => Value::Str(ZStr::from(i.to_string())),
+        let msg = match row.get(2).map(Value::kind) {
+            Some(Kind::Str(s)) => Value::Str(s.clone()),
+            Some(Kind::Int(i)) => Value::Str(ZStr::from(i.to_string())),
             _ => Value::Str(ZStr::from("")),
         };
         out.push(crate::objects::Warning {

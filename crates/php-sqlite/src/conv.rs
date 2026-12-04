@@ -5,6 +5,7 @@
 
 use crate::ffi::{ArgValue, FnResult, RawStatement, SQLITE_FLOAT, SQLITE_INTEGER, SQLITE_NULL};
 use crate::host::Cx;
+use php_runtime::{KindMut, Owned};
 use php_runtime::{Value, ZStr};
 
 /// Converts a user-defined function argument (`sqlite3_do_callback` /
@@ -23,12 +24,12 @@ pub(crate) fn arg_to_value(arg: ArgValue) -> Value {
 /// (`zval_try_get_tmp_string`); a failed conversion leaves the result
 /// unset with the exception pending.
 pub(crate) fn value_to_result(cx: &mut Cx<'_>, v: &Value) -> FnResult {
-    match v.deref() {
-        Value::Int(i) => FnResult::Int(i),
-        Value::Null => FnResult::Null,
-        Value::Float(f) => FnResult::Float(f),
+    match v.deref().into_owned() {
+        Owned::Int(i) => FnResult::Int(i),
+        Owned::Undef | Owned::Null => FnResult::Null,
+        Owned::Float(f) => FnResult::Float(f),
         other => {
-            let r = other.to_zstr(cx.host());
+            let r = Value::from(other).to_zstr(cx.host());
             match cx.check(r) {
                 Some(s) => FnResult::Text(s.as_bytes().to_vec()),
                 None => FnResult::Unset,
@@ -78,10 +79,9 @@ pub(crate) fn sqlite3_column_value(stmt: &RawStatement, col: i32) -> ColumnValue
 /// Sets a (possibly by-reference) parameter slot, like converting the zval
 /// in place does in C.
 pub(crate) fn set_slot(slot: &mut Value, new: Value) {
-    match slot {
-        Value::Reference(r) => {
-            r.set(new);
-        }
-        other => *other = new,
+    if let KindMut::Reference(r) = slot.kind_mut() {
+        r.set(new);
+        return;
     }
+    *slot = new;
 }

@@ -7,6 +7,7 @@ use crate::object;
 use crate::types::mask;
 use crate::vm::{Vm, VmResult};
 use php_runtime::{ArrayKey, Obj, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -66,9 +67,9 @@ impl Vm {
         let v = self.eval_const_expr(&c.expr, Some(cls))?;
         let is_int = cls.backing == Some(mask::LONG);
         let ok = if is_int {
-            matches!(v, Value::Int(_))
+            v.ty_in(php_runtime::tymask::LONG)
         } else {
-            matches!(v, Value::Str(_))
+            v.ty_in(php_runtime::tymask::STRING)
         };
         if !ok {
             let ty = if is_int { "int" } else { "string" };
@@ -108,8 +109,8 @@ impl Vm {
         let mut values: Vec<Value> = Vec::with_capacity(cases.len());
         for c in &cases {
             let existing = c.value.borrow().clone();
-            let v = match existing {
-                Some(Value::Object(o)) => Self::enum_case_value(&o).unwrap_or_default(),
+            let v = match existing.map(Value::into_owned) {
+                Some(Owned::Object(o)) => Self::enum_case_value(&o).unwrap_or_default(),
                 _ => self.enum_case_backing_value(cls, c)?,
             };
             if let Some(i) = values.iter().position(|x| backing_eq(x, &v)) {
@@ -133,13 +134,13 @@ impl Vm {
 
     /// Creates (and caches) the object of case `c`.
     fn enum_create_case(cls: &Rc<Class>, c: &ClassConst, value: Option<Value>) -> Value {
-        let mut slots = vec![None; cls.props.len()];
+        let mut slots = vec![Value::UNDEF; cls.props.len()];
         if let Some(pi) = cls.prop_map.get(&ZStr::from("name")) {
             // The case name is the (interned) constant name.
-            slots[pi.slot as usize] = Some(Value::Str(c.name.interned()));
+            slots[pi.slot as usize] = Value::Str(c.name.interned());
         }
         if let (Some(v), Some(pi)) = (value, cls.prop_map.get(&ZStr::from("value"))) {
-            slots[pi.slot as usize] = Some(v);
+            slots[pi.slot as usize] = v;
         }
         let o = object::new_object(cls.clone(), slots);
         let d = object::data(&o);
@@ -159,7 +160,7 @@ impl Vm {
             .borrow()
             .get(pi.slot as usize)
             .cloned()
-            .flatten()
+            .and_then(Value::into_opt)
     }
 
     /// `zend_verify_enum`: link-time checks of an enum declaration
@@ -223,8 +224,14 @@ impl Vm {
     pub(crate) fn enum_case_name(&self, o: &Obj) -> Option<ZStr> {
         let cls = object::class_of(o);
         let pi = cls.prop_map.get(&ZStr::from("name"))?;
-        match object::data(o).slots.borrow().get(pi.slot as usize) {
-            Some(Some(Value::Str(s))) => Some(s.clone()),
+        match object::data(o)
+            .slots
+            .borrow()
+            .get(pi.slot as usize)
+            .and_then(Value::as_opt)
+            .map(Value::kind)
+        {
+            Some(Kind::Str(s)) => Some(s.clone()),
             _ => None,
         }
     }
@@ -256,7 +263,7 @@ impl Vm {
             .collect();
         for n in names {
             let case = self.enum_case(cls, &n)?;
-            if let Value::Object(o) = &case {
+            if let Some(o) = case.as_object() {
                 if Self::enum_case_value(o).is_some_and(|cv| backing_eq(&cv, &v)) {
                     return Ok(case);
                 }
@@ -265,10 +272,10 @@ impl Vm {
         if try_ {
             return Ok(Value::Null);
         }
-        let desc = match &v {
-            Value::Int(i) => i.to_string(),
-            Value::Str(s) => format!("\"{}\"", s.to_string_lossy()),
-            other => format!("{other:?}"),
+        let desc = match v.kind() {
+            Kind::Int(i) => i.to_string(),
+            Kind::Str(s) => format!("\"{}\"", s.to_string_lossy()),
+            _ => format!("{v:?}"),
         };
         Err(self.make_throw(
             "ValueError",
@@ -285,11 +292,11 @@ impl Vm {
         let is_int = cls.backing == Some(mask::LONG);
         let strict = self.builtin_caller_strict();
         let fname = if try_ { "tryFrom" } else { "from" };
-        let key = match v {
-            Value::Int(_) if is_int || !strict => Some(v.clone()),
-            Value::Str(_) if !is_int => Some(v.clone()),
+        let key = match v.kind() {
+            Kind::Int(_) if is_int || !strict => Some(v.clone()),
+            Kind::Str(_) if !is_int => Some(v.clone()),
             _ if strict => None,
-            Value::Null => {
+            Kind::Undef | Kind::Null => {
                 // `zend_null_arg_deprecated` names the arginfo type.
                 self.deprecated(&format!(
                     "{}::{fname}(): Passing null to parameter #1 ($value) of type string|int is deprecated",
@@ -297,12 +304,12 @@ impl Vm {
                 ))?;
                 Some(Value::Int(0))
             }
-            other => match self.parse_arg_long_weak(other)? {
+            _ => match self.parse_arg_long_weak(v)? {
                 Some(l) => Some(Value::Int(l)),
                 None if is_int => None,
                 // `zend_parse_arg_str_or_long_slow`: then as a string.
                 None => {
-                    let mut s = other.clone();
+                    let mut s = v.clone();
                     if self.weak_scalar_coerce(mask::STRING, &mut s)? {
                         Some(s)
                     } else {
@@ -328,9 +335,9 @@ impl Vm {
                 ),
             ));
         };
-        Ok(match key {
-            Value::Int(i) if !is_int => Value::Str(php_runtime::convert::long_to_zstr(i)),
-            k => k,
+        Ok(match key.into_owned() {
+            Owned::Int(i) if !is_int => Value::Str(php_runtime::convert::long_to_zstr(i)),
+            k => Value::from(k),
         })
     }
 
@@ -409,32 +416,36 @@ impl Vm {
 
     /// The callable name (`zend_get_callable_name_ex`).
     pub(crate) fn callable_name(&mut self, v: &Value) -> String {
-        match v {
-            Value::Str(s) => s.to_string_lossy(),
-            Value::Array(arr) => {
+        match v.kind() {
+            Kind::Str(s) => s.to_string_lossy(),
+            Kind::Array(arr) => {
                 let target = arr.get(&ArrayKey::Int(0)).map(Value::deref);
                 let method = arr.get(&ArrayKey::Int(1)).map(Value::deref);
-                match (arr.len(), target, method) {
-                    (2, Some(Value::Object(o)), Some(Value::Str(m))) => {
-                        format!("{}::{}", object::class_of(&o).name, m.to_string_lossy())
+                match (
+                    arr.len(),
+                    target.as_ref().map(Value::kind),
+                    method.as_ref().map(Value::kind),
+                ) {
+                    (2, Some(Kind::Object(o)), Some(Kind::Str(m))) => {
+                        format!("{}::{}", object::class_of(o).name, m.to_string_lossy())
                     }
-                    (2, Some(Value::Str(c)), Some(Value::Str(m))) => {
+                    (2, Some(Kind::Str(c)), Some(Kind::Str(m))) => {
                         format!("{}::{}", c.to_string_lossy(), m.to_string_lossy())
                     }
                     _ => "Array".to_string(),
                 }
             }
-            Value::Object(o) => match object::internal::<crate::closure::ClosureData, _>(o, |d| {
+            Kind::Object(o) => match object::internal::<crate::closure::ClosureData, _>(o, |d| {
                 crate::closure::closure_callable_name(d)
             }) {
                 Some(n) => n,
                 None => format!("{}::__invoke", object::class_of(o).name),
             },
-            Value::Reference(r) => {
+            Kind::Reference(r) => {
                 let inner = r.get();
                 self.callable_name(&inner)
             }
-            other => match other.to_zstr(self) {
+            _ => match v.to_zstr(self) {
                 Ok(s) => s.to_string_lossy(),
                 Err(_) => String::new(),
             },
@@ -453,9 +464,9 @@ impl Vm {
 
 /// Equality of two backing values (both `int` or both `string`).
 fn backing_eq(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Int(x), Value::Int(y)) => x == y,
-        (Value::Str(x), Value::Str(y)) => x.as_bytes() == y.as_bytes(),
+    match (a.kind(), b.kind()) {
+        (Kind::Int(x), Kind::Int(y)) => x == y,
+        (Kind::Str(x), Kind::Str(y)) => x.as_bytes() == y.as_bytes(),
         _ => false,
     }
 }

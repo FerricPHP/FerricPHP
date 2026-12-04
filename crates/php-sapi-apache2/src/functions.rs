@@ -12,6 +12,7 @@ use crate::headers::{HeaderError, HeaderOp};
 use crate::multipart::upload_err;
 use crate::request::{php_header, sapi_flush, with_ctx, RequestCtx};
 use php_runtime::{ArrayKey, Value, ZArray, ZStr};
+use php_runtime::{KeyRef, Owned};
 use php_support::ini::{Access, Stage};
 use php_vm::ext::{Args, Extension, ModuleBuilder, NativeFn};
 use php_vm::{Vm, VmResult};
@@ -224,8 +225,8 @@ fn setcookie_common(vm: &mut Vm, a: &mut Args, raw: bool) -> VmResult<Value> {
         value: a.has(1).then(|| a.str(1).as_bytes().to_vec()),
         ..Cookie::default()
     };
-    match a.get(2) {
-        Some(Value::Array(opts)) => {
+    match a.get(2).map(Value::into_owned) {
+        Some(Owned::Array(opts)) => {
             if (3..7).any(|i| a.has(i)) {
                 return Err(vm.throw(
                     "ArgumentCountError",
@@ -234,9 +235,9 @@ fn setcookie_common(vm: &mut Vm, a: &mut Args, raw: bool) -> VmResult<Value> {
                     ),
                 ));
             }
-            for (k, v) in opts.iter() {
+            for (k, v) in &opts {
                 let v = v.deref();
-                let ArrayKey::Str(k) = k else {
+                let KeyRef::Str(k) = k.kind() else {
                     return Err(vm.throw(
                         "ValueError",
                         &format!("{func}(): option array cannot have numeric keys"),
@@ -260,7 +261,7 @@ fn setcookie_common(vm: &mut Vm, a: &mut Args, raw: bool) -> VmResult<Value> {
                 }
             }
         }
-        Some(v) => c.expires = vm.value_to_int(&v)?,
+        Some(v) => c.expires = vm.value_to_int(&Value::from(v))?,
         None => {}
     }
     if a.has(3) {

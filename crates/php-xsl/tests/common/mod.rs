@@ -674,7 +674,8 @@ impl XslHost<Callable> for Php {
 // ---------------------------------------------------------------------------
 
 pub fn fixtures() -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-xsl")).join("../../modules/php-src/ext/xsl/tests")
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-xsl"))
+        .join("../../modules/php-src/ext/xsl/tests")
 }
 
 pub fn fixture(name: &str) -> PathBuf {

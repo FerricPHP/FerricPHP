@@ -5,6 +5,7 @@
 //! that routes every call to [`php_spl::call_method`].
 
 use crate::host::{rt_throw, spl_state_of, VmHost};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, Value, ZStr};
 use php_spl::classes::{ClassDef, ClassKind, MethodDef, MethodFlags};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, VmResult};
@@ -81,11 +82,11 @@ fn extends_spl(c: &'static ClassDef, ancestor: &str) -> bool {
 
 /// Renders a value as a literal the VM's stub parser understands.
 fn literal(v: &Value) -> Option<String> {
-    Some(match v {
-        Value::Null => "null".to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Int(i) => i.to_string(),
-        Value::Float(f) => {
+    Some(match v.kind() {
+        Kind::Undef | Kind::Null => "null".to_string(),
+        Kind::Bool(b) => b.to_string(),
+        Kind::Int(i) => i.to_string(),
+        Kind::Float(f) => {
             let s = format!("{f:?}");
             if s.contains('.') || s.contains('e') {
                 s
@@ -93,14 +94,14 @@ fn literal(v: &Value) -> Option<String> {
                 format!("{s}.0")
             }
         }
-        Value::Str(s) => {
+        Kind::Str(s) => {
             let t = s.to_string_lossy();
             if t.contains('\'') || t.contains('\n') || t.contains('\t') {
                 return None;
             }
             format!("'{}'", t.replace('\\', "\\\\"))
         }
-        Value::Array(a) if a.is_empty() => "[]".to_string(),
+        Kind::Array(a) if a.is_empty() => "[]".to_string(),
         _ => return None,
     })
 }
@@ -115,8 +116,11 @@ pub fn eval_default(src: &str, class: &str) -> Option<Value> {
         ('*', i64::saturating_mul),
     ] {
         if let Some((lhs, rhs)) = s.split_once(sep) {
-            return match (eval_default(lhs, class)?, eval_default(rhs, class)?) {
-                (Value::Int(lhs), Value::Int(rhs)) => Some(Value::Int(op(lhs, rhs))),
+            return match (
+                eval_default(lhs, class)?.as_int(),
+                eval_default(rhs, class)?.as_int(),
+            ) {
+                (Some(lhs), Some(rhs)) => Some(Value::Int(op(lhs, rhs))),
                 _ => None,
             };
         }
@@ -463,9 +467,9 @@ fn disabled_sort(vm: &mut Vm, t: Target) -> Option<Throw> {
 /// override that wraps `$this` again). Resolves the aggregate here and
 /// hands `php-spl` the resulting iterator.
 fn downcast_aggregate(vm: &mut Vm, args: &mut Vec<Value>) -> VmResult<()> {
-    let (Some(Value::Object(o)), Some(Value::Str(cn))) = (
-        args.first().map(Value::deref),
-        args.get(1).map(Value::deref),
+    let (Some(o), Some(cn)) = (
+        args.first().and_then(|v| v.deref().try_into_obj().ok()),
+        args.get(1).and_then(|v| v.deref().try_into_str().ok()),
     ) else {
         return Ok(());
     };
@@ -501,8 +505,8 @@ fn downcast_aggregate(vm: &mut Vm, args: &mut Vec<Value>) -> VmResult<()> {
         ))),
     ]));
     let it = vm.call_value(&callable, Vec::new())?;
-    match it.deref() {
-        Value::Object(i) if php_vm::object::class_of(&i).instance_of_name(b"traversable") => {
+    match it.deref().into_owned() {
+        Owned::Object(i) if php_vm::object::class_of(&i).instance_of_name(b"traversable") => {
             args.truncate(1);
             args[0] = Value::Object(i);
             Ok(())
@@ -701,8 +705,8 @@ fn resolve_filter_callback(vm: &mut Vm, t: Target, args: &mut [Value]) -> VmResu
         _ => return Ok(false),
     };
     let inner_ok = matches!(
-        args.first().map(Value::deref),
-        Some(Value::Object(o)) if php_vm::object::class_of(&o).instance_of_name(inner)
+        args.first().map(Value::deref).map(Value::into_owned),
+        Some(Owned::Object(o)) if php_vm::object::class_of(&o).instance_of_name(inner)
     );
     if !inner_ok || args.len() != 2 {
         // `php-spl` reports the argument error first.
@@ -739,16 +743,18 @@ fn pending_method_name(vm: &Vm) -> Option<ZStr> {
     loop {
         match &ops[i] {
             Op::DoCall { .. } | Op::ArrayKeyExists { .. } | Op::CallableConvert { .. } => {
-                depth += 1
+                depth += 1;
             }
             Op::InitMethodCall { name, .. } => {
                 depth -= 1;
                 if depth == 0 {
                     return match name {
-                        Operand::Lit(n) => match f.code().literals.get(*n as usize) {
-                            Some(Value::Str(s)) => Some(s.clone()),
-                            _ => None,
-                        },
+                        Operand::Lit(n) => {
+                            match f.code().literals.get(*n as usize).map(Value::kind) {
+                                Some(Kind::Str(s)) => Some(s.clone()),
+                                _ => None,
+                            }
+                        }
                         _ => None,
                     };
                 }
@@ -834,9 +840,13 @@ fn drop_top_trace_frame(e: &Obj) {
     };
     let d = php_vm::object::data(e);
     let mut slots = d.slots.borrow_mut();
-    if let Some(Some(Value::Array(frames))) = slots.get(pi.slot as usize) {
+    if let Some(Kind::Array(frames)) = slots
+        .get(pi.slot as usize)
+        .and_then(Value::as_opt)
+        .map(|v| v.kind())
+    {
         let rest: Vec<Value> = frames.values().skip(1).cloned().collect();
-        slots[pi.slot as usize] = Some(Value::Array(php_runtime::ZArray::from_values(rest)));
+        slots[pi.slot as usize] = Value::Array(php_runtime::ZArray::from_values(rest));
     }
 }
 

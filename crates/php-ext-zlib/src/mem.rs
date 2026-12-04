@@ -8,6 +8,7 @@
 //! bytes exhausted" fatal error is reproduced from the sizes PHP would
 //! have to allocate.
 
+use php_runtime::Kind;
 use php_runtime::Value;
 use php_vm::ext::VmResult;
 use php_vm::Vm;
@@ -57,8 +58,8 @@ pub(crate) fn zlib_guess(len: usize) -> usize {
 
 /// [`check`] for a string result.
 pub(crate) fn check_str(vm: &mut Vm, v: &Value) -> VmResult<()> {
-    match v {
-        Value::Str(s) => check(vm, zstr(s.len())),
+    match v.kind() {
+        Kind::Str(s) => check(vm, zstr(s.len())),
         _ => Ok(()),
     }
 }

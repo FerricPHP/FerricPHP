@@ -11,6 +11,7 @@ pub mod feedback;
 use php_lexer::{token_get_all_with, LexerOptions, TokenInfo, TokenKind};
 use php_parser::ast::DiagnosticLevel;
 use php_parser::{ErrorKind, ParseOptions};
+use php_runtime::Owned;
 use php_runtime::{Obj, Value, ZArray, ZStr};
 use php_vm::class::Class;
 use php_vm::ext::{acc, Args, Extension, ModuleBuilder, Throw, VmResult};
@@ -171,7 +172,7 @@ fn token_prop(vm: &mut Vm, o: &Obj, slot: usize, name: &str) -> VmResult<Value> 
         .borrow()
         .get(slot)
         .cloned()
-        .flatten();
+        .and_then(Value::into_opt);
     match v {
         Some(v) => Ok(v.deref()),
         None => Err(vm.throw(
@@ -182,15 +183,15 @@ fn token_prop(vm: &mut Vm, o: &Obj, slot: usize, name: &str) -> VmResult<Value> 
 }
 
 fn token_id(vm: &mut Vm, o: &Obj) -> VmResult<i64> {
-    match token_prop(vm, o, SLOT_ID, "id")? {
-        Value::Int(i) => Ok(i),
+    match token_prop(vm, o, SLOT_ID, "id")?.into_owned() {
+        Owned::Int(i) => Ok(i),
         _ => Ok(0),
     }
 }
 
 fn token_text(vm: &mut Vm, o: &Obj) -> VmResult<ZStr> {
-    match token_prop(vm, o, SLOT_TEXT, "text")? {
-        Value::Str(s) => Ok(s),
+    match token_prop(vm, o, SLOT_TEXT, "text")?.into_owned() {
+        Owned::Str(s) => Ok(s),
         _ => Ok(ZStr::from("")),
     }
 }
@@ -242,15 +243,15 @@ fn construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `PhpToken::is($kind): bool`
 fn is(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let o = a.this_obj();
-    match a.at(0) {
-        Value::Int(k) => Ok(Value::Bool(token_id(vm, &o)? == k)),
-        Value::Str(s) => Ok(Value::Bool(token_text(vm, &o)? == s)),
-        Value::Array(arr) => {
+    match a.at(0).into_owned() {
+        Owned::Int(k) => Ok(Value::Bool(token_id(vm, &o)? == k)),
+        Owned::Str(s) => Ok(Value::Bool(token_text(vm, &o)? == s)),
+        Owned::Array(arr) => {
             let mut id = None;
             let mut text = None;
-            for (_, entry) in arr.iter() {
-                match entry.deref() {
-                    Value::Int(k) => {
+            for (_, entry) in &arr {
+                match entry.deref().into_owned() {
+                    Owned::Int(k) => {
                         let id = match id {
                             Some(i) => i,
                             None => *id.insert(token_id(vm, &o)?),
@@ -259,7 +260,7 @@ fn is(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                             return Ok(Value::Bool(true));
                         }
                     }
-                    Value::Str(s) => {
+                    Owned::Str(s) => {
                         if text.is_none() {
                             text = Some(token_text(vm, &o)?);
                         }
@@ -270,7 +271,7 @@ fn is(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                     other => {
                         let msg = format!(
                             "must only have elements of type string|int, {} given",
-                            other.value_name()
+                            Value::from(other).value_name()
                         );
                         return Err(a.type_error(vm, 1, &msg));
                     }
@@ -281,7 +282,7 @@ fn is(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         other => {
             let msg = format!(
                 "must be of type string|int|array, {} given",
-                other.value_name()
+                Value::from(other).value_name()
             );
             Err(a.type_error(vm, 1, &msg))
         }

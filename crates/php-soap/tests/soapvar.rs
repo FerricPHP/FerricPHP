@@ -6,6 +6,8 @@
 //! more under `memory_limit`.
 
 use super::common;
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 use common::TestHost;
 use php_runtime::{Value, ZStr};
@@ -28,14 +30,17 @@ fn soapvar_names_share_the_argument_strings() {
         Some(&ns),
     )
     .expect("a valid SoapVar");
-    let Some(Value::Str(stored)) = h.read_slot(&o, "enc_name") else {
+    let Some(Owned::Str(stored)) = h.read_slot(&o, "enc_name").map(Value::into_owned) else {
         panic!("enc_name must be a string");
     };
     assert!(ZStr::ptr_eq(&stored, &name));
-    let Some(Value::Str(stored)) = h.read_slot(&o, "enc_namens") else {
+    let Some(Owned::Str(stored)) = h.read_slot(&o, "enc_namens").map(Value::into_owned) else {
         panic!("enc_namens must be a string");
     };
     assert!(ZStr::ptr_eq(&stored, &ns));
     // An empty name is not stored (`if (name && ZSTR_LEN(name) > 0)`).
-    assert!(!matches!(h.read_slot(&o, "enc_stype"), Some(Value::Str(_))));
+    assert!(!matches!(
+        h.read_slot(&o, "enc_stype").map(Value::into_owned),
+        Some(Owned::Str(_))
+    ));
 }

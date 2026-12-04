@@ -4,6 +4,7 @@
 //! `IntlCodePointBreakIterator` and `IntlPartsIterator`.
 
 use php_intl::breakiterator::{Class, IntlBreakIterator, Kind, PartsCursor};
+
 use php_runtime::{Obj, PropertyPurpose, Value, ZArray, ZStr};
 use php_vm::ext::{Args, NativeFn, NativeIterator, VmResult};
 use php_vm::Vm;
@@ -32,8 +33,8 @@ fn construct(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 
 fn factory(vm: &mut Vm, a: &Args, kind: Kind) -> VmResult<Value> {
     core::reset_global();
-    let loc = a.opt(0).map(|v| match v {
-        Value::Str(z) => text(&z),
+    let loc = a.opt(0).map(|v| match v.kind() {
+        php_runtime::Kind::Str(z) => text(z),
         _ => String::new(),
     });
     match IntlBreakIterator::create(kind, loc.as_deref()) {
@@ -120,7 +121,7 @@ fn previous(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn next(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let n = a.opt(0).map(|v| if let Value::Int(i) = v { i } else { 0 });
+    let n = a.opt(0).map(|v| v.as_int().unwrap_or(0));
     run(vm, a, |b| b.next(n), Value::Int)
 }
 
@@ -398,7 +399,7 @@ pub(crate) fn clone(vm: &mut Vm, old: &Obj, new: &Obj) -> VmResult<()> {
 
 /// `compare`: equal when both wrap equal ICU iterators (same text).
 pub(crate) fn compare(_vm: &mut Vm, x: &Value, y: &Value) -> VmResult<Option<i32>> {
-    let (Value::Object(a), Value::Object(b)) = (x, y) else {
+    let (php_runtime::Kind::Object(a), php_runtime::Kind::Object(b)) = (x.kind(), y.kind()) else {
         return Ok(None);
     };
     if a == b {

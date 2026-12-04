@@ -511,7 +511,8 @@ pub fn parse_params(
                 };
                 let parameter = param.value.deref();
                 if let Some(quoter) = quoter.as_deref_mut() {
-                    if param.param_type == PARAM_LOB && matches!(parameter, Value::Resource(_)) {
+                    if param.param_type == PARAM_LOB && parameter.ty() == php_runtime::ty::RESOURCE
+                    {
                         let Some(buf) = cx.host().read_stream(&parameter) else {
                             return Err(ParseError::Impl {
                                 sqlstate: "HY105",

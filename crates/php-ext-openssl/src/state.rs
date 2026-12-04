@@ -132,7 +132,7 @@ pub(crate) fn deprecated_function(vm: &mut Vm, a: &Args, message: &str) -> VmRes
 /// must not contain NUL bytes.
 pub(crate) fn check_paths(vm: &mut Vm, a: &Args, indices: &[usize]) -> VmResult<()> {
     for &n in indices {
-        if let Some(php_runtime::Value::Str(s)) = a.get(n) {
+        if let Some(s) = a.get(n).and_then(|v| v.try_into_str().ok()) {
             if s.as_bytes().contains(&0) {
                 return Err(a.value_error(vm, n + 1, "must not contain any null bytes"));
             }

@@ -20,6 +20,7 @@
 
 mod cdf;
 
+use php_runtime::{Kind, Owned};
 use std::fs::File;
 
 use php_ext_streams::{bridge, files, res};
@@ -130,8 +131,8 @@ fn flags_arg(a: &Args, n: usize) -> i64 {
 fn target(a: &Args) -> (Obj, usize, CallStyle) {
     match &a.this {
         Some(o) => (o.clone(), 0, CallStyle::Method),
-        None => match a.at(0) {
-            Value::Object(o) => (o, 1, CallStyle::Function),
+        None => match a.at(0).into_owned() {
+            Owned::Object(o) => (o, 1, CallStyle::Function),
             // ZPP (`finfo $finfo`) guarantees an object.
             _ => unreachable!("finfo argument is not an object"),
         },
@@ -154,8 +155,8 @@ fn with_finfo<R>(vm: &mut Vm, o: &Obj, f: impl FnOnce(&mut Finfo) -> R) -> VmRes
 /// argument checks, `open_basedir`, path expansion and loading.
 fn open(vm: &mut Vm, a: &Args, style: CallStyle, rep: &mut Reporter) -> VmResult<Option<Finfo>> {
     let flags = flags_arg(a, 0);
-    let database = a.opt(1).map(|v| match v {
-        Value::Str(s) => s.as_bytes().to_vec(),
+    let database = a.opt(1).map(|v| match v.into_owned() {
+        Owned::Str(s) => s.as_bytes().to_vec(),
         _ => Vec::new(),
     });
     if let Some(db) = &database {
@@ -229,7 +230,7 @@ fn buffer(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (o, base, _) = target(a);
     // ZPP (`r!`) runs before the deprecation.
     if let Some(v) = a.get(base + 2) {
-        if !matches!(v, Value::Null | Value::Resource(_)) {
+        if !matches!(v.kind(), Kind::Undef | Kind::Null | Kind::Resource(_)) {
             return Err(context_type_error(vm, a, base + 2, &v));
         }
     }
@@ -291,9 +292,11 @@ fn file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// (`null` is the default context), with the messages naming
 /// `finfo_file()` or `finfo::file()`.
 fn context_arg(vm: &mut Vm, a: &Args, n: usize, style: CallStyle) -> VmResult<Option<ContextRef>> {
-    match a.at(n) {
-        Value::Null => Ok(res::ctx_cell_of(&res::default_context()).map(|c| c.ctx.clone())),
-        Value::Resource(r) => match res::ctx_cell_of(&r) {
+    match a.at(n).into_owned() {
+        Owned::Undef | Owned::Null => {
+            Ok(res::ctx_cell_of(&res::default_context()).map(|c| c.ctx.clone()))
+        }
+        Owned::Resource(r) => match res::ctx_cell_of(&r) {
             Some(c) => Ok(Some(c.ctx.clone())),
             None => Err(vm.throw(
                 "TypeError",
@@ -303,7 +306,7 @@ fn context_arg(vm: &mut Vm, a: &Args, n: usize, style: CallStyle) -> VmResult<Op
                 ),
             )),
         },
-        other => Err(context_type_error(vm, a, n, &other)),
+        other => Err(context_type_error(vm, a, n, &Value::from(other))),
     }
 }
 
@@ -413,8 +416,8 @@ fn reserve_cdf(vm: &mut Vm, flags: i64, src: &(impl cdf::Source + ?Sized)) -> Vm
 }
 
 fn mime_content_type(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let r = match a.at(0) {
-        Value::Str(s) => {
+    let r = match a.at(0).into_owned() {
+        Owned::Str(s) => {
             let path = s.as_bytes();
             php_fileinfo::check_mime_content_type_filename(path).map_err(|t| thrown(vm, t))?;
             let (finfo, warnings) =
@@ -437,7 +440,7 @@ fn mime_content_type(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 },
             )?
         }
-        Value::Resource(r) => {
+        Owned::Resource(r) => {
             let cell = res::stream_of_resource(vm, a, &r)?;
             // Rewind, read, restore the position (`magic_stream()`).
             let data = bridge::run(vm, || {
@@ -462,7 +465,7 @@ fn mime_content_type(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             out
         }
         other => {
-            let name = bridge::given_type(&other);
+            let name = bridge::given_type(&Value::from(other));
             return Err(thrown(
                 vm,
                 php_fileinfo::mime_content_type_type_error(&name),

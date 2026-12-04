@@ -257,6 +257,8 @@ fn compile_slow(vm: &mut Vm, pattern: &[u8], locale: Option<Vec<u8>>) -> VmResul
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn c_locale_spellings() {
@@ -320,28 +322,30 @@ mod tests {
         CONFIG_STALE.with(|c| c.set(false));
         let pattern = ZStr::from("/a(b+)c/");
         let subject = ZStr::from("xxabbbcyy");
-        let mut slot = None;
+        let mut slot = Value::UNDEF;
         // Not compiled yet: the framed call compiles it.
         assert!(crate::functions::match_in_place(&pattern, &subject, false, &mut slot).is_none());
-        assert!(slot.is_none());
+        assert!(slot.is_undef());
         with(|p| p.compile(b"/a(b+)c/")).unwrap();
-        slot = Some(Value::Array(ZArray::from_list_sized(1, [Value::Int(1)])));
+        slot = Value::Array(ZArray::from_list_sized(1, [Value::Int(1)]));
         let r = crate::functions::match_in_place(&pattern, &subject, false, &mut slot);
-        assert!(matches!(r, Some(Value::Int(1))));
-        let Some(Value::Array(m)) = &slot else {
+        assert_eq!(r.as_ref().and_then(Value::as_int), Some(1));
+        let Kind::Array(m) = slot.kind() else {
             panic!("no array");
         };
         assert_eq!(m.len(), 2);
-        assert!(matches!(m.get_int(1), Some(Value::Str(s)) if s.as_bytes() == b"bbb"));
+        assert!(
+            matches!(m.get_int(1).map(Value::kind), Some(Kind::Str(s)) if s.as_bytes() == b"bbb")
+        );
         let r = crate::functions::match_in_place(&pattern, &ZStr::from("zzz"), false, &mut slot);
-        assert!(matches!(r, Some(Value::Int(0))), "{r:?}");
-        assert!(matches!(&slot, Some(Value::Array(m)) if m.is_empty()));
+        assert!(r.as_ref().and_then(Value::as_int) == Some(0), "{r:?}");
+        assert!(matches!(slot.kind(), Kind::Array(m) if m.is_empty()));
         let r = crate::functions::match_in_place(&pattern, &subject, true, &mut slot);
-        assert!(matches!(r, Some(Value::Int(1))));
-        let Some(Value::Array(m)) = &slot else {
+        assert_eq!(r.as_ref().and_then(Value::as_int), Some(1));
+        let Kind::Array(m) = slot.kind() else {
             panic!("no array");
         };
-        assert!(matches!(m.get_int(1), Some(Value::Array(g)) if g.len() == 1));
+        assert!(matches!(m.get_int(1).map(Value::kind), Some(Kind::Array(g)) if g.len() == 1));
         reset();
     }
 
@@ -355,14 +359,16 @@ mod tests {
         let pattern = ZStr::from("/(?<x>a)(b)/");
         let subject = ZStr::from("zab");
         with(|p| p.compile(b"/(?<x>a)(b)/")).unwrap();
-        let mut slot = None;
+        let mut slot = Value::UNDEF;
         let r = crate::functions::match_in_place(&pattern, &subject, false, &mut slot);
-        assert!(matches!(r, Some(Value::Int(1))));
-        let Some(Value::Array(m)) = &slot else {
+        assert_eq!(r.as_ref().and_then(Value::as_int), Some(1));
+        let Kind::Array(m) = slot.kind() else {
             panic!("no array");
         };
         assert_eq!(m.len(), 4);
-        assert!(matches!(m.get_str("x"), Some(Value::Str(s)) if s.as_bytes() == b"a"));
+        assert!(
+            matches!(m.get_str("x").map(Value::kind), Some(Kind::Str(s)) if s.as_bytes() == b"a")
+        );
 
         let comma = ZStr::from("/,+/");
         let (a, b) = (ZStr::from("a,,b"), ZStr::from("-"));
@@ -370,9 +376,9 @@ mod tests {
         assert!(crate::functions::split_in_place(&comma, &a, -1, 0).is_none());
         with(|p| p.compile(b"/,+/")).unwrap();
         let r = crate::functions::replace_in_place(&comma, &b, &a, -1);
-        assert!(matches!(r, Some(Value::Str(s)) if s.as_bytes() == b"a-b"));
+        assert!(matches!(r.map(Value::into_owned), Some(Owned::Str(s)) if s.as_bytes() == b"a-b"));
         let r = crate::functions::split_in_place(&comma, &a, -1, 0);
-        assert!(matches!(r, Some(Value::Array(l)) if l.len() == 2));
+        assert!(matches!(r.map(Value::into_owned), Some(Owned::Array(l)) if l.len() == 2));
         reset();
     }
 }

@@ -5,6 +5,8 @@
 //! plus `syslog` filtering and `net_get_interfaces` shape.
 
 use super::common;
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 use common::{export, fields, fixture_lines, show, unhex};
 use php_runtime::{CollectingContext, Value};
@@ -66,8 +68,8 @@ fn errors() {
     let long = vec![b'a'; 256];
     assert_eq!(net::gethostbyname(&long, &mut ctx).unwrap().len(), 256);
     assert!(matches!(
-        net::gethostbynamel(&long, &mut ctx).unwrap(),
-        Value::Bool(false)
+        net::gethostbynamel(&long, &mut ctx).unwrap().into_owned(),
+        Owned::Bool(false)
     ));
     assert_eq!(
         ctx.messages(),

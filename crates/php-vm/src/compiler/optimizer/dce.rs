@@ -1,11 +1,11 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! Pass 14: DCE (Dead Code Elimination) (ZEND_OPTIMIZER_PASS_14)
+//! Pass 14: DCE (Dead Code Elimination) (`ZEND_OPTIMIZER_PASS_14`)
 //!
 //! - Basic block CFG reachability: eliminates dead blocks following unconditional
 //!   terminators or unexecutable branches.
 //! - Elimination of side-effect-free instructions whose result temporary is never used.
-//! - Clearing unused `dst` on side-effecting instructions (AssignCv, AssignOp, DoCall...).
+//! - Clearing unused `dst` on side-effecting instructions (`AssignCv`, `AssignOp`, `DoCall`...).
 //! - Redundant `Free(Tmp)` removal for dead temporaries.
 //! - Dead jump-to-next elimination.
 
@@ -14,6 +14,7 @@ use crate::opcode::{
     BinKind, CastKind, ClassSpec, ForeachKind, Op, OpArray, Operand, PlaceBase, Seg,
 };
 use php_runtime::{BinaryOp, Value};
+use php_runtime::{KeyOwned, Kind};
 
 /// Removes the blocks nothing reaches (`zend_cfg_remark_reachable_blocks`
 /// and the assembly of `zend_optimize_cfg`, also run by the block pass):
@@ -231,18 +232,7 @@ pub(crate) fn drop_unreachable(op_array: &mut OpArray) -> bool {
         let b_start = block_starts[b];
         let b_end = block_starts[b + 1];
 
-        if !reachable[b] {
-            for i in b_start..b_end {
-                let is_decl = matches!(
-                    op_array.ops[i],
-                    Op::DeclareFunction(_) | Op::DeclareClass(_) | Op::DeclareConst { .. }
-                );
-                if !is_decl && !matches!(op_array.ops[i], Op::Nop) {
-                    op_array.ops[i] = Op::Nop;
-                    changed = true;
-                }
-            }
-        } else {
+        if reachable[b] {
             let mut in_unreachable = false;
             for i in b_start..b_end {
                 if in_unreachable {
@@ -266,6 +256,17 @@ pub(crate) fn drop_unreachable(op_array: &mut OpArray) -> bool {
                         | Op::FastRet { .. }
                 ) {
                     in_unreachable = true;
+                }
+            }
+        } else {
+            for i in b_start..b_end {
+                let is_decl = matches!(
+                    op_array.ops[i],
+                    Op::DeclareFunction(_) | Op::DeclareClass(_) | Op::DeclareConst { .. }
+                );
+                if !is_decl && !matches!(op_array.ops[i], Op::Nop) {
+                    op_array.ops[i] = Op::Nop;
+                    changed = true;
                 }
             }
         }
@@ -414,12 +415,12 @@ fn foreach_over_empty_lit(op_array: &OpArray, subject: Operand, place: Option<u3
 
 /// Whether literal `l` is an empty array.
 fn is_empty_array_lit(literals: &[Value], l: u32) -> bool {
-    matches!(literals.get(l as usize), Some(Value::Array(a)) if a.is_empty())
+    matches!(literals.get(l as usize).map(Value::kind), Some(Kind::Array(a)) if a.is_empty())
 }
 
 /// Drops a by-value foreach over an empty literal array once its loop body
 /// is gone: the `FE_RESET_R` of an immutable array and its `FE_FREE` do
-/// nothing (opt/dce_009). The iterator must be named by no other op (no
+/// nothing (`opt/dce_009`). The iterator must be named by no other op (no
 /// `FE_FETCH` left, no `FE_FREE` on a `return`). A by-reference
 /// `FE_RESET_RW` stays, as in php-src.
 fn drop_empty_foreach(op_array: &mut OpArray) -> bool {
@@ -464,7 +465,7 @@ fn drop_empty_foreach(op_array: &mut OpArray) -> bool {
 /// Drops the `CHECK_VAR` (here `Free` of a CV) of a parameter after its
 /// `RECV`: it cannot be undefined, so the check warns about nothing
 /// (dce.c drops a `CHECK_VAR` whose operand is not `MAY_BE_UNDEF`;
-/// opt/sccp_007). Not when the function unsets the parameter, nor with
+/// `opt/sccp_007`). Not when the function unsets the parameter, nor with
 /// dynamic variable access (`$$`, `extract()`, `include`, ...).
 fn drop_param_check_vars(op_array: &mut OpArray) -> bool {
     if !op_array
@@ -516,7 +517,7 @@ fn drop_param_check_vars(op_array: &mut OpArray) -> bool {
 
 /// Removes the store of a literal into a variable that holds nothing yet
 /// and is overwritten before anything reads it (`$v = null; $v = f();`,
-/// opt/jmp_001): php-src's dce.c drops an `ASSIGN` whose defined SSA
+/// `opt/jmp_001)`: php-src's dce.c drops an `ASSIGN` whose defined SSA
 /// variable is dead. Kept narrow, as this IR has no SSA: the store must be
 /// the first op of the function to mention the variable, with no jump
 /// target up to it (so the old value is undefined: no destructor is
@@ -727,11 +728,11 @@ fn fixed_key(op_array: &OpArray, key: Operand) -> bool {
     let Operand::Lit(l) = key else {
         return false;
     };
-    match op_array.literals.get(l as usize) {
-        Some(Value::Int(i)) => *i != i64::MAX,
-        Some(Value::Str(s)) => !matches!(
-            php_runtime::ArrayKey::from_zstr(s),
-            php_runtime::ArrayKey::Int(i64::MAX)
+    match op_array.literals.get(l as usize).map(Value::kind) {
+        Some(Kind::Int(i)) => *i != i64::MAX,
+        Some(Kind::Str(s)) => !matches!(
+            php_runtime::ArrayKey::from_zstr(s).into_owned(),
+            KeyOwned::Int(i64::MAX)
         ),
         _ => false,
     }
@@ -751,8 +752,11 @@ fn inert_array_ops(
 ) -> Option<Vec<usize>> {
     let t = match val {
         Operand::Lit(l) => {
-            return matches!(op_array.literals.get(l as usize), Some(Value::Array(_)))
-                .then(Vec::new);
+            return matches!(
+                op_array.literals.get(l as usize).map(Value::kind),
+                Some(Kind::Array(_))
+            )
+            .then(Vec::new);
         }
         Operand::Tmp(t) => t,
         _ => return None,
@@ -1100,9 +1104,14 @@ impl Scalars {
     fn scalar(&self, literals: &[Value], o: Operand) -> bool {
         match o {
             Operand::Lit(l) => matches!(
-                literals.get(l as usize),
+                literals.get(l as usize).map(Value::kind),
                 Some(
-                    Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
+                    Kind::Undef
+                        | Kind::Null
+                        | Kind::Bool(_)
+                        | Kind::Int(_)
+                        | Kind::Float(_)
+                        | Kind::Str(_)
                 )
             ),
             Operand::Cv(c) => self.cv.get(c as usize) == Some(&true),
@@ -1269,11 +1278,11 @@ fn silent_element(op_array: &OpArray, assigned: &Assigned, at: usize) -> bool {
     };
     let key_ok = match key {
         None => true,
-        Some(Operand::Lit(l)) => match op_array.literals.get(*l as usize) {
-            Some(Value::Int(i)) => *i != i64::MAX,
-            Some(Value::Str(s)) => !matches!(
-                php_runtime::ArrayKey::from_zstr(s),
-                php_runtime::ArrayKey::Int(i64::MAX)
+        Some(Operand::Lit(l)) => match op_array.literals.get(*l as usize).map(Value::kind) {
+            Some(Kind::Int(i)) => *i != i64::MAX,
+            Some(Kind::Str(s)) => !matches!(
+                php_runtime::ArrayKey::from_zstr(s).into_owned(),
+                KeyOwned::Int(i64::MAX)
             ),
             _ => false,
         },

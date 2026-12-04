@@ -2,6 +2,8 @@
 //! (expectations from `/usr/bin/php8.5` and the `general_functions` phpt files).
 
 use super::common;
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 use common::export;
 use php_runtime::{CollectingContext, Value, ZArray};
@@ -145,8 +147,10 @@ fn env_restore_puts_back_the_value_from_before_the_request() {
     );
     st.request_shutdown();
     assert!(matches!(
-        system::getenv(Some(unset), false, None).unwrap(),
-        Value::Bool(false)
+        system::getenv(Some(unset), false, None)
+            .unwrap()
+            .into_owned(),
+        Owned::Bool(false)
     ));
     assert_eq!(
         export(&system::getenv(Some(preset), false, None).unwrap()),
@@ -154,8 +158,10 @@ fn env_restore_puts_back_the_value_from_before_the_request() {
     );
     before.request_shutdown();
     assert!(matches!(
-        system::getenv(Some(preset), false, None).unwrap(),
-        Value::Bool(false)
+        system::getenv(Some(preset), false, None)
+            .unwrap()
+            .into_owned(),
+        Owned::Bool(false)
     ));
 }
 
@@ -164,8 +170,10 @@ fn env_put_get_restore() {
     let mut st = EnvState::default();
     let name = b"PHPRUST_STDMISC_TEST_VAR";
     assert!(matches!(
-        system::getenv(Some(name), false, None).unwrap(),
-        Value::Bool(false)
+        system::getenv(Some(name), false, None)
+            .unwrap()
+            .into_owned(),
+        Owned::Bool(false)
     ));
     assert!(st.putenv(b"PHPRUST_STDMISC_TEST_VAR=a=b").unwrap());
     assert_eq!(
@@ -185,14 +193,18 @@ fn env_put_get_restore() {
     // "NAME" without '=' unsets.
     assert!(st.putenv(name).unwrap());
     assert!(matches!(
-        system::getenv(Some(name), false, None).unwrap(),
-        Value::Bool(false)
+        system::getenv(Some(name), false, None)
+            .unwrap()
+            .into_owned(),
+        Owned::Bool(false)
     ));
     assert!(st.putenv(b"PHPRUST_STDMISC_TEST_VAR=x").unwrap());
     st.request_shutdown();
     assert!(matches!(
-        system::getenv(Some(name), false, None).unwrap(),
-        Value::Bool(false)
+        system::getenv(Some(name), false, None)
+            .unwrap()
+            .into_owned(),
+        Owned::Bool(false)
     ));
     // putenv.phpt / putenv_and_getenv_reject_null_bytes.phpt
     let e = st.putenv(b"").unwrap_err();
@@ -241,10 +253,12 @@ fn uname_and_process_info() {
     let la = system::sys_getloadavg();
     assert_eq!(la.as_array().map(|a| a.len()), Some(3));
     let page = system::PageInfo::for_script(None);
-    assert!(matches!(page.getmyinode(), Value::Bool(false)));
-    assert!(matches!(page.getmyuid(), Value::Int(_)));
-    let page = system::PageInfo::for_script(Some(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-stdmisc").as_bytes()));
-    assert!(matches!(page.getlastmod(), Value::Int(_)));
+    assert!(matches!(page.getmyinode().into_owned(), Owned::Bool(false)));
+    assert!(matches!(page.getmyuid().into_owned(), Owned::Int(_)));
+    let page = system::PageInfo::for_script(Some(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../php-stdmisc").as_bytes(),
+    ));
+    assert!(matches!(page.getlastmod().into_owned(), Owned::Int(_)));
 }
 
 #[test]
@@ -259,7 +273,10 @@ fn time_functions() {
         export(&system::microtime_from(5, 250, false)),
         "'0.00025000 5'"
     );
-    assert!(matches!(system::microtime(true), Value::Float(_)));
+    assert!(matches!(
+        system::microtime(true).into_owned(),
+        Owned::Float(_)
+    ));
     let h1 = system::hrtime(true).as_int().unwrap();
     let h2 = system::hrtime(true).as_int().unwrap();
     assert!(h2 >= h1);
@@ -292,8 +309,8 @@ fn time_functions() {
         Some("time_nanosleep(): Argument #2 ($nanoseconds) must be between 0 and 999999999")
     );
     assert!(matches!(
-        system::time_nanosleep(0, 1000).unwrap(),
-        Value::Bool(true)
+        system::time_nanosleep(0, 1000).unwrap().into_owned(),
+        Owned::Bool(true)
     ));
     let mut ctx = CollectingContext::new();
     assert_eq!(

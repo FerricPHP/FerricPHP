@@ -6,6 +6,7 @@
 //! `php_mail_log_to_file()` does (so `mail()` and `mb_send_mail()` share
 //! the open-failure warning and the GH-7875 behaviour).
 
+use php_runtime::{Kind, Owned};
 use std::collections::HashMap;
 
 use php_mbstring::convert::{fast_convert, ErrorMode};
@@ -206,11 +207,15 @@ fn log_date(vm: &mut Vm, ts: i64) -> String {
     if vm.native_function("date").is_none() {
         return mail::format_log_date_utc(ts);
     }
-    match vm.call_value(
-        &Value::from("date"),
-        vec![Value::from("d-M-Y H:i:s e"), Value::Int(ts)],
-    ) {
-        Ok(Value::Str(s)) => s.to_string_lossy(),
+    match vm
+        .call_value(
+            &Value::from("date"),
+            vec![Value::from("d-M-Y H:i:s e"), Value::Int(ts)],
+        )
+        .as_ref()
+        .map(Value::kind)
+    {
+        Ok(Kind::Str(s)) => s.to_string_lossy(),
         _ => mail::format_log_date_utc(ts),
     }
 }
@@ -281,14 +286,14 @@ fn mb_send_mail(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let head_enc = encoding::get(lang.mail_header_encoding);
     let mut body_enc = encoding::get(lang.mail_body_encoding);
 
-    let str_headers: Option<Vec<u8>> = match a.at(3) {
-        Value::Str(h) => {
+    let str_headers: Option<Vec<u8>> = match a.at(3).into_owned() {
+        Owned::Str(h) => {
             if h.as_bytes().contains(&0) {
                 return Err(a.value_error(vm, 4, "must not contain any null bytes"));
             }
             Some(php_trim(h.as_bytes()).to_vec())
         }
-        Value::Array(arr) => Some(
+        Owned::Array(arr) => Some(
             mail::build_headers(&arr)
                 .map_err(|e| state::rt_throw(vm, e))?
                 .as_bytes()

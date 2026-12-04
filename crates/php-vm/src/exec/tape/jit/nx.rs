@@ -37,7 +37,13 @@
 //! false but `!=` and `!==`), `Zend/zend_vm_def.h` (`ZEND_IS_SMALLER`,
 //! `ZEND_JMPZ_EX`, `ZEND_BOOL_NOT`).
 
-use super::*;
+use super::{
+    classify, jcc_for, jump_target, native_effects, native_succs, src, tmp_off, ty_at, Arg,
+    Emitter, Inst, JitMeta, NRow, Op, Operand, St, TOp, Target, J_ARITH_CV, J_ARITH_TMP,
+    J_ASSIGN_OP, J_CMP, KC, KI, KL, KT, NATIVE_DONE_BOOL, NATIVE_DONE_FLOAT, NATIVE_MAX_SLOTS,
+    NATIVE_SPACESHIP, PAYLOAD, REX_B, REX_R, REX_W, SLOT_SHIFT, TAG_ARRAY, TAG_FALSE, TAG_FLOAT,
+    TAG_INT, TAG_NULL, TAG_STR, TAG_TRUE,
+};
 use crate::opcode::cmp_outcome::{EQUAL, GREATER, IDENTITY, LESS, MISMATCH, UNORDERED};
 use std::collections::HashMap;
 
@@ -201,15 +207,16 @@ fn garg(cst: &St, kind: u8, off: u32) -> Option<GArg> {
             lk: NK_INT,
         }),
         KL => {
-            // SAFETY: a validated literal offset into a table of `Value`s
-            // (tag word then payload word, a `Bool`'s value in its byte),
+            // SAFETY: a validated literal offset into a table of zvals
+            // (payload word, then type info; a bool's value is its type),
             // alive as long as the op array.
             let (tag, bits) = unsafe {
                 let p = cst.lits.add(off as usize);
+                let t = ty_at(p);
                 (
-                    *p,
-                    if *p == TAG_BOOL {
-                        i64::from(*p.add(BOOL_BYTE as usize))
+                    t,
+                    if t == TAG_FALSE || t == TAG_TRUE {
+                        i64::from(t == TAG_TRUE)
                     } else {
                         std::ptr::read_unaligned(p.add(PAYLOAD as usize).cast::<i64>())
                     },
@@ -218,7 +225,7 @@ fn garg(cst: &St, kind: u8, off: u32) -> Option<GArg> {
             let lk = match tag {
                 TAG_INT => NK_INT,
                 TAG_FLOAT => NK_FLT,
-                TAG_BOOL => NK_BOOL,
+                TAG_FALSE | TAG_TRUE => NK_BOOL,
                 _ => return None,
             };
             Some(GArg {
@@ -235,7 +242,9 @@ fn garg(cst: &St, kind: u8, off: u32) -> Option<GArg> {
 fn garg_op(code: &crate::opcode::OpArray, cst: &St, o: Operand) -> Option<GArg> {
     if let Operand::Lit(l) = o {
         // `src` has no operand for a bool literal (`return true;`).
-        if let Some(php_runtime::Value::Bool(b)) = code.literals.get(l as usize) {
+        if let Some(php_runtime::Kind::Bool(b)) =
+            code.literals.get(l as usize).map(php_runtime::Value::kind)
+        {
             return Some(GArg {
                 kind: KL,
                 off: 0,
@@ -254,19 +263,12 @@ fn garg_op(code: &crate::opcode::OpArray, cst: &St, o: Operand) -> Option<GArg> 
 fn eq_garg(cst: &St, off: u32) -> Option<GArg> {
     // SAFETY: as in `garg`.
     let (tag, bits) = unsafe {
-        let p = cst.lits.add(off as usize);
-        (
-            *p,
-            if *p == TAG_BOOL {
-                i64::from(*p.add(BOOL_BYTE as usize))
-            } else {
-                0
-            },
-        )
+        let t = ty_at(cst.lits.add(off as usize));
+        (t, i64::from(t == TAG_TRUE))
     };
     let lk = match tag {
         TAG_NULL => LK_NULL,
-        TAG_BOOL => NK_BOOL,
+        TAG_FALSE | TAG_TRUE => NK_BOOL,
         TAG_STR | TAG_ARRAY => LK_OTHER,
         _ => return None,
     };

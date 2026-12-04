@@ -1,6 +1,8 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 use php_runtime::{ArrayKey, PropertyPurpose, RuntimeContext, Value, ZStr};
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use php_vm::ext::{Extension, ModuleBuilder};
 use php_vm::{Vm, VmOptions};
 use std::cell::RefCell;
@@ -451,7 +453,7 @@ impl Extension for PropertyTables {
 
     fn register(&self, module: &mut ModuleBuilder<'_>) {
         module.function_static("json_table(object $o): array", |vm, args| {
-            let Value::Object(o) = args.at(0) else {
+            let Owned::Object(o) = args.at(0).into_owned() else {
                 panic!("object argument")
             };
             vm.object_properties(&o, PropertyPurpose::Json)
@@ -459,7 +461,7 @@ impl Extension for PropertyTables {
                 .map_err(|e| vm.throw_runtime_error(e))
         });
         module.function_static("export_table(object $o): array", |vm, args| {
-            let Value::Object(o) = args.at(0) else {
+            let Owned::Object(o) = args.at(0).into_owned() else {
                 panic!("object argument")
             };
             vm.object_properties(&o, PropertyPurpose::VarExport)
@@ -469,10 +471,10 @@ impl Extension for PropertyTables {
         module.function_static(
             "prepare_untyped_table(object $o, string $key, mixed &$v): bool",
             |vm, args| {
-                let Value::Object(o) = args.at(0) else {
+                let Owned::Object(o) = args.at(0).into_owned() else {
                     panic!("object argument")
                 };
-                let Value::Str(key) = args.at(1) else {
+                let Owned::Str(key) = args.at(1).into_owned() else {
                     panic!("table key")
                 };
                 let r = args.reference(2).expect("incoming reference");
@@ -484,12 +486,12 @@ impl Extension for PropertyTables {
         module.function_static(
             "bind_table(object $o, mixed $key, mixed &$v): bool",
             |vm, args| {
-                let Value::Object(o) = args.at(0) else {
+                let Owned::Object(o) = args.at(0).into_owned() else {
                     panic!("object argument")
                 };
-                let key = match args.at(1) {
-                    Value::Int(i) => ArrayKey::Int(i),
-                    Value::Str(s) => ArrayKey::Str(s),
+                let key = match args.at(1).into_owned() {
+                    Owned::Int(i) => ArrayKey::Int(i),
+                    Owned::Str(s) => ArrayKey::Str(s),
                     _ => panic!("table key"),
                 };
                 let r = args.reference(2).expect("incoming reference");
@@ -506,7 +508,7 @@ impl Extension for PropertyTables {
                 let stored = table
                     .get(&key)
                     .or_else(|| table.get(&ArrayKey::Str(ZStr::from(name))));
-                let Some(Value::Reference(stored)) = stored else {
+                let Some(Kind::Reference(stored)) = stored.map(Value::kind) else {
                     panic!("stored reference")
                 };
                 assert!(php_runtime::PhpRef::ptr_eq(stored, &r));

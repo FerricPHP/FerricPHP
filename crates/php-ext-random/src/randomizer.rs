@@ -9,6 +9,7 @@
 use php_random::engine::{generated_from_bytes, Generated};
 use php_random::{ArraySlots, Engine, IntervalBoundary, RandomError, Randomizer};
 use php_runtime::{HashTable, Obj, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 use php_vm::ext::{
     acc, class_flags, Args, ClassBuilder, ClassHooks, ModuleBuilder, Throw, VmResult,
 };
@@ -47,9 +48,9 @@ impl Engine for VmUserEngine<'_> {
         let result = self
             .vm
             .call_method_by_name(self.obj, "generate", Vec::new())
-            .and_then(|v| match v.deref() {
-                Value::Str(s) => Ok(s),
-                other => self.vm.value_to_string(&other),
+            .and_then(|v| match v.deref().into_owned() {
+                Owned::Str(s) => Ok(s),
+                other => self.vm.value_to_string(&Value::from(other)),
             });
         let bytes = result.map_err(|t| {
             *self.pending = Some(t);
@@ -123,12 +124,12 @@ fn engine_initialized(o: &Obj) -> bool {
         .iter()
         .find(|p| p.name.as_bytes() == b"engine")
         .and_then(|p| slots.get(p.slot as usize))
-        .is_some_and(Option::is_some)
+        .is_some_and(Value::is_def)
 }
 
 fn construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let this = a.this_obj();
-    let engine = if let Some(Value::Object(o)) = a.opt(0) {
+    let engine = if let Some(Owned::Object(o)) = a.opt(0).map(Value::into_owned) {
         o
     } else {
         if engine_initialized(&this) {
@@ -159,12 +160,12 @@ fn next_float(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn boundary(vm: &mut Vm, a: &Args) -> VmResult<IntervalBoundary> {
-    let Some(Value::Object(o)) = a.opt(2) else {
+    let Some(Owned::Object(o)) = a.opt(2).map(Value::into_owned) else {
         return Ok(IntervalBoundary::ClosedOpen);
     };
     let name = vm.get_property(&o, "name")?;
-    Ok(match name {
-        Value::Str(s) => match s.as_bytes() {
+    Ok(match name.into_owned() {
+        Owned::Str(s) => match s.as_bytes() {
             b"ClosedClosed" => IntervalBoundary::ClosedClosed,
             b"OpenClosed" => IntervalBoundary::OpenClosed,
             b"OpenOpen" => IntervalBoundary::OpenOpen,
@@ -258,8 +259,8 @@ fn unserialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             "Invalid serialization data for Random\\Randomizer object",
         )
     };
-    let members = match payload_at(&data, 0) {
-        Some(Value::Array(m)) if data.len() == 1 => m,
+    let members = match payload_at(&data, 0).map(Value::into_owned) {
+        Some(Owned::Array(m)) if data.len() == 1 => m,
         _ => return Err(invalid(vm)),
     };
     // Loading the readonly `engine` property a second time fails.
@@ -267,12 +268,13 @@ fn unserialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Err(invalid(vm));
     }
     let mut engine = None;
-    for (k, v) in members.iter() {
-        match (k.to_zstr().as_bytes(), v.deref()) {
-            (b"engine", Value::Object(o))
-                if object::class_of(&o).instance_of_name(b"random\\engine") =>
+    for (k, v) in &members {
+        let (k, v) = (k.to_zstr(), v.deref());
+        match (k.as_bytes(), v.kind()) {
+            (b"engine", Kind::Object(o))
+                if object::class_of(o).instance_of_name(b"random\\engine") =>
             {
-                engine = Some(o);
+                engine = Some(o.clone());
             }
             _ => return Err(invalid(vm)),
         }

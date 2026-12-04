@@ -8,6 +8,7 @@ use super::traverse::is_traversed;
 use super::{take_self_arrays, with_state, RootProvider};
 use crate::object::{self, oflags, ObjectData};
 use crate::vm::{Throw, Vm, VmResult};
+use php_runtime::Kind;
 use php_runtime::{Obj, Value};
 use std::any::Any;
 use std::collections::HashSet;
@@ -446,14 +447,14 @@ impl Vm {
         let mut trash: Vec<Value> = Vec::new();
         let mut states: Vec<Box<dyn Any>> = Vec::new();
         for v in &to_free {
-            match v {
-                Value::Object(o) => clear_object(object::data(o), &mut trash, &mut states),
-                Value::Reference(r) => {
+            match v.kind() {
+                Kind::Object(o) => clear_object(object::data(o), &mut trash, &mut states),
+                Kind::Reference(r) => {
                     if let Some(mut v) = r.try_borrow_mut() {
                         trash.push(std::mem::take(&mut *v));
                     }
                 }
-                Value::Array(a) if self_garbage.contains(&a.addr()) => {
+                Kind::Array(a) if self_garbage.contains(&a.addr()) => {
                     // SAFETY: the analysis found every handle of this table
                     // owned by garbage (nothing outside the collector can
                     // reach it), and no PHP code runs in this phase: the
@@ -552,7 +553,7 @@ impl Vm {
 /// (which may hold the object itself).
 fn clear_object(d: &ObjectData, trash: &mut Vec<Value>, states: &mut Vec<Box<dyn Any>>) {
     if let Ok(mut slots) = d.slots.try_borrow_mut() {
-        trash.extend(slots.iter_mut().filter_map(Option::take));
+        trash.extend(slots.iter_mut().filter_map(Value::take));
     }
     if let Ok(mut dynamic) = d.dynamic.try_borrow_mut() {
         if let Some(t) = dynamic.take() {

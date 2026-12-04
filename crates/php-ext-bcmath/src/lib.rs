@@ -17,6 +17,7 @@
 mod number;
 
 use php_bcmath::{BcError, BcMath, ErrorKind, FastOp, RoundingMode, SmallOut};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, Value, ZArray, ZStr};
 use php_support::ini::{Access, IniDirective, ModifyHandler};
 use php_vm::ext::{Args, ClassBuilder, Extension, ModuleBuilder, Throw, VmResult};
@@ -64,20 +65,17 @@ fn out_of_memory(vm: &mut Vm, bytes: usize) -> Throw {
             drop(std::hint::black_box(probe));
         }
     }
-    let msg = match php_memlimit::try_reserve(bytes) {
-        Err(over) => over.to_string(),
-        Ok(()) => {
-            // No accounting allocator (library tests) or no limit: keep the
-            // `memory_limit` model.
-            let limit = vm
-                .ini_string("memory_limit")
-                .map_or(128 * 1024 * 1024, |raw| {
-                    php_support::ini::parse_quantity(&raw).0
-                });
-            format!(
-                "Allowed memory size of {limit} bytes exhausted (tried to allocate {bytes} bytes)"
-            )
-        }
+    let msg = if let Err(over) = php_memlimit::try_reserve(bytes) {
+        over.to_string()
+    } else {
+        // No accounting allocator (library tests) or no limit: keep the
+        // `memory_limit` model.
+        let limit = vm
+            .ini_string("memory_limit")
+            .map_or(128 * 1024 * 1024, |raw| {
+                php_support::ini::parse_quantity(&raw).0
+            });
+        format!("Allowed memory size of {limit} bytes exhausted (tried to allocate {bytes} bytes)")
     };
     // Handled here, so the VM's post-call poll does not raise it again.
     let _ = php_memlimit::take();
@@ -116,12 +114,9 @@ fn small_value(o: &SmallOut) -> Value {
 /// A `?int $scale = null` argument.
 #[inline]
 pub(crate) fn scale_arg(a: &Args, n: usize) -> Option<i64> {
-    match a.values.get(n) {
-        Some(&Value::Int(i)) if a.has(n) => Some(i),
-        Some(Value::Reference(_)) => match a.opt(n) {
-            Some(Value::Int(i)) => Some(i),
-            _ => None,
-        },
+    match a.values.get(n).map(Value::kind) {
+        Some(Kind::Int(i)) if a.has(n) => Some(*i),
+        Some(Kind::Reference(_)) => a.opt(n).and_then(|v| v.as_int()),
         _ => None,
     }
 }
@@ -132,7 +127,7 @@ fn str_value(s: &str) -> Value {
 
 /// Reads a `RoundingMode` enum case argument (default `HalfAwayFromZero`).
 pub(crate) fn rounding_mode(vm: &mut Vm, v: Option<Value>) -> VmResult<RoundingMode> {
-    let Some(Value::Object(o)) = v else {
+    let Some(Owned::Object(o)) = v.map(Value::into_owned) else {
         return Ok(RoundingMode::HalfAwayFromZero);
     };
     let name = vm.get_property(&o, "name")?;

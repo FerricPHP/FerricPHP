@@ -22,7 +22,7 @@ use php_runtime::{Value, ZArray, ZStr};
 pub struct Sig<N = String> {
     pub name: N,
     pub params: Vec<ParamInfo>,
-    pub defaults: Vec<Option<Value>>,
+    pub defaults: Vec<Value>,
     pub required: u32,
     pub ret: Option<TypeDecl>,
     pub variadic: bool,
@@ -302,7 +302,7 @@ fn quoted_default(s: &str) -> Option<Value> {
 }
 
 /// The bytes of a PHP string literal's body, as the scanner reads them
-/// (ref: Zend/zend_language_scanner.l, `zend_scan_escape_string` for double
+/// (ref: `Zend/zend_language_scanner.l`, `zend_scan_escape_string` for double
 /// quotes; a single-quoted body knows only `\\` and `\'`). An unknown escape
 /// keeps its backslash.
 pub(crate) fn unescape_literal(inner: &[u8], double: bool) -> Vec<u8> {
@@ -674,7 +674,7 @@ pub fn parse_sig_borrowed(sig: &str) -> Sig<&str> {
                 Vec::new()
             },
         });
-        defaults.push(p.default.and_then(parse_default));
+        defaults.push(Value::from_opt(p.default.and_then(parse_default)));
     }
     Sig {
         name,
@@ -1296,9 +1296,9 @@ mod equivalence_tests {
         assert_eq!(s.params[2].default_text.as_deref(), Some("\" \""));
         assert_eq!(
             format!("{:?}", s.defaults[2]),
-            format!("{:?}", parse_default("\" \""))
+            format!("{:?}", php_runtime::Value::from_opt(parse_default("\" \"")))
         );
-        assert!(s.defaults[3].is_none());
+        assert!(s.defaults[3].is_undef());
         let s = parse_sig("f(int $a = 1, int $b): void");
         assert_eq!(s.required, 2);
         let s = parse_sig("pi(): float");
@@ -1317,7 +1317,10 @@ mod equivalence_tests {
 
     fn default_bytes(s: &str) -> Vec<u8> {
         match parse_default(s) {
-            Some(php_runtime::Value::Str(z)) => z.as_bytes().to_vec(),
+            Some(v) if v.as_str().is_some() => v
+                .as_str()
+                .map(|z| z.as_bytes().to_vec())
+                .unwrap_or_default(),
             other => panic!("{s:?} gave {other:?}"),
         }
     }

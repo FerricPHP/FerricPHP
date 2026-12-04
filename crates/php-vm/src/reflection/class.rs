@@ -14,6 +14,7 @@ use crate::object;
 use crate::types::{mask, TypeDecl};
 use crate::vm::{PendingCall, Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, Obj, Value, ZArray, ZStr};
+use php_runtime::{KeyRef, Kind, Owned};
 use std::rc::Rc;
 
 /// The reflected class (and object for `ReflectionObject`).
@@ -111,8 +112,8 @@ fn trait_names(c: &Class) -> Vec<ZStr> {
 
 /// Resolves a `ReflectionClass|string` argument.
 pub(crate) fn class_arg(vm: &mut Vm, v: &Value, what: &str) -> VmResult<Rc<Class>> {
-    match v {
-        Value::Object(o) => match super::refl(o) {
+    match v.kind() {
+        Kind::Object(o) => match super::refl(o) {
             Some(Refl::Class { cls, .. }) => Ok(cls),
             _ => Err(vm.make_throw(
                 "Error",
@@ -152,8 +153,8 @@ pub(crate) fn update_class_constants(vm: &mut Vm, c: &Rc<Class>) -> VmResult<()>
 fn rc_construct_impl(vm: &mut Vm, a: &Args, is_object: bool) -> VmResult<Value> {
     let o = this(a);
     let arg = a.at(0);
-    let (cls, obj) = match &arg {
-        Value::Object(x) => (
+    let (cls, obj) = match arg.kind() {
+        Kind::Object(x) => (
             object::class_of(x).clone(),
             if is_object { Some(x.clone()) } else { None },
         ),
@@ -282,8 +283,8 @@ fn rc_is_cloneable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn rc_is_instance(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let c = this_class(vm, a)?;
-    Ok(Value::Bool(match a.at(0) {
-        Value::Object(o) => object::class_of(&o).is_subclass_of(&c),
+    Ok(Value::Bool(match a.at(0).into_owned() {
+        Owned::Object(o) => object::class_of(&o).is_subclass_of(&c),
         _ => false,
     }))
 }
@@ -391,8 +392,8 @@ pub(crate) fn method_php_flags(m: &Method) -> i64 {
 }
 
 fn filter_arg(a: &Args, default: i64) -> i64 {
-    match a.get(0) {
-        Some(Value::Int(i)) => i,
+    match a.get(0).map(Value::into_owned) {
+        Some(Owned::Int(i)) => i,
         _ => default,
     }
 }
@@ -592,9 +593,9 @@ fn rc_get_properties(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             .as_ref()
             .map(|t| {
                 t.iter()
-                    .filter_map(|(k, _)| match k {
-                        ArrayKey::Str(s) => Some(s.clone()),
-                        ArrayKey::Int(_) => None,
+                    .filter_map(|(k, _)| match k.kind() {
+                        KeyRef::Str(s) => Some(s.clone()),
+                        KeyRef::Int(_) => None,
                     })
                     .collect()
             })
@@ -761,7 +762,7 @@ pub(crate) fn bind_args(
     args: Vec<Value>,
     named: Vec<(ZStr, Value)>,
 ) -> VmResult<()> {
-    call.args = args.into_iter().map(Some).collect();
+    call.args = args.into_iter().collect();
     for (k, v) in named {
         let pos = call
             .func
@@ -771,8 +772,8 @@ pub(crate) fn bind_args(
         match pos {
             Some(p) => {
                 if call.args.len() <= p {
-                    call.args.resize(p + 1, None);
-                } else if call.args[p].is_some() {
+                    call.args.resize(p + 1, Value::UNDEF);
+                } else if call.args[p].is_def() {
                     return Err(vm.make_throw(
                         "Error",
                         &format!(
@@ -781,7 +782,7 @@ pub(crate) fn bind_args(
                         ),
                     ));
                 }
-                call.args[p] = Some(v);
+                call.args[p] = v;
             }
             None => {
                 if !call.func.is_variadic() {
@@ -802,9 +803,9 @@ pub(crate) fn bind_args(
 pub(crate) fn split_args(vm: &mut Vm, arr: &ZArray) -> VmResult<(Vec<Value>, Vec<(ZStr, Value)>)> {
     let mut pos = Vec::new();
     let mut named: Vec<(ZStr, Value)> = Vec::new();
-    for (k, v) in arr.iter() {
-        match k {
-            ArrayKey::Int(_) => {
+    for (k, v) in arr {
+        match k.kind() {
+            KeyRef::Int(_) => {
                 if !named.is_empty() {
                     return Err(vm.make_throw(
                         "Error",
@@ -813,7 +814,7 @@ pub(crate) fn split_args(vm: &mut Vm, arr: &ZArray) -> VmResult<(Vec<Value>, Vec
                 }
                 pos.push(v.clone());
             }
-            ArrayKey::Str(s) => named.push((s.clone(), v.clone())),
+            KeyRef::Str(s) => named.push((s.clone(), v.clone())),
         }
     }
     Ok((pos, named))
@@ -877,8 +878,8 @@ fn rc_new_instance(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn rc_new_instance_args(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let c = this_class(vm, a)?;
-    let (args, named) = match a.get(0) {
-        Some(Value::Array(arr)) => split_args(vm, &arr)?,
+    let (args, named) = match a.get(0).map(Value::into_owned) {
+        Some(Owned::Array(arr)) => split_args(vm, &arr)?,
         _ => (Vec::new(), Vec::new()),
     };
     new_instance(vm, &c, args, named)
@@ -1036,10 +1037,10 @@ fn rc_set_static_property_value(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         v = super::property::coerce_static(vm, &sp, ty, v)?;
     }
     let r = cell.borrow().clone();
-    match r {
+    match r.into_owned() {
         // `zend_assign_to_variable()`: a reference with typed sources
         // checks the value against every one of them (non-strict).
-        Value::Reference(r) => {
+        Owned::Reference(r) => {
             vm.assign_ref_ex(&r, v, Some(false))?;
         }
         _ => *cell.borrow_mut() = v,
@@ -1083,7 +1084,7 @@ fn rc_get_default_properties(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             continue;
         }
         let Some(pi) = &p.info else { continue };
-        if let Some(Some(v)) = defs.get(pi.slot as usize) {
+        if let Some(v) = defs.get(pi.slot as usize).and_then(Value::as_opt) {
             t.insert(ArrayKey::Str(p.name.clone()), v.deref());
         }
     }

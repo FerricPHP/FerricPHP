@@ -19,6 +19,7 @@ use crate::constants::{
 use crate::host::FilterHost;
 use crate::{email, sanitize, validate};
 use php_runtime::{CastTarget, ErrorLevel, RtResult, RuntimeError, Value, ZArray, ZStr};
+use php_runtime::{Kind, KindMut, Owned};
 
 /// The PHP function being executed (for message prefixes and argument
 /// numbers).
@@ -173,8 +174,8 @@ impl<H: FilterHost + ?Sized> Engine<'_, H> {
         options: Option<&Value>,
     ) -> RtResult<Option<Value>> {
         let fname = self.fname();
-        let opts = match options {
-            Some(Value::Array(a)) => Some(a),
+        let opts = match options.map(Value::kind) {
+            Some(Kind::Array(a)) => Some(a),
             _ => None,
         };
         let b = s.as_bytes();
@@ -226,9 +227,13 @@ impl<H: FilterHost + ?Sized> Engine<'_, H> {
         let entry = find_filter(filter);
         let value = value.deref();
         let result = 'filtered: {
-            let s = match &value {
-                Value::Object(o) => {
-                    if let Some(Value::Str(s)) = self.host.cast_object(o, CastTarget::String)? {
+            let s = match value.kind() {
+                Kind::Object(o) => {
+                    if let Some(Owned::Str(s)) = self
+                        .host
+                        .cast_object(o, CastTarget::String)?
+                        .map(Value::into_owned)
+                    {
                         s
                     } else {
                         // #49274: objects without __toString fail nicely.
@@ -242,7 +247,7 @@ impl<H: FilterHost + ?Sized> Engine<'_, H> {
                         break 'filtered validation_failed(flags);
                     }
                 }
-                other => other.to_zstr(self.host)?,
+                _ => value.to_zstr(self.host)?,
             };
             let copy = (flags & FILTER_THROW_ON_FAILURE != 0).then(|| s.clone());
             if let Some(v) = self.run_filter(entry.kind, s, flags, options)? {
@@ -260,11 +265,11 @@ impl<H: FilterHost + ?Sized> Engine<'_, H> {
             }
         };
         // handle_default:
-        if let Some(Value::Array(opts)) = options {
+        if let Some(Kind::Array(opts)) = options.map(Value::kind) {
             let failed = if flags & FILTER_NULL_ON_FAILURE != 0 {
                 result.is_null()
             } else {
-                matches!(result, Value::Bool(false))
+                matches!(result.kind(), Kind::Bool(false))
             };
             if failed {
                 if let Some(default) = opts.get_str(b"default") {
@@ -302,14 +307,20 @@ impl<H: FilterHost + ?Sized> Engine<'_, H> {
     ) -> RtResult<()> {
         let table = arr.make_mut();
         for (_, slot) in table.iter_mut() {
-            match slot {
-                Value::Reference(r) => {
+            match slot.ty() {
+                php_runtime::ty::REFERENCE => {
+                    let KindMut::Reference(r) = slot.kind_mut() else {
+                        unreachable!("a reference")
+                    };
                     if self.guard.contains(&r.addr()) {
                         continue;
                     }
                     let r = r.clone();
                     let inner = r.get();
-                    let new = if let Value::Array(a) = inner {
+                    let new = if inner.as_array().is_some() {
+                        let Owned::Array(a) = inner.into_owned() else {
+                            unreachable!("an array")
+                        };
                         self.guard.push(r.addr());
                         let res = self.filter_array(a, filter, flags, options);
                         self.guard.pop();
@@ -319,13 +330,15 @@ impl<H: FilterHost + ?Sized> Engine<'_, H> {
                     };
                     r.set(new);
                 }
-                Value::Array(a) => {
-                    let a = std::mem::take(a);
-                    *slot = Value::Array(self.filter_array(a, filter, flags, options)?);
+                php_runtime::ty::ARRAY => {
+                    let Owned::Array(a) = slot.replace(Value::empty_array()).into_owned() else {
+                        unreachable!("an array")
+                    };
+                    slot.set(Value::Array(self.filter_array(a, filter, flags, options)?));
                 }
-                other => {
-                    let v = std::mem::replace(other, Value::Null);
-                    *other = self.zval_filter(&v, filter, flags, options)?;
+                _ => {
+                    let v = slot.replace(Value::Null);
+                    slot.set(self.zval_filter(&v, filter, flags, options)?);
                 }
             }
         }
@@ -364,7 +377,7 @@ impl<H: FilterHost + ?Sized> Engine<'_, H> {
                     if filter == Some(FILTER_CALLBACK) {
                         options = Some(opt);
                         flags = 0;
-                    } else if matches!(opt, Value::Array(_)) {
+                    } else if matches!(opt.kind(), Kind::Array(_)) {
                         options = Some(opt);
                     }
                 }
@@ -386,8 +399,8 @@ impl<H: FilterHost + ?Sized> Engine<'_, H> {
         }
 
         let options = options.as_ref();
-        match filtered.deref() {
-            Value::Array(a) => {
+        match filtered.deref().into_owned() {
+            Owned::Array(a) => {
                 if flags & FILTER_REQUIRE_SCALAR != 0 {
                     if flags & FILTER_THROW_ON_FAILURE != 0 {
                         return Err(self.host.filter_failed_exception(
@@ -400,6 +413,7 @@ impl<H: FilterHost + ?Sized> Engine<'_, H> {
                 Ok(Value::Array(self.filter_array(a, filter, flags, options)?))
             }
             other => {
+                let other = Value::from(other);
                 if flags & FILTER_REQUIRE_ARRAY != 0 {
                     if flags & FILTER_THROW_ON_FAILURE != 0 {
                         let msg = format!(
@@ -440,8 +454,8 @@ impl<H: FilterHost + ?Sized> Engine<'_, H> {
             FilterArgs::Array(ht) => ht,
         };
         let mut out = ZArray::new();
-        for (key, def) in op_ht.iter() {
-            let php_runtime::ArrayKey::Str(name) = key else {
+        for (key, def) in op_ht {
+            let php_runtime::KeyRef::Str(name) = key.kind() else {
                 return Err(RuntimeError::TypeError(format!(
                     "{}(): Argument #2 ($options) must contain only string keys",
                     self.fname()
@@ -462,7 +476,7 @@ impl<H: FilterHost + ?Sized> Engine<'_, H> {
                 Some(v) => {
                     let nval = v.deref();
                     let def = def.deref();
-                    let args = if let Value::Array(a) = &def {
+                    let args = if let Kind::Array(a) = def.kind() {
                         FilterArgs::Array(a.clone())
                     } else {
                         let id = def.to_long(self.host)?;
@@ -562,7 +576,11 @@ pub fn filter_input<H: FilterHost + ?Sized>(
             return Err(e.host.filter_failed_exception(msg));
         }
         if let FilterArgs::Array(ht) = options {
-            if let Some(Value::Array(opt)) = ht.get_str(b"options").map(Value::deref) {
+            if let Some(Owned::Array(opt)) = ht
+                .get_str(b"options")
+                .map(Value::deref)
+                .map(Value::into_owned)
+            {
                 if let Some(def) = opt.get_str(b"default") {
                     return Ok(def.deref());
                 }

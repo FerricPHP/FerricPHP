@@ -79,7 +79,8 @@ fn file_section(src: &[u8]) -> Option<Vec<u8>> {
 
 #[test]
 fn phpt_corpus_matches_oracle() {
-    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-stdmisc")).join("../../modules/php-src");
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-stdmisc"))
+        .join("../../modules/php-src");
     if !root.exists() {
         eprintln!("modules/php-src not present; skipping corpus");
         return;

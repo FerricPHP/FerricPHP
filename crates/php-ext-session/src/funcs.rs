@@ -3,6 +3,7 @@
 //! The `session_*()` functions (`session.stub.php`), each a thin adapter
 //! from VM arguments to [`php_session::api`].
 
+use php_runtime::Owned;
 use php_runtime::{RtResult, Value, ZStr};
 use php_session::api;
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
@@ -75,16 +76,16 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
 
 /// A `?string` argument (absent or `null` → `None`).
 fn opt_str(a: &Args, n: usize) -> Option<ZStr> {
-    match a.opt(n) {
-        Some(Value::Str(s)) => Some(s),
+    match a.opt(n).map(Value::into_owned) {
+        Some(Owned::Str(s)) => Some(s),
         _ => None,
     }
 }
 
 /// A `?bool` argument.
 fn opt_bool(a: &Args, n: usize) -> Option<bool> {
-    match a.opt(n) {
-        Some(Value::Bool(b)) => Some(b),
+    match a.opt(n).map(Value::into_owned) {
+        Some(Owned::Bool(b)) => Some(b),
         _ => None,
     }
 }
@@ -204,8 +205,8 @@ fn session_cache_limiter(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn session_cache_expire(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let v = match a.opt(0) {
-        Some(Value::Int(i)) => Some(i),
+    let v = match a.opt(0).map(Value::into_owned) {
+        Some(Owned::Int(i)) => Some(i),
         _ => None,
     };
     call(vm, |h| api::session_cache_expire(h, v))

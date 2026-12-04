@@ -17,6 +17,7 @@
 //! (`proc_close()` passes `wait = true` after the VM closed the pipes),
 //! [`Process::terminate`] is `proc_terminate()`.
 
+use php_runtime::{KeyRef, Owned};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 
 use php_runtime::{
@@ -105,13 +106,13 @@ fn string_param(
 /// `php_array_to_envp()`.
 fn array_to_envp(env: &ZArray, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<Vec<Vec<u8>>> {
     let mut out = Vec::new();
-    for (k, v) in env.iter() {
+    for (k, v) in env {
         let s = v.to_zstr(ctx)?;
         if s.is_empty() {
             continue;
         }
-        let key = match k {
-            php_runtime::ArrayKey::Str(k) if !k.is_empty() => Some(k.as_bytes().to_vec()),
+        let key = match k.kind() {
+            KeyRef::Str(k) if !k.is_empty() => Some(k.as_bytes().to_vec()),
             _ => None,
         };
         let mut e = Vec::new();
@@ -222,17 +223,17 @@ fn desc_from_array(
                 .map(std))
         }
         b"redirect" => {
-            let target = match ht.get_int(1).map(Value::deref) {
+            let target = match ht.get_int(1).map(Value::deref).map(Value::into_owned) {
                 None => {
                     return Err(RuntimeError::ValueError(
                         "Missing redirection target".into(),
                     ))
                 }
-                Some(Value::Int(t)) => t,
+                Some(Owned::Int(t)) => t,
                 Some(v) => {
                     return Err(RuntimeError::ValueError(format!(
                         "Redirection target must be of type int, {} given",
-                        v.value_name()
+                        Value::from(v).value_name()
                     )))
                 }
             };
@@ -360,8 +361,8 @@ pub fn proc_open(
         master: None,
         slave: None,
     };
-    for (key, item) in descriptorspec.iter() {
-        let php_runtime::ArrayKey::Int(nindex) = key else {
+    for (key, item) in descriptorspec {
+        let KeyRef::Int(nindex) = key.kind() else {
             return Err(RuntimeError::ValueError(
                 "proc_open(): Argument #2 ($descriptor_spec) must be an integer indexed array"
                     .into(),
@@ -369,8 +370,8 @@ pub fn proc_open(
         };
         #[allow(clippy::cast_possible_truncation)]
         let nindex = *nindex as i32;
-        let d = match item.deref() {
-            Value::Resource(r) => match host.stream_fd(&r)? {
+        let d = match item.deref().into_owned() {
+            Owned::Resource(r) => match host.stream_fd(&r)? {
                 Some(fd) => match sys::dup(fd) {
                     Ok(fd) => Some(Descriptor {
                         index: nindex,
@@ -393,7 +394,7 @@ pub fn proc_open(
                 },
                 None => None,
             },
-            Value::Array(a) => desc_from_array(&a, &descriptors, nindex, &mut pty, host, ctx)?,
+            Owned::Array(a) => desc_from_array(&a, &descriptors, nindex, &mut pty, host, ctx)?,
             _ => return Err(RuntimeError::ValueError(
                 "proc_open(): Argument #2 ($descriptor_spec) must only contain arrays and streams"
                     .into(),
@@ -426,17 +427,14 @@ pub fn proc_open(
         actions.len() - 1
     });
     #[cfg(feature = "zts")]
-    let chdir_index = match cwd {
-        Some(c) => {
-            actions.push(FileAction::Chdir(php_support::vcwd::resolve_bytes(c)));
-            Some(actions.len() - 1)
+    let chdir_index = if let Some(c) = cwd {
+        actions.push(FileAction::Chdir(php_support::vcwd::resolve_bytes(c)));
+        Some(actions.len() - 1)
+    } else {
+        if let Ok(cur) = php_support::vcwd::current_dir() {
+            actions.push(FileAction::Chdir(cur.into_os_string().into_encoded_bytes()));
         }
-        None => {
-            if let Ok(cur) = php_support::vcwd::current_dir() {
-                actions.push(FileAction::Chdir(cur.into_os_string().into_encoded_bytes()));
-            }
-            None
-        }
+        None
     };
     let mut chdir_failed = None;
     let mut on_err = |i: usize, e: i32| {

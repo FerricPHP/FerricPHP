@@ -24,6 +24,7 @@ use php_curl::consts::{
 };
 use php_curl::Easy;
 use php_runtime::{CastTarget, Obj, Value, ZArray};
+use php_runtime::{KeyRef, Kind, Owned};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, ClassHooks, ModuleBuilder, VmResult};
 use php_vm::{object, Vm};
 use std::rc::Rc;
@@ -42,7 +43,7 @@ pub(crate) fn cainfo(vm: &Vm) -> Option<Vec<u8>> {
 
 /// The `CurlHandle` argument `n` (ZPP has checked the class).
 pub(crate) fn handle_arg(vm: &mut Vm, a: &Args, n: usize) -> VmResult<(Obj, Rc<Curl>)> {
-    if let Value::Object(o) = a.at(n) {
+    if let Owned::Object(o) = a.at(n).into_owned() {
         if let Some(c) = curl_of(&o) {
             return Ok((o, c));
         }
@@ -125,8 +126,8 @@ pub(crate) fn cast_hook(_vm: &mut Vm, o: &Obj, t: CastTarget) -> VmResult<Option
 /// `zend_objects_not_comparable`.
 #[allow(clippy::unnecessary_wraps)]
 pub(crate) fn not_comparable(_vm: &mut Vm, a: &Value, b: &Value) -> VmResult<Option<i32>> {
-    Ok(Some(match (a, b) {
-        (Value::Object(x), Value::Object(y)) if Obj::ptr_eq(x, y) => 0,
+    Ok(Some(match (a.kind(), b.kind()) {
+        (Kind::Object(x), Kind::Object(y)) if Obj::ptr_eq(x, y) => 0,
         _ => 1,
     }))
 }
@@ -176,7 +177,7 @@ fn curl_init(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     };
     let curl = Curl::new(easy, State::fresh());
     let o = wrap_curl(vm, Rc::clone(&curl))?;
-    if let Some(Value::Str(url)) = a.opt(0) {
+    if let Some(Owned::Str(url)) = a.opt(0).map(Value::into_owned) {
         let cx = Ctx {
             args: a,
             is_array: false,
@@ -219,8 +220,8 @@ fn curl_setopt_array(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         is_array: true,
         fname: "curl_setopt_array".into(),
     };
-    for (k, v) in arr.iter() {
-        let php_runtime::ArrayKey::Int(opt) = k else {
+    for (k, v) in &arr {
+        let KeyRef::Int(opt) = k.kind() else {
             return Err(a.value_error(vm, 2, "contains an invalid cURL option"));
         };
         let v = v.deref();
@@ -273,7 +274,7 @@ fn curl_exec(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             st.write_header.method,
         )
     };
-    if let Some(Value::Resource(r)) = &std_err {
+    if let Some(Kind::Resource(r)) = &std_err.as_ref().map(Value::kind) {
         c.easy.flush_stderr();
         streams::flush(vm, r)?;
     }
@@ -283,12 +284,12 @@ fn curl_exec(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
     }
     if method == Method::File {
-        if let Some(Value::Resource(r)) = &wstream {
+        if let Some(Kind::Resource(r)) = &wstream.as_ref().map(Value::kind) {
             streams::flush(vm, r)?;
         }
     }
     if hmethod == Method::File {
-        if let Some(Value::Resource(r)) = &hstream {
+        if let Some(Kind::Resource(r)) = &hstream.as_ref().map(Value::kind) {
             streams::flush(vm, r)?;
         }
     }
@@ -412,7 +413,7 @@ fn getinfo_all(vm: &mut Vm, c: &Curl) -> VmResult<Value> {
 
 fn curl_getinfo(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (_, c) = handle_arg(vm, a, 0)?;
-    let Some(Value::Int(opt)) = a.opt(1) else {
+    let Some(Owned::Int(opt)) = a.opt(1).map(Value::into_owned) else {
         return getinfo_all(vm, &c);
     };
     let e = &c.easy;

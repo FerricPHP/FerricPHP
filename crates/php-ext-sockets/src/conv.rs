@@ -3,6 +3,7 @@
 //! Conversions between VM values and the `php_sockets::value` model.
 
 use php_runtime::{ArrayKey, PropertyPurpose, RuntimeContext, Value, ZArray, ZStr};
+use php_runtime::{KeyRef, Kind};
 use php_sockets::{Key, OutValue, Value as SValue};
 use php_vm::ext::VmResult;
 use php_vm::{object, Vm};
@@ -10,9 +11,9 @@ use php_vm::{object, Vm};
 use crate::objects::{self, SockObj};
 
 fn key_in(k: &ArrayKey) -> Key {
-    match k {
-        ArrayKey::Int(i) => Key::Int(*i),
-        ArrayKey::Str(s) => Key::Str(s.as_bytes().to_vec()),
+    match k.kind() {
+        KeyRef::Int(i) => Key::Int(*i),
+        KeyRef::Str(s) => Key::Str(s.as_bytes().to_vec()),
     }
 }
 
@@ -25,7 +26,7 @@ fn key_out(k: Key) -> ArrayKey {
 
 fn table_in(vm: &mut Vm, t: &ZArray) -> VmResult<Vec<(Key, SValue)>> {
     let mut out = Vec::with_capacity(t.len());
-    for (k, v) in t.iter() {
+    for (k, v) in t {
         out.push((key_in(k), to_svalue(vm, &v.deref())?));
     }
     Ok(out)
@@ -35,22 +36,22 @@ fn table_in(vm: &mut Vm, t: &ZArray) -> VmResult<Vec<(Key, SValue)>> {
 /// objects by descriptor, streams cast to descriptors, other objects with
 /// their `(array)` properties and `__toString()` result).
 pub(crate) fn to_svalue(vm: &mut Vm, v: &Value) -> VmResult<SValue> {
-    Ok(match v {
-        Value::Null => SValue::Null,
-        Value::Bool(b) => SValue::Bool(*b),
-        Value::Int(i) => SValue::Int(*i),
-        Value::Float(f) => SValue::Float(*f),
-        Value::Str(s) => SValue::Str(s.as_bytes().to_vec()),
-        Value::Array(a) => SValue::Array(table_in(vm, a)?),
-        Value::Reference(r) => to_svalue(vm, &r.get())?,
-        Value::Resource(r) => match php_ext_streams::res::cell_of(r) {
+    Ok(match v.kind() {
+        Kind::Undef | Kind::Null => SValue::Null,
+        Kind::Bool(b) => SValue::Bool(*b),
+        Kind::Int(i) => SValue::Int(*i),
+        Kind::Float(f) => SValue::Float(*f),
+        Kind::Str(s) => SValue::Str(s.as_bytes().to_vec()),
+        Kind::Array(a) => SValue::Array(table_in(vm, a)?),
+        Kind::Reference(r) => to_svalue(vm, &r.get())?,
+        Kind::Resource(r) => match php_ext_streams::res::cell_of(r) {
             Some(cell) => {
                 let fd = cell.get().and_then(|mut s| s.any_fd());
                 SValue::Stream { fd }
             }
             None => SValue::Resource,
         },
-        Value::Object(o) => {
+        Kind::Object(o) => {
             if let Some(fd) = object::internal::<SockObj, _>(o, |s| s.sock.fd()) {
                 return Ok(SValue::Socket { fd });
             }

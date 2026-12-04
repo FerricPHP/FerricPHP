@@ -2,6 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! The opaque handle classes shared by the four extensions.
 
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, Value};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, ClassHooks, ModuleBuilder, VmResult};
 use php_vm::{object, Vm};
@@ -48,8 +49,8 @@ fn ctor(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `zend_objects_not_comparable`: an instance only equals itself.
 #[allow(clippy::unnecessary_wraps)] // object handler signature
 fn not_comparable(_vm: &mut Vm, a: &Value, b: &Value) -> VmResult<Option<i32>> {
-    Ok(Some(match (a, b) {
-        (Value::Object(x), Value::Object(y)) if Obj::ptr_eq(x, y) => 0,
+    Ok(Some(match (a.kind(), b.kind()) {
+        (Kind::Object(x), Kind::Object(y)) if Obj::ptr_eq(x, y) => 0,
         _ => 1,
     }))
 }
@@ -83,8 +84,8 @@ pub(crate) fn wrap<T: 'static>(vm: &mut Vm, class: &str, state: T) -> VmResult<V
 
 /// The object passed as argument `n` (its type was checked by ZPP).
 pub(crate) fn obj_arg(a: &Args, n: usize) -> Option<Obj> {
-    match a.at(n) {
-        Value::Object(o) => Some(o),
+    match a.at(n).into_owned() {
+        Owned::Object(o) => Some(o),
         _ => None,
     }
 }

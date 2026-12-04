@@ -299,23 +299,20 @@ impl Config {
 /// builds it).
 fn define_line(arg: &[u8]) -> Vec<u8> {
     let mut line = Vec::with_capacity(arg.len() + 4);
-    match arg.iter().position(|&c| c == b'=') {
-        Some(p) => {
-            let val = &arg[p + 1..];
-            match val.first() {
-                Some(&c) if !c.is_ascii_alphanumeric() && c != b'"' && c != b'\'' => {
-                    line.extend_from_slice(&arg[..=p]);
-                    line.push(b'"');
-                    line.extend_from_slice(val);
-                    line.push(b'"');
-                }
-                _ => line.extend_from_slice(arg),
+    if let Some(p) = arg.iter().position(|&c| c == b'=') {
+        let val = &arg[p + 1..];
+        match val.first() {
+            Some(&c) if !c.is_ascii_alphanumeric() && c != b'"' && c != b'\'' => {
+                line.extend_from_slice(&arg[..=p]);
+                line.push(b'"');
+                line.extend_from_slice(val);
+                line.push(b'"');
             }
+            _ => line.extend_from_slice(arg),
         }
-        None => {
-            line.extend_from_slice(arg);
-            line.extend_from_slice(b"=1");
-        }
+    } else {
+        line.extend_from_slice(arg);
+        line.extend_from_slice(b"=1");
     }
     line.push(b'\n');
     line
@@ -330,7 +327,7 @@ impl php_support::ini::IniParserCallback for NoEntries {
     fn pop_entry(&mut self, _key: &[u8], _value: IniScalar, _offset: &[u8]) {}
 }
 
-/// php_cli.c joins `HARDCODED_INI` and every `-d` line into one buffer
+/// `php_cli.c` joins `HARDCODED_INI` and every `-d` line into one buffer
 /// (`sapi_module.ini_entries`), which `php_init_config()` parses after
 /// the ini files. A syntax error stops that parse: it is reported as a
 /// warning naming the buffer's line ("syntax error, unexpected '=' in
@@ -474,6 +471,8 @@ pub fn startup_constant(name: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     /// Boolean constants read as their string form in an ini file: false
     /// is "", true is "1" (`/usr/bin/php8.5` gives `x = PHP_ZTS` the value
@@ -734,13 +733,13 @@ mod tests {
             let value = vm
                 .call_function("get_cfg_var", vec![Value::Str(ZStr::from(key))])
                 .unwrap();
-            assert!(matches!(value, Value::Str(value) if value.as_bytes() == expected));
+            assert!(value.as_str().is_some_and(|v| v.as_bytes() == expected));
         }
         for key in ["key\u{fffd}", "second\u{fffd}"] {
             let value = vm
                 .call_function("get_cfg_var", vec![Value::from(key)])
                 .unwrap();
-            assert!(matches!(value, Value::Bool(false)));
+            assert_eq!(value.as_bool(), Some(false));
         }
         let _ = std::fs::remove_dir_all(d);
     }

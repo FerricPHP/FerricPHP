@@ -25,6 +25,11 @@
 //!   is out of line, as `rc_dtor_func` is.
 //!
 //! Every operation is measured against C by `perf/bench/value-bench`.
+//!
+//! The accessors are `inline(always)` in optimised builds only: a debug
+//! build honours `inline(always)` too but never shares the stack slots of
+//! inlined calls, and the interpreter loop (`run_tape`), which inlines its
+//! handlers and through them these accessors, grew to a 256 KiB frame.
 
 pub use crate::reference::PhpRef;
 
@@ -37,64 +42,192 @@ use std::fmt;
 use std::ops::Deref;
 use std::ptr::NonNull;
 
-/// A PHP value.
-///
-/// The variants are in php-src's type order; the tag is the first byte and
-/// an `Int`'s payload is at offset 8, which the JIT reads directly
-/// (`tests/jit_value_layout.rs`).
-#[derive(Debug, Default)]
-#[repr(u8)]
-pub enum Value {
-    /// `IS_NULL`
-    #[default]
-    Null,
-    /// `IS_FALSE` / `IS_TRUE`
-    Bool(bool),
-    /// `IS_LONG`
-    Int(i64),
-    /// `IS_DOUBLE`
-    Float(f64),
-    /// `IS_STRING`
-    Str(ZStr),
-    /// `IS_ARRAY`
-    Array(ZArray),
-    /// `IS_OBJECT`
-    Object(Obj),
-    /// `IS_RESOURCE`
-    Resource(Resource),
-    /// `IS_REFERENCE`
-    Reference(PhpRef),
+/// `zend_value`: the 8-byte value word of a [`Value`]. Which member is
+/// live is the value's type (`u1.v.type`), as in C.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union ZendValue {
+    /// `lval`
+    pub lval: i64,
+    /// `dval`
+    pub dval: f64,
+    /// `counted`, `str`, `arr`, `obj`, `res`, `ref`: the handle's word.
+    pub ptr: *mut u8,
 }
 
-const _: () = assert!(size_of::<Value>() == 16 && size_of::<Option<Value>>() == 16);
+impl fmt::Debug for ZendValue {
+    /// The raw word: which member is live is the owning value's type.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // SAFETY: every member is 8 plain bytes; reading them as `i64`
+        // only shows the bits.
+        write!(f, "ZendValue({:#018x})", unsafe { self.lval })
+    }
+}
 
-/// The first tag whose word is a handle (`Str`); the last is `Reference`.
-const TAG_HANDLE: u8 = 4;
-/// The tag of `Value::Reference`.
-const TAG_REFERENCE: u8 = 8;
-const HANDLE_TAGS: u8 = 5;
+/// The `zend_type` codes of `u1.v.type` (`Zend/zend_types.h`).
+pub mod ty {
+    /// `IS_UNDEF`
+    pub const UNDEF: u8 = 0;
+    /// `IS_NULL`
+    pub const NULL: u8 = 1;
+    /// `IS_FALSE`
+    pub const FALSE: u8 = 2;
+    /// `IS_TRUE`
+    pub const TRUE: u8 = 3;
+    /// `IS_LONG`
+    pub const LONG: u8 = 4;
+    /// `IS_DOUBLE`
+    pub const DOUBLE: u8 = 5;
+    /// `IS_STRING`
+    pub const STRING: u8 = 6;
+    /// `IS_ARRAY`
+    pub const ARRAY: u8 = 7;
+    /// `IS_OBJECT`
+    pub const OBJECT: u8 = 8;
+    /// `IS_RESOURCE`
+    pub const RESOURCE: u8 = 9;
+    /// `IS_REFERENCE`
+    pub const REFERENCE: u8 = 10;
+}
 
-/// `Z_TRY_ADDREF`: raises the count of what the 16 bytes at `p` (a `Value`
-/// or an `Option<Value>`) hold, if it is counted.
+/// Sets of types for [`Value::ty_in`]: one bit per type code
+/// (`1 << IS_*`), as php-src's `MAY_BE_*` masks are (`zend_type_info.h`),
+/// so that a test of several types is a shift and an `and` on the type
+/// byte rather than a switch.
+pub mod tymask {
+    use super::ty;
+    /// `MAY_BE_UNDEF`
+    pub const UNDEF: u16 = 1 << ty::UNDEF;
+    /// `MAY_BE_NULL`
+    pub const NULL: u16 = 1 << ty::NULL;
+    /// `MAY_BE_FALSE | MAY_BE_TRUE`
+    pub const BOOL: u16 = 1 << ty::FALSE | 1 << ty::TRUE;
+    /// `MAY_BE_LONG`
+    pub const LONG: u16 = 1 << ty::LONG;
+    /// `MAY_BE_DOUBLE`
+    pub const DOUBLE: u16 = 1 << ty::DOUBLE;
+    /// `MAY_BE_STRING`
+    pub const STRING: u16 = 1 << ty::STRING;
+    /// `MAY_BE_ARRAY`
+    pub const ARRAY: u16 = 1 << ty::ARRAY;
+    /// `MAY_BE_OBJECT`
+    pub const OBJECT: u16 = 1 << ty::OBJECT;
+    /// `MAY_BE_RESOURCE`
+    pub const RESOURCE: u16 = 1 << ty::RESOURCE;
+    /// `MAY_BE_REF`
+    pub const REFERENCE: u16 = 1 << ty::REFERENCE;
+}
+
+/// `IS_TYPE_REFCOUNTED`, in `u1.v.type_flags`.
+pub const IS_TYPE_REFCOUNTED: u8 = 1;
+/// `IS_TYPE_COLLECTABLE`, in `u1.v.type_flags`.
+pub const IS_TYPE_COLLECTABLE: u8 = 2;
+/// `Z_TYPE_FLAGS_SHIFT`
+const FLAGS_SHIFT: u32 = 8;
+/// `IS_STRING_EX`
+pub const IS_STRING_EX: u32 = ty::STRING as u32 | (IS_TYPE_REFCOUNTED as u32) << FLAGS_SHIFT;
+/// `IS_ARRAY_EX`
+pub const IS_ARRAY_EX: u32 =
+    ty::ARRAY as u32 | ((IS_TYPE_REFCOUNTED | IS_TYPE_COLLECTABLE) as u32) << FLAGS_SHIFT;
+/// `IS_OBJECT_EX`
+pub const IS_OBJECT_EX: u32 =
+    ty::OBJECT as u32 | ((IS_TYPE_REFCOUNTED | IS_TYPE_COLLECTABLE) as u32) << FLAGS_SHIFT;
+/// `IS_RESOURCE_EX`
+pub const IS_RESOURCE_EX: u32 = ty::RESOURCE as u32 | (IS_TYPE_REFCOUNTED as u32) << FLAGS_SHIFT;
+/// `IS_REFERENCE_EX`
+pub const IS_REFERENCE_EX: u32 =
+    ty::REFERENCE as u32 | ((IS_TYPE_REFCOUNTED | IS_TYPE_COLLECTABLE) as u32) << FLAGS_SHIFT;
+
+/// A PHP value: php-src's `zval`, exactly. Sixteen bytes: the value word
+/// (`zend_value`) at offset 0, `u1` (`type`, `type_flags`, `extra`) at 8,
+/// `u2` at 12 (`Zend/zend_types.h`, `struct _zval_struct`; the offsets are
+/// those `scripts/c_layout.c` prints for PHP 8.5 on x86-64). `IS_UNDEF`
+/// (type 0) is an empty slot, as in C.
 ///
-/// This is php-src's one test for every type (`Z_REFCOUNTED`). It works
-/// because every handle is one word at offset 8, every counted block
-/// starts with its 32-bit count, and a handle that is not counted (an
-/// interned or short string, the empty array) has a low bit set.
+/// Whether the value holds a counted block is `u1.v.type_flags`'s
+/// `IS_TYPE_REFCOUNTED` bit (`Z_REFCOUNTED`), set when the value is made:
+/// an interned or short string, and the shared empty array, are stored
+/// without it (`IS_INTERNED_STRING_EX`, `ZVAL_EMPTY_ARRAY`).
+#[repr(C)]
+pub struct Value {
+    /// `value`
+    value: ZendValue,
+    /// `u1.v.type`. An enum of the type codes, so that the byte's other
+    /// values are a niche: `Option<Value>` is 16 bytes, `None` a type
+    /// byte no value has.
+    ty: TypeCode,
+    /// `u1.v.type_flags`
+    flags: u8,
+    /// `u1.v.u.extra`
+    extra: u16,
+    /// `u2`
+    u2: u32,
+}
+
+/// The type codes a [`Value`] holds (`IS_UNDEF` to `IS_REFERENCE`), as the
+/// type byte's own type.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // made by transmuting a code (`TypeCode::of`)
+enum TypeCode {
+    Undef = ty::UNDEF,
+    Null = ty::NULL,
+    False = ty::FALSE,
+    True = ty::TRUE,
+    Long = ty::LONG,
+    Double = ty::DOUBLE,
+    String = ty::STRING,
+    Array = ty::ARRAY,
+    Object = ty::OBJECT,
+    Resource = ty::RESOURCE,
+    Reference = ty::REFERENCE,
+}
+
+impl TypeCode {
+    /// The code `t`, which is one of `IS_UNDEF` to `IS_REFERENCE`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[allow(clippy::inline_always)] // a byte
+    const fn of(t: u8) -> TypeCode {
+        assert!(t <= ty::REFERENCE, "not a value type code");
+        // SAFETY: `t` is one of the discriminants (tested above).
+        unsafe { std::mem::transmute::<u8, TypeCode>(t) }
+    }
+}
+
+const _: () = {
+    assert!(size_of::<Value>() == 16);
+    assert!(size_of::<Option<Value>>() == 16);
+    assert!(std::mem::offset_of!(Value, value) == 0);
+    assert!(std::mem::offset_of!(Value, ty) == 8);
+    assert!(std::mem::offset_of!(Value, flags) == 9);
+    assert!(std::mem::offset_of!(Value, extra) == 10);
+    assert!(std::mem::offset_of!(Value, u2) == 12);
+    assert!(size_of::<ZendValue>() == 8);
+};
+
+/// The offset of `u1.v.type` in a [`Value`], for code that reads the bytes
+/// (the JIT, [`addref_raw`], [`drop_raw`]).
+pub const TYPE_OFFSET: usize = 8;
+/// The offset of `u1.v.type_flags`.
+pub const TYPE_FLAGS_OFFSET: usize = 9;
+
+/// `Z_TRY_ADDREF`: raises the count of what the [`Value`] at `p` holds, if
+/// it is counted (`Z_REFCOUNTED`: the `type_flags` bit).
 ///
 /// # Safety
 ///
-/// `p` points at a valid `Value` or `Option<Value>`.
-#[inline(always)]
+/// `p` points at a valid `Value`.
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 pub(crate) unsafe fn addref_raw(p: *const u8) {
-    // SAFETY: the tag is the first byte; tags 4 to 8 hold a handle.
+    // SAFETY: `type_flags` is the byte at offset 9; a counted value's word
+    // is a block that starts with its 32-bit count.
     unsafe {
-        if (*p).wrapping_sub(TAG_HANDLE) < HANDLE_TAGS {
-            let rc = p.add(8).cast::<*mut u32>().read();
-            if rc.addr() & 3 == 0 {
-                debug_assert!(*rc != u32::MAX, "refcount overflow");
-                *rc = (*rc).wrapping_add(1);
-            }
+        if *p.add(TYPE_FLAGS_OFFSET) & IS_TYPE_REFCOUNTED != 0 {
+            let rc = p.cast::<*mut u32>().read();
+            debug_assert!(*rc != u32::MAX, "refcount overflow");
+            *rc = (*rc).wrapping_add(1);
         }
     }
 }
@@ -104,31 +237,25 @@ pub(crate) unsafe fn addref_raw(p: *const u8) {
 /// # Safety
 ///
 /// As [`addref_raw`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 pub(crate) unsafe fn addref_raw_n(p: *const u8, n: u32) {
     // SAFETY: as in `addref_raw`.
     unsafe {
-        if (*p).wrapping_sub(TAG_HANDLE) < HANDLE_TAGS {
-            let rc = p.add(8).cast::<*mut u32>().read();
-            if rc.addr() & 3 == 0 {
-                *rc = (*rc).wrapping_add(n);
-            }
+        if *p.add(TYPE_FLAGS_OFFSET) & IS_TYPE_REFCOUNTED != 0 {
+            let rc = p.cast::<*mut u32>().read();
+            *rc = (*rc).wrapping_add(n);
         }
     }
 }
 
-/// `i_zval_ptr_dtor`: releases what the 16 bytes at `p` (a `Value` or an
-/// `Option<Value>`) hold. The bytes are left as they were: the caller
-/// treats the slot as empty afterwards.
+/// `i_zval_ptr_dtor`: releases what the [`Value`] at `p` holds. The bytes
+/// are left as they were: the caller treats the slot as empty afterwards.
 ///
-/// One test for every type, as php-src's `Z_REFCOUNTED`: the tag is one of
-/// the five handle tags and the handle's low bits are clear (an interned or
-/// short string, or the empty array, is not counted). Then the count, the
-/// first 32 bits of every counted block: the last holder goes out of line
-/// to the cold [`drop_last`] (`rc_dtor_func`), any other is one decrement
-/// and, for a reference, `gc_check_possible_root`. No jump table and no
-/// call while the count stays above zero, where `drop_in_place::<Value>`
-/// dispatches on the tag through a table and a call.
+/// `Z_REFCOUNTED` (the `type_flags` bit), then the count, the first 32 bits
+/// of every counted block: the last holder goes out of line to the cold
+/// [`drop_last`] (`rc_dtor_func`), any other is one decrement and, for a
+/// reference, `gc_check_possible_root`.
 ///
 /// php-src decrements first and destroys at zero; here the test is for 1
 /// before the decrement, because an object's last handle lets the object
@@ -137,33 +264,58 @@ pub(crate) unsafe fn addref_raw_n(p: *const u8, n: u32) {
 ///
 /// # Safety
 ///
-/// `p` points at a valid `Value` or `Option<Value>` that is not used again.
-#[inline(always)]
+/// `p` points at a valid `Value` that is not used again.
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // `i_zval_ptr_dtor` is `zend_always_inline`
 pub(crate) unsafe fn drop_raw(p: *mut u8) {
     // SAFETY: as in `addref_raw`; the last holder goes through the type's
     // own release.
     unsafe {
-        if (*p).wrapping_sub(TAG_HANDLE) < HANDLE_TAGS {
-            let rc = p.add(8).cast::<*mut u32>().read();
-            if rc.addr() & 3 == 0 {
-                if *rc == 1 {
-                    drop_last(p);
-                } else {
-                    *rc -= 1;
-                    // `gc_check_possible_root` of a reference that is not
-                    // buffered yet (its `GC_INFO`, the word after the count).
-                    // Arrays and objects are buffered by the engine's
-                    // release sites (`php_vm::gc`), not by the release.
-                    if *p == TAG_REFERENCE {
-                        let r = &*p.add(8).cast::<PhpRef>();
-                        if r.gc_mark() == 0 && r.holds_collectable() {
-                            crate::ref_roots::released(r);
-                        }
-                    }
+        if *p.add(TYPE_FLAGS_OFFSET) & IS_TYPE_REFCOUNTED != 0 {
+            let rc = p.cast::<*mut u32>().read();
+            if *rc == 1 {
+                drop_last(p);
+            } else {
+                *rc -= 1;
+                // `gc_check_possible_root` of a reference that is not
+                // buffered yet (its `GC_INFO`, the word after the count),
+                // out of line so that every inline release stays the
+                // decrement. Arrays and objects are buffered by the
+                // engine's release sites (`php_vm::gc`), not by the release.
+                if *p.add(TYPE_OFFSET) == ty::REFERENCE {
+                    ref_released(p);
                 }
             }
         }
+    }
+}
+
+/// The release of a counted value ([`drop_raw`] past its
+/// `Z_REFCOUNTED_P` test), out of line for `Value`'s drop.
+///
+/// # Safety
+///
+/// As [`drop_raw`].
+#[inline(never)]
+unsafe fn drop_counted(p: *mut u8) {
+    // SAFETY: the caller's.
+    unsafe { drop_raw(p) }
+}
+
+/// `gc_check_possible_root` of a reference one holder let go of, others
+/// still holding it: buffered as a possible root when it is not yet and
+/// holds an array or an object.
+///
+/// # Safety
+///
+/// `p` points at a valid `Value` holding a reference.
+#[inline(never)]
+unsafe fn ref_released(p: *mut u8) {
+    // SAFETY: the caller's: the value word is the reference's handle.
+    let r = unsafe { &*p.cast::<PhpRef>() };
+    if r.gc_mark() == 0 && r.holds_collectable() {
+        crate::ref_roots::released(r);
     }
 }
 
@@ -173,24 +325,1109 @@ pub(crate) unsafe fn drop_raw(p: *mut u8) {
 ///
 /// # Safety
 ///
-/// `p` points at a valid `Value` or `Option<Value>` holding a counted
-/// handle whose count is 1, and is not used again.
+/// `p` points at a valid `Value` holding a counted handle whose count is
+/// 1, and is not used again.
 #[cold]
 #[inline(never)]
 unsafe fn drop_last(p: *mut u8) {
-    // SAFETY: the caller's.
-    unsafe { std::ptr::drop_in_place(p.cast::<Value>()) }
+    // SAFETY: the caller's: the type says which handle the payload word
+    // is; it is read out once and dropped through the handle type's own
+    // release, which sees the last count.
+    unsafe {
+        let w = p.cast::<*mut u8>().read();
+        match *p.add(TYPE_OFFSET) {
+            ty::STRING => drop(std::mem::transmute::<*mut u8, ZStr>(w)),
+            ty::ARRAY => drop(std::mem::transmute::<*mut u8, ZArray>(w)),
+            ty::OBJECT => drop(std::mem::transmute::<*mut u8, Obj>(w)),
+            ty::RESOURCE => drop(std::mem::transmute::<*mut u8, Resource>(w)),
+            ty::REFERENCE => drop(std::mem::transmute::<*mut u8, PhpRef>(w)),
+            _ => {}
+        }
+    }
 }
 
 impl Clone for Value {
     /// `ZVAL_COPY`: the 16 bytes, and one increment when what they hold is
     /// counted.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn clone(&self) -> Value {
-        // SAFETY: the copy is a second holder, which the increment paid for.
+        // `ZVAL_COPY` copies the value word and `u1.type_info`, not `u2`
+        // (a bucket's chain link, a temporary's `fe_pos`): the copy's `u2`
+        // is 0.
+        let p = std::ptr::from_ref(self).cast::<u8>();
+        let mut out = std::mem::MaybeUninit::<Value>::uninit();
+        let o = out.as_mut_ptr().cast::<u8>();
+        // SAFETY: the copy is a second holder, which the increment paid
+        // for; the word at 0 and `type_info` at 8 are read whole and
+        // written with `u2` 0 into a value's 16 bytes.
         unsafe {
-            addref_raw(std::ptr::from_ref(self).cast());
-            std::ptr::read(self)
+            addref_raw(p);
+            o.cast::<u64>().write(p.cast::<u64>().read());
+            o.add(TYPE_OFFSET)
+                .cast::<u32>()
+                .write(p.add(TYPE_OFFSET).cast::<u32>().read());
+            o.add(12).cast::<u32>().write(0);
+            out.assume_init()
+        }
+    }
+}
+
+impl Drop for Value {
+    /// `i_zval_ptr_dtor` of a value nothing uses again ([`drop_raw`]): the
+    /// `Z_REFCOUNTED_P` test, the count decremented in line, and the last
+    /// holder's release (`rc_dtor_func`) out of line.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[allow(clippy::inline_always)] // `i_zval_ptr_dtor` is `zend_always_inline`
+    fn drop(&mut self) {
+        // The `Z_REFCOUNTED_P` test inline (one byte test and a branch at
+        // every drop site), the decrement and what follows it out of line
+        // ([`drop_counted`]): the hot paths drop values at many sites, and
+        // the whole release inline at each grew the interpreter's hot code
+        // more than the call costs.
+        if self.is_refcounted() {
+            // SAFETY: `self` is a valid counted value, not used again.
+            unsafe { drop_counted(std::ptr::from_mut(self).cast()) }
+        }
+    }
+}
+
+impl Default for Value {
+    /// `IS_NULL`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    fn default() -> Value {
+        Value::Null
+    }
+}
+
+impl fmt::Debug for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.kind() {
+            Kind::Undef => f.write_str("Undef"),
+            Kind::Null => f.write_str("Null"),
+            Kind::Bool(b) => f.debug_tuple("Bool").field(&b).finish(),
+            Kind::Int(i) => f.debug_tuple("Int").field(&i).finish(),
+            Kind::Float(x) => f.debug_tuple("Float").field(&x).finish(),
+            Kind::Str(s) => f.debug_tuple("Str").field(s).finish(),
+            Kind::Array(a) => f.debug_tuple("Array").field(a).finish(),
+            Kind::Object(o) => f.debug_tuple("Object").field(o).finish(),
+            Kind::Resource(r) => f.debug_tuple("Resource").field(r).finish(),
+            Kind::Reference(r) => f.debug_tuple("Reference").field(r).finish(),
+        }
+    }
+}
+
+/// A handle type [`Value::take_handle_unchecked`] moves out: one word, of
+/// the value type `TYPE`.
+pub trait TakenHandle: Sized {
+    /// The value type whose word this handle is.
+    const TYPE: u8;
+}
+impl TakenHandle for ZStr {
+    const TYPE: u8 = ty::STRING;
+}
+impl TakenHandle for ZArray {
+    const TYPE: u8 = ty::ARRAY;
+}
+impl TakenHandle for PhpRef {
+    const TYPE: u8 = ty::REFERENCE;
+}
+
+/// A borrowed view of a [`Value`] by its type, for `match`
+/// (`Z_TYPE_P` and the `Z_*_P` accessors). The discriminants are php-src's
+/// type codes (`IS_FALSE` for both booleans), so the view's tag is the
+/// value's type byte and a `match` on a view is one switch on that byte,
+/// as C's `switch (Z_TYPE_P(zv))` is.
+#[derive(Debug, Clone, Copy)]
+#[repr(u8)]
+pub enum Kind<'a> {
+    /// `IS_UNDEF`
+    Undef = ty::UNDEF,
+    /// `IS_NULL`
+    Null = ty::NULL,
+    /// `IS_FALSE` / `IS_TRUE`
+    Bool(&'a bool) = ty::FALSE,
+    /// `IS_LONG`
+    Int(&'a i64) = ty::LONG,
+    /// `IS_DOUBLE`
+    Float(&'a f64) = ty::DOUBLE,
+    /// `IS_STRING`
+    Str(&'a ZStr) = ty::STRING,
+    /// `IS_ARRAY`
+    Array(&'a ZArray) = ty::ARRAY,
+    /// `IS_OBJECT`
+    Object(&'a Obj) = ty::OBJECT,
+    /// `IS_RESOURCE`
+    Resource(&'a Resource) = ty::RESOURCE,
+    /// `IS_REFERENCE`
+    Reference(&'a PhpRef) = ty::REFERENCE,
+}
+
+/// What [`Kinds`] takes a view of, by reference to a slice element: a
+/// value (`Kind`), a borrowed value (`Kind` of the value's own lifetime,
+/// not the slice's), or an optional one (`Option<Kind>`, for a list of
+/// optional arguments).
+pub trait ToKind<'a> {
+    /// The view.
+    type Out: Copy + Default;
+    /// The view of the element `self` refers to.
+    fn to_kind(self) -> Self::Out;
+}
+
+impl<'a> ToKind<'a> for &'a Value {
+    type Out = Kind<'a>;
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    fn to_kind(self) -> Kind<'a> {
+        self.kind()
+    }
+}
+
+impl<'a> ToKind<'a> for &&'a Value {
+    type Out = Kind<'a>;
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    fn to_kind(self) -> Kind<'a> {
+        (*self).kind()
+    }
+}
+
+impl<'a> ToKind<'a> for &Option<&'a Value> {
+    type Out = Option<Kind<'a>>;
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    fn to_kind(self) -> Option<Kind<'a>> {
+        self.map(Value::kind)
+    }
+}
+
+impl Kind<'_> {
+    /// `IS_NULL`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub const fn is_null(&self) -> bool {
+        matches!(self, Kind::Null)
+    }
+
+    /// [`Value::type_name`] of the value this views.
+    #[must_use]
+    pub fn type_name(&self) -> std::borrow::Cow<'static, str> {
+        match self {
+            Kind::Object(o) => std::borrow::Cow::Owned(o.class_name().to_string_lossy()),
+            Kind::Reference(r) => r.with(Value::type_name),
+            Kind::Undef | Kind::Null => std::borrow::Cow::Borrowed("null"),
+            Kind::Bool(_) => std::borrow::Cow::Borrowed("bool"),
+            Kind::Int(_) => std::borrow::Cow::Borrowed("int"),
+            Kind::Float(_) => std::borrow::Cow::Borrowed("float"),
+            Kind::Str(_) => std::borrow::Cow::Borrowed("string"),
+            Kind::Array(_) => std::borrow::Cow::Borrowed("array"),
+            Kind::Resource(_) => std::borrow::Cow::Borrowed("resource"),
+        }
+    }
+}
+
+impl Default for Kind<'_> {
+    /// `IS_UNDEF`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    fn default() -> Self {
+        Kind::Undef
+    }
+}
+
+/// How many views [`Kinds`] keeps inline.
+pub const KINDS_INLINE: usize = 4;
+
+/// The views of a slice of values, for slice patterns on a builtin's
+/// arguments (`match Kinds::of(args).as_slice() { &[Kind::Str(s), Kind::Bool(b)]
+/// => ... }`): the bindings are copied out of the views, so they borrow the
+/// values, not this buffer. Up to [`KINDS_INLINE`] values are kept inline
+/// (a builtin's arguments: more go to the heap); the views are built where
+/// the match is, so the buffer is not copied.
+pub struct Kinds<K> {
+    inline: [K; KINDS_INLINE],
+    len: usize,
+    heap: Vec<K>,
+}
+
+impl<K: Copy + Default> Kinds<K> {
+    /// The views of `vals`, in order.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[allow(clippy::inline_always)] // once per direct builtin call
+    #[must_use]
+    pub fn of<'s, 'a, T>(vals: &'s [T]) -> Kinds<K>
+    where
+        &'s T: ToKind<'a, Out = K>,
+    {
+        let mut k = Kinds {
+            inline: [K::default(); KINDS_INLINE],
+            len: vals.len(),
+            heap: Vec::new(),
+        };
+        if vals.len() <= KINDS_INLINE {
+            for (slot, v) in k.inline.iter_mut().zip(vals) {
+                *slot = v.to_kind();
+            }
+        } else {
+            k.heap = vals.iter().map(ToKind::to_kind).collect();
+        }
+        k
+    }
+
+    /// The views, as a slice.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[allow(clippy::inline_always)] // once per direct builtin call
+    #[must_use]
+    pub fn as_slice(&self) -> &[K] {
+        if self.len <= KINDS_INLINE {
+            &self.inline[..self.len]
+        } else {
+            &self.heap
+        }
+    }
+}
+
+impl<K: fmt::Debug + Copy + Default> fmt::Debug for Kinds<K> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.as_slice()).finish()
+    }
+}
+
+impl AsRef<Value> for Value {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    fn as_ref(&self) -> &Value {
+        self
+    }
+}
+
+/// A writable view of a [`Value`] by its type. Writing a handle through it
+/// keeps the type: a string stays a string. Use [`Value::set`] to change
+/// the type.
+#[derive(Debug)]
+#[repr(u8)] // the discriminants are the type codes, as in `Kind`
+pub enum KindMut<'a> {
+    /// `IS_UNDEF`
+    Undef = ty::UNDEF,
+    /// `IS_NULL`
+    Null = ty::NULL,
+    /// `IS_FALSE` / `IS_TRUE`
+    Bool(bool) = ty::FALSE,
+    /// `IS_LONG`
+    Int(&'a mut i64) = ty::LONG,
+    /// `IS_DOUBLE`
+    Float(&'a mut f64) = ty::DOUBLE,
+    /// `IS_STRING`: through a guard that resets the type info when it
+    /// goes, as `ZVAL_STR` does (a string written in place may become
+    /// counted).
+    Str(HandleMut<'a, ZStr>) = ty::STRING,
+    /// `IS_ARRAY`: through a guard that resets the type info when it goes,
+    /// as `ZVAL_ARR` does (the shared empty array, written to, becomes a
+    /// counted one).
+    Array(HandleMut<'a, ZArray>) = ty::ARRAY,
+    /// `IS_OBJECT`
+    Object(&'a mut Obj) = ty::OBJECT,
+    /// `IS_RESOURCE`
+    Resource(&'a mut Resource) = ty::RESOURCE,
+    /// `IS_REFERENCE`
+    Reference(&'a mut PhpRef) = ty::REFERENCE,
+}
+
+/// A `zval` that lives in a container which owns its `u2` word: a
+/// table's element (`u2` is the bucket's chain link, `Z_NEXT`), a frame's
+/// slot. Read it as a [`Value`] (it derefs to one); write it only through
+/// its methods, which replace the value word and `u1` and keep `u2`, as
+/// php-src's `ZVAL_COPY_VALUE` and the other `ZVAL_*` setters do. A plain
+/// assignment of a whole `Value` would overwrite `u2`, so a `Slot` lends
+/// no `&mut Value`.
+#[repr(transparent)]
+pub struct Slot(Value);
+
+const _: () = assert!(size_of::<Slot>() == 16);
+
+impl Deref for Slot {
+    type Target = Value;
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    fn deref(&self) -> &Value {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Slot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.0, f)
+    }
+}
+
+impl Slot {
+    /// The slot at `v`, a `Value` its container owns.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn from_mut(v: &mut Value) -> &mut Slot {
+        // SAFETY: `Slot` is `repr(transparent)` over `Value`.
+        unsafe { &mut *std::ptr::from_mut(v).cast::<Slot>() }
+    }
+
+    /// The slots at `v`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn from_mut_slice(v: &mut [Value]) -> &mut [Slot] {
+        // SAFETY: as in `from_mut`.
+        unsafe { &mut *(std::ptr::from_mut(v) as *mut [Slot]) }
+    }
+
+    /// `ZVAL_COPY_VALUE(slot, v)` after releasing the old value.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub fn set(&mut self, v: Value) {
+        drop(self.0.assign(v));
+    }
+
+    /// The old value out, `v` in (`u2` kept).
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn replace(&mut self, v: Value) -> Value {
+        self.0.assign(v)
+    }
+
+    /// The value out, `null` in (`u2` kept): `std::mem::take`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn take(&mut self) -> Value {
+        self.0.assign(Value::Null)
+    }
+
+    /// The value out, `IS_UNDEF` in (`u2` kept).
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn take_undef(&mut self) -> Value {
+        self.0.assign(Value::UNDEF)
+    }
+
+    /// The value by its type, writable (a string or array through a guard
+    /// that resets the type info; `u2` is never written).
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn kind_mut(&mut self) -> KindMut<'_> {
+        self.0.kind_mut()
+    }
+
+    /// The array's table, writable (`SEPARATE_ARRAY`).
+    #[inline]
+    #[must_use]
+    pub fn as_array_mut(&mut self) -> Option<&mut crate::array::HashTable> {
+        self.0.as_array_mut()
+    }
+
+    /// `ZVAL_MAKE_REF`.
+    #[inline]
+    pub fn make_ref(&mut self) -> PhpRef {
+        self.0.make_ref()
+    }
+
+    /// `ZVAL_UNREF`.
+    #[inline]
+    pub fn unwrap_reference(&mut self) {
+        self.0.unwrap_reference();
+    }
+
+    /// `Z_EXTRA = e`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub fn set_extra(&mut self, e: u16) {
+        self.0.set_extra(e);
+    }
+
+    /// The writable value behind the slot, for a caller that writes it only
+    /// through `u2`-keeping methods ([`Value::set`], [`Value::assign`],
+    /// [`Value::kind_mut`], ...), never by plain assignment.
+    ///
+    /// # Safety
+    ///
+    /// The caller never assigns or swaps the whole `Value`
+    /// (`*v = ...`, `std::mem::replace`, `std::mem::swap`).
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub unsafe fn value_mut(&mut self) -> &mut Value {
+        &mut self.0
+    }
+
+    /// [`Value::as_int_mut`]: the payload written in place, `u2` kept.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn as_int_mut(&mut self) -> Option<&mut i64> {
+        self.0.as_int_mut()
+    }
+
+    /// [`Value::as_float_mut`]: the payload written in place, `u2` kept.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn as_float_mut(&mut self) -> Option<&mut f64> {
+        self.0.as_float_mut()
+    }
+
+    /// [`Value::array_mut_unshared`]: the handle unchanged, `u2` kept.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub fn array_mut_unshared(&mut self) -> Option<&mut crate::array::HashTable> {
+        self.0.array_mut_unshared()
+    }
+}
+
+/// A writable string or array handle lent by [`Value::kind_mut`]. When it
+/// goes, the value's type info is set again from the handle (`ZVAL_STR`,
+/// `ZVAL_ARR`): whether the handle is counted may have changed.
+#[derive(Debug)]
+pub struct HandleMut<'a, T> {
+    v: &'a mut Value,
+    _t: std::marker::PhantomData<T>,
+}
+
+impl<'a, T> HandleMut<'a, T> {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    fn new(v: &'a mut Value) -> HandleMut<'a, T> {
+        HandleMut {
+            v,
+            _t: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<T> Deref for HandleMut<'_, T> {
+    type Target = T;
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    fn deref(&self) -> &T {
+        // SAFETY: made only for a value whose type is `T`'s.
+        unsafe { self.v.handle() }
+    }
+}
+
+impl<T> std::ops::DerefMut for HandleMut<'_, T> {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as in `deref`.
+        unsafe { self.v.handle_mut() }
+    }
+}
+
+impl<T> Drop for HandleMut<'_, T> {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    fn drop(&mut self) {
+        self.v.refresh_type_info();
+    }
+}
+
+/// A [`Value`] taken apart by its type, owning its handle.
+#[derive(Debug)]
+#[repr(u8)] // the discriminants are the type codes, as in `Kind`
+pub enum Owned {
+    /// `IS_UNDEF`
+    Undef = ty::UNDEF,
+    /// `IS_NULL`
+    Null = ty::NULL,
+    /// `IS_FALSE` / `IS_TRUE`
+    Bool(bool) = ty::FALSE,
+    /// `IS_LONG`
+    Int(i64) = ty::LONG,
+    /// `IS_DOUBLE`
+    Float(f64) = ty::DOUBLE,
+    /// `IS_STRING`
+    Str(ZStr) = ty::STRING,
+    /// `IS_ARRAY`
+    Array(ZArray) = ty::ARRAY,
+    /// `IS_OBJECT`
+    Object(Obj) = ty::OBJECT,
+    /// `IS_RESOURCE`
+    Resource(Resource) = ty::RESOURCE,
+    /// `IS_REFERENCE`
+    Reference(PhpRef) = ty::REFERENCE,
+}
+
+impl From<Owned> for Value {
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    fn from(o: Owned) -> Value {
+        match o {
+            Owned::Undef => Value::UNDEF,
+            Owned::Null => Value::Null,
+            Owned::Bool(b) => Value::Bool(b),
+            Owned::Int(i) => Value::Int(i),
+            Owned::Float(f) => Value::Float(f),
+            Owned::Str(s) => Value::Str(s),
+            Owned::Array(a) => Value::Array(a),
+            Owned::Object(o) => Value::Object(o),
+            Owned::Resource(r) => Value::Resource(r),
+            Owned::Reference(r) => Value::Reference(r),
+        }
+    }
+}
+
+/// A `Value` in a `static`: only a value that holds no handle (a scalar),
+/// which no thread can change or release.
+struct StaticValue(Value);
+// SAFETY: it holds `IS_NULL`, no pointer; it is never written.
+unsafe impl Sync for StaticValue {}
+static NULL_VALUE: StaticValue = StaticValue(Value::Null);
+
+impl Value {
+    /// A `'static` `null`, for slices of argument references filled before
+    /// the arguments (`&Value::Null` is not promoted: `Value` has `Drop`).
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn null_ref() -> &'static Value {
+        &NULL_VALUE.0
+    }
+}
+
+/// The constructors keep the names the values had as enum variants, so
+/// `Value::Int(5)` still makes an `IS_LONG`.
+#[allow(non_snake_case, non_upper_case_globals)]
+impl Value {
+    /// `ZVAL_UNDEF`: an empty slot.
+    pub const UNDEF: Value = Value::raw(ZendValue { lval: 0 }, ty::UNDEF as u32);
+    /// `ZVAL_NULL`.
+    pub const Null: Value = Value::raw(ZendValue { lval: 0 }, ty::NULL as u32);
+
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    const fn raw(value: ZendValue, type_info: u32) -> Value {
+        Value {
+            value,
+            ty: TypeCode::of(type_info as u8),
+            flags: (type_info >> FLAGS_SHIFT) as u8,
+            extra: (type_info >> 16) as u16,
+            u2: 0,
+        }
+    }
+
+    /// `ZVAL_BOOL`: `IS_TRUE` or `IS_FALSE`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub const fn Bool(b: bool) -> Value {
+        Value::raw(
+            ZendValue { lval: 0 },
+            if b { ty::TRUE } else { ty::FALSE } as u32,
+        )
+    }
+
+    /// `ZVAL_LONG`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub const fn Int(i: i64) -> Value {
+        Value::raw(ZendValue { lval: i }, ty::LONG as u32)
+    }
+
+    /// `ZVAL_DOUBLE`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub const fn Float(f: f64) -> Value {
+        Value::raw(ZendValue { dval: f }, ty::DOUBLE as u32)
+    }
+
+    /// `ZVAL_STR`: `IS_STRING_EX` for a counted string, `IS_STRING`
+    /// without flags for an interned or short one
+    /// (`IS_INTERNED_STRING_EX`).
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn Str(s: ZStr) -> Value {
+        let t = if s.is_counted() {
+            IS_STRING_EX
+        } else {
+            u32::from(ty::STRING)
+        };
+        let w = std::mem::ManuallyDrop::new(s);
+        // SAFETY: `ZStr` is one word; the value now owns it.
+        Value::raw(
+            ZendValue {
+                ptr: unsafe { std::mem::transmute_copy(&*w) },
+            },
+            t,
+        )
+    }
+
+    /// `ZVAL_ARR`: `IS_ARRAY_EX`, or `IS_ARRAY` without flags for the
+    /// shared empty array (`ZVAL_EMPTY_ARRAY`).
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn Array(a: ZArray) -> Value {
+        let w = std::mem::ManuallyDrop::new(a);
+        // SAFETY: `ZArray` is one word; the value now owns it.
+        let p: *mut u8 = unsafe { std::mem::transmute_copy(&*w) };
+        let t = if p.addr() & 3 == 0 {
+            IS_ARRAY_EX
+        } else {
+            u32::from(ty::ARRAY)
+        };
+        Value::raw(ZendValue { ptr: p }, t)
+    }
+
+    /// `ZVAL_OBJ`: `IS_OBJECT_EX`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn Object(o: Obj) -> Value {
+        let w = std::mem::ManuallyDrop::new(o);
+        // SAFETY: `Obj` is one word; the value now owns it.
+        Value::raw(
+            ZendValue {
+                ptr: unsafe { std::mem::transmute_copy(&*w) },
+            },
+            IS_OBJECT_EX,
+        )
+    }
+
+    /// `ZVAL_RES`: `IS_RESOURCE_EX`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn Resource(r: Resource) -> Value {
+        let w = std::mem::ManuallyDrop::new(r);
+        // SAFETY: `Resource` is one word; the value now owns it.
+        Value::raw(
+            ZendValue {
+                ptr: unsafe { std::mem::transmute_copy(&*w) },
+            },
+            IS_RESOURCE_EX,
+        )
+    }
+
+    /// `ZVAL_REF`: `IS_REFERENCE_EX`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn Reference(r: PhpRef) -> Value {
+        let w = std::mem::ManuallyDrop::new(r);
+        // SAFETY: `PhpRef` is one word; the value now owns it.
+        Value::raw(
+            ZendValue {
+                ptr: unsafe { std::mem::transmute_copy(&*w) },
+            },
+            IS_REFERENCE_EX,
+        )
+    }
+
+    /// The type info of a string or array set again from its handle
+    /// (`ZVAL_STR`, `ZVAL_ARR`): `IS_TYPE_REFCOUNTED` (and for an array
+    /// `IS_TYPE_COLLECTABLE`) when the handle is counted. `extra` stays.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    fn refresh_type_info(&mut self) {
+        // SAFETY: the word is the handle of the value's own type.
+        let t = unsafe {
+            match self.ty() {
+                ty::STRING => {
+                    if self.handle::<ZStr>().is_counted() {
+                        IS_STRING_EX
+                    } else {
+                        u32::from(ty::STRING)
+                    }
+                }
+                ty::ARRAY => {
+                    if self.value.ptr.addr() & 3 == 0 {
+                        IS_ARRAY_EX
+                    } else {
+                        u32::from(ty::ARRAY)
+                    }
+                }
+                _ => return,
+            }
+        };
+        // The type stays; the flags follow the handle.
+        self.flags = (t >> FLAGS_SHIFT) as u8;
+    }
+
+    /// `Z_TYPE_P`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub const fn ty(&self) -> u8 {
+        self.ty as u8
+    }
+
+    /// `Z_TYPE_INFO_P`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub const fn type_info(&self) -> u32 {
+        self.ty as u32 | (self.flags as u32) << FLAGS_SHIFT | (self.extra as u32) << 16
+    }
+
+    /// Whether the value's type is one of `mask` ([`tymask`]): one shift
+    /// and one `and` on the type byte, whatever the number of types.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[allow(clippy::inline_always)] // a type test
+    #[must_use]
+    pub const fn ty_in(&self, mask: u16) -> bool {
+        // The type byte is 0 to 10 (`TypeCode`), so the shift is in range;
+        // a mask of one type folds to one compare.
+        (1u16 << self.ty()) & mask != 0
+    }
+
+    /// `Z_REFCOUNTED_P`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub const fn is_refcounted(&self) -> bool {
+        self.flags & IS_TYPE_REFCOUNTED != 0
+    }
+
+    /// `Z_ISUNDEF_P`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub const fn is_undef(&self) -> bool {
+        self.ty() == ty::UNDEF
+    }
+
+    /// `Z_EXTRA_P`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub const fn extra(&self) -> u16 {
+        self.extra
+    }
+
+    /// `Z_EXTRA_P = e`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub fn set_extra(&mut self, e: u16) {
+        self.extra = e;
+    }
+
+    /// `u2`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub const fn u2(&self) -> u32 {
+        self.u2
+    }
+
+    /// `u2 = v`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub fn set_u2(&mut self, v: u32) {
+        self.u2 = v;
+    }
+
+    /// The value's word read as the handle type `T`, borrowed.
+    ///
+    /// # Safety
+    ///
+    /// The value's type is `T`'s.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    unsafe fn handle<T>(&self) -> &T {
+        // SAFETY: the word is the handle (the caller's type test), one word
+        // at offset 0.
+        unsafe { &*std::ptr::from_ref(&self.value).cast::<T>() }
+    }
+
+    /// As [`handle`](Self::handle), writable.
+    ///
+    /// # Safety
+    ///
+    /// As [`handle`](Self::handle).
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    unsafe fn handle_mut<T>(&mut self) -> &mut T {
+        // SAFETY: as in `handle`.
+        unsafe { &mut *std::ptr::from_mut(&mut self.value).cast::<T>() }
+    }
+
+    /// The value by its type, borrowed.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn kind(&self) -> Kind<'_> {
+        // SAFETY: each arm reads the member its type says is live.
+        unsafe {
+            match self.ty() {
+                ty::NULL => Kind::Null,
+                ty::FALSE => Kind::Bool(&false),
+                ty::TRUE => Kind::Bool(&true),
+                ty::LONG => Kind::Int(&self.value.lval),
+                ty::DOUBLE => Kind::Float(&self.value.dval),
+                ty::STRING => Kind::Str(self.handle()),
+                ty::ARRAY => Kind::Array(self.handle()),
+                ty::OBJECT => Kind::Object(self.handle()),
+                ty::RESOURCE => Kind::Resource(self.handle()),
+                ty::REFERENCE => Kind::Reference(self.handle()),
+                _ => Kind::Undef,
+            }
+        }
+    }
+
+    /// The value by its type, writable.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn kind_mut(&mut self) -> KindMut<'_> {
+        // SAFETY: as in `kind`.
+        unsafe {
+            match self.ty() {
+                ty::NULL => KindMut::Null,
+                ty::FALSE => KindMut::Bool(false),
+                ty::TRUE => KindMut::Bool(true),
+                ty::LONG => KindMut::Int(&mut self.value.lval),
+                ty::DOUBLE => KindMut::Float(&mut self.value.dval),
+                ty::STRING => KindMut::Str(HandleMut::new(self)),
+                ty::ARRAY => KindMut::Array(HandleMut::new(self)),
+                ty::OBJECT => KindMut::Object(self.handle_mut()),
+                ty::RESOURCE => KindMut::Resource(self.handle_mut()),
+                ty::REFERENCE => KindMut::Reference(self.handle_mut()),
+                _ => KindMut::Undef,
+            }
+        }
+    }
+
+    /// The value taken apart by its type; the handle moves out.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn into_owned(self) -> Owned {
+        let v = std::mem::ManuallyDrop::new(self);
+        // SAFETY: each arm reads the member its type says is live, once;
+        // the value is not dropped (`ManuallyDrop`).
+        unsafe {
+            let w = v.value.ptr;
+            match v.ty() {
+                ty::NULL => Owned::Null,
+                ty::FALSE => Owned::Bool(false),
+                ty::TRUE => Owned::Bool(true),
+                ty::LONG => Owned::Int(v.value.lval),
+                ty::DOUBLE => Owned::Float(v.value.dval),
+                ty::STRING => Owned::Str(std::mem::transmute::<*mut u8, ZStr>(w)),
+                ty::ARRAY => Owned::Array(std::mem::transmute::<*mut u8, ZArray>(w)),
+                ty::OBJECT => Owned::Object(std::mem::transmute::<*mut u8, Obj>(w)),
+                ty::RESOURCE => Owned::Resource(std::mem::transmute::<*mut u8, Resource>(w)),
+                ty::REFERENCE => Owned::Reference(std::mem::transmute::<*mut u8, PhpRef>(w)),
+                _ => Owned::Undef,
+            }
+        }
+    }
+
+    /// The object handle moved out, or the value back when it holds none.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub fn try_into_obj(self) -> Result<Obj, Value> {
+        if self.ty() != ty::OBJECT {
+            return Err(self);
+        }
+        let v = std::mem::ManuallyDrop::new(self);
+        // SAFETY: an `IS_OBJECT` zval's payload is its handle, moved out
+        // once; the zval is not dropped.
+        Ok(unsafe { std::mem::transmute::<*mut u8, Obj>(v.value.ptr) })
+    }
+
+    /// The array handle moved out, or the value back when it holds none.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub fn try_into_array(self) -> Result<ZArray, Value> {
+        if self.ty() != ty::ARRAY {
+            return Err(self);
+        }
+        let v = std::mem::ManuallyDrop::new(self);
+        // SAFETY: as in `try_into_obj`, for `IS_ARRAY`.
+        Ok(unsafe { std::mem::transmute::<*mut u8, ZArray>(v.value.ptr) })
+    }
+
+    /// The string moved out, or the value back when it holds none.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub fn try_into_str(self) -> Result<ZStr, Value> {
+        if self.ty() != ty::STRING {
+            return Err(self);
+        }
+        let v = std::mem::ManuallyDrop::new(self);
+        // SAFETY: as in `try_into_obj`, for `IS_STRING`.
+        Ok(unsafe { std::mem::transmute::<*mut u8, ZStr>(v.value.ptr) })
+    }
+
+    /// The reference moved out, or the value back when it is none.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub fn try_into_ref(self) -> Result<PhpRef, Value> {
+        if self.ty() != ty::REFERENCE {
+            return Err(self);
+        }
+        let v = std::mem::ManuallyDrop::new(self);
+        // SAFETY: as in `try_into_obj`, for `IS_REFERENCE`.
+        Ok(unsafe { std::mem::transmute::<*mut u8, PhpRef>(v.value.ptr) })
+    }
+
+    /// `ZVAL_COPY_VALUE` into `self` after releasing what it held.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub fn set(&mut self, v: Value) {
+        drop(self.assign(v));
+    }
+
+    /// `ZVAL_UNDEF` after taking the value out.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn take_undef(&mut self) -> Value {
+        self.assign(Value::UNDEF)
+    }
+
+    /// `ZVAL_COPY_VALUE(self, v)` into a slot that holds a value: the value
+    /// word and `u1` are replaced, `u2` stays (a bucket's chain link, a
+    /// temporary's `fe_pos`); the old value is returned, `u2` cleared.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn assign(&mut self, v: Value) -> Value {
+        // `ZVAL_COPY_VALUE`: the value word and `u1.type_info` (type, flags
+        // and extra as one 32-bit word, as C's `Z_TYPE_INFO`) read out and
+        // written, `u2` neither read nor written: two loads, two stores.
+        let v = std::mem::ManuallyDrop::new(v);
+        let dst = std::ptr::from_mut(self).cast::<u8>();
+        let src = std::ptr::from_ref::<Value>(&v).cast::<u8>();
+        let mut old = std::mem::MaybeUninit::<Value>::uninit();
+        let o = old.as_mut_ptr().cast::<u8>();
+        // SAFETY: `dst`, `src` and `o` are values' 16 bytes: the word at 0
+        // and `type_info` at 8 (asserted with `Value`'s layout) are read
+        // and written whole. `old` gets the slot's value and type with
+        // `u2` 0, a valid value that owns what the slot held; the slot gets
+        // `v`'s, which `ManuallyDrop` does not release again.
+        unsafe {
+            o.cast::<u64>().write(dst.cast::<u64>().read());
+            o.add(TYPE_OFFSET)
+                .cast::<u32>()
+                .write(dst.add(TYPE_OFFSET).cast::<u32>().read());
+            o.add(12).cast::<u32>().write(0);
+            dst.cast::<u64>().write(src.cast::<u64>().read());
+            dst.add(TYPE_OFFSET)
+                .cast::<u32>()
+                .write(src.add(TYPE_OFFSET).cast::<u32>().read());
+            old.assume_init()
+        }
+    }
+
+    /// The value taken out, `IS_UNDEF` left in its place with `u2` kept
+    /// (`ZVAL_UNDEF` of a bucket's value keeps its chain link).
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn take_keep_u2(&mut self) -> Value {
+        self.assign(Value::UNDEF)
+    }
+
+    /// `!Z_ISUNDEF_P`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub const fn is_def(&self) -> bool {
+        !self.is_undef()
+    }
+
+    /// `ZVAL_COPY_VALUE` of `v` into the slot, `u2` kept; the old value, or
+    /// `None` when the slot was `IS_UNDEF`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub fn replace(&mut self, v: Value) -> Option<Value> {
+        let old = self.assign(v);
+        if old.is_undef() {
+            None
+        } else {
+            Some(old)
+        }
+    }
+
+    /// The value taken out (`None` for `IS_UNDEF`), `IS_UNDEF` left with
+    /// `u2` kept.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub fn take(&mut self) -> Option<Value> {
+        let old = self.take_keep_u2();
+        if old.is_undef() {
+            None
+        } else {
+            Some(old)
+        }
+    }
+
+    /// The value, or `None` for `IS_UNDEF`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn as_opt(&self) -> Option<&Value> {
+        if self.is_undef() {
+            None
+        } else {
+            Some(self)
+        }
+    }
+
+    /// As [`as_opt`](Self::as_opt), writable.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn as_opt_mut(&mut self) -> Option<&mut Value> {
+        if self.is_undef() {
+            None
+        } else {
+            Some(self)
+        }
+    }
+
+    /// The slot's value, `v` stored first when it is `IS_UNDEF` (`u2`
+    /// kept).
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub fn get_or_insert(&mut self, v: Value) -> &mut Value {
+        if self.is_undef() {
+            drop(self.assign(v));
+        }
+        self
+    }
+
+    /// The value, or `None` for `IS_UNDEF`, by value.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn into_opt(self) -> Option<Value> {
+        if self.is_undef() {
+            None
+        } else {
+            Some(self)
+        }
+    }
+
+    /// `v`, or `IS_UNDEF` for `None`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn from_opt(v: Option<Value>) -> Value {
+        match v {
+            Some(v) => v,
+            None => Value::UNDEF,
         }
     }
 }
@@ -203,7 +1440,8 @@ impl Value {
     /// `rc_dtor_func`). `drop(v)` is the same release through
     /// `drop_in_place::<Value>`, a call and a jump table; hot paths use
     /// this.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // `i_zval_ptr_dtor` is `zend_always_inline`
     pub fn release(self) {
         let mut v = std::mem::ManuallyDrop::new(self);
@@ -215,13 +1453,13 @@ impl Value {
     /// [`release`](Self::release) of a slot that may be empty (`IS_UNDEF`
     /// is not counted): the same one test, as `None` has a tag that is not
     /// a handle tag.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // `i_zval_ptr_dtor` is `zend_always_inline`
     pub fn release_opt(v: Option<Value>) {
-        let mut v = std::mem::ManuallyDrop::new(v);
-        // SAFETY: as in `release`; `Option<Value>` is 16 bytes with the tag
-        // first (`addref_raw` and `drop_raw` take either).
-        unsafe { drop_raw((&raw mut v).cast::<u8>()) }
+        if let Some(v) = v {
+            v.release();
+        }
     }
 
     /// A string value of `s`.
@@ -255,18 +1493,18 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn deref(&self) -> Value {
-        match self {
-            Value::Reference(r) => r.get(),
-            other => other.clone(),
+        match self.kind() {
+            Kind::Reference(r) => r.get(),
+            _ => self.clone(),
         }
     }
 
     /// `ZVAL_UNREF`: a reference is replaced by its value, moved out when
     /// this is its only holder, else copied.
     pub fn unwrap_reference(&mut self) {
-        if let Value::Reference(r) = self {
+        if let Some(r) = self.as_php_ref() {
             let v = if r.refcount() == 1 { r.take() } else { r.get() };
-            *self = v;
+            self.set(v);
         }
     }
 
@@ -274,85 +1512,203 @@ impl Value {
     /// already is one; returns a handle to that reference.
     #[inline]
     pub fn make_ref(&mut self) -> PhpRef {
-        if let Value::Reference(r) = self {
+        if let Some(r) = self.as_php_ref() {
             return r.clone();
         }
-        let r = PhpRef::new(std::mem::take(self));
-        *self = Value::Reference(r.clone());
+        let r = PhpRef::new(self.assign(Value::Null));
+        self.set(Value::Reference(r.clone()));
         r
     }
 
     /// `Z_ISREF`.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn is_reference(&self) -> bool {
-        matches!(self, Value::Reference(_))
+        self.ty() == ty::REFERENCE
     }
 
     /// `Z_TYPE == IS_NULL`.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn is_null(&self) -> bool {
-        matches!(self, Value::Null)
+        self.ty() == ty::NULL
+    }
+
+    /// `&Z_LVAL_P`, when this is an int: written in place, the type kept.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn as_int_mut(&mut self) -> Option<&mut i64> {
+        if self.ty() == ty::LONG {
+            // SAFETY: an `IS_LONG` zval's live member is `lval`.
+            Some(unsafe { &mut self.value.lval })
+        } else {
+            None
+        }
+    }
+
+    /// `&Z_DVAL_P`, when this is a float: written in place, the type kept.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn as_float_mut(&mut self) -> Option<&mut f64> {
+        if self.ty() == ty::DOUBLE {
+            // SAFETY: an `IS_DOUBLE` zval's live member is `dval`.
+            Some(unsafe { &mut self.value.dval })
+        } else {
+            None
+        }
+    }
+
+    /// `Z_TYPE == IS_ARRAY`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn is_array(&self) -> bool {
+        self.ty() == ty::ARRAY
+    }
+
+    /// `Z_TYPE == IS_OBJECT`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn is_object(&self) -> bool {
+        self.ty() == ty::OBJECT
+    }
+
+    /// `Z_TYPE == IS_STRING`.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn is_string(&self) -> bool {
+        self.ty() == ty::STRING
     }
 
     /// The integer, if this is one.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn as_int(&self) -> Option<i64> {
-        match self {
-            Value::Int(i) => Some(*i),
-            _ => None,
+        if self.ty() == ty::LONG {
+            // SAFETY: the type says the member is live.
+            Some(unsafe { self.value.lval })
+        } else {
+            None
         }
     }
 
     /// The float, if this is one.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn as_float(&self) -> Option<f64> {
-        match self {
-            Value::Float(f) => Some(*f),
-            _ => None,
+        if self.ty() == ty::DOUBLE {
+            // SAFETY: the type says the member is live.
+            Some(unsafe { self.value.dval })
+        } else {
+            None
         }
     }
 
     /// The boolean, if this is one.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn as_bool(&self) -> Option<bool> {
-        match self {
-            Value::Bool(b) => Some(*b),
+        match self.ty() {
+            ty::TRUE => Some(true),
+            ty::FALSE => Some(false),
             _ => None,
         }
     }
 
     /// The string, if this is one.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn as_str(&self) -> Option<&ZStr> {
-        match self {
-            Value::Str(s) => Some(s),
-            _ => None,
+        if self.ty() == ty::STRING {
+            // SAFETY: the type says the word is that handle.
+            Some(unsafe { self.handle() })
+        } else {
+            None
         }
     }
 
     /// The string's bytes, if this is a string.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn as_bytes(&self) -> Option<&[u8]> {
-        match self {
-            Value::Str(s) => Some(s.as_bytes()),
+        match self.kind() {
+            Kind::Str(s) => Some(s.as_bytes()),
             _ => None,
         }
     }
 
     /// The array, if this is one.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn as_array(&self) -> Option<&ZArray> {
-        match self {
-            Value::Array(a) => Some(a),
-            _ => None,
+        if self.ty() == ty::ARRAY {
+            // SAFETY: the type says the word is that handle.
+            Some(unsafe { self.handle() })
+        } else {
+            None
+        }
+    }
+
+    /// The handle moved out of a value known to hold one of `T`'s type,
+    /// `IS_UNDEF` left: only the type word is written (`ZVAL_UNDEF`; the
+    /// value word stays as it was, `u2` too), so a release that already
+    /// matched the type takes the handle with one load and one store.
+    ///
+    /// # Safety
+    ///
+    /// The value's type is the one whose handle `T` is (`IS_STRING` for
+    /// [`ZStr`], `IS_ARRAY` for [`ZArray`], `IS_REFERENCE` for [`PhpRef`]).
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[allow(clippy::inline_always)] // one load and one store
+    pub unsafe fn take_handle_unchecked<T: TakenHandle>(&mut self) -> T {
+        debug_assert_eq!(self.ty(), T::TYPE);
+        // SAFETY: the caller's: the value word is a `T`, which now has one
+        // owner, the result; the slot is left `IS_UNDEF`, owning nothing.
+        unsafe {
+            let w = self.value.ptr;
+            std::ptr::from_mut(self)
+                .cast::<u8>()
+                .add(TYPE_OFFSET)
+                .cast::<u32>()
+                .write(u32::from(ty::UNDEF));
+            std::mem::transmute_copy::<*mut u8, T>(&w)
+        }
+    }
+
+    /// The value word's bits (`zend_value` as a 64-bit integer): equal for
+    /// two values of one type exactly when they hold the same number, the
+    /// same float bits or the same handle.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub const fn word(&self) -> u64 {
+        // SAFETY: every member is 8 plain bytes.
+        unsafe { self.value.lval.cast_unsigned() }
+    }
+
+    /// The reference, if this is one (`Z_REF_P` after `Z_ISREF_P`).
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn as_php_ref(&self) -> Option<&PhpRef> {
+        if self.ty() == ty::REFERENCE {
+            // SAFETY: the type says the word is that handle.
+            Some(unsafe { self.handle() })
+        } else {
+            None
         }
     }
 
@@ -361,19 +1717,43 @@ impl Value {
     #[inline]
     #[must_use]
     pub fn as_array_mut(&mut self) -> Option<&mut crate::array::HashTable> {
-        match self {
-            Value::Array(a) => Some(a.make_mut()),
-            _ => None,
+        if self.ty() != ty::ARRAY {
+            return None;
         }
+        // SAFETY: an `IS_ARRAY` value's word is its `ZArray`.
+        let t = std::ptr::from_mut::<crate::array::HashTable>(
+            unsafe { self.handle_mut::<ZArray>() }.make_mut(),
+        );
+        // `SEPARATE_ARRAY` may have replaced the shared empty array by a
+        // counted one: `ZVAL_ARR`'s type info.
+        self.refresh_type_info();
+        // SAFETY: the table is the value's own, borrowed as long as `self`.
+        Some(unsafe { &mut *t })
+    }
+
+    /// The array's table when this is an array held by this handle alone
+    /// (no separation, so the type info stays as it is).
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    pub fn array_mut_unshared(&mut self) -> Option<&mut crate::array::HashTable> {
+        if self.ty() != ty::ARRAY {
+            return None;
+        }
+        // SAFETY: an `IS_ARRAY` value's word is its `ZArray`; nothing
+        // about the handle changes.
+        unsafe { self.handle_mut::<ZArray>() }.get_mut_unshared()
     }
 
     /// The object, if this is one.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn as_object(&self) -> Option<&Obj> {
-        match self {
-            Value::Object(o) => Some(o),
-            _ => None,
+        if self.ty() == ty::OBJECT {
+            // SAFETY: the type says the word is that handle.
+            Some(unsafe { self.handle() })
+        } else {
+            None
         }
     }
 
@@ -381,10 +1761,10 @@ impl Value {
     /// `string`, ...; an object by its class).
     #[must_use]
     pub fn type_name(&self) -> std::borrow::Cow<'static, str> {
-        match self {
-            Value::Object(o) => std::borrow::Cow::Owned(o.class_name().to_string_lossy()),
-            Value::Reference(r) => r.with(Value::type_name),
-            other => std::borrow::Cow::Borrowed(other.kind_name()),
+        match self.kind() {
+            Kind::Object(o) => std::borrow::Cow::Owned(o.class_name().to_string_lossy()),
+            Kind::Reference(r) => r.with(Value::type_name),
+            _ => std::borrow::Cow::Borrowed(self.kind_name()),
         }
     }
 
@@ -392,16 +1772,16 @@ impl Value {
     /// `int`, `float`, `string`, `array`, `object`, `resource`.
     #[must_use]
     pub fn kind_name(&self) -> &'static str {
-        match self {
-            Value::Null => "null",
-            Value::Bool(_) => "bool",
-            Value::Int(_) => "int",
-            Value::Float(_) => "float",
-            Value::Str(_) => "string",
-            Value::Array(_) => "array",
-            Value::Object(_) => "object",
-            Value::Resource(_) => "resource",
-            Value::Reference(r) => r.with(Value::kind_name),
+        match self.kind() {
+            Kind::Undef | Kind::Null => "null",
+            Kind::Bool(_) => "bool",
+            Kind::Int(_) => "int",
+            Kind::Float(_) => "float",
+            Kind::Str(_) => "string",
+            Kind::Array(_) => "array",
+            Kind::Object(_) => "object",
+            Kind::Resource(_) => "resource",
+            Kind::Reference(r) => r.with(Value::kind_name),
         }
     }
 
@@ -409,17 +1789,17 @@ impl Value {
     /// `array`, `object`, `resource` or `resource (closed)`.
     #[must_use]
     pub fn legacy_type_name(&self) -> &'static str {
-        match self {
-            Value::Null => "NULL",
-            Value::Bool(_) => "boolean",
-            Value::Int(_) => "integer",
-            Value::Float(_) => "double",
-            Value::Str(_) => "string",
-            Value::Array(_) => "array",
-            Value::Object(_) => "object",
-            Value::Resource(r) if r.is_closed() => "resource (closed)",
-            Value::Resource(_) => "resource",
-            Value::Reference(r) => r.with(Value::legacy_type_name),
+        match self.kind() {
+            Kind::Undef | Kind::Null => "NULL",
+            Kind::Bool(_) => "boolean",
+            Kind::Int(_) => "integer",
+            Kind::Float(_) => "double",
+            Kind::Str(_) => "string",
+            Kind::Array(_) => "array",
+            Kind::Object(_) => "object",
+            Kind::Resource(r) if r.is_closed() => "resource (closed)",
+            Kind::Resource(_) => "resource",
+            Kind::Reference(r) => r.with(Value::legacy_type_name),
         }
     }
 
@@ -428,75 +1808,82 @@ impl Value {
     #[must_use]
     pub fn is_scalar(&self) -> bool {
         matches!(
-            self,
-            Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
+            self.ty(),
+            ty::FALSE | ty::TRUE | ty::LONG | ty::DOUBLE | ty::STRING
         )
     }
 
     /// A scalar or a string: a value whose copy is its bytes or one
     /// string count, and whose release runs no PHP code and frees no
     /// possible cycle.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn is_plain(&self) -> bool {
-        matches!(
-            self,
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
-        )
+        // The codes `IS_NULL` to `IS_STRING` are consecutive: one range
+        // test.
+        self.ty().wrapping_sub(ty::NULL) <= ty::STRING - ty::NULL
     }
 
     /// `zend_zval_value_name`: as [`type_name`](Self::type_name), but an
     /// object is its class and a boolean its value.
     #[must_use]
     pub fn value_name(&self) -> String {
-        match self {
-            Value::Bool(true) => "true".to_string(),
-            Value::Bool(false) => "false".to_string(),
-            Value::Object(o) => o.class_name().to_string_lossy(),
-            Value::Reference(r) => r.with(Value::value_name),
-            other => other.type_name().into_owned(),
+        match self.kind() {
+            Kind::Bool(true) => "true".to_string(),
+            Kind::Bool(false) => "false".to_string(),
+            Kind::Object(o) => o.class_name().to_string_lossy(),
+            Kind::Reference(r) => r.with(Value::value_name),
+            _ => self.type_name().into_owned(),
         }
     }
 }
 
 impl From<bool> for Value {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn from(b: bool) -> Value {
         Value::Bool(b)
     }
 }
 impl From<i64> for Value {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn from(i: i64) -> Value {
         Value::Int(i)
     }
 }
 impl From<i32> for Value {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn from(i: i32) -> Value {
         Value::Int(i64::from(i))
     }
 }
 impl From<u32> for Value {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn from(i: u32) -> Value {
         Value::Int(i64::from(i))
     }
 }
 impl From<f64> for Value {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn from(f: f64) -> Value {
         Value::Float(f)
     }
 }
 impl From<ZStr> for Value {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn from(s: ZStr) -> Value {
         Value::Str(s)
     }
 }
 impl From<&ZStr> for Value {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn from(s: &ZStr) -> Value {
         Value::Str(s.clone())
     }
@@ -532,19 +1919,22 @@ impl From<Vec<u8>> for Value {
     }
 }
 impl From<ZArray> for Value {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn from(a: ZArray) -> Value {
         Value::Array(a)
     }
 }
 impl From<Obj> for Value {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn from(o: Obj) -> Value {
         Value::Object(o)
     }
 }
 impl From<PhpRef> for Value {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn from(r: PhpRef) -> Value {
         Value::Reference(r)
     }
@@ -562,16 +1952,16 @@ impl PartialEq for Value {
     /// resources are equal when they are the same one; two references are
     /// equal when they are the same reference or hold equal values.
     fn eq(&self, other: &Value) -> bool {
-        match (self, other) {
-            (Value::Null, Value::Null) => true,
-            (Value::Bool(a), Value::Bool(b)) => a == b,
-            (Value::Int(a), Value::Int(b)) => a == b,
-            (Value::Float(a), Value::Float(b)) => a == b,
-            (Value::Str(a), Value::Str(b)) => a == b,
-            (Value::Array(a), Value::Array(b)) => a == b,
-            (Value::Object(a), Value::Object(b)) => Obj::ptr_eq(a, b),
-            (Value::Resource(a), Value::Resource(b)) => Resource::ptr_eq(a, b),
-            (Value::Reference(a), Value::Reference(b)) => {
+        match (self.kind(), other.kind()) {
+            (Kind::Undef, Kind::Undef) | (Kind::Null, Kind::Null) => true,
+            (Kind::Bool(a), Kind::Bool(b)) => a == b,
+            (Kind::Int(a), Kind::Int(b)) => a == b,
+            (Kind::Float(a), Kind::Float(b)) => a == b,
+            (Kind::Str(a), Kind::Str(b)) => a == b,
+            (Kind::Array(a), Kind::Array(b)) => a == b,
+            (Kind::Object(a), Kind::Object(b)) => Obj::ptr_eq(a, b),
+            (Kind::Resource(a), Kind::Resource(b)) => Resource::ptr_eq(a, b),
+            (Kind::Reference(a), Kind::Reference(b)) => {
                 PhpRef::ptr_eq(a, b) || *a.borrow() == *b.borrow()
             }
             _ => false,
@@ -717,7 +2107,8 @@ impl Obj {
     }
 
     /// The object's handle number (`spl_object_id`).
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn handle(&self) -> u32 {
         self.as_dyn().handle()
@@ -732,7 +2123,8 @@ impl Obj {
 
     /// The object as an `F` (see [`downcast_ref`](Self::downcast_ref)), as
     /// a pointer that carries the provenance of the whole block.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn payload_ptr<F: 'static>(&self) -> Option<NonNull<F>> {
         // SAFETY: the payload is inside the block.
@@ -742,7 +2134,8 @@ impl Obj {
 
     /// The address of the block holding the object `payload` (what
     /// [`addr`](Self::addr) of its handles gives).
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn addr_of_payload<T>(payload: &T) -> usize {
         std::ptr::from_ref(payload) as usize - obj_payload_offset::<T>()
@@ -764,14 +2157,16 @@ impl Obj {
         })
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn head(&self) -> &ObjHead {
         // SAFETY: the block lives while a handle does.
         unsafe { self.0.as_ref() }
     }
 
     /// The address of the object inside its block.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn payload(&self) -> *const () {
         // Every object type is aligned to 16 at most, so it starts at 32.
         // SAFETY: inside the block.
@@ -779,7 +2174,8 @@ impl Obj {
     }
 
     /// The object as its trait.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn as_dyn(&self) -> &dyn PhpObject {
         // SAFETY: the two halves are those of the fat pointer `new` took
@@ -793,7 +2189,8 @@ impl Obj {
 
     /// The object as a `T`, if that is its type (or the header type of its
     /// family). One comparison, no call.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {
         if self.head().type_id == TypeId::of::<T>() {
@@ -810,7 +2207,8 @@ impl Obj {
     /// `OnceLock`) compares with two loads instead of building the 128-bit
     /// constant in registers, then casts with
     /// [`Obj::downcast_ref_unchecked`]: the VM's property and method paths.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn header_type_id(&self) -> TypeId {
         self.head().type_id
@@ -822,7 +2220,8 @@ impl Obj {
     /// # Safety
     ///
     /// [`Obj::header_type_id`] is `TypeId::of::<T>()`.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub unsafe fn downcast_ref_unchecked<T: 'static>(&self) -> &T {
         debug_assert_eq!(self.head().type_id, TypeId::of::<T>());
@@ -832,35 +2231,40 @@ impl Obj {
     }
 
     /// Whether the object is a `T` (or of the family of header `T`).
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn is<T: 'static>(&self) -> bool {
         self.head().type_id == TypeId::of::<T>()
     }
 
     /// Whether the two handles are the same object.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn ptr_eq(a: &Obj, b: &Obj) -> bool {
         a.0 == b.0
     }
 
     /// The block's address: the object's identity.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn addr(&self) -> usize {
         self.0.as_ptr() as usize
     }
 
     /// `GC_REFCOUNT`.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn strong_count(&self) -> u32 {
         self.head().strong.get()
     }
 
     /// `GC_REFCOUNT`.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn refcount(&self) -> u32 {
         self.head().strong.get()
@@ -878,7 +2282,8 @@ impl Obj {
 
 /// The same object (`===` on objects).
 impl PartialEq for Obj {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn eq(&self, other: &Obj) -> bool {
         Obj::ptr_eq(self, other)
     }
@@ -887,7 +2292,8 @@ impl Eq for Obj {}
 
 impl Deref for Obj {
     type Target = dyn PhpObject;
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn deref(&self) -> &(dyn PhpObject + 'static) {
         self.as_dyn()
     }
@@ -895,7 +2301,8 @@ impl Deref for Obj {
 
 impl Clone for Obj {
     /// `GC_ADDREF`.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn clone(&self) -> Obj {
         let c = &self.head().strong;
         debug_assert!(c.get() != u32::MAX, "object refcount overflow");
@@ -907,7 +2314,8 @@ impl Clone for Obj {
 impl Drop for Obj {
     /// `OBJ_RELEASE`; the last handle first lets the object act
     /// ([`PhpObject::release_last`]).
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn drop(&mut self) {
         let c = &self.head().strong;
         let n = c.get();
@@ -1023,7 +2431,8 @@ impl ObjWeak {
     }
 
     /// The block's address: the identity of the object it was taken from.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn addr(&self) -> usize {
         self.0.as_ptr() as usize
@@ -1038,7 +2447,8 @@ impl ObjWeak {
     }
 
     /// Whether the two handles are of the same object.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn ptr_eq(a: &ObjWeak, b: &ObjWeak) -> bool {
         a.0 == b.0
@@ -1164,14 +2574,16 @@ impl Resource {
         NEXT_RESOURCE.with(|n| n.set(next));
     }
 
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn inner(&self) -> &ResBox {
         // SAFETY: the block lives while a handle does.
         unsafe { self.0.as_ref() }
     }
 
     /// `Z_RES_HANDLE`: the resource number.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn handle(&self) -> i64 {
         self.inner().handle
@@ -1224,7 +2636,8 @@ impl Resource {
     }
 
     /// Whether the two handles are the same resource.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[must_use]
     pub fn ptr_eq(a: &Resource, b: &Resource) -> bool {
         a.0 == b.0
@@ -1238,7 +2651,8 @@ impl Resource {
 }
 
 impl Clone for Resource {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn clone(&self) -> Resource {
         let c = &self.inner().count;
         c.set(c.get().wrapping_add(1));
@@ -1247,7 +2661,8 @@ impl Clone for Resource {
 }
 
 impl Drop for Resource {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     fn drop(&mut self) {
         let c = &self.inner().count;
         let n = c.get() - 1;
@@ -1276,6 +2691,76 @@ impl fmt::Debug for Resource {
 mod tests {
     use super::*;
 
+    /// `ty_in` agrees with `kind()` for every type.
+    #[test]
+    fn ty_in_matches_kind() {
+        let vals = [
+            Value::UNDEF,
+            Value::Null,
+            Value::Bool(false),
+            Value::Bool(true),
+            Value::Int(1),
+            Value::Float(1.0),
+            Value::from("s"),
+            Value::empty_array(),
+            Value::Object(Obj::dummy("X")),
+            Value::Reference(PhpRef::new(Value::Null)),
+        ];
+        for v in &vals {
+            let k = v.kind();
+            assert_eq!(v.ty_in(tymask::UNDEF), matches!(k, Kind::Undef));
+            assert_eq!(
+                v.ty_in(tymask::NULL | tymask::UNDEF),
+                matches!(k, Kind::Null | Kind::Undef)
+            );
+            assert_eq!(v.ty_in(tymask::BOOL), matches!(k, Kind::Bool(_)));
+            assert_eq!(
+                v.ty_in(tymask::LONG | tymask::DOUBLE),
+                matches!(k, Kind::Int(_) | Kind::Float(_))
+            );
+            assert_eq!(v.ty_in(tymask::STRING), matches!(k, Kind::Str(_)));
+            assert_eq!(
+                v.ty_in(tymask::ARRAY | tymask::OBJECT),
+                matches!(k, Kind::Array(_) | Kind::Object(_))
+            );
+            assert_eq!(v.ty_in(tymask::REFERENCE), matches!(k, Kind::Reference(_)));
+        }
+    }
+
+    /// The view of every type, with the payload read in place.
+    #[test]
+    fn kind_views_every_type() {
+        assert!(Value::UNDEF.ty_in(crate::tymask::UNDEF));
+        assert!(Value::Null.ty_in(crate::tymask::NULL));
+        assert!(matches!(Value::Bool(false).kind(), Kind::Bool(false)));
+        assert!(matches!(Value::Bool(true).kind(), Kind::Bool(true)));
+        assert!(matches!(Value::Int(-7).kind(), Kind::Int(-7)));
+        assert!(
+            matches!(Value::Float(2.5).kind(), Kind::Float(x) if x.to_bits() == 2.5f64.to_bits())
+        );
+        let s = Value::Str(ZStr::from("a counted string, long enough"));
+        assert!(
+            matches!(s.kind(), Kind::Str(z) if z.as_bytes() == b"a counted string, long enough")
+        );
+        let a = Value::Array(ZArray::from_values([Value::Int(1), Value::Int(2)]));
+        assert!(matches!(a.kind(), Kind::Array(x) if x.len() == 2));
+        assert!(matches!(Value::empty_array().kind(), Kind::Array(x) if x.is_empty()));
+        let r = Value::Reference(PhpRef::new(Value::Int(3)));
+        assert!(matches!(r.kind(), Kind::Reference(p) if p.get().as_int() == Some(3)));
+        let o = Value::Object(Obj::dummy("X"));
+        assert!(o.ty_in(crate::tymask::OBJECT));
+        // The tag is the type code (both booleans `IS_FALSE`).
+        for (v, code) in [
+            (Value::Int(1), ty::LONG),
+            (Value::Bool(true), ty::FALSE),
+            (Value::Null, ty::NULL),
+        ] {
+            // SAFETY: `Kind` is `repr(u8)`: its first byte is the tag.
+            let tag = unsafe { *std::ptr::from_ref(&v.kind()).cast::<u8>() };
+            assert_eq!(tag, code);
+        }
+    }
+
     #[test]
     fn header_type_id_is_the_payload_type() {
         let o = Obj::dummy("X");
@@ -1295,7 +2780,7 @@ mod tests {
         let s = Value::Str(ZStr::from(text));
         let t = s.clone();
         s.release();
-        assert!(matches!(&t, Value::Str(x) if x == text));
+        assert!(matches!(t.kind(), Kind::Str(x) if x.as_bytes() == text.as_bytes()));
         t.release();
 
         let a = ZArray::from_values([Value::Int(1)]);

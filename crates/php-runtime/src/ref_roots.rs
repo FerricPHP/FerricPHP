@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The possible-root buffers for references and arrays
 //! (`gc_check_possible_root`, `gc_possible_root`, `GC_REMOVE_FROM_BUFFER`,
-//! Zend/zend_gc.c), consumed by the VM's cycle collector.
+//! `Zend/zend_gc.c`), consumed by the VM's cycle collector.
 //!
 //! When a [`PhpRef`] handle is dropped while other handles remain, the
 //! reference may now be part of an unreachable cycle (`$a[] = &$a;
@@ -650,6 +650,7 @@ pub fn set_notify(f: Option<fn()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::value::Kind;
 
     fn arr() -> Value {
         Value::Array(list(1))
@@ -689,8 +690,8 @@ mod tests {
         unstash(s);
         assert_eq!(len(), 2);
         let roots = take();
-        assert!(matches!(&roots[0], Value::Reference(r) if PhpRef::ptr_eq(r, &a)));
-        assert!(matches!(&roots[1], Value::Reference(r) if PhpRef::ptr_eq(r, &b)));
+        assert!(matches!(roots[0].kind(), Kind::Reference(r) if PhpRef::ptr_eq(r, &a)));
+        assert!(matches!(roots[1].kind(), Kind::Reference(r) if PhpRef::ptr_eq(r, &b)));
         set_recording(false);
         drop(roots);
     }
@@ -713,7 +714,7 @@ mod tests {
         assert!(roots
             .iter()
             .zip(&refs)
-            .all(|(v, r)| matches!(v, Value::Reference(x) if PhpRef::ptr_eq(x, r))));
+            .all(|(v, r)| matches!(v.kind(), Kind::Reference(x) if PhpRef::ptr_eq(x, r))));
         set_recording(false);
         drop(roots);
     }
@@ -756,7 +757,7 @@ mod tests {
         assert_eq!(len(), 1);
         let roots = take();
         assert_eq!(roots.len(), 1);
-        assert!(matches!(&roots[0], Value::Reference(r) if PhpRef::ptr_eq(r, &b)));
+        assert!(matches!(roots[0].kind(), Kind::Reference(r) if PhpRef::ptr_eq(r, &b)));
         set_recording(false);
         drop(roots);
         drop(b);
@@ -853,9 +854,9 @@ mod tests {
         release_copy(&e);
         assert_eq!(e.gc_root_mark(), mb);
         let roots = take();
-        assert!(matches!(&roots[0], Value::Array(x) if ZArray::ptr_eq(x, &a)));
-        assert!(matches!(&roots[1], Value::Array(x) if ZArray::ptr_eq(x, &e)));
-        assert!(matches!(&roots[2], Value::Array(x) if ZArray::ptr_eq(x, &d)));
+        assert!(matches!(roots[0].kind(), Kind::Array(x) if ZArray::ptr_eq(x, &a)));
+        assert!(matches!(roots[1].kind(), Kind::Array(x) if ZArray::ptr_eq(x, &e)));
+        assert!(matches!(roots[2].kind(), Kind::Array(x) if ZArray::ptr_eq(x, &d)));
         set_recording(false);
         drop(roots);
         drop((a, d, e));
@@ -993,8 +994,8 @@ mod tests {
         release_copy(&b);
         let roots = take();
         assert_eq!(roots.len(), 2);
-        assert!(matches!(&roots[0], Value::Array(x) if ZArray::ptr_eq(x, &a)));
-        assert!(matches!(&roots[1], Value::Array(x) if ZArray::ptr_eq(x, &b)));
+        assert!(matches!(roots[0].kind(), Kind::Array(x) if ZArray::ptr_eq(x, &a)));
+        assert!(matches!(roots[1].kind(), Kind::Array(x) if ZArray::ptr_eq(x, &b)));
         assert_eq!((a.gc_root_mark(), b.gc_root_mark(), len()), (0, 0, 0));
         assert_eq!(a.refcount(), 2);
         drop(roots);
@@ -1028,7 +1029,7 @@ mod tests {
         unstash(s);
         assert_eq!(len(), 1);
         let roots = take();
-        assert!(matches!(&roots[0], Value::Array(x) if ZArray::ptr_eq(x, &a)));
+        assert!(matches!(roots[0].kind(), Kind::Array(x) if ZArray::ptr_eq(x, &a)));
         drop(roots);
         drop((a, c));
         set_recording(false);

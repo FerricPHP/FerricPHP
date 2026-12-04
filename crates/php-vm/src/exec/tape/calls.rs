@@ -65,6 +65,7 @@ use crate::opcode::{
 use crate::place::propcache::{accepts, PC_DYN, PC_NO_SET, PC_WRITE};
 use crate::vm::{FrameKind, PendingCall, RetTarget, Throw, Vm, VmResult};
 use php_runtime::{BinaryOp, Obj, Value};
+use php_runtime::{KeyRef, Kind, KindMut, Owned};
 use std::rc::Rc;
 
 /// The most arguments a prepared call takes: the pending call's inline
@@ -410,7 +411,8 @@ pub(super) unsafe fn generic_row(frame: *mut crate::vm::Frame, inst: &Inst) -> b
 }
 
 /// [`generic_row`] of the op at `at`, read from the frame's op array.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // once, in `generic_row`
 fn generic_op(f: &mut crate::vm::Frame, at: usize) -> bool {
     let code: *const crate::opcode::Code = Rc::as_ptr(f.code());
@@ -595,8 +597,8 @@ fn auto_global_place(code: &OpArray, place: u32) -> bool {
     }
     match &p.base {
         PlaceBase::Global(Operand::Lit(lit)) => matches!(
-            code.literals.get(*lit as usize),
-            Some(Value::Str(name)) if name.as_bytes().first() == Some(&b'_')
+            code.literals.get(*lit as usize).map(Value::kind),
+            Some(Kind::Str(name)) if name.as_bytes().first() == Some(&b'_')
         ),
         _ => false,
     }
@@ -914,7 +916,8 @@ pub(super) struct PlanSlot(std::cell::Cell<*mut Plan>);
 
 /// [`PlanSlot`]'s mark of a site that gets no plan: an address no plan
 /// has (a `Plan` is aligned to more than one byte).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // a constant
 fn plan_none() -> *mut Plan {
     std::ptr::without_provenance_mut(1)
@@ -931,7 +934,8 @@ impl PlanSlot {
     /// # Safety
     /// The slot is not cleared ([`PlanSlot::clear`]) while the plan
     /// returned is in use.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // a load and a compare per planned call
     unsafe fn plan(&self) -> Option<&Plan> {
         let p = self.0.get();
@@ -993,7 +997,8 @@ pub(super) fn number_plan_sites(tape: &mut [Inst]) -> usize {
 }
 
 /// The slot of plan site `site` of `code`'s tape.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // two loads
 fn plan_slot(code: &crate::opcode::Code, site: usize) -> Option<&PlanSlot> {
     code.tape.plans.get()?.get(site)
@@ -1348,7 +1353,8 @@ struct StaticHandles {
 
 /// A live class of a plan's weak handle, uncounted: null for none, `None`
 /// for a class that is gone.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of `plan_static_handles`
 fn plan_class_ptr(
     w: Option<&std::rc::Weak<crate::class::Class>>,
@@ -1375,7 +1381,8 @@ fn plan_class_ptr(
 /// Read without a count ([`StaticHandles`]): two weak handles were
 /// upgraded at each call (a test and an increment each) and released at
 /// each return.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of `call_plain`
 fn plan_static_handles(plan: &Plan, caller: &crate::vm::Frame) -> Option<StaticHandles> {
     let scope = plan_class_ptr(plan.method_scope.as_ref())?;
@@ -1428,7 +1435,8 @@ fn plan_static_handles(plan: &Plan, caller: &crate::vm::Frame) -> Option<StaticH
 /// nothing has run since that could let its classes go (the arguments'
 /// checks and copies run no PHP code); `frame` is readied and entered
 /// right after as `caller`'s callee.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of `call_planned`
 unsafe fn plan_enter_static(
     frame: &mut crate::vm::Frame,
@@ -1537,25 +1545,28 @@ fn getter_call(vm: &mut Vm, plan: &Plan) -> bool {
     };
     let v = {
         let o = match *obj {
-            Operand::Cv(cv) => match caller
-                .slots
-                .cvs()
-                .get(cv as usize)
-                .and_then(crate::vm::CvSlot::get)
-            {
-                Some(Value::Object(o)) => o,
-                _ => {
+            Operand::Cv(cv) => {
+                if let Some(Kind::Object(o)) = caller
+                    .slots
+                    .cvs()
+                    .get(cv as usize)
+                    .and_then(crate::vm::CvSlot::get)
+                    .map(Value::kind)
+                {
+                    o
+                } else {
                     std::hint::cold_path();
                     return false;
                 }
-            },
-            Operand::Unused => match caller.this() {
-                Some(o) => o,
-                None => {
+            }
+            Operand::Unused => {
+                if let Some(o) = caller.this() {
+                    o
+                } else {
                     std::hint::cold_path();
                     return false;
                 }
-            },
+            }
             // (A temporary receiver is consumed by the call: left to it.)
             _ => {
                 std::hint::cold_path();
@@ -1572,12 +1583,11 @@ fn getter_call(vm: &mut Vm, plan: &Plan) -> bool {
             return false;
         }
         let od = crate::object::data(o);
-        match accessor_get(&uf, plan.getter, od, plan.class_addr, plan.getter_scope) {
-            Some(v) => v,
-            None => {
-                std::hint::cold_path();
-                return false;
-            }
+        if let Some(v) = accessor_get(&uf, plan.getter, od, plan.class_addr, plan.getter_scope) {
+            v
+        } else {
+            std::hint::cold_path();
+            return false;
         }
     };
     match plan
@@ -1606,7 +1616,8 @@ fn call_plain_fetching(vm: &mut Vm, code: &OpArray, at: usize, plan: &Plan) -> b
 /// one when it changes. Before, the call upgraded the weak handle and
 /// dropped it again (an increment, a decrement and a test of the count
 /// on most calls).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of `call_planned`
 fn plan_fn(plan: &Plan) -> Option<std::mem::ManuallyDrop<Rc<UserFunction>>> {
     if plan.uf.strong_count() == 0 {
@@ -1627,7 +1638,8 @@ fn plan_fn(plan: &Plan) -> Option<std::mem::ManuallyDrop<Rc<UserFunction>>> {
 
 /// Whether the parameter `i` of `typed` (the callee, when a parameter
 /// declares a type) takes `v` as it is.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of `call_planned`
 fn plan_accepts(typed: Option<&UserFunction>, i: usize, v: &Value) -> bool {
     match typed
@@ -1643,13 +1655,14 @@ fn plan_accepts(typed: Option<&UserFunction>, i: usize, v: &Value) -> bool {
 /// (`ZEND_SEND_VAL`/`ZEND_SEND_VAR`'s `ZVAL_COPY` into
 /// `ZEND_CALL_VAR(call, opline->result.var)`): over nothing, as C writes
 /// over the uninitialised slot.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // one store per argument
-fn plan_put(slot: &mut Option<Value>, v: Value) {
-    debug_assert!(slot.is_none());
+fn plan_put(slot: &mut Value, v: Value) {
+    debug_assert!(slot.is_undef());
     // SAFETY: a readied frame's compiled variables are undefined (`None`
     // owns nothing): writing over one forgets nothing.
-    unsafe { std::ptr::write(slot, Some(v)) };
+    unsafe { std::ptr::write(slot, v) };
 }
 
 /// A planned call handed back after its first `upto` arguments were
@@ -1701,11 +1714,12 @@ fn unplan_args(
 /// pass of copies after it); a hand-back now undoes the stores instead
 /// ([`unplan_args`], cold).
 ///
-/// ref: Zend/zend_vm_def.h (`ZEND_INIT_FCALL`, `ZEND_SEND_VAL`,
-/// `ZEND_SEND_VAR`, `ZEND_DO_UCALL`), Zend/zend_execute.c
-/// (`i_init_func_execute_data`), Zend/zend_execute.h
+/// ref: `Zend/zend_vm_def.h` (`ZEND_INIT_FCALL`, `ZEND_SEND_VAL`,
+/// `ZEND_SEND_VAR`, `ZEND_DO_UCALL`), `Zend/zend_execute.c`
+/// (`i_init_func_execute_data`), `Zend/zend_execute.h`
 /// (`zend_vm_stack_push_call_frame_ex`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always, clippy::too_many_lines)] // the call sequence, in one piece
 fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, plan: &Plan) -> bool {
     let live = vm.frames.len();
@@ -1731,33 +1745,37 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
         PlanKind::Method(obj) => {
             let o = match *obj {
                 Operand::Cv(cv) => {
-                    match caller
+                    if let Some(Kind::Object(o)) = caller
                         .slots
                         .cvs()
                         .get(cv as usize)
                         .and_then(crate::vm::CvSlot::get)
+                        .map(Value::kind)
                     {
-                        Some(Value::Object(o)) => o,
-                        _ => {
-                            std::hint::cold_path();
-                            return false;
-                        }
+                        o
+                    } else {
+                        std::hint::cold_path();
+                        return false;
                     }
                 }
-                Operand::Tmp(t) => match caller.slots.tmps().get(t as usize) {
-                    Some(Value::Object(o)) => o,
-                    _ => {
+                Operand::Tmp(t) => {
+                    if let Some(Kind::Object(o)) =
+                        caller.slots.tmps().get(t as usize).map(Value::kind)
+                    {
+                        o
+                    } else {
                         std::hint::cold_path();
                         return false;
                     }
-                },
-                Operand::Unused => match caller.this() {
-                    Some(o) => o,
-                    None => {
+                }
+                Operand::Unused => {
+                    if let Some(o) = caller.this() {
+                        o
+                    } else {
                         std::hint::cold_path();
                         return false;
                     }
-                },
+                }
                 _ => {
                     std::hint::cold_path();
                     return false;
@@ -1775,13 +1793,14 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
                 return false;
             }
         }
-        PlanKind::Static | PlanKind::Relative(_) => match plan_static_handles(plan, caller) {
-            Some(h) => handles = Some(h),
-            None => {
+        PlanKind::Static | PlanKind::Relative(_) => {
+            if let Some(h) = plan_static_handles(plan, caller) {
+                handles = Some(h)
+            } else {
                 std::hint::cold_path();
                 return false;
             }
-        },
+        }
     }
     let n = plan.n as usize;
     // `zend_vm_stack_push_call_frame`: the pooled frame readied for the
@@ -1843,8 +1862,12 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
             // the kind.
             let src = caller.slots.cvs();
             for (i, (slot, &idx)) in slots.iter_mut().zip(idxs).enumerate() {
-                match src.get(idx as usize).and_then(crate::vm::CvSlot::get) {
-                    Some(Value::Reference(_)) | None => {
+                match src
+                    .get(idx as usize)
+                    .and_then(crate::vm::CvSlot::get)
+                    .map(|v| (v, v.kind()))
+                {
+                    Some((_, Kind::Reference(_))) | None => {
                         std::hint::cold_path();
                         failed = Some(i);
                         break;
@@ -1853,7 +1876,7 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
                     // (`Value::clone`); `clone_value`'s match rebuilt a
                     // scalar field by field through a jump table (~15
                     // instructions an argument).
-                    Some(v) => plan_put(slot.as_mut(), v.clone()),
+                    Some((v, _)) => plan_put(slot.as_mut(), v.clone()),
                 }
             }
         } else {
@@ -1867,7 +1890,8 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
                 let ok = match kind {
                     PLAN_CV => match caller.slots.cvs().get(idx).and_then(crate::vm::CvSlot::get) {
                         Some(v)
-                            if !matches!(v, Value::Reference(_)) && plan_accepts(typed, i, v) =>
+                            if !v.ty_in(php_runtime::tymask::REFERENCE)
+                                && plan_accepts(typed, i, v) =>
                         {
                             plan_put(slot, v.clone());
                             true
@@ -1876,7 +1900,7 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
                     },
                     PLAN_TMP => match caller.slots.tmps_mut().get_mut(idx) {
                         Some(t)
-                            if !matches!(*t, Value::Reference(_))
+                            if !t.ty_in(php_runtime::tymask::REFERENCE)
                                 && plan_accepts(typed, i, &*t) =>
                         {
                             plan_put(slot, std::mem::take(t));
@@ -1898,7 +1922,7 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
                         };
                         match v {
                             Some(v)
-                                if !matches!(v, Value::Reference(_))
+                                if !v.ty_in(php_runtime::tymask::REFERENCE)
                                     && plan_accepts(typed, i, &v) =>
                             {
                                 plan_put(slot, v);
@@ -2004,8 +2028,9 @@ fn plan_enter_this(
             .tmps_mut()
             .get_mut(t as usize)
             .map(std::mem::take)
+            .map(Value::into_owned)
         {
-            Some(Value::Object(o)) => Some(o),
+            Some(Owned::Object(o)) => Some(o),
             _ => None,
         },
         Operand::Cv(cv) => match caller
@@ -2013,8 +2038,9 @@ fn plan_enter_this(
             .cvs()
             .get(cv as usize)
             .and_then(crate::vm::CvSlot::get)
+            .map(Value::kind)
         {
-            Some(Value::Object(o)) => Some(o.clone()),
+            Some(Kind::Object(o)) => Some(o.clone()),
             _ => None,
         },
         _ => caller.this().cloned(),
@@ -2056,7 +2082,7 @@ fn plan_enter_this(
 fn variadic_extras_of(plan: &Plan, frame: &mut crate::vm::Frame) {
     let bound = usize::from(plan.bound);
     for _ in 0..bound {
-        frame.args_mut().push(None);
+        frame.args_mut().push(Value::UNDEF);
     }
     for i in bound..usize::from(plan.n) {
         let v = frame
@@ -2064,7 +2090,7 @@ fn variadic_extras_of(plan: &Plan, frame: &mut crate::vm::Frame) {
             .cvs_mut()
             .get_mut(i)
             .and_then(|slot| slot.as_mut().take());
-        frame.args_mut().push(v);
+        frame.args_mut().push(Value::from_opt(v));
     }
 }
 
@@ -2195,7 +2221,8 @@ enum Arg<'a> {
 impl Arg<'_> {
     /// Whether a parameter with the type bits `mask` takes it as it is
     /// (`enter`'s test).
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // part of `new_stored`
     fn passes(self, mask: u32) -> bool {
         match self {
@@ -2206,7 +2233,8 @@ impl Arg<'_> {
 
     /// Whether a property accepting the type bits `accept` takes it as it
     /// is (`propcache::accepts`).
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // part of `new_stored`
     fn fits(self, accept: u32) -> bool {
         match self {
@@ -2226,7 +2254,8 @@ struct SiteStep {
 }
 
 impl NewSite {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // part of `new_stored`
     fn steps(&self) -> &[SiteStep] {
         self.steps.get(..usize::from(self.len)).unwrap_or(&[])
@@ -2234,7 +2263,8 @@ impl NewSite {
 
     /// Whether every parameter's type takes its argument as it is and
     /// every property the argument stored in it.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // part of `new_stored`
     fn takes(&self, args: &[Arg<'_>]) -> bool {
         self.params
@@ -2249,9 +2279,10 @@ impl NewSite {
 
     /// The constructor's stores: each argument (`args`, by parameter) into
     /// its slot of `slots`, a new object's.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // part of `new_stored`
-    fn store(&self, slots: &mut [Option<Value>], args: &[Arg<'_>]) {
+    fn store(&self, slots: &mut [Value], args: &[Arg<'_>]) {
         for step in self.steps() {
             if let (Some(cell), Some(arg)) = (
                 slots.get_mut(step.slot as usize),
@@ -2266,12 +2297,13 @@ impl NewSite {
     /// arguments (`args`, by parameter) stored. `None` is not reached (the
     /// object is this VM's and nothing else holds its slots); nothing is
     /// left behind then.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // part of `new_stored`
     fn build(
         &self,
         cls: &Rc<crate::class::Class>,
-        defaults: &[Option<Value>],
+        defaults: &[Value],
         args: &[Arg<'_>],
     ) -> Option<Obj> {
         let made = crate::object::new_object_from_defaults(Rc::clone(cls), defaults);
@@ -2298,18 +2330,23 @@ impl NewSite {
 /// defaults: a default that owns something (a string, an array the class's
 /// table holds too) is released, anything else written over. (No slot of
 /// a new object is marked unset: there is no such mark to clear.)
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // once per store
-fn store_arg(cell: &mut Option<Value>, arg: Arg<'_>) {
-    if !matches!(
-        cell,
-        None | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_))
-    ) {
-        *cell = None;
+fn store_arg(cell: &mut Value, arg: Arg<'_>) {
+    if cell.is_refcounted() {
+        *cell = Value::UNDEF;
     }
     let new = match arg {
         Arg::Int(i) => Value::Int(i),
-        Arg::Held(v @ (Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_))) => {
+        Arg::Held(v)
+            if v.ty_in(
+                php_runtime::tymask::NULL
+                    | php_runtime::tymask::BOOL
+                    | php_runtime::tymask::LONG
+                    | php_runtime::tymask::DOUBLE,
+            ) =>
+        {
             // SAFETY: both are valid and distinct (an argument's place and
             // an object's slot), 16 bytes each, and a `Some` has its
             // value's layout (the tag is the value's own: the trace JIT's
@@ -2387,19 +2424,21 @@ fn site_srcs(code: &OpArray, inst: &Inst) -> Option<([Src; MAX_ARGS], usize)> {
 /// `site`). `None` for what [`sent_args`] declines (an undefined variable,
 /// a sum of anything but ints, an overflow) and for a variable held by
 /// reference, whose value [`sent_args`] copies out.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // once per argument
 fn arg_view<'a>(f: &'a crate::vm::Frame, site: &'a NewSite, src: Src) -> Option<Arg<'a>> {
     // A compiled variable first: the commonest argument.
     if let Src::Cv(cv) = src {
-        return match f
+        let v = f
             .slots
             .cvs()
             .get(cv as usize)
-            .and_then(crate::vm::CvSlot::get)?
-        {
-            Value::Reference(_) => None,
-            v => Some(Arg::Held(v)),
+            .and_then(crate::vm::CvSlot::get)?;
+        return if v.is_reference() {
+            None
+        } else {
+            Some(Arg::Held(v))
         };
     }
     Some(match src {
@@ -2545,11 +2584,12 @@ pub(super) unsafe fn new_plain(frame: *mut crate::vm::Frame, inst: &Inst) -> u8 
 /// changed, otherwise ([`new_plain`] goes on as without).
 #[inline(never)]
 fn new_over(f: &crate::vm::Frame, inst: &Inst, cv: u32) -> bool {
-    let Some(Value::Object(held)) = f
+    let Some(Kind::Object(held)) = f
         .slots
         .cvs()
         .get(cv as usize)
         .and_then(crate::vm::CvSlot::get)
+        .map(Value::kind)
     else {
         return false;
     };
@@ -2597,7 +2637,8 @@ fn new_over(f: &crate::vm::Frame, inst: &Inst, cv: u32) -> bool {
 /// in the block of `held` with them stored, and the possible roots are
 /// recorded in the order the call's return and the assignment would have
 /// (each argument, the new object, then the old one's entry gone).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of `new_over`
 fn site_over(
     f: &crate::vm::Frame,
@@ -2605,7 +2646,7 @@ fn site_over(
     cv: u32,
     held: &Obj,
     d: &crate::object::ObjectData,
-    defaults: &[Option<Value>],
+    defaults: &[Value],
 ) -> bool {
     let Ok(sites) = f.code().tape.new_sites.try_borrow() else {
         return false;
@@ -2636,8 +2677,14 @@ fn site_over(
         return false;
     };
     for arg in args {
-        if let Arg::Held(v @ (Value::Array(_) | Value::Object(_) | Value::Reference(_))) = arg {
-            crate::gc::possible_root(v);
+        if let Arg::Held(v) = arg {
+            if v.ty_in(
+                php_runtime::tymask::ARRAY
+                    | php_runtime::tymask::OBJECT
+                    | php_runtime::tymask::REFERENCE,
+            ) {
+                crate::gc::possible_root(v);
+            }
         }
     }
     crate::gc::reused(held, d, made.old, made.buffered, true);
@@ -2651,7 +2698,8 @@ fn site_over(
 /// As [`new_plain`].
 // (Part of `new_plain`: one call less on the way to `new_stored`. The
 // handle moves in: the call is the caller's last act.)
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always, clippy::needless_pass_by_value)]
 unsafe fn new_filled(
     frame: *mut crate::vm::Frame,
@@ -2679,8 +2727,8 @@ fn int_operand(f: &crate::vm::Frame, o: Operand) -> Option<i64> {
         Operand::Cv(cv) => f.slots.cvs().get(cv as usize)?.get()?,
         _ => return None,
     };
-    match v {
-        Value::Int(i) => Some(*i),
+    match v.kind() {
+        Kind::Int(i) => Some(*i),
         _ => None,
     }
 }
@@ -2744,13 +2792,14 @@ fn new_stored(f: &crate::vm::Frame, inst: &Inst, cls: &Rc<crate::class::Class>) 
 /// `cls` (and not a refusal), when the arguments are where the entry says
 /// and have types the parameters and the properties take as they are.
 /// `None`, nothing done, otherwise ([`new_checked`] then decides).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of `new_stored`
 fn site_made<'a>(
     f: &'a crate::vm::Frame,
     site: &'a NewSite,
     cls: &Rc<crate::class::Class>,
-    defaults: &[Option<Value>],
+    defaults: &[Value],
 ) -> Option<Obj> {
     let mut args = [Arg::Int(0); MAX_ARGS];
     let n = usize::from(site.n);
@@ -2780,7 +2829,7 @@ fn new_checked(
     f: &crate::vm::Frame,
     inst: &Inst,
     cls: &Rc<crate::class::Class>,
-    defaults: &[Option<Value>],
+    defaults: &[Value],
 ) -> Option<Obj> {
     // The constructor first: one with a body of its own is the commonest
     // reason to leave, and its answer is kept (`ctor_fold`).
@@ -2853,8 +2902,8 @@ fn new_checked(
             }
             if !accepts(entry.accept, v) {
                 let stored_class = matches!(
-                    v,
-                    Value::Object(held) if entry.ok_class_addr != 0
+                    v.kind(),
+                    Kind::Object(held) if entry.ok_class_addr != 0
                         && Rc::as_ptr(crate::object::class_of(held)) as usize
                             == entry.ok_class_addr
                 );
@@ -2863,8 +2912,8 @@ fn new_checked(
                 }
                 by_class = true;
             }
-            match defaults.get(entry.slot as usize)? {
-                Some(Value::Reference(_)) => return None,
+            match defaults.get(entry.slot as usize)?.as_opt().map(Value::kind) {
+                Some(Kind::Reference(_)) => return None,
                 Some(_) => {}
                 // An undefined slot is filled when `__set()` cannot claim
                 // it: the class has none, or the property is typed (and,
@@ -2961,7 +3010,8 @@ fn refuse_site(f: &crate::vm::Frame, inst: &Inst, cls: &Rc<crate::class::Class>)
 /// or a sum computed between them (ints, no overflow: any other operand
 /// declines). `None`, nothing changed in the frame, when a send has no
 /// such value or there are more than [`MAX_ARGS`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of `new_stored`
 fn sent_args(f: &crate::vm::Frame, inst: &Inst, args: &mut NewArgs) -> Option<()> {
     let code = f.code();
@@ -3047,9 +3097,12 @@ fn literal_defaults(uf: &UserFunction, given: usize, args: &mut NewArgs) -> Opti
             return None;
         }
         let v = code.literals.get(lit as usize)?;
-        if !matches!(
-            v,
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+        if !v.ty_in(
+            php_runtime::tymask::UNDEF
+                | php_runtime::tymask::NULL
+                | php_runtime::tymask::BOOL
+                | php_runtime::tymask::LONG
+                | php_runtime::tymask::DOUBLE,
         ) {
             std::hint::cold_path();
             return None;
@@ -3072,7 +3125,8 @@ struct NewArgs {
 }
 
 impl NewArgs {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // the head of `new_stored`
     fn new() -> Self {
         NewArgs {
@@ -3082,7 +3136,8 @@ impl NewArgs {
     }
 
     /// Adds `v`; `None` (and `v` released) when there is no room.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // once per argument
     fn push(&mut self, v: Value) -> Option<()> {
         let slot = self.vals.get_mut(self.n)?;
@@ -3093,7 +3148,8 @@ impl NewArgs {
     }
 
     /// The arguments given so far.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // part of `new_stored`
     fn given(&self) -> &[Value] {
         self.vals.get(..self.n).unwrap_or(&[])
@@ -3101,14 +3157,19 @@ impl NewArgs {
 }
 
 impl Drop for NewArgs {
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // every way out of `new_stored`
     fn drop(&mut self) {
         let n = self.n;
         for v in self.vals.iter_mut().take(n) {
-            match std::mem::take(v) {
+            match std::mem::take(v).into_owned() {
                 // A scalar owns nothing.
-                old @ (Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) => {
+                old @ (Owned::Undef
+                | Owned::Null
+                | Owned::Bool(_)
+                | Owned::Int(_)
+                | Owned::Float(_)) => {
                     std::mem::forget(old);
                 }
                 other => drop(other),
@@ -3119,24 +3180,23 @@ impl Drop for NewArgs {
 
 /// [`cv_value`] where [`sent_args`] reads an argument: the copy of a
 /// scalar made in place.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // once per argument
 fn cv_arg(f: &crate::vm::Frame, cv: u32) -> Option<Value> {
-    Some(
-        match f
-            .slots
-            .cvs()
-            .get(cv as usize)
-            .and_then(crate::vm::CvSlot::get)?
-        {
-            Value::Null => Value::Null,
-            Value::Bool(b) => Value::Bool(*b),
-            Value::Int(i) => Value::Int(*i),
-            Value::Float(x) => Value::Float(*x),
-            Value::Reference(r) => r.get(),
-            v => v.clone(),
-        },
-    )
+    let v = f
+        .slots
+        .cvs()
+        .get(cv as usize)
+        .and_then(crate::vm::CvSlot::get)?;
+    Some(match v.kind() {
+        Kind::Undef | Kind::Null => Value::Null,
+        Kind::Bool(b) => Value::Bool(*b),
+        Kind::Int(i) => Value::Int(*i),
+        Kind::Float(x) => Value::Float(*x),
+        Kind::Reference(r) => r.get(),
+        _ => v.clone(),
+    })
 }
 
 /// The id and frameless class (`special::quick_id`) of the builtin the
@@ -3153,7 +3213,7 @@ fn quick_call(code: &OpArray, i: usize) -> Option<(u8, u32)> {
         std::hint::cold_path();
         return None;
     };
-    let Value::Str(lc) = code.literals.get(*name as usize)? else {
+    let Kind::Str(lc) = code.literals.get(*name as usize)?.kind() else {
         std::hint::cold_path();
         return None;
     };
@@ -3510,7 +3570,8 @@ pub(super) fn prepare_ns(vm: &mut Vm, name: u32, site: usize) -> Option<Prepared
 /// reports the count), at most [`MAX_ARGS`]. Always inline: a call of its
 /// own (10 instructions, still one when merely `#[inline]`) for a load
 /// and a compare.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // once per prepared builtin call
 fn native_limit(b: &Builtin) -> usize {
     if b.flags & flags::VARIADIC != 0 {
@@ -3611,7 +3672,8 @@ pub(super) fn quick_send(
 /// variables from the variadic one's on, so no more than it has: [`enter`]
 /// moves them to the argument buffer). One load and compare for every
 /// plain function.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // every prepared call
 fn prepares(uf: &UserFunction) -> Option<usize> {
     if uf.call_shape() != CallShape::NOT_PLAIN {
@@ -3639,7 +3701,8 @@ fn near_limit(uf: &UserFunction) -> Option<usize> {
 /// blind. A plain assignment called `Option<Obj>`'s out-of-line drop glue
 /// on the `None` it overwrote (~8 instructions and the call, twice per
 /// closure call).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // up to four per prepared call
 fn fill<T>(slot: &mut Option<T>, v: Option<T>) {
     debug_assert!(slot.is_none());
@@ -3660,7 +3723,8 @@ fn fill<T>(slot: &mut Option<T>, v: Option<T>) {
 /// That test inline, the rest ([`ready_frame_slow`]) out of line: it
 /// spent ~55 instructions a call, most of them in its own prologue and
 /// in `reinit_same_call` storing what was already there.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // one test per prepared call
 fn ready_frame(frame: &mut crate::vm::Frame, uf: &Rc<UserFunction>) {
     if frame.released_direct() && (frame.ufn_addr() == Rc::as_ptr(uf) as usize) {
@@ -3873,10 +3937,10 @@ pub(crate) fn push_callback_from_native(
         // buffer after an empty entry for each bound one, as the prepared
         // call leaves a variadic's (`variadic_extras`): `func_get_args()`
         // and backtraces read them there.
-        frame.args_mut().resize_with(bound, || None);
+        frame.args_mut().resize_with(bound, || Value::UNDEF);
         frame
             .args_mut()
-            .extend(args[bound..].iter_mut().map(|a| Some(std::mem::take(a))));
+            .extend(args[bound..].iter_mut().map(std::mem::take));
     }
     if let (Some(c), Some(d)) = (closure, cdata) {
         fill(frame.closure_mut(), Some(c.clone()));
@@ -3931,26 +3995,32 @@ pub(super) fn prepare_method(
     let (caller, frame) = vm.frames.both_mut(live)?;
     let o = match obj {
         Operand::Cv(cv) if !caller.symtab_attached() => {
-            match caller
+            if let Some(Kind::Object(o)) = caller
                 .slots
                 .cvs()
                 .get(cv as usize)
                 .and_then(crate::vm::CvSlot::get)
+                .map(Value::kind)
             {
-                Some(Value::Object(o)) => o,
-                _ => {
-                    std::hint::cold_path();
-                    return None;
-                }
-            }
-        }
-        Operand::Tmp(t) => match caller.slots.tmps().get(t as usize) {
-            Some(Value::Object(o)) => o,
-            _ => {
+                o
+            } else {
                 std::hint::cold_path();
                 return None;
             }
-        },
+        }
+        Operand::Tmp(t) => {
+            if let Some(o) = caller
+                .slots
+                .tmps()
+                .get(t as usize)
+                .and_then(Value::as_object)
+            {
+                o
+            } else {
+                std::hint::cold_path();
+                return None;
+            }
+        }
         Operand::Unused => caller.this()?,
         _ => {
             std::hint::cold_path();
@@ -3988,8 +4058,9 @@ pub(super) fn prepare_method(
             .tmps_mut()
             .get_mut(t as usize)
             .map(std::mem::take)
+            .map(Value::into_owned)
         {
-            Some(Value::Object(held)) if !is_static => (Some(held), None),
+            Some(Owned::Object(held)) if !is_static => (Some(held), None),
             other => (None, other),
         },
         _ if is_static => (None, None),
@@ -4095,26 +4166,32 @@ pub(super) fn pure_method_now(
         let caller = vm.frames.last()?;
         let o = match obj {
             Operand::Cv(cv) if !caller.symtab_attached() => {
-                match caller
+                if let Some(Kind::Object(o)) = caller
                     .slots
                     .cvs()
                     .get(cv as usize)
                     .and_then(crate::vm::CvSlot::get)
+                    .map(Value::kind)
                 {
-                    Some(Value::Object(o)) => o,
-                    _ => {
-                        std::hint::cold_path();
-                        return None;
-                    }
-                }
-            }
-            Operand::Tmp(t) => match caller.slots.tmps().get(t as usize) {
-                Some(Value::Object(o)) => o,
-                _ => {
+                    o
+                } else {
                     std::hint::cold_path();
                     return None;
                 }
-            },
+            }
+            Operand::Tmp(t) => {
+                if let Some(o) = caller
+                    .slots
+                    .tmps()
+                    .get(t as usize)
+                    .and_then(Value::as_object)
+                {
+                    o
+                } else {
+                    std::hint::cold_path();
+                    return None;
+                }
+            }
             _ => {
                 std::hint::cold_path();
                 return None;
@@ -4255,7 +4332,8 @@ pub(super) fn pure_method_now(
 /// `method_scope`), a declared
 /// property allowing every access in `want`. Its slot and the types a
 /// written value may have as it is.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // as above
 fn accessor_slot(
     uf: &UserFunction,
@@ -4279,7 +4357,8 @@ fn accessor_slot(
 /// [`accessor_read`] of `return $this->name;` (place `place`), in line:
 /// the value of the declared, initialized slot, when the return type
 /// takes it as it is.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the getters' whole path, one caller that matters
 fn accessor_get(
     uf: &UserFunction,
@@ -4293,9 +4372,9 @@ fn accessor_get(
         return None;
     }
     let slots = od.slots.try_borrow().ok()?;
-    let value = match slots.get(slot)? {
-        Some(Value::Reference(_)) | None => return None,
-        Some(v) => clone_value(v),
+    let value = match slots.get(slot)?.as_opt().map(|v| (v, v.kind())) {
+        Some((_, Kind::Reference(_))) | None => return None,
+        Some((v, _)) => clone_value(v),
     };
     drop(slots);
     match &uf.return_type {
@@ -4356,23 +4435,27 @@ fn accessor_read(
                 return None;
             }
             let slots = od.slots.try_borrow().ok()?;
-            let Some(Some(Value::Array(a))) = slots.get(slot) else {
+            let Some(a) = slots
+                .get(slot)
+                .and_then(Value::as_opt)
+                .and_then(Value::as_array)
+            else {
                 std::hint::cold_path();
                 return None;
             };
-            let el = match args.get(i as usize)? {
-                Value::Str(k) => a.get_sym(k.as_bytes()),
-                Value::Int(k) => a.get_int(*k),
+            let el = match args.get(i as usize)?.kind() {
+                Kind::Str(k) => a.get_sym(k.as_bytes()),
+                Kind::Int(k) => a.get_int(*k),
                 _ => {
                     std::hint::cold_path();
                     return None;
                 }
             };
-            let found = match (acc, el) {
+            let found = match (acc, el.map(Value::kind)) {
                 (Accessor::KeyExists(..), el) => el.is_some(),
                 // `isset()`: there and not null, through a reference.
-                (_, Some(Value::Reference(r))) => !r.try_borrow()?.is_null(),
-                (_, Some(v)) => !v.is_null(),
+                (_, Some(Kind::Reference(r))) => !r.try_borrow()?.is_null(),
+                (_, Some(v)) => !matches!(v, Kind::Null),
                 (_, None) => false,
             };
             Value::Bool(found)
@@ -4399,14 +4482,14 @@ fn accessor_read(
             }
             let (slot, accept) = accessor_slot(uf, place, cls_addr, scope, PC_READ | PC_WRITE)?;
             let v = args.get_mut(i as usize)?;
-            if matches!(v, Value::Reference(_)) || !accepts(accept, v) || !od.not_lazy() {
+            if v.ty_in(php_runtime::tymask::REFERENCE) || !accepts(accept, v) || !od.not_lazy() {
                 std::hint::cold_path();
                 return None;
             }
             let old = {
                 let mut slots = od.slots.try_borrow_mut().ok()?;
-                match slots.get_mut(slot)? {
-                    Some(cur) if !matches!(cur, Value::Reference(_)) => {
+                match (slots.get_mut(slot)?).as_opt_mut() {
+                    Some(cur) if !cur.ty_in(php_runtime::tymask::REFERENCE) => {
                         std::mem::replace(cur, std::mem::take(v))
                     }
                     _ => {
@@ -4427,7 +4510,8 @@ fn accessor_read(
 /// `id` ([`arr_mut_plain`], [`by_ref0_plain`], [`preg_plain`]) at the
 /// call site `at`: the index of the `DoCall` when the call is done,
 /// `None`, nothing changed, for anything else.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the shared body of two call paths
 fn in_place_by_id(vm: &mut Vm, b: &Builtin, id: u16, ops: &[Op], at: usize) -> Option<usize> {
     use crate::special::leaf;
@@ -4454,7 +4538,7 @@ fn in_place_site(code: &OpArray, i: usize) -> bool {
     else {
         return false;
     };
-    let Some(Value::Str(lc)) = code.literals.get(*name as usize) else {
+    let Some(lc) = code.literals.get(*name as usize).and_then(Value::as_str) else {
         return false;
     };
     let by_place = |at: usize| {
@@ -4541,7 +4625,7 @@ fn direct_site(code: &OpArray, i: usize) -> bool {
     else {
         return false;
     };
-    let Some(Value::Str(lc)) = code.literals.get(*name as usize) else {
+    let Some(lc) = code.literals.get(*name as usize).and_then(Value::as_str) else {
         return false;
     };
     crate::special::leaf_id(lc.as_bytes()) >= crate::direct::BASE
@@ -4586,7 +4670,7 @@ pub(super) fn direct_now(
         // The arguments it takes by value: up to the first by-reference
         // parameter (`sends_ref_within`'s test, made once for the call).
         let limit = first_ref.min(LEAF_ARGS);
-        let mut sent: [&Value; LEAF_ARGS] = [&Value::Null; LEAF_ARGS];
+        let mut sent: [&Value; LEAF_ARGS] = [Value::null_ref(); LEAF_ARGS];
         let mut tmps: [Option<u32>; LEAF_ARGS] = [None; LEAF_ARGS];
         let mut n = 0;
         let dst = loop {
@@ -4640,7 +4724,8 @@ pub(super) fn direct_now(
 /// needs no diagnostic before its call: its call goes straight to the
 /// handler ([`generic_now`]). Worked out from the function's own cells,
 /// filled at its first call.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // once, in `generic_now`
 fn generic_only(b: &Builtin) -> Option<(PlainCall, usize)> {
     if b.flags & (flags::PURE | flags::FRAMELESS | flags::DEPRECATED | flags::NODISCARD) != 0
@@ -4657,7 +4742,8 @@ fn generic_only(b: &Builtin) -> Option<(PlainCall, usize)> {
 /// the value it passes, read without moving anything (a temporary or a
 /// variable holding a reference, an unset variable or a place other than
 /// a variable decline).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // once per argument, in `generic_now`
 fn generic_arg<'a>(caller: &'a crate::vm::Frame, src: &ArgSrc) -> Option<&'a Value> {
     let v = match *src {
@@ -4677,7 +4763,7 @@ fn generic_arg<'a>(caller: &'a crate::vm::Frame, src: &ArgSrc) -> Option<&'a Val
             return None;
         }
     };
-    (!matches!(v, Value::Reference(_))).then_some(v)
+    (!v.ty_in(php_runtime::tymask::REFERENCE)).then_some(v)
 }
 
 /// `f(...)` at `at` (`ZEND_INIT_FCALL`, then `Send`s, then the
@@ -4725,15 +4811,12 @@ pub(super) fn generic_now(
             b.plain_call_known()
         } else {
             debug_assert_eq!(site, SITE_UNSETTLED);
-            match generic_only(b) {
-                Some(k) => {
-                    entry.site.set(SITE_GENERIC);
-                    k
-                }
-                None => {
-                    entry.site.set(SITE_SHORTCUT);
-                    return None;
-                }
+            if let Some(k) = generic_only(b) {
+                entry.site.set(SITE_GENERIC);
+                k
+            } else {
+                entry.site.set(SITE_SHORTCUT);
+                return None;
             }
         };
         (Rc::clone(b), kind, first_ref)
@@ -4878,16 +4961,15 @@ pub(super) fn leaf_now(
     let first_ref = b.plain_call_known().1;
     let caller = vm.frames.last()?;
     // The sent values, read where they are.
-    let mut sent: [&Value; LEAF_ARGS] = [&Value::Null; LEAF_ARGS];
+    let mut sent: [&Value; LEAF_ARGS] = [Value::null_ref(); LEAF_ARGS];
     let mut tmps: [Option<u32>; LEAF_ARGS] = [None; LEAF_ARGS];
     let mut n = 0;
     let dst = loop {
-        let src = match ops.get(at + 1 + n) {
-            Some(s) => s,
-            None => {
-                std::hint::cold_path();
-                return None;
-            }
+        let src = if let Some(s) = ops.get(at + 1 + n) {
+            s
+        } else {
+            std::hint::cold_path();
+            return None;
         };
         let src = match src {
             &Op::DoCall { dst } => break dst,
@@ -4908,49 +4990,46 @@ pub(super) fn leaf_now(
             }
         };
         sent[n] = match *src {
-            ArgSrc::Val(Operand::Lit(l)) => match caller.code().literals.get(l as usize) {
-                Some(v) => v,
-                None => {
+            ArgSrc::Val(Operand::Lit(l)) => {
+                if let Some(v) = caller.code().literals.get(l as usize) {
+                    v
+                } else {
                     std::hint::cold_path();
                     return None;
                 }
-            },
+            }
             ArgSrc::Val(Operand::Tmp(t)) => {
                 tmps[n] = Some(t);
-                match caller.slots.tmps().get(t as usize) {
-                    Some(v) => v,
-                    None => {
-                        std::hint::cold_path();
-                        return None;
-                    }
+                if let Some(v) = caller.slots.tmps().get(t as usize) {
+                    v
+                } else {
+                    std::hint::cold_path();
+                    return None;
                 }
             }
             ArgSrc::Val(Operand::Cv(cv)) if !caller.symtab_attached() => {
-                match caller.slots.cvs().get(cv as usize).and_then(|s| s.get()) {
-                    Some(v) => v,
-                    None => {
-                        std::hint::cold_path();
-                        return None;
-                    }
+                if let Some(v) = caller.slots.cvs().get(cv as usize).and_then(|s| s.get()) {
+                    v
+                } else {
+                    std::hint::cold_path();
+                    return None;
                 }
             }
             // `ZEND_SEND_VAR_EX` of a plain variable: by value (a leaf
             // function has no by-reference parameter). An undefined one
             // is the call's (its warning).
             ArgSrc::Place(pid) if !caller.symtab_attached() => {
-                let cv = match place_cv(caller.code(), pid) {
-                    Some(cv) => cv,
-                    None => {
-                        std::hint::cold_path();
-                        return None;
-                    }
+                let cv = if let Some(cv) = place_cv(caller.code(), pid) {
+                    cv
+                } else {
+                    std::hint::cold_path();
+                    return None;
                 };
-                match caller.slots.cvs().get(cv as usize).and_then(|s| s.get()) {
-                    Some(v) => v,
-                    None => {
-                        std::hint::cold_path();
-                        return None;
-                    }
+                if let Some(v) = caller.slots.cvs().get(cv as usize).and_then(|s| s.get()) {
+                    v
+                } else {
+                    std::hint::cold_path();
+                    return None;
                 }
             }
             ref _other => {
@@ -4985,8 +5064,8 @@ pub(super) fn leaf_now(
     // a push/unshift is copied out first: it is what the framed call's
     // `Send` would have copied into the callee's slot anyway.
     if arr_mut {
-        let (r, extra) = match sent[0] {
-            Value::Reference(r) => {
+        let (r, extra) = match sent[0].kind() {
+            Kind::Reference(r) => {
                 let extra = if n > 1 { Some(sent[1].clone()) } else { None };
                 (r.clone(), extra)
             }
@@ -5028,9 +5107,9 @@ pub(super) fn leaf_now(
     // argument is not callable in one test (`zend_is_callable`'s switch
     // default), answered without even a name lookup.
     if id == crate::special::leaf::IS_CALLABLE && args.values.len() == 1 {
-        let hit = match &args.values[0] {
-            Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Null => Some(false),
-            v => callable_name_fast(vm, v),
+        let hit = match args.values[0].kind() {
+            Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) | Kind::Undef | Kind::Null => Some(false),
+            _ => callable_name_fast(vm, &args.values[0]),
         };
         if let Some(hit) = hit {
             crate::callstats::note_native(b.name.as_bytes());
@@ -5058,7 +5137,7 @@ pub(super) fn leaf_now(
 /// fast shape does not cover: an embedded NUL, or `self` / `parent`,
 /// whose answer depends on an active class scope.
 fn callable_name_fast(vm: &mut Vm, v: &Value) -> Option<bool> {
-    let Value::Str(name) = v else {
+    let Some(name) = v.as_str() else {
         return None;
     };
     let bytes = name.as_bytes();
@@ -5117,8 +5196,8 @@ fn arr_mut_now(
     // `SAVE_OPLINE()`: the op after the `DoCall`.
     caller.set_ip(done + 1);
     let out = match op {
-        arr::POP => php_stdarr::stack::array_pop(&r).map(Value::from),
-        arr::SHIFT => php_stdarr::stack::array_shift(&r).map(Value::from),
+        arr::POP => php_stdarr::stack::array_pop(&r),
+        arr::SHIFT => php_stdarr::stack::array_shift(&r),
         // One value: the handler's single-value line (`array_push_one`).
         arr::PUSH => php_stdarr::stack::array_push_one(&r, extra.unwrap()).map(Value::Int),
         _ => php_stdarr::stack::array_unshift(&r, &[extra.unwrap()]).map(Value::Int),
@@ -5196,7 +5275,7 @@ pub(super) fn arr_mut_plain(
                 return None;
             }
         };
-        if matches!(v, Value::Reference(_)) {
+        if v.ty_in(php_runtime::tymask::REFERENCE) {
             std::hint::cold_path();
             return None;
         }
@@ -5209,21 +5288,23 @@ pub(super) fn arr_mut_plain(
         return None;
     };
     let slot = caller.slots.cvs_mut().get_mut(cv)?;
-    let target = slot.as_mut().as_mut()?;
+    let target = slot.as_mut().as_opt_mut()?;
     crate::callstats::note_native(b.name.as_bytes());
-    let raw = match target {
-        Value::Reference(r) => {
-            let raw = arr_apply(op, &mut r.borrow_mut(), extra)?;
-            unwrap_lone_ref(target);
-            raw
-        }
-        v => arr_apply(op, v, extra)?,
+    let raw = if target.is_reference() {
+        let raw = match target.kind() {
+            Kind::Reference(r) => arr_apply(op, &mut r.borrow_mut(), extra)?,
+            _ => return None,
+        };
+        unwrap_lone_ref(target);
+        raw
+    } else {
+        arr_apply(op, target, extra)?
     };
     // Read after the borrow ended: the element may be a reference to the
     // array's own variable.
-    let out = match raw {
-        Value::Reference(r) => r.get(),
-        v => v,
+    let out = match raw.try_into_ref() {
+        Ok(r) => r.get(),
+        Err(v) => v,
     };
     if let Some(t) = tmp {
         if let Some(s) = caller.slots.tmps_mut().get_mut(t as usize) {
@@ -5271,20 +5352,22 @@ pub(super) fn arr_mut_site(
         return None;
     }
     let slot = f.slots.cvs_mut().get_mut(cv)?;
-    let target = slot.as_mut().as_mut()?;
-    let raw = match target {
-        Value::Reference(r) => {
-            let raw = arr_apply(op, &mut r.borrow_mut(), extra)?;
-            unwrap_lone_ref(target);
-            raw
-        }
-        v => arr_apply(op, v, extra)?,
+    let target = slot.as_mut().as_opt_mut()?;
+    let raw = if target.is_reference() {
+        let raw = match target.kind() {
+            Kind::Reference(r) => arr_apply(op, &mut r.borrow_mut(), extra)?,
+            _ => return None,
+        };
+        unwrap_lone_ref(target);
+        raw
+    } else {
+        arr_apply(op, target, extra)?
     };
     // Read after the borrow ended: the element may be a reference to the
     // array's own variable.
-    Some(match raw {
-        Value::Reference(r) => r.get(),
-        v => v,
+    Some(match raw.try_into_ref() {
+        Ok(r) => r.get(),
+        Err(v) => v,
     })
 }
 
@@ -5378,8 +5461,8 @@ pub(super) fn preg_plain(
                 return None;
             }
         };
-        match v {
-            Value::Str(s) => Some((s.clone(), tmp)),
+        match v.kind() {
+            Kind::Str(s) => Some((s.clone(), tmp)),
             _ => None,
         }
     };
@@ -5477,10 +5560,12 @@ pub(super) fn by_ref0_plain(
     let mut done = at + 2;
     let (mut a1, mut a2) = (None, None);
     while !matches!(ops.get(done), Some(Op::DoCall { .. })) {
-        match lit(done)? {
-            Value::Int(n) if a1.is_none() => a1 = Some(Some(*n)),
-            Value::Int(n) if a2.is_none() && sort.is_none() => a2 = Some(Some(*n)),
-            Value::Null if a2.is_none() && a1.is_some() && sort.is_none() => a2 = Some(None),
+        match lit(done)?.kind() {
+            Kind::Int(n) if a1.is_none() => a1 = Some(Some(*n)),
+            Kind::Int(n) if a2.is_none() && sort.is_none() => a2 = Some(Some(*n)),
+            Kind::Undef | Kind::Null if a2.is_none() && a1.is_some() && sort.is_none() => {
+                a2 = Some(None);
+            }
             _ => {
                 std::hint::cold_path();
                 return None;
@@ -5507,42 +5592,43 @@ pub(super) fn by_ref0_plain(
     }
     // A by-key sort compares keys only, whatever the values are.
     let by_key = matches!(sort, Some((true, _, _)));
-    let scalar = |v: &Value| match v {
-        Value::Array(_) if by_key => true,
-        Value::Array(a) if multisort && !a.is_packed() => false,
-        Value::Array(a) => a.values().all(|x| {
-            matches!(
-                x,
-                Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
+    let scalar = |v: &Value| match v.kind() {
+        Kind::Array(_) if by_key => true,
+        Kind::Array(a) if multisort && !a.is_packed() => false,
+        Kind::Array(a) => a.values().all(|x| {
+            x.ty_in(
+                php_runtime::tymask::UNDEF
+                    | php_runtime::tymask::NULL
+                    | php_runtime::tymask::BOOL
+                    | php_runtime::tymask::LONG
+                    | php_runtime::tymask::DOUBLE
+                    | php_runtime::tymask::STRING,
             )
         }),
         _ => false,
     };
     let slot = caller.slots.cvs_mut().get_mut(cv)?;
-    let target = slot.as_mut().as_mut()?;
-    let handle = match &*target {
-        Value::Reference(r) => {
-            let r = r.clone();
-            if !scalar(&r.borrow()) {
-                std::hint::cold_path();
-                return None;
-            }
-            Some(r)
+    let target = slot.as_mut().as_opt_mut()?;
+    let handle = if let Some(r) = target.as_php_ref() {
+        let r = r.clone();
+        if !scalar(&r.borrow()) {
+            std::hint::cold_path();
+            return None;
         }
-        v => {
-            if !scalar(v) {
-                std::hint::cold_path();
-                return None;
-            }
-            None
+        Some(r)
+    } else {
+        if !scalar(target) {
+            std::hint::cold_path();
+            return None;
         }
+        None
     };
     let taken = match &handle {
         Some(r) => std::mem::replace(&mut *r.borrow_mut(), Value::Null),
         None => std::mem::replace(target, Value::Null),
     };
     crate::callstats::note_native(b.name.as_bytes());
-    let Value::Array(mut work) = taken else {
+    let Owned::Array(mut work) = taken.into_owned() else {
         std::hint::cold_path();
         return None;
     };
@@ -5574,11 +5660,11 @@ pub(super) fn by_ref0_plain(
         Some(r) => {
             *r.borrow_mut() = back;
             drop(r);
-            if let Some(v) = caller.slots.cvs_mut().get_mut(cv)?.as_mut() {
+            if let Some(v) = (caller.slots.cvs_mut().get_mut(cv)?.as_mut()).as_opt_mut() {
                 unwrap_lone_ref(v);
             }
         }
-        None => *caller.slots.cvs_mut().get_mut(cv)?.as_mut() = Some(back),
+        None => *caller.slots.cvs_mut().get_mut(cv)?.as_mut() = back,
     }
     caller.set_ip(done + 1);
     vm.put_call_result(dst, out);
@@ -5642,10 +5728,12 @@ impl ByRef0Site {
         let mut done = at + 2;
         let (mut a1, mut a2) = (None, None);
         while !matches!(code.ops.get(done), Some(Op::DoCall { .. })) {
-            match lit(done)? {
-                Value::Int(n) if a1.is_none() => a1 = Some(Some(*n)),
-                Value::Int(n) if a2.is_none() && sort.is_none() => a2 = Some(Some(*n)),
-                Value::Null if a2.is_none() && a1.is_some() && sort.is_none() => a2 = Some(None),
+            match lit(done)?.kind() {
+                Kind::Int(n) if a1.is_none() => a1 = Some(Some(*n)),
+                Kind::Int(n) if a2.is_none() && sort.is_none() => a2 = Some(Some(*n)),
+                Kind::Undef | Kind::Null if a2.is_none() && a1.is_some() && sort.is_none() => {
+                    a2 = Some(None);
+                }
                 _ => {
                     std::hint::cold_path();
                     return None;
@@ -5704,41 +5792,42 @@ pub(super) fn by_ref0_site(
         return None;
     }
     let (by_key, multisort) = (s.by_key, s.multisort);
-    let scalar = |v: &Value| match v {
-        Value::Array(_) if by_key => true,
-        Value::Array(a) if multisort && !a.is_packed() => false,
-        Value::Array(a) => a.values().all(|x| {
-            matches!(
-                x,
-                Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
+    let scalar = |v: &Value| match v.kind() {
+        Kind::Array(_) if by_key => true,
+        Kind::Array(a) if multisort && !a.is_packed() => false,
+        Kind::Array(a) => a.values().all(|x| {
+            x.ty_in(
+                php_runtime::tymask::UNDEF
+                    | php_runtime::tymask::NULL
+                    | php_runtime::tymask::BOOL
+                    | php_runtime::tymask::LONG
+                    | php_runtime::tymask::DOUBLE
+                    | php_runtime::tymask::STRING,
             )
         }),
         _ => false,
     };
     let slot = f.slots.cvs_mut().get_mut(cv)?;
-    let target = slot.as_mut().as_mut()?;
-    let handle = match &*target {
-        Value::Reference(r) => {
-            let r = r.clone();
-            if !scalar(&r.borrow()) {
-                std::hint::cold_path();
-                return None;
-            }
-            Some(r)
+    let target = slot.as_mut().as_opt_mut()?;
+    let handle = if let Some(r) = target.as_php_ref() {
+        let r = r.clone();
+        if !scalar(&r.borrow()) {
+            std::hint::cold_path();
+            return None;
         }
-        v => {
-            if !scalar(v) {
-                std::hint::cold_path();
-                return None;
-            }
-            None
+        Some(r)
+    } else {
+        if !scalar(target) {
+            std::hint::cold_path();
+            return None;
         }
+        None
     };
     let taken = match &handle {
         Some(r) => std::mem::replace(&mut *r.borrow_mut(), Value::Null),
         None => std::mem::replace(target, Value::Null),
     };
-    let Value::Array(mut work) = taken else {
+    let Owned::Array(mut work) = taken.into_owned() else {
         std::hint::cold_path();
         return None;
     };
@@ -5759,11 +5848,11 @@ pub(super) fn by_ref0_site(
         Some(r) => {
             *r.borrow_mut() = back;
             drop(r);
-            if let Some(v) = f.slots.cvs_mut().get_mut(cv)?.as_mut() {
+            if let Some(v) = (f.slots.cvs_mut().get_mut(cv)?.as_mut()).as_opt_mut() {
                 unwrap_lone_ref(v);
             }
         }
-        None => *f.slots.cvs_mut().get_mut(cv)?.as_mut() = Some(back),
+        None => *f.slots.cvs_mut().get_mut(cv)?.as_mut() = back,
     }
     Some(out)
 }
@@ -5772,19 +5861,20 @@ pub(super) fn by_ref0_site(
 /// by-reference call) holds the value itself again: no program can tell,
 /// and the next write to it takes the plain-variable paths.
 fn unwrap_lone_ref(target: &mut Value) {
-    if let Value::Reference(r) = target {
-        if r.refcount() == 1 && !crate::typed_refs::has_type_sources(r) {
-            let v = r.take();
-            *target = v;
+    let v = match target.kind() {
+        Kind::Reference(r) if r.refcount() == 1 && !crate::typed_refs::has_type_sources(r) => {
+            r.take()
         }
-    }
+        _ => return,
+    };
+    target.set(v);
 }
 
 /// [`arr_mut_plain`]'s change of the value `v`, as the handlers make it
 /// (`php_stdarr::stack`): the call's result, `None` (nothing changed) for
 /// a value that is no array.
 fn arr_apply(op: u8, v: &mut Value, extra: Option<Value>) -> Option<Value> {
-    let Value::Array(a) = v else {
+    let KindMut::Array(mut a) = v.kind_mut() else {
         std::hint::cold_path();
         return None;
     };
@@ -5796,13 +5886,13 @@ fn arr_apply(op: u8, v: &mut Value, extra: Option<Value>) -> Option<Value> {
         arr::SHIFT => a.make_mut().shift().unwrap_or_default(),
         arr::PUSH => {
             a.make_mut().push(extra?).ok()?;
-            len(a)
+            len(&a)
         }
         _ => {
             let t = a.make_mut();
             t.unshift_iter(std::iter::once(extra?));
             t.reset();
-            len(a)
+            len(&a)
         }
     })
 }
@@ -5876,7 +5966,7 @@ fn accessor_with_args(
             .ty
             .as_ref()
             .is_none_or(|ty| crate::call::param_accepts(ty, &v));
-        if !ok || matches!(v, Value::Reference(_)) {
+        if !ok || v.ty_in(php_runtime::tymask::REFERENCE) {
             return None;
         }
         args[i] = v;
@@ -5964,7 +6054,8 @@ fn not_an_accessor_site(vm: &Vm, at: usize) -> MethodNow {
 
 /// [`accessor_now`] once the call's `Send`s (`sends`, their operands) and
 /// its `DoCall` (result to `dst`) are known.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // two callers, one of them the getters'
 fn accessor_call(
     vm: &mut Vm,
@@ -5990,13 +6081,14 @@ fn accessor_call(
                     .cvs()
                     .get(cv as usize)
                     .and_then(crate::vm::CvSlot::get)
+                    .map(Value::kind)
                 {
-                    Some(Value::Object(o)) => o,
+                    Some(Kind::Object(o)) => o,
                     _ => return MethodNow::Unknown,
                 }
             }
-            Operand::Tmp(t) => match caller.slots.tmps().get(t as usize) {
-                Some(Value::Object(o)) => o,
+            Operand::Tmp(t) => match caller.slots.tmps().get(t as usize).map(Value::kind) {
+                Some(Kind::Object(o)) => o,
                 _ => return MethodNow::Unknown,
             },
             Operand::Unused => match caller.this() {
@@ -6074,7 +6166,8 @@ fn accessor_call(
 /// The end of [`accessor_call`]: the caller's resume point is the op after
 /// the `DoCall` (`done`), a temporary `$this` is released and the value
 /// stored as the call's result ([`pure_method_done`]).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // as above
 fn accessor_done(
     vm: &mut Vm,
@@ -6191,8 +6284,9 @@ fn prepare_native_method(
             .tmps_mut()
             .get_mut(t as usize)
             .map(std::mem::take)
+            .map(Value::into_owned)
         {
-            Some(Value::Object(held)) if !is_static => (Some(held), None),
+            Some(Owned::Object(held)) if !is_static => (Some(held), None),
             other => (None, other),
         },
         _ if is_static => (None, None),
@@ -6201,8 +6295,9 @@ fn prepare_native_method(
             .cvs()
             .get(cv as usize)
             .and_then(crate::vm::CvSlot::get)
+            .map(Value::kind)
         {
-            Some(Value::Object(o)) => (Some(o.clone()), None),
+            Some(Kind::Object(o)) => (Some(o.clone()), None),
             _ => return None,
         },
         Operand::Unused => (Some(caller.this().cloned()?), None),
@@ -6352,16 +6447,17 @@ pub(super) fn prepare_closure(vm: &mut Vm, cv: u32) -> Option<Prepared> {
         return None;
     };
     // `global $c;` keeps the closure behind the lazy global reference.
-    let o = match cv {
-        Value::Object(o) => o.clone(),
-        Value::Reference(r) => match r.try_borrow() {
-            Some(inner) => match &*inner {
-                Value::Object(o) => o.clone(),
-                _ => {
+    let o = match cv.kind() {
+        Kind::Object(o) => o.clone(),
+        Kind::Reference(r) => match r.try_borrow() {
+            Some(inner) => {
+                if let Some(o) = inner.as_object() {
+                    o.clone()
+                } else {
                     std::hint::cold_path();
                     return None;
                 }
-            },
+            }
             None => {
                 std::hint::cold_path();
                 return None;
@@ -6563,7 +6659,8 @@ pub(super) fn send_run(vm: &mut Vm, prep: &mut Prepared, ops: &[Op], at: usize) 
 /// [`send`] of one argument once the calling frame and the prepared one
 /// are in hand and the call is known to be the newest pending one, with
 /// room for the argument (`prep.n < prep.limit`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the body of `send` and of `send_run`'s loop
 fn send_in(
     caller: &mut crate::vm::Frame,
@@ -6579,9 +6676,9 @@ fn send_in(
         },
         ArgSrc::Val(Operand::Tmp(t)) | ArgSrc::CallResult(Operand::Tmp(t)) => {
             match caller.slots.tmps_mut().get_mut(*t as usize) {
-                Some(slot) => match std::mem::take(slot) {
-                    Value::Reference(r) => r.get(),
-                    v => v,
+                Some(slot) => match std::mem::take(slot).try_into_ref() {
+                    Ok(r) => r.get(),
+                    Err(v) => v,
                 },
                 None => return false,
             }
@@ -6636,12 +6733,12 @@ fn send_in(
                 if n == frame.slots.cvs().len() {
                     frame.args_mut().clear();
                 }
-                frame.args_mut().push(Some(v));
+                frame.args_mut().push(v);
             }
         }
         // `ZEND_SEND_VAL` / `ZEND_SEND_VAR` into the call frame's argument
         // slot.
-        Callee::Native(..) => frame.args_mut().push(Some(v)),
+        Callee::Native(..) => frame.args_mut().push(v),
         // (Its `Send` is `quick_send`'s.)
         Callee::Quick(..) => return false,
     }
@@ -6697,13 +6794,10 @@ pub(super) fn send_native_run(vm: &mut Vm, prep: &mut Prepared, ops: &[Op], star
 /// once and pushed after the match, a value was stored to the stack in two
 /// parts (tag, handle) and read back whole (a failed store forward, ~12
 /// cycles an argument).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // once, in `send_native_run`'s loop
-fn push_native_arg(
-    caller: &mut crate::vm::Frame,
-    args: &mut Vec<Option<Value>>,
-    src: &ArgSrc,
-) -> bool {
+fn push_native_arg(caller: &mut crate::vm::Frame, args: &mut Vec<Value>, src: &ArgSrc) -> bool {
     match src {
         ArgSrc::Val(Operand::Lit(i)) => match caller.code().literals.get(*i as usize) {
             Some(v) => {
@@ -6717,9 +6811,9 @@ fn push_native_arg(
                 std::hint::cold_path();
                 return false;
             };
-            match std::mem::take(slot) {
-                Value::Reference(r) => args.push(Some(r.get())),
-                v => args.push(Some(v)),
+            match std::mem::take(slot).into_owned() {
+                Owned::Reference(r) => args.push(r.get()),
+                v => args.push(Value::from(v)),
             }
             true
         }
@@ -6733,12 +6827,13 @@ fn push_native_arg(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // once per argument
-fn push_some(args: &mut Vec<Option<Value>>, v: Option<Value>) -> bool {
+fn push_some(args: &mut Vec<Value>, v: Option<Value>) -> bool {
     match v {
         Some(v) => {
-            args.push(Some(v));
+            args.push(v);
             true
         }
         None => false,
@@ -6747,26 +6842,28 @@ fn push_some(args: &mut Vec<Option<Value>>, v: Option<Value>) -> bool {
 
 /// A copy of `v` pushed on `args` (a value passed by reference is
 /// dereferenced), in the arm that makes it ([`push_native_arg`]).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // once per argument
-fn push_copy(args: &mut Vec<Option<Value>>, v: &Value) {
-    match v {
-        Value::Null => args.push(Some(Value::Null)),
-        Value::Bool(b) => args.push(Some(Value::Bool(*b))),
-        Value::Int(i) => args.push(Some(Value::Int(*i))),
-        Value::Float(f) => args.push(Some(Value::Float(*f))),
-        Value::Str(s) => args.push(Some(Value::Str(s.clone()))),
-        Value::Array(a) => args.push(Some(Value::Array(a.clone()))),
-        Value::Object(o) => args.push(Some(Value::Object(o.clone()))),
-        Value::Reference(r) => args.push(Some(r.get())),
-        v => args.push(Some(clone_value(v))),
+fn push_copy(args: &mut Vec<Value>, v: &Value) {
+    match v.kind() {
+        Kind::Undef | Kind::Null => args.push(Value::Null),
+        Kind::Bool(b) => args.push(Value::Bool(*b)),
+        Kind::Int(i) => args.push(Value::Int(*i)),
+        Kind::Float(f) => args.push(Value::Float(*f)),
+        Kind::Str(s) => args.push(Value::Str(s.clone())),
+        Kind::Array(a) => args.push(Value::Array(a.clone())),
+        Kind::Object(o) => args.push(Value::Object(o.clone())),
+        Kind::Reference(r) => args.push(r.get()),
+        _ => args.push(clone_value(v)),
     }
 }
 
 /// [`push_copy`] of compiled variable `cv` (declined when it is unset).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // twice in `push_native_arg`
-fn push_cv(frame: &crate::vm::Frame, args: &mut Vec<Option<Value>>, cv: u32) -> bool {
+fn push_cv(frame: &crate::vm::Frame, args: &mut Vec<Value>, cv: u32) -> bool {
     match frame
         .slots
         .cvs()
@@ -6970,7 +7067,7 @@ fn send_ref_native(vm: &mut Vm, prep: &mut Prepared, src: &ArgSrc) -> bool {
         std::hint::cold_path();
         return false;
     };
-    frame.args_mut().push(Some(Value::Reference(r)));
+    frame.args_mut().push(Value::Reference(r));
     prep.n = n + 1;
     prep.limit = next;
     true
@@ -7005,7 +7102,7 @@ fn send_prefer_ref_value(vm: &mut Vm, prep: &mut Prepared, src: &ArgSrc) -> bool
             .checked_sub(1)
             .and_then(|i| vm.frames.pooled(i))
             .and_then(|caller| caller.slots.tmps().get(*t as usize));
-        if !matches!(held, Some(v) if !matches!(v, Value::Reference(_))) {
+        if !matches!(held, Some(v) if !v.ty_in(php_runtime::tymask::REFERENCE)) {
             return false;
         }
     }
@@ -7031,7 +7128,8 @@ fn send_prefer_ref_value(vm: &mut Vm, prep: &mut Prepared, src: &ArgSrc) -> bool
 /// [`cv_value_counted`]. Out of line as a whole, an int argument cost ~33
 /// instructions here: the call, the tag dispatch of the copy and the
 /// value returned through memory.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // twice in `send`, once per argument
 fn cv_value(frame: &crate::vm::Frame, cv: u32) -> Option<Value> {
     let v = frame
@@ -7039,11 +7137,11 @@ fn cv_value(frame: &crate::vm::Frame, cv: u32) -> Option<Value> {
         .cvs()
         .get(cv as usize)
         .and_then(crate::vm::CvSlot::get)?;
-    Some(match v {
-        Value::Null => Value::Null,
-        Value::Bool(b) => Value::Bool(*b),
-        Value::Int(i) => Value::Int(*i),
-        Value::Float(f) => Value::Float(*f),
+    Some(match v.kind() {
+        Kind::Undef | Kind::Null => Value::Null,
+        Kind::Bool(b) => Value::Bool(*b),
+        Kind::Int(i) => Value::Int(*i),
+        Kind::Float(f) => Value::Float(*f),
         _ => cv_value_counted(v),
     })
 }
@@ -7054,12 +7152,11 @@ fn cv_value(frame: &crate::vm::Frame, cv: u32) -> Option<Value> {
 /// tag again (~36 instructions an argument).
 #[inline(never)]
 fn cv_value_counted(v: &Value) -> Value {
-    match v {
-        Value::Reference(r) => r.get(),
-        Value::Str(s) => Value::Str(s.clone()),
-        Value::Array(a) => Value::Array(a.clone()),
-        Value::Object(o) => Value::Object(o.clone()),
-        v => clone_value(v),
+    // `ZVAL_COPY_DEREF`: the referenced value, else the value itself.
+    if let Some(r) = v.as_php_ref() {
+        r.get()
+    } else {
+        clone_value(v)
     }
 }
 
@@ -7221,7 +7318,7 @@ fn planned_defaults(
         let Some(value) = code.literals.get(lit as usize) else {
             break;
         };
-        if matches!(value, Value::Reference(_))
+        if value.ty_in(php_runtime::tymask::REFERENCE)
             || p.ty.as_ref().is_some_and(|ty| {
                 !(ty.is_mixed() || crate::call::accepts_without_coercion(ty.mask, value))
             })
@@ -7291,7 +7388,7 @@ fn bind_literal_defaults(frame: &mut crate::vm::Frame, uf: &UserFunction, n: usi
         let Some(value) = code.literals.get(lit as usize) else {
             break;
         };
-        if matches!(value, Value::Reference(_))
+        if value.ty_in(php_runtime::tymask::REFERENCE)
             || p.ty.as_ref().is_some_and(|ty| {
                 !(ty.is_mixed() || crate::call::accepts_without_coercion(ty.mask, value))
             })
@@ -7321,7 +7418,7 @@ fn bind_literal_defaults(frame: &mut crate::vm::Frame, uf: &UserFunction, n: usi
 #[inline(never)]
 fn variadic_extras(frame: &mut crate::vm::Frame, v: usize, n: usize) {
     for _ in 0..v {
-        frame.args_mut().push(None);
+        frame.args_mut().push(Value::UNDEF);
     }
     for i in v..n {
         let arg = frame
@@ -7329,7 +7426,7 @@ fn variadic_extras(frame: &mut crate::vm::Frame, v: usize, n: usize) {
             .cvs_mut()
             .get_mut(i)
             .and_then(|slot| slot.as_mut().take());
-        frame.args_mut().push(arg);
+        frame.args_mut().push(Value::from_opt(arg));
     }
 }
 
@@ -7379,9 +7476,9 @@ pub(super) fn compiled(vm: &mut Vm, prep: &Prepared, dst: Option<u32>) -> bool {
     };
     let mut sig = 0u8;
     for (k, (a, slot)) in args.iter_mut().zip(slots).enumerate() {
-        match slot.get() {
-            Some(Value::Int(v)) => *a = *v,
-            Some(Value::Float(f)) => {
+        match slot.get().map(Value::kind) {
+            Some(Kind::Int(v)) => *a = *v,
+            Some(Kind::Float(f)) => {
                 *a = i64::from_ne_bytes(f.to_bits().to_ne_bytes());
                 sig |= 1 << k;
             }
@@ -7470,12 +7567,13 @@ impl Prepared {
 ///
 /// Always inline, a plain loop: out of line, as an `all` over the
 /// enumerated iterator, it cost ~33 instructions a one-argument call.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // once, in `call_native`
-fn args_accepted(args: &[Option<Value>], table: &[u32], last: u32, b: &Builtin) -> bool {
+fn args_accepted(args: &[Value], table: &[u32], last: u32, b: &Builtin) -> bool {
     for (i, arg) in args.iter().enumerate() {
         let bits = table.get(i).copied().unwrap_or(last);
-        match arg {
+        match arg.as_opt() {
             Some(v) if crate::func::accepted_param(v, bits, b, i) => {}
             _ => return false,
         }
@@ -7487,7 +7585,8 @@ fn args_accepted(args: &[Option<Value>], table: &[u32], last: u32, b: &Builtin) 
 /// temporary `dst` (`Vm::set_tmp` once the call frame is popped), the old
 /// value released only when it owns something. In line: the closure
 /// calling `set_tmp` came out of line, ~35 instructions a call.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // once, in `call_native`
 fn store_native_result(vm: &mut Vm, dst: u32, v: Value) {
     let top = vm.frames.len().wrapping_sub(1);
@@ -7500,9 +7599,12 @@ fn store_native_result(vm: &mut Vm, dst: u32, v: Value) {
         return;
     };
     let old = std::mem::replace(slot, v);
-    if matches!(
-        old,
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+    if old.ty_in(
+        php_runtime::tymask::UNDEF
+            | php_runtime::tymask::NULL
+            | php_runtime::tymask::BOOL
+            | php_runtime::tymask::LONG
+            | php_runtime::tymask::DOUBLE,
     ) {
         std::mem::forget(old);
     } else {
@@ -7588,7 +7690,7 @@ pub(super) fn call_native(
         // all `Some` (`send`, `send_ref`).
         let table = b.accepts();
         if let Some(&last) = table.last() {
-            if !args_accepted(&frame.args(), table, last, b) {
+            if !args_accepted(frame.args(), table, last, b) {
                 std::hint::cold_path();
                 return Err(prep);
             }
@@ -7708,10 +7810,10 @@ fn native_leaf_late(
     caller_ip: usize,
 ) -> Option<VmResult<()>> {
     let frame = vm.frames.pooled_at(live);
-    let mut sent: [&Value; LEAF_ARGS] = [&Value::Null; LEAF_ARGS];
+    let mut sent: [&Value; LEAF_ARGS] = [Value::null_ref(); LEAF_ARGS];
     let mut plain = frame.args().len() <= LEAF_ARGS;
     for (slot, arg) in sent.iter_mut().zip(frame.args()) {
-        match arg {
+        match arg.as_opt() {
             Some(v) => *slot = v,
             None => plain = false,
         }
@@ -7747,7 +7849,8 @@ const STATS_OFF: u8 = 1;
 const STATS_ON: u8 = 2;
 
 /// `callstats::note_native` of builtin `b`, behind [`CALL_STATS`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // a load and a test per builtin call
 fn note_native_call(b: &Builtin) {
     if php_runtime::hint::unexpected(
@@ -7790,8 +7893,9 @@ fn note_native_cold(b: &Builtin) {
 /// one there anyway, `release_builtin` refuses the frame and
 /// `Vm::pop_frames_to` releases it whole, as before. php-src specialises
 /// `ZEND_DO_ICALL` the same way: it has no `$this` and no by-reference
-/// bookkeeping of its own (ref: Zend/zend_vm_def.h `ZEND_DO_ICALL`).
-#[inline(always)]
+/// bookkeeping of its own (ref: `Zend/zend_vm_def.h` `ZEND_DO_ICALL`).
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(
     clippy::inline_always,
     clippy::too_many_arguments,
@@ -7816,7 +7920,7 @@ fn native_call_tail<const REFS: bool, const METHOD: bool>(
     // the call (`CallBufs::take_args`; a nested builtin call meanwhile
     // takes the next one).
     let mut args = vm.call_bufs.take_args();
-    crate::func::push_sent_args(&mut args, &vm.frames.pooled_at(live).args());
+    crate::func::push_sent_args(&mut args, vm.frames.pooled_at(live).args());
     while args.values.len() < upto {
         let i = args.values.len();
         match vm.builtin_default(&b, i) {
@@ -7874,7 +7978,7 @@ fn native_call_tail<const REFS: bool, const METHOD: bool>(
     if sent_ref {
         // The handler's handles of the sent references are kept until the
         // variables are unwrapped below (`release_copies_but_refs`).
-        release_copies_but_refs(&mut args.values, &vm.frames.pooled_at(live).args());
+        release_copies_but_refs(&mut args.values, vm.frames.pooled_at(live).args());
     } else {
         args.release_in_place();
     }
@@ -7929,16 +8033,16 @@ fn native_call_tail<const REFS: bool, const METHOD: bool>(
         // Anything else as the generic call releases it.
         vm.pop_frames_to(live + 1);
     }
-    let v = match r {
-        Ok(v) => v,
-        Err(e) => return Err(e),
-    };
+    let v = r?;
     match dst {
         Some(d) => store_native_result(vm, d, v),
         None => {
-            if matches!(
-                v,
-                Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+            if v.ty_in(
+                php_runtime::tymask::UNDEF
+                    | php_runtime::tymask::NULL
+                    | php_runtime::tymask::BOOL
+                    | php_runtime::tymask::LONG
+                    | php_runtime::tymask::DOUBLE,
             ) {
                 std::mem::forget(v);
             } else {
@@ -7962,12 +8066,12 @@ fn native_call_tail<const REFS: bool, const METHOD: bool>(
 /// can never be a last handle (the frame holds one), so holding them a
 /// little longer frees and destructs nothing later than before.
 #[inline(never)]
-fn release_copies_but_refs(values: &mut [Value], sent: &[Option<Value>]) {
+fn release_copies_but_refs(values: &mut [Value], sent: &[Value]) {
     for (i, slot) in values.iter_mut().enumerate() {
-        let keep = match &*slot {
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => true,
-            Value::Reference(c) => {
-                matches!(sent.get(i), Some(Some(Value::Reference(r))) if php_runtime::PhpRef::ptr_eq(c, r))
+        let keep = match slot.kind() {
+            Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) => true,
+            Kind::Reference(c) => {
+                matches!(sent.get(i).and_then(Value::as_opt).map(Value::kind), Some(Kind::Reference(r)) if php_runtime::PhpRef::ptr_eq(c, r))
             }
             _ => false,
         };
@@ -8014,18 +8118,18 @@ fn unwrap_sent_refs(vm: &mut Vm, live: usize, held: &[Value]) {
         return;
     }
     for (i, arg) in frame.args().iter().enumerate() {
-        let Some(Value::Reference(r)) = arg else {
+        let Some(r) = arg.as_opt().and_then(Value::as_php_ref) else {
             continue;
         };
-        let copies = match held.get(i) {
-            Some(Value::Reference(c)) if php_runtime::PhpRef::ptr_eq(c, r) => 3,
+        let copies = match held.get(i).map(Value::kind) {
+            Some(Kind::Reference(c)) if php_runtime::PhpRef::ptr_eq(c, r) => 3,
             _ => 2,
         };
         if r.refcount() != copies || r.meta().is_some() {
             continue;
         }
         let Some(slot) = caller.slots.cvs_mut().iter_mut().find(
-            |s| matches!(s.get(), Some(Value::Reference(c)) if php_runtime::PhpRef::ptr_eq(c, r)),
+            |s| matches!(s.get().map(Value::kind), Some(Kind::Reference(c)) if php_runtime::PhpRef::ptr_eq(c, r)),
         ) else {
             continue;
         };
@@ -8091,7 +8195,7 @@ fn call_pure(
         }
         for (i, arg) in frame.args().iter().enumerate() {
             let ok = match (arg, sig.params.get(i).or(sig.params.last())) {
-                (Some(v), Some(p)) => p.ty.as_ref().is_none_or(|ty| {
+                (v, Some(p)) => p.ty.as_ref().is_none_or(|ty| {
                     !p.by_ref
                         && (p.promote & crate::opcode::UNCHECKED_TYPE != 0
                             || ty.is_mixed()
@@ -8104,7 +8208,7 @@ fn call_pure(
                 vm.put_bool_vec(passed);
                 return None;
             }
-            values.push(arg.as_ref().map_or(Value::Null, clone_value));
+            values.push(arg.as_opt().map_or(Value::Null, clone_value));
         }
         (frame.this().cloned(), frame.called().cloned())
     };
@@ -8160,7 +8264,8 @@ fn call_pure(
 ///
 /// Inline: out of line (as it came out once the tape's builtin call was
 /// added) it cost every closure call ~20 instructions.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 fn bind_closure_vars(frame: &mut crate::vm::Frame) {
     let (closure, slots) = frame.closure_slots_mut();
@@ -8257,7 +8362,7 @@ pub(super) fn materialize(vm: &mut Vm, prep: Prepared) {
         .iter_mut()
         .zip(&mut frame.slots.cvs_mut()[..in_cvs])
     {
-        *arg = slot.as_mut().take();
+        *arg = Value::from_opt(slot.as_mut().take());
     }
     // A variadic call's arguments past the compiled variables (`send_in`).
     if prep.n > in_cvs {
@@ -8323,10 +8428,10 @@ pub(super) fn prepare_user_call(vm: &mut Vm, callee: Operand, at: usize) -> Opti
                 return None;
             }
         };
-        match cb {
-            Value::Str(s) => user_call_named(calling, frame, s.as_bytes(), at)?,
-            Value::Array(a) => user_call_method(calling, frame, a, at)?,
-            Value::Object(o) => user_call_object(calling, frame, o)?,
+        match cb.kind() {
+            Kind::Str(s) => user_call_named(calling, frame, s.as_bytes(), at)?,
+            Kind::Array(a) => user_call_method(calling, frame, a, at)?,
+            Kind::Object(o) => user_call_object(calling, frame, o)?,
             _ => {
                 std::hint::cold_path();
                 return None;
@@ -8376,9 +8481,9 @@ pub(super) fn user_call_quick(vm: &mut Vm, callee: Operand, at: usize) -> Option
                 return None;
             }
         };
-        let call = match cb {
-            Value::Str(s) => quick_function(&vm.functions, s.as_bytes())?,
-            Value::Array(a) => quick_method(f, a)?,
+        let call = match cb.kind() {
+            Kind::Str(s) => quick_function(&vm.functions, s.as_bytes())?,
+            Kind::Array(a) => quick_method(f, a)?,
             _ => {
                 std::hint::cold_path();
                 return None;
@@ -8432,9 +8537,10 @@ fn quick_method(f: &crate::vm::Frame, a: &php_runtime::ZArray) -> Option<Pending
     if a.len() != 2 {
         return None;
     }
-    let (Some(Value::Object(o)), Some(Value::Str(m))) =
-        (a.get(&ArrayKey::Int(0)), a.get(&ArrayKey::Int(1)))
-    else {
+    let (Some(Kind::Object(o)), Some(Kind::Str(m))) = (
+        a.get(&ArrayKey::Int(0)).map(Value::kind),
+        a.get(&ArrayKey::Int(1)).map(Value::kind),
+    ) else {
         return None;
     };
     let name = m.as_bytes();
@@ -8713,9 +8819,12 @@ fn user_call_method(
     if a.len() != 2 {
         return None;
     }
-    let (o, m) = match (a.get(&ArrayKey::Int(0)), a.get(&ArrayKey::Int(1))) {
-        (Some(Value::Object(o)), Some(Value::Str(m))) => (o, m),
-        (Some(Value::Str(c)), Some(Value::Str(m))) => {
+    let (o, m) = match (
+        a.get(&ArrayKey::Int(0)).map(Value::kind),
+        a.get(&ArrayKey::Int(1)).map(Value::kind),
+    ) {
+        (Some(Kind::Object(o)), Some(Kind::Str(m))) => (o, m),
+        (Some(Kind::Str(c)), Some(Kind::Str(m))) => {
             return user_call_static(caller, frame, c.as_bytes(), m.as_bytes(), at);
         }
         _ => return None,
@@ -8854,7 +8963,6 @@ pub(super) fn send_user(vm: &mut Vm, prep: &mut Prepared, src: Operand, n: u32) 
 /// counts the generic call reports, a value that is not an array (the
 /// `TypeError`), an undefined variable (the warning).
 pub(super) fn send_array(vm: &mut Vm, prep: &mut Prepared, src: Operand) -> bool {
-    use php_runtime::ArrayKey;
     if prep.n != 0 {
         std::hint::cold_path();
         return false;
@@ -8879,7 +8987,7 @@ pub(super) fn send_array(vm: &mut Vm, prep: &mut Prepared, src: Operand) -> bool
                 .and_then(crate::vm::CvSlot::get),
             _ => None,
         };
-        let Some(Value::Array(ht)) = v else {
+        let Some(ht) = v.and_then(Value::as_array) else {
             std::hint::cold_path();
             return false;
         };
@@ -8893,8 +9001,8 @@ pub(super) fn send_array(vm: &mut Vm, prep: &mut Prepared, src: Operand) -> bool
             std::hint::cold_path();
             return false;
         }
-        for (k, v) in ht.iter() {
-            if !matches!(k, ArrayKey::Int(_)) || v.is_reference() {
+        for (k, v) in ht {
+            if !matches!(k.kind(), KeyRef::Int(_)) || v.is_reference() {
                 std::hint::cold_path();
                 return false;
             }
@@ -8914,8 +9022,8 @@ pub(super) fn send_array(vm: &mut Vm, prep: &mut Prepared, src: Operand) -> bool
             }
             // `ZEND_SEND_ARRAY` into the call frame's argument slots.
             Callee::Native(..) => {
-                for (_, v) in ht.iter() {
-                    frame.args_mut().push(Some(clone_value(v)));
+                for (_, v) in ht {
+                    frame.args_mut().push(clone_value(v));
                 }
             }
             Callee::Quick(..) => {
@@ -8978,16 +9086,15 @@ pub(super) fn send_array_slice(
                 .and_then(crate::vm::CvSlot::get),
             _ => None,
         };
-        let Some(Value::Array(ht)) = read(src) else {
+        let Some(ht) = read(src).and_then(Value::as_array) else {
             std::hint::cold_path();
             return false;
         };
-        let (start, n) = match slice_range(ht.len(), read(len), skip) {
-            Some(r) => r,
-            None => {
-                std::hint::cold_path();
-                return false;
-            }
+        let (start, n) = if let Some(r) = slice_range(ht.len(), read(len), skip) {
+            r
+        } else {
+            std::hint::cold_path();
+            return false;
         };
         let fits = match &prep.callee {
             Callee::User(uf) => n >= uf.required as usize && n <= prep.limit,
@@ -9013,7 +9120,7 @@ pub(super) fn send_array_slice(
             }
             Callee::Native(..) => {
                 for (_, v) in ht.iter().skip(start).take(n) {
-                    frame.args_mut().push(Some(clone_value(v)));
+                    frame.args_mut().push(clone_value(v));
                 }
             }
             Callee::Quick(..) => {
@@ -9043,9 +9150,9 @@ pub(super) fn send_array_slice(
 /// generic op) or not at hand.
 fn slice_range(count: usize, len: Option<&Value>, skip: u32) -> Option<(usize, usize)> {
     let skip = skip as usize;
-    let len = match len? {
-        Value::Int(l) => *l,
-        Value::Null => i64::try_from(count.wrapping_sub(skip)).unwrap_or(i64::MAX),
+    let len = match len?.kind() {
+        Kind::Int(l) => *l,
+        Kind::Undef | Kind::Null => i64::try_from(count.wrapping_sub(skip)).unwrap_or(i64::MAX),
         _ => {
             std::hint::cold_path();
             return None;
@@ -9084,21 +9191,21 @@ pub(super) fn init_dyn_call_named(vm: &mut Vm, cv: u32) -> bool {
             std::hint::cold_path();
             return false;
         }
-        let Some(Value::Str(s)) = f
+        let Some(Kind::Str(s)) = f
             .slots
             .cvs()
             .get(cv as usize)
             .and_then(crate::vm::CvSlot::get)
+            .map(Value::kind)
         else {
             std::hint::cold_path();
             return false;
         };
-        match quick_function(&vm.functions, s.as_bytes()) {
-            Some(call) => call,
-            None => {
-                std::hint::cold_path();
-                return false;
-            }
+        if let Some(call) = quick_function(&vm.functions, s.as_bytes()) {
+            call
+        } else {
+            std::hint::cold_path();
+            return false;
         }
     };
     vm.frame_mut().calls_mut().push(call);
@@ -9134,15 +9241,16 @@ pub(super) fn init_dyn_static_call(vm: &mut Vm, class: Operand, lit: u32) -> boo
             Operand::Tmp(t) => f.slots.tmps().get(t as usize),
             _ => None,
         };
-        let cls = match v {
-            Some(Value::Str(name)) => match vm.find_class(name.as_bytes()) {
-                Some(c) => c,
-                None => {
+        let cls = match v.map(Value::kind) {
+            Some(Kind::Str(name)) => {
+                if let Some(c) = vm.find_class(name.as_bytes()) {
+                    c
+                } else {
                     std::hint::cold_path();
                     return false;
                 }
-            },
-            Some(Value::Object(o)) if matches!(class, Operand::Cv(_)) => {
+            }
+            Some(Kind::Object(o)) if matches!(class, Operand::Cv(_)) => {
                 Rc::clone(crate::object::class_of(o))
             }
             _ => {
@@ -9150,7 +9258,7 @@ pub(super) fn init_dyn_static_call(vm: &mut Vm, class: Operand, lit: u32) -> boo
                 return false;
             }
         };
-        let Some(Value::Str(mname)) = f.code().literals.get(lit as usize) else {
+        let Some(mname) = f.code().literals.get(lit as usize).and_then(Value::as_str) else {
             std::hint::cold_path();
             return false;
         };
@@ -9189,7 +9297,8 @@ pub(crate) const LIGHT_SLOTS: usize = 64;
 impl Plan {
     /// A leaf callee's op array, tape, literals, and numbers of compiled
     /// variables and temporaries ([`light_call`]).
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // a few loads
     pub(super) fn leaf_parts(&self) -> (*const OpArray, *const super::Inst, *const u8, u32, u32) {
         self.leaf_at.get()
@@ -9290,7 +9399,8 @@ fn light_settle(plan: &Plan) -> bool {
 ///
 /// # Safety
 /// `slots` points to [`LIGHT_SLOTS`] writable slots not in use.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // one path with `light_run`'s
 pub(super) unsafe fn light_call(
     caller: &mut crate::vm::Frame,
@@ -9307,7 +9417,7 @@ pub(super) unsafe fn light_call(
     let (_, _, _, ncv, ntmp) = plan.leaf_at.get();
     let (ncv, ntmp) = (ncv as usize, ntmp as usize);
     let m = (plan.n as usize).min(ncv);
-    let cvs = slots.cast::<Option<Value>>();
+    let cvs = slots.cast::<Value>();
     // One pass: each argument goes straight into its compiled variable
     // (a variable's value copied, a temporary's moved, a literal copied),
     // written in place (`ZVAL_COPY`: the 16 bytes and one count test).
@@ -9319,17 +9429,17 @@ pub(super) unsafe fn light_call(
         let dst = unsafe { cvs.add(i) };
         let ok = match kind {
             PLAN_CV => match caller.slots.cvs().get(idx).and_then(crate::vm::CvSlot::get) {
-                Some(v) if !matches!(v, Value::Reference(_)) => {
+                Some(v) if !v.ty_in(php_runtime::tymask::REFERENCE) => {
                     // SAFETY: as above.
-                    unsafe { dst.write(Some(v.clone())) };
+                    unsafe { dst.write(v.clone()) };
                     true
                 }
                 _ => false,
             },
             PLAN_TMP => match caller.slots.tmps_mut().get_mut(idx) {
-                Some(t) if !matches!(t, Value::Reference(_)) => {
+                Some(t) if !t.ty_in(php_runtime::tymask::REFERENCE) => {
                     // SAFETY: as above.
-                    unsafe { dst.write(Some(std::mem::take(t))) };
+                    unsafe { dst.write(std::mem::take(t)) };
                     true
                 }
                 _ => false,
@@ -9337,7 +9447,7 @@ pub(super) unsafe fn light_call(
             _ => match code.literals.get(idx) {
                 Some(v) => {
                     // SAFETY: as above.
-                    unsafe { dst.write(Some(v.clone())) };
+                    unsafe { dst.write(v.clone()) };
                     true
                 }
                 None => false,
@@ -9355,7 +9465,7 @@ pub(super) unsafe fn light_call(
     // value's size, `CvSlot`).
     unsafe {
         for i in m..ncv {
-            std::ptr::write(cvs.add(i), None);
+            std::ptr::write(cvs.add(i), Value::UNDEF);
         }
         for i in 0..ntmp {
             std::ptr::write(slots.add(ncv + i), Value::Null);
@@ -9373,15 +9483,12 @@ pub(super) unsafe fn light_call(
 /// `cvs` holds `k` values written by `light_call` for `plan`.
 #[cold]
 #[inline(never)]
-unsafe fn light_undo(
-    caller: &mut crate::vm::Frame,
-    plan: &Plan,
-    cvs: *mut Option<Value>,
-    k: usize,
-) {
+unsafe fn light_undo(caller: &mut crate::vm::Frame, plan: &Plan, cvs: *mut Value, k: usize) {
     for j in 0..k {
         // SAFETY: written by `light_call`, read out once.
-        let v = unsafe { std::ptr::read(cvs.add(j)) }.unwrap_or_default();
+        let v = unsafe { std::ptr::read(cvs.add(j)) }
+            .into_opt()
+            .unwrap_or_default();
         if plan.kinds[j] == PLAN_TMP {
             if let Some(t) = caller.slots.tmps_mut().get_mut(plan.idx[j] as usize) {
                 *t = v;
@@ -9410,7 +9517,8 @@ unsafe fn light_undo(
 ///
 /// # Safety
 /// `slots` holds the light frame of `plan`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // one path with `light_run`'s
 pub(super) unsafe fn light_return(
     caller: &mut crate::vm::Frame,
@@ -9420,15 +9528,18 @@ pub(super) unsafe fn light_return(
 ) -> bool {
     let (_, _, lits, ncv, ntmp) = plan.leaf_at.get();
     let (ncv, ntmp) = (ncv as usize, ntmp as usize);
-    let block = slots.cast::<Option<Value>>();
+    let block = slots.cast::<Value>();
     // `EX(return_value)`: overwritten without a release, so only over a
     // value that owns nothing.
     let dst: *mut Value = match plan.dst {
         Some(t) => match caller.slots.tmps_mut().get_mut(t as usize) {
             Some(d)
-                if matches!(
-                    *d,
-                    Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+                if d.ty_in(
+                    php_runtime::tymask::UNDEF
+                        | php_runtime::tymask::NULL
+                        | php_runtime::tymask::BOOL
+                        | php_runtime::tymask::LONG
+                        | php_runtime::tymask::DOUBLE,
                 ) =>
             {
                 std::ptr::from_mut(d)
@@ -9452,14 +9563,19 @@ pub(super) unsafe fn light_return(
     };
     if ri != usize::MAX {
         // SAFETY: `ri < ncv + ntmp`, a slot `light_call` wrote.
-        match unsafe { &*block.add(ri) } {
+        match unsafe { &*block.add(ri) }.as_opt().map(Value::kind) {
             // An undefined variable returned: the warning needs the frame.
             None => {
                 std::hint::cold_path();
                 return false;
             }
             Some(
-                Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_),
+                Kind::Undef
+                | Kind::Null
+                | Kind::Bool(_)
+                | Kind::Int(_)
+                | Kind::Float(_)
+                | Kind::Str(_),
             ) => {}
             // Dropped without a result slot: that release may run user code.
             Some(_) if dst.is_null() => {
@@ -9480,9 +9596,10 @@ pub(super) unsafe fn light_return(
     let mut strings = false;
     for i in 0..total {
         // SAFETY: `i < ncv + ntmp`, a slot `light_call` wrote.
-        match unsafe { &*block.add(i) } {
-            None | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) => {}
-            Some(Value::Str(_)) if i != skip => strings = true,
+        match unsafe { &*block.add(i) }.as_opt().map(Value::kind) {
+            None
+            | Some(Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_)) => {}
+            Some(Kind::Str(_)) if i != skip => strings = true,
             // The value moved to the result slot (checked above).
             Some(_) if i == skip => {}
             Some(_) => {
@@ -9496,7 +9613,9 @@ pub(super) unsafe fn light_return(
         let result = if ri != usize::MAX {
             // SAFETY: the returned slot, defined (checked above), moved out
             // once; it is skipped by the release.
-            unsafe { std::ptr::read(block.add(ri)) }.unwrap_or_default()
+            unsafe { std::ptr::read(block.add(ri)) }
+                .into_opt()
+                .unwrap_or_default()
         } else if let Operand::Lit(i) = val {
             // SAFETY: the callee's literals, index from its op.
             unsafe { (*lits.cast::<Value>().add(i as usize)).clone() }
@@ -9524,11 +9643,11 @@ pub(super) unsafe fn light_return(
 /// whose release runs user code; they are not used again.
 #[cold]
 #[inline(never)]
-unsafe fn light_release(block: *mut Option<Value>, total: usize, skip: usize) {
+unsafe fn light_release(block: *mut Value, total: usize, skip: usize) {
     for i in 0..total {
         if i != skip {
             // SAFETY: the caller's.
-            Value::release_opt(unsafe { std::ptr::read(block.add(i)) });
+            Value::release_opt(unsafe { std::ptr::read(block.add(i)) }.into_opt());
         }
     }
 }
@@ -9559,11 +9678,11 @@ pub(super) unsafe fn light_materialize(vm: &mut Vm, plan: &Plan, slots: *mut Val
     }
     // SAFETY: the light frame's slots, each moved out once.
     unsafe {
-        let cvs = slots.cast::<Option<Value>>();
+        let cvs = slots.cast::<Value>();
         for i in 0..ncv {
             let v = std::ptr::read(cvs.add(i));
             match frame.slots.cvs_mut().get_mut(i) {
-                Some(slot) => drop(slot.set(v)),
+                Some(slot) => drop(slot.set(v.into_opt())),
                 None => drop(v),
             }
         }

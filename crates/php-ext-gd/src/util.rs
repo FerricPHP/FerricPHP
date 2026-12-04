@@ -7,6 +7,7 @@
 use php_gd::errors::{self, Level};
 use php_runtime::numeric::{is_numeric_string_ex, Number};
 use php_runtime::Value;
+use php_runtime::{Kind, Owned};
 use php_vm::ext::{Args, VmResult};
 use php_vm::Vm;
 
@@ -99,18 +100,18 @@ pub(crate) fn arity(vm: &mut Vm, a: &Args, min: usize, max: usize) -> VmResult<(
 /// ZPP `l` for argument `n` (0-based) outside the declared signature.
 pub(crate) fn zpp_long(vm: &mut Vm, a: &Args, n: usize) -> VmResult<i64> {
     let v = a.at(n);
-    if let Value::Int(i) = v {
+    if let Some(i) = v.as_int() {
         return Ok(i);
     }
     if !matches!(
-        v,
-        Value::Array(_) | Value::Object(_) | Value::Resource(_) | Value::Null
+        v.kind(),
+        Kind::Array(_) | Kind::Object(_) | Kind::Resource(_) | Kind::Undef | Kind::Null
     ) {
         if let Some(i) = vm.parse_long_weak(&v)? {
             return Ok(i);
         }
     }
-    if matches!(v, Value::Null) {
+    if v.is_null() {
         vm.php_error_bytes(
             E_DEPRECATED,
             format!(
@@ -134,11 +135,11 @@ pub(crate) fn zpp_long(vm: &mut Vm, a: &Args, n: usize) -> VmResult<i64> {
 pub(crate) fn zpp_double(vm: &mut Vm, a: &Args, n: usize) -> VmResult<f64> {
     let v = a.at(n);
     #[allow(clippy::cast_precision_loss)]
-    match &v {
-        Value::Float(f) => return Ok(*f),
-        Value::Int(i) => return Ok(*i as f64),
-        Value::Bool(b) => return Ok(f64::from(u8::from(*b))),
-        Value::Str(s) => {
+    match v.kind() {
+        Kind::Float(f) => return Ok(*f),
+        Kind::Int(i) => return Ok(*i as f64),
+        Kind::Bool(b) => return Ok(f64::from(u8::from(*b))),
+        Kind::Str(s) => {
             if let Some(num) = is_numeric_string_ex(s.as_bytes(), true) {
                 if num.trailing_data {
                     // "A well formed numeric value" is required by ZPP.
@@ -150,7 +151,7 @@ pub(crate) fn zpp_double(vm: &mut Vm, a: &Args, n: usize) -> VmResult<f64> {
                 }
             }
         }
-        Value::Null => {
+        Kind::Undef | Kind::Null => {
             vm.php_error_bytes(
                 E_DEPRECATED,
                 format!(
@@ -175,10 +176,10 @@ pub(crate) fn zpp_double(vm: &mut Vm, a: &Args, n: usize) -> VmResult<f64> {
 /// ZPP `b` for argument `n` (0-based) outside the declared signature.
 pub(crate) fn zpp_bool(vm: &mut Vm, a: &Args, n: usize) -> VmResult<bool> {
     let v = a.at(n);
-    match &v {
-        Value::Bool(b) => Ok(*b),
-        Value::Int(_) | Value::Float(_) | Value::Str(_) => vm.value_to_bool(&v),
-        Value::Null => {
+    match v.kind() {
+        Kind::Bool(b) => Ok(*b),
+        Kind::Int(_) | Kind::Float(_) | Kind::Str(_) => vm.value_to_bool(&v),
+        Kind::Undef | Kind::Null => {
             vm.php_error_bytes(
                 E_DEPRECATED,
                 format!(
@@ -202,12 +203,12 @@ pub(crate) fn zpp_bool(vm: &mut Vm, a: &Args, n: usize) -> VmResult<bool> {
 /// `zval_try_get_long()`: `None` when the value cannot be used as an
 /// integer (arrays, objects without a numeric cast, non-numeric strings).
 pub(crate) fn try_get_long(vm: &mut Vm, v: &Value) -> VmResult<Option<i64>> {
-    Ok(match v.deref() {
-        Value::Null => Some(0),
-        Value::Bool(b) => Some(i64::from(b)),
-        Value::Int(i) => Some(i),
-        Value::Float(f) => Some(php_runtime::convert::dval_to_lval_cap(f)),
-        Value::Str(s) => match is_numeric_string_ex(s.as_bytes(), true) {
+    Ok(match v.deref().into_owned() {
+        Owned::Undef | Owned::Null => Some(0),
+        Owned::Bool(b) => Some(i64::from(b)),
+        Owned::Int(i) => Some(i),
+        Owned::Float(f) => Some(php_runtime::convert::dval_to_lval_cap(f)),
+        Owned::Str(s) => match is_numeric_string_ex(s.as_bytes(), true) {
             None => None,
             Some(num) => {
                 if num.trailing_data {
@@ -219,7 +220,7 @@ pub(crate) fn try_get_long(vm: &mut Vm, v: &Value) -> VmResult<Option<i64>> {
                 })
             }
         },
-        Value::Resource(r) => Some(r.handle()),
+        Owned::Resource(r) => Some(r.handle()),
         _ => None,
     })
 }

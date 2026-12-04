@@ -7,6 +7,7 @@
 //! The locale is process-global state, exactly like in PHP.
 
 use php_runtime::{ErrorLevel, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 
 use crate::sys;
 
@@ -206,8 +207,8 @@ impl LocaleState {
         let mut strings: Vec<Option<ZStr>> = Vec::with_capacity(args.len());
         for (i, a) in args.iter().enumerate() {
             let a = a.deref();
-            match &a {
-                Value::Array(_) => {
+            match a.kind() {
+                Kind::Array(_) => {
                     if i != 0 {
                         return Err(RuntimeError::TypeError(format!(
                             "setlocale(): Argument {} must be of type ?string, array given",
@@ -223,8 +224,8 @@ impl LocaleState {
                     strings.push(None);
                     break;
                 }
-                Value::Null => strings.push(None),
-                Value::Str(s) => {
+                Kind::Null => strings.push(None),
+                Kind::Str(s) => {
                     if s.as_bytes().contains(&0) {
                         return Err(RuntimeError::ValueError(format!(
                             "setlocale(): Argument {} must not contain any null bytes",
@@ -233,11 +234,11 @@ impl LocaleState {
                     }
                     strings.push(Some(s.clone()));
                 }
-                Value::Int(_) | Value::Float(_) | Value::Bool(_) => {
+                Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) => {
                     strings.push(Some(a.to_zstr(ctx)?));
                 }
-                Value::Object(_) => strings.push(Some(a.to_zstr(ctx)?)),
-                other => {
+                Kind::Object(_) => strings.push(Some(a.to_zstr(ctx)?)),
+                _ => {
                     let expected = if i == 0 {
                         "array|string|null"
                     } else {
@@ -246,14 +247,14 @@ impl LocaleState {
                     return Err(RuntimeError::TypeError(format!(
                         "setlocale(): Argument {} must be of type {expected}, {} given",
                         arg_label(i),
-                        other.type_name()
+                        a.type_name()
                     )));
                 }
             }
         }
         for (i, a) in args.iter().enumerate() {
-            let result = match a.deref() {
-                Value::Array(arr) => {
+            let result = match a.deref().into_owned() {
+                Owned::Array(arr) => {
                     for elem in arr.values() {
                         if let Some(r) = self.try_value(category, elem, ctx)? {
                             return Ok(Value::Str(r));
@@ -261,7 +262,7 @@ impl LocaleState {
                     }
                     continue;
                 }
-                Value::Null => self.try_str(category, b"", ctx)?,
+                Owned::Undef | Owned::Null => self.try_str(category, b"", ctx)?,
                 _ => {
                     let s = strings[i].clone().unwrap_or_default();
                     self.try_str(category, s.as_bytes(), ctx)?

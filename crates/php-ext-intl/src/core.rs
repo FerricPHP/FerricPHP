@@ -3,6 +3,7 @@
 //! Shared plumbing: the per-object native state, the intl error model
 //! (`intl_error_set()` and friends) and argument helpers.
 
+use php_runtime::{Kind, Owned};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -168,14 +169,13 @@ pub(crate) fn instantiate(vm: &mut Vm, class: &str) -> VmResult<Obj> {
         .iter()
         .position(|&n| n == class)
         .and_then(|i| CLASS_CACHE.with(|c| c.borrow()[i].clone()));
-    let cls = match cached {
-        Some(c) => c,
-        None => {
-            let Some(c) = vm.find_class(class.as_bytes()) else {
-                return Err(vm.throw("Error", &format!("Class \"{class}\" not found")));
-            };
-            c
-        }
+    let cls = if let Some(c) = cached {
+        c
+    } else {
+        let Some(c) = vm.find_class(class.as_bytes()) else {
+            return Err(vm.throw("Error", &format!("Class \"{class}\" not found")));
+        };
+        c
     };
     vm.new_object(&cls)
 }
@@ -451,8 +451,8 @@ pub(crate) fn errors_set(vm: &mut Vm, o: &Obj, code: UErrorCode, msg: &str) -> V
 pub(crate) fn target(a: &Args) -> (Obj, usize) {
     match &a.this {
         Some(o) => (o.clone(), 0),
-        None => match a.at(0) {
-            Value::Object(o) => (o, 1),
+        None => match a.at(0).into_owned() {
+            Owned::Object(o) => (o, 1),
             // ZPP guarantees an object for procedural aliases.
             _ => (a.this_obj(), 0),
         },
@@ -504,17 +504,17 @@ pub(crate) fn num_args(a: &Args) -> usize {
 
 /// `zend_zval_value_name()` for error messages.
 pub(crate) fn type_name(v: &Value) -> String {
-    match v {
-        Value::Null => "null".into(),
-        Value::Bool(true) => "true".into(),
-        Value::Bool(false) => "false".into(),
-        Value::Int(_) => "int".into(),
-        Value::Float(_) => "float".into(),
-        Value::Str(_) => "string".into(),
-        Value::Array(_) => "array".into(),
-        Value::Object(o) => object::class_of(o).name.to_string_lossy(),
-        Value::Resource(_) => "resource".into(),
-        Value::Reference(r) => type_name(&r.get()),
+    match v.kind() {
+        Kind::Undef | Kind::Null => "null".into(),
+        Kind::Bool(true) => "true".into(),
+        Kind::Bool(false) => "false".into(),
+        Kind::Int(_) => "int".into(),
+        Kind::Float(_) => "float".into(),
+        Kind::Str(_) => "string".into(),
+        Kind::Array(_) => "array".into(),
+        Kind::Object(o) => object::class_of(o).name.to_string_lossy(),
+        Kind::Resource(_) => "resource".into(),
+        Kind::Reference(r) => type_name(&r.get()),
     }
 }
 
@@ -546,12 +546,12 @@ fn param_name(a: &Args, n: usize) -> String {
 /// anything else a `TypeError`.
 pub(crate) fn zpp_string(vm: &mut Vm, a: &Args, n: usize) -> VmResult<ZStr> {
     let v = a.at(n);
-    if let Value::Str(s) = &v {
+    if let Kind::Str(s) = v.kind() {
         return Ok(s.clone());
     }
     if !caller_strict(vm) {
-        match &v {
-            Value::Null => {
+        match v.kind() {
+            null_v if null_v.is_null() => {
                 vm.php_deprecated(&format!(
                     "Passing null to parameter #{} (${}) of type string is deprecated",
                     n + 1,
@@ -559,8 +559,8 @@ pub(crate) fn zpp_string(vm: &mut Vm, a: &Args, n: usize) -> VmResult<ZStr> {
                 ))?;
                 return Ok(ZStr::empty());
             }
-            Value::Bool(_) | Value::Int(_) | Value::Float(_) => return vm.value_to_string(&v),
-            Value::Object(o) if object::class_of(o).find_method(b"__tostring").is_some() => {
+            Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) => return vm.value_to_string(&v),
+            Kind::Object(o) if object::class_of(o).find_method(b"__tostring").is_some() => {
                 return vm.value_to_string(&v);
             }
             _ => {}
@@ -583,11 +583,11 @@ pub(crate) fn zpp_array_or_null(
     a: &Args,
     n: usize,
 ) -> VmResult<Option<php_runtime::ZArray>> {
-    match a.at(n) {
-        Value::Null => Ok(None),
-        Value::Array(arr) => Ok(Some(arr)),
+    match a.at(n).into_owned() {
+        Owned::Undef | Owned::Null => Ok(None),
+        Owned::Array(arr) => Ok(Some(arr)),
         other => {
-            let given = type_name(&other);
+            let given = type_name(&Value::from(other));
             Err(type_error(
                 vm,
                 a,

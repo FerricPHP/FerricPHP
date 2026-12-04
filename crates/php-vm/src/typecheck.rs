@@ -10,6 +10,7 @@ use crate::types::{mask, ClassRef, ClassRefs, TypeDecl};
 use crate::vm::{Vm, VmResult};
 use php_runtime::numeric::{is_numeric_string_ex, Number};
 use php_runtime::{convert, Value, ZStr};
+use php_runtime::{Kind, KindMut};
 use std::rc::Rc;
 
 /// Context of a type check (for error messages and `self`/`static`).
@@ -88,10 +89,10 @@ impl Vm {
     /// Whether `v` satisfies `ty` without coercion, resolving callables
     /// with the callable deprecations suppressed.
     pub(crate) fn type_accepts(&mut self, ty: &TypeDecl, v: &Value, ctx: &TypeCtx<'_>) -> bool {
-        match v {
-            Value::Int(_) => return ty.mask & mask::LONG != 0,
-            Value::Float(_) => return ty.mask & mask::DOUBLE != 0,
-            Value::Bool(b) => {
+        match v.kind() {
+            Kind::Int(_) => return ty.mask & mask::LONG != 0,
+            Kind::Float(_) => return ty.mask & mask::DOUBLE != 0,
+            Kind::Bool(b) => {
                 let bit = if *b { mask::TRUE } else { mask::FALSE };
                 return ty.mask & bit != 0;
             }
@@ -116,28 +117,28 @@ impl Vm {
         emit_callable_deprecations: bool,
     ) -> VmResult<bool> {
         let m = ty.mask;
-        Ok(match v {
-            Value::Int(_) => m & mask::LONG != 0,
-            Value::Float(_) => m & mask::DOUBLE != 0,
-            Value::Str(_) => {
+        Ok(match v.kind() {
+            Kind::Int(_) => m & mask::LONG != 0,
+            Kind::Float(_) => m & mask::DOUBLE != 0,
+            Kind::Str(_) => {
                 m & mask::STRING != 0
                     || (m & mask::CALLABLE != 0
                         && self.callable_accepts(v, emit_callable_deprecations)?)
             }
-            Value::Bool(true) => m & mask::TRUE != 0,
-            Value::Bool(false) => m & mask::FALSE != 0,
-            Value::Null => m & mask::NULL != 0,
-            Value::Array(_) => {
+            Kind::Bool(true) => m & mask::TRUE != 0,
+            Kind::Bool(false) => m & mask::FALSE != 0,
+            Kind::Undef | Kind::Null => m & mask::NULL != 0,
+            Kind::Array(_) => {
                 m & (mask::ARRAY | mask::ITERABLE) != 0
                     || (m & mask::CALLABLE != 0
                         && self.callable_accepts(v, emit_callable_deprecations)?)
             }
-            Value::Resource(_) => m & mask::RESOURCE != 0,
-            Value::Reference(r) => {
+            Kind::Resource(_) => m & mask::RESOURCE != 0,
+            Kind::Reference(r) => {
                 let inner = r.get();
                 self.check_type(ty, &inner, ctx, emit_callable_deprecations)?
             }
-            Value::Object(o) => {
+            Kind::Object(o) => {
                 if m & mask::OBJECT != 0 {
                     return Ok(true);
                 }
@@ -206,22 +207,22 @@ impl Vm {
             return Ok(true);
         }
         // Fast-path: primitive values matching the declared mask without coercion
-        match v {
-            Value::Int(_) if ty.mask & mask::LONG != 0 => return Ok(true),
-            Value::Float(_) if ty.mask & mask::DOUBLE != 0 => return Ok(true),
-            Value::Str(_) if ty.mask & mask::STRING != 0 && ty.mask & mask::CALLABLE == 0 => {
+        match v.kind_mut() {
+            KindMut::Int(_) if ty.mask & mask::LONG != 0 => return Ok(true),
+            KindMut::Float(_) if ty.mask & mask::DOUBLE != 0 => return Ok(true),
+            KindMut::Str(_) if ty.mask & mask::STRING != 0 && ty.mask & mask::CALLABLE == 0 => {
                 return Ok(true);
             }
-            Value::Bool(b) => {
-                let bit = if *b { mask::TRUE } else { mask::FALSE };
+            KindMut::Bool(b) => {
+                let bit = if b { mask::TRUE } else { mask::FALSE };
                 if ty.mask & bit != 0 {
                     return Ok(true);
                 }
             }
-            Value::Null if ty.mask & mask::NULL != 0 => return Ok(true),
+            KindMut::Undef | KindMut::Null if ty.mask & mask::NULL != 0 => return Ok(true),
             _ => {}
         }
-        if let Value::Reference(r) = v {
+        if let KindMut::Reference(r) = v.kind_mut() {
             let mut inner = r.get();
             // "We cannot have conversions for typed refs."
             if !Self::ref_allows_param_coercion(r) {
@@ -240,7 +241,7 @@ impl Vm {
         }
         let m = ty.mask;
         // Internal functions: null to scalar coerces with a deprecation.
-        if let (Value::Null, Some(arg)) = (&*v, ctx.internal_arg) {
+        if let (Kind::Undef | Kind::Null, Some(arg)) = (v.kind(), ctx.internal_arg) {
             if !ctx.strict && m & (mask::LONG | mask::DOUBLE | mask::STRING | mask::BOOL) != 0 {
                 // The arginfo type (`zend_null_arg_deprecated`), which a
                 // `@zpp-*` marker sets apart from the parsed `ty`.
@@ -271,7 +272,7 @@ impl Vm {
         }
         // Strict mode: only int → float widening.
         if ctx.strict {
-            if let Value::Int(i) = v {
+            if let Kind::Int(i) = v.kind() {
                 if m & mask::DOUBLE != 0 {
                     #[allow(clippy::cast_precision_loss)]
                     let f = *i as f64;
@@ -288,7 +289,7 @@ impl Vm {
     /// int → float → string → bool.
     pub(crate) fn weak_scalar_coerce(&mut self, m: u32, v: &mut Value) -> VmResult<bool> {
         if m & mask::LONG != 0 {
-            if let (true, Value::Str(s)) = (m & mask::DOUBLE != 0, &*v) {
+            if let (true, Kind::Str(s)) = (m & mask::DOUBLE != 0, v.kind()) {
                 // int|float with a string: is_numeric_string() decides.
                 if let Some(n) = is_numeric_string_ex(s.as_bytes(), false) {
                     *v = match n.value {
@@ -309,22 +310,22 @@ impl Vm {
             }
         }
         if m & mask::STRING != 0 {
-            match v {
-                Value::Int(i) => {
+            match v.kind() {
+                Kind::Int(i) => {
                     *v = Value::Str(convert::long_to_zstr(*i));
                     return Ok(true);
                 }
-                Value::Float(f) => {
+                Kind::Float(f) => {
                     let f = *f;
                     let s = convert::double_to_zstr(f, self).map_err(|e| self.rt_throw(e))?;
                     *v = Value::Str(s);
                     return Ok(true);
                 }
-                Value::Bool(b) => {
-                    *v = Value::Str(ZStr::from(if *b { "1" } else { "" }));
+                Kind::Bool(&b) => {
+                    *v = Value::Str(ZStr::from(if b { "1" } else { "" }));
                     return Ok(true);
                 }
-                Value::Object(o) => {
+                Kind::Object(o) => {
                     let o = o.clone();
                     if let Some(s) = self.object_to_string_opt(&o)? {
                         *v = Value::Str(s);
@@ -335,16 +336,16 @@ impl Vm {
             }
         }
         if m & mask::BOOL == mask::BOOL {
-            let b = match v {
-                Value::Int(i) => Some(*i != 0),
-                Value::Float(f) => {
+            let b = match v.kind() {
+                Kind::Int(i) => Some(*i != 0),
+                Kind::Float(f) => {
                     if f.is_nan() {
                         self.warning("unexpected NAN value was coerced to bool")?;
                     }
                     Some(*f != 0.0)
                 }
-                Value::Str(s) => Some(!(s.is_empty() || s.as_bytes() == b"0")),
-                Value::Bool(b) => Some(*b),
+                Kind::Str(s) => Some(!(s.is_empty() || s.as_bytes() == b"0")),
+                Kind::Bool(&b) => Some(b),
                 _ => None,
             };
             if let Some(b) = b {
@@ -358,9 +359,9 @@ impl Vm {
     /// `zend_parse_arg_long_weak` (with the precision-loss deprecations).
     #[allow(clippy::many_single_char_names)]
     pub(crate) fn parse_arg_long_weak(&mut self, v: &Value) -> VmResult<Option<i64>> {
-        Ok(match v {
-            Value::Int(i) => Some(*i),
-            Value::Float(d) => {
+        Ok(match v.kind() {
+            Kind::Int(i) => Some(*i),
+            Kind::Float(d) => {
                 let d = *d;
                 if d.is_nan() || !fits_long(d) {
                     return Ok(None);
@@ -376,7 +377,7 @@ impl Vm {
                 }
                 Some(l)
             }
-            Value::Str(s) => match is_numeric_string_ex(s.as_bytes(), false) {
+            Kind::Str(s) => match is_numeric_string_ex(s.as_bytes(), false) {
                 Some(n) => match n.value {
                     Number::Int(i) => Some(i),
                     Number::Float(d) => {
@@ -397,7 +398,7 @@ impl Vm {
                 },
                 None => None,
             },
-            Value::Bool(b) => Some(i64::from(*b)),
+            Kind::Bool(b) => Some(i64::from(*b)),
             _ => None,
         })
     }
@@ -405,11 +406,11 @@ impl Vm {
 
 /// `zend_parse_arg_double_weak` for non-null values (`None` = NAN).
 fn parse_arg_double_weak(v: &Value) -> Option<f64> {
-    match v {
+    match v.kind() {
         #[allow(clippy::cast_precision_loss)]
-        Value::Int(i) => Some(*i as f64),
-        Value::Str(s) => is_numeric_string_ex(s.as_bytes(), false).map(|n| n.value.to_f64()),
-        Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
+        Kind::Int(i) => Some(*i as f64),
+        Kind::Str(s) => is_numeric_string_ex(s.as_bytes(), false).map(|n| n.value.to_f64()),
+        Kind::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
         _ => None,
     }
 }
@@ -425,10 +426,10 @@ pub(crate) fn fits_long(d: f64) -> bool {
 
 /// The type name used in "X given" (`zend_zval_value_name`).
 pub(crate) fn given_type(v: &Value) -> String {
-    match v {
-        Value::Reference(r) => given_type(&r.get()),
-        Value::Object(o) => object::display_name(&object::class_of(o).name).to_string_lossy(),
-        other => other.value_name(),
+    match v.kind() {
+        Kind::Reference(r) => given_type(&r.get()),
+        Kind::Object(o) => object::display_name(&object::class_of(o).name).to_string_lossy(),
+        _ => v.value_name(),
     }
 }
 

@@ -8,6 +8,8 @@ use php_runtime::{
     ops, ArrayKey, CastTarget, ErrorLevel, HashTable, Obj, PhpRef, PropertyPurpose, RtResult,
     RuntimeContext, RuntimeError, Value, ZArray, ZStr,
 };
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use php_spl::DimKind;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -56,13 +58,13 @@ pub fn runtime_binop(op: php_parser::ast::BinaryOp) -> Option<php_runtime::Binar
 }
 
 pub fn to_key(it: &mut Interp, k: &Value) -> RtResult<ArrayKey> {
-    Ok(match k.deref() {
-        Value::Int(n) => ArrayKey::Int(n),
-        Value::Str(s) => ArrayKey::from_zstr(&s),
-        Value::Bool(b) => ArrayKey::Int(i64::from(b)),
-        Value::Float(f) => ArrayKey::Int(php_runtime::convert::dval_to_lval_safe(f, it)?),
-        Value::Null => ArrayKey::Str(ZStr::empty()),
-        Value::Resource(r) => {
+    Ok(match k.deref().into_owned() {
+        Owned::Int(n) => ArrayKey::Int(n),
+        Owned::Str(s) => ArrayKey::from_zstr(&s),
+        Owned::Bool(b) => ArrayKey::Int(i64::from(b)),
+        Owned::Float(f) => ArrayKey::Int(php_runtime::convert::dval_to_lval_safe(f, it)?),
+        Owned::Undef | Owned::Null => ArrayKey::Str(ZStr::empty()),
+        Owned::Resource(r) => {
             it.emit(
                 ErrorLevel::Warning,
                 &format!(
@@ -76,16 +78,16 @@ pub fn to_key(it: &mut Interp, k: &Value) -> RtResult<ArrayKey> {
         other => {
             return Err(RuntimeError::TypeError(format!(
                 "Cannot access offset of type {} on array",
-                other.type_name()
+                Value::from(other).type_name()
             )))
         }
     })
 }
 
 fn key_display(k: &ArrayKey) -> String {
-    match k {
-        ArrayKey::Int(i) => i.to_string(),
-        ArrayKey::Str(s) => format!("\"{}\"", s.to_string_lossy()),
+    match k.kind() {
+        KeyRef::Int(i) => i.to_string(),
+        KeyRef::Str(s) => format!("\"{}\"", s.to_string_lossy()),
     }
 }
 
@@ -204,10 +206,10 @@ impl Interp {
                     NewClass::Name(n) => self.resolve_class_name(&n.name)?,
                     NewClass::Expr(e) => {
                         let v = self.eval(e)?;
-                        match v {
-                            Value::Object(o) => tobj(&o).class.clone(),
+                        match v.into_owned() {
+                            Owned::Object(o) => tobj(&o).class.clone(),
                             other => {
-                                let n = other.to_zstr(self)?;
+                                let n = Value::from(other).to_zstr(self)?;
                                 self.lookup_class(n.as_bytes())?
                             }
                         }
@@ -230,10 +232,10 @@ impl Interp {
                 }
                 let (base, path) = self.lvalue(target)?;
                 let v = self.eval(value)?;
-                let v = match v {
-                    Value::Reference(r) => r.get(),
-                    Value::Array(a) => Value::Array(a),
-                    other => other,
+                let v = match v.into_owned() {
+                    Owned::Reference(r) => r.get(),
+                    Owned::Array(a) => Value::Array(a),
+                    other => Value::from(other),
                 };
                 self.apply(base, &path, Op::Assign(v))
             }
@@ -244,9 +246,9 @@ impl Interp {
                     | ExprKind::MethodCall { .. }
                     | ExprKind::StaticCall { .. } => {
                         let v = self.eval(value)?;
-                        match v {
-                            Value::Reference(r) => r,
-                            other => PhpRef::new(other),
+                        match v.into_owned() {
+                            Owned::Reference(r) => r,
+                            other => PhpRef::new(Value::from(other)),
                         }
                     }
                     _ => self.get_ref(value)?,
@@ -320,7 +322,7 @@ impl Interp {
             }
             ExprKind::Instanceof { expr, class } => {
                 let v = self.eval(expr)?;
-                let Value::Object(o) = v else {
+                let Owned::Object(o) = v.into_owned() else {
                     return Ok(Value::Bool(false));
                 };
                 let name = match class.as_ref() {
@@ -332,9 +334,9 @@ impl Interp {
                             s(n.name.strip_prefix(b"\\").unwrap_or(&n.name))
                         }
                     }
-                    ClassRef::Expr(e) => match self.eval(e)? {
-                        Value::Object(c) => tobj(&c).class.name.clone(),
-                        other => other.to_zstr(self)?.to_string_lossy(),
+                    ClassRef::Expr(e) => match self.eval(e)?.into_owned() {
+                        Owned::Object(c) => tobj(&c).class.name.clone(),
+                        other => Value::from(other).to_zstr(self)?.to_string_lossy(),
                     },
                 };
                 Ok(Value::Bool(tobj(&o).class.is_a(&name)))
@@ -354,8 +356,8 @@ impl Interp {
             }
             ExprKind::Throw(e) => {
                 let v = self.eval(e)?;
-                match v {
-                    Value::Object(o) if tobj(&o).class.is_a("Throwable") => {
+                match v.into_owned() {
+                    Owned::Object(o) if tobj(&o).class.is_a("Throwable") => {
                         Err(RuntimeError::Thrown(Value::Object(o)))
                     }
                     _ => Err(rt_err("Can only throw objects")),
@@ -458,10 +460,10 @@ impl Interp {
                         }
                     }
                 }
-                let desc = match &v {
-                    Value::Str(st) => format!("'{}'", st.to_string_lossy()),
-                    Value::Object(_) => "of type object".into(),
-                    other => other.to_zstr(self)?.to_string_lossy(),
+                let desc = match v.kind() {
+                    Kind::Str(st) => format!("'{}'", st.to_string_lossy()),
+                    Kind::Object(_) => "of type object".into(),
+                    _ => v.to_zstr(self)?.to_string_lossy(),
                 };
                 Err(RuntimeError::Custom {
                     class: ZStr::from("UnhandledMatchError"),
@@ -491,27 +493,27 @@ impl Interp {
         for it in items.iter().flatten() {
             if it.unpack {
                 let v = self.eval(&it.value)?;
-                match v {
-                    Value::Array(a) => {
+                match v.into_owned() {
+                    Owned::Array(a) => {
                         for (k, v) in a.iter() {
-                            match k {
-                                ArrayKey::Int(_) => {
+                            match k.kind() {
+                                KeyRef::Int(_) => {
                                     let _ = t.push(v.deref());
                                 }
-                                ArrayKey::Str(_) => {
+                                KeyRef::Str(_) => {
                                     t.insert(k.clone(), v.deref());
                                 }
                             }
                         }
                     }
-                    Value::Object(o) => {
+                    Owned::Object(o) => {
                         let mut iter = php_spl::iter::get_iterator(self, &o, false)?;
                         iter.rewind(self)?;
                         while iter.valid(self)? {
                             let Some(v) = iter.current(self)? else { break };
                             let k = iter.key(self)?.unwrap_or_default();
-                            match k {
-                                Value::Str(sk) => {
+                            match k.into_owned() {
+                                Owned::Str(sk) => {
                                     t.insert(ArrayKey::from_zstr(&sk), v);
                                 }
                                 _ => {
@@ -689,8 +691,8 @@ impl Interp {
             CastKind::Float => Value::Float(v.to_double(self)?),
             CastKind::String => Value::Str(v.to_zstr(self)?),
             CastKind::Bool => Value::Bool(v.to_bool(self)?),
-            CastKind::Array => match v.deref() {
-                Value::Object(o) => {
+            CastKind::Array => match v.deref().into_owned() {
+                Owned::Object(o) => {
                     if let Extra::Closure(_) = &*tobj(&o).extra.borrow() {
                         return Ok(Value::Array(ZArray::from_values([Value::Object(
                             o.clone(),
@@ -701,7 +703,7 @@ impl Interp {
                         .unwrap_or_default();
                     Value::Array(ZArray::from_table(t.to_symtable()))
                 }
-                other => Value::Array(other.to_array(self)?),
+                other => Value::Array(Value::from(other).to_array(self)?),
             },
             CastKind::Object => v.to_object(self)?,
             CastKind::Unset => Value::Null,
@@ -713,8 +715,8 @@ impl Interp {
     // -----------------------------------------------------------------------
 
     pub fn read_dim(&mut self, b: &Value, k: &Value, kind: DimKind) -> RtResult<Value> {
-        match b.deref() {
-            Value::Array(a) => {
+        match b.deref().into_owned() {
+            Owned::Array(a) => {
                 let key = to_key(self, k)?;
                 match a.get(&key) {
                     Some(v) => Ok(v.deref()),
@@ -729,11 +731,11 @@ impl Interp {
                     }
                 }
             }
-            Value::Object(o) => self.obj_read_dim(&o, Some(k), kind),
-            Value::Str(st) => {
-                let n = match k.deref() {
-                    Value::Int(n) => n,
-                    other => other.to_long(self)?,
+            Owned::Object(o) => self.obj_read_dim(&o, Some(k), kind),
+            Owned::Str(st) => {
+                let n = match k.deref().into_owned() {
+                    Owned::Int(n) => n,
+                    other => Value::from(other).to_long(self)?,
                 };
                 let len = st.len() as i64;
                 let idx = if n < 0 { n + len } else { n };
@@ -750,7 +752,7 @@ impl Interp {
                     &st.as_bytes()[idx as usize..=idx as usize],
                 )))
             }
-            Value::Null => {
+            Owned::Undef | Owned::Null => {
                 if kind != DimKind::Is {
                     self.emit(ErrorLevel::Warning, "Trying to access array offset on null")?;
                 }
@@ -760,7 +762,10 @@ impl Interp {
                 if kind != DimKind::Is {
                     self.emit(
                         ErrorLevel::Warning,
-                        &format!("Trying to access array offset on {}", other.value_name()),
+                        &format!(
+                            "Trying to access array offset on {}",
+                            Value::from(other).value_name()
+                        ),
                     )?;
                 }
                 Ok(Value::Null)
@@ -782,7 +787,7 @@ impl Interp {
     }
 
     pub fn read_prop(&mut self, o: &Value, n: &str) -> RtResult<Value> {
-        let Value::Object(o) = o.deref() else {
+        let Owned::Object(o) = o.deref().into_owned() else {
             self.emit(
                 ErrorLevel::Warning,
                 &format!(
@@ -859,8 +864,8 @@ impl Interp {
                 let t = tobj(o);
                 let mut p = t.props.borrow_mut();
                 let ht = p.make_mut();
-                match ht.get_mut(&ArrayKey::Str(k.clone())) {
-                    Some(Value::Reference(r)) => {
+                match (ht.get_mut(&ArrayKey::Str(k.clone()))).map(|v| v.kind()) {
+                    Some(Kind::Reference(r)) => {
                         r.set(v);
                     }
                     _ => {
@@ -923,16 +928,16 @@ impl Interp {
                     return Ok(None);
                 };
                 let k = self.eval(index)?;
-                match b.deref() {
-                    Value::Array(a) => {
+                match b.deref().into_owned() {
+                    Owned::Array(a) => {
                         let key = to_key(self, &k)?;
                         Ok(a.get(&key).map(Value::deref))
                     }
-                    Value::Object(o) => {
+                    Owned::Object(o) => {
                         let v = self.obj_read_dim(&o, Some(&k), DimKind::Is)?;
                         Ok(Some(v))
                     }
-                    Value::Str(_) => {
+                    Owned::Str(_) => {
                         if self.isset_value_dim(&b, &k)? {
                             self.read_dim(&b, &k, DimKind::Is).map(Some)
                         } else {
@@ -947,7 +952,7 @@ impl Interp {
                     return Ok(None);
                 };
                 let n = self.member_name(name)?;
-                let Value::Object(o) = o.deref() else {
+                let Owned::Object(o) = o.deref().into_owned() else {
                     return Ok(None);
                 };
                 if !self.prop_isset(&o, &n)? {
@@ -974,23 +979,23 @@ impl Interp {
     }
 
     fn isset_value_dim(&mut self, b: &Value, k: &Value) -> RtResult<bool> {
-        match b.deref() {
-            Value::Array(a) => {
+        match b.deref().into_owned() {
+            Owned::Array(a) => {
                 let key = to_key(self, k)?;
                 Ok(a.get(&key).is_some_and(|v| !v.is_null()))
             }
-            Value::Object(o) => self.obj_has_dim(&o, k, false),
-            Value::Str(st) => {
-                let n = match k.deref() {
-                    Value::Int(n) => n,
-                    Value::Str(ks) => {
+            Owned::Object(o) => self.obj_has_dim(&o, k, false),
+            Owned::Str(st) => {
+                let n = match k.deref().into_owned() {
+                    Owned::Int(n) => n,
+                    Owned::Str(ks) => {
                         match php_runtime::numeric::is_numeric_string(ks.as_bytes(), false) {
                             Some(php_runtime::numeric::Number::Int(n)) => n,
                             _ => return Ok(false),
                         }
                     }
-                    Value::Float(f) => f as i64,
-                    Value::Bool(b) => i64::from(b),
+                    Owned::Float(f) => f as i64,
+                    Owned::Bool(b) => i64::from(b),
                     _ => return Ok(false),
                 };
                 let len = st.len() as i64;
@@ -1051,8 +1056,8 @@ impl Interp {
                     return Ok(false);
                 };
                 let n = self.member_name(name)?;
-                match o.deref() {
-                    Value::Object(o) => self.prop_isset(&o, &n),
+                match o.deref().into_owned() {
+                    Owned::Object(o) => self.prop_isset(&o, &n),
                     _ => Ok(false),
                 }
             }
@@ -1070,7 +1075,7 @@ impl Interp {
                     return Ok(true);
                 };
                 let k = self.eval(index)?;
-                if let Value::Object(o) = b.deref() {
+                if let Owned::Object(o) = b.deref().into_owned() {
                     return Ok(!self.obj_has_dim(&o, &k, true)?);
                 }
                 if !self.isset_value_dim(&b, &k)? {
@@ -1084,7 +1089,7 @@ impl Interp {
                     return Ok(true);
                 };
                 let n = self.member_name(name)?;
-                let Value::Object(o) = o.deref() else {
+                let Owned::Object(o) = o.deref().into_owned() else {
                     return Ok(true);
                 };
                 if let Some(r) =
@@ -1133,8 +1138,8 @@ impl Interp {
                     k
                 }
             };
-            let val = match v.deref() {
-                Value::Array(_) | Value::Object(_) => self.read_dim(v, &key, DimKind::Read)?,
+            let val = match v.deref().into_owned() {
+                Owned::Array(_) | Owned::Object(_) => self.read_dim(v, &key, DimKind::Read)?,
                 _ => Value::Null,
             };
             if let ExprKind::Array { items: inner, .. } = &item.value.kind {
@@ -1184,11 +1189,11 @@ impl Interp {
                     }
                 };
                 let n = self.member_name(name)?;
-                match o.deref() {
-                    Value::Object(o) => Ok((LBase::Prop(o, n), Vec::new())),
+                match o.deref().into_owned() {
+                    Owned::Object(o) => Ok((LBase::Prop(o, n), Vec::new())),
                     other => Err(rt_err(format!(
                         "Attempt to assign property \"{n}\" on {}",
-                        other.value_name()
+                        Value::from(other).value_name()
                     ))),
                 }
             }
@@ -1237,7 +1242,7 @@ impl Interp {
                     }
                 }
                 let slot = self.frame().vars.remove(&n).unwrap_or(Value::Null);
-                if let Value::Reference(r) = &slot {
+                if let Kind::Reference(r) = &slot.kind() {
                     let mut inner = r.get();
                     let res = self.apply_val(&mut inner, path, op);
                     r.set(inner);
@@ -1283,7 +1288,7 @@ impl Interp {
                 )? {
                     let mut v = v;
                     let res = self.apply_val(&mut v, path, op);
-                    if !matches!(v, Value::Reference(_) | Value::Object(_)) {
+                    if !(v.is_reference() || v.is_object()) {
                         php_spl::handlers::write_property(self, &o, &ZStr::from(n.as_str()), v)?;
                     }
                     return res;
@@ -1295,9 +1300,7 @@ impl Interp {
                             let cls = tobj(&o).class.clone();
                             let mut v =
                                 self.call_method_h(Some(&o), &cls, &m, &[Value::from(n.as_str())])?;
-                            if !matches!(v, Value::Object(_) | Value::Reference(_))
-                                && !path.is_empty()
-                            {
+                            if !(v.is_object() || v.is_reference()) && !path.is_empty() {
                                 self.emit(
                                     ErrorLevel::Notice,
                                     &format!("Indirect modification of overloaded property {}::${n} has no effect", o.class_name()),
@@ -1321,11 +1324,11 @@ impl Interp {
                     let mut p = t.props.borrow_mut();
                     let ht = p.make_mut();
                     match ht.get_mut(&ArrayKey::Str(key.clone())) {
-                        Some(v) => std::mem::take(v),
+                        Some(v) => v.take(),
                         None => Value::Null,
                     }
                 };
-                if let Value::Reference(r) = &cur {
+                if let Kind::Reference(r) = cur.kind() {
                     let mut inner = r.get();
                     let res = self.apply_val(&mut inner, path, op);
                     r.set(inner);
@@ -1380,21 +1383,21 @@ impl Interp {
         if path.is_empty() {
             return self.apply_leaf(v, op);
         }
-        if let Value::Reference(r) = v {
+        if let KindMut::Reference(r) = v.kind_mut() {
             let r = r.clone();
             let mut inner = r.get();
             let res = self.apply_val(&mut inner, path, op);
             r.set(inner);
             return res;
         }
-        match v {
-            Value::Null => {
+        match v.kind() {
+            Kind::Undef | Kind::Null => {
                 if matches!(op, Op::Unset) {
                     return Ok(Value::Null);
                 }
                 *v = Value::empty_array();
             }
-            Value::Bool(false) => {
+            Kind::Bool(false) => {
                 if matches!(op, Op::Unset) {
                     return Ok(Value::Null);
                 }
@@ -1406,8 +1409,9 @@ impl Interp {
             }
             _ => {}
         }
-        match v {
-            Value::Array(a) => {
+        let tn = v.type_name();
+        match v.kind_mut() {
+            KindMut::Array(mut a) => {
                 let key = match &path[0] {
                     Some(k) => Some(to_key(self, k)?),
                     None => None,
@@ -1423,8 +1427,8 @@ impl Interp {
                         Op::Assign(val) => {
                             let ht = a.make_mut();
                             match key {
-                                Some(k) => match ht.get_mut(&k) {
-                                    Some(Value::Reference(r)) => {
+                                Some(k) => match ht.get_mut(&k).map(|v| v.kind()) {
+                                    Some(Kind::Reference(r)) => {
                                         r.set(val.clone());
                                     }
                                     _ => {
@@ -1445,7 +1449,7 @@ impl Interp {
                 let ht = a.make_mut();
                 let (mut slot, existed) = match &key {
                     Some(k) => match ht.get_mut(k) {
-                        Some(s) => (std::mem::take(s), true),
+                        Some(s) => (s.take(), true),
                         None => (Value::Null, false),
                     },
                     None => (Value::Null, false),
@@ -1459,7 +1463,6 @@ impl Interp {
                     }
                 }
                 let res = self.apply_val(&mut slot, &path[1..], op);
-                let Value::Array(a) = v else { unreachable!() };
                 let ht = a.make_mut();
                 match key {
                     Some(k) => {
@@ -1471,7 +1474,7 @@ impl Interp {
                 }
                 res
             }
-            Value::Object(o) => {
+            KindMut::Object(o) => {
                 let o = o.clone();
                 let key = path[0].clone();
                 if path.len() == 1 {
@@ -1512,8 +1515,8 @@ impl Interp {
                         }
                         Op::MakeRef | Op::SetRef(_) => {
                             let cur = self.obj_read_dim(&o, key.as_ref(), DimKind::Write)?;
-                            match cur {
-                                Value::Reference(r) => {
+                            match cur.into_owned() {
+                                Owned::Reference(r) => {
                                     if let Op::SetRef(nr) = op {
                                         r.set(nr.get());
                                     }
@@ -1524,14 +1527,14 @@ impl Interp {
                                         ErrorLevel::Notice,
                                         &format!("Indirect modification of overloaded element of {} has no effect", o.class_name()),
                                     )?;
-                                    Ok(Value::Reference(PhpRef::new(other)))
+                                    Ok(Value::Reference(PhpRef::new(Value::from(other))))
                                 }
                             }
                         }
                     };
                 }
                 let mut cur = self.obj_read_dim(&o, key.as_ref(), DimKind::Write)?;
-                if !matches!(cur, Value::Reference(_) | Value::Object(_)) {
+                if !(cur.is_reference() || cur.is_object()) {
                     self.emit(
                         ErrorLevel::Notice,
                         &format!(
@@ -1542,14 +1545,13 @@ impl Interp {
                 }
                 self.apply_val(&mut cur, &path[1..], op)
             }
-            Value::Str(_) => Err(rt_err("String offset writes unsupported in harness")),
-            other => {
+            KindMut::Str(_) => Err(rt_err("String offset writes unsupported in harness")),
+            _ => {
                 if matches!(op, Op::Unset) {
                     return Ok(Value::Null);
                 }
                 Err(rt_err(format!(
-                    "Cannot use a scalar value as an array ({})",
-                    other.type_name()
+                    "Cannot use a scalar value as an array ({tn})"
                 )))
             }
         }
@@ -1558,8 +1560,8 @@ impl Interp {
     fn apply_leaf(&mut self, v: &mut Value, op: Op) -> RtResult<Value> {
         match op {
             Op::Assign(val) => {
-                match v {
-                    Value::Reference(r) => {
+                match v.kind() {
+                    Kind::Reference(r) => {
                         r.set(val.clone());
                     }
                     _ => *v = val.clone(),
@@ -1569,8 +1571,8 @@ impl Interp {
             Op::AssignOp(bop, rhs) => {
                 let cur = v.deref();
                 let nv = self.binop(bop, &cur, &rhs)?;
-                match v {
-                    Value::Reference(r) => {
+                match v.kind() {
+                    Kind::Reference(r) => {
                         r.set(nv.clone());
                     }
                     _ => *v = nv.clone(),
@@ -1584,8 +1586,8 @@ impl Interp {
                     IncDecOp::PreInc | IncDecOp::PostInc => ops::increment(&mut nv, self)?,
                     _ => ops::decrement(&mut nv, self)?,
                 }
-                match v {
-                    Value::Reference(r) => {
+                match v.kind() {
+                    Kind::Reference(r) => {
                         r.set(nv.clone());
                     }
                     _ => *v = nv.clone(),
@@ -1621,9 +1623,9 @@ impl Interp {
 
     pub fn get_ref(&mut self, e: &Expr) -> RtResult<PhpRef> {
         let (base, path) = self.lvalue(e)?;
-        match self.apply(base, &path, Op::MakeRef)? {
-            Value::Reference(r) => Ok(r),
-            other => Ok(PhpRef::new(other)),
+        match self.apply(base, &path, Op::MakeRef)?.into_owned() {
+            Owned::Reference(r) => Ok(r),
+            other => Ok(PhpRef::new(Value::from(other))),
         }
     }
 
@@ -1687,9 +1689,9 @@ impl Interp {
                 ArgKind::Named { .. } => {}
                 ArgKind::Unpack(e) => {
                     let v = self.eval(e)?;
-                    match v {
-                        Value::Array(a) => out.extend(a.values().map(Value::deref)),
-                        Value::Object(o) => {
+                    match v.into_owned() {
+                        Owned::Array(a) => out.extend(a.values().map(Value::deref)),
+                        Owned::Object(o) => {
                             let mut it = php_spl::iter::get_iterator(self, &o, false)?;
                             it.rewind(self)?;
                             while it.valid(self)? {
@@ -1759,8 +1761,7 @@ impl Interp {
                         self.eval_args(args, &|i| by_ref.get(i).copied().unwrap_or(false))?;
                     return self.call_user(&f, &argv, None, None, None, &[]);
                 }
-                let mut argv =
-                    self.eval_args(args, &|i| super::builtins::by_ref(&name, i))?;
+                let mut argv = self.eval_args(args, &|i| super::builtins::by_ref(&name, i))?;
                 let named = std::mem::take(&mut self.pending_named);
                 if !named.is_empty() {
                     let params: &[&str] = match name.as_str() {
@@ -1810,7 +1811,7 @@ impl Interp {
     }
 
     fn callable_by_ref(&mut self, f: &Value) -> Vec<bool> {
-        if let Value::Object(o) = f {
+        if let Kind::Object(o) = f.kind() {
             if let Extra::Closure(c) = &*tobj(o).extra.borrow() {
                 return c.func.params.iter().map(|p| p.by_ref).collect();
             }
@@ -1819,7 +1820,7 @@ impl Interp {
     }
 
     pub fn eval_method_call(&mut self, o: Value, n: &str, args: &ArgList) -> RtResult<Value> {
-        let Value::Object(o) = o.deref() else {
+        let Owned::Object(o) = o.deref().into_owned() else {
             return Err(rt_err(format!(
                 "Call to a member function {n}() on {}",
                 o.deref().value_name()
@@ -2198,10 +2199,7 @@ impl Interp {
                     Value::Array(ZArray::from_values(args.iter().skip(i).cloned()))
                 } else if i < args.len() {
                     if p.by_ref {
-                        match &args[i] {
-                            Value::Reference(r) => Value::Reference(r.clone()),
-                            other => other.clone(),
-                        }
+                        args[i].clone()
                     } else {
                         let v = args[i].deref();
                         self.coerce_param(def, i, p, v)?
@@ -2257,11 +2255,11 @@ impl Interp {
         let TypeKind::Named(n) = &rt.kind else {
             return Ok(v);
         };
-        Ok(match (lc(&n.name).as_str(), v.deref()) {
-            ("string", Value::Int(_) | Value::Float(_)) => Value::Str(v.to_zstr(self)?),
-            ("int", Value::Float(f)) if f.fract() == 0.0 => Value::Int(f as i64),
-            ("float", Value::Int(i)) => Value::Float(i as f64),
-            ("int", Value::Bool(b)) => Value::Int(i64::from(b)),
+        Ok(match (lc(&n.name).as_str(), v.deref().kind()) {
+            ("string", Kind::Int(_) | Kind::Float(_)) => Value::Str(v.to_zstr(self)?),
+            ("int", Kind::Float(f)) if f.fract() == 0.0 => Value::Int(*f as i64),
+            ("float", Kind::Int(i)) => Value::Float(*i as f64),
+            ("int", Kind::Bool(b)) => Value::Int(i64::from(*b)),
             _ => v,
         })
     }
@@ -2279,20 +2277,20 @@ impl Interp {
         if nullable && v.is_null() {
             return Ok(v);
         }
-        let ok = match (tn.as_str(), &v) {
-            ("int", Value::Int(_))
-            | ("float", Value::Float(_))
-            | ("string", Value::Str(_))
-            | ("bool", Value::Bool(_)) => true,
-            ("float", Value::Int(n)) => return Ok(Value::Float(*n as f64)),
-            ("int", Value::Float(f)) if f.fract() == 0.0 => return Ok(Value::Int(*f as i64)),
-            ("int", Value::Str(st)) => {
+        let ok = match (tn.as_str(), &v.kind()) {
+            ("int", Kind::Int(_))
+            | ("float", Kind::Float(_))
+            | ("string", Kind::Str(_))
+            | ("bool", Kind::Bool(_)) => true,
+            ("float", Kind::Int(n)) => return Ok(Value::Float(**n as f64)),
+            ("int", Kind::Float(f)) if f.fract() == 0.0 => return Ok(Value::Int(**f as i64)),
+            ("int", Kind::Str(st)) => {
                 match php_runtime::numeric::is_numeric_string(st.as_bytes(), false) {
                     Some(php_runtime::numeric::Number::Int(n)) => return Ok(Value::Int(n)),
                     _ => false,
                 }
             }
-            ("string", Value::Int(_) | Value::Float(_)) => return Ok(Value::Str(v.to_zstr(self)?)),
+            ("string", Kind::Int(_) | Kind::Float(_)) => return Ok(Value::Str(v.to_zstr(self)?)),
             ("int" | "float" | "string" | "bool", _) => false,
             _ => true,
         };
@@ -2314,8 +2312,8 @@ impl Interp {
 
     /// Calls a PHP callable value.
     pub fn call_value(&mut self, f: &Value, args: &[Value]) -> RtResult<Value> {
-        match f.deref() {
-            Value::Str(name) => {
+        match f.deref().into_owned() {
+            Owned::Str(name) => {
                 let n = name.to_string_lossy();
                 let n = n.trim_start_matches('\\').to_string();
                 if let Some((c, m)) = n.split_once("::") {
@@ -2336,7 +2334,7 @@ impl Interp {
                 }
                 super::builtins::call(self, &l, args)
             }
-            Value::Array(a) if a.len() == 2 => {
+            Owned::Array(a) if a.len() == 2 => {
                 let target = a.get_int(0).map(Value::deref).unwrap_or_default();
                 let m = a
                     .get_int(1)
@@ -2344,8 +2342,8 @@ impl Interp {
                     .unwrap_or_default()
                     .to_zstr(self)?
                     .to_string_lossy();
-                match target {
-                    Value::Object(o) => {
+                match target.into_owned() {
+                    Owned::Object(o) => {
                         let mut cls = tobj(&o).class.clone();
                         let mut mname = m.clone();
                         if let Some(rest) = m.strip_prefix("parent::") {
@@ -2361,7 +2359,7 @@ impl Interp {
                         }
                     }
                     other => {
-                        let cn = other.to_zstr(self)?;
+                        let cn = Value::from(other).to_zstr(self)?;
                         let cls = self.lookup_class(cn.as_bytes())?;
                         let mut mname = m.clone();
                         let mut lookup = cls.clone();
@@ -2387,7 +2385,7 @@ impl Interp {
                     }
                 }
             }
-            Value::Object(o) => {
+            Owned::Object(o) => {
                 let cd = match &*tobj(&o).extra.borrow() {
                     Extra::Closure(c) => Some(c.clone()),
                     _ => None,
@@ -2415,13 +2413,16 @@ impl Interp {
                 }
                 self.call_method(&o, "__invoke", args)
             }
-            other => Err(rt_err(format!("Value not callable: {}", other.type_name()))),
+            other => Err(rt_err(format!(
+                "Value not callable: {}",
+                Value::from(other).type_name()
+            ))),
         }
     }
 
     pub fn is_callable_value(&mut self, f: &Value) -> Result<(), String> {
-        match f.deref() {
-            Value::Str(name) => {
+        match f.deref().into_owned() {
+            Owned::Str(name) => {
                 let n = name.to_string_lossy();
                 let n = n.trim_start_matches('\\').to_string();
                 if let Some((c, m)) = n.split_once("::") {
@@ -2442,15 +2443,15 @@ impl Interp {
                     ))
                 }
             }
-            Value::Array(a) if a.len() == 2 => {
+            Owned::Array(a) if a.len() == 2 => {
                 let target = a.get_int(0).map(Value::deref).unwrap_or_default();
-                let m = match a.get_int(1).map(Value::deref) {
-                    Some(Value::Str(m)) => m.to_string_lossy(),
+                let m = match a.get_int(1).map(Value::deref).map(Value::into_owned) {
+                    Some(Owned::Str(m)) => m.to_string_lossy(),
                     _ => return Err("second array member is not a valid method".into()),
                 };
-                let cls = match target {
-                    Value::Object(o) => tobj(&o).class.clone(),
-                    Value::Str(c) => match self.find_class(c.as_bytes()) {
+                let cls = match target.into_owned() {
+                    Owned::Object(o) => tobj(&o).class.clone(),
+                    Owned::Str(c) => match self.find_class(c.as_bytes()) {
                         Some(c) => c,
                         None => return Err(format!("class \"{}\" not found", c.to_string_lossy())),
                     },
@@ -2467,8 +2468,8 @@ impl Interp {
                     Err(format!("class {} does not have a method \"{m}\"", cls.name))
                 }
             }
-            Value::Array(_) => Err("array callback must have exactly two members".into()),
-            Value::Object(o) => {
+            Owned::Array(_) => Err("array callback must have exactly two members".into()),
+            Owned::Object(o) => {
                 if matches!(&*tobj(&o).extra.borrow(), Extra::Closure(_))
                     || tobj(&o).class.find_method("__invoke").is_some()
                 {

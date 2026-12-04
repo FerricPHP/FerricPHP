@@ -3,6 +3,7 @@
 //! Engine-side attribute semantics: `#[\Deprecated]` messages
 //! (`get_deprecation_suffix_from_attribute`, `zend_deprecated_*`).
 
+use php_runtime::Kind;
 use std::rc::Rc;
 
 use php_runtime::{Obj, Value, ZStr};
@@ -74,7 +75,7 @@ impl Vm {
             let mut call_args = self.call_bufs.args.pop().unwrap_or_default();
             call_args.clear();
             call_args.reserve(pos.len());
-            call_args.extend(pos.into_iter().map(Some));
+            call_args.extend(pos);
             call.args = call_args;
             for (k, v) in named {
                 let Some(p) = m.func.params().iter().position(|p| p.name == k) else {
@@ -84,9 +85,9 @@ impl Vm {
                     ));
                 };
                 if call.args.len() <= p {
-                    call.args.resize(p + 1, None);
+                    call.args.resize(p + 1, Value::UNDEF);
                 }
-                call.args[p] = Some(v);
+                call.args[p] = v;
                 call.has_named = true;
             }
             self.call_pending(call)?;
@@ -122,8 +123,8 @@ impl Vm {
     }
 
     fn read_prop_raw(&mut self, o: &Obj, name: &str) -> Option<ZStr> {
-        match self.get_property(o, name) {
-            Ok(Value::Str(s)) => Some(s),
+        match self.get_property(o, name).as_ref().map(Value::kind) {
+            Ok(Kind::Str(s)) => Some(s.clone()),
             _ => None,
         }
     }
@@ -185,24 +186,6 @@ impl Vm {
         };
         self.error_bytes(code, &msg)?;
         Ok(v)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::format_suffix;
-    use php_runtime::ZStr;
-
-    #[test]
-    fn suffix_forms() {
-        let s = ZStr::from("8.4");
-        let m = ZStr::from("use x");
-        let e = ZStr::from("");
-        assert_eq!(format_suffix(None, None), b"");
-        assert_eq!(format_suffix(Some(&s), None), b" since 8.4");
-        assert_eq!(format_suffix(None, Some(&m)), b", use x");
-        assert_eq!(format_suffix(Some(&s), Some(&m)), b" since 8.4, use x");
-        assert_eq!(format_suffix(Some(&e), Some(&e)), b"");
     }
 }
 
@@ -445,4 +428,22 @@ fn ctor_has_abstract_proto(parent: Option<&Rc<Class>>) -> bool {
         cur = c.parent.clone();
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_suffix;
+    use php_runtime::ZStr;
+
+    #[test]
+    fn suffix_forms() {
+        let s = ZStr::from("8.4");
+        let m = ZStr::from("use x");
+        let e = ZStr::from("");
+        assert_eq!(format_suffix(None, None), b"");
+        assert_eq!(format_suffix(Some(&s), None), b" since 8.4");
+        assert_eq!(format_suffix(None, Some(&m)), b", use x");
+        assert_eq!(format_suffix(Some(&s), Some(&m)), b" since 8.4, use x");
+        assert_eq!(format_suffix(Some(&e), Some(&e)), b"");
+    }
 }

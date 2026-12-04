@@ -15,6 +15,7 @@ use crate::object;
 use crate::types::TypeDecl;
 use crate::vm::{PendingCall, Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, Obj, PhpRef, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 use std::rc::Rc;
 
 /// Internal methods whose return type is tentative (`@tentative-return-type`
@@ -147,9 +148,9 @@ pub(crate) fn static_vars(vm: &Vm, f: &FnRef) -> Vec<(ZStr, Value)> {
         object::internal::<crate::closure::ClosureData, _>(c, |d| {
             d.vars
                 .iter()
-                .map(|(cv, v)| match v {
-                    Value::Reference(r) => (*cv, table_slot(r)),
-                    other => (*cv, other.clone()),
+                .map(|(cv, v)| match v.kind() {
+                    Kind::Reference(r) => (*cv, table_slot(r)),
+                    _ => (*cv, v.clone()),
                 })
                 .collect()
         })
@@ -169,11 +170,11 @@ pub(crate) fn static_vars(vm: &Vm, f: &FnRef) -> Vec<(ZStr, Value)> {
     }
     let closure_statics = closure
         .and_then(|c| object::internal::<crate::closure::ClosureData, _>(c, |d| d.statics.clone()));
-    let slots: Vec<Option<Value>> = {
+    let slots: Vec<Value> = {
         let read = |store: &[Option<PhpRef>]| {
             store
                 .iter()
-                .map(|slot| slot.as_ref().map(table_slot))
+                .map(|slot| Value::from_opt(slot.as_ref().map(table_slot)))
                 .collect()
         };
         match &closure_statics {
@@ -183,7 +184,7 @@ pub(crate) fn static_vars(vm: &Vm, f: &FnRef) -> Vec<(ZStr, Value)> {
     };
     for (idx, decl) in u.code.static_vars.iter().enumerate() {
         let name = decl.name.clone();
-        let v = match slots.get(idx).cloned().flatten() {
+        let v = match slots.get(idx).cloned().and_then(Value::into_opt) {
             Some(v) => v,
             None => decl
                 .init
@@ -236,9 +237,9 @@ fn const_eval(vm: &Vm, e: &php_parser::ast::Expr, scope: Option<&Rc<Class>>) -> 
                 let v = const_eval(vm, &it.value, scope)?;
                 match &it.key {
                     Some(k) => {
-                        let key = match const_eval(vm, k, scope)? {
-                            Value::Int(i) => ArrayKey::Int(i),
-                            Value::Str(s) => ArrayKey::from_zstr(&s),
+                        let key = match const_eval(vm, k, scope)?.into_owned() {
+                            Owned::Int(i) => ArrayKey::Int(i),
+                            Owned::Str(s) => ArrayKey::from_zstr(&s),
                             _ => return None,
                         };
                         t.insert(key, v);
@@ -288,8 +289,8 @@ fn const_eval(vm: &Vm, e: &php_parser::ast::Expr, scope: Option<&Rc<Class>>) -> 
 
 fn rf_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let o = this(a);
-    let f = match a.at(0) {
-        Value::Object(c) => match vm.closure_data(&c) {
+    let f = match a.at(0).into_owned() {
+        Owned::Object(c) => match vm.closure_data(&c) {
             Some(d) => FnRef::of_closure(&c, &d),
             None => {
                 return Err(vm.make_throw(
@@ -302,7 +303,7 @@ fn rf_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
         },
         v => {
-            let s = vm.to_zstr(&v)?;
+            let s = vm.to_zstr(&Value::from(v))?;
             let n = s.as_bytes().strip_prefix(b"\\").unwrap_or(s.as_bytes());
             match vm.functions.get(n.to_ascii_lowercase().as_slice()).cloned() {
                 Some(f) => FnRef::function(f),
@@ -618,8 +619,8 @@ fn rf_invoke(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn rf_invoke_args(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let f = this_fn(vm, a)?;
-    let (args, named) = match a.at(0) {
-        Value::Array(arr) => split_args(vm, &arr)?,
+    let (args, named) = match a.at(0).into_owned() {
+        Owned::Array(arr) => split_args(vm, &arr)?,
         _ => (Vec::new(), Vec::new()),
     };
     call_function(vm, &f, args, named)
@@ -669,20 +670,20 @@ fn instantiate_method(vm: &mut Vm, a: &Args, is_ctor: bool) -> VmResult<(Rc<Clas
     } else {
         None
     };
-    let (cls, mname, orig) = match (&arg1, arg2) {
-        (Value::Object(o), Some(m)) => (object::class_of(o).clone(), vm.to_zstr(&m)?, Some(o.clone())),
-        (Value::Object(_), None) => {
+    let (cls, mname, orig) = match (arg1.kind(), arg2.as_ref()) {
+        (Kind::Object(o), Some(m)) => (object::class_of(o).clone(), vm.to_zstr(m)?, Some(o.clone())),
+        (Kind::Object(_), None) => {
             return Err(vm.make_throw(
                 "ValueError",
                 "ReflectionMethod::__construct(): Argument #2 ($method) cannot be null when argument #1 ($objectOrMethod) is an object",
             ))
         }
-        (v, Some(m)) => {
-            let c = class_arg(vm, v, "Class")?;
-            (c, vm.to_zstr(&m)?, None)
+        (_, Some(m)) => {
+            let c = class_arg(vm, &arg1, "Class")?;
+            (c, vm.to_zstr(m)?, None)
         }
-        (v, None) => {
-            let s = vm.to_zstr(v)?;
+        (_, None) => {
+            let s = vm.to_zstr(&arg1)?;
             let Some(p) = crate::call::find_double_colon(s.as_bytes()) else {
                 let msg = if is_ctor {
                     "ReflectionMethod::__construct(): Argument #1 ($objectOrMethod) must be a valid method name"
@@ -889,8 +890,8 @@ fn invoke_method(
         }
         None
     } else {
-        match obj {
-            Value::Object(o) => {
+        match obj.into_owned() {
+            Owned::Object(o) => {
                 if !object::class_of(&o).is_subclass_of(&scope) {
                     return Err(rexc(
                         vm,
@@ -954,7 +955,9 @@ fn object_or_null(vm: &mut Vm, f: &FnRef, a: &Args, method: &str) -> VmResult<Va
         ));
     }
     let v = a.at(0);
-    if !matches!(v, Value::Null | Value::Object(_)) {
+    if !v
+        .ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::NULL | php_runtime::tymask::OBJECT)
+    {
         return Err(vm.make_throw(
             "TypeError",
             &format!(
@@ -990,14 +993,14 @@ fn rm_invoke_args(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         ));
     }
     let obj = object_or_null(vm, &f, a, "invokeArgs")?;
-    let (args, named) = match a.at(1) {
-        Value::Array(x) => split_args(vm, &x)?,
+    let (args, named) = match a.at(1).into_owned() {
+        Owned::Array(x) => split_args(vm, &x)?,
         v => {
             return Err(vm.make_throw(
                 "TypeError",
                 &format!(
                     "ReflectionMethod::invokeArgs(): Argument #2 ($args) must be of type array, {} given",
-                    crate::typecheck::given_type(&v)
+                    crate::typecheck::given_type(&Value::from(v))
                 ),
             ))
         }
@@ -1027,7 +1030,7 @@ fn rm_get_closure(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         };
         return vm.make_closure_from_call(call);
     }
-    let Some(Value::Object(o)) = a.get(0) else {
+    let Some(Owned::Object(o)) = a.get(0).map(Value::into_owned) else {
         return Err(vm.make_throw(
             "ValueError",
             "ReflectionMethod::getClosure(): Argument #1 ($object) cannot be null for non-static methods",

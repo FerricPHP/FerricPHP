@@ -9,12 +9,14 @@ use super::{constant, reg};
 use crate::func::Args;
 use crate::vm::{Vm, VmResult};
 use php_runtime::Value;
+use php_runtime::{Kind, Owned};
 
 fn num_arg(vm: &mut Vm, a: &Args, n: usize) -> VmResult<Value> {
     let v = a.at(n);
-    match v {
-        Value::Int(_) | Value::Float(_) => Ok(v),
-        other => {
+    match v.kind() {
+        Kind::Int(_) | Kind::Float(_) => Ok(v),
+        _ => {
+            let other = v;
             let r = php_runtime::convert::try_convert_to_number(&other, vm)
                 .map_err(|e| vm.rt_throw(e))?;
             Ok(r.unwrap_or(Value::Int(0)))
@@ -23,8 +25,8 @@ fn num_arg(vm: &mut Vm, a: &Args, n: usize) -> VmResult<Value> {
 }
 
 fn abs(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(match num_arg(vm, a, 0)? {
-        Value::Int(n) => {
+    Ok(match num_arg(vm, a, 0)?.into_owned() {
+        Owned::Int(n) => {
             if n == i64::MIN {
                 #[allow(clippy::cast_precision_loss)]
                 let f = -(n as f64);
@@ -33,26 +35,26 @@ fn abs(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 Value::Int(n.abs())
             }
         }
-        Value::Float(x) => Value::Float(x.abs()),
-        other => other,
+        Owned::Float(x) => Value::Float(x.abs()),
+        other => Value::from(other),
     })
 }
 
 fn floor(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(match num_arg(vm, a, 0)? {
+    Ok(match num_arg(vm, a, 0)?.into_owned() {
         #[allow(clippy::cast_precision_loss)]
-        Value::Int(n) => Value::Float(n as f64),
-        Value::Float(x) => Value::Float(x.floor()),
-        other => other,
+        Owned::Int(n) => Value::Float(n as f64),
+        Owned::Float(x) => Value::Float(x.floor()),
+        other => Value::from(other),
     })
 }
 
 fn ceil(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(match num_arg(vm, a, 0)? {
+    Ok(match num_arg(vm, a, 0)?.into_owned() {
         #[allow(clippy::cast_precision_loss)]
-        Value::Int(n) => Value::Float(n as f64),
-        Value::Float(x) => Value::Float(x.ceil()),
-        other => other,
+        Owned::Int(n) => Value::Float(n as f64),
+        Owned::Float(x) => Value::Float(x.ceil()),
+        other => Value::from(other),
     })
 }
 
@@ -67,8 +69,8 @@ fn round(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         _ => php_support::fmt::RoundingMode::HalfUp,
     };
     let places = i32::try_from(places.clamp(-1000, 1000)).unwrap_or(0);
-    Ok(match v {
-        Value::Int(n) => {
+    Ok(match v.into_owned() {
+        Owned::Int(n) => {
             if places >= 0 {
                 #[allow(clippy::cast_precision_loss)]
                 let r = n as f64;
@@ -78,8 +80,8 @@ fn round(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 Value::Float(php_support::fmt::php_round(n as f64, places, mode))
             }
         }
-        Value::Float(x) => Value::Float(php_support::fmt::php_round(x, places, mode)),
-        other => other,
+        Owned::Float(x) => Value::Float(php_support::fmt::php_round(x, places, mode)),
+        other => Value::from(other),
     })
 }
 

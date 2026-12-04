@@ -7,6 +7,7 @@
 //! `php_phar::intercept` (which is inert until `interceptFileFuncs()` was
 //! called and a phar is executing) and falls back to the original handler.
 
+use php_runtime::Owned;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -46,8 +47,8 @@ fn wrap(vm: &mut Vm, name: &'static str, handler: NativeFn) {
 
 /// The first argument as a path, when it is a string.
 fn path_of(a: &Args) -> Option<Vec<u8>> {
-    match a.at(0) {
-        Value::Str(s) => Some(s.as_bytes().to_vec()),
+    match a.at(0).into_owned() {
+        Owned::Str(s) => Some(s.as_bytes().to_vec()),
         _ => None,
     }
 }
@@ -78,11 +79,11 @@ macro_rules! path_fn {
 }
 
 path_fn!(fopen, "fopen", |a: &Args| a.has(2)
-    && matches!(a.at(2), Value::Bool(true)));
+    && matches!(a.at(2).into_owned(), Owned::Bool(true)));
 path_fn!(file_get_contents, "file_get_contents", |a: &Args| a.has(1)
-    && matches!(a.at(1), Value::Bool(true)));
+    && matches!(a.at(1).into_owned(), Owned::Bool(true)));
 path_fn!(readfile, "readfile", |a: &Args| a.has(1)
-    && matches!(a.at(1), Value::Bool(true)));
+    && matches!(a.at(1).into_owned(), Owned::Bool(true)));
 
 fn opendir(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if php_phar::registry::intercepted() {
@@ -218,5 +219,8 @@ pub fn install(m: &mut ModuleBuilder<'_>) {
     for (name, f) in plain.into_iter().chain(STAT_FUNCS.iter().copied()) {
         wrap(vm, name, f);
     }
-    debug_assert!(ic::INTERCEPTED_FUNCTIONS.len() == plain.len() + STAT_FUNCS.len());
+    debug_assert_eq!(
+        ic::INTERCEPTED_FUNCTIONS.len(),
+        plain.len() + STAT_FUNCS.len()
+    );
 }

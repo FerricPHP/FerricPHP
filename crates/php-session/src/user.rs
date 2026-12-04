@@ -6,6 +6,7 @@
 
 use crate::host::SessionHost;
 use crate::state::{create_default_id, throw, warn};
+use php_runtime::Owned;
 use php_runtime::{ErrorLevel, RuntimeError, Value, ZStr};
 
 /// The registered callables (`PS(mod_user_names)`); `None` is `UNDEF`.
@@ -100,10 +101,10 @@ pub(crate) fn call(h: &mut dyn SessionHost, slot: Slot, args: &[Value]) -> Optio
 /// `verify_bool_return_type_userland_calls()`.
 pub(crate) fn verify_bool(h: &mut dyn SessionHost, v: Option<&Value>) -> bool {
     let v = v.map(Value::deref);
-    match v {
-        Some(Value::Bool(true)) => true,
-        None | Some(Value::Bool(false)) => false,
-        Some(Value::Int(n)) if n == 0 || n == -1 => {
+    match v.map(Value::into_owned) {
+        Some(Owned::Bool(true)) => true,
+        None | Some(Owned::Bool(false)) => false,
+        Some(Owned::Int(n)) if n == 0 || n == -1 => {
             warn(
                 h,
                 ErrorLevel::Deprecated,
@@ -116,7 +117,7 @@ pub(crate) fn verify_bool(h: &mut dyn SessionHost, v: Option<&Value>) -> bool {
                 h,
                 RuntimeError::TypeError(format!(
                     "Session callback must have a return value of type bool, {} returned",
-                    other.value_name()
+                    Value::from(other).value_name()
                 )),
             );
             false
@@ -147,8 +148,8 @@ pub(crate) fn close(h: &mut dyn SessionHost) -> bool {
 
 /// `PS_READ_FUNC(user)`.
 pub(crate) fn read(h: &mut dyn SessionHost, key: &[u8]) -> Option<Vec<u8>> {
-    match call(h, Slot::Read, &[s(key)])?.deref() {
-        Value::Str(v) => Some(v.as_bytes().to_vec()),
+    match call(h, Slot::Read, &[s(key)])?.deref().into_owned() {
+        Owned::Str(v) => Some(v.as_bytes().to_vec()),
         _ => None,
     }
 }
@@ -167,9 +168,12 @@ pub(crate) fn destroy(h: &mut dyn SessionHost, key: &[u8]) -> bool {
 
 /// `PS_GC_FUNC(user)`.
 pub(crate) fn gc(h: &mut dyn SessionHost, maxlifetime: i64) -> i64 {
-    match call(h, Slot::Gc, &[Value::Int(maxlifetime)]).map(|v| v.deref()) {
-        Some(Value::Int(n)) => n,
-        Some(Value::Bool(true)) => 1,
+    match call(h, Slot::Gc, &[Value::Int(maxlifetime)])
+        .map(|v| v.deref())
+        .map(Value::into_owned)
+    {
+        Some(Owned::Int(n)) => n,
+        Some(Owned::Bool(true)) => 1,
         _ => -1,
     }
 }
@@ -179,14 +183,14 @@ pub(crate) fn create_sid(h: &mut dyn SessionHost) -> Option<Vec<u8>> {
     if h.session().user.create_sid.is_none() {
         return create_default_id(h);
     }
-    match call(h, Slot::CreateSid, &[])?.deref() {
-        Value::Str(v) => Some(v.as_bytes().to_vec()),
+    match call(h, Slot::CreateSid, &[])?.deref().into_owned() {
+        Owned::Str(v) => Some(v.as_bytes().to_vec()),
         other => {
             throw(
                 h,
                 RuntimeError::TypeError(format!(
                     "Session id must be of type string, {} given",
-                    other.type_name()
+                    Value::from(other).type_name()
                 )),
             );
             None
@@ -218,25 +222,25 @@ pub(crate) fn update_timestamp(h: &mut dyn SessionHost, key: &[u8], val: &[u8]) 
 /// user defined save handler" warning.
 #[must_use]
 pub fn callable_name(v: &Value) -> String {
-    match v.deref() {
-        Value::Str(s) => s.to_string_lossy(),
-        Value::Array(a) if a.len() == 2 => {
+    match v.deref().into_owned() {
+        Owned::Str(s) => s.to_string_lossy(),
+        Owned::Array(a) if a.len() == 2 => {
             let first = a.get_int(0).map(Value::deref);
             let method = a
                 .get_int(1)
-                .map(|m| match m.deref() {
-                    Value::Str(s) => s.to_string_lossy(),
-                    other => other.type_name().to_string(),
+                .map(|m| match m.deref().into_owned() {
+                    Owned::Str(s) => s.to_string_lossy(),
+                    other => Value::from(other).type_name().to_string(),
                 })
                 .unwrap_or_default();
-            match first {
-                Some(Value::Object(o)) => format!("{}::{method}", o.class_name().to_string_lossy()),
-                Some(Value::Str(c)) => format!("{}::{method}", c.to_string_lossy()),
+            match first.map(Value::into_owned) {
+                Some(Owned::Object(o)) => format!("{}::{method}", o.class_name().to_string_lossy()),
+                Some(Owned::Str(c)) => format!("{}::{method}", c.to_string_lossy()),
                 _ => "Array".to_string(),
             }
         }
-        Value::Array(_) => "Array".to_string(),
-        Value::Object(o) => format!("{}::__invoke", o.class_name().to_string_lossy()),
-        other => other.type_name().to_string(),
+        Owned::Array(_) => "Array".to_string(),
+        Owned::Object(o) => format!("{}::__invoke", o.class_name().to_string_lossy()),
+        other => Value::from(other).type_name().to_string(),
     }
 }

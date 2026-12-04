@@ -6,6 +6,8 @@
 //! by the ordinary lookups.
 
 use php_runtime::{ArrayKey, HashTable, Value, ZStr};
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 #[test]
 fn appended_keys_are_found_in_order_through_growth() {
@@ -17,13 +19,13 @@ fn appended_keys_are_found_in_order_through_growth() {
         assert_eq!(t.len(), 50);
         for i in 0..50_i64 {
             let key = ArrayKey::Str(ZStr::from(format!("k{i}")));
-            assert!(matches!(t.get(&key), Some(Value::Int(v)) if *v == i));
+            assert!(matches!(t.get(&key).map(Value::kind), Some(Kind::Int(v)) if *v == i));
         }
         let order: Vec<String> = t
             .iter()
-            .map(|(k, _)| match k {
-                ArrayKey::Str(s) => s.to_string_lossy(),
-                ArrayKey::Int(n) => n.to_string(),
+            .map(|(k, _)| match k.kind() {
+                KeyRef::Str(s) => s.to_string_lossy(),
+                KeyRef::Int(n) => n.to_string(),
             })
             .collect();
         let want: Vec<String> = (0..50).map(|i| format!("k{i}")).collect();

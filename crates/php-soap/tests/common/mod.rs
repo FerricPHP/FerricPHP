@@ -24,6 +24,8 @@
 pub mod host;
 pub mod php;
 
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -34,7 +36,8 @@ pub use host::TestHost;
 
 /// The ext/soap tests of the reference tree, when present.
 pub fn soap_tests_dir() -> Option<PathBuf> {
-    let p = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-soap")).join("../../modules/php-src/ext/soap/tests");
+    let p = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-soap"))
+        .join("../../modules/php-src/ext/soap/tests");
     p.is_dir().then_some(p)
 }
 
@@ -309,10 +312,10 @@ impl<'a> Eval<'a> {
             Some(Tok::Str(s)) => Ok(Value::from(s.as_slice())),
             Some(Tok::Int(i)) => Ok(Value::Int(i)),
             Some(Tok::Float(f)) => Ok(Value::Float(f)),
-            Some(Tok::Punct("-")) => match self.expr()? {
-                Value::Int(i) => Ok(Value::Int(-i)),
-                Value::Float(f) => Ok(Value::Float(-f)),
-                v => Ok(v),
+            Some(Tok::Punct("-")) => match self.expr()?.into_owned() {
+                Owned::Int(i) => Ok(Value::Int(-i)),
+                Owned::Float(f) => Ok(Value::Float(-f)),
+                v => Ok(Value::from(v)),
             },
             Some(Tok::Punct("[")) => Ok(Value::Array(self.items("]")?)),
             Some(Tok::Punct("$")) => {
@@ -329,11 +332,11 @@ impl<'a> Eval<'a> {
                         self.pos += 2;
                         let v = self.expr()?;
                         let o = self.host.new_object("stdClass");
-                        if let Value::Array(a) = v {
+                        if let Owned::Array(a) = v.into_owned() {
                             for (k, v) in a.iter() {
-                                let key = match k {
-                                    ArrayKey::Int(i) => ZStr::from(i.to_string().as_str()),
-                                    ArrayKey::Str(s) => s.clone(),
+                                let key = match k.kind() {
+                                    KeyRef::Int(i) => ZStr::from(i.to_string().as_str()),
+                                    KeyRef::Str(s) => s.clone(),
                                 };
                                 TestHost::props_of(&o)
                                     .borrow_mut()
@@ -395,21 +398,21 @@ impl<'a> Eval<'a> {
     fn construct(&mut self, class: &str, args: &[Value]) -> RtResult<Value> {
         let o = self.host.new_object(class);
         let bytes = |v: Option<&Value>| -> Option<Vec<u8>> {
-            match v {
-                Some(Value::Str(s)) => Some(s.as_bytes().to_vec()),
+            match v.map(Value::kind) {
+                Some(Kind::Str(s)) => Some(s.as_bytes().to_vec()),
                 _ => None,
             }
         };
         let zstr = |v: Option<&Value>| -> Option<php_runtime::ZStr> {
-            match v {
-                Some(Value::Str(s)) => Some(s.clone()),
+            match v.map(Value::kind) {
+                Some(Kind::Str(s)) => Some(s.clone()),
                 _ => None,
             }
         };
         match class.to_ascii_lowercase().as_str() {
             "soapvar" => {
-                let enc = match args.get(1) {
-                    Some(Value::Int(i)) => Some(*i),
+                let enc = match args.get(1).map(Value::kind) {
+                    Some(Kind::Int(i)) => Some(*i),
                     _ => None,
                 };
                 php_soap::objects::soap_var_construct(
@@ -432,11 +435,11 @@ impl<'a> Eval<'a> {
                 )?;
             }
             "soapheader" => {
-                let actor = match args.get(4) {
-                    Some(Value::Str(s)) => {
+                let actor = match args.get(4).map(Value::kind) {
+                    Some(Kind::Str(s)) => {
                         Some(php_soap::objects::Actor::Uri(s.as_bytes().to_vec()))
                     }
-                    Some(Value::Int(i)) => Some(php_soap::objects::Actor::Code(*i)),
+                    Some(Kind::Int(i)) => Some(php_soap::objects::Actor::Code(*i)),
                     _ => None,
                 };
                 php_soap::objects::soap_header_construct(
@@ -445,7 +448,7 @@ impl<'a> Eval<'a> {
                     &bytes(args.first()).unwrap_or_default(),
                     &bytes(args.get(1)).unwrap_or_default(),
                     args.get(2),
-                    matches!(args.get(3), Some(Value::Bool(true))),
+                    matches!(args.get(3).map(Value::kind), Some(Kind::Bool(true))),
                     actor,
                 )?;
             }
@@ -456,8 +459,8 @@ impl<'a> Eval<'a> {
 
     fn call(&mut self, name: &str, args: &[Value]) -> RtResult<Value> {
         let int = |i: usize| -> i64 {
-            match args.get(i) {
-                Some(Value::Int(v)) => *v,
+            match args.get(i).map(Value::kind) {
+                Some(Kind::Int(v)) => *v,
                 _ => 0,
             }
         };

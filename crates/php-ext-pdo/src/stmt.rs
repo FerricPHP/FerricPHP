@@ -5,6 +5,7 @@
 use crate::host::{raw_prop, stmt_of, with_host, VmHost};
 use php_pdo::consts::{FETCH_DEFAULT, FETCH_ORI_NEXT, PARAM_STR};
 use php_pdo::{ParamId, PdoRow, PdoStatement, StmtIterator};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, PropertyPurpose, Value, ZArray, ZStr};
 use php_vm::ext::{
     acc, class_flags, Args, ClassBuilder, ClassHooks, DimensionCtx, NativeIterator, VmResult,
@@ -32,9 +33,9 @@ fn this_stmt(a: &Args) -> PdoStatement {
 }
 
 fn param_id(v: &Value) -> ParamId {
-    match v.deref() {
-        Value::Int(i) => ParamId::Position(i),
-        Value::Str(s) => ParamId::Name(s),
+    match v.deref().into_owned() {
+        Owned::Int(i) => ParamId::Position(i),
+        Owned::Str(s) => ParamId::Name(s),
         _ => ParamId::Name(ZStr::empty()),
     }
 }
@@ -248,7 +249,7 @@ fn stmt_get_iterator(vm: &mut Vm, o: &Obj, by_ref: bool) -> VmResult<Box<dyn Nat
     if user {
         let mut cur = vm.call_method_by_name(o, "getIterator", Vec::new())?;
         for _ in 0..64 {
-            let Value::Object(it) = &cur else { break };
+            let Kind::Object(it) = cur.kind() else { break };
             let icls = class_of(it).clone();
             if icls.instance_of_name(b"iterator") {
                 return Ok(Box::new(UserIter(it.clone())));
@@ -332,7 +333,7 @@ fn row_read_dimension(vm: &mut Vm, o: &Obj, k: &Value) -> VmResult<Option<Value>
     let row = row_of(o);
     let v = with_host(vm, |h| row.read_dimension(h, offset))?;
     if !matches!(ctx, DimensionCtx::Read | DimensionCtx::Is)
-        && !matches!(v, Value::Reference(_) | Value::Object(_))
+        && !matches!(v.kind(), Kind::Reference(_) | Kind::Object(_))
     {
         vm.raise(
             8,

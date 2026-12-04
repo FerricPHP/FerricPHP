@@ -15,6 +15,7 @@
 use crate::object;
 use crate::opcode::Operand;
 use crate::vm::{CvSlot, Frame, PendingCall};
+use php_runtime::Kind;
 use php_runtime::Value;
 use std::rc::Rc;
 
@@ -42,13 +43,19 @@ pub(in crate::exec) fn init_dyn_method_call_in(
     let hit = {
         let o = match obj {
             Operand::Cv(cv) if !f.symtab_attached() => {
-                match f.slots.cvs().get(cv as usize).and_then(CvSlot::get) {
-                    Some(Value::Object(o)) => o,
+                match f
+                    .slots
+                    .cvs()
+                    .get(cv as usize)
+                    .and_then(CvSlot::get)
+                    .map(Value::kind)
+                {
+                    Some(Kind::Object(o)) => o,
                     _ => return false,
                 }
             }
-            Operand::Tmp(t) => match f.slots.tmps().get(t as usize) {
-                Some(Value::Object(o)) => o,
+            Operand::Tmp(t) => match f.slots.tmps().get(t as usize).map(Value::kind) {
+                Some(Kind::Object(o)) => o,
                 _ => return false,
             },
             Operand::Unused => match f.this() {
@@ -59,13 +66,19 @@ pub(in crate::exec) fn init_dyn_method_call_in(
         };
         let n = match name {
             Operand::Cv(cv) if !f.symtab_attached() => {
-                match f.slots.cvs().get(cv as usize).and_then(CvSlot::get) {
-                    Some(Value::Str(s)) => s,
+                match f
+                    .slots
+                    .cvs()
+                    .get(cv as usize)
+                    .and_then(CvSlot::get)
+                    .map(Value::kind)
+                {
+                    Some(Kind::Str(s)) => s,
                     _ => return false,
                 }
             }
-            Operand::Tmp(t) => match f.slots.tmps().get(t as usize) {
-                Some(Value::Str(s)) => s,
+            Operand::Tmp(t) => match f.slots.tmps().get(t as usize).map(Value::kind) {
+                Some(Kind::Str(s)) => s,
                 _ => return false,
             },
             _ => return false,

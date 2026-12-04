@@ -64,7 +64,9 @@
 use crate::hint::unexpected;
 use crate::numeric::handle_numeric_str;
 use crate::string::{self, ZStr};
-use crate::value::{addref_raw, addref_raw_n, drop_raw, Value};
+use crate::value::{addref_raw, addref_raw_n, drop_raw, ty, Slot, Value};
+#[allow(unused_imports)]
+use crate::value::{Kind, KindMut, Owned};
 use std::alloc::{self, Layout};
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -76,19 +78,161 @@ use std::sync::atomic::{AtomicPtr, Ordering as Atomic};
 
 /// An array key: an integer or a string that is not integer-like.
 ///
-/// The layout is fixed (a tag byte, seven bytes that hold nothing, the
-/// integer or the string handle): a bucket keeps its chain link and a piece
-/// of the hash in those seven bytes.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[repr(u8)]
-pub enum ArrayKey {
-    /// `h`
-    Int(i64) = 0,
-    /// `key`
-    Str(ZStr) = 1,
+/// The last 16 bytes of php-src's `Bucket`, exactly: `h` (the integer, or
+/// the string's hash) at offset 0 and `key` (the string, or null for an
+/// integer) at offset 8 (`Zend/zend_types.h`, `struct _Bucket`), so a
+/// bucket's key is borrowed in place. Matched through [`ArrayKey::kind`].
+#[repr(C)]
+pub struct ArrayKey {
+    /// `h`: the integer key, or the string key's hash (`ZSTR_H`).
+    h: u64,
+    /// `key`: the string key, or null for an integer key.
+    key: Option<ZStr>,
 }
 
-const _: () = assert!(size_of::<ArrayKey>() == 16 && align_of::<ArrayKey>() == 8);
+const _: () = {
+    assert!(size_of::<ArrayKey>() == 16 && align_of::<ArrayKey>() == 8);
+    assert!(std::mem::offset_of!(ArrayKey, h) == 0);
+    assert!(std::mem::offset_of!(ArrayKey, key) == 8);
+};
+
+/// An [`ArrayKey`] by its kind, borrowed: for `match`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyRef<'a> {
+    /// An integer key (`key == NULL`).
+    Int(&'a i64),
+    /// A string key.
+    Str(&'a ZStr),
+}
+
+/// An [`ArrayKey`] taken apart, owning its string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyOwned {
+    /// An integer key.
+    Int(i64),
+    /// A string key.
+    Str(ZStr),
+}
+
+/// The constructors keep the names the keys had as enum variants.
+#[allow(non_snake_case)]
+impl ArrayKey {
+    /// An integer key: `h` is the integer, `key` null.
+    #[inline(always)]
+    #[must_use]
+    pub const fn Int(i: i64) -> ArrayKey {
+        ArrayKey {
+            h: i as u64,
+            key: None,
+        }
+    }
+
+    /// A string key: `h` is the string's hash (`ZSTR_H`), `key` the string.
+    #[inline(always)]
+    #[must_use]
+    pub fn Str(s: ZStr) -> ArrayKey {
+        ArrayKey {
+            h: s.hash_value(),
+            key: Some(s),
+        }
+    }
+
+    /// The key by its kind.
+    #[inline(always)]
+    #[must_use]
+    pub fn kind(&self) -> KeyRef<'_> {
+        match &self.key {
+            None => {
+                // SAFETY: `i64` and `u64` have the same layout.
+                KeyRef::Int(unsafe { &*std::ptr::from_ref(&self.h).cast::<i64>() })
+            }
+            Some(s) => KeyRef::Str(s),
+        }
+    }
+
+    /// The key taken apart.
+    #[inline(always)]
+    #[must_use]
+    pub fn into_owned(self) -> KeyOwned {
+        match self.key {
+            None => KeyOwned::Int(self.h as i64),
+            Some(s) => KeyOwned::Str(s),
+        }
+    }
+
+    /// `h`: the integer key, or the string key's hash.
+    #[inline(always)]
+    #[must_use]
+    pub const fn h(&self) -> u64 {
+        self.h
+    }
+
+    /// Whether this is an integer key (`key == NULL`).
+    #[inline(always)]
+    #[must_use]
+    pub const fn is_int(&self) -> bool {
+        self.key.is_none()
+    }
+}
+
+impl From<KeyOwned> for ArrayKey {
+    #[inline(always)]
+    fn from(k: KeyOwned) -> ArrayKey {
+        match k {
+            KeyOwned::Int(i) => ArrayKey::Int(i),
+            KeyOwned::Str(s) => ArrayKey::Str(s),
+        }
+    }
+}
+
+impl Clone for ArrayKey {
+    #[inline(always)]
+    fn clone(&self) -> ArrayKey {
+        ArrayKey {
+            h: self.h,
+            key: self.key.clone(),
+        }
+    }
+}
+
+impl PartialEq for ArrayKey {
+    #[inline]
+    fn eq(&self, other: &ArrayKey) -> bool {
+        self.h == other.h && self.key == other.key
+    }
+}
+
+impl Eq for ArrayKey {}
+
+impl std::hash::Hash for ArrayKey {
+    fn hash<S: std::hash::Hasher>(&self, state: &mut S) {
+        self.kind().hash(state);
+    }
+}
+
+impl std::hash::Hash for KeyRef<'_> {
+    fn hash<S: std::hash::Hasher>(&self, state: &mut S) {
+        match self {
+            KeyRef::Int(i) => {
+                0u8.hash(state);
+                i.hash(state);
+            }
+            KeyRef::Str(s) => {
+                1u8.hash(state);
+                s.as_bytes().hash(state);
+            }
+        }
+    }
+}
+
+impl fmt::Debug for ArrayKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.kind() {
+            KeyRef::Int(i) => f.debug_tuple("Int").field(i).finish(),
+            KeyRef::Str(s) => f.debug_tuple("Str").field(s).finish(),
+        }
+    }
+}
 
 impl ArrayKey {
     /// The key a string names: its integer when it is one in canonical
@@ -116,9 +260,9 @@ impl ArrayKey {
     #[inline]
     #[must_use]
     pub fn to_value(&self) -> Value {
-        match self {
-            ArrayKey::Int(i) => Value::Int(*i),
-            ArrayKey::Str(s) => Value::Str(s.clone()),
+        match self.kind() {
+            KeyRef::Int(i) => Value::Int(*i),
+            KeyRef::Str(s) => Value::Str(s.clone()),
         }
     }
 
@@ -126,30 +270,30 @@ impl ArrayKey {
     #[inline]
     #[must_use]
     pub fn to_zstr(&self) -> ZStr {
-        match self {
-            ArrayKey::Int(i) => ZStr::from_long(*i),
-            ArrayKey::Str(s) => s.clone(),
+        match self.kind() {
+            KeyRef::Int(i) => ZStr::from_long(*i),
+            KeyRef::Str(s) => s.clone(),
         }
     }
 
     /// The key's bytes, an integer in decimal.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        match self {
-            ArrayKey::Int(i) => {
+        match self.kind() {
+            KeyRef::Int(i) => {
                 let mut buf = [0u8; string::LONG_MAX_LEN];
                 string::format_long(*i, &mut buf).to_vec()
             }
-            ArrayKey::Str(s) => s.as_bytes().to_vec(),
+            KeyRef::Str(s) => s.as_bytes().to_vec(),
         }
     }
 }
 
 impl fmt::Display for ArrayKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ArrayKey::Int(i) => write!(f, "{i}"),
-            ArrayKey::Str(s) => fmt::Display::fmt(s, f),
+        match self.kind() {
+            KeyRef::Int(i) => write!(f, "{i}"),
+            KeyRef::Str(s) => fmt::Display::fmt(s, f),
         }
     }
 }
@@ -405,17 +549,23 @@ fn int_key_far(i: u32) -> &'static ArrayKey {
 
 // -- buckets -----------------------------------------------------------------
 
-/// A hash element (`Bucket`). An empty value is a deleted element
-/// (`IS_UNDEF`). The key's seven idle bytes hold 24 bits of the hash and
-/// the chain link; they are read and written through [`b_kw`] and
-/// [`b_next`], never through the key.
+/// A hash element: php-src's `Bucket`, exactly (`Zend/zend_types.h`,
+/// `struct _Bucket`): `val` (a [`Value`], the `zval`) at offset 0, `h` at
+/// 16, `key` at 24. A deleted element's value is `IS_UNDEF`. The chain link
+/// is `Z_NEXT(p->val)`, the value's `u2` (offset 12), as in C; so a value
+/// is written into a bucket only through [`b_set_val`], which keeps `u2`
+/// as `ZVAL_COPY_VALUE` does.
 #[repr(C)]
 struct Bucket {
-    val: Option<Value>,
+    val: Value,
     key: ArrayKey,
 }
 
-const _: () = assert!(size_of::<Bucket>() == 32 && size_of::<Option<Value>>() == 16);
+const _: () = {
+    assert!(size_of::<Bucket>() == 32);
+    assert!(std::mem::offset_of!(Bucket, val) == 0);
+    assert!(std::mem::offset_of!(Bucket, key) == 16);
+};
 
 /// The value of a bucket a hash chain led to: always an element, as a
 /// removed one leaves its chain before it becomes a hole (as in php-src,
@@ -426,51 +576,54 @@ const _: () = assert!(size_of::<Bucket>() == 32 && size_of::<Option<Value>>() ==
 /// `b` is a live bucket found through a chain, borrowed for `'a`.
 #[inline(always)]
 unsafe fn chained_val<'a>(b: *mut Bucket) -> &'a mut Value {
-    // SAFETY: the caller's; a `Some(Value)` is laid out as the `Value`.
+    // SAFETY: the caller's.
     unsafe {
-        debug_assert!((*b).val.is_some());
-        &mut *b.cast::<Value>()
+        debug_assert!(!(*b).val.is_undef());
+        &mut (*b).val
     }
 }
 
-const K_INT: u32 = 0;
-const K_STR: u32 = 1;
-
-/// The key's first word: its tag in the low byte, 24 bits of its hash above.
+/// `Z_NEXT(p->val)`: the next element of the chain, in the value's `u2`.
 #[inline(always)]
-unsafe fn b_kw(b: *mut Bucket) -> *mut u32 {
+unsafe fn b_next(b: *mut Bucket) -> *mut u32 {
+    // SAFETY: inside the bucket: `u2` of `val`.
+    unsafe { b.cast::<u8>().add(12).cast() }
+}
+
+/// `p->h`: the integer key, or the string key's hash.
+#[inline(always)]
+unsafe fn b_h(b: *mut Bucket) -> *mut u64 {
     // SAFETY: inside the bucket.
     unsafe { b.cast::<u8>().add(16).cast() }
 }
 
-/// `Z_NEXT`: the next element of the chain.
+/// `p->key`: the string key's handle, or 0 (`NULL`) for an integer key.
 #[inline(always)]
-unsafe fn b_next(b: *mut Bucket) -> *mut u32 {
-    // SAFETY: inside the bucket.
-    unsafe { b.cast::<u8>().add(20).cast() }
-}
-
-/// The key's second word: the integer, or the string handle.
-#[inline(always)]
-unsafe fn b_bits(b: *mut Bucket) -> *mut u64 {
+unsafe fn b_key(b: *mut Bucket) -> *mut usize {
     // SAFETY: inside the bucket.
     unsafe { b.cast::<u8>().add(24).cast() }
 }
 
+/// `ZVAL_COPY_VALUE(&p->val, v)`: the value word and `u1`, not `u2` (the
+/// chain link). The old value is not released.
+///
+/// # Safety
+///
+/// `b` is a bucket of a live table whose old value needs no release.
 #[inline(always)]
-const fn kw_int(k: i64) -> u32 {
-    ((k as u32) << 8) | K_INT
+unsafe fn b_set_val(b: *mut Bucket, v: Value) {
+    // SAFETY: the first 12 bytes of the value replace the bucket's; `u2`
+    // stays; the bucket owns what `v` held.
+    unsafe {
+        let v = std::mem::ManuallyDrop::new(v);
+        ptr::copy_nonoverlapping(ptr::from_ref(&*v).cast::<u8>(), b.cast::<u8>(), 12);
+    }
 }
 
+/// A string key's hash (`ZSTR_H`): what its bucket's `h` holds.
 #[inline(always)]
-const fn kw_str(h: u32) -> u32 {
-    (h << 8) | K_STR
-}
-
-/// The 32 bits of a string key's hash that a table uses.
-#[inline(always)]
-fn str_h(s: &ZStr) -> u32 {
-    s.hash_value() as u32
+fn str_h(s: &ZStr) -> u64 {
+    s.hash_value()
 }
 
 /// Returned by [`HashTable::push`] when the next index is taken
@@ -579,16 +732,15 @@ unsafe fn dup_value(p: *mut u8, source: *const HashTable) {
         // `Z_REFCOUNTED` first, as `zend_array_dup_element`: a scalar or a
         // hole costs one test, and only a handle asks whether it is a
         // reference.
-        let tag = *p;
-        if tag.wrapping_sub(TAG_STR) > TAG_REFERENCE - TAG_STR {
+        if *p.add(crate::value::TYPE_FLAGS_OFFSET) & crate::value::IS_TYPE_REFCOUNTED == 0 {
             return;
         }
-        if tag == TAG_REFERENCE {
-            if let Some(Value::Reference(r)) = &*p.cast::<Option<Value>>() {
+        if *p.add(crate::value::TYPE_OFFSET) == ty::REFERENCE {
+            if let Kind::Reference(r) = (*p.cast::<Value>()).kind() {
                 if r.refcount() == 1 {
                     let inner = &*r.as_ptr();
-                    if !matches!(inner, Value::Array(a) if std::ptr::eq(a.table(), source)) {
-                        p.cast::<Option<Value>>().write(Some(inner.clone()));
+                    if !matches!(inner.kind(), Kind::Array(a) if std::ptr::eq(a.table(), source)) {
+                        b_set_val(p.cast::<Bucket>(), inner.clone());
                         return;
                     }
                 }
@@ -646,7 +798,7 @@ unsafe fn dup_elem(d: *mut u8, source: *const HashTable, str_keys: bool) {
     // `str_keys`), its counts not raised yet.
     unsafe {
         dup_value(d, source);
-        if str_keys && *d.add(16) == K_STR as u8 {
+        if str_keys && *d.add(24).cast::<usize>() != 0 {
             key_addref(*d.add(24).cast::<u64>());
         }
     }
@@ -757,7 +909,7 @@ impl HashTable {
         }
         let mut want = 0i64;
         for k in self.keys() {
-            if !matches!(k, ArrayKey::Int(i) if *i == want) {
+            if !matches!(k.kind(), KeyRef::Int(i) if *i == want) {
                 return false;
             }
             want += 1;
@@ -787,7 +939,7 @@ impl HashTable {
     // -- raw access ---------------------------------------------------------
 
     #[inline(always)]
-    fn slots(&self) -> *mut Option<Value> {
+    fn slots(&self) -> *mut Value {
         self.data.as_ptr().cast()
     }
 
@@ -812,14 +964,8 @@ impl HashTable {
     /// The whole hash of the key in bucket `b`.
     #[inline(always)]
     unsafe fn full_hash(b: *mut Bucket) -> u32 {
-        // SAFETY: a live bucket.
-        unsafe {
-            if *b_kw(b) & 0xff == K_INT {
-                *b_bits(b) as u32
-            } else {
-                str_h(&*b_bits(b).cast::<ZStr>())
-            }
-        }
+        // SAFETY: a live bucket: `h` is the integer or the string's hash.
+        unsafe { *b_h(b) as u32 }
     }
 
     /// Allocates the block of an empty hash of `cap` elements.
@@ -913,10 +1059,10 @@ impl HashTable {
             for i in 0..used {
                 let b = data.as_ptr().cast::<Bucket>().add(i as usize);
                 let val = old.add(i as usize).read();
-                let live = val.is_some();
-                b.cast::<Option<Value>>().write(val);
-                *b_kw(b) = kw_int(i64::from(i));
-                *b_bits(b) = u64::from(i);
+                let live = !val.is_undef();
+                ptr::write(&raw mut (*b).val, val);
+                *b_h(b) = u64::from(i);
+                *b_key(b) = 0;
                 if live {
                     let head = heads.offset((i | mask) as i32 as isize);
                     *b_next(b) = *head;
@@ -971,20 +1117,14 @@ impl HashTable {
     unsafe fn rechain(&mut self) {
         // The 24 bits a bucket keeps are the whole chain index of a table
         // this small.
-        let short = self.cap <= 1 << 24;
         // SAFETY: the caller guarantees initialised buckets and empty heads.
         unsafe {
             for i in 0..self.used {
                 let b = self.bucket(i);
-                if (*b).val.is_none() {
+                if (*b).val.is_undef() {
                     continue;
                 }
-                let h = if short {
-                    *b_kw(b) >> 8
-                } else {
-                    Self::full_hash(b)
-                };
-                let head = self.head(h);
+                let head = self.head(Self::full_hash(b));
                 *b_next(b) = *head;
                 *head = i;
             }
@@ -1020,7 +1160,7 @@ impl HashTable {
                     iter_pos = self.iterators_lower_pos(iter_pos + 1);
                 }
                 let b = self.bucket(from);
-                if (*b).val.is_none() {
+                if (*b).val.is_undef() {
                     continue;
                 }
                 if to != from {
@@ -1045,14 +1185,14 @@ impl HashTable {
     /// `zend_hash_index_find_bucket`: null when there is none.
     #[inline(always)]
     fn find_int(&self, k: i64) -> *mut Bucket {
-        let want = kw_int(k);
         // SAFETY: chain indices are below `used`; a table with no block
         // reads the two empty heads.
         unsafe {
             let mut i = *self.head(k as u32);
             while i != INVALID {
                 let b = self.bucket(i);
-                if *b_kw(b) == want && *b_bits(b) == k as u64 {
+                // `p->h == h && !p->key`
+                if *b_h(b) == k as u64 && *b_key(b) == 0 {
                     return b;
                 }
                 i = *b_next(b);
@@ -1063,29 +1203,29 @@ impl HashTable {
 
     /// `zend_hash_find_bucket`: null when there is none.
     #[inline(always)]
-    fn find_str(&self, s: &ZStr, h: u32) -> *mut Bucket {
-        let want = kw_str(h);
+    fn find_str(&self, s: &ZStr, h: u64) -> *mut Bucket {
         let (bits, same) = s.identity();
         // SAFETY: as in `find_int`.
         unsafe {
-            let mut i = *self.head(h);
+            let mut i = *self.head(h as u32);
             while i != INVALID {
                 let b = self.bucket(i);
-                if *b_kw(b) == want {
+                // `p->h == h && p->key`
+                if *b_h(b) == h && *b_key(b) != 0 {
                     // The same string by identity, which is every interned
                     // or short one (a short string is never a block, so a
                     // short key that differs is another string).
-                    if (*b_bits(b) as usize ^ bits) & same == 0 {
+                    if (*b_key(b) ^ bits) & same == 0 {
                         return b;
                     }
-                    // A block may equal another block by content: a short
-                    // one is compared here, a long one out of line, so this
-                    // loop makes no call and saves no register.
+                    // A block may equal another block by content
+                    // (`zend_string_equal_content`): a short one is compared
+                    // here, a long one out of line.
                     if same == usize::MAX {
-                        match string::eq_quick(&*b_bits(b).cast::<ZStr>(), s) {
+                        match string::eq_quick(&*b_key(b).cast::<ZStr>(), s) {
                             Some(true) => return b,
                             Some(false) => {}
-                            None => return self.find_str_by_content(s, want, i),
+                            None => return self.find_str_by_content(s, h, i),
                         }
                     }
                 }
@@ -1098,12 +1238,12 @@ impl HashTable {
     /// [`find_str`](Self::find_str) from bucket `i` on, whose key word is
     /// `want`, comparing a block key by content (`zend_string_equal_content`).
     #[inline(never)]
-    fn find_str_by_content(&self, s: &ZStr, want: u32, mut i: u32) -> *mut Bucket {
+    fn find_str_by_content(&self, s: &ZStr, h: u64, mut i: u32) -> *mut Bucket {
         // SAFETY: as in `find_int`; `i` is a bucket of the chain.
         unsafe {
             loop {
                 let b = self.bucket(i);
-                if *b_kw(b) == want && *b_bits(b).cast::<ZStr>() == *s {
+                if *b_h(b) == h && *b_key(b) != 0 && *b_key(b).cast::<ZStr>() == *s {
                     return b;
                 }
                 i = *b_next(b);
@@ -1123,14 +1263,13 @@ impl HashTable {
             let s = ZStr::new(key);
             return self.find_str(&s, str_h(&s));
         }
-        let h = string::hash_of(key) as u32;
-        let want = kw_str(h);
+        let h = string::hash_of(key);
         // SAFETY: as in `find_int`.
         unsafe {
-            let mut i = *self.head(h);
+            let mut i = *self.head(h as u32);
             while i != INVALID {
                 let b = self.bucket(i);
-                if *b_kw(b) == want && (*b_bits(b).cast::<ZStr>()).eq_bytes(key) {
+                if *b_h(b) == h && *b_key(b) != 0 && (*b_key(b).cast::<ZStr>()).eq_bytes(key) {
                     return b;
                 }
                 i = *b_next(b);
@@ -1156,7 +1295,7 @@ impl HashTable {
         unsafe {
             if self.is_packed() {
                 if (k as u64) < u64::from(self.used) {
-                    return (*self.slots().add(k as usize)).as_ref();
+                    return (*self.slots().add(k as usize)).as_opt();
                 }
                 return None;
             }
@@ -1194,13 +1333,13 @@ impl HashTable {
     /// [`get_str`](Self::get_str), writable.
     #[inline(always)]
     #[must_use]
-    pub fn get_str_mut(&mut self, key: impl StrKey) -> Option<&mut Value> {
+    pub fn get_str_mut(&mut self, key: impl StrKey) -> Option<&mut Slot> {
         let b = self.find_key(&key);
         if b.is_null() {
             None
         } else {
             // SAFETY: a found bucket is live; `self` is borrowed mutably.
-            Some(unsafe { chained_val(b) })
+            Some(unsafe { Slot::from_mut(chained_val(b)) })
         }
     }
 
@@ -1208,9 +1347,14 @@ impl HashTable {
     #[inline(always)]
     #[must_use]
     pub fn get(&self, key: &ArrayKey) -> Option<&Value> {
-        match key {
-            ArrayKey::Int(k) => self.get_int(*k),
-            ArrayKey::Str(s) => self.get_str(s),
+        match key.kind() {
+            KeyRef::Int(k) => self.get_int(*k),
+            // `zend_hash_find_known_hash`: the key carries its hash.
+            KeyRef::Str(s) => {
+                let b = self.find_str(s, key.h());
+                // SAFETY: a found bucket is live.
+                (!b.is_null()).then(|| unsafe { &*chained_val(b) })
+            }
         }
     }
 
@@ -1228,12 +1372,14 @@ impl HashTable {
     /// The element with integer key `k`, writable.
     #[inline(always)]
     #[must_use]
-    pub fn get_int_mut(&mut self, k: i64) -> Option<&mut Value> {
+    pub fn get_int_mut(&mut self, k: i64) -> Option<&mut Slot> {
         // SAFETY: as in `get_int`.
         unsafe {
             if self.is_packed() {
                 if (k as u64) < u64::from(self.used) {
-                    return (*self.slots().add(k as usize)).as_mut();
+                    return (*self.slots().add(k as usize))
+                        .as_opt_mut()
+                        .map(Slot::from_mut);
                 }
                 return None;
             }
@@ -1241,7 +1387,7 @@ impl HashTable {
             if b.is_null() {
                 None
             } else {
-                Some(chained_val(b))
+                Some(Slot::from_mut(chained_val(b)))
             }
         }
     }
@@ -1249,15 +1395,22 @@ impl HashTable {
     /// The element with key `key`, writable.
     #[inline(always)]
     #[must_use]
-    pub fn get_mut(&mut self, key: &ArrayKey) -> Option<&mut Value> {
-        match key {
-            ArrayKey::Int(k) => self.get_int_mut(*k),
-            ArrayKey::Str(s) => self.get_str_mut(s),
+    pub fn get_mut(&mut self, key: &ArrayKey) -> Option<&mut Slot> {
+        match key.kind() {
+            KeyRef::Int(k) => self.get_int_mut(*k),
+            // `zend_hash_find_known_hash`: the key carries its hash.
+            KeyRef::Str(s) => {
+                let b = self.find_str(s, key.h());
+                // SAFETY: a found bucket is live; `self` is borrowed mutably.
+                (!b.is_null()).then(|| unsafe { Slot::from_mut(chained_val(b)) })
+            }
         }
     }
 
     /// `zend_hash_exists`.
-    #[inline]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[allow(clippy::inline_always)] // the lookup itself, under another name
     #[must_use]
     pub fn contains_key(&self, key: &ArrayKey) -> bool {
         self.get(key).is_some()
@@ -1292,7 +1445,7 @@ impl HashTable {
         let k = self.next_index();
         if self.flags & PACKED != 0 && k == i64::from(used) && used < self.cap {
             // SAFETY: slot `used` is inside the block and holds nothing.
-            unsafe { self.slots().add(used as usize).write(Some(value)) };
+            unsafe { self.slots().add(used as usize).write(value) };
             self.used = used + 1;
             self.count += 1;
             self.next_free = k + 1;
@@ -1321,12 +1474,12 @@ impl HashTable {
             if (k as u64) < u64::from(used) {
                 // SAFETY: an initialised slot.
                 let slot = unsafe { &mut *self.slots().add(k as usize) };
-                if slot.is_some() {
+                if slot.is_def() {
                     return slot.replace(value);
                 }
             } else if k as u64 == u64::from(used) && used < self.cap {
                 // SAFETY: slot `used` is inside the block and holds nothing.
-                unsafe { self.slots().add(used as usize).write(Some(value)) };
+                unsafe { self.slots().add(used as usize).write(value) };
                 self.used = used + 1;
                 self.count += 1;
                 self.next_free = k + 1;
@@ -1346,7 +1499,7 @@ impl HashTable {
             unsafe {
                 if h < used {
                     let slot = &mut *self.slots().add(h as usize);
-                    if slot.is_some() {
+                    if slot.is_def() {
                         return slot.replace(value);
                     }
                     // A hole: the element would come back out of order.
@@ -1363,9 +1516,9 @@ impl HashTable {
                         });
                     }
                     for i in self.used..h as u32 {
-                        self.slots().add(i as usize).write(None);
+                        self.slots().add(i as usize).write(Value::UNDEF);
                     }
-                    self.slots().add(h as usize).write(Some(value));
+                    self.slots().add(h as usize).write(value);
                     self.used = h as u32 + 1;
                     self.next_free = h as i64 + 1;
                     self.count += 1;
@@ -1381,29 +1534,30 @@ impl HashTable {
             return unsafe { (*b).val.replace(value) };
         }
         // SAFETY: the key is not in the table.
-        unsafe { self.append(kw_int(k), k as u64, k as u32, value) };
+        unsafe { self.append(k as u64, 0, value) };
         if k >= self.next_free {
             self.next_free = k.saturating_add(1);
         }
         None
     }
 
-    /// Appends a bucket to a hash; the key is not in the table.
+    /// Appends a bucket to a hash (`_zend_hash_add_or_update_i`'s add):
+    /// `h`, `key` (a string handle, or 0 for an integer key), the value,
+    /// linked at the head of its chain. The key is not in the table.
     #[inline(always)]
-    unsafe fn append(&mut self, kw: u32, bits: u64, h: u32, value: Value) {
+    unsafe fn append(&mut self, h: u64, key: usize, value: Value) {
         if self.used >= self.cap {
             self.hash_grow();
         }
         let i = self.used;
-        // SAFETY: `i` is below `cap`; the key words are written as words, so
-        // the link and the hash bits stay beside the tag.
+        // SAFETY: `i` is below `cap`; the bucket is written whole.
         unsafe {
             let b = self.bucket(i);
-            b.cast::<Option<Value>>().write(Some(value));
-            let head = self.head(h);
-            *b_kw(b) = kw;
+            ptr::write(&raw mut (*b).val, value);
+            let head = self.head(h as u32);
             *b_next(b) = *head;
-            *b_bits(b) = bits;
+            *b_h(b) = h;
+            *b_key(b) = key;
             *head = i;
         }
         self.used = i + 1;
@@ -1412,7 +1566,7 @@ impl HashTable {
 
     /// Appends a string key that is not in the table.
     #[inline(always)]
-    unsafe fn append_str(&mut self, s: ZStr, h: u32, value: Value) {
+    unsafe fn append_str(&mut self, s: ZStr, h: u64, value: Value) {
         let bits = s.identity().0;
         if s.is_counted() {
             self.flags &= !STATIC_KEYS;
@@ -1420,7 +1574,7 @@ impl HashTable {
         // The bucket takes the handle over.
         std::mem::forget(s);
         // SAFETY: the caller guarantees the key is new.
-        unsafe { self.append(kw_str(h), bits as u64, h, value) };
+        unsafe { self.append(h, bits, value) };
     }
 
     /// `zend_hash_update`: the element with exactly this string key (no
@@ -1444,7 +1598,7 @@ impl HashTable {
     /// `_zend_hash_add_or_update_i`'s add: `s`, whose hash is `h`, is not
     /// in the table.
     #[inline(never)]
-    fn str_add_new(&mut self, s: ZStr, h: u32, value: Value) {
+    fn str_add_new(&mut self, s: ZStr, h: u64, value: Value) {
         if self.flags & PACKED != 0 {
             self.packed_to_hash();
         }
@@ -1468,9 +1622,9 @@ impl HashTable {
     /// `zend_hash_index_update`); returns the value it replaced.
     #[inline]
     pub fn insert(&mut self, key: impl Into<ArrayKey>, value: Value) -> Option<Value> {
-        match key.into() {
-            ArrayKey::Int(k) => self.insert_int(k, value),
-            ArrayKey::Str(s) => self.insert_str_raw(s, value),
+        match key.into().into_owned() {
+            KeyOwned::Int(k) => self.insert_int(k, value),
+            KeyOwned::Str(s) => self.insert_str_raw(s, value),
         }
     }
 
@@ -1494,14 +1648,16 @@ impl HashTable {
         // chain before it becomes a hole.
         unsafe {
             if self.is_packed() {
-                let ArrayKey::Int(k) = key else { return None };
+                let KeyRef::Int(k) = key.kind() else {
+                    return None;
+                };
                 if (*k as u64) >= u64::from(self.used) {
                     return None;
                 }
                 let old = (*self.slots().add(*k as usize)).take()?;
                 self.count -= 1;
                 if *k as u64 == u64::from(self.used) - 1 {
-                    while self.used > 0 && (*self.slots().add(self.used as usize - 1)).is_none() {
+                    while self.used > 0 && (*self.slots().add(self.used as usize - 1)).is_undef() {
                         self.used -= 1;
                     }
                     self.pos = self.pos.min(self.used);
@@ -1509,18 +1665,15 @@ impl HashTable {
                 }
                 return Some(old);
             }
-            let (b, h) = match key {
-                ArrayKey::Int(k) => (self.find_int(*k), *k as u32),
-                ArrayKey::Str(s) => {
-                    let h = str_h(s);
-                    (self.find_str(s, h), h)
-                }
+            let (b, h) = match key.kind() {
+                KeyRef::Int(k) => (self.find_int(*k), *k as u64),
+                KeyRef::Str(s) => (self.find_str(s, key.h()), key.h()),
             };
             if b.is_null() {
                 return None;
             }
             let i = b.offset_from(self.bucket(0)) as u32;
-            let head = self.head(h);
+            let head = self.head(h as u32);
             if *head == i {
                 *head = *b_next(b);
             } else {
@@ -1530,20 +1683,20 @@ impl HashTable {
                 }
                 *b_next(p) = *b_next(b);
             }
-            let old = (*b).val.take();
-            // The hole keeps no string alive.
+            // `_zend_hash_del_el_ex`: `ZVAL_UNDEF(&p->val)`, the key released.
+            let old = (*b).val.take_keep_u2();
             ptr::drop_in_place(&raw mut (*b).key);
-            *b_kw(b) = K_INT;
-            *b_bits(b) = 0;
+            *b_h(b) = 0;
+            *b_key(b) = 0;
             self.count -= 1;
             if i == self.used - 1 {
-                while self.used > 0 && (*self.bucket(self.used - 1)).val.is_none() {
+                while self.used > 0 && (*self.bucket(self.used - 1)).val.is_undef() {
                     self.used -= 1;
                 }
                 self.pos = self.pos.min(self.used);
                 self.iterators_clamp_max();
             }
-            old
+            Some(old)
         }
     }
 
@@ -1572,7 +1725,7 @@ impl HashTable {
             self.iter().next_back()?.0.clone()
         };
         let v = self.remove(&k)?;
-        if matches!(k, ArrayKey::Int(i) if i == self.next_free.wrapping_sub(1)) {
+        if matches!(k.kind(), KeyRef::Int(i) if *i == self.next_free.wrapping_sub(1)) {
             self.next_free -= 1;
         }
         // `zend_hash_internal_pointer_reset`.
@@ -1633,14 +1786,14 @@ impl HashTable {
 
     /// The last element's value, writable.
     #[must_use]
-    pub fn last_mut(&mut self) -> Option<&mut Value> {
+    pub fn last_mut(&mut self) -> Option<&mut Slot> {
         let mut i = self.used;
         while i > 0 {
             i -= 1;
             // SAFETY: indices below `used` are initialised elements; the
             // value is the first field of a bucket.
-            if let Some(v) = unsafe { (*self.value_at(i)).as_mut() } {
-                return Some(v);
+            if let Some(v) = unsafe { (*self.value_at(i)).as_opt_mut() } {
+                return Some(Slot::from_mut(v));
             }
         }
         None
@@ -1648,7 +1801,7 @@ impl HashTable {
 
     /// The value of the element at storage index `i`.
     #[inline(always)]
-    fn value_at(&self, i: u32) -> *mut Option<Value> {
+    fn value_at(&self, i: u32) -> *mut Value {
         let step = if self.is_packed() { 16 } else { 32 };
         // SAFETY: the caller keeps `i` below `used`.
         unsafe { self.data.as_ptr().add(i as usize * step).cast() }
@@ -1661,17 +1814,17 @@ impl HashTable {
         unsafe {
             if self.is_packed() {
                 (*self.slots().add(i as usize))
-                    .as_ref()
+                    .as_opt()
                     .map(|v| (int_key(i), v))
             } else {
                 let b = &*self.bucket(i);
-                b.val.as_ref().map(|v| (&b.key, v))
+                b.val.as_opt().map(|v| (&b.key, v))
             }
         }
     }
 
     /// The elements in order, values writable.
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&ArrayKey, &mut Value)> + '_ {
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&ArrayKey, &mut Slot)> + '_ {
         let (packed, used, data) = (self.is_packed(), self.used, self.data.as_ptr());
         (0..used).filter_map(move |i| {
             // SAFETY: each index is visited once; `self` is borrowed mutably
@@ -1679,27 +1832,32 @@ impl HashTable {
             // different fields.
             unsafe {
                 if packed {
-                    (*data.cast::<Option<Value>>().add(i as usize))
-                        .as_mut()
-                        .map(|v| (int_key(i), v))
+                    (*data.cast::<Value>().add(i as usize))
+                        .as_opt_mut()
+                        .map(|v| (int_key(i), Slot::from_mut(v)))
                 } else {
                     let b = data.cast::<Bucket>().add(i as usize);
-                    (*b).val.as_mut().map(|v| (&(*b).key, v))
+                    (*b).val
+                        .as_opt_mut()
+                        .map(|v| (&(*b).key, Slot::from_mut(v)))
                 }
             }
         })
     }
 
     /// The values in order, writable.
-    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> + '_ {
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Slot> + '_ {
         let (step, used, data) = (
             if self.is_packed() { 16 } else { 32 },
             self.used as usize,
             self.data.as_ptr(),
         );
         // SAFETY: each element is visited once, under the mutable borrow.
-        (0..used)
-            .filter_map(move |i| unsafe { (*data.add(i * step).cast::<Option<Value>>()).as_mut() })
+        (0..used).filter_map(move |i| unsafe {
+            (*data.add(i * step).cast::<Value>())
+                .as_opt_mut()
+                .map(Slot::from_mut)
+        })
     }
 
     // -- the internal pointer (`zend_hash_*_ex` on `nInternalPointer`) ------
@@ -1709,7 +1867,7 @@ impl HashTable {
     #[must_use]
     pub fn valid_pos(&self, mut pos: u32) -> u32 {
         // SAFETY: only indices below `used` are read.
-        while pos < self.used && unsafe { (*self.value_at(pos)).is_none() } {
+        while pos < self.used && unsafe { (*self.value_at(pos)).is_undef() } {
             pos += 1;
         }
         pos
@@ -1734,12 +1892,14 @@ impl HashTable {
     #[must_use]
     pub fn position_of(&self, key: &ArrayKey) -> Option<u32> {
         if self.is_packed() {
-            let ArrayKey::Int(k) = key else { return None };
+            let KeyRef::Int(k) = key.kind() else {
+                return None;
+            };
             self.get_int(*k).map(|_| *k as u32)
         } else {
-            let b = match key {
-                ArrayKey::Int(k) => self.find_int(*k),
-                ArrayKey::Str(s) => self.find_str(s, str_h(s)),
+            let b = match key.kind() {
+                KeyRef::Int(k) => self.find_int(*k),
+                KeyRef::Str(s) => self.find_str(s, key.h()),
             };
             // SAFETY: a found bucket is one of this table's.
             (!b.is_null()).then(|| unsafe { b.offset_from(self.bucket(0)) as u32 })
@@ -1757,7 +1917,7 @@ impl HashTable {
         while i > 0 {
             i -= 1;
             // SAFETY: below `used`.
-            if unsafe { (*self.value_at(i)).is_some() } {
+            if unsafe { (*self.value_at(i)).is_def() } {
                 self.pos = i;
                 return;
             }
@@ -1780,7 +1940,7 @@ impl HashTable {
             while i > 0 {
                 i -= 1;
                 // SAFETY: below `used`.
-                if unsafe { (*self.value_at(i)).is_some() } {
+                if unsafe { (*self.value_at(i)).is_def() } {
                     self.pos = i;
                     return;
                 }
@@ -1795,7 +1955,7 @@ impl HashTable {
         let i = self.valid_pos(self.pos);
         if i < self.used {
             // SAFETY: below `used`.
-            unsafe { (*self.value_at(i)).as_ref() }
+            unsafe { (*self.value_at(i)).as_opt() }
         } else {
             None
         }
@@ -1906,9 +2066,9 @@ impl HashTable {
             for it in items {
                 // SAFETY: the keys came out of one table: each is new here.
                 unsafe {
-                    match it.key {
-                        ArrayKey::Int(k) => t.append(kw_int(k), k as u64, k as u32, it.val),
-                        ArrayKey::Str(s) => {
+                    match it.key.into_owned() {
+                        KeyOwned::Int(k) => t.append(k as u64, 0, it.val),
+                        KeyOwned::Str(s) => {
                             let h = str_h(&s);
                             t.append_str(s, h, it.val);
                         }
@@ -1932,7 +2092,7 @@ impl HashTable {
         for i in 0..self.used {
             let b = self.bucket(i);
             // SAFETY: a live bucket.
-            let ok = unsafe { *b_kw(b) & 0xff == K_INT && *b_bits(b) as i64 == i as i64 };
+            let ok = unsafe { *b_key(b) == 0 && *b_h(b) as i64 == i64::from(i) };
             if !ok {
                 return false;
             }
@@ -2057,11 +2217,11 @@ impl HashTable {
             // buckets, borrowed only for the comparison.
             let (ka, va) = unsafe {
                 let ba = &*buckets.add(*a as usize);
-                (&ba.key, ba.val.as_ref().unwrap_unchecked())
+                (&ba.key, ba.val.as_opt().unwrap_unchecked())
             };
             let (kb, vb) = unsafe {
                 let bb = &*buckets.add(*b as usize);
-                (&bb.key, bb.val.as_ref().unwrap_unchecked())
+                (&bb.key, bb.val.as_opt().unwrap_unchecked())
             };
             let r = cmp(ka, va, kb, vb);
             if r != 0 {
@@ -2104,10 +2264,10 @@ impl HashTable {
                 ptr::copy_nonoverlapping(src.data.as_ptr(), dst, len * 16);
                 for i in 0..len {
                     let p = dst.add(i * 16);
-                    if let Some(Value::Reference(r)) = &*p.cast::<Option<Value>>() {
+                    if let Kind::Reference(r) = (*p.cast::<Value>()).kind() {
                         if r.refcount() == 1 {
                             let inner = (*r.as_ptr()).clone();
-                            p.cast::<Option<Value>>().write(Some(inner));
+                            b_set_val(p.cast::<Bucket>(), inner);
                             continue;
                         }
                     }
@@ -2134,15 +2294,21 @@ impl HashTable {
         // A first value that is no integer settles it before the buffer
         // is set up.
         // SAFETY: 0 is below `used` (at least 2) of a table without holes.
-        if !matches!(unsafe { &*self.value_at(0) }, Some(Value::Int(_))) {
+        if !matches!(
+            unsafe { &*self.value_at(0) }.as_opt().map(Value::kind),
+            Some(Kind::Int(_))
+        ) {
             return false;
         }
         let mut pairs = [(0i64, 0u32); 64];
         let pairs = &mut pairs[..n];
         for (i, pair) in pairs.iter_mut().enumerate() {
             // SAFETY: below `used` of a table without holes.
-            match unsafe { &*self.value_at(i as u32) } {
-                Some(Value::Int(v)) => *pair = (*v, i as u32),
+            match unsafe { &*self.value_at(i as u32) }
+                .as_opt()
+                .map(Value::kind)
+            {
+                Some(Kind::Int(v)) => *pair = (*v, i as u32),
                 _ => return false,
             }
         }
@@ -2181,14 +2347,14 @@ impl HashTable {
         // A string first key settles it before the buffer is set up: a
         // list's keys are integers; a hash with a string key is left to
         // the general sort.
-        if !self.is_packed() && !matches!(self.elem(0), Some((ArrayKey::Int(_), _))) {
+        if !self.is_packed() && !matches!(self.elem(0), Some((k, _)) if k.is_int()) {
             return false;
         }
         let mut pairs = [(0i64, 0u32); 64];
         let pairs = &mut pairs[..n];
         for (i, pair) in (0u32..).zip(pairs.iter_mut()) {
             match self.elem(i) {
-                Some((ArrayKey::Int(k), _)) => *pair = (*k, i),
+                Some((k, _)) if k.is_int() => *pair = (k.h() as i64, i),
                 _ => return false,
             }
         }
@@ -2266,9 +2432,9 @@ impl HashTable {
     pub fn to_symtable(&self) -> HashTable {
         let mut t = HashTable::with_capacity_mixed(self.len());
         for (k, v) in self {
-            match k {
-                ArrayKey::Str(s) => t.insert(ArrayKey::from_zstr(s), v.clone()),
-                ArrayKey::Int(i) => t.insert_int(*i, v.clone()),
+            match k.kind() {
+                KeyRef::Str(s) => t.insert(ArrayKey::from_zstr(s), v.clone()),
+                KeyRef::Int(i) => t.insert_int(*i, v.clone()),
             };
         }
         t
@@ -2280,9 +2446,9 @@ impl HashTable {
     pub fn to_proptable(&self) -> HashTable {
         let mut t = HashTable::with_capacity_mixed(self.len());
         for (k, v) in self {
-            match k {
-                ArrayKey::Int(i) => t.insert_str_raw(ZStr::from_long(*i), v.clone()),
-                ArrayKey::Str(s) => t.insert_str_raw(s.clone(), v.clone()),
+            match k.kind() {
+                KeyRef::Int(i) => t.insert_str_raw(ZStr::from_long(*i), v.clone()),
+                KeyRef::Str(s) => t.insert_str_raw(s.clone(), v.clone()),
             };
         }
         t
@@ -2308,7 +2474,7 @@ fn fill_packed(n: usize, it: impl Iterator<Item = Value>) -> HashTable {
         let Some(v) = it.next() else { break };
         // SAFETY: `len` is below `cap`. (Should `it` panic, the values
         // written so far are not dropped: they leak.)
-        unsafe { base.add(len).write(Some(v)) };
+        unsafe { base.add(len).write(v) };
         len += 1;
     }
     t.used = len as u32;
@@ -2405,16 +2571,15 @@ fn remove_iterator_copies(t: &mut [HtIter], idx: u32) {
 
 /// `zend_hash_iterator_add` on the table at `ht`.
 fn iterator_add_at(t: &mut Vec<HtIter>, ht: usize, pos: u32) -> u32 {
-    let idx = match t.iter().position(|it| it.ht == 0) {
-        Some(i) => i,
-        None => {
-            t.push(HtIter {
-                ht: 0,
-                pos: 0,
-                next_copy: 0,
-            });
-            t.len() - 1
-        }
+    let idx = if let Some(i) = t.iter().position(|it| it.ht == 0) {
+        i
+    } else {
+        t.push(HtIter {
+            ht: 0,
+            pos: 0,
+            next_copy: 0,
+        });
+        t.len() - 1
     };
     let idx = u32::try_from(idx).unwrap_or(u32::MAX);
     t[idx as usize] = HtIter {
@@ -2703,10 +2868,10 @@ impl HashTable {
     /// The value at position `pos`, writable.
     #[inline]
     #[must_use]
-    pub fn at_mut(&mut self, pos: u32) -> Option<&mut Value> {
+    pub fn at_mut(&mut self, pos: u32) -> Option<&mut Slot> {
         if pos < self.used {
             // SAFETY: below `used`; the borrow of `self` covers the value.
-            unsafe { (*self.value_at(pos)).as_mut() }
+            unsafe { (*self.value_at(pos)).as_opt_mut().map(Slot::from_mut) }
         } else {
             None
         }
@@ -2727,11 +2892,11 @@ impl HashTable {
         unsafe {
             if self.is_packed() {
                 (*self.slots().add(pos as usize))
-                    .as_ref()
+                    .as_opt()
                     .map(|v| (v, None))
             } else {
                 let b = &*self.bucket(pos);
-                b.val.as_ref().map(|v| (v, Some(&b.key)))
+                b.val.as_opt().map(|v| (v, Some(&b.key)))
             }
         }
     }
@@ -2775,14 +2940,14 @@ impl HashTable {
     /// `zend_hash_lookup` / `zend_hash_index_lookup`: the element with key
     /// `key`, added as `null` when there is none.
     #[inline]
-    pub fn lookup(&mut self, key: impl Into<ArrayKey>) -> &mut Value {
+    pub fn lookup(&mut self, key: impl Into<ArrayKey>) -> &mut Slot {
         self.lookup_ex(key).0
     }
 
     /// `zend_hash_index_lookup`: the element with integer key `k`, added as
     /// `null` when there is none, and whether it was added. One probe.
     #[inline]
-    pub fn index_lookup_ex(&mut self, k: i64) -> (&mut Value, bool) {
+    pub fn index_lookup_ex(&mut self, k: i64) -> (&mut Slot, bool) {
         // SAFETY: an index below `used` is an initialised slot; a found
         // bucket is live. The references come from raw pointers into the
         // block, so they end no borrow of `self` early, and live as long as
@@ -2790,18 +2955,18 @@ impl HashTable {
         unsafe {
             if self.flags & PACKED != 0 {
                 if (k as u64) < u64::from(self.used) {
-                    if let Some(v) = (*self.slots().add(k as usize)).as_mut() {
-                        return (v, false);
+                    if let Some(v) = (*self.slots().add(k as usize)).as_opt_mut() {
+                        return (Slot::from_mut(v), false);
                     }
                 }
             } else {
                 let b = self.find_int(k);
                 if !b.is_null() {
-                    return (chained_val(b), false);
+                    return (Slot::from_mut(chained_val(b)), false);
                 }
             }
         }
-        (self.index_add_null(k), true)
+        (Slot::from_mut(self.index_add_null(k)), true)
     }
 
     /// `zend_hash_index_lookup`'s miss: `k` is not in the table.
@@ -2811,14 +2976,18 @@ impl HashTable {
             // Positions, not a search: the list's own paths, which may make
             // the table a hash.
             self.insert_int(k, Value::Null);
-            return self
-                .get_int_mut(k)
-                .unwrap_or_else(|| unreachable!("the element was just added"));
+            // SAFETY: the slot is the table's; the caller writes it only
+            // through `u2`-keeping methods.
+            return unsafe {
+                self.get_int_mut(k)
+                    .unwrap_or_else(|| unreachable!("the element was just added"))
+                    .value_mut()
+            };
         }
         // SAFETY: the key is not in the table (the caller's probe); the
         // appended bucket is the last one and live.
         unsafe {
-            self.append(kw_int(k), k as u64, k as u32, Value::Null);
+            self.append(k as u64, 0, Value::Null);
             if k >= self.next_free {
                 self.next_free = k.saturating_add(1);
             }
@@ -2830,15 +2999,15 @@ impl HashTable {
     /// integer-like conversion), added as `null` when there is none, and
     /// whether it was added. One probe, by the string's cached hash.
     #[inline]
-    pub fn str_lookup_ex(&mut self, s: &ZStr) -> (&mut Value, bool) {
+    pub fn str_lookup_ex(&mut self, s: &ZStr) -> (&mut Slot, bool) {
         let h = str_h(s);
         // A list, or a table with no block, reads two empty heads: a miss.
         let b = self.find_str(s, h);
         if !b.is_null() {
             // SAFETY: a found bucket is live; `self` is borrowed mutably.
-            return (unsafe { chained_val(b) }, false);
+            return (unsafe { Slot::from_mut(chained_val(b)) }, false);
         }
-        (self.str_add_null(s.clone(), h), true)
+        (Slot::from_mut(self.str_add_null(s.clone(), h)), true)
     }
 
     /// [`str_lookup_ex`](Self::str_lookup_ex) with a key the table may keep.
@@ -2858,7 +3027,7 @@ impl HashTable {
     /// offset names, integer-like strings as integers, added as `null` when
     /// there is none, and whether it was added. One probe.
     #[inline]
-    pub fn sym_lookup_ex(&mut self, s: &ZStr) -> (&mut Value, bool) {
+    pub fn sym_lookup_ex(&mut self, s: &ZStr) -> (&mut Slot, bool) {
         match numeric_key(s.as_bytes()) {
             Some(k) => self.index_lookup_ex(k),
             None => self.str_lookup_ex(s),
@@ -2868,7 +3037,7 @@ impl HashTable {
     /// `zend_hash_lookup`'s miss: `s`, whose hash is `h`, is not in the
     /// table.
     #[inline(never)]
-    fn str_add_null(&mut self, s: ZStr, h: u32) -> &mut Value {
+    fn str_add_null(&mut self, s: ZStr, h: u64) -> &mut Value {
         if self.flags & PACKED != 0 {
             self.packed_to_hash();
         }
@@ -2885,7 +3054,7 @@ impl HashTable {
     /// # Errors
     ///
     /// When the next index is taken (see [`push`](Self::push)).
-    pub fn push_mut(&mut self, value: Value) -> Result<&mut Value, NextIndexOccupied> {
+    pub fn push_mut(&mut self, value: Value) -> Result<&mut Slot, NextIndexOccupied> {
         self.push(value)?;
         Ok(self
             .last_mut()
@@ -2909,7 +3078,7 @@ impl HashTable {
     /// stay as they are, so a permutation of the slots is a renumbering
     /// sort: the caller sets [`Self::set_next_free_element`] and the
     /// internal pointer when it is done.
-    pub fn list_slots_mut(&mut self) -> Option<&mut [Option<Value>]> {
+    pub fn list_slots_mut(&mut self) -> Option<&mut [Value]> {
         if self.is_packed() && self.used == self.count && self.used > 0 {
             // SAFETY: a packed table holds `used` initialised slots, all
             // values here (no holes), and `&mut self` is their only owner.
@@ -2927,14 +3096,14 @@ impl HashTable {
         // slots in place is the sort and the renumbering both. Nothing is
         // allocated; equal integers cannot be told apart.
         if let Some(slots) = self.list_slots_mut() {
-            let int = |s: &Option<Value>| match s {
-                Some(Value::Int(i)) => Some(*i),
+            let int = |s: &Value| match s.kind() {
+                Kind::Int(i) => Some(*i),
                 _ => None,
             };
             if !slots.iter().all(|s| int(s).is_some()) {
                 return false;
             }
-            let key = |s: &Option<Value>| int(s).unwrap_or(0);
+            let key = |s: &Value| int(s).unwrap_or(0);
             if reverse {
                 slots.sort_unstable_by_key(|s| std::cmp::Reverse(key(s)));
             } else {
@@ -2946,8 +3115,8 @@ impl HashTable {
         }
         let mut ints = Vec::with_capacity(self.len());
         for v in self.values() {
-            match v {
-                Value::Int(i) => ints.push(*i),
+            match v.kind() {
+                Kind::Int(i) => ints.push(*i),
                 _ => return false,
             }
         }
@@ -2977,14 +3146,14 @@ impl HashTable {
                 let base = self.slots();
                 let first = ptr::read(base);
                 ptr::copy(base.add(1), base, used - 1);
-                ptr::write(base.add(used - 1), None);
+                ptr::write(base.add(used - 1), Value::UNDEF);
                 first
             };
             self.used -= 1;
             self.count -= 1;
             self.next_free = i64::from(self.used);
             self.reset();
-            return first;
+            return Some(first);
         }
         let first = self.valid_pos(0);
         let key = self.key_at(first)?;
@@ -3000,11 +3169,11 @@ impl HashTable {
             for idx in 0..self.used {
                 // SAFETY: below `used`; a value moves down into a hole.
                 unsafe {
-                    if (*self.slots().add(idx as usize)).is_none() {
+                    if (*self.slots().add(idx as usize)).is_undef() {
                         continue;
                     }
                     if idx != k {
-                        let v = (*self.slots().add(idx as usize)).take();
+                        let v = (*self.slots().add(idx as usize)).take_undef();
                         self.slots().add(k as usize).write(v);
                         if idx == iter_pos {
                             self.iterators_update(idx, k);
@@ -3022,14 +3191,13 @@ impl HashTable {
             for i in 0..self.used {
                 let b = self.bucket(i);
                 // SAFETY: below `used`; an integer key is rewritten in place
-                // (its tag, hash bits and value), which the rehash relinks.
+                // (its `h`), which the rehash relinks.
                 unsafe {
-                    if (*b).val.is_none() || *b_kw(b) & 0xff != K_INT {
+                    if (*b).val.is_undef() || *b_key(b) != 0 {
                         continue;
                     }
-                    if *b_bits(b) as i64 != k {
-                        *b_kw(b) = kw_int(k);
-                        *b_bits(b) = k as u64;
+                    if *b_h(b) as i64 != k {
+                        *b_h(b) = k as u64;
                         should_rehash = true;
                     }
                 }
@@ -3069,8 +3237,7 @@ impl HashTable {
                     let base = self.slots();
                     ptr::copy(base, base.add(argc), used);
                     for i in 0..argc {
-                        base.add(i)
-                            .write(Some(values.next().unwrap_or(Value::Null)));
+                        base.add(i).write(values.next().unwrap_or(Value::Null));
                     }
                 }
                 self.used += argc as u32;
@@ -3102,9 +3269,9 @@ impl HashTable {
             let _ = t.push(v);
         }
         for (k, v) in self.take_contents() {
-            match k {
-                ArrayKey::Str(s) => t.add_new_str(s, v),
-                ArrayKey::Int(_) => {
+            match k.into_owned() {
+                KeyOwned::Str(s) => t.add_new_str(s, v),
+                KeyOwned::Int(_) => {
                     let _ = t.push(v);
                 }
             }
@@ -3171,8 +3338,8 @@ impl HashTable {
         };
         let packed = self.is_packed();
         let mut src = self.take_contents().into_iter();
-        let add = |t: &mut HashTable, k: ArrayKey, v: Value| match k {
-            ArrayKey::Str(s) if !packed => t.add_new_str(s, v),
+        let add = |t: &mut HashTable, k: ArrayKey, v: Value| match k.into_owned() {
+            KeyOwned::Str(s) if !packed => t.add_new_str(s, v),
             _ => {
                 let _ = t.push(v);
             }
@@ -3292,7 +3459,7 @@ impl HashTable {
             );
             let new_used = used - length;
             for i in new_used..used {
-                base.add(i as usize).write(None);
+                base.add(i as usize).write(Value::UNDEF);
             }
             self.used = new_used;
             self.count = new_used;
@@ -3363,7 +3530,7 @@ impl HashTable {
     #[inline(always)]
     #[must_use]
     pub fn lean_find(&self, s: &ZStr, h: u64) -> Option<&Value> {
-        let b = self.find_str(s, h as u32);
+        let b = self.find_str(s, h);
         // SAFETY: a found bucket is live.
         (!b.is_null()).then(|| unsafe { &*chained_val(b) })
     }
@@ -3374,19 +3541,18 @@ impl HashTable {
     #[inline(always)]
     #[must_use]
     pub fn quick_find(&self, s: &ZStr, h: u64) -> Option<Option<&Value>> {
-        let want = kw_str(h as u32);
         let (bits, same) = s.identity();
         // SAFETY: as in `find_int`; a found bucket is live.
         unsafe {
             let mut i = *self.head(h as u32);
             while i != INVALID {
                 let b = self.bucket(i);
-                if *b_kw(b) == want {
-                    if (*b_bits(b) as usize ^ bits) & same == 0 {
+                if *b_h(b) == h && *b_key(b) != 0 {
+                    if (*b_key(b) ^ bits) & same == 0 {
                         return Some(Some(&*chained_val(b)));
                     }
                     if same == usize::MAX {
-                        match string::eq_quick(&*b_bits(b).cast::<ZStr>(), s) {
+                        match string::eq_quick(&*b_key(b).cast::<ZStr>(), s) {
                             Some(true) => return Some(Some(&*chained_val(b))),
                             Some(false) => {}
                             None => return None,
@@ -3402,10 +3568,12 @@ impl HashTable {
     /// [`lean_find`](Self::lean_find), writable.
     #[inline(always)]
     #[must_use]
-    pub fn lean_find_mut(&mut self, s: &ZStr, h: u64) -> Option<&mut Value> {
-        let b = self.find_str(s, h as u32);
+    pub fn lean_find_mut(&mut self, s: &ZStr, h: u64) -> Option<&mut Slot> {
+        let b = self.find_str(s, h);
         // SAFETY: a found bucket is live; `self` is borrowed mutably.
-        (!b.is_null()).then(|| unsafe { chained_val(b) })
+        (!b.is_null())
+            .then(|| unsafe { chained_val(b) })
+            .map(Slot::from_mut)
     }
 
     /// `zend_hash_index_find`.
@@ -3418,14 +3586,14 @@ impl HashTable {
     /// `zend_hash_index_find`, writable.
     #[inline(always)]
     #[must_use]
-    pub fn lean_get_int_mut(&mut self, k: i64) -> Option<&mut Value> {
+    pub fn lean_get_int_mut(&mut self, k: i64) -> Option<&mut Slot> {
         self.get_int_mut(k)
     }
 
     /// `zend_symtable_find`, writable.
     #[inline(always)]
     #[must_use]
-    pub fn lean_zstr_probe_mut(&mut self, key: &ZStr) -> Option<&mut Value> {
+    pub fn lean_zstr_probe_mut(&mut self, key: &ZStr) -> Option<&mut Slot> {
         self.get_sym_mut(key)
     }
 
@@ -3499,19 +3667,18 @@ impl HashTable {
     ///
     /// `v`, when the element holds anything else.
     pub fn set_sym_plain(&mut self, key: &ZStr, v: Value) -> Result<(), Value> {
-        match numeric_key(key.as_bytes()) {
-            Some(i) => self.set_int_plain(i, v),
-            None => {
-                if let Some(slot) = self.get_str_mut(key) {
-                    if !slot.is_plain() {
-                        return Err(v);
-                    }
-                    drop(std::mem::replace(slot, v));
-                    return Ok(());
+        if let Some(i) = numeric_key(key.as_bytes()) {
+            self.set_int_plain(i, v)
+        } else {
+            if let Some(slot) = self.get_str_mut(key) {
+                if !slot.is_plain() {
+                    return Err(v);
                 }
-                self.add_new_str(key.clone(), v);
-                Ok(())
+                drop(slot.replace(v));
+                return Ok(());
             }
+            self.add_new_str(key.clone(), v);
+            Ok(())
         }
     }
 
@@ -3526,7 +3693,7 @@ impl HashTable {
             if !slot.is_plain() {
                 return Err(v);
             }
-            drop(std::mem::replace(slot, v));
+            drop(slot.replace(v));
             return Ok(());
         }
         self.insert_int_absent(i, v);
@@ -3543,7 +3710,7 @@ impl HashTable {
             return;
         }
         // SAFETY: the key is not in the table (the caller's lookup).
-        unsafe { self.append(kw_int(k), k as u64, k as u32, value) };
+        unsafe { self.append(k as u64, 0, value) };
         if k >= self.next_free {
             self.next_free = k.saturating_add(1);
         }
@@ -3552,7 +3719,7 @@ impl HashTable {
     /// `zend_symtable_find`, writable.
     #[inline]
     #[must_use]
-    pub fn get_sym_mut(&mut self, key: impl StrKey) -> Option<&mut Value> {
+    pub fn get_sym_mut(&mut self, key: impl StrKey) -> Option<&mut Slot> {
         match numeric_key(key.key_bytes()) {
             Some(k) => self.get_int_mut(k),
             None => self.get_str_mut(key),
@@ -3567,7 +3734,7 @@ impl HashTable {
     pub fn get_packed(&self, i: i64) -> Option<&Value> {
         if self.is_packed() && (i as u64) < u64::from(self.used) {
             // SAFETY: below `used`.
-            unsafe { (*self.slots().add(i as usize)).as_ref() }
+            unsafe { (*self.slots().add(i as usize)).as_opt() }
         } else {
             None
         }
@@ -3576,10 +3743,14 @@ impl HashTable {
     /// [`get_packed`](Self::get_packed), writable.
     #[inline(always)]
     #[must_use]
-    pub fn get_packed_mut(&mut self, i: i64) -> Option<&mut Value> {
+    pub fn get_packed_mut(&mut self, i: i64) -> Option<&mut Slot> {
         if self.is_packed() && (i as u64) < u64::from(self.used) {
             // SAFETY: below `used`; `self` is borrowed mutably.
-            unsafe { (*self.slots().add(i as usize)).as_mut() }
+            unsafe {
+                (*self.slots().add(i as usize))
+                    .as_opt_mut()
+                    .map(Slot::from_mut)
+            }
         } else {
             None
         }
@@ -3600,9 +3771,10 @@ impl HashTable {
         if (i as u64) < u64::from(self.used) {
             // SAFETY: below `used`.
             let slot = unsafe { &mut *self.slots().add(i as usize) };
-            return match slot {
-                Some(old) => Ok(Some(std::mem::replace(old, v))),
-                None => Err(v),
+            return if slot.is_def() {
+                Ok(Some(slot.assign(v)))
+            } else {
+                Err(v)
             };
         }
         if i as u64 == u64::from(self.used) && i == self.next_index() {
@@ -3617,10 +3789,13 @@ impl HashTable {
     /// `zend_hash_lookup` / `zend_hash_index_lookup`, also saying whether
     /// the element was added: one probe, and on a miss one append.
     #[inline]
-    pub fn lookup_ex(&mut self, key: impl Into<ArrayKey>) -> (&mut Value, bool) {
-        match key.into() {
-            ArrayKey::Int(k) => self.index_lookup_ex(k),
-            ArrayKey::Str(s) => self.str_lookup_own(s),
+    pub fn lookup_ex(&mut self, key: impl Into<ArrayKey>) -> (&mut Slot, bool) {
+        match key.into().into_owned() {
+            KeyOwned::Int(k) => self.index_lookup_ex(k),
+            KeyOwned::Str(s) => {
+                let (v, added) = self.str_lookup_own(s);
+                (Slot::from_mut(v), added)
+            }
         }
     }
 
@@ -3696,17 +3871,13 @@ impl HashTable {
             // SAFETY: below `used`; a live string key is replaced by its
             // interned copy, which hashes the same, so the chain stays.
             unsafe {
-                if (*b).val.is_none() || *b_kw(b) & 0xff != K_STR {
+                if (*b).val.is_undef() || *b_key(b) == 0 {
                     continue;
                 }
-                let key = &mut *(&raw mut (*b).key);
-                if let ArrayKey::Str(s) = key {
+                let key = &mut (*b).key;
+                if let Some(s) = key.key.as_mut() {
                     if !s.is_interned() {
-                        let kw = *b_kw(b);
-                        let next = *b_next(b);
                         *s = s.clone().into_interned();
-                        *b_kw(b) = kw;
-                        *b_next(b) = next;
                     }
                     counted |= s.is_counted();
                 }
@@ -3849,14 +4020,14 @@ impl HashTable {
                         t.pos = to;
                     }
                     let b = self.bucket(from);
-                    if (*b).val.is_none() {
+                    if (*b).val.is_undef() {
                         continue;
                     }
                     let d = t.bucket(to);
                     ptr::copy_nonoverlapping(b, d, 1);
                     dup_value(d.cast(), self);
-                    if *b_kw(d) & 0xff == K_STR {
-                        key_addref(*b_bits(d));
+                    if *b_key(d) != 0 {
+                        key_addref(*b_key(d) as u64);
                     }
                     to += 1;
                 }
@@ -3906,7 +4077,7 @@ impl<'a> Iterator for Iter<'a> {
                 while self.i < self.end {
                     let i = self.i;
                     self.i = i + 1;
-                    if let Some(v) = (*t.slots().add(i as usize)).as_ref() {
+                    if let Some(v) = (*t.slots().add(i as usize)).as_opt() {
                         return Some((int_key(i), v));
                     }
                 }
@@ -3914,7 +4085,7 @@ impl<'a> Iterator for Iter<'a> {
                 while self.i < self.end {
                     let b = &*t.bucket(self.i);
                     self.i += 1;
-                    if let Some(v) = b.val.as_ref() {
+                    if let Some(v) = b.val.as_opt() {
                         return Some((&b.key, v));
                     }
                 }
@@ -3973,7 +4144,7 @@ impl<'a> Iterator for Values<'a> {
     fn next(&mut self) -> Option<&'a Value> {
         while self.cur != self.end {
             // SAFETY: an initialised element; its value is its first field.
-            let v = unsafe { &*self.cur.cast::<Option<Value>>() };
+            let v = unsafe { (*self.cur.cast::<Value>()).as_opt() };
             // SAFETY: at most one past the last element.
             self.cur = unsafe { self.cur.add(self.step) };
             if let Some(v) = v {
@@ -3995,7 +4166,7 @@ impl DoubleEndedIterator for Values<'_> {
             // SAFETY: the element before `end` is initialised.
             unsafe {
                 self.end = self.end.sub(self.step);
-                if let Some(v) = &*self.end.cast::<Option<Value>>() {
+                if let Some(v) = (*self.end.cast::<Value>()).as_opt() {
                     return Some(v);
                 }
             }
@@ -4030,14 +4201,16 @@ impl Iterator for IntoIter {
             // a hole the table's drop skips, and the key with it.
             unsafe {
                 if self.t.is_packed() {
-                    if let Some(v) = (*self.t.slots().add(i as usize)).take() {
-                        return Some((ArrayKey::Int(i64::from(i)), v));
+                    let slot = &mut *self.t.slots().add(i as usize);
+                    if !slot.is_undef() {
+                        return Some((ArrayKey::Int(i64::from(i)), slot.take_undef()));
                     }
                 } else {
                     let b = self.t.bucket(i);
-                    if let Some(v) = (*b).val.take() {
+                    if !(*b).val.is_undef() {
+                        let v = (*b).val.take_keep_u2();
                         let key = ptr::read(&raw const (*b).key);
-                        *b_kw(b) = K_INT;
+                        *b_key(b) = 0;
                         return Some((key, v));
                     }
                 }
@@ -4477,7 +4650,7 @@ impl ZArray {
     /// cycle (an array, an object or a reference).
     pub fn for_each_counted<'a>(&'a self, mut f: impl FnMut(&'a Value)) {
         for v in self.table().values() {
-            if matches!(v, Value::Array(_) | Value::Object(_) | Value::Reference(_)) {
+            if v.ty_in(crate::tymask::ARRAY | crate::tymask::OBJECT | crate::tymask::REFERENCE) {
                 f(v);
             }
         }
@@ -4523,13 +4696,15 @@ impl ZArray {
                 Some(k) => table.get_mut(k)?,
                 None => table.last_mut()?,
             };
-            table = match slot {
-                Value::Array(a) => a.make_mut(),
-                // SAFETY: nothing else reads the reference meanwhile.
-                Value::Reference(r) => match unsafe { &mut *r.as_ptr() } {
-                    Value::Array(a) => a.make_mut(),
-                    _ => return None,
-                },
+            table = match slot.ty() {
+                ty::ARRAY => slot.as_array_mut()?,
+                ty::REFERENCE => {
+                    let KindMut::Reference(r) = slot.kind_mut() else {
+                        return None;
+                    };
+                    // SAFETY: nothing else reads the reference meanwhile.
+                    unsafe { &mut *r.as_ptr() }.as_array_mut()?
+                }
                 _ => return None,
             };
         }
@@ -4538,7 +4713,7 @@ impl ZArray {
             None => table.last_mut()?,
         };
         // The old value is dropped after the handle is in place.
-        drop(std::mem::replace(slot, Value::Array(self.clone())));
+        drop(slot.replace(Value::Array(self.clone())));
         Some(())
     }
 }
@@ -4653,47 +4828,28 @@ impl ZArray {
     }
 }
 
-/// The tags of [`Value`] (`#[repr(u8)]`, php-src's type order) that the
-/// destroy loop of [`free_array_with`] tests: tags `TAG_STR` to
-/// `TAG_REFERENCE` hold a handle in the word at offset 8, as `value.rs`
-/// lays them out (`tag_layout_is_what_free_array_with_tests` pins them).
-const TAG_STR: u8 = 4;
-const TAG_ARRAY: u8 = 5;
-const TAG_OBJECT: u8 = 6;
-#[cfg_attr(not(test), allow(dead_code))] // the tag-layout test pins it
-const TAG_RESOURCE: u8 = 7;
-const TAG_REFERENCE: u8 = 8;
-
-/// `i_zval_ptr_dtor` of the element slot at `slot` (a `Value`, or a hole:
-/// `None`) of a table being destroyed, in place. `Z_REFCOUNTED` is one
-/// test of the tag and one of the handle's low bits (an interned or short
-/// string and the empty array are not counted); nothing else is done for
-/// the rest. A string or resource is `GC_DELREF`'d here (`rc_dtor_func`
-/// out of line at zero; neither is collectable); an array, object or
-/// reference goes to `H`, inline, with its handle word.
+/// `i_zval_ptr_dtor` of the element slot at `slot` (a `zval`; a hole is
+/// `IS_UNDEF`) of a table being destroyed, in place. `Z_REFCOUNTED` is the
+/// one test (the `type_flags` byte, offset 9); nothing else is done for the
+/// rest. A string or resource is `GC_DELREF`'d here (`rc_dtor_func` out of
+/// line at zero; neither is collectable); an array, object or reference
+/// goes to `H`, inline, with its handle word (offset 0).
 ///
 /// # Safety
 ///
 /// `slot` is an initialised element slot, not used again.
 #[inline(always)]
 unsafe fn release_slot<H: ElementRelease>(slot: *mut u8) {
-    // SAFETY: the caller's. The handle word is read only under a handle
-    // tag; a `#[repr(u8)]` enum lays each variant out as a `repr(C)` struct
-    // of the tag and its field, so the field of every handle variant (an
-    // 8-byte, 8-aligned `repr(transparent)` pointer) is the word at offset
-    // 8. Reading it as its handle type moves that handle out of the slot,
-    // which is not used again.
+    // SAFETY: the caller's. A counted value's word (offset 0) is its
+    // handle; reading it as its handle type moves the handle out of the
+    // slot, which is not used again.
     unsafe {
-        let tag = *slot;
-        if tag.wrapping_sub(TAG_STR) <= TAG_REFERENCE - TAG_STR
-            && slot.add(8).cast::<usize>().read() & 3 == 0
-        {
-            let word = slot.add(8);
-            match tag {
-                TAG_ARRAY => H::release_array(word.cast::<ZArray>().read()),
-                TAG_OBJECT => H::release_object(word.cast::<crate::Obj>().read()),
-                TAG_REFERENCE => H::release_reference(word.cast::<crate::PhpRef>().read()),
-                // `TAG_STR`, `TAG_RESOURCE`: `GC_DELREF`; `rc_dtor_func` at
+        if *slot.add(crate::value::TYPE_FLAGS_OFFSET) & crate::value::IS_TYPE_REFCOUNTED != 0 {
+            match *slot.add(crate::value::TYPE_OFFSET) {
+                ty::ARRAY => H::release_array(slot.cast::<ZArray>().read()),
+                ty::OBJECT => H::release_object(slot.cast::<crate::Obj>().read()),
+                ty::REFERENCE => H::release_reference(slot.cast::<crate::PhpRef>().read()),
+                // `IS_STRING`, `IS_RESOURCE`: `GC_DELREF`; `rc_dtor_func` at
                 // zero. Neither is a root.
                 _ => drop_raw(slot),
             }
@@ -4885,40 +5041,54 @@ impl WeakZArray {
 mod tests {
     use super::*;
 
-    /// The first byte of a value: its tag.
-    fn tag_of(v: &Value) -> u8 {
-        // SAFETY: `Value` is `#[repr(u8)]`: its first byte is the tag.
-        unsafe { *ptr::from_ref(v).cast::<u8>() }
+    /// A value's `u1.v.type` (offset 8) and `u1.v.type_flags` (offset 9),
+    /// as `release_slot` reads them.
+    fn type_of(v: &Value) -> (u8, u8) {
+        // SAFETY: `Value` is C's 16-byte `zval`.
+        unsafe {
+            let p = ptr::from_ref(v).cast::<u8>();
+            (*p.add(8), *p.add(9))
+        }
     }
 
-    /// The tags `release_slot` tests are those of `value.rs`.
+    /// The type bytes `release_slot` tests are C's (`Zend/zend_types.h`):
+    /// `IS_STRING_EX`, `IS_RESOURCE_EX`, `IS_ARRAY_EX`, `IS_OBJECT_EX`,
+    /// `IS_REFERENCE_EX`; a scalar, a short string, the empty array and a
+    /// hole (`IS_UNDEF`) carry no `IS_TYPE_REFCOUNTED`.
     #[test]
-    fn tag_layout_is_what_free_array_with_tests() {
-        assert_eq!(tag_of(&Value::Str(ZStr::from("a counted string"))), TAG_STR);
+    fn type_layout_is_what_free_array_with_tests() {
+        let rc = crate::value::IS_TYPE_REFCOUNTED;
+        let gc = crate::value::IS_TYPE_COLLECTABLE;
         assert_eq!(
-            tag_of(&Value::Resource(crate::Resource::new("test", None))),
-            TAG_RESOURCE
+            type_of(&Value::Str(ZStr::from(
+                "a counted string that needs a block"
+            ))),
+            (6, rc)
         );
         assert_eq!(
-            tag_of(&Value::Array(ZArray::from_values([Value::Int(1)]))),
-            TAG_ARRAY
+            type_of(&Value::Resource(crate::Resource::new("test", None))),
+            (9, rc)
         );
-        assert_eq!(tag_of(&Value::Object(crate::Obj::dummy("X"))), TAG_OBJECT);
         assert_eq!(
-            tag_of(&Value::Reference(crate::PhpRef::new(Value::Null))),
-            TAG_REFERENCE
+            type_of(&Value::Array(ZArray::from_values([Value::Int(1)]))),
+            (7, rc | gc)
         );
-        let tags = [
-            tag_of(&Value::Null),
-            tag_of(&Value::Bool(true)),
-            tag_of(&Value::Int(-1)),
-            tag_of(&Value::Float(1.5)),
-        ];
-        assert!(tags.iter().all(|t| *t < TAG_STR));
-        let hole: Option<Value> = None;
-        // SAFETY: `Option<Value>` is 16 bytes, its tag first, as a `Value`.
-        let hole_tag = unsafe { *ptr::from_ref(&hole).cast::<u8>() };
-        assert!(hole_tag.wrapping_sub(TAG_STR) > TAG_REFERENCE - TAG_STR);
+        assert_eq!(
+            type_of(&Value::Object(crate::Obj::dummy("X"))),
+            (8, rc | gc)
+        );
+        assert_eq!(
+            type_of(&Value::Reference(crate::PhpRef::new(Value::Null))),
+            (10, rc | gc)
+        );
+        assert_eq!(type_of(&Value::Null), (1, 0));
+        assert_eq!(type_of(&Value::Bool(false)), (2, 0));
+        assert_eq!(type_of(&Value::Bool(true)), (3, 0));
+        assert_eq!(type_of(&Value::Int(-1)), (4, 0));
+        assert_eq!(type_of(&Value::Float(1.5)), (5, 0));
+        assert_eq!(type_of(&Value::Str(ZStr::from("ab"))), (6, 0));
+        assert_eq!(type_of(&Value::Array(ZArray::new())), (7, 0));
+        assert_eq!(type_of(&Value::UNDEF), (0, 0));
     }
 
     /// `zend_array_destroy` through `release_last_with`: only counted
@@ -4942,7 +5112,7 @@ mod tests {
         assert_eq!(inner.refcount(), 2);
         take_seen();
         a.release_last_with::<Recording>();
-        assert_eq!(take_seen(), vec![TAG_ARRAY, TAG_REFERENCE]);
+        assert_eq!(take_seen(), vec![ty::ARRAY, ty::REFERENCE]);
         assert_eq!(s.refcount(), 1);
         assert_eq!(inner.refcount(), 1);
         assert_eq!(r.refcount(), 1);
@@ -4958,7 +5128,7 @@ mod tests {
             let _ = t.remove(&ArrayKey::from(7i64));
         }
         h.release_last_with::<Recording>();
-        assert_eq!(take_seen(), vec![TAG_ARRAY]);
+        assert_eq!(take_seen(), vec![ty::ARRAY]);
         assert_eq!(s.refcount(), 1);
         assert_eq!(inner.refcount(), 1);
 
@@ -4993,7 +5163,7 @@ mod tests {
 
     impl ElementRelease for Recording {
         fn release_array(a: ZArray) {
-            SEEN.with(|s| s.borrow_mut().push(TAG_ARRAY));
+            SEEN.with(|s| s.borrow_mut().push(ty::ARRAY));
             if a.refcount() == 1 {
                 a.release_last_with::<Recording>();
             } else {
@@ -5001,11 +5171,11 @@ mod tests {
             }
         }
         fn release_object(o: crate::Obj) {
-            SEEN.with(|s| s.borrow_mut().push(TAG_OBJECT));
+            SEEN.with(|s| s.borrow_mut().push(ty::OBJECT));
             drop(o);
         }
         fn release_reference(r: crate::PhpRef) {
-            SEEN.with(|s| s.borrow_mut().push(TAG_REFERENCE));
+            SEEN.with(|s| s.borrow_mut().push(ty::REFERENCE));
             drop(r);
         }
     }
@@ -5053,7 +5223,7 @@ mod tests {
         let a = make();
         take_seen();
         a.release_last_with::<Recording>();
-        assert_eq!(take_seen(), vec![TAG_ARRAY, TAG_ARRAY, TAG_ARRAY]);
+        assert_eq!(take_seen(), vec![ty::ARRAY, ty::ARRAY, ty::ARRAY]);
         assert_eq!(s.refcount(), 1);
     }
 
@@ -5072,7 +5242,7 @@ mod tests {
         let a = ZArray::from_values([Value::Array(inner.clone())]);
         take_seen();
         a.release_last_with::<Recording>();
-        assert_eq!(take_seen(), vec![TAG_ARRAY]);
+        assert_eq!(take_seen(), vec![ty::ARRAY]);
         assert_eq!(inner.refcount(), 1);
         assert_eq!(s.refcount(), 2);
     }
@@ -5094,7 +5264,7 @@ mod tests {
         let a = ZArray::from_values([Value::Reference(shared.clone())]);
         take_seen();
         a.release_last_with::<Recording>();
-        assert_eq!(take_seen(), vec![TAG_REFERENCE]);
+        assert_eq!(take_seen(), vec![ty::REFERENCE]);
         assert_eq!(shared.refcount(), 1);
     }
 
@@ -5121,7 +5291,7 @@ mod tests {
         ]);
         take_seen();
         a.release_last_with::<Recording>();
-        assert_eq!(take_seen(), vec![TAG_OBJECT, TAG_OBJECT]);
+        assert_eq!(take_seen(), vec![ty::OBJECT, ty::OBJECT]);
         assert_eq!(take_last(), vec![4]);
         assert_eq!(kept.refcount(), 1);
         drop(kept);
@@ -5239,8 +5409,8 @@ mod tests {
     /// The keys and integer values of `t` in order.
     fn key_order(t: &HashTable) -> Vec<(i64, i64)> {
         t.iter()
-            .map(|(k, v)| match (k, v) {
-                (ArrayKey::Int(k), Value::Int(v)) => (*k, *v),
+            .map(|(k, v)| match (k.kind(), v.kind()) {
+                (KeyRef::Int(k), Kind::Int(v)) => (*k, *v),
                 _ => (i64::MIN, i64::MIN),
             })
             .collect()
@@ -5288,21 +5458,71 @@ mod tests {
         t.values().filter_map(Value::as_int).collect()
     }
 
+    /// The chain link lives in each element's `u2` (`Z_NEXT`): writing
+    /// values through every writable path keeps every key findable.
+    #[test]
+    fn writes_keep_the_chains() {
+        let mut t = HashTable::new();
+        // Many keys in a small table share chains.
+        for i in 0..200_i64 {
+            t.insert(ArrayKey::Str(ZStr::from(format!("key{i}"))), Value::Int(i));
+            t.insert(i * 1000, Value::Int(-i));
+        }
+        for i in 0..200_i64 {
+            let k = ArrayKey::Str(ZStr::from(format!("key{i}")));
+            t.get_mut(&k)
+                .expect("present")
+                .set(Value::Str(ZStr::from(format!("v{i}"))));
+            let _ = t
+                .get_int_mut(i * 1000)
+                .expect("present")
+                .replace(Value::Float(0.5));
+        }
+        for (_, v) in t.iter_mut() {
+            v.make_ref();
+        }
+        for v in t.values_mut() {
+            v.unwrap_reference();
+        }
+        let (slot, added) = t.lookup_ex(ArrayKey::Str(ZStr::from("key7")));
+        assert!(!added);
+        slot.set(Value::Int(77));
+        for i in 0..200_i64 {
+            let k = ArrayKey::Str(ZStr::from(format!("key{i}")));
+            let want = if i == 7 {
+                Value::Int(77)
+            } else {
+                Value::Str(ZStr::from(format!("v{i}")))
+            };
+            assert_eq!(t.get(&k), Some(&want), "string key {i}");
+            assert_eq!(
+                t.get(&ArrayKey::Int(i * 1000)),
+                Some(&Value::Float(0.5)),
+                "int key {i}"
+            );
+        }
+        assert_eq!(t.len(), 400);
+    }
+
     #[test]
     fn key_layout() {
-        // What the buckets rely on: a tag byte, then the word at offset 8.
+        // C's `Bucket`: `val` at 0, `h` at 16, `key` at 24 (null for an
+        // integer key); the chain link in `val.u2` (offset 12).
         let key = ArrayKey::Int(0x1122_3344_5566_7788);
         // SAFETY: an `ArrayKey` is 16 bytes; only initialised ones are read.
         unsafe {
             let p = std::ptr::from_ref(&key).cast::<u8>();
-            assert_eq!(*p, K_INT as u8);
-            assert_eq!(p.add(8).cast::<u64>().read(), 0x1122_3344_5566_7788);
+            assert_eq!(p.cast::<u64>().read(), 0x1122_3344_5566_7788);
+            assert_eq!(p.add(8).cast::<usize>().read(), 0);
             let s = ZStr::from("a string that needs a block");
             let key = ArrayKey::Str(s.clone());
             let p = std::ptr::from_ref(&key).cast::<u8>();
-            assert_eq!(*p, K_STR as u8);
+            assert_eq!(p.cast::<u64>().read(), s.hash_value());
             assert_eq!(p.add(8).cast::<usize>().read(), s.identity().0);
         }
+        assert_eq!(std::mem::offset_of!(Bucket, val), 0);
+        assert_eq!(std::mem::offset_of!(Bucket, key), 16);
+        assert_eq!(size_of::<Bucket>(), 32);
     }
 
     /// An iterator released through a shared handle lowers the shared
@@ -5341,23 +5561,38 @@ mod tests {
             t.push(Value::Int(i)).unwrap();
         }
         assert!(t.is_packed() && t.is_list() && t.len() == 100);
-        assert!(matches!(t.get_int(57), Some(Value::Int(57))));
+        assert!(matches!(
+            t.get_int(57).map(Value::kind),
+            Some(Kind::Int(57))
+        ));
         assert!(t.get_int(100).is_none() && t.get_int(-1).is_none());
         // A string lookup in a list reads the two empty heads.
         assert!(t.get_str("name").is_none() && t.get_str("a longer name").is_none());
         t.insert(k("name"), Value::Int(-1));
         assert!(!t.is_packed());
-        assert!(matches!(t.get_int(57), Some(Value::Int(57))));
-        assert!(matches!(t.get(&k("name")), Some(Value::Int(-1))));
-        assert!(matches!(t.get_str(b"name"), Some(Value::Int(-1))));
-        assert!(matches!(t.get_str("name"), Some(Value::Int(-1))));
         assert!(matches!(
-            t.get_str(&ZStr::from("name")),
-            Some(Value::Int(-1))
+            t.get_int(57).map(Value::kind),
+            Some(Kind::Int(57))
         ));
         assert!(matches!(
-            t.get_str(&ZStr::intern("name")),
-            Some(Value::Int(-1))
+            t.get(&k("name")).map(Value::kind),
+            Some(Kind::Int(-1))
+        ));
+        assert!(matches!(
+            t.get_str(b"name").map(Value::kind),
+            Some(Kind::Int(-1))
+        ));
+        assert!(matches!(
+            t.get_str("name").map(Value::kind),
+            Some(Kind::Int(-1))
+        ));
+        assert!(matches!(
+            t.get_str(ZStr::from("name")).map(Value::kind),
+            Some(Kind::Int(-1))
+        ));
+        assert!(matches!(
+            t.get_str(ZStr::intern("name")).map(Value::kind),
+            Some(Kind::Int(-1))
         ));
         assert!(t.get_str("nam").is_none());
         assert_eq!(t.next_index(), 100);
@@ -5398,22 +5633,28 @@ mod tests {
             assert_eq!(t.len(), model.len());
             let got: Vec<(String, i64)> = t
                 .iter()
-                .map(|(key, v)| match (key, v) {
-                    (ArrayKey::Str(s), Value::Int(n)) => (s.to_string_lossy(), *n),
+                .map(|(key, v)| match (key.kind(), v.kind()) {
+                    (KeyRef::Str(s), Kind::Int(n)) => (s.to_string_lossy(), *n),
                     other => panic!("{other:?}"),
                 })
                 .collect();
             assert_eq!(got, model, "round {round}");
             for (key, n) in &model {
-                assert!(matches!(t.get(&k(key)), Some(Value::Int(x)) if x == n));
-                assert!(matches!(t.get_str(key.as_bytes()), Some(Value::Int(x)) if x == n));
-                assert!(matches!(t.get_str(&ZStr::intern(key)), Some(Value::Int(x)) if x == n));
+                assert!(matches!(t.get(&k(key)).map(Value::kind), Some(Kind::Int(x)) if x == n));
+                assert!(
+                    matches!(t.get_str(key.as_bytes()).map(Value::kind), Some(Kind::Int(x)) if x == n)
+                );
+                assert!(
+                    matches!(t.get_str(ZStr::intern(key)).map(Value::kind), Some(Kind::Int(x)) if x == n)
+                );
             }
             let copy = t.clone();
             assert_eq!(copy, t);
             assert_eq!(copy.len(), model.len());
             for (key, n) in &model {
-                assert!(matches!(copy.get_str(key.as_bytes()), Some(Value::Int(x)) if x == n));
+                assert!(
+                    matches!(copy.get_str(key.as_bytes()).map(Value::kind), Some(Kind::Int(x)) if x == n)
+                );
             }
         }
     }
@@ -5425,10 +5666,19 @@ mod tests {
         t.insert("05", Value::Int(2));
         t.insert(5, Value::Int(3));
         assert_eq!(t.len(), 2);
-        assert!(matches!(t.get_int(5), Some(Value::Int(3))));
-        assert!(matches!(t.get(&k("05")), Some(Value::Int(2))));
-        assert!(matches!(t.get_sym("5"), Some(Value::Int(3))));
-        assert!(matches!(t.get_sym(b"05"), Some(Value::Int(2))));
+        assert!(matches!(t.get_int(5).map(Value::kind), Some(Kind::Int(3))));
+        assert!(matches!(
+            t.get(&k("05")).map(Value::kind),
+            Some(Kind::Int(2))
+        ));
+        assert!(matches!(
+            t.get_sym("5").map(Value::kind),
+            Some(Kind::Int(3))
+        ));
+        assert!(matches!(
+            t.get_sym(b"05").map(Value::kind),
+            Some(Kind::Int(2))
+        ));
         assert!(t.get_str("5").is_none());
         assert_eq!(t.next_index(), 6);
         assert!(!t.add(5, Value::Null) && t.add(6, Value::Null) && t.len() == 3);
@@ -5444,15 +5694,15 @@ mod tests {
         t.push(Value::Int(10)).unwrap();
         t.push(Value::Int(11)).unwrap();
         let (v, added) = t.index_lookup_ex(1);
-        assert!(!added && matches!(v, Value::Int(11)));
+        assert!(!added && matches!(v.kind(), Kind::Int(11)));
         let (v, added) = t.index_lookup_ex(2);
-        assert!(added && matches!(v, Value::Null));
-        *v = Value::Int(12);
+        assert!(added && v.ty_in(crate::tymask::NULL));
+        v.set(Value::Int(12));
         assert!(t.is_packed() && t.len() == 3 && t.next_index() == 3);
         let _ = t.remove(&ArrayKey::Int(1));
         let (v, added) = t.index_lookup_ex(1);
-        assert!(added && matches!(v, Value::Null));
-        *v = Value::Int(21);
+        assert!(added && v.ty_in(crate::tymask::NULL));
+        v.set(Value::Int(21));
         let keys: Vec<_> = t.keys().cloned().collect();
         assert_eq!(keys, [ArrayKey::Int(0), ArrayKey::Int(2), ArrayKey::Int(1)]);
         let (_, added) = t.index_lookup_ex(-7);
@@ -5464,14 +5714,14 @@ mod tests {
         t.push(Value::Int(1)).unwrap();
         let s = ZStr::from("0");
         let (v, added) = t.sym_lookup_ex(&s);
-        assert!(!added && matches!(v, Value::Int(1)));
+        assert!(!added && matches!(v.kind(), Kind::Int(1)));
         let s = ZStr::from("05");
         let (v, added) = t.sym_lookup_ex(&s);
-        assert!(added && matches!(v, Value::Null));
-        *v = Value::Int(5);
+        assert!(added && v.ty_in(crate::tymask::NULL));
+        v.set(Value::Int(5));
         assert!(!t.is_packed());
         let (v, added) = t.sym_lookup_ex(&ZStr::from("05"));
-        assert!(!added && matches!(v, Value::Int(5)));
+        assert!(!added && matches!(v.kind(), Kind::Int(5)));
         let (_, added) = t.str_lookup_ex(&ZStr::from("1"));
         assert!(added && t.get_str("1").is_some() && t.get_int(1).is_none());
         let (_, added) = t.sym_lookup_ex(&ZStr::from("1"));
@@ -5479,18 +5729,19 @@ mod tests {
 
         // `lookup` / `lookup_ex` over either kind of key.
         let mut t = HashTable::new();
-        *t.lookup("a") = Value::Int(1);
+        t.lookup("a").set(Value::Int(1));
         let (v, added) = t.lookup_ex("a");
-        assert!(!added && matches!(v, Value::Int(1)));
+        assert!(!added && matches!(v.kind(), Kind::Int(1)));
         let (v, added) = t.lookup_ex(9);
-        assert!(added && matches!(v, Value::Null));
+        assert!(added && v.ty_in(crate::tymask::NULL));
         assert_eq!(t.len(), 2);
         assert!(matches!(
-            t.insert_str_raw(ZStr::from("a"), Value::Int(2)),
-            Some(Value::Int(1))
+            t.insert_str_raw(ZStr::from("a"), Value::Int(2))
+                .map(Value::into_owned),
+            Some(Owned::Int(1))
         ));
         assert!(t.insert_str_raw(ZStr::from("b"), Value::Int(3)).is_none());
-        assert!(matches!(t.get_str("b"), Some(Value::Int(3))) && t.len() == 3);
+        assert!(matches!(t.get_str("b").map(Value::kind), Some(Kind::Int(3))) && t.len() == 3);
     }
 
     /// The first write of the empty array makes a table of its own, count
@@ -5507,8 +5758,14 @@ mod tests {
         assert_eq!(e.refcount(), 1);
         assert!(!ZArray::ptr_eq(&e, &shared));
         assert!(shared.is_empty() && shared.addr() == ZArray::new().addr());
-        assert!(matches!(e.get(&ArrayKey::Int(0)), Some(Value::Int(7))));
-        assert!(matches!(e.get(&ArrayKey::Int(1)), Some(Value::Int(8))));
+        assert!(matches!(
+            e.get(&ArrayKey::Int(0)).map(Value::kind),
+            Some(Kind::Int(7))
+        ));
+        assert!(matches!(
+            e.get(&ArrayKey::Int(1)).map(Value::kind),
+            Some(Kind::Int(8))
+        ));
         // A second write is in place.
         let before = e.addr();
         e.make_mut().insert(k("x"), Value::Null);
@@ -5543,7 +5800,9 @@ mod tests {
         let mut c = s.clone();
         c.make_mut().insert(k("c"), Value::Int(3));
         assert_eq!((s.len(), c.len()), (2, 3));
-        assert!(matches!(c.get(&k("b")), Some(Value::Str(x)) if x == "a string value"));
+        assert!(
+            matches!(c.get(&k("b")).map(Value::kind), Some(Kind::Str(x)) if x == "a string value")
+        );
         assert_eq!(
             s,
             ZArray::from_pairs([
@@ -5559,7 +5818,7 @@ mod tests {
         let two = one.clone();
         assert_eq!(long.refcount(), 5);
         drop(one);
-        assert!(matches!(two.get_str(&long), Some(Value::Str(x)) if x == &long));
+        assert!(matches!(two.get_str(&long).map(Value::kind), Some(Kind::Str(x)) if x == &long));
         drop(two);
         assert_eq!(long.refcount(), 1);
     }
@@ -5625,7 +5884,7 @@ mod tests {
             a.last().map(|(key, _)| key.clone()),
             Some(ArrayKey::Int(n - 1))
         );
-        assert_eq!(a.values().rev().next().and_then(Value::as_int), Some(n - 1));
+        assert_eq!(a.values().next_back().and_then(Value::as_int), Some(n - 1));
     }
 
     #[test]
@@ -5891,7 +6150,7 @@ mod tests {
             .is_some_and(|x| ZArray::ptr_eq(x, &inner)));
         // A write to the inner array of the copy separates it in turn.
         let mut b = b;
-        if let Some(Value::Array(x)) = b.make_mut().get_str_mut("in") {
+        if let Some(KindMut::Array(mut x)) = b.make_mut().get_str_mut("in").map(Slot::kind_mut) {
             x.make_mut().push(Value::Int(3)).unwrap();
         }
         assert_eq!(inner.len(), 2);

@@ -3,6 +3,7 @@
 //! Helpers shared by the RFC 3986 and WHATWG bindings: enum cases, error
 //! objects, raw property access and argument conversion.
 
+use php_runtime::{Kind, Owned};
 use std::rc::Rc;
 
 use php_runtime::{ArrayKey, HashTable, Obj, Value, ZArray, ZStr};
@@ -34,11 +35,11 @@ pub(crate) fn enum_case(vm: &mut Vm, enum_name: &str, case: &str) -> VmResult<Va
 
 /// The case name of an enum instance (`zend_enum_fetch_case_name`).
 pub(crate) fn enum_case_name(vm: &mut Vm, v: &Value) -> VmResult<Option<String>> {
-    let Value::Object(o) = v else {
+    let Kind::Object(o) = v.kind() else {
         return Ok(None);
     };
-    match vm.get_property(o, "name")? {
-        Value::Str(s) => Ok(Some(s.to_string_lossy())),
+    match vm.get_property(o, "name")?.into_owned() {
+        Owned::Str(s) => Ok(Some(s.to_string_lossy())),
         _ => Ok(None),
     }
 }
@@ -71,16 +72,16 @@ pub(crate) fn opt_int(v: Option<i64>) -> Value {
 
 /// The `?string` argument `n` as bytes.
 pub(crate) fn str_or_null(a: &Args, n: usize) -> Option<Vec<u8>> {
-    match a.opt(n) {
-        Some(Value::Str(s)) => Some(s.as_bytes().to_vec()),
+    match a.opt(n).map(Value::into_owned) {
+        Some(Owned::Str(s)) => Some(s.as_bytes().to_vec()),
         _ => None,
     }
 }
 
 /// The `?int` argument `n`.
 pub(crate) fn int_or_null(a: &Args, n: usize) -> Option<i64> {
-    match a.opt(n) {
-        Some(Value::Int(n)) => Some(n),
+    match a.opt(n).map(Value::into_owned) {
+        Some(Owned::Int(n)) => Some(n),
         _ => None,
     }
 }
@@ -99,9 +100,13 @@ pub(crate) fn raw_prop(o: &Obj, name: &str) -> Value {
         return Value::Null;
     };
     let slots = data.slots.borrow();
-    match slots.get(pi.slot as usize) {
-        Some(Some(Value::Reference(r))) => r.get(),
-        Some(Some(v)) => v.clone(),
+    match slots
+        .get(pi.slot as usize)
+        .and_then(Value::as_opt)
+        .map(|v| (v, v.kind()))
+    {
+        Some((_, Kind::Reference(r))) => r.get(),
+        Some((v, _)) => v.clone(),
         _ => Value::Null,
     }
 }
@@ -218,21 +223,24 @@ pub(crate) fn unserialize_uri(data: &ZArray) -> Option<Vec<u8>> {
     if data.len() != 2 {
         return None;
     }
-    let Some(Value::Array(state)) = index(data, 0) else {
+    let Some(Kind::Array(state)) = index(data, 0).map(Value::kind) else {
         return None;
     };
     if state.len() != 1 {
         return None;
     }
-    match state.get_str(php_uri::api::SERIALIZE_URI_FIELD.as_bytes()) {
-        Some(Value::Str(s)) => Some(s.as_bytes().to_vec()),
+    match state
+        .get_str(php_uri::api::SERIALIZE_URI_FIELD.as_bytes())
+        .map(Value::kind)
+    {
+        Some(Kind::Str(s)) => Some(s.as_bytes().to_vec()),
         _ => None,
     }
 }
 
 /// The second `__unserialize()` array must be an empty array.
 pub(crate) fn unserialize_props_ok(data: &ZArray) -> bool {
-    matches!(index(data, 1), Some(Value::Array(a)) if a.is_empty())
+    matches!(index(data, 1).map(Value::kind), Some(Kind::Array(a)) if a.is_empty())
 }
 
 /// `zend_hash_index_find(data, i)`.
@@ -258,10 +266,12 @@ pub(crate) fn debug_info(pairs: Vec<(&'static str, php_uri::api::DebugValue)>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     fn arr(v: &Value) -> ZArray {
-        match v {
-            Value::Array(a) => a.clone(),
+        match v.kind() {
+            Kind::Array(a) => a.clone(),
             _ => panic!("not an array"),
         }
     }
@@ -294,8 +304,10 @@ mod tests {
 
     #[test]
     fn value_helpers() {
-        assert!(matches!(opt_int(None), Value::Null));
-        assert!(matches!(opt_int(Some(3)), Value::Int(3)));
-        assert!(matches!(opt_bytes(Some(b"a".to_vec())), Value::Str(s) if s.as_bytes() == b"a"));
+        assert!(opt_int(None).is_null());
+        assert!(matches!(opt_int(Some(3)).into_owned(), Owned::Int(3)));
+        assert!(
+            matches!(opt_bytes(Some(b"a".to_vec())).into_owned(), Owned::Str(s) if s.as_bytes() == b"a")
+        );
     }
 }

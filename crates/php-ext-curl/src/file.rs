@@ -2,6 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! `CURLFile` and `CURLStringFile` (`curl_file.c`).
 
+use php_runtime::Owned;
 use php_runtime::Value;
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, ModuleBuilder, VmResult};
 use php_vm::Vm;
@@ -13,10 +14,10 @@ fn init(vm: &mut Vm, o: &php_runtime::Obj, a: &Args) -> VmResult<()> {
         return Err(a.value_error(vm, 1, "must not contain any null bytes"));
     }
     vm.set_property(o, "name", Value::Str(name))?;
-    if let Some(Value::Str(m)) = a.opt(1) {
+    if let Some(Owned::Str(m)) = a.opt(1).map(Value::into_owned) {
         vm.set_property(o, "mime", Value::Str(m))?;
     }
-    if let Some(Value::Str(p)) = a.opt(2) {
+    if let Some(Owned::Str(p)) = a.opt(2).map(Value::into_owned) {
         vm.set_property(o, "postname", Value::Str(p))?;
     }
     Ok(())

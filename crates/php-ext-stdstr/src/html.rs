@@ -3,6 +3,7 @@
 //! `ext/standard/html.c`: `htmlspecialchars()`, `htmlentities()` and
 //! their decoders, `get_html_translation_table()`.
 
+use php_runtime::Owned;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Once;
@@ -198,8 +199,9 @@ fn get_html_translation_table(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     drop(cs);
     let quiet = n.is_empty();
     emit(vm, n)?;
-    let Value::Array(arr) =
+    let Owned::Array(arr) =
         php_memlimit::persistent(|| assoc(r.into_iter().map(|(k, v)| (ZStr::from(k), bytes(v)))))
+            .into_owned()
     else {
         return Ok(Value::Null);
     };

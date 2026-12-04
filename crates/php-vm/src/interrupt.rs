@@ -53,6 +53,7 @@
 //! `INTERRUPT` is kept internal the same way: its only inlinable reader is
 //! the call-boundary poll `Vm::check_interrupt`.
 
+use php_runtime::Kind;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -1064,10 +1065,10 @@ fn callables_equal(a: &Value, b: &Value) -> bool {
             b.strip_prefix(b"\\").unwrap_or(b).to_ascii_lowercase()
         })
     }
-    match (a.deref(), b.deref()) {
-        (Value::Str(_), Value::Str(_)) => lc(a) == lc(b),
-        (Value::Object(x), Value::Object(y)) => php_runtime::Obj::ptr_eq(&x, &y),
-        (Value::Array(x), Value::Array(y)) => {
+    match (a.deref().kind(), b.deref().kind()) {
+        (Kind::Str(_), Kind::Str(_)) => lc(a) == lc(b),
+        (Kind::Object(x), Kind::Object(y)) => php_runtime::Obj::ptr_eq(x, y),
+        (Kind::Array(x), Kind::Array(y)) => {
             let (Some(x0), Some(x1), Some(y0), Some(y1)) = (
                 x.get(&php_runtime::ArrayKey::Int(0)),
                 x.get(&php_runtime::ArrayKey::Int(1)),
@@ -1076,9 +1077,9 @@ fn callables_equal(a: &Value, b: &Value) -> bool {
             ) else {
                 return false;
             };
-            let same_target = match (x0.deref(), y0.deref()) {
-                (Value::Object(p), Value::Object(q)) => php_runtime::Obj::ptr_eq(&p, &q),
-                (Value::Str(_), Value::Str(_)) => lc(x0) == lc(y0),
+            let same_target = match (x0.deref().kind(), y0.deref().kind()) {
+                (Kind::Object(p), Kind::Object(q)) => php_runtime::Obj::ptr_eq(p, q),
+                (Kind::Str(_), Kind::Str(_)) => lc(x0) == lc(y0),
                 _ => false,
             };
             same_target && lc(x1) == lc(y1)
@@ -1195,7 +1196,9 @@ mod tests {
         let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
         let t = std::thread::spawn(move || {
             DUE.with(|d| d.store(false, Ordering::Relaxed));
-            handle_tx.send(current_signal_handle()).expect("send handle");
+            handle_tx
+                .send(current_signal_handle())
+                .expect("send handle");
             go_rx.recv().expect("go");
             let due = safe_point_due();
             let pending = THREAD_SIGNALS.with(|s| s.interrupt.swap(false, Ordering::AcqRel));

@@ -3,6 +3,7 @@
 //! End-to-end tests: PHP snippets run on a VM with this extension.
 
 use super::Pdo;
+use php_runtime::Owned;
 use php_runtime::{Value, ZStr};
 use php_vm::ext::{Args, Extension, VmResult};
 use php_vm::{Vm, VmOptions};
@@ -247,7 +248,7 @@ fn legacy_sqlite_methods_are_driver_methods() {
 #[test]
 fn driver_methods_are_built_per_connection() {
     fn probe(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-        let Value::Object(o) = a.at(0) else {
+        let Owned::Object(o) = a.at(0).into_owned() else {
             return Ok(Value::Int(-1));
         };
         let m = super::pdo::pdo_driver_method(vm, &o, &ZStr::from("sqliteCreateFunction"));

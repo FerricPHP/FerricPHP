@@ -11,6 +11,7 @@
 
 use super::Entry;
 use crate::vm::Vm;
+use php_runtime::Kind;
 use php_runtime::{ops, ArrayKey, CollectingContext, HashTable, Value, ZArray};
 use php_stdarr as sa;
 use php_stdarr::util::copy_elem;
@@ -31,7 +32,7 @@ fn owned_arrays(args: &[&Value]) -> Option<[Value; 4]> {
     }
     let mut out = [Value::Null, Value::Null, Value::Null, Value::Null];
     for (slot, a) in out.iter_mut().zip(args) {
-        if !matches!(**a, Value::Array(_)) {
+        if !a.ty_in(php_runtime::tymask::ARRAY) {
             return None;
         }
         *slot = Value::clone(a);
@@ -43,19 +44,19 @@ fn owned_arrays(args: &[&Value]) -> Option<[Value; 4]> {
 /// string (what the value-comparing set functions convert without a
 /// report or a hook).
 fn int_str_members(vals: &[Value]) -> bool {
-    vals.iter().all(|v| match v {
-        Value::Array(a) => a
+    vals.iter().all(|v| match v.kind() {
+        Kind::Array(a) => a
             .values()
-            .all(|e| matches!(e, Value::Int(_) | Value::Str(_))),
+            .all(|e| e.ty_in(php_runtime::tymask::LONG | php_runtime::tymask::STRING)),
         _ => false,
     })
 }
 
 /// `?int`: `Some(Some(n))` for an integer, `Some(None)` for null.
 fn opt_int(v: &Value) -> Option<Option<i64>> {
-    match v {
-        Value::Int(n) => Some(Some(*n)),
-        Value::Null => Some(None),
+    match v.kind() {
+        Kind::Int(n) => Some(Some(*n)),
+        Kind::Undef | Kind::Null => Some(None),
         _ => None,
     }
 }
@@ -65,14 +66,14 @@ fn opt_int(v: &Value) -> Option<Option<i64>> {
 // ---------------------------------------------------------------------
 
 fn array_values(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Array(a)] = args else {
+    let &[Kind::Array(a)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     Some(Value::Array(sa::basic::array_values(a)))
 }
 
 fn array_keys(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Array(a)] = args else {
+    let &[Kind::Array(a)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     let mut ctx = CollectingContext::new();
@@ -82,54 +83,54 @@ fn array_keys(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 fn array_key_first(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Array(a)] = args else {
+    let &[Kind::Array(a)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     Some(sa::basic::array_key_first(a))
 }
 
 fn array_key_last(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Array(a)] = args else {
+    let &[Kind::Array(a)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     Some(sa::basic::array_key_last(a))
 }
 
 fn array_first(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Array(a)] = args else {
+    let &[Kind::Array(a)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     Some(sa::basic::array_first(a))
 }
 
 fn array_last(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Array(a)] = args else {
+    let &[Kind::Array(a)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     Some(sa::basic::array_last(a))
 }
 
 fn array_is_list(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Array(a)] = args else {
+    let &[Kind::Array(a)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     Some(Value::Bool(sa::basic::array_is_list(a)))
 }
 
 fn array_reverse(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (a, preserve) = match args {
-        [Value::Array(a)] => (a, false),
-        [Value::Array(a), Value::Bool(p)] => (a, *p),
+    let (a, preserve) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Array(a)] => (a, false),
+        [Kind::Array(a), Kind::Bool(p)] => (a, *p),
         _ => return None,
     };
     Some(Value::Array(sa::basic::array_reverse(a, preserve)))
 }
 
 fn array_slice(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (a, offset, length, preserve) = match args {
-        [Value::Array(a), Value::Int(o)] => (a, *o, None, false),
-        [Value::Array(a), Value::Int(o), l] => (a, *o, opt_int(l)?, false),
-        [Value::Array(a), Value::Int(o), l, Value::Bool(p)] => (a, *o, opt_int(l)?, *p),
+    let (a, offset, length, preserve) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Array(a), Kind::Int(o)] => (a, *o, None, false),
+        [Kind::Array(a), Kind::Int(o), _] => (a, *o, opt_int(args[2])?, false),
+        [Kind::Array(a), Kind::Int(o), _, Kind::Bool(p)] => (a, *o, opt_int(args[2])?, *p),
         _ => return None,
     };
     Some(Value::Array(sa::basic::array_slice(
@@ -138,9 +139,9 @@ fn array_slice(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 fn array_chunk(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (a, size, preserve) = match args {
-        [Value::Array(a), Value::Int(n)] => (a, *n, false),
-        [Value::Array(a), Value::Int(n), Value::Bool(p)] => (a, *n, *p),
+    let (a, size, preserve) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Array(a), Kind::Int(n)] => (a, *n, false),
+        [Kind::Array(a), Kind::Int(n), Kind::Bool(p)] => (a, *n, *p),
         _ => return None,
     };
     if a.len() > CHUNK_INPUT {
@@ -153,7 +154,7 @@ fn array_chunk(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         && len > 0
         && a.is_packed()
         && a.is_without_holes()
-        && a.values().all(|v| !matches!(v, Value::Reference(_)))
+        && a.values().all(|v| !v.ty_in(php_runtime::tymask::REFERENCE))
     {
         return Some(Value::Array(ZArray::from_values([Value::Array(a.clone())])));
     }
@@ -163,24 +164,25 @@ fn array_chunk(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 fn array_column(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Array(a), column, rest @ ..] = args else {
+    let kinds = php_runtime::Kinds::of(args);
+    let [Kind::Array(a), column, rest @ ..] = kinds.as_slice() else {
         return None;
     };
     // (A value of an index key could be an object: only the two-argument
     // form, and a null index key, is answered.)
-    if !matches!(rest, [] | [Value::Null]) {
+    if !matches!(rest, [] | [Kind::Undef | Kind::Null]) {
         return None;
     }
     let column = match *column {
-        Value::Int(i) => Some(sa::basic::ColumnKey::Int(*i)),
-        Value::Str(s) => Some(sa::basic::ColumnKey::Str(s.clone())),
-        Value::Null => None,
+        Kind::Int(i) => Some(sa::basic::ColumnKey::Int(*i)),
+        Kind::Str(s) => Some(sa::basic::ColumnKey::Str(s.clone())),
+        Kind::Undef | Kind::Null => None,
         _ => return None,
     };
     // A row that is an object reads a property (`__isset`, `__get`); one
     // that is a reference may hold one.
     if a.values()
-        .any(|r| matches!(r, Value::Object(_) | Value::Reference(_)))
+        .any(|r| r.ty_in(php_runtime::tymask::OBJECT | php_runtime::tymask::REFERENCE))
     {
         return None;
     }
@@ -191,9 +193,9 @@ fn array_column(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 fn array_change_key_case(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (a, case) = match args {
-        [Value::Array(a)] => (a, sa::CASE_LOWER),
-        [Value::Array(a), Value::Int(c)] => (a, *c),
+    let (a, case) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Array(a)] => (a, sa::CASE_LOWER),
+        [Kind::Array(a), Kind::Int(c)] => (a, *c),
         _ => return None,
     };
     // A list holding no reference has no string key to change, and its
@@ -201,7 +203,7 @@ fn array_change_key_case(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     // array itself. (A singly held reference would come out unwrapped.)
     if (case == sa::CASE_LOWER || case == sa::CASE_UPPER)
         && a.is_packed()
-        && a.values().all(|v| !matches!(v, Value::Reference(_)))
+        && a.values().all(|v| !v.ty_in(php_runtime::tymask::REFERENCE))
     {
         return Some(Value::Array(a.clone()));
     }
@@ -215,45 +217,45 @@ fn array_change_key_case(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 // ---------------------------------------------------------------------
 
 fn array_fill(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Int(start), Value::Int(num), v] = args else {
+    let &[Kind::Int(start), Kind::Int(num), _] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     if !(0..=4096).contains(num) {
         return None;
     }
-    sa::basic::array_fill(*start, *num, v)
+    sa::basic::array_fill(*start, *num, args[2])
         .ok()
         .map(Value::Array)
 }
 
 fn array_fill_keys(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Array(keys), v] = args else {
+    let &[Kind::Array(keys), _] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     let mut out = HashTable::with_capacity(keys.len());
     for k in keys.values() {
-        let key = match k {
-            Value::Int(i) => ArrayKey::Int(*i),
-            Value::Str(s) => ArrayKey::from_zstr(s),
+        let key = match (&k, k.kind()) {
+            (_, Kind::Int(i)) => ArrayKey::Int(*i),
+            (_, Kind::Str(s)) => ArrayKey::from_zstr(s),
             _ => return None,
         };
-        let _ = out.add(key, Value::clone(v));
+        let _ = out.add(key, Value::clone(args[1]));
     }
     Some(Value::Array(ZArray::from_table(out)))
 }
 
 fn array_pad(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Array(a), Value::Int(n), v] = args else {
+    let &[Kind::Array(a), Kind::Int(n), _] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     if n.unsigned_abs() > SMALL {
         return None;
     }
-    sa::basic::array_pad(a, *n, v).ok().map(Value::Array)
+    sa::basic::array_pad(a, *n, args[2]).ok().map(Value::Array)
 }
 
 fn array_combine(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Array(keys), Value::Array(values)] = args else {
+    let &[Kind::Array(keys), Kind::Array(values)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     if keys.len() != values.len() {
@@ -267,16 +269,16 @@ fn array_combine(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let mut out = if keys
         .values()
         .next()
-        .is_some_and(|k| matches!(k, Value::Int(0)))
+        .is_some_and(|k| matches!(k.kind(), Kind::Int(0)))
     {
         HashTable::with_capacity(keys.len())
     } else {
         HashTable::with_capacity_mixed(keys.len())
     };
     for (k, v) in keys.values().zip(values.values()) {
-        let key = match k {
-            Value::Int(i) => ArrayKey::Int(*i),
-            Value::Str(s) => ArrayKey::from_zstr(s),
+        let key = match k.kind() {
+            Kind::Int(i) => ArrayKey::Int(*i),
+            Kind::Str(s) => ArrayKey::from_zstr(s),
             _ => return None,
         };
         out.insert(key, copy_elem(v));
@@ -286,9 +288,9 @@ fn array_combine(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// `range()` of integers, up to `SMALL / 4` elements.
 fn range(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (start, end, step) = match args {
-        [Value::Int(s), Value::Int(e)] => (*s, *e, 1),
-        [Value::Int(s), Value::Int(e), Value::Int(st)] => (*s, *e, *st),
+    let (start, end, step) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Int(s), Kind::Int(e)] => (*s, *e, 1),
+        [Kind::Int(s), Kind::Int(e), Kind::Int(st)] => (*s, *e, *st),
         _ => return None,
     };
     if step == 0 || start.abs_diff(end) / step.unsigned_abs() >= SMALL / 4 {
@@ -305,7 +307,7 @@ fn array_merge(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let mut total = 0usize;
     let mut lists = true;
     for a in args {
-        let Value::Array(t) = a else {
+        let Some(t) = a.as_array() else {
             return None;
         };
         if !t.is_empty() && !(t.is_packed() && t.is_without_holes()) {
@@ -315,18 +317,18 @@ fn array_merge(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         total += t.len();
     }
     if lists && (total as u64) < u64::from(sa::HT_MAX_SIZE) {
-        match args {
+        match *php_runtime::Kinds::of(args).as_slice() {
             [] => return Some(Value::Array(ZArray::new())),
-            [Value::Array(a), Value::Array(b)] if a.is_empty() => {
+            [Kind::Array(a), Kind::Array(b)] if a.is_empty() => {
                 return Some(Value::Array(b.clone()));
             }
-            [Value::Array(a), Value::Array(b)] if b.is_empty() => {
+            [Kind::Array(a), Kind::Array(b)] if b.is_empty() => {
                 return Some(Value::Array(a.clone()));
             }
             _ => {}
         }
-        let tables = args.iter().filter_map(|a| match a {
-            Value::Array(t) => Some(t.table()),
+        let tables = args.iter().filter_map(|a| match a.kind() {
+            Kind::Array(t) => Some(t.table()),
             _ => None,
         });
         return Some(Value::Array(ZArray::from_table(HashTable::concat_lists(
@@ -343,7 +345,9 @@ fn array_merge(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 fn array_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     // The arrays are read where they are: no copies of the arguments, no
     // list of them, only the result's copy of the first (`zend_array_dup`).
-    let (Some(Value::Array(first)), rest) = (args.first().copied(), args.get(1..)?) else {
+    let (Some(Kind::Array(first)), rest) =
+        (args.first().copied().map(|v| v.kind()), args.get(1..)?)
+    else {
         return None;
     };
     if rest.len() > 3 {
@@ -351,7 +355,9 @@ fn array_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     }
     let mut tables: [&HashTable; 3] = [&**first; 3];
     for (slot, a) in tables.iter_mut().zip(rest) {
-        let Value::Array(t) = a else { return None };
+        let Some(t) = a.as_array() else {
+            return None;
+        };
         *slot = &**t;
     }
     Some(Value::Array(sa::merge::array_replace_tables(
@@ -367,9 +373,9 @@ const REPLACE_DEPTH: usize = 8;
 /// Whether `v` holds no reference, within `depth` levels of arrays (a
 /// reference may make the recursion cyclic or be broken by it).
 fn plain(v: &Value, depth: usize) -> bool {
-    match v {
-        Value::Reference(_) => false,
-        Value::Array(a) => depth > 0 && a.values().all(|e| plain(e, depth - 1)),
+    match v.kind() {
+        Kind::Reference(_) => false,
+        Kind::Array(a) => depth > 0 && a.values().all(|e| plain(e, depth - 1)),
         _ => true,
     }
 }
@@ -381,7 +387,7 @@ fn array_replace_recursive(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     // With nothing to replace, the result is the array itself (its
     // `zend_array_dup` differs only for a reference, which `plain` rules out).
     if let [first] = args {
-        return (matches!(first, Value::Array(_)) && plain(first, REPLACE_DEPTH))
+        return (first.ty_in(php_runtime::tymask::ARRAY) && plain(first, REPLACE_DEPTH))
             .then(|| Value::clone(first));
     }
     let owned = owned_arrays(args)?;
@@ -439,7 +445,7 @@ by_value!(array_intersect_assoc, sa::setops::array_intersect_assoc);
 // ---------------------------------------------------------------------
 
 fn array_count_values(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Array(a)] = args else {
+    let &[Kind::Array(a)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     let mut ctx = CollectingContext::new();
@@ -448,7 +454,7 @@ fn array_count_values(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 fn array_flip(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Array(a)] = args else {
+    let &[Kind::Array(a)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     let mut ctx = CollectingContext::new();
@@ -460,12 +466,12 @@ fn array_flip(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// strings, booleans and nulls (the comparison of other members may
 /// convert with a report or a hook).
 fn array_search(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (needle, h, strict) = match args {
-        [n, Value::Array(h)] => (*n, h, false),
-        [n, Value::Array(h), Value::Bool(s)] => (*n, h, *s),
+    let (needle, h, strict) = match *php_runtime::Kinds::of(args).as_slice() {
+        [n, Kind::Array(h)] => (n, h, false),
+        [n, Kind::Array(h), Kind::Bool(s)] => (n, h, *s),
         _ => return None,
     };
-    if !matches!(needle, Value::Int(_) | Value::Str(_)) {
+    if !matches!(needle, Kind::Int(_) | Kind::Str(_)) {
         return None;
     }
     let mut ctx = CollectingContext::new();
@@ -473,13 +479,13 @@ fn array_search(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         let Some((v, key)) = h.entry_at(pos) else {
             continue;
         };
-        let found = match (needle, v) {
-            (Value::Int(a), Value::Int(b)) => a == b,
-            (_, Value::Int(_) | Value::Str(_) | Value::Bool(_) | Value::Null) => {
+        let found = match (needle, v.kind()) {
+            (Kind::Int(a), Kind::Int(b)) => a == b,
+            (_, Kind::Int(_) | Kind::Str(_) | Kind::Bool(_) | Kind::Undef | Kind::Null) => {
                 if strict {
-                    ops::is_identical(needle, v).ok()?
+                    ops::is_identical(args[0], v).ok()?
                 } else {
-                    ops::is_equal(needle, v, &mut ctx).ok()?
+                    ops::is_equal(args[0], v, &mut ctx).ok()?
                 }
             }
             _ => return None,
@@ -501,15 +507,15 @@ fn array_search(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `array_sum()` of integers and floats.
 #[allow(clippy::cast_precision_loss)]
 fn array_sum(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Array(a)] = args else {
+    let &[Kind::Array(a)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     let mut int_acc: i64 = 0;
     let mut float_acc: f64 = 0.0;
     let mut is_float = false;
     for entry in a.values() {
-        match entry {
-            Value::Int(n) => {
+        match entry.kind() {
+            Kind::Int(n) => {
                 if is_float {
                     float_acc += *n as f64;
                 } else if let Some(s) = int_acc.checked_add(*n) {
@@ -519,7 +525,7 @@ fn array_sum(_vm: &Vm, args: &[&Value]) -> Option<Value> {
                     is_float = true;
                 }
             }
-            Value::Float(f) => {
+            Kind::Float(f) => {
                 if is_float {
                     float_acc += *f;
                 } else {
@@ -540,15 +546,15 @@ fn array_sum(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `array_product()` of integers and floats.
 #[allow(clippy::cast_precision_loss)]
 fn array_product(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Array(a)] = args else {
+    let &[Kind::Array(a)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     let mut int_acc: i64 = 1;
     let mut float_acc: f64 = 1.0;
     let mut is_float = false;
     for entry in a.values() {
-        match entry {
-            Value::Int(n) => {
+        match entry.kind() {
+            Kind::Int(n) => {
                 if is_float {
                     float_acc *= *n as f64;
                 } else if let Some(p) = int_acc.checked_mul(*n) {
@@ -558,7 +564,7 @@ fn array_product(_vm: &Vm, args: &[&Value]) -> Option<Value> {
                     is_float = true;
                 }
             }
-            Value::Float(f) => {
+            Kind::Float(f) => {
                 if is_float {
                     float_acc *= *f;
                 } else {
@@ -579,24 +585,24 @@ fn array_product(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `array_unique()` of integers and strings, by the default string
 /// comparison.
 fn array_unique(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Array(a)] = args else {
+    let &[Kind::Array(a)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     if !a
         .values()
-        .all(|e| matches!(e, Value::Int(_) | Value::Str(_)))
+        .all(|e| e.ty_in(php_runtime::tymask::LONG | php_runtime::tymask::STRING))
     {
         return None;
     }
     // A few integers, none repeated: nothing is removed and every key
     // stays, so the result is the array itself. (Two ints are the same
     // string exactly when they are the same int.)
-    if a.len() <= 16 && a.values().all(|e| matches!(e, Value::Int(_))) {
+    if a.len() <= 16 && a.values().all(|e| e.ty_in(php_runtime::tymask::LONG)) {
         let mut ints = [0i64; 16];
         let mut n = 0;
         let mut repeated = false;
         for e in a.values() {
-            if let Value::Int(i) = e {
+            if let Kind::Int(i) = e.kind() {
                 if ints[..n].contains(i) {
                     repeated = true;
                     break;

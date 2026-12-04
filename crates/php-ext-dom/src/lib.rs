@@ -305,6 +305,8 @@ impl Extension for Dom {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn signatures_are_stub_like() {
@@ -322,9 +324,9 @@ mod tests {
 
     #[test]
     fn defaults() {
-        assert!(matches!(default_value("0"), Value::Int(0)));
-        assert!(matches!(default_value("null"), Value::Null));
-        assert!(matches!(default_value("\"x\""), Value::Str(_)));
+        assert!(matches!(default_value("0").into_owned(), Owned::Int(0)));
+        assert!(default_value("null").is_null());
+        assert!(matches!(default_value("\"x\"").into_owned(), Owned::Str(_)));
     }
 
     #[test]

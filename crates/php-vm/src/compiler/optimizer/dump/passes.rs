@@ -11,6 +11,7 @@
 
 use super::model::{ZLine, Z};
 use php_runtime::Value;
+use php_runtime::{KeyRef, Kind, Owned};
 use std::collections::HashMap;
 
 /// Type bits (`MAY_BE_*`).
@@ -35,17 +36,17 @@ pub(crate) mod ty {
 
 /// The type of a literal.
 fn const_type(v: &Value) -> u32 {
-    match v {
-        Value::Null => ty::NULL,
-        Value::Bool(false) => ty::FALSE,
-        Value::Bool(true) => ty::TRUE,
-        Value::Int(_) => ty::LONG,
-        Value::Float(_) => ty::DOUBLE,
-        Value::Str(_) => ty::STRING,
-        Value::Array(_) => ty::ARRAY,
-        Value::Object(_) => ty::OBJECT,
-        Value::Resource(_) => ty::RESOURCE,
-        Value::Reference(_) => ty::ANY | ty::REF,
+    match v.kind() {
+        Kind::Undef | Kind::Null => ty::NULL,
+        Kind::Bool(false) => ty::FALSE,
+        Kind::Bool(true) => ty::TRUE,
+        Kind::Int(_) => ty::LONG,
+        Kind::Float(_) => ty::DOUBLE,
+        Kind::Str(_) => ty::STRING,
+        Kind::Array(_) => ty::ARRAY,
+        Kind::Object(_) => ty::OBJECT,
+        Kind::Resource(_) => ty::RESOURCE,
+        Kind::Reference(_) => ty::ANY | ty::REF,
     }
 }
 
@@ -351,8 +352,8 @@ fn new_class(lines: &[ZLine], i: usize, t: u32, scope: Option<&[u8]>) -> Option<
         return None;
     }
     match &l.op1 {
-        Z::Const(Value::Str(s)) => {
-            let lc = s.as_bytes().to_ascii_lowercase();
+        z if z.const_str().is_some() => {
+            let lc = z.const_str()?.as_bytes().to_ascii_lowercase();
             Some(lc.strip_prefix(b"\\").map_or(lc.clone(), <[u8]>::to_vec))
         }
         Z::Text(x) if x.starts_with("(self)") => scope.map(<[u8]>::to_vec),
@@ -423,10 +424,8 @@ fn literal_iter_keys(lines: &[ZLine]) -> HashMap<u32, u32> {
     let mut calls: Vec<Option<Vec<u8>>> = Vec::new();
     for l in lines {
         if is_init_call(l.op) {
-            calls.push(match (&l.op, &l.op2) {
-                (&"INIT_FCALL", Z::Const(Value::Str(name))) => {
-                    Some(name.as_bytes().to_ascii_lowercase())
-                }
+            calls.push(match (&l.op, l.op2.const_str()) {
+                (&"INIT_FCALL", Some(name)) => Some(name.as_bytes().to_ascii_lowercase()),
                 _ => None,
             });
         } else if is_do_call(l.op) {
@@ -446,12 +445,12 @@ fn literal_iter_keys(lines: &[ZLine]) -> HashMap<u32, u32> {
                 }
             }
         }
-        if let (Some(t), Z::Const(Value::Array(a))) = (l.res.tmp(), &l.op1) {
+        if let (Some(t), Some(a)) = (l.res.tmp(), l.op1.const_array()) {
             let mut k = 0;
-            for (key, _) in a.iter() {
-                k |= match key {
-                    php_runtime::ArrayKey::Int(_) => ty::LONG,
-                    php_runtime::ArrayKey::Str(_) => ty::STRING,
+            for (key, _) in a {
+                k |= match key.kind() {
+                    KeyRef::Int(_) => ty::LONG,
+                    KeyRef::Str(_) => ty::STRING,
                 };
             }
             m.insert(t, k | ty::NULL);
@@ -659,10 +658,10 @@ fn transfer(
         let old = get_cv(cv, c);
         match l.op {
             "FE_FETCH_R" => set_cv(cv, c, ty::ANY | (old & ty::REF)),
-            "FE_FETCH_RW" | "ASSIGN_REF" | "BIND_LEXICAL" => {
-                if l.op != "BIND_LEXICAL" || l.ext.contains("ref") {
-                    set_cv(cv, c, ty::ANY | ty::REF);
-                }
+            "FE_FETCH_RW" | "ASSIGN_REF" | "BIND_LEXICAL"
+                if (l.op != "BIND_LEXICAL" || l.ext.contains("ref")) =>
+            {
+                set_cv(cv, c, ty::ANY | ty::REF);
             }
             _ => {}
         }
@@ -747,7 +746,7 @@ pub(crate) fn dfa_allowed(lines: &[ZLine]) -> bool {
                 | "UNSET_VAR"
                 | "GENERATOR_CREATE"
         ) || (l.op == "INIT_FCALL"
-            && matches!(&l.op2, Z::Const(Value::Str(s)) if matches!(
+            && matches!(l.op2.const_str(), Some(s) if matches!(
                 s.as_bytes(),
                 b"compact" | b"extract" | b"get_defined_vars" | b"parse_str" | b"mb_parse_str"
             )))
@@ -1001,8 +1000,8 @@ fn arith_identity(l: &mut ZLine, types: &Types, i: usize) {
     }
     let exact = t & (ty::ANY | ty::UNDEF);
     // `ADD long, x [double]`: the literal is converted to a double first.
-    let lit = match lit {
-        Value::Int(n) if t & ty::ANY == ty::DOUBLE => {
+    let lit = match lit.into_owned() {
+        Owned::Int(n) if t & ty::ANY == ty::DOUBLE => {
             let d = Value::Float(n as f64);
             if lit_first {
                 l.op1 = Z::Const(d.clone());
@@ -1011,11 +1010,11 @@ fn arith_identity(l: &mut ZLine, types: &Types, i: usize) {
             }
             d
         }
-        v => v,
+        v => Value::from(v),
     };
-    let zero = match lit {
-        Value::Int(0) => exact == ty::LONG,
-        Value::Float(f) => f == 0.0 && exact == ty::DOUBLE,
+    let zero = match lit.kind() {
+        Kind::Int(&0) => exact == ty::LONG,
+        Kind::Float(f) => *f == 0.0 && exact == ty::DOUBLE,
         _ => false,
     };
     let add_like = l.op == "ADD" || (l.op == "SUB" && !lit_first);
@@ -1025,9 +1024,9 @@ fn arith_identity(l: &mut ZLine, types: &Types, i: usize) {
         l.op2 = Z::Unused;
         return;
     }
-    let two = match lit {
-        Value::Int(2) => true,
-        Value::Float(f) => f == 2.0 && t & ty::LONG == 0,
+    let two = match lit.kind() {
+        Kind::Int(&2) => true,
+        Kind::Float(f) => *f == 2.0 && t & ty::LONG == 0,
         _ => false,
     };
     if l.op == "MUL" && t & NOT_NUM == 0 && two {
@@ -1070,9 +1069,7 @@ pub(crate) fn drop_empty_foreach(lines: &mut [ZLine]) {
     };
     for i in 0..lines.len() {
         let reset = &lines[i];
-        if reset.op != "FE_RESET_R"
-            || !matches!(&reset.op1, Z::Const(Value::Array(a)) if a.is_empty())
-        {
+        if reset.op != "FE_RESET_R" || !matches!(reset.op1.const_array(), Some(a) if a.is_empty()) {
             continue;
         }
         let (Some(iter), Some(end)) = (reset.res.tmp(), reset.targets().find_map(label)) else {

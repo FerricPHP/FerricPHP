@@ -13,6 +13,7 @@ use openssl::ssl::{
 };
 use openssl::x509::{X509Name, X509Ref, X509VerifyResult};
 use php_openssl::tls::matches_wildcard_name;
+use php_runtime::{KeyRef, Kind, Owned};
 use php_runtime::{Value, ZArray};
 use php_streams::diag::StreamErrorCode as Code;
 use php_vm::ext::VmResult;
@@ -316,8 +317,7 @@ fn use_private_key(b: &mut SslContextBuilder, path: &str, passphrase: Option<&st
                 return false;
             };
             PKey::private_key_from_pem_passphrase(&pem, p.as_bytes())
-                .ok()
-                .is_some_and(|k| b.set_private_key(&k).is_ok())
+                .is_ok_and(|k| b.set_private_key(&k).is_ok())
         }
         None => b.set_private_key_file(path, SslFiletype::PEM).is_ok(),
     }
@@ -460,7 +460,7 @@ fn enable_server_sni(
     let Some(val) = opts.get("SNI_server_certs") else {
         return Ok(true);
     };
-    let Value::Array(certs) = val else {
+    let Owned::Array(certs) = val.into_owned() else {
         warn(
             Code::Generic,
             "SNI_server_certs requires an array mapping host names to cert paths",
@@ -475,16 +475,16 @@ fn enable_server_sni(
         return Ok(false);
     }
     let mut list: Vec<(String, SslContext)> = Vec::new();
-    for (k, v) in certs.iter() {
-        let php_runtime::ArrayKey::Str(key) = k else {
+    for (k, v) in &certs {
+        let KeyRef::Str(key) = k.kind() else {
             warn(
                 Code::Generic,
                 "SNI_server_certs array requires string host name keys",
             );
             return Ok(false);
         };
-        let ctx = match v.deref() {
-            Value::Array(entry) => {
+        let ctx = match v.deref().into_owned() {
+            Owned::Array(entry) => {
                 let Some(local_cert) = entry.get_str(b"local_cert").map(Value::deref) else {
                     warn(Code::Generic, "local_cert not present in the array");
                     return Ok(false);
@@ -523,7 +523,7 @@ fn enable_server_sni(
                 };
                 sni_ctx(&cert_path, &pk_path)
             }
-            Value::Str(s) => {
+            Owned::Str(s) => {
                 let p = s.to_string_lossy();
                 if let Some(r) = resolve_path(vm, &p, "SNI_server_certs in ssl stream context") {
                     sni_ctx(&r, &r)
@@ -717,8 +717,8 @@ fn fingerprint(peer: &X509Ref, algo: &str) -> Option<String> {
 
 /// `php_openssl_x509_fingerprint_match`.
 fn fingerprint_match(peer: &X509Ref, val: &Value) -> bool {
-    match val {
-        Value::Str(s) => {
+    match val.kind() {
+        Kind::Str(s) => {
             let algo = match s.len() {
                 32 => "md5",
                 40 => "sha1",
@@ -737,16 +737,16 @@ fn fingerprint_match(peer: &X509Ref, val: &Value) -> bool {
             }
             ok
         }
-        Value::Array(arr) => {
+        Kind::Array(arr) => {
             const FORM: &str =
                 "Invalid peer_fingerprint array; [algo => fingerprint] form required";
             if arr.is_empty() {
                 warn(Code::Generic, FORM);
                 return false;
             }
-            for (k, v) in arr.iter() {
-                let (php_runtime::ArrayKey::Str(algo), Value::Str(expected)) = (k, v.deref())
-                else {
+            for (k, v) in arr {
+                let v = v.deref();
+                let (KeyRef::Str(algo), Kind::Str(expected)) = (k.kind(), v.kind()) else {
                     warn(Code::Generic, FORM);
                     return false;
                 };
@@ -905,7 +905,7 @@ pub(crate) fn apply_policy(ssl: &SslRef, peer: Option<&X509Ref>, p: &Policy) -> 
         }
     }
     if let Some(fp) = &p.fingerprint {
-        if matches!(fp, Value::Str(_) | Value::Array(_)) {
+        if matches!(fp.kind(), Kind::Str(_) | Kind::Array(_)) {
             if !fingerprint_match(peer, fp) {
                 return false;
             }

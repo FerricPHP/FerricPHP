@@ -5,6 +5,7 @@
 // Every handler has the `NativeFn` signature, fallible or not.
 #![allow(clippy::unnecessary_wraps)]
 
+use php_runtime::Owned;
 use std::rc::Rc;
 
 use php_runtime::{Obj, Value, ZArray, ZStr};
@@ -31,8 +32,8 @@ fn with_host<T>(
 
 /// An optional string argument (`None` when missing or null).
 fn opt_bytes(a: &Args, n: usize) -> Option<Vec<u8>> {
-    match a.opt(n)? {
-        Value::Str(s) => Some(s.as_bytes().to_vec()),
+    match a.opt(n)?.into_owned() {
+        Owned::Str(s) => Some(s.as_bytes().to_vec()),
         _ => None,
     }
 }
@@ -74,8 +75,8 @@ pub(crate) fn use_soap_error_handler(_vm: &mut Vm, a: &mut Args) -> VmResult<Val
 
 /// `is_soap_fault(mixed $object): bool`.
 pub(crate) fn is_soap_fault(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::Bool(match a.at(0) {
-        Value::Object(o) => class_of(&o).instance_of_name(b"soapfault"),
+    Ok(Value::Bool(match a.at(0).into_owned() {
+        Owned::Object(o) => class_of(&o).instance_of_name(b"soapfault"),
         _ => false,
     }))
 }
@@ -100,9 +101,9 @@ pub(crate) fn header_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let name = a.str(1);
     let data = a.get(2);
     let must = a.bool(3);
-    let actor = match a.opt(4) {
-        Some(Value::Str(s)) => Some(Actor::Uri(s.as_bytes().to_vec())),
-        Some(Value::Int(i)) => Some(Actor::Code(i)),
+    let actor = match a.opt(4).map(Value::into_owned) {
+        Some(Owned::Str(s)) => Some(Actor::Uri(s.as_bytes().to_vec())),
+        Some(Owned::Int(i)) => Some(Actor::Code(i)),
         _ => None,
     };
     with_host(vm, |h| {
@@ -154,12 +155,12 @@ pub(crate) fn fault_to_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 pub(crate) fn var_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let this = a.this_obj();
     let data = a.at(0);
-    let encoding = match a.opt(1) {
-        Some(Value::Int(i)) => Some(i),
+    let encoding = match a.opt(1).map(Value::into_owned) {
+        Some(Owned::Int(i)) => Some(i),
         _ => None,
     };
-    let opt_str = |n: usize| match a.opt(n) {
-        Some(Value::Str(s)) => Some(s),
+    let opt_str = |n: usize| match a.opt(n).map(Value::into_owned) {
+        Some(Owned::Str(s)) => Some(s),
         _ => None,
     };
     let (tn, tns, nn, nns) = (opt_str(2), opt_str(3), opt_str(4), opt_str(5));
@@ -218,7 +219,7 @@ pub(crate) fn server_fault(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `SoapServer::addSoapHeader(SoapHeader $header): void`.
 pub(crate) fn server_add_soap_header(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let this = a.this_obj();
-    let Value::Object(header) = a.at(0) else {
+    let Owned::Object(header) = a.at(0).into_owned() else {
         return Ok(Value::Null);
     };
     with_host(vm, |h| php_soap::server::add_soap_header(h, &this, header))?;
@@ -257,7 +258,7 @@ pub(crate) fn server_set_class(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `SoapServer::setObject(object $object): void`.
 pub(crate) fn server_set_object(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let this = a.this_obj();
-    let Value::Object(o) = a.at(0) else {
+    let Owned::Object(o) = a.at(0).into_owned() else {
         return Ok(Value::Null);
     };
     with_host(vm, |h| php_soap::server::set_object(h, &this, o))?;
@@ -318,10 +319,7 @@ pub(crate) fn client_call(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         // Backtraces show the trampoline as `__call('name', Array)`.
         if let Some(f) = vm.frames.last_mut() {
             if f.kind() == FrameKind::Builtin {
-                *f.args_mut() = vec![
-                    Some(Value::Str(n.clone())),
-                    Some(Value::Array(args.clone())),
-                ];
+                *f.args_mut() = vec![Value::Str(n.clone()), Value::Array(args.clone())];
             }
         }
         (n, args)
@@ -343,18 +341,20 @@ fn direct_call_args(vm: &mut Vm, a: &Args) -> VmResult<(ZStr, ZArray)> {
         );
         return Err(vm.throw("ArgumentCountError", &msg));
     }
-    let name = match a.values[0].deref() {
-        Value::Str(s) => s,
-        v @ (Value::Int(_) | Value::Float(_) | Value::Bool(_)) => vm.value_to_string(&v)?,
+    let name = match a.values[0].deref().into_owned() {
+        Owned::Str(s) => s,
+        v @ (Owned::Int(_) | Owned::Float(_) | Owned::Bool(_)) => {
+            vm.value_to_string(&Value::from(v))?
+        }
         other => {
             let msg = format!(
                 "SoapClient::__call(): Argument #1 ($name) must be of type string, {} given",
-                php_soap::client_type_name(&other)
+                php_soap::client_type_name(&Value::from(other))
             );
             return Err(vm.throw("TypeError", &msg));
         }
     };
-    let Value::Array(args) = a.values[1].deref() else {
+    let Owned::Array(args) = a.values[1].deref().into_owned() else {
         let msg = format!(
             "SoapClient::__call(): Argument #2 ($args) must be of type array, {} given",
             php_soap::client_type_name(&a.values[1])
@@ -369,8 +369,8 @@ pub(crate) fn client_soap_call(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let this = a.this_obj();
     let name = a.str(0);
     let args = a.array(1);
-    let options = match a.opt(2) {
-        Some(Value::Array(o)) => Some(o),
+    let options = match a.opt(2).map(Value::into_owned) {
+        Some(Owned::Array(o)) => Some(o),
         _ => None,
     };
     let input_headers = a.get(3);

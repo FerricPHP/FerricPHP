@@ -345,7 +345,7 @@ pub fn has_property(
             if check_empty {
                 Ok(Some(vm.value_to_bool(&v)?))
             } else {
-                Ok(Some(!matches!(v, Value::Null)))
+                Ok(Some(!v.is_null()))
             }
         }
     }
@@ -368,28 +368,29 @@ pub fn write_property(vm: &mut Vm, o: &Obj, name: &ZStr, v: &Value) -> VmResult<
             .rev()
             .find(|f| f.kind() != php_vm::vm::FrameKind::Builtin)
             .is_some_and(|f| f.code().strict_types);
-        let mode = match v.deref() {
-            Value::Int(i) => i,
-            other if strict => {
+        let dv = v.deref();
+        let mode = match dv.kind() {
+            php_runtime::Kind::Int(i) => *i,
+            _ if strict => {
                 let msg = format!(
                     "Cannot assign {} to property mysqli_driver::$report_mode of type int",
-                    crate::util::type_name(&other)
+                    crate::util::type_name(&dv)
                 );
                 return Err(vm.throw("TypeError", &msg));
             }
-            Value::Bool(b) => i64::from(b),
-            Value::Float(f) if f.fract() == 0.0 && f.is_finite() => {
+            php_runtime::Kind::Bool(b) => i64::from(*b),
+            php_runtime::Kind::Float(f) if f.fract() == 0.0 && f.is_finite() => {
                 #[allow(clippy::cast_possible_truncation)]
-                let i = f as i64;
+                let i = *f as i64;
                 i
             }
-            Value::Str(s) if s.to_string_lossy().trim().parse::<i64>().is_ok() => {
+            php_runtime::Kind::Str(s) if s.to_string_lossy().trim().parse::<i64>().is_ok() => {
                 s.to_string_lossy().trim().parse::<i64>().unwrap_or(0)
             }
-            other => {
+            _ => {
                 let msg = format!(
                     "Cannot assign {} to property mysqli_driver::$report_mode of type int",
-                    crate::util::type_name(&other)
+                    crate::util::type_name(&dv)
                 );
                 return Err(vm.throw("TypeError", &msg));
             }

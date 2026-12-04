@@ -76,6 +76,7 @@ use super::Num;
 use crate::opcode::{BinKind, ClassSpec, Code, FetchMode, Op, OpArray, Operand};
 use crate::vm::{CvSlot, Frame, Vm};
 use php_runtime::{BinaryOp, Value};
+use php_runtime::{Kind, Owned};
 use std::cell::OnceCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicI32, AtomicUsize};
@@ -92,7 +93,7 @@ const SLOT_LIMIT: u32 = 1 << 27;
 // The layout the byte offsets rely on.
 const _: () = {
     assert!(std::mem::size_of::<Value>() == 1 << SLOT_SHIFT);
-    assert!(std::mem::size_of::<Option<Value>>() == 1 << SLOT_SHIFT);
+    assert!(std::mem::size_of::<Value>() == 1 << SLOT_SHIFT);
     assert!(std::mem::size_of::<CvSlot>() == 1 << SLOT_SHIFT);
     assert!(std::mem::align_of::<CvSlot>() == std::mem::align_of::<Option<Value>>());
     assert!(std::mem::size_of::<Inst>() == 32);
@@ -248,14 +249,10 @@ impl Tape {
     /// The hot-loop tables, created with the tape.
     fn jit_init(&self, tape: &[Inst]) {
         let jt = self.jit.get_or_init(|| jit::Tables::new(tape));
-        self.jit_cnt.store(
-            jt.cnt() as *mut AtomicI32,
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        self.jit_tr.store(
-            jt.tr() as *mut AtomicUsize,
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        self.jit_cnt
+            .store(jt.cnt().cast_mut(), std::sync::atomic::Ordering::Relaxed);
+        self.jit_tr
+            .store(jt.tr().cast_mut(), std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Stop arming traces for this tape (a trace was refused or its
@@ -390,7 +387,7 @@ impl Inst {
 /// The bases the operand offsets of a frame's instructions are relative to.
 #[derive(Clone, Copy)]
 struct St {
-    /// The frame's compiled variables (`[Option<Value>]`).
+    /// The frame's compiled variables (`[Value]`).
     cvs: *mut u8,
     /// The frame's temporaries (`[Value]`).
     tmps: *mut u8,
@@ -405,19 +402,20 @@ struct St {
 ///
 /// # Safety
 /// `off` is a slot offset [`lower`] validated for the frame `st` is of.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always, clippy::cast_ptr_alignment)] // a slot offset from a slot vector's base
-unsafe fn cv_slot<'a>(st: St, off: u32) -> &'a mut Option<Value> {
-    // SAFETY: the caller's contract; a `CvSlot` is a transparent
-    // `Option<Value>`.
-    unsafe { &mut *st.cvs.add(off as usize).cast::<Option<Value>>() }
+unsafe fn cv_slot<'a>(st: St, off: u32) -> &'a mut Value {
+    // SAFETY: the caller's contract; a `CvSlot` is a transparent zval.
+    unsafe { &mut *st.cvs.add(off as usize).cast::<Value>() }
 }
 
 /// The temporary slot at byte offset `off`.
 ///
 /// # Safety
 /// As [`cv_slot`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always, clippy::cast_ptr_alignment)] // a slot offset from a slot vector's base
 unsafe fn tmp_slot<'a>(st: St, off: u32) -> &'a mut Value {
     // SAFETY: the caller's contract.
@@ -429,7 +427,8 @@ unsafe fn tmp_slot<'a>(st: St, off: u32) -> &'a mut Value {
 ///
 /// # Safety
 /// `f` is the current frame, whose slot vectors the tape's offsets fit.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // a few loads at the top of a thin handler
 unsafe fn frame_st(f: *mut Frame) -> St {
     // SAFETY: the caller's contract.
@@ -447,7 +446,8 @@ unsafe fn frame_st(f: *mut Frame) -> St {
 ///
 /// # Safety
 /// As [`cv_slot`]; for [`KL`], `x` is a validated literal offset.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(
     clippy::inline_always,
     clippy::cast_possible_wrap,
@@ -458,44 +458,43 @@ unsafe fn num<const K: u8>(st: St, x: u32) -> Option<Num> {
     // `K` names.
     let v: &Value = unsafe {
         match K {
-            KC => match &*st.cvs.add(x as usize).cast::<Option<Value>>() {
-                Some(v) => v,
-                None => return None,
-            },
+            // (`IS_UNDEF` is no number: no separate test.)
+            KC => &*st.cvs.add(x as usize).cast::<Value>(),
             KT => &*st.tmps.add(x as usize).cast::<Value>(),
             KI => return Some(Num::Int(i64::from(x as i32))),
             _ => &*st.lits.add(x as usize).cast::<Value>(),
         }
     };
-    match v {
-        Value::Int(i) => Some(Num::Int(*i)),
-        Value::Float(f) => Some(Num::Float(*f)),
-        _ => None,
-    }
+    crate::exec::hot::num_of_value(v)
 }
 
 /// Whether a temporary slot holds nothing to release (a store over it is a
 /// plain write).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 fn is_scalar(v: &Value) -> bool {
-    matches!(
-        v,
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+    v.ty_in(
+        php_runtime::tymask::UNDEF
+            | php_runtime::tymask::NULL
+            | php_runtime::tymask::BOOL
+            | php_runtime::tymask::LONG
+            | php_runtime::tymask::DOUBLE,
     )
 }
 
 /// The scalar `v` holds, copied; `None` for anything reference-counted.
 /// (Where the value is known to be a scalar, copying its 16 bytes with
 /// `std::ptr::read` is cheaper: this rebuilds it variant by variant.)
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always, dead_code)] // for the family modules
 fn scalar_of(v: &Value) -> Option<Value> {
-    match v {
-        Value::Null => Some(Value::Null),
-        Value::Bool(b) => Some(Value::Bool(*b)),
-        Value::Int(i) => Some(Value::Int(*i)),
-        Value::Float(f) => Some(Value::Float(*f)),
+    match v.kind() {
+        Kind::Undef | Kind::Null => Some(Value::Null),
+        Kind::Bool(b) => Some(Value::Bool(*b)),
+        Kind::Int(i) => Some(Value::Int(*i)),
+        Kind::Float(f) => Some(Value::Float(*f)),
         _ => None,
     }
 }
@@ -503,7 +502,8 @@ fn scalar_of(v: &Value) -> Option<Value> {
 /// Whether two ints compare as a smart branch whose mask has the int
 /// outcomes `M` (`LESS` = 1, `EQUAL` = 2, `GREATER` = 4) takes its jump:
 /// `(M & int_outcome(x, y)) != 0`, as one comparison.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 fn int_test<const M: u8>(x: i64, y: i64) -> bool {
     match M {
@@ -574,7 +574,8 @@ struct Out {
 /// changed, for anything else: a NaN (the generic op reports it), an array
 /// or an object the temporary alone holds (its release may queue a
 /// destructor), a reference.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 // The test of the tape's jumps on a temporary; a float's truth is its
 // comparison with zero.
 #[allow(clippy::inline_always, clippy::float_cmp)]
@@ -584,19 +585,20 @@ fn tmp_truth(slot: &mut Value) -> Option<bool> {
     // WordPress: 97%), on a test of its own. As one case of the match
     // below, it was reached through a jump table on the tag, a second
     // indirect jump in the row.
-    if let Value::Bool(b) = *slot {
+    let t = slot.ty();
+    if t == php_runtime::ty::TRUE || t == php_runtime::ty::FALSE {
         // A scalar owns nothing: overwritten without the drop glue.
         std::mem::forget(std::mem::take(slot));
-        return Some(b);
+        return Some(t == php_runtime::ty::TRUE);
     }
     std::hint::cold_path();
-    let truth = match *slot {
-        Value::Bool(b) => b,
-        Value::Int(i) => i != 0,
-        Value::Null => false,
-        Value::Float(x) if !x.is_nan() => x != 0.0,
-        Value::Str(_) => return Some(str_truth(slot)),
-        Value::Array(_) | Value::Object(_) => return scalar::rc_tmp_truth(slot),
+    let truth = match slot.kind() {
+        Kind::Bool(b) => *b,
+        Kind::Int(i) => *i != 0,
+        Kind::Undef | Kind::Null => false,
+        Kind::Float(x) if !x.is_nan() => *x != 0.0,
+        Kind::Str(_) => return Some(str_truth(slot)),
+        Kind::Array(_) | Kind::Object(_) => return scalar::rc_tmp_truth(slot),
         _ => return None,
     };
     // A scalar owns nothing: overwritten without the drop glue.
@@ -608,14 +610,15 @@ fn tmp_truth(slot: &mut Value) -> Option<bool> {
 /// for `""` and `"0"` (`zend_is_true` of a string).
 #[inline(never)]
 fn str_truth(slot: &mut Value) -> bool {
-    match std::mem::take(slot) {
-        Value::Str(s) => !(s.is_empty() || s.as_bytes() == b"0"),
+    match std::mem::take(slot).into_owned() {
+        Owned::Str(s) => !(s.is_empty() || s.as_bytes() == b"0"),
         // Not reached: the caller saw a string.
         _ => false,
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 fn step_out(ip: *const Inst) -> Out {
     Out {
@@ -631,7 +634,8 @@ fn step_out(ip: *const Inst) -> Out {
 /// byte, addressed off the thread pointer: no lazy-initialisation test
 /// and no pointer to load first, so nothing to set up on the way into the
 /// loops either).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the per-instruction poll
 fn due() -> bool {
     crate::interrupt::safe_point_due()
@@ -639,7 +643,8 @@ fn due() -> bool {
 
 /// A row that declined (its operands are not what it handles): the way
 /// out to the generic step, laid out off the core loop's straight path.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 fn declined(ip: *const Inst) -> Out {
     std::hint::cold_path();
@@ -1084,7 +1089,8 @@ macro_rules! tape_ops {
         /// # Safety
         /// `ip` points into a tape [`lower`] built for the op array the
         /// frame of `st` runs, and that frame is [`usable`].
-        #[inline(always)]
+        #[cfg_attr(not(debug_assertions), inline(always))]
+        #[cfg_attr(debug_assertions, inline)]
         #[allow(
             clippy::inline_always,
             clippy::too_many_lines,
@@ -1241,39 +1247,37 @@ macro_rules! tape_ops {
                         }
                     }
                     TOp::IncC => {
-                        match cv_slot(st, inst.a) {
-                            Some(Value::Int(i)) => {
-                                let Some(n) = i.checked_add(1) else {
-                                    return declined(ip);
-                                };
-                                *i = n;
-                            }
-                            Some(Value::Float(x)) => *x += 1.0,
+                        let slot = cv_slot(st, inst.a);
+                        if let Some(i) = slot.as_int_mut() {
+                            let Some(n) = i.checked_add(1) else {
+                                return declined(ip);
+                            };
+                            *i = n;
+                        } else if let Some(x) = slot.as_float_mut() {
+                            *x += 1.0;
+                        } else {
                             // A `static` or `global` variable's reference.
-                            _ => {
-                                let s = st.cvs.add(inst.a as usize).cast::<Option<Value>>();
-                                if !super::spec::incdec_through(s, true, false, std::ptr::null_mut()) {
-                                    return step_out(ip);
-                                }
+                            let s = st.cvs.add(inst.a as usize).cast::<Value>();
+                            if !super::spec::incdec_through(s, true, false, std::ptr::null_mut()) {
+                                return step_out(ip);
                             }
                         }
                         ip = ip.add(1);
                     }
                     TOp::DecC => {
-                        match cv_slot(st, inst.a) {
-                            Some(Value::Int(i)) => {
-                                let Some(n) = i.checked_sub(1) else {
-                                    return declined(ip);
-                                };
-                                *i = n;
-                            }
-                            Some(Value::Float(x)) => *x -= 1.0,
+                        let slot = cv_slot(st, inst.a);
+                        if let Some(i) = slot.as_int_mut() {
+                            let Some(n) = i.checked_sub(1) else {
+                                return declined(ip);
+                            };
+                            *i = n;
+                        } else if let Some(x) = slot.as_float_mut() {
+                            *x -= 1.0;
+                        } else {
                             // A `static` or `global` variable's reference.
-                            _ => {
-                                let s = st.cvs.add(inst.a as usize).cast::<Option<Value>>();
-                                if !super::spec::incdec_through(s, false, false, std::ptr::null_mut()) {
-                                    return step_out(ip);
-                                }
+                            let s = st.cvs.add(inst.a as usize).cast::<Value>();
+                            if !super::spec::incdec_through(s, false, false, std::ptr::null_mut()) {
+                                return step_out(ip);
                             }
                         }
                         ip = ip.add(1);
@@ -1287,29 +1291,26 @@ macro_rules! tape_ops {
                         if !is_scalar(d) {
                             return step_out(ip);
                         }
-                        match cv_slot(st, inst.a) {
-                            Some(Value::Int(i)) => {
-                                let old = *i;
-                                let n = if inc { old.checked_add(1) } else { old.checked_sub(1) };
-                                let Some(n) = n else {
-                                    return declined(ip);
-                                };
-                                *i = n;
-                                std::ptr::write(d, Value::Int(if post { old } else { n }));
-                            }
-                            Some(Value::Float(x)) => {
-                                let old = *x;
-                                let n = if inc { old + 1.0 } else { old - 1.0 };
-                                *x = n;
-                                std::ptr::write(d, Value::Float(if post { old } else { n }));
-                            }
+                        let slot = cv_slot(st, inst.a);
+                        if let Some(i) = slot.as_int_mut() {
+                            let old = *i;
+                            let n = if inc { old.checked_add(1) } else { old.checked_sub(1) };
+                            let Some(n) = n else {
+                                return declined(ip);
+                            };
+                            *i = n;
+                            std::ptr::write(d, Value::Int(if post { old } else { n }));
+                        } else if let Some(x) = slot.as_float_mut() {
+                            let old = *x;
+                            let n = if inc { old + 1.0 } else { old - 1.0 };
+                            *x = n;
+                            std::ptr::write(d, Value::Float(if post { old } else { n }));
+                        } else {
                             // A `static` or `global` variable's reference
                             // (`d` holds a scalar: overwritten as it is).
-                            _ => {
-                                let s = st.cvs.add(inst.a as usize).cast::<Option<Value>>();
-                                if !super::spec::incdec_through(s, inc, post, d) {
-                                    return step_out(ip);
-                                }
+                            let s = st.cvs.add(inst.a as usize).cast::<Value>();
+                            if !super::spec::incdec_through(s, inc, post, d) {
+                                return step_out(ip);
                             }
                         }
                         ip = ip.add(1);
@@ -1319,11 +1320,9 @@ macro_rules! tape_ops {
                     // rebuilding it variant by variant made the compiler
                     // shuffle it through the stack in pieces.
                     TOp::AssignC => {
-                        let s = st.cvs.add(inst.b as usize).cast::<Option<Value>>();
-                        let d = st.cvs.add(inst.a as usize).cast::<Option<Value>>();
-                        if !matches!(&*s, Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)))
-                            || !matches!(&*d, None | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)))
-                        {
+                        let s = st.cvs.add(inst.b as usize).cast::<Value>();
+                        let d = st.cvs.add(inst.a as usize).cast::<Value>();
+                        if (*s).is_refcounted() || (*s).is_undef() || (*d).is_refcounted() {
                             // A string, an array or an object on either
                             // side: copied and released out of line, then
                             // the poll every releasing op ends with.
@@ -1345,14 +1344,12 @@ macro_rules! tape_ops {
                     }
                     TOp::AssignT => {
                         let s = st.tmps.add(inst.b as usize).cast::<Value>();
-                        let d = st.cvs.add(inst.a as usize).cast::<Option<Value>>();
+                        let d = st.cvs.add(inst.a as usize).cast::<Value>();
                         // Any value but a reference moves out of the
                         // temporary (a string, an array or an object as
                         // well: `hot::assign_cv_in` moves them); the
                         // variable's old value must own nothing.
-                        if matches!(&*s, Value::Reference(_))
-                            || !matches!(&*d, None | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)))
-                        {
+                        if (*s).is_reference() || (*d).is_refcounted() {
                             // As in `AssignC`.
                             if !scalar::assign_cv_any(st.f, inst, true) {
                                 return step_out(ip);
@@ -1364,19 +1361,19 @@ macro_rules! tape_ops {
                             }
                             continue;
                         }
-                        std::ptr::write(d, Some(std::ptr::read(s)));
+                        std::ptr::write(d, std::ptr::read(s));
                         // The temporary is consumed (`std::mem::take` in
                         // `hot::assign_cv_in`).
-                        std::ptr::write(s, Value::Null);
+                        std::ptr::write(s, Value::UNDEF);
                         ip = ip.add(1);
                     }
                     TOp::AssignI => {
                         let d = cv_slot(st, inst.a);
-                        if !matches!(d, None | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_))) {
+                        if d.is_refcounted() {
                             return step_out(ip);
                         }
                         #[allow(clippy::cast_possible_wrap)]
-                        std::ptr::write(d, Some(Value::Int(i64::from(inst.b as i32))));
+                        std::ptr::write(d, Value::Int(i64::from(inst.b as i32)));
                         ip = ip.add(1);
                     }
                     TOp::AssignL => {
@@ -1385,10 +1382,10 @@ macro_rules! tape_ops {
                         let s = st.lits.add(inst.b as usize).cast::<Value>();
                         debug_assert!(is_scalar(&*s));
                         let d = cv_slot(st, inst.a);
-                        if !matches!(d, None | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_))) {
+                        if d.is_refcounted() {
                             return step_out(ip);
                         }
-                        std::ptr::write(d, Some(std::ptr::read(s)));
+                        std::ptr::write(d, std::ptr::read(s));
                         ip = ip.add(1);
                     }
                     $(
@@ -1420,7 +1417,7 @@ macro_rules! tape_ops {
                             let Some(Num::Int(y)) = num::<{ $ikb }>(st, inst.b) else {
                                 return step_out(ip);
                             };
-                            let Some(Value::Int(i)) = cv_slot(st, inst.a) else {
+                            let Some(i) = cv_slot(st, inst.a).as_int_mut() else {
                                 return step_out(ip);
                             };
                             let n = if $iinc { i.checked_add(1) } else { i.checked_sub(1) };
@@ -1509,16 +1506,14 @@ macro_rules! tape_ops {
                             // op is then done); else into the temporary,
                             // for that `AssignCv`.
                             let d = cv_slot(st, inst.c);
-                            match d {
-                                None | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) => {
-                                    std::ptr::write(d, Some(match n {
-                                        Num::Int(i) => Value::Int(i),
-                                        Num::Float(x) => Value::Float(x),
-                                    }));
-                                    ip = ip.add(2);
-                                }
-                                _ => return step_out(ip),
+                            if d.is_refcounted() {
+                                return step_out(ip);
                             }
+                            std::ptr::write(d, match n {
+                                Num::Int(i) => Value::Int(i),
+                                Num::Float(x) => Value::Float(x),
+                            });
+                            ip = ip.add(2);
                         }
                     )*
                     $(
@@ -1527,31 +1522,33 @@ macro_rules! tape_ops {
                                 return step_out(ip);
                             };
                             let slot = cv_slot(st, inst.a);
-                            match (&mut *slot, y) {
-                                (Some(Value::Int(i)), Num::Int(y)) => {
-                                    // An overflow is `num_bin`'s (a float).
-                                    let Some(r) = int_arith!($oop, *i, y) else {
-                                        return declined(ip);
-                                    };
-                                    *i = r;
+                            if let Some(i) = slot.as_int_mut() {
+                                match y {
+                                    Num::Int(y) => {
+                                        // An overflow is `num_bin`'s (a float).
+                                        let Some(r) = int_arith!($oop, *i, y) else {
+                                            return declined(ip);
+                                        };
+                                        *i = r;
+                                    }
+                                    // An int variable and a float: the
+                                    // variable becomes a float (an int:
+                                    // nothing to release).
+                                    Num::Float(y) => {
+                                        #[allow(clippy::cast_precision_loss)] // php-src's (double) widening
+                                        let r = float_arith!($oop, *i as f64, y);
+                                        std::ptr::write(slot, Value::Float(r));
+                                    }
                                 }
-                                (Some(Value::Float(x)), Num::Float(y)) => {
-                                    *x = float_arith!($oop, *x, y);
-                                }
-                                (Some(Value::Float(x)), Num::Int(y)) => {
-                                    #[allow(clippy::cast_precision_loss)] // php-src's (double) widening
-                                    let y = y as f64;
-                                    *x = float_arith!($oop, *x, y);
-                                }
-                                // An int variable and a float: the variable
-                                // becomes a float (an int: nothing to
-                                // release).
-                                (Some(Value::Int(i)), Num::Float(y)) => {
-                                    #[allow(clippy::cast_precision_loss)] // php-src's (double) widening
-                                    let r = float_arith!($oop, *i as f64, y);
-                                    std::ptr::write(slot, Some(Value::Float(r)));
-                                }
-                                _ => return step_out(ip),
+                            } else if let Some(x) = slot.as_float_mut() {
+                                #[allow(clippy::cast_precision_loss)] // php-src's (double) widening
+                                let y = match y {
+                                    Num::Float(y) => y,
+                                    Num::Int(y) => y as f64,
+                                };
+                                *x = float_arith!($oop, *x, y);
+                            } else {
+                                return step_out(ip);
                             }
                             ip = ip.add(1);
                         }
@@ -1748,8 +1745,9 @@ fn step_slow(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usize {
             f.slots
                 .cvs()
                 .get(cv as usize)
-                .and_then(crate::vm::CvSlot::get),
-            Some(Value::Object(_))
+                .and_then(crate::vm::CvSlot::get)
+                .map(Value::kind),
+            Some(Kind::Object(_))
         ) {
             std::hint::cold_path();
             return DECLINED;
@@ -1771,7 +1769,7 @@ fn step_slow(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usize {
             Operand::Tmp(t) => f.slots.tmps().get(t as usize),
             _ => None,
         };
-        if matches!(obj, Some(Value::Object(_))) {
+        if matches!(obj.map(Value::kind), Some(Kind::Object(_))) {
             std::hint::cold_path();
             return DECLINED;
         }
@@ -1790,12 +1788,12 @@ pub(crate) fn src(code: &OpArray, o: Operand) -> Option<(u8, u32)> {
     match o {
         Operand::Cv(i) => Some((KC, cv_off(code, i)?)),
         Operand::Tmp(t) | Operand::TmpKeep(t) => Some((KT, tmp_off(code, t)?)),
-        Operand::Lit(l) => match code.literals.get(l as usize)? {
-            Value::Int(v) => match i32::try_from(*v) {
+        Operand::Lit(l) => match code.literals.get(l as usize)?.kind() {
+            Kind::Int(v) => match i32::try_from(*v) {
                 Ok(small) => Some((KI, small as u32)),
                 Err(_) => Some((KL, lit_off(l)?)),
             },
-            Value::Float(_) => Some((KL, lit_off(l)?)),
+            Kind::Float(_) => Some((KL, lit_off(l)?)),
             _ => None,
         },
         Operand::Unused => None,
@@ -2153,7 +2151,8 @@ const fn pl_mode_code(m: FetchMode) -> u8 {
 }
 
 /// The fetch mode of a place row's `e`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 fn pl_mode_of(e: u8) -> FetchMode {
     match e {
@@ -2176,7 +2175,8 @@ const fn pl_val_code(o: Operand) -> Option<(u8, u32)> {
 }
 
 /// The operand of a place row's `(e, d)` ([`pl_val_code`]).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 fn pl_val_of(e: u8, d: u32) -> Operand {
     match e {
@@ -2327,10 +2327,10 @@ fn place_row_inst(code: &OpArray, i: usize, row: TOp) -> Option<Inst> {
     };
     Some(Inst {
         k,
+        e,
         a,
         b,
         d,
-        e,
         ..Inst::plain(row)
     })
 }
@@ -2476,16 +2476,19 @@ fn unset_cv_row(f: &mut Frame, cv: u32) -> bool {
         std::hint::cold_path();
         return false;
     };
-    if !super::spec::is_plain_slot(slot.get()) {
+    if !super::spec::is_plain_slot(slot.value()) {
         std::hint::cold_path();
         return false;
     }
     // A scalar owns nothing (forgotten, without the drop glue's call); a
     // string's release has no side effect.
     if let Some(old) = slot.set(None) {
-        if matches!(
-            old,
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+        if old.ty_in(
+            php_runtime::tymask::UNDEF
+                | php_runtime::tymask::NULL
+                | php_runtime::tymask::BOOL
+                | php_runtime::tymask::LONG
+                | php_runtime::tymask::DOUBLE,
         ) {
             std::mem::forget(old);
         } else {
@@ -2684,8 +2687,8 @@ fn lower_numeric(code: &OpArray, i: usize) -> Option<Inst> {
                     b: tmp_off(code, t)?,
                     ..plain(TOp::AssignT)
                 },
-                Operand::Lit(l) => match code.literals.get(l as usize)? {
-                    Value::Int(v) => match i32::try_from(*v) {
+                Operand::Lit(l) => match code.literals.get(l as usize)?.kind() {
+                    Kind::Int(v) => match i32::try_from(*v) {
                         #[allow(clippy::cast_sign_loss)]
                         Ok(small) => Inst {
                             a,
@@ -2698,7 +2701,7 @@ fn lower_numeric(code: &OpArray, i: usize) -> Option<Inst> {
                             ..plain(TOp::AssignL)
                         },
                     },
-                    Value::Null | Value::Bool(_) | Value::Float(_) => Inst {
+                    Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Float(_) => Inst {
                         a,
                         b: lit_off(l)?,
                         ..plain(TOp::AssignL)
@@ -2809,7 +2812,8 @@ pub(super) fn worth_entering(code: &Code, at: usize) -> bool {
 /// the tape's offsets point (see the module's safety notes), and no symbol
 /// table mirrors its compiled variables (a write would have to be copied
 /// there: `hot::step` does that).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // three tests on the way into the loop
 fn usable(f: &Frame, code: &OpArray) -> bool {
     !f.symtab_attached()
@@ -3398,7 +3402,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                 fresh = false;
                 // (The mark is tested here: a frame without it pays no
                 // call for the attempt.)
-                let plain = vm.frames.last().is_some_and(|f| f.plain());
+                let plain = vm.frames.last().is_some_and(super::super::vm::Frame::plain);
                 // (Declined in the loop just now: not tried again.)
                 let tried = std::mem::take(&mut ret_declined);
                 (plain && !tried && vm.return_plain::<false>(val, base, at + 1)) || {
@@ -3478,7 +3482,8 @@ const UP_RETURN: u8 = 2;
 /// stays current, as `run_tape`'s `code` is. With [`UP_LEAVE`], the
 /// current frame made the call the return just returned from, from its
 /// tape (as above).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // three times in `run_tape`, a few loads
 unsafe fn take_up<const MODE: u8>(
     vm: &mut Vm,
@@ -3645,7 +3650,8 @@ fn pending_builtin(vm: &Vm) -> bool {
 
 /// Turns a prepared call back into the generic pending call
 /// ([`calls::materialize`]).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // a test on every way out of the loop
 fn flush(vm: &mut Vm, prep: &mut Option<calls::Prepared>) {
     // Tested first: `take` would store `None` back on every way out.
@@ -4024,9 +4030,9 @@ fn plan_method_site(vm: &Vm, obj: Operand, lit: u32, at: usize, site: usize) {
         Operand::Tmp(t) => f.slots.tmps().get(t as usize),
         _ => None,
     };
-    let o = match (obj, o) {
+    let o = match (obj, o.map(Value::kind)) {
         (Operand::Unused, _) => f.this(),
-        (_, Some(Value::Object(o))) => Some(o),
+        (_, Some(Kind::Object(o))) => Some(o),
         _ => None,
     };
     let Some(o) = o else {
@@ -4069,11 +4075,14 @@ fn init_dyn_method_call_vm(vm: &mut Vm, obj: Operand, name: Operand, at: usize) 
     };
     let obj_ok = match obj {
         Operand::Unused => f.this().is_some(),
-        o => matches!(peek(o), Some(Value::Object(_))),
+        o => matches!(peek(o).map(Value::kind), Some(Kind::Object(_))),
     };
     let name_ok = match name {
-        Operand::Lit(l) => matches!(f.code().literals.get(l as usize), Some(Value::Str(_))),
-        n => matches!(peek(n), Some(Value::Str(_))),
+        Operand::Lit(l) => matches!(
+            f.code().literals.get(l as usize).map(Value::kind),
+            Some(Kind::Str(_))
+        ),
+        n => matches!(peek(n).map(Value::kind), Some(Kind::Str(_))),
     };
     if !obj_ok || !name_ok {
         std::hint::cold_path();
@@ -4339,11 +4348,15 @@ fn declined_cast_object(
                         f.slots
                             .cvs()
                             .get(cv as usize)
-                            .and_then(crate::vm::CvSlot::get),
-                        Some(Value::Object(_))
+                            .and_then(crate::vm::CvSlot::get)
+                            .map(Value::kind),
+                        Some(Kind::Object(_))
                     ),
                     Operand::Tmp(t) => {
-                        matches!(f.slots.tmps().get(t as usize), Some(Value::Object(_)))
+                        matches!(
+                            f.slots.tmps().get(t as usize).map(Value::kind),
+                            Some(Kind::Object(_))
+                        )
                     }
                     _ => false,
                 }
@@ -4359,7 +4372,7 @@ fn declined_cast_object(
             // without the runtime's conversion layers; a class with a
             // cast handler of its own, or without the method, as `Vm::cast`
             // converts it.
-            if let Value::Object(o) = &x {
+            if let Some(o) = x.as_object() {
                 if crate::ext::hooks_of(o).and_then(|h| h.cast).is_none() {
                     if let Some(s) = vm.object_to_string_opt(o)? {
                         return Ok(Value::Str(s));
@@ -4393,19 +4406,18 @@ fn declined_dim_object(
     ops: &[Op],
     at: usize,
 ) -> usize {
-    let cv = match ops.get(at) {
-        Some(&Op::AssignDimCv { cv, .. } | &Op::FetchDimCv { cv, .. }) => cv,
-        _ => {
-            std::hint::cold_path();
-            return DECLINED;
-        }
+    let cv = if let Some(&Op::AssignDimCv { cv, .. } | &Op::FetchDimCv { cv, .. }) = ops.get(at) {
+        cv
+    } else {
+        std::hint::cold_path();
+        return DECLINED;
     };
     let is_object = vm
         .frames
         .last()
         .and_then(|f| f.slots.cvs().get(cv as usize))
         .and_then(crate::vm::CvSlot::get)
-        .is_some_and(|v| matches!(v, Value::Object(_)));
+        .is_some_and(|v| v.ty_in(php_runtime::tymask::OBJECT));
     if !is_object {
         std::hint::cold_path();
         return DECLINED;
@@ -4771,7 +4783,8 @@ fn run_vm_op(vm: &mut Vm, ops: &[Op], at: usize) -> usize {
 /// `global $name` into variable `cv` (the op at `at`): the warm bind
 /// (`Vm::bind_global_cached`) over a variable whose old value releases
 /// nothing (see [`run_vm_op`]); the op after it, else [`DECLINED`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // twice: the row and `run_vm_op`
 fn bind_global(vm: &mut Vm, cv: u32, name: u32, at: usize) -> usize {
     if bind_target_plain(vm, cv) && vm.bind_global_cached(cv, name) {
@@ -4783,7 +4796,8 @@ fn bind_global(vm: &mut Vm, cv: u32, name: u32, at: usize) -> usize {
 
 /// `static $x` into variable `cv` once initialised (`Vm::bind_static_cached`),
 /// as [`bind_global`]: `skip`, past the initialiser, else [`DECLINED`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // twice: the row and `run_vm_op`
 fn bind_static(vm: &mut Vm, cv: u32, idx: u32, skip: u32) -> usize {
     if bind_target_plain(vm, cv) && vm.bind_static_cached(cv, idx) {
@@ -4874,9 +4888,14 @@ fn bind_target_plain(vm: &Vm, cv: u32) -> bool {
         .and_then(|f| f.slots.cvs().get(cv as usize))
         .is_some_and(|slot| {
             matches!(
-                slot.get(),
+                slot.get().map(Value::kind),
                 None | Some(
-                    Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
+                    Kind::Undef
+                        | Kind::Null
+                        | Kind::Bool(_)
+                        | Kind::Int(_)
+                        | Kind::Float(_)
+                        | Kind::Str(_)
                 )
             )
         })
@@ -4947,7 +4966,7 @@ fn auto_global_of(code: &OpArray, place: u32) -> Option<usize> {
         std::hint::cold_path();
         return None;
     };
-    let Value::Str(name) = code.literals.get(*lit as usize)? else {
+    let Kind::Str(name) = code.literals.get(*lit as usize)?.kind() else {
         std::hint::cold_path();
         return None;
     };
@@ -5022,7 +5041,8 @@ const CALL_THREW: usize = 1 << (usize::BITS - 3);
 /// call is kept in `prep` for its `DoCall` (a builtin's, one `enter`
 /// declines, or one whose `Send`s were not all passed here), and the op
 /// where the tape goes on is returned.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // one copy per kind of call start
 fn send_and_enter(
     vm: &mut Vm,
@@ -5042,7 +5062,8 @@ fn send_and_enter(
 
 /// The rest of [`send_and_enter`] once the arguments are passed: the call
 /// made when the op at `next` is its `DoCall`, else kept in `prep`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // one copy per kind of call start
 fn enter_after_sends(
     vm: &mut Vm,
@@ -5223,7 +5244,8 @@ const SP_LIST: u8 = 2;
 
 /// The class operand of a class-constant row: `e` with, for a named
 /// class, its literal in `p`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always, clippy::cast_possible_truncation)] // one match in a thin handler
 fn statics_class(inst: &Inst) -> ClassSpec {
     match inst.e {
@@ -5236,7 +5258,8 @@ fn statics_class(inst: &Inst) -> ClassSpec {
 }
 
 /// The fetch mode of a static-property row (`e`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // one match in a thin handler
 fn statics_mode(inst: &Inst) -> FetchMode {
     match inst.e {

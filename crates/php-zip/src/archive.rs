@@ -21,6 +21,7 @@
     clippy::cast_possible_wrap
 )]
 
+use php_runtime::{Kind, Owned};
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString};
 use std::ptr::{self, NonNull};
@@ -479,7 +480,7 @@ fn option_long(host: &mut dyn ZipHost, name: &str, v: &Value) -> RtResult<i64> {
 }
 
 fn option_path(name: &str, v: &Value) -> RtResult<Vec<u8>> {
-    let Value::Str(s) = v else {
+    let Kind::Str(s) = v.kind() else {
         return Err(RuntimeError::TypeError(format!(
             "Option \"{name}\" must be of type string, {} given",
             v.value_name()
@@ -504,13 +505,14 @@ fn parse_options(host: &mut dyn ZipHost, options: &ZArray) -> RtResult<ZipOption
     let mut opts = ZipOptions::default();
     let get = |k: &str| options.get_str(k.as_bytes()).map(Value::deref);
     if let Some(v) = get("remove_all_path") {
-        match v {
-            Value::Bool(b) => opts.remove_all_path = b,
+        match v.into_owned() {
+            Owned::Bool(b) => opts.remove_all_path = b,
             other => {
+                let other = Value::from(other);
                 return Err(RuntimeError::TypeError(format!(
                     "Option \"remove_all_path\" must be of type bool, {} given",
                     other.value_name()
-                )))
+                )));
             }
         }
     }
@@ -535,7 +537,7 @@ fn parse_options(host: &mut dyn ZipHost, options: &ZArray) -> RtResult<ZipOption
     if let Some(v) = get("enc_method") {
         opts.enc_method = option_long(host, "enc_method", &v)? as i16;
         if let Some(v) = get("enc_password") {
-            let Value::Str(s) = &v else {
+            let Kind::Str(s) = v.kind() else {
                 return Err(RuntimeError::TypeError(format!(
                     "Option \"enc_password\" must be of type string, {} given",
                     v.value_name()
@@ -1482,8 +1484,8 @@ impl ZipArchive {
                     return Ok(false);
                 }
                 for v in list.values() {
-                    match v.deref() {
-                        Value::Str(s) => {
+                    match v.deref().into_owned() {
+                        Owned::Str(s) => {
                             if !crate::extract::extract_file(za, pathto, s.as_bytes(), -1) {
                                 return Ok(false);
                             }
@@ -1495,7 +1497,7 @@ impl ZipArchive {
                                 "files",
                                 &format!(
                                     "must only have elements of type string, {} given",
-                                    other.value_name()
+                                    Value::from(other).value_name()
                                 ),
                             ))
                         }
@@ -1989,9 +1991,9 @@ impl ZipArchive {
     pub fn has_property(&self, name: &[u8], not_empty: bool) -> Option<bool> {
         let v = self.read_property(name)?;
         Some(if not_empty {
-            match v {
-                Value::Int(i) => i != 0,
-                Value::Str(s) => !(s.is_empty() || s.as_bytes() == b"0"),
+            match v.into_owned() {
+                Owned::Int(i) => i != 0,
+                Owned::Str(s) => !(s.is_empty() || s.as_bytes() == b"0"),
                 _ => false,
             }
         } else {

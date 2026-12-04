@@ -10,6 +10,7 @@ use crate::opcode::{ForeachKind, Operand, PlaceId};
 use crate::props::PropLookup;
 use crate::vm::{ForeachIter, Vm, VmResult};
 use php_runtime::{ArrayKey, Obj, PhpRef, Value, ZArray, ZStr};
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 impl Vm {
     /// Calls the `Iterator` / `IteratorAggregate` method `which` (an
@@ -18,12 +19,11 @@ impl Vm {
     /// class, called as [`Vm::call_method_name`] calls a method it finds
     /// (a method the class lacks goes by name, to its `__call`).
     fn call_iter_method(&mut self, o: &Obj, which: usize) -> VmResult<Value> {
-        match iter_funcs::method(object::class_of(o), which) {
-            Some(m) => Ok(self.call_method(o, &m, Vec::new())?.deref()),
-            None => {
-                let name = iter_funcs::NAMES.get(which).copied().unwrap_or_default();
-                self.call_method_name(o, name, Vec::new())
-            }
+        if let Some(m) = iter_funcs::method(object::class_of(o), which) {
+            Ok(self.call_method(o, &m, Vec::new())?.deref())
+        } else {
+            let name = iter_funcs::NAMES.get(which).copied().unwrap_or_default();
+            self.call_method_name(o, name, Vec::new())
         }
     }
 
@@ -36,8 +36,8 @@ impl Vm {
             }
             if self.instance_of(&cur, b"iteratoraggregate") {
                 let r = self.call_iter_method(&cur, iter_funcs::GET_ITERATOR)?;
-                match r {
-                    Value::Object(n) if self.instance_of(&n, b"traversable") => {
+                match r.into_owned() {
+                    Owned::Object(n) if self.instance_of(&n, b"traversable") => {
                         cur = n;
                         continue;
                     }
@@ -76,7 +76,7 @@ impl Vm {
                     .borrow()
                     .get(pi.slot as usize)
                     .cloned()
-                    .flatten()
+                    .and_then(Value::into_opt)
             };
             if readable_hook || value.is_some() {
                 table.push((ArrayKey::Str(pi.name.clone()), value, Some(pi.clone())));
@@ -116,9 +116,9 @@ impl Vm {
                     }
                 }
             } else {
-                let name = match &k {
-                    ArrayKey::Str(s) => s.clone(),
-                    ArrayKey::Int(i) => ZStr::from(i.to_string()),
+                let name = match k.kind() {
+                    KeyRef::Str(s) => s.clone(),
+                    KeyRef::Int(i) => ZStr::from(i.to_string()),
                 };
                 if name.as_bytes().first() == Some(&0) {
                     // `zend_fe_fetch_object_helper`: a dynamic key that
@@ -146,15 +146,16 @@ impl Vm {
         let it = match kind {
             ForeachKind::Value => {
                 let v = self.read(subject)?;
-                match v {
-                    Value::Array(a) => {
+                match v.into_owned() {
+                    Owned::Array(a) => {
                         if a.is_empty() {
                             return Ok(false);
                         }
                         ForeachIter::Array { arr: a, pos: 0 }
                     }
-                    Value::Object(o) => self.object_iter(o, false)?,
+                    Owned::Object(o) => self.object_iter(o, false)?,
                     other => {
+                        let other = Value::from(other);
                         self.warning(&format!(
                             "foreach() argument must be of type array|object, {} given",
                             other.value_name()
@@ -167,22 +168,23 @@ impl Vm {
                 let pid = place.expect("foreach by-ref place");
                 let r = self.place_make_ref(pid)?;
                 let cur = r.get();
-                match cur {
-                    Value::Array(a) => {
+                match cur.into_owned() {
+                    Owned::Array(a) => {
                         if a.is_empty() {
                             return Ok(false);
                         }
                         drop(a);
                         let id = {
                             let mut b = r.borrow_mut();
-                            match &mut *b {
-                                Value::Array(a) => a.make_mut().iterator_add(0),
+                            let out = match b.kind_mut() {
+                                KindMut::Array(mut a) => a.make_mut().iterator_add(0),
                                 _ => return Ok(false),
-                            }
+                            };
+                            out
                         };
                         ForeachIter::ArrayRef { r, id }
                     }
-                    Value::Object(o) => {
+                    Owned::Object(o) => {
                         let mut it = self.object_iter(o, true)?;
                         if let ForeachIter::Props { subject, .. } = &mut it {
                             *subject = Value::Reference(r);
@@ -190,6 +192,7 @@ impl Vm {
                         it
                     }
                     other => {
+                        let other = Value::from(other);
                         self.warning(&format!(
                             "foreach() argument must be of type array|object, {} given",
                             other.value_name()
@@ -283,7 +286,7 @@ impl Vm {
             // by-reference generator); user Iterators have none.
             if !self.instance_of(&o, b"iterator") && self.instance_of(&o, b"iteratoraggregate") {
                 let r = self.call_iter_method(&o, iter_funcs::GET_ITERATOR)?;
-                if let Value::Object(n) = r {
+                if let Owned::Object(n) = r.into_owned() {
                     if self.instance_of(&n, b"traversable") {
                         return self.object_iter(n, true);
                     }
@@ -404,19 +407,19 @@ impl Vm {
             let Some(value) = value else {
                 continue;
             };
-            let key = match key {
-                ArrayKey::Str(name) if name.as_bytes().first() == Some(&0) => {
+            let key = match key.into_owned() {
+                KeyOwned::Str(name) if name.as_bytes().first() == Some(&0) => {
                     let (_, prop) = php_runtime::dump::unmangle_property_name(name.as_bytes());
                     ArrayKey::Str(ZStr::from(prop))
                 }
-                ArrayKey::Str(name) => match self.lookup_prop(&cls, &name, scope.as_ref()) {
+                KeyOwned::Str(name) => match self.lookup_prop(&cls, &name, scope.as_ref()) {
                     PropLookup::NotFound => ArrayKey::Str(name),
                     PropLookup::Found(pi) if pi.visibility() == flags::PUBLIC => {
                         ArrayKey::Str(name)
                     }
                     PropLookup::Found(_) | PropLookup::Inaccessible(_) => continue,
                 },
-                key @ ArrayKey::Int(_) => key,
+                KeyOwned::Int(i) => ArrayKey::Int(i),
             };
             table.insert(key, value);
         }
@@ -461,8 +464,9 @@ impl Vm {
                 let mut not_array = None;
                 let item = {
                     let mut held = r.borrow_mut();
-                    match &mut *held {
-                        Value::Array(arr) => {
+                    let mut other = false;
+                    let out = match held.kind_mut() {
+                        KindMut::Array(mut arr) => {
                             let table = arr.make_mut();
                             // The key only when the loop has a variable
                             // for it (a string key is a copy).
@@ -475,12 +479,16 @@ impl Vm {
                                 Some((k, slot.make_ref()))
                             })
                         }
-                        Value::Object(_) => None,
-                        other => {
-                            not_array = Some(other.type_name());
+                        KindMut::Object(_) => None,
+                        _ => {
+                            other = true;
                             None
                         }
+                    };
+                    if other {
+                        not_array = Some(held.type_name());
                     }
+                    out
                 };
                 if let Some(ty) = not_array {
                     self.warning(&format!(
@@ -507,14 +515,14 @@ impl Vm {
                 by_ref,
             } => {
                 let by_ref = *by_ref;
-                let obj = match subject.deref() {
-                    Value::Object(o) if by_ref => self.lazy_object_for(&o, None)?,
-                    Value::Object(o) => o,
-                    Value::Array(_) => return Ok(false),
+                let obj = match subject.deref().into_owned() {
+                    Owned::Object(o) if by_ref => self.lazy_object_for(&o, None)?,
+                    Owned::Object(o) => o,
+                    Owned::Array(_) => return Ok(false),
                     other => {
                         self.warning(&format!(
                             "foreach() argument must be of type array|object, {} given",
-                            other.value_name()
+                            Value::from(other).value_name()
                         ))?;
                         return Ok(false);
                     }
@@ -673,7 +681,7 @@ impl Vm {
                     .slots
                     .borrow()
                     .get(pi.slot as usize)
-                    .is_some_and(Option::is_some);
+                    .is_some_and(Value::is_def);
             }
         }
         object::data(o)
@@ -730,19 +738,16 @@ impl Vm {
             Some(ForeachIter::ArrayRef { r, id }) => {
                 if r.try_borrow().is_some() {
                     let mut b = r.borrow_mut();
-                    if let Value::Array(a) = &mut *b {
+                    if let KindMut::Array(mut a) = b.kind_mut() {
                         if a.has_iterators() {
                             a.make_mut().iterator_del(id);
                         }
-                    }
+                    };
                 }
                 crate::gc::release_duplicate(Value::Reference(r));
                 None
             }
-            Some(ForeachIter::Props {
-                subject: subject @ Value::Reference(_),
-                ..
-            }) => {
+            Some(ForeachIter::Props { subject, .. }) if subject.is_reference() => {
                 crate::gc::release_duplicate(subject);
                 None
             }
@@ -753,9 +758,9 @@ impl Vm {
     /// Collects the (key, value) pairs of an array or `Traversable`
     /// (`ZEND_SEND_UNPACK`, `ZEND_ADD_ARRAY_UNPACK`).
     pub(crate) fn iterate_to_vec(&mut self, v: &Value) -> VmResult<Vec<(Value, Value)>> {
-        match v {
-            Value::Array(a) => Ok(a.iter().map(|(k, v)| (k.to_value(), v.deref())).collect()),
-            Value::Object(o) => self.object_to_vec(o),
+        match v.kind() {
+            Kind::Array(a) => Ok(a.iter().map(|(k, v)| (k.to_value(), v.deref())).collect()),
+            Kind::Object(o) => self.object_to_vec(o),
             _ => Ok(Vec::new()),
         }
     }
@@ -1022,7 +1027,7 @@ fn nul_dynamic_prop_ref(o: &Obj, name: &ZStr) -> Option<PhpRef> {
         .borrow_mut()
         .as_mut()
         .and_then(|t| t.get_mut(&ArrayKey::Str(name.clone())))
-        .map(Value::make_ref)
+        .map(php_runtime::Slot::make_ref)
 }
 
 /// `ZEND_FE_FETCH_RW` of a by-reference `foreach` over an array held by
@@ -1047,8 +1052,15 @@ pub(crate) fn fe_fetch_ref_in(
 ) -> Option<bool> {
     let free = |v: Option<&Value>| {
         matches!(
-            v,
-            Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_))
+            v.map(Value::kind),
+            Some(
+                Kind::Undef
+                    | Kind::Null
+                    | Kind::Bool(_)
+                    | Kind::Int(_)
+                    | Kind::Float(_)
+                    | Kind::Str(_)
+            )
         )
     };
     if !free(f.slots.tmps().get(val as usize))
@@ -1064,7 +1076,7 @@ pub(crate) fn fe_fetch_ref_in(
     };
     let (k, rf) = {
         let mut held = r.try_borrow_mut()?;
-        let Value::Array(arr) = &mut *held else {
+        let KindMut::Array(mut arr) = held.kind_mut() else {
             return None;
         };
         let table = arr.make_mut();

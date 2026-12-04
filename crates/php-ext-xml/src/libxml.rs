@@ -32,6 +32,7 @@
 //! The stream hooks routing libxml2's file I/O through `php-streams` are
 //! installed at module startup and on every request startup.
 
+use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::rc::Rc;
@@ -212,7 +213,7 @@ struct LibxmlStream {
 impl LibxmlStream {
     fn register(mut stream: Stream) -> Option<Self> {
         stream.add_flags(php_streams::stream::flags::NO_FCLOSE);
-        let Value::Resource(res) = res::new_stream(stream, None) else {
+        let Owned::Resource(res) = res::new_stream(stream, None).into_owned() else {
             return None;
         };
         let cell = res::cell_of(&res)?;
@@ -329,47 +330,47 @@ pub fn ensure_hooks() {
 
 /// `zend_get_callable_name()` for messages.
 fn callable_display_name(v: &Value) -> String {
-    match v {
-        Value::Str(s) => s.to_string_lossy(),
-        Value::Array(a) => {
+    match v.kind() {
+        Kind::Str(s) => s.to_string_lossy(),
+        Kind::Array(a) => {
             let first = a.get_int(0).map(Value::deref);
             let second = a.get_int(1).map(Value::deref);
-            let class = match first {
-                Some(Value::Object(o)) => o.class_name().to_string_lossy(),
-                Some(Value::Str(s)) => s.to_string_lossy(),
+            let class = match first.map(Value::into_owned) {
+                Some(Owned::Object(o)) => o.class_name().to_string_lossy(),
+                Some(Owned::Str(s)) => s.to_string_lossy(),
                 _ => String::new(),
             };
-            let method = match second {
-                Some(Value::Str(s)) => s.to_string_lossy(),
+            let method = match second.map(Value::into_owned) {
+                Some(Owned::Str(s)) => s.to_string_lossy(),
                 _ => String::new(),
             };
             format!("{class}::{method}")
         }
-        Value::Object(o) => format!("{}::__invoke", o.class_name().to_string_lossy()),
-        Value::Reference(r) => callable_display_name(&r.get()),
+        Kind::Object(o) => format!("{}::__invoke", o.class_name().to_string_lossy()),
+        Kind::Reference(r) => callable_display_name(&r.get()),
         _ => String::new(),
     }
 }
 
 /// `function_handler->common.function_name` of a callable.
 fn callable_function_name(v: &Value) -> Vec<u8> {
-    match v {
-        Value::Str(s) => {
+    match v.kind() {
+        Kind::Str(s) => {
             let b = s.as_bytes();
             match b.windows(2).position(|w| w == b"::") {
                 Some(p) => b[p + 2..].to_vec(),
                 None => b.strip_prefix(b"\\").unwrap_or(b).to_vec(),
             }
         }
-        Value::Array(a) => match a.get_int(1).map(Value::deref) {
-            Some(Value::Str(s)) => s.as_bytes().to_vec(),
+        Kind::Array(a) => match a.get_int(1).map(Value::deref).map(Value::into_owned) {
+            Some(Owned::Str(s)) => s.as_bytes().to_vec(),
             _ => Vec::new(),
         },
-        Value::Object(o) if o.class_name().as_bytes().eq_ignore_ascii_case(b"Closure") => {
+        Kind::Object(o) if o.class_name().as_bytes().eq_ignore_ascii_case(b"Closure") => {
             b"{closure}".to_vec()
         }
-        Value::Object(_) => b"__invoke".to_vec(),
-        Value::Reference(r) => callable_function_name(&r.get()),
+        Kind::Object(_) => b"__invoke".to_vec(),
+        Kind::Reference(r) => callable_function_name(&r.get()),
         _ => Vec::new(),
     }
 }
@@ -399,10 +400,10 @@ fn call_loader(vm: &mut Vm, callable: &Value, req: &EntityRequest) -> EntityLoad
             return failed();
         }
     };
-    match ret {
-        Value::Null => EntityLoaderResult::Null,
-        Value::Str(s) => EntityLoaderResult::Path(s.as_bytes().to_vec()),
-        Value::Resource(r) => match res::cell_of(&r) {
+    match ret.into_owned() {
+        Owned::Null => EntityLoaderResult::Null,
+        Owned::Str(s) => EntityLoaderResult::Path(s.as_bytes().to_vec()),
+        Owned::Resource(r) => match res::cell_of(&r) {
             Some(cell) if !r.is_closed() && !cell.is_closed() => {
                 EntityLoaderResult::Stream(Box::new(ResourceReader { cell, _keep: r }))
             }
@@ -419,13 +420,16 @@ fn call_loader(vm: &mut Vm, callable: &Value, req: &EntityRequest) -> EntityLoad
                 EntityLoaderResult::Null
             }
         },
-        other => match vm.value_to_string(&other) {
-            Ok(s) => EntityLoaderResult::Path(s.as_bytes().to_vec()),
-            Err(t) => {
-                bridge::set_pending(t);
-                EntityLoaderResult::Null
+        other => {
+            let other = Value::from(other);
+            match vm.value_to_string(&other) {
+                Ok(s) => EntityLoaderResult::Path(s.as_bytes().to_vec()),
+                Err(t) => {
+                    bridge::set_pending(t);
+                    EntityLoaderResult::Null
+                }
             }
-        },
+        }
     }
 }
 
@@ -446,7 +450,7 @@ fn install_loader(callable: Option<Value>) {
 
 fn set_streams_context(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let v = a.at(0);
-    if !matches!(v, Value::Resource(_)) {
+    if !matches!(v.kind(), Kind::Resource(_)) {
         return Err(a.type_error(
             vm,
             1,
@@ -461,7 +465,7 @@ fn set_streams_context(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn use_internal_errors(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let arg = a.opt(0).map(|v| matches!(v, Value::Bool(true)));
+    let arg = a.opt(0).map(|v| matches!(v.kind(), Kind::Bool(true)));
     Ok(Value::Bool(xerr::use_internal_errors(arg)))
 }
 
@@ -559,6 +563,8 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn function_names_of_callables() {
@@ -576,7 +582,7 @@ mod tests {
 
     #[test]
     fn opt_str_maps_none_to_null() {
-        assert!(matches!(opt_str(None), Value::Null));
-        assert!(matches!(opt_str(Some(b"x")), Value::Str(_)));
+        assert!(opt_str(None).is_null());
+        assert!(matches!(opt_str(Some(b"x")).into_owned(), Owned::Str(_)));
     }
 }

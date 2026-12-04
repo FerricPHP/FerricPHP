@@ -3,6 +3,8 @@
 //! Variable-table names shared with the op array (`op_array->vars`): a
 //! frame copies the compiled-variable names only when a variable is created
 //! at run time. Expected PHP outputs are php-src's (`/usr/bin/php8.5 -n`).
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use php_runtime::{Value, ZStr};
 use php_vm::opcode::{Code, OpArray};
 use php_vm::vm::{Frame, FrameKind, VarStore};
@@ -87,13 +89,13 @@ fn with_names_owns_its_copy() {
     assert!(st.names.capacity() >= 2);
     assert_eq!(st.find_or_add(b"z"), 2);
     assert_eq!(st.names.len(), 3);
-    st.slots[2] = Some(Value::Int(1));
+    st.slots[2] = Value::Int(1);
     // `to_array` pairs names with defined slots only.
     let arr = st.to_array();
     assert_eq!(arr.len(), 1);
     assert!(matches!(
-        arr.get(&php_runtime::ArrayKey::from("z")),
-        Some(Value::Int(1))
+        arr.get(&php_runtime::ArrayKey::from("z")).map(Value::kind),
+        Some(Kind::Int(1))
     ));
 }
 

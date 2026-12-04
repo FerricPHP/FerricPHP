@@ -100,7 +100,10 @@ fn bug38334_native_types() {
         .query(&db, "SELECT i FROM test_38334 WHERE f = 0.0")
         .unwrap();
     let v = h.fetch_column(&q, 0).unwrap();
-    h.dump(&Value::Bool(matches!(v, Value::Int(10_000_000_000))));
+    h.dump(&Value::Bool(matches!(
+        v.into_owned(),
+        php_runtime::Owned::Int(10_000_000_000)
+    )));
     h.exec(&db, "INSERT INTO test_38334 VALUES ('test', 'test', 'x')")
         .unwrap();
     let q = h
@@ -300,7 +303,7 @@ fn bug50728_and_64705_connect_failure() {
         .unwrap_err();
     let info = TestHost::error_prop(&e, "errorInfo").unwrap();
     h.dump(&Value::Bool(
-        matches!(&info, Value::Array(a) if !a.is_empty()),
+        matches!(&info.kind(), php_runtime::Kind::Array(a) if !a.is_empty()),
     ));
     assert_phpt!(h, "pdo_sqlite", "bug_64705.phpt");
 }
@@ -435,8 +438,8 @@ fn failed_execute() {
     // UDF part: the driver method lives in php-sqlite
     let sq = TestHost::pdo(&db).sqlite().unwrap();
     h.add_function("fail_execute", |_, a| {
-        if matches!(a[0].deref(), Value::Int(1))
-            || matches!(a[0].deref(), Value::Str(ref s) if s.as_bytes() == b"1")
+        if matches!(a[0].deref().into_owned(), php_runtime::Owned::Int(1))
+            || matches!(a[0].deref().into_owned(), php_runtime::Owned::Str(ref s) if s.as_bytes() == b"1")
         {
             return Err(RuntimeError::Custom {
                 class: z("RuntimeException"),

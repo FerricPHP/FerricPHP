@@ -3,6 +3,7 @@
 //! The static `Phar` methods.
 
 use php_phar::object as po;
+use php_runtime::Owned;
 use php_runtime::{Value, ZArray};
 use php_vm::ext::{Args, VmResult};
 use php_vm::Vm;
@@ -109,8 +110,8 @@ pub fn mung_server(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let arr = a.array(0);
     let values: Vec<Option<Vec<u8>>> = arr
         .iter()
-        .map(|(_, v)| match v.deref() {
-            Value::Str(s) => Some(s.as_bytes().to_vec()),
+        .map(|(_, v)| match v.deref().into_owned() {
+            Owned::Str(s) => Some(s.as_bytes().to_vec()),
             _ => None,
         })
         .collect();

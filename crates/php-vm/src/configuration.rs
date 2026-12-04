@@ -60,6 +60,8 @@ fn configuration_value(value: &IniValue) -> Value {
 mod tests {
     use super::*;
     use crate::VmOptions;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
     use php_support::ini::IniScalar;
 
     #[test]
@@ -72,8 +74,8 @@ mod tests {
         );
         vm.set_configuration(config);
         assert!(matches!(
-            vm.configuration_value(&[0xff]),
-            Some(Value::Str(value)) if value.as_bytes() == b"value"
+            vm.configuration_value(&[0xff]).map(Value::into_owned),
+            Some(Owned::Str(value)) if value.as_bytes() == b"value"
         ));
         assert!(vm.configuration_value("\u{fffd}".as_bytes()).is_none());
         assert!(vm.configuration_value(&[0xff, 0]).is_none());

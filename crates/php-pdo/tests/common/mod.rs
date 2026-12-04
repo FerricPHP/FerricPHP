@@ -307,8 +307,8 @@ impl TestHost {
     }
 
     pub fn obj(v: &Value) -> php_runtime::Obj {
-        match v.deref() {
-            Value::Object(o) => o.clone(),
+        match v.deref().into_owned() {
+            php_runtime::Owned::Object(o) => o.clone(),
             other => panic!("not an object: {other:?}"),
         }
     }
@@ -520,12 +520,16 @@ impl TestHost {
             return Ok(value);
         };
         let v = value.deref();
-        let ok = match (ty.trim_start_matches('?'), &v) {
-            (_, Value::Null) if ty.starts_with('?') || ty == "mixed" => return Ok(v),
+        let ok = match (ty.trim_start_matches('?'), v.kind()) {
+            (_, php_runtime::Kind::Null) if ty.starts_with('?') || ty == "mixed" => return Ok(v),
             ("mixed", _) => return Ok(v),
-            ("string", Value::Str(_)) | ("int", Value::Int(_)) => return Ok(v),
-            ("string", Value::Int(_) | Value::Float(_)) => Some(Value::Str(v.to_zstr(self)?)),
-            ("int", Value::Str(s)) => {
+            ("string", php_runtime::Kind::Str(_)) | ("int", php_runtime::Kind::Int(_)) => {
+                return Ok(v)
+            }
+            ("string", php_runtime::Kind::Int(_) | php_runtime::Kind::Float(_)) => {
+                Some(Value::Str(v.to_zstr(self)?))
+            }
+            ("int", php_runtime::Kind::Str(s)) => {
                 match php_runtime::numeric::is_numeric_string(s.as_bytes(), false) {
                     Some(php_runtime::numeric::Number::Int(i)) => Some(Value::Int(i)),
                     _ => None,
@@ -674,8 +678,8 @@ impl RuntimeContext for TestHost {
 
 impl PdoHost for TestHost {
     fn call(&mut self, callable: &Value, args: &[Value]) -> RtResult<Value> {
-        match callable.deref() {
-            Value::Str(name) => {
+        match callable.deref().into_owned() {
+            php_runtime::Owned::Str(name) => {
                 let f = self
                     .functions
                     .get(&name.to_string_lossy().to_ascii_lowercase())
@@ -685,15 +689,15 @@ impl PdoHost for TestHost {
                     })?;
                 f(self, args)
             }
-            Value::Array(a) => {
+            php_runtime::Owned::Array(a) => {
                 let target = a.get_int(0).cloned().unwrap_or(Value::Null);
                 let method = a
                     .get_int(1)
                     .and_then(|m| m.as_str().cloned())
                     .unwrap_or_else(ZStr::empty);
-                let class = match &target {
-                    Value::Object(o) => o.class_name().to_string_lossy(),
-                    Value::Str(s) => s.to_string_lossy(),
+                let class = match &target.kind() {
+                    php_runtime::Kind::Object(o) => o.class_name().to_string_lossy(),
+                    php_runtime::Kind::Str(s) => s.to_string_lossy(),
                     _ => String::new(),
                 };
                 let (m, _, _, _) = self
@@ -706,8 +710,8 @@ impl PdoHost for TestHost {
     }
 
     fn check_callable(&mut self, callable: &Value) -> Result<(), String> {
-        match callable.deref() {
-            Value::Str(name) => {
+        match callable.deref().into_owned() {
+            php_runtime::Owned::Str(name) => {
                 let n = name.to_string_lossy();
                 if self.functions.contains_key(&n.to_ascii_lowercase()) {
                     Ok(())
@@ -717,15 +721,15 @@ impl PdoHost for TestHost {
                     ))
                 }
             }
-            Value::Array(a) if a.len() == 2 => {
+            php_runtime::Owned::Array(a) if a.len() == 2 => {
                 let target = a.get_int(0).cloned().unwrap_or(Value::Null);
                 let method = a
                     .get_int(1)
                     .and_then(|m| m.as_str().cloned())
                     .unwrap_or_else(ZStr::empty);
-                let (class, is_obj) = match &target {
-                    Value::Object(o) => (o.class_name().to_string_lossy(), true),
-                    Value::Str(s) => (s.to_string_lossy(), false),
+                let (class, is_obj) = match &target.kind() {
+                    php_runtime::Kind::Object(o) => (o.class_name().to_string_lossy(), true),
+                    php_runtime::Kind::Str(s) => (s.to_string_lossy(), false),
                     _ => {
                         return Err("first array member is not a valid class name or object".into())
                     }
@@ -965,8 +969,8 @@ impl PdoHost for TestHost {
     }
 
     fn read_stream(&mut self, value: &Value) -> Option<Vec<u8>> {
-        match value.deref() {
-            Value::Resource(r) => r
+        match value.deref().into_owned() {
+            php_runtime::Owned::Resource(r) => r
                 .data()
                 .as_ref()
                 .and_then(|d| d.downcast_ref::<Vec<u8>>().cloned()),

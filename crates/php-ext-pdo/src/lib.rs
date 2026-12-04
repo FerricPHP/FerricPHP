@@ -28,6 +28,7 @@ pub mod streams;
 #[cfg(test)]
 mod tests;
 
+use php_runtime::Owned;
 use php_runtime::Value;
 use php_support::ini::{Access, IniDirective, ModifyHandler};
 use php_vm::ext::{Extension, InfoItem, ModuleBuilder};
@@ -96,8 +97,8 @@ fn info_row(a: &str, b: &str) -> InfoItem {
 fn pdo_info(_vm: &mut Vm) -> Vec<InfoItem> {
     let drivers: Vec<String> = php_pdo::driver::available_drivers()
         .values()
-        .map(|v| match v.deref() {
-            Value::Str(s) => s.to_string_lossy(),
+        .map(|v| match v.deref().into_owned() {
+            Owned::Str(s) => s.to_string_lossy(),
             _ => String::new(),
         })
         .collect();

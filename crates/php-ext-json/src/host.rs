@@ -5,6 +5,7 @@
 
 use php_json::{GuardKey, JsonHost};
 use php_runtime::serialize::SerializedObject;
+use php_runtime::Kind;
 use php_runtime::{
     BinaryOp, CastTarget, ErrorLevel, Obj, ObjectDump, PropertyPurpose, RtResult, RuntimeContext,
     RuntimeError, Value, ZArray, ZStr,
@@ -35,8 +36,10 @@ pub(crate) fn rt_throw(vm: &mut Vm, e: RuntimeError) -> Throw {
     }
     let class = e.builtin_class();
     match e {
-        RuntimeError::Thrown(Value::Object(o)) => Throw::Exception(o),
-        RuntimeError::Thrown(_) => Throw::Fatal,
+        RuntimeError::Thrown(v) => match v.try_into_obj() {
+            Ok(o) => Throw::Exception(o),
+            Err(_) => Throw::Fatal,
+        },
         RuntimeError::Fatal(m) => vm.fatal(&m),
         RuntimeError::Custom { class, message } => vm.throw(&class.to_string_lossy(), &message),
         RuntimeError::Error(m)
@@ -214,7 +217,7 @@ impl JsonHost for VmJsonHost<'_> {
     }
 
     fn std_class_write(&mut self, obj: &Value, name: ZStr, value: Value) -> RtResult<()> {
-        if let Value::Object(o) = obj {
+        if let Kind::Object(o) = obj.kind() {
             return self.vm.property_write(o, &name, value);
         }
         Ok(())

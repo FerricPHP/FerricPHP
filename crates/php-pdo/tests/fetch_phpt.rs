@@ -81,7 +81,7 @@ fn fetch_class_basic() {
             .prop_vis("row", Vis::Protected)
             .ctor(|h, this, args| {
                 let r = args.unwrap().get_int(0).unwrap().clone();
-                let Value::Reference(r) = r else {
+                let php_runtime::Owned::Reference(r) = r.into_owned() else {
                     panic!("by ref")
                 };
                 let n = r.get().as_int().unwrap();
@@ -200,7 +200,7 @@ fn reentrant_test_class(h: &mut TestHost) {
             .ctor(|h, this, args| {
                 let v = args.unwrap().get_int(0).cloned().unwrap_or(Value::Null);
                 h.dump(&v);
-                if let Value::Object(o) = &v {
+                if let php_runtime::Kind::Object(o) = &v.kind() {
                     if h.is_a(&o.class_name().to_string_lossy(), "PDOStatement") {
                         let val2 = TestHost::get_prop(this, "val2").unwrap_or(Value::Null);
                         h.set_fetch_mode(

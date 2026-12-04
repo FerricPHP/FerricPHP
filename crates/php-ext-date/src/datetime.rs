@@ -8,7 +8,7 @@ use std::rc::Rc;
 use php_date::api;
 use php_date::parse::TimezoneSpec;
 use php_date::Time;
-use php_runtime::{ArrayKey, Obj, PropertyPurpose, Value, ZArray, ZStr};
+use php_runtime::{Obj, PropertyPurpose, Value, ZArray, ZStr};
 use php_vm::class::{cflags, AttributeInfo, Class, ConstExpr};
 use php_vm::ext::{
     acc, class_flags, Args, ClassBuilder, ClassHooks, ModuleBuilder, Throw, VmResult,
@@ -65,8 +65,8 @@ fn this(a: &Args) -> Obj {
 
 /// Object argument `n`, if it is one.
 pub(crate) fn obj_arg(a: &Args, n: usize) -> Option<Obj> {
-    match a.at(n) {
-        Value::Object(o) => Some(o),
+    match a.at(n).into_owned() {
+        php_runtime::Owned::Object(o) => Some(o),
         _ => None,
     }
 }
@@ -74,8 +74,8 @@ pub(crate) fn obj_arg(a: &Args, n: usize) -> Option<Obj> {
 /// The zone of an optional `?DateTimeZone` argument; `Err(())` when the
 /// object was never initialised.
 fn zone_arg(a: &Args, n: usize) -> Result<Option<TimezoneSpec>, ()> {
-    match a.opt(n) {
-        Some(Value::Object(o)) => tz_of(&o).map(Some).ok_or(()),
+    match a.opt(n).map(Value::into_owned) {
+        Some(php_runtime::Owned::Object(o)) => tz_of(&o).map(Some).ok_or(()),
         _ => Ok(None),
     }
 }
@@ -268,9 +268,9 @@ fn dti_create_from_other(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn create_from_timestamp(vm: &mut Vm, a: &Args, kind: Kind) -> VmResult<Value> {
     let cls = called_or(vm, a, kind);
-    let t = match a.at(0) {
-        Value::Int(i) => api::from_timestamp(i, 0),
-        Value::Float(f) => match api::from_timestamp_float(f) {
+    let t = match a.at(0).into_owned() {
+        php_runtime::Owned::Int(i) => api::from_timestamp(i, 0),
+        php_runtime::Owned::Float(f) => match api::from_timestamp_float(f) {
             Ok(t) => t,
             Err(m) => {
                 // C's `%g` prints non-finite values in upper case.
@@ -304,8 +304,8 @@ fn dti_create_from_timestamp(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `date_object_to_hash()` appended to `props`.
 pub(crate) fn add_date_props(props: &mut ZArray, t: &Time) {
-    if let Value::Array(d) = to_php(&api::date_props(t)) {
-        for (k, v) in d.iter() {
+    if let php_runtime::Owned::Array(d) = to_php(&api::date_props(t)).into_owned() {
+        for (k, v) in &d {
             props.make_mut().insert(k.clone(), v.clone());
         }
     }
@@ -313,14 +313,24 @@ pub(crate) fn add_date_props(props: &mut ZArray, t: &Time) {
 
 /// `php_date_initialize_from_hash()`.
 fn init_from_hash(vm: &mut Vm, o: &Obj, h: &ZArray) -> VmResult<bool> {
-    let (Some(Value::Str(date)), Some(Value::Int(tt)), Some(Value::Str(tz))) = (
+    let (gd, gt, gz) = (
         get_str(h, "date").map(Value::deref),
         get_str(h, "timezone_type").map(Value::deref),
         get_str(h, "timezone").map(Value::deref),
-    ) else {
+    );
+    let (
+        Some(php_runtime::Kind::Str(date)),
+        Some(php_runtime::Kind::Int(tt)),
+        Some(php_runtime::Kind::Str(tz)),
+    ) = (
+        gd.as_ref().map(Value::kind),
+        gt.as_ref().map(Value::kind),
+        gz.as_ref().map(Value::kind),
+    )
+    else {
         return Ok(false);
     };
-    match tt {
+    match *tt {
         1 | 2 => {
             let mut s = date.as_bytes().to_vec();
             s.push(b' ');
@@ -330,7 +340,7 @@ fn init_from_hash(vm: &mut Vm, o: &Obj, h: &ZArray) -> VmResult<bool> {
         3 => {
             let dtz = default_tz(vm)?;
             let (sec, usec) = now();
-            let Some(t) = api::date_from_hash(date.as_bytes(), tt, tz.as_bytes(), &dtz, sec, usec)
+            let Some(t) = api::date_from_hash(date.as_bytes(), *tt, tz.as_bytes(), &dtz, sec, usec)
             else {
                 return Ok(false);
             };
@@ -369,7 +379,7 @@ fn dti_set_state(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `add_common_properties()`: std properties not already present.
 pub(crate) fn add_common_properties(out: &mut ZArray, o: &Obj) {
-    for (k, v) in std_props(o).iter() {
+    for (k, v) in &std_props(o) {
         if !out.contains_key(k) {
             out.make_mut().insert(k.clone(), v.clone());
         }
@@ -387,9 +397,11 @@ fn serialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// Restores the non-internal entries of a serialisation hash as properties.
 pub(crate) fn restore_custom(vm: &mut Vm, o: &Obj, h: &ZArray, internal: &[&str]) -> VmResult<()> {
-    for (k, v) in h.iter() {
-        let ArrayKey::Str(name) = k else { continue };
-        if matches!(v, Value::Reference(_))
+    for (k, v) in h {
+        let php_runtime::KeyRef::Str(name) = k.kind() else {
+            continue;
+        };
+        if matches!(v.kind(), php_runtime::Kind::Reference(_))
             || internal.iter().any(|i| name.as_bytes() == i.as_bytes())
         {
             continue;
@@ -476,7 +488,7 @@ fn get_timezone(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn with_subject_time<R>(vm: &mut Vm, a: &Args, f: impl FnOnce(&mut Time) -> R) -> VmResult<R> {
     if let Some(o) = a.this.as_ref() {
         with_time(vm, o, f)
-    } else if let Some(Value::Object(o)) = a.values.first() {
+    } else if let Some(php_runtime::Kind::Object(o)) = a.values.first().map(Value::kind) {
         with_time(vm, o, f)
     } else {
         let (o, _) = subject(a);
@@ -507,28 +519,27 @@ fn get_microsecond(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn diff(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (o, n) = match a.this.as_ref() {
         Some(o) => (o, 0),
-        None => match a.values.first() {
-            Some(Value::Object(o)) => (o, 1),
+        None => match a.values.first().map(Value::kind) {
+            Some(php_runtime::Kind::Object(o)) => (o, 1),
             _ => return diff_general(vm, a),
         },
     };
-    let Some(Value::Object(other)) = a.values.get(n) else {
+    let Some(php_runtime::Kind::Object(other)) = a.values.get(n).map(|v| v.kind()) else {
         return diff_general(vm, a);
     };
     let absolute = a.has(n + 1) && a.bool(n + 1);
     // Both times borrowed in place; the uninitialised errors (and the
     // same-object case) are told apart only when that is not possible.
-    let iv = match with_two_times(o, other, |t1, t2| api::diff(t1, t2, absolute)) {
-        Some(iv) => iv,
-        None => {
-            if !has_time(o) {
-                return Err(uninit_error(vm, object::class_of(o)));
-            }
-            if !has_time(other) {
-                return Err(uninit_error(vm, object::class_of(other)));
-            }
-            with_time(vm, o, |t| api::diff(t, t, absolute))?
+    let iv = if let Some(iv) = with_two_times(o, other, |t1, t2| api::diff(t1, t2, absolute)) {
+        iv
+    } else {
+        if !has_time(o) {
+            return Err(uninit_error(vm, object::class_of(o)));
         }
+        if !has_time(other) {
+            return Err(uninit_error(vm, object::class_of(other)));
+        }
+        with_time(vm, o, |t| api::diff(t, t, absolute))?
     };
     Ok(Value::Object(new_interval(vm, iv)?))
 }
@@ -583,7 +594,7 @@ fn op_add(vm: &mut Vm, o: &Obj, iv: &Obj) -> VmResult<()> {
     if !has_interval(iv) {
         return Err(uninit_error(vm, object::class_of(iv)));
     }
-    if with_time_interval(o, iv, |t, iv| api::add_assign(t, iv)).is_some() {
+    if with_time_interval(o, iv, api::add_assign).is_some() {
         return Ok(());
     }
     let iv = require_interval(vm, iv)?;
@@ -597,7 +608,7 @@ fn op_sub(vm: &mut Vm, o: &Obj, iv: &Obj, throw_as: Option<&str>) -> VmResult<()
     if !has_interval(iv) {
         return Err(uninit_error(vm, object::class_of(iv)));
     }
-    let r = match with_time_interval(o, iv, |t, iv| api::sub_assign(t, iv)) {
+    let r = match with_time_interval(o, iv, api::sub_assign) {
         Some(r) => r,
         None => {
             let iv = require_interval(vm, iv)?;
@@ -845,7 +856,7 @@ fn properties_for(_vm: &mut Vm, o: &Obj, purpose: PropertyPurpose) -> VmResult<O
 
 /// `date_object_compare_date()`.
 fn compare(vm: &mut Vm, a: &Value, b: &Value) -> VmResult<Option<i32>> {
-    let (Value::Object(x), Value::Object(y)) = (a, b) else {
+    let (php_runtime::Kind::Object(x), php_runtime::Kind::Object(y)) = (a.kind(), b.kind()) else {
         return Ok(None);
     };
     if !object::has_internal::<DateObj>(x) || !object::has_internal::<DateObj>(y) {

@@ -27,7 +27,8 @@ fn root() -> PathBuf {
 }
 
 fn fixtures() -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-zip")).join("../../modules/php-src/ext/zip/tests")
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-zip"))
+        .join("../../modules/php-src/ext/zip/tests")
 }
 
 fn scenarios() -> Vec<PathBuf> {

@@ -25,6 +25,7 @@ use crate::object;
 use crate::opcode::{FetchMode, IncDecKind, Operand, PlaceBase, PlaceId, Seg};
 use crate::vm::{Throw, VarStore, Vm, VmResult};
 use php_runtime::{ops, ArrayKey, BinaryOp, Obj, PhpRef, Value, ZArray, ZStr};
+use php_runtime::{KeyRef, Kind, KindMut, Owned};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -443,18 +444,18 @@ const FALSE_TO_ARRAY: &str = "Automatic conversion of false to array is deprecat
 /// Converts an array key for a write/read context without the VM (pure);
 /// diagnostics are deferred.
 pub(crate) fn key_of(v: &Value, diags: &mut Diags, ctx: KeyCtx) -> Result<ArrayKey, WalkErr> {
-    Ok(match v {
-        Value::Int(i) => ArrayKey::Int(*i),
-        Value::Str(s) => ArrayKey::from_zstr(s),
-        Value::Null => {
+    Ok(match v.kind() {
+        Kind::Int(i) => ArrayKey::Int(*i),
+        Kind::Str(s) => ArrayKey::from_zstr(s),
+        Kind::Undef | Kind::Null => {
             diags.push((
                 E_DEPRECATED,
                 "Using null as an array offset is deprecated, use an empty string instead".into(),
             ));
             ArrayKey::Str(ZStr::empty())
         }
-        Value::Bool(b) => ArrayKey::Int(i64::from(*b)),
-        Value::Float(d) => {
+        Kind::Bool(b) => ArrayKey::Int(i64::from(*b)),
+        Kind::Float(d) => {
             let d = *d;
             if d.is_nan() || d.is_infinite() {
                 diags.push((
@@ -496,7 +497,7 @@ pub(crate) fn key_of(v: &Value, diags: &mut Diags, ctx: KeyCtx) -> Result<ArrayK
                 ArrayKey::Int(l)
             }
         }
-        Value::Resource(r) => {
+        Kind::Resource(r) => {
             diags.push((
                 E_WARNING,
                 format!(
@@ -507,8 +508,8 @@ pub(crate) fn key_of(v: &Value, diags: &mut Diags, ctx: KeyCtx) -> Result<ArrayK
             ));
             ArrayKey::Int(r.handle())
         }
-        Value::Reference(r) => return key_of(&r.get(), diags, ctx),
-        Value::Array(_) | Value::Object(_) => {
+        Kind::Reference(r) => return key_of(&r.get(), diags, ctx),
+        Kind::Array(_) | Kind::Object(_) => {
             let tn = crate::typecheck::given_type(v);
             return Err(WalkErr::TypeError(match ctx {
                 KeyCtx::Isset => format!("Cannot access offset of type {tn} in isset or empty"),
@@ -522,17 +523,17 @@ pub(crate) fn key_of(v: &Value, diags: &mut Diags, ctx: KeyCtx) -> Result<ArrayK
 }
 
 fn undefined_key_msg(k: &ArrayKey) -> String {
-    match k {
-        ArrayKey::Int(i) => format!("Undefined array key {i}"),
-        ArrayKey::Str(s) => format!("Undefined array key \"{}\"", s.to_string_lossy()),
+    match k.kind() {
+        KeyRef::Int(i) => format!("Undefined array key {i}"),
+        KeyRef::Str(s) => format!("Undefined array key \"{}\"", s.to_string_lossy()),
     }
 }
 
 /// The handles of a refcounted string or array (0 for other values).
 fn shared_handles(v: &Value) -> usize {
-    match v {
-        Value::Str(s) => s.refcount() as usize,
-        Value::Array(a) => a.refcount() as usize,
+    match v.kind() {
+        Kind::Str(s) => s.refcount() as usize,
+        Kind::Array(a) => a.refcount() as usize,
         _ => 0,
     }
 }
@@ -541,9 +542,9 @@ fn shared_handles(v: &Value) -> usize {
 /// `BP_VAR_UNSET` fetch type: no leading-numeric warning, and illegal
 /// offsets report "Cannot unset string offsets".
 fn string_offset(dim: &Value, diags: &mut Diags, unset: bool) -> Result<i64, WalkErr> {
-    match dim {
-        Value::Int(i) => Ok(*i),
-        Value::Str(s) => {
+    match dim.kind() {
+        Kind::Int(i) => Ok(*i),
+        Kind::Str(s) => {
             if let Some(n) = php_runtime::numeric::is_numeric_string_ex(s.as_bytes(), true) {
                 if let php_runtime::numeric::Number::Int(i) = n.value {
                     if n.trailing_data && !unset {
@@ -563,22 +564,22 @@ fn string_offset(dim: &Value, diags: &mut Diags, unset: bool) -> Result<i64, Wal
                 "Cannot access offset of type string on string".to_string(),
             ))
         }
-        Value::Float(d) => {
+        Kind::Float(d) => {
             diags.push((E_WARNING, "String offset cast occurred".into()));
             Ok(php_runtime::convert::dval_to_lval_silent(*d))
         }
-        Value::Null | Value::Bool(_) => {
+        Kind::Undef | Kind::Null | Kind::Bool(_) => {
             diags.push((E_WARNING, "String offset cast occurred".into()));
-            Ok(match dim {
-                Value::Bool(true) => 1,
+            Ok(match dim.kind() {
+                Kind::Bool(true) => 1,
                 _ => 0,
             })
         }
-        Value::Reference(r) => string_offset(&r.get(), diags, unset),
+        Kind::Reference(r) => string_offset(&r.get(), diags, unset),
         _ if unset => Err(WalkErr::Error("Cannot unset string offsets".into())),
-        other => Err(WalkErr::TypeError(format!(
+        _ => Err(WalkErr::TypeError(format!(
             "Cannot access offset of type {} on string",
-            crate::typecheck::given_type(other)
+            crate::typecheck::given_type(dim)
         ))),
     }
 }
@@ -589,9 +590,9 @@ fn string_offset(dim: &Value, diags: &mut Diags, unset: bool) -> Result<i64, Wal
 /// type still throws.
 fn string_offset_is(dim: &Value, diags: &mut Diags) -> Result<Option<i64>, WalkErr> {
     use php_runtime::numeric::Number;
-    match dim {
-        Value::Int(i) => Ok(Some(*i)),
-        Value::Str(s) => match php_runtime::numeric::is_numeric_string_ex(s.as_bytes(), true) {
+    match dim.kind() {
+        Kind::Int(i) => Ok(Some(*i)),
+        Kind::Str(s) => match php_runtime::numeric::is_numeric_string_ex(s.as_bytes(), true) {
             Some(n) => match n.value {
                 Number::Int(i) => {
                     if n.trailing_data {
@@ -606,13 +607,13 @@ fn string_offset_is(dim: &Value, diags: &mut Diags) -> Result<Option<i64>, WalkE
             },
             None => Ok(None),
         },
-        Value::Float(d) => Ok(Some(php_runtime::convert::dval_to_lval_silent(*d))),
-        Value::Bool(b) => Ok(Some(i64::from(*b))),
-        Value::Null => Ok(Some(0)),
-        Value::Reference(r) => string_offset_is(&r.get(), diags),
-        other => Err(WalkErr::TypeError(format!(
+        Kind::Float(d) => Ok(Some(php_runtime::convert::dval_to_lval_silent(*d))),
+        Kind::Bool(b) => Ok(Some(i64::from(*b))),
+        Kind::Undef | Kind::Null => Ok(Some(0)),
+        Kind::Reference(r) => string_offset_is(&r.get(), diags),
+        _ => Err(WalkErr::TypeError(format!(
             "Cannot access offset of type {} on string",
-            crate::typecheck::given_type(other)
+            crate::typecheck::given_type(dim)
         ))),
     }
 }
@@ -625,7 +626,7 @@ fn string_offset_is(dim: &Value, diags: &mut Diags) -> Result<Option<i64>, WalkE
 /// `zend_wrong_string_offset_error`.
 #[cold]
 fn string_container_step(
-    v: &mut Value,
+    v: &mut php_runtime::Slot,
     segs: &[RSeg],
     i: usize,
     wop: &mut WOp,
@@ -662,22 +663,22 @@ fn string_container_step(
             _ => None,
         };
         if let Some(val) = val {
-            let undef_value = if matches!(wop, WOp::Assign(Value::Null)) {
+            let undef_value = if matches!(&wop, WOp::Assign(v) if v.is_null()) {
                 take_pending(segs, VALUE)
             } else {
                 None
             };
             let quiet = undef_dim.is_none()
                 && undef_value.is_none()
-                && matches!(dim, Value::Int(_))
-                && matches!(&val, Value::Str(s) if s.len() == 1);
+                && dim.ty_in(php_runtime::tymask::LONG)
+                && matches!(val.kind(), Kind::Str(s) if s.len() == 1);
             if !quiet && matches!(site(i, PH_STR), Site::Pause) {
                 // `zend_assign_to_string_offset` separates the string and
                 // holds it across each diagnostic: the VM raises them
                 // (`Vm::live_string_assign`).
-                if let Value::Str(s) = v {
+                if let KindMut::Str(mut s) = v.kind_mut() {
                     if s.is_interned() || s.refcount() != 1 {
-                        *s = ZStr::new(s.as_bytes().to_vec());
+                        *s = ZStr::new(s.as_bytes());
                     }
                     return Step::Pause(Box::new(Pause::Str(StrAssign {
                         held: s.clone(),
@@ -722,17 +723,17 @@ fn string_container_step(
 /// The string form of a value written to a string offset; its first byte
 /// is stored (`zend_assign_to_string_offset`).
 fn string_offset_value_bytes(val: &Value) -> Vec<u8> {
-    match val {
-        Value::Str(v) => v.as_bytes().to_vec(),
-        Value::Int(i) => i.to_string().into_bytes(),
-        Value::Bool(true) => b"1".to_vec(),
-        Value::Bool(false) | Value::Null => Vec::new(),
-        Value::Float(f) => php_runtime::float::format_double(*f, 17, false).into_bytes(),
-        Value::Array(_) => b"Array".to_vec(),
-        Value::Resource(r) => format!("Resource id #{}", r.handle()).into_bytes(),
+    match val.kind() {
+        Kind::Str(v) => v.as_bytes().to_vec(),
+        Kind::Int(i) => i.to_string().into_bytes(),
+        Kind::Bool(true) => b"1".to_vec(),
+        Kind::Bool(false) | Kind::Undef | Kind::Null => Vec::new(),
+        Kind::Float(f) => php_runtime::float::format_double(*f, 17, false).into_bytes(),
+        Kind::Array(_) => b"Array".to_vec(),
+        Kind::Resource(r) => format!("Resource id #{}", r.handle()).into_bytes(),
         // Objects are converted by `__toString()` on the retry path
         // (`assign_string_offset` reports `StringOffsetObject`).
-        Value::Object(_) | Value::Reference(_) => b"A".to_vec(),
+        Kind::Object(_) | Kind::Reference(_) => b"A".to_vec(),
     }
 }
 
@@ -740,13 +741,13 @@ fn string_offset_value_bytes(val: &Value) -> Vec<u8> {
 /// `undef_value` names the undefined variable the value was read from (its
 /// warning comes after the offset checks).
 fn assign_string_offset(
-    s: &mut Value,
+    s: &mut php_runtime::Slot,
     dim: &Value,
     val: &Value,
     diags: &mut Diags,
     undef_value: Option<&ZStr>,
 ) -> Result<Value, WalkErr> {
-    let Value::Str(str) = s else {
+    let KindMut::Str(mut str) = s.kind_mut() else {
         return Ok(Value::Null);
     };
     let offset = string_offset(dim, diags, false)?;
@@ -759,19 +760,19 @@ fn assign_string_offset(
     if let Some(name) = undef_value {
         diags.push((E_WARNING, crate::exec::undefined_var_msg(name)));
     }
-    let bytes: Vec<u8> = match val.deref() {
-        Value::Str(v) => v.as_bytes().to_vec(),
-        Value::Int(i) => i.to_string().into_bytes(),
-        Value::Bool(true) => b"1".to_vec(),
-        Value::Bool(false) | Value::Null => Vec::new(),
-        Value::Float(f) => php_runtime::float::format_double(f, 17, false).into_bytes(),
+    let bytes: Vec<u8> = match val.deref().into_owned() {
+        Owned::Str(v) => v.as_bytes().to_vec(),
+        Owned::Int(i) => i.to_string().into_bytes(),
+        Owned::Bool(true) => b"1".to_vec(),
+        Owned::Bool(false) | Owned::Undef | Owned::Null => Vec::new(),
+        Owned::Float(f) => php_runtime::float::format_double(f, 17, false).into_bytes(),
         // `zval_try_get_string_func`.
-        Value::Array(_) => {
+        Owned::Array(_) => {
             diags.push((E_WARNING, "Array to string conversion".into()));
             b"Array".to_vec()
         }
-        Value::Resource(r) => format!("Resource id #{}", r.handle()).into_bytes(),
-        Value::Object(_) | Value::Reference(_) => return Err(WalkErr::StringOffsetObject),
+        Owned::Resource(r) => format!("Resource id #{}", r.handle()).into_bytes(),
+        Owned::Object(_) | Owned::Reference(_) => return Err(WalkErr::StringOffsetObject),
     };
     if bytes.is_empty() {
         std::hint::cold_path();
@@ -795,7 +796,7 @@ fn assign_string_offset(
 /// The walk inside one container.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn descend(
-    v: &mut Value,
+    v: &mut php_runtime::Slot,
     segs: &[RSeg],
     i: usize,
     wop: &mut WOp,
@@ -805,7 +806,7 @@ pub(crate) fn descend(
     if i == segs.len() {
         return apply_final(v, wop);
     }
-    if let Value::Reference(r) = v {
+    if let Some(r) = v.as_php_ref() {
         // Walked through the container's own handle: a temporary clone
         // released afterwards would be buffered as a GC possible root
         // (php-src never touches the count here).
@@ -830,13 +831,20 @@ pub(crate) fn descend(
         // false-to-array deprecation, which only `ZEND_ASSIGN_DIM`,
         // `ZEND_ASSIGN_DIM_OP` and `ZEND_UNSET_DIM` raise.
         let fetch = !last || matches!(wop, WOp::FetchRw | WOp::MakeRef | WOp::AssignRef(_));
-        if dim && fetch && matches!(*b, Value::Bool(false)) {
+        if dim && fetch && matches!(b.kind(), Kind::Bool(false)) {
             if matches!(wop, WOp::Unset) {
                 return Step::Done(Value::Null);
             }
             *b = Value::Array(ZArray::new());
         }
-        return descend(&mut b, segs, i, wop, diags, false);
+        return descend(
+            php_runtime::Slot::from_mut(&mut b),
+            segs,
+            i,
+            wop,
+            diags,
+            false,
+        );
     }
     if let Some(step) = held_string_step(v, i) {
         return step;
@@ -844,13 +852,14 @@ pub(crate) fn descend(
     let last = i + 1 == segs.len();
     let is_unset = matches!(wop, WOp::Unset);
     match &segs[i] {
-        RSeg::Prop(name) => match v {
-            Value::Object(o) => Step::Obj(o.clone(), i),
-            other => {
+        RSeg::Prop(name) => {
+            if let Some(o) = v.as_object() {
+                Step::Obj(o.clone(), i)
+            } else {
                 if is_unset {
                     return Step::Done(Value::Null);
                 }
-                let tn = other.value_name();
+                let tn = v.value_name();
                 let tn = if undef { "null".to_string() } else { tn };
                 // `zend_throw_non_object_error`: ASSIGN_OBJ and
                 // ASSIGN_OBJ_OP "assign", PRE/POST_INC/DEC_OBJ
@@ -863,7 +872,7 @@ pub(crate) fn descend(
                 {
                     // ZEND_ASSIGN_OBJ reads OP_DATA before it looks at the
                     // object.
-                    if matches!(wop, WOp::Assign(Value::Null)) {
+                    if matches!(&wop, WOp::Assign(v) if v.is_null()) {
                         push_pending_value(segs, diags);
                     }
                     Step::Err(WalkErr::Error(format!(
@@ -884,29 +893,29 @@ pub(crate) fn descend(
                     )))
                 }
             }
-        },
+        }
         seg @ (RSeg::Dim(_) | RSeg::Append) => {
-            match v {
-                Value::Array(_) => {}
-                Value::Null => {
+            match v.kind() {
+                Kind::Array(_) => {}
+                Kind::Undef | Kind::Null => {
                     if is_unset {
                         return Step::Done(Value::Null);
                     }
-                    *v = Value::Array(ZArray::new());
+                    v.set(Value::Array(ZArray::new()));
                 }
-                Value::Bool(false) => {
+                Kind::Bool(&false) => {
                     if is_unset {
                         // UNSET_DIM / FETCH_DIM_UNSET leave `false` alone.
                         diags.push((E_DEPRECATED, FALSE_TO_ARRAY.into()));
                         return Step::Done(Value::Null);
                     }
-                    *v = Value::Array(ZArray::new());
+                    v.set(Value::Array(ZArray::new()));
                     if let Some(step) = false_to_array_site(v, i, diags) {
                         return step;
                     }
                 }
-                Value::Object(o) => return Step::Obj(o.clone(), i),
-                Value::Str(_) => return string_container_step(v, segs, i, wop, diags),
+                Kind::Object(o) => return Step::Obj(o.clone(), i),
+                Kind::Str(_) => return string_container_step(v, segs, i, wop, diags),
                 _ => {
                     if is_unset {
                         return Step::Err(WalkErr::Error(
@@ -918,7 +927,7 @@ pub(crate) fn descend(
                     // and `ZEND_ASSIGN_DIM` throw first.
                     if last
                         && matches!(wop, WOp::AssignOp(..))
-                        && matches!(seg, RSeg::Dim(Value::Null))
+                        && matches!(&seg, RSeg::Dim(v) if v.is_null())
                     {
                         if let Some(name) = take_pending(segs, i) {
                             diags.push((E_WARNING, crate::exec::undefined_var_msg(&name)));
@@ -929,7 +938,7 @@ pub(crate) fn descend(
                     ));
                 }
             }
-            let Value::Array(arr) = v else {
+            let KindMut::Array(mut arr) = v.kind_mut() else {
                 return Step::Done(Value::Null);
             };
             match seg {
@@ -999,10 +1008,10 @@ pub(crate) fn descend(
                     }
                 }
                 RSeg::Dim(k) => {
-                    let key = match k {
-                        Value::Int(n) => ArrayKey::Int(*n),
-                        Value::Str(s) => ArrayKey::from_zstr(s),
-                        _ => match slow_key(arr, k, segs, i, is_unset, diags) {
+                    let key = match k.kind() {
+                        Kind::Int(n) => ArrayKey::Int(*n),
+                        Kind::Str(s) => ArrayKey::from_zstr(s),
+                        _ => match slow_key(&mut arr, k, segs, i, is_unset, diags) {
                             Ok(key) => key,
                             Err(step) => return step,
                         },
@@ -1040,46 +1049,42 @@ pub(crate) fn descend(
                             Site::Skip => {}
                             // `EG(exception)`: the key is not added.
                             Site::Suppressed => return Step::Done(Value::Null),
-                            Site::Pause => return undefined_key_pause(arr, &key, i),
+                            Site::Pause => return undefined_key_pause(&mut arr, &key, i),
                         }
                     }
-                    let (slot, existed) = match found {
-                        Some(pos) => match t.at_mut(pos) {
+                    let (slot, existed) = if let Some(pos) = found {
+                        match t.at_mut(pos) {
                             Some(slot) => (slot, true),
                             None => return Step::Done(Value::Null),
-                        },
-                        None => {
-                            let (slot, inserted) = t.lookup_ex(key.clone());
-                            (slot, !inserted)
                         }
+                    } else {
+                        let (slot, inserted) = t.lookup_ex(key.clone());
+                        (slot, !inserted)
                     };
                     if last {
-                        match wop {
-                            WOp::AssignRef(r) => {
-                                let r = std::mem::take(r);
-                                *slot = r.clone();
-                                Step::Done(r)
+                        if let WOp::AssignRef(r) = wop {
+                            let r = std::mem::take(r);
+                            slot.set(r.clone());
+                            Step::Done(r)
+                        } else {
+                            if matches!(&wop, WOp::Assign(v) if v.is_null()) && reads_pending() {
+                                return value_site(&mut arr, segs, i, &key, wop, diags);
                             }
-                            _ => {
-                                if matches!(wop, WOp::Assign(Value::Null)) && reads_pending() {
-                                    return value_site(arr, segs, i, &key, wop, diags);
-                                }
-                                // ZEND_ASSIGN_DIM_OP reads OP_DATA once it
-                                // has the slot.
-                                if matches!(wop, WOp::AssignOp(..)) && reads_pending() {
-                                    push_pending_value(segs, diags);
-                                }
-                                if rw && existed && diags.is_empty() {
-                                    if let Some(step) = concat_in_place(slot, segs, wop) {
-                                        return step;
-                                    }
-                                }
-                                let step = apply_final(slot, wop);
-                                if !existed && rw {
-                                    watch_rw_container(arr);
-                                }
-                                step
+                            // ZEND_ASSIGN_DIM_OP reads OP_DATA once it
+                            // has the slot.
+                            if matches!(wop, WOp::AssignOp(..)) && reads_pending() {
+                                push_pending_value(segs, diags);
                             }
+                            if rw && existed && diags.is_empty() {
+                                if let Some(step) = concat_in_place(slot, segs, wop) {
+                                    return step;
+                                }
+                            }
+                            let step = apply_final(slot, wop);
+                            if !existed && rw {
+                                watch_rw_container(&arr);
+                            }
+                            step
                         }
                     } else {
                         descend(slot, segs, i + 1, wop, diags, !existed)
@@ -1096,7 +1101,7 @@ pub(crate) fn descend(
 /// held). `Some` stops the walk with that step.
 #[cold]
 #[inline(never)]
-fn false_to_array_site(v: &mut Value, i: usize, diags: &mut Diags) -> Option<Step> {
+fn false_to_array_site(v: &mut php_runtime::Slot, i: usize, diags: &mut Diags) -> Option<Step> {
     match site(i, PH_FALSE) {
         Site::Defer => {
             diags.push((E_DEPRECATED, FALSE_TO_ARRAY.into()));
@@ -1104,7 +1109,7 @@ fn false_to_array_site(v: &mut Value, i: usize, diags: &mut Diags) -> Option<Ste
         }
         Site::Skip | Site::Suppressed => None,
         Site::Pause => {
-            let Value::Array(a) = v else {
+            let KindMut::Array(mut a) = v.kind_mut() else {
                 return None;
             };
             // Its own table (not the shared empty one), whose count then
@@ -1442,22 +1447,22 @@ fn concat_cv_in_place(
     // SAFETY: no other reference into the slot is alive: `rhs` is an owned
     // operand or a literal, never a borrow of a variable slot.
     let val = unsafe { slot.get_mut_unchecked() };
-    let Some(Value::Str(s)) = val else {
+    let Some(KindMut::Str(mut s)) = val.as_opt_mut().map(Value::kind_mut) else {
         std::hint::cold_path();
         return None;
     };
-    match rhs {
-        Value::Str(add) if ZStr::ptr_eq(s, add) => {
+    match rhs.kind() {
+        Kind::Str(add) if ZStr::ptr_eq(&s, add) => {
             std::hint::cold_path();
             return None;
         }
-        Value::Str(add) => {
+        Kind::Str(add) => {
             if f.symtab_attached() {
                 f.unsync_cv_from_symtab(*cv);
             }
             s.append_str(add);
         }
-        Value::Int(i) => {
+        Kind::Int(i) => {
             if f.symtab_attached() {
                 f.unsync_cv_from_symtab(*cv);
             }
@@ -1502,10 +1507,11 @@ fn incdec_var_int_fast(base: &RBase, kind: IncDecKind) -> Option<Value> {
         return None;
     };
     let mut st = store.borrow_mut();
-    match st.slots.get_mut(*idx)? {
-        Some(Value::Int(i)) => incdec_int_slot(i, kind),
+    let out = match st.slots.get_mut(*idx)?.kind_mut() {
+        KindMut::Int(i) => incdec_int_slot(i, kind),
         _ => None,
-    }
+    };
+    out
 }
 
 /// See `RW_UNDEF_WATCH`.
@@ -1545,18 +1551,18 @@ pub(crate) fn flush_deferred_ref_assigns() {
 /// `_typed_ref()`: `concat_function(zptr, zptr, value)`), which a failure
 /// leaves as it was, rather than into a temporary that is checked.
 fn concats_in_place(op: BinaryOp, cur: &Value) -> bool {
-    op == BinaryOp::Concat && matches!(cur, Value::Str(_))
+    op == BinaryOp::Concat && cur.ty_in(php_runtime::tymask::STRING)
 }
 
-pub(crate) fn apply_final(v: &mut Value, wop: &mut WOp) -> Step {
+pub(crate) fn apply_final(v: &mut php_runtime::Slot, wop: &mut WOp) -> Step {
     match wop {
         WOp::Assign(val) => {
             let val = std::mem::take(val);
-            match v {
-                Value::Reference(r) if crate::typed_refs::has_type_sources(r) => {
+            match v.kind() {
+                Kind::Reference(r) if crate::typed_refs::has_type_sources(r) => {
                     return Step::TypedRefAssign(r.clone(), val);
                 }
-                Value::Reference(r) => {
+                Kind::Reference(r) => {
                     // The reference may be the container being walked
                     // (`$a['k'] = null` where `$a['k']` is `&$a`): its value
                     // is replaced once the walk has released it.
@@ -1574,7 +1580,7 @@ pub(crate) fn apply_final(v: &mut Value, wop: &mut WOp) -> Step {
                     // static property): a possible root when it stays
                     // referenced, as when a variable holding it is
                     // overwritten.
-                    let old = std::mem::replace(v, val.clone());
+                    let old = v.replace(val.clone());
                     crate::gc::possible_root(&old);
                     old.release();
                 }
@@ -1585,13 +1591,13 @@ pub(crate) fn apply_final(v: &mut Value, wop: &mut WOp) -> Step {
         WOp::MakeRef => Step::Done(Value::Reference(v.make_ref())),
         WOp::AssignRef(r) => {
             let r = std::mem::take(r);
-            let old = std::mem::replace(v, r.clone());
+            let old = v.replace(r.clone());
             crate::gc::possible_root(&old);
             old.release();
             Step::Done(r)
         }
         WOp::Unset => {
-            let old = std::mem::take(v);
+            let old = v.take();
             crate::gc::possible_root(&old);
             old.release();
             Step::Done(Value::Null)
@@ -1604,13 +1610,12 @@ pub(crate) fn apply_final(v: &mut Value, wop: &mut WOp) -> Step {
                 drop(cur);
                 return apply_final(v, &mut WOp::Assign(val));
             }
-            match v {
-                Value::Reference(r) => d.hit = DeferredHit::Ref(r.clone()),
-                _ => {
-                    let old = std::mem::take(v);
-                    old.release();
-                    d.hit = DeferredHit::Slot;
-                }
+            if let Some(r) = v.as_php_ref() {
+                d.hit = DeferredHit::Ref(r.clone())
+            } else {
+                let old = v.take();
+                old.release();
+                d.hit = DeferredHit::Slot;
             }
             Step::Done(Value::Null)
         }
@@ -1634,7 +1639,7 @@ pub(crate) fn apply_final(v: &mut Value, wop: &mut WOp) -> Step {
 /// operation that has already happened. The operation becomes
 /// [`WOp::FetchRw`], whose finished step is the result, so the callers'
 /// write-back of a compound assignment is skipped.
-fn concat_in_place(slot: &mut Value, segs: &[RSeg], wop: &mut WOp) -> Option<Step> {
+fn concat_in_place(slot: &mut php_runtime::Slot, segs: &[RSeg], wop: &mut WOp) -> Option<Step> {
     let WOp::AssignOp(BinaryOp::Concat, rhs) = wop else {
         std::hint::cold_path();
         return None;
@@ -1643,13 +1648,13 @@ fn concat_in_place(slot: &mut Value, segs: &[RSeg], wop: &mut WOp) -> Option<Ste
         std::hint::cold_path();
         return None;
     }
-    let Value::Str(s) = slot else {
+    let KindMut::Str(mut s) = slot.kind_mut() else {
         std::hint::cold_path();
         return None;
     };
-    match rhs {
-        Value::Str(add) => s.append_str(add),
-        Value::Int(i) => s.append_long(*i),
+    match rhs.kind_mut() {
+        KindMut::Str(add) => s.append_str(&add),
+        KindMut::Int(i) => s.append_long(*i),
         _ => {
             std::hint::cold_path();
             return None;
@@ -1669,14 +1674,14 @@ fn last_entry(v: &Value, segs: &[RSeg], i: usize, src: &PhpRef) -> Option<usize>
         std::hint::cold_path();
         return None;
     }
-    match v {
-        Value::Reference(r) => {
+    match v.kind() {
+        Kind::Reference(r) => {
             let deeper = r
                 .try_borrow()
                 .and_then(|inner| last_entry(&inner, segs, i, src));
             deeper.or_else(|| PhpRef::ptr_eq(r, src).then_some(i))
         }
-        Value::Array(a) => {
+        Kind::Array(a) => {
             // A `[]` segment appended the table's last element.
             let key = match &segs[i] {
                 RSeg::Append => a.last().map(|(k, _)| k.clone())?,
@@ -1706,13 +1711,13 @@ fn store_self_reference(segs: &[RSeg], src: &PhpRef) -> Option<Value> {
         });
     }
     let mut b = src.try_borrow_mut()?;
-    let stored = match &mut *b {
-        Value::Array(a) => {
+    let stored = match b.kind_mut() {
+        KindMut::Array(mut a) => {
             let stored = a.store_self_at(&path).map(|()| Value::Array(a.clone()));
             if stored.is_some() {
                 // The collector tracks arrays that contain themselves, so
                 // the cycle is freed like php-src's array roots.
-                crate::gc::self_array_created(a);
+                crate::gc::self_array_created(&a);
             }
             stored
         }
@@ -1750,7 +1755,7 @@ fn finish_deferred(
                 let st = store.borrow();
                 st.slots
                     .get(idx)
-                    .and_then(Option::as_ref)
+                    .and_then(Value::as_opt)
                     .and_then(|b| last_entry(b, segs, 0, &d.src))
             };
             let v = entry.and_then(|e| store_self_reference(&segs[e..], &d.src));
@@ -1958,8 +1963,9 @@ impl Vm {
                 f.slots
                     .cvs()
                     .get(*cv as usize)
-                    .and_then(crate::vm::CvSlot::get),
-                Some(Value::Reference(_))
+                    .and_then(crate::vm::CvSlot::get)
+                    .map(Value::kind),
+                Some(Kind::Reference(_))
             )
         {
             return None;
@@ -2003,9 +2009,9 @@ impl Vm {
         let code = f.code().clone();
         let vars = Rc::as_ptr(f.vars_store());
         let slot = f.slots.cvs_mut().get_mut(cv as usize)?;
-        let (r, wrapped) = match slot.get()? {
-            Value::Reference(r) => (r.clone(), false),
-            Value::Array(_) | Value::Object(_) if wrap => {
+        let (r, wrapped) = match slot.get()?.kind() {
+            Kind::Reference(r) => (r.clone(), false),
+            Kind::Array(_) | Kind::Object(_) if wrap => {
                 let r = PhpRef::new(slot.set(None)?);
                 slot.set(Some(Value::Reference(r.clone())));
                 (r, true)
@@ -2020,7 +2026,7 @@ impl Vm {
         };
         php_memlimit::persistent(|| store.borrow_mut().reset_for(&code));
         if let Some(s) = store.borrow_mut().slots.get_mut(cv as usize) {
-            *s = Some(Value::Reference(r.clone()));
+            *s = Value::Reference(r.clone());
         }
         Some(CvWalk {
             vars,
@@ -2047,7 +2053,7 @@ impl Vm {
             .borrow_mut()
             .slots
             .get_mut(cv as usize)
-            .and_then(Option::take);
+            .and_then(Value::take);
         // Kept for the next walk (or let go) outside `memory_get_usage()`,
         // as it was made.
         let keep = &mut self.cv_scratch;
@@ -2068,10 +2074,10 @@ impl Vm {
         let Some(slot) = f.slots.cvs_mut().get_mut(cv as usize) else {
             return;
         };
-        let new = match after {
-            Some(Value::Reference(now)) if PhpRef::ptr_eq(&now, &r) => {
+        let new = match after.map(Value::into_owned) {
+            Some(Owned::Reference(now)) if PhpRef::ptr_eq(&now, &r) => {
                 // Held by the private slot, the variable and `r` only.
-                let ours = matches!(slot.get(), Some(Value::Reference(c)) if PhpRef::ptr_eq(c, &r));
+                let ours = matches!(slot.get().map(Value::kind), Some(Kind::Reference(c)) if PhpRef::ptr_eq(c, &r));
                 if !wrapped || !ours || r.refcount() != 3 {
                     return;
                 }
@@ -2079,7 +2085,7 @@ impl Vm {
                 drop(now);
                 Some(v)
             }
-            other => other,
+            other => other.map(Value::from),
         };
         slot.set(new);
     }
@@ -2127,8 +2133,11 @@ impl Vm {
         let cv = *cv as usize;
         if let Some(slot) = f.slots.cvs_mut().get_mut(cv) {
             let slot = slot.as_mut();
-            if matches!(slot, None | Some(Value::Null)) {
-                *slot = Some(Value::Array(ZArray::new()));
+            if matches!(
+                slot.as_opt_mut().map(Value::kind_mut),
+                None | Some(KindMut::Undef | KindMut::Null)
+            ) {
+                *slot = Value::Array(ZArray::new());
             }
         }
     }
@@ -2166,9 +2175,12 @@ impl Vm {
     /// reference" and the other diagnostics stay the generic path's).
     #[inline]
     fn cv_assign_ref_fast(&mut self, pid: PlaceId, v: Value) -> Result<Value, Value> {
-        let Value::Reference(r) = v else {
-            std::hint::cold_path();
-            return Err(v);
+        let r = match v.try_into_ref() {
+            Ok(r) => r,
+            Err(v) => {
+                std::hint::cold_path();
+                return Err(v);
+            }
         };
         let Some(f) = self.frames.last_mut() else {
             std::hint::cold_path();
@@ -2291,14 +2303,15 @@ impl Vm {
                     .slots
                     .cvs_mut()
                     .get_mut(cv as usize)?;
-                match slot.as_mut().as_mut()? {
-                    Value::Array(a) => Some(element_make_ref(a, key)),
-                    Value::Reference(r) => {
+                match slot.as_mut().as_opt_mut()?.kind_mut() {
+                    KindMut::Array(mut a) => Some(element_make_ref(&mut a, key)),
+                    KindMut::Reference(r) => {
                         let mut held = r.try_borrow_mut()?;
-                        match &mut *held {
-                            Value::Array(a) => Some(element_make_ref(a, key)),
+                        let out = match held.kind_mut() {
+                            KindMut::Array(mut a) => Some(element_make_ref(&mut a, key)),
                             _ => None,
-                        }
+                        };
+                        out
                     }
                     _ => None,
                 }
@@ -2307,10 +2320,11 @@ impl Vm {
                 let (obj, idx) = self.prop_cache_container(pid)?;
                 let data = object::data(&obj);
                 let mut slots = data.slots.try_borrow_mut().ok()?;
-                match slots.get_mut(idx)?.as_mut()? {
-                    Value::Array(a) => Some(element_make_ref(a, key)),
+                let out = match slots.get_mut(idx)?.as_opt_mut()?.kind_mut() {
+                    KindMut::Array(mut a) => Some(element_make_ref(&mut a, key)),
                     _ => None,
-                }
+                };
+                out
             }
         }
     }
@@ -2434,7 +2448,9 @@ impl Vm {
             Some(cur) => cur.deref(),
             None => return Err(v),
         };
-        if op == BinaryOp::Add && matches!((&cur, &v), (Value::Array(_), Value::Array(_))) {
+        if op == BinaryOp::Add
+            && matches!((cur.kind(), &v.kind()), (Kind::Array(_), Kind::Array(_)))
+        {
             std::hint::cold_path();
             return Err(v);
         }
@@ -2461,8 +2477,8 @@ impl Vm {
         let Some(slot) = f.slots.cvs_mut().get_mut(cv as usize) else {
             return Ok(Ok(nv));
         };
-        let held = match slot.get() {
-            Some(Value::Reference(r)) => Some(r.clone()),
+        let held = match slot.get().map(Value::kind) {
+            Some(Kind::Reference(r)) => Some(r.clone()),
             _ => None,
         };
         let old = match held {
@@ -2517,30 +2533,26 @@ impl Vm {
             return None;
         };
         let cv = *cv;
-        let cur = match f
+        let cur = f
             .slots
             .cvs()
             .get(cv as usize)
-            .and_then(crate::vm::CvSlot::get)?
-        {
-            n @ (Value::Int(_) | Value::Float(_)) => n.clone(),
-            _ => {
-                std::hint::cold_path();
-                return None;
-            }
-        };
-        let silent = match (op, v) {
+            .and_then(crate::vm::CvSlot::get)?;
+        if !cur.ty_in(php_runtime::tymask::LONG | php_runtime::tymask::DOUBLE) {
+            std::hint::cold_path();
+            return None;
+        }
+        let cur = cur.clone();
+        let silent = match (op, v.kind()) {
             (
                 Add | Sub | Mul | Div,
-                Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_),
+                Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_),
             ) => true,
-            (Add | Sub | Mul | Div, Value::Str(s)) => {
-                php_runtime::numeric::is_numeric(s.as_bytes())
-            }
+            (Add | Sub | Mul | Div, Kind::Str(s)) => php_runtime::numeric::is_numeric(s.as_bytes()),
             (
                 Mod | ShiftLeft | ShiftRight | BitOr | BitAnd | BitXor,
-                Value::Null | Value::Bool(_) | Value::Int(_),
-            ) => matches!(cur, Value::Int(_)),
+                Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_),
+            ) => cur.ty_in(php_runtime::tymask::LONG),
             _ => false,
         };
         if !silent {
@@ -2558,7 +2570,7 @@ impl Vm {
             .map(crate::vm::CvSlot::as_mut)
         {
             // The old value is an int or a float: nothing to release.
-            *slot = Some(nv.clone());
+            *slot = nv.clone();
         }
         Some(Ok(nv))
     }
@@ -2626,13 +2638,14 @@ impl Vm {
         let mut undefined = Vec::new();
         for (j, s) in p.segs.iter().enumerate() {
             segs.push(match s {
-                Seg::Dim(Operand::Cv(cv)) if write => match self.read_cv_defined(*cv) {
-                    Some(v) => RSeg::Dim(v),
-                    None => {
+                Seg::Dim(Operand::Cv(cv)) if write => {
+                    if let Some(v) = self.read_cv_defined(*cv) {
+                        RSeg::Dim(v)
+                    } else {
                         undefined.push((j, code.cv_names[*cv as usize].clone()));
                         RSeg::Dim(Value::Null)
                     }
-                },
+                }
                 Seg::Dim(op) => RSeg::Dim(self.read_dim_operand(*op)?),
                 Seg::Append => RSeg::Append,
                 Seg::Prop(op) => {
@@ -2897,10 +2910,10 @@ impl Vm {
         mut wop: WOp,
         quiet: bool,
     ) -> VmResult<Value> {
-        let again = matches!(
+        let again = (matches!(
             wop,
-            WOp::AssignOp(..) | WOp::FetchRw | WOp::Assign(Value::Object(_) | Value::Reference(_))
-        )
+            WOp::AssignOp(..) | WOp::FetchRw
+        ) || matches!(&wop, WOp::Assign(v) if v.ty_in(php_runtime::tymask::OBJECT | php_runtime::tymask::REFERENCE)))
         .then(|| base.clone());
         let live = !quiet && self.live_walk(segs, &wop);
         let mut diags = Vec::new();
@@ -2911,7 +2924,7 @@ impl Vm {
                 }
                 let rw = matches!(wop, WOp::FetchRw | WOp::AssignOp(..));
                 let mut st = store.borrow_mut();
-                let undef = st.slots[idx].is_none();
+                let undef = st.slots[idx].is_undef();
                 if undef {
                     if matches!(wop, WOp::Unset) {
                         return Ok(Value::Null);
@@ -2927,13 +2940,20 @@ impl Vm {
                         // throw without defining it (`zend_throw_non_object_error`).
                         drop(st);
                         let mut null = Value::Null;
-                        let s = descend(&mut null, segs, 0, &mut wop, &mut diags, true);
+                        let s = descend(
+                            php_runtime::Slot::from_mut(&mut null),
+                            segs,
+                            0,
+                            &mut wop,
+                            &mut diags,
+                            true,
+                        );
                         if !quiet {
                             self.flush_diags(diags)?;
                         }
                         return self.finish_step(s, segs, wop);
                     }
-                    st.slots[idx] = Some(Value::Null);
+                    st.slots[idx] = Value::Null;
                 }
                 if live {
                     drop(st);
@@ -2944,8 +2964,13 @@ impl Vm {
                     self.clear_cvs_for_slot(&store, idx);
                     let mut walk = |sg: &[RSeg], w: &mut WOp, d: &mut Diags| {
                         let mut st = store.borrow_mut();
-                        let step = match st.slots.get_mut(idx) {
-                            Some(Some(slot)) => descend(slot, sg, 0, w, d, false),
+                        let step = match st
+                            .slots
+                            .get_mut(idx)
+                            .and_then(Value::as_opt_mut)
+                            .map(php_runtime::Slot::from_mut)
+                        {
+                            Some(slot) => descend(slot, sg, 0, w, d, false),
                             _ => Step::Done(Value::Null),
                         };
                         drop(st);
@@ -2962,8 +2987,15 @@ impl Vm {
                     drop(st);
                     self.clear_cvs_for_slot(&store, idx);
                     let mut st = store.borrow_mut();
-                    let slot = st.slots[idx].as_mut().expect("slot defined");
-                    let s = descend(slot, segs, 0, &mut wop, &mut diags, undef);
+                    let slot = st.slots[idx].as_opt_mut().expect("slot defined");
+                    let s = descend(
+                        php_runtime::Slot::from_mut(slot),
+                        segs,
+                        0,
+                        &mut wop,
+                        &mut diags,
+                        undef,
+                    );
                     drop(st);
                     s
                 }
@@ -2990,9 +3022,13 @@ impl Vm {
                     // `ZEND_ASSIGN_STATIC_PROP_OP` with `.=` on a string
                     // extends it in place (`typed_static_write` has let a
                     // typed property holding a string through).
-                    let s = match concat_in_place(&mut b, segs, &mut wop) {
+                    let s = match concat_in_place(
+                        php_runtime::Slot::from_mut(&mut b),
+                        segs,
+                        &mut wop,
+                    ) {
                         Some(s) => s,
-                        None => apply_final(&mut b, &mut wop),
+                        None => apply_final(php_runtime::Slot::from_mut(&mut b), &mut wop),
                     };
                     drop(b);
                     return self.finish_step(s, segs, wop);
@@ -3000,7 +3036,7 @@ impl Vm {
                 if live {
                     let mut walk = |sg: &[RSeg], w: &mut WOp, d: &mut Diags| {
                         let mut b = cell.borrow_mut();
-                        descend(&mut b, sg, 0, w, d, false)
+                        descend(php_runtime::Slot::from_mut(&mut b), sg, 0, w, d, false)
                     };
                     match self.run_live(segs, &mut wop, &mut walk) {
                         Live::Walked(s, d) => {
@@ -3011,7 +3047,14 @@ impl Vm {
                     }
                 } else {
                     let mut b = cell.borrow_mut();
-                    let s = descend(&mut b, segs, 0, &mut wop, &mut diags, false);
+                    let s = descend(
+                        php_runtime::Slot::from_mut(&mut b),
+                        segs,
+                        0,
+                        &mut wop,
+                        &mut diags,
+                        false,
+                    );
                     drop(b);
                     s
                 }
@@ -3019,9 +3062,12 @@ impl Vm {
             RBase::Value(mut v) => {
                 if segs.is_empty() {
                     return Ok(match wop {
-                        WOp::MakeRef => match v {
-                            Value::Reference(r) => Value::Reference(r),
-                            other => Value::Reference(PhpRef::new(other)),
+                        WOp::MakeRef => match v.into_owned() {
+                            Owned::Reference(r) => Value::Reference(r),
+                            other => {
+                                let other = Value::from(other);
+                                Value::Reference(PhpRef::new(other))
+                            }
                         },
                         WOp::FetchRw | WOp::AssignOp(..) => v.deref(),
                         _ => Value::Null,
@@ -3029,7 +3075,7 @@ impl Vm {
                 }
                 if live {
                     let mut walk = |sg: &[RSeg], w: &mut WOp, d: &mut Diags| {
-                        descend(&mut v, sg, 0, w, d, false)
+                        descend(php_runtime::Slot::from_mut(&mut v), sg, 0, w, d, false)
                     };
                     match self.run_live(segs, &mut wop, &mut walk) {
                         Live::Walked(s, d) => {
@@ -3039,7 +3085,14 @@ impl Vm {
                         Live::Over(r) => return r,
                     }
                 } else {
-                    descend(&mut v, segs, 0, &mut wop, &mut diags, false)
+                    descend(
+                        php_runtime::Slot::from_mut(&mut v),
+                        segs,
+                        0,
+                        &mut wop,
+                        &mut diags,
+                        false,
+                    )
                 }
             }
             RBase::Globals => {
@@ -3086,12 +3139,11 @@ impl Vm {
         };
         if let Err(t) = flushed {
             std::hint::cold_path();
-            return Err(match again {
-                Some(b) => self.undo_rw_insert(b, segs, t),
-                None => {
-                    rw_container_changed(&wop);
-                    t
-                }
+            return Err(if let Some(b) = again {
+                self.undo_rw_insert(b, segs, t)
+            } else {
+                rw_container_changed(&wop);
+                t
             });
         }
         let changed = rw_container_changed(&wop);
@@ -3144,7 +3196,7 @@ impl Vm {
         };
         let name = {
             let st = store.borrow();
-            if st.slots.get(*idx).is_none_or(Option::is_some) {
+            if st.slots.get(*idx).is_none_or(Value::is_def) {
                 return Ok(());
             }
             st.names[*idx].clone()
@@ -3152,8 +3204,8 @@ impl Vm {
         let msg = self.undefined_place_var_msg(pid, &name);
         self.warning(&msg)?;
         if let Some(slot) = store.borrow_mut().slots.get_mut(*idx) {
-            if slot.is_none() {
-                *slot = Some(Value::Null);
+            if slot.is_undef() {
+                *slot = Value::Null;
             }
         }
         Ok(())
@@ -3163,7 +3215,7 @@ impl Vm {
     /// whose operation threw `err`: a typed reference or a typed static
     /// property takes the checked UNDEF result
     /// (`zend_binary_assign_op_typed_ref()`,
-    /// `zend_binary_assign_op_typed_prop()`, Zend/zend_execute.c); any
+    /// `zend_binary_assign_op_typed_prop()`, `Zend/zend_execute.c`); any
     /// other variable stays as it was (`zend_binary_op(var_ptr, var_ptr,
     /// value)` leaves `op1`). Returns the exception to throw.
     #[cold]
@@ -3172,8 +3224,14 @@ impl Vm {
         match base {
             RBase::Cell(cell) => self.failed_assign_op_static(cell, err),
             RBase::Var(store, idx) => {
-                let held = match store.borrow().slots.get(*idx) {
-                    Some(Some(Value::Reference(r))) => Some(r.clone()),
+                let held = match store
+                    .borrow()
+                    .slots
+                    .get(*idx)
+                    .and_then(Value::as_opt)
+                    .map(Value::kind)
+                {
+                    Some(Kind::Reference(r)) => Some(r.clone()),
                     _ => None,
                 };
                 match held {
@@ -3201,8 +3259,8 @@ impl Vm {
             .last()
             .filter(|f| std::ptr::eq(Rc::as_ptr(f.vars_store()), vars))
             .and_then(|f| f.slots.cvs().get(cv as usize))
-            .and_then(|slot| match slot.get() {
-                Some(Value::Reference(r)) => Some(r.clone()),
+            .and_then(|slot| match slot.get().map(Value::kind) {
+                Some(Kind::Reference(r)) => Some(r.clone()),
                 _ => None,
             });
         match held {
@@ -3380,15 +3438,15 @@ impl Vm {
         // (`array_key_exists($name, $GLOBALS)` of MediaWiki's config).
         let mut t = php_runtime::HashTable::with_capacity_mixed(st.names.len());
         for (n, v) in st.names.iter().zip(&st.slots) {
-            let Some(v) = v else { continue };
-            let v = match v {
-                Value::Reference(r)
+            let Some(v) = v.as_opt() else { continue };
+            let v = match v.kind() {
+                Kind::Reference(r)
                     if r.refcount() == 1
                         || r.refcount() as usize == 1 + self.global_ref_mirrors(n, r) =>
                 {
                     r.get()
                 }
-                other => other.clone(),
+                _ => v.clone(),
             };
             // The names of a symbol table are unique: a name that is no
             // integer in digits is appended without the probe.
@@ -3418,7 +3476,7 @@ impl Vm {
                     .position(|n| n.as_bytes() == name.as_bytes())
                     .and_then(|i| f.slots.cvs().get(i))
                     .and_then(crate::vm::CvSlot::get)
-                    .is_some_and(|v| matches!(v, Value::Reference(c) if PhpRef::ptr_eq(c, r)))
+                    .is_some_and(|v| matches!(v.kind(), Kind::Reference(c) if PhpRef::ptr_eq(c, r)))
             })
             .count()
     }
@@ -3429,8 +3487,7 @@ impl Vm {
     /// `arr` are one owner in php-src, whose table slot is `IS_INDIRECT`.
     #[cold]
     fn symtab_mirrors(&self, arr: &ZArray) -> usize {
-        let holds =
-            |v: Option<&Value>| matches!(v, Some(Value::Array(a)) if ZArray::ptr_eq(a, arr));
+        let holds = |v: Option<&Value>| matches!(v.map(Value::kind), Some(Kind::Array(a)) if ZArray::ptr_eq(a, arr));
         let mut n = 0;
         for f in self.frames.iter().filter(|f| f.symtab_attached()) {
             let Ok(mut st) = f.vars().try_borrow_mut() else {
@@ -3441,7 +3498,7 @@ impl Vm {
                     continue;
                 }
                 let slot = st.find(name.as_bytes()).map(|s| s as usize);
-                if slot.is_some_and(|s| holds(st.slots.get(s).and_then(Option::as_ref))) {
+                if slot.is_some_and(|s| holds(st.slots.get(s).and_then(Value::as_opt))) {
                     n += 1;
                 }
             }
@@ -3513,7 +3570,7 @@ impl Vm {
             value,
             undef_value,
         } = p;
-        let offset = if let Value::Int(i) = dim {
+        let offset = if let Some(i) = dim.as_int() {
             i
         } else {
             // `zend_check_string_offset`.
@@ -3536,27 +3593,27 @@ impl Vm {
             self.warning(&format!("Illegal string offset {offset}"))?;
             return Ok(Value::Null);
         }
-        let bytes = match value.deref() {
-            Value::Str(s) => s.as_bytes().to_vec(),
-            other => {
-                // `zval_try_get_string_func`, with the string held across
-                // the value's warnings.
-                if let Some(name) = &undef_value {
-                    self.warning(&crate::exec::undefined_var_msg(name))?;
-                }
-                let bytes = match &other {
-                    Value::Array(_) => {
-                        self.warning("Array to string conversion")?;
-                        b"Array".to_vec()
-                    }
-                    Value::Object(_) => self.to_zstr(&other)?.as_bytes().to_vec(),
-                    v => string_offset_value_bytes(v),
-                };
-                if self.held_string_gone(seg, &held, segs, walk) {
-                    return Ok(Value::Null);
-                }
-                bytes
+        let value = value.deref();
+        let bytes = if let Some(s) = value.as_str() {
+            s.as_bytes().to_vec()
+        } else {
+            // `zval_try_get_string_func`, with the string held across
+            // the value's warnings.
+            if let Some(name) = &undef_value {
+                self.warning(&crate::exec::undefined_var_msg(name))?;
             }
+            let bytes = match value.kind() {
+                Kind::Array(_) => {
+                    self.warning("Array to string conversion")?;
+                    b"Array".to_vec()
+                }
+                Kind::Object(_) => self.to_zstr(&value)?.as_bytes().to_vec(),
+                _ => string_offset_value_bytes(&value),
+            };
+            if self.held_string_gone(seg, &held, segs, walk) {
+                return Ok(Value::Null);
+            }
+            bytes
         };
         let Some(&c) = bytes.first() else {
             std::hint::cold_path();
@@ -3617,14 +3674,16 @@ impl Vm {
     fn descend_ref(&mut self, r: &PhpRef, segs: &[RSeg], i: usize, wop: WOp) -> VmResult<Value> {
         self.descend_with(segs, wop, |sg, w, d| {
             let mut b = r.borrow_mut();
-            descend(&mut b, sg, i, w, d, false)
+            descend(php_runtime::Slot::from_mut(&mut b), sg, i, w, d, false)
         })
     }
 
     /// Continues a write walk at segment `i` inside a temporary (a
     /// handler's non-reference result: the modification is lost).
     fn descend_temp(&mut self, mut v: Value, segs: &[RSeg], i: usize, wop: WOp) -> VmResult<Value> {
-        self.descend_with(segs, wop, |sg, w, d| descend(&mut v, sg, i, w, d, false))
+        self.descend_with(segs, wop, |sg, w, d| {
+            descend(php_runtime::Slot::from_mut(&mut v), sg, i, w, d, false)
+        })
     }
 
     fn finish_step(&mut self, step: Step, segs: &[RSeg], wop: WOp) -> VmResult<Value> {
@@ -3655,7 +3714,7 @@ impl Vm {
         rhs: &Value,
     ) -> VmResult<Value> {
         let mut held = None;
-        let cur = store.borrow().slots[idx].as_ref().map(Value::deref);
+        let cur = store.borrow().slots[idx].as_opt().map(Value::deref);
         let cur = if let Some(v) = cur {
             v
         } else {
@@ -3709,16 +3768,19 @@ impl Vm {
         match wop {
             WOp::Assign(v) => {
                 let mut st = store.borrow_mut();
-                if let Some(Value::Reference(r)) = &st.slots[idx] {
-                    if crate::typed_refs::has_type_sources(r) {
-                        let r = r.clone();
-                        drop(st);
-                        return self.assign_ref(&r, v);
-                    }
+                let typed = match st.slots[idx].kind() {
+                    Kind::Reference(r) if crate::typed_refs::has_type_sources(r) => Some(r.clone()),
+                    _ => None,
+                };
+                if let Some(r) = typed {
+                    drop(st);
+                    return self.assign_ref(&r, v);
                 }
-                let old = match &mut st.slots[idx] {
-                    Some(Value::Reference(r)) => Some(r.replace(v.clone())),
-                    slot => slot.replace(v.clone()),
+                let slot = &mut st.slots[idx];
+                let old = if let Some(r) = slot.as_php_ref() {
+                    Some(r.replace(v.clone()))
+                } else {
+                    slot.replace(v.clone())
                 };
                 drop(st);
                 if let Some(old) = &old {
@@ -3728,7 +3790,7 @@ impl Vm {
                 Ok(v)
             }
             WOp::FetchRw => {
-                let cur = store.borrow().slots[idx].as_ref().map(Value::deref);
+                let cur = store.borrow().slots[idx].as_opt().map(Value::deref);
                 if let Some(v) = cur {
                     return Ok(v);
                 }
@@ -3742,13 +3804,17 @@ impl Vm {
             // op1): the union is made in the variable's own array, which is
             // separated first only if something else shares it, instead of
             // in a copy. Nothing is released and no user code runs.
-            WOp::AssignOp(BinaryOp::Add, Value::Array(rhs)) => {
+            WOp::AssignOp(BinaryOp::Add, rhs) if rhs.is_array() => {
+                let rhs = match rhs.try_into_array() {
+                    Ok(a) => a,
+                    Err(v) => return self.write_var_root_assign_op(store, idx, BinaryOp::Add, &v),
+                };
                 let mut st = store.borrow_mut();
-                if let Some(Some(Value::Array(a))) = st.slots.get_mut(idx) {
-                    if !ZArray::ptr_eq(a, &rhs) {
+                if let Some(KindMut::Array(mut a)) = st.slots.get_mut(idx).map(Value::kind_mut) {
+                    if !ZArray::ptr_eq(&a, &rhs) {
                         a.make_mut().merge(&rhs, false);
                     }
-                    return Ok(Value::Array(a.clone()));
+                    return Ok(Value::Array((*a).clone()));
                 }
                 drop(st);
                 self.write_var_root_assign_op(store, idx, BinaryOp::Add, &Value::Array(rhs))
@@ -3788,20 +3854,20 @@ impl Vm {
     /// [`concat_in_place`] does. `None` leaves the operation to the generic
     /// read, operate and write-back path.
     fn plain_prop_concat(o: &Obj, name: &ZStr, rhs: &Value) -> Option<Value> {
-        if !matches!(rhs, Value::Str(_) | Value::Int(_)) {
+        if !rhs.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::LONG) {
             std::hint::cold_path();
             return None;
         }
         let idx = Self::plain_property_slot(o, name, true)?;
         let data = object::data(o);
         let mut slots = data.slots.borrow_mut();
-        let r = match (slots.get_mut(idx), rhs) {
-            (Some(Some(Value::Str(s))), Value::Str(add)) => {
+        let r = match (slots.get_mut(idx).map(Value::kind_mut), rhs.kind()) {
+            (Some(KindMut::Str(mut s)), Kind::Str(add)) => {
                 s.append(add.as_bytes());
                 Some(Value::Str(s.clone()))
             }
             // The digits go straight into the string (`ZStr::append_long`).
-            (Some(Some(Value::Str(s))), Value::Int(i)) => {
+            (Some(KindMut::Str(mut s)), Kind::Int(i)) => {
                 s.append_long(*i);
                 Some(Value::Str(s.clone()))
             }
@@ -3895,9 +3961,12 @@ impl Vm {
                 };
                 // Objects and references continue the walk; other values
                 // fall back to the standard property storage.
-                match self.native_read_property(&obj, name, ctx)? {
-                    Some(Value::Object(o2)) => return self.obj_walk(o2, segs, i + 1, wop),
-                    Some(Value::Reference(r)) => return self.descend_ref(&r, segs, i + 1, wop),
+                match self
+                    .native_read_property(&obj, name, ctx)?
+                    .map(Value::into_owned)
+                {
+                    Some(Owned::Object(o2)) => return self.obj_walk(o2, segs, i + 1, wop),
+                    Some(Owned::Reference(r)) => return self.descend_ref(&r, segs, i + 1, wop),
                     // A native property without usable storage (virtual or
                     // write-restricted): as in `zend_fetch_property_address`
                     // with `get_property_ptr_ptr` returning NULL, the walk goes
@@ -3908,20 +3977,27 @@ impl Vm {
                         if !matches!(wop, WOp::Unset)
                             && Self::native_prop_without_ptr(&obj, name) =>
                     {
-                        return self.descend_temp(other, segs, i + 1, wop);
+                        return self.descend_temp(Value::from(other), segs, i + 1, wop);
                     }
                     _ => {}
                 }
                 if matches!(wop, WOp::Unset) {
                     let v = self.read_property_for_unset(&obj, name)?;
-                    return match v {
-                        Some(Value::Object(o2)) => self.obj_walk(o2, segs, i + 1, wop),
-                        Some(Value::Reference(r)) => {
+                    return match v.map(Value::into_owned) {
+                        Some(Owned::Object(o2)) => self.obj_walk(o2, segs, i + 1, wop),
+                        Some(Owned::Reference(r)) => {
                             let mut diags = Vec::new();
                             let mut w = wop;
                             let s = {
                                 let mut b = r.borrow_mut();
-                                descend(&mut b, segs, i + 1, &mut w, &mut diags, false)
+                                descend(
+                                    php_runtime::Slot::from_mut(&mut b),
+                                    segs,
+                                    i + 1,
+                                    &mut w,
+                                    &mut diags,
+                                    false,
+                                )
                             };
                             self.flush_diags(diags)?;
                             self.finish_step(s, segs, w)
@@ -3931,7 +4007,7 @@ impl Vm {
                         // "Cannot unset string offsets", another scalar
                         // "Cannot unset offset in a non-array variable",
                         // `false` deprecates, null unsets nothing.
-                        Some(other) => self.descend_temp(other, segs, i + 1, wop),
+                        Some(other) => self.descend_temp(Value::from(other), segs, i + 1, wop),
                         None => Ok(Value::Null),
                     };
                 }
@@ -3944,7 +4020,7 @@ impl Vm {
                             let data = object::data(&obj);
                             let mut slots = data.slots.borrow_mut();
                             let slot = slots[idx].get_or_insert(Value::Null);
-                            descend(slot, sg, i + 1, w, d, false)
+                            descend(php_runtime::Slot::from_mut(slot), sg, i + 1, w, d, false)
                         };
                         self.descend_with(segs, wop, walk)
                     }
@@ -3959,9 +4035,12 @@ impl Vm {
                         };
                         self.descend_with(segs, wop, walk)
                     }
-                    PropContainer::Value(v) => match v {
-                        Value::Object(o2) => self.obj_walk(o2, segs, i + 1, wop),
-                        other => self.descend_temp(other, segs, i + 1, wop),
+                    PropContainer::Value(v) => match v.into_owned() {
+                        Owned::Object(o2) => self.obj_walk(o2, segs, i + 1, wop),
+                        other => {
+                            let other = Value::from(other);
+                            self.descend_temp(other, segs, i + 1, wop)
+                        }
                     },
                 }
             }
@@ -3974,7 +4053,7 @@ impl Vm {
                 // error of an object without ArrayAccess is chained onto it
                 // (`zend_throw_error` while `EG(exception)` is set).
                 let mut held = None;
-                if matches!(seg, RSeg::Dim(Value::Null)) {
+                if matches!(&seg, RSeg::Dim(v) if v.is_null()) {
                     if let Some(name) = take_pending(segs, i) {
                         held = self.rw_undefined_var(&name)?;
                     }
@@ -4103,12 +4182,15 @@ impl Vm {
                             if let Some(v) = r? {
                                 if last {
                                     return Ok(match wop {
-                                        WOp::MakeRef => Value::Reference(match v {
-                                            Value::Reference(r) => r,
-                                            o => PhpRef::new(o),
+                                        WOp::MakeRef => Value::Reference(match v.into_owned() {
+                                            Owned::Reference(r) => r,
+                                            o => {
+                                                let o = Value::from(o);
+                                                PhpRef::new(o)
+                                            }
                                         }),
                                         WOp::AssignRef(ref r) => {
-                                            if let Value::Reference(target_ref) = &v {
+                                            if let Some(target_ref) = v.as_php_ref() {
                                                 self.assign_ref(target_ref, r.clone())?;
                                             } else {
                                                 std::hint::cold_path();
@@ -4122,10 +4204,13 @@ impl Vm {
                                         _ => v.deref(),
                                     });
                                 }
-                                return match v {
-                                    Value::Object(o2) => self.obj_walk(o2, segs, i + 1, wop),
-                                    Value::Reference(rf) => self.descend_ref(&rf, segs, i + 1, wop),
-                                    other => self.descend_temp(other, segs, i + 1, wop),
+                                return match v.into_owned() {
+                                    Owned::Object(o2) => self.obj_walk(o2, segs, i + 1, wop),
+                                    Owned::Reference(rf) => self.descend_ref(&rf, segs, i + 1, wop),
+                                    other => {
+                                        let other = Value::from(other);
+                                        self.descend_temp(other, segs, i + 1, wop)
+                                    }
                                 };
                             }
                         }
@@ -4134,7 +4219,7 @@ impl Vm {
                 if !self.instance_of(&obj, b"arrayaccess") {
                     // `ZEND_ASSIGN_DIM` reads OP_DATA before
                     // `zend_std_write_dimension` throws.
-                    let held = if last && matches!(wop, WOp::Assign(Value::Null)) {
+                    let held = if last && matches!(&wop, WOp::Assign(v) if v.is_null()) {
                         self.held_value_warning(segs)?
                     } else {
                         None
@@ -4178,12 +4263,13 @@ impl Vm {
                         }
                         WOp::MakeRef | WOp::AssignRef(_) => {
                             let r = self.call_method_name_raw_n(&obj, "offsetGet", [key])?;
-                            let r = match r {
-                                Value::Reference(r) => r,
+                            let r = match r.into_owned() {
+                                Owned::Reference(r) => r,
                                 other => {
+                                    let other = Value::from(other);
                                     // `zend_fetch_dimension_address` (W): an
                                     // object result is still usable.
-                                    if !matches!(other, Value::Object(_)) {
+                                    if !other.ty_in(php_runtime::tymask::OBJECT) {
                                         self.notice(&format!(
                                             "Indirect modification of overloaded element of {} has no effect",
                                             object::class_of(&obj).name
@@ -4208,16 +4294,17 @@ impl Vm {
                     };
                 }
                 let r = self.call_method_name_raw_n(&obj, "offsetGet", [key])?;
-                match r {
-                    Value::Object(o2) => self.obj_walk(o2, segs, i + 1, wop),
-                    Value::Reference(rf) => {
+                match r.into_owned() {
+                    Owned::Object(o2) => self.obj_walk(o2, segs, i + 1, wop),
+                    Owned::Reference(rf) => {
                         let inner = rf.get();
-                        if let Value::Object(o2) = inner {
+                        if let Owned::Object(o2) = inner.into_owned() {
                             return self.obj_walk(o2, segs, i + 1, wop);
                         }
                         self.descend_ref(&rf, segs, i + 1, wop)
                     }
                     other => {
+                        let other = Value::from(other);
                         // An increment walks twice (read, then write): the
                         // write walk reports.
                         if !matches!(wop, WOp::FetchRw) {
@@ -4243,7 +4330,7 @@ impl Vm {
     /// and separating arrays) before it reads `OP_DATA`, so when the
     /// reference is a container on the path, the array ends up holding
     /// itself rather than a copy: `$t = &$a; $a[] = $t;` (gh16318,
-    /// mb_check_encoding_array). The value is therefore read at the final
+    /// `mb_check_encoding_array`). The value is therefore read at the final
     /// slot ([`WOp::AssignDeref`]). Places on a static property or through
     /// a property, and the special offset cases of [`Vm::place_assign`],
     /// read it first, as before.
@@ -4257,13 +4344,15 @@ impl Vm {
             PlaceBase::Cv(b) if b == cv
         );
         let src = match self.cv_get(cv) {
-            Some(Value::Reference(r)) if !to_self => r,
-            Some(v) => {
-                let d = v.deref();
-                crate::gc::release_duplicate(v);
-                return self.place_assign(pid, d);
-            }
             None => return self.place_assign_undef_cv(pid, cv),
+            Some(v) => match if to_self { Err(v) } else { v.try_into_ref() } {
+                Ok(r) => r,
+                Err(v) => {
+                    let d = v.deref();
+                    crate::gc::release_duplicate(v);
+                    return self.place_assign(pid, d);
+                }
+            },
         };
         let resolved = self.resolve_place_ex(pid, true, false, PlaceOp::Assign);
         let (base, segs) = match resolved {
@@ -4277,7 +4366,7 @@ impl Vm {
             RBase::Var(store, idx)
                 if !segs.is_empty()
                     && !segs.iter().any(|s| matches!(s, RSeg::Prop(_)))
-                    && store.borrow().slots.get(*idx).is_some_and(Option::is_some) =>
+                    && store.borrow().slots.get(*idx).is_some_and(Value::is_def) =>
             {
                 Some((store.clone(), *idx))
             }
@@ -4296,8 +4385,8 @@ impl Vm {
         let mut diags = Vec::new();
         let walk_slot = |sg: &[RSeg], w: &mut WOp, d: &mut Diags| {
             let mut st = store.borrow_mut();
-            let step = match st.slots.get_mut(idx).and_then(Option::as_mut) {
-                Some(slot) => descend(slot, sg, 0, w, d, false),
+            let step = match st.slots.get_mut(idx).and_then(Value::as_opt_mut) {
+                Some(slot) => descend(php_runtime::Slot::from_mut(slot), sg, 0, w, d, false),
                 None => Step::Done(Value::Null),
             };
             drop(st);
@@ -4322,7 +4411,7 @@ impl Vm {
             }
         } else {
             let walk = walk_slot;
-            walk(&*segs, &mut wop, &mut diags)
+            walk(&segs, &mut wop, &mut diags)
         };
         let step = match (step, &mut wop) {
             (Step::Done(v), WOp::AssignDeref(d)) => finish_deferred(v, d, &store, idx, &segs),
@@ -4424,7 +4513,7 @@ impl Vm {
             let data = object::data(obj);
             let mut slots = data.slots.borrow_mut();
             let slot = slots[idx].get_or_insert(Value::Null);
-            descend(slot, sg, 1, w, d, false)
+            descend(php_runtime::Slot::from_mut(slot), sg, 1, w, d, false)
         };
         let r = self.descend_with(segs, wop, walk);
         flush_deferred_ref_assigns();
@@ -4447,7 +4536,7 @@ impl Vm {
             Err(t) => return self.rw_dynamic_threw(obj, name, after, t),
         }
         let v = self.read_property(obj, name, FetchMode::Read)?;
-        if !matches!(v, Value::Null) || self.error_handlers.is_empty() {
+        if !v.is_null() || self.error_handlers.is_empty() {
             return Ok(v);
         }
         Ok(stored_property(obj, name).unwrap_or(v))
@@ -4655,12 +4744,12 @@ impl Vm {
         r
     }
 
-    /// The error of an array access on an object without ArrayAccess:
+    /// The error of an array access on an object without `ArrayAccess`:
     /// `zend_bad_array_access` from `zend_std_write_dimension` and the
-    /// other standard dimension handlers (Zend/zend_object_handlers.c),
+    /// other standard dimension handlers (`Zend/zend_object_handlers.c`),
     /// chained onto `held`, the exception already in flight, as
     /// `zend_throw_error` chains onto `EG(exception)`. `$o[k] op= v`
-    /// throws twice (`zend_binary_assign_op_obj_dim`, Zend/zend_execute.c:
+    /// throws twice (`zend_binary_assign_op_obj_dim`, `Zend/zend_execute.c`:
     /// `read_dimension` fails, then `zend_use_object_as_array`), the
     /// second error chained onto the first.
     #[cold]
@@ -4766,8 +4855,16 @@ impl Vm {
         }
         // `$a += $b` of two arrays: `write_var_root` makes the union in the
         // variable's own array.
-        if let (BinaryOp::Add, Value::Array(_), RBase::Var(store, idx)) = (op, &v, &base) {
-            if matches!(store.borrow().slots.get(*idx), Some(Some(Value::Array(_)))) {
+        if let (BinaryOp::Add, Kind::Array(_), RBase::Var(store, idx)) = (op, &v.kind(), &base) {
+            if matches!(
+                store
+                    .borrow()
+                    .slots
+                    .get(*idx)
+                    .and_then(Value::as_opt)
+                    .map(Value::kind),
+                Some(Kind::Array(_))
+            ) {
                 return self.write_place(base, &segs, WOp::AssignOp(op, v));
             }
         }
@@ -4775,14 +4872,16 @@ impl Vm {
         // (`ZEND_ASSIGN_OP` on a CV): no destructor, reference or type
         // constraint can be involved, so the slot is updated in place.
         if let RBase::Var(store, idx) = &base {
-            let cur = match store.borrow().slots.get(*idx) {
-                Some(Some(n @ (Value::Int(_) | Value::Float(_)))) => Some(n.clone()),
-                _ => None,
-            };
+            let cur = store
+                .borrow()
+                .slots
+                .get(*idx)
+                .filter(|n| n.ty_in(php_runtime::tymask::LONG | php_runtime::tymask::DOUBLE))
+                .cloned();
             if let Some(cur) = cur {
                 let nv = ops::binary_op(op, &cur, &v, self).map_err(|e| self.rt_throw(e))?;
                 if let Some(slot) = store.borrow_mut().slots.get_mut(*idx) {
-                    *slot = Some(nv.clone());
+                    *slot = nv.clone();
                 }
                 self.frame_mut().sync_from_symbol_table();
                 if self.store_in_globals(store) {
@@ -4794,13 +4893,35 @@ impl Vm {
         // Fast path: plain variable holding a string being appended to.
         if let RBase::Var(store, idx) = &base {
             if op == BinaryOp::Concat {
-                if let Value::Str(add) = &v {
+                if let Some(add) = v.as_str() {
                     self.clear_cvs_for_slot(store, *idx);
                     let mut st = store.borrow_mut();
-                    if let Some(Value::Str(s)) = st.slots.get_mut(*idx).and_then(Option::as_mut) {
-                        if !ZStr::ptr_eq(s, add) {
+                    // `None`: not a string; `Some(None)`: `$s .= $s`.
+                    let appended = match st.slots.get_mut(*idx).map(Value::kind_mut) {
+                        Some(KindMut::Str(mut s)) if !ZStr::ptr_eq(&s, add) => {
                             s.append_str(add);
-                            let res = Value::Str(s.clone());
+                            Some(Some(Value::Str((*s).clone())))
+                        }
+                        Some(KindMut::Str(_)) => Some(None),
+                        _ => None,
+                    };
+                    drop(st);
+                    let res = match appended {
+                        Some(Some(res)) => Some(res),
+                        // `$s .= $s`: php-src extends the one string in
+                        // place (`concat_function`, result == op1 == op2),
+                        // so the operand's handle goes first and the memory
+                        // limit sees only the growth.
+                        Some(None) => {
+                            drop(v);
+                            let mut st = store.borrow_mut();
+                            let res = match st.slots[*idx].kind_mut() {
+                                KindMut::Str(mut s) => {
+                                    s.append_self();
+                                    Value::Str((*s).clone())
+                                }
+                                _ => Value::Null,
+                            };
                             drop(st);
                             self.frame_mut().sync_from_symbol_table();
                             if self.store_in_globals(store) {
@@ -4808,29 +4929,14 @@ impl Vm {
                             }
                             return Ok(res);
                         }
-                        // `$s .= $s`: php-src extends the one string in
-                        // place (`concat_function`, result == op1 == op2),
-                        // so the operand's handle goes first and the memory
-                        // limit sees only the growth.
-                        drop(st);
-                        drop(v);
-                        let mut st = store.borrow_mut();
-                        let Some(Value::Str(s)) = &mut st.slots[*idx] else {
-                            unreachable!("the slot held the string a moment ago")
-                        };
-                        s.append_self();
-                        let res = Value::Str(s.clone());
-                        drop(st);
-                        self.frame_mut().sync_from_symbol_table();
-                        if self.store_in_globals(store) {
-                            self.sync_global_frames();
-                        }
-                        return Ok(res);
-                    }
-                    drop(st);
+                        None => None,
+                    };
                     self.frame_mut().sync_from_symbol_table();
                     if self.store_in_globals(store) {
                         self.sync_global_frames();
+                    }
+                    if let Some(res) = res {
+                        return Ok(res);
                     }
                 }
             }
@@ -4879,7 +4985,7 @@ impl Vm {
             .slots
             .cvs()
             .get(cv as usize)
-            .map_or(false, crate::vm::CvSlot::is_none);
+            .is_some_and(crate::vm::CvSlot::is_none);
         undef.then_some(cv)
     }
 
@@ -4916,7 +5022,7 @@ impl Vm {
     /// The exception of [`Vm::rw_undef_container_first`] whose handler
     /// threw `old`: `zend_illegal_container_offset`'s `TypeError` for a
     /// literal, variable or temporary array or object first offset, chained after
-    /// `old` (displayed as "Next TypeError"), else `old`.
+    /// `old` (displayed as "Next `TypeError`"), else `old`.
     #[cold]
     fn rw_illegal_first_offset(&mut self, pid: PlaceId, old: Obj) -> Throw {
         let key = match self.frame().code().places[pid as usize].segs.first() {
@@ -4927,13 +5033,14 @@ impl Vm {
             }
             _ => None,
         };
-        let Some(key @ (Value::Array(_) | Value::Object(_))) = key.as_ref().map(Value::deref)
+        let Some(key @ (Owned::Array(_) | Owned::Object(_))) =
+            key.as_ref().map(Value::deref).map(Value::into_owned)
         else {
             return Throw::Exception(old);
         };
         let msg = format!(
             "Cannot access offset of type {} on array",
-            crate::typecheck::given_type(&key)
+            crate::typecheck::given_type(&Value::from(key))
         );
         match self.make_throw("TypeError", &msg) {
             Throw::Exception(new) => {
@@ -5049,8 +5156,8 @@ impl Vm {
         };
         let cv = *cv;
         let idx = cv as usize;
-        match f.slots.cvs().get(idx)?.get() {
-            Some(Value::Int(i)) => {
+        match f.slots.cvs().get(idx)?.get().map(Value::kind) {
+            Some(Kind::Int(i)) => {
                 let mut int_val = *i;
                 let res = incdec_int_slot(&mut int_val, kind)?;
                 f.slots.cvs_mut()[idx].set(Some(Value::Int(int_val)));
@@ -5143,8 +5250,8 @@ impl Vm {
         // `FETCH_DIM_RW` on an object: a non-reference result is a
         // temporary, so the increment is not written back.
         let temporary = match &overloaded {
-            Some((obj, _)) if !matches!(cur, Value::Reference(_)) => {
-                if !matches!(cur, Value::Object(_)) {
+            Some((obj, _)) if !cur.ty_in(php_runtime::tymask::REFERENCE) => {
+                if !cur.ty_in(php_runtime::tymask::OBJECT) {
                     self.notice(&format!(
                         "Indirect modification of overloaded element of {} has no effect",
                         object::class_of(obj).name
@@ -5170,7 +5277,7 @@ impl Vm {
             return Ok(if kind.is_post() { old } else { nv });
         }
         let guard = crate::typed_refs::IncDecGuard::new(kind.is_inc(), &old, &nv);
-        let res = if let Value::Reference(r) = &cur {
+        let res = if let Some(r) = cur.as_php_ref() {
             self.assign_ref(r, nv)
         } else {
             // A silent write-back walk: `FETCH_DIM_RW` converted the
@@ -5233,9 +5340,10 @@ impl Vm {
 
     /// `place =& v`
     fn place_assign_ref_impl(&mut self, pid: PlaceId, v: Value) -> VmResult<Value> {
-        let v = match v {
-            Value::Reference(r) => Value::Reference(r),
+        let v = match v.into_owned() {
+            Owned::Reference(r) => Value::Reference(r),
             other => {
+                let other = Value::from(other);
                 let segs = &self.frame().code().places[pid as usize].segs;
                 let to_prop = matches!(segs.last(), Some(Seg::Prop(_)));
                 let to_dim = !segs.is_empty() && !segs.iter().any(|s| matches!(s, Seg::Prop(_)));
@@ -5298,9 +5406,12 @@ impl Vm {
         }
         let (base, segs) = self.resolve_place(pid, true)?;
         // `&$this->a[$k]` & co. enter a cached declared slot.
-        match self.write_place_cached(pid, base, &segs, WOp::MakeRef)? {
-            Value::Reference(r) => Ok(r),
-            other => Ok(PhpRef::new(other)),
+        match self
+            .write_place_cached(pid, base, &segs, WOp::MakeRef)?
+            .into_owned()
+        {
+            Owned::Reference(r) => Ok(r),
+            other => Ok(PhpRef::new(Value::from(other))),
         }
     }
 
@@ -5330,7 +5441,7 @@ impl Vm {
             // does not.
             let warns = !segs.is_empty() && !matches!(&segs[..], [RSeg::Prop(_)]);
             if warns
-                && store.borrow().slots[*idx].is_none()
+                && store.borrow().slots[*idx].is_undef()
                 && matches!(
                     self.frame().code().places[pid as usize].base,
                     PlaceBase::Cv(_)
@@ -5354,7 +5465,7 @@ impl Vm {
 
     /// `unset($obj[$undef])` whose "Undefined variable" warning was turned
     /// into an exception by the error handler: `ZEND_UNSET_DIM` goes on
-    /// with a null offset, and for an object without ArrayAccess
+    /// with a null offset, and for an object without `ArrayAccess`
     /// `zend_std_unset_dimension` throws "Cannot use object of type ... as
     /// array" (`zend_bad_array_access`), chained onto the handler's
     /// exception, as for the writes ([`Vm::object_as_array_error`]). Any
@@ -5369,7 +5480,8 @@ impl Vm {
         let (PlaceBase::Cv(cv), [Seg::Dim(_)]) = (&p.base, &p.segs[..]) else {
             return t;
         };
-        let Some(Value::Object(obj)) = self.cv_get(*cv).map(|v| v.deref()) else {
+        let Some(Owned::Object(obj)) = self.cv_get(*cv).map(|v| v.deref()).map(Value::into_owned)
+        else {
             return t;
         };
         if crate::ext::hooks_of(&obj).is_some() || self.instance_of(&obj, b"arrayaccess") {
@@ -5436,9 +5548,15 @@ impl Vm {
             let direct_auto_global = {
                 let p = &self.frame().code().places[pid as usize];
                 if let (PlaceBase::Global(Operand::Lit(lit)), true) = (&p.base, p.segs.is_empty()) {
-                    match self.frame().code().literals.get(*lit as usize) {
-                        Some(Value::Str(s)) if s.as_bytes() == b"_GET" => Some(0),
-                        Some(Value::Str(s)) if s.as_bytes().first() == Some(&b'_') => {
+                    match self
+                        .frame()
+                        .code()
+                        .literals
+                        .get(*lit as usize)
+                        .map(Value::kind)
+                    {
+                        Some(Kind::Str(s)) if s.as_bytes() == b"_GET" => Some(0),
+                        Some(Kind::Str(s)) if s.as_bytes().first() == Some(&b'_') => {
                             crate::auto_globals::index(s.as_bytes())
                         }
                         _ => None,
@@ -5455,7 +5573,7 @@ impl Vm {
                             .borrow()
                             .slots
                             .get(slot as usize)
-                            .map_or(true, |s| s.is_none())
+                            .is_none_or(php_runtime::Value::is_undef)
                     } else {
                         true
                     };
@@ -5543,8 +5661,8 @@ impl Vm {
                     // A short string has no count to show that an error handler
                     // released it, so the variable is probed after a diagnostic.
                     let seq = crate::errors::ERROR_SEQ.with(Cell::get);
-                    let mut held_str = match &cur {
-                        Value::Str(s)
+                    let mut held_str = match cur.kind() {
+                        Kind::Str(s)
                             if cv_base && i == 0 && mode == FetchMode::Is && !s.is_counted() =>
                         {
                             Some(s.clone())
@@ -5594,19 +5712,19 @@ impl Vm {
                 Seg::Prop(op) => {
                     let v = self.read(*op)?;
                     if !settled {
-                        cur = match cur {
-                            Value::Object(o) => {
+                        cur = match cur.into_owned() {
+                            Owned::Object(o) => {
                                 // The last segment's own runtime cache entry.
                                 let hit = self.prop_cache_read_tail(pid, &o, *op, mode);
-                                match hit {
-                                    Some(found) => found,
-                                    None => {
-                                        let name = self.to_zstr(&v)?;
-                                        self.read_property(&o, &name, mode)?
-                                    }
+                                if let Some(found) = hit {
+                                    found
+                                } else {
+                                    let name = self.to_zstr(&v)?;
+                                    self.read_property(&o, &name, mode)?
                                 }
                             }
                             other => {
+                                let other = Value::from(other);
                                 if mode == FetchMode::Read {
                                     let name = self.to_zstr(&v)?;
                                     self.warning(&format!(
@@ -5639,17 +5757,16 @@ impl Vm {
     ) -> VmResult<Value> {
         Ok(match base {
             RBase::Var(store, idx) => {
-                let v = store.borrow().slots[idx].as_ref().map(Value::deref);
-                match v {
-                    Some(v) => v,
-                    None => {
-                        if mode != FetchMode::Is {
-                            let name = store.borrow().names[idx].clone();
-                            let msg = self.undefined_place_var_msg(pid, &name);
-                            self.warning(&msg)?;
-                        }
-                        Value::Null
+                let v = store.borrow().slots[idx].as_opt().map(Value::deref);
+                if let Some(v) = v {
+                    v
+                } else {
+                    if mode != FetchMode::Is {
+                        let name = store.borrow().names[idx].clone();
+                        let msg = self.undefined_place_var_msg(pid, &name);
+                        self.warning(&msg)?;
                     }
+                    Value::Null
                 }
             }
             RBase::This(o) => match o {
@@ -5699,14 +5816,14 @@ impl Vm {
             None => self.resolve_base(base, false, mode == FetchMode::Is, None)?,
         };
         Ok(
-            !matches!(self.fetch_base_value(pid, b, segs, mode)?, Value::Str(ref now) if ZStr::ptr_eq(now, held)),
+            !matches!(self.fetch_base_value(pid, b, segs, mode)?.into_owned(), Owned::Str(ref now) if ZStr::ptr_eq(now, held)),
         )
     }
 
     /// One dimension read (`zend_fetch_dimension_address_read`).
     pub(crate) fn fetch_dim(&mut self, cur: Value, k: &Value, mode: FetchMode) -> VmResult<Value> {
-        match cur {
-            Value::Array(a) => {
+        match cur.into_owned() {
+            Owned::Array(a) => {
                 let mut diags = Vec::new();
                 // FETCH_DIM_IS (`??`, the containers of a nested isset())
                 // converts like a read: only the final ISSET_ISEMPTY_DIM_OBJ
@@ -5719,17 +5836,16 @@ impl Vm {
                     }
                 };
                 self.flush_diags(diags)?;
-                match a.get(&key) {
-                    Some(v) => Ok(v.deref()),
-                    None => {
-                        if mode != FetchMode::Is {
-                            self.warning(&undefined_key_msg(&key))?;
-                        }
-                        Ok(Value::Null)
+                if let Some(v) = a.get(&key) {
+                    Ok(v.deref())
+                } else {
+                    if mode != FetchMode::Is {
+                        self.warning(&undefined_key_msg(&key))?;
                     }
+                    Ok(Value::Null)
                 }
             }
-            Value::Str(s) => {
+            Owned::Str(s) => {
                 if mode == FetchMode::List {
                     // zend_fetch_dimension_address_read with is_list: a
                     // string is not destructured.
@@ -5769,7 +5885,7 @@ impl Vm {
                     s.as_bytes()[usize::try_from(real).unwrap_or(0)],
                 )))
             }
-            Value::Object(o) => {
+            Owned::Object(o) => {
                 if let Some(h) = crate::ext::hooks_of(&o) {
                     if mode == FetchMode::Is && !h.read_dimension_is {
                         if let Some(f) = h.has_dimension {
@@ -5809,13 +5925,14 @@ impl Vm {
                 }
                 self.call_method_name_n(&o, "offsetGet", [k.clone()])
             }
-            Value::Null => {
+            Owned::Undef | Owned::Null => {
                 if mode == FetchMode::Read {
                     self.warning("Trying to access array offset on null")?;
                 }
                 Ok(Value::Null)
             }
             other => {
+                let other = Value::from(other);
                 match mode {
                     FetchMode::Read => {
                         self.warning(&format!(
@@ -5867,7 +5984,7 @@ impl Vm {
                 return None;
             }
         };
-        let Value::Str(name) = k else {
+        let Some(name) = k.as_str() else {
             std::hint::cold_path();
             return None;
         };
@@ -5940,7 +6057,7 @@ impl Vm {
                 None => self.resolve_base(&place.base, false, true, None)?,
             };
             let cur = match base {
-                RBase::Var(store, idx) => store.borrow().slots[idx].as_ref().map(Value::deref),
+                RBase::Var(store, idx) => store.borrow().slots[idx].as_opt().map(Value::deref),
                 // ZEND_ISSET_ISEMPTY_PROP_OBJ / FETCH_*_IS on an unset `$this`
                 // (zend_this_not_in_object_context_helper).
                 RBase::This(None) if !segs.is_empty() => {
@@ -5994,8 +6111,8 @@ impl Vm {
             if !last {
                 let v = match seg {
                     Seg::Dim(_) => self.fetch_dim(c, &raw, FetchMode::Is)?,
-                    Seg::Prop(_) => match c {
-                        Value::Object(o) => {
+                    Seg::Prop(_) => match c.into_owned() {
+                        Owned::Object(o) => {
                             let name = self.to_zstr(&raw)?;
                             self.read_property(&o, &name, FetchMode::Is)?
                         }
@@ -6012,11 +6129,15 @@ impl Vm {
             // Last segment.
             let k = &raw;
             return match seg {
-                Seg::Dim(_) => match c {
-                    Value::Array(a) => {
+                Seg::Dim(_) => match c.into_owned() {
+                    Owned::Array(a) => {
                         // The lookup snapshot is Zend's temporary GC addref,
                         // not an owner that survives a diagnostic callback.
-                        let guarded = matches!(k, Value::Float(_) | Value::Null);
+                        let guarded = k.ty_in(
+                            php_runtime::tymask::DOUBLE
+                                | php_runtime::tymask::UNDEF
+                                | php_runtime::tymask::NULL,
+                        );
                         let had_owner = guarded && a.refcount() > 1;
                         let mut diags = Vec::new();
                         let key = match key_of(k, &mut diags, KeyCtx::Isset) {
@@ -6040,10 +6161,10 @@ impl Vm {
                             }
                         }
                     }
-                    Value::Str(s) => {
-                        let off = match k {
-                            Value::Int(i) => Some(*i),
-                            Value::Str(ks) => match php_runtime::numeric::is_numeric_string_ex(
+                    Owned::Str(s) => {
+                        let off = match k.kind() {
+                            Kind::Int(i) => Some(*i),
+                            Kind::Str(ks) => match php_runtime::numeric::is_numeric_string_ex(
                                 ks.as_bytes(),
                                 false,
                             ) {
@@ -6053,9 +6174,9 @@ impl Vm {
                                 },
                                 None => None,
                             },
-                            Value::Float(d) => Some(self.isset_float_string_offset(*d)?),
-                            Value::Bool(b) => Some(i64::from(*b)),
-                            Value::Null => Some(0),
+                            Kind::Float(d) => Some(self.isset_float_string_offset(*d)?),
+                            Kind::Bool(b) => Some(i64::from(*b)),
+                            Kind::Undef | Kind::Null => Some(0),
                             _ => None,
                         };
                         let len = i64::try_from(s.len()).unwrap_or(0);
@@ -6073,7 +6194,7 @@ impl Vm {
                             None => Ok(empty),
                         }
                     }
-                    Value::Object(o) => {
+                    Owned::Object(o) => {
                         if let Some(f) = crate::ext::hooks_of(&o).and_then(|h| h.has_dimension) {
                             if let Some(r) = f(self, &o, k, empty)? {
                                 return Ok(if empty { !r } else { r });
@@ -6102,8 +6223,8 @@ impl Vm {
                     }
                     _ => Ok(empty),
                 },
-                Seg::Prop(_) => match c {
-                    Value::Object(o) => {
+                Seg::Prop(_) => match c.into_owned() {
+                    Owned::Object(o) => {
                         let name = self.to_zstr(k)?;
                         self.has_property(&o, &name, empty)
                     }
@@ -6154,9 +6275,9 @@ impl Vm {
 
     /// Looks up a global variable by key value without rebuilding the global symbol table.
     pub(crate) fn fetch_global_by_key_optional(&mut self, k: &Value) -> Option<Value> {
-        let name_bytes: std::borrow::Cow<[u8]> = match k {
-            Value::Str(s) => std::borrow::Cow::Borrowed(s.as_bytes()),
-            Value::Int(i) => std::borrow::Cow::Owned(i.to_string().into_bytes()),
+        let name_bytes: std::borrow::Cow<[u8]> = match k.kind() {
+            Kind::Str(s) => std::borrow::Cow::Borrowed(s.as_bytes()),
+            Kind::Int(i) => std::borrow::Cow::Owned(i.to_string().into_bytes()),
             _ => return None,
         };
         if is_superglobal_name(&name_bytes) {
@@ -6193,7 +6314,7 @@ impl Vm {
         }
         let idx = self.globals.borrow_mut().find(&name_bytes)?;
         let g = self.globals.borrow();
-        g.slots.get(idx as usize)?.as_ref().map(Value::deref)
+        g.slots.get(idx as usize)?.as_opt().map(Value::deref)
     }
 
     /// Looks up a global variable by key value, emitting a warning if undefined (in non-Is mode).
@@ -6203,10 +6324,10 @@ impl Vm {
             return Ok(v);
         }
         if mode != FetchMode::Is {
-            let name_str = match k {
-                Value::Str(s) => s.clone(),
-                Value::Int(i) => ZStr::from(i.to_string()),
-                other => self.to_zstr(other)?,
+            let name_str = match k.kind() {
+                Kind::Str(s) => s.clone(),
+                Kind::Int(i) => ZStr::from(i.to_string()),
+                _ => self.to_zstr(k)?,
             };
             let msg = format!("Undefined global variable ${name_str}");
             self.warning(&msg)?;
@@ -6240,12 +6361,12 @@ impl Vm {
             let cv = self
                 .frames
                 .pooled(top)
-                .filter(|f| !f.symtab_attached() && Rc::ptr_eq(&f.vars_store(), &self.globals))
+                .filter(|f| !f.symtab_attached() && Rc::ptr_eq(f.vars_store(), &self.globals))
                 .and_then(|f| f.code().cv_named(bytes).map(|i| i as usize));
             if self
                 .frames
                 .pooled(top)
-                .is_some_and(|f| !f.symtab_attached() && Rc::ptr_eq(&f.vars_store(), &self.globals))
+                .is_some_and(|f| !f.symtab_attached() && Rc::ptr_eq(f.vars_store(), &self.globals))
             {
                 let g = self.globals.clone();
                 let idx = global_slot_index(&mut g.borrow_mut(), bytes, hint);
@@ -6293,31 +6414,28 @@ impl Vm {
         let r = {
             let mut st = g.borrow_mut();
             let slot = st.slots.get_mut(idx)?;
-            match slot {
-                Some(Value::Reference(r)) => {
-                    if let Some(Value::Reference(m)) = held.as_ref() {
-                        if !PhpRef::ptr_eq(m, r) {
-                            std::hint::cold_path();
-                            return None;
-                        }
-                    }
-                    r.clone()
-                }
-                slot => {
-                    // The frame's variable already shares another
-                    // reference: the generic bind attaches the table
-                    // and makes it the one both sides see.
-                    if matches!(held, Some(Value::Reference(_))) {
+            if let Some(r) = slot.as_php_ref() {
+                if let Some(m) = held.as_ref().and_then(Value::as_php_ref) {
+                    if !PhpRef::ptr_eq(m, r) {
                         std::hint::cold_path();
                         return None;
                     }
-                    // Main's variable is authoritative while the table
-                    // is not attached: seed the slot from it.
-                    if let Some(v) = held {
-                        *slot = Some(v);
-                    }
-                    slot.get_or_insert(Value::Null).make_ref()
                 }
+                r.clone()
+            } else {
+                // The frame's variable already shares another
+                // reference: the generic bind attaches the table
+                // and makes it the one both sides see.
+                if matches!(held.as_ref().map(|v| v.kind()), Some(Kind::Reference(_))) {
+                    std::hint::cold_path();
+                    return None;
+                }
+                // Main's variable is authoritative while the table
+                // is not attached: seed the slot from it.
+                if let Some(v) = held {
+                    slot.set(v);
+                }
+                slot.get_or_insert(Value::Null).make_ref()
             }
         };
         // Mirror the handle into the frame's variable (and seed it from
@@ -6327,10 +6445,9 @@ impl Vm {
             if let Some(f) = self.frames.get_mut(top) {
                 let mut mirrored = false;
                 if let Some(c) = f.slots.cvs_mut().get_mut(i) {
-                    if !c
-                        .get()
-                        .is_some_and(|v| matches!(v, Value::Reference(m) if PhpRef::ptr_eq(m, &r)))
-                    {
+                    if !c.get().is_some_and(
+                        |v| matches!(v.kind(), Kind::Reference(m) if PhpRef::ptr_eq(m, &r)),
+                    ) {
                         if let Some(old) = c.set(Some(Value::Reference(r.clone()))) {
                             crate::gc::release_duplicate(old);
                         }
@@ -6354,7 +6471,10 @@ impl Vm {
         let Some(slot) = st.slots.get_mut(idx) else {
             unreachable!("find_or_add sized the table");
         };
-        let was_ref = matches!(slot, Some(Value::Reference(_)));
+        let was_ref = matches!(
+            slot.as_opt_mut().map(Value::kind_mut),
+            Some(KindMut::Reference(_))
+        );
         let r = slot.get_or_insert(Value::Null).make_ref();
         drop(st);
         if !was_ref {
@@ -6402,7 +6522,7 @@ fn stored_property(obj: &Obj, name: &ZStr) -> Option<Value> {
             .slots
             .borrow()
             .get(pi.slot as usize)
-            .and_then(|s| s.as_ref().map(Value::deref)),
+            .and_then(|s| s.as_opt().map(Value::deref)),
         Some(_) => None,
         None => d
             .dynamic
@@ -6426,9 +6546,9 @@ fn quiet_key(f: &crate::vm::Frame, k: Operand) -> Option<ArrayKey> {
             return None;
         }
     };
-    match v {
-        Value::Int(i) => Some(ArrayKey::Int(*i)),
-        Value::Str(s) => Some(ArrayKey::from_zstr(s)),
+    match v.kind() {
+        Kind::Int(i) => Some(ArrayKey::Int(*i)),
+        Kind::Str(s) => Some(ArrayKey::from_zstr(s)),
         _ => None,
     }
 }
@@ -6474,7 +6594,7 @@ fn held_string_step(v: &Value, i: usize) -> Option<Step> {
             return None;
         }
         let (_, held) = h.take()?;
-        if matches!(v, Value::Str(s) if ZStr::ptr_eq(s, &held)) {
+        if matches!(v.kind(), Kind::Str(s) if ZStr::ptr_eq(s, &held)) {
             HELD_FOUND.with(|f| f.set(true));
             None
         } else {

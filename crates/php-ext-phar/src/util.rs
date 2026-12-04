@@ -5,6 +5,7 @@
 
 use php_ext_streams::bridge;
 use php_phar::error::{PharError, PharResult};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Value, ZStr};
 use php_vm::ext::{Args, Throw, VmResult};
 use php_vm::Vm;
@@ -50,16 +51,16 @@ pub fn halt_defined(vm: &Vm) -> bool {
 
 /// The PHP type name used in `TypeError` messages (`zend_zval_type_name`).
 pub fn type_name(v: &Value) -> String {
-    match v.deref() {
-        Value::Null => "null".into(),
-        Value::Bool(_) => "bool".into(),
-        Value::Int(_) => "int".into(),
-        Value::Float(_) => "float".into(),
-        Value::Str(_) => "string".into(),
-        Value::Array(_) => "array".into(),
-        Value::Object(o) => php_vm::object::display_name(&o.class_name()).to_string_lossy(),
-        Value::Resource(_) => "resource".into(),
-        Value::Reference(_) => "reference".into(),
+    match v.deref().into_owned() {
+        Owned::Undef | Owned::Null => "null".into(),
+        Owned::Bool(_) => "bool".into(),
+        Owned::Int(_) => "int".into(),
+        Owned::Float(_) => "float".into(),
+        Owned::Str(_) => "string".into(),
+        Owned::Array(_) => "array".into(),
+        Owned::Object(o) => php_vm::object::display_name(&o.class_name()).to_string_lossy(),
+        Owned::Resource(_) => "resource".into(),
+        Owned::Reference(_) => "reference".into(),
     }
 }
 
@@ -94,7 +95,7 @@ pub fn arg_error(vm: &mut Vm, a: &Args, class: &str, n: usize, msg: &str) -> Thr
 /// the listed (0-based) arguments may contain NUL bytes.
 pub fn check_paths(vm: &mut Vm, a: &Args, idx: &[usize]) -> VmResult<()> {
     for &n in idx {
-        if let Value::Str(s) = a.at(n) {
+        if let Owned::Str(s) = a.at(n).into_owned() {
             if s.as_bytes().contains(&0) {
                 return Err(arg_error(
                     vm,
@@ -114,12 +115,12 @@ pub fn check_paths(vm: &mut Vm, a: &Args, idx: &[usize]) -> VmResult<()> {
 /// errors; `path` additionally rejects NUL bytes.
 pub fn string_arg(vm: &mut Vm, a: &Args, n: usize, path: bool) -> VmResult<Vec<u8>> {
     let v = a.at(n);
-    let s = match &v {
-        Value::Str(s) => s.as_bytes().to_vec(),
-        Value::Int(_) | Value::Float(_) | Value::Bool(_) => {
+    let s = match v.kind() {
+        Kind::Str(s) => s.as_bytes().to_vec(),
+        Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) => {
             vm.value_to_string(&v)?.as_bytes().to_vec()
         }
-        Value::Null => {
+        null_v if null_v.is_null() => {
             let name = param_name(a, n);
             vm.php_deprecated(&format!(
                 "Passing null to parameter #{} (${name}) of type string is deprecated",
@@ -127,15 +128,15 @@ pub fn string_arg(vm: &mut Vm, a: &Args, n: usize, path: bool) -> VmResult<Vec<u
             ))?;
             Vec::new()
         }
-        Value::Object(o)
+        Kind::Object(o)
             if php_vm::object::class_of(o)
                 .find_method(b"__tostring")
                 .is_some() =>
         {
             vm.value_to_string(&v)?.as_bytes().to_vec()
         }
-        other => {
-            let t = type_name(other);
+        _ => {
+            let t = type_name(&v);
             return Err(arg_error(
                 vm,
                 a,
@@ -187,16 +188,16 @@ pub fn param_name(a: &Args, n: usize) -> String {
 
 /// An optional string argument (`?string`, `null` or missing → `None`).
 pub fn opt_str(a: &Args, n: usize) -> Option<Vec<u8>> {
-    a.opt(n).map(|v| match v {
-        Value::Str(s) => s.as_bytes().to_vec(),
+    a.opt(n).map(|v| match v.into_owned() {
+        Owned::Str(s) => s.as_bytes().to_vec(),
         _ => Vec::new(),
     })
 }
 
 /// An optional int argument (`?int`).
 pub fn opt_int(a: &Args, n: usize) -> Option<i64> {
-    a.opt(n).map(|v| match v {
-        Value::Int(i) => i,
+    a.opt(n).map(|v| match v.into_owned() {
+        Owned::Int(i) => i,
         _ => 0,
     })
 }

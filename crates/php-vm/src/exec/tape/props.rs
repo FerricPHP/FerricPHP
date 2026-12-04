@@ -66,7 +66,8 @@ fn operand_parts(o: Operand) -> (u8, u32) {
 }
 
 /// The operand of kind `kind` and index `idx` ([`operand_parts`]).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // a small select in each handler
 fn operand_of(kind: u8, idx: u32) -> Operand {
     match kind {
@@ -435,12 +436,11 @@ pub(super) unsafe fn incdec_static(frame: *mut Frame, inst: &Inst) -> bool {
 /// the ops pass the object through holds a value the `FetchThis` would
 /// release.
 fn this_const_value(f: &Frame, inst: &Inst) -> Option<php_runtime::Value> {
-    if !matches!(
-        f.slots.tmps().get(inst.p)?,
-        php_runtime::Value::Null
-            | php_runtime::Value::Bool(_)
-            | php_runtime::Value::Int(_)
-            | php_runtime::Value::Float(_)
+    if !(f.slots.tmps().get(inst.p)?).ty_in(
+        php_runtime::tymask::NULL
+            | php_runtime::tymask::BOOL
+            | php_runtime::tymask::LONG
+            | php_runtime::tymask::DOUBLE,
     ) {
         return None;
     }
@@ -624,7 +624,8 @@ pub(super) unsafe fn isset_prop_dim(frame: *mut Frame, inst: &Inst) -> bool {
 /// The offset operand a `FetchObjPropDim`, `AssignObjPropDim` or
 /// `IssetObjPropDim` instruction carries in `d` (index) and `e` (kind), as
 /// `lower` wrote them.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // a small select in each handler
 fn dim_operand(inst: &Inst) -> Operand {
     operand_of(inst.e, inst.d)

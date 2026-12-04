@@ -37,6 +37,7 @@ use crate::opcode::{
 use crate::vm::{CvSlot, ForeachIter, Frame};
 use php_runtime::hint::{expected, unexpected};
 use php_runtime::{ArrayKey, BinaryOp, HashTable, Value, ZArray, ZStr};
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 /// The kind of an operand, as stored in `k`: a compiled variable, a
 /// consumed temporary, a kept temporary, a literal, or none.
@@ -200,7 +201,10 @@ fn fetch_op(code: &OpArray, dk: u8, di: u32, to: u32, made_str: bool) -> TOp {
     if to == NO_TO {
         let int_offset = match dk {
             KIND_TMP | KIND_TMPKEEP | KIND_CV => true,
-            KIND_LIT => matches!(code.literals.get(di as usize), Some(Value::Int(_))),
+            KIND_LIT => matches!(
+                code.literals.get(di as usize).map(Value::kind),
+                Some(Kind::Int(_))
+            ),
             _ => false,
         };
         return if int_offset {
@@ -211,9 +215,11 @@ fn fetch_op(code: &OpArray, dk: u8, di: u32, to: u32, made_str: bool) -> TOp {
     }
     match dk {
         KIND_TMP | KIND_TMPKEEP | KIND_CV => TOp::FetchDimIC,
-        KIND_LIT => match code.literals.get(di as usize) {
-            Some(Value::Int(_)) => TOp::FetchDimIC,
-            Some(Value::Str(s)) if matches!(ArrayKey::from_zstr(s), ArrayKey::Str(_)) => {
+        KIND_LIT => match code.literals.get(di as usize).map(Value::kind) {
+            Some(Kind::Int(_)) => TOp::FetchDimIC,
+            Some(Kind::Str(s))
+                if matches!(ArrayKey::from_zstr(s).into_owned(), KeyOwned::Str(_)) =>
+            {
                 TOp::FetchDimSC
             }
             _ => TOp::FetchDimC,
@@ -229,7 +235,7 @@ fn fetch_op(code: &OpArray, dk: u8, di: u32, to: u32, made_str: bool) -> TOp {
 fn assign_op(code: &OpArray, (dk, di): (u8, u32), (vk, vi): (u8, u32), made_str: bool) -> TOp {
     let lit = |i: u32| code.literals.get(i as usize);
     let dim_ok = match dk {
-        KIND_LIT => matches!(lit(di), Some(Value::Int(_))),
+        KIND_LIT => matches!(lit(di).map(Value::kind), Some(Kind::Int(_))),
         _ => !made_str,
     };
     let val_ok = match vk {
@@ -291,8 +297,8 @@ fn made_str(code: &OpArray, i: usize, dim: Operand) -> bool {
             fc.dst == Some(t)
                 && fc.ns.is_none()
                 && matches!(
-                    code.literals.get(fc.name as usize),
-                    Some(Value::Str(name)) if STRING_BUILTINS.contains(&name.as_bytes())
+                    code.literals.get(fc.name as usize).map(Value::kind),
+                    Some(Kind::Str(name)) if STRING_BUILTINS.contains(&name.as_bytes())
                 )
         }
         _ => false,
@@ -321,8 +327,10 @@ pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
         // `in_array($x, ['a', 'b'])` with a literal haystack
         // (`ZEND_IN_ARRAY`): one key lookup (`spec::in_array_in`).
         Op::InArray { set, dst, .. } => {
-            if !matches!(code.literals.get(set as usize), Some(Value::Array(_)))
-                || dst.is_some_and(|d| d >= code.num_tmps)
+            if !matches!(
+                code.literals.get(set as usize).map(Value::kind),
+                Some(Kind::Array(_))
+            ) || dst.is_some_and(|d| d >= code.num_tmps)
             {
                 return None;
             }
@@ -386,9 +394,11 @@ pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
             // type or in digits takes the general one.
             let op = match dk {
                 KIND_CV | KIND_TMP | KIND_TMPKEEP => TOp::IssetDimL,
-                KIND_LIT => match code.literals.get(di as usize) {
-                    Some(Value::Int(_)) => TOp::IssetDimL,
-                    Some(Value::Str(s)) if matches!(ArrayKey::from_zstr(s), ArrayKey::Str(_)) => {
+                KIND_LIT => match code.literals.get(di as usize).map(Value::kind) {
+                    Some(Kind::Int(_)) => TOp::IssetDimL,
+                    Some(Kind::Str(s))
+                        if matches!(ArrayKey::from_zstr(s).into_owned(), KeyOwned::Str(_)) =>
+                    {
                         TOp::IssetDimL
                     }
                     _ => TOp::IssetDimC,
@@ -508,10 +518,9 @@ pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
         } => {
             let part = |o: Operand| -> Option<(u8, u32)> {
                 if let Operand::Lit(l) = o {
-                    if !matches!(
-                        code.literals.get(l as usize)?,
-                        Value::Str(_) | Value::Int(_)
-                    ) {
+                    if !(code.literals.get(l as usize)?)
+                        .ty_in(php_runtime::tymask::STRING | php_runtime::tymask::LONG)
+                    {
                         return None;
                     }
                 }
@@ -639,12 +648,14 @@ pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
             let (vk, vi) = val_operand(code, val)?;
             let (e, b) = match key {
                 None => (ADD_NEXT, 0),
-                Some(Operand::Lit(l)) => match code.literals.get(l as usize)? {
+                Some(Operand::Lit(l)) => match code.literals.get(l as usize)?.kind() {
                     // A key as it is: no integer in digits.
-                    Value::Str(s) if matches!(ArrayKey::from_zstr(s), ArrayKey::Str(_)) => {
+                    Kind::Str(s)
+                        if matches!(ArrayKey::from_zstr(s).into_owned(), KeyOwned::Str(_)) =>
+                    {
                         (ADD_STR, l)
                     }
-                    Value::Str(_) | Value::Int(_) => (ADD_KEYED, l),
+                    Kind::Str(_) | Kind::Int(_) => (ADD_KEYED, l),
                     _ => return None,
                 },
                 Some(_) => return None,
@@ -808,15 +819,16 @@ pub(super) unsafe fn fetch_dim_key(frame: *mut Frame, inst: &Inst) -> Br {
 /// consumed key temporary is released (`FREE_OP2`). `false`, nothing
 /// changed, for anything else. The row has no folded variable (the
 /// caller's test).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the head of `fetch_dim_key`
 fn fetch_str_lean(f: &mut Frame, inst: &Inst) -> bool {
     let (slots, code) = f.slots_code_mut();
     let literals = &code.literals;
     let (cvs, tmps) = slots.split_mut();
     if !matches!(
-        tmps.get(inst.p),
-        Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_))
+        tmps.get(inst.p).map(Value::kind),
+        Some(Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_))
     ) {
         return false;
     }
@@ -827,18 +839,22 @@ fn fetch_str_lean(f: &mut Frame, inst: &Inst) -> bool {
         KIND_LIT => literals.get(inst.b as usize),
         _ => return false,
     };
-    let Some(Value::Str(key)) = key else {
+    let Some(key) = key.and_then(Value::as_str) else {
         return false;
     };
     let held;
-    let arr = match cvs.get(inst.a as usize).and_then(CvSlot::get) {
-        Some(Value::Array(arr)) => arr,
-        Some(Value::Reference(r)) => {
+    let arr = match cvs
+        .get(inst.a as usize)
+        .and_then(CvSlot::get)
+        .map(Value::kind)
+    {
+        Some(Kind::Array(arr)) => arr,
+        Some(Kind::Reference(r)) => {
             let Some(h) = r.try_borrow() else {
                 return false;
             };
             held = h;
-            let Value::Array(arr) = &*held else {
+            let Some(arr) = held.as_array() else {
                 std::hint::cold_path();
                 return false;
             };
@@ -868,7 +884,7 @@ fn fetch_str_lean(f: &mut Frame, inst: &Inst) -> bool {
         std::mem::forget(std::mem::replace(slot, Value::Null));
         if kind == KIND_TMP {
             if let Some(slot) = tmps.get_mut(inst.b as usize) {
-                if let Value::Str(key) = std::mem::take(slot) {
+                if let Owned::Str(key) = std::mem::take(slot).into_owned() {
                     drop(key);
                 }
             }
@@ -879,7 +895,7 @@ fn fetch_str_lean(f: &mut Frame, inst: &Inst) -> bool {
         return false;
     };
     // The slot holds a scalar (seen above): nothing to release.
-    if let Value::Reference(r) = found {
+    if let Some(r) = found.as_php_ref() {
         // `ZVAL_COPY_DEREF` of an element held by reference: the value
         // behind it, one more handle of it, as `ZEND_FETCH_DIM_R` copies
         // it (the general read, two calls and the lookup again, before).
@@ -888,9 +904,12 @@ fn fetch_str_lean(f: &mut Frame, inst: &Inst) -> bool {
             return false;
         };
         std::mem::forget(std::mem::replace(slot, (*inner).clone()));
-    } else if !matches!(
-        found,
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+    } else if !found.ty_in(
+        php_runtime::tymask::UNDEF
+            | php_runtime::tymask::NULL
+            | php_runtime::tymask::BOOL
+            | php_runtime::tymask::LONG
+            | php_runtime::tymask::DOUBLE,
     ) {
         // A string, an array, an object: one more handle (`ZVAL_COPY`),
         // as `ZEND_FETCH_DIM_R` copies any element it finds; an array
@@ -914,7 +933,7 @@ fn fetch_str_lean(f: &mut Frame, inst: &Inst) -> bool {
     }
     if kind == KIND_TMP {
         if let Some(slot) = tmps.get_mut(inst.b as usize) {
-            if let Value::Str(key) = std::mem::take(slot) {
+            if let Owned::Str(key) = std::mem::take(slot).into_owned() {
                 drop(key);
             }
         }
@@ -950,7 +969,8 @@ unsafe fn fetch_dim_to(frame: *mut Frame, inst: &Inst) -> Br {
 /// (`FREE_OP2`). The general path ([`fetch_key`]) looked the key's bytes
 /// up for an integer and probed through a call. `None`, nothing changed,
 /// for anything else (a missing key warns there).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the body of `fetch_dim_to`
 fn fetch_to_lean(f: &mut Frame, inst: &Inst) -> Option<Br> {
     if f.symtab_attached() {
@@ -961,11 +981,11 @@ fn fetch_to_lean(f: &mut Frame, inst: &Inst) -> Option<Br> {
     let v = {
         let key = key_str(f, kind, inst.b)?;
         let held;
-        let arr = match f.slots.cvs().get(inst.a as usize)?.get()? {
-            Value::Array(arr) => arr,
-            Value::Reference(r) => {
+        let arr = match f.slots.cvs().get(inst.a as usize)?.get()?.kind() {
+            Kind::Array(arr) => arr,
+            Kind::Reference(r) => {
                 held = r.try_borrow()?;
-                let Value::Array(arr) = &*held else {
+                let Some(arr) = held.as_array() else {
                     std::hint::cold_path();
                     return None;
                 };
@@ -1029,7 +1049,8 @@ unsafe fn fetch_dim_is(frame: *mut Frame, inst: &Inst) -> Br {
 /// (`FREE_OP2`). The general path looked the key up for the read, again
 /// through the general read, and a third time for the miss
 /// (`fetch_dim_is_miss_in`). `None`, nothing changed, for anything else.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the body of `fetch_dim_is`
 fn fetch_is_lean(f: &mut Frame, inst: &Inst) -> Option<Br> {
     let kind = dim_kind(inst);
@@ -1039,7 +1060,7 @@ fn fetch_is_lean(f: &mut Frame, inst: &Inst) -> Option<Br> {
             std::hint::cold_path();
             return None;
         }
-        let Value::Array(arr) = f.slots.cvs().get(inst.a as usize)?.get()? else {
+        let Kind::Array(arr) = f.slots.cvs().get(inst.a as usize)?.get()?.kind() else {
             std::hint::cold_path();
             return None;
         };
@@ -1060,21 +1081,23 @@ fn fetch_is_lean(f: &mut Frame, inst: &Inst) -> Option<Br> {
 /// element goes to the folded `AssignCv`'s variable or to the result
 /// temporary, as in [`fetch_int_wide`], and a consumed key temporary is
 /// released (`FREE_OP2`). `None`, nothing changed, for anything else.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the body of `fetch_dim_key`
 fn fetch_key(f: &mut Frame, inst: &Inst) -> Option<Br> {
     let kind = dim_kind(inst);
     let v = {
         let key = key_str(f, kind, inst.b)?;
-        match f.slots.cvs().get(inst.a as usize)?.get()? {
-            Value::Array(arr) => elem_copy(arr.get_sym(key)?)?,
-            Value::Reference(r) => match &*r.try_borrow()? {
-                Value::Array(arr) => elem_copy(arr.get_sym(key)?)?,
-                _ => {
+        match f.slots.cvs().get(inst.a as usize)?.get()?.kind() {
+            Kind::Array(arr) => elem_copy(arr.get_sym(key)?)?,
+            Kind::Reference(r) => {
+                if let Kind::Array(arr) = r.try_borrow()?.kind() {
+                    elem_copy(arr.get_sym(key)?)?
+                } else {
                     std::hint::cold_path();
                     return None;
                 }
-            },
+            }
             _ => {
                 std::hint::cold_path();
                 return None;
@@ -1108,7 +1131,7 @@ pub(super) fn fetch_key_missing(f: &mut Frame, inst: &Inst) -> Option<Br> {
     let kind = dim_kind(inst);
     {
         let key = key_str(f, kind, inst.b)?;
-        let Value::Array(arr) = f.slots.cvs().get(inst.a as usize)?.get()? else {
+        let Kind::Array(arr) = f.slots.cvs().get(inst.a as usize)?.get()?.kind() else {
             std::hint::cold_path();
             return None;
         };
@@ -1125,7 +1148,8 @@ pub(super) fn fetch_key_missing(f: &mut Frame, inst: &Inst) -> Option<Br> {
 /// The string an offset operand holds directly: in a variable, a temporary
 /// or a literal. `None` for any other value (an int is the int paths', a
 /// reference the general path's).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of the string-key paths
 fn key_str(f: &Frame, kind: u8, idx: u32) -> Option<&ZStr> {
     let v = match kind {
@@ -1137,20 +1161,21 @@ fn key_str(f: &Frame, kind: u8, idx: u32) -> Option<&ZStr> {
             return None;
         }
     };
-    match v {
-        Value::Str(s) => Some(s),
+    match v.kind() {
+        Kind::Str(s) => Some(s),
         _ => None,
     }
 }
 
 /// Releases the string a consumed offset temporary holds (the `FREE_OP2`
 /// of an element op, as `release_str_tmp_in`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the tail of the string-key paths
 fn release_key(f: &mut Frame, kind: u8, idx: u32) {
     if kind == KIND_TMP {
         if let Some(slot) = f.slots.tmps_mut().get_mut(idx as usize) {
-            if matches!(slot, Value::Str(_)) {
+            if slot.ty_in(php_runtime::tymask::STRING) {
                 *slot = Value::Null;
             }
         }
@@ -1164,7 +1189,8 @@ fn release_key(f: &mut Frame, kind: u8, idx: u32) {
 /// element anything but a reference ([`int_elem_copy`]). The element goes
 /// to the folded `AssignCv`'s variable or to the result temporary, as
 /// there. `None`, nothing changed, for anything else.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the body of `fetch_int_any`
 fn fetch_int_wide(f: &mut Frame, inst: &Inst) -> Option<Br> {
     let i = int_dim(f, inst)?;
@@ -1183,16 +1209,17 @@ fn fetch_int_wide(f: &mut Frame, inst: &Inst) -> Option<Br> {
 /// release), and the `Op::FetchDimCv` is done (`ZEND_FETCH_DIM_R` on these
 /// operands; an int offset in a temporary stays there, as the general read
 /// leaves it).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the head of `fetch_dim_tmp`
 fn fetch_packed_into_tmp(f: &mut Frame, inst: &Inst, i: i64) -> Option<Br> {
-    let v = match f.slots.cvs().get(inst.a as usize)?.get()? {
+    let v = match f.slots.cvs().get(inst.a as usize)?.get()?.kind() {
         // A list's slot, or a table's int key (`zend_hash_index_find`, both
         // branches in line): an int key of a hash no longer leaves for the
         // wider read (`fetch_int_any`, two calls more).
-        Value::Array(arr) => plain_copy(arr.get_int(i)?)?,
+        Kind::Array(arr) => plain_copy(arr.get_int(i)?)?,
         // As in `fetch_packed_into_cv`.
-        Value::Str(s) => {
+        Kind::Str(s) => {
             let c = *s.as_bytes().get(usize::try_from(i).ok()?)?;
             Value::Str(php_runtime::ZStr::from_byte(c))
         }
@@ -1209,7 +1236,8 @@ fn fetch_packed_into_tmp(f: &mut Frame, inst: &Inst, i: i64) -> Option<Br> {
 /// [`fetch_packed_into_tmp`]. `None`, nothing changed, for anything else
 /// (more or other offsets, a missing key, a hash, a reference on the way):
 /// the general path runs.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the head of `fetch_dims` and of the trace's helper
 pub(super) fn fetch_packed_two(f: &mut Frame, inst: &Inst) -> Option<Br> {
     let [Seg::Dim(first), Seg::Dim(second)] = f.code().places.get(inst.d as usize)?.segs.as_slice()
@@ -1218,11 +1246,11 @@ pub(super) fn fetch_packed_two(f: &mut Frame, inst: &Inst) -> Option<Br> {
         return None;
     };
     let (i, k) = (operand_int(f, *first)?, operand_int(f, *second)?);
-    let Value::Array(arr) = f.slots.cvs().get(inst.a as usize)?.get()? else {
+    let Kind::Array(arr) = f.slots.cvs().get(inst.a as usize)?.get()?.kind() else {
         std::hint::cold_path();
         return None;
     };
-    let Value::Array(row) = arr.get_packed(i)? else {
+    let Kind::Array(row) = arr.get_packed(i)?.kind() else {
         std::hint::cold_path();
         return None;
     };
@@ -1238,7 +1266,8 @@ pub(super) fn fetch_packed_two(f: &mut Frame, inst: &Inst) -> Option<Br> {
 
 /// The int an offset operand of a place holds directly (a temporary keeps
 /// it, as in [`int_dim`]).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of the fast paths' heads
 fn operand_int(f: &Frame, o: Operand) -> Option<i64> {
     let v = match o {
@@ -1247,8 +1276,8 @@ fn operand_int(f: &Frame, o: Operand) -> Option<i64> {
         Operand::Lit(l) => f.code().literals.get(l as usize)?,
         Operand::Unused => return None,
     };
-    match v {
-        Value::Int(i) => Some(*i),
+    match v.kind() {
+        Kind::Int(i) => Some(*i),
         _ => None,
     }
 }
@@ -1260,19 +1289,20 @@ fn operand_int(f: &Frame, o: Operand) -> Option<i64> {
 /// string it holds. `None` for a missing key and an element held by
 /// reference (the general path warns, or reads through it), for a
 /// reference that is being written, and for any other container.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of the second step's body
 pub(super) fn int_elem_copy(f: &Frame, cv: u32, i: i64) -> Option<Value> {
-    match f.slots.cvs().get(cv as usize)?.get()? {
-        Value::Array(arr) => elem_copy(int_elem(arr, i)?),
-        Value::Reference(r) => match &*r.try_borrow()? {
-            Value::Array(arr) => elem_copy(int_elem(arr, i)?),
+    match f.slots.cvs().get(cv as usize)?.get()?.kind() {
+        Kind::Array(arr) => elem_copy(int_elem(arr, i)?),
+        Kind::Reference(r) => match r.try_borrow()?.kind() {
+            Kind::Array(arr) => elem_copy(int_elem(arr, i)?),
             _ => None,
         },
         // `$str[$i]` inside the string, counted from its start: the shared
         // one-byte string (`zend_fetch_dimension_str`'s `ZSTR_CHAR`). An
         // offset from the end or outside the string is the general path's.
-        Value::Str(s) => {
+        Kind::Str(s) => {
             let c = *s.as_bytes().get(usize::try_from(i).ok()?)?;
             Some(Value::Str(php_runtime::ZStr::from_byte(c)))
         }
@@ -1282,7 +1312,8 @@ pub(super) fn int_elem_copy(f: &Frame, cv: u32, i: i64) -> Option<Value> {
 
 /// The element of `arr` at int offset `i`: by position in a list (looked
 /// at here), else by its key (`HashTable::get_int`, out of line).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of the second step's body
 pub(super) fn int_elem(arr: &ZArray, i: i64) -> Option<&Value> {
     match arr.get_packed(i) {
@@ -1293,19 +1324,20 @@ pub(super) fn int_elem(arr: &ZArray, i: i64) -> Option<&Value> {
 
 /// A copy of an array element (`ZVAL_COPY`): a scalar's value, one more
 /// handle of anything else. `None` for a reference.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of the second step's body
 fn elem_copy(v: &Value) -> Option<Value> {
-    Some(match v {
-        Value::Int(x) => Value::Int(*x),
-        Value::Float(x) => Value::Float(*x),
-        Value::Bool(b) => Value::Bool(*b),
-        Value::Null => Value::Null,
-        Value::Reference(_) => {
+    Some(match v.kind() {
+        Kind::Int(x) => Value::Int(*x),
+        Kind::Float(x) => Value::Float(*x),
+        Kind::Bool(b) => Value::Bool(*b),
+        Kind::Undef | Kind::Null => Value::Null,
+        Kind::Reference(_) => {
             std::hint::cold_path();
             return None;
         }
-        v => v.clone(),
+        _ => v.clone(),
     })
 }
 
@@ -1313,13 +1345,17 @@ fn elem_copy(v: &Value) -> Option<Value> {
 /// temporary `t` when that holds a scalar (nothing to release), and the
 /// fall through to the next op; `None`, `v` dropped and nothing changed,
 /// otherwise.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the tail of the fast paths
 fn store_into_tmp(f: &mut Frame, t: usize, v: Value) -> Option<Br> {
     let slot = f.slots.tmps_mut().get_mut(t)?;
-    if !matches!(
-        slot,
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+    if !slot.ty_in(
+        php_runtime::tymask::UNDEF
+            | php_runtime::tymask::NULL
+            | php_runtime::tymask::BOOL
+            | php_runtime::tymask::LONG
+            | php_runtime::tymask::DOUBLE,
     ) {
         std::hint::cold_path();
         return None;
@@ -1354,29 +1390,29 @@ pub(super) unsafe fn fetch_dim_str(frame: *mut Frame, inst: &Inst) -> Br {
 /// jumps past the `AssignCv` (`ZEND_FETCH_DIM_R` + `ZEND_ASSIGN` on these
 /// operands). `None`, nothing changed, for anything else: the general path
 /// runs.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the head of `fetch_dim`
 fn fetch_packed_into_cv(f: &mut Frame, inst: &Inst, i: i64) -> Option<Br> {
     if f.symtab_attached() {
         std::hint::cold_path();
         return None;
     }
-    let v = match f.slots.cvs().get(inst.a as usize)?.get()? {
+    let cv = f.slots.cvs().get(inst.a as usize)?.value();
+    let v = if let Some(arr) = cv.as_array() {
         // A list's slot, or a table's int key (`zend_hash_index_find`, both
         // branches in line): an int key of a hash no longer leaves for the
         // wider read (`fetch_int_any`, two calls more).
-        Value::Array(arr) => plain_copy(arr.get_int(i)?)?,
+        plain_copy(arr.get_int(i)?)?
+    } else if let Some(s) = cv.as_str() {
         // `$str[$i]` inside the string, counted from its start: the shared
         // one-byte string (`zend_fetch_dimension_str`'s `ZSTR_CHAR`). An
         // offset from the end or outside the string is the general path's.
-        Value::Str(s) => {
-            let c = *s.as_bytes().get(usize::try_from(i).ok()?)?;
-            Value::Str(php_runtime::ZStr::from_byte(c))
-        }
-        _ => {
-            std::hint::cold_path();
-            return None;
-        }
+        let c = *s.as_bytes().get(usize::try_from(i).ok()?)?;
+        Value::Str(php_runtime::ZStr::from_byte(c))
+    } else {
+        std::hint::cold_path();
+        return None;
     };
     store_plain_into(f, inst.d, v)
 }
@@ -1387,16 +1423,17 @@ fn fetch_packed_into_cv(f: &mut Frame, inst: &Inst, i: i64) -> Option<Br> {
 /// `ZEND_FETCH_DIM_R` with a constant offset looks it up), an element that
 /// is a scalar or a string, a destination that holds no array, object or
 /// reference.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the head of `fetch_dim`
 fn fetch_str_into_cv(f: &mut Frame, inst: &Inst) -> Option<Br> {
     if f.symtab_attached() {
         return None;
     }
-    let Value::Str(k) = f.code().literals.get(inst.b as usize)? else {
+    let Kind::Str(k) = f.code().literals.get(inst.b as usize)?.kind() else {
         return None;
     };
-    let Value::Array(arr) = f.slots.cvs().get(inst.a as usize)?.get()? else {
+    let Kind::Array(arr) = f.slots.cvs().get(inst.a as usize)?.get()?.kind() else {
         return None;
     };
     let v = elem_copy(arr.get_str(k)?)?;
@@ -1408,24 +1445,29 @@ fn fetch_str_into_cv(f: &mut Frame, inst: &Inst) -> Option<Br> {
 /// could make a garbage collection root of (`zend_assign_to_variable` of a
 /// variable that is no reference: an old string is released), and the jump
 /// past the `AssignCv`; `None`, `v` dropped and nothing changed, otherwise.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the tail of `fetch_dim`'s fast paths
 fn store_plain_into(f: &mut Frame, to: u32, v: Value) -> Option<Br> {
     let slot = f.slots.cvs_mut().get_mut(to as usize)?;
-    if matches!(
-        slot.get(),
-        Some(Value::Object(_) | Value::Reference(_) | Value::Resource(_))
+    if slot.value().ty_in(
+        php_runtime::tymask::OBJECT
+            | php_runtime::tymask::REFERENCE
+            | php_runtime::tymask::RESOURCE,
     ) {
         return store_over_rooted(f, to, v);
     }
-    // An old scalar owns nothing; an old string is released, inline (the
-    // drop glue of a whole value was a call, 11 instructions and more); an
-    // old array after the store, as `zend_assign_to_variable` does (a
-    // possible root; a destructor its objects queue runs at the next poll).
-    match slot.set(Some(v)) {
-        Some(Value::Str(s)) => drop(s),
-        old @ Some(Value::Array(_)) => crate::exec::release_rooted(old),
-        other => std::mem::forget(other),
+    // An old value that owns nothing is overwritten; an old string is
+    // released, inline; an old array after the store, as
+    // `zend_assign_to_variable` does (a possible root; a destructor its
+    // objects queue runs at the next poll).
+    let old = slot.as_mut().assign(v);
+    if !old.is_refcounted() {
+        std::mem::forget(old);
+    } else if old.ty() == php_runtime::ty::ARRAY {
+        crate::exec::release_rooted(Some(old));
+    } else {
+        old.release();
     }
     Some(Br::Jump)
 }
@@ -1438,7 +1480,10 @@ fn store_plain_into(f: &mut Frame, to: u32, v: Value) -> Option<Br> {
 #[inline(never)]
 fn store_over_rooted(f: &mut Frame, to: u32, v: Value) -> Option<Br> {
     let slot = f.slots.cvs_mut().get_mut(to as usize)?;
-    if !matches!(slot.get(), Some(Value::Array(_) | Value::Object(_))) {
+    if !matches!(
+        slot.get().map(Value::kind),
+        Some(Kind::Array(_) | Kind::Object(_))
+    ) {
         return None;
     }
     let old = slot.set(Some(v));
@@ -1449,36 +1494,36 @@ fn store_over_rooted(f: &mut Frame, to: u32, v: Value) -> Option<Br> {
 /// The int offset of a fast path: the offset operand (a temporary, a
 /// variable or a literal) when it holds an int directly. A temporary keeps
 /// it (an int owns nothing), as `dim_int_in` leaves it.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of the fast paths' heads
 fn int_dim(f: &Frame, inst: &Inst) -> Option<i64> {
     let v = match dim_kind(inst) {
         KIND_TMP | KIND_TMPKEEP => f.slots.tmps().get(inst.b as usize)?,
-        KIND_CV => f.slots.cvs().get(inst.b as usize)?.get()?,
+        KIND_CV => f.slots.cvs().get(inst.b as usize)?.value(),
         KIND_LIT => f.code().literals.get(inst.b as usize)?,
         _ => return None,
     };
-    match v {
-        Value::Int(i) => Some(*i),
-        _ => None,
-    }
+    v.as_int()
 }
 
 /// A copy of a scalar or a string (a reference count up); `None` for any
 /// other value (an array, an object, a reference, a resource).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of the fast paths' heads
 fn plain_copy(v: &Value) -> Option<Value> {
-    Some(match v {
-        Value::Int(x) => Value::Int(*x),
-        Value::Float(x) => Value::Float(*x),
-        Value::Bool(b) => Value::Bool(*b),
-        Value::Null => Value::Null,
-        Value::Str(s) => Value::Str(s.clone()),
-        _ => {
-            std::hint::cold_path();
-            return None;
-        }
+    // `IS_UNDEF` to `IS_STRING` by one compare of the type byte; an
+    // undefined element reads as null.
+    let t = v.ty();
+    if t > php_runtime::ty::STRING {
+        std::hint::cold_path();
+        return None;
+    }
+    Some(if t == php_runtime::ty::UNDEF {
+        Value::Null
+    } else {
+        v.clone()
     })
 }
 
@@ -1494,7 +1539,8 @@ fn plain_copy(v: &Value) -> Option<Value> {
 /// string element is released; no possible garbage collection root is.
 /// `None`, nothing changed (a moved value is put back), for anything else:
 /// the general path runs.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the head of `assign_dim`
 fn assign_packed(f: &mut Frame, inst: &Inst, i: Option<i64>) -> Option<()> {
     if f.symtab_attached() {
@@ -1504,8 +1550,8 @@ fn assign_packed(f: &mut Frame, inst: &Inst, i: Option<i64>) -> Option<()> {
     // A table that is no list, and an array behind a reference, are the
     // second step's: left here, before the value is taken.
     if !matches!(
-        f.slots.cvs().get(inst.a as usize).and_then(CvSlot::get),
-        Some(Value::Array(arr)) if arr.is_packed()
+        f.slots.cvs().get(inst.a as usize).and_then(CvSlot::get).map(Value::kind),
+        Some(Kind::Array(arr)) if arr.is_packed()
     ) {
         std::hint::cold_path();
         return None;
@@ -1546,10 +1592,16 @@ fn assign_packed(f: &mut Frame, inst: &Inst, i: Option<i64>) -> Option<()> {
 /// The write of [`assign_packed`]: `v` into the array variable `cv` holds
 /// alone, at int offset `i` of a packed table or appended (`i` absent).
 /// `Err` gives the value back, nothing changed.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of `assign_packed`
 fn write_plain(f: &mut Frame, cv: u32, i: Option<i64>, v: Value) -> Result<(), Value> {
-    let Some(Some(Value::Array(arr))) = f.slots.cvs_mut().get_mut(cv as usize).map(CvSlot::as_mut)
+    let Some(KindMut::Array(mut arr)) = f
+        .slots
+        .cvs_mut()
+        .get_mut(cv as usize)
+        .map(CvSlot::as_mut)
+        .map(Value::kind_mut)
     else {
         std::hint::cold_path();
         return Err(v);
@@ -1569,7 +1621,7 @@ fn write_plain(f: &mut Frame, cv: u32, i: Option<i64>, v: Value) -> Result<(), V
             std::hint::cold_path();
             return Err(v);
         }
-        discard_plain(std::mem::replace(slot, v));
+        discard_plain(slot.replace(v));
         return Ok(());
     }
     // The next element of a packed table (or a hole, a hash table: given
@@ -1582,10 +1634,11 @@ fn write_plain(f: &mut Frame, cv: u32, i: Option<i64>, v: Value) -> Result<(), V
 
 /// Releases a replaced scalar or string element: a scalar owns nothing (no
 /// drop glue), a string is released.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of `write_plain`
 fn discard_plain(old: Value) {
-    if matches!(old, Value::Str(_)) {
+    if old.ty_in(php_runtime::tymask::STRING) {
         drop(old);
     } else {
         std::mem::forget(old);
@@ -1666,21 +1719,18 @@ pub(super) unsafe fn isset_dim_lean(frame: *mut Frame, inst: &Inst) -> bool {
 /// scalar; for `empty`, an element whose truth is one test. `None`,
 /// nothing changed, for anything else (a consumed string temporary,
 /// whose release is a call, included).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the body of `isset_dim_lean`
 fn isset_quick(f: &mut Frame, inst: &Inst) -> Option<()> {
     let r = {
         let held;
-        let arr = match f.slots.cvs().get(inst.a as usize).and_then(CvSlot::get) {
-            Some(Value::Array(arr)) => arr,
-            Some(Value::Reference(r)) => {
-                held = r.try_borrow()?;
-                let Value::Array(arr) = &*held else {
-                    return None;
-                };
-                arr
-            }
-            _ => return None,
+        let cv = f.slots.cvs().get(inst.a as usize)?.value();
+        let arr = if let Some(arr) = cv.as_array() {
+            arr
+        } else {
+            held = cv.as_php_ref()?.try_borrow()?;
+            held.as_array()?
         };
         let kind = dim_kind(inst);
         let key = match kind {
@@ -1689,33 +1739,41 @@ fn isset_quick(f: &mut Frame, inst: &Inst) -> Option<()> {
             KIND_TMP | KIND_TMPKEEP => f.slots.tmps().get(inst.b as usize),
             _ => None,
         };
-        let found = match key? {
-            Value::Int(i) => arr.lean_get_int(*i),
+        let key = key?;
+        let found = if let Some(i) = key.as_int() {
+            arr.lean_get_int(i)
+        } else {
             // A literal string is no integer key (see `isset_lean`); any
             // other string is one only if it starts like a number.
-            Value::Str(s)
-                if kind == KIND_LIT || (kind != KIND_TMP && ArrayKey::surely_str(s.as_bytes())) =>
-            {
+            let s = key.as_str()?;
+            if kind == KIND_LIT || (kind != KIND_TMP && ArrayKey::surely_str(s.as_bytes())) {
                 arr.quick_find(s, ArrayKey::known_hash(s)?)?
+            } else {
+                return None;
             }
-            _ => return None,
         };
         let empty = inst.e != 0;
         match found {
             None => empty,
             Some(v) if empty => !quick_truth(v)?,
-            Some(Value::Null) => false,
-            Some(Value::Reference(r)) => !r.try_borrow()?.is_null(),
-            Some(_) => true,
+            // `Z_TYPE_P(value) > IS_NULL`, through a reference.
+            Some(v) => match v.ty() {
+                php_runtime::ty::UNDEF | php_runtime::ty::NULL => false,
+                php_runtime::ty::REFERENCE => !v.as_php_ref()?.try_borrow()?.is_null(),
+                _ => true,
+            },
         }
     };
     let slot = f
         .slots
         .tmps_mut()
         .get_mut((inst.c >> SLOT_SHIFT) as usize)?;
-    if !matches!(
-        slot,
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+    if !slot.ty_in(
+        php_runtime::tymask::UNDEF
+            | php_runtime::tymask::NULL
+            | php_runtime::tymask::BOOL
+            | php_runtime::tymask::LONG
+            | php_runtime::tymask::DOUBLE,
     ) {
         return None;
     }
@@ -1727,18 +1785,21 @@ fn isset_quick(f: &mut Frame, inst: &Inst) -> Option<()> {
 /// `zend_is_true` of an element when it is one test without a call:
 /// null, bool, int, string, array; `None` for the rest ([`isset_lean`]
 /// asks `plain_truth`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of `isset_quick`
 fn quick_truth(v: &Value) -> Option<bool> {
-    Some(match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Int(i) => *i != 0,
-        Value::Str(s) => {
-            let b = s.as_bytes();
+    use php_runtime::ty;
+    // `i_zend_is_true`'s switch on the type byte.
+    Some(match v.ty() {
+        ty::UNDEF | ty::NULL | ty::FALSE => false,
+        ty::TRUE => true,
+        ty::LONG => v.as_int()? != 0,
+        ty::STRING => {
+            let b = v.as_str()?.as_bytes();
             !(b.is_empty() || (b.len() == 1 && b[0] == b'0'))
         }
-        Value::Array(a) => !a.is_empty(),
+        ty::ARRAY => !v.as_array()?.is_empty(),
         _ => return None,
     })
 }
@@ -1777,15 +1838,22 @@ unsafe fn isset_dim_lean_rest(frame: *mut Frame, inst: &Inst) -> bool {
 /// ([`isset_dim`]: an offset of another type, another container, an
 /// element whose truth needs a conversion). A consumed key temporary is
 /// the caller's to release.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the body of `isset_dim_lean`
 fn isset_lean(f: &Frame, inst: &Inst) -> Option<bool> {
     let held;
-    let arr = match f.slots.cvs().get(inst.a as usize).and_then(CvSlot::get) {
-        Some(Value::Array(arr)) => arr,
-        Some(Value::Reference(r)) => {
+    let arr = match f
+        .slots
+        .cvs()
+        .get(inst.a as usize)
+        .and_then(CvSlot::get)
+        .map(Value::kind)
+    {
+        Some(Kind::Array(arr)) => arr,
+        Some(Kind::Reference(r)) => {
             held = r.try_borrow()?;
-            let Value::Array(arr) = &*held else {
+            let Some(arr) = held.as_array() else {
                 std::hint::cold_path();
                 return None;
             };
@@ -1803,19 +1871,19 @@ fn isset_lean(f: &Frame, inst: &Inst) -> Option<bool> {
         KIND_TMP | KIND_TMPKEEP => f.slots.tmps().get(inst.b as usize),
         _ => None,
     };
-    let found = match key? {
+    let found = match key?.kind() {
         // A string literal has this row only when it is no integer key
         // (`ArrayKey::from_zstr`, when the row is built): only a variable
         // or a temporary is tested here.
-        Value::Str(s) if kind == KIND_LIT => arr.lean_find(s, s.hash_now()),
+        Kind::Str(s) if kind == KIND_LIT => arr.lean_find(s, s.hash_now()),
         // `ZEND_HANDLE_NUMERIC_STR`: a string of digits is the int key
         // (its first byte settles almost every key without a call), any
         // other string is found by its stored hash.
-        Value::Str(s) => match ArrayKey::small_int(s.as_bytes()) {
+        Kind::Str(s) => match ArrayKey::small_int(s.as_bytes()) {
             Some(i) => arr.lean_get_int(i),
             None => arr.lean_find(s, s.hash_now()),
         },
-        Value::Int(i) => arr.lean_get_int(*i),
+        Kind::Int(i) => arr.lean_get_int(*i),
         _ => {
             std::hint::cold_path();
             return None;
@@ -1828,9 +1896,9 @@ fn isset_lean(f: &Frame, inst: &Inst) -> Option<bool> {
     if empty {
         return crate::exec::spec::plain_truth(v).map(|t| !t);
     }
-    Some(match v {
-        Value::Null => false,
-        Value::Reference(r) => !r.try_borrow()?.is_null(),
+    Some(match v.kind() {
+        Kind::Undef | Kind::Null => false,
+        Kind::Reference(r) => !r.try_borrow()?.is_null(),
         _ => true,
     })
 }
@@ -1885,12 +1953,13 @@ pub(super) unsafe fn key_exists(frame: *mut Frame, inst: &Inst) -> bool {
 /// dimension handler (`Vm::assign_dim_array_access`, by way of
 /// `declined_vm_step`) without trying the others (~300 instructions a
 /// write of a user `offsetSet()`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // one test on a declined path
 fn holds_object(f: &Frame, cv: usize) -> bool {
     matches!(
-        f.slots.cvs().get(cv).and_then(CvSlot::get),
-        Some(Value::Object(_))
+        f.slots.cvs().get(cv).and_then(CvSlot::get).map(Value::kind),
+        Some(Kind::Object(_))
     )
 }
 
@@ -1991,7 +2060,8 @@ pub(super) unsafe fn assign_dim_key(frame: *mut Frame, inst: &Inst) -> bool {
 /// variable or a temporary): no string-key step takes one (each copies a
 /// scalar or a string), the general write ([`assign_dim`]) does, so it
 /// goes there at once (`$cv[$key] = [...]`, `$cv[$key] = new C`).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // two loads and a tag test in `assign_dim_key`
 fn wide_value(f: &Frame, inst: &Inst) -> bool {
     let v = match val_kind(inst) {
@@ -1999,7 +2069,7 @@ fn wide_value(f: &Frame, inst: &Inst) -> bool {
         KIND_TMP | KIND_TMPKEEP => f.slots.tmps().get(inst.p),
         _ => None,
     };
-    matches!(v, Some(Value::Array(_) | Value::Object(_)))
+    matches!(v.map(Value::kind), Some(Kind::Array(_) | Kind::Object(_)))
 }
 
 /// The commonest `$cv[$key] = value` with a string key, without a call
@@ -2012,7 +2082,8 @@ fn wide_value(f: &Frame, inst: &Inst) -> bool {
 /// itself (`zend_hash_update` adds a handle and `FREE_OP2` releases the
 /// temporary's: one string either way). `false`, nothing changed, for
 /// anything else.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the head of `assign_dim_key`
 fn assign_str_lean(f: &mut Frame, inst: &Inst) -> bool {
     if dim_kind(inst) != KIND_TMP || f.symtab_attached() {
@@ -2021,7 +2092,7 @@ fn assign_str_lean(f: &mut Frame, inst: &Inst) -> bool {
     }
     let (slots, code) = f.slots_code_mut();
     let (cvs, tmps) = slots.split_mut();
-    let Some(Value::Str(key)) = tmps.get(inst.b as usize) else {
+    let Some(key) = tmps.get(inst.b as usize).and_then(Value::as_str) else {
         std::hint::cold_path();
         return false;
     };
@@ -2035,11 +2106,11 @@ fn assign_str_lean(f: &mut Frame, inst: &Inst) -> bool {
             return false;
         }
     };
-    let v = match v {
-        Some(Value::Int(i)) => Value::Int(*i),
-        Some(Value::Float(x)) => Value::Float(*x),
-        Some(Value::Bool(b)) => Value::Bool(*b),
-        Some(Value::Null) => Value::Null,
+    let v = match v.map(Value::kind) {
+        Some(Kind::Int(i)) => Value::Int(*i),
+        Some(Kind::Float(x)) => Value::Float(*x),
+        Some(Kind::Bool(b)) => Value::Bool(*b),
+        Some(Kind::Undef | Kind::Null) => Value::Null,
         _ => {
             std::hint::cold_path();
             return false;
@@ -2048,7 +2119,12 @@ fn assign_str_lean(f: &mut Frame, inst: &Inst) -> bool {
     // An integer in digits is the int key (`ZEND_HANDLE_NUMERIC_STR`);
     // anything else is the string.
     let int_key = ArrayKey::small_int(key.as_bytes());
-    let Some(Some(Value::Array(arr))) = cvs.get_mut(inst.a as usize).map(CvSlot::as_mut) else {
+    let Some(KindMut::Array(mut arr)) = cvs
+        .get_mut(inst.a as usize)
+        .map(CvSlot::as_mut)
+        .and_then(Value::as_opt_mut)
+        .map(Value::kind_mut)
+    else {
         std::hint::cold_path();
         return false;
     };
@@ -2059,15 +2135,17 @@ fn assign_str_lean(f: &mut Frame, inst: &Inst) -> bool {
     if let Some(i) = int_key {
         match table.lean_get_int_mut(i) {
             Some(el) => {
-                if !matches!(
-                    el,
-                    Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+                if !el.ty_in(
+                    php_runtime::tymask::NULL
+                        | php_runtime::tymask::BOOL
+                        | php_runtime::tymask::LONG
+                        | php_runtime::tymask::DOUBLE,
                 ) {
                     std::hint::cold_path();
                     return false;
                 }
                 // A scalar over a scalar: nothing to release.
-                std::mem::forget(std::mem::replace(el, v));
+                std::mem::forget(el.replace(v));
             }
             None => {
                 if table.lean_add_int(i, v).is_err() {
@@ -2078,7 +2156,7 @@ fn assign_str_lean(f: &mut Frame, inst: &Inst) -> bool {
         }
         // The key's string is released (`FREE_OP2`).
         if let Some(slot) = tmps.get_mut(inst.b as usize) {
-            if let Value::Str(key) = std::mem::take(slot) {
+            if let Owned::Str(key) = std::mem::take(slot).into_owned() {
                 drop(key);
             }
         }
@@ -2086,17 +2164,19 @@ fn assign_str_lean(f: &mut Frame, inst: &Inst) -> bool {
     }
     let h = key.hash_now();
     if let Some(el) = table.lean_find_mut(key, h) {
-        if !matches!(
-            el,
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+        if !el.ty_in(
+            php_runtime::tymask::NULL
+                | php_runtime::tymask::BOOL
+                | php_runtime::tymask::LONG
+                | php_runtime::tymask::DOUBLE,
         ) {
             std::hint::cold_path();
             return false;
         }
         // A scalar over a scalar: nothing to release.
-        std::mem::forget(std::mem::replace(el, v));
+        std::mem::forget(el.replace(v));
         if let Some(slot) = tmps.get_mut(inst.b as usize) {
-            if let Value::Str(key) = std::mem::take(slot) {
+            if let Owned::Str(key) = std::mem::take(slot).into_owned() {
                 drop(key);
             }
         }
@@ -2107,7 +2187,7 @@ fn assign_str_lean(f: &mut Frame, inst: &Inst) -> bool {
         std::hint::cold_path();
         return false;
     };
-    let Value::Str(key) = std::mem::take(slot) else {
+    let Owned::Str(key) = std::mem::take(slot).into_owned() else {
         std::hint::cold_path();
         return false;
     };
@@ -2185,14 +2265,15 @@ unsafe fn assign_dim_lit(frame: *mut Frame, inst: &Inst) -> bool {
 /// around the write, looked at its bytes for an integer every time, and
 /// probed through `HashTable::set_sym_plain`'s call. `false`, nothing
 /// changed, for anything else.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the body of `assign_dim_lit`
 fn assign_lit_lean(f: &mut Frame, inst: &Inst) -> bool {
     if f.symtab_attached() {
         return false;
     }
     let (slots, code) = f.slots_code_mut();
-    let Some(Value::Str(key)) = code.literals.get(inst.b as usize) else {
+    let Some(key) = code.literals.get(inst.b as usize).and_then(Value::as_str) else {
         return false;
     };
     if !ArrayKey::surely_str(key.as_bytes()) {
@@ -2203,17 +2284,25 @@ fn assign_lit_lean(f: &mut Frame, inst: &Inst) -> bool {
         KIND_LIT => code.literals.get(inst.p),
         _ => return false,
     };
+    // A scalar or a string (`IS_UNDEF` to `IS_STRING`: one compare),
+    // `ZVAL_COPY`d. (On a miss below its handle goes with `v`: no
+    // destructor.)
     let v = match v {
-        Some(Value::Int(i)) => Value::Int(*i),
-        Some(Value::Float(x)) => Value::Float(*x),
-        Some(Value::Bool(b)) => Value::Bool(*b),
-        Some(Value::Null) => Value::Null,
-        // (On a miss below its handle goes with `v`: no destructor.)
-        Some(Value::Str(s)) => Value::Str(s.clone()),
+        Some(v) if v.ty() <= php_runtime::ty::STRING => {
+            if v.is_undef() {
+                Value::Null
+            } else {
+                v.clone()
+            }
+        }
         _ => return false,
     };
-    let Some(Some(Value::Array(arr))) =
-        slots.cvs_mut().get_mut(inst.a as usize).map(CvSlot::as_mut)
+    let Some(KindMut::Array(mut arr)) = slots
+        .cvs_mut()
+        .get_mut(inst.a as usize)
+        .map(CvSlot::as_mut)
+        .and_then(Value::as_opt_mut)
+        .map(Value::kind_mut)
     else {
         return false;
     };
@@ -2225,9 +2314,9 @@ fn assign_lit_lean(f: &mut Frame, inst: &Inst) -> bool {
         if !el.is_plain() {
             return false;
         }
-        match std::mem::replace(el, v) {
+        match el.replace(v).into_owned() {
             // An old string by its own drop (one handle fewer, or freed).
-            Value::Str(s) => drop(s),
+            Owned::Str(s) => drop(s),
             // A scalar owns nothing.
             old => std::mem::forget(old),
         }
@@ -2242,7 +2331,8 @@ fn assign_lit_lean(f: &mut Frame, inst: &Inst) -> bool {
 /// it names is a scalar or a string, or absent
 /// (`HashTable::set_sym_plain`: one probe). A consumed key temporary is
 /// released (`FREE_OP2`). `None`, nothing changed, for anything else.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the body of `assign_dim_key`
 fn assign_key(f: &mut Frame, inst: &Inst) -> Option<()> {
     if f.symtab_attached() {
@@ -2267,21 +2357,30 @@ fn assign_key(f: &mut Frame, inst: &Inst) -> Option<()> {
     // SAFETY: `key` points into a slot or a literal the steps below do not
     // write (see above); the frame's slot vectors do not move meanwhile.
     let key = unsafe { &*key };
+    // The array the variable holds alone (its table: the handle and the
+    // type info unchanged), directly or through a reference that nothing
+    // else is reading or writing.
     let written = match f
         .slots
         .cvs_mut()
         .get_mut(inst.a as usize)
         .map(CvSlot::as_mut)
     {
-        Some(Some(Value::Array(arr))) => write_key(arr, key, v),
-        Some(Some(Value::Reference(r))) => match r.try_borrow_mut() {
-            Some(mut held) => match &mut *held {
-                Value::Array(arr) => write_key(arr, key, v),
-                _ => Err(v),
+        Some(slot) if slot.ty() == php_runtime::ty::ARRAY => match slot.array_mut_unshared() {
+            Some(tbl) => tbl.set_sym_plain(key, v),
+            None => Err(v),
+        },
+        Some(slot) => match slot
+            .as_php_ref()
+            .and_then(php_runtime::PhpRef::try_borrow_mut)
+        {
+            Some(mut held) => match held.array_mut_unshared() {
+                Some(tbl) => tbl.set_sym_plain(key, v),
+                None => Err(v),
             },
             None => Err(v),
         },
-        _ => Err(v),
+        None => Err(v),
     };
     match written {
         Ok(()) => {
@@ -2295,22 +2394,12 @@ fn assign_key(f: &mut Frame, inst: &Inst) -> Option<()> {
     }
 }
 
-/// [`assign_key`]'s store into the array `arr`, when no other handle
-/// shares its table (a shared one is separated by the general path).
-#[inline(always)]
-#[allow(clippy::inline_always)] // part of `assign_key`
-fn write_key(arr: &mut ZArray, key: &ZStr, v: Value) -> Result<(), Value> {
-    match arr.get_mut_unshared() {
-        Some(tbl) => tbl.set_sym_plain(key, v),
-        None => Err(v),
-    }
-}
-
 /// `$cv[$i] = $v` and `$cv[] = $v`, wider than [`assign_packed`] and still
 /// without the general steps of `assign_dim_cv_in`: the array may be held
 /// through a reference, and its table any kind ([`store_int`]). `None`,
 /// nothing changed (a moved value is put back), for anything else.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the body of `assign_int_any`
 fn assign_int_wide(f: &mut Frame, inst: &Inst) -> Option<()> {
     if f.symtab_attached() {
@@ -2336,7 +2425,8 @@ fn assign_int_wide(f: &mut Frame, inst: &Inst) -> Option<()> {
 /// (`ZEND_ASSIGN_DIM`'s `OP_DATA`): copied from a variable, a literal or a
 /// kept temporary, moved out of a consumed one (which [`give_back`]
 /// restores when the write does not happen).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of the second step's body
 fn plain_value(f: &mut Frame, inst: &Inst) -> Option<Value> {
     match val_kind(inst) {
@@ -2356,7 +2446,8 @@ fn plain_value(f: &mut Frame, inst: &Inst) -> Option<Value> {
 
 /// Puts the value [`plain_value`] moved out of a consumed temporary back:
 /// the write it was for did not happen.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of the second step's body
 fn give_back(f: &mut Frame, inst: &Inst, v: Value) {
     if val_kind(inst) == KIND_TMP {
@@ -2371,34 +2462,44 @@ fn give_back(f: &mut Frame, inst: &Inst, v: Value) {
 /// alone (directly, or through a reference that nothing else is reading or
 /// writing), at int offset `i` or appended (`i` absent). `Err` gives the
 /// value back, nothing changed.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of `assign_int_wide`
 pub(super) fn write_wide(f: &mut Frame, cv: u32, i: Option<i64>, v: Value) -> Result<(), Value> {
-    match f.slots.cvs_mut().get_mut(cv as usize).map(CvSlot::as_mut) {
-        Some(Some(Value::Array(arr))) => write_into(arr, i, v),
-        Some(Some(Value::Reference(r))) => {
-            let Some(mut held) = r.try_borrow_mut() else {
+    let Some(slot) = f.slots.cvs_mut().get_mut(cv as usize).map(CvSlot::as_mut) else {
+        return Err(v);
+    };
+    // The array the variable holds alone: its table, the handle and so the
+    // type info unchanged (a shared one is separated by the general path).
+    if slot.ty() == php_runtime::ty::ARRAY {
+        return match slot.array_mut_unshared() {
+            Some(tbl) => store_into(tbl, i, v),
+            None => {
                 std::hint::cold_path();
-                return Err(v);
-            };
-            match &mut *held {
-                Value::Array(arr) => write_into(arr, i, v),
-                _ => Err(v),
+                Err(v)
             }
-        }
-        _ => Err(v),
+        };
     }
-}
-
-/// [`write_wide`]'s store into the array `arr`, when no other handle
-/// shares its table (a shared one is separated by the general path).
-#[inline(always)]
-#[allow(clippy::inline_always)] // part of `assign_int_wide`
-fn write_into(arr: &mut ZArray, i: Option<i64>, v: Value) -> Result<(), Value> {
-    let Some(tbl) = arr.get_mut_unshared() else {
+    // Through a reference that nothing else is reading or writing.
+    let Some(r) = slot.as_php_ref() else {
+        return Err(v);
+    };
+    let Some(mut held) = r.try_borrow_mut() else {
         std::hint::cold_path();
         return Err(v);
     };
+    match held.array_mut_unshared() {
+        Some(tbl) => store_into(tbl, i, v),
+        None => Err(v),
+    }
+}
+
+/// [`write_wide`]'s store into the table `tbl` that no other handle
+/// shares.
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
+#[allow(clippy::inline_always)] // part of `assign_int_wide`
+fn store_into(tbl: &mut HashTable, i: Option<i64>, v: Value) -> Result<(), Value> {
     match i {
         None => tbl.try_push(v),
         Some(i) => store_int(tbl, i, v),
@@ -2409,21 +2510,22 @@ fn write_into(arr: &mut ZArray, i: Option<i64>, v: Value) -> Result<(), Value> {
 /// an existing element that is a scalar or a string (one probe; anything
 /// else is given back, nothing changed), or as a new element (a list's
 /// next one, a hash's, with whatever growth or conversion that takes).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // part of `assign_int_wide`
 fn store_int(tbl: &mut HashTable, i: i64, v: Value) -> Result<(), Value> {
     // `zend_hash_index_lookup`: one probe, the element found or added.
     let (slot, added) = tbl.index_lookup_ex(i);
     if added {
         // A new key: added as null, then stored over (nothing to release).
-        std::mem::forget(std::mem::replace(slot, v));
+        std::mem::forget(slot.replace(v));
         return Ok(());
     }
     if !slot.is_plain() {
         std::hint::cold_path();
         return Err(v);
     }
-    discard_plain(std::mem::replace(slot, v));
+    discard_plain(slot.replace(v));
     Ok(())
 }
 
@@ -2453,8 +2555,12 @@ pub(super) unsafe fn assign_op_dim(frame: *mut Frame, inst: &Inst) -> bool {
         // SAFETY: the caller's contract; `frame` is the current frame.
         let f = unsafe { &*frame };
         matches!(
-            f.slots.cvs().get(inst.b as usize).and_then(CvSlot::get),
-            Some(Value::Str(_))
+            f.slots
+                .cvs()
+                .get(inst.b as usize)
+                .and_then(CvSlot::get)
+                .map(Value::kind),
+            Some(Kind::Str(_))
         )
     };
     if str_key {
@@ -2491,7 +2597,8 @@ unsafe fn assign_op_dim_str(frame: *mut Frame, inst: &Inst) -> bool {
 /// an integer in digits), and no overflow. Nothing here calls, so a miss
 /// costs its tests alone (an int key leaves at the test of the key's
 /// tag). `false`, nothing changed, for anything else.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the head of `assign_op_dim`
 fn assign_op_str(f: &mut Frame, inst: &Inst) -> bool {
     // `+=` with the key in a variable: the dispatcher's tests. (The key's
@@ -2508,7 +2615,7 @@ fn assign_op_str(f: &mut Frame, inst: &Inst) -> bool {
             return false;
         }
     };
-    let Some(&Value::Int(y)) = y else {
+    let Some(y) = y.and_then(Value::as_int) else {
         std::hint::cold_path();
         return false;
     };
@@ -2517,15 +2624,18 @@ fn assign_op_str(f: &mut Frame, inst: &Inst) -> bool {
         std::hint::cold_path();
         return false;
     };
-    let (Some(Value::Array(arr)), Some(Value::Str(key))) = (arr.as_mut(), key.get()) else {
+    let Some(key) = key.get().and_then(Value::as_str) else {
         std::hint::cold_path();
         return false;
     };
-    let Some(table) = arr.get_mut_unshared() else {
+    let Some(table) = arr.as_mut().array_mut_unshared() else {
         std::hint::cold_path();
         return false;
     };
-    let Some(Value::Int(x)) = table.lean_zstr_probe_mut(key) else {
+    let Some(x) = table
+        .lean_zstr_probe_mut(key)
+        .and_then(php_runtime::Slot::as_int_mut)
+    else {
         std::hint::cold_path();
         return false;
     };
@@ -2540,7 +2650,8 @@ fn assign_op_str(f: &mut Frame, inst: &Inst) -> bool {
 
 /// Two variables of `cvs` at once, when they are two: what
 /// `<[T]>::get_disjoint_mut` gives (Rust 1.86; the workspace states 1.85).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // as a call such a helper cost 17 instructions
 fn two_slots_mut(cvs: &mut [CvSlot], a: usize, b: usize) -> Option<(&mut CvSlot, &mut CvSlot)> {
     if a < b {
@@ -2577,29 +2688,29 @@ unsafe fn assign_op_dim_any(frame: *mut Frame, inst: &Inst) -> bool {
 /// operands: the element is updated where it is). A consumed string key
 /// temporary is released. `None`, nothing changed, for anything else: the
 /// general path runs.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the head of `assign_op_dim`
 fn assign_op_int(f: &mut Frame, inst: &Inst) -> Option<()> {
     /// The table `slot` holds directly, when no other handle shares it.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // nested helpers are not inlined by themselves
-    fn table(slot: &mut Option<Value>) -> Option<&mut HashTable> {
-        match slot {
-            Some(Value::Array(arr)) => arr.get_mut_unshared(),
-            _ => None,
-        }
+    fn table(slot: &mut Value) -> Option<&mut HashTable> {
+        slot.array_mut_unshared()
     }
     /// The element `key` (an int, or a string with symbol-table
     /// semantics) names in `tbl`.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // as a call it cost 28 instructions an element
-    fn element<'t>(tbl: &'t mut HashTable, key: &Value) -> Option<&'t mut Value> {
-        match key {
+    fn element<'t>(tbl: &'t mut HashTable, key: &Value) -> Option<&'t mut php_runtime::Slot> {
+        match key.kind() {
             // A list through the always-inlined accessor (`get_int_mut`
             // had become a call here: 22 instructions an element).
-            Value::Int(i) if tbl.is_packed() => tbl.get_packed_mut(*i),
-            Value::Int(i) => tbl.get_int_mut(*i),
-            Value::Str(s) => str_element(tbl, s),
+            Kind::Int(i) if tbl.is_packed() => tbl.get_packed_mut(*i),
+            Kind::Int(i) => tbl.get_int_mut(*i),
+            Kind::Str(s) => str_element(tbl, s),
             _ => None,
         }
     }
@@ -2608,13 +2719,14 @@ fn assign_op_int(f: &mut Frame, inst: &Inst) -> Option<()> {
     /// `element` the probe's registers were saved for an int key too (15
     /// instructions an element, zend:ary3 without the JIT).
     #[inline(never)]
-    fn str_element<'t>(tbl: &'t mut HashTable, s: &ZStr) -> Option<&'t mut Value> {
+    fn str_element<'t>(tbl: &'t mut HashTable, s: &ZStr) -> Option<&'t mut php_runtime::Slot> {
         tbl.get_sym_mut(s)
     }
     /// The variables `a` (to write) and `b` (to read) of `cvs`, when they
     /// are two: what `<[T]>::get_disjoint_mut` gives (Rust 1.86; the
     /// workspace states 1.85), and like it three tests in line.
-    #[inline(always)]
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // see above: as a call it cost 17 instructions
     fn two_slots(cvs: &mut [CvSlot], a: usize, b: usize) -> Option<(&mut CvSlot, &CvSlot)> {
         if a < b {
@@ -2638,7 +2750,7 @@ fn assign_op_int(f: &mut Frame, inst: &Inst) -> Option<()> {
             return None;
         }
     };
-    let Value::Int(y) = *y else {
+    let Some(y) = y.as_int() else {
         std::hint::cold_path();
         return None;
     };
@@ -2669,7 +2781,7 @@ fn assign_op_int(f: &mut Frame, inst: &Inst) -> Option<()> {
             return None;
         }
     };
-    let Value::Int(x) = el else {
+    let Some(x) = el.as_int_mut() else {
         std::hint::cold_path();
         return None;
     };
@@ -2764,7 +2876,8 @@ pub(super) unsafe fn concat_tmp(frame: *mut Frame, inst: &Inst) -> bool {
 /// int or null (the empty string, converted silently) that stays where it
 /// is (a variable, a temporary, a literal), read by the kind the row
 /// records; `None` for any other value or kind.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // one kind test per operand in the lean paths
 fn concat_rhs<'a>(f: &'a Frame, lits: &'a [Value], inst: &Inst) -> Option<&'a Value> {
     let v = match val_kind(inst) {
@@ -2776,17 +2889,24 @@ fn concat_rhs<'a>(f: &'a Frame, lits: &'a [Value], inst: &Inst) -> Option<&'a Va
             return None;
         }
     };
-    matches!(v, Value::Str(_) | Value::Int(_) | Value::Null).then_some(v)
+    v.ty_in(
+        php_runtime::tymask::STRING
+            | php_runtime::tymask::LONG
+            | php_runtime::tymask::UNDEF
+            | php_runtime::tymask::NULL,
+    )
+    .then_some(v)
 }
 
 /// Releases a consumed value temporary `b` of a concatenation row once
 /// its string has been copied (an int needs nothing).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 fn concat_release_rhs(f: &mut Frame, inst: &Inst) {
     if val_kind(inst) == KIND_TMP {
         if let Some(slot) = f.slots.tmps_mut().get_mut(inst.b as usize) {
-            if !matches!(slot, Value::Int(_)) {
+            if !slot.ty_in(php_runtime::tymask::LONG) {
                 drop(std::mem::take(slot));
             }
         }
@@ -2823,34 +2943,35 @@ unsafe fn concat_onto_tmp(frame: *mut Frame, inst: &Inst) -> bool {
         // SAFETY: the caller's contract, passed on.
         return unsafe { concat_general(frame, inst) };
     }
-    let Some(Value::Str(s)) = f
+    let Some(Ok(s)) = f
         .slots
         .tmps_mut()
         .get_mut(ta)
-        .filter(|v| matches!(v, Value::Str(_)))
-        .map(std::mem::take)
+        .filter(|v| v.is_string())
+        .map(|v| std::mem::take(v).try_into_str())
     else {
         std::hint::cold_path();
         // SAFETY: the caller's contract, passed on.
         return unsafe { concat_general(frame, inst) };
     };
-    let r = match concat_rhs(f, lits, inst) {
-        Some(Value::Str(t)) if s.is_empty() => t.clone(),
+    let rhs = concat_rhs(f, lits, inst);
+    let r = match rhs.map(Value::kind) {
+        Some(Kind::Str(t)) if s.is_empty() => t.clone(),
         // An empty LITERAL on the right is not `ZEND_CONCAT`'s shortcut
         // (that one needs `OP2_TYPE != IS_CONST`): a left string somebody
         // else holds, or an interned one, is copied into a new string
         // (`concat_function`'s `zend_string_alloc` + `memcpy`), which is
         // what `$row['k'] . ''` is written for; one nobody else holds is
         // extended by nothing and stays itself.
-        Some(Value::Str(t))
+        Some(Kind::Str(t))
             if t.is_empty()
                 && val_kind(inst) == KIND_LIT
                 && (s.refcount() != 1 || s.is_interned()) =>
         {
             ZStr::concat_str(&s, t)
         }
-        Some(Value::Str(t)) => s.concat_owned_str_spare(t),
-        Some(Value::Int(n)) => s.concat_owned_long_spare(*n),
+        Some(Kind::Str(t)) => s.concat_owned_str_spare(t),
+        Some(Kind::Int(n)) => s.concat_owned_long_spare(*n),
         // `$s . null`: the string itself (`concat_function`'s empty
         // operand).
         Some(_) => s,
@@ -2900,23 +3021,28 @@ unsafe fn concat_new(frame: *mut Frame, inst: &Inst) -> bool {
         KIND_LIT => lits.get(inst.a as usize),
         _ => None,
     };
-    let r = match (left, concat_rhs(f, lits, inst)) {
-        (Some(Value::Str(s)), Some(Value::Str(t))) => {
-            if s.is_empty() && ak != KIND_LIT {
-                t.clone()
-            } else if t.is_empty() && val_kind(inst) != KIND_LIT {
-                s.clone()
-            } else {
-                ZStr::concat_str_spare(s, t)
-            }
+    let rhs = concat_rhs(f, lits, inst);
+    // A string on the left, then the right side by its type byte.
+    let (Some(s), Some(rhs)) = (left.and_then(Value::as_str), rhs) else {
+        // SAFETY: the caller's contract, passed on.
+        return unsafe { concat_general(frame, inst) };
+    };
+    let r = if let Some(t) = rhs.as_str() {
+        if s.is_empty() && ak != KIND_LIT {
+            t.clone()
+        } else if t.is_empty() && val_kind(inst) != KIND_LIT {
+            s.clone()
+        } else {
+            ZStr::concat_str_spare(s, t)
         }
-        (Some(Value::Str(s)), Some(Value::Int(n))) => s.concat_long_spare(*n),
+    } else if let Some(n) = rhs.as_int() {
+        s.concat_long_spare(n)
+    } else if rhs.ty() <= php_runtime::ty::NULL {
         // `$s . null`: the string itself, as with an empty string.
-        (Some(Value::Str(s)), Some(Value::Null)) => s.clone(),
-        _ => {
-            // SAFETY: the caller's contract, passed on.
-            return unsafe { concat_general(frame, inst) };
-        }
+        s.clone()
+    } else {
+        // SAFETY: the caller's contract, passed on.
+        return unsafe { concat_general(frame, inst) };
     };
     concat_release_rhs(f, inst);
     if let Some(slot) = f.slots.tmps_mut().get_mut(inst.p) {
@@ -3114,8 +3240,8 @@ pub(super) fn shape_literals(code: &OpArray, tape: &mut [Inst]) {
                 let string = matches!(
                     key,
                     Some(Operand::Lit(l)) if matches!(
-                        code.literals.get(*l as usize),
-                        Some(Value::Str(s)) if matches!(ArrayKey::from_zstr(s), ArrayKey::Str(_))
+                        code.literals.get(*l as usize).map(Value::kind),
+                        Some(Kind::Str(s)) if matches!(ArrayKey::from_zstr(s).into_owned(), KeyOwned::Str(_))
                     )
                 );
                 if string {
@@ -3196,11 +3322,17 @@ pub(super) unsafe fn array_add(frame: *mut Frame, inst: &Inst) -> bool {
 /// `InitArray` left (`Some(true)`: this element makes the literal's own) or
 /// a table of its own (`Some(false)`); `None` for anything else, which the
 /// generic op takes.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // a few tests in each element's handler
 fn literal_first(f: &mut Frame, arr: u32) -> Option<bool> {
-    match f.slots.tmps_mut().get_mut(arr as usize) {
-        Some(Value::Array(a)) => {
+    match f
+        .slots
+        .tmps_mut()
+        .get_mut(arr as usize)
+        .map(Value::kind_mut)
+    {
+        Some(KindMut::Array(mut a)) => {
             if a.get_mut_unshared().is_some() {
                 Some(false)
             } else if a.is_untouched() {
@@ -3216,17 +3348,15 @@ fn literal_first(f: &mut Frame, arr: u32) -> Option<bool> {
 /// A copy of `v` without a call into `Value::clone` for the commonest
 /// elements: a scalar's bits, a string's or an array's handle (one count
 /// up); objects, resources and references take the general clone.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // a tag test in each element's handler
 fn copied(v: &Value) -> Value {
-    match v {
-        Value::Null => Value::Null,
-        Value::Bool(b) => Value::Bool(*b),
-        Value::Int(i) => Value::Int(*i),
-        Value::Float(x) => Value::Float(*x),
-        Value::Str(s) => Value::Str(s.clone()),
-        Value::Array(a) => Value::Array(a.clone()),
-        _ => v.clone(),
+    // `ZVAL_COPY`; an undefined slot reads as null.
+    if v.is_undef() {
+        Value::Null
+    } else {
+        v.clone()
     }
 }
 
@@ -3234,21 +3364,28 @@ fn copied(v: &Value) -> Value {
 /// or a literal's copied, a temporary's moved out of it. `None`, nothing
 /// changed, for an undefined variable, a reference or an operand out of
 /// range: the generic op's.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the operand read of each element's handler
 fn literal_value(f: &mut Frame, lits: &[Value], inst: &Inst) -> Option<Value> {
     match val_kind(inst) {
-        KIND_CV => match f.slots.cvs().get(inst.p).and_then(CvSlot::get) {
-            None | Some(Value::Reference(_)) => None,
-            Some(v) => Some(copied(v)),
+        KIND_CV => match f
+            .slots
+            .cvs()
+            .get(inst.p)
+            .and_then(CvSlot::get)
+            .map(|v| (v, v.kind()))
+        {
+            None | Some((_, Kind::Reference(_))) => None,
+            Some((v, _)) => Some(copied(v)),
         },
         KIND_TMP => match f.slots.tmps_mut().get_mut(inst.p) {
-            None | Some(Value::Reference(_)) => None,
-            Some(slot) => Some(std::mem::take(slot)),
+            Some(slot) if !slot.is_reference() => Some(std::mem::take(slot)),
+            _ => None,
         },
-        KIND_TMPKEEP => match f.slots.tmps().get(inst.p) {
-            None | Some(Value::Reference(_)) => None,
-            Some(v) => Some(copied(v)),
+        KIND_TMPKEEP => match f.slots.tmps().get(inst.p).map(|v| (v, v.kind())) {
+            None | Some((_, Kind::Reference(_))) => None,
+            Some((v, _)) => Some(copied(v)),
         },
         KIND_LIT => lits.get(inst.p).map(copied),
         _ => None,
@@ -3259,16 +3396,17 @@ fn literal_value(f: &mut Frame, lits: &[Value], inst: &Inst) -> Option<Value> {
 /// first element ([`literal_first`]: `first`). `None` only for a temporary
 /// that no longer holds what [`literal_first`] found, which nothing
 /// between the two changes.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // see above
 fn literal_table<'f>(f: &'f mut Frame, inst: &Inst, first: bool) -> Option<&'f mut HashTable> {
-    let Some(Value::Array(arr)) = f.slots.tmps_mut().get_mut(inst.a as usize) else {
-        return None;
-    };
+    let slot = f.slots.tmps_mut().get_mut(inst.a as usize)?;
     if first {
-        new_literal_table(arr, inst);
+        if let KindMut::Array(mut arr) = slot.kind_mut() {
+            new_literal_table(&mut arr, inst);
+        }
     }
-    arr.get_mut_unshared()
+    slot.array_mut_unshared()
 }
 
 /// The table of an array literal in place of the shared empty one,
@@ -3353,7 +3491,7 @@ unsafe fn array_add_str(frame: *mut Frame, inst: &Inst) -> bool {
     let lits: &[Value] = unsafe { &*std::ptr::from_ref::<[Value]>(&code.literals) };
     // SAFETY: as in `fetch_dim`.
     let f = unsafe { &mut *frame };
-    let Some(Value::Str(key)) = lits.get(inst.b as usize) else {
+    let Some(key) = lits.get(inst.b as usize).and_then(Value::as_str) else {
         return false;
     };
     let Some(first) = literal_first(f, inst.a) else {
@@ -3367,7 +3505,7 @@ unsafe fn array_add_str(frame: *mut Frame, inst: &Inst) -> bool {
     };
     let h = key.hash_value();
     if let Some(slot) = table.lean_find_mut(key, h) {
-        drop(std::mem::replace(slot, v));
+        drop(slot.replace(v));
         return true;
     }
     if let Err((key, v)) = table.lean_append(key.clone(), h, v) {
@@ -3390,9 +3528,9 @@ unsafe fn array_add_keyed(frame: *mut Frame, inst: &Inst) -> bool {
     let lits: &[Value] = unsafe { &*std::ptr::from_ref::<[Value]>(&code.literals) };
     // SAFETY: as in `fetch_dim`.
     let f = unsafe { &mut *frame };
-    let key = match lits.get(inst.b as usize) {
-        Some(Value::Str(s)) => ArrayKey::from_zstr(s),
-        Some(Value::Int(i)) => ArrayKey::Int(*i),
+    let key = match lits.get(inst.b as usize).map(Value::kind) {
+        Some(Kind::Str(s)) => ArrayKey::from_zstr(s),
+        Some(Kind::Int(i)) => ArrayKey::Int(*i),
         _ => return false,
     };
     let Some(first) = literal_first(f, inst.a) else {
@@ -3455,35 +3593,26 @@ pub(super) unsafe fn fe_fetch_kv(frame: *mut Frame, inst: &Inst) -> Br {
 }
 
 /// A value that owns nothing (`Z_REFCOUNTED` false and no reference).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // a tag test
 fn fe_scalar(v: &Value) -> bool {
-    matches!(
-        v,
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+    v.ty_in(
+        php_runtime::tymask::UNDEF
+            | php_runtime::tymask::NULL
+            | php_runtime::tymask::BOOL
+            | php_runtime::tymask::LONG
+            | php_runtime::tymask::DOUBLE,
     )
 }
 
 /// Whether a loop variable can be written directly (`zend_assign_to_variable`
 /// without its `Z_ISREF_P` branch): it exists and is no reference.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // a bounds test and a tag test
 fn fe_assignable(cell: Option<&CvSlot>) -> bool {
-    cell.is_some_and(|c| !matches!(c.get(), Some(Value::Reference(_))))
-}
-
-/// `i_zval_ptr_dtor` of what a loop variable held before the step wrote
-/// it: inline for anything but an array or an object (nothing for a
-/// scalar, the decrement for a string), [`fe_release_rooted`] for those
-/// (`gc_check_possible_root`, or the destructor of the last holder).
-#[inline(always)]
-#[allow(clippy::inline_always)] // a tag test and `Value::release_opt`
-fn fe_release(old: Option<Value>) {
-    if matches!(old, Some(Value::Array(_) | Value::Object(_))) {
-        fe_release_rooted(old);
-    } else {
-        Value::release_opt(old);
-    }
+    cell.is_some_and(|c| !matches!(c.get().map(Value::kind), Some(Kind::Reference(_))))
 }
 
 /// [`fe_release`] of an array or an object: out of line, so that the
@@ -3494,10 +3623,16 @@ fn fe_release(old: Option<Value>) {
 #[inline(never)]
 fn fe_release_rooted(old: Option<Value>) {
     match old {
-        Some(Value::Object(o)) if o.refcount() >= 2 => {
-            crate::gc::possible_root_held_obj(&o);
-            drop(o);
-        }
+        // An object others still hold: `gc_check_possible_root`, then the
+        // decrement; the handle taken out by its known type.
+        Some(v) if v.ty() == php_runtime::ty::OBJECT => match v.try_into_obj() {
+            Ok(o) if o.refcount() >= 2 => {
+                crate::gc::possible_root_held_obj(&o);
+                drop(o);
+            }
+            Ok(o) => crate::exec::release_rooted(Some(Value::Object(o))),
+            Err(v) => crate::exec::release_rooted(Some(v)),
+        },
         other => crate::exec::release_rooted(other),
     }
 }
@@ -3517,7 +3652,8 @@ fn fe_release_rooted(old: Option<Value>) {
 /// objects, generators), a frame with an attached symbol table, and a
 /// loop variable that is a reference: `hot::step_ext` and the generic ops
 /// run those.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the body of the two handlers
 fn fe_step(f: &mut Frame, inst: &Inst, with_key: bool) -> Br {
     if unexpected(f.symtab_attached()) {
@@ -3580,12 +3716,11 @@ fn fe_step(f: &mut Frame, inst: &Inst, with_key: bool) -> Br {
         if unexpected(at >= used) {
             return Br::Jump;
         }
-        match ht.entry_at(at) {
-            Some(e) => break e,
-            None => {
-                std::hint::cold_path();
-                at += 1;
-            }
+        if let Some(e) = ht.entry_at(at) {
+            break e;
+        } else {
+            std::hint::cold_path();
+            at += 1;
         }
     };
     let cvs = slots.cvs_mut();
@@ -3594,7 +3729,7 @@ fn fe_step(f: &mut Frame, inst: &Inst, with_key: bool) -> Br {
         return Br::Decline;
     }
     // `ZVAL_COPY_DEREF`.
-    let new = if let Value::Reference(r) = v {
+    let new = if let Some(r) = v.as_php_ref() {
         std::hint::cold_path();
         r.get()
     } else {
@@ -3603,8 +3738,10 @@ fn fe_step(f: &mut Frame, inst: &Inst, with_key: bool) -> Br {
     let new_key = if with_key {
         Some(match key {
             None => Value::Int(i64::from(at)),
-            Some(ArrayKey::Int(i)) => Value::Int(*i),
-            Some(ArrayKey::Str(s)) => Value::Str(s.clone()),
+            Some(k) => match k.kind() {
+                KeyRef::Int(i) => Value::Int(*i),
+                KeyRef::Str(s) => Value::Str(s.clone()),
+            },
         })
     } else {
         None
@@ -3613,14 +3750,33 @@ fn fe_step(f: &mut Frame, inst: &Inst, with_key: bool) -> Br {
     // The value's variable first, its old value released (which may run a
     // destructor), then the key's, as C's `FE_FETCH_R` and `ASSIGN` do.
     if let Some(cell) = cvs.get_mut(to) {
-        fe_release(cell.set(Some(new)));
+        fe_assign(cell.as_mut(), new);
     }
     if let Some(k) = new_key {
         if let Some(cell) = cvs.get_mut(key_to) {
-            fe_release(cell.set(Some(k)));
+            fe_assign(cell.as_mut(), k);
         }
     }
     Br::Fall
+}
+
+/// `zend_assign_to_variable` of a loop variable that is no reference: the
+/// new value copied in (`u2` kept), then the old one released by its
+/// `Z_REFCOUNTED` test alone: nothing for a scalar or `IS_UNDEF`, the
+/// decrement inline for a string, [`fe_release_rooted`] for an array or an
+/// object (`gc_check_possible_root`, or the destructor of the last holder).
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
+#[allow(clippy::inline_always)] // twice per general loop step
+fn fe_assign(slot: &mut Value, v: Value) {
+    let old = slot.assign(v);
+    if !old.is_refcounted() {
+        std::mem::forget(old);
+    } else if old.ty_in(php_runtime::tymask::ARRAY | php_runtime::tymask::OBJECT) {
+        fe_release_rooted(Some(old));
+    } else {
+        old.release();
+    }
 }
 
 /// `Op::ConcatCv`: `$cv .= val`. Without a used result the lean path
@@ -3671,7 +3827,8 @@ unsafe fn concat_cv_spare(frame: *mut Frame, inst: &Inst) -> bool {
 
 /// The body of [`concat_cv_spare`]: `None`, nothing changed, when it
 /// declines.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // the body of `concat_cv_spare`
 fn concat_cv_plain(f: &mut Frame, lits: &[Value], inst: &Inst) -> Option<()> {
     let cv = inst.a as usize;
@@ -3681,10 +3838,7 @@ fn concat_cv_plain(f: &mut Frame, lits: &[Value], inst: &Inst) -> Option<()> {
         std::hint::cold_path();
         return None;
     }
-    if !matches!(
-        f.slots.cvs().get(cv).and_then(CvSlot::get),
-        Some(Value::Str(_))
-    ) {
+    if f.slots.cvs().get(cv)?.value().ty() != php_runtime::ty::STRING {
         std::hint::cold_path();
         return None;
     }
@@ -3710,26 +3864,33 @@ fn concat_cv_plain(f: &mut Frame, lits: &[Value], inst: &Inst) -> Option<()> {
     // SAFETY: `rhs` never points into this slot (another variable's, a
     // literal, a kept temporary or the taken one), so the string is the
     // only borrow of the slot.
-    let Some(Value::Str(s)) = (unsafe { slot.get_mut_unchecked() }) else {
+    let Some(KindMut::Str(mut s)) = (unsafe { slot.get_mut_unchecked() })
+        .as_opt_mut()
+        .map(Value::kind_mut)
+    else {
         std::hint::cold_path();
         return None;
     };
-    match rhs {
-        Value::Str(t) if ZStr::ptr_eq(s, t) => s.append_self(),
-        Value::Str(t) => s.append_str_spare(t),
-        Value::Int(n) => s.append_long_spare(*n),
-        // Only strings and ints were let through above.
-        _ => {}
+    // Only strings and ints were let through above.
+    if let Some(t) = rhs.as_str() {
+        if ZStr::ptr_eq(&s, t) {
+            s.append_self();
+        } else {
+            s.append_str_spare(t);
+        }
+    } else if let Some(n) = rhs.as_int() {
+        s.append_long_spare(n);
     }
     Some(())
 }
 
 /// Whether `v` is a string or an int (the values `.=` appends without a
 /// conversion).
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 fn str_or_int(v: &Value) -> bool {
-    matches!(v, Value::Str(_) | Value::Int(_))
+    v.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::LONG)
 }
 
 /// `Op::ConcatCv` by `concat_cv_in`: a used result, a symbol table, or

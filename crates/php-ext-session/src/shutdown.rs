@@ -3,6 +3,7 @@
 //! Request shutdown (`RSHUTDOWN`) and the `session_shutdown` user shutdown
 //! function registered by `session_set_save_handler($handler)`.
 
+use php_runtime::Kind;
 use php_runtime::{Obj, RuntimeError, Value, ZStr};
 use php_session::SessionHost;
 use php_vm::{Throw, Vm};
@@ -13,7 +14,7 @@ use crate::host::{set_phase, with_host, Phase};
 const REGISTER_SHUTDOWN: &str = "session_register_shutdown";
 
 fn is_session_shutdown(cb: &Value) -> bool {
-    matches!(cb, Value::Str(s) if s.as_bytes().eq_ignore_ascii_case(REGISTER_SHUTDOWN.as_bytes()))
+    matches!(cb.kind(), Kind::Str(s) if s.as_bytes().eq_ignore_ascii_case(REGISTER_SHUTDOWN.as_bytes()))
 }
 
 /// `register_user_shutdown_function("session_shutdown", …)`: replaces an
@@ -79,16 +80,25 @@ fn report(vm: &mut Vm, e: RuntimeError) {
 
 /// Prints "Fatal error: Uncaught …" for `e` (`zend_exception_error`).
 pub(crate) fn report_uncaught(vm: &mut Vm, e: &Obj) {
-    let text = match vm.call_method_by_name(e, "__toString", Vec::new()) {
-        Ok(Value::Str(s)) => s.to_string_lossy(),
+    let text = match vm
+        .call_method_by_name(e, "__toString", Vec::new())
+        .map(Value::try_into_str)
+    {
+        Ok(Ok(s)) => s.to_string_lossy(),
         _ => String::new(),
     };
-    let file = match vm.call_method_by_name(e, "getFile", Vec::new()) {
-        Ok(Value::Str(s)) if !s.is_empty() => s,
+    let file = match vm
+        .call_method_by_name(e, "getFile", Vec::new())
+        .map(Value::try_into_str)
+    {
+        Ok(Ok(s)) if !s.is_empty() => s,
         _ => ZStr::from("Unknown"),
     };
-    let line = match vm.call_method_by_name(e, "getLine", Vec::new()) {
-        Ok(Value::Int(n)) => u32::try_from(n).unwrap_or(0),
+    let line = match vm
+        .call_method_by_name(e, "getLine", Vec::new())
+        .map(|v| v.as_int())
+    {
+        Ok(Some(n)) => u32::try_from(n).unwrap_or(0),
         _ => 0,
     };
     let _ = vm.error_at(1, &format!("Uncaught {text}\n  thrown"), &file, line);

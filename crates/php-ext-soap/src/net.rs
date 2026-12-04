@@ -5,6 +5,7 @@
 //! registered with php-ext-streams — `tcp`, `ssl`, `tls`, … — is
 //! available).
 
+use php_runtime::{Kind, Owned};
 use std::rc::Rc;
 
 use php_ext_streams::res::{cell_of, StreamCell};
@@ -163,10 +164,10 @@ pub(crate) fn connect(vm: &mut Vm, t: &ConnectTarget) -> Option<Box<dyn HttpStre
             ],
         )
     });
-    let Ok(res @ Value::Resource(_)) = r else {
+    let Ok(res) = r else {
         return None;
     };
-    let Value::Resource(r) = &res else {
+    let Kind::Resource(r) = res.kind() else {
         return None;
     };
     let cell = cell_of(r)?;
@@ -204,7 +205,7 @@ pub(crate) fn connect(vm: &mut Vm, t: &ConnectTarget) -> Option<Box<dyn HttpStre
                 vec![res.clone(), Value::Bool(true), method],
             )
         });
-        if !matches!(enabled, Ok(Value::Bool(true))) {
+        if !matches!(enabled.as_ref().map(Value::kind), Ok(Kind::Bool(true))) {
             return None;
         }
     }
@@ -213,9 +214,9 @@ pub(crate) fn connect(vm: &mut Vm, t: &ConnectTarget) -> Option<Box<dyn HttpStre
 
 /// Whether a stream wrapper is registered for `scheme`.
 pub(crate) fn has_wrapper(vm: &mut Vm, scheme: &str) -> bool {
-    match vm.call_function("stream_get_wrappers", Vec::new()) {
-        Ok(Value::Array(a)) => a.values().any(|v| {
-            matches!(v.deref(), Value::Str(s) if s.as_bytes().eq_ignore_ascii_case(scheme.as_bytes()))
+    match vm.call_function("stream_get_wrappers", Vec::new()).as_ref().map(Value::kind) {
+        Ok(Kind::Array(a)) => a.values().any(|v| {
+            matches!(v.deref().into_owned(), Owned::Str(s) if s.as_bytes().eq_ignore_ascii_case(scheme.as_bytes()))
         }),
         _ => false,
     }
@@ -224,14 +225,22 @@ pub(crate) fn has_wrapper(vm: &mut Vm, scheme: &str) -> bool {
 /// A `http` context option.
 fn ctx_option(vm: &mut Vm, context: Option<&Value>, name: &str) -> Option<Value> {
     let ctx = context?;
-    let Ok(Value::Array(opts)) = vm.call_value(
-        &Value::from("stream_context_get_options"),
-        vec![ctx.clone()],
-    ) else {
+    let Some(opts) = vm
+        .call_value(
+            &Value::from("stream_context_get_options"),
+            vec![ctx.clone()],
+        )
+        .ok()
+        .and_then(|v| v.try_into_array().ok())
+    else {
         return None;
     };
-    match opts.get_str(b"http").map(Value::deref) {
-        Some(Value::Array(w)) => w.get_str(name.as_bytes()).map(Value::deref),
+    match opts
+        .get_str(b"http")
+        .map(Value::deref)
+        .map(Value::into_owned)
+    {
+        Some(Owned::Array(w)) => w.get_str(name.as_bytes()).map(Value::deref),
         _ => None,
     }
 }
@@ -242,16 +251,16 @@ fn ctx_option(vm: &mut Vm, context: Option<&Value>, name: &str) -> Option<Value>
 fn user_headers(vm: &mut Vm, context: Option<&Value>) -> Vec<u8> {
     let mut out = Vec::new();
     // Only strings count: objects (even stringable ones) are ignored.
-    match ctx_option(vm, context, "header") {
-        Some(Value::Array(a)) => {
+    match ctx_option(vm, context, "header").map(Value::into_owned) {
+        Some(Owned::Array(a)) => {
             for v in a.values() {
-                if let Value::Str(s) = v.deref() {
+                if let Owned::Str(s) = v.deref().into_owned() {
                     out.extend_from_slice(s.as_bytes());
                     out.extend_from_slice(b"\r\n");
                 }
             }
         }
-        Some(Value::Str(s)) => out.extend_from_slice(s.as_bytes()),
+        Some(Owned::Str(s)) => out.extend_from_slice(s.as_bytes()),
         _ => {}
     }
     let ws = |c: &u8| matches!(c, b' ' | b'\t' | b'\r' | b'\n' | b'\0' | 0x0b);
@@ -301,10 +310,10 @@ pub(crate) fn http_get(vm: &mut Vm, url: &str, context: Option<&Value>) -> Optio
         }
         _ => (authority.trim_matches(['[', ']']).to_owned(), default_port),
     };
-    let protocol = match ctx_option(vm, context, "protocol_version") {
-        Some(Value::Float(f)) => format!("{f:.1}"),
-        Some(Value::Int(i)) => format!("{i}.0"),
-        Some(Value::Str(s)) => s.to_string_lossy(),
+    let protocol = match ctx_option(vm, context, "protocol_version").map(Value::into_owned) {
+        Some(Owned::Float(f)) => format!("{f:.1}"),
+        Some(Owned::Int(i)) => format!("{i}.0"),
+        Some(Owned::Str(s)) => s.to_string_lossy(),
         _ => "1.1".to_owned(),
     };
     let user = user_headers(vm, context);

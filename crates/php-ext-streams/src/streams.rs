@@ -3,6 +3,7 @@
 //! `ext/standard/streamsfuncs.c`: stream meta functions, contexts and
 //! `stream_select()`.
 
+use php_runtime::{KeyRef, Kind, KindMut, Owned};
 use std::rc::Rc;
 
 use php_runtime::{ArrayKey, Resource, Value, ZArray, ZStr};
@@ -89,7 +90,7 @@ fn stream_get_meta_data(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         // before the generic keys).
         let mut first = ZArray::new();
         first.make_mut().insert("crypto", c);
-        for (k, v) in arr.iter() {
+        for (k, v) in &arr {
             first.make_mut().insert(k.clone(), v.clone());
         }
         arr = first;
@@ -138,14 +139,14 @@ fn stream_set_chunk_size(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn stream_is_local(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    match a.at(0) {
-        Value::Resource(r) => {
+    match a.at(0).into_owned() {
+        Owned::Resource(r) => {
             let cell = res::stream_of_resource(vm, a, &r)?;
             let local = cell.get().is_some_and(|s| lib::stream_is_local(&s));
             Ok(Value::Bool(local))
         }
         v => {
-            let s = vm.value_to_string(&v)?;
+            let s = vm.value_to_string(&Value::from(v))?;
             let _ = res::context_arg(vm, a, 1, false)?;
             let r = bridge::run(vm, || lib::url_is_local(s.as_bytes()))?;
             Ok(Value::Bool(r))
@@ -205,8 +206,8 @@ fn stream_get_transports(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 /// The streams of a select array with their keys.
 fn select_entries(arr: &ZArray) -> Vec<(ArrayKey, Value, Rc<res::StreamCell>)> {
     let mut out = Vec::new();
-    for (k, v) in arr.iter() {
-        if let Value::Resource(r) = v.deref() {
+    for (k, v) in arr {
+        if let Owned::Resource(r) = v.deref().into_owned() {
             if let Some(c) = res::cell_of(&r) {
                 if !r.is_closed() && !c.is_closed() {
                     out.push((k.clone(), v.clone(), c));
@@ -223,9 +224,9 @@ fn select_fd(cell: &res::StreamCell) -> Option<i32> {
 }
 
 #[allow(clippy::too_many_lines)]
-/// `stream_select()`'s timeout as select() gets it: `tv_sec = sec + usec /
+/// `stream_select()`'s timeout as `select()` gets it: `tv_sec = sec + usec /
 /// 1000000`, `tv_usec = usec % 1000000` (ext/standard/streamsfuncs.c),
-/// for ppoll(). Both arguments are non-negative.
+/// for `ppoll()`. Both arguments are non-negative.
 fn select_timespec(sec: i64, usec: i64) -> libc::timespec {
     let secs = sec.saturating_add(usec / 1_000_000);
     // `time_t` and `c_long` are `i64` on the 64-bit Linux targets, as C's
@@ -236,8 +237,8 @@ fn select_timespec(sec: i64, usec: i64) -> libc::timespec {
     }
 }
 
-/// Whether poll()'s `revents` puts a descriptor in select()'s read (0),
-/// write (1) or except (2) set, as Linux's select() maps them
+/// Whether `poll()`'s `revents` puts a descriptor in `select()`'s read (0),
+/// write (1) or except (2) set, as Linux's `select()` maps them
 /// (`POLLIN_SET`, `POLLOUT_SET`, `POLLEX_SET` in fs/select.c): a hang-up
 /// is readable but not writable.
 fn select_hit(set: usize, revents: i16) -> bool {
@@ -251,8 +252,8 @@ fn select_hit(set: usize, revents: i16) -> bool {
 
 fn stream_select(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let arrays: Vec<Option<ZArray>> = (0..3)
-        .map(|i| match a.at(i) {
-            Value::Array(arr) => Some(arr),
+        .map(|i| match a.at(i).into_owned() {
+            Owned::Array(arr) => Some(arr),
             _ => None,
         })
         .collect();
@@ -382,12 +383,12 @@ fn stream_select(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `parse_context_options`.
 fn parse_options(vm: &mut Vm, cell: &CtxCell, options: &ZArray) -> VmResult<bool> {
-    for (wk, wv) in options.iter() {
+    for (wk, wv) in options {
         let wv = wv.deref();
-        match (wk, &wv) {
-            (ArrayKey::Str(w), Value::Array(opts)) => {
-                for (ok, ov) in opts.iter() {
-                    if let ArrayKey::Str(o) = ok {
+        match (wk.kind(), &wv.kind()) {
+            (KeyRef::Str(w), Kind::Array(opts)) => {
+                for (ok, ov) in *opts {
+                    if let KeyRef::Str(o) = ok.kind() {
                         set_option(cell, w.as_bytes(), o.as_bytes(), ov.deref());
                     }
                 }
@@ -411,12 +412,12 @@ pub(crate) fn set_option(cell: &CtxCell, w: &[u8], o: &[u8], v: Value) {
     let mut mirror = cell.options.borrow_mut();
     let wkey = ArrayKey::Str(ZStr::from(w));
     let slot = mirror.make_mut().lookup(wkey);
-    if !matches!(slot, Value::Array(_)) {
-        *slot = Value::Array(ZArray::new());
+    if !matches!(slot.kind(), Kind::Array(_)) {
+        slot.set(Value::Array(ZArray::new()));
     }
-    if let Value::Array(inner) = slot {
+    if let KindMut::Array(mut inner) = slot.kind_mut() {
         inner.make_mut().insert(ArrayKey::Str(ZStr::from(o)), v);
-    }
+    };
 }
 
 /// `php_stream_context_unset_option`, keeping the VM-side mirror.
@@ -425,9 +426,13 @@ pub(crate) fn unset_option(cell: &CtxCell, w: &[u8], o: &[u8]) {
     let os = String::from_utf8_lossy(o).into_owned();
     cell.ctx.borrow_mut().unset(&ws, &os);
     let mut mirror = cell.options.borrow_mut();
-    if let Some(Value::Array(inner)) = mirror.make_mut().get_mut(&ArrayKey::Str(ZStr::from(w))) {
+    if let Some(KindMut::Array(mut inner)) = mirror
+        .make_mut()
+        .get_mut(&ArrayKey::Str(ZStr::from(w)))
+        .map(|v| v.kind_mut())
+    {
         inner.make_mut().remove(&ArrayKey::Str(ZStr::from(o)));
-    }
+    };
 }
 
 /// `parse_context_params`.
@@ -447,8 +452,8 @@ fn parse_params(vm: &mut Vm, a: &Args, cell: &CtxCell, params: &ZArray) -> VmRes
         cell.ctx.borrow_mut().notifier = Some(php_streams::context::Notifier::default());
     }
     if let Some(o) = params.get_str(b"options") {
-        match o.deref() {
-            Value::Array(opts) => {
+        match o.deref().into_owned() {
+            Owned::Array(opts) => {
                 parse_options(vm, cell, &opts)?;
             }
             _ => return Err(vm.throw("TypeError", "Invalid stream/context parameter")),
@@ -459,8 +464,8 @@ fn parse_params(vm: &mut Vm, a: &Args, cell: &CtxCell, params: &ZArray) -> VmRes
 
 /// The reason `zend_is_callable_ex()` gives for a non-callable value.
 fn callable_error(vm: &mut Vm, v: &Value) -> String {
-    match v {
-        Value::Str(s) => {
+    match v.kind() {
+        Kind::Str(s) => {
             let name = s.to_string_lossy();
             if let Some((c, _)) = name.split_once("::") {
                 if vm.find_class(c.as_bytes()).is_none() {
@@ -473,11 +478,14 @@ fn callable_error(vm: &mut Vm, v: &Value) -> String {
             }
             format!("function \"{name}\" not found or invalid function name")
         }
-        Value::Array(arr) if arr.len() == 2 => {
+        Kind::Array(arr) if arr.len() == 2 => {
             let first = arr.get_int(0).map(Value::deref);
             let second = arr.get_int(1).map(Value::deref);
-            match (first, second) {
-                (Some(Value::Str(c)), Some(Value::Str(m))) => {
+            match (
+                first.as_ref().map(Value::kind),
+                second.as_ref().map(Value::kind),
+            ) {
+                (Some(Kind::Str(c)), Some(Kind::Str(m))) => {
                     let cs = c.to_string_lossy();
                     if vm.find_class(c.as_bytes()).is_none() {
                         format!("class \"{cs}\" not found")
@@ -488,7 +496,7 @@ fn callable_error(vm: &mut Vm, v: &Value) -> String {
                         )
                     }
                 }
-                (Some(Value::Object(o)), Some(Value::Str(m))) => format!(
+                (Some(Kind::Object(o)), Some(Kind::Str(m))) => format!(
                     "class {} does not have a method \"{}\"",
                     o.class_name().to_string_lossy(),
                     m.to_string_lossy()
@@ -496,7 +504,7 @@ fn callable_error(vm: &mut Vm, v: &Value) -> String {
                 _ => "first array member is not a valid class name or object".into(),
             }
         }
-        Value::Array(_) => "array must have exactly two members".into(),
+        Kind::Array(_) => "array must have exactly two members".into(),
         _ => "no array or string given".into(),
     }
 }
@@ -516,7 +524,7 @@ fn decode_context(vm: &mut Vm, a: &Args) -> VmResult<Rc<CtxCell>> {
             }
         }
         let v = res::new_context(StreamContext::new());
-        if let Value::Resource(cr) = &v {
+        if let Kind::Resource(cr) = &v.kind() {
             if let Some(c) = res::ctx_cell_of(cr) {
                 if let Some(mut s) = cell.get() {
                     s.context = Some(Rc::clone(&c.ctx));
@@ -530,8 +538,8 @@ fn decode_context(vm: &mut Vm, a: &Args) -> VmResult<Rc<CtxCell>> {
 }
 
 fn ctx_from_value(v: &Value) -> Option<Rc<CtxCell>> {
-    match v {
-        Value::Resource(r) => res::ctx_cell_of(r),
+    match v.kind() {
+        Kind::Resource(r) => res::ctx_cell_of(r),
         _ => None,
     }
 }
@@ -541,10 +549,10 @@ fn stream_context_create(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Some(cell) = ctx_from_value(&v) else {
         return Ok(Value::Bool(false));
     };
-    if let Some(Value::Array(o)) = a.opt(0) {
+    if let Some(Owned::Array(o)) = a.opt(0).map(Value::into_owned) {
         parse_options(vm, &cell, &o)?;
     }
-    if let Some(Value::Array(p)) = a.opt(1) {
+    if let Some(Owned::Array(p)) = a.opt(1).map(Value::into_owned) {
         parse_params(vm, a, &cell, &p)?;
     }
     Ok(v)
@@ -564,8 +572,8 @@ fn stream_context_set_option(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         )?;
     }
     let c = decode_context(vm, a)?;
-    match a.at(1) {
-        Value::Array(opts) => {
+    match a.at(1).into_owned() {
+        Owned::Array(opts) => {
             if a.opt(2).is_some() {
                 return Err(a.value_error(
                     vm,
@@ -583,7 +591,7 @@ fn stream_context_set_option(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             parse_options(vm, &c, &opts)?;
         }
         w => {
-            let w = vm.value_to_string(&w)?;
+            let w = vm.value_to_string(&Value::from(w))?;
             let Some(name) = a.opt(2) else {
                 return Err(a.value_error(
                     vm,
@@ -637,7 +645,7 @@ fn default_cell() -> (Resource, Option<Rc<CtxCell>>) {
 }
 
 fn stream_context_get_default(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    if let Some(Value::Array(o)) = a.opt(0) {
+    if let Some(Owned::Array(o)) = a.opt(0).map(Value::into_owned) {
         if crate::errors::has_error_settings(&o) {
             return Err(vm.throw(
                 "ValueError",
@@ -646,8 +654,8 @@ fn stream_context_get_default(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
     }
     let (r, c) = default_cell();
-    if let (Some(Value::Array(o)), Some(c)) = (a.opt(0), c) {
-        parse_options(vm, &c, &o)?;
+    if let (Some(Kind::Array(o)), Some(c)) = (a.opt(0).as_ref().map(Value::kind), c) {
+        parse_options(vm, &c, o)?;
     }
     Ok(Value::Resource(r))
 }

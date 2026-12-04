@@ -3,7 +3,7 @@
 //! The Zend opline model the dump works on (`zend_op` as `zend_dump_op`
 //! prints it, `Zend/Optimizer/zend_dump.c`).
 
-use php_runtime::Value;
+use php_runtime::{Value, ZArray, ZStr};
 
 /// An operand of a [`ZLine`].
 #[derive(Clone, Debug)]
@@ -53,7 +53,23 @@ impl Z {
     /// The integer literal this operand holds.
     pub(crate) fn const_int(&self) -> Option<i64> {
         match self {
-            Z::Const(Value::Int(i)) => Some(*i),
+            Z::Const(v) => v.as_int(),
+            _ => None,
+        }
+    }
+
+    /// The string literal this operand holds.
+    pub(crate) fn const_str(&self) -> Option<&ZStr> {
+        match self {
+            Z::Const(v) => v.as_str(),
+            _ => None,
+        }
+    }
+
+    /// The array literal this operand holds.
+    pub(crate) fn const_array(&self) -> Option<&ZArray> {
+        match self {
+            Z::Const(v) => v.as_array(),
             _ => None,
         }
     }

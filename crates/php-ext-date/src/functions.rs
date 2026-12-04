@@ -6,6 +6,7 @@
 
 use php_date::api;
 use php_date::tz;
+use php_runtime::Owned;
 use php_runtime::{Value, ZArray, ZStr};
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
 use php_vm::Vm;
@@ -17,8 +18,8 @@ use crate::common::{
 
 /// The optional `?int $timestamp` argument `n`, defaulting to now.
 fn ts_arg(a: &Args, n: usize) -> i64 {
-    match a.opt(n) {
-        Some(Value::Int(i)) => i,
+    match a.opt(n).map(Value::into_owned) {
+        Some(Owned::Int(i)) => i,
         _ => php_time(),
     }
 }
@@ -67,8 +68,8 @@ fn strtotime(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn mktime_impl(vm: &mut Vm, a: &Args, gmt: bool) -> VmResult<Value> {
-    let opt = |n: usize| match a.opt(n) {
-        Some(Value::Int(i)) => Some(i),
+    let opt = |n: usize| match a.opt(n).map(Value::into_owned) {
+        Some(Owned::Int(i)) => Some(i),
         _ => None,
     };
     let tz = if gmt { None } else { Some(default_tz(vm)?) };
@@ -224,10 +225,10 @@ fn sunrise_sunset(vm: &mut Vm, a: &Args, sunset: bool) -> VmResult<Value> {
     } else {
         api::SUNFUNCS_RET_STRING
     };
-    let float_or = |vm: &Vm, n: usize, ini: &str| match a.opt(n) {
-        Some(Value::Float(f)) => f,
+    let float_or = |vm: &Vm, n: usize, ini: &str| match a.opt(n).map(Value::into_owned) {
+        Some(Owned::Float(f)) => f,
         #[allow(clippy::cast_precision_loss)]
-        Some(Value::Int(i)) => i as f64,
+        Some(Owned::Int(i)) => i as f64,
         _ => ini_double(vm, ini),
     };
     let latitude = float_or(vm, 2, "date.default_latitude");
@@ -251,10 +252,10 @@ fn sunrise_sunset(vm: &mut Vm, a: &Args, sunset: bool) -> VmResult<Value> {
             "must be one of SUNFUNCS_RET_TIMESTAMP, SUNFUNCS_RET_STRING, or SUNFUNCS_RET_DOUBLE",
         ));
     }
-    let gmt_offset = match a.opt(5) {
-        Some(Value::Float(f)) => Some(f),
+    let gmt_offset = match a.opt(5).map(Value::into_owned) {
+        Some(Owned::Float(f)) => Some(f),
         #[allow(clippy::cast_precision_loss)]
-        Some(Value::Int(i)) => Some(i as f64),
+        Some(Owned::Int(i)) => Some(i as f64),
         _ => None,
     };
     let tz = default_tz(vm)?;

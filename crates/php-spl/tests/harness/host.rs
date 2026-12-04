@@ -8,6 +8,8 @@ use php_runtime::{
     ops, ArrayKey, CastTarget, ErrorLevel, HashTable, Obj, ObjectDump, ObjectKind, PropertyPurpose,
     PropertySlot, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
 };
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use php_spl::{ClassInfo, ObjectIterator, SplHost, SplObject};
 use php_stdarr::ArrayContext;
 use std::rc::Rc;
@@ -24,8 +26,8 @@ impl RuntimeContext for Interp {
                 let cls = tobj(obj).class.clone();
                 if let Some(m) = cls.find_method("__tostring") {
                     let v = self.call_method_h(Some(obj), &cls, &m, &[])?;
-                    return match v {
-                        Value::Str(s) => Ok(Some(Value::Str(s))),
+                    return match v.kind() {
+                        Kind::Str(s) => Ok(Some(Value::Str(s.clone()))),
                         _ => Err(RuntimeError::Error(format!(
                             "{}::__toString(): Return value must be of type string, {} returned",
                             cls.name,
@@ -40,7 +42,7 @@ impl RuntimeContext for Interp {
     }
 
     fn compare_objects(&mut self, op1: &Value, op2: &Value) -> RtResult<i32> {
-        if let (Value::Object(a), Value::Object(b)) = (op1.deref(), op2.deref()) {
+        if let (Kind::Object(a), Kind::Object(b)) = (op1.deref().kind(), op2.deref().kind()) {
             if Obj::ptr_eq(&a, &b) {
                 return Ok(0);
             }
@@ -72,9 +74,9 @@ impl RuntimeContext for Interp {
         let cls = tobj(obj).class.clone();
         let props = if purpose == PropertyPurpose::Debug {
             if let Some(m) = cls.find_method("__debuginfo") {
-                match self.call_method_h(Some(obj), &cls, &m, &[])? {
-                    Value::Array(a) => Some(a),
-                    Value::Null => Some(ZArray::new()),
+                match self.call_method_h(Some(obj), &cls, &m, &[])?.into_owned() {
+                    Owned::Array(a) => Some(a),
+                    Owned::Undef | Owned::Null => Some(ZArray::new()),
                     _ => {
                         return Err(RuntimeError::Fatal(
                             "__debuginfo() must return an array".into(),
@@ -108,7 +110,7 @@ impl RuntimeContext for Interp {
         let cls = tobj(obj).class.clone();
         if let Some(m) = cls.find_method("__serialize") {
             let v = self.call_method_h(Some(obj), &cls, &m, &[])?;
-            let Value::Array(a) = v else {
+            let Owned::Array(a) = v.into_owned() else {
                 return Err(RuntimeError::TypeError(format!(
                     "{}::__serialize() must return an array",
                     cls.name
@@ -122,8 +124,8 @@ impl RuntimeContext for Interp {
         if cls.is_a("Serializable") {
             if let Some(m) = cls.find_method("serialize") {
                 let v = self.call_method_h(Some(obj), &cls, &m, &[])?;
-                return Ok(match v {
-                    Value::Str(s) => SerializedObject::Custom {
+                return Ok(match v.into_owned() {
+                    Owned::Str(s) => SerializedObject::Custom {
                         class: obj.class_name(),
                         data: s.as_bytes().to_vec(),
                     },
@@ -134,7 +136,7 @@ impl RuntimeContext for Interp {
         if let Some(m) = cls.find_method("__sleep") {
             let v = self.call_method_h(Some(obj), &cls, &m, &[])?;
             let mut out = HashTable::new();
-            if let Value::Array(names) = v {
+            if let Owned::Array(names) = v.into_owned() {
                 for n in names.values() {
                     let n = n.to_zstr(self)?.to_string_lossy();
                     let key = self
@@ -173,7 +175,9 @@ impl RuntimeContext for Interp {
     }
 
     fn unserialize_object_finish(&mut self, obj: &Value, props: ZArray) -> RtResult<()> {
-        let Value::Object(o) = obj else { return Ok(()) };
+        let Kind::Object(o) = obj.kind() else {
+            return Ok(());
+        };
         let cls = tobj(o).class.clone();
         if let Some(m) = cls.find_method("__unserialize") {
             self.call_method_h(

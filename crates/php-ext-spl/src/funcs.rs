@@ -4,6 +4,7 @@
 //! mirrored into the VM's (`Vm::autoloaders`), which performs autoloading.
 
 use crate::host::VmHost;
+use php_runtime::Owned;
 use php_runtime::{Value, ZStr};
 use php_vm::ext::{Args, ModuleBuilder, NativeFn, VmResult};
 use php_vm::vm::PendingCall;
@@ -104,10 +105,10 @@ fn sync_autoloaders(vm: &mut Vm, registered: Option<&PendingCall>) {
 /// keyword stands for in the registering scope, so the same method name
 /// registered from two classes is two loaders.
 fn scope_keyword_callable(vm: &Vm, cb: &Value) -> Value {
-    match cb.deref() {
-        Value::Array(arr) if arr.len() == 2 => {
-            let (Some(Value::Str(keyword)), Some(method)) = (
-                arr.get_int(0).map(Value::deref),
+    match cb.deref().into_owned() {
+        Owned::Array(arr) if arr.len() == 2 => {
+            let (Some(keyword), Some(method)) = (
+                arr.get_int(0).and_then(|v| v.deref().try_into_str().ok()),
                 arr.get_int(1).map(Value::deref),
             ) else {
                 return cb.clone();
@@ -120,7 +121,7 @@ fn scope_keyword_callable(vm: &Vm, cb: &Value) -> Value {
                 None => cb.clone(),
             }
         }
-        Value::Str(s) => {
+        Owned::Str(s) => {
             let b = s.as_bytes();
             let Some(p) = b.windows(2).position(|w| w == b"::") else {
                 return cb.clone();
@@ -142,15 +143,15 @@ fn scope_keyword_callable(vm: &Vm, cb: &Value) -> Value {
 /// object (`zend_is_callable_ex` leaves `fcc.object` NULL), so the
 /// autoload registry stores and compares it as `['Class', 'staticMethod']`.
 fn static_method_callable(cb: &Value) -> Value {
-    let Value::Array(arr) = cb.deref() else {
+    let Owned::Array(arr) = cb.deref().into_owned() else {
         return cb.clone();
     };
     if arr.len() != 2 {
         return cb.clone();
     }
-    let (Some(Value::Object(o)), Some(Value::Str(m))) = (
-        arr.get_int(0).map(Value::deref),
-        arr.get_int(1).map(Value::deref),
+    let (Some(o), Some(m)) = (
+        arr.get_int(0).and_then(|v| v.deref().try_into_obj().ok()),
+        arr.get_int(1).and_then(|v| v.deref().try_into_str().ok()),
     ) else {
         return cb.clone();
     };
@@ -225,8 +226,8 @@ pub fn register(m: &mut ModuleBuilder<'_>) {
 /// `spl_object_hash($object)` of an object (`php_spl::object_hash`), else
 /// the generic call (its type error).
 fn spl_object_hash(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    match a.at(0) {
-        Value::Object(o) if a.values.len() == 1 => {
+    match a.at(0).into_owned() {
+        Owned::Object(o) if a.values.len() == 1 => {
             // (Deprecated since 8.6, as the generic call reports.) The
             // message is made once: the function is called per object in
             // loops, with the deprecation usually not shown.
@@ -252,9 +253,9 @@ fn class_list(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Some(f) = a.func.clone() else {
         return call(vm, a);
     };
-    let cls = match a.at(0) {
-        Value::Object(o) => php_vm::object::class_of(&o).clone(),
-        Value::Str(s) if !s.as_bytes().starts_with(b"\\") => match vm.find_class(s.as_bytes()) {
+    let cls = match a.at(0).into_owned() {
+        Owned::Object(o) => php_vm::object::class_of(&o).clone(),
+        Owned::Str(s) if !s.as_bytes().starts_with(b"\\") => match vm.find_class(s.as_bytes()) {
             Some(c) => c,
             None => return call(vm, a),
         },

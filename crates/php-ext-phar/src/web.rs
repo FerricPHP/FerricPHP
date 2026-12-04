@@ -5,13 +5,14 @@
 //! Under the CLI there is no request (`SG(request_info).request_method` is
 //! `NULL`), so after opening the executing archive `webPhar()` returns
 //! without routing. Under a web SAPI (`php -S`: `PHP_SAPI` is
-//! `cli-server`; mod_php: `apache2handler`) the request comes from
+//! `cli-server`; `mod_php`: `apache2handler`) the request comes from
 //! `$_SERVER` (`REQUEST_METHOD`, `REQUEST_URI`, which the SAPI fills from
 //! `SG(request_info)`), response headers go through the SAPI's header
 //! operation, and a PHP entry runs through the include machinery of
 //! [`crate::include`] (`phar_file_action()`, `PHAR_MIME_PHP`).
 
 use php_phar::web::{MimeOverride, Rewrite, ServerValue, WebHost, WebPharArgs, WebResult};
+use php_runtime::{KeyRef, Kind, KindMut, Owned};
 use php_runtime::{Value, ZArray, ZStr};
 use php_vm::ext::{Args, VmResult};
 use php_vm::Vm;
@@ -23,7 +24,7 @@ struct CliHost<'a> {
     vm: &'a mut Vm,
     rewrite: Option<Value>,
     /// The exception the rewrite callback threw (chained as the previous
-    /// exception of the PharException that follows).
+    /// exception of the `PharException` that follows).
     rewrite_exc: Option<php_runtime::Obj>,
     /// `sapi_module.name` (the `PHP_SAPI` constant).
     sapi: String,
@@ -31,8 +32,8 @@ struct CliHost<'a> {
 
 /// `sapi_module.name`: the `PHP_SAPI` constant the SAPI registered.
 fn sapi_name(vm: &Vm) -> String {
-    match vm.constants.get(b"PHP_SAPI".as_slice()) {
-        Some(Value::Str(s)) => s.to_string_lossy(),
+    match vm.constants.get(b"PHP_SAPI".as_slice()).map(Value::kind) {
+        Some(Kind::Str(s)) => s.to_string_lossy(),
         _ => "cli".into(),
     }
 }
@@ -41,10 +42,12 @@ fn sapi_name(vm: &Vm) -> String {
 fn server_array(vm: &Vm) -> Option<ZArray> {
     let mut g = vm.globals.borrow_mut();
     let i = g.find(b"_SERVER")?;
-    match g.slots.get(i as usize)?.as_ref()?.deref() {
-        Value::Array(a) => Some(a),
-        _ => None,
-    }
+    g.slots
+        .get(i as usize)?
+        .as_opt()?
+        .deref()
+        .try_into_array()
+        .ok()
 }
 
 impl CliHost<'_> {
@@ -65,8 +68,8 @@ impl CliHost<'_> {
 
     /// A string `$_SERVER[$key]` (the `SG(request_info)` field it mirrors).
     fn server_str(&self, key: &str) -> Option<Vec<u8>> {
-        match self.server_value(key)?.deref() {
-            Value::Str(s) => Some(s.as_bytes().to_vec()),
+        match self.server_value(key)?.deref().into_owned() {
+            Owned::Str(s) => Some(s.as_bytes().to_vec()),
             _ => None,
         }
     }
@@ -125,10 +128,11 @@ impl WebHost for CliHost<'_> {
         self.is_web() && server_array(self.vm).is_some_and(|a| !a.is_empty())
     }
     fn server_get(&self, key: &str) -> Option<ServerValue> {
-        self.server_value(key).map(|v| match v.deref() {
-            Value::Str(s) => ServerValue::Str(s.as_bytes().to_vec()),
-            _ => ServerValue::Other,
-        })
+        self.server_value(key)
+            .map(|v| match v.deref().into_owned() {
+                Owned::Str(s) => ServerValue::Str(s.as_bytes().to_vec()),
+                _ => ServerValue::Other,
+            })
     }
     fn server_set(&mut self, key: &str, value: Vec<u8>) {
         if !self.is_web() {
@@ -138,10 +142,10 @@ impl WebHost for CliHost<'_> {
         let Some(i) = g.find(b"_SERVER") else {
             return;
         };
-        if let Some(Some(Value::Array(arr))) = g.slots.get_mut(i as usize) {
+        if let Some(KindMut::Array(mut arr)) = g.slots.get_mut(i as usize).map(Value::kind_mut) {
             arr.make_mut()
                 .insert(ZStr::from(key), Value::Str(ZStr::from(value)));
-        }
+        };
     }
     fn getenv(&self, key: &str) -> Option<Vec<u8>> {
         use std::os::unix::ffi::OsStringExt;
@@ -176,8 +180,12 @@ impl WebHost for CliHost<'_> {
             return Rewrite::Failed { exception: false };
         };
         match self.vm.call_value(&cb, vec![bytes(entry)]) {
-            Ok(Value::Str(s)) => Rewrite::Str(s.as_bytes().to_vec()),
-            Ok(Value::Bool(_)) => Rewrite::Bool,
+            Ok(v) if v.as_str().is_some() => Rewrite::Str(
+                v.as_str()
+                    .map(|s| s.as_bytes().to_vec())
+                    .unwrap_or_default(),
+            ),
+            Ok(v) if v.as_bool().is_some() => Rewrite::Bool,
             Ok(_) => Rewrite::Other,
             // `zend_call_function` succeeds with an undefined return value
             // when the callback throws: "must return a string or false",
@@ -199,17 +207,17 @@ pub fn web_phar(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let alias = opt_str(a, 0);
     let index = opt_str(a, 1);
     let f404 = opt_str(a, 2);
-    let mimes = a.opt(3).and_then(|v| match v {
-        Value::Array(arr) => Some(
+    let mimes = a.opt(3).and_then(|v| match v.into_owned() {
+        Owned::Array(arr) => Some(
             arr.iter()
                 .map(|(k, v)| {
-                    let key = match k {
-                        php_runtime::ArrayKey::Str(s) => s.as_bytes().to_vec(),
-                        php_runtime::ArrayKey::Int(i) => i.to_string().into_bytes(),
+                    let key = match k.kind() {
+                        KeyRef::Str(s) => s.as_bytes().to_vec(),
+                        KeyRef::Int(i) => i.to_string().into_bytes(),
                     };
-                    let m = match v.deref() {
-                        Value::Int(i) => MimeOverride::Int(i),
-                        Value::Str(s) => MimeOverride::Str(s.as_bytes().to_vec()),
+                    let m = match v.deref().into_owned() {
+                        Owned::Int(i) => MimeOverride::Int(i),
+                        Owned::Str(s) => MimeOverride::Str(s.as_bytes().to_vec()),
                         _ => MimeOverride::Other,
                     };
                     (key, m)

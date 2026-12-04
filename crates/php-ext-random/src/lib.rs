@@ -34,6 +34,7 @@ mod engines;
 mod randomizer;
 
 use php_random::RandomError;
+use php_runtime::Kind;
 use php_runtime::{ArrayKey, Value, ZArray, ZStr};
 use php_vm::ext::{
     acc, class_flags, Args, ClassBuilder, Extension, ModuleBuilder, Throw, VmResult,
@@ -85,7 +86,7 @@ pub(crate) fn own_properties(o: &php_runtime::Obj) -> ZArray {
             if p.flags & acc::STATIC != 0 {
                 continue;
             }
-            if let Some(Some(v)) = slots.get(p.slot as usize) {
+            if let Some(v) = slots.get(p.slot as usize).and_then(Value::as_opt) {
                 t.insert(ArrayKey::Str(p.name.clone()), v.clone());
             }
         }
@@ -137,9 +138,9 @@ fn range_args(vm: &mut Vm, a: &Args) -> VmResult<Option<(i64, i64)>> {
 }
 
 fn mt_rand(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    match a.values.as_slice() {
+    match *php_runtime::Kinds::of(&a.values).as_slice() {
         [] => return Ok(Value::Int(globals(vm).mt_rand())),
-        [Value::Int(min), Value::Int(max)] if min <= max => {
+        [Kind::Int(min), Kind::Int(max)] if min <= max => {
             return Ok(Value::Int(globals(vm).mt_rand_common(*min, *max)));
         }
         _ => {}
@@ -154,9 +155,9 @@ fn mt_rand(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn rand(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    match a.values.as_slice() {
+    match *php_runtime::Kinds::of(&a.values).as_slice() {
         [] => return Ok(Value::Int(globals(vm).mt_rand())),
-        [Value::Int(min), Value::Int(max)] => {
+        [Kind::Int(min), Kind::Int(max)] => {
             return Ok(Value::Int(globals(vm).rand_range(*min, *max)));
         }
         _ => {}

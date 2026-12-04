@@ -4,6 +4,7 @@
 //! argument processing shared with `IntlCalendar`/`IntlDateFormatter`.
 
 use php_intl::timezone::{self as lib, EnumerationFilter, TimeZone, TimeZoneArg};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, PropertyPurpose, Value, ZArray, ZStr};
 use php_vm::ext::{Args, NativeFn, VmResult};
 use php_vm::Vm;
@@ -81,9 +82,9 @@ pub(crate) fn process_value(
     let mut zone = None;
     let mut name: Option<ZStr> = None;
     let mut intl: Option<TimeZone> = None;
-    match v {
+    match v.map(Value::into_owned) {
         None => name = Some(ZStr::from(dt::default_tz_name(vm)?)),
-        Some(Value::Object(o)) => {
+        Some(Owned::Object(o)) => {
             if dt::instance_of(&o, "IntlTimeZone") {
                 match zone_of(&o) {
                     Some(t) => intl = Some(t),
@@ -112,7 +113,7 @@ pub(crate) fn process_value(
                 ));
             }
         }
-        Some(other) => name = Some(vm.value_to_string(&other)?),
+        Some(other) => name = Some(vm.value_to_string(&Value::from(other))?),
     }
     let arg = if let Some(t) = &intl {
         TimeZoneArg::Intl(t)
@@ -162,9 +163,9 @@ fn create_enumeration(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
     let arg = a.opt(0);
     let country;
-    let filter = match &arg {
-        Some(Value::Int(i)) => EnumerationFilter::RawOffset(*i),
-        Some(Value::Str(z)) => {
+    let filter = match arg.as_ref().map(Value::kind) {
+        Some(Kind::Int(i)) => EnumerationFilter::RawOffset(*i),
+        Some(Kind::Str(z)) => {
             country = text(z);
             EnumerationFilter::Country(&country)
         }
@@ -186,12 +187,12 @@ fn create_time_zone(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn create_time_zone_id_enumeration(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
-    let region = a.opt(1).map(|v| match v {
-        Value::Str(z) => text(&z),
+    let region = a.opt(1).map(|v| match v.into_owned() {
+        Owned::Str(z) => text(&z),
         _ => String::new(),
     });
-    let off = a.opt(2).map(|v| match v {
-        Value::Int(i) => i,
+    let off = a.opt(2).map(|v| match v.into_owned() {
+        Owned::Int(i) => i,
         _ => 0,
     });
     match lib::create_time_zone_id_enumeration(a.int(0), region.as_deref(), off) {
@@ -202,7 +203,7 @@ fn create_time_zone_id_enumeration(vm: &mut Vm, a: &mut Args) -> VmResult<Value>
 
 fn from_date_time_zone(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
-    let Value::Object(o) = a.at(0) else {
+    let Owned::Object(o) = a.at(0).into_owned() else {
         return Ok(Value::Null);
     };
     let z = dt::php_zone(vm, &o)?;
@@ -265,7 +266,7 @@ fn get_tz_data_version(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let r = lib::tz_data_version();
     let v = str_result(vm, a, r, Value::Bool(false))?;
-    if let Value::Str(z) = &v {
+    if let Kind::Str(z) = v.kind() {
         TZ_DATA_VERSION.with(|c| *c.borrow_mut() = Some(z.clone()));
     }
     Ok(v)
@@ -279,8 +280,8 @@ fn get_windows_id(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn get_id_for_windows_id(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
-    let region = a.opt(1).map(|v| match v {
-        Value::Str(z) => text(&z),
+    let region = a.opt(1).map(|v| match v.into_owned() {
+        Owned::Str(z) => text(&z),
         _ => String::new(),
     });
     let r = lib::id_for_windows_id(a.str(0).as_bytes(), region.as_deref());
@@ -338,7 +339,7 @@ fn get_raw_offset(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn has_same_rules(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (o, off, t) = fetch(vm, a)?;
-    let Value::Object(other) = a.at(off) else {
+    let Owned::Object(other) = a.at(off).into_owned() else {
         return Ok(Value::Bool(false));
     };
     if let Some(ot) = zone_of(&other) {
@@ -355,8 +356,8 @@ fn has_same_rules(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn get_display_name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (o, off, t) = fetch(vm, a)?;
-    let loc = a.opt(off + 2).map(|v| match v {
-        Value::Str(z) => text(&z),
+    let loc = a.opt(off + 2).map(|v| match v.into_owned() {
+        Owned::Str(z) => text(&z),
         _ => String::new(),
     });
     match t.display_name(a.bool(off), a.int(off + 1), loc.as_deref()) {
@@ -419,7 +420,7 @@ pub(crate) fn clone(vm: &mut Vm, old: &Obj, new: &Obj) -> VmResult<()> {
 
 /// `compare` (only `==`).
 pub(crate) fn compare(vm: &mut Vm, x: &Value, y: &Value) -> VmResult<Option<i32>> {
-    let (Value::Object(a), Value::Object(b)) = (x, y) else {
+    let (Kind::Object(a), Kind::Object(b)) = (x.kind(), y.kind()) else {
         return Ok(None);
     };
     if !php_vm::object::class_of(a).instance_of_name(b"intltimezone")

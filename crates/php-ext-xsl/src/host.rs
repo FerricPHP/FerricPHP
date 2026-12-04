@@ -11,6 +11,7 @@
 
 use php_ext_streams::bridge;
 use php_ext_xml::libxml;
+use php_runtime::Owned;
 use php_runtime::{Value, ZArray, ZStr};
 use php_vm::{Throw, Vm, VmResult};
 use php_xsl::{CallbackArg, CallbackContext, CallbackReturn, NodeArg, XslError, XslHost};
@@ -106,13 +107,15 @@ impl<'a> BridgeHost<'a> {
 
     /// `php_dom_xpath_callback_dispatch`'s handling of the return value.
     fn convert_return(&self, vm: &mut Vm, value: &Value, modern: bool) -> VmResult<CallbackReturn> {
-        Ok(match value.deref() {
-            Value::Object(o) => match self.dom.and_then(|d| d.returned_node(vm, &o, modern)) {
+        Ok(match value.deref().into_owned() {
+            Owned::Object(o) => match self.dom.and_then(|d| d.returned_node(vm, &o, modern)) {
                 Some(node) => CallbackReturn::Node(node),
                 None => CallbackReturn::NonNodeObject,
             },
-            Value::Bool(b) => CallbackReturn::Bool(b),
-            other => CallbackReturn::Str(vm.value_to_string(&other)?.as_bytes().to_vec()),
+            Owned::Bool(b) => CallbackReturn::Bool(b),
+            other => {
+                CallbackReturn::Str(vm.value_to_string(&Value::from(other))?.as_bytes().to_vec())
+            }
         })
     }
 

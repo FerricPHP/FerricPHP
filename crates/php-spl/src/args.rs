@@ -9,6 +9,7 @@ use php_runtime::convert::{double_fits_long, is_long_compatible};
 use php_runtime::float::format_double_h;
 use php_runtime::numeric::{is_numeric_string_ex, Number};
 use php_runtime::{CastTarget, ErrorLevel, Obj, RtResult, RuntimeError, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 
 /// The arguments of one internal call together with the function name
 /// (`Class::method` or `function`) and the parameter names used in error
@@ -38,9 +39,9 @@ pub fn count_error(func: &str, given: usize, min: usize, max: Option<usize>) -> 
 /// The value name used in type errors (`zend_zval_value_name`).
 #[must_use]
 pub fn value_name(v: &Value) -> String {
-    match v {
-        Value::Reference(r) => value_name(&r.get()),
-        other => other.value_name(),
+    match v.kind() {
+        Kind::Reference(r) => value_name(&r.get()),
+        _ => v.value_name(),
     }
 }
 
@@ -201,15 +202,15 @@ impl<'a> Args<'a> {
     /// `b`: a boolean argument.
     pub fn bool(&self, host: &mut dyn SplHost, i: usize) -> RtResult<bool> {
         let v = self.raw(i);
-        match v {
-            Value::Bool(b) => Ok(b),
-            Value::Null => {
+        match v.kind() {
+            Kind::Bool(&b) => Ok(b),
+            Kind::Undef | Kind::Null => {
                 self.null_deprecated(host, i, "bool")?;
                 Ok(false)
             }
-            Value::Int(n) => Ok(n != 0),
-            Value::Float(f) => v.to_bool(host).map(|_| f != 0.0),
-            Value::Str(s) => Ok(!(s.is_empty() || s.as_bytes() == b"0")),
+            Kind::Int(&n) => Ok(n != 0),
+            Kind::Float(&f) => v.to_bool(host).map(|_| f != 0.0),
+            Kind::Str(s) => Ok(!(s.is_empty() || s.as_bytes() == b"0")),
             _ => Err(self.type_error(i, "bool")),
         }
     }
@@ -267,11 +268,14 @@ impl<'a> Args<'a> {
     }
 
     fn str_weak(host: &mut dyn SplHost, v: &Value) -> RtResult<Option<ZStr>> {
-        Ok(match v {
-            Value::Str(s) => Some(s.clone()),
-            Value::Int(_) | Value::Float(_) | Value::Bool(_) => Some(v.to_zstr(host)?),
-            Value::Object(o) => match host.cast_object(o, CastTarget::String)? {
-                Some(Value::Str(s)) => Some(s),
+        Ok(match v.kind() {
+            Kind::Str(s) => Some(s.clone()),
+            Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) => Some(v.to_zstr(host)?),
+            Kind::Object(o) => match host
+                .cast_object(o, CastTarget::String)?
+                .map(Value::into_owned)
+            {
+                Some(Owned::Str(s)) => Some(s),
                 _ => None,
             },
             _ => None,
@@ -280,24 +284,24 @@ impl<'a> Args<'a> {
 
     /// `a`/`h`: an array argument.
     pub fn array(&self, i: usize) -> RtResult<ZArray> {
-        match self.raw(i) {
-            Value::Array(a) => Ok(a),
+        match self.raw(i).into_owned() {
+            Owned::Array(a) => Ok(a),
             _ => Err(self.type_error(i, "array")),
         }
     }
 
     /// `o`: an object argument.
     pub fn object(&self, i: usize) -> RtResult<Obj> {
-        match self.raw(i) {
-            Value::Object(o) => Ok(o),
+        match self.raw(i).into_owned() {
+            Owned::Object(o) => Ok(o),
             _ => Err(self.type_error(i, "object")),
         }
     }
 
     /// `O`: an object of the given class or interface.
     pub fn object_of(&self, host: &mut dyn SplHost, i: usize, class: &str) -> RtResult<Obj> {
-        match self.raw(i) {
-            Value::Object(o) if host.instance_of(&o, class) => Ok(o),
+        match self.raw(i).into_owned() {
+            Owned::Object(o) if host.instance_of(&o, class) => Ok(o),
             _ => Err(self.type_error(i, class)),
         }
     }
@@ -329,13 +333,13 @@ pub enum LongParse {
 /// `zend_parse_arg_long_weak`: coerces a value to `int` the way internal
 /// functions do in weak mode. Emits the "Implicit conversion" deprecations.
 pub fn parse_long_weak(host: &mut dyn SplHost, v: &Value) -> RtResult<LongParse> {
-    Ok(match v {
-        Value::Int(n) => LongParse::Ok(*n),
-        Value::Float(d) => match float_to_long_arg(host, *d, None)? {
+    Ok(match v.kind() {
+        Kind::Int(n) => LongParse::Ok(*n),
+        Kind::Float(d) => match float_to_long_arg(host, *d, None)? {
             Some(n) => LongParse::Ok(n),
             None => LongParse::Fail,
         },
-        Value::Str(s) => match is_numeric_string_ex(s.as_bytes(), false) {
+        Kind::Str(s) => match is_numeric_string_ex(s.as_bytes(), false) {
             Some(n) => match n.value {
                 Number::Int(i) => LongParse::Ok(i),
                 Number::Float(d) => match float_to_long_arg(host, d, Some(s))? {
@@ -345,9 +349,9 @@ pub fn parse_long_weak(host: &mut dyn SplHost, v: &Value) -> RtResult<LongParse>
             },
             None => LongParse::Fail,
         },
-        Value::Null => LongParse::Null,
-        Value::Bool(b) => LongParse::Ok(i64::from(*b)),
-        Value::Reference(r) => return parse_long_weak(host, &r.get()),
+        Kind::Null => LongParse::Null,
+        Kind::Bool(b) => LongParse::Ok(i64::from(*b)),
+        Kind::Reference(r) => return parse_long_weak(host, &r.get()),
         _ => LongParse::Fail,
     })
 }

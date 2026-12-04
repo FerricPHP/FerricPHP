@@ -6,6 +6,7 @@ use crate::host::spl_state_of;
 use crate::iter::{with_host, SplNativeIter};
 use php_runtime::numeric::handle_numeric_str;
 use php_runtime::{ArrayKey, HashTable, Obj, PropertyPurpose, Value, ZArray, ZStr};
+use php_runtime::{KeyRef, Kind};
 use php_spl::handlers as h;
 use php_spl::DimKind;
 use php_vm::class::Class;
@@ -114,9 +115,9 @@ fn gc_traverse(st: &Rc<php_spl::SplObject>, v: &mut php_vm::gc::GcVisitor<'_>) {
             // representation are not garbage PHP counts (bug #53071). A
             // pair shared with user code stays a node of its own.
             for e in s.storage.values() {
-                match e {
-                    Value::Array(pair) if pair.refcount() == 1 => v.table(pair),
-                    other => v.value(other),
+                match e.kind() {
+                    Kind::Array(pair) if pair.refcount() == 1 => v.table(pair),
+                    _ => v.value(e),
                 }
             }
         }
@@ -245,17 +246,17 @@ fn properties_for(vm: &mut Vm, o: &Obj, purpose: PropertyPurpose) -> VmResult<Op
 fn canonical_keys(t: &ZArray) -> ZArray {
     if !t
         .keys()
-        .any(|k| matches!(k, ArrayKey::Str(s) if handle_numeric_str(s.as_bytes()).is_some()))
+        .any(|k| matches!(k.kind(), KeyRef::Str(s) if handle_numeric_str(s.as_bytes()).is_some()))
     {
         return t.clone();
     }
     let mut out = HashTable::new();
-    for (k, v) in t.iter() {
-        let key = match k {
-            ArrayKey::Str(s) => {
+    for (k, v) in t {
+        let key = match k.kind() {
+            KeyRef::Str(s) => {
                 handle_numeric_str(s.as_bytes()).map_or_else(|| k.clone(), ArrayKey::Int)
             }
-            ArrayKey::Int(_) => k.clone(),
+            KeyRef::Int(_) => k.clone(),
         };
         out.insert(key, v.clone());
     }
@@ -263,7 +264,7 @@ fn canonical_keys(t: &ZArray) -> ZArray {
 }
 
 fn compare(vm: &mut Vm, a: &Value, b: &Value) -> VmResult<Option<i32>> {
-    let (Value::Object(x), Value::Object(y)) = (a.deref(), b.deref()) else {
+    let (Ok(x), Ok(y)) = (a.deref().try_into_obj(), b.deref().try_into_obj()) else {
         return Ok(None);
     };
     if spl_state_of(&x).is_none() && spl_state_of(&y).is_none() {
@@ -336,7 +337,7 @@ fn read_dimension(vm: &mut Vm, o: &Obj, k: &Value) -> VmResult<Option<Value>> {
     let v = with_host(vm, |host| h::read_dimension(host, o, offset, kind))?;
     if let Some(v) = &v {
         if !matches!(kind, DimKind::Read | DimKind::Is)
-            && !matches!(v, Value::Reference(_) | Value::Object(_))
+            && !matches!(v.kind(), Kind::Reference(_) | Kind::Object(_))
         {
             // `zend_fetch_dimension_address` on an object in a write
             // context.
@@ -358,7 +359,7 @@ fn write_dimension(vm: &mut Vm, o: &Obj, k: Option<&Value>, v: &Value) -> VmResu
     }
     // The VM hands a reference to `write_dimension` only for
     // `$obj[$k] = &$v`.
-    if let Value::Reference(r) = v {
+    if let Kind::Reference(r) = v.kind() {
         // `$obj[$k] = &$v`: `ArrayObject`/`ArrayIterator` fetch the element
         // as a reference and bind it; elsewhere FETCH_DIM_W yields a
         // temporary, then ASSIGN_REF fails.
@@ -421,13 +422,13 @@ fn unserialize(vm: &mut Vm, o: &Obj, data: ZArray) -> VmResult<bool> {
         return Ok(false);
     }
     let mut t = HashTable::new();
-    for (k, v) in data.iter() {
-        let key = match k {
-            ArrayKey::Str(s) => match handle_numeric_str(s.as_bytes()) {
+    for (k, v) in &data {
+        let key = match k.kind() {
+            KeyRef::Str(s) => match handle_numeric_str(s.as_bytes()) {
                 Some(n) => ArrayKey::Int(n),
                 None => k.clone(),
             },
-            ArrayKey::Int(_) => k.clone(),
+            KeyRef::Int(_) => k.clone(),
         };
         t.insert(key, v.clone());
     }

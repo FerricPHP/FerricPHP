@@ -28,7 +28,8 @@ impl Rng {
 }
 
 fn fixtures() -> Vec<Vec<u8>> {
-    let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-exif")).join("tests/fixtures");
+    let root =
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-exif")).join("tests/fixtures");
     let mut out = Vec::new();
     let mut stack = vec![root];
     while let Some(dir) = stack.pop() {

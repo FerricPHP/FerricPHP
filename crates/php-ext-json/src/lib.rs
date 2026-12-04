@@ -18,7 +18,8 @@ mod host;
 use host::VmJsonHost;
 use php_json::{functions, JsonState};
 use php_runtime::string::ZStrBuilder;
-use php_runtime::{ArrayKey, Value, ZStr};
+use php_runtime::{KeyRef, Kind};
+use php_runtime::{Value, ZStr};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, Extension, ModuleBuilder, VmResult};
 use php_vm::Vm;
 use std::cell::RefCell;
@@ -67,24 +68,24 @@ const UTF8_PREPASS_MAX_DEPTH: usize = 64;
 /// through a reference (`$a[] = &$a`) is a cycle the encoder reports as
 /// "Recursion detected", so it is not walked twice.
 fn check_value_utf8(v: &Value, open: &mut [usize; UTF8_PREPASS_MAX_DEPTH], depth: usize) {
-    match v {
-        Value::Str(s) => {
+    match v.kind() {
+        Kind::Str(s) => {
             check_and_mark_utf8(s);
         }
-        Value::Array(arr) => {
+        Kind::Array(arr) => {
             let addr = arr.addr();
             if depth >= UTF8_PREPASS_MAX_DEPTH || open[..depth].contains(&addr) {
                 return;
             }
             open[depth] = addr;
-            for (key, entry) in arr.iter() {
-                if let ArrayKey::Str(k) = key {
+            for (key, entry) in arr {
+                if let KeyRef::Str(k) = key.kind() {
                     check_and_mark_utf8(k);
                 }
                 check_value_utf8(entry, open, depth + 1);
             }
         }
-        Value::Reference(r) => {
+        Kind::Reference(r) => {
             check_value_utf8(&r.get(), open, depth);
         }
         _ => {}
@@ -94,29 +95,29 @@ fn check_value_utf8(v: &Value, open: &mut [usize; UTF8_PREPASS_MAX_DEPTH], depth
 /// Marks decoded string values and keys as valid UTF-8 since valid JSON is
 /// guaranteed to be UTF-8.
 fn mark_decoded_utf8(vm: &mut Vm, v: &Value) {
-    match v {
-        Value::Str(s) => {
+    match v.kind() {
+        Kind::Str(s) => {
             s.mark_valid_utf8();
         }
-        Value::Array(arr) => {
-            for (key, entry) in arr.iter() {
-                if let ArrayKey::Str(k) = key {
+        Kind::Array(arr) => {
+            for (key, entry) in arr {
+                if let KeyRef::Str(k) = key.kind() {
                     k.mark_valid_utf8();
                 }
                 mark_decoded_utf8(vm, entry);
             }
         }
-        Value::Object(o) => {
+        Kind::Object(o) => {
             if let Ok(Some(props)) = vm.standard_json_properties(o) {
-                for (key, entry) in props.iter() {
-                    if let ArrayKey::Str(k) = key {
+                for (key, entry) in &props {
+                    if let KeyRef::Str(k) = key.kind() {
                         k.mark_valid_utf8();
                     }
                     mark_decoded_utf8(vm, entry);
                 }
             }
         }
-        Value::Reference(r) => {
+        Kind::Reference(r) => {
             mark_decoded_utf8(vm, &r.get());
         }
         _ => {}
@@ -130,10 +131,11 @@ fn mark_decoded_utf8(vm: &mut Vm, v: &Value) {
 /// (a success), as the handler does. Anything else, any error and a large
 /// output are the handler's.
 fn json_encode_leaf(args: &[&Value], precision: i64) -> Option<Value> {
-    let (value, flags, depth) = match args {
-        [v] => (*v, 0, php_json::flags::DEFAULT_DEPTH),
-        [v, Value::Int(f)] => (*v, *f, php_json::flags::DEFAULT_DEPTH),
-        [v, Value::Int(f), Value::Int(d)] => (*v, *f, *d),
+    let int_at = |i: usize| args.get(i).and_then(|v| v.as_int());
+    let (value, flags, depth) = match (args, int_at(1), int_at(2)) {
+        ([v], _, _) => (*v, 0, php_json::flags::DEFAULT_DEPTH),
+        ([v, _], Some(f), _) => (*v, f, php_json::flags::DEFAULT_DEPTH),
+        ([v, _, _], Some(f), Some(d)) => (*v, f, d),
         _ => return None,
     };
     // A depth outside the C `int` is the handler's `ValueError`.
@@ -171,7 +173,7 @@ fn json_encode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Ok(Value::Null);
     }
     let r = r.map_err(|e| host::rt_throw(vm, e))?;
-    if let Value::Str(out) = &r {
+    if let Kind::Str(out) = r.kind() {
         out.mark_valid_utf8();
     }
     Ok(r)
@@ -179,7 +181,7 @@ fn json_encode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn json_decode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let json = a.str(0);
-    let assoc = a.opt(1).map(|v| matches!(v, Value::Bool(true)));
+    let assoc = a.opt(1).map(|v| matches!(v.kind(), Kind::Bool(true)));
     let depth = if a.has(2) {
         a.int(2)
     } else {
@@ -307,7 +309,7 @@ mod tests {
         assert!(check_and_mark_utf8(&s));
         assert!(s.is_valid_utf8());
 
-        let invalid = ZStr::new(b"\xff\xfe".to_vec());
+        let invalid = ZStr::new(b"\xff\xfe");
         assert!(!check_and_mark_utf8(&invalid));
         assert!(!invalid.is_valid_utf8());
 

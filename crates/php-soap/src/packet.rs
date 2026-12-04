@@ -11,6 +11,7 @@
 //! (`serialize_response_call`).
 
 use php_runtime::array::ArrayKey;
+use php_runtime::{KeyRef, Kind, KindMut, Owned};
 use php_runtime::{Obj, Value, ZArray, ZStr};
 
 use crate::consts::*;
@@ -79,8 +80,9 @@ fn set_soap_header_attributes(
     if matches!(
         ctx.host
             .read_slot(header, "mustUnderstand")
-            .map(|v| v.deref()),
-        Some(Value::Bool(true))
+            .map(|v| v.deref())
+            .map(Value::into_owned),
+        Some(Owned::Bool(true))
     ) {
         if version == SOAP_1_1 {
             doc.set_prop(h, b"SOAP-ENV:mustUnderstand", b"1");
@@ -88,15 +90,20 @@ fn set_soap_header_attributes(
             doc.set_prop(h, b"env:mustUnderstand", b"true");
         }
     }
-    match ctx.host.read_slot(header, "actor").map(|v| v.deref()) {
-        Some(Value::Str(s)) => {
+    match ctx
+        .host
+        .read_slot(header, "actor")
+        .map(|v| v.deref())
+        .map(Value::into_owned)
+    {
+        Some(Owned::Str(s)) => {
             if version == SOAP_1_1 {
                 doc.set_prop(h, b"SOAP-ENV:actor", s.as_bytes());
             } else {
                 doc.set_prop(h, b"env:role", s.as_bytes());
             }
         }
-        Some(Value::Int(i)) => {
+        Some(Owned::Int(i)) => {
             if version == SOAP_1_1 {
                 if i == SOAP_ACTOR_NEXT {
                     doc.set_prop(h, b"SOAP-ENV:actor", SOAP_1_1_ACTOR_NEXT.as_bytes());
@@ -165,11 +172,11 @@ fn serialize_parameter(
 ) -> SoapResult<Option<NodeId>> {
     let mut val = val.map(Value::deref);
     let mut name: Option<Vec<u8>> = name.map(<[u8]>::to_vec);
-    if let Some(Value::Object(o)) = &val {
+    if let Some(Kind::Object(o)) = val.as_ref().map(Value::kind) {
         if is_class(o, "SoapParam") {
             let pname = ctx.host.read_slot(o, "param_name").map(|v| v.deref());
             let pdata = ctx.host.read_slot(o, "param_data");
-            if let (Some(Value::Str(n)), Some(d)) = (pname, pdata) {
+            if let (Some(Kind::Str(n)), Some(d)) = (pname.as_ref().map(Value::kind), pdata) {
                 val = Some(d.deref());
                 name = Some(n.as_bytes().to_vec());
             }
@@ -288,7 +295,7 @@ pub fn serialize_function_call(
     }
     if let (Some(head), Some(headers)) = (head, soap_headers) {
         for header in headers {
-            let Value::Object(h) = header.deref() else {
+            let Owned::Object(h) = header.deref().into_owned() else {
                 continue;
             };
             if !ctx.host.instance_of(&h, "SoapHeader") {
@@ -296,7 +303,9 @@ pub fn serialize_function_call(
             }
             let name = ctx.host.read_slot(&h, "name").map(|v| v.deref());
             let ns = ctx.host.read_slot(&h, "namespace").map(|v| v.deref());
-            let (Some(Value::Str(name)), Some(Value::Str(ns))) = (name, ns) else {
+            let (Some(Kind::Str(name)), Some(Kind::Str(ns))) =
+                (name.as_ref().map(Value::kind), ns.as_ref().map(Value::kind))
+            else {
                 continue;
             };
             let mut hdr_use = SOAP_LITERAL;
@@ -313,7 +322,7 @@ pub fn serialize_function_call(
             }
             let data = ctx.host.read_slot(&h, "data").map(|v| v.deref());
             let node = match data {
-                Some(d) if !matches!(d, Value::Null) => {
+                Some(d) if !d.is_null() => {
                     let x = ctx.master_to_xml(&mut doc, enc, &d, hdr_use, head)?;
                     if let Some(x) = x {
                         doc.set_name(x, name.as_bytes());
@@ -659,7 +668,7 @@ pub fn parse_packet_soap(
                         .make_mut()
                         .get_mut(&ArrayKey::Str(ZStr::from(name.as_slice())))
                     {
-                        if let Value::Array(a) = existing {
+                        if let KindMut::Array(mut a) = existing.kind_mut() {
                             let _ = a.make_mut().push(tmp);
                         }
                     } else if response
@@ -1362,11 +1371,11 @@ fn serialize_response_call2(
             }
         }
     } else if param_count > 1 {
-        if let Some(Value::Array(a)) = ret.map(Value::deref) {
+        if let Some(Owned::Array(a)) = ret.map(Value::deref).map(Value::into_owned) {
             for (i, (k, data)) in a.iter().enumerate() {
-                let (pname, pidx) = match k {
-                    ArrayKey::Str(s) => (Some(s.as_bytes().to_vec()), i),
-                    ArrayKey::Int(n) => (None, usize::try_from(*n).unwrap_or(usize::MAX)),
+                let (pname, pidx) = match k.kind() {
+                    KeyRef::Str(s) => (Some(s.as_bytes().to_vec()), i),
+                    KeyRef::Int(n) => (None, usize::try_from(*n).unwrap_or(usize::MAX)),
                 };
                 let parameter = get_param(function, pname.as_deref(), pidx, true);
                 if style == SOAP_RPC {
@@ -1426,19 +1435,29 @@ fn serialize_response_call2(
 
 /// Read a `SoapHeader` object's namespace/name/data.
 fn header_parts(ctx: &mut EncodeCtx<'_>, h: &Obj) -> (Option<ZStr>, Option<ZStr>, Option<Value>) {
-    let ns = match ctx.host.read_slot(h, "namespace").map(|v| v.deref()) {
-        Some(Value::Str(s)) => Some(s),
+    let ns = match ctx
+        .host
+        .read_slot(h, "namespace")
+        .map(|v| v.deref())
+        .map(Value::into_owned)
+    {
+        Some(Owned::Str(s)) => Some(s),
         _ => None,
     };
-    let name = match ctx.host.read_slot(h, "name").map(|v| v.deref()) {
-        Some(Value::Str(s)) => Some(s),
+    let name = match ctx
+        .host
+        .read_slot(h, "name")
+        .map(|v| v.deref())
+        .map(Value::into_owned)
+    {
+        Some(Owned::Str(s)) => Some(s),
         _ => None,
     };
     let data = ctx
         .host
         .read_slot(h, "data")
         .map(|v| v.deref())
-        .filter(|v| !matches!(v, Value::Null));
+        .filter(|v| !matches!(v.kind(), Kind::Null));
     (ns, name, data)
 }
 
@@ -1461,14 +1480,14 @@ pub fn serialize_response_call(
     let mut use_ = SOAP_LITERAL;
     let mut head = None;
     let body;
-    let is_fault = matches!(ret, Value::Object(o) if ctx.host.instance_of(o, "SoapFault"));
+    let is_fault = matches!(ret.kind(), Kind::Object(o) if ctx.host.instance_of(o, "SoapFault"));
     let fn_of = |idx: Option<usize>| idx.and_then(|i| sdl_ref.map(|s| &s.function_list[i]));
-    if let (true, Value::Object(fault)) = (is_fault, ret) {
+    if let (true, Kind::Object(fault)) = (is_fault, ret.kind()) {
         let headerfault = ctx
             .host
             .read_slot(fault, "headerfault")
             .map(|v| v.deref())
-            .filter(|v| !matches!(v, Value::Null));
+            .filter(|v| !matches!(v.kind(), Kind::Null));
         if let (Some(first), Some(hf)) = (headers.first(), headerfault) {
             let mut hdr_enc = None;
             let mut hdr_use = SOAP_LITERAL;
@@ -1481,7 +1500,7 @@ pub fn serialize_response_call(
             let mut hdr_name: Option<Vec<u8>> = first.function_name.clone();
             let h = doc.new_child(envelope, Some(ns.clone()), b"Header");
             head = Some(h);
-            if let Value::Object(ho) = &hf {
+            if let Kind::Object(ho) = hf.kind() {
                 if ctx.host.instance_of(ho, "SoapHeader") {
                     let (hns, hname, hdata) = header_parts(ctx, ho);
                     let mut key = String::new();
@@ -1538,14 +1557,23 @@ pub fn serialize_response_call(
         }
         body = doc.new_child(envelope, Some(ns.clone()), b"Body");
         let param = doc.new_child(body, Some(ns.clone()), b"Fault");
-        let mut fault_ns: Option<Vec<u8>> =
-            match ctx.host.read_slot(fault, "faultcodens").map(|v| v.deref()) {
-                Some(Value::Str(s)) => Some(s.as_bytes().to_vec()),
-                _ => None,
-            };
+        let mut fault_ns: Option<Vec<u8>> = match ctx
+            .host
+            .read_slot(fault, "faultcodens")
+            .map(|v| v.deref())
+            .map(Value::into_owned)
+        {
+            Some(Owned::Str(s)) => Some(s.as_bytes().to_vec()),
+            _ => None,
+        };
         use_ = SOAP_LITERAL;
         let mut sfault: Option<&Fault> = None;
-        if let Some(Value::Str(n)) = ctx.host.read_slot(fault, "_name").map(|v| v.deref()) {
+        if let Some(Owned::Str(n)) = ctx
+            .host
+            .read_slot(fault, "_name")
+            .map(|v| v.deref())
+            .map(Value::into_owned)
+        {
             if let Some(f) = function
                 .and_then(|f| f.faults.as_ref())
                 .and_then(|fs| fs.get(&lossy(n.as_bytes())))
@@ -1583,8 +1611,11 @@ pub fn serialize_response_call(
         let string_enc = conv(IS_STRING);
         let detail_name: &[u8];
         if version == SOAP_1_1 {
-            if let Some(Value::Str(code)) =
-                ctx.host.read_slot(fault, "faultcode").map(|v| v.deref())
+            if let Some(Owned::Str(code)) = ctx
+                .host
+                .read_slot(fault, "faultcode")
+                .map(|v| v.deref())
+                .map(Value::into_owned)
             {
                 let node = doc.add_element(param, b"faultcode");
                 let escaped = html_escape(code.as_bytes());
@@ -1605,7 +1636,7 @@ pub fn serialize_response_call(
                 .host
                 .read_slot(fault, "faultstring")
                 .map(|v| v.deref())
-                .filter(|v| matches!(v, Value::Str(_)))
+                .filter(|v| matches!(v.kind(), Kind::Str(_)))
             {
                 if let Some(n) =
                     ctx.master_to_xml(&mut doc, Some(string_enc), &s, SOAP_LITERAL, param)?
@@ -1617,7 +1648,7 @@ pub fn serialize_response_call(
                 .host
                 .read_slot(fault, "faultactor")
                 .map(|v| v.deref())
-                .filter(|v| matches!(v, Value::Str(_)))
+                .filter(|v| matches!(v.kind(), Kind::Str(_)))
             {
                 if let Some(n) =
                     ctx.master_to_xml(&mut doc, Some(string_enc), &s, SOAP_LITERAL, param)?
@@ -1627,8 +1658,11 @@ pub fn serialize_response_call(
             }
             detail_name = b"detail";
         } else {
-            if let Some(Value::Str(code)) =
-                ctx.host.read_slot(fault, "faultcode").map(|v| v.deref())
+            if let Some(Owned::Str(code)) = ctx
+                .host
+                .read_slot(fault, "faultcode")
+                .map(|v| v.deref())
+                .map(Value::into_owned)
             {
                 let c = doc.new_child(param, Some(ns.clone()), b"Code");
                 let node = doc.new_child(c, Some(ns.clone()), b"Value");
@@ -1650,7 +1684,7 @@ pub fn serialize_response_call(
                 .host
                 .read_slot(fault, "faultstring")
                 .map(|v| v.deref())
-                .filter(|v| matches!(v, Value::Str(_)))
+                .filter(|v| matches!(v.kind(), Kind::Str(_)))
             {
                 let reason = doc.new_child(param, Some(ns.clone()), b"Reason");
                 if let Some(n) =
@@ -1658,8 +1692,13 @@ pub fn serialize_response_call(
                 {
                     doc.set_name(n, b"Text");
                     doc.set_ns(n, Some(ns.clone()));
-                    let lang = match ctx.host.read_slot(fault, "lang").map(|v| v.deref()) {
-                        Some(Value::Str(l)) => l.as_bytes().to_vec(),
+                    let lang = match ctx
+                        .host
+                        .read_slot(fault, "lang")
+                        .map(|v| v.deref())
+                        .map(Value::into_owned)
+                    {
+                        Some(Owned::Str(l)) => l.as_bytes().to_vec(),
                         _ => Vec::new(),
                     };
                     doc.set_ns_prop(n, Some(Ns::xml()), b"lang", &lang);
@@ -1671,12 +1710,13 @@ pub fn serialize_response_call(
             .host
             .read_slot(fault, "detail")
             .map(|v| v.deref())
-            .filter(|v| !matches!(v, Value::Null));
+            .filter(|v| !matches!(v.kind(), Kind::Null));
         if let Some(f) = sfault.filter(|f| f.details.len() == 1) {
             let node = doc.add_element(param, detail_name);
             let sparam = &f.details[0];
             let mut detail = detail;
-            if let (Some(Value::Object(o)), Some(e), Some(sdl)) = (&detail, sparam.element, sdl_ref)
+            if let (Some(Kind::Object(o)), Some(e), Some(sdl)) =
+                (detail.as_ref().map(Value::kind), sparam.element, sdl_ref)
             {
                 let props = ctx.host.property_table(o);
                 if props.len() == 1 {
@@ -1729,7 +1769,7 @@ pub fn serialize_response_call(
             let h = doc.new_child(envelope, Some(ns.clone()), b"Header");
             head = Some(h);
             for hdr in headers {
-                if matches!(hdr.retval, Value::Null) {
+                if hdr.retval.is_null() {
                     continue;
                 }
                 let mut hdr_enc = None;
@@ -1741,8 +1781,8 @@ pub fn serialize_response_call(
                     .and_then(|h| h.ns.clone())
                     .map(String::into_bytes);
                 let mut hdr_name = hdr.function_name.clone();
-                let header_obj = match &hdr.retval {
-                    Value::Object(o) if ctx.host.instance_of(o, "SoapHeader") => Some(o.clone()),
+                let header_obj = match hdr.retval.kind() {
+                    Kind::Object(o) if ctx.host.instance_of(o, "SoapHeader") => Some(o.clone()),
                     _ => None,
                 };
                 if let Some(ho) = &header_obj {

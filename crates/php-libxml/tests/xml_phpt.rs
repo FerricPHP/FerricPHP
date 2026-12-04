@@ -134,7 +134,9 @@ fn php_str(v: Option<&[u8]>) -> &[u8] {
 
 #[test]
 fn xml004_case_folding() {
-    let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-libxml",
+    let data = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../php-libxml",
         "/tests/fixtures/xmltest.xml"
     ))
     .unwrap();

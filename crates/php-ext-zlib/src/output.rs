@@ -7,6 +7,7 @@
 //! `ob_gzhandler` alias and automatic compression use the internal output
 //! handler; direct function calls retain PHP's separate legacy context.
 
+use php_runtime::{KindMut, Owned};
 use std::cell::RefCell;
 
 use php_runtime::{ArrayKey, Value, ZStr};
@@ -58,10 +59,11 @@ impl VmEnv {
                 match g
                     .slots
                     .get(i as usize)
-                    .and_then(Option::as_ref)
+                    .and_then(Value::as_opt)
                     .map(Value::deref)
+                    .map(Value::into_owned)
                 {
-                    Some(Value::Array(a)) => {
+                    Some(Owned::Array(a)) => {
                         a.get(&ArrayKey::from("HTTP_ACCEPT_ENCODING")).cloned()
                     }
                     _ => None,
@@ -74,7 +76,9 @@ impl VmEnv {
         if let Some(encoding) = &encoding {
             let mut g = vm.globals.borrow_mut();
             if let Some(i) = g.find(b"_SERVER") {
-                if let Some(Some(Value::Array(a))) = g.slots.get_mut(i as usize) {
+                if let Some(KindMut::Array(mut a)) =
+                    g.slots.get_mut(i as usize).map(Value::kind_mut)
+                {
                     a.make_mut().insert(
                         ArrayKey::from("HTTP_ACCEPT_ENCODING"),
                         Value::Str(encoding.clone()),
@@ -214,7 +218,7 @@ fn update_compression(vm: &mut Vm, value: &[u8]) -> VmResult<bool> {
 }
 
 /// `stage == PHP_INI_STAGE_RUNTIME`: `ini_set()` and `ini_restore()`
-/// (zend_restore_ini_entry() runs the handler at the runtime stage, so a
+/// (`zend_restore_ini_entry()` runs the handler at the runtime stage, so a
 /// restore after output has started is refused with the same warning).
 fn at_runtime(vm: &Vm) -> bool {
     matches!(vm.ini_modify_stage(), IniStage::Runtime | IniStage::Restore)
@@ -397,6 +401,8 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn compression_values() {
@@ -443,7 +449,7 @@ mod tests {
             let r = vm
                 .call_value(&Value::from("ob_start"), vec![Value::from("ob_gzhandler")])
                 .expect("ob_start");
-            assert!(matches!(r, Value::Bool(false)), "{old}");
+            assert!(matches!(r.kind(), Kind::Bool(false)), "{old}");
             assert_eq!(vm.output.list_handlers(), vec![old.as_bytes().to_vec()]);
         }
     }
@@ -463,7 +469,7 @@ mod tests {
                 vec![Value::from("ob_gzhandler"), Value::Int(1024)],
             )
             .expect("ob_start");
-        assert!(matches!(r, Value::Bool(true)));
+        assert!(matches!(r.kind(), Kind::Bool(true)));
         STATE.with(|s| {
             let s = s.borrow();
             assert_eq!(s.zlib.output_compression, 1024);

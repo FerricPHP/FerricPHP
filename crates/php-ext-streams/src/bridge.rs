@@ -13,6 +13,7 @@
 //! * synchronisation of the INI settings the library consults;
 //! * conversion between VM values and the library's [`SValue`].
 
+use php_runtime::{KeyRef, Kind};
 use std::cell::{Cell, RefCell};
 
 use php_runtime::{ArrayKey, Value, ZArray, ZStr};
@@ -315,32 +316,32 @@ pub fn install_hooks() {
 
 /// Converts a VM value for the library.
 pub fn to_lib(v: &Value) -> SValue {
-    match v {
-        Value::Null => SValue::Null,
-        Value::Bool(b) => SValue::Bool(*b),
-        Value::Int(i) => SValue::Int(*i),
-        Value::Float(f) => SValue::Float(*f),
-        Value::Str(s) => SValue::Str(s.as_bytes().to_vec()),
-        Value::Array(a) => SValue::Array(
+    match v.kind() {
+        Kind::Undef | Kind::Null => SValue::Null,
+        Kind::Bool(b) => SValue::Bool(*b),
+        Kind::Int(i) => SValue::Int(*i),
+        Kind::Float(f) => SValue::Float(*f),
+        Kind::Str(s) => SValue::Str(s.as_bytes().to_vec()),
+        Kind::Array(a) => SValue::Array(
             a.iter()
                 .map(|(k, v)| {
-                    let k = match k {
-                        ArrayKey::Int(i) => SKey::Int(*i),
-                        ArrayKey::Str(s) => SKey::Str(s.as_bytes().to_vec()),
+                    let k = match k.kind() {
+                        KeyRef::Int(i) => SKey::Int(*i),
+                        KeyRef::Str(s) => SKey::Str(s.as_bytes().to_vec()),
                     };
                     (k, to_lib(v))
                 })
                 .collect(),
         ),
-        Value::Object(o) => SValue::Object {
+        Kind::Object(o) => SValue::Object {
             class: o.class_name().to_string_lossy(),
             string_value: None,
         },
-        Value::Resource(r) => match crate::res::stream_id_of(r) {
+        Kind::Resource(r) => match crate::res::stream_id_of(r) {
             Some(id) => SValue::Stream(id),
             None => SValue::Resource(r.handle()),
         },
-        Value::Reference(r) => to_lib(&r.get()),
+        Kind::Reference(r) => to_lib(&r.get()),
     }
 }
 
@@ -375,23 +376,25 @@ pub fn bytes(b: impl AsRef<[u8]>) -> Value {
 
 /// The type name PHP prints in "must be of type X, Y given" messages.
 pub fn given_type(v: &Value) -> String {
-    match v {
-        Value::Null => "null".into(),
-        Value::Bool(true) => "true".into(),
-        Value::Bool(false) => "false".into(),
-        Value::Int(_) => "int".into(),
-        Value::Float(_) => "float".into(),
-        Value::Str(_) => "string".into(),
-        Value::Array(_) => "array".into(),
-        Value::Object(o) => o.class_name().to_string_lossy(),
-        Value::Resource(_) => "resource".into(),
-        Value::Reference(r) => given_type(&r.get()),
+    match v.kind() {
+        Kind::Undef | Kind::Null => "null".into(),
+        Kind::Bool(true) => "true".into(),
+        Kind::Bool(false) => "false".into(),
+        Kind::Int(_) => "int".into(),
+        Kind::Float(_) => "float".into(),
+        Kind::Str(_) => "string".into(),
+        Kind::Array(_) => "array".into(),
+        Kind::Object(o) => o.class_name().to_string_lossy(),
+        Kind::Resource(_) => "resource".into(),
+        Kind::Reference(r) => given_type(&r.get()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn value_roundtrip() {
@@ -401,7 +404,10 @@ mod tests {
         let v = Value::Array(a);
         let back = from_lib(&to_lib(&v));
         let arr = back.as_array().expect("array");
-        assert!(matches!(arr.get_str(b"k"), Some(Value::Int(3))));
+        assert!(matches!(
+            arr.get_str(b"k").map(Value::kind),
+            Some(Kind::Int(3))
+        ));
         assert_eq!(
             arr.get_int(5).and_then(Value::as_str).map(ZStr::as_bytes),
             Some(&b"x"[..])

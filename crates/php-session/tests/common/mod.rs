@@ -9,6 +9,8 @@ use php_runtime::{
     CastTarget, CollectingContext, ErrorLevel, Obj, ObjectDump, PhpRef, PlainObject,
     PropertyPurpose, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
 };
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use php_session::{SessionHost, SessionState};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -171,14 +173,14 @@ impl FakeHost {
     }
 
     fn callback_key(callable: &Value) -> Option<String> {
-        match callable.deref() {
-            Value::Str(s) => Some(s.to_string_lossy()),
-            Value::Array(a) => {
+        match callable.deref().into_owned() {
+            Owned::Str(s) => Some(s.to_string_lossy()),
+            Owned::Array(a) => {
                 let obj = a.get_int(0)?.deref();
                 let m = a.get_int(1)?.deref();
-                let class = match obj {
-                    Value::Object(o) => o.class_name().to_string_lossy(),
-                    Value::Str(s) => s.to_string_lossy(),
+                let class = match obj.into_owned() {
+                    Owned::Object(o) => o.class_name().to_string_lossy(),
+                    Owned::Str(s) => s.to_string_lossy(),
                     _ => return None,
                 };
                 Some(format!(
@@ -417,13 +419,13 @@ pub fn s(v: &str) -> ZStr {
 
 /// A compact `var_dump`-like rendering of scalars.
 pub fn show(v: &Value) -> String {
-    match v.deref() {
-        Value::Null => "NULL".into(),
-        Value::Bool(b) => format!("bool({b})"),
-        Value::Int(i) => format!("int({i})"),
-        Value::Float(f) => format!("float({f})"),
-        Value::Str(s) => format!("string({}) \"{}\"", s.len(), s.to_string_lossy()),
-        Value::Array(a) => format!("array({})", a.len()),
-        other => other.type_name().to_string(),
+    match v.deref().into_owned() {
+        Owned::Undef | Owned::Null => "NULL".into(),
+        Owned::Bool(b) => format!("bool({b})"),
+        Owned::Int(i) => format!("int({i})"),
+        Owned::Float(f) => format!("float({f})"),
+        Owned::Str(s) => format!("string({}) \"{}\"", s.len(), s.to_string_lossy()),
+        Owned::Array(a) => format!("array({})", a.len()),
+        other => Value::from(other).type_name().to_string(),
     }
 }

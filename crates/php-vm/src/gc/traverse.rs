@@ -328,7 +328,7 @@ fn var_store(v: &mut GcVisitor<'_>, s: &Rc<RefCell<VarStore>>) {
         return;
     }
     match s.try_borrow() {
-        Ok(s) => v.values(s.slots.iter().flatten()),
+        Ok(s) => v.values(s.slots.iter().filter(|v| v.is_def())),
         Err(_) => v.opaque(),
     }
 }
@@ -337,8 +337,12 @@ fn pending_call(v: &mut GcVisitor<'_>, c: &PendingCall) {
     if let Some(o) = &c.this {
         v.obj(o);
     }
-    v.values(c.inline_args[..c.inline_count as usize].iter().flatten());
-    v.values(c.args.iter().flatten());
+    v.values(
+        c.inline_args[..c.inline_count as usize]
+            .iter()
+            .filter(|v| v.is_def()),
+    );
+    v.values(c.args.iter().filter(|v| v.is_def()));
     v.values(c.named().iter().map(|(_, x)| x));
     if let Some(o) = &c.closure {
         v.obj(o);
@@ -385,7 +389,7 @@ fn frame(v: &mut GcVisitor<'_>, f: &Frame) {
     {
         v.obj(o);
     }
-    v.values(f.args().iter().flatten());
+    v.values(f.args().iter().filter(|v| v.is_def()));
     v.values(f.named().iter().map(|(_, x)| x));
     if let Some(s) = &f.statics() {
         statics(v, s);

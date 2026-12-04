@@ -9,6 +9,7 @@ use crate::func::{flags, Args};
 use crate::object;
 use crate::vm::{ErrorHandler, FrameKind, PendingCall, Throw, Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, PhpRef, PropertyPurpose, Value, ZArray, ZStr};
+use php_runtime::{KeyOwned, KeyRef, Kind, Owned};
 use std::rc::Rc;
 
 fn caller_idx(vm: &Vm) -> Option<usize> {
@@ -75,12 +76,17 @@ pub(crate) fn plain_frame_args(f: &crate::vm::Frame) -> Option<ZArray> {
             None => f
                 .args()
                 .get(i)
-                .and_then(Option::as_ref)
+                .and_then(Value::as_opt)
                 .map(Value::deref)
                 .unwrap_or_default(),
         }
     });
-    let extra = f.args().iter().skip(nparams).flatten().map(Value::deref);
+    let extra = f
+        .args()
+        .iter()
+        .skip(nparams)
+        .filter(|v| v.is_def())
+        .map(Value::deref);
     Some(ZArray::from_list_sized(passed, declared.chain(extra)))
 }
 
@@ -141,10 +147,10 @@ fn constant_array(a: &ZArray, path: &mut Vec<usize>) -> Option<ZArray> {
     }
     path.push(a.addr());
     let mut t = HashTable::new();
-    for (k, v) in a.iter() {
-        let v = match v.deref() {
-            Value::Array(inner) => Value::Array(constant_array(&inner, path)?),
-            other => other,
+    for (k, v) in a {
+        let v = match v.deref().into_owned() {
+            Owned::Array(inner) => Value::Array(constant_array(&inner, path)?),
+            other => Value::from(other),
         };
         t.insert(k.clone(), v);
     }
@@ -163,12 +169,12 @@ fn define(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if a.has(2) && b(a, 2) {
         vm.warning("define(): Argument #3 ($case_insensitive) is ignored since declaration of case-insensitive constants is no longer supported, this will be an error in PHP 9.0")?;
     }
-    let v = match a.at(1) {
-        Value::Array(arr) => match constant_array(&arr, &mut Vec::new()) {
+    let v = match a.at(1).into_owned() {
+        Owned::Array(arr) => match constant_array(&arr, &mut Vec::new()) {
             Some(c) => Value::Array(c),
             None => return Err(value_error(vm, a, 2, "cannot be a recursive array")),
         },
-        other => other,
+        other => Value::from(other),
     };
     // `zend_register_constant()`: the namespace part is case-insensitive
     // in the key; the constant keeps the name as given.
@@ -334,8 +340,8 @@ fn constant_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn get_class(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    match a.get(0) {
-        Some(Value::Object(o)) => Ok(Value::Str(object::class_of(&o).name.clone())),
+    match a.get(0).map(Value::into_owned) {
+        Some(Owned::Object(o)) => Ok(Value::Str(object::class_of(&o).name.clone())),
         Some(_) => Ok(Value::Bool(false)),
         None => match vm
             .frames
@@ -355,18 +361,19 @@ fn get_class(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn get_parent_class(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let cls = match a.get(0) {
-        Some(Value::Object(o)) => Some(object::class_of(&o).clone()),
+    let cls = match a.get(0).map(Value::into_owned) {
+        Some(Owned::Object(o)) => Some(object::class_of(&o).clone()),
         // `Z_PARAM_OBJ_OR_CLASS_NAME`.
         Some(v) => {
-            let found = match &v {
-                Value::Str(s) => vm.lookup_class(s)?,
+            let v = Value::from(v);
+            let found = match v.kind() {
+                Kind::Str(s) => vm.lookup_class(s)?,
                 _ => None,
             };
             if found.is_none() {
-                let given = match &v {
-                    Value::Str(s) => format!("\"{}\"", s.to_string_lossy()),
-                    other => crate::typecheck::given_type(other),
+                let given = match v.kind() {
+                    Kind::Str(s) => format!("\"{}\"", s.to_string_lossy()),
+                    _ => crate::typecheck::given_type(&v),
                 };
                 return Err(super::util::type_error(
                     vm,
@@ -405,9 +412,9 @@ fn get_called_class(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 }
 
 fn class_arg(vm: &mut Vm, v: &Value, autoload: bool) -> VmResult<Option<Rc<Class>>> {
-    match v {
-        Value::Object(o) => Ok(Some(object::class_of(o).clone())),
-        Value::Str(s) => {
+    match v.kind() {
+        Kind::Object(o) => Ok(Some(object::class_of(o).clone())),
+        Kind::Str(s) => {
             if autoload {
                 vm.lookup_class(s)
             } else {
@@ -421,7 +428,7 @@ fn class_arg(vm: &mut Vm, v: &Value, autoload: bool) -> VmResult<Option<Rc<Class
 /// `get_mangled_object_vars()`: the raw property table (mangled names, no
 /// scope rules, no lazy initialization) as a symbol table.
 fn get_mangled_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Value::Object(o) = a.at(0) else {
+    let Owned::Object(o) = a.at(0).into_owned() else {
         return Ok(Value::Array(ZArray::new()));
     };
     if let Some(arr) = vm.mangled_vars_dynamic_only(&o) {
@@ -431,16 +438,16 @@ fn get_mangled_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let mut t = HashTable::with_capacity(props.len());
     for (k, v, _) in props {
         let Some(v) = v else { continue };
-        let k = match k {
-            ArrayKey::Str(s) => match php_runtime::numeric::handle_numeric_str(s.as_bytes()) {
+        let k = match k.into_owned() {
+            KeyOwned::Str(s) => match php_runtime::numeric::handle_numeric_str(s.as_bytes()) {
                 Some(i) => ArrayKey::Int(i),
                 None => ArrayKey::Str(s),
             },
-            k => k,
+            KeyOwned::Int(i) => ArrayKey::Int(i),
         };
-        let v = match v {
-            Value::Reference(r) if r.refcount() == 1 => r.get(),
-            other => other,
+        let v = match v.into_owned() {
+            Owned::Reference(r) if r.refcount() == 1 => r.get(),
+            other => Value::from(other),
         };
         t.insert(k, v);
     }
@@ -475,7 +482,7 @@ fn property_visible(
 }
 
 fn get_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Value::Object(o) = a.at(0) else {
+    let Owned::Object(o) = a.at(0).into_owned() else {
         return Ok(Value::Null);
     };
     let o = vm.lazy_object_for(&o, None)?;
@@ -488,10 +495,10 @@ fn get_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             let scope = vm.scope();
             let cls = object::class_of(&o).clone();
             let mut t = HashTable::new();
-            for (key, value) in properties.iter() {
+            for (key, value) in &properties {
                 let mut value = value.clone();
-                let key = match key {
-                    ArrayKey::Str(key) => {
+                let key = match key.kind() {
+                    KeyRef::Str(key) => {
                         let (declaring, name) =
                             php_runtime::dump::unmangle_property_name(key.as_bytes());
                         let name = ZStr::from(name);
@@ -541,7 +548,7 @@ fn get_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                             ArrayKey::from_zstr(key)
                         }
                     }
-                    key @ ArrayKey::Int(_) => key.clone(),
+                    KeyRef::Int(i) => ArrayKey::Int(*i),
                 };
                 if !t.contains_key(&key) {
                     t.insert(key, value);
@@ -594,7 +601,11 @@ fn get_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             vm.read_property(&o, name, crate::opcode::FetchMode::Is)?
         } else if let Some(frozen) = &stale {
             // Frozen copies in the properties table (`lazy::stale_slots`).
-            match frozen.get(pi.slot as usize).cloned().flatten() {
+            match frozen
+                .get(pi.slot as usize)
+                .cloned()
+                .and_then(Value::into_opt)
+            {
                 Some(v) => v,
                 None => continue,
             }
@@ -604,7 +615,7 @@ fn get_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 .slots
                 .borrow()
                 .get(pi.slot as usize)
-                .and_then(|s| s.as_ref().map(unref_singly_held));
+                .and_then(|s| s.as_opt().map(unref_singly_held));
             match slot {
                 Some(v) => v,
                 None => continue, // uninitialized typed property
@@ -615,8 +626,8 @@ fn get_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if let Some(dyn_t) = object::data(&o).dynamic.borrow().as_ref() {
         let declared = !cls.props.is_empty();
         for (k, v) in dyn_t.iter() {
-            let key = match k {
-                ArrayKey::Str(s) => {
+            let key = match k.kind() {
+                KeyRef::Str(s) => {
                     // A dynamic property shadowed by a declared one the
                     // scope sees (`foreach_shadowed_dyn_property`).
                     if declared && !dynamic_property_visible(vm, &cls, s, scope.as_ref()) {
@@ -624,7 +635,7 @@ fn get_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                     }
                     ArrayKey::from_zstr(s)
                 }
-                k => k.clone(),
+                _ => k.clone(),
             };
             t.push_renamed(None, k, key, unref_singly_held(v));
         }
@@ -637,9 +648,9 @@ fn get_object_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// (`Z_ISREF_P(value) && Z_REFCOUNT_P(value) == 1`), e.g. the one left by
 /// passing the property by reference.
 fn unref_singly_held(v: &Value) -> Value {
-    match v {
-        Value::Reference(r) if r.refcount() == 1 => r.get(),
-        v => v.clone(),
+    match v.kind() {
+        Kind::Reference(r) if r.refcount() == 1 => r.get(),
+        _ => v.clone(),
     }
 }
 
@@ -802,7 +813,7 @@ fn get_class_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             let v = defaults
                 .get(*slot as usize)
                 .cloned()
-                .flatten()
+                .and_then(Value::into_opt)
                 .unwrap_or_default();
             t.insert(ArrayKey::Str(n.clone()), v);
         }
@@ -835,9 +846,9 @@ fn get_class_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn get_class_methods(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Some(cls) = class_arg(vm, &a.at(0), true)? else {
         // `zend_wrong_parameter_type_error` quotes a string argument.
-        let given = match a.at(0) {
-            Value::Str(s) => format!("\"{}\"", s.to_string_lossy()),
-            other => crate::typecheck::given_type(&other),
+        let given = match a.at(0).into_owned() {
+            Owned::Str(s) => format!("\"{}\"", s.to_string_lossy()),
+            other => crate::typecheck::given_type(&Value::from(other)),
         };
         return Err(super::util::type_error(
             vm,
@@ -870,9 +881,9 @@ fn get_class_methods(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn method_exists(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let v = a.at(0);
-    let cls = match &v {
-        Value::Object(o) => Some(object::class_of(o).clone()),
-        Value::Str(s) => vm.lookup_class(s)?,
+    let cls = match v.kind() {
+        Kind::Object(o) => Some(object::class_of(o).clone()),
+        Kind::Str(s) => vm.lookup_class(s)?,
         _ => {
             return Err(super::util::type_error(
                 vm,
@@ -893,7 +904,7 @@ fn method_exists(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         // `ZEND_FUNCTION(method_exists)`: a private method inherited from a
         // parent is a shadow when checking a class name.
         return Ok(Value::Bool(
-            matches!(v, Value::Object(_))
+            v.ty_in(php_runtime::tymask::OBJECT)
                 || f.flags & flags::PRIVATE == 0
                 || std::ptr::eq(f.scope.as_ptr(), Rc::as_ptr(&cls)),
         ));
@@ -903,7 +914,7 @@ fn method_exists(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if cls.lc_name.as_bytes() == b"closure" && m.eq_ignore_ascii_case(b"__invoke") {
         return Ok(Value::Bool(true));
     }
-    if let Value::Object(o) = &v {
+    if let Some(o) = v.as_object() {
         // `get_method` of the object: methods outside the class table
         // (PDO's driver methods) exist for it.
         if vm.extra_method(o, &cls, &m).is_some() {
@@ -943,9 +954,9 @@ fn forwarded_method_exists(vm: &mut Vm, o: &php_runtime::Obj, m: &ZStr) -> VmRes
 fn property_exists(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let v = a.at(0);
     let p = s(a, 1);
-    let cls = match &v {
-        Value::Object(o) => object::class_of(o).clone(),
-        Value::Str(s) => match vm.lookup_class(s)? {
+    let cls = match v.kind() {
+        Kind::Object(o) => object::class_of(o).clone(),
+        Kind::Str(s) => match vm.lookup_class(s)? {
             Some(c) => c,
             None => return Ok(Value::Bool(false)),
         },
@@ -973,7 +984,7 @@ fn property_exists(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     {
         return Ok(Value::Bool(true));
     }
-    if let Value::Object(o) = &v {
+    if let Some(o) = v.as_object() {
         // `has_property(ZEND_PROPERTY_EXISTS)` of native classes.
         if let Some(f) = object::class_of(o)
             .hooks
@@ -1002,7 +1013,7 @@ fn property_exists(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                         .slots
                         .borrow()
                         .get(x.slot as usize)
-                        .is_some_and(Option::is_some)
+                        .is_some_and(Value::is_def)
             });
             if found {
                 return Ok(Value::Bool(true));
@@ -1054,14 +1065,14 @@ fn function_exists(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn is_a_impl(vm: &mut Vm, a: &Args, subclass_only: bool) -> VmResult<Value> {
     let v = a.at(0);
     let allow_string = a.has(2) && b(a, 2) || (subclass_only && !a.has(2));
-    let cls = match &v {
-        Value::Object(o) => object::class_of(o).clone(),
-        Value::Str(s) if allow_string => match vm.lookup_class(s)? {
+    let cls = match v.kind() {
+        Kind::Object(o) => object::class_of(o).clone(),
+        Kind::Str(s) if allow_string => match vm.lookup_class(s)? {
             Some(c) => c,
             None => return Ok(Value::Bool(false)),
         },
         // `is_a_impl` (`Zend/zend_builtin_functions.c`).
-        Value::Str(_) => {
+        Kind::Str(_) => {
             vm.deprecated(if subclass_only {
                 "Calling is_subclass_of() with a string when $allow_string is false"
             } else {
@@ -1135,15 +1146,15 @@ fn spl_autoload_call(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn spl_object_id(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    match a.at(0) {
-        Value::Object(o) => Ok(Value::Int(i64::from(o.handle()))),
+    match a.at(0).into_owned() {
+        Owned::Object(o) => Ok(Value::Int(i64::from(o.handle()))),
         _ => Ok(Value::Int(0)),
     }
 }
 
 fn spl_object_hash(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    match a.at(0) {
-        Value::Object(o) => Ok(sv(format!("{:032x}", o.handle()))),
+    match a.at(0).into_owned() {
+        Owned::Object(o) => Ok(sv(format!("{:032x}", o.handle()))),
         _ => Ok(sv("")),
     }
 }
@@ -1317,9 +1328,11 @@ fn ini_set(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let n = String::from_utf8_lossy(n_z.as_bytes());
     let v = a.at(1);
     // `Z_PARAM_ZVAL(new_value)` + `Z_TYPE_P(new_value) > IS_STRING`.
-    if matches!(
-        v,
-        Value::Array(_) | Value::Object(_) | Value::Resource(_) | Value::Reference(_)
+    if v.ty_in(
+        php_runtime::tymask::ARRAY
+            | php_runtime::tymask::OBJECT
+            | php_runtime::tymask::RESOURCE
+            | php_runtime::tymask::REFERENCE,
     ) {
         return Err(super::util::type_error(
             vm,
@@ -1328,10 +1341,10 @@ fn ini_set(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             "must be of type string|int|float|bool|null",
         ));
     }
-    let val: ZStr = match &v {
-        Value::Bool(true) => ZStr::from("1"),
-        Value::Bool(false) | Value::Null => ZStr::empty(),
-        other => vm.to_zstr(other)?,
+    let val: ZStr = match v.kind() {
+        Kind::Bool(true) => ZStr::from("1"),
+        Kind::Bool(false) | Kind::Undef | Kind::Null => ZStr::empty(),
+        _ => vm.to_zstr(&v)?,
     };
     let val = val.as_bytes();
     let mut sink = Vec::new();
@@ -1443,7 +1456,7 @@ fn assert_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Ok(Value::Bool(true));
     }
     let desc = a.get(1).unwrap_or(Value::Null);
-    if let Value::Object(o) = &desc {
+    if let Some(o) = desc.as_object() {
         if vm.instance_of(o, b"throwable") {
             return Err(Throw::Exception(o.clone()));
         }
@@ -1478,7 +1491,7 @@ fn assert_failed(vm: &mut Vm, msg: Option<ZStr>) -> VmResult<Value> {
         // `call_user_function()` → `zend_call_function()`.
         let r = match vm.zend_is_callable(&cb, false)? {
             Ok(mut call) => {
-                call.args = args.into_iter().map(Some).collect();
+                call.args = args.into_iter().collect();
                 vm.call_pending(call)
             }
             Err(err) => {
@@ -1638,15 +1651,15 @@ fn chdir(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `TypeError`s, `strict_types`) and the function can be named as a
 /// callable or called with a named argument.
 fn exit_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    match a.at(0) {
-        Value::Str(s) => {
+    match a.at(0).into_owned() {
+        Owned::Str(s) => {
             if !s.is_empty() {
                 vm.echo(s.as_bytes());
                 // An exception might be emitted by an output handler.
                 vm.take_pending_throw()?;
             }
         }
-        Value::Int(n) => {
+        Owned::Int(n) => {
             // `EG(exit_status)` is a C `int`.
             #[allow(clippy::cast_possible_truncation)]
             let status = n as i32;
@@ -1660,22 +1673,24 @@ fn exit_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn clone_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let v = a.at(0);
     let r = vm.clone_value(v)?;
-    if let (Value::Object(o), Some(Value::Array(props))) = (&r, a.get(1)) {
-        for (k, pv) in props.iter() {
-            let name = match k {
-                ArrayKey::Str(s) => s.clone(),
-                ArrayKey::Int(i) => ZStr::from(i.to_string()),
+    if let (Kind::Object(o), Some(Kind::Array(props))) =
+        (r.kind(), a.get(1).as_ref().map(Value::kind))
+    {
+        for (k, pv) in props {
+            let name = match k.kind() {
+                KeyRef::Str(s) => s.clone(),
+                KeyRef::Int(i) => ZStr::from(i.to_string()),
             };
             // `zend_objects_clone_obj_with`: a reference held only by the
             // array is unwrapped; a shared one cannot be assigned.
-            let pv = match pv {
-                Value::Reference(r) if r.refcount() > 1 => {
+            let pv = match pv.kind() {
+                Kind::Reference(r) if r.refcount() > 1 => {
                     return Err(vm.make_throw(
                         "Error",
                         "Cannot assign by reference when cloning with updated properties",
                     ));
                 }
-                pv => pv.deref(),
+                _ => pv.deref(),
             };
             let d = crate::object::data(o);
             d.flags.set(d.flags.get() | crate::object::oflags::CLONING);
@@ -1801,9 +1816,9 @@ fn call_user_func_array(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn cufa_args(vm: &mut Vm, arr: &ZArray) -> VmResult<(Vec<Value>, Vec<(ZStr, Value)>)> {
     let mut args = Vec::new();
     let mut named = Vec::new();
-    for (k, v) in arr.iter() {
-        match k {
-            ArrayKey::Int(_) => {
+    for (k, v) in arr {
+        match k.kind() {
+            KeyRef::Int(_) => {
                 if !named.is_empty() {
                     return Err(vm.make_throw(
                         "Error",
@@ -1812,7 +1827,7 @@ fn cufa_args(vm: &mut Vm, arr: &ZArray) -> VmResult<(Vec<Value>, Vec<(ZStr, Valu
                 }
                 args.push(v.clone());
             }
-            ArrayKey::Str(s) => named.push((s.clone(), v.clone())),
+            KeyRef::Str(s) => named.push((s.clone(), v.clone())),
         }
     }
     Ok((args, named))
@@ -1926,18 +1941,22 @@ fn is_callable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let r = if syntax_only {
         // `IS_CALLABLE_CHECK_SYNTAX_ONLY`: `[0 => object|string, 1 => string]`;
         // objects still need a closure (`get_closure`).
-        match &v {
-            Value::Str(_) => true,
-            Value::Object(_) => vm.is_callable_value(&v),
-            Value::Array(x) => {
+        match v.kind() {
+            Kind::Str(_) => true,
+            Kind::Object(_) => vm.is_callable_value(&v),
+            Kind::Array(x) => {
                 x.len() == 2
                     && matches!(
-                        x.get(&ArrayKey::Int(0)).map(Value::deref),
-                        Some(Value::Object(_) | Value::Str(_))
+                        x.get(&ArrayKey::Int(0))
+                            .map(Value::deref)
+                            .map(Value::into_owned),
+                        Some(Owned::Object(_) | Owned::Str(_))
                     )
                     && matches!(
-                        x.get(&ArrayKey::Int(1)).map(Value::deref),
-                        Some(Value::Str(_))
+                        x.get(&ArrayKey::Int(1))
+                            .map(Value::deref)
+                            .map(Value::into_owned),
+                        Some(Owned::Str(_))
                     )
             }
             _ => false,
@@ -1988,23 +2007,25 @@ fn get_defined_vars(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
     // `IS_INDIRECT`), so a reference held by both counts once.
     let mut out = HashTable::new();
     for (name, slot) in vars.names.iter().zip(&vars.slots) {
-        let Some(v) = slot else { continue };
-        let v = match v {
-            Value::Reference(r) => {
+        let Some(v) = slot.as_opt() else { continue };
+        let v = match v.kind() {
+            Kind::Reference(r) => {
                 let mirrored = frame
                     .code()
                     .cv_names
                     .iter()
                     .position(|n| n.as_bytes() == name.as_bytes())
                     .and_then(|i| frame.slots.cvs().get(i).and_then(crate::vm::CvSlot::get))
-                    .is_some_and(|cv| matches!(cv, Value::Reference(c) if PhpRef::ptr_eq(c, r)));
+                    .is_some_and(
+                        |cv| matches!(cv.kind(), Kind::Reference(c) if PhpRef::ptr_eq(c, r)),
+                    );
                 if r.refcount() as usize <= 1 + usize::from(mirrored) {
                     r.get()
                 } else {
                     v.clone()
                 }
             }
-            other => other.clone(),
+            _ => v.clone(),
         };
         out.insert(php_runtime::ArrayKey::Str(name.clone()), v);
     }
@@ -2025,50 +2046,47 @@ fn compact(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         out: &mut HashTable,
         depth: u32,
     ) -> VmResult<()> {
-        match v {
-            Value::Str(n) => {
+        match v.kind() {
+            Kind::Str(n) => {
                 let val = {
                     let mut st = vars.borrow_mut();
                     st.find(n.as_bytes())
-                        .and_then(|i| st.slots[i as usize].clone())
+                        .and_then(|i| st.slots[i as usize].as_opt().cloned())
                 };
-                match val {
-                    Some(val) => {
-                        out.insert(ArrayKey::from_zstr(n), val.deref());
-                    }
-                    None => {
-                        if n.as_bytes() == b"this" {
-                            if let Some(t) = vm
-                                .frames
-                                .iter()
-                                .rev()
-                                .nth(1)
-                                .and_then(|f| f.this().cloned())
-                            {
-                                out.insert(ArrayKey::Str(n.clone()), Value::Object(t));
-                                return Ok(());
-                            }
+                if let Some(val) = val {
+                    out.insert(ArrayKey::from_zstr(n), val.deref());
+                } else {
+                    if n.as_bytes() == b"this" {
+                        if let Some(t) = vm
+                            .frames
+                            .iter()
+                            .rev()
+                            .nth(1)
+                            .and_then(|f| f.this().cloned())
+                        {
+                            out.insert(ArrayKey::Str(n.clone()), Value::Object(t));
+                            return Ok(());
                         }
-                        vm.warning(&format!(
-                            "compact(): Undefined variable ${}",
-                            n.to_string_lossy()
-                        ))?;
                     }
+                    vm.warning(&format!(
+                        "compact(): Undefined variable ${}",
+                        n.to_string_lossy()
+                    ))?;
                 }
             }
-            Value::Array(arr) => {
+            Kind::Array(arr) => {
                 if depth > 64 {
                     return Err(vm.make_throw("Error", "Recursion detected"));
                 }
-                for (_, x) in arr.iter() {
+                for (_, x) in arr {
                     add(vm, vars, &x.deref(), out, depth + 1)?;
                 }
             }
-            Value::Reference(r) => add(vm, vars, &r.get(), out, depth)?,
-            other => {
+            Kind::Reference(r) => add(vm, vars, &r.get(), out, depth)?,
+            _ => {
                 vm.warning(&format!(
                     "compact(): Argument #1 must be string or array of strings, {} given",
-                    other.type_name()
+                    v.type_name()
                 ))?;
             }
         }
@@ -2085,12 +2103,12 @@ fn extract(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let Some(idx) = caller_idx(vm) else {
         return Ok(Value::Int(0));
     };
-    let src = match a.values.first() {
-        Some(Value::Reference(r)) => r.get(),
-        Some(v) => v.clone(),
+    let src = match a.values.first().map(|v| (v, v.kind())) {
+        Some((_, Kind::Reference(r))) => r.get(),
+        Some((v, _)) => v.clone(),
         None => Value::Null,
     };
-    let Value::Array(arr) = src else {
+    let Owned::Array(arr) = src.into_owned() else {
         return Ok(Value::Int(0));
     };
     let flags_v = if a.has(1) { i(a, 1) } else { 0 };
@@ -2100,21 +2118,21 @@ fn extract(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     vm.frames[idx].attach_symbol_table();
     let vars = vm.frames[idx].vars().clone();
     let mut n = 0;
-    for (k, v) in arr.iter() {
-        let ArrayKey::Str(name) = k else {
+    for (k, v) in &arr {
+        let KeyRef::Str(name) = k.kind() else {
             if mode == 2 || mode == 3 {
                 // EXTR_PREFIX_ALL/INVALID with numeric keys.
                 let nm = format!(
                     "{}_{}",
                     prefix,
-                    match k {
-                        ArrayKey::Int(i) => i.to_string(),
+                    match k.kind() {
+                        KeyRef::Int(i) => i.to_string(),
                         _ => String::new(),
                     }
                 );
                 let mut st = vars.borrow_mut();
                 let i = st.find_or_add(nm.as_bytes());
-                st.slots[i as usize] = Some(v.deref());
+                st.slots[i as usize] = v.deref();
                 n += 1;
             }
             continue;
@@ -2132,7 +2150,7 @@ fn extract(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let exists = {
             let mut st = vars.borrow_mut();
             st.find(name.as_bytes())
-                .is_some_and(|i| st.slots[i as usize].is_some())
+                .is_some_and(|i| st.slots[i as usize].is_def())
         };
         let target = match mode {
             1 => {
@@ -2171,11 +2189,10 @@ fn extract(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         if refs {
             let _ = v;
         }
-        match &mut st.slots[i] {
-            Some(Value::Reference(r)) if !refs => {
-                r.set(v.deref());
-            }
-            slot => *slot = Some(v.deref()),
+        let slot = &mut st.slots[i];
+        match slot.kind() {
+            Kind::Reference(r) if !refs => r.set(v.deref()),
+            _ => slot.set(v.deref()),
         }
         n += 1;
     }
@@ -2317,12 +2334,12 @@ fn iterator_count(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn iterator_apply(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Value::Object(o) = a.at(0) else {
+    let Owned::Object(o) = a.at(0).into_owned() else {
         return Ok(Value::Int(0));
     };
     let cb = a.at(1);
-    let args: Vec<Value> = match a.get(2) {
-        Some(Value::Array(x)) => x.iter().map(|(_, v)| v.clone()).collect(),
+    let args: Vec<Value> = match a.get(2).map(Value::into_owned) {
+        Some(Owned::Array(x)) => x.iter().map(|(_, v)| v.clone()).collect(),
         _ => Vec::new(),
     };
     // The callable is resolved once (`Z_PARAM_FUNC`'s `zend_fcall_info_cache`,
@@ -2560,15 +2577,15 @@ pub(crate) fn php_version_compare(a: &[u8], b: &[u8]) -> i32 {
                     (true, true) => php_stdstr::versioning::compare_numeric_version_forms(x, y),
                     (false, false) => {
                         let (o1, o2) = (special_order(x), special_order(y));
-                        (o1 > o2) as i32 - (o1 < o2) as i32
+                        i32::from(o1 > o2) - i32::from(o1 < o2)
                     }
                     (true, false) => {
                         let o = special_order(y);
-                        (4 > o) as i32 - (4 < o) as i32
+                        i32::from(4 > o) - i32::from(4 < o)
                     }
                     (false, true) => {
                         let o = special_order(x);
-                        (o > 4) as i32 - (o < 4) as i32
+                        i32::from(o > 4) - i32::from(o < 4)
                     }
                 }
             }
@@ -2577,7 +2594,7 @@ pub(crate) fn php_version_compare(a: &[u8], b: &[u8]) -> i32 {
                     1
                 } else {
                     let o = special_order(x);
-                    (o > 4) as i32 - (o < 4) as i32
+                    i32::from(o > 4) - i32::from(o < 4)
                 }
             }
             (None, Some(y)) => {
@@ -2585,7 +2602,7 @@ pub(crate) fn php_version_compare(a: &[u8], b: &[u8]) -> i32 {
                     -1
                 } else {
                     let o = special_order(y);
-                    (4 > o) as i32 - (4 < o) as i32
+                    i32::from(4 > o) - i32::from(4 < o)
                 }
             }
             (None, None) => 0,
@@ -2599,13 +2616,13 @@ pub(crate) fn php_version_compare(a: &[u8], b: &[u8]) -> i32 {
 
 /// `Z_PARAM_RESOURCE` of an untyped stub parameter: anything but a
 /// resource (closed or not) is a `TypeError`, in either mode
-/// (ref: Zend/zend_builtin_functions.c `get_resource_type`,
-/// `get_resource_id`; Zend/zend_API.c `zend_wrong_parameter_type_error`).
+/// (ref: `Zend/zend_builtin_functions.c` `get_resource_type`,
+/// `get_resource_id`; `Zend/zend_API.c` `zend_wrong_parameter_type_error`).
 fn resource_arg(vm: &mut Vm, a: &Args) -> VmResult<php_runtime::Resource> {
-    match a.at(0) {
-        Value::Resource(r) => Ok(r),
+    match a.at(0).into_owned() {
+        Owned::Resource(r) => Ok(r),
         other => {
-            let given = crate::typecheck::given_type(&other);
+            let given = crate::typecheck::given_type(&Value::from(other));
             Err(super::util::type_error(
                 vm,
                 a,
@@ -3183,20 +3200,21 @@ pub(crate) fn register(vm: &mut Vm) {
 #[cfg(test)]
 mod ini_get_tests {
     use super::{ini_value_str, INI_SHARED_MAX};
-    use php_runtime::Value;
 
     /// `ini_get()` shares one interned string per value, as php-src's
     /// `ZVAL_SET_INI_STR` (`debug_zval_dump(ini_get('precision'))` prints
     /// `string(2) "14" interned` under `/usr/bin/php8.5 -n`).
     #[test]
     fn ini_get_values_are_shared_interned_strings() {
-        let (Value::Str(a), Value::Str(b)) = (ini_value_str(b"files"), ini_value_str(b"files"))
-        else {
+        let (Ok(a), Ok(b)) = (
+            ini_value_str(b"files").try_into_str(),
+            ini_value_str(b"files").try_into_str(),
+        ) else {
             panic!("ini_get value is not a string");
         };
         assert!(a.is_interned());
         assert!(php_runtime::ZStr::ptr_eq(&a, &b));
-        let Value::Str(long) = ini_value_str(&vec![b'x'; INI_SHARED_MAX + 1]) else {
+        let Ok(long) = ini_value_str(&vec![b'x'; INI_SHARED_MAX + 1]).try_into_str() else {
             panic!("ini_get value is not a string");
         };
         assert!(!long.is_interned());
@@ -3256,7 +3274,7 @@ mod func_get_args_tests {
         let sink = Sink::default();
         let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
         vm.run_script(
-            br#"<?php
+            br"<?php
 function f($a, $b = 5) { $a = 'changed'; return func_get_args(); }
 function g($a, &$r) { $r = 9; unset($a); return func_get_args(); }
 function h($a) { return func_get_args(); }
@@ -3266,7 +3284,7 @@ function show($l) { echo '['; foreach ($l as $i => $e) { echo $i, '=', $e === nu
 $v = 1;
 show(f(1)); show(f(1, 2)); show(f(1, 2, 3, 4)); show(g(1, $v)); show(h(...[1, 2])); show(k(1, 2));
 show(v(1, 2, 3));
-"#,
+",
             "fga.php",
         );
         drop(vm);
@@ -3278,7 +3296,7 @@ show(v(1, 2, 3));
     }
 
     /// `func_get_args()` written in a function body compiles to
-    /// `Op::FuncGetArgs` (zend_compile_func_get_args), whose handler reads
+    /// `Op::FuncGetArgs` (`zend_compile_func_get_args`), whose handler reads
     /// a plain frame directly: methods, static methods with a reference
     /// parameter, closures, generators and an unset parameter give what
     /// `/usr/bin/php8.5 -n` prints.
@@ -3287,7 +3305,7 @@ show(v(1, 2, 3));
         let sink = Sink::default();
         let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
         vm.run_script(
-            br#"<?php
+            br"<?php
 class C { function m($a) { $a = 7; return func_get_args(); } static function s(&$r, $z = 3) { $r++; return func_get_args(); } }
 $c = function ($p) use (&$c) { return func_get_args(); };
 function show($l) { echo '['; foreach ($l as $i => $e) { echo $i, '=', $e === null ? 'N' : $e, ' '; } echo ']'; }
@@ -3297,7 +3315,7 @@ function gen($a) { yield func_get_args(); }
 foreach (gen(4, 5) as $v) show($v);
 function d($a) { unset($a); return func_get_args(); }
 show(d(1, 2));
-"#,
+",
             "fga2.php",
         );
         drop(vm);

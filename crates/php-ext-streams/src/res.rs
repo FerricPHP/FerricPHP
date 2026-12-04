@@ -11,6 +11,7 @@
 //! the stream is queued and closed by the next stream function or at
 //! request shutdown.
 
+use php_runtime::{Kind, Owned};
 use std::cell::{Cell, RefCell, RefMut};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -101,7 +102,7 @@ impl StreamCell {
 
     /// Keeps a context resource alive with the stream.
     pub fn keep_context(&self, v: Value) {
-        if let Value::Resource(r) = v {
+        if let Owned::Resource(r) = v.into_owned() {
             *self.ctx_keep.borrow_mut() = ctx_cell_of(&r);
         }
     }
@@ -346,7 +347,7 @@ pub fn new_persistent(stream: Stream, pid: Option<String>) -> Value {
 /// connection whose TLS handshake failed: `php_stream_close()` in
 /// `php_stream_xport_create()` once the stream had its resource).
 pub fn close_failed(v: &Value) {
-    let Value::Resource(r) = v else {
+    let Kind::Resource(r) = v.kind() else {
         return;
     };
     if let Some(mut s) = cell_of(r).and_then(|c| c.take()) {
@@ -563,8 +564,12 @@ pub fn fclosing<R>(id: u64, f: impl FnOnce() -> R) -> R {
 /// An exception escaping a filter callback while the resource list is
 /// destroyed: "Fatal error: Uncaught ..." (`zend_exception_error`).
 fn report_uncaught(vm: &mut Vm, e: &php_runtime::Obj) {
-    let text = match vm.call_method_by_name(e, "__toString", Vec::new()) {
-        Ok(Value::Str(s)) => s.to_string_lossy(),
+    let text = match vm
+        .call_method_by_name(e, "__toString", Vec::new())
+        .as_ref()
+        .map(Value::kind)
+    {
+        Ok(Kind::Str(s)) => s.to_string_lossy(),
         _ => return,
     };
     let _ = vm.raise(1, &format!("Uncaught {text}\n  thrown"));
@@ -734,7 +739,7 @@ pub fn default_context() -> Resource {
         if let Some(r) = d.as_ref() {
             return r.clone();
         }
-        let Value::Resource(r) = new_context(StreamContext::new()) else {
+        let Owned::Resource(r) = new_context(StreamContext::new()).into_owned() else {
             unreachable!("new_context returns a resource")
         };
         *d = Some(r.clone());
@@ -755,14 +760,14 @@ pub fn fname(a: &Args) -> String {
 
 /// Argument `n` (0-based) as a resource, with ZPP's `TypeError`.
 pub fn resource_arg(vm: &mut Vm, a: &Args, n: usize) -> VmResult<Resource> {
-    match a.at(n) {
-        Value::Resource(r) => Ok(r),
+    match a.at(n).into_owned() {
+        Owned::Resource(r) => Ok(r),
         other => Err(a.type_error(
             vm,
             n + 1,
             &format!(
                 "must be of type resource, {} given",
-                bridge::given_type(&other)
+                bridge::given_type(&Value::from(other))
             ),
         )),
     }
@@ -809,8 +814,8 @@ pub fn context_arg(
     n: usize,
     no_default: bool,
 ) -> VmResult<Option<ContextRef>> {
-    match a.at(n) {
-        Value::Null => {
+    match a.at(n).into_owned() {
+        Owned::Null => {
             if no_default {
                 crate::errors::set_operation_context(None);
                 Ok(None)
@@ -820,7 +825,7 @@ pub fn context_arg(
                 Ok(c)
             }
         }
-        Value::Resource(r) => match ctx_cell_of(&r) {
+        Owned::Resource(r) => match ctx_cell_of(&r) {
             Some(c) => {
                 crate::errors::set_operation_context(Some(Rc::clone(&c.ctx)));
                 Ok(Some(Rc::clone(&c.ctx)))
@@ -838,7 +843,7 @@ pub fn context_arg(
             n + 1,
             &format!(
                 "must be of type resource or null, {} given",
-                bridge::given_type(&other)
+                bridge::given_type(&Value::from(other))
             ),
         )),
     }
@@ -878,16 +883,20 @@ pub fn with_stream<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn stream_registry() {
         let s = php_streams::memory::memory_create(php_streams::mode::TempMode::Default);
         let id = s.id();
         let v = new_stream(s, None);
-        let Value::Resource(r) = &v else { panic!() };
+        let Kind::Resource(r) = &v.kind() else {
+            panic!()
+        };
         assert_eq!(stream_id_of(r), Some(id));
         let alias = stream_value_by_id(id).expect("alias");
-        let Value::Resource(ar) = &alias else {
+        let Kind::Resource(ar) = &alias.kind() else {
             panic!()
         };
         assert_eq!(ar.handle(), r.handle());
@@ -900,8 +909,8 @@ mod tests {
     fn released_contexts_leave_the_registry() {
         let before = CONTEXTS.with(|m| m.borrow().len());
         let v = new_context(StreamContext::new());
-        let Some(cell) = (match &v {
-            Value::Resource(r) => ctx_cell_of(r),
+        let Some(cell) = (match &v.kind() {
+            Kind::Resource(r) => ctx_cell_of(r),
             _ => None,
         }) else {
             panic!("context resource expected")
@@ -924,7 +933,9 @@ mod tests {
         );
         let id = s.id();
         let v = new_stream(s, None);
-        let Value::Resource(r) = &v else { panic!() };
+        let Kind::Resource(r) = &v.kind() else {
+            panic!()
+        };
         let inner = ENCLOSED
             .with(|m| m.borrow().get(&id).cloned())
             .expect("enclosed");
@@ -949,13 +960,17 @@ mod tests {
     #[test]
     fn open_streams_hold_their_context() {
         let cv = new_context(StreamContext::new());
-        let Value::Resource(cr) = &cv else { panic!() };
+        let Kind::Resource(cr) = &cv.kind() else {
+            panic!()
+        };
         let ctx = ctx_cell_of(cr).expect("ctx");
         assert_eq!(context_refs_held(cr), 0);
         let mut s = php_streams::memory::memory_create(php_streams::mode::TempMode::Default);
         s.context = Some(Rc::clone(&ctx.ctx));
         let sv = new_stream(s, None);
-        let Value::Resource(sr) = &sv else { panic!() };
+        let Kind::Resource(sr) = &sv.kind() else {
+            panic!()
+        };
         assert_eq!(context_refs_held(cr), 1);
         let cell = cell_of(sr).expect("cell");
         drop(cell.take());
@@ -965,10 +980,12 @@ mod tests {
     #[test]
     fn context_alias() {
         let v = new_context(StreamContext::new());
-        let Value::Resource(r) = &v else { panic!() };
+        let Kind::Resource(r) = &v.kind() else {
+            panic!()
+        };
         let cell = ctx_cell_of(r).expect("ctx");
         let alias = context_value(&cell.ctx);
-        let Value::Resource(ar) = &alias else {
+        let Kind::Resource(ar) = &alias.kind() else {
             panic!()
         };
         assert_eq!(ar.handle(), r.handle());

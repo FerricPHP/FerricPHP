@@ -10,6 +10,7 @@
 //! operation: the stream errors it raised (diagnostics with a code) are
 //! reported when it ends, according to the context of the call.
 
+use php_runtime::Kind;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -96,7 +97,7 @@ fn option(ctx: Option<&ContextRef>, name: &[u8]) -> Option<Value> {
 /// The case name of an enum option of class `class`, or `Err` when the
 /// value has another type.
 fn enum_option(vm: &mut Vm, v: &Value, class: &str) -> Result<String, ()> {
-    let Value::Object(o) = v else {
+    let Kind::Object(o) = v.kind() else {
         return Err(());
     };
     if !o.class_name().eq_ignore_ascii_case(class.as_bytes()) {
@@ -472,7 +473,7 @@ mod tests {
         }
     }
 
-    /// `php_stream_call_error_handler()`: the TypeError for a handler that
+    /// `php_stream_call_error_handler()`: the `TypeError` for a handler that
     /// is not callable carries `zend_is_callable()`'s reason.
     #[test]
     fn invalid_error_handler_names_the_reason() {

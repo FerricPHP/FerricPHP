@@ -5,6 +5,8 @@
 use php_intl::calendar::{IntlCalendar, PhpDateTime};
 use php_intl::msgformat::{self as lib, MessageFormatter, MsgKey, MsgParsed, MsgValue};
 use php_runtime::{ArrayKey, Obj, Value, ZArray, ZStr};
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut};
 use php_vm::ext::{Args, NativeFn, VmResult};
 use php_vm::Vm;
 
@@ -69,14 +71,14 @@ enum Owned {
 }
 
 fn owned(vm: &mut Vm, v: &Value) -> VmResult<Owned> {
-    Ok(match v.deref() {
-        Value::Null => Owned::Null,
-        Value::Bool(b) => Owned::Bool(b),
-        Value::Int(i) => Owned::Int(i),
-        Value::Float(f) => Owned::Float(f),
-        Value::Str(z) => Owned::Str(z),
-        Value::Array(arr) => Owned::Array(!arr.is_empty()),
-        Value::Object(o) => {
+    Ok(match v.deref().into_owned() {
+        php_runtime::Owned::Undef | php_runtime::Owned::Null => Owned::Null,
+        php_runtime::Owned::Bool(b) => Owned::Bool(b),
+        php_runtime::Owned::Int(i) => Owned::Int(i),
+        php_runtime::Owned::Float(f) => Owned::Float(f),
+        php_runtime::Owned::Str(z) => Owned::Str(z),
+        php_runtime::Owned::Array(arr) => Owned::Array(!arr.is_empty()),
+        php_runtime::Owned::Object(o) => {
             if dt::instance_of(&o, "DateTimeInterface") {
                 Owned::DateTime(dt::php_datetime(vm, &o)?)
             } else if dt::instance_of(&o, "IntlCalendar") {
@@ -118,7 +120,7 @@ fn view(o: &Owned) -> MsgValue<'_> {
 
 fn owned_args(vm: &mut Vm, arr: &ZArray) -> VmResult<Vec<(ArrayKey, Owned)>> {
     let mut out = Vec::with_capacity(arr.len());
-    for (k, v) in arr.iter() {
+    for (k, v) in arr {
         out.push((k.clone(), owned(vm, v)?));
     }
     Ok(out)
@@ -128,9 +130,9 @@ fn views(args: &[(ArrayKey, Owned)]) -> Vec<(MsgKey<'_>, MsgValue<'_>)> {
     args.iter()
         .map(|(k, v)| {
             (
-                match k {
-                    ArrayKey::Int(i) => MsgKey::Index(*i),
-                    ArrayKey::Str(z) => MsgKey::Name(z.as_bytes()),
+                match k.kind() {
+                    KeyRef::Int(i) => MsgKey::Index(*i),
+                    KeyRef::Str(z) => MsgKey::Name(z.as_bytes()),
                 },
                 view(v),
             )

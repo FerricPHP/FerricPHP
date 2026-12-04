@@ -8,6 +8,7 @@ use crate::HT_MAX_SIZE;
 use php_runtime::{
     ArrayKey, HashTable, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
 };
+use php_runtime::{KeyRef, Kind, Owned};
 
 /// Checks that every argument is an array; `first_name` is the declared
 /// name of the first parameter (`None` when it is variadic).
@@ -18,13 +19,13 @@ fn arrays<'a>(
 ) -> RtResult<Vec<&'a ZArray>> {
     args.iter()
         .enumerate()
-        .map(|(i, a)| match a {
-            Value::Array(t) => Ok(t),
-            other => Err(not_array_error(
+        .map(|(i, a)| match a.kind() {
+            Kind::Array(t) => Ok(t),
+            _ => Err(not_array_error(
                 func,
                 i + 1,
                 if i == 0 { first_name } else { None },
-                other,
+                a,
             )),
         })
         .collect()
@@ -40,9 +41,9 @@ fn too_many() -> RuntimeError {
 /// integer keys are renumbered).
 pub fn php_array_merge(dest: &mut HashTable, src: &HashTable) -> RtResult<()> {
     for (k, v) in src {
-        match k {
-            ArrayKey::Str(s) => update_str(dest, s, copy_elem(v)),
-            ArrayKey::Int(_) => {
+        match k.kind() {
+            KeyRef::Str(s) => update_str(dest, s, copy_elem(v)),
+            KeyRef::Int(_) => {
                 dest.push(copy_elem(v)).map_err(|_| cannot_add_element())?;
             }
         }
@@ -85,7 +86,7 @@ fn merge_recursive<C: RuntimeContext + ?Sized>(
     guard: &mut Guard,
 ) -> RtResult<()> {
     for (k, src_entry) in src {
-        let ArrayKey::Str(s) = k else {
+        let KeyRef::Str(s) = k.kind() else {
             dest.push(copy_elem(src_entry))
                 .map_err(|_| cannot_add_element())?;
             continue;
@@ -95,14 +96,14 @@ fn merge_recursive<C: RuntimeContext + ?Sized>(
             continue;
         };
         let src_zval = deref(src_entry);
-        let thash = match deref(&dest_entry) {
-            Value::Array(a) => Some(a.addr()),
+        let thash = match deref(&dest_entry).into_owned() {
+            Owned::Array(a) => Some(a.addr()),
             _ => None,
         };
         if thash.is_some_and(|t| guard.contains(t)) {
             return Err(RuntimeError::Error("Recursion detected".to_string()));
         }
-        let mut new_dest = if matches!(dest_entry, Value::Null) {
+        let mut new_dest = if dest_entry.is_null() {
             let mut t = HashTable::with_capacity(1);
             let _ = t.push(Value::Null);
             ZArray::from_table(t)
@@ -110,11 +111,12 @@ fn merge_recursive<C: RuntimeContext + ?Sized>(
             dest_entry.to_array(ctx)?
         };
         drop(dest_entry);
-        let src_zval = match src_zval {
-            Value::Object(_) => Value::Array(src_zval.to_array(ctx)?),
-            other => other,
+        let src_zval = if src_zval.ty() == php_runtime::ty::OBJECT {
+            Value::Array(src_zval.to_array(ctx)?)
+        } else {
+            src_zval
         };
-        if let Value::Array(sa) = &src_zval {
+        if let Kind::Array(sa) = src_zval.kind() {
             if let Some(t) = thash {
                 guard.push(t);
             }
@@ -151,21 +153,23 @@ fn merge_wrapper<C: RuntimeContext + ?Sized>(
     if count >= u64::from(HT_MAX_SIZE) {
         return Err(too_many());
     }
-    if let [Value::Array(a), Value::Array(b)] = args {
-        let ret = if a.is_empty() {
-            Some(b)
-        } else if b.is_empty() {
-            Some(a)
-        } else {
-            None
-        };
-        if let Some(ret) = ret {
-            if ret.is_packed() {
-                if ret.is_without_holes() {
+    if let [av, bv] = args {
+        if let (Kind::Array(a), Kind::Array(b)) = (av.kind(), bv.kind()) {
+            let ret = if a.is_empty() {
+                Some(b)
+            } else if b.is_empty() {
+                Some(a)
+            } else {
+                None
+            };
+            if let Some(ret) = ret {
+                if ret.is_packed() {
+                    if ret.is_without_holes() {
+                        return Ok(ret.clone());
+                    }
+                } else if ret.keys().all(|k| matches!(k.kind(), KeyRef::Str(_))) {
                     return Ok(ret.clone());
                 }
-            } else if ret.keys().all(|k| matches!(k, ArrayKey::Str(_))) {
-                return Ok(ret.clone());
             }
         }
     }
@@ -196,10 +200,10 @@ fn merge_wrapper<C: RuntimeContext + ?Sized>(
     } else {
         HashTable::with_capacity_mixed(size)
     };
-    for (k, v) in src.iter() {
-        match k {
-            ArrayKey::Str(s) => append_str(&mut dest, s, copy_elem(v)),
-            ArrayKey::Int(_) => {
+    for (k, v) in src {
+        match k.kind() {
+            KeyRef::Str(s) => append_str(&mut dest, s, copy_elem(v)),
+            KeyRef::Int(_) => {
                 let _ = dest.push(copy_elem(v));
             }
         }
@@ -216,8 +220,8 @@ fn merge_wrapper<C: RuntimeContext + ?Sized>(
 
 /// The array an argument holds (checked by [`check_arrays`]).
 fn as_table(v: &Value) -> Option<&ZArray> {
-    match v {
-        Value::Array(t) => Some(t),
+    match v.kind() {
+        Kind::Array(t) => Some(t),
         _ => None,
     }
 }
@@ -226,7 +230,7 @@ fn as_table(v: &Value) -> Option<&ZArray> {
 /// is not an array.
 fn check_arrays(func: &str, args: &[Value], first_name: Option<&str>) -> RtResult<()> {
     for (i, a) in args.iter().enumerate() {
-        if !matches!(a, Value::Array(_)) {
+        if !matches!(a.kind(), Kind::Array(_)) {
             return Err(not_array_error(
                 func,
                 i + 1,
@@ -260,16 +264,16 @@ fn replace_recursive(dest: &mut HashTable, src: &HashTable, guard: &mut Guard) -
     for (k, src_entry) in src {
         let src_zval = deref(src_entry);
         let dest_entry = dest.get(k).cloned();
-        let (Value::Array(sa), Some(dest_entry)) = (&src_zval, dest_entry) else {
+        let (Kind::Array(sa), Some(dest_entry)) = (src_zval.kind(), dest_entry) else {
             dest.insert(k.clone(), copy_elem(src_entry));
             continue;
         };
-        let Value::Array(da) = deref(&dest_entry) else {
+        let Owned::Array(da) = deref(&dest_entry).into_owned() else {
             dest.insert(k.clone(), copy_elem(src_entry));
             continue;
         };
-        let same_ref = match (src_entry, &dest_entry) {
-            (Value::Reference(a), Value::Reference(b)) => {
+        let same_ref = match (src_entry.kind(), &dest_entry.kind()) {
+            (Kind::Reference(a), Kind::Reference(b)) => {
                 php_runtime::PhpRef::ptr_eq(a, b) && a.refcount() % 2 == 1
             }
             _ => false,
@@ -320,10 +324,10 @@ fn replace_into(dest: &mut HashTable, src: &HashTable) {
         }
         return;
     }
-    for (k, v) in src.iter() {
-        match k {
-            ArrayKey::Int(i) => drop(dest.insert_int(*i, copy_elem(v))),
-            ArrayKey::Str(s) => drop(dest.insert_str_raw(s.clone(), copy_elem(v))),
+    for (k, v) in src {
+        match k.kind() {
+            KeyRef::Int(i) => drop(dest.insert_int(*i, copy_elem(v))),
+            KeyRef::Str(s) => drop(dest.insert_str_raw(s.clone(), copy_elem(v))),
         }
     }
 }

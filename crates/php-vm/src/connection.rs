@@ -11,6 +11,7 @@
 
 use crate::ext::{Args, VmResult};
 use crate::{Throw, Vm};
+use php_runtime::Kind;
 use php_runtime::Value;
 use php_sapi::connection;
 use php_support::output::{status as output_status, OutputHost};
@@ -81,7 +82,7 @@ pub fn connection_status(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 pub fn ignore_user_abort(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let old = vm.ini_bool("ignore_user_abort");
     if let Some(v) = a.opt(0) {
-        let on = matches!(v, Value::Bool(true));
+        let on = matches!(v.kind(), Kind::Bool(true));
         let mut sink: Vec<php_support::Diagnostic> = Vec::new();
         let altered = vm.ini.alter(
             "ignore_user_abort",

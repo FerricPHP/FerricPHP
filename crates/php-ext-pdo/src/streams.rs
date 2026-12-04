@@ -5,6 +5,7 @@
 //! parameters), shared with `php-ext-streams` so that `fread()`,
 //! `fseek()`, `stream_get_contents()` & co. work on them.
 
+use php_runtime::Owned;
 use php_runtime::Value;
 use php_streams::stream::Stream;
 use php_vm::{Vm, VmResult};
@@ -18,7 +19,7 @@ pub fn new_stream(stream: Stream) -> Value {
 /// remaining contents of a stream resource (`None` when the value is not
 /// an open stream).
 pub fn read_stream(vm: &mut Vm, value: &Value) -> Option<Vec<u8>> {
-    let Value::Resource(r) = value.deref() else {
+    let Owned::Resource(r) = value.deref().into_owned() else {
         return None;
     };
     let cell = php_ext_streams::res::cell_of(&r)?;

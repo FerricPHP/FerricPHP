@@ -4,6 +4,7 @@
 //! its stub signature (the VM performs argument parsing) and dispatched
 //! by name to `php_dom::dispatch`.
 
+use php_runtime::{KeyRef, Kind, Owned};
 use std::rc::Rc;
 
 use php_dom::classes::{find_method, MethodInfo};
@@ -154,28 +155,28 @@ fn convert_args(vm: &mut Vm, a: &Args, meta: &MethodMeta) -> VmResult<Vec<DomVal
         let dv = if is_callable && !v.is_null() {
             DomValue::Callable(Rc::new(v.clone()))
         } else if reg_fns {
-            match &v {
-                Value::Array(arr) => {
+            match v.kind() {
+                Kind::Array(arr) => {
                     let mut items = Vec::with_capacity(arr.len());
-                    for (k, e) in arr.iter() {
+                    for (k, e) in arr {
                         let e = e.deref();
-                        let (key, ev) = match k {
-                            php_runtime::ArrayKey::Int(i) => {
+                        let (key, ev) = match k.kind() {
+                            KeyRef::Int(i) => {
                                 // List entries are function names
                                 // (`zval_try_get_string`).
                                 let s = vm.value_to_string(&e)?;
                                 (DomKey::Int(*i), DomValue::Str(s.as_bytes().to_vec()))
                             }
-                            php_runtime::ArrayKey::Str(s) => {
-                                let ev = match &e {
-                                    Value::Str(s) => DomValue::Str(s.as_bytes().to_vec()),
+                            KeyRef::Str(s) => {
+                                let ev = match e.kind() {
+                                    Kind::Str(s) => DomValue::Str(s.as_bytes().to_vec()),
                                     _ if vm.is_callable(&e) => {
                                         DomValue::Callable(Rc::new(e.clone()))
                                     }
-                                    Value::Array(_) | Value::Object(_) => {
+                                    Kind::Array(_) | Kind::Object(_) => {
                                         DomValue::Other(vm.callable_error_message(&e))
                                     }
-                                    other => to_dom(vm, other),
+                                    _ => to_dom(vm, &e),
                                 };
                                 (DomKey::Str(s.as_bytes().to_vec()), ev)
                             }
@@ -184,7 +185,7 @@ fn convert_args(vm: &mut Vm, a: &Args, meta: &MethodMeta) -> VmResult<Vec<DomVal
                     }
                     DomValue::Array(items)
                 }
-                other => to_dom(vm, other),
+                _ => to_dom(vm, &v),
             }
         } else {
             to_dom(vm, &v)
@@ -251,7 +252,7 @@ fn static_method(vm: &mut Vm, a: &Args) -> VmResult<Value> {
 /// (ref: ext/dom/xpath.c). `None` hands arguments the generic path reports
 /// (null bytes, non-strings) back to it.
 fn quote(vm: &mut Vm, a: &Args) -> VmResult<Option<Value>> {
-    let Some(Value::Str(s)) = a.values.first().map(Value::deref) else {
+    let Some(Owned::Str(s)) = a.values.first().map(Value::deref).map(Value::into_owned) else {
         return Ok(None);
     };
     let input = s.as_bytes();
@@ -368,11 +369,11 @@ fn fast_method(vm: &mut Vm, a: &Args, fast: u8, d: &DomObject) -> VmResult<Optio
         return Ok(None);
     };
     let passed = a.passed.iter().rposition(|&p| p).map_or(0, |i| i + 1);
-    let r = match (fast, passed, a.values.first()) {
-        (FAST_HAS_ATTRIBUTE, 1, Some(Value::Str(s))) => {
+    let r = match (fast, passed, a.values.first().map(Value::kind)) {
+        (FAST_HAS_ATTRIBUTE, 1, Some(Kind::Str(s))) => {
             run::direct(vm, || n.has_attribute(s.as_bytes()).map(DomValue::Bool))?
         }
-        (FAST_GET_ATTRIBUTE, 1, Some(Value::Str(s))) => {
+        (FAST_GET_ATTRIBUTE, 1, Some(Kind::Str(s))) => {
             run::direct(vm, || n.get_attribute(s.as_bytes()).map(DomValue::opt_str))?
         }
         (FAST_HAS_CHILD_NODES, 0, _) => {

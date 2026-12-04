@@ -8,13 +8,15 @@ use php_bcmath::{BcError, BcMath, FastOp, SmallOut};
 use php_date::{api, state as date_state, tz::TzInfo};
 use php_runtime::float::{precision_digits, zend_gcvt};
 use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
+use php_runtime::{KeyRef, Kind};
 use php_stdstr::url::{self, ParseUrlResult, UrlPart};
 use std::sync::Arc;
 
 /// `checkdate(int $month, int $day, int $year)`
 /// (ref: `ext/date/php_date.c` `PHP_FUNCTION(checkdate)`).
 fn checkdate(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Int(m), Value::Int(d), Value::Int(y)] = args else {
+    let &[Kind::Int(m), Kind::Int(d), Kind::Int(y)] = php_runtime::Kinds::of(args).as_slice()
+    else {
         return None;
     };
     const DAYS: [i64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
@@ -30,7 +32,7 @@ fn checkdate(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `hash_equals(string $known, string $user)`
 /// (ref: `ext/hash/hash.c` `PHP_FUNCTION(hash_equals)`).
 fn hash_equals(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Str(known), Value::Str(user)] = args else {
+    let &[Kind::Str(known), Kind::Str(user)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     Some(Value::Bool(php_hash::hash_equals(
@@ -45,14 +47,14 @@ fn get_debug_type(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let [v] = args else {
         return None;
     };
-    let name = match v {
-        Value::Null => "null",
-        Value::Bool(_) => "bool",
-        Value::Int(_) => "int",
-        Value::Float(_) => "float",
-        Value::Str(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(o) => {
+    let name = match v.kind() {
+        Kind::Undef | Kind::Null => "null",
+        Kind::Bool(_) => "bool",
+        Kind::Int(_) => "int",
+        Kind::Float(_) => "float",
+        Kind::Str(_) => "string",
+        Kind::Array(_) => "array",
+        Kind::Object(o) => {
             let c = crate::object::class_of(o);
             if c.flags & crate::class::cflags::ANON == 0 {
                 return Some(Value::Str(c.name.clone()));
@@ -136,7 +138,7 @@ const STR_REPEAT_MAX: usize = 256;
 /// `str_repeat(string $string, int $times)` of a small result
 /// (ref: `ext/standard/string.c` `PHP_FUNCTION(str_repeat)`).
 fn str_repeat(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Str(s), Value::Int(times)] = args else {
+    let &[Kind::Str(s), Kind::Int(times)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     let times = *times;
@@ -187,17 +189,17 @@ const BC_POW_EXPO_LEN: usize = 2;
 /// An operand's bytes: a string (an int would be a `TypeError` under
 /// `strict_types`).
 fn bc_operand(v: &Value) -> Option<&[u8]> {
-    match v {
-        Value::Str(s) => Some(s.as_bytes()).filter(|b| b.len() <= BC_MAX_LEN),
+    match v.kind() {
+        Kind::Str(s) => Some(s.as_bytes()).filter(|b| b.len() <= BC_MAX_LEN),
         _ => None,
     }
 }
 
 /// The `$scale` argument: absent or `null` is `bcmath.scale`.
 fn bc_scale(vm: &Vm, arg: Option<&&Value>) -> Option<i64> {
-    match arg {
-        Some(Value::Int(s)) => Some(*s),
-        None | Some(Value::Null) => Some(vm.ini_long("bcmath.scale")),
+    match arg.map(|v| v.kind()) {
+        Some(Kind::Int(s)) => Some(*s),
+        None | Some(Kind::Null) => Some(vm.ini_long("bcmath.scale")),
         _ => None,
     }
     .filter(|s| (0..=BC_MAX_SCALE).contains(s))
@@ -317,11 +319,12 @@ fn bccomp(vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// `bcscale()` without a new scale: the current `bcmath.scale`.
 fn bcscale(vm: &Vm, args: &[&Value]) -> Option<Value> {
-    match args {
-        [] | [Value::Null] => Some(Value::Int(
+    if matches!(args, [] | [_]) && args.first().is_none_or(|v| v.is_null()) {
+        Some(Value::Int(
             bc_state(vm.ini_long("bcmath.scale")).default_scale(),
-        )),
-        _ => None,
+        ))
+    } else {
+        None
     }
 }
 
@@ -409,27 +412,27 @@ fn serialize_value(vm: &Vm, buf: &mut Vec<u8>, v: &Value, depth: usize) -> Optio
     if buf.len() > SERIALIZE_MAX {
         return None;
     }
-    match v {
-        Value::Null => buf.extend_from_slice(b"N;"),
-        Value::Bool(false) => buf.extend_from_slice(b"b:0;"),
-        Value::Bool(true) => buf.extend_from_slice(b"b:1;"),
-        Value::Int(i) => put_num(buf, b"i:", *i, b";"),
-        Value::Float(f) => {
+    match v.kind() {
+        Kind::Undef | Kind::Null => buf.extend_from_slice(b"N;"),
+        Kind::Bool(false) => buf.extend_from_slice(b"b:0;"),
+        Kind::Bool(true) => buf.extend_from_slice(b"b:1;"),
+        Kind::Int(i) => put_num(buf, b"i:", *i, b";"),
+        Kind::Float(f) => {
             let p = precision_digits(vm.ini_long("serialize_precision"));
             buf.extend_from_slice(b"d:");
             buf.extend_from_slice(zend_gcvt(*f, p, b'.', b'E').as_bytes());
             buf.push(b';');
         }
-        Value::Str(s) => put_string(buf, s.as_bytes()),
-        Value::Array(a) => {
+        Kind::Str(s) => put_string(buf, s.as_bytes()),
+        Kind::Array(a) => {
             if depth >= SERIALIZE_DEPTH {
                 return None;
             }
             put_len(buf, b"a:", a.len(), b":{");
-            for (k, e) in a.iter() {
-                match k {
-                    ArrayKey::Int(i) => put_num(buf, b"i:", *i, b";"),
-                    ArrayKey::Str(s) => put_string(buf, s.as_bytes()),
+            for (k, e) in a {
+                match k.kind() {
+                    KeyRef::Int(i) => put_num(buf, b"i:", *i, b";"),
+                    KeyRef::Str(s) => put_string(buf, s.as_bytes()),
                 }
                 serialize_value(vm, buf, e, depth + 1)?;
             }
@@ -515,9 +518,9 @@ fn url_array(p: &url::ParsedUrl) -> Value {
 /// (ref: `ext/standard/url.c` `PHP_FUNCTION(parse_url)`); an unknown
 /// component is the framed call's `ValueError`.
 fn parse_url(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (u, component) = match args {
-        [Value::Str(u)] => (u, -1),
-        [Value::Str(u), Value::Int(c)] => (u, *c),
+    let (u, component) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(u)] => (u, -1),
+        [Kind::Str(u), Kind::Int(c)] => (u, *c),
         _ => return None,
     };
     if u.len() > PARSE_URL_MAX {
@@ -536,21 +539,22 @@ fn parse_url(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// false is its deprecation)
 /// (ref: `Zend/zend_builtin_functions.c` `is_a_impl()`).
 fn is_a_object(vm: &Vm, args: &[&Value], subclass_only: bool) -> Option<Value> {
-    let (first, Value::Str(target)) = (args.first().copied()?, args.get(1).copied()?) else {
+    let (first, Kind::Str(target)) = (args.first().copied()?.kind(), args.get(1).copied()?.kind())
+    else {
         return None;
     };
     if args.len() > 3 {
         return None;
     }
-    let allow_string = match args.get(2) {
+    let allow_string = match args.get(2).map(|v| v.kind()) {
         None => subclass_only,
-        Some(Value::Bool(b)) => *b,
+        Some(Kind::Bool(b)) => *b,
         Some(_) => return None,
     };
     let named;
     let cls = match first {
-        Value::Object(o) => crate::object::class_of(o),
-        Value::Str(name) if allow_string => {
+        Kind::Object(o) => crate::object::class_of(o),
+        Kind::Str(name) if allow_string => {
             let Some(c) = vm.find_class(name.as_bytes()) else {
                 let bytes = name.as_bytes();
                 let bytes = bytes.strip_prefix(b"\\").unwrap_or(bytes);
@@ -600,9 +604,9 @@ fn default_tz(vm: &Vm) -> Option<Arc<TzInfo>> {
 /// The optional `?int $timestamp` argument `n`: the sent integer, now
 /// when it is omitted or null, `None` for any other value.
 fn date_ts(args: &[&Value], n: usize) -> Option<i64> {
-    match args.get(n) {
-        None | Some(Value::Null) => Some(date_state::php_time()),
-        Some(Value::Int(i)) => Some(*i),
+    match args.get(n).map(|v| v.kind()) {
+        None | Some(Kind::Null) => Some(date_state::php_time()),
+        Some(Kind::Int(i)) => Some(*i),
         Some(_) => None,
     }
 }
@@ -632,8 +636,8 @@ fn date_value(v: &api::Value) -> Value {
 
 /// The format argument of `date()`, `gmdate()` and `idate()`.
 fn date_format<'a>(args: &[&'a Value]) -> Option<&'a ZStr> {
-    match args.first() {
-        Some(Value::Str(f)) if f.len() <= DATE_FORMAT_MAX => Some(f),
+    match args.first().map(|v| v.kind()) {
+        Some(Kind::Str(f)) if f.len() <= DATE_FORMAT_MAX => Some(f),
         _ => None,
     }
 }
@@ -686,7 +690,7 @@ fn idate(vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `mktime()` / `gmmktime()` of integer (or null) arguments
 /// (ref: `ext/date/php_date.c` `php_mktime()`).
 fn mktime_of(vm: &Vm, args: &[&Value], gmt: bool) -> Option<Value> {
-    let [Value::Int(hour), rest @ ..] = args else {
+    let Some((Kind::Int(hour), rest)) = args.split_first().map(|(h, r)| (h.kind(), r)) else {
         return None;
     };
     if rest.len() > 5 {
@@ -694,9 +698,9 @@ fn mktime_of(vm: &Vm, args: &[&Value], gmt: bool) -> Option<Value> {
     }
     let mut parts = [None; 5];
     for (slot, v) in parts.iter_mut().zip(rest) {
-        *slot = match v {
-            Value::Int(i) => Some(*i),
-            Value::Null => None,
+        *slot = match v.kind() {
+            Kind::Int(i) => Some(*i),
+            Kind::Undef | Kind::Null => None,
             _ => return None,
         };
     }
@@ -730,9 +734,9 @@ fn localtime(vm: &Vm, args: &[&Value]) -> Option<Value> {
     if args.len() > 2 {
         return None;
     }
-    let assoc = match args.get(1) {
+    let assoc = match args.get(1).map(|v| v.kind()) {
         None => false,
-        Some(Value::Bool(b)) => *b,
+        Some(Kind::Bool(b)) => *b,
         Some(_) => return None,
     };
     let ts = date_ts(args, 0)?;
@@ -768,7 +772,7 @@ fn getdate(vm: &Vm, args: &[&Value]) -> Option<Value> {
         Value::Int(ts),
     ];
     for (slot, v) in table.values_mut().zip(vals) {
-        *slot = v;
+        slot.set(v);
     }
     Some(Value::Array(ZArray::from_table(table)))
 }

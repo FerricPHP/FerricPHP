@@ -3,6 +3,8 @@
 //! Locale sorting runs in its own test process: `LC_COLLATE` is process-global.
 
 use php_runtime::{ArrayKey, CollectingContext, PhpRef, Value, ZArray};
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use php_stdarr::{compare, setops, sort, SORT_DESC, SORT_FLAG_CASE, SORT_LOCALE_STRING};
 
 fn strings(a: &ZArray) -> Vec<String> {
@@ -28,12 +30,12 @@ fn locale_sort_uses_current_collation() {
         for flags in [SORT_LOCALE_STRING, SORT_LOCALE_STRING | SORT_FLAG_CASE] {
             let a = PhpRef::new(Value::Array(input.clone()));
             sort::sort(&mut ctx, &a, flags).unwrap();
-            let Value::Array(sorted) = a.get() else {
+            let Owned::Array(sorted) = a.get().into_owned() else {
                 panic!("not an array")
             };
             assert_eq!(strings(&sorted), expected);
             sort::rsort(&mut ctx, &a, flags).unwrap();
-            let Value::Array(sorted) = a.get() else {
+            let Owned::Array(sorted) = a.get().into_owned() else {
                 panic!("not an array")
             };
             assert_eq!(
@@ -44,7 +46,7 @@ fn locale_sort_uses_current_collation() {
             let keyed = ZArray::from_pairs(["b", "A", "a", "ä", "z"].map(|s| (s, Value::from(s))));
             let a = PhpRef::new(Value::Array(keyed));
             sort::ksort(&mut ctx, &a, flags).unwrap();
-            let Value::Array(sorted) = a.get() else {
+            let Owned::Array(sorted) = a.get().into_owned() else {
                 panic!("not an array")
             };
             let keys: Vec<_> = sorted.keys().map(ArrayKey::to_zstr).collect();
@@ -63,7 +65,7 @@ fn locale_sort_uses_current_collation() {
             ],
         )
         .unwrap();
-        let Value::Array(sorted) = a.get() else {
+        let Owned::Array(sorted) = a.get().into_owned() else {
             panic!("not an array")
         };
         assert_eq!(

@@ -2,6 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! `SimpleXMLElement` methods and the `simplexml_*()` functions.
 
+use php_runtime::{Kind, Owned};
 use std::rc::Rc;
 
 use php_runtime::{RtResult, Value, ZStr};
@@ -30,8 +31,8 @@ fn this_sxe(vm: &mut Vm, a: &Args) -> VmResult<SxeRef> {
 }
 
 fn opt_bytes(a: &Args, n: usize) -> Option<Vec<u8>> {
-    a.opt(n).map(|v| match v {
-        Value::Str(s) => s.as_bytes().to_vec(),
+    a.opt(n).map(|v| match v.into_owned() {
+        Owned::Str(s) => s.as_bytes().to_vec(),
         _ => Vec::new(),
     })
 }
@@ -291,12 +292,12 @@ pub fn load_file(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// node".
 pub fn import_dom(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let class = class_arg(vm, a, 1)?.map(|c| c.name.clone());
-    let (node, modern) = match a.at(0) {
-        Value::Object(o) => imported_node(&o).map_or((None, false), |(n, m)| (Some(n), m)),
+    let (node, modern) = match a.at(0).into_owned() {
+        Owned::Object(o) => imported_node(&o).map_or((None, false), |(n, m)| (Some(n), m)),
         _ => (None, false),
     };
     let v = lent(vm, a, |h| Sxe::import_dom(h, node, class.as_ref()))?;
-    if let Value::Object(o) = &v {
+    if let Kind::Object(o) = v.kind() {
         if let Some(st) = sxe_of(o) {
             st.set_modern_document(modern);
         }

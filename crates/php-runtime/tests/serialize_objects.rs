@@ -6,6 +6,8 @@
 
 use php_runtime::serialize::{serialize, unserialize, UnserializeOptions};
 use php_runtime::{CollectingContext, Obj, PlainObject, Value};
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 fn roundtrip(input: &[u8]) -> (Value, Vec<u8>) {
     let mut ctx = CollectingContext::new();
@@ -50,7 +52,7 @@ fn back_references_share_the_object() {
     let (v, _) = roundtrip(b"O:8:\"stdClass\":2:{s:4:\"self\";r:1;s:3:\"arr\";a:1:{i:0;r:1;}}");
     let o = v.as_object().unwrap();
     let props = o.downcast_ref::<PlainObject>().unwrap().props();
-    let Some(Value::Object(inner)) = props.get_str(b"self") else {
+    let Some(Kind::Object(inner)) = props.get_str(b"self").map(Value::kind) else {
         panic!("self property missing")
     };
     assert!(Obj::ptr_eq(o, inner));

@@ -4,6 +4,7 @@
 //! (`ext/mbstring/mbstring.c` `PHP_FUNCTION`s), excluding the array walkers
 //! (see [`crate::arrays`]) and the regex functions (see [`crate::regex`]).
 
+use php_runtime::{Kind, Owned};
 use std::borrow::Cow;
 
 use php_mbstring::info::InfoValue;
@@ -29,11 +30,11 @@ impl OwnedList {
     /// Converts an `array|string` argument (`zval_try_get_string` on array
     /// elements).
     pub(crate) fn from_value(vm: &mut Vm, v: &Value) -> VmResult<Self> {
-        match v {
-            Value::Array(arr) => {
+        match v.kind() {
+            Kind::Array(arr) => {
                 let all = state::is_all_encodings(arr);
                 let mut items = Vec::with_capacity(arr.len());
-                for (_, item) in arr.iter() {
+                for (_, item) in arr {
                     let name = vm.value_to_string(&item.deref())?.as_bytes().to_vec();
                     // php_mb_parse_encoding_array stops at the first
                     // invalid name (before converting later elements).
@@ -46,7 +47,7 @@ impl OwnedList {
                 }
                 Ok(Self::Array { items, all })
             }
-            other => Ok(Self::Str(vm.value_to_string(other)?.as_bytes().to_vec())),
+            _ => Ok(Self::Str(vm.value_to_string(v)?.as_bytes().to_vec())),
         }
     }
 
@@ -137,11 +138,12 @@ fn mb_substitute_character(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             SubstituteChar::Char(c) => Value::Int(i64::from(c)),
         });
     };
-    match v {
-        Value::Str(s) => call(vm, a, |st| {
+    match v.into_owned() {
+        Owned::Str(s) => call(vm, a, |st| {
             st.mb_substitute_character_set(SubstituteArg::Str(s.as_bytes()))
         }),
         other => {
+            let other = Value::from(other);
             let n = vm.value_to_int(&other)?;
             call(vm, a, |st| {
                 st.mb_substitute_character_set(SubstituteArg::Int(n))
@@ -380,8 +382,8 @@ fn mb_substr_count(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn opt_int(a: &Args, n: usize) -> Option<i64> {
-    match a.opt(n) {
-        Some(Value::Int(i)) => Some(i),
+    match a.opt(n).map(Value::into_owned) {
+        Some(Owned::Int(i)) => Some(i),
         _ => None,
     }
 }
@@ -572,7 +574,7 @@ fn mb_scrub(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     })
     .map(bytes)?;
     if encoding.is_utf8() {
-        if let Value::Str(ref out) = v {
+        if let Kind::Str(out) = v.kind() {
             out.mark_valid_utf8();
         }
     }
@@ -775,9 +777,9 @@ pub fn mb_check_encoding(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let enc_name = opt_str(a, 1);
     let enc_arg = enc_name.as_ref().map(ZStr::as_bytes);
     let encoding = call(vm, a, |st| st.get_encoding(enc_arg, 2, "encoding"))?;
-    match a.opt(0) {
+    match a.opt(0).map(Value::into_owned) {
         None => call(vm, a, |st| st.mb_check_encoding_noarg(enc_arg)).map(Value::Bool),
-        Some(Value::Str(s)) => {
+        Some(Owned::Str(s)) => {
             if encoding.is_utf8() {
                 Ok(Value::Bool(check_encoding_utf8(&s)))
             } else {
@@ -786,7 +788,7 @@ pub fn mb_check_encoding(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
         }
         Some(v) => {
-            let s = vm.value_to_string(&v)?;
+            let s = vm.value_to_string(&Value::from(v))?;
             if encoding.is_utf8() {
                 Ok(Value::Bool(check_encoding_utf8(&s)))
             } else {
@@ -935,7 +937,7 @@ mod tests {
         assert!(check_encoding_utf8(&s));
         assert!(s.is_valid_utf8());
 
-        let bad = ZStr::new(b"\xff\xfe".to_vec());
+        let bad = ZStr::new(b"\xff\xfe");
         assert!(!check_encoding_utf8(&bad));
         assert!(!bad.is_valid_utf8());
     }

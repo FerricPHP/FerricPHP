@@ -10,6 +10,7 @@
 //! depth PHP's C stack would allow, so the same "Maximum call stack size"
 //! `Error` is thrown before any work is done.
 
+use php_runtime::Kind;
 use php_runtime::{Value, ZArray};
 use php_vm::ext::VmResult;
 use php_vm::Vm;
@@ -37,10 +38,12 @@ fn stack_budget(vm: &Vm) -> Option<u64> {
 /// [`nesting_depth`] of 0.
 #[must_use]
 pub fn may_nest(v: &Value) -> bool {
-    match v {
-        Value::Array(_) => true,
+    match v.kind() {
+        Kind::Array(_) => true,
         // A reference being written is checked as before.
-        Value::Reference(r) => r.try_borrow().is_none_or(|v| matches!(*v, Value::Array(_))),
+        Kind::Reference(r) => r
+            .try_borrow()
+            .is_none_or(|v| matches!(v.kind(), Kind::Array(_))),
         _ => false,
     }
 }
@@ -51,10 +54,10 @@ pub fn may_nest(v: &Value) -> bool {
 #[must_use]
 pub fn nesting_depth(v: &Value, cap: usize) -> usize {
     fn array_of(v: &Value) -> Option<ZArray> {
-        match v {
-            Value::Array(a) => Some(a.clone()),
-            Value::Reference(r) => match r.try_borrow().as_deref() {
-                Some(Value::Array(a)) => Some(a.clone()),
+        match v.kind() {
+            Kind::Array(a) => Some(a.clone()),
+            Kind::Reference(r) => match r.try_borrow().as_deref().map(Value::kind) {
+                Some(Kind::Array(a)) => Some(a.clone()),
                 _ => None,
             },
             _ => None,
@@ -106,6 +109,8 @@ pub fn check_depth(vm: &mut Vm, depth: impl FnOnce(usize) -> usize) -> VmResult<
 #[cfg(test)]
 mod tests {
     use super::{may_nest, nesting_depth};
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
     use php_runtime::{PhpRef, Value, ZArray, ZStr};
 
     /// `may_nest` is false exactly where `nesting_depth` is 0 for a
@@ -141,8 +146,8 @@ mod tests {
     #[test]
     fn self_references_are_not_followed() {
         let r = PhpRef::new(Value::Array(ZArray::from_values([Value::Int(1)])));
-        let with_self = match r.get() {
-            Value::Array(mut a) => {
+        let with_self = match r.get().into_owned() {
+            Owned::Array(mut a) => {
                 a.make_mut().push(Value::Reference(r.clone())).ok();
                 a
             }

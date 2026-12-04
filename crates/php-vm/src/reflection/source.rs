@@ -10,6 +10,7 @@
 
 use crate::vm::Vm;
 use php_parser::ast::{self, ClassDecl, ClassMemberKind, Expr, Stmt, StmtKind};
+use php_runtime::Owned;
 use php_runtime::ZStr;
 use std::rc::Rc;
 
@@ -275,9 +276,9 @@ pub(crate) fn literal_value(e: &Expr) -> Option<php_runtime::Value> {
                 match &it.key {
                     Some(k) => {
                         let kv = literal_value(k)?;
-                        let key = match kv {
-                            Value::Int(i) => php_runtime::ArrayKey::Int(i),
-                            Value::Str(s) => php_runtime::ArrayKey::from_zstr(&s),
+                        let key = match kv.into_owned() {
+                            Owned::Int(i) => php_runtime::ArrayKey::Int(i),
+                            Owned::Str(s) => php_runtime::ArrayKey::from_zstr(&s),
                             _ => return None,
                         };
                         t.insert(key, v);
@@ -292,9 +293,9 @@ pub(crate) fn literal_value(e: &Expr) -> Option<php_runtime::Value> {
         ast::ExprKind::Unary {
             op: ast::UnaryOp::Minus,
             expr,
-        } => match literal_value(expr)? {
-            Value::Int(i) => Value::Int(-i),
-            Value::Float(f) => Value::Float(-f),
+        } => match literal_value(expr)?.into_owned() {
+            Owned::Int(i) => Value::Int(-i),
+            Owned::Float(f) => Value::Float(-f),
             _ => return None,
         },
         _ => return None,
@@ -431,7 +432,7 @@ mod tests {
     fn literal_values() {
         let e = super::super::export::parse_const_expr("[1, 'a' => -2.5, true]").expect("parses");
         let v = literal_value(&e).expect("literal");
-        let php_runtime::Value::Array(a) = v else {
+        let Ok(a) = v.try_into_array() else {
             panic!("array")
         };
         assert_eq!(a.len(), 3);

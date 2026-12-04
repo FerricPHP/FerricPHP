@@ -3,6 +3,8 @@
 //! End-to-end tests: PHP scripts run on a VM with the `standard`
 //! string/math/url binding. Expected outputs come from PHP itself.
 
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
@@ -348,7 +350,7 @@ fn str_repeat_one_is_a_new_string_of_the_same_size() {
         let repeated = vm
             .call_function("str_repeat", vec![Value::Str(input.clone()), Value::Int(1)])
             .expect("str_repeat");
-        let Value::Str(repeated) = repeated else {
+        let Owned::Str(repeated) = repeated.into_owned() else {
             panic!("string result");
         };
         assert_eq!(input.as_bytes(), repeated.as_bytes());

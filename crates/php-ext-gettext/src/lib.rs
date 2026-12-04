@@ -12,6 +12,7 @@
 #![allow(clippy::unnecessary_wraps)]
 
 use php_gettext::{GettextError, GettextResult};
+use php_runtime::Owned;
 use php_runtime::{Value, ZStr};
 use php_vm::ext::{Args, Extension, ModuleBuilder, VmResult};
 use php_vm::Vm;
@@ -54,8 +55,8 @@ fn string_or_false(vm: &mut Vm, a: &Args, r: GettextResult<Option<Vec<u8>>>) -> 
 
 /// An optional (`?string`) argument.
 fn opt_str(a: &Args, n: usize) -> Option<ZStr> {
-    match a.opt(n) {
-        Some(Value::Str(s)) => Some(s),
+    match a.opt(n).map(Value::into_owned) {
+        Some(Owned::Str(s)) => Some(s),
         _ => None,
     }
 }

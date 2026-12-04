@@ -2,6 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Type declarations (`zend_type`).
 
+use php_runtime::Kind;
 use php_runtime::ZStr;
 use std::cell::OnceCell;
 use std::fmt;
@@ -254,15 +255,14 @@ impl TypeDecl {
 
     /// Checks a folded property or class-constant initializer without weak coercion.
     pub(crate) fn accepts_default(&self, value: &php_runtime::Value) -> bool {
-        use php_runtime::Value;
-        let bit = match value {
-            Value::Null => mask::NULL,
-            Value::Bool(false) => mask::FALSE,
-            Value::Bool(true) => mask::TRUE,
-            Value::Int(_) => mask::LONG | mask::DOUBLE,
-            Value::Float(_) => mask::DOUBLE,
-            Value::Str(_) => mask::STRING,
-            Value::Array(_) => mask::ARRAY | mask::ITERABLE,
+        let bit = match value.kind() {
+            Kind::Undef | Kind::Null => mask::NULL,
+            Kind::Bool(false) => mask::FALSE,
+            Kind::Bool(true) => mask::TRUE,
+            Kind::Int(_) => mask::LONG | mask::DOUBLE,
+            Kind::Float(_) => mask::DOUBLE,
+            Kind::Str(_) => mask::STRING,
+            Kind::Array(_) => mask::ARRAY | mask::ITERABLE,
             _ => return false,
         };
         self.mask & bit != 0

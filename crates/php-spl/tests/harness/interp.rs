@@ -7,6 +7,8 @@ use php_runtime::{
     ops, ArrayKey, ErrorLevel, HashTable, Obj, PhpObject, PhpRef, RtResult, RuntimeError, Value,
     ZArray, ZStr,
 };
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use php_spl::{ObjectIterator, SplObject};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -492,9 +494,11 @@ impl Interp {
         let trace = self.prop_get_raw(ex, "trace");
         let mut out = String::new();
         let mut n = 0;
-        if let Value::Array(frames) = trace {
+        if let Owned::Array(frames) = trace.into_owned() {
             for f in frames.values() {
-                let Value::Array(f) = f.deref() else { continue };
+                let Owned::Array(f) = f.deref().into_owned() else {
+                    continue;
+                };
                 let g = |k: &str| f.get_str(k.as_bytes()).cloned().unwrap_or_default();
                 let file = g("file")
                     .to_zstr(self)
@@ -505,8 +509,8 @@ impl Interp {
                     .to_zstr(self)
                     .map(|z| z.to_string_lossy())
                     .unwrap_or_default();
-                let class = match g("class") {
-                    Value::Str(c) => format!(
+                let class = match g("class").into_owned() {
+                    Owned::Str(c) => format!(
                         "{}{}",
                         c.to_string_lossy(),
                         g("type")
@@ -517,7 +521,7 @@ impl Interp {
                     _ => String::new(),
                 };
                 let mut args = Vec::new();
-                if let Value::Array(a) = g("args") {
+                if let Owned::Array(a) = g("args").into_owned() {
                     for v in a.values() {
                         args.push(trace_arg(&v.deref()));
                     }
@@ -555,8 +559,8 @@ impl Interp {
                 )
             };
             parts.push(m);
-            cur = match self.prop_get_raw(&e, "previous") {
-                Value::Object(p) => Some(p),
+            cur = match self.prop_get_raw(&e, "previous").into_owned() {
+                Owned::Object(p) => Some(p),
                 _ => None,
             };
         }
@@ -920,7 +924,7 @@ impl Interp {
                 );
                 self.in_error_handler = false;
                 match r {
-                    Ok(v) if !matches!(v, Value::Bool(false)) => return Ok(()),
+                    Ok(v) if v.as_bool() != Some(false) => return Ok(()),
                     Ok(_) => {}
                     Err(e) => return Err(e),
                 }
@@ -947,7 +951,10 @@ impl Interp {
     /// Converts a runtime error into an exception object.
     pub fn exception_object(&mut self, e: RuntimeError) -> Obj {
         match e {
-            RuntimeError::Thrown(Value::Object(o)) => o,
+            RuntimeError::Thrown(v) if v.is_object() => match v.try_into_obj() {
+                Ok(o) => o,
+                Err(_) => unreachable!("checked to be an object"),
+            },
             other => {
                 let class = other
                     .exception_class()
@@ -1015,8 +1022,8 @@ impl Interp {
         let t = tobj(o);
         let mut p = t.props.borrow_mut();
         let slot = p.make_mut();
-        match slot.get_mut(&ArrayKey::Str(key.clone())) {
-            Some(Value::Reference(r)) => {
+        match (slot.get_mut(&ArrayKey::Str(key.clone()))).map(|v| v.kind()) {
+            Some(Kind::Reference(r)) => {
                 r.set(v);
             }
             _ => {
@@ -1349,18 +1356,17 @@ impl Interp {
         } else {
             self.eval(subject)?
         };
-        match subj.deref() {
-            Value::Array(arr) => {
+        match subj.deref().into_owned() {
+            Owned::Array(arr) => {
                 if by_ref {
-                    let Value::Reference(r) = subj else {
+                    let Owned::Reference(r) = subj.into_owned() else {
                         unreachable!()
                     };
                     let mut pos = 0u32;
                     loop {
                         let item = {
                             let mut b = r.borrow_mut();
-                            let Value::Array(a) = &mut *b else { break };
-                            let ht = a.make_mut();
+                            let Some(ht) = b.as_array_mut() else { break };
                             let p = ht.valid_pos(pos);
                             if p >= ht.used() {
                                 None
@@ -1403,7 +1409,7 @@ impl Interp {
                 }
                 Ok(Flow::Normal)
             }
-            Value::Object(o) => {
+            Owned::Object(o) => {
                 let t = tobj(&o);
                 if !t.class.is_a("Traversable") {
                     // iterate visible properties
@@ -1432,9 +1438,9 @@ impl Interp {
                     }
                     let Some(v) = it.current(self)? else { break };
                     if by_ref {
-                        match v {
-                            Value::Reference(r) => self.assign_ref_to(value, r)?,
-                            other => self.assign_foreach_value(value, other)?,
+                        match v.into_owned() {
+                            Owned::Reference(r) => self.assign_ref_to(value, r)?,
+                            other => self.assign_foreach_value(value, Value::from(other))?,
                         }
                     } else {
                         self.assign_foreach_value(value, v.deref())?;
@@ -1460,7 +1466,7 @@ impl Interp {
                     ErrorLevel::Warning,
                     &format!(
                         "foreach() argument must be of type array|object, {} given",
-                        other.type_name()
+                        Value::from(other).type_name()
                     ),
                 )?;
                 Ok(Flow::Normal)
@@ -1482,7 +1488,7 @@ impl Interp {
         let scope = self.frames.last().and_then(|f| f.scope.clone());
         let mut out = HashTable::new();
         for (k, v) in props.iter() {
-            let ArrayKey::Str(name) = k else {
+            let KeyRef::Str(name) = k.kind() else {
                 out.insert(k.clone(), v.clone());
                 continue;
             };
@@ -1545,8 +1551,10 @@ impl Interp {
     pub fn set_var(&mut self, name: &[u8], v: Value) {
         let vars = &mut self.frame().vars;
         match vars.get_mut(name) {
-            Some(Value::Reference(r)) => {
-                r.set(v);
+            Some(slot) if slot.is_reference() => {
+                if let Kind::Reference(r) = slot.kind() {
+                    r.set(v);
+                }
             }
             Some(slot) => *slot = v,
             None => {
@@ -1580,9 +1588,9 @@ impl Interp {
             ClassRef::Name(n) => self.resolve_class_name(&n.name),
             ClassRef::Expr(e) => {
                 let v = self.eval(e)?;
-                match v {
-                    Value::Object(o) => Ok(tobj(&o).class.clone()),
-                    Value::Str(s) => self.lookup_class(s.as_bytes()),
+                match v.into_owned() {
+                    Owned::Object(o) => Ok(tobj(&o).class.clone()),
+                    Owned::Str(s) => self.lookup_class(s.as_bytes()),
                     _ => Err(rt_err("Cannot use value as class name")),
                 }
             }
@@ -1634,18 +1642,18 @@ pub fn is_exit(e: &RuntimeError) -> bool {
 }
 
 pub fn trace_arg(v: &Value) -> String {
-    match v {
-        Value::Null => "NULL".into(),
-        Value::Bool(b) => {
+    match v.kind() {
+        Kind::Undef | Kind::Null => "NULL".into(),
+        Kind::Bool(b) => {
             if *b {
                 "true".into()
             } else {
                 "false".into()
             }
         }
-        Value::Int(i) => i.to_string(),
-        Value::Float(f) => php_runtime::float::double_to_string(*f, 17),
-        Value::Str(s) => {
+        Kind::Int(i) => i.to_string(),
+        Kind::Float(f) => php_runtime::float::double_to_string(*f, 17),
+        Kind::Str(s) => {
             let b = s.as_bytes();
             if b.len() > 15 {
                 format!("'{}...'", String::from_utf8_lossy(&b[..15]))
@@ -1653,9 +1661,9 @@ pub fn trace_arg(v: &Value) -> String {
                 format!("'{}'", String::from_utf8_lossy(b))
             }
         }
-        Value::Array(_) => "Array".into(),
-        Value::Object(o) => format!("Object({})", o.class_name().to_string_lossy()),
-        Value::Resource(r) => format!("Resource id #{}", r.handle()),
-        Value::Reference(r) => trace_arg(&r.get()),
+        Kind::Array(_) => "Array".into(),
+        Kind::Object(o) => format!("Object({})", o.class_name().to_string_lossy()),
+        Kind::Resource(r) => format!("Resource id #{}", r.handle()),
+        Kind::Reference(r) => trace_arg(&r.get()),
     }
 }

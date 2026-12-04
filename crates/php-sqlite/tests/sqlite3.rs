@@ -7,6 +7,8 @@
 #![allow(clippy::format_push_string)]
 
 use super::common;
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 use common::{dump, mask_ints, print_r, s, throws_object, TestHost};
 use php_runtime::{PhpRef, Resource, RuntimeError, Value, ZStr};
@@ -41,7 +43,7 @@ fn rows(h: &mut TestHost, res: &Sqlite3Result, mode: i64) -> String {
     let mut out = String::new();
     loop {
         let row = res.fetch_array(h, mode).expect("fetch");
-        if matches!(row, Value::Bool(false)) {
+        if row.as_bool() == Some(false) {
             return out;
         }
         out.push_str(&dump(&row));

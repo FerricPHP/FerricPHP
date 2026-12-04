@@ -43,6 +43,7 @@ use crate::opcode::{cmp_outcome, BinKind, FetchMode, Operand, PlaceBase, PlaceId
 use crate::rtcache::GlobalSlot;
 use crate::vm::{CvSlot, Frame, FrameKind, Vm, VmResult};
 use php_runtime::{ArrayKey, BinaryOp, HashTable, Value, ZArray, ZStr};
+use php_runtime::{Kind, KindMut};
 
 mod casts;
 pub(in crate::exec) use casts::cast_of;
@@ -79,11 +80,9 @@ pub(super) use strings::{cast_string_in, concat_in, rope_in};
 /// (`!Z_REFCOUNTED` in php-src, plus strings, whose release has no side
 /// effect).
 #[inline]
-pub(super) fn is_plain_slot(v: Option<&Value>) -> bool {
-    matches!(
-        v,
-        None | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_))
-    )
+pub(super) fn is_plain_slot(v: &Value) -> bool {
+    // `IS_UNDEF` through `IS_STRING` are the codes 0 to 6.
+    v.ty() <= php_runtime::ty::STRING
 }
 
 /// Whether `v` is a scalar or string value that can be stored into an
@@ -98,12 +97,12 @@ fn is_plain_value(v: &Value) -> bool {
 #[inline(always)]
 #[allow(clippy::inline_always)] // a tag test and a copy on the hot element reads
 fn copy_value(v: &Value) -> Value {
-    match *v {
-        Value::Null => Value::Null,
-        Value::Bool(b) => Value::Bool(b),
-        Value::Int(i) => Value::Int(i),
-        Value::Float(x) => Value::Float(x),
-        _ => v.clone(),
+    // `ZVAL_COPY` (the value word and type info, one increment when
+    // counted); an undefined slot reads as null.
+    if v.is_undef() {
+        Value::Null
+    } else {
+        v.clone()
     }
 }
 
@@ -114,23 +113,18 @@ fn copy_value(v: &Value) -> Value {
 #[inline(always)]
 #[allow(clippy::inline_always)] // a tag test on the hot element writes
 fn discard_plain(old: Value) {
-    if matches!(
-        old,
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
-    ) {
-        std::mem::forget(old);
-    } else {
-        drop(old);
-    }
+    // The drop's `Z_REFCOUNTED_P` test is the one test: nothing for a
+    // value that owns nothing.
+    drop(old);
 }
 
 /// The array key an int or string value converts to without diagnostics
 /// (symbol-table semantics: `"1"` is key 1).
 #[inline]
 fn plain_key(v: Option<&Value>) -> Option<ArrayKey> {
-    match v {
-        Some(Value::Int(i)) => Some(ArrayKey::Int(*i)),
-        Some(Value::Str(s)) => Some(ArrayKey::from_zstr(s)),
+    match v.map(Value::kind) {
+        Some(Kind::Int(i)) => Some(ArrayKey::Int(*i)),
+        Some(Kind::Str(s)) => Some(ArrayKey::from_zstr(s)),
         _ => None,
     }
 }
@@ -176,9 +170,9 @@ pub(super) fn operand_simple(f: &Frame, op: Operand) -> Option<&Value> {
             return None;
         }
     };
-    match v {
-        Value::Reference(_) => None,
-        v => Some(v),
+    match v.kind() {
+        Kind::Reference(_) => None,
+        _ => Some(v),
     }
 }
 
@@ -189,14 +183,14 @@ pub(super) fn operand_simple(f: &Frame, op: Operand) -> Option<&Value> {
 #[inline(always)]
 #[allow(clippy::inline_always)] // hot JmpZ/JmpNz truth check in the dispatch pre-match
 pub(super) fn plain_truth(v: &Value) -> Option<bool> {
-    match v {
-        Value::Null => Some(false),
-        Value::Bool(b) => Some(*b),
-        Value::Int(i) => Some(*i != 0),
-        Value::Float(x) if !x.is_nan() => Some(*x != 0.0),
-        Value::Str(s) => Some(!(s.is_empty() || s.as_bytes() == b"0")),
-        Value::Array(a) => Some(!a.is_empty()),
-        Value::Object(o) => object_truth(o),
+    match v.kind() {
+        Kind::Undef | Kind::Null => Some(false),
+        Kind::Bool(b) => Some(*b),
+        Kind::Int(i) => Some(*i != 0),
+        Kind::Float(x) if !x.is_nan() => Some(*x != 0.0),
+        Kind::Str(s) => Some(!(s.is_empty() || s.as_bytes() == b"0")),
+        Kind::Array(a) => Some(!a.is_empty()),
+        Kind::Object(o) => object_truth(o),
         _ => None,
     }
 }
@@ -251,13 +245,9 @@ pub(super) fn num_outcome(x: Num, y: Num, identity: bool) -> u8 {
 #[inline(always)]
 #[allow(clippy::inline_always)] // a store and a tag test
 pub(super) fn put_tmp(slot: &mut Value, v: Value) {
-    let old = std::mem::replace(slot, v);
-    if matches!(
-        old,
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
-    ) {
-        std::mem::forget(old);
-    }
+    // The old value's drop: its `Z_REFCOUNTED_P` test inline, nothing for
+    // one that owns nothing.
+    drop(std::mem::replace(slot, v));
 }
 
 /// The 64-bit integer index an offset operand of frame `f` holds directly,
@@ -266,20 +256,28 @@ pub(super) fn put_tmp(slot: &mut Value, v: Value) {
 #[allow(clippy::inline_always)]
 fn dim_int_in(f: &Frame, dim: Operand) -> Option<i64> {
     match dim {
-        Operand::Cv(cv) => match f.slots.cvs().get(cv as usize).and_then(CvSlot::get) {
-            Some(Value::Int(i)) => Some(*i),
-            Some(Value::Reference(r)) => match &*r.try_borrow()? {
-                Value::Int(i) => Some(*i),
+        Operand::Cv(cv) => match f
+            .slots
+            .cvs()
+            .get(cv as usize)
+            .and_then(CvSlot::get)
+            .map(Value::kind)
+        {
+            Some(Kind::Int(i)) => Some(*i),
+            Some(Kind::Reference(r)) => match r.try_borrow()?.kind() {
+                Kind::Int(i) => Some(*i),
                 _ => None,
             },
             _ => None,
         },
-        Operand::Tmp(t) | Operand::TmpKeep(t) => match f.slots.tmps().get(t as usize) {
-            Some(Value::Int(i)) => Some(*i),
-            _ => None,
-        },
-        Operand::Lit(i) => match f.code().literals.get(i as usize) {
-            Some(Value::Int(i)) => Some(*i),
+        Operand::Tmp(t) | Operand::TmpKeep(t) => {
+            match f.slots.tmps().get(t as usize).map(Value::kind) {
+                Some(Kind::Int(i)) => Some(*i),
+                _ => None,
+            }
+        }
+        Operand::Lit(i) => match f.code().literals.get(i as usize).map(Value::kind) {
+            Some(Kind::Int(i)) => Some(*i),
             _ => None,
         },
         Operand::Unused => None,
@@ -324,9 +322,9 @@ fn dim_ref_in(f: &Frame, dim: Operand) -> Option<DimRef<'_>> {
         Operand::Cv(cv) => f.slots.cvs().get(cv as usize).and_then(CvSlot::get)?,
         Operand::Unused => return None,
     };
-    match v {
-        Value::Int(i) => Some(DimRef::Int(*i)),
-        Value::Str(s) => Some(DimRef::Str(s)),
+    match v.kind() {
+        Kind::Int(i) => Some(DimRef::Int(*i)),
+        Kind::Str(s) => Some(DimRef::Str(s)),
         _ => None,
     }
 }
@@ -347,7 +345,7 @@ fn table_dim<'t>(arr: &'t HashTable, d: DimRef<'_>) -> Option<&'t Value> {
 /// Mutable [`table_dim`].
 #[inline(always)]
 #[allow(clippy::inline_always)] // hot element lookup of the array-dimension fast paths
-fn table_dim_mut<'t>(arr: &'t mut HashTable, d: DimRef<'_>) -> Option<&'t mut Value> {
+fn table_dim_mut<'t>(arr: &'t mut HashTable, d: DimRef<'_>) -> Option<&'t mut php_runtime::Slot> {
     match d {
         DimRef::Int(i) if arr.is_packed() => arr.get_packed_mut(i),
         DimRef::Int(i) => arr.get_int_mut(i),
@@ -365,16 +363,15 @@ fn cv_dim_hit_in(f: &Frame, cv: u32, dim: Operand) -> Option<Value> {
     let d = dim_ref_in(f, dim)?;
     let slot = f.slots.cvs().get(cv as usize).and_then(CvSlot::get)?;
     let guard;
-    let arr = match slot {
-        Value::Array(a) => a,
-        Value::Reference(r) => {
+    let arr = match slot.kind() {
+        Kind::Array(a) => a,
+        Kind::Reference(r) => {
             guard = r.try_borrow()?;
-            match &*guard {
-                Value::Array(a) => a,
-                _ => {
-                    std::hint::cold_path();
-                    return None;
-                }
+            if let Some(a) = guard.as_array() {
+                a
+            } else {
+                std::hint::cold_path();
+                return None;
             }
         }
         _ => {
@@ -382,9 +379,10 @@ fn cv_dim_hit_in(f: &Frame, cv: u32, dim: Operand) -> Option<Value> {
             return None;
         }
     };
-    Some(match table_dim(arr, d)? {
-        Value::Reference(r) => r.get(),
-        v => copy_value(v),
+    let v = table_dim(arr, d)?;
+    Some(match v.kind() {
+        Kind::Reference(r) => r.get(),
+        _ => copy_value(v),
     })
 }
 
@@ -395,7 +393,7 @@ fn cv_dim_hit_in(f: &Frame, cv: u32, dim: Operand) -> Option<Value> {
 pub(super) fn release_str_tmp_in(f: &mut Frame, op: Operand) {
     if let Operand::Tmp(t) = op {
         if let Some(slot) = f.slots.tmps_mut().get_mut(t as usize) {
-            if matches!(slot, Value::Str(_)) {
+            if slot.ty_in(php_runtime::tymask::STRING) {
                 *slot = Value::Null;
             }
         }
@@ -420,7 +418,7 @@ pub(in crate::exec) fn store_fetched_in(
         if f.slots
             .cvs()
             .get(idx)
-            .is_some_and(|slot| is_plain_slot(slot.get()))
+            .is_some_and(|slot| is_plain_slot(slot.value()))
         {
             // The table's mirror first (it only touches the table), so
             // the value moves into the slot without a clone.
@@ -444,26 +442,26 @@ fn dims_value_in(f: &Frame, cv: u32, place: PlaceId) -> Option<Value> {
     let segs = &f.code().places.get(place as usize)?.segs;
     let slot = f.slots.cvs().get(cv as usize).and_then(CvSlot::get)?;
     let guard;
-    let mut cur = match slot {
-        Value::Reference(r) => {
+    let mut cur = match slot.kind() {
+        Kind::Reference(r) => {
             guard = r.try_borrow()?;
             &*guard
         }
-        v => v,
+        _ => slot,
     };
     for seg in segs {
         let Seg::Dim(dim) = seg else {
             return None;
         };
         let key = dim_ref_in(f, *dim)?;
-        let Value::Array(a) = cur else {
+        let Some(a) = cur.as_array() else {
             return None;
         };
         cur = table_dim(a, key)?;
     }
-    Some(match cur {
-        Value::Reference(r) => Value::clone(&*r.try_borrow()?),
-        v => v.clone(),
+    Some(match cur.kind() {
+        Kind::Reference(r) => Value::clone(&*r.try_borrow()?),
+        _ => cur.clone(),
     })
 }
 
@@ -482,15 +480,15 @@ fn dims_value_of(f: &Frame, cur: &Value, segs: &[Seg]) -> Option<Value> {
             return None;
         };
         let key = dim_ref_in(f, *dim)?;
-        let Value::Array(a) = cur else {
+        let Some(a) = cur.as_array() else {
             std::hint::cold_path();
             return None;
         };
         cur = table_dim(a, key)?;
     }
-    Some(match cur {
-        Value::Reference(r) => copy_value(&*r.try_borrow()?),
-        v => copy_value(v),
+    Some(match cur.kind() {
+        Kind::Reference(r) => copy_value(&*r.try_borrow()?),
+        _ => copy_value(cur),
     })
 }
 
@@ -593,7 +591,7 @@ impl Frame {
             ArgPlace::Static => statics::static_prop_value_in(self, pid),
             ArgPlace::TmpDims(t) => {
                 let v = {
-                    let Value::Array(a) = self.slots.tmps().get(t as usize)? else {
+                    let Kind::Array(a) = self.slots.tmps().get(t as usize)?.kind() else {
                         std::hint::cold_path();
                         return None;
                     };
@@ -649,8 +647,8 @@ pub(super) fn dim_value_in(f: &Frame, op: Operand) -> Option<Value> {
         Operand::Cv(cv) => f.slots.cvs().get(cv as usize).and_then(CvSlot::get)?,
         Operand::Lit(_) | Operand::Unused => return plain_value_in(f, op),
     };
-    match v {
-        Value::Array(_) | Value::Object(_) => Some(v.clone()),
+    match v.kind() {
+        Kind::Array(_) | Kind::Object(_) => Some(v.clone()),
         _ => plain_value_in(f, op),
     }
 }
@@ -760,7 +758,7 @@ fn write_refs_str_in(f: &Frame, place: PlaceId, target: u32) -> Option<WriteRefs
 fn release_str_tmps(f: &mut Frame, tmps: &[u32]) {
     for &t in tmps {
         if let Some(slot) = f.slots.tmps_mut().get_mut(t as usize) {
-            if matches!(slot, Value::Str(_)) {
+            if slot.ty_in(php_runtime::tymask::STRING) {
                 *slot = Value::Null;
             }
         }
@@ -773,7 +771,10 @@ fn release_str_tmps(f: &mut Frame, tmps: &[u32]) {
 /// `null` when there was none) and whether it was added. One probe.
 #[inline(always)]
 #[allow(clippy::inline_always)] // hot element lookup of the nested write paths
-fn table_dim_lookup<'t>(arr: &'t mut HashTable, d: DimRef<'_>) -> (&'t mut Value, bool) {
+fn table_dim_lookup<'t>(
+    arr: &'t mut HashTable,
+    d: DimRef<'_>,
+) -> (&'t mut php_runtime::Slot, bool) {
     match d {
         DimRef::Int(i) => arr.index_lookup_ex(i),
         DimRef::Str(s) => arr.sym_lookup_ex(s),
@@ -788,16 +789,15 @@ fn table_dim_lookup<'t>(arr: &'t mut HashTable, d: DimRef<'_>) -> (&'t mut Value
 #[allow(clippy::inline_always)] // one step of the nested write loops
 fn fetch_dim_w_array<'t>(tbl: &'t mut HashTable, key: DimRef<'_>) -> Option<&'t mut HashTable> {
     let (elem, _) = table_dim_lookup(tbl, key);
-    if matches!(elem, Value::Null) {
+    if elem.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::NULL) {
         // A null owns nothing: no drop glue to run.
-        std::mem::forget(std::mem::replace(elem, Value::Array(ZArray::new())));
+        std::mem::forget(elem.replace(Value::Array(ZArray::new())));
     }
-    match elem {
-        Value::Array(inner) => Some(inner.make_mut()),
-        _ => {
-            std::hint::cold_path();
-            None
-        }
+    if let Some(inner) = elem.as_array_mut() {
+        Some(inner)
+    } else {
+        std::hint::cold_path();
+        None
     }
 }
 
@@ -811,7 +811,7 @@ fn release_place_str_tmps(f: &mut Frame, place: PlaceId) {
     for seg in &p.segs {
         if let Seg::Dim(Operand::Tmp(t)) = seg {
             if let Some(slot) = slots.tmps_mut().get_mut(*t as usize) {
-                if matches!(slot, Value::Str(_)) {
+                if slot.ty_in(php_runtime::tymask::STRING) {
                     *slot = Value::Null;
                 }
             }
@@ -843,7 +843,7 @@ fn assign_dims(mut tbl: &mut HashTable, keys: &[DimRef<'_>], v: Value) -> Result
     }
     let (slot, added) = table_dim_lookup(tbl, last);
     if added || is_plain_value(slot) {
-        Ok(std::mem::replace(slot, v))
+        Ok(slot.replace(v))
     } else {
         Err(v)
     }
@@ -861,19 +861,19 @@ fn assign_op_dims(mut tbl: &mut HashTable, keys: &[DimRef<'_>], op: BinaryOp, y:
         return false;
     };
     for &key in path {
-        let Some(Value::Array(inner)) = table_dim_mut(tbl, key) else {
+        let Some(inner) = table_dim_mut(tbl, key).and_then(php_runtime::Slot::as_array_mut) else {
             std::hint::cold_path();
             return false;
         };
-        tbl = inner.make_mut();
+        tbl = inner;
     }
     let Some(elem) = table_dim_mut(tbl, last) else {
         std::hint::cold_path();
         return false;
     };
-    let x = match *elem {
-        Value::Int(i) => Num::Int(i),
-        Value::Float(v) => Num::Float(v),
+    let x = match elem.kind() {
+        Kind::Int(i) => Num::Int(*i),
+        Kind::Float(v) => Num::Float(*v),
         _ => {
             std::hint::cold_path();
             return false;
@@ -884,7 +884,7 @@ fn assign_op_dims(mut tbl: &mut HashTable, keys: &[DimRef<'_>], op: BinaryOp, y:
         return false;
     };
     // A number replaces a number: no drop glue to run.
-    std::mem::forget(std::mem::replace(elem, r));
+    std::mem::forget(elem.replace(r));
     true
 }
 
@@ -892,9 +892,9 @@ fn dims_has_str(arr: &HashTable, keys: &[DimRef<'_>]) -> bool {
     let Some((&key, rest)) = keys.split_first() else {
         return false;
     };
-    match (rest.is_empty(), table_dim(arr, key)) {
-        (true, Some(Value::Str(_))) => true,
-        (false, Some(Value::Array(inner))) => dims_has_str(inner, rest),
+    match (rest.is_empty(), table_dim(arr, key).map(Value::kind)) {
+        (true, Some(Kind::Str(_))) => true,
+        (false, Some(Kind::Array(inner))) => dims_has_str(inner, rest),
         _ => false,
     }
 }
@@ -907,17 +907,17 @@ fn concat_dims(tbl: &mut HashTable, keys: &[DimRef<'_>], add: &Value) -> bool {
         return false;
     };
     if rest.is_empty() {
-        let Value::Str(s) = elem else {
+        let KindMut::Str(mut s) = elem.kind_mut() else {
             return false;
         };
-        match add {
-            Value::Str(t) => s.append_str(t),
-            Value::Int(i) => s.append_long(*i),
+        match add.kind() {
+            Kind::Str(t) => s.append_str(t),
+            Kind::Int(i) => s.append_long(*i),
             _ => return false,
         }
         return true;
     }
-    let Value::Array(inner) = elem else {
+    let KindMut::Array(mut inner) = elem.kind_mut() else {
         return false;
     };
     concat_dims(inner.make_mut(), rest, add)
@@ -931,12 +931,12 @@ fn isset_dim_in(f: &Frame, cv: u32, dim: Operand, empty: bool) -> Option<bool> {
     let key = dim_ref_in(f, dim)?;
     let slot = f.slots.cvs().get(cv as usize).and_then(CvSlot::get)?;
     let guard;
-    let arr = match slot {
-        Value::Array(a) => a,
+    let arr = match slot.kind() {
+        Kind::Array(a) => a,
         // `isset($s[$i])` of a string with an int offset
         // (`zend_isset_dim_slow`'s `str_offset`: a negative offset counts
         // from the end). `empty()` and other offsets: the generic op.
-        Value::Str(s) if !empty => {
+        Kind::Str(s) if !empty => {
             let DimRef::Int(i) = key else {
                 std::hint::cold_path();
                 return None;
@@ -945,14 +945,13 @@ fn isset_dim_in(f: &Frame, cv: u32, dim: Operand, empty: bool) -> Option<bool> {
             let at = if i < 0 { i + len } else { i };
             return Some((0..len).contains(&at));
         }
-        Value::Reference(r) => {
+        Kind::Reference(r) => {
             guard = r.try_borrow()?;
-            match &*guard {
-                Value::Array(a) => a,
-                _ => {
-                    std::hint::cold_path();
-                    return None;
-                }
+            if let Some(a) = guard.as_array() {
+                a
+            } else {
+                std::hint::cold_path();
+                return None;
             }
         }
         _ => {
@@ -966,9 +965,9 @@ fn isset_dim_in(f: &Frame, cv: u32, dim: Operand, empty: bool) -> Option<bool> {
     if empty {
         return plain_truth(v).map(|t| !t);
     }
-    Some(match v {
-        Value::Reference(r) => !r.try_borrow()?.is_null(),
-        v => !v.is_null(),
+    Some(match v.kind() {
+        Kind::Reference(r) => !r.try_borrow()?.is_null(),
+        _ => !v.is_null(),
     })
 }
 
@@ -987,20 +986,20 @@ pub(super) fn cmp_simple_in(f: &mut Frame, op: BinKind, a: Operand, b: Operand) 
     let same = {
         let lhs = cmp_operand(f, a)?;
         let rhs = cmp_operand(f, b)?;
-        match (lhs, rhs) {
-            (Value::Null, Value::Null) => true,
-            (Value::Bool(p), Value::Bool(q)) => p == q,
+        match (lhs.kind(), rhs.kind()) {
+            (Kind::Undef | Kind::Null, Kind::Undef | Kind::Null) => true,
+            (Kind::Bool(p), Kind::Bool(q)) => p == q,
             // `$x !== []`: two arrays one of which is empty are equal,
             // and identical, exactly when both are.
-            (Value::Array(x), Value::Array(y)) if x.is_empty() || y.is_empty() => {
+            (Kind::Array(x), Kind::Array(y)) if x.is_empty() || y.is_empty() => {
                 x.is_empty() && y.is_empty()
             }
             // `===` of two objects (enum cases): the same object.
-            (Value::Object(x), Value::Object(y)) if identity => php_runtime::Obj::ptr_eq(x, y),
+            (Kind::Object(x), Kind::Object(y)) if identity => php_runtime::Obj::ptr_eq(x, y),
             // `===` compares the bytes; `==` is the generic comparison's
             // `zendi_smart_streq` (numeric strings compare as numbers),
             // which needs no diagnostic.
-            (Value::Str(s), Value::Str(t)) => {
+            (Kind::Str(s), Kind::Str(t)) => {
                 ZStr::ptr_eq(s, t)
                     || if identity {
                         s.as_bytes() == t.as_bytes()
@@ -1009,7 +1008,7 @@ pub(super) fn cmp_simple_in(f: &mut Frame, op: BinKind, a: Operand, b: Operand) 
                     }
             }
             (lhs, rhs) => {
-                if !identity || std::mem::discriminant(lhs) == std::mem::discriminant(rhs) {
+                if !identity || std::mem::discriminant(&lhs) == std::mem::discriminant(&rhs) {
                     return None;
                 }
                 false
@@ -1028,10 +1027,10 @@ pub(super) fn cmp_simple_in(f: &mut Frame, op: BinKind, a: Operand, b: Operand) 
 #[inline]
 fn cmp_operand(f: &Frame, op: Operand) -> Option<&Value> {
     if let Operand::Tmp(t) = op {
-        match f.slots.tmps().get(t as usize) {
-            Some(v @ Value::Array(a)) => return (a.refcount() > 1 || a.is_empty()).then_some(v),
+        match f.slots.tmps().get(t as usize).map(|v| (v, v.kind())) {
+            Some((v, Kind::Array(a))) => return (a.refcount() > 1 || a.is_empty()).then_some(v),
             // Another holder keeps it alive: its release runs no destructor.
-            Some(v @ Value::Object(o)) => return (o.refcount() > 1).then_some(v),
+            Some((v, Kind::Object(o))) => return (o.refcount() > 1).then_some(v),
             _ => {}
         }
     }
@@ -1044,7 +1043,11 @@ fn cmp_operand(f: &Frame, op: Operand) -> Option<&Value> {
 fn release_cmp_tmp(f: &mut Frame, op: Operand) {
     if let Operand::Tmp(t) = op {
         if let Some(slot) = f.slots.tmps_mut().get_mut(t as usize) {
-            if matches!(slot, Value::Str(_) | Value::Array(_) | Value::Object(_)) {
+            if slot.ty_in(
+                php_runtime::tymask::STRING
+                    | php_runtime::tymask::ARRAY
+                    | php_runtime::tymask::OBJECT,
+            ) {
                 *slot = Value::Null;
             }
         }
@@ -1097,12 +1100,12 @@ impl Vm {
             std::hint::cold_path();
             return Err(v);
         };
-        if !is_plain_slot(slot.get()) {
+        if !is_plain_slot(slot.value()) {
             std::hint::cold_path();
             return Err(v);
         }
-        if let (Some(Value::Float(dst_f)), Value::Float(rf)) = (slot.as_mut(), &v) {
-            *dst_f = *rf;
+        if let (Some(dst_f), Some(rf)) = (slot.as_mut().as_float_mut(), v.as_float()) {
+            *dst_f = rf;
             f.sync_cv_to_symtab(cv, &v);
             return Ok(());
         }
@@ -1179,7 +1182,7 @@ impl Vm {
                 Some(
                     g.slots
                         .get(idx as usize)
-                        .and_then(Option::as_ref)
+                        .and_then(Value::as_opt)
                         .map_or_else(undefined, |v| Some(v.deref())),
                 )
             }
@@ -1220,9 +1223,9 @@ impl Vm {
             .try_borrow()
             .ok()?
             .get(pid as usize)?;
-        let fetched = |v: Option<&Value>| match v {
-            Some(Value::Reference(r)) => Some(r.get()),
-            Some(v) => Some(copy_value(v)),
+        let fetched = |v: Option<&Value>| match v.map(|v| (v, v.kind())) {
+            Some((_, Kind::Reference(r))) => Some(r.get()),
+            Some((v, _)) => Some(copy_value(v)),
             None if mode == FetchMode::Is => Some(Value::Null),
             None => None,
         };
@@ -1237,17 +1240,15 @@ impl Vm {
             }
             GlobalSlot::GlobalStore(idx) => {
                 let g = self.globals.try_borrow().ok()?;
-                fetched(g.slots.get(idx as usize).and_then(Option::as_ref))?
+                fetched(g.slots.get(idx as usize).and_then(Value::as_opt))?
             }
             GlobalSlot::Empty => return None,
         };
         let f = self.frames.pooled_mut(live - 1)?;
         if let Some(to) = to {
-            if f.slots
-                .cvs()
-                .get(to as usize)
-                .is_some_and(|slot| !matches!(slot.get(), Some(Value::Reference(_))))
-            {
+            if f.slots.cvs().get(to as usize).is_some_and(|slot| {
+                !matches!(slot.get().map(Value::kind), Some(Kind::Reference(_)))
+            }) {
                 f.sync_cv_to_symtab(to, &v);
                 super::release_slot_value(f.slots.cvs_mut()[to as usize].set(Some(v)));
                 return Some(true);
@@ -1303,30 +1304,28 @@ impl Vm {
             .get(idx)
             .copied();
         let main = self.frames.first()?;
-        let cv = match cached {
-            Some(GlobalSlot::GlobalCv(cv)) => cv,
-            _ => {
-                let Some(Value::Str(name)) = f.code().literals.get(lit as usize) else {
-                    return None;
-                };
-                if main.kind() != FrameKind::Main
-                    || crate::place::is_superglobal_name(name.as_bytes())
-                {
-                    return None;
-                }
-                let cv = main
-                    .code()
-                    .cv_names
-                    .iter()
-                    .position(|n| n.as_bytes() == name.as_bytes())?;
-                let cv = u32::try_from(cv).ok()?;
-                let mut cache = f.code().rt_cache.globals.try_borrow_mut().ok()?;
-                if cache.len() <= idx {
-                    crate::rtcache::grow_slots(&mut cache, idx + 1, || GlobalSlot::Empty);
-                }
-                cache[idx] = GlobalSlot::GlobalCv(cv);
-                cv
+        let cv = if let Some(GlobalSlot::GlobalCv(cv)) = cached {
+            cv
+        } else {
+            let Some(name) = f.code().literals.get(lit as usize).and_then(Value::as_str) else {
+                return None;
+            };
+            if main.kind() != FrameKind::Main || crate::place::is_superglobal_name(name.as_bytes())
+            {
+                return None;
             }
+            let cv = main
+                .code()
+                .cv_names
+                .iter()
+                .position(|n| n.as_bytes() == name.as_bytes())?;
+            let cv = u32::try_from(cv).ok()?;
+            let mut cache = f.code().rt_cache.globals.try_borrow_mut().ok()?;
+            if cache.len() <= idx {
+                crate::rtcache::grow_slots(&mut cache, idx + 1, || GlobalSlot::Empty);
+            }
+            cache[idx] = GlobalSlot::GlobalCv(cv);
+            cv
         };
         let v = props::dims_read(f, main.slots.cvs().get(cv as usize)?.get()?, segs)?;
         release_place_str_tmps(self.frame_mut(), pid);
@@ -1409,7 +1408,7 @@ impl Vm {
                 }
                 GlobalSlot::GlobalStore(idx) => {
                     let g = self.globals.borrow();
-                    return match g.slots.get(idx as usize).and_then(Option::as_ref) {
+                    return match g.slots.get(idx as usize).and_then(Value::as_opt) {
                         Some(v) => Some(v.deref()),
                         None if mode == FetchMode::Is => Some(Value::Null),
                         None => None,
@@ -1421,22 +1420,22 @@ impl Vm {
 
         // Uncached path: resolve name operand.
         let name_bytes: std::borrow::Cow<[u8]> = match name_op {
-            Operand::Lit(lit) => match code.literals.get(lit as usize) {
-                Some(Value::Str(s)) => std::borrow::Cow::Borrowed(s.as_bytes()),
-                Some(Value::Int(i)) => std::borrow::Cow::Owned(i.to_string().into_bytes()),
+            Operand::Lit(lit) => match code.literals.get(lit as usize).map(Value::kind) {
+                Some(Kind::Str(s)) => std::borrow::Cow::Borrowed(s.as_bytes()),
+                Some(Kind::Int(i)) => std::borrow::Cow::Owned(i.to_string().into_bytes()),
                 _ => return None,
             },
             Operand::Cv(cv) => {
                 let slot = self.frame().slots.cvs().get(cv as usize)?;
-                match slot.get()? {
-                    Value::Str(s) => std::borrow::Cow::Owned(s.as_bytes().to_vec()),
-                    Value::Int(i) => std::borrow::Cow::Owned(i.to_string().into_bytes()),
+                match slot.get()?.kind() {
+                    Kind::Str(s) => std::borrow::Cow::Owned(s.as_bytes().to_vec()),
+                    Kind::Int(i) => std::borrow::Cow::Owned(i.to_string().into_bytes()),
                     _ => return None,
                 }
             }
-            Operand::Tmp(t) => match self.frame().slots.tmps().get(t as usize)? {
-                Value::Str(s) => std::borrow::Cow::Owned(s.as_bytes().to_vec()),
-                Value::Int(i) => std::borrow::Cow::Owned(i.to_string().into_bytes()),
+            Operand::Tmp(t) => match self.frame().slots.tmps().get(t as usize)?.kind() {
+                Kind::Str(s) => std::borrow::Cow::Owned(s.as_bytes().to_vec()),
+                Kind::Int(i) => std::borrow::Cow::Owned(i.to_string().into_bytes()),
                 _ => return None,
             },
             _ => return None,
@@ -1499,7 +1498,7 @@ impl Vm {
                 cache[pid as usize] = GlobalSlot::GlobalStore(idx);
             }
             let g = self.globals.borrow();
-            return match g.slots.get(idx as usize).and_then(Option::as_ref) {
+            return match g.slots.get(idx as usize).and_then(Value::as_opt) {
                 Some(v) => Some(v.deref()),
                 None if mode == FetchMode::Is => Some(Value::Null),
                 None => None,
@@ -1542,7 +1541,7 @@ impl Vm {
             return false;
         };
         let add = match plain_value_in(f, val) {
-            Some(v @ (Value::Str(_) | Value::Int(_))) => v,
+            Some(v) if v.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::LONG) => v,
             _ => {
                 std::hint::cold_path();
                 return false;
@@ -1557,7 +1556,7 @@ impl Vm {
         // value is an owned copy and the offsets live in other slots
         // ([`write_refs_in`] refuses one read from this variable).
         let val_mut = unsafe { slot.get_mut_unchecked() };
-        let Some(Value::Array(arr)) = val_mut else {
+        let Some(arr) = val_mut.as_array() else {
             std::hint::cold_path();
             return false;
         };
@@ -1568,9 +1567,11 @@ impl Vm {
         if f.symtab_attached() {
             f.unsync_cv_from_symtab(cv);
         }
-        let ok = concat_dims(arr.make_mut(), &keys[..n], &add);
+        let ok = val_mut
+            .as_array_mut()
+            .is_some_and(|t| concat_dims(t, &keys[..n], &add));
         if f.symtab_attached() {
-            f.sync_cv_to_symtab(cv, &Value::Array(arr.clone()));
+            f.sync_cv_to_symtab(cv, val_mut);
         }
         drop(add);
         if !ok {
@@ -1601,8 +1602,8 @@ impl Vm {
             Operand::Cv(cv) => f.slots.cvs().get(cv as usize)?.get()?,
             Operand::Lit(_) | Operand::Unused => return None,
         };
-        match v {
-            Value::Object(o) => Some(Value::Object(o.clone())),
+        match v.kind() {
+            Kind::Object(o) => Some(Value::Object(o.clone())),
             _ => None,
         }
     }
@@ -1915,7 +1916,7 @@ $z = 3; $z += $z; var_dump($z); $z -= $z; var_dump($z);
 $big = PHP_INT_MAX; $big += 1; var_dump($big); $neg = PHP_INT_MIN; $neg -= 1; var_dump($neg);
 $e = 2; $res = ($e *= 2.5); var_dump($e, $res);
 "#;
-        let expected = r#"lEQnId235h LEqNiD1246h leqNiD46h LEqNiD1246h LEqNiD1246h lEQniD236h leqNiD46 LEqNiD1246 leqNiD46h LEqNiD1246 LEqNiD1246 LEqNiD1246 
+        let expected = r"lEQnId235h LEqNiD1246h leqNiD46h LEqNiD1246h LEqNiD1246h lEQniD236h leqNiD46 LEqNiD1246 leqNiD46h LEqNiD1246 LEqNiD1246 LEqNiD1246 
 leqNiD46gh lEQnId235gh leqNiD46gh lEQniD236gh leqNiD46gh leqNiD46gh leqNiD46g LEqNiD1246g leqNiD46gh LEqNiD1246g LEqNiD1246g LEqNiD1246g 
 LEqNiD1246h LEqNiD1246h lEQnId235h LEqNiD1246h LEqNiD1246h LEqNiD1246h leqNiD46 LEqNiD1246 leqNiD46h LEqNiD1246 LEqNiD1246 LEqNiD1246 
 leqNiD46gh lEQniD236gh leqNiD46gh lEQnId235gh leqNiD46gh leqNiD46gh leqNiD46g LEqNiD1246g leqNiD46gh LEqNiD1246g LEqNiD1246g LEqNiD1246g 
@@ -1944,7 +1945,7 @@ float(9.223372036854776E+18)
 float(-9.223372036854776E+18)
 float(5)
 float(5)
-"#;
+";
         assert_eq!(run(src), expected);
     }
 
@@ -2193,10 +2194,10 @@ for ($i = 0; $i < 3; $i++) { $nan = NAN; } $out .= ($i < NAN ? 'y' : 'n') . '|';
 for ($i = 0, $e = 3; $i < $e; $i++) {} $out .= $i;
 echo $out, "\n";
 "#;
-        let expected = r#"int(9223372036854775807)
+        let expected = r"int(9223372036854775807)
 int(9223372036854775806)
 01234|54321|024|0.5,1.5,2.5,|012|0123|012|012||mm||00 01 10 11 20 21 |012|0123|NULL1|012|n|3
-"#;
+";
         assert_eq!(run(src), expected);
     }
 
@@ -2754,7 +2755,7 @@ end
 
     #[test]
     fn specialised_abs_computes_inline() {
-        let src = r#"<?php
+        let src = r"<?php
 $x = -42;
 $y = abs($x);
 var_dump($y);
@@ -2764,7 +2765,7 @@ var_dump($r);
 abs($x);
 $min = -9223372036854775807 - 1;
 var_dump(abs($min));
-"#;
+";
         let expected = "int(42)\nfloat(3.14)\nfloat(9.223372036854776E+18)\n";
         assert_eq!(run(src), expected);
     }
@@ -2777,7 +2778,7 @@ var_dump(abs($min));
     /// `get_defined_vars()`.
     #[test]
     fn dimension_ops_in_the_hot_loop() {
-        let src = r#"<?php
+        let src = r"<?php
 function f() {
     $a = [1, 2, 3]; $s = ''; $h = ['k' => 'v']; $n = 0;
     $name = 'a';
@@ -2805,7 +2806,7 @@ function f() {
     $copy = $a; for ($i = 0; $i < 3; $i++) { $a[$i] = -$i; } var_dump($copy[2], $a[2]);
 }
 f();
-"#;
+";
         let expected = "array(3) {\n  [0]=>\n  int(5)\n  [1]=>\n  int(8)\n  [2]=>\n  int(7)\n}\nstring(6) \"012345\"\narray(1) {\n  [\"k\"]=>\n  string(7) \"v012345\"\n}\nint(5)\nint(3)\narray(3) {\n  [0]=>\n  int(1)\n  [1]=>\n  int(2)\n  [2]=>\n  int(3)\n}\narray(2) {\n  [0]=>\n  array(2) {\n    [0]=>\n    int(0)\n    [1]=>\n    int(20)\n  }\n  [1]=>\n  array(2) {\n    [0]=>\n    int(13)\n    [1]=>\n    int(30)\n  }\n}\nint(20)\nstring(16) \"012345hellohello\"\narray(6) {\n  [0]=>\n  int(2)\n  [1]=>\n  int(3)\n  [2]=>\n  int(0)\n  [3]=>\n  int(1)\n  [4]=>\n  int(2)\n  [5]=>\n  int(3)\n}\nint(7)\nint(-2)\n";
         assert_eq!(run(src), expected);
     }

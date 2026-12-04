@@ -12,6 +12,7 @@ use foreign_types::ForeignTypeRef;
 use openssl::ssl::{SslSession, SslSessionRef, SslVersion};
 use php_openssl::constants::{OPENSSL_ENCODING_DER, OPENSSL_ENCODING_PEM};
 use php_openssl::util::{base64_decode, base64_encode};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, Value, ZArray, ZStr};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, ClassHooks, ModuleBuilder, VmResult};
 use php_vm::{object, Vm};
@@ -165,7 +166,7 @@ pub(crate) fn session_value(vm: &mut Vm, session: SslSession) -> VmResult<Value>
 /// was never initialised). `None` for any other value.
 #[allow(clippy::option_option)]
 pub(crate) fn session_of(v: &Value) -> Option<Option<SslSession>> {
-    let Value::Object(o) = v else {
+    let Kind::Object(o) = v.kind() else {
         return None;
     };
     object::internal::<SessionObj, _>(o, |s| s.0.clone())
@@ -194,8 +195,8 @@ fn method_value_error(
 }
 
 fn format_arg(a: &Args, n: usize) -> i64 {
-    match a.get(n) {
-        Some(Value::Int(i)) => i,
+    match a.get(n).map(Value::into_owned) {
+        Some(Owned::Int(i)) => i,
         _ => OPENSSL_ENCODING_PEM,
     }
 }
@@ -310,7 +311,11 @@ fn unserialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         ));
     }
     let data = a.array(0);
-    let Some(Value::Str(pem)) = data.get_str(b"pem").map(Value::deref) else {
+    let Some(Owned::Str(pem)) = data
+        .get_str(b"pem")
+        .map(Value::deref)
+        .map(Value::into_owned)
+    else {
         return Err(exception(vm, "Invalid serialization data"));
     };
     let Some(session) = from_pem(pem.as_bytes()) else {
@@ -323,8 +328,8 @@ fn unserialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn psk_ctor(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     const CTOR: &str = "Openssl\\Psk::__construct";
     let psk = a.str(0);
-    let identity = match a.opt(1) {
-        Some(Value::Str(s)) => Some(s),
+    let identity = match a.opt(1).map(Value::into_owned) {
+        Some(Owned::Str(s)) => Some(s),
         _ => None,
     };
     if psk.is_empty() {

@@ -110,6 +110,8 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
     use php_support::output::flags;
 
     #[test]
@@ -126,7 +128,7 @@ mod tests {
                 vec![Value::from("mb_output_handler")],
             )
             .expect("ob_start");
-        assert!(matches!(r, Value::Bool(true)));
+        assert!(matches!(r.kind(), Kind::Bool(true)));
         let st = vm.output.active_status().expect("handler");
         assert_eq!(st.name, b"mb_output_handler");
         assert_eq!(st.kind, flags::USER);

@@ -44,6 +44,7 @@ use php_mysqlnd::{CloseType, ExecuteError, Metadata, OptionValue, ResultSet, Sta
 use php_runtime::{
     ArrayKey, CastTarget, ErrorLevel, HashTable, Obj, RtResult, RuntimeContext, Value, ZArray, ZStr,
 };
+use php_runtime::{Kind, Owned};
 use php_sqlite::pdo::parser::{
     parse_params, ParseContext, ParseError, Parsed, Scanner, Token, PLACEHOLDER_NONE,
     PLACEHOLDER_POSITIONAL,
@@ -739,9 +740,9 @@ fn connect(
 
 /// `pdo_get_bool_param()`.
 fn get_bool_param(cx: &mut DriverCx<'_>, value: &Value) -> Option<bool> {
-    match value.deref() {
-        Value::Bool(b) => Some(b),
-        Value::Int(i) => Some(i != 0),
+    match value.deref().into_owned() {
+        Owned::Bool(b) => Some(b),
+        Owned::Int(i) => Some(i != 0),
         _ => {
             cx.throw_new(
                 ExceptionClass::TypeError,
@@ -1368,7 +1369,7 @@ impl StmtDriver for MysqlStmt {
                 match ty {
                     PARAM_STMT => return Some(Err(DriverError::Silent)),
                     PARAM_LOB => {
-                        if matches!(v, Value::Resource(_)) {
+                        if matches!(v.kind(), Kind::Resource(_)) {
                             let Some(mem) = cx.host().read_stream(&v) else {
                                 return Some(Err(DriverError::Impl(
                                     "HY105",
@@ -1376,9 +1377,9 @@ impl StmtDriver for MysqlStmt {
                                 )));
                             };
                             v = Value::Str(ZStr::from(mem));
-                            match &param.parameter {
-                                Value::Reference(r) => {
-                                    let _ = r.set(v.clone());
+                            match param.parameter.kind() {
+                                Kind::Reference(r) => {
+                                    let () = r.set(v.clone());
                                 }
                                 _ => param.parameter = v.clone(),
                             }
@@ -1386,11 +1387,11 @@ impl StmtDriver for MysqlStmt {
                     }
                     _ => {}
                 }
-                let wire = match v {
-                    Value::Str(_) => MYSQL_TYPE_VAR_STRING,
-                    Value::Int(_) => MYSQL_TYPE_LONGLONG,
-                    Value::Bool(_) => MYSQL_TYPE_TINY,
-                    Value::Float(_) => MYSQL_TYPE_DOUBLE,
+                let wire = match v.kind() {
+                    Kind::Str(_) => MYSQL_TYPE_VAR_STRING,
+                    Kind::Int(_) => MYSQL_TYPE_LONGLONG,
+                    Kind::Bool(_) => MYSQL_TYPE_TINY,
+                    Kind::Float(_) => MYSQL_TYPE_DOUBLE,
                     _ => return Some(Err(DriverError::Silent)),
                 };
                 let _ = st.bind_one_param(no, v, wire);

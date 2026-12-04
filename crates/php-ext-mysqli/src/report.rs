@@ -198,8 +198,11 @@ pub fn rt_throw(vm: &mut Vm, e: RuntimeError) -> Throw {
         return t;
     }
     match e {
-        RuntimeError::Thrown(Value::Object(o)) => Throw::Exception(o),
-        RuntimeError::Thrown(_) | RuntimeError::Fatal(_) => Throw::Fatal,
+        RuntimeError::Thrown(v) => match v.try_into_obj() {
+            Ok(o) => Throw::Exception(o),
+            Err(_) => Throw::Fatal,
+        },
+        RuntimeError::Fatal(_) => Throw::Fatal,
         RuntimeError::Custom { class, message } => vm.throw(&class.to_string_lossy(), &message),
         other => {
             let class = other.class_name().unwrap_or("Error");

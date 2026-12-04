@@ -11,6 +11,7 @@ use php_curl::consts::{
     CURLOPT_WRITEHEADER, CURLPROTO_FILE, CURL_REDIR_POST_ALL,
 };
 use php_curl::{option_kind, Callback, OptKind, StderrTarget};
+use php_runtime::Kind;
 use php_runtime::{Obj, Value};
 use php_vm::ext::{Args, VmResult};
 use php_vm::{object, Vm};
@@ -164,7 +165,7 @@ fn io_of(st: &mut crate::state::State, cb: Callback) -> &mut crate::state::Io {
 fn set_file(vm: &mut Vm, cx: &Ctx<'_>, curl: &Curl, opt: i64, value: &Value) -> VmResult<bool> {
     let mut info = None;
     if !value.is_null() {
-        let Value::Resource(r) = value else {
+        let Kind::Resource(r) = value.kind() else {
             return Err(vm.throw(
                 "TypeError",
                 &format!(
@@ -265,7 +266,7 @@ fn set_file(vm: &mut Vm, cx: &Ctx<'_>, curl: &Curl, opt: i64, value: &Value) -> 
 
 /// The string items of a `curl_slist` option.
 fn set_slist(vm: &mut Vm, cx: &Ctx<'_>, curl: &Curl, opt: i64, value: &Value) -> VmResult<bool> {
-    let Value::Array(arr) = value else {
+    let Kind::Array(arr) = value.kind() else {
         return Err(vm.throw(
             "TypeError",
             &format!(
@@ -392,7 +393,7 @@ pub(crate) fn setopt(
         OptKind::Slist => set_slist(vm, cx, curl, opt, value),
         OptKind::Ignored => Ok(save(curl, 0)),
         OptKind::PostFields => {
-            if let Value::Array(a) = value {
+            if let Kind::Array(a) = value.kind() {
                 if a.is_empty() {
                     Ok(save(curl, curl.easy.set_empty_postfields()))
                 } else {
@@ -435,7 +436,7 @@ pub(crate) fn setopt(
             Ok(save(curl, 0))
         }
         OptKind::Share => {
-            if let Value::Object(o) = value {
+            if let Kind::Object(o) = value.kind() {
                 let cls = object::class_of(o);
                 let lc = cls.name.as_bytes().to_ascii_lowercase();
                 if lc == b"curlsharehandle" || lc == b"curlsharepersistenthandle" {

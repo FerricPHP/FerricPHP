@@ -489,7 +489,7 @@ impl ClassBuilder {
             let mut methods: NameMap<Rc<Method>> = name_map_with_capacity(nmethods);
             let mut order: Vec<ZStr> = Vec::with_capacity(nmethods);
             for (sig, f, h) in &self.methods {
-                let b = builtin_method(*sig, None, *f, *h);
+                let b = builtin_method(sig, None, *f, *h);
                 let bfl = b.flags & !flags::PURE;
                 let lc = b.name.to_ascii_lowercase();
                 let proto = parent
@@ -568,6 +568,8 @@ mod tests {
     use crate::func::{flags, Args};
     use crate::vm::{Vm, VmResult};
     use crate::VmOptions;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
     use php_runtime::{Value, ZStr};
 
     #[allow(clippy::unnecessary_wraps)] // builtin signature
@@ -668,10 +670,12 @@ mod tests {
             .consts
             .iter()
             .map(|c| {
-                let v = match &*c.value.borrow() {
-                    Some(Value::Int(i)) => *i,
-                    _ => -1,
-                };
+                let v = c
+                    .value
+                    .borrow()
+                    .as_ref()
+                    .and_then(Value::as_int)
+                    .unwrap_or(-1);
                 (c.name.as_bytes().to_vec(), v)
             })
             .collect();

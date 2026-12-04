@@ -5,6 +5,7 @@
 //! through the VM's `header()` (`sapi_header_op(SAPI_HEADER_ADD)`), which
 //! owns the header list and the "headers already sent" state.
 
+use php_runtime::{KeyRef, Owned};
 use php_runtime::{Value, ZArray, ZStr};
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
 use php_vm::Vm;
@@ -33,8 +34,8 @@ struct Cookie {
 
 /// `php_head_parse_cookie_options_array()`.
 fn parse_options(vm: &mut Vm, func: &str, opts: &ZArray, c: &mut Cookie) -> VmResult<()> {
-    for (k, v) in opts.iter() {
-        let php_runtime::ArrayKey::Str(key) = k else {
+    for (k, v) in opts {
+        let KeyRef::Str(key) = k.kind() else {
             return Err(vm.throw(
                 "ValueError",
                 &format!("{func}(): option array cannot have numeric keys"),
@@ -114,8 +115,8 @@ fn validate(vm: &mut Vm, a: &Args, func: &str, raw: bool, c: &Cookie) -> VmResul
 fn setcookie_common(vm: &mut Vm, a: &Args, raw: bool) -> VmResult<Value> {
     let func = a.func_name();
     let mut c = Cookie::default();
-    match a.get(2) {
-        Some(Value::Array(opts)) => {
+    match a.get(2).map(Value::into_owned) {
+        Some(Owned::Array(opts)) => {
             let given = a.passed.iter().filter(|&&p| p).count();
             if given > 3 {
                 return Err(vm.throw(
@@ -127,10 +128,10 @@ fn setcookie_common(vm: &mut Vm, a: &Args, raw: bool) -> VmResult<Value> {
             }
             parse_options(vm, &func, &opts, &mut c)?;
         }
-        Some(v) => c.expires = vm.value_to_int(&v)?,
+        Some(v) => c.expires = vm.value_to_int(&Value::from(v))?,
         None => {}
     }
-    if !matches!(a.get(2), Some(Value::Array(_))) {
+    if !matches!(a.get(2).map(Value::into_owned), Some(Owned::Array(_))) {
         c.path = a.has(3).then(|| a.str(3));
         c.domain = a.has(4).then(|| a.str(4));
         c.secure = a.has(5) && a.bool(5);

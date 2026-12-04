@@ -70,6 +70,7 @@ pub use persistence::{
 };
 pub use vm::{ClassLoader, Throw, Vm, VmResult};
 
+use php_runtime::Kind;
 use php_runtime::{InternScope, Value, ZArray, ZStr};
 use php_support::ini::{Access, IniDirective, IniRegistry, ModifyHandler};
 use std::cell::RefCell;
@@ -160,7 +161,7 @@ pub struct VmOptions {
 
 /// Directives the VM itself reads that belong to an extension, registered
 /// under that extension's name so that a VM without the extension still
-/// knows them (`ini_get_all('date')`, `--re`, ReflectionExtension list
+/// knows them (`ini_get_all('date')`, `--re`, `ReflectionExtension` list
 /// them where C does). Core's and ext/standard's own directives are
 /// php-support's `core_directives()` table.
 fn extra_directives() -> Vec<IniDirective> {
@@ -403,7 +404,7 @@ impl Vm {
                 php_memlimit::current().force_limit(php_memlimit::limit_from_ini(limit));
             }
             "serialize_precision" => {
-                self.serialize_precision = self.ini.get_long("serialize_precision")
+                self.serialize_precision = self.ini.get_long("serialize_precision");
             }
             _ => {}
         }
@@ -419,7 +420,7 @@ impl Vm {
         let mut g = self.globals.borrow_mut();
         let mut set = |name: &str, v: Value| {
             let i = g.find_or_add(name.as_bytes()) as usize;
-            g.slots[i] = Some(v);
+            g.slots[i] = v;
         };
         set("argv", argv_arr);
         set("argc", Value::Int(argc));
@@ -546,7 +547,7 @@ impl Vm {
             let r = match self.resolve_callable_for_call(&cb) {
                 Ok(mut call) => {
                     call.dynamic = true;
-                    call.args = args.into_iter().map(Some).collect();
+                    call.args = args.into_iter().collect();
                     self.call_pending(call)
                 }
                 Err(e) => Err(e),
@@ -604,8 +605,8 @@ impl Vm {
             for i in (0..n).rev() {
                 let take = {
                     let g = self.globals.borrow();
-                    match &g.slots[i] {
-                        Some(Value::Object(o)) => o.refcount() == 1,
+                    match &g.slots[i].as_opt().map(Value::kind) {
+                        Some(Kind::Object(o)) => o.refcount() == 1,
                         _ => false,
                     }
                 };
@@ -746,23 +747,20 @@ impl php_support::ini::IniParserCallback for DefineCollector {
 /// expressions, quoting).
 pub fn parse_cli_define(arg: &[u8]) -> Vec<(String, String)> {
     let mut line = Vec::with_capacity(arg.len() + 4);
-    match arg.iter().position(|&c| c == b'=') {
-        Some(p) => {
-            let val = &arg[p + 1..];
-            match val.first() {
-                Some(&c) if !c.is_ascii_alphanumeric() && c != b'"' && c != b'\'' => {
-                    line.extend_from_slice(&arg[..=p]);
-                    line.push(b'"');
-                    line.extend_from_slice(val);
-                    line.push(b'"');
-                }
-                _ => line.extend_from_slice(arg),
+    if let Some(p) = arg.iter().position(|&c| c == b'=') {
+        let val = &arg[p + 1..];
+        match val.first() {
+            Some(&c) if !c.is_ascii_alphanumeric() && c != b'"' && c != b'\'' => {
+                line.extend_from_slice(&arg[..=p]);
+                line.push(b'"');
+                line.extend_from_slice(val);
+                line.push(b'"');
             }
+            _ => line.extend_from_slice(arg),
         }
-        None => {
-            line.extend_from_slice(arg);
-            line.extend_from_slice(b"=1");
-        }
+    } else {
+        line.extend_from_slice(arg);
+        line.extend_from_slice(b"=1");
     }
     line.push(b'\n');
     let mut hooks = php_support::ini::FnHooks {

@@ -17,6 +17,7 @@ use crate::types::mask;
 use crate::vm::{Vm, VmResult};
 use php_parser::ast::{ClassRef, ExprKind, MagicConst, MemberName, NameKind};
 use php_runtime::{ArrayKey, Value, ZStr};
+use php_runtime::{Kind, Owned};
 use std::rc::Rc;
 
 /// The declaration of a parameter the function does not have.
@@ -92,8 +93,8 @@ pub(crate) fn param_value(vm: &mut Vm, f: &FnRef, idx: usize) -> VmResult<Value>
 fn rp_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let o = this(a);
     let reference = a.at(0);
-    let f: FnRef = match &reference {
-        Value::Str(s) => {
+    let f: FnRef = match reference.kind() {
+        Kind::Str(s) => {
             let n = s.as_bytes().strip_prefix(b"\\").unwrap_or(s.as_bytes());
             match vm.functions.get(n.to_ascii_lowercase().as_slice()).cloned() {
                 Some(func) => FnRef::function(func),
@@ -105,7 +106,7 @@ fn rp_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 }
             }
         }
-        Value::Array(arr) => {
+        Kind::Array(arr) => {
             let (Some(cr), Some(m)) = (arr.get(&ArrayKey::Int(0)), arr.get(&ArrayKey::Int(1)))
             else {
                 return Err(rexc(
@@ -114,9 +115,9 @@ fn rp_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 ));
             };
             let (cr, m) = (cr.deref(), m.deref());
-            let c = match &cr {
-                Value::Object(ob) => object::class_of(ob).clone(),
-                other => {
+            let c = match (&cr, cr.kind()) {
+                (_, Kind::Object(ob)) => object::class_of(ob).clone(),
+                (other, _) => {
                     let n = vm.to_zstr(other)?;
                     match vm.lookup_class(&n)? {
                         Some(c) => c,
@@ -133,8 +134,8 @@ fn rp_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             match c.find_method(mn.as_bytes()).cloned() {
                 Some(mm) => FnRef::method(&mm, &c),
                 None => {
-                    if let (Value::Object(ob), true) = (
-                        &cr,
+                    if let (Kind::Object(ob), true) = (
+                        cr.kind(),
                         c.lc_name.as_bytes() == b"closure" && mn.eq_ignore_ascii_case(b"__invoke"),
                     ) {
                         match vm.closure_data(ob) {
@@ -177,7 +178,7 @@ fn rp_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 }
             }
         }
-        Value::Object(ob) => {
+        Kind::Object(ob) => {
             let c = object::class_of(ob).clone();
             if let Some(d) = vm.closure_data(ob) {
                 FnRef::of_closure(ob, &d)
@@ -193,20 +194,20 @@ fn rp_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 }
             }
         }
-        other => {
+        _ => {
             let e = rexc(
                 vm,
                 &format!(
                     "ReflectionParameter::__construct(): Argument #1 ($function) must be a string, an array(class, method), or a callable object, {} given",
-                    crate::typecheck::given_type(other)
+                    crate::typecheck::given_type(&reference)
                 ),
             );
             return Err(e);
         }
     };
     let params = f.func.params();
-    let idx = match a.at(1) {
-        Value::Str(n) => match params.iter().position(|p| p.name == n) {
+    let idx = match a.at(1).into_owned() {
+        Owned::Str(n) => match params.iter().position(|p| p.name == n) {
             Some(i) => i,
             None => {
                 return Err(rexc(
@@ -216,7 +217,7 @@ fn rp_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
         },
         v => {
-            let i = v.as_int().unwrap_or(0);
+            let i = Value::from(v).as_int().unwrap_or(0);
             if i < 0 {
                 return Err(vm.make_throw(
                     "ValueError",
@@ -290,7 +291,7 @@ fn no_default(vm: &mut Vm) -> crate::vm::Throw {
 /// Evaluates an internal function's default value text.
 fn builtin_default(vm: &mut Vm, f: &FnRef, idx: usize, text: &str) -> VmResult<Value> {
     if let Func::Builtin(b) = &f.func {
-        if let Some(Some(v)) = b.defaults.get(idx) {
+        if let Some(v) = b.defaults.get(idx).and_then(Value::as_opt) {
             return Ok(v.clone());
         }
     }
@@ -310,8 +311,8 @@ fn builtin_default(vm: &mut Vm, f: &FnRef, idx: usize, text: &str) -> VmResult<V
     if t.contains('|') && !t.contains(['"', '\'', '(', '[']) {
         let mut acc = 0;
         for part in t.split('|') {
-            match default_constant(vm, part.trim())? {
-                Some(Value::Int(i)) => acc |= i,
+            match default_constant(vm, part.trim())?.map(Value::into_owned) {
+                Some(Owned::Int(i)) => acc |= i,
                 _ => return Ok(Value::Null),
             }
         }

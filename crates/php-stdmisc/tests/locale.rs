@@ -4,6 +4,8 @@
 //! everything runs sequentially inside one test.
 
 use super::common;
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 use common::{export, fields, fixture_lines, show, unhex};
 use php_runtime::{CollectingContext, Value, ZArray};
@@ -197,7 +199,7 @@ fn locale_dependent_functions() {
             &mut ctx,
         )
         .unwrap();
-    if !matches!(dk, Value::Bool(false)) {
+    if !matches!(dk.into_owned(), Owned::Bool(false)) {
         assert_eq!(locale::decimal_point(), b',');
     }
 

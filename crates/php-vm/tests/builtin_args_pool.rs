@@ -55,6 +55,5 @@ t();
     );
     drop(vm);
     let out = String::from_utf8(sink.0.borrow().clone()).expect("UTF-8 output");
-    assert_eq!(status, 0);
-    assert_eq!(out, "15\n15\n15\n15\n0 0\n");
+    assert_eq!((status, out.as_str()), (0, "15\n15\n15\n15\n0 0\n"));
 }

@@ -9,6 +9,7 @@ use php_intl::numberformatter::{FormatValue, IntlNumberFormatter};
 use php_intl::numfmt::NumberFormatter;
 use php_intl::rangeformatter::{IntlNumberRangeFormatter, RangeValue};
 use php_intl::reldateformatter::{Capitalization, IntlRelativeDateTimeFormatter, Style, Unit};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, Value, ZStr};
 use php_vm::ext::{Args, NativeFn, VmResult};
 use php_vm::Vm;
@@ -95,11 +96,11 @@ fn nf_format(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::with_obj_error(&o, php_intl::ErrorState::reset);
     core::reset_global();
     let v = a.at(0);
-    let fv = match &v {
-        Value::Str(z) => FormatValue::Str(z.as_bytes()),
-        Value::Float(f) => FormatValue::Float(*f),
-        Value::Int(i) => FormatValue::Int(*i),
-        Value::Bool(b) => FormatValue::Int(i64::from(*b)),
+    let fv = match v.kind() {
+        Kind::Str(z) => FormatValue::Str(z.as_bytes()),
+        Kind::Float(f) => FormatValue::Float(*f),
+        Kind::Int(i) => FormatValue::Int(*i),
+        Kind::Bool(b) => FormatValue::Int(i64::from(*b)),
         _ => FormatValue::Int(0),
     };
     match core::with::<IntlNumberFormatter, _>(&o, |f| f.format(fv)) {
@@ -134,10 +135,10 @@ fn range_create(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn range_value(v: &Value) -> RangeValue {
-    match v {
-        Value::Float(f) => RangeValue::Float(*f),
-        Value::Int(i) => RangeValue::Int(*i),
-        Value::Bool(b) => RangeValue::Int(i64::from(*b)),
+    match v.kind() {
+        Kind::Float(f) => RangeValue::Float(*f),
+        Kind::Int(i) => RangeValue::Int(*i),
+        Kind::Bool(b) => RangeValue::Int(i64::from(*b)),
         _ => RangeValue::Int(0),
     }
 }
@@ -169,8 +170,8 @@ pub(crate) fn gc_payload(d: &dyn std::any::Any, v: &mut php_vm::gc::GcVisitor<'_
 }
 
 fn case_name(vm: &mut Vm, v: &Value) -> VmResult<Option<String>> {
-    match v {
-        Value::Object(o) => {
+    match v.kind() {
+        Kind::Object(o) => {
             let n = vm.get_property(o, "name")?;
             Ok(Some(vm.value_to_string(&n)?.to_string_lossy()))
         }
@@ -185,8 +186,8 @@ fn rel_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if core::is_constructed::<RelDate>(&o) {
         return Err(vm.throw("Error", php_intl::reldateformatter::ALREADY_CONSTRUCTED));
     }
-    let loc = a.opt(0).map(|v| match v {
-        Value::Str(z) => text(&z),
+    let loc = a.opt(0).map(|v| match v.into_owned() {
+        Owned::Str(z) => text(&z),
         _ => String::new(),
     });
     let style = match case_name(vm, &a.at(1))? {
@@ -197,8 +198,8 @@ fn rel_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         Some(n) => Capitalization::from_case(&n).unwrap_or(Capitalization::None),
         None => Capitalization::None,
     };
-    let nf_obj = match a.opt(3) {
-        Some(Value::Object(n)) => Some(n),
+    let nf_obj = match a.opt(3).map(Value::into_owned) {
+        Some(Owned::Object(n)) => Some(n),
         _ => None,
     };
     // Validate the locale before looking at the formatter (php-src order).
@@ -247,10 +248,10 @@ fn rel_fetch(vm: &mut Vm, a: &Args) -> VmResult<Obj> {
 
 fn rel_format_impl(vm: &mut Vm, a: &Args, numeric: bool) -> VmResult<Value> {
     let o = rel_fetch(vm, a)?;
-    let offset = match a.at(0) {
-        Value::Float(f) => f,
+    let offset = match a.at(0).into_owned() {
+        Owned::Float(f) => f,
         #[allow(clippy::cast_precision_loss)]
-        Value::Int(i) => i as f64,
+        Owned::Int(i) => i as f64,
         _ => 0.0,
     };
     let unit = match case_name(vm, &a.at(1))? {

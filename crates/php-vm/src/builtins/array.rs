@@ -13,6 +13,7 @@ use crate::object;
 use crate::props::PropLookup;
 use crate::vm::Vm;
 use php_runtime::{ArrayKey, Obj, PhpRef, RtResult, Value, ZArray, ZStr};
+use php_runtime::{KeyRef, Kind, Owned};
 use php_stdarr as sa;
 
 impl sa::ArrayContext for Vm {
@@ -64,9 +65,9 @@ impl sa::ArrayContext for Vm {
                 php_runtime::PropertyPurpose::ArrayCast,
             )?;
             return Ok(table.and_then(|t| {
-                t.get(key).map(|v| match v {
-                    Value::Reference(r) => sa::PropertyRef::Bound(r.clone()),
-                    other => sa::PropertyRef::Detached(PhpRef::new(other.clone())),
+                t.get(key).map(|v| match v.kind() {
+                    Kind::Reference(r) => sa::PropertyRef::Bound(r.clone()),
+                    _ => sa::PropertyRef::Detached(PhpRef::new(v.clone())),
                 })
             }));
         }
@@ -90,8 +91,8 @@ impl sa::ArrayContext for Vm {
             }
             let r = {
                 let mut slots = d.slots.borrow_mut();
-                match slots.get_mut(pi.slot as usize) {
-                    Some(Some(v)) => v.make_ref(),
+                match slots.get_mut(pi.slot as usize).and_then(Value::as_opt_mut) {
+                    Some(v) => v.make_ref(),
                     _ => return Ok(None),
                 }
             };
@@ -104,9 +105,9 @@ impl sa::ArrayContext for Vm {
         let Some(t) = dynamic.as_mut() else {
             return Ok(None);
         };
-        let lookup = match key {
-            ArrayKey::Int(i) if t.get(key).is_none() => ArrayKey::Str(ZStr::from(i.to_string())),
-            k => k.clone(),
+        let lookup = match key.kind() {
+            KeyRef::Int(i) if t.get(key).is_none() => ArrayKey::Str(ZStr::from(i.to_string())),
+            _ => key.clone(),
         };
         Ok(t.get_mut(&lookup)
             .map(|v| sa::PropertyRef::Bound(v.make_ref())))
@@ -134,7 +135,7 @@ impl Vm {
                         .slots
                         .borrow()
                         .get(pi.slot as usize)
-                        .is_some_and(Option::is_some)
+                        .is_some_and(Value::is_def)
             }
             PropLookup::Inaccessible(_) => false,
             PropLookup::NotFound => object::data(obj)
@@ -272,9 +273,9 @@ impl sa::ArrayCallback<Vm> for VmCallback {
 /// Whether a callable names a method (`"C::m"`, `[class_or_object, m]`),
 /// whose class part depends on the calling scope.
 fn needs_resolution(cb: &Value) -> bool {
-    match cb {
-        Value::Str(s) => s.as_bytes().windows(2).any(|w| w == b"::"),
-        Value::Array(_) => true,
+    match cb.kind() {
+        Kind::Str(s) => s.as_bytes().windows(2).any(|w| w == b"::"),
+        Kind::Array(_) => true,
         _ => false,
     }
 }
@@ -353,8 +354,8 @@ fn array_map(vm: &mut Vm, a: &mut crate::func::Args) -> crate::vm::VmResult<Valu
     if cbv.is_null() && arrays.len() > 1 {
         let longest = arrays
             .iter()
-            .map(|v| match v {
-                Value::Array(x) => x.len() as u64,
+            .map(|v| match v.kind() {
+                Kind::Array(x) => x.len() as u64,
                 _ => 0,
             })
             .max()
@@ -424,7 +425,7 @@ fn count(vm: &mut Vm, a: &mut crate::func::Args) -> crate::vm::VmResult<Value> {
     let v = a.at(0);
     let mode = a.int(1);
     if mode == sa::COUNT_NORMAL {
-        if let Value::Array(arr) = &v {
+        if let Some(arr) = v.as_array() {
             if arr.is_packed() {
                 return Ok(Value::Int(i64::try_from(arr.len()).unwrap_or(0)));
             }
@@ -441,10 +442,10 @@ fn in_array(vm: &mut Vm, a: &mut crate::func::Args) -> crate::vm::VmResult<Value
     let strict = a.bool(2);
     if h.is_packed() {
         if strict {
-            match &n {
-                Value::Int(target) => {
+            match n.kind() {
+                Kind::Int(target) => {
                     for v in h.values() {
-                        if let Value::Int(x) = v.deref() {
+                        if let Owned::Int(x) = v.deref().into_owned() {
                             if x == *target {
                                 return Ok(Value::Bool(true));
                             }
@@ -452,9 +453,9 @@ fn in_array(vm: &mut Vm, a: &mut crate::func::Args) -> crate::vm::VmResult<Value
                     }
                     return Ok(Value::Bool(false));
                 }
-                Value::Str(target) => {
+                Kind::Str(target) => {
                     for v in h.values() {
-                        if let Value::Str(x) = v.deref() {
+                        if let Owned::Str(x) = v.deref().into_owned() {
                             if x.as_bytes() == target.as_bytes() {
                                 return Ok(Value::Bool(true));
                             }
@@ -462,9 +463,9 @@ fn in_array(vm: &mut Vm, a: &mut crate::func::Args) -> crate::vm::VmResult<Value
                     }
                     return Ok(Value::Bool(false));
                 }
-                Value::Bool(target) => {
+                Kind::Bool(target) => {
                     for v in h.values() {
-                        if let Value::Bool(x) = v.deref() {
+                        if let Owned::Bool(x) = v.deref().into_owned() {
                             if x == *target {
                                 return Ok(Value::Bool(true));
                             }
@@ -483,14 +484,13 @@ fn in_array(vm: &mut Vm, a: &mut crate::func::Args) -> crate::vm::VmResult<Value
                     return Ok(Value::Bool(false));
                 }
             }
-        } else {
-            for v in h.values() {
-                if php_runtime::ops::is_equal(&n, v, vm).map_err(|e| vm.rt_throw(e))? {
-                    return Ok(Value::Bool(true));
-                }
-            }
-            return Ok(Value::Bool(false));
         }
+        for v in h.values() {
+            if php_runtime::ops::is_equal(&n, v, vm).map_err(|e| vm.rt_throw(e))? {
+                return Ok(Value::Bool(true));
+            }
+        }
+        return Ok(Value::Bool(false));
     }
     sa::basic::in_array(vm, &n, &h, strict)
         .map(Value::Bool)

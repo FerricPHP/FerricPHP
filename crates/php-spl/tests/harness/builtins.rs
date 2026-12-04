@@ -7,16 +7,18 @@ use php_parser::ast::{Expr, ExprKind, Span};
 use php_runtime::{
     ops, ArrayKey, ErrorLevel, HashTable, Obj, PhpRef, RtResult, RuntimeError, Value, ZArray, ZStr,
 };
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 fn lit(v: Value) -> Expr {
     let sp = Span::new(0, 0, 0);
-    let kind = match v {
-        Value::Str(s) => ExprKind::String(s.as_bytes().to_vec()),
-        Value::Int(i) => ExprKind::Int(i),
-        Value::Array(_) => ExprKind::Array {
+    let kind = match v.into_owned() {
+        Owned::Str(s) => ExprKind::String(s.as_bytes().to_vec()),
+        Owned::Int(i) => ExprKind::Int(i),
+        Owned::Array(_) => ExprKind::Array {
             items: Vec::new(),
             syntax: php_parser::ast::ArraySyntax::Short,
         },
@@ -263,7 +265,7 @@ pub fn register_classes(it: &mut Interp) {
                 "fromCallable",
                 |it, _, a| {
                     let v = a.first().cloned().unwrap_or_default();
-                    if let Value::Object(o) = &v {
+                    if let Kind::Object(o) = &v.kind() {
                         if matches!(&*tobj(o).extra.borrow(), Extra::Closure(_)) {
                             return Ok(v.clone());
                         }
@@ -435,13 +437,13 @@ fn closure_bind_to(it: &mut Interp, this: Option<&Obj>, args: &[Value]) -> RtRes
         return Ok(Value::Null);
     };
     let c = c.clone();
-    let new_this = match args.first() {
-        Some(Value::Object(t)) => Some(t.clone()),
+    let new_this = match args.first().map(Value::kind) {
+        Some(Kind::Object(t)) => Some(t.clone()),
         _ => None,
     };
-    let scope = match args.get(1) {
-        Some(Value::Object(s)) => Some(tobj(s).class.clone()),
-        Some(Value::Str(s)) => it.find_class(s.as_bytes()),
+    let scope = match args.get(1).map(Value::kind) {
+        Some(Kind::Object(s)) => Some(tobj(s).class.clone()),
+        Some(Kind::Str(s)) => it.find_class(s.as_bytes()),
         _ => new_this
             .as_ref()
             .map(|t| tobj(t).class.clone())
@@ -463,7 +465,7 @@ fn closure_call(it: &mut Interp, this: Option<&Obj>, args: &[Value]) -> RtResult
         return Ok(Value::Null);
     };
     let c = c.clone();
-    let Some(Value::Object(nt)) = args.first() else {
+    let Some(Kind::Object(nt)) = args.first().map(Value::kind) else {
         return Ok(Value::Null);
     };
     let scope = Some(tobj(nt).class.clone());
@@ -732,11 +734,11 @@ pub fn exists(name: &str) -> bool {
 }
 
 fn arr(v: &Value) -> RtResult<ZArray> {
-    match v.deref() {
-        Value::Array(a) => Ok(a),
+    match v.deref().into_owned() {
+        Owned::Array(a) => Ok(a),
         other => Err(RuntimeError::TypeError(format!(
             "expected array, {} given",
-            other.value_name()
+            Value::from(other).value_name()
         ))),
     }
 }
@@ -746,9 +748,9 @@ fn arg(args: &[Value], i: usize) -> Value {
 }
 
 fn refarg(args: &[Value], i: usize) -> PhpRef {
-    match args.get(i) {
-        Some(Value::Reference(r)) => r.clone(),
-        Some(v) => PhpRef::new(v.clone()),
+    match args.get(i).map(|v| (v, v.kind())) {
+        Some((_, Kind::Reference(r))) => r.clone(),
+        Some((v, _)) => PhpRef::new(v.clone()),
         None => PhpRef::new(Value::Null),
     }
 }
@@ -783,8 +785,8 @@ fn do_sprintf(it: &mut Interp, args: &[Value]) -> RtResult<Vec<u8>> {
     let mut fa = Vec::new();
     for a in &args[1..] {
         let v = a.deref();
-        let st = match &v {
-            Value::Array(_) => b"Array".to_vec(),
+        let st = match &v.kind() {
+            Kind::Array(_) => b"Array".to_vec(),
             _ => v.to_zstr(it)?.as_bytes().to_vec(),
         };
         let i = v.to_long(it)?;
@@ -883,10 +885,11 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
             Value::Str(ZStr::from(s.as_bytes().repeat(n)))
         }
         "implode" | "join" => {
-            let (sep, a) = match (a0(), arg(args, 1)) {
-                (Value::Array(a), Value::Null) => (ZStr::empty(), a),
-                (Value::Array(a), s) => (zstr(it, &s)?, a),
-                (s, a) => (zstr(it, &s)?, arr(&a)?),
+            let (x0, x1) = (a0(), arg(args, 1));
+            let (sep, a) = match (x0.kind(), x1.kind()) {
+                (Kind::Array(a), Kind::Undef | Kind::Null) => (ZStr::empty(), a.clone()),
+                (Kind::Array(a), _) => (zstr(it, &x1)?, a.clone()),
+                _ => (zstr(it, &x0)?, arr(&x1)?),
             };
             let mut out = Vec::new();
             for (i, v) in a.values().enumerate() {
@@ -990,7 +993,7 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
             let a = arr(&a0())?;
             let off = arg(args, 1).to_long(it)?;
             let len = match arg(args, 2) {
-                Value::Null => None,
+                v if v.is_null() => None,
                 v => Some(v.to_long(it)?),
             };
             let pk = arg(args, 3).to_bool(it)?;
@@ -1022,8 +1025,8 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
         "array_key_last" => php_stdarr::basic::array_key_last(&*arr(&a0())?),
         "array_key_exists" | "key_exists" => {
             let k = a0();
-            match arg(args, 1) {
-                Value::Array(a) => {
+            match arg(args, 1).into_owned() {
+                Owned::Array(a) => {
                     let key = super::interp_expr::to_key(it, &k)?;
                     Value::Bool(a.contains_key(&key))
                 }
@@ -1116,12 +1119,12 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
         "current" | "pos" => php_stdarr::pointer::current(it, name, &a0())?,
         "key" => php_stdarr::pointer::key(it, &a0())?,
         "gettype" => Value::from(a0().legacy_type_name()),
-        "get_debug_type" => Value::from(match a0() {
-            Value::Object(o) => o.class_name().to_string_lossy(),
-            v => v.type_name().to_string(),
+        "get_debug_type" => Value::from(match a0().into_owned() {
+            Owned::Object(o) => o.class_name().to_string_lossy(),
+            v => Value::from(v).type_name().to_string(),
         }),
-        "get_class" => match a0() {
-            Value::Object(o) => Value::Str(o.class_name()),
+        "get_class" => match a0().into_owned() {
+            Owned::Object(o) => Value::Str(o.class_name()),
             _ => Value::from(
                 it.frame()
                     .scope
@@ -1131,9 +1134,9 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
             ),
         },
         "get_parent_class" => {
-            let c = match a0() {
-                Value::Object(o) => Some(tobj(&o).class.clone()),
-                Value::Str(s) => it.find_class(s.as_bytes()),
+            let c = match a0().into_owned() {
+                Owned::Object(o) => Some(tobj(&o).class.clone()),
+                Owned::Str(s) => it.find_class(s.as_bytes()),
                 _ => it.frame().scope.clone(),
             };
             match c.and_then(|c| c.parent.clone()) {
@@ -1141,20 +1144,20 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
                 None => Value::Bool(false),
             }
         }
-        "get_mangled_object_vars" => match a0() {
-            Value::Object(o) => {
+        "get_mangled_object_vars" => match a0().into_owned() {
+            Owned::Object(o) => {
                 Value::Array(ZArray::from_table(tobj(&o).props.borrow().to_symtable()))
             }
             _ => Value::Null,
         },
-        "get_object_vars" => match a0() {
-            Value::Object(o) => Value::Array(it.visible_props(&o)),
+        "get_object_vars" => match a0().into_owned() {
+            Owned::Object(o) => Value::Array(it.visible_props(&o)),
             _ => Value::Null,
         },
         "is_a" | "is_subclass_of" => {
-            let c = match a0() {
-                Value::Object(o) => Some(tobj(&o).class.clone()),
-                Value::Str(s) if name == "is_subclass_of" || arg(args, 2).to_bool(it)? => {
+            let c = match a0().into_owned() {
+                Owned::Object(o) => Some(tobj(&o).class.clone()),
+                Owned::Str(s) if name == "is_subclass_of" || arg(args, 2).to_bool(it)? => {
                     it.find_class(s.as_bytes())
                 }
                 _ => None,
@@ -1168,28 +1171,32 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
                 }
             }))
         }
-        "is_array" => Value::Bool(matches!(a0(), Value::Array(_))),
-        "is_object" => Value::Bool(matches!(a0(), Value::Object(_))),
-        "is_int" | "is_integer" | "is_long" => Value::Bool(matches!(a0(), Value::Int(_))),
-        "is_float" | "is_double" => Value::Bool(matches!(a0(), Value::Float(_))),
-        "is_string" => Value::Bool(matches!(a0(), Value::Str(_))),
-        "is_bool" => Value::Bool(matches!(a0(), Value::Bool(_))),
+        "is_array" => Value::Bool(matches!(a0().into_owned(), Owned::Array(_))),
+        "is_object" => Value::Bool(matches!(a0().into_owned(), Owned::Object(_))),
+        "is_int" | "is_integer" | "is_long" => {
+            Value::Bool(matches!(a0().into_owned(), Owned::Int(_)))
+        }
+        "is_float" | "is_double" => Value::Bool(matches!(a0().into_owned(), Owned::Float(_))),
+        "is_string" => Value::Bool(matches!(a0().into_owned(), Owned::Str(_))),
+        "is_bool" => Value::Bool(matches!(a0().into_owned(), Owned::Bool(_))),
         "is_null" => Value::Bool(a0().is_null()),
-        "is_resource" => Value::Bool(matches!(a0(), Value::Resource(r) if !r.is_closed())),
+        "is_resource" => {
+            Value::Bool(matches!(a0().into_owned(), Owned::Resource(r) if !r.is_closed()))
+        }
         "is_scalar" => Value::Bool(a0().is_scalar()),
-        "is_numeric" => Value::Bool(match a0() {
-            Value::Int(_) | Value::Float(_) => true,
-            Value::Str(s) => php_runtime::numeric::is_numeric(s.as_bytes()),
+        "is_numeric" => Value::Bool(match a0().into_owned() {
+            Owned::Int(_) | Owned::Float(_) => true,
+            Owned::Str(s) => php_runtime::numeric::is_numeric(s.as_bytes()),
             _ => false,
         }),
-        "is_iterable" => Value::Bool(match a0() {
-            Value::Array(_) => true,
-            Value::Object(o) => tobj(&o).class.is_a("Traversable"),
+        "is_iterable" => Value::Bool(match a0().into_owned() {
+            Owned::Array(_) => true,
+            Owned::Object(o) => tobj(&o).class.is_a("Traversable"),
             _ => false,
         }),
-        "is_countable" => Value::Bool(match a0() {
-            Value::Array(_) => true,
-            Value::Object(o) => tobj(&o).class.is_a("Countable"),
+        "is_countable" => Value::Bool(match a0().into_owned() {
+            Owned::Array(_) => true,
+            Owned::Object(o) => tobj(&o).class.is_a("Countable"),
             _ => false,
         }),
         "is_callable" => Value::Bool(it.is_callable_value(&a0()).is_ok()),
@@ -1313,7 +1320,7 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
             }
             let start = start.min(len);
             let l = match arg(args, 2) {
-                Value::Null => len - start,
+                v if v.is_null() => len - start,
                 v => {
                     let l = v.to_long(it)?;
                     if l < 0 {
@@ -1356,8 +1363,8 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
             let search = a0();
             let rep = arg(args, 1);
             let subj = zstr(it, &arg(args, 2))?;
-            let pairs: Vec<(Vec<u8>, Vec<u8>)> = match (&search, &rep) {
-                (Value::Array(s), Value::Array(r)) => s
+            let pairs: Vec<(Vec<u8>, Vec<u8>)> = match (search.kind(), rep.kind()) {
+                (Kind::Array(s), Kind::Array(r)) => s
                     .values()
                     .zip(r.values().map(Some).chain(std::iter::repeat(None)))
                     .map(|(a, b)| {
@@ -1374,8 +1381,8 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
                         )
                     })
                     .collect(),
-                (Value::Array(s), r) => {
-                    let r = zstr(it, r)?.as_bytes().to_vec();
+                (Kind::Array(s), _) => {
+                    let r = zstr(it, &rep)?.as_bytes().to_vec();
                     s.values()
                         .map(|a| {
                             (
@@ -1387,9 +1394,9 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
                         })
                         .collect()
                 }
-                (s, r) => vec![(
-                    zstr(it, s)?.as_bytes().to_vec(),
-                    zstr(it, r)?.as_bytes().to_vec(),
+                _ => vec![(
+                    zstr(it, &search)?.as_bytes().to_vec(),
+                    zstr(it, &rep)?.as_bytes().to_vec(),
                 )],
             };
             let mut out = subj.as_bytes().to_vec();
@@ -1415,9 +1422,9 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
         ))),
         "max" => php_stdarr::basic::max(it, &args.iter().map(Value::deref).collect::<Vec<_>>())?,
         "min" => php_stdarr::basic::min(it, &args.iter().map(Value::deref).collect::<Vec<_>>())?,
-        "abs" => match a0() {
-            Value::Int(n) => Value::Int(n.abs()),
-            v => Value::Float(v.to_double(it)?.abs()),
+        "abs" => match a0().into_owned() {
+            Owned::Int(n) => Value::Int(n.abs()),
+            v => Value::Float(Value::from(v).to_double(it)?.abs()),
         },
         "floor" => Value::Float(a0().to_double(it)?.floor()),
         "ceil" => Value::Float(a0().to_double(it)?.ceil()),
@@ -1465,9 +1472,9 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
         "func_get_args" => Value::Array(ZArray::from_values(it.frame().args.clone())),
         "func_num_args" => Value::Int(it.frame().args.len() as i64),
         "method_exists" => {
-            let c = match a0() {
-                Value::Object(o) => Some(tobj(&o).class.clone()),
-                Value::Str(s) => it.find_class(s.as_bytes()),
+            let c = match a0().into_owned() {
+                Owned::Object(o) => Some(tobj(&o).class.clone()),
+                Owned::Str(s) => it.find_class(s.as_bytes()),
                 _ => None,
             };
             let m = zstr(it, &arg(args, 1))?
@@ -1477,9 +1484,9 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
         }
         "property_exists" => {
             let n = zstr(it, &arg(args, 1))?.to_string_lossy();
-            Value::Bool(match a0() {
-                Value::Object(o) => it.find_prop_key(&o, &n).is_some(),
-                Value::Str(c) => it
+            Value::Bool(match a0().into_owned() {
+                Owned::Object(o) => it.find_prop_key(&o, &n).is_some(),
+                Owned::Str(c) => it
                     .find_class(c.as_bytes())
                     .is_some_and(|c| c.all_props().iter().any(|(k, i)| k.props[*i].name == n)),
                 _ => false,
@@ -1553,15 +1560,15 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
         }
         "file_put_contents" => {
             let p = zstr(it, &a0())?.to_string_lossy();
-            let data = match arg(args, 1) {
-                Value::Array(a) => {
+            let data = match arg(args, 1).into_owned() {
+                Owned::Array(a) => {
                     let mut o = Vec::new();
                     for v in a.values() {
                         o.extend_from_slice(zstr(it, v)?.as_bytes());
                     }
                     o
                 }
-                v => zstr(it, &v)?.as_bytes().to_vec(),
+                v => zstr(it, &Value::from(v))?.as_bytes().to_vec(),
             };
             let append = arg(args, 2).to_long(it)? & 8 != 0;
             let r = if append {
@@ -1707,7 +1714,7 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
             }
         }
         "fputcsv" | "fgetcsv" | "fseek" | "ftruncate" | "fgetc" | "stream_get_contents" => {
-            let Value::Resource(r) = a0() else {
+            let Owned::Resource(r) = a0().into_owned() else {
                 return Err(rt_err(format!(
                     "{name}(): Argument #1 must be of type resource"
                 )));
@@ -1729,17 +1736,17 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
             match name {
                 "fputcsv" => {
                     let mut o = php_stdstr::csv::CsvOptions::default();
-                    if let Some(Value::Str(x)) = args.get(2) {
+                    if let Some(Kind::Str(x)) = args.get(2).map(Value::kind) {
                         if let Some(c) = x.as_bytes().first() {
                             o.delimiter = *c;
                         }
                     }
-                    if let Some(Value::Str(x)) = args.get(3) {
+                    if let Some(Kind::Str(x)) = args.get(3).map(Value::kind) {
                         if let Some(c) = x.as_bytes().first() {
                             o.enclosure = *c;
                         }
                     }
-                    if let Some(Value::Str(x)) = args.get(4) {
+                    if let Some(Kind::Str(x)) = args.get(4).map(Value::kind) {
                         o.escape = x.as_bytes().first().copied();
                     }
                     let line = php_stdstr::csv::fputcsv_line(&strs, &o, None);
@@ -1779,7 +1786,7 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
         "gc_enable" | "gc_disable" => Value::Null,
         "fclose" | "fwrite" | "fputs" | "fgets" | "feof" | "fread" | "rewind" | "ftell"
         | "fflush" => {
-            let Value::Resource(r) = a0() else {
+            let Owned::Resource(r) = a0().into_owned() else {
                 return Err(rt_err(format!(
                     "{name}(): Argument #1 must be of type resource"
                 )));
@@ -1908,12 +1915,12 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
             }
             Value::Bool(true)
         }
-        "clone" => match a0() {
-            Value::Object(o) => Value::Object(it.clone_object(&o)?),
+        "clone" => match a0().into_owned() {
+            Owned::Object(o) => Value::Object(it.clone_object(&o)?),
             other => {
                 return Err(rt_err(format!(
                     "__clone method called on non-object ({})",
-                    other.type_name()
+                    Value::from(other).type_name()
                 )))
             }
         },
@@ -1930,7 +1937,7 @@ pub fn call(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
             Value::Bool(true)
         }
         "exit" | "die" => {
-            if let Value::Str(s) = a0() {
+            if let Owned::Str(s) = a0().into_owned() {
                 it.echo(s.as_bytes());
             }
             return Err(RuntimeError::Custom {
@@ -2027,18 +2034,18 @@ fn replace_bytes(s: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
 
 fn json_encode(it: &mut Interp, v: &Value, flags: i64) -> RtResult<Vec<u8>> {
     let _ = flags;
-    Ok(match v.deref() {
-        Value::Null => b"null".to_vec(),
-        Value::Bool(b) => {
+    Ok(match v.deref().into_owned() {
+        Owned::Undef | Owned::Null => b"null".to_vec(),
+        Owned::Bool(b) => {
             if b {
                 b"true".to_vec()
             } else {
                 b"false".to_vec()
             }
         }
-        Value::Int(i) => i.to_string().into_bytes(),
-        Value::Float(f) => php_runtime::float::zend_gcvt(f, 17, b'.', b'e').into_bytes(),
-        Value::Str(s) => {
+        Owned::Int(i) => i.to_string().into_bytes(),
+        Owned::Float(f) => php_runtime::float::zend_gcvt(f, 17, b'.', b'e').into_bytes(),
+        Owned::Str(s) => {
             let mut o = vec![b'"'];
             for &c in s.as_bytes() {
                 match c {
@@ -2052,7 +2059,7 @@ fn json_encode(it: &mut Interp, v: &Value, flags: i64) -> RtResult<Vec<u8>> {
             o.push(b'"');
             o
         }
-        Value::Array(a) => {
+        Owned::Array(a) => {
             let list = a.is_list();
             let mut o = vec![if list { b'[' } else { b'{' }];
             for (i, (k, v)) in a.iter().enumerate() {
@@ -2068,7 +2075,7 @@ fn json_encode(it: &mut Interp, v: &Value, flags: i64) -> RtResult<Vec<u8>> {
             o.push(if list { b']' } else { b'}' });
             o
         }
-        Value::Object(ob) => {
+        Owned::Object(ob) => {
             if tobj(&ob).class.is_a("JsonSerializable") {
                 let r = it.call_method(&ob, "jsonSerialize", &[])?;
                 return json_encode(it, &r, flags);
@@ -2089,7 +2096,7 @@ fn json_encode(it: &mut Interp, v: &Value, flags: i64) -> RtResult<Vec<u8>> {
             o.push(b'}');
             o
         }
-        Value::Resource(_) | Value::Reference(_) => b"null".to_vec(),
+        Owned::Resource(_) | Owned::Reference(_) => b"null".to_vec(),
     })
 }
 
@@ -2169,7 +2176,9 @@ fn preg(it: &mut Interp, name: &str, args: &[Value]) -> RtResult<Value> {
             } else {
                 php_pcre::match_all(&re, &cfg, subj.as_bytes(), args.len() > 2, flags, 0)
             };
-            if let (Some(Value::Reference(r)), Some(m)) = (args.get(2), &out.matches) {
+            if let (Some(Kind::Reference(r)), Some(m)) =
+                (args.get(2).map(Value::kind), &out.matches)
+            {
                 r.set(Value::Array(pcre_array(m)));
             }
             Ok(match out.result {

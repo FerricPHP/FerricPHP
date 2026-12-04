@@ -5,6 +5,8 @@
 //! `/usr/bin/php8.5` (mysqli) and a value renderer both sides agree on.
 #![allow(dead_code)]
 
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use std::process::Command;
 
 use php_mysqlnd::{Connection, ResultSet};
@@ -118,13 +120,13 @@ fn hex(b: &[u8]) -> String {
 
 /// Renders a value like the PHP prelude's `r()`.
 pub fn r(v: &Value) -> String {
-    match v {
-        Value::Null => "N".into(),
-        Value::Bool(b) => format!("b:{}", u8::from(*b)),
-        Value::Int(i) => format!("i:{i}"),
-        Value::Float(f) => format!("d:{}", hex(&f.to_be_bytes())),
-        Value::Str(s) => format!("s:{}", hex(s.as_bytes())),
-        Value::Array(a) => ra(a),
+    match v.kind() {
+        Kind::Undef | Kind::Null => "N".into(),
+        Kind::Bool(b) => format!("b:{}", u8::from(*b)),
+        Kind::Int(i) => format!("i:{i}"),
+        Kind::Float(f) => format!("d:{}", hex(&f.to_be_bytes())),
+        Kind::Str(s) => format!("s:{}", hex(s.as_bytes())),
+        Kind::Array(a) => ra(a),
         _ => "?".into(),
     }
 }
@@ -134,9 +136,9 @@ pub fn ra(a: &ZArray) -> String {
     let parts: Vec<String> = a
         .iter()
         .map(|(k, v)| {
-            let k = match k {
-                ArrayKey::Int(i) => format!("i:{i}"),
-                ArrayKey::Str(s) => format!("s:{}", hex(s.as_bytes())),
+            let k = match k.kind() {
+                KeyRef::Int(i) => format!("i:{i}"),
+                KeyRef::Str(s) => format!("s:{}", hex(s.as_bytes())),
             };
             format!("{k}=>{}", r(v))
         })

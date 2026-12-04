@@ -1,5 +1,11 @@
 // Consolidated workspace integration test suite (all non-allocator integration tests in 1 binary).
-#![allow(dead_code, unused_imports, unused_macros, clippy::all, clippy::pedantic)]
+#![allow(
+    dead_code,
+    unused_imports,
+    unused_macros,
+    clippy::all,
+    clippy::pedantic
+)]
 
 #[path = "../../php-bcmath/tests"]
 mod php_bcmath_tests {

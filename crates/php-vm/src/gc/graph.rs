@@ -16,6 +16,7 @@
 
 use super::traverse::{lookup, GcVisitor};
 use crate::object::{self, ObjectData};
+use php_runtime::Kind;
 use php_runtime::{Obj, ObjWeak, PhpRef, Value, ZArray};
 use rustc_hash::FxHashMap;
 use std::mem::ManuallyDrop;
@@ -153,7 +154,7 @@ const CHUNK: usize = 4096;
 /// The node list, in fixed-size chunks: a graph spanning a large heap
 /// grows without the reallocation copies (and the doubled capacity) of a
 /// single `Vec`, which would raise the collector's peak memory by up to
-/// three times the graph's size (bug77345_gc_2 under `memory_limit`).
+/// three times the graph's size (`bug77345_gc_2` under `memory_limit`).
 #[derive(Default)]
 pub(super) struct Nodes {
     chunks: Vec<Vec<Node>>,
@@ -352,10 +353,10 @@ impl Graph {
     /// The node for a collectable value (creating it), or `None` for
     /// scalars, strings and resources.
     fn intern(&mut self, v: &Value) -> Option<u32> {
-        match v {
-            Value::Object(o) => self.intern_obj(o),
-            Value::Array(a) => self.intern_arr(a),
-            Value::Reference(r) => Some(self.intern_ref(r)),
+        match v.kind() {
+            Kind::Object(o) => self.intern_obj(o),
+            Kind::Array(a) => self.intern_arr(a),
+            Kind::Reference(r) => Some(self.intern_ref(r)),
             _ => None,
         }
     }
@@ -416,12 +417,12 @@ impl Graph {
     #[inline(always)]
     #[allow(clippy::inline_always)] // every value of every node expanded
     pub(super) fn edge(&mut self, v: &Value) {
-        let t = match v {
-            Value::Object(o) => match self.intern_obj(o) {
+        let t = match v.kind() {
+            Kind::Object(o) => match self.intern_obj(o) {
                 Some(t) => t,
                 None => return,
             },
-            Value::Array(a) => {
+            Kind::Array(a) => {
                 if a.refcount() == 1 && self.nodes.len() < LEAF as usize && is_leaf(a) {
                     if let Ok(k) = u32::try_from(self.leaves) {
                         if k < LEAF {
@@ -436,7 +437,7 @@ impl Graph {
                     None => return,
                 }
             }
-            Value::Reference(r) => self.intern_ref(r),
+            Kind::Reference(r) => self.intern_ref(r),
             _ => return,
         };
         self.link(t);
@@ -537,7 +538,7 @@ impl Graph {
     fn expand_object(&mut self, me: u32, d: &ObjectData) {
         match d.slots.try_borrow() {
             Ok(slots) => {
-                for v in slots.iter().flatten() {
+                for v in slots.iter().filter(|v| v.is_def()) {
                     self.edge(v);
                 }
             }
@@ -666,8 +667,13 @@ impl Graph {
 /// Whether `a`'s elements are all scalars and strings (see
 /// [`Graph::leaves`]). Stops at the first that is not.
 fn is_leaf(a: &ZArray) -> bool {
-    a.values()
-        .all(|v| !matches!(v, Value::Array(_) | Value::Object(_) | Value::Reference(_)))
+    a.values().all(|v| {
+        !v.ty_in(
+            php_runtime::tymask::ARRAY
+                | php_runtime::tymask::OBJECT
+                | php_runtime::tymask::REFERENCE,
+        )
+    })
 }
 
 /// [`Graph::obj_node`] over the index alone (while `cond` is borrowed).

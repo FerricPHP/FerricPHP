@@ -3,6 +3,7 @@
 //! `Transliterator` and the `transliterator_*()` functions.
 
 use php_intl::transliterator::{self as lib, Transliterator};
+use php_runtime::Owned;
 use php_runtime::{Obj, Value, ZArray};
 use php_vm::ext::{Args, NativeFn, VmResult};
 use php_vm::Vm;
@@ -79,11 +80,11 @@ fn to_rules(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn transliterate(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let procedural = a.this.is_none();
     let o = if procedural {
-        match a.at(0) {
-            Value::Object(o) => o,
+        match a.at(0).into_owned() {
+            Owned::Object(o) => o,
             v => {
                 core::reset_global();
-                let id = vm.value_to_string(&v)?;
+                let id = vm.value_to_string(&Value::from(v))?;
                 match Transliterator::create(id.as_bytes(), lib::FORWARD) {
                     Ok(t) => object(vm, t)?,
                     Err(e) => {

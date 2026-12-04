@@ -20,6 +20,7 @@ use php_runtime::{
     ArrayKey, BinaryOp, CastTarget, ErrorLevel, Obj, ObjectDump, PropertyPurpose, RtResult,
     RuntimeContext, RuntimeError, Value, ZArray, ZStr,
 };
+use php_runtime::{KeyRef, Owned};
 
 /// `PS_DELIMITER` of the `php` serializer.
 pub const PS_DELIMITER: u8 = b'|';
@@ -161,10 +162,10 @@ pub fn encode_with(ser: Serializer, vars: &ZArray, values: &mut SerializeValues<
     let mut warnings = Vec::new();
     let mut selected: Vec<ZStr> = Vec::new();
     let mut bad_key = None;
-    for (k, _) in vars.iter() {
-        match k {
-            ArrayKey::Int(n) => warnings.push(format!("Skipping numeric key {n}")),
-            ArrayKey::Str(s) => {
+    for (k, _) in vars {
+        match k.kind() {
+            KeyRef::Int(n) => warnings.push(format!("Skipping numeric key {n}")),
+            KeyRef::Str(s) => {
                 if ser == Serializer::PhpBinary && s.len() > PS_BIN_MAX {
                     continue;
                 }
@@ -329,8 +330,10 @@ pub fn decode_with(
         if opts.max_depth > 0 {
             opts.max_depth += 1;
         }
-        match unserialize_partial(&combined, 0, &opts, &mut quiet)? {
-            Ok((Value::Array(arr), _)) => {
+        match unserialize_partial(&combined, 0, &opts, &mut quiet)?
+            .map(|(v, n)| (v.into_owned(), n))
+        {
+            Ok((Owned::Array(arr), _)) => {
                 for (name, (_, v)) in names.into_iter().zip(arr.iter()) {
                     entries.push((name, v.clone()));
                 }
@@ -530,8 +533,12 @@ impl<C: RuntimeContext + ?Sized> RuntimeContext for Quiet<'_, C> {
 
 /// The value of the string member `name` of an object property table.
 fn string_member(props: &ZArray, name: &str) -> Option<ZStr> {
-    match props.get_str(name.as_bytes()).map(Value::deref) {
-        Some(Value::Str(s)) => Some(s),
+    match props
+        .get_str(name.as_bytes())
+        .map(Value::deref)
+        .map(Value::into_owned)
+    {
+        Some(Owned::Str(s)) => Some(s),
         _ => None,
     }
 }
@@ -862,6 +869,8 @@ impl<'a> Scanner<'a> {
 mod tests {
     use super::*;
     use php_runtime::{CollectingContext, PhpRef};
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     fn arr(pairs: Vec<(&str, Value)>) -> ZArray {
         let mut t = ZArray::new();
@@ -993,9 +1002,9 @@ m|O:7:\"Missing\":1:{s:1:\"x\";i:3;}";
         assert!(ok);
         assert_eq!(entries.len(), 3);
         assert_eq!(entries[0].0.as_bytes(), b"123");
-        assert!(matches!(entries[0].1, Value::Int(1)));
-        match (&entries[1].1, &entries[2].1) {
-            (Value::Reference(a), Value::Reference(b)) => assert!(PhpRef::ptr_eq(a, b)),
+        assert!(matches!(entries[0].1.kind(), Kind::Int(1)));
+        match (entries[1].1.kind(), &entries[2].1.kind()) {
+            (Kind::Reference(a), Kind::Reference(b)) => assert!(PhpRef::ptr_eq(a, b)),
             other => panic!("{other:?}"),
         }
         assert!(ctx.diagnostics.is_empty());
@@ -1102,9 +1111,9 @@ m|O:7:\"Missing\":1:{s:1:\"x\";i:3;}";
         let stored = rec.stored;
         assert_eq!(stored.len(), 2);
         assert_eq!(stored[0].0.as_bytes(), b"a");
-        assert!(matches!(stored[0].1, Value::Int(1)));
+        assert!(matches!(stored[0].1.kind(), Kind::Int(1)));
         assert_eq!(stored[1].0.as_bytes(), b"bb");
-        assert!(matches!(stored[1].1, Value::Int(22)));
+        assert!(matches!(stored[1].1.kind(), Kind::Int(22)));
         assert_eq!(seen, vec![2, 9]);
 
         // php_binary: length byte, name, value; a failing value stops.
@@ -1122,7 +1131,7 @@ m|O:7:\"Missing\":1:{s:1:\"x\";i:3;}";
         let stored = rec.stored;
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].0.as_bytes(), b"x");
-        assert!(matches!(stored[0].1, Value::Int(5)));
+        assert!(matches!(stored[0].1.kind(), Kind::Int(5)));
     }
 
     #[test]
@@ -1132,9 +1141,9 @@ m|O:7:\"Missing\":1:{s:1:\"x\";i:3;}";
         assert!(matches!(
             r,
             Some(Ok(Decoded::Replace {
-                value: Value::Int(7),
+                ref value,
                 ok: true
-            }))
+            })) if matches!(value.kind(), Kind::Int(7))
         ));
         assert!(rec.stored.is_empty());
         // `php_serialize` unserializes `$_SESSION` as a whole: no cells.

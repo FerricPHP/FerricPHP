@@ -2,10 +2,10 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! The `typemap` option (`soap_create_typemap`).
 
+use php_runtime::{KeyRef, Owned};
 use std::rc::Rc;
 
-use php_runtime::array::ArrayKey;
-use php_runtime::{RuntimeError, Value, ZArray};
+use php_runtime::{RuntimeError, ZArray};
 
 use crate::consts::UNKNOWN_TYPE;
 use crate::encoders::{conv, Mapping, ToXml, ToZval};
@@ -23,7 +23,7 @@ pub fn create_typemap(
     let _ = host;
     let mut typemap: Option<Typemap> = None;
     for tmp in ht.values() {
-        let Value::Array(entry) = tmp.deref() else {
+        let Owned::Array(entry) = tmp.deref().into_owned() else {
             return Err(SoapError::Runtime(RuntimeError::TypeError(format!(
                 "SoapHeader::__construct(): \"typemap\" option must be of type array, {} given",
                 crate::client_type_name(&tmp.deref())
@@ -34,18 +34,18 @@ pub fn create_typemap(
         let mut to_xml = None;
         let mut to_zval = None;
         if !entry.is_packed() {
-            for (k, v) in entry.iter() {
-                let ArrayKey::Str(k) = k else {
+            for (k, v) in &entry {
+                let KeyRef::Str(k) = k.kind() else {
                     continue;
                 };
                 match k.as_bytes() {
                     b"type_name" => {
-                        if let Value::Str(s) = v.deref() {
+                        if let Owned::Str(s) = v.deref().into_owned() {
                             type_name = Some(String::from_utf8_lossy(s.as_bytes()).into_owned());
                         }
                     }
                     b"type_ns" => {
-                        if let Value::Str(s) = v.deref() {
+                        if let Owned::Str(s) = v.deref().into_owned() {
                             type_ns = Some(String::from_utf8_lossy(s.as_bytes()).into_owned());
                         }
                     }

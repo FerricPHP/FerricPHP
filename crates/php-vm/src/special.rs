@@ -24,6 +24,7 @@ use crate::object;
 use crate::opcode::{FramelessCall, Op, Operand, PlaceId};
 use crate::typecheck::given_type;
 use crate::vm::{PendingCall, Vm, VmResult};
+use php_runtime::{KeyRef, Kind, Owned};
 use php_runtime::{Value, ZArray, ZStr};
 use php_stdstr::transform::TrimMode;
 use std::rc::Rc;
@@ -57,11 +58,11 @@ impl Vm {
     #[cold]
     #[inline(never)]
     pub(crate) fn op_strlen_slow(&mut self, v: Value) -> VmResult<Value> {
-        let mut v = match v {
-            Value::Reference(r) => r.get(),
-            other => other,
+        let mut v = match v.try_into_ref() {
+            Ok(r) => r.get(),
+            Err(other) => other,
         };
-        if let Value::Str(s) = &v {
+        if let Some(s) = v.as_str() {
             return Ok(Value::Int(i64::try_from(s.len()).unwrap_or(i64::MAX)));
         }
         if !self.frame().code().strict_types {
@@ -73,7 +74,7 @@ impl Vm {
             }
             // Leaves `v` as it was when it cannot be converted.
             if self.weak_scalar_coerce(crate::types::mask::STRING, &mut v)? {
-                if let Value::Str(s) = &v {
+                if let Some(s) = v.as_str() {
                     return Ok(Value::Int(i64::try_from(s.len()).unwrap_or(i64::MAX)));
                 }
             }
@@ -94,20 +95,23 @@ impl Vm {
     #[inline(never)]
     pub(crate) fn op_count_slow(&mut self, v: Value, sizeof: bool) -> VmResult<Value> {
         let name = if sizeof { "sizeof" } else { "count" };
-        let v = match v {
-            Value::Reference(r) => r.get(),
-            other => other,
+        let v = match v.try_into_ref() {
+            Ok(r) => r.get(),
+            Err(other) => other,
         };
-        match v {
-            Value::Array(a) => Ok(Value::Int(i64::try_from(a.len()).unwrap_or(i64::MAX))),
-            v @ Value::Object(_) => self.special_func_fallback(name, v),
-            v => Err(self.make_throw(
-                "TypeError",
-                &format!(
-                    "{name}(): Argument #1 ($value) must be of type Countable|array, {} given",
-                    given_type(&v)
-                ),
-            )),
+        match v.into_owned() {
+            Owned::Array(a) => Ok(Value::Int(i64::try_from(a.len()).unwrap_or(i64::MAX))),
+            v @ Owned::Object(_) => self.special_func_fallback(name, Value::from(v)),
+            v => {
+                let v = Value::from(v);
+                Err(self.make_throw(
+                    "TypeError",
+                    &format!(
+                        "{name}(): Argument #1 ($value) must be of type Countable|array, {} given",
+                        given_type(&v)
+                    ),
+                ))
+            }
         }
     }
 
@@ -127,13 +131,13 @@ impl Vm {
             self.deprecated("Calling get_class() without arguments is deprecated")?;
             return Ok(Value::Str(scope.name.clone()));
         }
-        match self.read(a)? {
-            Value::Object(o) => Ok(Value::Str(object::class_of(&o).name.clone())),
+        match self.read(a)?.into_owned() {
+            Owned::Object(o) => Ok(Value::Str(object::class_of(&o).name.clone())),
             v => Err(self.make_throw(
                 "TypeError",
                 &format!(
                     "get_class(): Argument #1 ($object) must be of type object, {} given",
-                    given_type(&v)
+                    given_type(&Value::from(v))
                 ),
             )),
         }
@@ -164,7 +168,7 @@ impl Vm {
         if let Some(r) = self.defined_hit(name) {
             return Ok(r);
         }
-        if let Value::Str(n) = &self.frame().code().literals[name as usize] {
+        if let Kind::Str(n) = &self.frame().code().literals[name as usize].kind() {
             // `zend_quick_check_constant()`: the name as written, then the
             // literal with its namespace part lowercased; the table keeps
             // a `const`'s declared spelling, so a namespaced miss compares
@@ -194,14 +198,16 @@ impl Vm {
     /// `==` against each key in order.
     pub(crate) fn op_in_array(&mut self, needle: &Value, set: u32, strict: bool) -> VmResult<bool> {
         let keys = {
-            let Value::Array(keys) = &self.frame().code().literals[set as usize] else {
+            let Kind::Array(keys) = self.frame().code().literals[set as usize].kind() else {
                 unreachable!("the haystack literal of ZEND_IN_ARRAY is an array");
             };
-            match needle {
-                Value::Str(s) => return Ok(keys.get_str(s.as_bytes()).is_some()),
-                Value::Int(i) if strict => return Ok(keys.get_int(*i).is_some()),
+            match needle.kind() {
+                Kind::Str(s) => return Ok(keys.get_str(s.as_bytes()).is_some()),
+                Kind::Int(i) if strict => return Ok(keys.get_int(*i).is_some()),
                 _ if strict => return Ok(false),
-                Value::Null | Value::Bool(false) => return Ok(keys.get_str(b"").is_some()),
+                Kind::Undef | Kind::Null | Kind::Bool(false) => {
+                    return Ok(keys.get_str(b"").is_some())
+                }
                 _ => keys.clone(),
             }
         };
@@ -229,7 +235,7 @@ impl Vm {
     /// (`Vm::fetch_global_by_key_optional`: a variable that is set, null
     /// included) and both ops are done: the caller skips the second. The
     /// copy of the whole table php-src makes for the read
-    /// (`zend_proptable_to_symtable`) is what MediaWiki's
+    /// (`zend_proptable_to_symtable`) is what `MediaWiki`'s
     /// `GlobalVarConfig::has()` paid on every call. `false`, nothing
     /// changed, for anything else (the key's diagnostics are the op's).
     pub(crate) fn globals_key_exists_ahead(
@@ -267,10 +273,10 @@ impl Vm {
             Operand::Lit(l) => f.code().literals.get(l as usize).cloned(),
             Operand::Unused => None,
         };
-        let Some(k @ (Value::Str(_) | Value::Int(_))) = k else {
+        let Some(k @ (Owned::Str(_) | Owned::Int(_))) = k.map(Value::into_owned) else {
             return false;
         };
-        let found = self.fetch_global_by_key_optional(&k).is_some();
+        let found = self.fetch_global_by_key_optional(&Value::from(k)).is_some();
         if let Operand::Tmp(x) = key {
             self.set_tmp(x, Value::Null);
         }
@@ -284,13 +290,16 @@ impl Vm {
     pub(crate) fn op_key_exists(&mut self, key: Operand, array: Operand) -> VmResult<bool> {
         let k = self.read_quiet(key)?;
         let subject = self.read_quiet(array)?;
-        match subject {
-            Some(Value::Array(a)) => match k {
-                Some(Value::Str(s)) => Ok(a.get_sym(s.as_bytes()).is_some()),
-                Some(Value::Int(i)) => Ok(a.get_int(i).is_some()),
-                k => self.key_exists_slow(key, k, &a),
+        match subject.map(Value::into_owned) {
+            Some(Owned::Array(a)) => match k.map(Value::into_owned) {
+                Some(Owned::Str(s)) => Ok(a.get_sym(s.as_bytes()).is_some()),
+                Some(Owned::Int(i)) => Ok(a.get_int(i).is_some()),
+                k => self.key_exists_slow(key, k.map(Value::from), &a),
             },
-            subject => self.key_exists_error(key, k.is_none(), array, subject.as_ref()),
+            subject => {
+                let subject = subject.map(Value::from);
+                self.key_exists_error(key, k.is_none(), array, subject.as_ref())
+            }
         }
     }
 
@@ -307,26 +316,36 @@ impl Vm {
         key: Option<Value>,
         a: &ZArray,
     ) -> VmResult<bool> {
-        match key {
+        match key.map(Value::into_owned) {
             None => {
                 self.warn_undefined_cv(key_op)?;
                 Ok(a.get_str(b"").is_some())
             }
-            Some(v @ (Value::Array(_) | Value::Object(_))) => Err(self.make_throw(
+            Some(v @ (Owned::Array(_) | Owned::Object(_))) => Err(self.make_throw(
                 "TypeError",
-                &format!("Cannot access offset of type {} on array", given_type(&v)),
+                &format!(
+                    "Cannot access offset of type {} on array",
+                    given_type(&Value::from(v))
+                ),
             )),
-            Some(v @ Value::Float(_)) => {
+            Some(v @ Owned::Float(_)) => {
                 // php-src addrefs the array while the conversion warns: a
                 // handler that drops the last other owner makes the lookup
                 // fail (`GC_DELREF` reaching zero destroys the array).
                 let had_owner = a.refcount() > 1;
-                let found = php_stdarr::basic::array_key_exists(self, "array_key_exists", &v, a)
-                    .map_err(|e| self.rt_throw(e))?;
+                let found = php_stdarr::basic::array_key_exists(
+                    self,
+                    "array_key_exists",
+                    &Value::from(v),
+                    a,
+                )
+                .map_err(|e| self.rt_throw(e))?;
                 Ok(found && !(had_owner && a.refcount() == 1))
             }
-            Some(v) => php_stdarr::basic::array_key_exists(self, "array_key_exists", &v, a)
-                .map_err(|e| self.rt_throw(e)),
+            Some(v) => {
+                php_stdarr::basic::array_key_exists(self, "array_key_exists", &Value::from(v), a)
+                    .map_err(|e| self.rt_throw(e))
+            }
         }
     }
 
@@ -387,7 +406,7 @@ impl Vm {
             return Err(self.make_throw("Error", &format!("Call to undefined function {name}()")));
         };
         let mut call = PendingCall::new(Func::Builtin(b.clone()));
-        call.args.push(Some(v));
+        call.args.push(v);
         call.direct = true;
         let strict = self.frame().code().strict_types;
         if php_runtime::hint::unexpected(self.observer.enabled) {
@@ -709,50 +728,50 @@ impl Vm {
     /// or a value its parameter would coerce is the framed call's).
     #[allow(clippy::unnested_or_patterns)] // one row per class and shape
     pub(crate) fn leaf_args(&self, id: u16, args: &[&Value]) -> bool {
-        use Value::{Array, Bool, Float, Int, Null, Object, Str};
+        use php_runtime::Kind::{Array, Bool, Float, Int, Null, Object, Str};
         let loaded = |name: &ZStr| self.find_class(name.as_bytes()).is_some();
         if id >= crate::direct::BASE {
             return crate::direct::shape_ok(self, id, args);
         }
-        match (id, args) {
-            (leaf::DEFINED, [Str(name)]) => {
+        match (id, php_runtime::Kinds::of(args).as_slice()) {
+            (leaf::DEFINED, &[Str(name)]) => {
                 crate::call::find_double_colon(name.as_bytes()).is_none()
             }
-            (leaf::CLOCK, [] | [Bool(_)])
-            | (leaf::NO_ARGS, [])
-            | (leaf::CLASS_INFO, [Object(_)] | [Object(_), Bool(_)])
-            | (leaf::METHOD_EXISTS, [Object(_), Str(_)])
-            | (leaf::CLASS_EXISTS, [Str(_), Bool(false)])
-            | (leaf::ASSERT, [Bool(true)] | [Bool(true), _])
+            (leaf::CLOCK, &[] | &[Bool(_)])
+            | (leaf::NO_ARGS, &[])
+            | (leaf::CLASS_INFO, &[Object(_)] | &[Object(_), Bool(_)])
+            | (leaf::METHOD_EXISTS, &[Object(_), Str(_)])
+            | (leaf::CLASS_EXISTS, &[Str(_), Bool(false)])
+            | (leaf::ASSERT, &[Bool(true)] | &[Bool(true), _])
             // (A null encoding is the default one.)
-            | (leaf::MB_STRLEN, [Str(_)] | [Str(_), Null])
+            | (leaf::MB_STRLEN, &[Str(_)] | &[Str(_), Null])
             | (
                 leaf::MB_SUBSTR,
-                [Str(_), Int(_)] | [Str(_), Int(_), Int(_) | Null] | [Str(_), Int(_), Int(_) | Null, Null],
+                &[Str(_), Int(_)] | &[Str(_), Int(_), Int(_) | Null] | &[Str(_), Int(_), Int(_) | Null, Null],
             )
-            | (leaf::MB_STRPOS | leaf::STR2, [Str(_), Str(_)])
-            | (leaf::ARRAY1, [Array(_)])
-            | (leaf::ARRAY_BOOL, [Array(_)] | [Array(_), Bool(_)])
+            | (leaf::MB_STRPOS | leaf::STR2, &[Str(_), Str(_)])
+            | (leaf::ARRAY1, &[Array(_)])
+            | (leaf::ARRAY_BOOL, &[Array(_)] | &[Array(_), Bool(_)])
             | (
                 leaf::ARRAY_SLICE,
-                [Array(_), Int(_)]
-                | [Array(_), Int(_), Int(_) | Null]
-                | [Array(_), Int(_), Int(_) | Null, Bool(_)],
+                &[Array(_), Int(_)]
+                | &[Array(_), Int(_), Int(_) | Null]
+                | &[Array(_), Int(_), Int(_) | Null, Bool(_)],
             )
-            | (leaf::PREG_QUOTE, [Str(_)] | [Str(_), Str(_) | Null])
-            | (leaf::STR1, [Str(_)])
-            | (leaf::IS_CALLABLE, [Object(_) | Int(_) | Float(_) | Bool(_) | Null])
+            | (leaf::PREG_QUOTE, &[Str(_)] | &[Str(_), Str(_) | Null])
+            | (leaf::STR1, &[Str(_)])
+            | (leaf::IS_CALLABLE, &[Object(_) | Int(_) | Float(_) | Bool(_) | Null])
             // Their by-reference first argument, as `send_ref` sends it:
             // a reference, whose target the handler checks (a non-array
             // is its TypeError, as on the framed path) and mutates in
             // place through the shared handle when it is an array.
-            | (leaf::ARR_POP, [Value::Reference(_)])
-            | (leaf::ARR_PUSH, [Value::Reference(_)])
+            | (leaf::ARR_POP, &[Kind::Reference(_)])
+            | (leaf::ARR_PUSH, &[Kind::Reference(_)])
             | (
                 leaf::ARR_SPLICE,
-                [Value::Reference(_), Int(_)] | [Value::Reference(_), Int(_), Int(_) | Null],
+                &[Kind::Reference(_), Int(_)] | &[Kind::Reference(_), Int(_), Int(_) | Null],
             )
-            | (leaf::SORT_REF, [Value::Reference(_)] | [Value::Reference(_), Int(_)]) => true,
+            | (leaf::SORT_REF, &[Kind::Reference(_)] | &[Kind::Reference(_), Int(_)]) => true,
             // The date functions of our own date objects, by exact class
             // (a subclass behaves identically but the class-name gate
             // keeps user classes implementing the interfaces out; they
@@ -760,40 +779,40 @@ impl Vm {
             // The pushed value may be the array itself (`array_unshift($a,
             // $a)`, the variable a reference by then): an array value or a
             // reference is the framed call's.
-            (leaf::ARR_PUSH, [Value::Reference(_), v]) => !matches!(v, Array(_) | Value::Reference(_)),
-            (leaf::DATE_OBJ1, [Object(o)]) => is_date_obj(o),
-            (leaf::DATE_TZ1, [Object(o)]) => is_tz_obj(o),
-            (leaf::DATE_TZ2, [Object(tz), Object(dt)]) => is_tz_obj(tz) && is_date_obj(dt),
-            (leaf::DATE_DIFF, [Object(a), Object(b)])
-            | (leaf::DATE_DIFF, [Object(a), Object(b), Bool(_)]) => is_date_obj(a) && is_date_obj(b),
+            (leaf::ARR_PUSH, &[Kind::Reference(_), v]) => !matches!(v, Array(_) | Kind::Reference(_)),
+            (leaf::DATE_OBJ1, &[Object(o)]) => is_date_obj(o),
+            (leaf::DATE_TZ1, &[Object(o)]) => is_tz_obj(o),
+            (leaf::DATE_TZ2, &[Object(tz), Object(dt)]) => is_tz_obj(tz) && is_date_obj(dt),
+            (leaf::DATE_DIFF, &[Object(a), Object(b)])
+            | (leaf::DATE_DIFF, &[Object(a), Object(b), Bool(_)]) => is_date_obj(a) && is_date_obj(b),
             // `http_build_query()` of a flat array: every member already
             // has a form the query string builder takes without a report
             // (a nested array or object is the framed path's).
-            (leaf::HTTP_QUERY, [Array(q)]) => q
+            (leaf::HTTP_QUERY, &[Array(q)]) => q
                 .values()
-                .all(|v| matches!(v, Null | Bool(_) | Int(_) | Float(_) | Str(_))),
+                .all(|v| matches!(v.kind(), Null | Bool(_) | Int(_) | Float(_) | Str(_))),
             // `is_callable()` of a name without `::` (a static method
             // name looks its class up, which may autoload): the table
             // miss is a silent `false` (`callable_check_func`).
-            (leaf::IS_CALLABLE, [Str(name)]) => {
+            (leaf::IS_CALLABLE, &[Str(name)]) => {
                 crate::call::find_double_colon(name.as_bytes()).is_none()
             }
-            (leaf::EXPLODE, [Str(sep), Str(_)]) | (leaf::EXPLODE, [Str(sep), Str(_), Int(_)]) => {
+            (leaf::EXPLODE, &[Str(sep), Str(_)]) | (leaf::EXPLODE, &[Str(sep), Str(_), Int(_)]) => {
                 !sep.is_empty()
             }
-            (leaf::IMPLODE, [Str(_), Array(pieces)]) => pieces
+            (leaf::IMPLODE, &[Str(_), Array(pieces)]) => pieces
                 .values()
-                .all(|v| matches!(v, Null | Bool(_) | Int(_) | Float(_) | Str(_))),
-            (leaf::CLASS_INFO, [Str(name)] | [Str(name), Bool(_)])
-            | (leaf::METHOD_EXISTS, [Str(name), Str(_)])
-            | (leaf::CLASS_EXISTS, [Str(name)] | [Str(name), Bool(true)]) => loaded(name),
-            (leaf::MB_STRLEN, [Str(_), Str(enc)])
-            | (leaf::MB_SUBSTR, [Str(_), Int(_), Int(_) | Null, Str(enc)])
-            | (leaf::MB_STRPOS, [Str(_), Str(_), Int(_), Str(enc)]) => {
+                .all(|v| matches!(v.kind(), Null | Bool(_) | Int(_) | Float(_) | Str(_))),
+            (leaf::CLASS_INFO, &[Str(name)] | &[Str(name), Bool(_)])
+            | (leaf::METHOD_EXISTS, &[Str(name), Str(_)])
+            | (leaf::CLASS_EXISTS, &[Str(name)] | &[Str(name), Bool(true)]) => loaded(name),
+            (leaf::MB_STRLEN, &[Str(_), Str(enc)])
+            | (leaf::MB_SUBSTR, &[Str(_), Int(_), Int(_) | Null, Str(enc)])
+            | (leaf::MB_STRPOS, &[Str(_), Str(_), Int(_), Str(enc)]) => {
                 is_utf8_name(enc.as_bytes())
             }
-            (leaf::ARRAYS, [_, ..]) => args.iter().all(|a| matches!(a, Array(_))),
-            (leaf::PREG_MATCH, [Str(pattern), Str(_)]) => crate::ext::preg_leaf(pattern),
+            (leaf::ARRAYS, &[_, ..]) => args.iter().all(|a| matches!(a.kind(), Array(_))),
+            (leaf::PREG_MATCH, &[Str(pattern), Str(_)]) => crate::ext::preg_leaf(pattern),
             _ => false,
         }
     }
@@ -841,13 +860,13 @@ fn plain_call(call: &PendingCall) -> bool {
 /// observe its frame: the values already have the declared types (no
 /// coercion, deprecation or `TypeError`), and none of the class's error
 /// conditions holds.
-pub(crate) fn frameless_args(class: u32, args: &[Option<Value>]) -> bool {
+pub(crate) fn frameless_args(class: u32, args: &[Value]) -> bool {
     let mut refs: [Option<&Value>; 3] = [None; 3];
     let Some(sent) = refs.get_mut(..args.len()) else {
         return false;
     };
     for (r, a) in sent.iter_mut().zip(args) {
-        *r = a.as_ref();
+        *r = a.as_opt();
     }
     frameless_refs(class, sent)
 }
@@ -881,45 +900,45 @@ pub(crate) fn push_passed(passed: &mut Vec<bool>, n: usize) {
 /// [`frameless_args`] of borrowed arguments (`None`: a position not
 /// sent, which no class takes).
 fn frameless_refs(class: u32, args: &[Option<&Value>]) -> bool {
-    use Value::{Array, Bool, Float, Int, Null, Str};
-    match (class, args) {
-        (fl::ABS | fl::FLOAT | fl::LOG | fl::ROUND, [Some(Int(_) | Float(_))])
-        | (fl::FLOAT2, [Some(Int(_) | Float(_)), Some(Int(_) | Float(_))])
-        | (fl::ROUND, [Some(Int(_) | Float(_)), Some(Int(_))])
-        | (fl::PI, [])
-        | (fl::DECHEX, [Some(Int(_))])
-        | (fl::CASE | fl::TRIM | fl::DIRNAME | fl::STRLEN, [Some(Str(_))])
-        | (fl::STRPOS | fl::STR_TEST | fl::STRSTR, [Some(Str(_)), Some(Str(_))])
-        | (fl::STRSTR, [Some(Str(_)), Some(Str(_)), Some(Bool(_))])
+    use php_runtime::Kind::{Array, Bool, Float, Int, Null, Str};
+    match (class, php_runtime::Kinds::of(args).as_slice()) {
+        (fl::ABS | fl::FLOAT | fl::LOG | fl::ROUND, &[Some(Int(_) | Float(_))])
+        | (fl::FLOAT2, &[Some(Int(_) | Float(_)), Some(Int(_) | Float(_))])
+        | (fl::ROUND, &[Some(Int(_) | Float(_)), Some(Int(_))])
+        | (fl::PI, &[])
+        | (fl::DECHEX, &[Some(Int(_))])
+        | (fl::CASE | fl::TRIM | fl::DIRNAME | fl::STRLEN, &[Some(Str(_))])
+        | (fl::STRPOS | fl::STR_TEST | fl::STRSTR, &[Some(Str(_)), Some(Str(_))])
+        | (fl::STRSTR, &[Some(Str(_)), Some(Str(_)), Some(Bool(_))])
         | (
             fl::SUBSTR,
-            [Some(Str(_)), Some(Int(_))] | [Some(Str(_)), Some(Int(_)), Some(Int(_) | Null)],
+            &[Some(Str(_)), Some(Int(_))] | &[Some(Str(_)), Some(Int(_)), Some(Int(_) | Null)],
         )
-        | (fl::STRTR | fl::STR_REPLACE, [Some(Str(_)), Some(Str(_)), Some(Str(_))])
-        | (fl::TYPE_TEST, [Some(_)])
-        | (fl::OBJECT_ARG, [Some(Value::Object(_))])
-        | (fl::COUNT, [Some(Array(_))])
-        | (fl::KEY_EXISTS, [Some(Str(_) | Int(_)), Some(Array(_))]) => true,
-        (fl::TRIM, [Some(Str(_)), Some(Str(chars))]) => !has_char_range(chars.as_bytes()),
-        (fl::DIRNAME, [Some(Str(_)), Some(Int(levels))]) => *levels >= 1,
-        (fl::IS_NUMERIC, [Some(v)]) => is_scalar(v),
-        (fl::ORD, [Some(Str(s))]) => s.len() == 1,
-        (fl::CHR, [Some(Int(c))]) => (0..=255).contains(c),
-        (fl::STRPOS, [Some(Str(haystack)), Some(Str(_)), Some(Int(offset))]) => {
+        | (fl::STRTR | fl::STR_REPLACE, &[Some(Str(_)), Some(Str(_)), Some(Str(_))])
+        | (fl::TYPE_TEST, &[Some(_)])
+        | (fl::OBJECT_ARG, &[Some(Kind::Object(_))])
+        | (fl::COUNT, &[Some(Array(_))])
+        | (fl::KEY_EXISTS, &[Some(Str(_) | Int(_)), Some(Array(_))]) => true,
+        (fl::TRIM, &[Some(Str(_)), Some(Str(chars))]) => !has_char_range(chars.as_bytes()),
+        (fl::DIRNAME, &[Some(Str(_)), Some(Int(levels))]) => *levels >= 1,
+        (fl::IS_NUMERIC, &[Some(v)]) => is_scalar(v),
+        (fl::ORD, &[Some(Str(s))]) => s.len() == 1,
+        (fl::CHR, &[Some(Int(c))]) => (0..=255).contains(c),
+        (fl::STRPOS, &[Some(Str(haystack)), Some(Str(_)), Some(Int(offset))]) => {
             offset_within(haystack.len(), *offset)
         }
-        (fl::MIN_MAX, [Some(a), Some(b)]) => is_scalar(a) && is_scalar(b),
-        (fl::IN_ARRAY, [Some(needle), Some(Array(haystack))]) => {
+        (fl::MIN_MAX, &[Some(a), Some(b)]) => is_scalar(a) && is_scalar(b),
+        (fl::IN_ARRAY, &[Some(needle), Some(Array(haystack))]) => {
             is_scalar(needle) && loose_comparisons_silent(haystack)
         }
-        (fl::IN_ARRAY, [Some(needle), Some(Array(haystack)), Some(Bool(strict))]) => {
+        (fl::IN_ARRAY, &[Some(needle), Some(Array(haystack)), Some(Bool(strict))]) => {
             is_scalar(needle) && (*strict || loose_comparisons_silent(haystack))
         }
-        (fl::INTDIV, [Some(Int(dividend)), Some(Int(divisor))]) => {
+        (fl::INTDIV, &[Some(Int(dividend)), Some(Int(divisor))]) => {
             *divisor != 0 && !(*dividend == i64::MIN && *divisor == -1)
         }
-        (fl::STRTR, [Some(Str(_)), Some(Array(pairs))]) => scalar_replacements(pairs),
-        (fl::STR_REPLACE, [Some(Array(search)), Some(Str(replace)), Some(Str(_))]) => {
+        (fl::STRTR, &[Some(Str(_)), Some(Array(pairs))]) => scalar_replacements(pairs),
+        (fl::STR_REPLACE, &[Some(Array(search)), Some(Str(replace)), Some(Str(_))]) => {
             no_longer_searches(search, replace.len())
         }
         _ => false,
@@ -934,7 +953,7 @@ fn frameless_refs(class: u32, args: &[Option<&Value>]) -> bool {
 fn no_longer_searches(search: &php_runtime::ZArray, replace_len: usize) -> bool {
     search
         .values()
-        .all(|v| matches!(v, Value::Str(s) if s.len() >= replace_len))
+        .all(|v| matches!(v.kind(), Kind::Str(s) if s.len() >= replace_len))
 }
 
 /// Whether `strtr(string, array)` of `pairs` reports nothing: no key is
@@ -943,10 +962,14 @@ fn no_longer_searches(search: &php_runtime::ZArray, replace_len: usize) -> bool 
 /// array or an object warns or throws).
 fn scalar_replacements(pairs: &php_runtime::ZArray) -> bool {
     pairs.iter().all(|(k, v)| {
-        !matches!(k, php_runtime::ArrayKey::Str(s) if s.is_empty())
-            && matches!(
-                v,
-                Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
+        !matches!(k.kind(), KeyRef::Str(s) if s.is_empty())
+            && v.ty_in(
+                php_runtime::tymask::UNDEF
+                    | php_runtime::tymask::NULL
+                    | php_runtime::tymask::BOOL
+                    | php_runtime::tymask::LONG
+                    | php_runtime::tymask::DOUBLE
+                    | php_runtime::tymask::STRING,
             )
     })
 }
@@ -954,32 +977,32 @@ fn scalar_replacements(pairs: &php_runtime::ZArray) -> bool {
 /// [`frameless_args`] of two or three arguments read in place: the same
 /// shapes, without the arguments copied into slots first.
 fn frameless_args_ref(class: u32, args: &[&Value]) -> bool {
-    use Value::{Array, Bool, Float, Int, Null, Str};
-    match (class, args) {
-        (fl::FLOAT2, [Int(_) | Float(_), Int(_) | Float(_)])
-        | (fl::ROUND, [Int(_) | Float(_), Int(_)])
-        | (fl::STRPOS | fl::STR_TEST | fl::STRSTR, [Str(_), Str(_)])
-        | (fl::STRSTR, [Str(_), Str(_), Bool(_)])
-        | (fl::SUBSTR, [Str(_), Int(_)] | [Str(_), Int(_), Int(_) | Null])
-        | (fl::STRTR | fl::STR_REPLACE, [Str(_), Str(_), Str(_)])
-        | (fl::KEY_EXISTS, [Str(_) | Int(_), Array(_)]) => true,
-        (fl::STRTR, [Str(_), Array(pairs)]) => scalar_replacements(pairs),
-        (fl::STR_REPLACE, [Array(search), Str(replace), Str(_)]) => {
+    use php_runtime::Kind::{Array, Bool, Float, Int, Null, Str};
+    match (class, php_runtime::Kinds::of(args).as_slice()) {
+        (fl::FLOAT2, &[Int(_) | Float(_), Int(_) | Float(_)])
+        | (fl::ROUND, &[Int(_) | Float(_), Int(_)])
+        | (fl::STRPOS | fl::STR_TEST | fl::STRSTR, &[Str(_), Str(_)])
+        | (fl::STRSTR, &[Str(_), Str(_), Bool(_)])
+        | (fl::SUBSTR, &[Str(_), Int(_)] | &[Str(_), Int(_), Int(_) | Null])
+        | (fl::STRTR | fl::STR_REPLACE, &[Str(_), Str(_), Str(_)])
+        | (fl::KEY_EXISTS, &[Str(_) | Int(_), Array(_)]) => true,
+        (fl::STRTR, &[Str(_), Array(pairs)]) => scalar_replacements(pairs),
+        (fl::STR_REPLACE, &[Array(search), Str(replace), Str(_)]) => {
             no_longer_searches(search, replace.len())
         }
-        (fl::TRIM, [Str(_), Str(chars)]) => !has_char_range(chars.as_bytes()),
-        (fl::DIRNAME, [Str(_), Int(levels)]) => *levels >= 1,
-        (fl::STRPOS, [Str(haystack), Str(_), Int(offset)]) => {
+        (fl::TRIM, &[Str(_), Str(chars)]) => !has_char_range(chars.as_bytes()),
+        (fl::DIRNAME, &[Str(_), Int(levels)]) => *levels >= 1,
+        (fl::STRPOS, &[Str(haystack), Str(_), Int(offset)]) => {
             offset_within(haystack.len(), *offset)
         }
-        (fl::MIN_MAX, [a, b]) => is_scalar(a) && is_scalar(b),
-        (fl::IN_ARRAY, [needle, Array(haystack)]) => {
-            is_scalar(needle) && loose_comparisons_silent(haystack)
+        (fl::MIN_MAX, &[_, _]) => is_scalar(args[0]) && is_scalar(args[1]),
+        (fl::IN_ARRAY, &[_, Array(haystack)]) => {
+            is_scalar(args[0]) && loose_comparisons_silent(haystack)
         }
-        (fl::IN_ARRAY, [needle, Array(haystack), Bool(strict)]) => {
-            is_scalar(needle) && (*strict || loose_comparisons_silent(haystack))
+        (fl::IN_ARRAY, &[_, Array(haystack), Bool(strict)]) => {
+            is_scalar(args[0]) && (*strict || loose_comparisons_silent(haystack))
         }
-        (fl::INTDIV, [Int(dividend), Int(divisor)]) => {
+        (fl::INTDIV, &[Int(dividend), Int(divisor)]) => {
             *divisor != 0 && !(*dividend == i64::MIN && *divisor == -1)
         }
         _ => false,
@@ -1036,13 +1059,13 @@ pub(crate) fn frameless_arity(lc: &[u8], argc: usize) -> bool {
 /// same shapes, without the argument copied into a slot first.
 #[inline]
 fn frameless_arg1(class: u32, v: &Value) -> bool {
-    use Value::{Array, Float, Int, Str};
-    match (class, v) {
+    use php_runtime::Kind::{Array, Float, Int, Str};
+    match (class, v.kind()) {
         (fl::ABS | fl::FLOAT | fl::LOG | fl::ROUND, Int(_) | Float(_))
         | (fl::DECHEX, Int(_))
         | (fl::CASE | fl::TRIM | fl::DIRNAME | fl::STRLEN, Str(_))
         | (fl::TYPE_TEST, _)
-        | (fl::OBJECT_ARG, Value::Object(_))
+        | (fl::OBJECT_ARG, Kind::Object(_))
         | (fl::COUNT, Array(_)) => true,
         (fl::IS_NUMERIC, v) => is_scalar(v),
         (fl::ORD, Str(s)) => s.len() == 1,
@@ -1054,11 +1077,30 @@ fn frameless_arg1(class: u32, v: &Value) -> bool {
 /// Whether `v` is null or a scalar: a value whose comparisons and
 /// conversions run no PHP code and report nothing.
 #[inline]
-fn is_scalar(v: &Value) -> bool {
+fn is_scalar<'a>(v: impl AsKind<'a>) -> bool {
     matches!(
-        v,
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
+        v.as_kind(),
+        Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) | Kind::Str(_)
     )
+}
+
+/// A value or its view, for the type tests that read only the type.
+pub(crate) trait AsKind<'a> {
+    fn as_kind(self) -> Kind<'a>;
+}
+
+impl<'a> AsKind<'a> for &'a Value {
+    #[inline(always)]
+    fn as_kind(self) -> Kind<'a> {
+        self.kind()
+    }
+}
+
+impl<'a> AsKind<'a> for Kind<'a> {
+    #[inline(always)]
+    fn as_kind(self) -> Kind<'a> {
+        self
+    }
 }
 
 /// Whether `php_charmask()` reads a `..` range in the character list
@@ -1082,11 +1124,11 @@ const LOOSE_SCAN_MAX: usize = 32;
 /// `haystack` are silent: no element is an object (conversion warnings,
 /// `__toString()`) or a resource, also behind a reference.
 fn loose_comparisons_silent(haystack: &ZArray) -> bool {
-    let silent = |v: &Value| !matches!(v, Value::Object(_) | Value::Resource(_));
+    let silent = |v: &Value| !v.ty_in(php_runtime::tymask::OBJECT | php_runtime::tymask::RESOURCE);
     haystack.len() <= LOOSE_SCAN_MAX
-        && haystack.values().all(|v| match v {
-            Value::Reference(r) => r.try_borrow().is_some_and(|inner| silent(&inner)),
-            v => silent(v),
+        && haystack.values().all(|v| match v.kind() {
+            Kind::Reference(r) => r.try_borrow().is_some_and(|inner| silent(&inner)),
+            _ => silent(v),
         })
 }
 
@@ -1175,19 +1217,19 @@ impl Vm {
 /// [`frameless_args`] accepts for `class`; `None` for every other call.
 #[inline]
 fn frameless_inline(name: &[u8], class: u32, arg: Option<&Value>) -> Option<Value> {
-    match (class, arg?) {
-        (fl::ABS, Value::Int(i)) if *i != i64::MIN => Some(Value::Int(i.abs())),
-        (fl::ABS, Value::Float(x)) => Some(Value::Float(x.abs())),
-        (fl::ORD, Value::Str(s)) => s.as_bytes().first().map(|&c| Value::Int(i64::from(c))),
-        (fl::CHR, Value::Int(c)) => u8::try_from(*c)
+    match (class, arg?.kind()) {
+        (fl::ABS, Kind::Int(i)) if *i != i64::MIN => Some(Value::Int(i.abs())),
+        (fl::ABS, Kind::Float(x)) => Some(Value::Float(x.abs())),
+        (fl::ORD, Kind::Str(s)) => s.as_bytes().first().map(|&c| Value::Int(i64::from(c))),
+        (fl::CHR, Kind::Int(c)) => u8::try_from(*c)
             .ok()
             .map(|c| Value::Str(ZStr::from_byte(c))),
-        (fl::DECHEX, Value::Int(i)) => Some(Value::Str(dechex_str(*i))),
-        (fl::FLOAT | fl::LOG | fl::ROUND, v) => crate::call::float_builtin_eval(name, v),
-        (fl::TYPE_TEST | fl::OBJECT_ARG | fl::STRLEN | fl::COUNT, v) => {
-            crate::call::fast_eval(crate::call::fast_eval_id(name), v)
+        (fl::DECHEX, Kind::Int(i)) => Some(Value::Str(dechex_str(*i))),
+        (fl::FLOAT | fl::LOG | fl::ROUND, _) => crate::call::float_builtin_eval(name, arg?),
+        (fl::TYPE_TEST | fl::OBJECT_ARG | fl::STRLEN | fl::COUNT, _) => {
+            crate::call::fast_eval(crate::call::fast_eval_id(name), arg?)
         }
-        (fl::TRIM | fl::CASE, v @ Value::Str(_)) => quick_eval(quick_id(name)?.0, v),
+        (fl::TRIM | fl::CASE, Kind::Str(_)) => quick_eval(quick_id(name)?.0, arg?),
         _ => None,
     }
 }
@@ -1309,35 +1351,42 @@ pub(crate) fn frameless_class_is(func_flags: u32, class: u32) -> bool {
 /// string that is not one byte, a `chr()` outside 0..=255).
 #[inline]
 pub(crate) fn quick_eval(id: u8, v: &Value) -> Option<Value> {
-    match (id, v) {
-        (QUICK_ABS, Value::Int(i)) if *i != i64::MIN => Some(Value::Int(i.abs())),
-        (QUICK_ABS, Value::Float(x)) => Some(Value::Float(x.abs())),
-        (QUICK_ORD, Value::Str(s)) if s.len() == 1 => {
-            s.as_bytes().first().map(|&c| Value::Int(i64::from(c)))
+    // By the function first, then the argument's type by its type byte
+    // (`Z_PARAM_LONG`, `Z_PARAM_STR`): no view of the argument.
+    match id {
+        QUICK_ABS => {
+            if let Some(i) = v.as_int() {
+                (i != i64::MIN).then(|| Value::Int(i.abs()))
+            } else {
+                v.as_float().map(|x| Value::Float(x.abs()))
+            }
         }
-        (QUICK_CHR, Value::Int(c)) => u8::try_from(*c)
+        QUICK_ORD => {
+            let s = v.as_str()?;
+            if s.len() == 1 {
+                s.as_bytes().first().map(|&c| Value::Int(i64::from(c)))
+            } else {
+                None
+            }
+        }
+        QUICK_CHR => u8::try_from(v.as_int()?)
             .ok()
             .map(|c| Value::Str(ZStr::from_byte(c))),
-        (QUICK_DECHEX, Value::Int(i)) => Some(Value::Str(dechex_str(*i))),
-        (QUICK_TRIM, Value::Str(s)) => Some(Value::Str(trim_default(s, TrimMode::Both))),
-        (QUICK_LTRIM, Value::Str(s)) => Some(Value::Str(trim_default(s, TrimMode::Left))),
-        (QUICK_RTRIM, Value::Str(s)) => Some(Value::Str(trim_default(s, TrimMode::Right))),
-        (QUICK_LOWER, Value::Str(s)) => Some(Value::Str(case_quick(s, false))),
-        (QUICK_UPPER, Value::Str(s)) => Some(Value::Str(case_quick(s, true))),
-        (
-            QUICK_ABS | QUICK_ORD | QUICK_CHR | QUICK_DECHEX | QUICK_TRIM | QUICK_LTRIM
-            | QUICK_RTRIM | QUICK_LOWER | QUICK_UPPER,
-            _,
-        ) => None,
+        QUICK_DECHEX => Some(Value::Str(dechex_str(v.as_int()?))),
+        QUICK_TRIM => Some(Value::Str(trim_default(v.as_str()?, TrimMode::Both))),
+        QUICK_LTRIM => Some(Value::Str(trim_default(v.as_str()?, TrimMode::Left))),
+        QUICK_RTRIM => Some(Value::Str(trim_default(v.as_str()?, TrimMode::Right))),
+        QUICK_LOWER => Some(Value::Str(case_quick(v.as_str()?, false))),
+        QUICK_UPPER => Some(Value::Str(case_quick(v.as_str()?, true))),
         // (A reference is the handler's: the tests answer of its value.)
-        (id, v) if (QUICK_FAST..=QUICK_FAST + crate::call::fe::LAST).contains(&id) => {
-            if matches!(v, Value::Reference(_)) {
+        id if (QUICK_FAST..=QUICK_FAST + crate::call::fe::LAST).contains(&id) => {
+            if v.is_reference() {
                 std::hint::cold_path();
                 return None;
             }
             crate::call::fast_eval(id - QUICK_FAST, v)
         }
-        (id, v) => crate::call::float_fn_eval(id, v),
+        id => crate::call::float_fn_eval(id, v),
     }
 }
 
@@ -1498,63 +1547,100 @@ fn quick_substr(s: &ZStr, offset: i64, length: Option<i64>) -> Value {
 /// mixed types for `max()` and `min()`).
 pub(crate) fn quick_eval_2(id: u8, a: &Value, b: &Value) -> Option<Value> {
     use php_stdstr::search;
-    use Value::{Bool, Float, Int, Str};
-    Some(match (id, a, b) {
-        (QUICK_STRPOS, Str(h), Str(n)) => {
-            quick_pos(search::strpos_from_start(h.as_bytes(), n.as_bytes()))
+    // By the function first, then each argument's type by its type byte
+    // (`Z_PARAM_STR`, `Z_PARAM_LONG`): no view of either argument, and
+    // `None` (cold) for any other combination.
+    let v = match id {
+        QUICK_STRPOS => {
+            let (h, n) = (a.as_str(), b.as_str());
+            quick_pos(search::strpos_from_start(h?.as_bytes(), n?.as_bytes()))
         }
-        (QUICK_SUBSTR, Str(s), Int(offset)) => quick_substr(s, *offset, None),
+        QUICK_SUBSTR => quick_substr(a.as_str()?, b.as_int()?, None),
         // `ZEND_FRAMELESS_FUNCTION(max, 2)` / `(min, 2)` of two ints or two
         // floats: `max` keeps the first of two equal values, `min` the
         // second, and a NaN on either side gives the second.
-        (QUICK_MAX, Int(l), Int(r)) => Int(if l >= r { *l } else { *r }),
-        (QUICK_MIN, Int(l), Int(r)) => Int(if l < r { *l } else { *r }),
-        (QUICK_MAX, Float(l), Float(r)) => Float(if l >= r { *l } else { *r }),
-        (QUICK_MIN, Float(l), Float(r)) => Float(if l < r { *l } else { *r }),
-        (QUICK_STR_CONTAINS, Str(h), Str(n)) => {
-            Bool(search::str_contains(h.as_bytes(), n.as_bytes()))
+        QUICK_MAX | QUICK_MIN => {
+            let max = id == QUICK_MAX;
+            if let (Some(l), Some(r)) = (a.as_int(), b.as_int()) {
+                Value::Int(if (max && l >= r) || (!max && l < r) {
+                    l
+                } else {
+                    r
+                })
+            } else {
+                let (l, r) = (a.as_float()?, b.as_float()?);
+                Value::Float(if (max && l >= r) || (!max && l < r) {
+                    l
+                } else {
+                    r
+                })
+            }
         }
-        (QUICK_STR_STARTS, Str(h), Str(n)) => {
-            Bool(search::str_starts_with(h.as_bytes(), n.as_bytes()))
-        }
-        (QUICK_STR_ENDS, Str(h), Str(n)) => Bool(search::str_ends_with(h.as_bytes(), n.as_bytes())),
-        (QUICK_IN_ARRAY, needle, Value::Array(haystack)) => Bool(in_array_loose(needle, haystack)?),
+        QUICK_STR_CONTAINS => Value::Bool(search::str_contains(
+            a.as_str()?.as_bytes(),
+            b.as_str()?.as_bytes(),
+        )),
+        QUICK_STR_STARTS => Value::Bool(search::str_starts_with(
+            a.as_str()?.as_bytes(),
+            b.as_str()?.as_bytes(),
+        )),
+        QUICK_STR_ENDS => Value::Bool(search::str_ends_with(
+            a.as_str()?.as_bytes(),
+            b.as_str()?.as_bytes(),
+        )),
+        QUICK_IN_ARRAY => Value::Bool(in_array_loose(a, b.as_array()?)?),
         // (As `frameless_many`'s: a string key by the symbol table's rules,
         // `"1"` finding the int key.)
-        (QUICK_KEY_EXISTS, Str(k), Value::Array(a)) => Bool(a.get_sym(k).is_some()),
-        (QUICK_KEY_EXISTS, Int(k), Value::Array(a)) => Bool(a.get_int(*k).is_some()),
-        (QUICK_INTDIV, Int(l), Int(r)) => Int(l.checked_div(*r)?),
-        (QUICK_FDIV..=QUICK_HYPOT, Int(_) | Float(_), Int(_) | Float(_)) => {
+        QUICK_KEY_EXISTS => {
+            let arr = b.as_array()?;
+            if let Some(k) = a.as_str() {
+                Value::Bool(arr.get_sym(k).is_some())
+            } else {
+                Value::Bool(arr.get_int(a.as_int()?).is_some())
+            }
+        }
+        QUICK_INTDIV => Value::Int(a.as_int()?.checked_div(b.as_int()?)?),
+        QUICK_FDIV..=QUICK_HYPOT => {
+            let num = php_runtime::tymask::LONG | php_runtime::tymask::DOUBLE;
+            if !a.ty_in(num) || !b.ty_in(num) {
+                std::hint::cold_path();
+                return None;
+            }
             let (x, y) = (quick_f64(a), quick_f64(b));
-            Float(match id {
+            Value::Float(match id {
                 QUICK_FDIV => x / y,
                 QUICK_FMOD => php_stdstr::math::fmod(x, y),
                 QUICK_FPOW => php_stdstr::math::fpow(x, y),
                 _ => php_stdstr::math::hypot(x, y),
             })
         }
-        (QUICK_TRIM, Str(v), Str(chars)) if !has_char_range(chars.as_bytes()) => {
-            Str(trim_chars(v, chars, TrimMode::Both))
-        }
-        (QUICK_LTRIM, Str(v), Str(chars)) if !has_char_range(chars.as_bytes()) => {
-            Str(trim_chars(v, chars, TrimMode::Left))
-        }
-        (QUICK_RTRIM, Str(v), Str(chars)) if !has_char_range(chars.as_bytes()) => {
-            Str(trim_chars(v, chars, TrimMode::Right))
+        QUICK_TRIM | QUICK_LTRIM | QUICK_RTRIM => {
+            let (v, chars) = (a.as_str()?, b.as_str()?);
+            if has_char_range(chars.as_bytes()) {
+                std::hint::cold_path();
+                return None;
+            }
+            let mode = match id {
+                QUICK_TRIM => TrimMode::Both,
+                QUICK_LTRIM => TrimMode::Left,
+                _ => TrimMode::Right,
+            };
+            Value::Str(trim_chars(v, chars, mode))
         }
         _ => {
             std::hint::cold_path();
             return None;
         }
-    })
+    };
+    Some(v)
 }
 
 /// The float of an int or float (`Z_PARAM_DOUBLE`, no coercion notice).
 #[allow(clippy::cast_precision_loss)]
 fn quick_f64(v: &Value) -> f64 {
-    match v {
-        Value::Int(i) => *i as f64,
-        Value::Float(f) => *f,
+    match v.kind() {
+        Kind::Int(i) => *i as f64,
+        Kind::Float(f) => *f,
         _ => 0.0,
     }
 }
@@ -1563,18 +1649,29 @@ fn quick_f64(v: &Value) -> f64 {
 /// outside the haystack (the handler's `ValueError`).
 pub(crate) fn quick_eval_3(id: u8, first: &Value, second: &Value, third: &Value) -> Option<Value> {
     use php_stdstr::search;
-    use Value::{Array, Bool, Int, Null, Str};
-    Some(match (id, first, second, third) {
-        (QUICK_STRPOS, Str(h), Str(n), Int(offset)) => {
-            quick_pos(search::strpos(h.as_bytes(), n.as_bytes(), *offset).ok()?)
+    // By the function, then the arguments' types by their type bytes (as
+    // `quick_eval_2`).
+    Some(match id {
+        QUICK_STRPOS => {
+            let (h, n, offset) = (first.as_str()?, second.as_str()?, third.as_int()?);
+            quick_pos(search::strpos(h.as_bytes(), n.as_bytes(), offset).ok()?)
         }
-        (QUICK_SUBSTR, Str(s), Int(offset), Null) => quick_substr(s, *offset, None),
-        (QUICK_SUBSTR, Str(s), Int(offset), Int(length)) => quick_substr(s, *offset, Some(*length)),
-        (QUICK_IN_ARRAY, needle, Array(haystack), Bool(true)) => {
-            Bool(in_array_identical(needle, haystack)?)
+        QUICK_SUBSTR => {
+            let (s, offset) = (first.as_str()?, second.as_int()?);
+            let length = if third.is_null() {
+                None
+            } else {
+                Some(third.as_int()?)
+            };
+            quick_substr(s, offset, length)
         }
-        (QUICK_IN_ARRAY, needle, Array(haystack), Bool(false)) => {
-            Bool(in_array_loose(needle, haystack)?)
+        QUICK_IN_ARRAY => {
+            let haystack = second.as_array()?;
+            if third.as_bool()? {
+                Value::Bool(in_array_identical(first, haystack)?)
+            } else {
+                Value::Bool(in_array_loose(first, haystack)?)
+            }
         }
         _ => return None,
     })
@@ -1601,40 +1698,40 @@ pub(crate) fn quick_eval_n(id: u8, args: &[&Value]) -> Option<Value> {
 /// the tape's `frameless_quick_n`, whose other paths (the one-argument
 /// trim and case conversions among them) keep many values in registers,
 /// the loop saved and restored about a dozen of them around each
-/// element's `memcmp` call (in_array('d', $five, true): 467 instructions
+/// element's `memcmp` call (`in_array`('d', $five, true): 467 instructions
 /// before those paths were added, 506 after).
 #[inline(never)]
 fn in_array_identical(needle: &Value, haystack: &ZArray) -> Option<bool> {
-    let same = |v: &Value| match (needle, v) {
-        (Value::Null, Value::Null) => true,
-        (Value::Bool(a), Value::Bool(b)) => a == b,
-        (Value::Int(a), Value::Int(b)) => a == b,
+    let same = |v: &Value| match (needle.kind(), v.kind()) {
+        (Kind::Undef | Kind::Null, Kind::Undef | Kind::Null) => true,
+        (Kind::Bool(a), Kind::Bool(b)) => a == b,
+        (Kind::Int(a), Kind::Int(b)) => a == b,
         #[allow(clippy::float_cmp)] // `Z_DVAL_P(op1) == Z_DVAL_P(op2)`
-        (Value::Float(a), Value::Float(b)) => a == b,
+        (Kind::Float(a), Kind::Float(b)) => a == b,
         _ => false,
     };
-    match needle {
-        Value::Str(n) => return in_array_str(n, haystack),
+    match needle.kind() {
+        Kind::Str(n) => return in_array_str(n, haystack),
         // An int needle (the common case): its own loop, without the
         // dispatch on the needle's type per element, one for each table
         // kind (see [`in_array_str`]).
-        Value::Int(n) => {
+        Kind::Int(n) => {
             return if haystack.is_packed() {
                 in_values_int(*n, haystack.values())
             } else {
                 in_values_int(*n, haystack.values())
             };
         }
-        Value::Null | Value::Bool(_) | Value::Float(_) => {}
+        Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Float(_) => {}
         _ => {
             std::hint::cold_path();
             return None;
         }
     }
     for v in haystack.values() {
-        let hit = match v {
-            Value::Reference(r) => same(&*r.try_borrow()?),
-            v => same(v),
+        let hit = match v.kind() {
+            Kind::Reference(r) => same(&*r.try_borrow()?),
+            _ => same(v),
         };
         if hit {
             return Some(true);
@@ -1651,14 +1748,14 @@ fn in_array_identical(needle: &Value, haystack: &ZArray) -> Option<bool> {
 /// ([`php_runtime::ops::long_equals_str`]). `None` for any other needle or element
 /// (references included): the handler compares those.
 fn in_array_loose(needle: &Value, haystack: &ZArray) -> Option<bool> {
-    match needle {
-        Value::Str(n) => {
+    match needle.kind() {
+        Kind::Str(n) => {
             let x = n.as_bytes();
             let x_text = x.first().is_some_and(|&c| c > b'9');
             for v in haystack.values() {
-                let s = match v {
-                    Value::Str(s) => s,
-                    Value::Int(j) => {
+                let s = match v.kind() {
+                    Kind::Str(s) => s,
+                    Kind::Int(j) => {
                         if php_runtime::ops::long_equals_str(*j, x) {
                             return Some(true);
                         }
@@ -1684,12 +1781,12 @@ fn in_array_loose(needle: &Value, haystack: &ZArray) -> Option<bool> {
             }
             Some(false)
         }
-        Value::Int(i) => {
+        Kind::Int(i) => {
             for v in haystack.values() {
-                match v {
-                    Value::Int(j) if i == j => return Some(true),
-                    Value::Int(_) => {}
-                    Value::Str(s) => {
+                match v.kind() {
+                    Kind::Int(j) if i == j => return Some(true),
+                    Kind::Int(_) => {}
+                    Kind::Str(s) => {
                         if php_runtime::ops::long_equals_str(*i, s.as_bytes()) {
                             return Some(true);
                         }
@@ -1728,14 +1825,17 @@ fn in_array_str(needle: &ZStr, haystack: &ZArray) -> Option<bool> {
 #[allow(clippy::inline_always)] // one copy per table kind (see `in_array_str`)
 fn in_values_int<'a>(n: i64, values: impl Iterator<Item = &'a Value>) -> Option<bool> {
     for v in values {
-        match v {
-            Value::Int(x) if *x == n => return Some(true),
-            Value::Reference(r) => {
-                if matches!(&*r.try_borrow()?, Value::Int(x) if *x == n) {
+        // `Z_TYPE_P(entry) == IS_LONG && Z_LVAL_P(entry) == n`: one compare
+        // of the type byte, the reference case apart.
+        if v.as_int() == Some(n) {
+            return Some(true);
+        }
+        if php_runtime::hint::unexpected(v.is_reference()) {
+            if let Some(r) = v.as_php_ref() {
+                if r.try_borrow()?.as_int() == Some(n) {
                     return Some(true);
                 }
             }
-            _ => {}
         }
     }
     Some(false)
@@ -1748,10 +1848,15 @@ fn in_values_str<'a>(needle: &ZStr, values: impl Iterator<Item = &'a Value>) -> 
     let n = needle.as_bytes();
     let eq = |s: &ZStr| ZStr::ptr_eq(s, needle) || s.as_bytes() == n;
     for v in values {
-        let hit = match v {
-            Value::Str(s) => eq(s),
-            Value::Reference(r) => matches!(&*r.try_borrow()?, Value::Str(s) if eq(s)),
-            _ => false,
+        let hit = if let Some(s) = v.as_str() {
+            eq(s)
+        } else if php_runtime::hint::unexpected(v.is_reference()) {
+            match v.kind() {
+                Kind::Reference(r) => r.try_borrow()?.as_str().is_some_and(eq),
+                _ => false,
+            }
+        } else {
+            false
         };
         if hit {
             return Some(true);
@@ -1805,12 +1910,12 @@ impl Vm {
         // call would pop it (its argument buffer back to the pool).
         if matches!(class, fl::IN_ARRAY | fl::STR_TEST | fl::KEY_EXISTS) && (2..=3).contains(&n) {
             let b = Rc::clone(b);
-            let mut sent: [Option<Value>; 3] = [None, None, None];
+            let mut sent: [Value; 3] = [Value::UNDEF, Value::UNDEF, Value::UNDEF];
             for (slot, arg) in sent.iter_mut().zip(call.inline_args[..n].iter_mut()) {
-                *slot = arg.take();
+                *slot = Value::from_opt(arg.take());
             }
             let PendingCall { args: spare, .. } = frame.calls_mut().pop()?;
-            let refs = [sent[0].as_ref(), sent[1].as_ref(), sent[2].as_ref()];
+            let refs = [sent[0].as_opt(), sent[1].as_opt(), sent[2].as_opt()];
             let Some(r) = self.frameless_two(b.name.as_bytes(), class, &refs[..n]) else {
                 unreachable!("frameless_two answers the arguments frameless_args accepts")
             };
@@ -1823,7 +1928,7 @@ impl Vm {
             return Some(r);
         }
         let quick = if n == 1 {
-            frameless_inline(b.name.as_bytes(), class, sent[0].as_ref())
+            frameless_inline(b.name.as_bytes(), class, sent[0].as_opt())
         } else {
             None
         };
@@ -1878,7 +1983,7 @@ impl Vm {
                     && e.magic_name.is_none()
                     && e.pfa.is_none())
                 && spare.is_empty()
-                && inline_args.iter().all(Option::is_none)
+                && inline_args.iter().all(Value::is_undef)
         );
         std::mem::forget((this, scope, called, closure, inline_args));
         // An emptied cold part (`plain_call` tested it holds nothing).
@@ -1923,7 +2028,7 @@ impl Vm {
         let (nparams, required) = (sig.params.len(), sig.required as usize);
         while values.len() < nparams {
             let i = values.len();
-            if let (true, Some(Some(d))) = (i >= required, sig.defaults.get(i)) {
+            if let (true, Some(d)) = (i >= required, sig.defaults.get(i).and_then(Value::as_opt)) {
                 values.push(crate::call::clone_value(d));
                 passed.push(false);
                 continue;
@@ -2004,14 +2109,14 @@ impl Vm {
         let (caller, frame) = self.frames.both_mut(live)?;
         if caller.calls().len() != calls_len
             || frame.args().len() != n
-            || !frameless_args(class, &frame.args())
+            || !frameless_args(class, frame.args())
         {
             std::hint::cold_path();
             return None;
         }
         caller.set_ip(caller_ip);
         let quick = if n == 1 {
-            frameless_inline(b.name.as_bytes(), class, frame.args()[0].as_ref())
+            frameless_inline(b.name.as_bytes(), class, frame.args()[0].as_opt())
         } else {
             None
         };
@@ -2029,11 +2134,11 @@ impl Vm {
         // arguments [`Vm::frameless_two`] always answers: taken out of the
         // frame, as the handler's call would leave it.
         if matches!(class, fl::IN_ARRAY | fl::STR_TEST | fl::KEY_EXISTS) && (2..=3).contains(&n) {
-            let mut sent: [Option<Value>; 3] = [None, None, None];
+            let mut sent: [Value; 3] = [Value::UNDEF, Value::UNDEF, Value::UNDEF];
             for (slot, arg) in sent.iter_mut().zip(frame.args_mut().drain(..)) {
                 *slot = arg;
             }
-            let refs = [sent[0].as_ref(), sent[1].as_ref(), sent[2].as_ref()];
+            let refs = [sent[0].as_opt(), sent[1].as_opt(), sent[2].as_opt()];
             let Some(r) = self.frameless_two(b.name.as_bytes(), class, &refs[..n]) else {
                 unreachable!("frameless_two answers the arguments frameless_args accepts")
             };
@@ -2091,9 +2196,9 @@ impl Vm {
                     std::hint::cold_path();
                     return None;
                 }
-                let mut sent: [&Value; MAX] = [&Value::Null; MAX];
+                let mut sent: [&Value; MAX] = [Value::null_ref(); MAX];
                 for (slot, arg) in sent.iter_mut().zip(frame.args()) {
-                    *slot = arg.as_ref()?;
+                    *slot = arg.as_opt()?;
                 }
                 crate::direct::eval(self, id, &sent[..n])?
             };
@@ -2114,9 +2219,9 @@ impl Vm {
                 std::hint::cold_path();
                 return None;
             }
-            let mut sent: [&Value; MAX] = [&Value::Null; MAX];
+            let mut sent: [&Value; MAX] = [Value::null_ref(); MAX];
             for (slot, arg) in sent.iter_mut().zip(frame.args()) {
-                *slot = arg.as_ref()?;
+                *slot = arg.as_opt()?;
             }
             if !self.leaf_args(id, &sent[..n]) {
                 std::hint::cold_path();
@@ -2178,7 +2283,7 @@ impl Vm {
         }
         while args.values.len() < nparams {
             let i = args.values.len();
-            if let (true, Some(Some(d))) = (i >= required, sig.defaults.get(i)) {
+            if let (true, Some(d)) = (i >= required, sig.defaults.get(i).and_then(Value::as_opt)) {
                 args.values.push(crate::call::clone_value(d));
                 args.passed.push(false);
                 continue;
@@ -2250,8 +2355,8 @@ impl Vm {
         args: &[Option<&Value>],
     ) -> Option<VmResult<Value>> {
         use php_stdstr::search;
-        match (class, args) {
-            (fl::STR_TEST, [Some(Value::Str(h)), Some(Value::Str(n))]) => {
+        match (class, php_runtime::Kinds::of(args).as_slice()) {
+            (fl::STR_TEST, &[Some(Kind::Str(h)), Some(Kind::Str(n))]) => {
                 let (h, n) = (h.as_bytes(), n.as_bytes());
                 let r = match name {
                     b"str_contains" => search::str_contains(h, n),
@@ -2264,27 +2369,26 @@ impl Vm {
                 };
                 Some(Ok(Value::Bool(r)))
             }
-            (fl::IN_ARRAY, [Some(needle), Some(Value::Array(haystack))]) => Some(
-                php_stdarr::basic::in_array(self, needle, haystack, false)
+            (fl::IN_ARRAY, &[Some(_), Some(Kind::Array(haystack))]) => Some(
+                php_stdarr::basic::in_array(self, args[0]?, haystack, false)
                     .map(Value::Bool)
                     .map_err(|e| self.rt_throw(e)),
             ),
             // `array_key_exists()`'s lookups (a numeric string finds its int
             // key), by the key's cached hash.
-            (fl::KEY_EXISTS, [Some(Value::Str(k)), Some(Value::Array(a))]) => {
+            (fl::KEY_EXISTS, &[Some(Kind::Str(k)), Some(Kind::Array(a))]) => {
                 Some(Ok(Value::Bool(a.get_sym(k).is_some())))
             }
-            (fl::KEY_EXISTS, [Some(Value::Int(k)), Some(Value::Array(a))]) => {
+            (fl::KEY_EXISTS, &[Some(Kind::Int(k)), Some(Kind::Array(a))]) => {
                 Some(Ok(Value::Bool(a.get_int(*k).is_some())))
             }
-            (
-                fl::IN_ARRAY,
-                [Some(needle), Some(Value::Array(haystack)), Some(Value::Bool(strict))],
-            ) => Some(
-                php_stdarr::basic::in_array(self, needle, haystack, *strict)
-                    .map(Value::Bool)
-                    .map_err(|e| self.rt_throw(e)),
-            ),
+            (fl::IN_ARRAY, &[Some(_), Some(Kind::Array(haystack)), Some(Kind::Bool(strict))]) => {
+                Some(
+                    php_stdarr::basic::in_array(self, args[0]?, haystack, *strict)
+                        .map(Value::Bool)
+                        .map_err(|e| self.rt_throw(e)),
+                )
+            }
             _ => None,
         }
     }
@@ -2316,7 +2420,7 @@ impl Vm {
         let name = b.name.as_bytes();
         let got = {
             let frame = self.frames.last()?;
-            let mut refs: [&Value; 3] = [&Value::Null; 3];
+            let mut refs: [&Value; 3] = [Value::null_ref(); 3];
             for (slot, operand) in refs.iter_mut().zip(&fc.vals[..n]) {
                 let v = match *operand {
                     Operand::Lit(l) => frame.code().literals.get(l as usize)?,
@@ -2327,7 +2431,7 @@ impl Vm {
                         return None;
                     }
                 };
-                if matches!(v, Value::Reference(_)) {
+                if v.ty_in(php_runtime::tymask::REFERENCE) {
                     std::hint::cold_path();
                     return None;
                 }
@@ -2344,9 +2448,9 @@ impl Vm {
                 std::hint::cold_path();
                 return None;
             }
-            match (class, args) {
+            match (class, php_runtime::Kinds::of(args).as_slice()) {
                 _ if direct => Got::Done(crate::direct::eval(self, b.leaf_id(), args)?),
-                (fl::STR_TEST, [Value::Str(h), Value::Str(nd)]) => {
+                (fl::STR_TEST, &[Kind::Str(h), Kind::Str(nd)]) => {
                     let (h, nd) = (h.as_bytes(), nd.as_bytes());
                     Got::Done(Value::Bool(match name {
                         b"str_contains" => php_stdstr::search::str_contains(h, nd),
@@ -2358,14 +2462,14 @@ impl Vm {
                         }
                     }))
                 }
-                (fl::KEY_EXISTS, [Value::Str(k), Value::Array(a)]) => {
+                (fl::KEY_EXISTS, &[Kind::Str(k), Kind::Array(a)]) => {
                     Got::Done(Value::Bool(a.get_sym(k).is_some()))
                 }
-                (fl::KEY_EXISTS, [Value::Int(k), Value::Array(a)]) => {
+                (fl::KEY_EXISTS, &[Kind::Int(k), Kind::Array(a)]) => {
                     Got::Done(Value::Bool(a.get_int(*k).is_some()))
                 }
-                (fl::IN_ARRAY, [needle, haystack] | [needle, haystack, Value::Bool(false)]) => {
-                    Got::InArray((*needle).clone(), (*haystack).clone(), false)
+                (fl::IN_ARRAY, &[_, _] | &[_, _, Kind::Bool(false)]) => {
+                    Got::InArray(args[0].clone(), args[1].clone(), false)
                 }
                 // `intdiv()` and the float pairs, by their direct leaf.
                 (fl::INTDIV | fl::FLOAT2 | fl::STR_REPLACE, _) => {
@@ -2373,7 +2477,7 @@ impl Vm {
                 }
                 _ => {
                     let (id, _) = quick_id_n(name, n)?;
-                    Got::Done(match args {
+                    Got::Done(match *args {
                         [a, b2] => quick_eval_2(id, a, b2)?,
                         [a, b2, c] => quick_eval_3(id, a, b2, c)?,
                         _ => {
@@ -2386,8 +2490,11 @@ impl Vm {
         };
         let v = match got {
             Got::Done(v) => v,
-            Got::InArray(needle, Value::Array(h), strict) => {
-                match php_stdarr::basic::in_array(self, &needle, &h, strict) {
+            Got::InArray(needle, hv, strict) if hv.as_array().is_some() => {
+                let Some(h) = hv.as_array() else {
+                    unreachable!("an array")
+                };
+                match php_stdarr::basic::in_array(self, &needle, h, strict) {
                     Ok(found) => Value::Bool(found),
                     Err(e) => return Some(Err(self.rt_throw(e))),
                 }
@@ -2445,7 +2552,7 @@ impl Vm {
                     return None;
                 }
             };
-            if matches!(arg, Value::Reference(_)) || !frameless_arg1(class, arg) {
+            if arg.ty_in(php_runtime::tymask::REFERENCE) || !frameless_arg1(class, arg) {
                 std::hint::cold_path();
                 return None;
             }
@@ -2641,16 +2748,16 @@ impl Vm {
                     .cvs()
                     .get(cv as usize)
                     .and_then(crate::vm::CvSlot::get)
-                    .map(|v| match v {
-                        Value::Reference(r) => r.get(),
-                        v => crate::func::copy_arg(v),
+                    .map(|v| match v.kind() {
+                        Kind::Reference(r) => r.get(),
+                        _ => crate::func::copy_arg(v),
                     }),
                 // An argument computed before the op: a copy for now; the
                 // temporary is released below, once the call is known to
                 // run here (its `Send` would have moved it).
-                Operand::Tmp(t) => frame.slots.tmps().get(t as usize).map(|v| match v {
-                    Value::Reference(r) => r.get(),
-                    v => crate::func::copy_arg(v),
+                Operand::Tmp(t) => frame.slots.tmps().get(t as usize).map(|v| match v.kind() {
+                    Kind::Reference(r) => r.get(),
+                    _ => crate::func::copy_arg(v),
                 }),
                 // `$this->name` / `$cv->name` (`specialise::prop_arg_place`):
                 // the property cache hit's value, as the `Send` reads it on
@@ -2729,7 +2836,7 @@ impl Vm {
         push_passed(&mut args.passed, n);
         while args.values.len() < nparams {
             let i = args.values.len();
-            if let (true, Some(Some(d))) = (i >= required, sig.defaults.get(i)) {
+            if let (true, Some(d)) = (i >= required, sig.defaults.get(i).and_then(Value::as_opt)) {
                 args.values.push(crate::call::clone_value(d));
                 args.passed.push(false);
                 continue;
@@ -2769,6 +2876,8 @@ mod tests {
         fl, frameless_arg1, frameless_args, frameless_args_ref, frameless_call, frameless_flags,
         frameless_inline, leaf,
     };
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     /// `mb_strlen()` and `mb_substr()` with a null encoding (the default
     /// one, as Laravel's `Str::length($value, $encoding = null)` passes it)
@@ -2819,16 +2928,13 @@ mod tests {
                 for b in &values {
                     assert_eq!(
                         frameless_args_ref(class, &[a, b]),
-                        frameless_args(class, &[Some(a.clone()), Some(b.clone())]),
+                        frameless_args(class, &[a.clone(), b.clone()]),
                         "class {class}: {a:?}, {b:?}"
                     );
                     for c in &values {
                         assert_eq!(
                             frameless_args_ref(class, &[a, b, c]),
-                            frameless_args(
-                                class,
-                                &[Some(a.clone()), Some(b.clone()), Some(c.clone())]
-                            ),
+                            frameless_args(class, &[a.clone(), b.clone(), c.clone()]),
                             "class {class}: {a:?}, {b:?}, {c:?}"
                         );
                     }
@@ -2860,7 +2966,7 @@ mod tests {
             for v in &values {
                 assert_eq!(
                     frameless_arg1(class, v),
-                    frameless_args(class, &[Some(v.clone())]),
+                    frameless_args(class, std::slice::from_ref(v)),
                     "class {class}, {v:?}"
                 );
             }
@@ -2878,8 +2984,10 @@ mod tests {
             quick_eval, quick_id, QUICK_LOWER, QUICK_LTRIM, QUICK_RTRIM, QUICK_TRIM, QUICK_UPPER,
         };
         use php_runtime::{Value, ZStr};
-        let eval = |id: u8, s: &ZStr| match quick_eval(id, &Value::Str(s.clone())) {
-            Some(Value::Str(r)) => r,
+        let eval = |id: u8, s: &ZStr| match quick_eval(id, &Value::Str(s.clone()))
+            .map(Value::into_owned)
+        {
+            Some(Owned::Str(r)) => r,
             other => panic!("{id}: {other:?}"),
         };
         assert_eq!(quick_id(b"trim"), Some((QUICK_TRIM, fl::TRIM)));
@@ -2914,8 +3022,8 @@ mod tests {
             assert!(quick_eval(id, &Value::Null).is_none());
         }
         assert!(matches!(
-            frameless_inline(b"trim", fl::TRIM, Some(&Value::Str(ZStr::from(" x ")))),
-            Some(Value::Str(r)) if r.as_bytes() == b"x"
+            frameless_inline(b"trim", fl::TRIM, Some(&Value::Str(ZStr::from(" x ")))).map(Value::into_owned),
+            Some(Owned::Str(r)) if r.as_bytes() == b"x"
         ));
         assert!(frameless_inline(b"trim", fl::TRIM, Some(&Value::Int(1))).is_none());
     }
@@ -2933,7 +3041,7 @@ mod tests {
                 panic!("{name} is a core builtin");
             };
             let mut call = PendingCall::new(Func::Builtin(b.clone()));
-            call.args = args.into_iter().map(Some).collect();
+            call.args = args.into_iter().collect();
             (b, call)
         };
         let frameless = |name: &str, args: Vec<Value>| {
@@ -2994,8 +3102,8 @@ mod tests {
     #[test]
     fn inline_frameless_results_are_the_handlers() {
         let s = |v: &str| Value::Str(ZStr::from(v));
-        let int = |v: Option<Value>| match v {
-            Some(Value::Int(i)) => Some(i),
+        let int = |v: Option<Value>| match v.map(Value::into_owned) {
+            Some(Owned::Int(i)) => Some(i),
             _ => None,
         };
         assert_eq!(
@@ -3009,16 +3117,16 @@ mod tests {
         // abs(PHP_INT_MIN) is a float: the handler's.
         assert!(frameless_inline(b"abs", fl::ABS, Some(&Value::Int(i64::MIN))).is_none());
         assert!(matches!(
-            frameless_inline(b"abs", fl::ABS, Some(&Value::Float(-2.5))),
-            Some(Value::Float(x)) if x.to_bits() == 2.5f64.to_bits()
+            frameless_inline(b"abs", fl::ABS, Some(&Value::Float(-2.5))).map(Value::into_owned),
+            Some(Owned::Float(x)) if x.to_bits() == 2.5f64.to_bits()
         ));
         assert_eq!(
             int(frameless_inline(b"ord", fl::ORD, Some(&s("A")))),
             Some(65)
         );
-        match frameless_inline(b"chr", fl::CHR, Some(&Value::Int(66))) {
+        match frameless_inline(b"chr", fl::CHR, Some(&Value::Int(66))).map(Value::into_owned) {
             // `ZSTR_CHAR`: the shared one-character string.
-            Some(Value::Str(z)) => assert!(ZStr::ptr_eq(&z, &ZStr::from_byte(b'B'))),
+            Some(Owned::Str(z)) => assert!(ZStr::ptr_eq(&z, &ZStr::from_byte(b'B'))),
             other => panic!("chr(66) gave {other:?}"),
         }
         assert!(frameless_inline(b"chr", fl::CHR, Some(&Value::Int(256))).is_none());
@@ -3035,8 +3143,10 @@ mod tests {
             name.as_bytes(),
             class,
             Some(&v),
-        ) {
-            Some(Value::Float(x)) => x,
+        )
+        .map(Value::into_owned)
+        {
+            Some(Owned::Float(x)) => x,
             other => panic!("{name}({v:?}) gave {other:?}"),
         };
         assert_eq!(
@@ -3055,8 +3165,9 @@ mod tests {
         assert_eq!(float("floor", fl::FLOAT, Value::Int(-7)), -7.0);
         assert!(float("log", fl::LOG, Value::Int(-1)).is_nan());
         assert!(matches!(
-            frameless_inline(b"is_nan", fl::FLOAT, Some(&Value::Float(f64::NAN))),
-            Some(Value::Bool(true))
+            frameless_inline(b"is_nan", fl::FLOAT, Some(&Value::Float(f64::NAN)))
+                .map(Value::into_owned),
+            Some(Owned::Bool(true))
         ));
         // Not one of the evaluated names: the handler runs.
         assert!(frameless_inline(b"sqrtx", fl::FLOAT, Some(&Value::Int(4))).is_none());
@@ -3130,7 +3241,7 @@ mod tests {
             assert!(!ids.contains(&id), "{name}: id {id} twice");
             ids.push(id);
             for v in &args {
-                let sent = [Some(v.clone())];
+                let sent = [v.clone()];
                 let inline = if frameless_args(class, &sent) {
                     frameless_inline(name.as_bytes(), class, Some(v))
                 } else {
@@ -3214,9 +3325,9 @@ mod tests {
         let t = Value::Bool(true);
         // A string by its bytes (two handles of one content may differ in
         // what else they record).
-        let show = |v: &Value| match v {
-            Value::Str(s) => format!("string {:?}", s.as_bytes()),
-            v => format!("{v:?}"),
+        let show = |v: &Value| match v.kind() {
+            Kind::Str(s) => format!("string {:?}", s.as_bytes()),
+            _ => format!("{v:?}"),
         };
         let cases: Vec<(&str, Vec<Value>)> = vec![
             ("strpos", vec![s("hello world"), s("o")]),
@@ -3461,9 +3572,9 @@ mod tests {
 
     #[test]
     fn frameless_argument_shapes_exclude_every_error_path() {
-        let s = |v: &str| Some(Value::Str(ZStr::from(v)));
-        let i = |n: i64| Some(Value::Int(n));
-        let ok = |class: u32, args: &[Option<Value>]| frameless_args(class, args);
+        let s = |v: &str| Value::Str(ZStr::from(v));
+        let i = |n: i64| Value::Int(n);
+        let ok = |class: u32, args: &[Value]| frameless_args(class, args);
         // trim(): character lists with a `..` range can warn.
         assert!(ok(fl::TRIM, &[s(" a ")]));
         assert!(ok(fl::TRIM, &[s("xay"), s("xy")]));
@@ -3481,14 +3592,14 @@ mod tests {
         assert!(ok(fl::STRPOS, &[s(""), s(""), i(0)]));
         assert!(!ok(fl::STRPOS, &[s(""), s(""), i(1)]));
         assert!(!ok(fl::STRPOS, &[s("ab"), s("b"), i(i64::MIN)]));
-        assert!(!ok(fl::STRPOS, &[s("ab"), s("b"), Some(Value::Null)]));
+        assert!(!ok(fl::STRPOS, &[s("ab"), s("b"), Value::Null]));
         // in_array(): scalar needles; loose comparisons only with
         // silent elements of a short haystack, strict ones always.
         let mut vm = Vm::new(&crate::VmOptions::default(), Box::new(std::io::sink()));
         let std_class = vm.find_class(b"stdClass").expect("stdClass");
         let instance = vm.new_object(&std_class).expect("an instance");
         let obj = || Value::Object(instance.clone());
-        let arr = |vals: Vec<Value>| Some(Value::Array(php_runtime::ZArray::from_values(vals)));
+        let arr = |vals: Vec<Value>| Value::Array(php_runtime::ZArray::from_values(vals));
         assert!(ok(
             fl::IN_ARRAY,
             &[i(2), arr(vec![Value::Int(1), Value::Int(2)])]
@@ -3500,11 +3611,11 @@ mod tests {
         assert!(!ok(fl::IN_ARRAY, &[i(2), arr(vec![obj()])]));
         assert!(ok(
             fl::IN_ARRAY,
-            &[i(2), arr(vec![obj()]), Some(Value::Bool(true))]
+            &[i(2), arr(vec![obj()]), Value::Bool(true)]
         ));
         assert!(!ok(
             fl::IN_ARRAY,
-            &[i(2), arr(vec![obj()]), Some(Value::Bool(false))]
+            &[i(2), arr(vec![obj()]), Value::Bool(false)]
         ));
         let by_ref = Value::Reference(php_runtime::PhpRef::new(obj()));
         assert!(!ok(fl::IN_ARRAY, &[i(2), arr(vec![by_ref])]));
@@ -3512,7 +3623,7 @@ mod tests {
         assert!(ok(fl::IN_ARRAY, &[i(2), arr(vec![scalar_ref])]));
         let long = arr((0..=32).map(Value::Int).collect());
         assert!(!ok(fl::IN_ARRAY, &[i(2), long.clone()]));
-        assert!(ok(fl::IN_ARRAY, &[i(2), long, Some(Value::Bool(true))]));
+        assert!(ok(fl::IN_ARRAY, &[i(2), long, Value::Bool(true)]));
         assert!(!ok(fl::IN_ARRAY, &[arr(vec![]), arr(vec![])]));
         assert!(!ok(fl::IN_ARRAY, &[i(2), arr(vec![]), i(1)]));
         // str_replace(): the direct leaf declines a growing result over the limit.
@@ -3547,7 +3658,7 @@ mod tests {
             for (k, v) in [b"a", b"b"].iter().zip(vals) {
                 let _ = t.insert(ZStr::from(&k[..]), v);
             }
-            Some(Value::Array(php_runtime::ZArray::from_table(t)))
+            Value::Array(php_runtime::ZArray::from_table(t))
         };
         assert!(ok(
             fl::STRTR,
@@ -3568,18 +3679,15 @@ mod tests {
         let _ = t.insert(ZStr::from(""), Value::Int(1));
         assert!(!ok(
             fl::STRTR,
-            &[
-                s("abc"),
-                Some(Value::Array(php_runtime::ZArray::from_table(t)))
-            ]
+            &[s("abc"), Value::Array(php_runtime::ZArray::from_table(t))]
         ));
         // Math: ints are widened silently; log() bases, round() modes and
         // intdiv() by zero or overflowing can fail.
-        let f = |x: f64| Some(Value::Float(x));
+        let f = |x: f64| Value::Float(x);
         assert!(ok(fl::FLOAT, &[i(4)]));
         assert!(ok(fl::FLOAT, &[f(-1.0)]));
         assert!(!ok(fl::FLOAT, &[s("4")]));
-        assert!(!ok(fl::FLOAT, &[Some(Value::Null)]));
+        assert!(!ok(fl::FLOAT, &[Value::Null]));
         assert!(!ok(fl::FLOAT, &[i(4), i(4)]));
         assert!(ok(fl::FLOAT2, &[i(4), f(2.0)]));
         assert!(!ok(fl::FLOAT2, &[i(4)]));
@@ -3598,7 +3706,7 @@ mod tests {
         assert!(!ok(fl::PI, &[i(1)]));
         // Unknown classes and gaps never run frameless.
         assert!(!ok(0, &[i(1)]));
-        assert!(!ok(fl::ABS, &[None]));
+        assert!(!ok(fl::ABS, &[Value::UNDEF]));
         assert!(!ok(fl::ABS, &[]));
     }
 
@@ -3617,13 +3725,13 @@ mod tests {
         };
         let before = pools(&vm);
         let status = vm.run_script(
-            br#"<?php
+            br"<?php
 $s = 'abc';
 for ($i = 0; $i < 3; $i++) {
     strpos($s, 'b'); strpos($s, 'b', 1); trim($s); trim($s, 'ac'); substr($s, 1);
     abs(-$i); str_replace('a', 'b', $s); strtr($s, 'a', 'b'); dirname('/a/b', 2);
 }
-"#,
+",
             "pools.php",
         );
         assert_eq!(status, 0);

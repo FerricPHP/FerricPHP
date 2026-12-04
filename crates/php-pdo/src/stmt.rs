@@ -20,6 +20,7 @@ use crate::error::{
 use crate::fetch::FetchUnion;
 use crate::host::{Ctx, PdoHost};
 use php_runtime::{ArrayKey, HashTable, Obj, RtResult, Value, ZArray, ZStr};
+use php_runtime::{KeyRef, Kind};
 use php_sqlite::pdo::parser::{
     parse_params, ParamMapKey, ParseContext, ParseError, Parsed, ParserParam, PLACEHOLDER_NONE,
 };
@@ -417,7 +418,7 @@ impl Stmt {
         let current = param.parameter.deref();
         let ty = param_type(param.param_type);
         let converted = if ty == PARAM_STR && param.max_value_len <= 0 && !current.is_null() {
-            if matches!(current, Value::Str(_)) {
+            if matches!(current.kind(), Kind::Str(_)) {
                 None
             } else {
                 let r = current.to_zstr(cx.host());
@@ -426,16 +427,19 @@ impl Stmt {
                     None => return false,
                 }
             }
-        } else if ty == PARAM_INT && matches!(current, Value::Bool(_)) {
-            Some(Value::Int(i64::from(matches!(current, Value::Bool(true)))))
-        } else if ty == PARAM_BOOL && matches!(current, Value::Int(_)) {
-            Some(Value::Bool(!matches!(current, Value::Int(0))))
+        } else if ty == PARAM_INT && matches!(current.kind(), Kind::Bool(_)) {
+            Some(Value::Int(i64::from(matches!(
+                current.kind(),
+                Kind::Bool(true)
+            ))))
+        } else if ty == PARAM_BOOL && matches!(current.kind(), Kind::Int(_)) {
+            Some(Value::Bool(!matches!(current.kind(), Kind::Int(0))))
         } else {
             None
         };
         if let Some(v) = converted {
-            match &param.parameter {
-                Value::Reference(r) => {
+            match param.parameter.kind() {
+                Kind::Reference(r) => {
                     r.set(v);
                 }
                 _ => param.parameter = v,
@@ -620,10 +624,10 @@ impl Stmt {
         self.clear_err();
         if let Some(params) = params {
             self.bound_params.borrow_mut().take();
-            for (k, v) in params.iter() {
-                let (name, paramno) = match k {
-                    ArrayKey::Str(s) => (Some(s.clone()), -1),
-                    ArrayKey::Int(i) => (None, *i),
+            for (k, v) in params {
+                let (name, paramno) = match k.kind() {
+                    KeyRef::Str(s) => (Some(s.clone()), -1),
+                    KeyRef::Int(i) => (None, *i),
                 };
                 let p = BoundParam {
                     parameter: v.clone(),

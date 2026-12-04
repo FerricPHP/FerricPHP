@@ -5,6 +5,7 @@
 //! and sleep functions, connection state, `getopt` and `get_cfg_var`.
 
 use crate::ctx::{global, RtExt};
+use php_runtime::Owned;
 use php_runtime::{Value, ZStr};
 use php_stdmisc::system::{self, EnvState, PageInfo};
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
@@ -125,9 +126,7 @@ fn get_current_user(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
         return Ok(Value::Str(user));
     }
     let real = !path.is_empty() && path != b"Standard input code" && path != b"Command line code";
-    let user = if !real {
-        ZStr::from("")
-    } else {
+    let user = if real {
         // `sapi_get_stat()` failed (e.g. the script was deleted): no user.
         let page = page_info(vm);
         if page.inode < 0 {
@@ -135,6 +134,8 @@ fn get_current_user(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
         } else {
             ZStr::from(user_name(page.uid).unwrap_or_default())
         }
+    } else {
+        ZStr::from("")
     };
     PAGE_CACHE.with(|c| {
         c.borrow_mut().current_user = Some(user.clone());
@@ -204,8 +205,8 @@ fn gettimeofday(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let now = system::microtime(true);
     #[allow(clippy::cast_possible_truncation)]
-    let ts = match now {
-        Value::Float(f) => f as i64,
+    let ts = match now.into_owned() {
+        Owned::Float(f) => f as i64,
         _ => 0,
     };
     let (off, dst) = tz_offset(vm, ts)?;
@@ -244,8 +245,8 @@ fn getopt(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let long = a.has(1).then(|| a.array_ref(1));
     // `zend_is_auto_global()`: a still-armed JIT `$_SERVER` is created.
     vm.is_auto_global(b"_SERVER");
-    let server_argv = match global(vm, b"_SERVER") {
-        Some(Value::Array(s)) => s.get_str(b"argv").map(Value::deref),
+    let server_argv = match global(vm, b"_SERVER").map(Value::into_owned) {
+        Some(Owned::Array(s)) => s.get_str(b"argv").map(Value::deref),
         _ => None,
     };
     let argv = server_argv.or_else(|| global(vm, b"argv"));

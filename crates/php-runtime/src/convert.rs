@@ -7,14 +7,17 @@
 
 #![allow(clippy::many_single_char_names, clippy::single_match_else)]
 
-use crate::array::{ArrayKey, HashTable, ZArray};
+#[allow(unused_imports)]
+use crate::array::{ArrayKey, HashTable, KeyOwned, KeyRef, ZArray};
 use crate::error::{
     CastTarget, ErrorLevel, PropertyPurpose, RtResult, RuntimeContext, RuntimeError,
 };
 use crate::float::{format_double_h, format_double_zstr};
 use crate::numeric::{is_numeric_string_ex, str_to_f64, Number};
 use crate::string::{format_long, ZStr, LONG_MAX_LEN};
-use crate::value::{Obj, Value};
+use crate::value::{ty, Obj, Value};
+#[allow(unused_imports)]
+use crate::value::{Kind, KindMut, Owned};
 
 /// `(double)ZEND_LONG_MAX` (= 2^63).
 const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
@@ -170,20 +173,20 @@ fn object_cast_warning(
 impl Value {
     /// `zend_is_true`: boolean conversion.
     pub fn to_bool(&self, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<bool> {
-        Ok(match self {
-            Value::Null => false,
-            Value::Bool(b) => *b,
-            Value::Int(i) => *i != 0,
-            Value::Float(f) => {
+        Ok(match self.kind() {
+            Kind::Undef | Kind::Null => false,
+            Kind::Bool(b) => *b,
+            Kind::Int(i) => *i != 0,
+            Kind::Float(f) => {
                 if f.is_nan() {
                     nan_coerced_warning(ctx, "bool")?;
                 }
                 *f != 0.0
             }
-            Value::Str(s) => !(s.is_empty() || s.as_bytes() == b"0"),
-            Value::Array(a) => !a.is_empty(),
-            Value::Object(o) => match ctx.cast_object(o, CastTarget::Bool)? {
-                Some(v) => matches!(v, Value::Bool(true)),
+            Kind::Str(s) => !(s.is_empty() || s.as_bytes() == b"0"),
+            Kind::Array(a) => !a.is_empty(),
+            Kind::Object(o) => match ctx.cast_object(o, CastTarget::Bool)? {
+                Some(v) => matches!(v.kind(), Kind::Bool(true)),
                 None => {
                     ctx.diagnostic(
                         ErrorLevel::RecoverableError,
@@ -195,8 +198,8 @@ impl Value {
                     false
                 }
             },
-            Value::Resource(r) => r.handle() != 0,
-            Value::Reference(r) => {
+            Kind::Resource(r) => r.handle() != 0,
+            Kind::Reference(r) => {
                 let v = r.get();
                 return v.to_bool(ctx);
             }
@@ -215,12 +218,12 @@ impl Value {
         is_strict: bool,
         ctx: &mut (impl RuntimeContext + ?Sized),
     ) -> RtResult<i64> {
-        Ok(match self {
-            Value::Null | Value::Bool(false) => 0,
-            Value::Bool(true) => 1,
-            Value::Resource(r) => r.handle(),
-            Value::Int(i) => *i,
-            Value::Float(d) => {
+        Ok(match self.kind() {
+            Kind::Undef | Kind::Null | Kind::Bool(false) => 0,
+            Kind::Bool(true) => 1,
+            Kind::Resource(r) => r.handle(),
+            Kind::Int(i) => *i,
+            Kind::Float(d) => {
                 let l = dval_to_lval(*d, ctx)?;
                 if is_strict && !is_long_compatible(*d, l) {
                     ctx.diagnostic(
@@ -233,7 +236,7 @@ impl Value {
                 }
                 l
             }
-            Value::Str(s) => match is_numeric_string_ex(s.as_bytes(), true) {
+            Kind::Str(s) => match is_numeric_string_ex(s.as_bytes(), true) {
                 None => 0,
                 Some(n) => match n.value {
                     Number::Int(i) => i,
@@ -251,15 +254,15 @@ impl Value {
                     }
                 },
             },
-            Value::Array(a) => i64::from(!a.is_empty()),
-            Value::Object(o) => match ctx.cast_object(o, CastTarget::Int)? {
-                Some(Value::Int(i)) => i,
+            Kind::Array(a) => i64::from(!a.is_empty()),
+            Kind::Object(o) => match ctx.cast_object(o, CastTarget::Int)?.map(Value::into_owned) {
+                Some(Owned::Int(i)) => i,
                 _ => {
                     object_cast_warning(ctx, o, CastTarget::Int)?;
                     1
                 }
             },
-            Value::Reference(r) => {
+            Kind::Reference(r) => {
                 let v = r.get();
                 return v.to_long_ex(is_strict, ctx);
             }
@@ -269,28 +272,31 @@ impl Value {
     /// `zval_get_double`: float conversion as done by `(float)`.
     #[allow(clippy::cast_precision_loss)]
     pub fn to_double(&self, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<f64> {
-        Ok(match self {
-            Value::Null | Value::Bool(false) => 0.0,
-            Value::Bool(true) => 1.0,
-            Value::Resource(r) => r.handle() as f64,
-            Value::Int(i) => *i as f64,
-            Value::Float(d) => *d,
-            Value::Str(s) => str_to_f64(s.as_bytes()),
-            Value::Array(a) => {
+        Ok(match self.kind() {
+            Kind::Undef | Kind::Null | Kind::Bool(false) => 0.0,
+            Kind::Bool(true) => 1.0,
+            Kind::Resource(r) => r.handle() as f64,
+            Kind::Int(i) => *i as f64,
+            Kind::Float(d) => *d,
+            Kind::Str(s) => str_to_f64(s.as_bytes()),
+            Kind::Array(a) => {
                 if a.is_empty() {
                     0.0
                 } else {
                     1.0
                 }
             }
-            Value::Object(o) => match ctx.cast_object(o, CastTarget::Float)? {
-                Some(Value::Float(d)) => d,
+            Kind::Object(o) => match ctx
+                .cast_object(o, CastTarget::Float)?
+                .map(Value::into_owned)
+            {
+                Some(Owned::Float(d)) => d,
                 _ => {
                     object_cast_warning(ctx, o, CastTarget::Float)?;
                     1.0
                 }
             },
-            Value::Reference(r) => {
+            Kind::Reference(r) => {
                 let v = r.get();
                 return v.to_double(ctx);
             }
@@ -303,21 +309,24 @@ impl Value {
     /// context's `cast_object` hook and otherwise throw
     /// "Object of class X could not be converted to string".
     pub fn to_zstr(&self, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<ZStr> {
-        Ok(match self {
-            Value::Null | Value::Bool(false) => ZStr::empty(),
-            Value::Bool(true) => ZStr::from_byte(b'1'),
-            Value::Resource(r) => ZStr::from(format!("Resource id #{}", r.handle())),
-            Value::Int(i) => long_to_zstr(*i),
-            Value::Float(d) => double_to_zstr(*d, ctx)?,
-            Value::Str(s) => s.clone(),
-            Value::Array(_) => {
+        Ok(match self.kind() {
+            Kind::Undef | Kind::Null | Kind::Bool(false) => ZStr::empty(),
+            Kind::Bool(true) => ZStr::from_byte(b'1'),
+            Kind::Resource(r) => ZStr::from(format!("Resource id #{}", r.handle())),
+            Kind::Int(i) => long_to_zstr(*i),
+            Kind::Float(d) => double_to_zstr(*d, ctx)?,
+            Kind::Str(s) => s.clone(),
+            Kind::Array(_) => {
                 ctx.diagnostic(ErrorLevel::Warning, "Array to string conversion")?;
                 // `ZSTR_KNOWN(ZEND_STR_ARRAY_CAPITALIZED)`, a valid UTF-8
                 // known string.
                 ZStr::from_ascii(b"Array")
             }
-            Value::Object(o) => match ctx.cast_object(o, CastTarget::String)? {
-                Some(Value::Str(s)) => s,
+            Kind::Object(o) => match ctx
+                .cast_object(o, CastTarget::String)?
+                .map(Value::into_owned)
+            {
+                Some(Owned::Str(s)) => s,
                 _ => {
                     return Err(RuntimeError::Error(format!(
                         "Object of class {} could not be converted to string",
@@ -325,7 +334,7 @@ impl Value {
                     )))
                 }
             },
-            Value::Reference(r) => {
+            Kind::Reference(r) => {
                 let v = r.get();
                 return v.to_zstr(ctx);
             }
@@ -335,24 +344,24 @@ impl Value {
     /// `convert_scalar_to_number`: the value as int or float (non-numeric
     /// strings give 0 silently, leading-numeric strings are accepted).
     pub fn to_number(&self, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<Value> {
-        Ok(match self {
-            Value::Int(_) | Value::Float(_) => self.clone(),
-            Value::Null | Value::Bool(false) => Value::Int(0),
-            Value::Bool(true) => Value::Int(1),
-            Value::Str(s) => match is_numeric_string_ex(s.as_bytes(), true) {
+        Ok(match self.kind() {
+            Kind::Int(_) | Kind::Float(_) => self.clone(),
+            Kind::Undef | Kind::Null | Kind::Bool(false) => Value::Int(0),
+            Kind::Bool(true) => Value::Int(1),
+            Kind::Str(s) => match is_numeric_string_ex(s.as_bytes(), true) {
                 None => Value::Int(0),
                 Some(n) => number_value(n.value),
             },
-            Value::Resource(r) => Value::Int(r.handle()),
-            Value::Array(a) => Value::Int(i64::from(!a.is_empty())),
-            Value::Object(o) => match ctx.cast_object(o, CastTarget::Number)? {
-                Some(v @ (Value::Int(_) | Value::Float(_))) => v,
+            Kind::Resource(r) => Value::Int(r.handle()),
+            Kind::Array(a) => Value::Int(i64::from(!a.is_empty())),
+            Kind::Object(o) => match ctx.cast_object(o, CastTarget::Number)? {
+                Some(v) if matches!(v.ty(), ty::LONG | ty::DOUBLE) => v,
                 _ => {
                     object_cast_warning(ctx, o, CastTarget::Number)?;
                     Value::Int(1)
                 }
             },
-            Value::Reference(r) => {
+            Kind::Reference(r) => {
                 let v = r.get();
                 return v.to_number(ctx);
             }
@@ -361,33 +370,33 @@ impl Value {
 
     /// `convert_to_array`: the `(array)` cast.
     pub fn to_array(&self, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<ZArray> {
-        Ok(match self {
-            Value::Array(a) => a.clone(),
-            Value::Null => ZArray::new(),
+        Ok(match self.kind() {
+            Kind::Array(a) => a.clone(),
+            Kind::Null => ZArray::new(),
             // `convert_to_array()`: a Closure is wrapped like a scalar
             // (`convert_scalar_to_array`), every other object exports its
             // properties.
-            Value::Object(o) if ctx.is_closure(o) => {
+            Kind::Object(o) if ctx.is_closure(o) => {
                 let mut t = HashTable::with_capacity(1);
                 t.insert(0, self.clone());
                 ZArray::from_table(t)
             }
-            Value::Object(o) => match ctx.object_properties(o, PropertyPurpose::ArrayCast)? {
+            Kind::Object(o) => match ctx.object_properties(o, PropertyPurpose::ArrayCast)? {
                 Some(props) => ZArray::from_table(props.to_symtable()),
                 None => ZArray::new(),
             },
-            Value::Reference(r) => {
+            Kind::Reference(r) => {
                 let v = r.get();
                 return v.to_array(ctx);
             }
             other => {
-                if let Value::Float(f) = other {
+                if let Kind::Float(f) = other {
                     if f.is_nan() {
                         nan_coerced_warning(ctx, "array")?;
                     }
                 }
                 let mut t = HashTable::with_capacity(1);
-                t.insert(0, other.clone());
+                t.insert(0, self.clone());
                 ZArray::from_table(t)
             }
         })
@@ -396,22 +405,22 @@ impl Value {
     /// `convert_to_object`: the `(object)` cast. Creates `stdClass`
     /// instances through [`RuntimeContext::create_std_object`].
     pub fn to_object(&self, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<Value> {
-        match self {
-            Value::Object(_) => Ok(self.clone()),
-            Value::Array(a) => ctx.create_std_object(ZArray::from_table(a.to_proptable())),
-            Value::Null => ctx.create_std_object(ZArray::new()),
-            Value::Reference(r) => {
+        match self.kind() {
+            Kind::Object(_) => Ok(self.clone()),
+            Kind::Array(a) => ctx.create_std_object(ZArray::from_table(a.to_proptable())),
+            Kind::Null => ctx.create_std_object(ZArray::new()),
+            Kind::Reference(r) => {
                 let v = r.get();
                 v.to_object(ctx)
             }
             other => {
-                if let Value::Float(f) = other {
+                if let Kind::Float(f) = other {
                     if f.is_nan() {
                         nan_coerced_warning(ctx, "object")?;
                     }
                 }
                 let mut t = HashTable::with_capacity(1);
-                t.insert_str_raw(ZStr::from("scalar"), other.clone());
+                t.insert_str_raw(ZStr::from("scalar"), self.clone());
                 ctx.create_std_object(ZArray::from_table(t))
             }
         }
@@ -429,19 +438,19 @@ impl Value {
         &self,
         ctx: &mut (impl RuntimeContext + ?Sized),
     ) -> RtResult<Option<ArrayKey>> {
-        Ok(Some(match self {
-            Value::Int(i) => ArrayKey::Int(*i),
-            Value::Str(s) => ArrayKey::from_zstr(s),
-            Value::Null => {
+        Ok(Some(match self.kind() {
+            Kind::Int(i) => ArrayKey::Int(*i),
+            Kind::Str(s) => ArrayKey::from_zstr(s),
+            Kind::Undef | Kind::Null => {
                 ctx.diagnostic(
                     ErrorLevel::Deprecated,
                     "Using null as an array offset is deprecated, use an empty string instead",
                 )?;
                 ArrayKey::Str(ZStr::empty())
             }
-            Value::Bool(b) => ArrayKey::Int(i64::from(*b)),
-            Value::Float(d) => ArrayKey::Int(dval_to_lval_safe(*d, ctx)?),
-            Value::Resource(r) => {
+            Kind::Bool(b) => ArrayKey::Int(i64::from(*b)),
+            Kind::Float(d) => ArrayKey::Int(dval_to_lval_safe(*d, ctx)?),
+            Kind::Resource(r) => {
                 ctx.diagnostic(
                     ErrorLevel::Warning,
                     &format!(
@@ -452,8 +461,8 @@ impl Value {
                 )?;
                 ArrayKey::Int(r.handle())
             }
-            Value::Array(_) | Value::Object(_) => return Ok(None),
-            Value::Reference(r) => {
+            Kind::Array(_) | Kind::Object(_) => return Ok(None),
+            Kind::Reference(r) => {
                 let v = r.get();
                 return v.to_array_key(ctx);
             }
@@ -478,11 +487,11 @@ pub fn try_convert_to_number(
     v: &Value,
     ctx: &mut (impl RuntimeContext + ?Sized),
 ) -> RtResult<Option<Value>> {
-    Ok(match v {
-        Value::Int(_) | Value::Float(_) => Some(v.clone()),
-        Value::Null | Value::Bool(false) => Some(Value::Int(0)),
-        Value::Bool(true) => Some(Value::Int(1)),
-        Value::Str(s) => match is_numeric_string_ex(s.as_bytes(), true) {
+    Ok(match v.kind() {
+        Kind::Int(_) | Kind::Float(_) => Some(v.clone()),
+        Kind::Undef | Kind::Null | Kind::Bool(false) => Some(Value::Int(0)),
+        Kind::Bool(true) => Some(Value::Int(1)),
+        Kind::Str(s) => match is_numeric_string_ex(s.as_bytes(), true) {
             None => None,
             Some(n) => {
                 if n.trailing_data {
@@ -491,12 +500,12 @@ pub fn try_convert_to_number(
                 Some(number_value(n.value))
             }
         },
-        Value::Object(o) => match ctx.cast_object(o, CastTarget::Number)? {
-            Some(v @ (Value::Int(_) | Value::Float(_))) => Some(v),
+        Kind::Object(o) => match ctx.cast_object(o, CastTarget::Number)? {
+            Some(v) if matches!(v.ty(), ty::LONG | ty::DOUBLE) => Some(v),
             _ => None,
         },
-        Value::Resource(_) | Value::Array(_) => None,
-        Value::Reference(r) => {
+        Kind::Resource(_) | Kind::Array(_) => None,
+        Kind::Reference(r) => {
             let inner = r.get();
             return try_convert_to_number(&inner, ctx);
         }
@@ -506,12 +515,12 @@ pub fn try_convert_to_number(
 /// `zendi_try_get_long`: integer operand conversion for `%`, `<<`, `>>`,
 /// `|`, `&`, `^`. Returns `Ok(None)` on unsupported types.
 pub fn try_get_long(v: &Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<Option<i64>> {
-    Ok(match v {
-        Value::Null | Value::Bool(false) => Some(0),
-        Value::Bool(true) => Some(1),
-        Value::Int(i) => Some(*i),
-        Value::Float(d) => Some(dval_to_lval_safe(*d, ctx)?),
-        Value::Str(s) => match is_numeric_string_ex(s.as_bytes(), true) {
+    Ok(match v.kind() {
+        Kind::Undef | Kind::Null | Kind::Bool(false) => Some(0),
+        Kind::Bool(true) => Some(1),
+        Kind::Int(i) => Some(*i),
+        Kind::Float(d) => Some(dval_to_lval_safe(*d, ctx)?),
+        Kind::Str(s) => match is_numeric_string_ex(s.as_bytes(), true) {
             None => None,
             Some(n) => {
                 if n.trailing_data {
@@ -534,12 +543,12 @@ pub fn try_get_long(v: &Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtRe
                 }
             }
         },
-        Value::Object(o) => match ctx.cast_object(o, CastTarget::Int)? {
-            Some(Value::Int(i)) => Some(i),
+        Kind::Object(o) => match ctx.cast_object(o, CastTarget::Int)?.map(Value::into_owned) {
+            Some(Owned::Int(i)) => Some(i),
             _ => None,
         },
-        Value::Resource(_) | Value::Array(_) => None,
-        Value::Reference(r) => {
+        Kind::Resource(_) | Kind::Array(_) => None,
+        Kind::Reference(r) => {
             let inner = r.get();
             return try_get_long(&inner, ctx);
         }

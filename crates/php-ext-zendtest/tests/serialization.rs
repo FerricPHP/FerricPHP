@@ -1,6 +1,8 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 use php_runtime::{ArrayKey, Value};
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use php_vm::ext::Extension;
 use php_vm::{Throw, Vm, VmOptions};
 
@@ -25,10 +27,10 @@ enum V {
 }
 
 fn v(value: &Value) -> V {
-    match value {
-        Value::Int(i) => V::Int(*i),
-        Value::Bool(b) => V::Bool(*b),
-        Value::Str(s) => V::Str(s.as_bytes().to_vec()),
+    match value.kind() {
+        Kind::Int(i) => V::Int(*i),
+        Kind::Bool(b) => V::Bool(*b),
+        Kind::Str(s) => V::Str(s.as_bytes().to_vec()),
         _ => V::Other,
     }
 }
@@ -83,7 +85,7 @@ fn bailout_abandons_actual_context_until_request_startup() {
                     vec![Value::from("a:1:{s:6:\"nested\";i:42;}")],
                 )
                 .expect("unserialize on next request");
-            assert!(matches!(value, Value::Array(_)));
+            assert!(value.is_array());
             let result = vm.call_value(&Value::from("serialize"), vec![value]);
             assert_eq!(
                 v(&result.unwrap()),
@@ -119,7 +121,7 @@ fn state_function_reports_the_active_unserializer() {
     startup(&mut vm);
     vm.with_unserialize_context(|vm| {
         let value = vm.call_value(&Value::from("zend_test_serialization_state"), vec![])?;
-        let Value::Array(state) = value else {
+        let Owned::Array(state) = value.into_owned() else {
             panic!("state array")
         };
         assert_eq!(state.get_str(b"lock").map(v), Some(V::Int(0)));

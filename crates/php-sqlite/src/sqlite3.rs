@@ -28,6 +28,7 @@ use crate::ffi::{
 };
 use crate::host::{Cx, Host};
 use php_runtime::{ArrayKey, ErrorLevel, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -193,7 +194,7 @@ impl CollationFunction for Collation {
             if cx.has_exception() {
                 return 0;
             }
-            if let Some(Value::Int(i)) = ret {
+            if let Some(Owned::Int(i)) = ret.map(Value::into_owned) {
                 #[allow(clippy::cast_possible_truncation)]
                 return i as i32;
             }
@@ -250,7 +251,7 @@ impl AuthorizerFunction for Authorizer {
                 cx.call(&callable, &argv)
             };
             let shared = Some(&*self.shared);
-            match ret {
+            match ret.map(Value::into_owned) {
                 None => {
                     sqlite_error(
                         cx,
@@ -260,7 +261,7 @@ impl AuthorizerFunction for Authorizer {
                     );
                     SQLITE_DENY
                 }
-                Some(Value::Int(v)) => {
+                Some(Owned::Int(v)) => {
                     #[allow(clippy::cast_possible_truncation)]
                     let v = v as i32;
                     if v != SQLITE_OK && v != SQLITE_IGNORE && v != SQLITE_DENY {
@@ -1034,7 +1035,7 @@ impl StmtObject {
                     self.bind_error(cx, rc, num);
                 }
                 SQLITE_BLOB => {
-                    let buffer = if let Value::Resource(_) = parameter {
+                    let buffer = if parameter.ty() == php_runtime::ty::RESOURCE {
                         if let Some(b) = cx.host().read_stream(&parameter) {
                             b
                         } else {
@@ -1218,10 +1219,10 @@ impl Sqlite3Stmt {
         type_: Option<i64>,
     ) -> Result<bool, PhpError> {
         self.obj.check_stmt()?;
-        let type_ = type_.unwrap_or_else(|| match &value {
-            Value::Int(_) | Value::Bool(_) => i64::from(SQLITE_INTEGER),
-            Value::Float(_) => i64::from(SQLITE_FLOAT),
-            Value::Null => i64::from(SQLITE_NULL),
+        let type_ = type_.unwrap_or_else(|| match value.kind() {
+            Kind::Int(_) | Kind::Bool(_) => i64::from(SQLITE_INTEGER),
+            Kind::Float(_) => i64::from(SQLITE_FLOAT),
+            Kind::Null => i64::from(SQLITE_NULL),
             _ => i64::from(SQLITE_TEXT),
         });
         let (key, number) = match param {

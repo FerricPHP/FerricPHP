@@ -14,6 +14,7 @@ use php_runtime::{
     ArrayKey, ErrorLevel, HashTable, Obj, RtResult, RuntimeContext, RuntimeError, Value, ZArray,
     ZStr,
 };
+use php_runtime::{KeyRef, Kind, Owned};
 
 /// `PHP_QUERY_RFC1738`.
 pub const PHP_QUERY_RFC1738: i64 = 1;
@@ -255,9 +256,9 @@ impl Builder<'_> {
         if let Some(kp) = key_prefix {
             self.out.push_bytes(kp);
         }
-        match key {
-            ArrayKey::Str(s) => url_encode_into(&mut self.out, s.as_bytes(), self.raw),
-            ArrayKey::Int(i) => {
+        match key.kind() {
+            KeyRef::Str(s) => url_encode_into(&mut self.out, s.as_bytes(), self.raw),
+            KeyRef::Int(i) => {
                 if let Some(np) = num_prefix {
                     self.out.push_bytes(np);
                 }
@@ -271,15 +272,15 @@ impl Builder<'_> {
         let mut owned;
         let mut scalar = scalar;
         loop {
-            match scalar {
-                Value::Str(s) => url_encode_into(&mut self.out, s.as_bytes(), self.raw),
-                Value::Int(i) => self.out.push_long(*i),
-                Value::Float(d) => {
+            match scalar.kind() {
+                Kind::Str(s) => url_encode_into(&mut self.out, s.as_bytes(), self.raw),
+                Kind::Int(i) => self.out.push_long(*i),
+                Kind::Float(d) => {
                     let s = php_runtime::float::double_to_string(*d, ctx.precision());
                     url_encode_into(&mut self.out, s.as_bytes(), self.raw);
                 }
-                Value::Bool(b) => self.out.push(if *b { b'1' } else { b'0' }),
-                Value::Object(o) => match ctx.enum_case_value(o)? {
+                Kind::Bool(b) => self.out.push(if *b { b'1' } else { b'0' }),
+                Kind::Object(o) => match ctx.enum_case_value(o)? {
                     Some(Some(v)) => {
                         owned = v;
                         scalar = &owned;
@@ -326,7 +327,7 @@ impl Builder<'_> {
         match container {
             Container::Array(a) => {
                 let mut r = Ok(());
-                for (key, data) in a.iter() {
+                for (key, data) in a {
                     r = self.encode_entry(ctx, key, data, num_prefix, key_prefix, here);
                     if r.is_err() {
                         break;
@@ -361,15 +362,15 @@ impl Builder<'_> {
     ) -> RtResult<()> {
         {
             let derefed;
-            let data = if let Value::Reference(r) = data {
+            let data = if let Kind::Reference(r) = data.kind() {
                 derefed = r.get();
                 &derefed
             } else {
                 data
             };
-            let nested = match data {
-                Value::Array(a) => Some(Container::Array(a.clone())),
-                Value::Object(o) => {
+            let nested = match data.kind() {
+                Kind::Array(a) => Some(Container::Array(a.clone())),
+                Kind::Object(o) => {
                     if ctx.enum_case_value(o)?.is_some() {
                         None
                     } else {
@@ -384,8 +385,8 @@ impl Builder<'_> {
             };
             if let Some(child) = nested {
                 let mut new_prefix = Vec::with_capacity(32);
-                match key {
-                    ArrayKey::Str(s) => {
+                match key.kind() {
+                    KeyRef::Str(s) => {
                         if let Some(kp) = key_prefix {
                             new_prefix.extend_from_slice(kp);
                             url_encode_into(&mut new_prefix, s.as_bytes(), self.raw);
@@ -395,7 +396,7 @@ impl Builder<'_> {
                             new_prefix.extend_from_slice(b"%5B");
                         }
                     }
-                    ArrayKey::Int(i) => {
+                    KeyRef::Int(i) => {
                         if let Some(kp) = key_prefix {
                             new_prefix.extend_from_slice(kp);
                             if let Some(np) = num_prefix {
@@ -413,7 +414,7 @@ impl Builder<'_> {
                     }
                 }
                 self.encode_hash(ctx, &child, None, Some(&new_prefix), active)?;
-            } else if matches!(data, Value::Null | Value::Resource(_)) {
+            } else if matches!(data.kind(), Kind::Null | Kind::Resource(_)) {
             } else {
                 self.encode_scalar(ctx, data, key, num_prefix, key_prefix)?;
             }
@@ -433,9 +434,9 @@ pub fn http_build_query(
     encoding_type: i64,
     default_separator: &[u8],
 ) -> RtResult<ZStr> {
-    let container = match data.deref() {
-        Value::Array(a) => Container::Array(a),
-        Value::Object(o) => {
+    let container = match data.deref().into_owned() {
+        Owned::Array(a) => Container::Array(a),
+        Owned::Object(o) => {
             if ctx.enum_case_value(&o)?.is_some() {
                 return Err(RuntimeError::TypeError(format!(
                     "http_build_query(): Argument #1 ($data) must not be an enum, {} given",
@@ -451,7 +452,7 @@ pub fn http_build_query(
         other => {
             return Err(RuntimeError::TypeError(format!(
                 "http_build_query(): Argument #1 ($data) must be of type array, {} given",
-                other.type_name()
+                Value::from(other).type_name()
             )))
         }
     };
@@ -525,17 +526,17 @@ fn plain_hash(
     if depth > PLAIN_MAX_DEPTH {
         return false;
     }
-    for (key, data) in a.iter() {
-        match data {
-            Value::Null => {}
-            Value::Array(child) => {
+    for (key, data) in a {
+        match data.kind() {
+            Kind::Null => {}
+            Kind::Array(child) => {
                 let mut new_prefix = Vec::with_capacity(32);
                 if let Some(kp) = key_prefix {
                     new_prefix.extend_from_slice(kp);
                 }
-                match key {
-                    ArrayKey::Str(s) => url_encode_into(&mut new_prefix, s.as_bytes(), cfg.raw),
-                    ArrayKey::Int(i) => {
+                match key.kind() {
+                    KeyRef::Str(s) => url_encode_into(&mut new_prefix, s.as_bytes(), cfg.raw),
+                    KeyRef::Int(i) => {
                         if let Some(np) = num_prefix {
                             new_prefix.extend_from_slice(np);
                         }
@@ -551,16 +552,16 @@ fn plain_hash(
                     return false;
                 }
             }
-            Value::Str(_) | Value::Int(_) | Value::Float(_) | Value::Bool(_) => {
+            Kind::Str(_) | Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) => {
                 if !out.is_empty() {
                     out.push_bytes(cfg.arg_sep);
                 }
                 if let Some(kp) = key_prefix {
                     out.push_bytes(kp);
                 }
-                match key {
-                    ArrayKey::Str(s) => url_encode_into(out, s.as_bytes(), cfg.raw),
-                    ArrayKey::Int(i) => {
+                match key.kind() {
+                    KeyRef::Str(s) => url_encode_into(out, s.as_bytes(), cfg.raw),
+                    KeyRef::Int(i) => {
                         if let Some(np) = num_prefix {
                             out.push_bytes(np);
                         }
@@ -571,14 +572,14 @@ fn plain_hash(
                     out.push_bytes(b"%5D");
                 }
                 out.push(b'=');
-                match data {
-                    Value::Str(s) => url_encode_into(out, s.as_bytes(), cfg.raw),
-                    Value::Int(i) => out.push_long(*i),
-                    Value::Float(d) => {
+                match data.kind() {
+                    Kind::Str(s) => url_encode_into(out, s.as_bytes(), cfg.raw),
+                    Kind::Int(i) => out.push_long(*i),
+                    Kind::Float(d) => {
                         let s = php_runtime::float::double_to_string(*d, cfg.precision);
                         url_encode_into(out, s.as_bytes(), cfg.raw);
                     }
-                    Value::Bool(b) => out.push(if *b { b'1' } else { b'0' }),
+                    Kind::Bool(b) => out.push(if *b { b'1' } else { b'0' }),
                     _ => {}
                 }
             }
@@ -674,19 +675,17 @@ pub struct RegisterOptions<'a> {
 
 /// Descends into the array stored in `slot`, replacing non-arrays with a
 /// new empty array (`array_init_singleton` / `SEPARATE_ARRAY`).
-fn as_table(slot: &mut Value) -> &mut HashTable {
-    if let Value::Reference(r) = slot {
+fn as_table(slot: &mut php_runtime::Slot) -> &mut HashTable {
+    if let Kind::Reference(r) = slot.kind() {
         // Request arrays never contain references; detach defensively.
         let v = r.get();
-        *slot = v;
+        slot.set(v);
     }
-    if !matches!(slot, Value::Array(_)) {
-        *slot = Value::Array(ZArray::new());
+    if slot.as_array().is_none() {
+        slot.set(Value::Array(ZArray::new()));
     }
-    match slot {
-        Value::Array(a) => a.make_mut(),
-        _ => unreachable!("slot was just made an array"),
-    }
+    slot.as_array_mut()
+        .unwrap_or_else(|| unreachable!("slot was just made an array"))
 }
 
 /// `php_register_variable_ex($var_name, $val, $track_vars_array)`: the
@@ -1157,7 +1156,9 @@ impl QueryContext for php_runtime::CollectingContext {
             .unwrap_or_default();
         Ok(props
             .iter()
-            .filter(|(k, _)| !matches!(k, ArrayKey::Str(s) if s.as_bytes().first() == Some(&0)))
+            .filter(
+                |(k, _)| !matches!(k.kind(), KeyRef::Str(s) if s.as_bytes().first() == Some(&0)),
+            )
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect())
     }

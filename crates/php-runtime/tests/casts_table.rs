@@ -5,6 +5,8 @@
 
 use php_runtime::float::format_double;
 use php_runtime::{CollectingContext, ErrorLevel, Value, ZArray};
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 fn operands() -> Vec<Value> {
     vec![
@@ -50,14 +52,14 @@ fn operands() -> Vec<Value> {
 }
 
 fn rep(v: &Value) -> String {
-    match v {
-        Value::Int(i) => format!("i:{i}"),
-        Value::Float(f) => format!("d:{}", format_double(*f, -1, true)),
-        Value::Str(s) => {
+    match v.kind() {
+        Kind::Int(i) => format!("i:{i}"),
+        Kind::Float(f) => format!("d:{}", format_double(*f, -1, true)),
+        Kind::Str(s) => {
             let hex: Vec<String> = s.as_bytes().iter().map(|c| format!("{c:02x}")).collect();
             format!("s:{}", hex.concat())
         }
-        Value::Bool(b) => format!("b:{}", i32::from(*b)),
+        Kind::Bool(b) => format!("b:{}", i32::from(*b)),
         _ => "?".to_string(),
     }
 }

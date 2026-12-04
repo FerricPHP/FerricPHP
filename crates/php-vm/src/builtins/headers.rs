@@ -13,6 +13,7 @@ use super::reg;
 use super::util::{b, i, s};
 use crate::func::Args;
 use crate::vm::{Vm, VmResult};
+use php_runtime::Owned;
 use php_runtime::{Value, ZArray, ZStr};
 use std::cell::RefCell;
 
@@ -224,7 +225,7 @@ fn header_remove(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         already_sent(vm)?;
         return Ok(Value::Null);
     }
-    if let Value::Str(name) = a.at(0) {
+    if let Owned::Str(name) = a.at(0).into_owned() {
         if name.as_bytes().contains(&b':') {
             vm.error(E_WARNING, "Header to delete may not contain colon.")?;
         }
@@ -236,7 +237,7 @@ fn header_remove(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn headers_sent(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let sent = vm.headers_sent;
     let (file, line) = if sent {
-        output_start().map_or((ZStr::empty(), 0), |(f, l)| (f, l))
+        output_start().unwrap_or((ZStr::empty(), 0))
     } else {
         (ZStr::empty(), 0)
     };
@@ -341,6 +342,8 @@ mod tests {
     use super::extract_response_code;
     use crate::{Vm, VmOptions};
     use php_runtime::Value;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn response_code_from_status_line() {
@@ -365,7 +368,7 @@ mod tests {
         let list = vm
             .call_value(&Value::from("headers_list"), Vec::new())
             .expect("list");
-        assert!(matches!(list, Value::Array(a) if a.is_empty()));
+        assert!(matches!(list.kind(), Kind::Array(a) if a.is_empty()));
     }
 
     #[test]

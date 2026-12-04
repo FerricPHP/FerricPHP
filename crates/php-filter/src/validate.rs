@@ -17,6 +17,7 @@ use crate::constants::{
 use crate::host::{FilterHost, UriComponents, UriParseResult};
 use crate::sanitize::URL_ALLOWED;
 use php_runtime::numeric::{is_numeric_string_ex, Number};
+use php_runtime::Owned;
 use php_runtime::{RtResult, RuntimeError, Value, ZArray, ZStr};
 
 /// The byte at `i`, or NUL past the end (C strings are NUL-terminated and
@@ -69,8 +70,8 @@ pub(crate) fn double_option<H: FilterHost + ?Sized>(
 
 /// `FETCH_STRING_OPTION` / `FETCH_STR_OPTION`: only string values count.
 pub(crate) fn string_option(opts: Option<&ZArray>, name: &str) -> Option<ZStr> {
-    match option(opts, name)?.deref() {
-        Value::Str(s) => Some(s),
+    match option(opts, name)?.deref().into_owned() {
+        Owned::Str(s) => Some(s),
         _ => None,
     }
 }
@@ -827,6 +828,8 @@ pub fn validate_mac(s: &ZStr, opts: Option<&ZArray>, fname: &str) -> RtResult<Op
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn ints() {
@@ -881,9 +884,18 @@ mod tests {
 
     #[test]
     fn bools() {
-        assert!(matches!(filter_boolean(b" YES "), Some(Value::Bool(true))));
-        assert!(matches!(filter_boolean(b""), Some(Value::Bool(false))));
-        assert!(matches!(filter_boolean(b"Off"), Some(Value::Bool(false))));
+        assert!(matches!(
+            filter_boolean(b" YES ").map(Value::into_owned),
+            Some(Owned::Bool(true))
+        ));
+        assert!(matches!(
+            filter_boolean(b"").map(Value::into_owned),
+            Some(Owned::Bool(false))
+        ));
+        assert!(matches!(
+            filter_boolean(b"Off").map(Value::into_owned),
+            Some(Owned::Bool(false))
+        ));
         assert!(filter_boolean(b"2").is_none());
         assert!(filter_boolean(b"\x0ctrue").is_none());
     }

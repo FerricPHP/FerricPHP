@@ -12,6 +12,7 @@ use crate::parser::Method;
 use crate::request::Request;
 use crate::sapi::RequestCtx;
 use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
+use php_runtime::{Kind, KindMut, Owned};
 use php_stdmisc::query::{self, InputSettings, ParseKind, RegisterOptions};
 use php_vm::ext::{ParseBodyOptions, Rfc1867Event};
 use php_vm::{Throw, Vm, VmResult};
@@ -161,7 +162,7 @@ fn set_global(vm: &mut Vm, name: &str, arr: ZArray) {
 fn set_global_bytes(vm: &mut Vm, name: &[u8], arr: ZArray) {
     let mut g = vm.globals.borrow_mut();
     let i = g.find_or_add(name) as usize;
-    g.slots[i] = Some(Value::Array(arr));
+    g.slots[i] = Value::Array(arr);
 }
 
 /// The JIT auto-globals (`$_SERVER`, `$_ENV`, `$_REQUEST`) of `JIT_NAMES`
@@ -213,10 +214,11 @@ fn global_array(vm: &Vm, name: &[u8]) -> ZArray {
     match g
         .slots
         .get(i as usize)
-        .and_then(Option::as_ref)
+        .and_then(Value::as_opt)
         .map(Value::deref)
+        .map(Value::into_owned)
     {
-        Some(Value::Array(a)) => a,
+        Some(Owned::Array(a)) => a,
         _ => ZArray::new(),
     }
 }
@@ -462,13 +464,15 @@ pub fn build_argv(query: &[u8]) -> Vec<Vec<u8>> {
 
 /// `php_autoglobal_merge()`.
 fn merge(dest: &mut HashTable, src: &ZArray) {
-    for (k, v) in src.iter() {
+    for (k, v) in src {
         let v = v.deref();
-        if let (Value::Array(sa), Some(Value::Array(da))) = (&v, dest.get_mut(k).map(|d| &mut *d)) {
-            let mut da2 = da.clone();
-            merge(da2.make_mut(), sa);
-            *da = da2;
-            continue;
+        if let (Kind::Array(sa), Some(d)) = (v.kind(), dest.get_mut(k)) {
+            if let KindMut::Array(mut da) = d.kind_mut() {
+                let mut da2 = (*da).clone();
+                merge(da2.make_mut(), sa);
+                *da = da2;
+                continue;
+            }
         }
         dest.insert(k.clone(), v);
     }
@@ -847,28 +851,26 @@ pub fn populate(vm: &mut Vm, ctx: &RequestCtx, facts: &ServerFacts<'_>, auth: &A
                         let _ = handle_urlencoded(vm, ctx, &limits, Phase::Startup, &mut post);
                     }
                 }
-                b"multipart/form-data" => {
-                    if has(b'P') {
-                        if vm.rfc1867_callback.is_some() {
-                            // php_session_rfc1867_early_find_sid(): the
-                            // observer looks the session ID up in
-                            // $_COOKIE / $_GET while the body is parsed.
-                            let get = parse_get(vm, req, &settings, has(b'G'));
-                            let cookie = parse_cookie(vm, req, &settings, has(b'C'));
-                            set_global(vm, "_GET", get.clone());
-                            set_global(vm, "_COOKIE", cookie.clone());
-                            early = Some((get, cookie));
-                        }
-                        let _ = handle_multipart(
-                            vm,
-                            ctx,
-                            ct,
-                            &limits,
-                            Phase::Startup,
-                            &mut post,
-                            &mut files,
-                        );
+                b"multipart/form-data" if has(b'P') => {
+                    if vm.rfc1867_callback.is_some() {
+                        // php_session_rfc1867_early_find_sid(): the
+                        // observer looks the session ID up in
+                        // $_COOKIE / $_GET while the body is parsed.
+                        let get = parse_get(vm, req, &settings, has(b'G'));
+                        let cookie = parse_cookie(vm, req, &settings, has(b'C'));
+                        set_global(vm, "_GET", get.clone());
+                        set_global(vm, "_COOKIE", cookie.clone());
+                        early = Some((get, cookie));
                     }
+                    let _ = handle_multipart(
+                        vm,
+                        ctx,
+                        ct,
+                        &limits,
+                        Phase::Startup,
+                        &mut post,
+                        &mut files,
+                    );
                 }
                 _ => {}
             }
@@ -1098,6 +1100,8 @@ fn check_http_proxy(server: &mut ZArray) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     fn sample() -> Request {
         Request {
@@ -1276,7 +1280,9 @@ mod tests {
         let previous = vm
             .call_method_by_name(&last, "getPrevious", Vec::new())
             .unwrap();
-        assert!(matches!(previous, Value::Object(o) if php_runtime::Obj::ptr_eq(&o, &first_obj)));
+        assert!(
+            matches!(previous.kind(), Kind::Object(o) if php_runtime::Obj::ptr_eq(o, &first_obj))
+        );
         assert!(matches!(
             pend(&mut vm, &mut pending, Throw::Fatal),
             Err(Throw::Fatal)

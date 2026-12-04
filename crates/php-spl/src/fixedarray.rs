@@ -16,6 +16,7 @@ use php_runtime::numeric::handle_numeric_str;
 use php_runtime::{
     ArrayKey, ErrorLevel, HashTable, Obj, PropertyPurpose, RtResult, RuntimeError, Value, ZArray,
 };
+use php_runtime::{KeyRef, Kind};
 use std::rc::Rc;
 
 /// The internal state of an `SplFixedArray` (`spl_fixedarray`).
@@ -95,16 +96,16 @@ impl FixedArray {
 /// numbers map to huge indexes (always out of range).
 pub fn offset_to_index(host: &mut dyn SplHost, offset: &Value) -> RtResult<u64> {
     #[allow(clippy::cast_sign_loss)]
-    Ok(match offset {
-        Value::Int(n) => *n as u64,
-        Value::Str(s) => match handle_numeric_str(s.as_bytes()) {
+    Ok(match offset.kind() {
+        Kind::Int(n) => *n as u64,
+        Kind::Str(s) => match handle_numeric_str(s.as_bytes()) {
             Some(n) => n as u64,
             None => return Err(illegal_offset(offset)),
         },
-        Value::Float(d) => dval_to_lval_safe(*d, host)? as u64,
-        Value::Bool(b) => u64::from(*b),
-        Value::Reference(r) => return offset_to_index(host, &r.get()),
-        Value::Resource(r) => {
+        Kind::Float(d) => dval_to_lval_safe(*d, host)? as u64,
+        Kind::Bool(b) => u64::from(*b),
+        Kind::Reference(r) => return offset_to_index(host, &r.get()),
+        Kind::Resource(r) => {
             host.diagnostic(
                 ErrorLevel::Warning,
                 &format!(
@@ -385,8 +386,8 @@ fn serialize(host: &mut dyn SplHost, this: &Obj, args: &[Value]) -> RtResult<Val
     for v in elements {
         let _ = out.push(v);
     }
-    for (k, v) in props.iter() {
-        if let ArrayKey::Str(s) = k {
+    for (k, v) in &props {
+        if let KeyRef::Str(s) = k.kind() {
             let _ = out.add(ArrayKey::Str(s.clone()), v.clone());
         }
     }
@@ -402,10 +403,10 @@ fn unserialize(host: &mut dyn SplHost, this: &Obj, args: &[Value]) -> RtResult<V
     }
     let mut elements = Vec::new();
     let mut members = HashTable::new();
-    for (k, v) in data.iter() {
-        match k {
-            ArrayKey::Int(_) => elements.push(v.deref()),
-            ArrayKey::Str(_) => {
+    for (k, v) in &data {
+        match k.kind() {
+            KeyRef::Int(_) => elements.push(v.deref()),
+            KeyRef::Str(_) => {
                 members.insert(k.clone(), v.clone());
             }
         }
@@ -432,8 +433,8 @@ fn from_array(host: &mut dyn SplHost, args: &[Value]) -> RtResult<Value> {
         } else {
             let mut max_index: i64 = 0;
             for k in data.keys() {
-                match k {
-                    ArrayKey::Int(n) if *n >= 0 => max_index = max_index.max(*n),
+                match k.kind() {
+                    KeyRef::Int(n) if *n >= 0 => max_index = max_index.max(*n),
                     _ => {
                         return Err(invalid_argument(
                             "array must contain only positive integer keys",
@@ -451,8 +452,8 @@ fn from_array(host: &mut dyn SplHost, args: &[Value]) -> RtResult<Value> {
         }
         let mut f = FixedArray::default();
         checked_alloc(&mut f.elements, size)?;
-        for (k, v) in data.iter() {
-            if let ArrayKey::Int(n) = k {
+        for (k, v) in &data {
+            if let KeyRef::Int(n) = k.kind() {
                 if let Some(slot) = usize::try_from(*n).ok().and_then(|i| f.elements.get_mut(i)) {
                     *slot = v.deref();
                 }
@@ -569,12 +570,12 @@ pub fn properties_for(
     for v in elements {
         let _ = ht.push(v);
     }
-    for (k, v) in props.iter() {
-        match k {
-            ArrayKey::Str(_) => {
+    for (k, v) in &props {
+        match k.kind() {
+            KeyRef::Str(_) => {
                 let _ = ht.add(k.clone(), v.clone());
             }
-            ArrayKey::Int(_) => {
+            KeyRef::Int(_) => {
                 ht.insert(k.clone(), v.clone());
             }
         }

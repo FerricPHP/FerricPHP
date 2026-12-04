@@ -12,6 +12,7 @@
 //! The library's [`Iconv`] state is rebuilt from the stored INI values on
 //! every call ([`state`]), so it can never get out of sync.
 
+use php_runtime::Kind;
 use std::cell::Cell;
 
 use php_iconv::{CoreEncodings, Iconv, IconvIni, CSNMAXLEN};
@@ -105,9 +106,9 @@ pub(crate) fn zstr_cost(len: usize) -> usize {
 /// Heap size of a value built by this extension (strings, and arrays of
 /// strings with 32-byte buckets).
 pub(crate) fn value_cost(v: &Value) -> usize {
-    match v {
-        Value::Str(s) => zstr_cost(s.len()),
-        Value::Array(a) => 56 + a.values().map(|e| 32 + value_cost(e)).sum::<usize>(),
+    match v.kind() {
+        Kind::Str(s) => zstr_cost(s.len()),
+        Kind::Array(a) => 56 + a.values().map(|e| 32 + value_cost(e)).sum::<usize>(),
         _ => 0,
     }
 }
@@ -135,8 +136,8 @@ pub(crate) fn check_memory_limit(
     if BASE_USAGE + input_len + cost > limit {
         return Err(vm.fatal(&format!(
             "Allowed memory size of {limit} bytes exhausted (tried to allocate {} bytes)",
-            match result {
-                Value::Str(_) => cost,
+            match result.kind() {
+                Kind::Str(_) => cost,
                 _ => 32,
             }
         )));
@@ -188,10 +189,10 @@ pub(crate) fn state(vm: &Vm, input_len: usize) -> Iconv {
 
 /// The string `ini_set()` stores for its `$value`.
 fn ini_value(vm: &mut Vm, v: &Value) -> VmResult<Vec<u8>> {
-    Ok(match v {
-        Value::Bool(true) => b"1".to_vec(),
-        Value::Bool(false) | Value::Null => Vec::new(),
-        other => vm.value_to_string(other)?.as_bytes().to_vec(),
+    Ok(match v.kind() {
+        Kind::Bool(true) => b"1".to_vec(),
+        Kind::Bool(false) | Kind::Undef | Kind::Null => Vec::new(),
+        _ => vm.value_to_string(v)?.as_bytes().to_vec(),
     })
 }
 
@@ -247,7 +248,7 @@ fn set_hook(
         return Ok(Value::Bool(false));
     }
     let r = run_orig(cell, vm, a)?;
-    if !matches!(r, Value::Bool(false)) {
+    if !matches!(r.kind(), Kind::Bool(false)) {
         mark_modified(&name);
     }
     Ok(r)

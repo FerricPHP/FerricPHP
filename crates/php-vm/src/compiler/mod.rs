@@ -32,6 +32,7 @@ use crate::opcode::{
     ClassSpec, Code, DeclTable, Label, Op, OpArray, Operand, Place, PlaceBase, PlaceId, TryEntry,
 };
 use crate::types::TypeDecl;
+use php_runtime::{KeyRef, Kind, KindMut, Owned};
 use php_runtime::{Value, ZStr};
 use std::collections::HashMap;
 
@@ -74,7 +75,7 @@ impl LitStrs {
         let len = u32::try_from(s.len()).ok()?;
         self.small.iter().find_map(|&(n, i)| {
             (n == len
-                && matches!(literals.get(i as usize), Some(Value::Str(l)) if l.as_bytes() == s))
+                && matches!(literals.get(i as usize).map(Value::kind), Some(Kind::Str(l)) if l.as_bytes() == s))
             .then_some(i)
         })
     }
@@ -94,7 +95,7 @@ impl LitStrs {
         let mut m = crate::class::NameMap::default();
         m.reserve(Self::SMALL * 2);
         for &(_, j) in &self.small {
-            if let Some(Value::Str(l)) = literals.get(j as usize) {
+            if let Some(l) = literals.get(j as usize).and_then(Value::as_str) {
                 m.insert(l.clone(), j);
             }
         }
@@ -253,12 +254,12 @@ impl CtConstants {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         for (name, value) in entries {
             name.hash(&mut h);
-            match value {
-                Value::Null => 0_u8.hash(&mut h),
-                Value::Bool(b) => (1_u8, *b).hash(&mut h),
-                Value::Int(i) => (2_u8, *i).hash(&mut h),
-                Value::Float(f) => (3_u8, f.to_bits()).hash(&mut h),
-                Value::Str(s) => (4_u8, s.as_bytes()).hash(&mut h),
+            match value.kind() {
+                Kind::Undef | Kind::Null => 0_u8.hash(&mut h),
+                Kind::Bool(b) => (1_u8, *b).hash(&mut h),
+                Kind::Int(i) => (2_u8, *i).hash(&mut h),
+                Kind::Float(f) => (3_u8, f.to_bits()).hash(&mut h),
+                Kind::Str(s) => (4_u8, s.as_bytes()).hash(&mut h),
                 // Only scalars are substitutable (`can_ct_eval_const`).
                 _ => 5_u8.hash(&mut h),
             }
@@ -1089,8 +1090,8 @@ impl Compiler<'_> {
 
     pub(crate) fn lit_idx(&mut self, v: Value) -> u32 {
         let f = self.f();
-        let v = match v {
-            Value::Str(s) => {
+        let v = match v.into_owned() {
+            Owned::Str(s) => {
                 if let Some(i) = f.lit_strs.get(s.as_bytes(), &f.literals) {
                     return i;
                 }
@@ -1103,11 +1104,11 @@ impl Compiler<'_> {
                 f.literals.push(Value::Str(s));
                 return i;
             }
-            Value::Array(mut a) => {
+            Owned::Array(mut a) => {
                 intern_array_strings(&mut a);
                 Value::Array(a)
             }
-            other => other,
+            other => Value::from(other),
         };
         f.literals.push(v);
         u32::try_from(f.literals.len() - 1).unwrap_or(u32::MAX)
@@ -1188,8 +1189,8 @@ impl Compiler<'_> {
             }
             PlaceBase::VarVar(Operand::Lit(i)) => {
                 let is_hrh = matches!(
-                    self.fref().literals.get(i as usize),
-                    Some(Value::Str(s)) if s.as_bytes() == b"http_response_header"
+                    self.fref().literals.get(i as usize).map(Value::kind),
+                    Some(Kind::Str(s)) if s.as_bytes() == b"http_response_header"
                 );
                 if is_hrh {
                     self.push_http_response_header_deprecation(line);
@@ -1627,7 +1628,10 @@ impl Compiler<'_> {
             ast::ClassRef::Expr(e) => {
                 // `zend_compile_class_ref`: a class reference that compiles
                 // to a constant other than a string is "Illegal class name".
-                if !matches!(self.try_fold(e), None | Some(Value::Str(_))) {
+                if !matches!(
+                    self.try_fold(e).map(Value::into_owned),
+                    None | Some(Owned::Str(_))
+                ) {
                     return self.err("Illegal class name", e.span.line);
                 }
                 let op = self.compile_expr(e)?;
@@ -1729,13 +1733,13 @@ impl Compiler<'_> {
     /// Compiles a constant expression into a [`ConstExpr`].
     pub(crate) fn const_expr(&mut self, e: &ast::Expr) -> CResult<ConstExpr> {
         if let Some(v) = self.try_fold(e) {
-            let v = match v {
-                Value::Str(s) => Value::Str(s.into_interned()),
-                Value::Array(mut a) => {
+            let v = match v.into_owned() {
+                Owned::Str(s) => Value::Str(s.into_interned()),
+                Owned::Array(mut a) => {
                     intern_array_strings(&mut a);
                     Value::Array(a)
                 }
-                other => other,
+                other => Value::from(other),
             };
             return Ok(ConstExpr::Value(v));
         }
@@ -1809,10 +1813,10 @@ fn trim<T>(v: &mut Vec<T>) {
 /// the shared interned instance, or a string key that is not interned.
 fn has_uninterned_strings(a: &php_runtime::ZArray) -> bool {
     a.keys()
-        .any(|k| matches!(k, php_runtime::ArrayKey::Str(s) if !s.is_interned()))
-        || a.values().any(|v| match v {
-            Value::Str(s) => s.len() <= 1 && !s.is_interned(),
-            Value::Array(inner) => has_uninterned_strings(inner),
+        .any(|k| matches!(k.kind(), KeyRef::Str(s) if !s.is_interned()))
+        || a.values().any(|v| match v.kind() {
+            Kind::Str(s) => s.len() <= 1 && !s.is_interned(),
+            Kind::Array(inner) => has_uninterned_strings(inner),
             _ => false,
         })
 }
@@ -1833,9 +1837,9 @@ fn intern_array_strings(a: &mut php_runtime::ZArray) {
     let table = a.make_mut();
     table.intern_str_keys();
     for (_, v) in table.iter_mut() {
-        match v {
-            Value::Str(s) if s.len() <= 1 && !s.is_interned() => *s = s.interned(),
-            Value::Array(inner) => intern_array_strings(inner),
+        match v.kind_mut() {
+            KindMut::Str(mut s) if s.len() <= 1 && !s.is_interned() => *s = s.interned(),
+            KindMut::Array(mut inner) => intern_array_strings(&mut inner),
             _ => {}
         }
     }

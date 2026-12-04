@@ -5,6 +5,7 @@
 //! functions).
 
 use php_runtime::Value;
+use php_runtime::{Kind, Owned};
 use php_stdstr::error::Notices;
 use php_stdstr::math::{self, Number, RoundingMode};
 use php_support::fmt as pfmt;
@@ -15,11 +16,11 @@ use crate::{bytes, check, emit};
 
 /// A `Z_PARAM_NUMBER` argument (already `int|float` after the VM's ZPP).
 fn number(vm: &mut Vm, a: &Args, n: usize) -> VmResult<Number> {
-    Ok(match a.at(n) {
-        Value::Int(i) => Number::Int(i),
-        Value::Float(f) => Number::Float(f),
-        Value::Bool(b) => Number::Int(i64::from(b)),
-        other => Number::Float(vm.value_to_float(&other)?),
+    Ok(match a.at(n).into_owned() {
+        Owned::Int(i) => Number::Int(i),
+        Owned::Float(f) => Number::Float(f),
+        Owned::Bool(b) => Number::Int(i64::from(b)),
+        other => Number::Float(vm.value_to_float(&Value::from(other))?),
     })
 }
 
@@ -57,8 +58,8 @@ fn support_mode(m: RoundingMode) -> pfmt::RoundingMode {
 
 /// `Z_PARAM_OBJ_OF_CLASS_OR_LONG(mode_object, rounding_mode_ce, mode)`.
 fn round_mode(vm: &mut Vm, a: &Args, v: &Value) -> VmResult<RoundingMode> {
-    let long = match v {
-        Value::Object(o)
+    let long = match v.kind() {
+        Kind::Object(o)
             if o.class_name()
                 .as_bytes()
                 .eq_ignore_ascii_case(b"RoundingMode") =>
@@ -68,11 +69,11 @@ fn round_mode(vm: &mut Vm, a: &Args, v: &Value) -> VmResult<RoundingMode> {
             return Ok(RoundingMode::from_enum_case(&name.to_string_lossy())
                 .unwrap_or(RoundingMode::HalfUp));
         }
-        Value::Int(i) => Some(*i),
-        Value::Bool(b) => Some(i64::from(*b)),
+        Kind::Int(i) => Some(*i),
+        Kind::Bool(b) => Some(i64::from(*b)),
         #[allow(clippy::cast_possible_truncation, clippy::float_cmp)]
-        Value::Float(f) if f.is_finite() && f.trunc() == *f => Some(*f as i64),
-        Value::Str(s) => match php_runtime::numeric::is_numeric_string_ex(s.as_bytes(), false) {
+        Kind::Float(f) if f.is_finite() && f.trunc() == *f => Some(*f as i64),
+        Kind::Str(s) => match php_runtime::numeric::is_numeric_string_ex(s.as_bytes(), false) {
             Some(n) => match n.value {
                 php_runtime::numeric::Number::Int(i) => Some(i),
                 #[allow(clippy::cast_possible_truncation, clippy::float_cmp)]

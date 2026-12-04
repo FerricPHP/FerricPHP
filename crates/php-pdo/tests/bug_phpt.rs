@@ -482,9 +482,18 @@ fn bug_64172_error_info_after_failure() {
         h.echo("===TEST===\n");
         let info = h.db_error_info(&db).unwrap();
         let info = info.as_array().unwrap().clone();
-        h.dump(&Value::Bool(matches!(info.get_int(0), Some(Value::Str(_)))));
-        h.dump(&Value::Bool(matches!(info.get_int(1), Some(Value::Int(_)))));
-        h.dump(&Value::Bool(matches!(info.get_int(2), Some(Value::Str(_)))));
+        h.dump(&Value::Bool(matches!(
+            info.get_int(0).map(Value::kind),
+            Some(php_runtime::Kind::Str(_))
+        )));
+        h.dump(&Value::Bool(matches!(
+            info.get_int(1).map(Value::kind),
+            Some(php_runtime::Kind::Int(_))
+        )));
+        h.dump(&Value::Bool(matches!(
+            info.get_int(2).map(Value::kind),
+            Some(php_runtime::Kind::Str(_))
+        )));
         h.echo("===GOOD===\n");
     };
     h.echo("===FAIL===\n");
@@ -637,7 +646,7 @@ fn bug_72788_persistent_failed_query() {
         let before = h.out.len();
         let st = h.query(&db, "SELECT 1 FROM TABLE_DOES_NOT_EXIST").unwrap();
         h.out.truncate(before);
-        if matches!(st, Value::Bool(false)) {
+        if matches!(st.into_owned(), php_runtime::Owned::Bool(false)) {
             h.echo("Statement failed as expected\n");
         }
     }

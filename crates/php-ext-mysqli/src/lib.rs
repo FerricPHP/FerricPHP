@@ -32,6 +32,7 @@ use php_mysqlnd::consts::{
     opt::MYSQL_OPT_COMPRESS, CLIENT_COMPRESS, MYSQLI_CONSTANTS, MYSQL_TYPE_JSON,
 };
 use php_mysqlnd::{Connection, OptionValue};
+use php_runtime::Owned;
 use php_runtime::{Obj, Value, ZStr};
 use php_support::ini::{Access, IniDirective, ModifyHandler};
 use php_vm::ext::{
@@ -166,7 +167,11 @@ const RECONNECT_M: &str =
 fn mysqli_real_connect(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if let Ok((o, base)) = util::recv(vm, a) {
         let fl = a.at(base + 6);
-        let fl = if let Value::Int(i) = fl { i } else { 0 };
+        let fl = if let Owned::Int(i) = fl.into_owned() {
+            i
+        } else {
+            0
+        };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let fl = fl as u32;
         if fl & CLIENT_COMPRESS != 0 {

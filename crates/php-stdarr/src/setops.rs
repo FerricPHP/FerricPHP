@@ -17,6 +17,7 @@ use php_runtime::sort::zend_sort;
 use php_runtime::{
     ArrayKey, HashTable, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
 };
+use php_runtime::{Kind, KindMut, Owned};
 
 /// A set of strings: php-src's `seen` / `exclude` tables
 /// (`zend_hash_init(&seen, n, ...)` + `zend_hash_add_empty_element`),
@@ -69,11 +70,11 @@ pub fn array_unique<C: ArrayContext + ?Sized>(
         } else {
             HashTable::with_capacity_mixed(array.len())
         };
-        for (k, v) in array.iter() {
-            let s = match v {
-                Value::Str(s) => s.clone(),
-                Value::Int(i) => php_runtime::convert::long_to_zstr(*i),
-                other => other.to_zstr(ctx)?,
+        for (k, v) in array {
+            let s = match v.kind() {
+                Kind::Str(s) => s.clone(),
+                Kind::Int(i) => php_runtime::convert::long_to_zstr(*i),
+                _ => v.to_zstr(ctx)?,
             };
             if seen.insert(s) {
                 add_new(&mut out, k, copy_elem(v));
@@ -127,13 +128,13 @@ pub fn array_unique<C: ArrayContext + ?Sized>(
 fn check_arrays<'a>(func: &str, args: &'a [Value]) -> RtResult<Vec<&'a ZArray>> {
     args.iter()
         .enumerate()
-        .map(|(i, a)| match a {
-            Value::Array(t) => Ok(t),
-            other => Err(not_array_error(
+        .map(|(i, a)| match a.kind() {
+            Kind::Array(t) => Ok(t),
+            _ => Err(not_array_error(
                 func,
                 i + 1,
                 if i == 0 { Some("array") } else { None },
-                other,
+                a,
             )),
         })
         .collect()
@@ -143,16 +144,16 @@ fn check_arrays<'a>(func: &str, args: &'a [Value]) -> RtResult<Vec<&'a ZArray>> 
 fn check_first_array<'a>(func: &str, args: &'a [Value]) -> RtResult<&'a ZArray> {
     let mut first = None;
     for (i, a) in args.iter().enumerate() {
-        match a {
-            Value::Array(t) => {
+        match a.kind() {
+            Kind::Array(t) => {
                 first.get_or_insert(t);
             }
-            other => {
+            _ => {
                 return Err(not_array_error(
                     func,
                     i + 1,
                     if i == 0 { Some("array") } else { None },
-                    other,
+                    a,
                 ))
             }
         }
@@ -182,10 +183,10 @@ fn key_based<C: RuntimeContext + ?Sized>(
     let first = check_first_array(func, args)?;
     let others = &args[1..];
     let mut out = HashTable::with_capacity(first.len());
-    for (k, raw) in first.iter() {
+    for (k, raw) in first {
         let mut ok = true;
         for other in others {
-            let Value::Array(other) = other else {
+            let Kind::Array(other) = other.kind() else {
                 continue;
             };
             let matched = match other.get(k) {
@@ -193,9 +194,9 @@ fn key_based<C: RuntimeContext + ?Sized>(
                 Some(d) => match &mut data {
                     DataCmp::None => true,
                     // Two strings or two integers: equal as strings iff equal.
-                    DataCmp::Internal => match (raw, d) {
-                        (Value::Str(a), Value::Str(b)) => a == b,
-                        (Value::Int(a), Value::Int(b)) => a == b,
+                    DataCmp::Internal => match (raw.kind(), d.kind()) {
+                        (Kind::Str(a), Kind::Str(b)) => a == b,
+                        (Kind::Int(a), Kind::Int(b)) => a == b,
                         _ => data_compare_string(ctx, &copy_elem(raw), d)? == 0,
                     },
                     DataCmp::User(cb) => {
@@ -533,10 +534,10 @@ fn diff_generic<'b, C: ArrayContext + ?Sized>(
 /// `php_array_intersect_get_key`: the set key of a value (its string
 /// conversion under symbol-table normalization).
 fn value_set_key<C: RuntimeContext + ?Sized>(ctx: &mut C, v: &Value) -> RtResult<ArrayKey> {
-    Ok(match crate::util::deref(v) {
-        Value::Int(i) => ArrayKey::Int(i),
-        Value::Str(s) => ArrayKey::from_zstr(&s),
-        other => ArrayKey::from_zstr(&other.to_zstr(ctx)?),
+    Ok(match crate::util::deref(v).into_owned() {
+        Owned::Int(i) => ArrayKey::Int(i),
+        Owned::Str(s) => ArrayKey::from_zstr(&s),
+        other => ArrayKey::from_zstr(&Value::from(other).to_zstr(ctx)?),
     })
 }
 
@@ -559,7 +560,7 @@ fn intersect_hash<C: RuntimeContext + ?Sized>(ctx: &mut C, tables: &[&ZArray]) -
         let i = i64::try_from(i).unwrap_or(i64::MAX);
         for v in a.values() {
             let k = value_set_key(ctx, v)?;
-            if let Some(Value::Int(n)) = set.get_mut(&k) {
+            if let Some(KindMut::Int(n)) = set.get_mut(&k).map(php_runtime::Slot::kind_mut) {
                 if *n == i - 1 {
                     *n = i;
                 }
@@ -570,7 +571,7 @@ fn intersect_hash<C: RuntimeContext + ?Sized>(ctx: &mut C, tables: &[&ZArray]) -
     let mut delete = Vec::new();
     for (k, v) in &result {
         let sk = value_set_key(ctx, v)?;
-        if !matches!(set.get(&sk), Some(Value::Int(n)) if *n == want) {
+        if !matches!(set.get(&sk).map(Value::kind), Some(Kind::Int(n)) if *n == want) {
             delete.push(k.clone());
         }
     }
@@ -693,7 +694,7 @@ pub fn array_uintersect_uassoc<'b, C: ArrayContext + ?Sized>(
 /// `array_diff(array $array, array ...$arrays): array`.
 pub fn array_diff<C: RuntimeContext + ?Sized>(ctx: &mut C, args: &[Value]) -> RtResult<ZArray> {
     const F: &str = "array_diff";
-    let Some(Value::Array(first)) = args.first() else {
+    let Some(Kind::Array(first)) = args.first().map(Value::kind) else {
         return Err(not_array_error(
             F,
             1,
@@ -702,7 +703,7 @@ pub fn array_diff<C: RuntimeContext + ?Sized>(ctx: &mut C, args: &[Value]) -> Rt
         ));
     };
     let check = |i: usize, v: &Value| -> RtResult<()> {
-        if let Value::Array(_) = v {
+        if let Kind::Array(_) = v.kind() {
             Ok(())
         } else {
             Err(not_array_error(F, i + 1, None, v))
@@ -723,7 +724,7 @@ pub fn array_diff<C: RuntimeContext + ?Sized>(ctx: &mut C, args: &[Value]) -> Rt
         for (i, a) in args.iter().enumerate().skip(1) {
             check(i, a)?;
             if !found {
-                if let Value::Array(t) = a {
+                if let Kind::Array(t) = a.kind() {
                     for v in t.values() {
                         if v.to_zstr(ctx)? == search {
                             found = true;
@@ -738,7 +739,7 @@ pub fn array_diff<C: RuntimeContext + ?Sized>(ctx: &mut C, args: &[Value]) -> Rt
     let mut num: u64 = 0;
     for (i, a) in args.iter().enumerate().skip(1) {
         check(i, a)?;
-        if let Value::Array(t) = a {
+        if let Kind::Array(t) = a.kind() {
             num += t.len() as u64;
         }
     }
@@ -752,14 +753,14 @@ pub fn array_diff<C: RuntimeContext + ?Sized>(ctx: &mut C, args: &[Value]) -> Rt
     }
     let mut exclude = StrSet::with_capacity(usize::try_from(num).unwrap_or(0));
     for a in &args[1..] {
-        if let Value::Array(t) = a {
+        if let Kind::Array(t) = a.kind() {
             for v in t.values() {
                 exclude.insert(v.to_zstr(ctx)?);
             }
         }
     }
     let mut out = HashTable::with_capacity(first.len());
-    for (k, v) in first.iter() {
+    for (k, v) in first {
         let s = v.to_zstr(ctx)?;
         if !exclude.contains(&s) {
             add_new(&mut out, k, copy_elem(v));
@@ -796,25 +797,26 @@ pub fn array_diff_key<C: RuntimeContext + ?Sized>(ctx: &mut C, args: &[Value]) -
 /// the result.
 #[must_use]
 pub fn array_diff_assoc_plain(args: &[&Value]) -> Option<ZArray> {
-    let (Value::Array(first), others) = args.split_first()? else {
+    let (first, others) = args.split_first()?;
+    let Kind::Array(first) = first.kind() else {
         return None;
     };
-    if !others.iter().all(|o| matches!(o, Value::Array(_))) {
+    if !others.iter().all(|o| matches!(o.kind(), Kind::Array(_))) {
         return None;
     }
     let mut out = HashTable::with_capacity(first.len());
-    for (k, raw) in first.iter() {
+    for (k, raw) in first {
         let mut keep = true;
         for other in others {
-            let Value::Array(other) = other else {
+            let Kind::Array(other) = other.kind() else {
                 return None;
             };
             let Some(d) = other.get(k) else {
                 continue;
             };
-            let same = match (raw, d) {
-                (Value::Str(a), Value::Str(b)) => a == b,
-                (Value::Int(a), Value::Int(b)) => a == b,
+            let same = match (raw.kind(), d.kind()) {
+                (Kind::Str(a), Kind::Str(b)) => a == b,
+                (Kind::Int(a), Kind::Int(b)) => a == b,
                 _ => return None,
             };
             if same {
@@ -835,17 +837,18 @@ pub fn array_diff_assoc_plain(args: &[&Value]) -> Option<ZArray> {
 /// throws then).
 #[must_use]
 pub fn key_set_plain(args: &[&Value], intersect: bool) -> Option<ZArray> {
-    let (Value::Array(first), others) = args.split_first()? else {
+    let (first, others) = args.split_first()?;
+    let Kind::Array(first) = first.kind() else {
         return None;
     };
-    if !others.iter().all(|o| matches!(o, Value::Array(_))) {
+    if !others.iter().all(|o| matches!(o.kind(), Kind::Array(_))) {
         return None;
     }
     let mut out = HashTable::with_capacity(first.len());
-    for (k, raw) in first.iter() {
+    for (k, raw) in first {
         let mut keep = true;
         for other in others {
-            let Value::Array(other) = other else {
+            let Kind::Array(other) = other.kind() else {
                 return None;
             };
             if other.get(k).is_some() == intersect {

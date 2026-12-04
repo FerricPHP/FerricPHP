@@ -4,10 +4,10 @@
 //! layer (`_php_image_create_from()`, `create_output_context()` and
 //! `create_stream_context()` of gd.c).
 
+use php_runtime::Kind;
 use std::rc::Rc;
 
 use php_ext_streams::{bridge, res};
-use php_runtime::Value;
 use php_streams::stream::Stream;
 use php_streams::wrapper::REPORT_ERRORS;
 use php_vm::ext::{Args, VmResult};
@@ -63,24 +63,24 @@ pub(crate) enum Sink {
 /// `Ok(None)` when PHP returns `false` (the stream could not be opened).
 pub(crate) fn output_sink(vm: &mut Vm, a: &Args, n: usize) -> VmResult<Option<Sink>> {
     let v = a.at(n);
-    match &v {
-        Value::Null => Ok(Some(Sink::Output)),
-        Value::Resource(r) => {
+    match v.kind() {
+        Kind::Undef | Kind::Null => Ok(Some(Sink::Output)),
+        Kind::Resource(r) => {
             let cell = res::stream_of_resource(vm, a, r)?;
             Ok(Some(Sink::Borrowed(cell)))
         }
-        Value::Str(s) => {
+        Kind::Str(s) => {
             if s.as_bytes().contains(&0) {
                 return Err(a.type_error(vm, n + 1, "must not contain null bytes"));
             }
             open_for_writing(vm, s.as_bytes())
         }
-        other => Err(a.type_error(
+        _ => Err(a.type_error(
             vm,
             n + 1,
             &format!(
                 "must be a file name or a stream resource, {} given",
-                other.value_name()
+                v.value_name()
             ),
         )),
     }

@@ -11,7 +11,8 @@ use crate::compiler::CompiledUnit;
 use crate::func::{Func, UserFunction};
 use crate::opcode::{Code, DeclTable, OpArray, ParamInfo};
 use crate::{Throw, Vm, VmResult};
-use php_runtime::{Value, ZStr};
+use php_runtime::Owned;
+use php_runtime::ZStr;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -424,16 +425,16 @@ impl Vm {
             Ok(_) => None,
             Err(Throw::Exception(e)) => {
                 let message = self.exc_prop(&e, "message");
-                let file = match self.exc_prop(&e, "file") {
-                    Value::Str(f) => f,
+                let file = match self.exc_prop(&e, "file").into_owned() {
+                    Owned::Str(f) => f,
                     _ => decl.filename.clone(),
                 };
-                let line = match self.exc_prop(&e, "line") {
-                    Value::Int(l) => u32::try_from(l).unwrap_or(decl.line_start),
+                let line = match self.exc_prop(&e, "line").into_owned() {
+                    Owned::Int(l) => u32::try_from(l).unwrap_or(decl.line_start),
                     _ => decl.line_start,
                 };
-                let message = match message {
-                    Value::Str(m) => m.to_string_lossy(),
+                let message = match message.into_owned() {
+                    Owned::Str(m) => m.to_string_lossy(),
                     _ => String::new(),
                 };
                 Some((message, file, line))

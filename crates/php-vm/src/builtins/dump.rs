@@ -19,6 +19,7 @@ use php_runtime::{
     ArrayKey, ErrorLevel, Obj, ObjectDump, ObjectKind, PropertyPurpose, PropertySlot,
     RuntimeContext, Value,
 };
+use php_runtime::{KeyRef, Kind, Owned};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -95,9 +96,9 @@ pub(crate) fn debug_info_table(
     class_name: &php_runtime::ZStr,
     r: &Value,
 ) -> VmResult<php_runtime::ZArray> {
-    Ok(match r.deref() {
-        Value::Array(a) => a,
-        Value::Null => {
+    Ok(match r.deref().into_owned() {
+        Owned::Array(a) => a,
+        Owned::Undef | Owned::Null => {
             vm.deprecated(&format!(
                 "Returning null from {}::__debugInfo() is deprecated, return an empty array instead",
                 crate::object::display_name(class_name)
@@ -110,7 +111,7 @@ pub(crate) fn debug_info_table(
                 &format!(
                     "{}::__debugInfo() must return an array, {} returned",
                     crate::object::display_name(class_name),
-                    other.value_name()
+                    Value::from(other).value_name()
                 ),
             );
             defer_throw(t);
@@ -374,9 +375,9 @@ pub(crate) struct Zval {
 
 fn put_key(out: &mut Out, k: &ArrayKey, level: usize) {
     out.spaces(level + 1);
-    match k {
-        ArrayKey::Int(i) => out.put(format!("[{i}]=>\n").as_bytes()),
-        ArrayKey::Str(s) => {
+    match k.kind() {
+        KeyRef::Int(i) => out.put(format!("[{i}]=>\n").as_bytes()),
+        KeyRef::Str(s) => {
             out.put(b"[\"");
             out.put(s.as_bytes());
             out.put(b"\"]=>\n");
@@ -386,9 +387,9 @@ fn put_key(out: &mut Out, k: &ArrayKey, level: usize) {
 
 fn put_property_key(out: &mut Out, k: &ArrayKey, level: usize) {
     out.spaces(level + 1);
-    match k {
-        ArrayKey::Int(i) => out.put(format!("[{i}]=>\n").as_bytes()),
-        ArrayKey::Str(s) => {
+    match k.kind() {
+        KeyRef::Int(i) => out.put(format!("[{i}]=>\n").as_bytes()),
+        KeyRef::Str(s) => {
             out.put(b"[\"");
             match unmangle_property_name(s.as_bytes()) {
                 (Some(class), prop) => {
@@ -452,7 +453,7 @@ struct DzState {
 /// as two blocks and this VM as one value.
 fn in_word_holders(vm: &Vm) -> HashMap<(usize, usize), usize> {
     fn note(map: &mut HashMap<(usize, usize), usize>, v: &Value) {
-        if let Value::Str(s) = v {
+        if let Some(s) = v.as_str() {
             if !s.is_interned() && !s.is_empty() && !s.is_counted() {
                 *map.entry(s.identity()).or_insert(0) += 1;
             }
@@ -489,11 +490,11 @@ pub(crate) fn reset() {
 /// The identity of a refcounted value (`None` for scalars, resources and
 /// interned or empty strings).
 fn identity(v: &Value) -> Option<usize> {
-    match v {
-        Value::Array(a) => Some(a.addr()),
-        Value::Str(s) if !s.is_interned() && !s.is_empty() => Some(s.as_bytes().as_ptr() as usize),
-        Value::Object(o) => Some(o.addr()),
-        Value::Reference(r) => Some(r.addr()),
+    match v.kind() {
+        Kind::Array(a) => Some(a.addr()),
+        Kind::Str(s) if !s.is_interned() && !s.is_empty() => Some(s.as_bytes().as_ptr() as usize),
+        Kind::Object(o) => Some(o.addr()),
+        Kind::Reference(r) => Some(r.addr()),
         _ => None,
     }
 }
@@ -607,7 +608,7 @@ fn class_handles(vm: &Vm) -> ClassHandles {
             }
         }
     }
-    for f in vm.frames.iter() {
+    for f in &vm.frames {
         if !f.symtab_attached() {
             continue;
         }
@@ -630,7 +631,7 @@ fn class_handles(vm: &Vm) -> ClassHandles {
             let Some(sym_id) = st
                 .slots
                 .get(slot as usize)
-                .and_then(Option::as_ref)
+                .and_then(Value::as_opt)
                 .and_then(identity)
             else {
                 continue;
@@ -700,8 +701,8 @@ pub(crate) fn var_dump(
     }
     let mut common: &[u8] = b"";
     let deref;
-    let value = match value {
-        Value::Reference(r) => {
+    let value = match value.kind() {
+        Kind::Reference(r) => {
             if let Some(z) = zv {
                 let n = rc_of(r.refcount() as usize, z, r.addr());
                 out.put(format!("reference refcount({n}) {{\n").as_bytes());
@@ -719,14 +720,14 @@ pub(crate) fn var_dump(
             deref = r.get();
             &deref
         }
-        v => v,
+        _ => value,
     };
-    match value {
-        Value::Null => {
+    match value.kind() {
+        Kind::Undef | Kind::Null => {
             out.put(common);
             out.put(b"NULL\n");
         }
-        Value::Bool(b) => {
+        Kind::Bool(b) => {
             out.put(common);
             out.put(if *b {
                 b"bool(true)\n"
@@ -734,16 +735,16 @@ pub(crate) fn var_dump(
                 b"bool(false)\n"
             });
         }
-        Value::Int(i) => {
+        Kind::Int(i) => {
             out.put(common);
             out.put(format!("int({i})\n").as_bytes());
         }
-        Value::Float(f) => {
+        Kind::Float(f) => {
             out.put(common);
             let s = format_double_h(*f, vm.serialize_precision());
             out.put(format!("float({s})\n").as_bytes());
         }
-        Value::Str(s) => {
+        Kind::Str(s) => {
             out.put(common);
             out.put(format!("string({}) \"", s.len()).as_bytes());
             out.put(s.as_bytes());
@@ -780,7 +781,7 @@ pub(crate) fn var_dump(
                 None => out.put(b"\"\n"),
             }
         }
-        Value::Array(a) => {
+        Kind::Array(a) => {
             let Some(_guard) = RecursionGuard::try_enter(GuardKind::Debug, a.addr()) else {
                 out.put(b"*RECURSION*\n");
                 return Ok(());
@@ -799,7 +800,7 @@ pub(crate) fn var_dump(
                 None => out.put(format!("array({}) {{\n", a.len()).as_bytes()),
             }
             let a = a.clone();
-            for (k, v) in a.iter() {
+            for (k, v) in &a {
                 let Some(_depth) = Depth::enter(vm) else {
                     out.spaces(level + 1);
                     out.put(b"nesting level too deep");
@@ -813,8 +814,8 @@ pub(crate) fn var_dump(
             }
             out.put(b"}\n");
         }
-        Value::Object(o) => var_dump_object(vm, out, o, common, level, zv)?,
-        Value::Resource(r) => {
+        Kind::Object(o) => var_dump_object(vm, out, o, common, level, zv)?,
+        Kind::Resource(r) => {
             out.put(common);
             let t = r
                 .type_name()
@@ -834,7 +835,7 @@ pub(crate) fn var_dump(
                 None => out.put(b")\n"),
             }
         }
-        Value::Reference(_) => out.put(b"UNKNOWN:0\n"),
+        Kind::Reference(_) => out.put(b"UNKNOWN:0\n"),
     }
     Ok(())
 }
@@ -887,7 +888,7 @@ fn var_dump_object(
     // of its declared properties runs destructors (see
     // `object::begin_stale_count`).
     if cls.magic.debug_info.is_none()
-        && !crate::ext::hooks_of(o).is_some_and(|h| h.properties_for.is_some())
+        && crate::ext::hooks_of(o).is_none_or(|h| h.properties_for.is_none())
     {
         count += crate::object::stale_count(o.handle());
     }
@@ -909,7 +910,7 @@ fn var_dump_object(
         out.put(format!(")#{} ({count}) ", o.handle()).as_bytes());
         match zv {
             Some(z) => {
-                out.put(format!("refcount({}){{\n", rc_of(refs as usize, z, o.addr())).as_bytes())
+                out.put(format!("refcount({}){{\n", rc_of(refs as usize, z, o.addr())).as_bytes());
             }
             None => out.put(b"{\n"),
         }
@@ -991,8 +992,8 @@ pub(crate) fn debug_zval_dump(
 
 /// `zend_print_zval_r_to_buf()`.
 pub(crate) fn print_r(vm: &mut Vm, out: &mut Out, value: &Value, indent: usize) -> VmResult<()> {
-    match value {
-        Value::Array(a) => {
+    match value.kind() {
+        Kind::Array(a) => {
             out.put(b"Array\n");
             let Some(_guard) = RecursionGuard::try_enter(GuardKind::Debug, a.addr()) else {
                 out.put(b" *RECURSION*");
@@ -1004,7 +1005,7 @@ pub(crate) fn print_r(vm: &mut Vm, out: &mut Out, value: &Value, indent: usize) 
                 .collect();
             print_hash(vm, out, &entries, indent, false)
         }
-        Value::Object(o) => {
+        Kind::Object(o) => {
             let cls = crate::object::class_of(o).clone();
             out.put(cstr(o.class_name().as_bytes()));
             if cls.is_enum() {
@@ -1031,16 +1032,16 @@ pub(crate) fn print_r(vm: &mut Vm, out: &mut Out, value: &Value, indent: usize) 
             };
             print_hash(vm, out, &entries, indent, true)
         }
-        Value::Float(f) => {
+        Kind::Float(f) => {
             out.put(format_double(*f, vm.precision(), false).as_bytes());
             Ok(())
         }
-        Value::Reference(r) => {
+        Kind::Reference(r) => {
             let v = r.get();
             print_r(vm, out, &v, indent)
         }
-        other => {
-            let s = vm.to_zstr(other)?;
+        _ => {
+            let s = vm.to_zstr(value)?;
             out.put(s.as_bytes());
             Ok(())
         }
@@ -1063,9 +1064,9 @@ fn print_hash(
         };
         out.spaces(inner);
         out.put(b"[");
-        match k {
-            ArrayKey::Int(i) => out.put(i.to_string().as_bytes()),
-            ArrayKey::Str(s) if is_object => match unmangle_property_name(s.as_bytes()) {
+        match k.kind() {
+            KeyRef::Int(i) => out.put(i.to_string().as_bytes()),
+            KeyRef::Str(s) if is_object => match unmangle_property_name(s.as_bytes()) {
                 (Some(class), prop) => {
                     out.put(prop);
                     if class.first() == Some(&b'*') {
@@ -1078,7 +1079,7 @@ fn print_hash(
                 }
                 (None, prop) => out.put(prop),
             },
-            ArrayKey::Str(s) => out.put(s.as_bytes()),
+            KeyRef::Str(s) => out.put(s.as_bytes()),
         }
         out.put(b"] => ");
         print_r(vm, out, v, inner + 4)?;
@@ -1108,19 +1109,19 @@ pub(crate) fn var_export(vm: &mut Vm, out: &mut Out, value: &Value, level: usize
     let Some(_depth) = Depth::enter(vm) else {
         return Err(stack_size_error(vm));
     };
-    match value {
-        Value::Null | Value::Resource(_) => out.put(b"NULL"),
-        Value::Bool(b) => out.put(if *b { b"true" } else { b"false" }),
-        Value::Int(i) => {
+    match value.kind() {
+        Kind::Undef | Kind::Null | Kind::Resource(_) => out.put(b"NULL"),
+        Kind::Bool(b) => out.put(if *b { b"true" } else { b"false" }),
+        Kind::Int(i) => {
             if *i == i64::MIN {
                 out.put(b"-9223372036854775807-1");
             } else {
                 out.put(i.to_string().as_bytes());
             }
         }
-        Value::Float(f) => out.put(format_double(*f, vm.serialize_precision(), true).as_bytes()),
-        Value::Str(s) => out.put(&export_string(s.as_bytes())),
-        Value::Array(a) => {
+        Kind::Float(f) => out.put(format_double(*f, vm.serialize_precision(), true).as_bytes()),
+        Kind::Str(s) => out.put(&export_string(s.as_bytes())),
+        Kind::Array(a) => {
             let Some(_guard) = RecursionGuard::try_enter(GuardKind::Export, a.addr()) else {
                 return circular(vm, out);
             };
@@ -1130,11 +1131,11 @@ pub(crate) fn var_export(vm: &mut Vm, out: &mut Out, value: &Value, level: usize
             }
             out.put(b"array (\n");
             let a = a.clone();
-            for (k, v) in a.iter() {
+            for (k, v) in &a {
                 out.spaces(level + 1);
-                match k {
-                    ArrayKey::Int(i) => out.put(i.to_string().as_bytes()),
-                    ArrayKey::Str(s) => out.put(&export_string(s.as_bytes())),
+                match k.kind() {
+                    KeyRef::Int(i) => out.put(i.to_string().as_bytes()),
+                    KeyRef::Str(s) => out.put(&export_string(s.as_bytes())),
                 }
                 out.put(b" => ");
                 var_export(vm, out, v, level + 2)?;
@@ -1145,8 +1146,8 @@ pub(crate) fn var_export(vm: &mut Vm, out: &mut Out, value: &Value, level: usize
             }
             out.put(b")");
         }
-        Value::Object(o) => return var_export_object(vm, out, o, level),
-        Value::Reference(r) => {
+        Kind::Object(o) => return var_export_object(vm, out, o, level),
+        Kind::Reference(r) => {
             let v = r.get();
             return var_export(vm, out, &v, level);
         }
@@ -1184,9 +1185,9 @@ fn var_export_object(vm: &mut Vm, out: &mut Out, o: &Obj, level: usize) -> VmRes
             continue;
         };
         out.spaces(level + 2);
-        match k {
-            ArrayKey::Int(i) => out.put(i.to_string().as_bytes()),
-            ArrayKey::Str(s) => {
+        match k.kind() {
+            KeyRef::Int(i) => out.put(i.to_string().as_bytes()),
+            KeyRef::Str(s) => {
                 let (_, prop) = unmangle_property_name(s.as_bytes());
                 out.put(&export_string(prop));
             }

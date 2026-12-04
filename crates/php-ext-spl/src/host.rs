@@ -8,6 +8,7 @@ use php_runtime::{
     ArrayKey, BinaryOp, CastTarget, ErrorLevel, HashTable, Obj, ObjectDump, PropertyPurpose,
     RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
 };
+use php_runtime::{KeyRef, Kind};
 use php_spl::{ClassInfo, HostIterator, NativeOp, ObjectIterator, SplHost, SplObject};
 use php_stdarr::ArrayContext;
 use php_vm::class::Class;
@@ -85,8 +86,10 @@ pub fn rt_throw(vm: &mut Vm, e: RuntimeError) -> Throw {
     }
     let class = e.builtin_class();
     match e {
-        RuntimeError::Thrown(Value::Object(o)) => Throw::Exception(o),
-        RuntimeError::Thrown(_) => Throw::Fatal,
+        RuntimeError::Thrown(v) => match v.try_into_obj() {
+            Ok(o) => Throw::Exception(o),
+            Err(_) => Throw::Fatal,
+        },
         RuntimeError::Fatal(m) => vm.fatal(&m),
         RuntimeError::Custom { class, message } => vm.throw(&class.to_string_lossy(), &message),
         RuntimeError::Error(m)
@@ -190,7 +193,7 @@ pub fn std_properties(obj: &Obj) -> ZArray {
     };
     if cached.len() == fresh.len() && cached.keys().zip(fresh.keys()).all(|(a, b)| a == b) {
         let ht = cached.make_mut();
-        for (k, v) in fresh.iter() {
+        for (k, v) in &fresh {
             ht.insert(k.clone(), v.clone());
         }
         remember(obj, &cached);
@@ -214,7 +217,11 @@ fn std_property_count(obj: &Obj) -> usize {
             .filter(|pi| {
                 pi.flags & flags::STATIC == 0
                     && !pi.is_virtual()
-                    && matches!(slots.get(pi.slot as usize), Some(Some(_)))
+                    && slots
+                        .get(pi.slot as usize)
+                        .and_then(Value::as_opt)
+                        .map(Value::kind)
+                        .is_some()
             })
             .count()
     };
@@ -233,15 +240,15 @@ fn std_property_count(obj: &Obj) -> usize {
 fn remember(obj: &Obj, table: &ZArray) {
     let owns = |v: &Value| {
         !matches!(
-            v,
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+            v.kind(),
+            Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_)
         )
     };
     let mut table = table.clone();
     if table.values().any(owns) {
         for (_, v) in table.make_mut().iter_mut() {
             if owns(&*v) {
-                *v = Value::Null;
+                v.set(Value::Null);
             }
         }
     }
@@ -264,9 +271,9 @@ fn remember(obj: &Obj, table: &ZArray) {
 /// object holds (refcount 1, left behind by `$ao[$k]++` or an unset
 /// alias) is no reference at all.
 fn property_value(v: &Value) -> Value {
-    match v {
-        Value::Reference(r) if r.refcount() == 1 => r.get(),
-        other => other.clone(),
+    match v.kind() {
+        Kind::Reference(r) if r.refcount() == 1 => r.get(),
+        _ => v.clone(),
     }
 }
 
@@ -280,7 +287,7 @@ fn build_properties(obj: &Obj) -> ZArray {
             if pi.flags & flags::STATIC != 0 || pi.is_virtual() {
                 continue;
             }
-            if let Some(Some(v)) = slots.get(pi.slot as usize) {
+            if let Some(v) = slots.get(pi.slot as usize).and_then(Value::as_opt) {
                 t.push(
                     Some(pi.slot),
                     ArrayKey::Str(mangle(pi.flags, &pi.class, &pi.name)),
@@ -331,9 +338,9 @@ pub fn set_std_properties(obj: &Obj, props: &ZArray) {
     let mut seen = vec![false; slots.len()];
     let mut dynamic = HashTable::new();
     let mut order = Vec::with_capacity(props.len());
-    for (k, v) in props.iter() {
-        let declared = match k {
-            ArrayKey::Str(s) => {
+    for (k, v) in props {
+        let declared = match k.kind() {
+            KeyRef::Str(s) => {
                 let (scope, name) = demangle(s.as_bytes());
                 cls.props.iter().find(|pi| {
                     pi.flags & flags::STATIC == 0
@@ -348,26 +355,23 @@ pub fn set_std_properties(obj: &Obj, props: &ZArray) {
                         }
                 })
             }
-            ArrayKey::Int(_) => None,
+            KeyRef::Int(_) => None,
         };
-        match declared {
-            Some(pi) => {
-                let i = pi.slot as usize;
-                if i < slots.len() {
-                    slots[i] = Some(v.clone());
-                    seen[i] = true;
-                }
-                order.push(PropKey::Slot(pi.slot));
+        if let Some(pi) = declared {
+            let i = pi.slot as usize;
+            if i < slots.len() {
+                slots[i] = v.clone();
+                seen[i] = true;
             }
-            None => {
-                dynamic.insert(k.clone(), v.clone());
-                order.push(PropKey::Dynamic(k.clone()));
-            }
+            order.push(PropKey::Slot(pi.slot));
+        } else {
+            dynamic.insert(k.clone(), v.clone());
+            order.push(PropKey::Dynamic(k.clone()));
         }
     }
     for (i, s) in seen.iter().enumerate() {
         if !s {
-            slots[i] = None;
+            slots[i] = Value::UNDEF;
         }
     }
     drop(slots);
@@ -417,11 +421,11 @@ fn set_std_properties_checked(vm: &mut Vm, obj: &Obj, props: &ZArray) -> VmResul
     let current = build_properties(obj);
     let mut original = None;
     let mut prepared: Vec<(php_runtime::PhpRef, Value)> = Vec::new();
-    for (key, value) in props.iter() {
-        let Value::Reference(r) = value else {
+    for (key, value) in props {
+        let Kind::Reference(r) = value.kind() else {
             continue;
         };
-        if matches!(current.get(key), Some(Value::Reference(old)) if php_runtime::PhpRef::ptr_eq(old, r))
+        if matches!(current.get(key).map(Value::kind), Some(Kind::Reference(old)) if php_runtime::PhpRef::ptr_eq(old, r))
         {
             continue;
         }
@@ -448,7 +452,7 @@ fn set_std_properties_checked(vm: &mut Vm, obj: &Obj, props: &ZArray) -> VmResul
                 && pi.flags & flags::STATIC == 0
                 && ArrayKey::Str(mangle(pi.flags, &pi.class, &pi.name)) == *key
         }) {
-            d.slots.borrow_mut()[pi.slot as usize] = Some(value.clone());
+            d.slots.borrow_mut()[pi.slot as usize] = value.clone();
         } else {
             d.dynamic
                 .borrow_mut()
@@ -487,7 +491,11 @@ pub fn has_accessible_property(obj: &Obj, name: &ZStr, scope: Option<&Rc<Class>>
         .filter(|p| p.name == *name && p.flags & flags::STATIC == 0)
     {
         if visible(pi) {
-            return matches!(slots.get(pi.slot as usize), Some(Some(_)));
+            return slots
+                .get(pi.slot as usize)
+                .and_then(Value::as_opt)
+                .map(Value::kind)
+                .is_some();
         }
     }
     drop(slots);
@@ -683,7 +691,9 @@ impl SplHost for VmHost<'_> {
     }
 
     fn call_method_undef(&mut self, obj: &Obj, name: &str) -> RtResult<Value> {
-        let r = self.vm.call_method_with_undef(obj, name, vec![None]);
+        let r = self
+            .vm
+            .call_method_with_undef(obj, name, vec![Value::UNDEF]);
         self.vm_rt(r)
     }
 

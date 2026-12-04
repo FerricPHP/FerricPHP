@@ -8,6 +8,8 @@
 
 #![allow(dead_code, clippy::too_many_lines, clippy::missing_panics_doc)]
 
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -1714,7 +1716,7 @@ fn set_var(h: &mut TestHost, f: &mut Frame, n: &str, v: Value) {
     } else {
         f.vars.entry(n.to_owned()).or_default()
     };
-    if let Value::Reference(r) = slot {
+    if let Kind::Reference(r) = slot.kind() {
         r.set(v.deref());
     } else {
         *slot = v;
@@ -2178,9 +2180,9 @@ fn exec(h: &mut TestHost, f: &mut Frame, s: &S) -> RtResult<Flow> {
         }
         S::Foreach(subject, k, v, _by_ref, body) => {
             let sv = eval(h, f, subject)?.deref();
-            let pairs: Vec<(Value, Value)> = match &sv {
-                Value::Array(a) => a.iter().map(|(k, v)| (k.to_value(), v.clone())).collect(),
-                Value::Object(o) => h
+            let pairs: Vec<(Value, Value)> = match &sv.kind() {
+                Kind::Array(a) => a.iter().map(|(k, v)| (k.to_value(), v.clone())).collect(),
+                Kind::Object(o) => h
                     .property_table(o)
                     .iter()
                     .map(|(k, v)| (k.to_value(), v.clone()))
@@ -2265,7 +2267,7 @@ fn exec(h: &mut TestHost, f: &mut Frame, s: &S) -> RtResult<Flow> {
                     E::Index(base, Some(idx)) => {
                         let mut b = eval(h, f, base)?.deref();
                         let k = eval(h, f, idx)?;
-                        if let Value::Array(a) = &mut b {
+                        if let KindMut::Array(a) = &mut b.kind_mut() {
                             if let Some(key) = k.to_array_key(h)? {
                                 a.make_mut().remove(&key);
                             }
@@ -2273,7 +2275,7 @@ fn exec(h: &mut TestHost, f: &mut Frame, s: &S) -> RtResult<Flow> {
                         assign(h, f, base, b)?;
                     }
                     E::Prop(o, n) => {
-                        if let Value::Object(o) = eval(h, f, o)?.deref() {
+                        if let Owned::Object(o) = eval(h, f, o)?.deref().into_owned() {
                             let n = eval(h, f, n)?;
                             let n = to_str(h, &n)?;
                             h.unset_property(&o, &n)?;
@@ -2306,12 +2308,12 @@ fn assign(h: &mut TestHost, f: &mut Frame, target: &E, v: Value) -> RtResult<()>
             let ov = eval(h, f, o)?.deref();
             let name = eval(h, f, n)?;
             let name = to_str(h, &name)?;
-            match ov {
-                Value::Object(o) => h.write_property(&o, &name, v),
+            match ov.into_owned() {
+                Owned::Object(o) => h.write_property(&o, &name, v),
                 other => Err(err(format!(
                     "Attempt to assign property \"{}\" on {}",
                     String::from_utf8_lossy(&name),
-                    other.type_name()
+                    Value::from(other).type_name()
                 ))),
             }
         }
@@ -2338,29 +2340,33 @@ fn assign(h: &mut TestHost, f: &mut Frame, target: &E, v: Value) -> RtResult<()>
                 Ok(b) => b.deref(),
                 Err(_) => Value::Null,
             };
-            if matches!(b, Value::Null) {
+            if b.is_null() {
                 b = Value::Array(ZArray::new());
             }
-            match &mut b {
-                Value::Array(a) => {
-                    match idx {
-                        Some(i) => {
-                            let k = eval(h, f, i)?;
-                            let key = k.to_array_key(h)?.unwrap_or(ArrayKey::Int(0));
-                            a.make_mut().insert(key, v);
-                        }
-                        None => {
-                            let _ = a.make_mut().push(v);
-                        }
-                    }
-                    assign(h, f, base, b)
-                }
-                Value::Object(_) => Err(err("Cannot use object as array")),
-                _ => Err(err("Cannot use a scalar value as an array")),
+            if b.is_object() {
+                return Err(err("Cannot use object as array"));
             }
+            if !b.is_array() {
+                return Err(err("Cannot use a scalar value as an array"));
+            }
+            let key = match idx {
+                Some(i) => Some(eval(h, f, i)?.to_array_key(h)?.unwrap_or(ArrayKey::Int(0))),
+                None => None,
+            };
+            if let Some(a) = b.as_array_mut() {
+                match key {
+                    Some(key) => {
+                        a.insert(key, v);
+                    }
+                    None => {
+                        let _ = a.push(v);
+                    }
+                }
+            }
+            assign(h, f, base, b)
         }
         E::List(items) => {
-            if let Value::Array(a) = v {
+            if let Owned::Array(a) = v.into_owned() {
                 for (i, it) in items.iter().enumerate() {
                     if let Some(it) = it {
                         let val = a
@@ -2374,7 +2380,7 @@ fn assign(h: &mut TestHost, f: &mut Frame, target: &E, v: Value) -> RtResult<()>
             Ok(())
         }
         E::Array(items) => {
-            if let Value::Array(a) = v {
+            if let Owned::Array(a) = v.into_owned() {
                 for (i, (k, it, _)) in items.iter().enumerate() {
                     let val = match k {
                         Some(k) => {
@@ -2486,7 +2492,7 @@ fn eval_args(h: &mut TestHost, f: &mut Frame, args: &[Arg]) -> RtResult<Vec<Valu
     for a in args {
         let v = eval(h, f, &a.e)?;
         if a.spread {
-            if let Value::Array(arr) = v.deref() {
+            if let Owned::Array(arr) = v.deref().into_owned() {
                 out.extend(arr.values().cloned());
             }
         } else {
@@ -2556,14 +2562,14 @@ fn eval(h: &mut TestHost, f: &mut Frame, e: &E) -> RtResult<Value> {
             for (k, v, _) in items {
                 let val = eval(h, f, v)?;
                 match k {
-                    Some(E::Lit(Value::Str(s))) if s.as_bytes() == b"..." => {
-                        if let Value::Array(src) = val.deref() {
+                    Some(E::Lit(lit)) if lit.as_str().is_some_and(|s| s.as_bytes() == b"...") => {
+                        if let Owned::Array(src) = val.deref().into_owned() {
                             for (kk, vv) in src.iter() {
-                                match kk {
-                                    ArrayKey::Int(_) => {
+                                match kk.kind() {
+                                    KeyRef::Int(_) => {
                                         let _ = a.make_mut().push(vv.clone());
                                     }
-                                    ArrayKey::Str(_) => {
+                                    KeyRef::Str(_) => {
                                         a.make_mut().insert(kk.clone(), vv.clone());
                                     }
                                 }
@@ -2586,8 +2592,8 @@ fn eval(h: &mut TestHost, f: &mut Frame, e: &E) -> RtResult<Value> {
             let ov = eval(h, f, o)?.deref();
             let name = eval(h, f, n)?;
             let name = to_str(h, &name)?;
-            match ov {
-                Value::Object(o) => h.read_property(&o, &name)?.unwrap_or_default(),
+            match ov.into_owned() {
+                Owned::Object(o) => h.read_property(&o, &name)?.unwrap_or_default(),
                 _ => Value::Null,
             }
         }
@@ -2597,12 +2603,12 @@ fn eval(h: &mut TestHost, f: &mut Frame, e: &E) -> RtResult<Value> {
                 return Err(err("Cannot use [] for reading"));
             };
             let k = eval(h, f, i)?;
-            match bv {
-                Value::Array(a) => match k.to_array_key(h)? {
+            match bv.into_owned() {
+                Owned::Array(a) => match k.to_array_key(h)? {
                     Some(key) => a.get(&key).cloned().unwrap_or_default(),
                     None => Value::Null,
                 },
-                Value::Str(s) => {
+                Owned::Str(s) => {
                     let idx = k.to_long(h)?;
                     let idx = if idx < 0 {
                         i64::try_from(s.len()).unwrap_or(0) + idx
@@ -2631,7 +2637,7 @@ fn eval(h: &mut TestHost, f: &mut Frame, e: &E) -> RtResult<Value> {
         E::AssignOp(op, t, v) => {
             let cur = eval(h, f, t).unwrap_or_default();
             if *op == "??=" {
-                if !matches!(cur.deref(), Value::Null) {
+                if !cur.deref().is_null() {
                     return Ok(cur);
                 }
                 let r = eval(h, f, v)?;
@@ -2678,7 +2684,7 @@ fn eval(h: &mut TestHost, f: &mut Frame, e: &E) -> RtResult<Value> {
                 }
                 "??" => {
                     let a = eval(h, f, l).unwrap_or_default();
-                    if !matches!(a.deref(), Value::Null) {
+                    if !a.deref().is_null() {
                         return Ok(a);
                     }
                     return eval(h, f, r);
@@ -2705,29 +2711,29 @@ fn eval(h: &mut TestHost, f: &mut Frame, e: &E) -> RtResult<Value> {
                 "int" | "integer" => Value::Int(v.to_long(h)?),
                 "float" | "double" => Value::Float(v.to_double(h)?),
                 "bool" | "boolean" => Value::Bool(truthy(h, &v)?),
-                "array" => match v {
-                    Value::Array(a) => Value::Array(a),
-                    Value::Object(o) => Value::Array(h.property_table(&o)),
-                    Value::Null => Value::Array(ZArray::new()),
-                    other => Value::Array(ZArray::from_values([other])),
+                "array" => match v.into_owned() {
+                    Owned::Array(a) => Value::Array(a),
+                    Owned::Object(o) => Value::Array(h.property_table(&o)),
+                    Owned::Undef | Owned::Null => Value::Array(ZArray::new()),
+                    other => Value::Array(ZArray::from_values([Value::from(other)])),
                 },
-                "object" => match v {
-                    Value::Object(o) => Value::Object(o),
-                    Value::Array(a) => {
+                "object" => match v.into_owned() {
+                    Owned::Object(o) => Value::Object(o),
+                    Owned::Array(a) => {
                         let o = h.new_object("stdClass");
                         for (k, val) in a.iter() {
-                            let name = match k {
-                                ArrayKey::Int(i) => i.to_string().into_bytes(),
-                                ArrayKey::Str(s) => s.as_bytes().to_vec(),
+                            let name = match k.kind() {
+                                KeyRef::Int(i) => i.to_string().into_bytes(),
+                                KeyRef::Str(s) => s.as_bytes().to_vec(),
                             };
                             h.write_property(&o, &name, val.clone())?;
                         }
                         Value::Object(o)
                     }
-                    Value::Null => Value::Object(h.new_object("stdClass")),
+                    Owned::Undef | Owned::Null => Value::Object(h.new_object("stdClass")),
                     other => {
                         let o = h.new_object("stdClass");
-                        h.write_property(&o, b"scalar", other)?;
+                        h.write_property(&o, b"scalar", Value::from(other))?;
                         Value::Object(o)
                     }
                 },
@@ -2748,15 +2754,15 @@ fn eval(h: &mut TestHost, f: &mut Frame, e: &E) -> RtResult<Value> {
         E::InstanceOf(x, c) => {
             let v = eval(h, f, x)?.deref();
             let c = class_of_name(h, f, c);
-            Value::Bool(match v {
-                Value::Object(o) => h.is_a(&o.class_name().to_string_lossy(), &c),
+            Value::Bool(match v.into_owned() {
+                Owned::Object(o) => h.is_a(&o.class_name().to_string_lossy(), &c),
                 _ => false,
             })
         }
         E::Isset(es) => {
             for x in es {
                 let v = eval(h, f, x).unwrap_or_default();
-                if matches!(v.deref(), Value::Null) {
+                if v.deref().is_null() {
                     return Ok(Value::Bool(false));
                 }
             }
@@ -2804,20 +2810,20 @@ fn eval(h: &mut TestHost, f: &mut Frame, e: &E) -> RtResult<Value> {
         E::List(_) => Value::Null,
         E::Clone(x) => {
             let v = eval(h, f, x)?.deref();
-            match v {
-                Value::Object(o) => {
+            match v.into_owned() {
+                Owned::Object(o) => {
                     let n = h.new_object(&o.class_name().to_string_lossy());
                     let props = h.property_table(&o);
                     *TestHost::props_of(&n).borrow_mut() = props;
                     Value::Object(n)
                 }
-                other => other,
+                other => Value::from(other),
             }
         }
         E::Exit(x) => {
             if let Some(x) = x {
                 let v = eval(h, f, x)?;
-                if let Value::Str(s) = v.deref() {
+                if let Owned::Str(s) = v.deref().into_owned() {
                     h.echo(s.as_bytes());
                 }
             }
@@ -2900,16 +2906,14 @@ fn eval(h: &mut TestHost, f: &mut Frame, e: &E) -> RtResult<Value> {
             let ov = eval(h, f, o)?.deref();
             let name = eval(h, f, n)?;
             let name = String::from_utf8_lossy(&to_str(h, &name)?).into_owned();
-            let cls = match &ov {
-                Value::Object(o) => Some(o.class_name().to_string_lossy()),
+            let cls = match &ov.kind() {
+                Kind::Object(o) => Some(o.class_name().to_string_lossy()),
                 _ => None,
             };
             let vals = eval_args_for(h, f, args, cls.as_deref(), &name)?;
-            let Value::Object(obj) = ov else {
-                return Err(err(format!(
-                    "Call to a member function {name}() on {}",
-                    ov.type_name()
-                )));
+            let tn = ov.type_name();
+            let Owned::Object(obj) = ov.into_owned() else {
+                return Err(err(format!("Call to a member function {name}() on {tn}")));
             };
             let mut refs = Vec::new();
             let r = method_call(h, &obj, &name, &vals, &mut refs)?;
@@ -3023,14 +3027,14 @@ fn zstr(v: Option<&Value>) -> Option<php_runtime::ZStr> {
 }
 
 fn bytes(v: Option<&Value>) -> Option<Vec<u8>> {
-    match v.map(Value::deref) {
-        Some(Value::Str(s)) => Some(s.as_bytes().to_vec()),
-        Some(Value::Null) | None => None,
-        Some(other) => Some(match other {
-            Value::Int(i) => i.to_string().into_bytes(),
-            Value::Bool(true) => b"1".to_vec(),
-            Value::Bool(false) => Vec::new(),
-            Value::Float(d) => php_runtime::float::double_to_string(d, 14).into_bytes(),
+    match v.map(Value::deref).map(Value::into_owned) {
+        Some(Owned::Str(s)) => Some(s.as_bytes().to_vec()),
+        Some(Owned::Undef | Owned::Null) | None => None,
+        Some(other) => Some(match Value::from(other).into_owned() {
+            Owned::Int(i) => i.to_string().into_bytes(),
+            Owned::Bool(true) => b"1".to_vec(),
+            Owned::Bool(false) => Vec::new(),
+            Owned::Float(d) => php_runtime::float::double_to_string(d, 14).into_bytes(),
             _ => Vec::new(),
         }),
     }
@@ -3111,8 +3115,8 @@ pub fn internal_method(
         let r = match lc.as_str() {
             "__construct" => {
                 let wsdl = bytes(a.first());
-                let opts = match arg(1) {
-                    Some(Value::Array(x)) => Some(x),
+                let opts = match arg(1).map(Value::into_owned) {
+                    Some(Owned::Array(x)) => Some(x),
                     _ => None,
                 };
                 client::construct(h, o, wsdl.as_deref(), opts.as_ref())?;
@@ -3120,12 +3124,12 @@ pub fn internal_method(
             }
             "__soapcall" => {
                 let fname = bytes(a.first()).unwrap_or_default();
-                let args = match arg(1) {
-                    Some(Value::Array(x)) => x,
+                let args = match arg(1).map(Value::into_owned) {
+                    Some(Owned::Array(x)) => x,
                     _ => ZArray::new(),
                 };
-                let opts = match arg(2) {
-                    Some(Value::Array(x)) => Some(x),
+                let opts = match arg(2).map(Value::into_owned) {
+                    Some(Owned::Array(x)) => Some(x),
                     _ => None,
                 };
                 let mut out = Value::Null;
@@ -3152,7 +3156,7 @@ pub fn internal_method(
             "__gettypes" => client::get_types(h, o),
             "__dorequest" => {
                 let version = arg(3).map_or(Ok(1), |v| v.to_long(h))?;
-                let one_way = arg(4).is_some_and(|v| matches!(v, Value::Bool(true)));
+                let one_way = arg(4).is_some_and(|v| matches!(v.into_owned(), Owned::Bool(true)));
                 client::do_request_method(
                     h,
                     o,
@@ -3177,8 +3181,8 @@ pub fn internal_method(
             "__setsoapheaders" => Value::Bool(client::set_soap_headers(h, o, a.first())?),
             "__setlocation" => client::set_location(h, o, bytes(a.first()).as_deref()),
             "__call" => {
-                let args = match arg(1) {
-                    Some(Value::Array(x)) => x,
+                let args = match arg(1).map(Value::into_owned) {
+                    Some(Owned::Array(x)) => x,
                     _ => ZArray::new(),
                 };
                 client::call(h, o, &bytes(a.first()).unwrap_or_default(), &args)?
@@ -3193,8 +3197,8 @@ pub fn internal_method(
     if h.is_a(&class, "SoapServer") {
         let r = match lc.as_str() {
             "__construct" => {
-                let opts = match arg(1) {
-                    Some(Value::Array(x)) => Some(x),
+                let opts = match arg(1).map(Value::into_owned) {
+                    Some(Owned::Array(x)) => Some(x),
                     _ => None,
                 };
                 server::construct(h, o, bytes(a.first()).as_deref(), opts.as_ref())?;
@@ -3217,7 +3221,7 @@ pub fn internal_method(
                 Value::Null
             }
             "setobject" => {
-                if let Some(Value::Object(x)) = arg(0) {
+                if let Some(Owned::Object(x)) = arg(0).map(Value::into_owned) {
                     server::set_object(h, o, x)?;
                 }
                 Value::Null
@@ -3249,7 +3253,7 @@ pub fn internal_method(
                 Value::Null
             }
             "addsoapheader" => {
-                if let Some(Value::Object(x)) = arg(0) {
+                if let Some(Owned::Object(x)) = arg(0).map(Value::into_owned) {
                     server::add_soap_header(h, o, x)?;
                 }
                 Value::Null
@@ -3279,7 +3283,8 @@ pub fn internal_method(
     }
     if h.is_a(&class, "SoapVar") && lc == "__construct" {
         let enc = match arg(1) {
-            Some(Value::Null) | None => None,
+            None => None,
+            Some(n) if n.is_null() => None,
             Some(v) => Some(v.to_long(h)?),
         };
         objects::soap_var_construct(
@@ -3304,9 +3309,9 @@ pub fn internal_method(
         return Ok(Some(Value::Null));
     }
     if h.is_a(&class, "SoapHeader") && lc == "__construct" {
-        let actor = match arg(4) {
-            Some(Value::Str(s)) => Some(objects::Actor::Uri(s.as_bytes().to_vec())),
-            Some(Value::Int(i)) => Some(objects::Actor::Code(i)),
+        let actor = match arg(4).map(Value::into_owned) {
+            Some(Owned::Str(s)) => Some(objects::Actor::Uri(s.as_bytes().to_vec())),
+            Some(Owned::Int(i)) => Some(objects::Actor::Code(i)),
             _ => None,
         };
         let mu = match arg(3) {
@@ -3387,7 +3392,9 @@ fn builtin(
         }
         "print_r" => {
             let out = php_runtime::dump::print_r(&arg(0), h)?;
-            if a.get(1).is_some_and(|v| matches!(v, Value::Bool(true))) {
+            if a.get(1)
+                .is_some_and(|v| matches!(v.kind(), Kind::Bool(true)))
+            {
                 return Ok(Some(Value::from(out.as_slice())));
             }
             h.echo(&out);
@@ -3395,7 +3402,9 @@ fn builtin(
         }
         "var_export" => {
             let out = php_runtime::dump::var_export(&arg(0), h)?;
-            if a.get(1).is_some_and(|v| matches!(v, Value::Bool(true))) {
+            if a.get(1)
+                .is_some_and(|v| matches!(v.kind(), Kind::Bool(true)))
+            {
                 return Ok(Some(Value::from(out.as_slice())));
             }
             h.echo(&out);
@@ -3434,8 +3443,8 @@ fn builtin(
                 Value::from(out.as_slice())
             }
         }
-        "count" | "sizeof" => Value::Int(match arg(0) {
-            Value::Array(x) => i64::try_from(x.len()).unwrap_or(0),
+        "count" | "sizeof" => Value::Int(match arg(0).into_owned() {
+            Owned::Array(x) => i64::try_from(x.len()).unwrap_or(0),
             _ => 1,
         }),
         "gzcompress" | "gzencode" | "gzdeflate" | "gzuncompress" | "gzdecode" | "gzinflate"
@@ -3458,33 +3467,34 @@ fn builtin(
             Value::from(v.as_slice())
         }
         "strlen" => Value::Int(i64::try_from(s(h, 0)?.len()).unwrap_or(0)),
-        "is_null" => Value::Bool(matches!(arg(0), Value::Null)),
-        "is_array" => Value::Bool(matches!(arg(0), Value::Array(_))),
-        "is_object" => Value::Bool(matches!(arg(0), Value::Object(_))),
-        "is_string" => Value::Bool(matches!(arg(0), Value::Str(_))),
-        "is_int" | "is_integer" => Value::Bool(matches!(arg(0), Value::Int(_))),
-        "is_float" => Value::Bool(matches!(arg(0), Value::Float(_))),
+        "is_null" => Value::Bool(arg(0).is_null()),
+        "is_array" => Value::Bool(matches!(arg(0).into_owned(), Owned::Array(_))),
+        "is_object" => Value::Bool(matches!(arg(0).into_owned(), Owned::Object(_))),
+        "is_string" => Value::Bool(matches!(arg(0).into_owned(), Owned::Str(_))),
+        "is_int" | "is_integer" => Value::Bool(matches!(arg(0).into_owned(), Owned::Int(_))),
+        "is_float" => Value::Bool(matches!(arg(0).into_owned(), Owned::Float(_))),
         "is_soap_fault" => Value::Bool(php_soap::objects::is_soap_fault(h, &arg(0))),
         "use_soap_error_handler" => Value::Bool(php_soap::objects::use_soap_error_handler(
-            a.first()
-                .is_none_or(|v| matches!(v.deref(), Value::Bool(true) | Value::Int(1))),
+            a.first().is_none_or(|v| {
+                matches!(v.deref().into_owned(), Owned::Bool(true) | Owned::Int(1))
+            }),
         )),
-        "gettype" => Value::from(match arg(0) {
-            Value::Null => "NULL",
-            Value::Bool(_) => "boolean",
-            Value::Int(_) => "integer",
-            Value::Float(_) => "double",
-            Value::Str(_) => "string",
-            Value::Array(_) => "array",
-            Value::Object(_) => "object",
+        "gettype" => Value::from(match arg(0).into_owned() {
+            Owned::Undef | Owned::Null => "NULL",
+            Owned::Bool(_) => "boolean",
+            Owned::Int(_) => "integer",
+            Owned::Float(_) => "double",
+            Owned::Str(_) => "string",
+            Owned::Array(_) => "array",
+            Owned::Object(_) => "object",
             _ => "resource",
         }),
-        "get_class" => match arg(0) {
-            Value::Object(o) => Value::Str(o.class_name()),
+        "get_class" => match arg(0).into_owned() {
+            Owned::Object(o) => Value::Str(o.class_name()),
             _ => Value::Bool(false),
         },
-        "get_parent_class" => match arg(0) {
-            Value::Object(o) => {
+        "get_parent_class" => match arg(0).into_owned() {
+            Owned::Object(o) => {
                 let c = o.class_name().to_string_lossy();
                 h.classes
                     .get(&c.to_ascii_lowercase())
@@ -3495,9 +3505,9 @@ fn builtin(
         },
         "method_exists" => {
             let m = s(h, 1)?;
-            let class = match arg(0) {
-                Value::Object(o) => o.class_name().to_string_lossy(),
-                other => String::from_utf8_lossy(&to_str(h, &other)?).into_owned(),
+            let class = match arg(0).into_owned() {
+                Owned::Object(o) => o.class_name().to_string_lossy(),
+                other => String::from_utf8_lossy(&to_str(h, &Value::from(other))?).into_owned(),
             };
             Value::Bool(
                 h.find_user_method(&class, &String::from_utf8_lossy(&m))
@@ -3575,9 +3585,9 @@ fn builtin(
         }
         "stream_context_create" => {
             let ctx = h.context_create();
-            if let Value::Array(opts) = arg(0) {
+            if let Owned::Array(opts) = arg(0).into_owned() {
                 for (wrapper, inner) in opts.iter() {
-                    if let Value::Array(inner) = inner.deref() {
+                    if let Owned::Array(inner) = inner.deref().into_owned() {
                         for (opt, v) in inner.iter() {
                             h.context_set_option(
                                 &ctx,
@@ -3593,12 +3603,12 @@ fn builtin(
         }
         "php_cli_server_start" => {
             let code = match arg(0) {
-                Value::Null => String::new(),
+                v if v.is_null() => String::new(),
                 v => String::from_utf8_lossy(&to_str(h, &v)?).into_owned(),
             };
             let script = match a.get(1).map(Value::deref) {
                 None => "index.php".to_owned(),
-                Some(Value::Null) => "index.php".to_owned(),
+                Some(v) if v.is_null() => "index.php".to_owned(),
                 Some(v) => String::from_utf8_lossy(&to_str(h, &v)?).into_owned(),
             };
             let port = 8964 + u16::try_from(h.net.servers.len()).unwrap_or(0);
@@ -3714,9 +3724,9 @@ fn builtin(
                 st = (len + st).max(0);
             }
             let st = st.min(len);
-            let l = match a.get(2) {
-                Some(Value::Null) | None => len - st,
-                Some(v) => {
+            let l = match a.get(2).map(|v| (v, v.kind())) {
+                Some((_, Kind::Undef | Kind::Null)) | None => len - st,
+                Some((v, _)) => {
                     let l = v.to_long(h)?;
                     if l < 0 {
                         (len - st + l).max(0)
@@ -3763,9 +3773,10 @@ fn builtin(
         "strtolower" => Value::from(s(h, 0)?.to_ascii_lowercase().as_slice()),
         "strtoupper" => Value::from(s(h, 0)?.to_ascii_uppercase().as_slice()),
         "implode" | "join" => {
-            let (sep, arr) = match (arg(0), arg(1)) {
-                (Value::Array(x), sep) => (to_str(h, &sep)?, x),
-                (sep, Value::Array(x)) => (to_str(h, &sep)?, x),
+            let (x0, x1) = (arg(0), arg(1));
+            let (sep, arr) = match (x0.kind(), x1.kind()) {
+                (Kind::Array(x), _) => (to_str(h, &x1)?, x.clone()),
+                (_, Kind::Array(x)) => (to_str(h, &x0)?, x.clone()),
                 _ => (Vec::new(), ZArray::new()),
             };
             let mut out = Vec::new();
@@ -3789,18 +3800,18 @@ fn builtin(
             out.push(Value::from(rest));
             Value::Array(ZArray::from_values(out))
         }
-        "array_keys" => match arg(0) {
-            Value::Array(x) => Value::Array(ZArray::from_values(x.keys().map(ArrayKey::to_value))),
+        "array_keys" => match arg(0).into_owned() {
+            Owned::Array(x) => Value::Array(ZArray::from_values(x.keys().map(ArrayKey::to_value))),
             _ => Value::Array(ZArray::new()),
         },
-        "array_values" => match arg(0) {
-            Value::Array(x) => Value::Array(ZArray::from_values(x.values().cloned())),
+        "array_values" => match arg(0).into_owned() {
+            Owned::Array(x) => Value::Array(ZArray::from_values(x.values().cloned())),
             _ => Value::Array(ZArray::new()),
         },
         "array_map" => {
             let cb = arg(0);
             let mut out = ZArray::new();
-            if let Value::Array(x) = arg(1) {
+            if let Owned::Array(x) = arg(1).into_owned() {
                 for (k, v) in x.iter() {
                     let r = h.call_callable(&cb, std::slice::from_ref(v))?;
                     out.make_mut().insert(k.clone(), r);
@@ -3808,8 +3819,8 @@ fn builtin(
             }
             Value::Array(out)
         }
-        "in_array" => match arg(1) {
-            Value::Array(x) => {
+        "in_array" => match arg(1).into_owned() {
+            Owned::Array(x) => {
                 let needle = arg(0);
                 let mut found = false;
                 for v in x.values() {
@@ -3822,8 +3833,8 @@ fn builtin(
             }
             _ => Value::Bool(false),
         },
-        "array_key_exists" => match arg(1) {
-            Value::Array(x) => {
+        "array_key_exists" => match arg(1).into_owned() {
+            Owned::Array(x) => {
                 let k = arg(0).to_array_key(h)?;
                 Value::Bool(k.is_some_and(|k| x.contains_key(&k)))
             }
@@ -3920,14 +3931,14 @@ fn builtin(
             b"session" | b"pcntl" | b"posix"
         )),
         "getenv" => Value::Bool(false),
-        "spl_object_id" => match arg(0) {
-            Value::Object(o) => Value::Int(i64::from(o.handle())),
+        "spl_object_id" => match arg(0).into_owned() {
+            Owned::Object(o) => Value::Int(i64::from(o.handle())),
             _ => Value::Int(0),
         },
         "call_user_func" => h.call_callable(&arg(0), &a[1..])?,
         "call_user_func_array" => {
-            let args: Vec<Value> = match arg(1) {
-                Value::Array(x) => x.values().cloned().collect(),
+            let args: Vec<Value> = match arg(1).into_owned() {
+                Owned::Array(x) => x.values().cloned().collect(),
                 _ => Vec::new(),
             };
             h.call_callable(&arg(0), &args)?

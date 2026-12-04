@@ -16,6 +16,7 @@ use crate::opcode::FetchMode;
 use crate::types::{mask, TypeDecl};
 use crate::vm::{Vm, VmResult};
 use php_runtime::{ArrayKey, Obj, Value, ZStr};
+use php_runtime::{Kind, Owned};
 use std::rc::Rc;
 
 /// php-src property flags (`zend_property_info.flags`) of a declaration.
@@ -89,10 +90,10 @@ pub(crate) fn coerce_static(
 fn rp_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let o = this(a);
     let arg = a.at(0);
-    let (c, obj) = match &arg {
-        Value::Object(x) => (object::class_of(x).clone(), Some(x.clone())),
-        v => {
-            let s = vm.to_zstr(v)?;
+    let (c, obj) = match arg.kind() {
+        Kind::Object(x) => (object::class_of(x).clone(), Some(x.clone())),
+        _ => {
+            let s = vm.to_zstr(&arg)?;
             match vm.lookup_class(&s)? {
                 Some(c) => (c, None),
                 None => {
@@ -238,8 +239,8 @@ fn rp_is_promoted(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn object_arg(a: &Args, n: usize) -> Option<Obj> {
-    match a.get(n) {
-        Some(Value::Object(o)) => Some(o),
+    match a.get(n).map(Value::into_owned) {
+        Some(Owned::Object(o)) => Some(o),
         _ => None,
     }
 }
@@ -299,7 +300,7 @@ fn rp_set_value(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if p.meta.as_ref().is_some_and(|m| m.is_static) {
         let v = if a.has(1) {
             let first = a.at(0);
-            if !first.is_null() && !matches!(first, Value::Object(_)) {
+            if !first.is_null() && !first.ty_in(php_runtime::tymask::OBJECT) {
                 vm.deprecated("Calling ReflectionProperty::setValue() with a 1st argument which is not null or an object is deprecated")?;
             }
             a.at(1)
@@ -317,17 +318,17 @@ fn rp_set_value(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             _ => v,
         };
         let cur = cell.borrow().clone();
-        match cur {
+        match cur.into_owned() {
             // `zend_update_static_property_ex()` assigns through a typed
             // reference with its type checks (non-strict).
-            Value::Reference(r) => {
+            Owned::Reference(r) => {
                 vm.assign_ref_ex(&r, v, Some(false))?;
             }
             _ => *cell.borrow_mut() = v,
         }
         return Ok(Value::Null);
     }
-    let Value::Object(o) = a.at(0) else {
+    let Owned::Object(o) = a.at(0).into_owned() else {
         return Err(vm.make_throw(
             "TypeError",
             &format!(
@@ -399,7 +400,7 @@ fn rp_get_raw_value(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 .borrow()
                 .get(pi.slot as usize)
                 .cloned()
-                .flatten();
+                .and_then(Value::into_opt);
             match v {
                 Some(v) => Ok(v.deref()),
                 None => Err(vm.make_throw(
@@ -449,11 +450,10 @@ pub(crate) fn set_raw(vm: &mut Vm, p: &PropRef, o: &Obj, v: Value) -> VmResult<(
             let d = object::data(o);
             let mut slots = d.slots.borrow_mut();
             if let Some(slot) = slots.get_mut(pi.slot as usize) {
-                match slot {
-                    Some(Value::Reference(r)) => {
-                        r.set(v);
-                    }
-                    s => *s = Some(v),
+                if let Some(r) = slot.as_php_ref() {
+                    r.set(v);
+                } else {
+                    slot.set(v);
                 }
             }
             Ok(())
@@ -515,7 +515,7 @@ fn rp_is_initialized(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                     .slots
                     .borrow()
                     .get(pi.slot as usize)
-                    .is_some_and(Option::is_some)
+                    .is_some_and(Value::is_def)
             }
         }
         None => has_dynamic(&target, &p.name),
@@ -663,8 +663,8 @@ fn hook_method(
 }
 
 fn hook_kind(vm: &mut Vm, v: &Value) -> VmResult<bool> {
-    match v {
-        Value::Object(o) => Ok(vm.enum_case_name(o).is_some_and(|n| n.as_bytes() == b"Get")),
+    match v.kind() {
+        Kind::Object(o) => Ok(vm.enum_case_name(o).is_some_and(|n| n.as_bytes() == b"Get")),
         _ => Ok(true),
     }
 }
@@ -739,7 +739,7 @@ fn rp_get_hook(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn scope_arg(vm: &mut Vm, a: &Args) -> VmResult<Option<Rc<Class>>> {
     match a.at(0) {
-        Value::Null => Ok(None),
+        v if v.is_null() => Ok(None),
         v => {
             let s = vm.to_zstr(&v)?;
             match vm.lookup_class(&s)? {
@@ -874,7 +874,7 @@ fn rp_is_readable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 .slots
                 .borrow()
                 .get(pi.slot as usize)
-                .is_some_and(Option::is_none)
+                .is_some_and(Value::is_undef)
             {
                 if object::data(&o)
                     .lazy
@@ -887,7 +887,7 @@ fn rp_is_readable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                         .slots
                         .borrow()
                         .get(pi.slot as usize)
-                        .is_some_and(Option::is_some)
+                        .is_some_and(Value::is_def)
                     {
                         return Ok(Value::Bool(true));
                     }
@@ -950,7 +950,7 @@ fn rp_is_writable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 .slots
                 .borrow()
                 .get(pi.slot as usize)
-                .is_some_and(Option::is_none)
+                .is_some_and(Value::is_undef)
                 && object::data(&o)
                     .lazy
                     .borrow()
@@ -963,7 +963,7 @@ fn rp_is_writable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 .slots
                 .borrow()
                 .get(pi.slot as usize)
-                .is_some_and(Option::is_some)
+                .is_some_and(Value::is_def)
                 // An initialized readonly property is writable again, once,
                 // while the object is being cloned (`IS_PROP_REINITABLE`).
                 && vm.readonly_locked(&o, pi)

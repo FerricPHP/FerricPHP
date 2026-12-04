@@ -2,6 +2,8 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! API-level behaviour: stream origins, position handling, INI settings.
 
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use std::io::{Cursor, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -68,7 +70,7 @@ fn unstatable_plain_files_report_size_zero() {
         &ExifConfig::default(),
         &BuiltinConverter,
     );
-    assert!(matches!(v, Value::Bool(false)));
+    assert!(matches!(v.into_owned(), Owned::Bool(false)));
     assert_eq!(messages(&d), ["File too small (0)"]);
 }
 
@@ -87,7 +89,7 @@ fn non_regular_files_are_rejected() {
         &ExifConfig::default(),
         &BuiltinConverter,
     );
-    assert!(matches!(v, Value::Bool(false)));
+    assert!(matches!(v.into_owned(), Owned::Bool(false)));
     assert_eq!(messages(&d), ["Not a file"]);
 }
 
@@ -115,7 +117,7 @@ fn required_sections_filter() {
         )
         .0
     };
-    assert!(matches!(run("GPS"), Value::Bool(false)));
+    assert!(matches!(run("GPS").into_owned(), Owned::Bool(false)));
     assert!(run("GPS,COMMENT").as_array().is_some());
     assert!(run("FILE").as_array().is_some());
     // Unknown names select nothing, so nothing is filtered.
@@ -199,7 +201,8 @@ fn fixtures_fit_in_default_memory_limit() {
         limit: 128 * 1024 * 1024,
         used: 512 * 1024,
     });
-    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-exif")).join("tests/fixtures/exif");
+    let dir =
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-exif")).join("tests/fixtures/exif");
     for e in std::fs::read_dir(dir).expect("dir").flatten() {
         let p = e.path();
         if !p.is_file() {

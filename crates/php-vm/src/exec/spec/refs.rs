@@ -7,7 +7,7 @@
 //! php-src's handlers dereference every operand (`ZVAL_DEREF`, one tag
 //! test), so `++$n`, `$n + 1`, `$s . 'x'`, `$n += 2`, `if ($flag)` and
 //! `count($list)` cost the same whether the variable holds the value or a
-//! reference to it (ref: Zend/zend_vm_def.h `ZEND_PRE_INC`,
+//! reference to it (ref: `Zend/zend_vm_def.h` `ZEND_PRE_INC`,
 //! `ZEND_ASSIGN_OP`, `ZEND_ASSIGN`, `ZEND_ADD`, `ZEND_CONCAT`,
 //! `ZEND_JMPZ`, `ZEND_IS_IDENTICAL`, `ZEND_COUNT`). The lean paths only
 //! take a variable that holds the value: a reference made them decline,
@@ -39,6 +39,7 @@ use super::{plain_truth, put_tmp};
 use crate::opcode::{cmp_outcome, BinKind, IncDecKind, Op, Operand};
 use crate::vm::{CvSlot, Frame};
 use php_runtime::{BinaryOp, PhpRef, Value, ZStr};
+use php_runtime::{Kind, KindMut};
 
 /// The op at `at` of frame `f`, after its lean path declined, when an
 /// operand is a compiled variable holding a reference: the `ip` to
@@ -155,8 +156,8 @@ fn done(ok: bool, next: usize) -> usize {
 #[inline(always)]
 #[allow(clippy::inline_always)]
 fn untyped_ref(f: &Frame, cv: u32) -> Option<&PhpRef> {
-    match f.slots.cvs().get(cv as usize).and_then(CvSlot::get)? {
-        Value::Reference(r) if r.meta().is_none() => Some(r),
+    match f.slots.cvs().get(cv as usize).and_then(CvSlot::get)?.kind() {
+        Kind::Reference(r) if r.meta().is_none() => Some(r),
         _ => None,
     }
 }
@@ -167,8 +168,8 @@ fn untyped_ref(f: &Frame, cv: u32) -> Option<&PhpRef> {
 #[allow(clippy::inline_always)]
 fn is_ref_cv(f: &Frame, op: Operand) -> bool {
     matches!(op, Operand::Cv(cv) if matches!(
-        f.slots.cvs().get(cv as usize).and_then(CvSlot::get),
-        Some(Value::Reference(_))
+        f.slots.cvs().get(cv as usize).and_then(CvSlot::get).map(Value::kind),
+        Some(Kind::Reference(_))
     ))
 }
 
@@ -178,8 +179,10 @@ fn is_ref_cv(f: &Frame, op: Operand) -> bool {
 #[allow(clippy::inline_always)]
 fn tmp_free(f: &Frame, t: u32) -> bool {
     matches!(
-        f.slots.tmps().get(t as usize),
-        Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_))
+        f.slots.tmps().get(t as usize).map(Value::kind),
+        Some(
+            Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) | Kind::Str(_)
+        )
     )
 }
 
@@ -191,10 +194,13 @@ fn tmp_free(f: &Frame, t: u32) -> bool {
 #[inline]
 fn plain_operand(f: &Frame, lits: &[Value], op: Operand) -> Option<Value> {
     let v = match op {
-        Operand::Cv(cv) => match f.slots.cvs().get(cv as usize).and_then(CvSlot::get)? {
-            Value::Reference(r) => return plain_copy(&*r.try_borrow()?),
-            v => v,
-        },
+        Operand::Cv(cv) => {
+            let v = f.slots.cvs().get(cv as usize).and_then(CvSlot::get)?;
+            if let Some(r) = v.as_php_ref() {
+                return plain_copy(&*r.try_borrow()?);
+            }
+            v
+        }
         Operand::Lit(i) => lits.get(i as usize)?,
         Operand::Tmp(t) | Operand::TmpKeep(t) => f.slots.tmps().get(t as usize)?,
         Operand::Unused => {
@@ -208,13 +214,16 @@ fn plain_operand(f: &Frame, lits: &[Value], op: Operand) -> Option<Value> {
 /// A copy of `v` when it is null, a bool, an int, a float or a string.
 #[inline]
 fn plain_copy(v: &Value) -> Option<Value> {
-    Some(match v {
-        Value::Null => Value::Null,
-        Value::Bool(b) => Value::Bool(*b),
-        Value::Int(i) => Value::Int(*i),
-        Value::Float(x) => Value::Float(*x),
-        Value::Str(s) => Value::Str(s.clone()),
-        _ => return None,
+    // `IS_UNDEF` to `IS_STRING` (one compare), `ZVAL_COPY`; an undefined
+    // value reads as null.
+    let t = v.ty();
+    if t > php_runtime::ty::STRING {
+        return None;
+    }
+    Some(if t == php_runtime::ty::UNDEF {
+        Value::Null
+    } else {
+        v.clone()
     })
 }
 
@@ -224,7 +233,7 @@ fn plain_copy(v: &Value) -> Option<Value> {
 fn consume_str_tmp(f: &mut Frame, op: Operand) {
     if let Operand::Tmp(t) = op {
         if let Some(slot) = f.slots.tmps_mut().get_mut(t as usize) {
-            if matches!(slot, Value::Str(_)) {
+            if slot.ty_in(php_runtime::tymask::STRING) {
                 *slot = Value::Null;
             }
         }
@@ -234,11 +243,7 @@ fn consume_str_tmp(f: &mut Frame, op: Operand) {
 /// The number a plain value is, without conversion.
 #[inline]
 fn num(v: &Value) -> Option<Num> {
-    match *v {
-        Value::Int(i) => Some(Num::Int(i)),
-        Value::Float(x) => Some(Num::Float(x)),
-        _ => None,
-    }
+    crate::exec::hot::num_of_value(v)
 }
 
 /// `++`/`--` of a number or null held by reference, in place
@@ -248,18 +253,18 @@ fn num(v: &Value) -> Option<Num> {
 /// deprecations), bools and the rest go generic.
 #[allow(clippy::cast_precision_loss)] // php-src's (double) of the overflowing long
 fn incdec_value(v: &Value, inc: bool) -> Option<Value> {
-    Some(match *v {
-        Value::Int(i) => {
+    Some(match v.kind() {
+        Kind::Int(i) => {
             if inc {
                 i.checked_add(1)
-                    .map_or(Value::Float(i as f64 + 1.0), Value::Int)
+                    .map_or(Value::Float(*i as f64 + 1.0), Value::Int)
             } else {
                 i.checked_sub(1)
-                    .map_or(Value::Float(i as f64 - 1.0), Value::Int)
+                    .map_or(Value::Float(*i as f64 - 1.0), Value::Int)
             }
         }
-        Value::Float(x) => Value::Float(if inc { x + 1.0 } else { x - 1.0 }),
-        Value::Null if inc => Value::Int(1),
+        Kind::Float(x) => Value::Float(if inc { x + 1.0 } else { x - 1.0 }),
+        Kind::Undef | Kind::Null if inc => Value::Int(1),
         _ => return None,
     })
 }
@@ -279,13 +284,13 @@ fn incdec_value(v: &Value, inc: bool) -> Option<Value> {
 #[cold]
 #[inline(never)]
 pub(in crate::exec) unsafe fn incdec_through(
-    slot: *const Option<Value>,
+    slot: *const Value,
     inc: bool,
     post: bool,
     out: *mut Value,
 ) -> bool {
     // SAFETY: the caller's contract.
-    let Some(Value::Reference(r)) = (unsafe { &*slot }) else {
+    let Some(Kind::Reference(r)) = (unsafe { &*slot }).as_opt().map(Value::kind) else {
         return false;
     };
     if r.meta().is_some() {
@@ -342,10 +347,10 @@ fn incdec_ref(f: &mut Frame, cv: u32, kind: IncDecKind, dst: Option<u32>) -> boo
 /// A copy of a scalar.
 #[inline]
 fn scalar(v: &Value) -> Value {
-    match *v {
-        Value::Int(i) => Value::Int(i),
-        Value::Float(x) => Value::Float(x),
-        Value::Bool(b) => Value::Bool(b),
+    match v.kind() {
+        Kind::Int(i) => Value::Int(*i),
+        Kind::Float(x) => Value::Float(*x),
+        Kind::Bool(b) => Value::Bool(*b),
         _ => Value::Null,
     }
 }
@@ -439,35 +444,45 @@ fn assign_ref(f: &mut Frame, cv: u32, val: Operand, dst: Option<u32>) -> bool {
     let (cvs, tmps) = slots.split_mut();
     let cvs: &[CvSlot] = cvs;
     let lits = &code.literals;
-    let Some(Value::Reference(r)) = cvs.get(cv as usize).and_then(CvSlot::get) else {
+    let Some(r) = cvs
+        .get(cv as usize)
+        .and_then(CvSlot::get)
+        .and_then(Value::as_php_ref)
+    else {
         return false;
     };
     if r.meta().is_some() {
         return false;
     }
-    match r.try_borrow().as_deref() {
-        Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)) => {}
+    match r.try_borrow().as_deref().map(Value::kind) {
+        Some(
+            Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) | Kind::Str(_),
+        ) => {}
         _ => return false,
     }
     let v = match val {
         Operand::Tmp(t) => match tmps.get_mut(t as usize) {
-            Some(s) if !matches!(s, Value::Reference(_)) => std::mem::take(s),
+            Some(s) if !s.ty_in(php_runtime::tymask::REFERENCE) => std::mem::take(s),
             _ => return false,
         },
         Operand::TmpKeep(t) => match tmps.get(t as usize) {
-            Some(s) if !matches!(s, Value::Reference(_)) => s.clone(),
+            Some(s) if !s.ty_in(php_runtime::tymask::REFERENCE) => s.clone(),
             _ => return false,
         },
         Operand::Lit(i) => match lits.get(i as usize) {
-            Some(l) if !matches!(l, Value::Reference(_)) => l.clone(),
+            Some(l) if !l.ty_in(php_runtime::tymask::REFERENCE) => l.clone(),
             _ => return false,
         },
-        Operand::Cv(src) => match cvs.get(src as usize).and_then(CvSlot::get) {
-            Some(Value::Reference(s)) => match s.try_borrow() {
+        Operand::Cv(src) => match cvs
+            .get(src as usize)
+            .and_then(CvSlot::get)
+            .map(|v| (v, v.kind()))
+        {
+            Some((_, Kind::Reference(s))) => match s.try_borrow() {
                 Some(v) => Value::clone(&v),
                 None => return false,
             },
-            Some(s) => s.clone(),
+            Some((s, _)) => s.clone(),
             None => return false,
         },
         Operand::Unused => return false,
@@ -499,7 +514,7 @@ fn concat_ref(f: &mut Frame, lits: &[Value], cv: u32, val: Operand, dst: Option<
     let Some(rhs) = plain_operand(f, lits, val) else {
         return false;
     };
-    if !matches!(rhs, Value::Str(_) | Value::Int(_)) {
+    if !rhs.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::LONG) {
         return false;
     }
     let r = {
@@ -509,18 +524,18 @@ fn concat_ref(f: &mut Frame, lits: &[Value], cv: u32, val: Operand, dst: Option<
         let Some(mut v) = r.try_borrow_mut() else {
             return false;
         };
-        let Value::Str(s) = &mut *v else {
+        let KindMut::Str(mut s) = v.kind_mut() else {
             return false;
         };
-        if matches!(&rhs, Value::Str(t) if ZStr::ptr_eq(s, t)) {
+        if matches!(rhs.kind(), Kind::Str(t) if ZStr::ptr_eq(&s, t)) {
             // `$s .= $s` (the copy shares the string): the copy goes
             // first, so that a string nothing else holds grows in place.
             drop(rhs);
             s.append_self();
         } else {
-            match &rhs {
-                Value::Str(t) => s.append_str(t),
-                Value::Int(n) => s.append_long(*n),
+            match rhs.kind() {
+                Kind::Str(t) => s.append_str(t),
+                Kind::Int(n) => s.append_long(*n),
                 _ => {}
             }
         }
@@ -538,8 +553,8 @@ fn concat_ref(f: &mut Frame, lits: &[Value], cv: u32, val: Operand, dst: Option<
 /// `x . y` of two strings or ints (`concat_function` without conversions
 /// that may warn or call `__toString()`).
 fn concat_values(x: &Value, y: &Value) -> Option<ZStr> {
-    Some(match (x, y) {
-        (Value::Str(s), Value::Str(t)) => {
+    Some(match (x.kind(), y.kind()) {
+        (Kind::Str(s), Kind::Str(t)) => {
             if s.is_empty() {
                 t.clone()
             } else if t.is_empty() {
@@ -548,12 +563,12 @@ fn concat_values(x: &Value, y: &Value) -> Option<ZStr> {
                 ZStr::concat_str(s, t)
             }
         }
-        (Value::Str(s), Value::Int(n)) => s.clone().concat_owned_long(*n),
-        (Value::Int(n), Value::Str(_) | Value::Int(_)) => {
+        (Kind::Str(s), Kind::Int(n)) => s.clone().concat_owned_long(*n),
+        (Kind::Int(n), Kind::Str(_) | Kind::Int(_)) => {
             let mut s = ZStr::from(n.to_string().as_str());
-            match y {
-                Value::Str(t) => s.append_str(t),
-                Value::Int(m) => s.append_long(*m),
+            match y.kind() {
+                Kind::Str(t) => s.append_str(t),
+                Kind::Int(m) => s.append_long(*m),
                 _ => {}
             }
             s
@@ -576,10 +591,10 @@ fn equal_values(op: BinKind, x: &Value, y: &Value) -> Option<bool> {
         }
     };
     let negate = matches!(op, BinKind::NotIdentical | BinKind::NotEqual);
-    let same = match (x, y) {
-        (Value::Null, Value::Null) => true,
-        (Value::Bool(p), Value::Bool(q)) => p == q,
-        (Value::Str(s), Value::Str(t)) => {
+    let same = match (x.kind(), y.kind()) {
+        (Kind::Undef | Kind::Null, Kind::Undef | Kind::Null) => true,
+        (Kind::Bool(p), Kind::Bool(q)) => p == q,
+        (Kind::Str(s), Kind::Str(t)) => {
             ZStr::ptr_eq(s, t)
                 || if identity {
                     s.as_bytes() == t.as_bytes()
@@ -587,11 +602,14 @@ fn equal_values(op: BinKind, x: &Value, y: &Value) -> Option<bool> {
                     php_runtime::ops::smart_streq(s.as_bytes(), t.as_bytes())
                 }
         }
-        (lhs, rhs) => {
-            if let (Some(p), Some(q)) = (num(lhs), num(rhs)) {
+        _ => {
+            if let (Some(p), Some(q)) = (num(x), num(y)) {
                 let bit = super::num_outcome(p, q, identity);
                 bit == cmp_outcome::EQUAL
-            } else if identity && std::mem::discriminant(lhs) != std::mem::discriminant(rhs) {
+            } else if identity && {
+                let (kx, ky) = (x.kind(), y.kind());
+                std::mem::discriminant(&kx) != std::mem::discriminant(&ky)
+            } {
                 false
             } else {
                 std::hint::cold_path();
@@ -646,7 +664,13 @@ fn bin_ref(f: &mut Frame, lits: &[Value], op: BinKind, a: Operand, b: Operand, d
 /// [`plain_truth`]).
 #[inline(never)]
 fn truth_ref(f: &Frame, cv: u32) -> Option<bool> {
-    let Some(Value::Reference(r)) = f.slots.cvs().get(cv as usize).and_then(CvSlot::get) else {
+    let Some(Kind::Reference(r)) = f
+        .slots
+        .cvs()
+        .get(cv as usize)
+        .and_then(CvSlot::get)
+        .map(Value::kind)
+    else {
         return None;
     };
     plain_truth(&*r.try_borrow()?)
@@ -687,11 +711,17 @@ fn cmp_jmp_ref(
 #[inline(never)]
 fn count_ref(f: &mut Frame, cv: u32, dst: Option<u32>) -> bool {
     let n = {
-        let Some(Value::Reference(r)) = f.slots.cvs().get(cv as usize).and_then(CvSlot::get) else {
+        let Some(Kind::Reference(r)) = f
+            .slots
+            .cvs()
+            .get(cv as usize)
+            .and_then(CvSlot::get)
+            .map(Value::kind)
+        else {
             return false;
         };
-        match r.try_borrow().as_deref() {
-            Some(Value::Array(a)) => i64::try_from(a.len()).unwrap_or(i64::MAX),
+        match r.try_borrow().as_deref().map(Value::kind) {
+            Some(Kind::Array(a)) => i64::try_from(a.len()).unwrap_or(i64::MAX),
             _ => return false,
         }
     };

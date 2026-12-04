@@ -1,13 +1,13 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
-//! Pass 8: SCCP (Sparse Conditional Constant Propagation) & DFA (ZEND_OPTIMIZER_PASS_8)
+//! Pass 8: SCCP (Sparse Conditional Constant Propagation) & DFA (`ZEND_OPTIMIZER_PASS_8`)
 //!
 //! - Global SSA temporary constant propagation: for any temporary Tmp(t) defined
-//!   by Move { src: Lit(l), dst: t }, AssignCv { val: Lit(l), dst: Some(t) },
+//!   by Move { src: Lit(l), dst: t }, `AssignCv` { val: Lit(l), dst: Some(t) },
 //!   copy propagation from aliases, or folded constant operations
-//!   (Bin, Unary, Cast, Strlen, TypeCheck), substitute Lit(l) at all read sites across ops and places.
+//!   (Bin, Unary, Cast, Strlen, `TypeCheck`), substitute Lit(l) at all read sites across ops and places.
 //! - Conditional branch simplification: evaluate branches with constant conditions
-//!   (JmpZ, JmpNz, CmpJmp) and simplify to Jmp or Nop.
+//!   (`JmpZ`, `JmpNz`, `CmpJmp`) and simplify to Jmp or Nop.
 //! - Inter-block forward DFA CV constant propagation: Kildall-style lattice dataflow
 //!   analysis over basic blocks, propagating constants across block boundaries and joins.
 
@@ -22,6 +22,7 @@ use crate::opcode::{
     Place, PlaceBase, PlaceId, Seg,
 };
 use php_runtime::{ArrayKey, BinaryOp, Value, ZArray, ZStr};
+use php_runtime::{KeyOwned, Kind, Owned};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum CvLattice {
@@ -64,9 +65,9 @@ fn meet_cv(a: CvLattice, b: CvLattice, literals: &mut Vec<Value>) -> CvLattice {
 /// arrays are the same with the same keys and the same values in the same
 /// order.
 fn same_constant(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Float(x), Value::Float(y)) => x.to_bits() == y.to_bits(),
-        (Value::Array(x), Value::Array(y)) => {
+    match (a.kind(), b.kind()) {
+        (Kind::Float(x), Kind::Float(y)) => x.to_bits() == y.to_bits(),
+        (Kind::Array(x), Kind::Array(y)) => {
             x.len() == y.len()
                 && x.iter()
                     .zip(y.iter())
@@ -80,14 +81,15 @@ fn same_constant(a: &Value, b: &Value) -> bool {
 /// ([`same_constant`]; sccp.c `join_partial_arrays`), as an array literal;
 /// `None` unless both are arrays.
 fn common_elements(literals: &mut Vec<Value>, l1: u32, l2: u32) -> Option<u32> {
-    let (Some(Value::Array(a)), Some(Value::Array(b))) =
-        (literals.get(l1 as usize), literals.get(l2 as usize))
-    else {
+    let (Some(Kind::Array(a)), Some(Kind::Array(b))) = (
+        literals.get(l1 as usize).map(Value::kind),
+        literals.get(l2 as usize).map(Value::kind),
+    ) else {
         return None;
     };
     let mut common = ZArray::new();
     let h = common.make_mut();
-    for (k, v) in a.iter() {
+    for (k, v) in a {
         if b.get(k).is_some_and(|w| same_constant(v, w)) {
             h.insert(k.clone(), v.clone());
         }
@@ -96,14 +98,14 @@ fn common_elements(literals: &mut Vec<Value>, l1: u32, l2: u32) -> Option<u32> {
 }
 
 fn fold_abs(val: &Value) -> Option<Value> {
-    match val {
-        Value::Int(i) => Some(if *i == i64::MIN {
+    match val.kind() {
+        Kind::Int(i) => Some(if *i == i64::MIN {
             #[allow(clippy::cast_precision_loss)]
             Value::Float(-(*i as f64))
         } else {
             Value::Int(i.abs())
         }),
-        Value::Float(fl) => Some(Value::Float(fl.abs())),
+        Kind::Float(fl) => Some(Value::Float(fl.abs())),
         _ => None,
     }
 }
@@ -113,8 +115,8 @@ fn fold_abs(val: &Value) -> Option<Value> {
 /// is deprecated", which an error handler may turn into an exception), and
 /// under `strict_types` an int, float or bool throws a `TypeError`.
 fn fold_strlen(val: &Value) -> Option<i64> {
-    match val {
-        Value::Str(s) => i64::try_from(s.len()).ok(),
+    match val.kind() {
+        Kind::Str(s) => i64::try_from(s.len()).ok(),
         _ => None,
     }
 }
@@ -142,10 +144,10 @@ fn single_dim_lit(place: &Place) -> Option<u32> {
 /// offset of a literal string (sccp.c `ct_eval_fetch_dim`). A `list()`
 /// fetch from a string gives `null`, so only arrays fold there.
 fn fold_fetch_dim(container: &Value, dim: &Value, mode: FetchMode) -> Option<Value> {
-    let val = match (container, dim) {
-        (Value::Array(arr), Value::Int(i)) => arr.get_int(*i).cloned()?,
-        (Value::Array(arr), Value::Str(s)) => arr.get_sym(s.as_bytes()).cloned()?,
-        (Value::Str(s), Value::Int(i)) if mode != FetchMode::List => {
+    let val = match (container.kind(), dim.kind()) {
+        (Kind::Array(arr), Kind::Int(i)) => arr.get_int(*i).cloned()?,
+        (Kind::Array(arr), Kind::Str(s)) => arr.get_sym(s.as_bytes()).cloned()?,
+        (Kind::Str(s), Kind::Int(i)) if mode != FetchMode::List => {
             let len = i64::try_from(s.len()).ok()?;
             let idx = if *i < 0 { i.checked_add(len)? } else { *i };
             if !(0..len).contains(&idx) {
@@ -157,14 +159,14 @@ fn fold_fetch_dim(container: &Value, dim: &Value, mode: FetchMode) -> Option<Val
         _ => return None,
     };
     // Only plain values: never hand out a reference, object or resource.
-    matches!(
-        val,
-        Value::Null
-            | Value::Bool(_)
-            | Value::Int(_)
-            | Value::Float(_)
-            | Value::Str(_)
-            | Value::Array(_)
+    val.ty_in(
+        php_runtime::tymask::UNDEF
+            | php_runtime::tymask::NULL
+            | php_runtime::tymask::BOOL
+            | php_runtime::tymask::LONG
+            | php_runtime::tymask::DOUBLE
+            | php_runtime::tymask::STRING
+            | php_runtime::tymask::ARRAY,
     )
     .then_some(val)
 }
@@ -175,21 +177,23 @@ fn fold_fetch_dim(container: &Value, dim: &Value, mode: FetchMode) -> Option<Val
 /// fold), a string offset is range-checked (only integer offsets fold), a
 /// scalar has no elements. `None` when it does not fold.
 fn fold_isset_dim(container: &Value, dim: &Value, empty: bool) -> Option<bool> {
-    match container {
-        Value::Array(arr) => {
-            let elem = match dim {
-                Value::Int(i) => arr.get_int(*i),
-                Value::Str(s) => arr.get_sym(s.as_bytes()),
+    match container.kind() {
+        Kind::Array(arr) => {
+            let elem = match dim.kind() {
+                Kind::Int(i) => arr.get_int(*i),
+                Kind::Str(s) => arr.get_sym(s.as_bytes()),
                 _ => return None,
             };
             match (empty, elem) {
-                (false, elem) => Some(elem.is_some_and(|v| !matches!(v, Value::Null))),
+                (false, elem) => Some(elem.is_some_and(|v| {
+                    !v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::NULL)
+                })),
                 (true, None) => Some(true),
                 (true, Some(v)) => const_truthiness(v).map(|t| !t),
             }
         }
-        Value::Str(s) => {
-            let Value::Int(i) = dim else {
+        Kind::Str(s) => {
+            let Kind::Int(i) = dim.kind() else {
                 return None;
             };
             let len = i64::try_from(s.len()).ok()?;
@@ -203,7 +207,7 @@ fn fold_isset_dim(container: &Value, dim: &Value, empty: bool) -> Option<bool> {
             let byte = *s.as_bytes().get(usize::try_from(idx).ok()?)?;
             Some(byte == b'0')
         }
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => Some(empty),
+        Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) => Some(empty),
         _ => None,
     }
 }
@@ -239,11 +243,11 @@ fn ct_eval_func_call(name: &[u8], args: &[&Value]) -> Option<Value> {
             php_hash::sha1(s.as_bytes()).to_vec()
         }
     };
-    match (name, args) {
-        (b"md5" | b"sha1", [Value::Str(s)]) => {
+    match (name, php_runtime::Kinds::of(args).as_slice()) {
+        (b"md5" | b"sha1", &[Kind::Str(s)]) => {
             string(php_hash::bin2hex(&digest(name, s)).into_bytes())
         }
-        (b"md5" | b"sha1", [Value::Str(s), Value::Bool(raw)]) => {
+        (b"md5" | b"sha1", &[Kind::Str(s), Kind::Bool(raw)]) => {
             let d = digest(name, s);
             string(if *raw {
                 d
@@ -251,22 +255,22 @@ fn ct_eval_func_call(name: &[u8], args: &[&Value]) -> Option<Value> {
                 php_hash::bin2hex(&d).into_bytes()
             })
         }
-        (b"bin2hex", [Value::Str(s)]) => string(php_hash::bin2hex(s.as_bytes()).into_bytes()),
-        (b"str_increment", [Value::Str(s)]) => {
+        (b"bin2hex", &[Kind::Str(s)]) => string(php_hash::bin2hex(s.as_bytes()).into_bytes()),
+        (b"str_increment", &[Kind::Str(s)]) => {
             string(php_stdstr::transform::str_increment(s.as_bytes()).ok()?)
         }
-        (b"str_decrement", [Value::Str(s)]) => {
+        (b"str_decrement", &[Kind::Str(s)]) => {
             string(php_stdstr::transform::str_decrement(s.as_bytes()).ok()?)
         }
         // `substr()` never fails (an offset or length outside the string
         // gives a shorter or empty string).
-        (b"substr", [Value::Str(s), Value::Int(off)]) => {
+        (b"substr", &[Kind::Str(s), Kind::Int(off)]) => {
             string(php_stdstr::search::substr(s.as_bytes(), *off, None).to_vec())
         }
-        (b"substr", [Value::Str(s), Value::Int(off), Value::Int(len)]) => {
+        (b"substr", &[Kind::Str(s), Kind::Int(off), Kind::Int(len)]) => {
             string(php_stdstr::search::substr(s.as_bytes(), *off, Some(*len)).to_vec())
         }
-        (b"substr", [Value::Str(s), Value::Int(off), Value::Null]) => {
+        (b"substr", &[Kind::Str(s), Kind::Int(off), Kind::Undef | Kind::Null]) => {
             string(php_stdstr::search::substr(s.as_bytes(), *off, None).to_vec())
         }
         _ => None,
@@ -295,7 +299,7 @@ fn fold_const_func_calls(
         else {
             continue;
         };
-        let Some(Value::Str(fname)) = op_array.literals.get(name as usize) else {
+        let Some(fname) = op_array.literals.get(name as usize).and_then(Value::as_str) else {
             continue;
         };
         let fname = fname.as_bytes().to_ascii_lowercase();
@@ -404,8 +408,8 @@ fn plain_cv_update(
                 fold_bin_op(BinKind::Arith(*bop), &a, &b)
             })
         }
-        Op::IncDec { kind, .. } => match literals.get(cur as usize) {
-            Some(Value::Int(i)) => match kind {
+        Op::IncDec { kind, .. } => match literals.get(cur as usize).map(Value::kind) {
+            Some(Kind::Int(i)) => match kind {
                 IncDecKind::PreInc | IncDecKind::PostInc => i.checked_add(1),
                 IncDecKind::PreDec | IncDecKind::PostDec => i.checked_sub(1),
             }
@@ -442,12 +446,12 @@ fn dim_cv_update(
         return Some((cv, None));
     };
     let new = (|| {
-        let Value::Array(arr) = literals.get(cur as usize)? else {
+        let Kind::Array(arr) = literals.get(cur as usize)?.kind() else {
             return None;
         };
-        let key = match literals.get(cv_or_lit(k, cur_state)? as usize)? {
-            Value::Int(n) => ArrayKey::Int(*n),
-            Value::Str(s) => ArrayKey::from_zstr(s),
+        let key = match literals.get(cv_or_lit(k, cur_state)? as usize)?.kind() {
+            Kind::Int(n) => ArrayKey::Int(*n),
+            Kind::Str(s) => ArrayKey::from_zstr(s),
             _ => return None,
         };
         let elem = arr.get(&key)?.clone();
@@ -456,8 +460,8 @@ fn dim_cv_update(
                 let rhs = literals.get(cv_or_lit(val, cur_state)? as usize)?.clone();
                 fold_bin_op(BinKind::Arith(*bop), &elem, &rhs)?
             }
-            Op::IncDec { kind, .. } => match elem {
-                Value::Int(i) => Value::Int(match kind {
+            Op::IncDec { kind, .. } => match elem.into_owned() {
+                Owned::Int(i) => Value::Int(match kind {
                     IncDecKind::PreInc | IncDecKind::PostInc => i.checked_add(1)?,
                     IncDecKind::PreDec | IncDecKind::PostDec => i.checked_sub(1)?,
                 }),
@@ -501,7 +505,7 @@ fn add_or_find_array_literal(literals: &mut Vec<Value>, arr: ZArray) -> u32 {
     let val = Value::Array(arr);
     if let Some(i) = literals
         .iter()
-        .position(|l| matches!(l, Value::Array(_)) && same_constant(l, &val))
+        .position(|l| l.ty_in(php_runtime::tymask::ARRAY) && same_constant(l, &val))
     {
         return u32::try_from(i).unwrap_or(u32::MAX);
     }
@@ -517,7 +521,7 @@ fn assign_dim_result(
     cur_state: &[CvLattice],
     literals: &[Value],
 ) -> Option<ZArray> {
-    let Value::Array(arr) = container else {
+    let Some(arr) = container.as_array() else {
         return None;
     };
     let v = literals.get(cv_or_lit(val, cur_state)? as usize)?.clone();
@@ -527,11 +531,11 @@ fn assign_dim_result(
         Seg::Append => {
             h.push(v).ok()?;
         }
-        Seg::Dim(k) => match literals.get(cv_or_lit(k, cur_state)? as usize)? {
-            Value::Int(n) => {
+        Seg::Dim(k) => match literals.get(cv_or_lit(k, cur_state)? as usize)?.kind() {
+            Kind::Int(n) => {
                 h.insert(*n, v);
             }
-            Value::Str(s) => {
+            Kind::Str(s) => {
                 h.insert(ArrayKey::from_zstr(s), v);
             }
             _ => return None,
@@ -619,7 +623,12 @@ fn forget_undef_uses(op: &Op, places: &[Place], cur_state: &mut [CvLattice]) {
 /// at the op), or null (sccp.c `sccp_mark_feasible_successors`: successor
 /// 1 for a null operand).
 fn coalesce_falls_through(a: Operand, state: &[CvLattice], literals: &[Value]) -> bool {
-    let null = |l: u32| matches!(literals.get(l as usize), Some(Value::Null));
+    let null = |l: u32| {
+        matches!(
+            literals.get(l as usize).map(Value::kind),
+            Some(Kind::Undef | Kind::Null)
+        )
+    };
     match a {
         Operand::Cv(cv) => match state.get(cv as usize) {
             Some(CvLattice::Undef) => true,
@@ -686,19 +695,19 @@ fn partial_assign_dim(
         .cloned();
     let mut arr = match state {
         CvLattice::Undef => ZArray::new(),
-        CvLattice::Partial(l) => match literals.get(l as usize)? {
-            Value::Array(a) => a.clone(),
+        CvLattice::Partial(l) => match literals.get(l as usize)?.kind() {
+            Kind::Array(a) => a.clone(),
             _ => return None,
         },
-        CvLattice::Const(l) if val.is_none() => match literals.get(l as usize)? {
-            Value::Array(a) => a.clone(),
+        CvLattice::Const(l) if val.is_none() => match literals.get(l as usize)?.kind() {
+            Kind::Array(a) => a.clone(),
             _ => return None,
         },
         _ => return None,
     };
-    let key = match literals.get(cv_or_lit(k, cur_state)? as usize)? {
-        Value::Int(n) => ArrayKey::Int(*n),
-        Value::Str(s) => ArrayKey::from_zstr(s),
+    let key = match literals.get(cv_or_lit(k, cur_state)? as usize)?.kind() {
+        Kind::Int(n) => ArrayKey::Int(*n),
+        Kind::Str(s) => ArrayKey::from_zstr(s),
         _ => return None,
     };
     let h = arr.make_mut();
@@ -726,16 +735,16 @@ fn partial_assign_dim(
 /// `key` is a key of the known `array`, or `None` when that is left to run
 /// time: a null key, a float that is not an integer, another type.
 fn fold_key_exists(key: &Value, array: &Value) -> Option<bool> {
-    let Value::Array(arr) = array else {
+    let Some(arr) = array.as_array() else {
         return None;
     };
-    Some(match key {
-        Value::Bool(b) => arr.get_int(i64::from(*b)).is_some(),
-        Value::Int(i) => arr.get_int(*i).is_some(),
+    Some(match key.kind() {
+        Kind::Bool(b) => arr.get_int(i64::from(*b)).is_some(),
+        Kind::Int(i) => arr.get_int(*i).is_some(),
         // `zend_dval_to_lval_silent` + `zend_is_long_compatible`.
-        Value::Float(f) => {
+        Kind::Float(f) => {
             if f.fract() != 0.0
-                || !(-9.223_372_036_854_775_808e18..9.223_372_036_854_775_808e18).contains(f)
+                || !(-9.223_372_036_854_776e18..9.223_372_036_854_776e18).contains(f)
             {
                 return None;
             }
@@ -743,7 +752,7 @@ fn fold_key_exists(key: &Value, array: &Value) -> Option<bool> {
             let l = *f as i64;
             arr.get_int(l).is_some()
         }
-        Value::Str(s) => arr.get_sym(s.as_bytes()).is_some(),
+        Kind::Str(s) => arr.get_sym(s.as_bytes()).is_some(),
         _ => return None,
     })
 }
@@ -770,8 +779,8 @@ fn in_array_call(op_array: &mut OpArray, i: usize, state: &[CvLattice]) -> bool 
         return false;
     };
     let named = matches!(
-        op_array.literals.get(*name as usize),
-        Some(Value::Str(f)) if f.as_bytes().eq_ignore_ascii_case(b"in_array")
+        op_array.literals.get(*name as usize).map(Value::kind),
+        Some(Kind::Str(f)) if f.as_bytes().eq_ignore_ascii_case(b"in_array")
     );
     if !named || super::is_disabled_function(b"in_array") {
         return false;
@@ -812,18 +821,18 @@ fn in_array_call(op_array: &mut OpArray, i: usize, state: &[CvLattice]) -> bool 
         },
         _ => return false,
     };
-    let Some(Value::Array(haystack)) = literal(haystack) else {
+    let Some(haystack) = literal(haystack).and_then(Value::as_array) else {
         return false;
     };
     let mut set = php_runtime::HashTable::with_capacity(haystack.len());
     for v in haystack.values() {
-        let key = match v {
-            Value::Str(s) if strict => ArrayKey::Str(s.clone()),
-            Value::Str(s) => match ArrayKey::from_zstr(s) {
-                key @ ArrayKey::Str(_) => key,
-                ArrayKey::Int(_) => return false,
+        let key = match v.kind() {
+            Kind::Str(s) if strict => ArrayKey::Str(s.clone()),
+            Kind::Str(s) => match ArrayKey::from_zstr(s).into_owned() {
+                KeyOwned::Str(s) => ArrayKey::Str(s),
+                KeyOwned::Int(_) => return false,
             },
-            Value::Int(n) if strict => ArrayKey::Int(*n),
+            Kind::Int(n) if strict => ArrayKey::Int(*n),
             _ => return false,
         };
         // A value listed twice is one key (`zend_hash_add` fails quietly).
@@ -913,9 +922,10 @@ fn partial_array_builds(
                             (_, Err(_)) => break,
                         },
                         Some(Operand::Lit(lit)) => {
-                            let fixed = match op_array.literals.get(*lit as usize) {
-                                Some(Value::Int(n)) => ArrayKey::Int(*n),
-                                Some(Value::Str(s)) => ArrayKey::from_zstr(s),
+                            let fixed = match op_array.literals.get(*lit as usize).map(Value::kind)
+                            {
+                                Some(Kind::Int(n)) => ArrayKey::Int(*n),
+                                Some(Kind::Str(s)) => ArrayKey::from_zstr(s),
                                 _ => break,
                             };
                             table.insert(fixed.clone(), value);
@@ -1091,12 +1101,15 @@ fn update_cv_state_for_op(
                 }
                 if *bkind == BinKind::Arith(BinaryOp::Concat) {
                     if let Some(la) = lit_a {
-                        if matches!(literals.get(la as usize), Some(Value::Str(s)) if s.is_empty())
+                        if matches!(literals.get(la as usize).map(Value::kind), Some(Kind::Str(s)) if s.is_empty())
                         {
                             if let Operand::Cv(cb) = b {
                                 // `"" . $s` is `$s` only for a string.
                                 if let Some(&CvLattice::Const(l)) = cur_state.get(*cb as usize) {
-                                    if matches!(literals.get(l as usize), Some(Value::Str(_))) {
+                                    if matches!(
+                                        literals.get(l as usize).map(Value::kind),
+                                        Some(Kind::Str(_))
+                                    ) {
                                         cur_state[cv_idx] = CvLattice::Const(l);
                                         return;
                                     }
@@ -1105,12 +1118,15 @@ fn update_cv_state_for_op(
                         }
                     }
                     if let Some(lb) = lit_b {
-                        if matches!(literals.get(lb as usize), Some(Value::Str(s)) if s.is_empty())
+                        if matches!(literals.get(lb as usize).map(Value::kind), Some(Kind::Str(s)) if s.is_empty())
                         {
                             if let Operand::Cv(ca) = a {
                                 // `"" . $s` is `$s` only for a string.
                                 if let Some(&CvLattice::Const(l)) = cur_state.get(*ca as usize) {
-                                    if matches!(literals.get(l as usize), Some(Value::Str(_))) {
+                                    if matches!(
+                                        literals.get(l as usize).map(Value::kind),
+                                        Some(Kind::Str(_))
+                                    ) {
                                         cur_state[cv_idx] = CvLattice::Const(l);
                                         return;
                                     }
@@ -1135,14 +1151,14 @@ fn update_cv_state_for_op(
                         _ => None,
                     };
                     if let Some(l2) = lit_val {
-                        let s1 = match literals.get(l1 as usize) {
-                            Some(Value::Str(s)) => Some(s.as_bytes().to_vec()),
-                            Some(Value::Int(n)) => Some(n.to_string().into_bytes()),
+                        let s1 = match literals.get(l1 as usize).map(Value::kind) {
+                            Some(Kind::Str(s)) => Some(s.as_bytes().to_vec()),
+                            Some(Kind::Int(n)) => Some(n.to_string().into_bytes()),
                             _ => None,
                         };
-                        let s2 = match literals.get(l2 as usize) {
-                            Some(Value::Str(s)) => Some(s.as_bytes().to_vec()),
-                            Some(Value::Int(n)) => Some(n.to_string().into_bytes()),
+                        let s2 = match literals.get(l2 as usize).map(Value::kind) {
+                            Some(Kind::Str(s)) => Some(s.as_bytes().to_vec()),
+                            Some(Kind::Int(n)) => Some(n.to_string().into_bytes()),
                             _ => None,
                         };
                         if let (Some(mut b1), Some(b2)) = (s1, s2) {
@@ -1160,7 +1176,7 @@ fn update_cv_state_for_op(
             let cv_idx = *cv as usize;
             if cv_idx < num_cvs {
                 if let CvLattice::Const(l) = cur_state[cv_idx] {
-                    if let Some(Value::Int(i)) = literals.get(l as usize) {
+                    if let Some(Kind::Int(i)) = literals.get(l as usize).map(Value::kind) {
                         let new_val = match kind {
                             IncDecKind::PreInc | IncDecKind::PostInc => {
                                 i.checked_add(1).map(Value::Int)
@@ -1264,10 +1280,10 @@ fn simplify_constant_branches(ops: &mut [Op], literals: &[Value]) -> bool {
             Op::JmpZ(Operand::Lit(l), target) => {
                 if let Some(va) = literals.get(*l as usize) {
                     if let Some(truthy) = const_truthiness(va) {
-                        if !truthy {
-                            *op = Op::Jmp(*target);
-                        } else {
+                        if truthy {
                             *op = Op::Nop;
+                        } else {
+                            *op = Op::Jmp(*target);
                         }
                         changed = true;
                     }
@@ -1297,7 +1313,9 @@ fn simplify_constant_branches(ops: &mut [Op], literals: &[Value]) -> bool {
                     literals.get(*la as usize).cloned(),
                     literals.get(*lb as usize).cloned(),
                 ) {
-                    if let Some(Value::Bool(res)) = fold_bin_op(*bkind, &va, &vb) {
+                    if let Some(Owned::Bool(res)) =
+                        fold_bin_op(*bkind, &va, &vb).map(Value::into_owned)
+                    {
                         if res == *jmp_if {
                             *op = Op::Jmp(*target);
                         } else {
@@ -1366,8 +1384,11 @@ fn place_sends_may_bind(op_array: &OpArray, ctx: &OptContext<'_>) -> bool {
     for op in &op_array.ops {
         match op {
             Op::InitFCall { name, fallback, .. } => {
-                let callee = match (fallback, op_array.literals.get(*name as usize)) {
-                    (None, Some(Value::Str(lc))) => {
+                let callee = match (
+                    fallback,
+                    op_array.literals.get(*name as usize).map(Value::kind),
+                ) {
+                    (None, Some(Kind::Str(lc))) => {
                         ctx.known.and_then(|known| known.find(lc.as_bytes()))
                     }
                     _ => None,
@@ -1409,7 +1430,7 @@ fn place_sends_may_bind(op_array: &OpArray, ctx: &OptContext<'_>) -> bool {
 /// `$c::f()`, `$c::K`, `$c::class`). php-src puts only a string constant
 /// there (`REQUIRES_STRING` in `zend_optimizer_update_op1_const` /
 /// `update_op2_const`), so the CV of any other constant stays
-/// (opt/sccp_024).
+/// (`opt/sccp_024`).
 fn dyn_class_cv(op: &Op) -> Option<u32> {
     let class = match op {
         Op::InitStaticCall { class, .. }
@@ -1541,17 +1562,17 @@ fn fold_const_array_builds(
                 break;
             };
             let h = arr.make_mut();
-            match (k, key) {
+            match (k, key.map(Value::kind)) {
                 (None, _) => {
                     if h.push(val).is_err() {
                         ok = false;
                         break;
                     }
                 }
-                (Some(_), Some(Value::Int(n))) => {
+                (Some(_), Some(Kind::Int(n))) => {
                     h.insert(*n, val);
                 }
-                (Some(_), Some(Value::Str(s))) => {
+                (Some(_), Some(Kind::Str(s))) => {
                     h.insert(ArrayKey::from_zstr(s), val);
                 }
                 _ => {
@@ -1771,7 +1792,7 @@ pub(crate) fn run_sccp(op_array: &mut OpArray, ctx: &OptContext<'_>) -> bool {
                         }
                     } else if *bkind == BinKind::Arith(BinaryOp::Concat) {
                         if let Some(la) = lit_a {
-                            if matches!(op_array.literals.get(la as usize), Some(Value::Str(s)) if s.is_empty())
+                            if matches!(op_array.literals.get(la as usize).map(Value::kind), Some(Kind::Str(s)) if s.is_empty())
                             {
                                 *op = Op::Cast {
                                     kind: CastKind::String,
@@ -1781,7 +1802,7 @@ pub(crate) fn run_sccp(op_array: &mut OpArray, ctx: &OptContext<'_>) -> bool {
                                 changed = true;
                             }
                         } else if let Some(lb) = lit_b {
-                            if matches!(op_array.literals.get(lb as usize), Some(Value::Str(s)) if s.is_empty())
+                            if matches!(op_array.literals.get(lb as usize).map(Value::kind), Some(Kind::Str(s)) if s.is_empty())
                             {
                                 *op = Op::Cast {
                                     kind: CastKind::String,
@@ -1793,7 +1814,10 @@ pub(crate) fn run_sccp(op_array: &mut OpArray, ctx: &OptContext<'_>) -> bool {
                         }
                     } else if *bkind == BinKind::Identical {
                         if let Some(lb) = lit_b {
-                            if matches!(op_array.literals.get(lb as usize), Some(Value::Null)) {
+                            if matches!(
+                                op_array.literals.get(lb as usize).map(Value::kind),
+                                Some(Kind::Undef | Kind::Null)
+                            ) {
                                 *op = Op::TypeCheck {
                                     a: *a,
                                     mask: type_mask::NULL,
@@ -1802,7 +1826,10 @@ pub(crate) fn run_sccp(op_array: &mut OpArray, ctx: &OptContext<'_>) -> bool {
                                 changed = true;
                             }
                         } else if let Some(la) = lit_a {
-                            if matches!(op_array.literals.get(la as usize), Some(Value::Null)) {
+                            if matches!(
+                                op_array.literals.get(la as usize).map(Value::kind),
+                                Some(Kind::Undef | Kind::Null)
+                            ) {
                                 *op = Op::TypeCheck {
                                     a: *b,
                                     mask: type_mask::NULL,
@@ -1951,7 +1978,7 @@ pub(crate) fn run_sccp(op_array: &mut OpArray, ctx: &OptContext<'_>) -> bool {
                 Op::YieldFrom {
                     src: Operand::Lit(l),
                     dst,
-                } if matches!(op_array.literals.get(*l as usize), Some(Value::Array(a)) if a.is_empty()) =>
+                } if matches!(op_array.literals.get(*l as usize).map(Value::kind), Some(Kind::Array(a)) if a.is_empty()) =>
                 {
                     *op = match *dst {
                         Some(d) => {
@@ -2067,7 +2094,7 @@ pub(crate) fn run_sccp(op_array: &mut OpArray, ctx: &OptContext<'_>) -> bool {
         // ones that keep the temporary alive (`JMP_NULL`, `FETCH_LIST_R`,
         // switch subjects), since the defining `QM_ASSIGN` goes below
         // (zend_optimizer_replace_by_const; opt/block_pass_003, 004).
-        if lit_def.iter().any(|d| d.is_some()) {
+        if lit_def.iter().any(std::option::Option::is_some) {
             for op in &mut op_array.ops {
                 for_each_operand_mut(op, |operand| {
                     // A kept read (`TmpKeep`, e.g. each arm of a `match`)
@@ -2274,25 +2301,16 @@ pub(crate) fn run_sccp(op_array: &mut OpArray, ctx: &OptContext<'_>) -> bool {
                             None
                         };
 
-                        match cond_val {
-                            Some(CvLattice::Const(l)) => {
-                                if let Some(va) = op_array.literals.get(l as usize) {
-                                    let truthy = const_truthiness(va);
-                                    if truthy == Some(false) {
-                                        if let Some(tb) = target_block {
-                                            successors.push(tb);
-                                        }
-                                    } else if truthy == Some(true) {
-                                        if let Some(fb) = fallthrough {
-                                            successors.push(fb);
-                                        }
-                                    } else {
-                                        if let Some(tb) = target_block {
-                                            successors.push(tb);
-                                        }
-                                        if let Some(fb) = fallthrough {
-                                            successors.push(fb);
-                                        }
+                        if let Some(CvLattice::Const(l)) = cond_val {
+                            if let Some(va) = op_array.literals.get(l as usize) {
+                                let truthy = const_truthiness(va);
+                                if truthy == Some(false) {
+                                    if let Some(tb) = target_block {
+                                        successors.push(tb);
+                                    }
+                                } else if truthy == Some(true) {
+                                    if let Some(fb) = fallthrough {
+                                        successors.push(fb);
                                     }
                                 } else {
                                     if let Some(tb) = target_block {
@@ -2302,14 +2320,20 @@ pub(crate) fn run_sccp(op_array: &mut OpArray, ctx: &OptContext<'_>) -> bool {
                                         successors.push(fb);
                                     }
                                 }
-                            }
-                            _ => {
+                            } else {
                                 if let Some(tb) = target_block {
                                     successors.push(tb);
                                 }
                                 if let Some(fb) = fallthrough {
                                     successors.push(fb);
                                 }
+                            }
+                        } else {
+                            if let Some(tb) = target_block {
+                                successors.push(tb);
+                            }
+                            if let Some(fb) = fallthrough {
+                                successors.push(fb);
                             }
                         }
                     }
@@ -2332,25 +2356,16 @@ pub(crate) fn run_sccp(op_array: &mut OpArray, ctx: &OptContext<'_>) -> bool {
                             None
                         };
 
-                        match cond_val {
-                            Some(CvLattice::Const(l)) => {
-                                if let Some(va) = op_array.literals.get(l as usize) {
-                                    let truthy = const_truthiness(va);
-                                    if truthy == Some(true) {
-                                        if let Some(tb) = target_block {
-                                            successors.push(tb);
-                                        }
-                                    } else if truthy == Some(false) {
-                                        if let Some(fb) = fallthrough {
-                                            successors.push(fb);
-                                        }
-                                    } else {
-                                        if let Some(tb) = target_block {
-                                            successors.push(tb);
-                                        }
-                                        if let Some(fb) = fallthrough {
-                                            successors.push(fb);
-                                        }
+                        if let Some(CvLattice::Const(l)) = cond_val {
+                            if let Some(va) = op_array.literals.get(l as usize) {
+                                let truthy = const_truthiness(va);
+                                if truthy == Some(true) {
+                                    if let Some(tb) = target_block {
+                                        successors.push(tb);
+                                    }
+                                } else if truthy == Some(false) {
+                                    if let Some(fb) = fallthrough {
+                                        successors.push(fb);
                                     }
                                 } else {
                                     if let Some(tb) = target_block {
@@ -2360,14 +2375,20 @@ pub(crate) fn run_sccp(op_array: &mut OpArray, ctx: &OptContext<'_>) -> bool {
                                         successors.push(fb);
                                     }
                                 }
-                            }
-                            _ => {
+                            } else {
                                 if let Some(tb) = target_block {
                                     successors.push(tb);
                                 }
                                 if let Some(fb) = fallthrough {
                                     successors.push(fb);
                                 }
+                            }
+                        } else {
+                            if let Some(tb) = target_block {
+                                successors.push(tb);
+                            }
+                            if let Some(fb) = fallthrough {
+                                successors.push(fb);
                             }
                         }
                     }
@@ -2531,7 +2552,7 @@ pub(crate) fn run_sccp(op_array: &mut OpArray, ctx: &OptContext<'_>) -> bool {
                 // takes only a string one.
                 let keep = dyn_class_cv(op).filter(|c| {
                     matches!(cur_state.get(*c as usize), Some(CvLattice::Const(l))
-                        if !matches!(op_array.literals.get(*l as usize), Some(Value::Str(_))))
+                        if !matches!(op_array.literals.get(*l as usize).map(Value::kind), Some(Kind::Str(_))))
                 });
                 for_each_operand_mut(op, |operand| {
                     if let Operand::Cv(cv) = operand {
@@ -2571,7 +2592,10 @@ pub(crate) fn run_sccp(op_array: &mut OpArray, ctx: &OptContext<'_>) -> bool {
                             continue;
                         };
                         if let Some(CvLattice::Const(l)) = cur_state.get(cv as usize) {
-                            if matches!(op_array.literals.get(*l as usize), Some(Value::Int(_))) {
+                            if matches!(
+                                op_array.literals.get(*l as usize).map(Value::kind),
+                                Some(Kind::Int(_))
+                            ) {
                                 *operand = Operand::Lit(*l);
                                 changed = true;
                             }
@@ -2669,12 +2693,12 @@ pub(crate) fn run_sccp(op_array: &mut OpArray, ctx: &OptContext<'_>) -> bool {
                             // sccp.c `ct_eval_isset_dim` of a partial array:
                             // a key it does not know may exist.
                             if partial {
-                                let Value::Array(arr) = container else {
+                                let Some(arr) = container.as_array() else {
                                     return None;
                                 };
-                                let known = match dim {
-                                    Value::Int(i) => arr.get_int(*i),
-                                    Value::Str(s) => arr.get_sym(s.as_bytes()),
+                                let known = match dim.kind() {
+                                    Kind::Int(i) => arr.get_int(*i),
+                                    Kind::Str(s) => arr.get_sym(s.as_bytes()),
                                     _ => None,
                                 };
                                 known?;
@@ -2735,7 +2759,7 @@ pub(crate) fn run_sccp(op_array: &mut OpArray, ctx: &OptContext<'_>) -> bool {
                     Op::JmpZ(Operand::Lit(l), target) => {
                         if let Some(va) = op_array.literals.get(*l as usize) {
                             if let Some(truthy) = const_truthiness(va) {
-                                *op = if !truthy { Op::Jmp(*target) } else { Op::Nop };
+                                *op = if truthy { Op::Nop } else { Op::Jmp(*target) };
                                 changed = true;
                             }
                         }
@@ -2760,7 +2784,9 @@ pub(crate) fn run_sccp(op_array: &mut OpArray, ctx: &OptContext<'_>) -> bool {
                             op_array.literals.get(*la as usize).cloned(),
                             op_array.literals.get(*lb as usize).cloned(),
                         ) {
-                            if let Some(Value::Bool(res)) = fold_bin_op(*bkind, &va, &vb) {
+                            if let Some(Owned::Bool(res)) =
+                                fold_bin_op(*bkind, &va, &vb).map(Value::into_owned)
+                            {
                                 *op = if res == *jmp_if {
                                     Op::Jmp(*target)
                                 } else {
@@ -3172,13 +3198,13 @@ fn fold_equal_literal_arms(op_array: &mut OpArray) -> bool {
             continue;
         };
         let same = match (
-            op_array.literals.get(*x as usize),
-            op_array.literals.get(*y as usize),
+            op_array.literals.get(*x as usize).map(Value::kind),
+            op_array.literals.get(*y as usize).map(Value::kind),
         ) {
-            (Some(Value::Null), Some(Value::Null)) => true,
-            (Some(Value::Bool(a)), Some(Value::Bool(b))) => a == b,
-            (Some(Value::Int(a)), Some(Value::Int(b))) => a == b,
-            (Some(Value::Str(a)), Some(Value::Str(b))) => a.as_bytes() == b.as_bytes(),
+            (Some(Kind::Undef | Kind::Null), Some(Kind::Undef | Kind::Null)) => true,
+            (Some(Kind::Bool(a)), Some(Kind::Bool(b))) => a == b,
+            (Some(Kind::Int(a)), Some(Kind::Int(b))) => a == b,
+            (Some(Kind::Str(a)), Some(Kind::Str(b))) => a.as_bytes() == b.as_bytes(),
             _ => false,
         };
         if !same

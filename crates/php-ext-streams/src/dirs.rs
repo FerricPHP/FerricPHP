@@ -5,6 +5,7 @@
 //! `ext/standard/dir.c`: directory handles, `scandir()`, `glob()` and the
 //! `Directory` class.
 
+use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -62,7 +63,7 @@ fn do_opendir(vm: &mut Vm, a: &Args) -> VmResult<Option<Resource>> {
         return Ok(None);
     };
     s.add_flags(flags::NO_FCLOSE);
-    let Value::Resource(r) = res::new_stream(s, data) else {
+    let Owned::Resource(r) = res::new_stream(s, data).into_owned() else {
         return Ok(None);
     };
     set_default_dir(Some(r.clone()));
@@ -123,10 +124,10 @@ fn dir_from_this(vm: &mut Vm, a: &Args) -> VmResult<(Resource, Rc<StreamCell>)> 
     // An uninitialized `$handle` (instance made without `dir()`) reads as
     // "altered" (Z_DIRECTORY_HANDLE_P is not IS_RESOURCE).
     let handle = vm.get_property(&this, "handle").map(|v| v.deref());
-    let Ok(Value::Resource(r)) = handle else {
+    let Ok(Kind::Resource(r)) = handle.as_ref().map(Value::kind) else {
         return Err(vm.throw("Error", "Internal directory stream has been altered"));
     };
-    let cell = match res::cell_of(&r) {
+    let cell = match res::cell_of(r) {
         Some(c) if !r.is_closed() && !c.is_closed() => c,
         _ => {
             return Err(vm.throw(
@@ -141,7 +142,7 @@ fn dir_from_this(vm: &mut Vm, a: &Args) -> VmResult<(Resource, Rc<StreamCell>)> 
     if !cell.get().is_some_and(|s| s.has_flag(flags::IS_DIR)) {
         return Err(vm.throw("Error", "Internal directory stream has been altered"));
     }
-    Ok((r, cell))
+    Ok((r.clone(), cell))
 }
 
 fn close_dir(vm: &mut Vm, r: &Resource, cell: &StreamCell) -> VmResult<Value> {
@@ -284,7 +285,7 @@ fn chdir(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if !allowed {
         return Ok(Value::Bool(false));
     }
-    if let Err(e) = php_support::vcwd::set_current_dir(&*php_streams::util::os_path(&path)) {
+    if let Err(e) = php_support::vcwd::set_current_dir(&php_streams::util::os_path(&path)) {
         let errno = e.raw_os_error().unwrap_or(0);
         vm.php_warning(&format!(
             "{} (errno {errno})",

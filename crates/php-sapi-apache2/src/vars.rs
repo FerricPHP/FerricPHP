@@ -11,6 +11,7 @@ use crate::backend::{Backend, IntField, StrField, Table};
 use crate::multipart::{self, RegValue, Target, UploadSettings};
 use crate::request::{Body, RequestCtx, POST_BLOCK_SIZE};
 use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
+use php_runtime::{Kind, KindMut};
 use php_stdmisc::query::{self, InputSettings, ParseKind, RegisterOptions};
 use php_vm::ext::{ParseBodyOptions, Rfc1867Event};
 use php_vm::{Throw, Vm, VmResult};
@@ -57,7 +58,7 @@ fn startup_warning(vm: &mut Vm, message: &str, docref: bool) {
 fn set_global(vm: &mut Vm, name: &str, arr: ZArray) {
     let mut g = vm.globals.borrow_mut();
     let i = g.find_or_add(name.as_bytes()) as usize;
-    g.slots[i] = Some(Value::Array(arr));
+    g.slots[i] = Value::Array(arr);
 }
 
 /// `php_register_variable_safe()` into `track`.
@@ -378,13 +379,15 @@ fn parse_cookie(vm: &mut Vm, b: &dyn Backend, settings: &InputSettings, enabled:
 
 /// `php_autoglobal_merge()`.
 fn merge(dest: &mut HashTable, src: &ZArray) {
-    for (k, v) in src.iter() {
+    for (k, v) in src {
         let v = v.deref();
-        if let (Value::Array(sa), Some(Value::Array(da))) = (&v, dest.get_mut(k).map(|d| &mut *d)) {
-            let mut da2 = da.clone();
-            merge(da2.make_mut(), sa);
-            *da = da2;
-            continue;
+        if let (Kind::Array(sa), Some(d)) = (v.kind(), dest.get_mut(k)) {
+            if let KindMut::Array(mut da) = d.kind_mut() {
+                let mut da2 = (*da).clone();
+                merge(da2.make_mut(), sa);
+                *da = da2;
+                continue;
+            }
         }
         dest.insert(k.clone(), v);
     }
@@ -611,6 +614,8 @@ pub fn parse_body(vm: &mut Vm, options: &ParseBodyOptions) -> VmResult<(ZArray, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn content_type_keys() {
@@ -654,10 +659,13 @@ mod tests {
         let mut dest = HashTable::new();
         merge(&mut dest, &a);
         merge(&mut dest, &b);
-        let Some(Value::Array(k)) = dest.get_str(b"k") else {
+        let Some(Kind::Array(k)) = dest.get_str(b"k").map(Value::kind) else {
             panic!("k missing")
         };
         assert_eq!(k.len(), 2);
-        assert!(matches!(dest.get_str(b"s"), Some(Value::Int(2))));
+        assert!(matches!(
+            dest.get_str(b"s").map(Value::kind),
+            Some(Kind::Int(2))
+        ));
     }
 }

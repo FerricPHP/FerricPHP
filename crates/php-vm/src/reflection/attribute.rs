@@ -9,6 +9,7 @@ use crate::builtins::classbuilder::ClassBuilder;
 use crate::class::{cflags, AttributeInfo, Class, ConstExpr};
 use crate::func::{flags, Args};
 use crate::vm::{PendingCall, Vm, VmResult};
+use php_runtime::Owned;
 use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
 use std::rc::Rc;
 
@@ -48,12 +49,12 @@ pub(crate) fn attributes_array_decl(
     hook: bool,
     a: &Args,
 ) -> VmResult<Value> {
-    let name = match a.get(0) {
-        Some(Value::Str(s)) => Some(s),
+    let name = match a.get(0).map(Value::into_owned) {
+        Some(Owned::Str(s)) => Some(s),
         _ => None,
     };
-    let fl = match a.get(1) {
-        Some(Value::Int(i)) => i,
+    let fl = match a.get(1).map(Value::into_owned) {
+        Some(Owned::Int(i)) => i,
         _ => 0,
     };
     // Called without its frame (the tape's pure method call, whose caller
@@ -465,20 +466,23 @@ pub(crate) fn attribute_flags(vm: &mut Vm, c: &Rc<Class>) -> VmResult<Option<i64
         return Ok(Some(target::ALL));
     };
     let v = vm.eval_const_expr(e, Some(c))?;
-    match v {
-        Value::Int(i) => {
+    match v.into_owned() {
+        Owned::Int(i) => {
             if i & !(target::ALL | target::IS_REPEATABLE) != 0 {
                 return Err(vm.make_throw("Error", "Invalid attribute flags specified"));
             }
             Ok(Some(i))
         }
-        other => Err(vm.make_throw(
-            "Error",
-            &format!(
-                "Attribute::__construct(): Argument #1 ($flags) must be of type int, {} given",
-                crate::typecheck::given_type(&other)
-            ),
-        )),
+        other => {
+            let other = Value::from(other);
+            Err(vm.make_throw(
+                "Error",
+                &format!(
+                    "Attribute::__construct(): Argument #1 ($flags) must be of type int, {} given",
+                    crate::typecheck::given_type(&other)
+                ),
+            ))
+        }
     }
 }
 

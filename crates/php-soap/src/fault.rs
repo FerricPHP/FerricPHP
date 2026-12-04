@@ -3,6 +3,7 @@
 //! `SoapFault` construction (`set_soap_fault`, `add_soap_fault`, the
 //! `SoapFault` methods).
 
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, RtResult, RuntimeError, Value, ZStr};
 
 use crate::consts::*;
@@ -114,26 +115,30 @@ pub fn construct(
 ) -> RtResult<()> {
     let mut code_ns = None;
     let mut fault_code: Option<Vec<u8>> = None;
-    if let Value::Object(_)
-    | Value::Int(_)
-    | Value::Float(_)
-    | Value::Bool(_)
-    | Value::Resource(_) = code.deref()
+    if let Owned::Object(_)
+    | Owned::Int(_)
+    | Owned::Float(_)
+    | Owned::Bool(_)
+    | Owned::Resource(_) = code.deref().into_owned()
     {
-        let given = match code.deref() {
-            Value::Object(o) => o.class_name().to_string_lossy(),
-            other => crate::client_type_name(&other).to_owned(),
+        let given = match code.deref().into_owned() {
+            Owned::Object(o) => o.class_name().to_string_lossy(),
+            other => crate::client_type_name(&Value::from(other)).to_owned(),
         };
         return Err(RuntimeError::TypeError(format!(
             "SoapFault::__construct(): Argument #1 ($code) must be of type array|string|null, {given} given"
         )));
     }
-    match code.deref() {
-        Value::Str(s) => fault_code = Some(s.as_bytes().to_vec()),
-        Value::Array(a) if a.len() == 2 => {
-            if let (Some(Value::Str(ns)), Some(Value::Str(c))) = (
+    match code.deref().into_owned() {
+        Owned::Str(s) => fault_code = Some(s.as_bytes().to_vec()),
+        Owned::Array(a) if a.len() == 2 => {
+            let (ns_v, c_v) = (
                 a.get_int(0).map(Value::deref),
                 a.get_int(1).map(Value::deref),
+            );
+            if let (Some(Kind::Str(ns)), Some(Kind::Str(c))) = (
+                ns_v.as_ref().map(Value::kind),
+                c_v.as_ref().map(Value::kind),
             ) {
                 code_ns = Some(ns.as_bytes().to_vec());
                 fault_code = Some(c.as_bytes().to_vec());
@@ -141,7 +146,7 @@ pub fn construct(
         }
         _ => {}
     }
-    let given = !matches!(code.deref(), Value::Null);
+    let given = !code.deref().is_null();
     if given && fault_code.as_ref().is_none_or(Vec::is_empty) {
         return Err(RuntimeError::ValueError(
             "SoapFault::__construct(): Argument #1 ($code) is not a valid fault code".into(),
@@ -165,12 +170,12 @@ pub fn construct(
         code: fault_code,
         string: Some(string.to_vec()),
         actor: actor.map(<[u8]>::to_vec),
-        detail: details.filter(|d| !matches!(d, Value::Null)).cloned(),
+        detail: details.filter(|d| !matches!(d.kind(), Kind::Null)).cloned(),
         name: name.filter(|n| !n.is_empty()).map(<[u8]>::to_vec),
         lang: b"en".to_vec(),
     };
     set_soap_fault(host, Some(this.clone()), &spec)?;
-    if let Some(hf) = header_fault.filter(|h| !matches!(h, Value::Null)) {
+    if let Some(hf) = header_fault.filter(|h| !matches!(h.kind(), Kind::Null)) {
         host.write_slot(this, "headerfault", hf.clone());
     }
     Ok(())

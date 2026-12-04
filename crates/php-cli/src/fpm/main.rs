@@ -55,6 +55,7 @@ mod status;
 
 use config::Config;
 use getopt::{GetOpt, Opt, INVALID};
+use php_runtime::Kind;
 #[cfg(test)]
 use request::new_vm;
 use std::fmt::Write as _;
@@ -539,13 +540,15 @@ fn slowlog_interrupt(vm: &mut php_vm::Vm) -> php_vm::ext::VmResult<()> {
     );
     // DEBUG_BACKTRACE_IGNORE_ARGS: each frame's function and its call site.
     let bt = vm.call_function("debug_backtrace", vec![Value::Int(2), Value::Int(0)]);
-    if let Ok(Value::Array(frames)) = bt {
+    if let Ok(Kind::Array(frames)) = bt.as_ref().map(Value::kind) {
         let mut left = ctx.depth;
         for (i, (_, frame)) in frames.iter().enumerate() {
-            let Value::Array(f) = frame else { continue };
-            let text = |k: &str| match f.get(&ArrayKey::from_bytes(k.as_bytes())) {
-                Some(Value::Str(s)) => String::from_utf8_lossy(s.as_bytes()).into_owned(),
-                Some(Value::Int(n)) => n.to_string(),
+            let Kind::Array(f) = frame.kind() else {
+                continue;
+            };
+            let text = |k: &str| match f.get(&ArrayKey::from_bytes(k.as_bytes())).map(Value::kind) {
+                Some(Kind::Str(s)) => String::from_utf8_lossy(s.as_bytes()).into_owned(),
+                Some(Kind::Int(n)) => n.to_string(),
                 _ => String::new(),
             };
             let mut name = text("function");

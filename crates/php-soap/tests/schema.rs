@@ -12,6 +12,8 @@
 )]
 
 use super::common;
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 use common::host::UserClass;
 use common::{output_matches, phpt_sections, soap_tests_dir, with_big_stack, Eval, TestHost};
@@ -109,8 +111,8 @@ fn test_schema(
         return false;
     }
     let req = php_soap::client::get_last(host, &x, "__last_request");
-    let req_bytes = match &req {
-        Value::Str(s) => s.as_bytes().to_vec(),
+    let req_bytes = match &req.kind() {
+        Kind::Str(s) => s.as_bytes().to_vec(),
         _ => Vec::new(),
     };
     if style == "rpc" {
@@ -220,12 +222,12 @@ fn run_one(path: &std::path::Path) -> Result<(), String> {
         ev.vars = vars;
         ev.args().map_err(|e| format!("{e:?}"))?
     };
-    let s = |i: usize, d: &str| match args.get(i) {
-        Some(Value::Str(s)) => s.to_string_lossy(),
+    let s = |i: usize, d: &str| match args.get(i).map(Value::kind) {
+        Some(Kind::Str(s)) => s.to_string_lossy(),
         _ => d.to_owned(),
     };
-    let features = match args.get(6) {
-        Some(Value::Int(i)) => *i,
+    let features = match args.get(6).map(Value::kind) {
+        Some(Kind::Int(i)) => *i,
         _ => 0,
     };
     let ok = test_schema(

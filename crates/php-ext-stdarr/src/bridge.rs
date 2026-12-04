@@ -4,6 +4,7 @@
 //! and php-stdarr's (`RtResult`, `RuntimeError`, closures).
 
 use php_runtime::{ArrayKey, PhpRef, RtResult, Value, ZStr};
+use php_runtime::{Kind, Owned};
 use php_stdarr::ArrayCallback;
 use php_vm::ext::{Args, VmResult};
 use php_vm::vm::{PendingCall, PlainClosure};
@@ -113,9 +114,9 @@ impl ArrayCallback<Vm> for VmCallback {
 /// Whether a callable names a method (`"C::m"`, `[class_or_object, m]`),
 /// whose class part depends on the calling scope.
 fn needs_resolution(cb: &Value) -> bool {
-    match cb {
-        Value::Str(s) => s.as_bytes().windows(2).any(|w| w == b"::"),
-        Value::Array(_) => true,
+    match cb.kind() {
+        Kind::Str(s) => s.as_bytes().windows(2).any(|w| w == b"::"),
+        Kind::Array(_) => true,
         _ => false,
     }
 }
@@ -177,14 +178,18 @@ pub fn check_callable(
 /// The class name a static-method callable refers to (not `self`,
 /// `parent` or `static`, which are resolved against the calling scope).
 fn callable_class(v: &Value) -> Option<ZStr> {
-    let class = match v {
-        Value::Str(s) => {
+    let class = match v.kind() {
+        Kind::Str(s) => {
             let b = s.as_bytes();
             let p = b.windows(2).position(|w| w == b"::")?;
             ZStr::from(&b[..p])
         }
-        Value::Array(a) if a.len() == 2 => match a.get(&ArrayKey::Int(0)).map(Value::deref) {
-            Some(Value::Str(c)) => c,
+        Kind::Array(a) if a.len() == 2 => match a
+            .get(&ArrayKey::Int(0))
+            .map(Value::deref)
+            .map(Value::into_owned)
+        {
+            Some(Owned::Str(c)) => c,
             _ => return None,
         },
         _ => return None,

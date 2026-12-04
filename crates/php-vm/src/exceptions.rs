@@ -16,6 +16,7 @@ use crate::object;
 use crate::opcode::FetchMode;
 use crate::vm::{FrameKind, Throw, Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, Obj, Value, ZArray, ZStr};
+use php_runtime::{KeyRef, Kind, Owned};
 use std::fmt::Write as _;
 use std::rc::Rc;
 
@@ -35,8 +36,8 @@ pub(crate) fn chain_previous(exc: &Obj, prev: &Obj) {
     {
         return;
     }
-    let previous_of = |o: &Obj| match get_base_prop(o, "previous") {
-        Some(Value::Object(n)) => Some(n),
+    let previous_of = |o: &Obj| match get_base_prop(o, "previous").map(Value::into_owned) {
+        Some(Owned::Object(n)) => Some(n),
         _ => None,
     };
     let mut ex = exc.clone();
@@ -51,7 +52,7 @@ pub(crate) fn chain_previous(exc: &Obj, prev: &Obj) {
             depth += 1;
             ancestor = previous_of(&a);
         }
-        if let Some(Value::Object(n)) = get_base_prop(&ex, "previous") {
+        if let Some(Owned::Object(n)) = get_base_prop(&ex, "previous").map(Value::into_owned) {
             if Obj::ptr_eq(&n, prev) {
                 return;
             }
@@ -89,7 +90,7 @@ pub(crate) fn get_base_prop(o: &Obj, name: &str) -> Option<Value> {
         .borrow()
         .get(slot)
         .cloned()
-        .flatten()
+        .and_then(Value::into_opt)
         .map(|v| v.deref())
 }
 
@@ -99,7 +100,7 @@ pub(crate) fn set_base_prop(o: &Obj, name: &str, v: Value) {
         let d = object::data(o);
         let mut s = d.slots.borrow_mut();
         if slot < s.len() {
-            s[slot] = Some(v);
+            s[slot] = v;
         }
     }
 }
@@ -193,23 +194,25 @@ impl Vm {
             return false;
         };
         let name = func.name().as_bytes();
-        self.autoloaders.iter().any(|l| match l.callable.deref() {
-            Value::Object(o) => {
-                f.closure().as_ref().is_some_and(|c| Obj::ptr_eq(c, &o))
-                    || f.this().is_some_and(|t| Obj::ptr_eq(t, &o))
-            }
-            Value::Str(s) => {
-                let s = s.as_bytes();
-                let s = s.strip_prefix(b"\\").unwrap_or(s);
-                let method = s.rsplit(|&b| b == b':').next().unwrap_or(s);
-                f.closure().is_none() && method.eq_ignore_ascii_case(name)
-            }
-            Value::Array(a) => matches!(
-                a.get(&ArrayKey::Int(1)).map(Value::deref),
-                Some(Value::Str(m)) if m.as_bytes().eq_ignore_ascii_case(name)
-            ),
-            _ => false,
-        })
+        self.autoloaders
+            .iter()
+            .any(|l| match l.callable.deref().into_owned() {
+                Owned::Object(o) => {
+                    f.closure().as_ref().is_some_and(|c| Obj::ptr_eq(c, &o))
+                        || f.this().is_some_and(|t| Obj::ptr_eq(t, &o))
+                }
+                Owned::Str(s) => {
+                    let s = s.as_bytes();
+                    let s = s.strip_prefix(b"\\").unwrap_or(s);
+                    let method = s.rsplit(|&b| b == b':').next().unwrap_or(s);
+                    f.closure().is_none() && method.eq_ignore_ascii_case(name)
+                }
+                Owned::Array(a) => matches!(
+                    a.get(&ArrayKey::Int(1)).map(Value::deref).map(Value::into_owned),
+                    Some(Owned::Str(m)) if m.as_bytes().eq_ignore_ascii_case(name)
+                ),
+                _ => false,
+            })
     }
 
     /// The executing user-code location ignoring the override.
@@ -451,7 +454,9 @@ impl Vm {
                         let mut args = self.trace_frame_args(idx);
                         if entering {
                             // `__call($name, $args)`: the packed arguments.
-                            if let Some(Value::Array(sent)) = args.get_int(1).map(Value::deref) {
+                            if let Some(Owned::Array(sent)) =
+                                args.get_int(1).map(Value::deref).map(Value::into_owned)
+                            {
                                 args = sent;
                             }
                         }
@@ -536,7 +541,7 @@ impl Vm {
                     Ok(o) => {
                         // The private readonly `$value` (slot 0).
                         if let Some(slot) = object::data(&o).slots.borrow_mut().first_mut() {
-                            *slot = Some(v);
+                            *slot = v;
                         }
                         Value::Object(o)
                     }
@@ -568,7 +573,7 @@ impl Vm {
                 .map(|func| func.params().to_vec())
                 .unwrap_or_default();
             for (i, a) in f.args().iter().enumerate() {
-                let Some(a) = a else { continue };
+                let Some(a) = a.as_opt() else { continue };
                 let sensitive = params
                     .get(i)
                     .or_else(|| params.last().filter(|p| p.variadic))
@@ -601,14 +606,20 @@ impl Vm {
                         .position(|n| n.as_bytes() == name.as_bytes())
                 })?;
             if f.symtab_attached() {
-                Some(st.slots.get(idx).cloned().flatten().unwrap_or(Value::Null))
+                Some(
+                    st.slots
+                        .get(idx)
+                        .cloned()
+                        .and_then(Value::into_opt)
+                        .unwrap_or(Value::Null),
+                )
             } else {
-                st.slots.get(idx).cloned().flatten()
+                st.slots.get(idx).cloned().and_then(Value::into_opt)
             }
         };
         for (i, p) in uf.params.iter().enumerate() {
             if p.variadic {
-                for a in f.args().iter().skip(i).flatten() {
+                for a in f.args().iter().skip(i).filter(|v| v.is_def()) {
                     out.push((None, a.deref(), p.sensitive));
                 }
                 for (key, value) in f.named() {
@@ -622,13 +633,13 @@ impl Vm {
             // Not yet received (RECV pending): the passed value.
             let v = from_vars(i, &p.name)
                 .or_else(|| cv(i))
-                .or_else(|| f.args().get(i).cloned().flatten())
+                .or_else(|| f.args().get(i).cloned().and_then(Value::into_opt))
                 .map(|v| v.deref())
                 .unwrap_or_default();
             out.push((None, v, p.sensitive));
         }
         // Extra args beyond the declared parameters.
-        for a in f.args().iter().skip(nparams).flatten() {
+        for a in f.args().iter().skip(nparams).filter(|v| v.is_def()) {
             out.push((None, a.deref(), false));
         }
         out
@@ -638,11 +649,11 @@ impl Vm {
     pub(crate) fn trace_to_string(&mut self, trace: &ZArray, include_main: bool) -> String {
         let mut s = String::new();
         let mut num = 0;
-        for (k, frame) in trace.iter() {
-            let Value::Array(fr) = frame.deref() else {
-                let idx = match k {
-                    ArrayKey::Int(i) => i.to_string(),
-                    ArrayKey::Str(_) => "0".to_string(),
+        for (k, frame) in trace {
+            let Owned::Array(fr) = frame.deref().into_owned() else {
+                let idx = match k.kind() {
+                    KeyRef::Int(i) => i.to_string(),
+                    KeyRef::Str(_) => "0".to_string(),
                 };
                 let _ = self.warning(&format!("Expected array for frame {idx}"));
                 continue;
@@ -660,10 +671,10 @@ impl Vm {
     fn build_trace_string(&mut self, s: &mut String, fr: &ZArray, num: usize) {
         let get = |k: &str| fr.get(&ArrayKey::Str(ZStr::from(k))).map(Value::deref);
         let _ = write!(s, "#{num} ");
-        match get("file") {
-            Some(Value::Str(file)) => {
-                let line = match get("line") {
-                    Some(Value::Int(l)) => l,
+        match get("file").map(Value::into_owned) {
+            Some(Owned::Str(file)) => {
+                let line = match get("line").map(Value::into_owned) {
+                    Some(Owned::Int(l)) => l,
                     Some(_) => {
                         let _ = self.warning("Line is not an int");
                         0
@@ -678,8 +689,8 @@ impl Vm {
             }
             None => s.push_str("[internal function]: "),
         }
-        match get("class") {
-            Some(Value::Str(c)) => s.push_str(&object::display_name(&c).to_string_lossy()),
+        match get("class").map(Value::into_owned) {
+            Some(Owned::Str(c)) => s.push_str(&object::display_name(&c).to_string_lossy()),
             Some(_) => {
                 let _ = self.warning("Value for class is not a string");
                 s.push_str("[unknown]");
@@ -687,8 +698,8 @@ impl Vm {
             None => {}
         }
         for key in ["type", "function"] {
-            match get(key) {
-                Some(Value::Str(t)) => s.push_str(&t.to_string_lossy()),
+            match get(key).map(Value::into_owned) {
+                Some(Owned::Str(t)) => s.push_str(&t.to_string_lossy()),
                 Some(_) => {
                     let _ = self.warning(&format!("Value for {key} is not a string"));
                     s.push_str("[unknown]");
@@ -697,8 +708,8 @@ impl Vm {
             }
         }
         s.push('(');
-        match get("args") {
-            Some(Value::Array(args)) => {
+        match get("args").map(Value::into_owned) {
+            Some(Owned::Array(args)) => {
                 let rendered = self.trace_args_list(&args);
                 s.push_str(&rendered);
             }
@@ -713,11 +724,11 @@ impl Vm {
     /// `build_trace_args_list`: a frame's `args` as `a, b, name: c`.
     pub(crate) fn trace_args_list(&mut self, args: &ZArray) -> String {
         let mut s = String::new();
-        for (k, a) in args.iter() {
+        for (k, a) in args {
             if !s.is_empty() {
                 s.push_str(", ");
             }
-            if let ArrayKey::Str(name) = k {
+            if let KeyRef::Str(name) = k.kind() {
                 s.push_str(&name.to_string_lossy());
                 s.push_str(": ");
             }
@@ -731,12 +742,12 @@ impl Vm {
     pub(crate) fn trace_arg(&mut self, v: &Value) -> String {
         let maxlen =
             usize::try_from(self.ini.get_long("zend.exception_string_param_max_len")).unwrap_or(15);
-        match v {
-            Value::Null => "NULL".into(),
-            Value::Bool(true) => "true".into(),
-            Value::Bool(false) => "false".into(),
-            Value::Int(i) => i.to_string(),
-            Value::Float(f) => {
+        match v.kind() {
+            Kind::Undef | Kind::Null => "NULL".into(),
+            Kind::Bool(true) => "true".into(),
+            Kind::Bool(false) => "false".into(),
+            Kind::Int(i) => i.to_string(),
+            Kind::Float(f) => {
                 let mut s = php_runtime::float::zend_gcvt(
                     *f,
                     i32::try_from(self.precision).unwrap_or(14).max(1),
@@ -748,7 +759,7 @@ impl Vm {
                 }
                 s
             }
-            Value::Str(st) => {
+            Kind::Str(st) => {
                 let b = st.as_bytes();
                 let n = b.len().min(maxlen);
                 let mut s = String::from("'");
@@ -759,8 +770,8 @@ impl Vm {
                 s.push('\'');
                 s
             }
-            Value::Array(_) => "Array".into(),
-            Value::Object(o) => {
+            Kind::Array(_) => "Array".into(),
+            Kind::Object(o) => {
                 let cls = object::class_of(o);
                 if cls.is_enum() {
                     let case = self
@@ -771,8 +782,8 @@ impl Vm {
                 }
                 format!("Object({})", object::display_name(&cls.name))
             }
-            Value::Resource(r) => format!("Resource id #{}", r.handle()),
-            Value::Reference(r) => self.trace_arg(&r.get()),
+            Kind::Resource(r) => format!("Resource id #{}", r.handle()),
+            Kind::Reference(r) => self.trace_arg(&r.get()),
         }
     }
 
@@ -782,25 +793,25 @@ impl Vm {
         let v = v.deref();
         let max_len = self.ini.get_long("zend.exception_string_param_max_len");
         let ignore_args = self.ini.get_bool("zend.exception_ignore_args");
-        let renderable = match &v {
-            Value::Str(_) => max_len != 0,
-            Value::Object(o) => object::class_of(o).is_enum(),
-            Value::Array(_) | Value::Resource(_) => false,
+        let renderable = match v.kind() {
+            Kind::Str(_) => max_len != 0,
+            Kind::Object(o) => object::class_of(o).is_enum(),
+            Kind::Array(_) | Kind::Resource(_) => false,
             _ => true,
         };
         let desc = if ignore_args || !renderable {
-            let ty = match &v {
-                Value::Object(o) => {
+            let ty = match v.kind() {
+                Kind::Object(o) => {
                     object::display_name(&object::class_of(o).name).to_string_lossy()
                 }
-                Value::Null => "null".into(),
-                Value::Bool(_) => "bool".into(),
-                Value::Int(_) => "int".into(),
-                Value::Float(_) => "float".into(),
-                Value::Str(_) => "string".into(),
-                Value::Array(_) => "array".into(),
-                Value::Resource(_) => "resource".into(),
-                Value::Reference(_) => String::new(),
+                Kind::Undef | Kind::Null => "null".into(),
+                Kind::Bool(_) => "bool".into(),
+                Kind::Int(_) => "int".into(),
+                Kind::Float(_) => "float".into(),
+                Kind::Str(_) => "string".into(),
+                Kind::Array(_) => "array".into(),
+                Kind::Resource(_) => "resource".into(),
+                Kind::Reference(_) => String::new(),
             };
             format!("of type {ty}")
         } else {
@@ -1001,8 +1012,8 @@ fn get_severity(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `Exception::getTraceAsString` for `o`.
 fn trace_as_string(vm: &mut Vm, o: &Obj) -> VmResult<String> {
     let t = read_prop(vm, o, "trace")?;
-    Ok(match t {
-        Value::Array(t) => vm.trace_to_string(&t, true),
+    Ok(match t.into_owned() {
+        Owned::Array(t) => vm.trace_to_string(&t, true),
         _ => "#0 {main}".to_string(),
     })
 }
@@ -1018,8 +1029,8 @@ fn observed_trace_as_string(vm: &mut Vm, o: &Obj) -> VmResult<String> {
     let Some(m) = m else {
         return trace_as_string(vm, o);
     };
-    Ok(match vm.call_method(o, &m, Vec::new())? {
-        Value::Str(s) => s.to_string_lossy(),
+    Ok(match vm.call_method(o, &m, Vec::new())?.into_owned() {
+        Owned::Str(s) => s.to_string_lossy(),
         _ => String::new(),
     })
 }
@@ -1074,8 +1085,8 @@ fn exc_to_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             s.extend_from_slice(&out);
         }
         out = s;
-        cur = match read_prop(vm, &e, "previous")? {
-            Value::Object(p) if vm.instance_of(&p, b"throwable") && !seen.contains(&p.addr()) => {
+        cur = match read_prop(vm, &e, "previous")?.into_owned() {
+            Owned::Object(p) if vm.instance_of(&p, b"throwable") && !seen.contains(&p.addr()) => {
                 Some(p)
             }
             _ => None,
@@ -1093,18 +1104,18 @@ fn exc_wakeup(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     for (name, ok) in [
         (
             "message",
-            (|v: &Value| matches!(v, Value::Str(_))) as fn(&Value) -> bool,
+            (|v: &Value| v.ty_in(php_runtime::tymask::STRING)) as fn(&Value) -> bool,
         ),
         // A string code (PDOException's SQLSTATE) is kept (GH-25299).
         ("code", |v: &Value| {
-            matches!(v, Value::Int(_) | Value::Str(_))
+            v.ty_in(php_runtime::tymask::LONG | php_runtime::tymask::STRING)
         }),
     ] {
         if let Some(v) = get_base_prop(&o, name) {
             if !v.is_null() && !ok(&v) {
                 if let Some(slot) = base_slot(&o, name) {
                     if let Some(s) = object::data(&o).slots.borrow_mut().get_mut(slot) {
-                        *s = None;
+                        *s = Value::UNDEF;
                     }
                 }
             }

@@ -16,6 +16,7 @@ use crate::opcode::{
     MatchKey, MatchTable, NullChain, Op, Operand, Place, PlaceBase, Seg, UnKind,
 };
 use php_runtime::{BinaryOp, CollectingContext, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 
 /// `zend_is_auto_global()` at compile time: whether `name` is a
 /// superglobal (always global). Like php-src, naming one arms its JIT
@@ -189,7 +190,10 @@ impl Compiler<'_> {
         match cref {
             ast::ClassRef::Expr(e) => {
                 // `zend_compile_class_ref`, as in `Compiler::class_spec`.
-                if !matches!(self.try_fold(e), None | Some(Value::Str(_))) {
+                if !matches!(
+                    self.try_fold(e).map(Value::into_owned),
+                    None | Some(Owned::Str(_))
+                ) {
                     return self.err("Illegal class name", e.span.line);
                 }
                 Ok(ClassSpec::Dyn(self.compile_chain(e)?))
@@ -692,12 +696,11 @@ impl Compiler<'_> {
                 }
                 // With a value, ZEND_YIELD is emitted on the line compiling
                 // it left; a bare `yield` is on its own line.
-                let v = match value {
-                    Some(v) => Some(self.compile_expr(v)?),
-                    None => {
-                        self.f().line = line;
-                        None
-                    }
+                let v = if let Some(v) = value {
+                    Some(self.compile_expr(v)?)
+                } else {
+                    self.f().line = line;
+                    None
                 };
                 self.emit(Op::Yield {
                     key: k,
@@ -958,7 +961,7 @@ impl Compiler<'_> {
                 let Some(v) = self.try_fold(&it.value) else {
                     return Ok(());
                 };
-                if bad.is_none() && !matches!(v, Value::Array(_)) {
+                if bad.is_none() && !v.ty_in(php_runtime::tymask::ARRAY) {
                     bad = Some(v);
                 }
             } else if it.by_ref
@@ -1090,7 +1093,7 @@ impl Compiler<'_> {
                 }
             }
         }
-        if keys.iter().any(|k| matches!(k, Value::Array(_))) {
+        if keys.iter().any(|k| k.ty_in(php_runtime::tymask::ARRAY)) {
             return self.err("Illegal offset type", line);
         }
         Ok(())
@@ -1158,7 +1161,10 @@ impl Compiler<'_> {
     /// `zend_compile_static_call` reject a constant that is not a string.
     fn method_member_name(&mut self, n: &MemberName, line: u32) -> CResult<Operand> {
         if let MemberName::Expr(e) = n {
-            if !matches!(self.try_fold(e), None | Some(Value::Str(_))) {
+            if !matches!(
+                self.try_fold(e).map(Value::into_owned),
+                None | Some(Owned::Str(_))
+            ) {
                 return self.err("Method name must be a string", line);
             }
         }
@@ -1206,8 +1212,8 @@ impl Compiler<'_> {
             ExprKind::Var(VarName::Expr(ne)) => {
                 // zend_compile_simple_var_no_cv: a constant name that is an
                 // auto-global (`${'_SERVER'}`) is a global fetch.
-                let global = match self.try_fold(ne) {
-                    Some(Value::Str(s)) if is_superglobal(s.as_bytes()) => Some(s),
+                let global = match self.try_fold(ne).map(Value::into_owned) {
+                    Some(Owned::Str(s)) if is_superglobal(s.as_bytes()) => Some(s),
                     _ => None,
                 };
                 if let Some(s) = global {
@@ -1307,7 +1313,12 @@ impl Compiler<'_> {
                 let n = match name {
                     // zend_delayed_compile_prop converts a constant name to
                     // a string at compile time.
-                    MemberName::Expr(e) if matches!(self.try_fold(e), Some(Value::Array(_))) => {
+                    MemberName::Expr(e)
+                        if matches!(
+                            self.try_fold(e).map(Value::into_owned),
+                            Some(Owned::Array(_))
+                        ) =>
+                    {
                         self.warnings.push((
                             2,
                             "Array to string conversion".to_string(),
@@ -1528,7 +1539,10 @@ impl Compiler<'_> {
         let Operand::Lit(i) = operand else {
             return operand;
         };
-        if !matches!(self.fref().literals.get(i as usize), Some(Value::Array(_))) {
+        if !matches!(
+            self.fref().literals.get(i as usize).map(Value::kind),
+            Some(Kind::Array(_))
+        ) {
             return operand;
         }
         let dst = self.tmp();
@@ -1551,7 +1565,7 @@ impl Compiler<'_> {
         let bop = map_binop(op)?;
         let lits = &self.fref().literals;
         let (x, y) = (lits.get(a as usize)?, lits.get(b as usize)?);
-        if matches!(x, Value::Array(_)) || matches!(y, Value::Array(_)) {
+        if x.ty_in(php_runtime::tymask::ARRAY) || y.ty_in(php_runtime::tymask::ARRAY) {
             return None;
         }
         let mut ctx = CollectingContext::new();
@@ -1898,13 +1912,12 @@ impl Compiler<'_> {
                 }
                 first = false;
             }
-            let key = match &it.key {
-                Some(k) => self.compile_expr(k)?,
-                None => {
-                    let k = self.lit(Value::Int(idx));
-                    idx += 1;
-                    k
-                }
+            let key = if let Some(k) = &it.key {
+                self.compile_expr(k)?
+            } else {
+                let k = self.lit(Value::Int(idx));
+                idx += 1;
+                k
             };
             let elem = self.fetch_place(
                 Place {
@@ -1976,13 +1989,12 @@ impl Compiler<'_> {
                 idx += 1;
                 continue;
             };
-            let key = match &it.key {
-                Some(k) => self.compile_expr(k)?,
-                None => {
-                    let k = self.lit(Value::Int(idx));
-                    idx += 1;
-                    k
-                }
+            let key = if let Some(k) = &it.key {
+                self.compile_expr(k)?
+            } else {
+                let k = self.lit(Value::Int(idx));
+                idx += 1;
+                k
             };
             let mut p = src.clone();
             // Offsets of the source place must not be consumed twice.
@@ -2296,7 +2308,7 @@ impl Compiler<'_> {
             if f.iter().any(u8::is_ascii_uppercase) {
                 self.lit_str(&f.to_ascii_lowercase())
             } else {
-                self.lit_str(&f)
+                self.lit_str(f)
             }
         });
         self.emit(Op::InitFCall {
@@ -2974,7 +2986,10 @@ impl Compiler<'_> {
                 let spec = match &**class {
                     ast::ClassRef::Name(cn) => self.class_spec_name(cn)?,
                     ast::ClassRef::Expr(e) => {
-                        if !matches!(self.try_fold(e), None | Some(Value::Str(_))) {
+                        if !matches!(
+                            self.try_fold(e).map(Value::into_owned),
+                            None | Some(Owned::Str(_))
+                        ) {
                             return self.err("Illegal class name", e.span.line);
                         }
                         let c = self.compile_expr(e)?;
@@ -2987,7 +3002,10 @@ impl Compiler<'_> {
         };
         let arr = self.compile_expr(array)?;
         if let Operand::Lit(i) = arr {
-            if !matches!(self.fref().literals.get(i as usize), Some(Value::Array(_))) {
+            if !matches!(
+                self.fref().literals.get(i as usize).map(Value::kind),
+                Some(Kind::Array(_))
+            ) {
                 let f = self.f();
                 f.ops.truncate(mark);
                 f.lines.truncate(mark);
@@ -3320,8 +3338,8 @@ impl Compiler<'_> {
                     && positional.len() == 1
                     && self.opts.strlen_builtin =>
             {
-                match self.try_fold(positional[0]) {
-                    Some(Value::Str(s)) => {
+                match self.try_fold(positional[0]).map(Value::into_owned) {
+                    Some(Owned::Str(s)) => {
                         let len = i64::try_from(s.len()).unwrap_or(i64::MAX);
                         Ok(Some(self.lit(Value::Int(len))))
                     }
@@ -3631,12 +3649,11 @@ impl Compiler<'_> {
         }
         // `ZEND_GET_CLASS` with an argument is emitted after compiling it,
         // on the line that left (see `compile_special_opcode`).
-        let a = match arg {
-            Some(e) => self.compile_expr(e)?,
-            None => {
-                self.f().line = line;
-                Operand::Unused
-            }
+        let a = if let Some(e) = arg {
+            self.compile_expr(e)?
+        } else {
+            self.f().line = line;
+            Operand::Unused
         };
         let dst = need.then(|| self.tmp());
         if lc == b"get_called_class".as_slice() {
@@ -3687,7 +3704,7 @@ impl Compiler<'_> {
             ExprKind::Float(f) => Value::Float(*f),
             _ => return None,
         };
-        if let Value::Str(s) = &name {
+        if let Some(s) = name.as_str() {
             let n = s.as_bytes();
             if n.eq_ignore_ascii_case(b"true")
                 || n.eq_ignore_ascii_case(b"false")
@@ -3750,25 +3767,25 @@ impl Compiler<'_> {
                 ) {
                     return None;
                 }
-                match self.try_fold(e)? {
-                    Value::Float(f) if f.is_nan() => return None,
-                    v => v.to_bool(&mut CollectingContext::new()).ok()?,
+                match self.try_fold(e)?.into_owned() {
+                    Owned::Float(f) if f.is_nan() => return None,
+                    v => Value::from(v).to_bool(&mut CollectingContext::new()).ok()?,
                 }
             }
         };
         if !matches!(args[1].kind, ExprKind::Array { .. }) {
             return None;
         }
-        let Value::Array(haystack) = self.try_fold(args[1])? else {
+        let Owned::Array(haystack) = self.try_fold(args[1])?.into_owned() else {
             return None;
         };
         let mut set = php_runtime::HashTable::with_capacity(haystack.len());
         for v in haystack.values() {
-            let key = match v {
-                Value::Str(s) if strict || !php_runtime::numeric::is_numeric(s.as_bytes()) => {
+            let key = match v.kind() {
+                Kind::Str(s) if strict || !php_runtime::numeric::is_numeric(s.as_bytes()) => {
                     php_runtime::ArrayKey::Str(s.clone())
                 }
-                Value::Int(i) if strict => php_runtime::ArrayKey::Int(*i),
+                Kind::Int(i) if strict => php_runtime::ArrayKey::Int(*i),
                 _ => return None,
             };
             // A value listed twice is one key (`zend_hash_add` fails quietly).
@@ -3801,7 +3818,7 @@ impl Compiler<'_> {
         let Some(format) = args.first().and_then(|e| self.try_fold(e)) else {
             return Ok(None);
         };
-        let Value::Str(format) = format else {
+        let Owned::Str(format) = format.into_owned() else {
             return Ok(None);
         };
         let format = format.as_bytes();
@@ -3870,7 +3887,7 @@ impl Compiler<'_> {
                 let constant = &self.fref().literals[idx as usize];
                 // Arrays warn at run time; floats follow the runtime
                 // `precision` INI setting.
-                if !matches!(constant, Value::Array(_) | Value::Float(_)) {
+                if !constant.ty_in(php_runtime::tymask::ARRAY | php_runtime::tymask::DOUBLE) {
                     if let Ok(string) = constant.to_zstr(&mut CollectingContext::new()) {
                         parts.push(self.lit(Value::Str(string)));
                         continue;
@@ -3926,10 +3943,10 @@ impl Compiler<'_> {
         if matches!(e.kind, ExprKind::Int(_) | ExprKind::Float(_)) {
             return self.err("Illegal class name", e.span.line);
         }
-        match self.try_fold(e) {
-            Some(Value::Str(_)) | None => Ok(()),
+        match self.try_fold(e).map(Value::into_owned) {
+            Some(Owned::Str(_)) | None => Ok(()),
             Some(v) => self.err(
-                format!("Cannot use \"::class\" on {}", v.value_name()),
+                format!("Cannot use \"::class\" on {}", Value::from(v).value_name()),
                 e.span.line,
             ),
         }
@@ -4055,7 +4072,7 @@ impl Compiler<'_> {
                 let bop = map_binop(*op)?;
                 let l = self.try_fold(left)?;
                 let r = self.try_fold(right)?;
-                if matches!(l, Value::Array(_)) || matches!(r, Value::Array(_)) {
+                if l.ty_in(php_runtime::tymask::ARRAY) || r.ty_in(php_runtime::tymask::ARRAY) {
                     return None;
                 }
                 let mut ctx = CollectingContext::new();
@@ -4078,11 +4095,11 @@ impl Compiler<'_> {
                         None => {
                             t.push(v).ok()?;
                         }
-                        Some(k) => match self.try_fold(k)? {
-                            Value::Int(i) => {
+                        Some(k) => match self.try_fold(k)?.into_owned() {
+                            Owned::Int(i) => {
                                 t.insert(i, v);
                             }
-                            Value::Str(s) => {
+                            Owned::Str(s) => {
                                 t.insert(php_runtime::ArrayKey::from_zstr(&s), v);
                             }
                             _ => return None,
@@ -4323,16 +4340,16 @@ pub(crate) fn dirname(path: &[u8]) -> Vec<u8> {
 /// `zend_is_true` of a compile-time literal (`None` for values whose
 /// truthiness is not static).
 pub(crate) fn const_truthiness(v: &Value) -> Option<bool> {
-    match v {
-        Value::Null => Some(false),
-        Value::Bool(b) => Some(*b),
-        Value::Int(i) => Some(*i != 0),
+    match v.kind() {
+        Kind::Undef | Kind::Null => Some(false),
+        Kind::Bool(b) => Some(*b),
+        Kind::Int(i) => Some(*i != 0),
         // Coercing NAN to bool warns at run time ("unexpected NAN value was
         // coerced to bool"), so its truthiness is never folded.
-        Value::Float(f) if f.is_nan() => None,
-        Value::Float(f) => Some(*f != 0.0),
-        Value::Str(s) => Some(!(s.is_empty() || s.as_bytes() == b"0")),
-        Value::Array(a) => Some(!a.is_empty()),
+        Kind::Float(f) if f.is_nan() => None,
+        Kind::Float(f) => Some(*f != 0.0),
+        Kind::Str(s) => Some(!(s.is_empty() || s.as_bytes() == b"0")),
+        Kind::Array(a) => Some(!a.is_empty()),
         _ => None,
     }
 }
@@ -4378,9 +4395,9 @@ fn reads_append(e: &Expr) -> bool {
 fn match_prefolded_conds(c: &Compiler<'_>, arms: &[ast::MatchArm]) -> usize {
     let mut n = 0;
     for cond in arms.iter().filter_map(|a| a.conds.as_ref()).flatten() {
-        match c.try_fold(cond) {
+        match c.try_fold(cond).map(Value::into_owned) {
             None => break,
-            Some(Value::Int(_) | Value::Str(_)) => n += 1,
+            Some(Owned::Int(_) | Owned::Str(_)) => n += 1,
             Some(_) => return n + 1,
         }
     }
@@ -4398,9 +4415,9 @@ fn match_jumptable_keys(
     let mut keys = Vec::new();
     for (i, arm) in arms.iter().enumerate() {
         for cond in arm.conds.iter().flatten() {
-            let key = match c.try_fold(cond)? {
-                Value::Int(n) => MatchKey::Int(n),
-                Value::Str(s) => MatchKey::Str(s.as_bytes().into()),
+            let key = match c.try_fold(cond)?.into_owned() {
+                Owned::Int(n) => MatchKey::Int(n),
+                Owned::Str(s) => MatchKey::Str(s.as_bytes().into()),
                 _ => return None,
             };
             keys.push((i, key));

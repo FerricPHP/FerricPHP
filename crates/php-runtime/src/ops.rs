@@ -19,7 +19,8 @@
     clippy::match_same_arms
 )]
 
-use crate::array::{HashTable, ZArray};
+#[allow(unused_imports)]
+use crate::array::{ArrayKey, HashTable, KeyOwned, KeyRef, ZArray};
 use crate::convert::{
     double_to_zstr, dval_to_lval_safe, long_to_zstr, nan_coerced_warning, number_value,
     try_convert_to_number, try_get_long,
@@ -28,15 +29,17 @@ use crate::error::{BinaryOp, CastTarget, ErrorLevel, RtResult, RuntimeContext, R
 use crate::float::{format_double_buf, DoubleBuf};
 use crate::numeric::{is_numeric_string_ex, Number};
 use crate::string::{binary_strcmp, format_long, ZStr, LONG_MAX_LEN};
-use crate::value::{Obj, Value};
+use crate::value::{ty, Obj, Value};
+#[allow(unused_imports)]
+use crate::value::{Kind, KindMut, Owned};
 use std::borrow::Cow;
 use std::cell::RefCell;
 
 /// Dereferences a value without cloning when it is not a reference.
 fn deref(v: &Value) -> Cow<'_, Value> {
-    match v {
-        Value::Reference(r) => Cow::Owned(r.get()),
-        other => Cow::Borrowed(other),
+    match v.kind() {
+        Kind::Reference(r) => Cow::Owned(r.get()),
+        _ => Cow::Borrowed(v),
     }
 }
 
@@ -56,7 +59,7 @@ fn try_object_op(
     b: &Value,
     ctx: &mut (impl RuntimeContext + ?Sized),
 ) -> RtResult<Option<Value>> {
-    if matches!(a, Value::Object(_)) || matches!(b, Value::Object(_)) {
+    if a.ty_in(crate::tymask::OBJECT) || b.ty_in(crate::tymask::OBJECT) {
         return ctx.do_operation(op, a, b);
     }
     Ok(None)
@@ -85,23 +88,23 @@ fn three_way_i(a: i64, b: i64) -> i32 {
 
 #[allow(clippy::cast_precision_loss)]
 fn arith_fast(op: BinaryOp, a: &Value, b: &Value) -> Option<Value> {
-    use Value::{Float, Int};
-    Some(match (op, a, b) {
+    use Kind::{Float, Int};
+    Some(match (op, a.kind(), b.kind()) {
         (BinaryOp::Add, Int(x), Int(y)) => match x.checked_add(*y) {
-            Some(r) => Int(r),
-            None => Float(*x as f64 + *y as f64),
+            Some(r) => Value::Int(r),
+            None => Value::Float(*x as f64 + *y as f64),
         },
         (BinaryOp::Sub, Int(x), Int(y)) => match x.checked_sub(*y) {
-            Some(r) => Int(r),
-            None => Float(*x as f64 - *y as f64),
+            Some(r) => Value::Int(r),
+            None => Value::Float(*x as f64 - *y as f64),
         },
         (BinaryOp::Mul, Int(x), Int(y)) => match x.checked_mul(*y) {
-            Some(r) => Int(r),
-            None => Float(*x as f64 * *y as f64),
+            Some(r) => Value::Int(r),
+            None => Value::Float(*x as f64 * *y as f64),
         },
         (_, Float(_) | Int(_), Float(_) | Int(_)) => {
             let (x, y) = (as_f64(a), as_f64(b));
-            Float(match op {
+            Value::Float(match op {
                 BinaryOp::Add => x + y,
                 BinaryOp::Sub => x - y,
                 BinaryOp::Mul => x * y,
@@ -114,9 +117,9 @@ fn arith_fast(op: BinaryOp, a: &Value, b: &Value) -> Option<Value> {
 
 #[allow(clippy::cast_precision_loss)]
 fn as_f64(v: &Value) -> f64 {
-    match v {
-        Value::Int(i) => *i as f64,
-        Value::Float(f) => *f,
+    match v.kind() {
+        Kind::Int(i) => *i as f64,
+        Kind::Float(f) => *f,
         _ => 0.0,
     }
 }
@@ -135,7 +138,7 @@ fn arith(
         return Ok(r);
     }
     if op == BinaryOp::Add {
-        if let (Value::Array(x), Value::Array(y)) = (&*a, &*b) {
+        if let (Kind::Array(x), Kind::Array(y)) = (a.kind(), b.kind()) {
             return Ok(Value::Array(array_union(x, y)));
         }
     }
@@ -193,8 +196,8 @@ fn pow_base(
     b: &Value,
     ctx: &mut (impl RuntimeContext + ?Sized),
 ) -> RtResult<Option<Value>> {
-    Ok(Some(match (a, b) {
-        (Value::Int(base), Value::Int(exp)) => {
+    Ok(Some(match (a.kind(), b.kind()) {
+        (Kind::Int(base), Kind::Int(exp)) => {
             if *exp >= 0 {
                 let (mut l1, mut l2, mut i) = (1i64, *base, *exp);
                 if i == 0 {
@@ -232,7 +235,7 @@ fn pow_base(
                 Value::Float(safe_pow(*base as f64, *exp as f64, ctx)?)
             }
         }
-        (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) => {
+        (Kind::Int(_) | Kind::Float(_), Kind::Int(_) | Kind::Float(_)) => {
             Value::Float(safe_pow(as_f64(a), as_f64(b), ctx)?)
         }
         _ => return Ok(None),
@@ -265,8 +268,8 @@ enum DivStatus {
 
 #[allow(clippy::cast_precision_loss)]
 fn div_base(a: &Value, b: &Value) -> DivStatus {
-    match (a, b) {
-        (Value::Int(x), Value::Int(y)) => {
+    match (a.kind(), b.kind()) {
+        (Kind::Int(x), Kind::Int(y)) => {
             if *y == 0 {
                 DivStatus::ByZero
             } else if *y == -1 && *x == i64::MIN {
@@ -277,7 +280,7 @@ fn div_base(a: &Value, b: &Value) -> DivStatus {
                 DivStatus::Ok(Value::Float(*x as f64 / *y as f64))
             }
         }
-        (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) => {
+        (Kind::Int(_) | Kind::Float(_), Kind::Int(_) | Kind::Float(_)) => {
             let y = as_f64(b);
             if y == 0.0 {
                 DivStatus::ByZero
@@ -323,14 +326,14 @@ fn long_operands(
     b: &Value,
     ctx: &mut (impl RuntimeContext + ?Sized),
 ) -> RtResult<Result<(i64, i64), Value>> {
-    if let (Value::Int(x), Value::Int(y)) = (a, b) {
+    if let (Kind::Int(x), Kind::Int(y)) = (a.kind(), b.kind()) {
         return Ok(Ok((*x, *y)));
     }
     let (a, b) = (deref(a), deref(b));
-    let x = if let Value::Int(x) = &*a {
+    let x = if let Kind::Int(x) = a.kind() {
         *x
     } else {
-        if let Value::Object(_) = &*a {
+        if let Some(_) = a.as_object() {
             if let Some(r) = ctx.do_operation(op, &a, &b)? {
                 return Ok(Err(r));
             }
@@ -340,10 +343,10 @@ fn long_operands(
             None => return Err(binop_error(op, &a, &b)),
         }
     };
-    let y = if let Value::Int(y) = &*b {
+    let y = if let Kind::Int(y) = b.kind() {
         *y
     } else {
-        if let Value::Object(_) = &*b {
+        if let Some(_) = b.as_object() {
             if let Some(r) = ctx.do_operation(op, &a, &b)? {
                 return Ok(Err(r));
             }
@@ -453,11 +456,11 @@ fn bitwise(
         BinaryOp::BitAnd => x & y,
         _ => x ^ y,
     };
-    if let (Value::Int(x), Value::Int(y)) = (a, b) {
+    if let (Kind::Int(x), Kind::Int(y)) = (a.kind(), b.kind()) {
         return Ok(Value::Int(f(*x, *y)));
     }
     let (da, db) = (deref(a), deref(b));
-    if let (Value::Str(x), Value::Str(y)) = (&*da, &*db) {
+    if let (Kind::Str(x), Kind::Str(y)) = (da.kind(), db.kind()) {
         let (x, y) = (x.as_bytes(), y.as_bytes());
         let (longer, shorter) = if x.len() >= y.len() { (x, y) } else { (y, x) };
         let fb = |p: u8, q: u8| match op {
@@ -499,21 +502,21 @@ pub fn bit_xor(a: &Value, b: &Value, ctx: &mut (impl RuntimeContext + ?Sized)) -
 /// `~` (`bitwise_not_function`).
 pub fn bit_not(a: &Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<Value> {
     let a = deref(a);
-    match &*a {
-        Value::Int(i) => Ok(Value::Int(!i)),
-        Value::Float(d) => Ok(Value::Int(!dval_to_lval_safe(*d, ctx)?)),
-        Value::Str(s) => Ok(Value::Str(ZStr::new(
+    match a.kind() {
+        Kind::Int(i) => Ok(Value::Int(!i)),
+        Kind::Float(d) => Ok(Value::Int(!dval_to_lval_safe(*d, ctx)?)),
+        Kind::Str(s) => Ok(Value::Str(ZStr::new(
             s.as_bytes().iter().map(|c| !c).collect::<Vec<u8>>(),
         ))),
         other => {
-            if let Value::Object(_) = other {
-                if let Some(r) = ctx.do_operation(BinaryOp::BitNot, other, &Value::Null)? {
+            if let Kind::Object(_) = other {
+                if let Some(r) = ctx.do_operation(BinaryOp::BitNot, &a, &Value::Null)? {
                     return Ok(r);
                 }
             }
             Err(RuntimeError::TypeError(format!(
                 "Cannot perform bitwise not on {}",
-                other.value_name()
+                a.value_name()
             )))
         }
     }
@@ -545,12 +548,12 @@ struct ScalarText {
 /// above 17. A NaN float's warning is left to the caller.
 #[inline]
 fn plain_str_bytes<'a>(v: &'a Value, precision: i64, buf: &'a mut ScalarText) -> Option<&'a [u8]> {
-    match v {
-        Value::Str(s) => Some(s.as_bytes()),
-        Value::Int(i) => Some(format_long(*i, &mut buf.long)),
-        Value::Float(d) => format_double_buf(*d, precision, false, &mut buf.double),
-        Value::Null | Value::Bool(false) => Some(b""),
-        Value::Bool(true) => Some(b"1"),
+    match v.kind() {
+        Kind::Str(s) => Some(s.as_bytes()),
+        Kind::Int(i) => Some(format_long(*i, &mut buf.long)),
+        Kind::Float(d) => format_double_buf(*d, precision, false, &mut buf.double),
+        Kind::Null | Kind::Bool(false) => Some(b""),
+        Kind::Bool(true) => Some(b"1"),
         _ => None,
     }
 }
@@ -558,11 +561,11 @@ fn plain_str_bytes<'a>(v: &'a Value, precision: i64, buf: &'a mut ScalarText) ->
 /// [`Value::to_zstr`] of a value [`plain_str_bytes`] accepted, from its
 /// text, without diagnostics (a float's NaN warning was already raised).
 fn plain_to_zstr(v: &Value, text: &[u8]) -> ZStr {
-    match v {
-        Value::Str(s) => s.clone(),
-        Value::Int(i) => long_to_zstr(*i),
-        Value::Bool(true) => ZStr::from_byte(b'1'),
-        Value::Null | Value::Bool(false) => ZStr::empty(),
+    match v.kind() {
+        Kind::Str(s) => s.clone(),
+        Kind::Int(i) => long_to_zstr(*i),
+        Kind::Bool(true) => ZStr::from_byte(b'1'),
+        Kind::Null | Kind::Bool(false) => ZStr::empty(),
         // `zend_double_to_str`: ASCII, flagged `IS_STR_VALID_UTF8`.
         _ => ZStr::from_ascii(text),
     }
@@ -573,8 +576,8 @@ fn plain_to_zstr(v: &Value, text: &[u8]) -> ZStr {
 /// a string's flag; the formatted numbers and bools are ASCII.
 #[inline]
 fn plain_valid_utf8(v: &Value) -> bool {
-    match v {
-        Value::Str(s) => s.is_valid_utf8(),
+    match v.kind() {
+        Kind::Str(s) => s.is_valid_utf8(),
         _ => true,
     }
 }
@@ -586,7 +589,7 @@ pub fn concat(a: &Value, b: &Value, ctx: &mut (impl RuntimeContext + ?Sized)) ->
     // intermediate string for a number operand (php-src converts with
     // `zval_get_string`, whose `zend_long_to_str` / `zend_double_to_str`
     // format into a stack buffer first).
-    let precision = if matches!(&*da, Value::Float(_)) || matches!(&*db, Value::Float(_)) {
+    let precision = if da.ty_in(crate::tymask::DOUBLE) || db.ty_in(crate::tymask::DOUBLE) {
         ctx.precision()
     } else {
         14
@@ -598,7 +601,7 @@ pub fn concat(a: &Value, b: &Value, ctx: &mut (impl RuntimeContext + ?Sized)) ->
     ) {
         // `zend_double_to_str`'s NaN warning, operand by operand.
         for v in [&*da, &*db] {
-            if matches!(v, Value::Float(d) if d.is_nan()) {
+            if matches!(v.kind(), Kind::Float(d) if d.is_nan()) {
                 nan_coerced_warning(ctx, "string")?;
             }
         }
@@ -612,7 +615,7 @@ pub fn concat(a: &Value, b: &Value, ctx: &mut (impl RuntimeContext + ?Sized)) ->
         let valid_utf8 = plain_valid_utf8(&da) && plain_valid_utf8(&db);
         return Ok(Value::Str(ZStr::concat_utf8(x, y, valid_utf8)));
     }
-    if !matches!(&*da, Value::Str(_)) || !matches!(&*db, Value::Str(_)) {
+    if !da.ty_in(crate::tymask::STRING) || !db.ty_in(crate::tymask::STRING) {
         if let Some(r) = try_object_op(BinaryOp::Concat, &da, &db, ctx)? {
             return Ok(r);
         }
@@ -635,14 +638,14 @@ pub fn concat_assign(
     b: &Value,
     ctx: &mut (impl RuntimeContext + ?Sized),
 ) -> RtResult<()> {
-    if let Value::Reference(r) = target {
+    if let KindMut::Reference(r) = target.kind_mut() {
         let mut inner = r.get();
         concat_assign(&mut inner, b, ctx)?;
         r.set(inner);
         return Ok(());
     }
-    if let (Value::Str(_), Value::Str(y)) = (&*target, &*deref(b)) {
-        if let Value::Str(x) = target {
+    if let (Kind::Str(_), Kind::Str(y)) = (target.kind(), deref(b).kind()) {
+        if let KindMut::Str(mut x) = target.kind_mut() {
             x.append_str(y);
         }
         return Ok(());
@@ -837,33 +840,33 @@ impl Drop for RecursionGuard {
 
 /// Type order used by the comparison fallbacks (`Z_TYPE`).
 fn type_rank(v: &Value) -> u8 {
-    match v {
-        Value::Null => 1,
-        Value::Bool(false) => 2,
-        Value::Bool(true) => 3,
-        Value::Int(_) => 4,
-        Value::Float(_) => 5,
-        Value::Str(_) => 6,
-        Value::Array(_) => 7,
-        Value::Object(_) => 8,
-        Value::Resource(_) => 9,
-        Value::Reference(_) => 10,
+    match v.kind() {
+        Kind::Undef | Kind::Null => 1,
+        Kind::Bool(false) => 2,
+        Kind::Bool(true) => 3,
+        Kind::Int(_) => 4,
+        Kind::Float(_) => 5,
+        Kind::Str(_) => 6,
+        Kind::Array(_) => 7,
+        Kind::Object(_) => 8,
+        Kind::Resource(_) => 9,
+        Kind::Reference(_) => 10,
     }
 }
 
 /// `_zendi_convert_scalar_to_number_silent`.
 fn to_number_silent(v: &Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<Value> {
-    Ok(match v {
-        Value::Null | Value::Bool(false) => Value::Int(0),
-        Value::Bool(true) => Value::Int(1),
-        Value::Str(s) => is_numeric_string_ex(s.as_bytes(), true)
+    Ok(match v.kind() {
+        Kind::Null | Kind::Bool(false) => Value::Int(0),
+        Kind::Bool(true) => Value::Int(1),
+        Kind::Str(s) => is_numeric_string_ex(s.as_bytes(), true)
             .map_or(Value::Int(0), |n| number_value(n.value)),
-        Value::Resource(r) => Value::Int(r.handle()),
-        Value::Object(o) => match ctx.cast_object(o, CastTarget::Number)? {
-            Some(v @ (Value::Int(_) | Value::Float(_))) => v,
+        Kind::Resource(r) => Value::Int(r.handle()),
+        Kind::Object(o) => match ctx.cast_object(o, CastTarget::Number)? {
+            Some(v) if matches!(v.ty(), ty::LONG | ty::DOUBLE) => v,
             _ => Value::Int(1),
         },
-        other => other.clone(),
+        _ => v.clone(),
     })
 }
 
@@ -881,8 +884,8 @@ fn compare_inner(
     converted: bool,
     ctx: &mut (impl RuntimeContext + ?Sized),
 ) -> RtResult<i32> {
-    use Value::{Array, Bool, Float, Int, Null, Object, Str};
-    match (a, b) {
+    use Kind::{Array, Bool, Float, Int, Null, Object, Str};
+    match (a.kind(), b.kind()) {
         (Int(x), Int(y)) => return Ok(three_way_i(*x, *y)),
         (Float(x), Int(y)) => return Ok(three_way_f(*x, *y as f64)),
         (Int(x), Float(y)) => return Ok(three_way_f(*x as f64, *y)),
@@ -917,23 +920,23 @@ fn compare_inner(
         (Null, Object(_)) => return Ok(-1),
         _ => {}
     }
-    if let (Object(_), _) | (_, Object(_)) = (a, b) {
-        let (object, other, obj_lhs) = match a {
+    if let (Object(_), _) | (_, Object(_)) = (a.kind(), b.kind()) {
+        let (object, other, obj_lhs) = match a.kind() {
             Object(o) => (o, b, true),
-            _ => match b {
+            _ => match b.kind() {
                 Object(o) => (o, a, false),
                 _ => unreachable!("one operand is an object"),
             },
         };
-        if let Object(o2) = other {
+        if let Object(o2) = other.kind() {
             if Obj::ptr_eq(object, o2) {
                 return Ok(0);
             }
-        } else if let Bool(bv) = other {
+        } else if let Bool(bv) = other.kind() {
             let Some(casted) = ctx.cast_object(object, CastTarget::Bool)? else {
                 return Ok(if obj_lhs { 1 } else { -1 });
             };
-            let other = Bool(*bv);
+            let other = Value::Bool(*bv);
             return if obj_lhs {
                 compare_inner(&casted, &other, false, ctx)
             } else {
@@ -943,7 +946,7 @@ fn compare_inner(
         return ctx.compare_objects(a, b);
     }
     if !converted {
-        let nan = |v: &Value| matches!(v, Float(f) if f.is_nan());
+        let nan = |v: &Value| matches!(v.kind(), Float(f) if f.is_nan());
         let (ra, rb) = (type_rank(a), type_rank(b));
         if nan(a) || nan(b) {
             if ra < 3 {
@@ -952,10 +955,10 @@ fn compare_inner(
                 return Ok(0);
             } else if rb < 3 {
                 return Ok(1);
-            } else if !matches!(a, Float(_)) {
+            } else if !matches!(a.kind(), Float(_)) {
                 let na = to_number_silent(a, ctx)?;
                 return compare_inner(&na, b, true, ctx);
-            } else if !matches!(b, Float(_)) {
+            } else if !matches!(b.kind(), Float(_)) {
                 let nb = to_number_silent(b, ctx)?;
                 return compare_inner(a, &nb, true, ctx);
             }
@@ -973,9 +976,9 @@ fn compare_inner(
         let nb = to_number_silent(b, ctx)?;
         return compare_inner(&na, &nb, true, ctx);
     }
-    if matches!(a, Array(_)) {
+    if matches!(a.kind(), Array(_)) {
         Ok(1)
-    } else if matches!(b, Array(_)) {
+    } else if matches!(b.kind(), Array(_)) {
         Ok(-1)
     } else {
         Err(RuntimeError::Error("Unsupported operand types".to_string()))
@@ -1071,10 +1074,9 @@ pub fn compare_keys(
     b: &crate::array::ArrayKey,
     ctx: &mut (impl RuntimeContext + ?Sized),
 ) -> RtResult<i32> {
-    use crate::array::ArrayKey;
-    match (a, b) {
-        (ArrayKey::Int(x), ArrayKey::Int(y)) => Ok(if x > y { 1 } else { -1 }),
-        (ArrayKey::Str(x), ArrayKey::Str(y)) => Ok(smart_strcmp(x.as_bytes(), y.as_bytes())),
+    match (a.kind(), b.kind()) {
+        (KeyRef::Int(x), KeyRef::Int(y)) => Ok(if x > y { 1 } else { -1 }),
+        (KeyRef::Str(x), KeyRef::Str(y)) => Ok(smart_strcmp(x.as_bytes(), y.as_bytes())),
         _ => compare(&a.to_value(), &b.to_value(), ctx),
     }
 }
@@ -1082,7 +1084,7 @@ pub fn compare_keys(
 /// `==` (`zend_compare(a, b) == 0`, with the string fast path).
 pub fn is_equal(a: &Value, b: &Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<bool> {
     let (da, db) = (deref(a), deref(b));
-    if let (Value::Str(x), Value::Str(y)) = (&*da, &*db) {
+    if let (Kind::Str(x), Kind::Str(y)) = (da.kind(), db.kind()) {
         return Ok(ZStr::ptr_eq(x, y) || smart_streq(x.as_bytes(), y.as_bytes()));
     }
     Ok(compare_inner(&da, &db, false, ctx)? == 0)
@@ -1128,16 +1130,16 @@ pub fn spaceship(
 /// on recursive arrays.
 pub fn is_identical(a: &Value, b: &Value) -> RtResult<bool> {
     let (a, b) = (deref(a), deref(b));
-    Ok(match (&*a, &*b) {
-        (Value::Null, Value::Null) => true,
-        (Value::Bool(x), Value::Bool(y)) => x == y,
-        (Value::Int(x), Value::Int(y)) => x == y,
+    Ok(match (a.kind(), b.kind()) {
+        (Kind::Undef | Kind::Null, Kind::Undef | Kind::Null) => true,
+        (Kind::Bool(x), Kind::Bool(y)) => x == y,
+        (Kind::Int(x), Kind::Int(y)) => x == y,
         #[allow(clippy::float_cmp)]
-        (Value::Float(x), Value::Float(y)) => x == y,
-        (Value::Str(x), Value::Str(y)) => x == y,
-        (Value::Array(x), Value::Array(y)) => ZArray::ptr_eq(x, y) || tables_identical(x, y)?,
-        (Value::Object(x), Value::Object(y)) => Obj::ptr_eq(x, y),
-        (Value::Resource(x), Value::Resource(y)) => crate::value::Resource::ptr_eq(x, y),
+        (Kind::Float(x), Kind::Float(y)) => x == y,
+        (Kind::Str(x), Kind::Str(y)) => x == y,
+        (Kind::Array(x), Kind::Array(y)) => ZArray::ptr_eq(x, y) || tables_identical(x, y)?,
+        (Kind::Object(x), Kind::Object(y)) => Obj::ptr_eq(x, y),
+        (Kind::Resource(x), Kind::Resource(y)) => crate::value::Resource::ptr_eq(x, y),
         _ => false,
     })
 }
@@ -1171,25 +1173,26 @@ where
     F: FnOnce(&mut C, &Obj, &Obj) -> RtResult<i32>,
 {
     let (a, b) = (deref(a), deref(b));
-    match (&*a, &*b) {
-        (Value::Object(x), Value::Object(y)) => {
+    match (a.kind(), b.kind()) {
+        (Kind::Object(x), Kind::Object(y)) => {
             if Obj::ptr_eq(x, y) {
                 Ok(0)
             } else {
                 both_objects(ctx, x, y)
             }
         }
-        (Value::Object(o), other) | (other, Value::Object(o)) => {
-            let obj_lhs = matches!(&*a, Value::Object(_));
+        (Kind::Object(o), other) | (other, Kind::Object(o)) => {
+            let obj_lhs = a.ty_in(crate::tymask::OBJECT);
+            let other_v = if obj_lhs { &*b } else { &*a };
             let target = match other {
-                Value::Null => CastTarget::Null,
-                Value::Bool(_) => CastTarget::Bool,
-                Value::Int(_) => CastTarget::Int,
-                Value::Float(_) => CastTarget::Float,
-                Value::Str(_) => CastTarget::String,
-                Value::Array(_) => CastTarget::Array,
-                Value::Resource(_) => return Ok(if obj_lhs { 1 } else { -1 }),
-                Value::Object(_) | Value::Reference(_) => {
+                Kind::Undef | Kind::Null => CastTarget::Null,
+                Kind::Bool(_) => CastTarget::Bool,
+                Kind::Int(_) => CastTarget::Int,
+                Kind::Float(_) => CastTarget::Float,
+                Kind::Str(_) => CastTarget::String,
+                Kind::Array(_) => CastTarget::Array,
+                Kind::Resource(_) => return Ok(if obj_lhs { 1 } else { -1 }),
+                Kind::Object(_) | Kind::Reference(_) => {
                     unreachable!("object and references were handled above")
                 }
             };
@@ -1215,9 +1218,9 @@ where
                 },
             };
             if obj_lhs {
-                compare(&casted, other, ctx)
+                compare(&casted, other_v, ctx)
             } else {
-                compare(other, &casted, ctx)
+                compare(other_v, &casted, ctx)
             }
         }
         _ => compare(&a, &b, ctx),
@@ -1288,20 +1291,20 @@ pub fn str_increment_bytes(s: &[u8]) -> Vec<u8> {
 /// `++` (`increment_function`), applied in place (references are followed).
 #[allow(clippy::cast_precision_loss)]
 pub fn increment(v: &mut Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<()> {
-    if let Value::Reference(r) = v {
+    if let KindMut::Reference(r) = v.kind_mut() {
         let mut inner = r.get();
         let res = increment(&mut inner, ctx);
         r.set(inner);
         return res;
     }
-    let new = match &*v {
-        Value::Int(i) => match i.checked_add(1) {
+    let new = match v.kind() {
+        Kind::Int(i) => match i.checked_add(1) {
             Some(n) => Value::Int(n),
             None => Value::Float(*i as f64 + 1.0),
         },
-        Value::Float(f) => Value::Float(f + 1.0),
-        Value::Null => Value::Int(1),
-        Value::Str(s) => match is_numeric_string_ex(s.as_bytes(), false).map(|n| n.value) {
+        Kind::Float(f) => Value::Float(f + 1.0),
+        Kind::Undef | Kind::Null => Value::Int(1),
+        Kind::Str(s) => match is_numeric_string_ex(s.as_bytes(), false).map(|n| n.value) {
             Some(Number::Int(i)) => match i.checked_add(1) {
                 Some(n) => Value::Int(n),
                 None => Value::Float(i as f64 + 1.0),
@@ -1316,14 +1319,14 @@ pub fn increment(v: &mut Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtR
                 Value::Str(ZStr::new(str_increment_bytes(s.as_bytes())))
             }
         },
-        Value::Bool(_) => {
+        Kind::Bool(_) => {
             ctx.diagnostic(
                 ErrorLevel::Warning,
                 "Increment on type bool has no effect, this will change in the next major version of PHP",
             )?;
             return Ok(());
         }
-        Value::Object(o) => {
+        Kind::Object(o) => {
             let o = o.clone();
             let obj = Value::Object(o.clone());
             if let Some(r) = ctx.do_operation(BinaryOp::Add, &obj, &Value::Int(1))? {
@@ -1331,7 +1334,7 @@ pub fn increment(v: &mut Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtR
                 return Ok(());
             }
             match ctx.cast_object(&o, CastTarget::Number)? {
-                Some(n @ (Value::Int(_) | Value::Float(_))) => {
+                Some(n) if matches!(n.ty(), ty::LONG | ty::DOUBLE) => {
                     *v = n;
                     return increment(v, ctx);
                 }
@@ -1343,10 +1346,10 @@ pub fn increment(v: &mut Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtR
                 }
             }
         }
-        other => {
+        _ => {
             return Err(RuntimeError::TypeError(format!(
                 "Cannot increment {}",
-                other.value_name()
+                v.value_name()
             )))
         }
     };
@@ -1357,26 +1360,26 @@ pub fn increment(v: &mut Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtR
 /// `--` (`decrement_function`), applied in place (references are followed).
 #[allow(clippy::cast_precision_loss)]
 pub fn decrement(v: &mut Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtResult<()> {
-    if let Value::Reference(r) = v {
+    if let KindMut::Reference(r) = v.kind_mut() {
         let mut inner = r.get();
         let res = decrement(&mut inner, ctx);
         r.set(inner);
         return res;
     }
-    let new = match &*v {
-        Value::Int(i) => match i.checked_sub(1) {
+    let new = match v.kind() {
+        Kind::Int(i) => match i.checked_sub(1) {
             Some(n) => Value::Int(n),
             None => Value::Float(*i as f64 - 1.0),
         },
-        Value::Float(f) => Value::Float(f - 1.0),
-        Value::Str(s) if s.is_empty() => {
+        Kind::Float(f) => Value::Float(f - 1.0),
+        Kind::Str(s) if s.is_empty() => {
             ctx.diagnostic(
                 ErrorLevel::Deprecated,
                 "Decrement on empty string is deprecated as non-numeric",
             )?;
             Value::Int(-1)
         }
-        Value::Str(s) => match is_numeric_string_ex(s.as_bytes(), false).map(|n| n.value) {
+        Kind::Str(s) => match is_numeric_string_ex(s.as_bytes(), false).map(|n| n.value) {
             Some(Number::Int(i)) => match i.checked_sub(1) {
                 Some(n) => Value::Int(n),
                 None => Value::Float(i as f64 - 1.0),
@@ -1390,21 +1393,21 @@ pub fn decrement(v: &mut Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtR
                 return Ok(());
             }
         },
-        Value::Null => {
+        Kind::Undef | Kind::Null => {
             ctx.diagnostic(
                 ErrorLevel::Warning,
                 "Decrement on type null has no effect, this will change in the next major version of PHP",
             )?;
             return Ok(());
         }
-        Value::Bool(_) => {
+        Kind::Bool(_) => {
             ctx.diagnostic(
                 ErrorLevel::Warning,
                 "Decrement on type bool has no effect, this will change in the next major version of PHP",
             )?;
             return Ok(());
         }
-        Value::Object(o) => {
+        Kind::Object(o) => {
             let o = o.clone();
             let obj = Value::Object(o.clone());
             if let Some(r) = ctx.do_operation(BinaryOp::Sub, &obj, &Value::Int(1))? {
@@ -1412,7 +1415,7 @@ pub fn decrement(v: &mut Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtR
                 return Ok(());
             }
             match ctx.cast_object(&o, CastTarget::Number)? {
-                Some(n @ (Value::Int(_) | Value::Float(_))) => {
+                Some(n) if matches!(n.ty(), ty::LONG | ty::DOUBLE) => {
                     *v = n;
                     return decrement(v, ctx);
                 }
@@ -1424,10 +1427,10 @@ pub fn decrement(v: &mut Value, ctx: &mut (impl RuntimeContext + ?Sized)) -> RtR
                 }
             }
         }
-        other => {
+        _ => {
             return Err(RuntimeError::TypeError(format!(
                 "Cannot decrement {}",
-                other.value_name()
+                v.value_name()
             )))
         }
     };
@@ -1568,7 +1571,7 @@ mod tests {
             ["Warning: Decrement on type null has no effect, this will change in the next major version of PHP"]
         );
         let (v, m) = inc(Value::Bool(false));
-        assert!(matches!(v, Value::Bool(false)));
+        assert!(matches!(v.kind(), Kind::Bool(false)));
         assert_eq!(m.len(), 1);
     }
 
@@ -1644,8 +1647,8 @@ mod tests {
     }
 
     /// `IS_STR_VALID_UTF8` through `concat_function` and the conversions:
-    /// the cases of ext/zend_test/tests/strings_marked_as_utf8.phpt and
-    /// strings_not_marked_as_utf8.phpt this layer sees.
+    /// the cases of `ext/zend_test/tests/strings_marked_as_utf8.phpt` and
+    /// `strings_not_marked_as_utf8.phpt` this layer sees.
     #[test]
     fn concat_and_conversions_carry_the_valid_utf8_flag() {
         let mut c = CollectingContext::new();
@@ -1676,7 +1679,7 @@ mod tests {
         assert!(flag(&concat(&f, &Value::Int(12), &mut c).unwrap()));
         assert!(flag(&concat(&Value::Float(1.5), &f, &mut c).unwrap()));
         // Invalid UTF-8 (and strings nothing is known about) is not flagged.
-        let invalid = Value::Str(ZStr::new(b"\xc3\x28".to_vec()));
+        let invalid = Value::Str(ZStr::new(b"\xc3\x28"));
         assert!(!flag(&concat(&fo, &invalid, &mut c).unwrap()));
         assert!(!flag(&concat(&Value::Int(2563), &invalid, &mut c).unwrap()));
         assert!(!flag(
@@ -1754,7 +1757,7 @@ mod tests {
         let mut a = Value::empty_array();
         let r = a.make_ref();
         let mut inner = r.get();
-        if let Value::Array(arr) = &mut inner {
+        if let KindMut::Array(arr) = &mut inner.kind_mut() {
             arr.make_mut().push(Value::Reference(r.clone())).unwrap();
         }
         r.set(inner);

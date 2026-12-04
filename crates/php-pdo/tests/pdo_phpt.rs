@@ -342,15 +342,18 @@ fn pdo_016_body(h: &mut TestHost, colon: bool, file: &str) {
     let pair = |idx: &PhpRef, txt: &PhpRef| {
         let k = idx.get();
         let mut a = ZArray::new();
-        let key = match k {
-            Value::Int(n) => php_runtime::ArrayKey::Int(n),
-            Value::Str(s) => php_runtime::ArrayKey::from_zstr(&s),
+        let key = match k.into_owned() {
+            php_runtime::Owned::Int(n) => php_runtime::ArrayKey::Int(n),
+            php_runtime::Owned::Str(s) => php_runtime::ArrayKey::from_zstr(&s),
             _ => php_runtime::ArrayKey::from_bytes(b""),
         };
         a.make_mut().insert(key, txt.get());
         Value::Array(a)
     };
-    while matches!(h.fetch(&st2, FETCH_BOUND).unwrap(), Value::Bool(true)) {
+    while matches!(
+        h.fetch(&st2, FETCH_BOUND).unwrap().into_owned(),
+        php_runtime::Owned::Bool(true)
+    ) {
         let p = pair(&idx, &txt);
         h.dump(&p);
     }
@@ -374,7 +377,9 @@ fn pdo_016_body(h: &mut TestHost, colon: bool, file: &str) {
         .unwrap();
     let col1 = PhpRef::new(Value::Null);
     let col2 = PhpRef::new(Value::Null);
-    let Value::Array(cont) = cont else { panic!() };
+    let php_runtime::Owned::Array(cont) = cont.into_owned() else {
+        panic!()
+    };
     for (n, (k, v)) in cont.iter().enumerate() {
         idx.set(k.to_value());
         txt.set(v.clone());
@@ -428,7 +433,10 @@ fn pdo_016_body(h: &mut TestHost, colon: bool, file: &str) {
     h.bind_column(&st2, ParamId::Name(z("txt")), &col1, PARAM_STR)
         .unwrap();
     h.execute(&st2, None).unwrap();
-    while matches!(h.fetch(&st2, FETCH_BOUND).unwrap(), Value::Bool(true)) {
+    while matches!(
+        h.fetch(&st2, FETCH_BOUND).unwrap().into_owned(),
+        php_runtime::Owned::Bool(true)
+    ) {
         h.dump(&col1.get());
     }
     assert_phpt!(h, file);
@@ -505,7 +513,10 @@ fn pdo_019_fetch_bound() {
     h.bind_column(&st, ParamId::Name(z("txt")), &txt, PARAM_STR)
         .unwrap();
     h.execute(&st, None).unwrap();
-    while matches!(h.fetch(&st, FETCH_BOUND).unwrap(), Value::Bool(true)) {
+    while matches!(
+        h.fetch(&st, FETCH_BOUND).unwrap().into_owned(),
+        php_runtime::Owned::Bool(true)
+    ) {
         let k = php_runtime::ArrayKey::from_zstr(idx.get().as_str().unwrap());
         let a = ZArray::from_pairs([(k, txt.get())]);
         h.dump(&Value::Array(a));
@@ -669,8 +680,10 @@ fn pdo_027_lazy_query() {
         .unwrap();
     h.dump(&r);
     h.foreach(&r, |h, _, v| {
-        let same = match (&alias, &v) {
-            (Some(Value::Object(a)), Value::Object(b)) => php_runtime::Obj::ptr_eq(a, b),
+        let same = match ((&alias).as_ref().map(Value::kind), v.kind()) {
+            (Some(php_runtime::Kind::Object(a)), php_runtime::Kind::Object(b)) => {
+                php_runtime::Obj::ptr_eq(a, b)
+            }
             _ => false,
         };
         h.dump(&Value::Bool(same));
@@ -822,9 +835,9 @@ fn pdo_035_pdorow() {
             let v = row.read_dimension(&mut h, Some(&offset)).unwrap();
             h.dump(&v);
         }
-        let name = match &offset {
-            Value::Int(n) => z(&n.to_string()),
-            Value::Str(s) => s.clone(),
+        let name = match offset.kind() {
+            php_runtime::Kind::Int(n) => z(&n.to_string()),
+            php_runtime::Kind::Str(s) => s.clone(),
             _ => unreachable!(),
         };
         h.echo("Property:\n");

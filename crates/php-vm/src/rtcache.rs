@@ -37,6 +37,7 @@ use crate::func::{flags, Method};
 use crate::object;
 use crate::opcode::{ClassSpec, Operand, PlaceBase, PlaceId};
 use crate::vm::{Frame, FrameKind, PendingCall, Vm, VmResult};
+use php_runtime::Kind;
 use php_runtime::{Value, ZStr};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -299,9 +300,9 @@ fn put_member(slots: &RefCell<Vec<Vec<MemberSlot>>>, i: usize, x: MemberSlot) {
 /// Whether a constant value may be shared by the cache: values whose
 /// refcount `debug_zval_dump()` cannot observe.
 fn immutable_value(v: &Value) -> bool {
-    match v {
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => true,
-        Value::Str(s) => s.is_interned(),
+    match v.kind() {
+        Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) => true,
+        Kind::Str(s) => s.is_interned(),
         _ => false,
     }
 }
@@ -321,12 +322,12 @@ fn class_const_value(cls: &Class, e: &MemberSlot) -> Option<Value> {
 #[inline(always)]
 #[allow(clippy::inline_always)] // the value copy of every cache hit
 fn cached_copy(v: &Value) -> Value {
-    match v {
-        Value::Int(i) => Value::Int(*i),
-        Value::Float(x) => Value::Float(*x),
-        Value::Bool(b) => Value::Bool(*b),
-        Value::Null => Value::Null,
-        other => other.clone(),
+    match v.kind() {
+        Kind::Int(i) => Value::Int(*i),
+        Kind::Float(x) => Value::Float(*x),
+        Kind::Bool(b) => Value::Bool(*b),
+        Kind::Undef | Kind::Null => Value::Null,
+        _ => v.clone(),
     }
 }
 
@@ -477,12 +478,12 @@ pub(crate) fn class_const_value_ptr_in(
 #[allow(clippy::inline_always)]
 pub(crate) fn class_const_hit_dyn_in(f: &Frame, op: Operand, name: u32) -> Option<Value> {
     let obj = match op {
-        Operand::Tmp(t) => match f.slots.tmps().get(t as usize)? {
-            Value::Object(o) if o.refcount() > 1 => o,
+        Operand::Tmp(t) => match f.slots.tmps().get(t as usize)?.kind() {
+            Kind::Object(o) if o.refcount() > 1 => o,
             _ => return None,
         },
-        Operand::TmpKeep(t) => match f.slots.tmps().get(t as usize)? {
-            Value::Object(o) => o,
+        Operand::TmpKeep(t) => match f.slots.tmps().get(t as usize)?.kind() {
+            Kind::Object(o) => o,
             _ => return None,
         },
         Operand::Cv(cv) => match f
@@ -490,8 +491,9 @@ pub(crate) fn class_const_hit_dyn_in(f: &Frame, op: Operand, name: u32) -> Optio
             .cvs()
             .get(cv as usize)
             .and_then(crate::vm::CvSlot::get)?
+            .kind()
         {
-            Value::Object(o) => o,
+            Kind::Object(o) => o,
             _ => return None,
         },
         Operand::Lit(_) | Operand::Unused => return None,
@@ -834,6 +836,7 @@ impl Vm {
     }
 
     /// Whether a slot's access check holds for the calling scope.
+    #[allow(clippy::inline_always)] // a few instructions on the hot path
     #[inline(always)]
     fn rt_access_ok(&self, access: &Access) -> bool {
         match access {
@@ -859,8 +862,14 @@ impl Vm {
 
     /// The name literal `lit` of the running op array, if a string.
     fn rt_lit_str(&self, lit: u32) -> Option<ZStr> {
-        match self.frame().code().literals.get(lit as usize) {
-            Some(Value::Str(s)) => Some(s.clone()),
+        match self
+            .frame()
+            .code()
+            .literals
+            .get(lit as usize)
+            .map(Value::kind)
+        {
+            Some(Kind::Str(s)) => Some(s.clone()),
             _ => None,
         }
     }
@@ -1054,12 +1063,14 @@ impl Vm {
     fn rt_dyn_class(&self, op: Operand) -> Option<Rc<Class>> {
         let f = self.frame();
         match op {
-            Operand::Tmp(t) | Operand::TmpKeep(t) => match f.slots.tmps().get(t as usize) {
-                Some(Value::Object(o)) => Some(object::class_of(o).clone()),
-                _ => None,
-            },
-            Operand::Cv(cv) => f.peek_cv(cv, |slot| match slot {
-                Some(Value::Object(o)) => Some(object::class_of(o).clone()),
+            Operand::Tmp(t) | Operand::TmpKeep(t) => {
+                match f.slots.tmps().get(t as usize).map(Value::kind) {
+                    Some(Kind::Object(o)) => Some(object::class_of(o).clone()),
+                    _ => None,
+                }
+            }
+            Operand::Cv(cv) => f.peek_cv(cv, |slot| match slot.map(Value::kind) {
+                Some(Kind::Object(o)) => Some(object::class_of(o).clone()),
                 _ => None,
             }),
             Operand::Lit(_) | Operand::Unused => None,
@@ -1079,6 +1090,7 @@ impl Vm {
     /// The cached value of the class constant named by literal `name`
     /// for the class `spec` resolves to. `dyn_class` is `Some` for a
     /// `ClassSpec::Dyn` spec: the class [`Vm::rt_dyn_class`] found, if any.
+    #[allow(clippy::inline_always)] // a few instructions on the hot path
     #[inline(always)]
     fn class_const_hit(
         &self,
@@ -1299,6 +1311,7 @@ impl Vm {
     /// Monomorphic probe of the static property cache for place `pid`
     /// ([`static_prop_entry_in`] on the running frame): the property's
     /// storage cell and whether it is plain (untyped).
+    #[allow(clippy::inline_always)] // a few instructions on the hot path
     #[inline(always)]
     pub(crate) fn static_prop_cache_probe(
         &self,

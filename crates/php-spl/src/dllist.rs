@@ -14,6 +14,7 @@ use crate::object::{state_of, SplObject};
 use crate::serial;
 use crate::util::{private_prop, this_obj, to_long};
 use php_runtime::{ArrayKey, HashTable, Obj, RtResult, RuntimeError, Value, ZArray};
+use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
@@ -599,9 +600,11 @@ fn list_method(
             let flags = data.get_int(0).map(Value::deref);
             let storage = data.get_int(1).map(Value::deref);
             let members = data.get_int(2).map(Value::deref);
-            let (Some(Value::Int(flags)), Some(Value::Array(storage)), Some(Value::Array(members))) =
-                (flags, storage, members)
-            else {
+            let (Some(Kind::Int(&flags)), Some(Kind::Array(storage)), Some(Kind::Array(members))) = (
+                flags.as_ref().map(Value::kind),
+                storage.as_ref().map(Value::kind),
+                members.as_ref().map(Value::kind),
+            ) else {
                 return Err(unexpected_value(
                     "Incomplete or ill-typed serialization data",
                 ));
@@ -612,7 +615,7 @@ fn list_method(
                     d.list.push(v.clone());
                 }
             })?;
-            host.properties_load(this, &members)?;
+            host.properties_load(this, members)?;
             Ok(Value::Null)
         }
         "add" => {
@@ -675,7 +678,7 @@ fn unserialize_legacy(host: &mut dyn SplHost, st: &SplObject, buf: &[u8]) -> RtR
     let err = |p: usize| unexpected_value(format!("Error at offset {p} of {} bytes", buf.len()));
     let mut p = 0usize;
     let (flags, np) = serial::unserialize_at(host, buf, p).map_err(err)?;
-    let Value::Int(flags) = flags else {
+    let Owned::Int(flags) = flags.into_owned() else {
         return Err(err(np));
     };
     p = np;

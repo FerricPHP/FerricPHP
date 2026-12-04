@@ -46,6 +46,7 @@
 //! ISO-8859-1 locales, and [`CtypeTable::from_fn`] builds a table from
 //! any classifier — can be passed to the `*_with` variants instead.
 
+use php_runtime::Kind;
 use php_runtime::Value;
 
 /// One of the eleven character classes of `ext/ctype`.
@@ -391,20 +392,20 @@ pub fn ctype_call_with(table: &CtypeTable, class: CtypeClass, arg: &Value) -> Ct
 }
 
 fn ctype_call_impl(class: CtypeClass, arg: &Value, is: &dyn Fn(u8) -> bool) -> CtypeOutcome {
-    match arg {
-        Value::Reference(r) => ctype_call_impl(class, &r.get(), is),
-        Value::Str(s) => CtypeOutcome {
+    match arg.kind() {
+        Kind::Reference(r) => ctype_call_impl(class, &r.get(), is),
+        Kind::Str(s) => CtypeOutcome {
             result: !s.is_empty() && s.as_bytes().iter().all(|&c| is(c)),
             deprecation: None,
         },
-        other => {
-            let result = match *other {
-                Value::Int(n) => int_result(class, n, is),
+        _ => {
+            let result = match arg.kind() {
+                Kind::Int(n) => int_result(class, *n, is),
                 _ => false,
             };
             CtypeOutcome {
                 result,
-                deprecation: Some(deprecation_message(&other.type_name())),
+                deprecation: Some(deprecation_message(&arg.type_name())),
             }
         }
     }
@@ -512,9 +513,9 @@ mod tests {
 
     /// Without a `setlocale()` the process runs in the C locale (test
     /// binaries never call it), where no byte `>= 0x80` is classified;
-    /// php8.5 -r 'var_dump(ctype_lower("\xe4"), ctype_alpha("abc"));'
-    /// gives false, true. Under de_DE (ISO-8859-1) C PHP answers true
-    /// for "\xe4" (ext/ctype/tests/lc_ctype_inheritance.phpt), which
+    /// php8.5 -r '`var_dump(ctype_lower("\xe4`"), `ctype_alpha("abc`"));'
+    /// gives false, true. Under `de_DE` (ISO-8859-1) C PHP answers true
+    /// for "\xe4" (`ext/ctype/tests/lc_ctype_inheritance.phpt`), which
     /// this crate gets from `islower()`; that needs a locale this box
     /// does not have, so the CI run of that .phpt is its test.
     #[test]

@@ -5,6 +5,7 @@
 use super::{CResult, Cleanup, Compiler, FnKind, GotoUnwind, LoopInfo, LoopKind, PendingGoto};
 use crate::ast::{self, Expr, ExprKind, Stmt, StmtKind, VarName};
 use crate::opcode::{ArgSrc, BinKind, ForeachKind, Op, Operand, Place, PlaceBase, TryEntry};
+use php_runtime::Owned;
 use php_runtime::{Value, ZStr};
 
 /// `ZEND_SYMBOL_CLASS` (`FC(seen_symbols)` kinds, `Zend/zend_compile.h`).
@@ -464,9 +465,9 @@ impl Compiler<'_> {
                     );
                 }
             } else if d.name.eq_ignore_case("ticks") {
-                let n = match self.try_fold(&d.value) {
-                    Some(Value::Int(n)) => n,
-                    Some(v) => v.as_int().unwrap_or(0),
+                let n = match self.try_fold(&d.value).map(Value::into_owned) {
+                    Some(Owned::Int(n)) => n,
+                    Some(v) => Value::from(v).as_int().unwrap_or(0),
                     None => 0,
                 };
                 self.ticks = u32::try_from(n.max(0)).unwrap_or(u32::MAX);
@@ -830,7 +831,7 @@ impl Compiler<'_> {
                     "function"
                 };
                 if rt.is_void() && e.is_some() {
-                    let hint = if e.is_some_and(|e| matches!(self.try_fold(e), Some(Value::Null))) {
+                    let hint = if e.is_some_and(|e| self.try_fold(e).is_some_and(|v| v.is_null())) {
                         " (did you mean \"return;\" instead of \"return null;\"?)"
                     } else {
                         ""
@@ -1186,29 +1187,26 @@ impl Compiler<'_> {
         let mut default_idx = None;
         let mut seen_default = false;
         for (i, c) in cases.iter().enumerate() {
-            match &c.cond {
-                Some(e) => {
-                    self.f().line = c.span.line;
-                    let v = self.compile_expr(e)?;
-                    let t = self.tmp();
-                    self.emit(Op::Bin {
-                        op: BinKind::Equal,
-                        a: subj,
-                        b: v,
-                        dst: t,
-                    });
-                    case_jumps.push((i, self.emit(Op::JmpNz(Operand::Tmp(t), 0))));
+            if let Some(e) = &c.cond {
+                self.f().line = c.span.line;
+                let v = self.compile_expr(e)?;
+                let t = self.tmp();
+                self.emit(Op::Bin {
+                    op: BinKind::Equal,
+                    a: subj,
+                    b: v,
+                    dst: t,
+                });
+                case_jumps.push((i, self.emit(Op::JmpNz(Operand::Tmp(t), 0))));
+            } else {
+                if seen_default {
+                    return self.err(
+                        "Switch statements may only contain one default clause",
+                        c.span.line,
+                    );
                 }
-                None => {
-                    if seen_default {
-                        return self.err(
-                            "Switch statements may only contain one default clause",
-                            c.span.line,
-                        );
-                    }
-                    seen_default = true;
-                    default_idx = Some(i);
-                }
+                seen_default = true;
+                default_idx = Some(i);
             }
         }
         let jmp_default = self.emit(Op::Jmp(0));
@@ -1633,9 +1631,10 @@ fn switch_jumptable_keys(
         }
         keys.push((i, key));
     }
-    let enough = match ints? {
-        true => cases.len() >= 5,
-        false => cases.len() >= 2,
+    let enough = if ints? {
+        cases.len() >= 5
+    } else {
+        cases.len() >= 2
     };
     enough.then_some(keys)
 }

@@ -4,6 +4,7 @@
 //! aliases (`zend_parse_method_parameters` + `ERROR_ARG_POS`).
 
 use php_runtime::{ArrayKey, Obj, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 use php_vm::ext::Args;
 use php_vm::{Vm, VmResult};
 
@@ -13,8 +14,8 @@ pub fn recv(vm: &mut Vm, a: &Args) -> VmResult<(Obj, usize)> {
     if let Some(t) = &a.this {
         return Ok((t.clone(), 0));
     }
-    match a.at(0) {
-        Value::Object(o) => Ok((o, 1)),
+    match a.at(0).into_owned() {
+        Owned::Object(o) => Ok((o, 1)),
         _ => Err(vm.throw("Error", "mysqli: missing object argument")),
     }
 }
@@ -38,8 +39,8 @@ pub fn is_method(a: &Args) -> bool {
 /// Optional string argument (`s!`): `None` when missing or null.
 #[must_use]
 pub fn opt_str(a: &Args, n: usize) -> Option<ZStr> {
-    match a.at(n) {
-        Value::Str(s) => Some(s),
+    match a.at(n).into_owned() {
+        Owned::Str(s) => Some(s),
         _ => None,
     }
 }
@@ -47,8 +48,8 @@ pub fn opt_str(a: &Args, n: usize) -> Option<ZStr> {
 /// Optional int argument (`l!`): `None` when missing or null.
 #[must_use]
 pub fn opt_int(a: &Args, n: usize) -> Option<i64> {
-    match a.at(n) {
-        Value::Int(i) => Some(i),
+    match a.at(n).into_owned() {
+        Owned::Int(i) => Some(i),
         _ => None,
     }
 }
@@ -106,17 +107,17 @@ pub fn std_object(vm: &mut Vm, props: Vec<(&str, Value)>) -> VmResult<Value> {
 /// `zend_zval_value_name` for messages.
 #[must_use]
 pub fn type_name(v: &Value) -> String {
-    match v {
-        Value::Null => "null".into(),
-        Value::Bool(true) => "true".into(),
-        Value::Bool(false) => "false".into(),
-        Value::Int(_) => "int".into(),
-        Value::Float(_) => "float".into(),
-        Value::Str(_) => "string".into(),
-        Value::Array(_) => "array".into(),
-        Value::Object(o) => crate::objects::class_name(o),
-        Value::Resource(_) => "resource".into(),
-        Value::Reference(r) => type_name(&r.get()),
+    match v.kind() {
+        Kind::Undef | Kind::Null => "null".into(),
+        Kind::Bool(true) => "true".into(),
+        Kind::Bool(false) => "false".into(),
+        Kind::Int(_) => "int".into(),
+        Kind::Float(_) => "float".into(),
+        Kind::Str(_) => "string".into(),
+        Kind::Array(_) => "array".into(),
+        Kind::Object(o) => crate::objects::class_name(o),
+        Kind::Resource(_) => "resource".into(),
+        Kind::Reference(r) => type_name(&r.get()),
     }
 }
 
@@ -131,20 +132,28 @@ pub fn raw_prop(o: &Obj, name: &str) -> Option<Value> {
         .borrow()
         .get(pi.slot as usize)
         .cloned()
-        .flatten()
+        .and_then(Value::into_opt)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn long_or_string_boundaries() {
-        assert!(matches!(long_or_string(5), Value::Int(5)));
-        assert!(matches!(long_or_string(u64::MAX - 1), Value::Str(_)));
-        assert!(matches!(long_or_string(i64::MAX as u64), Value::Str(_)));
-        assert!(matches!(affected(u64::MAX), Value::Int(-1)));
-        assert!(matches!(affected(3), Value::Int(3)));
+        assert!(matches!(long_or_string(5).into_owned(), Owned::Int(5)));
+        assert!(matches!(
+            long_or_string(u64::MAX - 1).into_owned(),
+            Owned::Str(_)
+        ));
+        assert!(matches!(
+            long_or_string(i64::MAX as u64).into_owned(),
+            Owned::Str(_)
+        ));
+        assert!(matches!(affected(u64::MAX).into_owned(), Owned::Int(-1)));
+        assert!(matches!(affected(3).into_owned(), Owned::Int(3)));
     }
 
     #[test]
@@ -154,14 +163,16 @@ mod tests {
             sqlstate: "42000".into(),
             error: b"syntax".to_vec(),
         }]);
-        let Value::Array(a) = v else { panic!("array") };
+        let Owned::Array(a) = v.into_owned() else {
+            panic!("array")
+        };
         assert_eq!(a.len(), 1);
-        let Some(Value::Array(row)) = a.get(&ArrayKey::Int(0)) else {
+        let Some(Kind::Array(row)) = a.get(&ArrayKey::Int(0)).map(Value::kind) else {
             panic!("row")
         };
         assert!(matches!(
-            row.get(&ArrayKey::from("errno")),
-            Some(Value::Int(1064))
+            row.get(&ArrayKey::from("errno")).map(Value::kind),
+            Some(Kind::Int(1064))
         ));
     }
 

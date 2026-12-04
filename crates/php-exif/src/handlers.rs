@@ -152,7 +152,9 @@ mod tests {
     use super::*;
     use crate::imagesize::getimagesizefromstring;
     use crate::imagetype::{exif_imagetype, image_type_to_extension, image_type_to_mime_type};
-    use php_runtime::{ArrayKey, Value};
+    use php_runtime::ArrayKey;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     fn is_test(s: &mut dyn ImageInput) -> bool {
         s.rewind() && s.read_rest().starts_with(b"TESTIMG:")
@@ -205,12 +207,13 @@ mod tests {
         assert!(diags.is_empty());
 
         let field = |data: &[u8], k: ArrayKey| -> Option<Vec<u8>> {
-            let Value::Array(a) = getimagesizefromstring(data, false).to_value() else {
+            let Owned::Array(a) = getimagesizefromstring(data, false).to_value().into_owned()
+            else {
                 panic!("expected an array");
             };
-            match a.get(&k)? {
-                Value::Int(i) => Some(i.to_string().into_bytes()),
-                Value::Str(s) => Some(s.as_bytes().to_vec()),
+            match a.get(&k)?.kind() {
+                Kind::Int(i) => Some(i.to_string().into_bytes()),
+                Kind::Str(s) => Some(s.as_bytes().to_vec()),
                 _ => None,
             }
         };

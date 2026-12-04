@@ -6,6 +6,7 @@
 use crate::include::CompileOutcome;
 use crate::object;
 use crate::vm::{FrameKind, LastError, Throw, Vm, VmResult};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, Value, ZStr};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -376,7 +377,7 @@ impl Vm {
                     }
                     self.in_error_handler -= 1;
                     let r = r?;
-                    if !matches!(r, Value::Bool(false)) {
+                    if !matches!(r.kind(), Kind::Bool(false)) {
                         if level == level::USER_ERROR || level == level::RECOVERABLE_ERROR {
                             return Ok(());
                         }
@@ -787,7 +788,7 @@ impl Vm {
             Err(reason) => return Err(self.invalid_callback(cb, &reason)),
         };
         call.dynamic = true;
-        call.args = args.into_iter().map(Some).collect();
+        call.args = args.into_iter().collect();
         self.call_pending(call)
     }
 
@@ -805,7 +806,7 @@ impl Vm {
             Err(reason) => return Err(self.invalid_callback(cb, &reason)),
         };
         call.dynamic = true;
-        call.args = args.into_iter().map(Some).collect();
+        call.args = args.into_iter().collect();
         self.call_pending_ex(call, from_internal)
     }
 
@@ -896,8 +897,8 @@ impl Vm {
         }
         let mut thrown = None;
         match self.call_method_name(e, "__toString", Vec::new()) {
-            Ok(v) => match v.deref() {
-                Value::Str(s) => self.set_exc_prop(e, "string", Value::Str(s)),
+            Ok(v) => match v.deref().into_owned() {
+                Owned::Str(s) => self.set_exc_prop(e, "string", Value::Str(s)),
                 _ => {
                     let _ =
                         self.warning(&format!("{}::__toString() must return a string", cls.name));
@@ -1042,7 +1043,7 @@ mod tests {
     /// `zend_error_impl` with `EG(exception)` set: the pending exception is
     /// reported as a warning (`zend_exception_error(..., E_WARNING)`) and
     /// the fatal error that follows carries no backtrace
-    /// (Zend/tests/assert/gh16293_001: the warning, then no trace).
+    /// (`Zend/tests/assert/gh16293_001`: the warning, then no trace).
     #[test]
     fn fatal_error_with_a_pending_exception_reports_it_as_a_warning_first() {
         let (mut vm, sink) = vm_with_sink();

@@ -2,6 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! The `Phar` / `PharData` instance methods.
 
+use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -203,7 +204,7 @@ type StreamData = (Option<Vec<u8>>, Option<u32>);
 /// Reads the rest of a stream resource; `None` if the value is not a
 /// stream.
 fn read_stream(vm: &mut Vm, v: &Value, maxlen: Option<usize>) -> VmResult<Option<StreamData>> {
-    let Value::Resource(r) = v else {
+    let Kind::Resource(r) = v.kind() else {
         return Ok(None);
     };
     let Some(cell) = php_ext_streams::res::cell_of(r) else {
@@ -248,8 +249,8 @@ pub fn set_stub(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
     }
     let stub = a.at(0);
-    if let Value::Resource(_) = &stub {
-        if a.has(1) && !matches!(a.at(1), Value::Int(_)) {
+    if let Kind::Resource(_) = stub.kind() {
+        if a.has(1) && !matches!(a.at(1).into_owned(), Owned::Int(_)) {
             // "r|l" failed quietly: fall through to the string form.
         } else {
             vm.raise(
@@ -324,8 +325,8 @@ pub fn metadata_value(
         MetadataGet::None => Ok(Value::Null),
         MetadataGet::Value(v) => Ok(v),
         MetadataGet::Serialized(s) => {
-            let options = match options.map(|o| o.deref()) {
-                Some(Value::Array(a)) => Some(a),
+            let options = match options.map(|o| o.deref()).map(Value::into_owned) {
+                Some(Owned::Array(a)) => Some(a),
                 _ => None,
             };
             vm.unserialize_with_options(&s, options.as_ref(), method_name)
@@ -344,8 +345,8 @@ pub fn get_metadata(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// Serializes a metadata value (`serialize_metadata_or_throw`).
 pub fn serialize_metadata(vm: &mut Vm, v: &Value) -> VmResult<Vec<u8>> {
     let s = vm.call_function("serialize", vec![v.clone()])?;
-    Ok(match s {
-        Value::Str(s) => s.as_bytes().to_vec(),
+    Ok(match s.into_owned() {
+        Owned::Str(s) => s.as_bytes().to_vec(),
         _ => Vec::new(),
     })
 }
@@ -415,7 +416,7 @@ pub fn offset_set(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let st = st(a);
     let name = string_arg(vm, a, 0, true)?;
     let v = a.at(1);
-    if let Value::Resource(_) = &v {
+    if let Kind::Resource(_) = v.kind() {
         let (content, mode) = read_stream(vm, &v, None)?.unwrap_or((None, None));
         let content = content.unwrap_or_default();
         run(vm, || {
@@ -568,12 +569,12 @@ pub fn extract_to(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let st = st(a);
     check_paths(vm, a, &[0])?;
     let to = a.str(0).as_bytes().to_vec();
-    let files = match a.at(1) {
-        Value::Str(s) => ExtractFiles::One(s.as_bytes().to_vec()),
-        Value::Array(arr) => ExtractFiles::List(
+    let files = match a.at(1).into_owned() {
+        Owned::Str(s) => ExtractFiles::One(s.as_bytes().to_vec()),
+        Owned::Array(arr) => ExtractFiles::List(
             arr.iter()
-                .map(|(_, v)| match v.deref() {
-                    Value::Str(s) => Some(s.as_bytes().to_vec()),
+                .map(|(_, v)| match v.deref().into_owned() {
+                    Owned::Str(s) => Some(s.as_bytes().to_vec()),
                     _ => None,
                 })
                 .collect(),
@@ -606,8 +607,7 @@ pub fn build_from_directory(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let filter = |path: &[u8]| -> bool {
         bridge::with_vm(|vm| {
             match vm.call_function("preg_match", vec![bytes(&pattern), bytes(path)]) {
-                Ok(Value::Int(n)) => n > 0,
-                Ok(_) => false,
+                Ok(v) => v.as_int().is_some_and(|n| n > 0),
                 Err(t) => {
                     bridge::set_pending(t);
                     false
@@ -640,18 +640,18 @@ fn build_item(
 ) -> VmResult<Item> {
     let mut key = |vm: &mut Vm| -> VmResult<Option<Vec<u8>>> {
         let k = php_ext_spl::iter::with_host(vm, |h| it.key(h))?;
-        Ok(match k.map(|k| k.deref()) {
-            Some(Value::Str(s)) => Some(s.as_bytes().to_vec()),
+        Ok(match k.map(|k| k.deref()).map(Value::into_owned) {
+            Some(Owned::Str(s)) => Some(s.as_bytes().to_vec()),
             _ => None,
         })
     };
-    let item = match value.deref() {
-        Value::Str(s) => BuildItem::Path {
+    let item = match value.deref().into_owned() {
+        Owned::Str(s) => BuildItem::Path {
             value: s.as_bytes().to_vec(),
             key: if need_key { key(vm)? } else { None },
         },
-        v @ Value::Resource(_) => {
-            let Some((content, mode)) = read_stream(vm, &v, None)? else {
+        v @ Owned::Resource(_) => {
+            let Some((content, mode)) = read_stream(vm, &Value::from(v), None)? else {
                 let e = PharError::bad_method(format!(
                     "Iterator {class} returned an invalid stream handle"
                 ));
@@ -663,7 +663,7 @@ fn build_item(
                 mode,
             }
         }
-        Value::Object(obj) if php_vm::object::class_of(&obj).instance_of_name(b"splfileinfo") => {
+        Owned::Object(obj) if php_vm::object::class_of(&obj).instance_of_name(b"splfileinfo") => {
             let user = php_vm::object::class_of(&obj).decl.is_some();
             let pathname = match vm.call_method_by_name(&obj, "getPathname", vec![]) {
                 Ok(p) => p.deref(),
@@ -676,15 +676,15 @@ fn build_item(
                     ))
                 }
             };
-            let Value::Str(pathname) = pathname else {
+            let Owned::Str(pathname) = pathname.into_owned() else {
                 let e = PharError::unexpected("getPathname() must return a string");
                 return Ok((Err(e), None));
             };
             let mut prev = None;
             let mtime = if user {
                 match vm.call_method_by_name(&obj, "getMTime", vec![]) {
-                    Ok(v) => match v.deref() {
-                        Value::Int(t) => MTime::Int(t),
+                    Ok(v) => match v.deref().into_owned() {
+                        Owned::Int(t) => MTime::Int(t),
                         _ => MTime::NotInt,
                     },
                     Err(t) => {
@@ -712,7 +712,7 @@ fn build_item(
 pub fn build_from_iterator(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let st = st(a);
     check_paths(vm, a, &[1])?;
-    let Value::Object(iter) = a.at(0) else {
+    let Owned::Object(iter) = a.at(0).into_owned() else {
         return Ok(Value::Null);
     };
     let base = opt_str(a, 1).unwrap_or_default();
@@ -749,12 +749,13 @@ pub fn build_from_iterator(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 #[cfg(test)]
 mod tests {
     use super::build_result;
-    use php_runtime::Value;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn build_result_is_keyed_by_entry() {
         let v = build_result(vec![(b"a".to_vec(), b"/x/a".to_vec())]);
-        let Value::Array(a) = v else {
+        let Owned::Array(a) = v.into_owned() else {
             panic!("not an array")
         };
         assert_eq!(a.len(), 1);

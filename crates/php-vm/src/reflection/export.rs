@@ -14,7 +14,8 @@ use crate::object;
 use crate::opcode::ParamInfo;
 use crate::vm::{Vm, VmResult};
 use php_parser::ast::{self, ArgKind, ClassRef, Expr, ExprKind, NameKind, NewClass};
-use php_runtime::{ArrayKey, Obj, Value, ZStr};
+use php_runtime::{KeyRef, Kind};
+use php_runtime::{Obj, Value, ZStr};
 use std::rc::Rc;
 
 /// A byte buffer (`smart_str`).
@@ -72,22 +73,22 @@ pub(crate) fn fmt_double(vm: &Vm, d: f64) -> String {
 /// `smart_str_append_scalar` / `smart_str_append_zval`; `None` for arrays
 /// and non-enum objects.
 fn scalar_repr(vm: &Vm, v: &Value) -> Option<Vec<u8>> {
-    Some(match v {
-        Value::Null => b"NULL".to_vec(),
-        Value::Bool(true) => b"true".to_vec(),
-        Value::Bool(false) => b"false".to_vec(),
-        Value::Int(i) => i.to_string().into_bytes(),
+    Some(match v.kind() {
+        Kind::Undef | Kind::Null => b"NULL".to_vec(),
+        Kind::Bool(true) => b"true".to_vec(),
+        Kind::Bool(false) => b"false".to_vec(),
+        Kind::Int(i) => i.to_string().into_bytes(),
         // `smart_str_append_double(.., precision, true)`: a whole number
         // keeps its `.0` (a constant's own string, `fmt_double`, does
         // not), so the text read back is a float again, `-0.0` too.
-        Value::Float(d) => php_runtime::float::format_double(*d, vm.precision, true).into_bytes(),
-        Value::Str(s) => {
+        Kind::Float(d) => php_runtime::float::format_double(*d, vm.precision, true).into_bytes(),
+        Kind::Str(s) => {
             let mut o = vec![b'\''];
             escaped(&mut o, s.as_bytes());
             o.push(b'\'');
             o
         }
-        Value::Object(o) if object::class_of(o).is_enum() => {
+        Kind::Object(o) if object::class_of(o).is_enum() => {
             let cls = object::class_of(o).clone();
             let mut out = cls.name.as_bytes().to_vec();
             out.extend_from_slice(b"::");
@@ -96,7 +97,7 @@ fn scalar_repr(vm: &Vm, v: &Value) -> Option<Vec<u8>> {
             }
             out
         }
-        Value::Reference(r) => return scalar_repr(vm, &r.get()),
+        Kind::Reference(r) => return scalar_repr(vm, &r.get()),
         _ => return None,
     })
 }
@@ -106,10 +107,10 @@ pub(crate) fn format_default_value(vm: &Vm, v: &Value) -> Vec<u8> {
     if let Some(s) = scalar_repr(vm, v) {
         return s;
     }
-    match v {
-        Value::Array(a) => {
+    match v.kind() {
+        Kind::Array(a) => {
             let is_list = a.iter().enumerate().all(
-                |(i, (k, _))| matches!(k, ArrayKey::Int(n) if usize::try_from(*n).ok() == Some(i)),
+                |(i, (k, _))| matches!(k.kind(), KeyRef::Int(n) if usize::try_from(*n).ok() == Some(i)),
             );
             let mut out = vec![b'['];
             for (i, (k, val)) in a.iter().enumerate() {
@@ -117,13 +118,13 @@ pub(crate) fn format_default_value(vm: &Vm, v: &Value) -> Vec<u8> {
                     out.extend_from_slice(b", ");
                 }
                 if !is_list {
-                    match k {
-                        ArrayKey::Str(s) => {
+                    match k.kind() {
+                        KeyRef::Str(s) => {
                             out.push(b'\'');
                             escaped(&mut out, s.as_bytes());
                             out.push(b'\'');
                         }
-                        ArrayKey::Int(n) => out.extend_from_slice(n.to_string().as_bytes()),
+                        KeyRef::Int(n) => out.extend_from_slice(n.to_string().as_bytes()),
                     }
                     out.extend_from_slice(b" => ");
                 }
@@ -132,7 +133,7 @@ pub(crate) fn format_default_value(vm: &Vm, v: &Value) -> Vec<u8> {
             out.push(b']');
             out
         }
-        Value::Object(o) => {
+        Kind::Object(o) => {
             let mut out = b"object(".to_vec();
             out.extend_from_slice(object::class_of(o).name.as_bytes());
             out.push(b')');
@@ -323,7 +324,7 @@ fn name_closures(e: &mut Expr, names: &mut std::slice::Iter<'_, ZStr>) {
         }
         ExprKind::New { args, .. }
         | ExprKind::Call { args, .. }
-        | ExprKind::StaticCall { args, .. } => name_args(&mut **args, names),
+        | ExprKind::StaticCall { args, .. } => name_args(args, names),
         _ => {}
     }
 }
@@ -664,7 +665,7 @@ fn prop_default_repr(vm: &mut Vm, p: &PropMeta, cls: &Rc<Class>) -> Option<Vec<u
         .find_class(p.class.as_bytes())
         .unwrap_or_else(|| cls.clone());
     if let (Some(pi), Some(defs)) = (&p.info, decl.defaults.borrow().as_ref()) {
-        if let Some(Some(v)) = defs.get(pi.slot as usize) {
+        if let Some(v) = defs.get(pi.slot as usize).and_then(Value::as_opt) {
             return Some(format_default_value(vm, v));
         }
     }
@@ -774,27 +775,27 @@ pub(crate) fn property_string(
 
 /// The name of a value's type (`zend_zval_type_name`).
 pub(crate) fn zval_type_name(v: &Value) -> &'static str {
-    match v {
-        Value::Null => "null",
-        Value::Bool(_) => "bool",
-        Value::Int(_) => "int",
-        Value::Float(_) => "float",
-        Value::Str(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-        Value::Resource(_) => "resource",
-        Value::Reference(r) => zval_type_name(&r.get()),
+    match v.kind() {
+        Kind::Undef | Kind::Null => "null",
+        Kind::Bool(_) => "bool",
+        Kind::Int(_) => "int",
+        Kind::Float(_) => "float",
+        Kind::Str(_) => "string",
+        Kind::Array(_) => "array",
+        Kind::Object(_) => "object",
+        Kind::Resource(_) => "resource",
+        Kind::Reference(r) => zval_type_name(&r.get()),
     }
 }
 
 fn const_value_text(vm: &mut Vm, v: &Value) -> VmResult<Vec<u8>> {
-    Ok(match v {
-        Value::Array(_) => b"Array".to_vec(),
-        Value::Object(_) => b"Object".to_vec(),
-        Value::Float(d) => fmt_double(vm, *d).into_bytes(),
-        Value::Bool(false) => b"false".to_vec(),
-        Value::Bool(true) => b"true".to_vec(),
-        other => vm.to_zstr(other)?.as_bytes().to_vec(),
+    Ok(match v.kind() {
+        Kind::Array(_) => b"Array".to_vec(),
+        Kind::Object(_) => b"Object".to_vec(),
+        Kind::Float(d) => fmt_double(vm, *d).into_bytes(),
+        Kind::Bool(false) => b"false".to_vec(),
+        Kind::Bool(true) => b"true".to_vec(),
+        _ => vm.to_zstr(v)?.as_bytes().to_vec(),
     })
 }
 
@@ -870,13 +871,13 @@ pub(crate) fn const_string(
         b.s("<").s(&cflags_.join(", ")).s("> ");
     }
     b.s(zval_type_name(v)).c(b' ').z(name).s(" ] { ");
-    let t = match v {
-        Value::Array(_) => b"Array".to_vec(),
-        Value::Str(s) => s.as_bytes().to_vec(),
-        Value::Float(d) => fmt_double(vm, *d).into_bytes(),
-        Value::Bool(false) => b"false".to_vec(),
-        Value::Bool(true) => b"true".to_vec(),
-        other => vm.to_zstr(other)?.as_bytes().to_vec(),
+    let t = match v.kind() {
+        Kind::Array(_) => b"Array".to_vec(),
+        Kind::Str(s) => s.as_bytes().to_vec(),
+        Kind::Float(d) => fmt_double(vm, *d).into_bytes(),
+        Kind::Bool(false) => b"false".to_vec(),
+        Kind::Bool(true) => b"true".to_vec(),
+        _ => vm.to_zstr(v)?.as_bytes().to_vec(),
     };
     b.b(&t).s(" }\n");
     Ok(b.0)
@@ -1033,8 +1034,8 @@ pub(crate) fn class_string(
     // Static methods.
     let methods: Vec<Rc<Method>> = order::methods(c)
         .iter()
+        .filter(|&m| m.visibility() != flags::PRIVATE || Rc::ptr_eq(&m.scope(), c))
         .cloned()
-        .filter(|m| m.visibility() != flags::PRIVATE || Rc::ptr_eq(&m.scope(), c))
         .collect();
     let smethods: Vec<&Rc<Method>> = methods.iter().filter(|m| m.is_static()).collect();
     b.s(&format!(
@@ -1068,9 +1069,9 @@ pub(crate) fn class_string(
             .as_ref()
             .map(|t| {
                 t.iter()
-                    .map(|(k, _)| match k {
-                        ArrayKey::Str(s) => s.clone(),
-                        ArrayKey::Int(i) => ZStr::from(i.to_string()),
+                    .map(|(k, _)| match k.kind() {
+                        KeyRef::Str(s) => s.clone(),
+                        KeyRef::Int(i) => ZStr::from(i.to_string()),
                     })
                     .collect()
             })

@@ -16,6 +16,7 @@
 //! `zend_file_cache_serialize_interned`, `zend_file_cache_serialize_hash`)
 
 use php_runtime::{ArrayKey, BinaryOp, Value, ZArray, ZStr};
+use php_runtime::{KeyOwned, KeyRef, Kind};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -586,29 +587,29 @@ const V_ARRAY: u8 = 6;
 
 impl Codec for Value {
     fn encode(&self, w: &mut Writer) -> EResult {
-        match self {
-            Value::Null => w.u8(V_NULL),
-            Value::Bool(false) => w.u8(V_FALSE),
-            Value::Bool(true) => w.u8(V_TRUE),
-            Value::Int(i) => {
+        match self.kind() {
+            Kind::Undef | Kind::Null => w.u8(V_NULL),
+            Kind::Bool(false) => w.u8(V_FALSE),
+            Kind::Bool(true) => w.u8(V_TRUE),
+            Kind::Int(i) => {
                 w.u8(V_INT);
                 w.i64(*i);
             }
-            Value::Float(f) => {
+            Kind::Float(f) => {
                 w.u8(V_FLOAT);
                 w.f64(*f);
             }
-            Value::Str(s) => {
+            Kind::Str(s) => {
                 w.u8(V_STR);
                 w.zstr(s);
             }
-            Value::Array(a) => {
+            Kind::Array(a) => {
                 w.u8(V_ARRAY);
                 encode_array(a, w)?;
             }
-            Value::Object(_) => return Err(EncodeError("object in compiled data")),
-            Value::Resource(_) => return Err(EncodeError("resource in compiled data")),
-            Value::Reference(_) => return Err(EncodeError("reference in compiled data")),
+            Kind::Object(_) => return Err(EncodeError("object in compiled data")),
+            Kind::Resource(_) => return Err(EncodeError("resource in compiled data")),
+            Kind::Reference(_) => return Err(EncodeError("reference in compiled data")),
         }
         Ok(())
     }
@@ -633,12 +634,12 @@ const K_STR: u8 = 1;
 
 impl Codec for ArrayKey {
     fn encode(&self, w: &mut Writer) -> EResult {
-        match self {
-            ArrayKey::Int(i) => {
+        match self.kind() {
+            KeyRef::Int(i) => {
                 w.u8(K_INT);
                 w.i64(*i);
             }
-            ArrayKey::Str(s) => {
+            KeyRef::Str(s) => {
                 w.u8(K_STR);
                 w.zstr(s);
             }
@@ -660,7 +661,7 @@ fn encode_array(a: &ZArray, w: &mut Writer) -> EResult {
     w.bool(a.is_packed());
     w.i64(a.next_free_element());
     w.count(a.len());
-    for (k, v) in a.iter() {
+    for (k, v) in a {
         k.encode(w)?;
         v.encode(w)?;
     }
@@ -679,14 +680,17 @@ fn decode_array(r: &mut Reader<'_>) -> DResult<ZArray> {
         for _ in 0..count {
             let key = ArrayKey::decode(r)?;
             let value = Value::decode(r)?;
-            match key {
-                ArrayKey::Int(i) if packed && i == table.next_index() => {
+            match key.into_owned() {
+                KeyOwned::Int(i) if packed && i == table.next_index() => {
                     table
                         .push(value)
                         .map_err(|_| DecodeError("packed array append"))?;
                 }
-                key => {
-                    table.insert(key, value);
+                KeyOwned::Int(i) => {
+                    table.insert(ArrayKey::Int(i), value);
+                }
+                KeyOwned::Str(s) => {
+                    table.insert(ArrayKey::Str(s), value);
                 }
             }
         }
@@ -700,6 +704,8 @@ fn decode_array(r: &mut Reader<'_>) -> DResult<ZArray> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     fn roundtrip<T: Codec>(v: &T) -> T {
         let mut w = Writer::new();
@@ -760,21 +766,21 @@ mod tests {
         outer.make_mut().insert(7_i64, Value::Float(1.5));
         outer.make_mut().insert(ZStr::from("n"), Value::Null);
         let v = roundtrip(&Value::Array(outer.clone()));
-        let Value::Array(back) = v else {
+        let Owned::Array(back) = v.into_owned() else {
             panic!("not an array")
         };
         assert!(!back.is_packed());
         assert_eq!(back.len(), 3);
         let keys: Vec<String> = back
             .iter()
-            .map(|(k, _)| match k {
-                ArrayKey::Int(i) => i.to_string(),
-                ArrayKey::Str(s) => String::from_utf8_lossy(s.as_bytes()).into_owned(),
+            .map(|(k, _)| match k.kind() {
+                KeyRef::Int(i) => i.to_string(),
+                KeyRef::Str(s) => String::from_utf8_lossy(s.as_bytes()).into_owned(),
             })
             .collect();
         assert_eq!(keys, ["k", "7", "n"]);
         assert_eq!(back.next_free_element(), outer.next_free_element());
-        let Value::Array(inner_back) = roundtrip(&Value::Array(inner)) else {
+        let Owned::Array(inner_back) = roundtrip(&Value::Array(inner)).into_owned() else {
             panic!("not an array")
         };
         assert!(inner_back.is_packed());

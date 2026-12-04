@@ -33,12 +33,15 @@ impl Compiler<'_> {
                 line,
             );
         };
-        if matches!(v, php_runtime::Value::Str(_)) {
+        if matches!(v.into_owned(), php_runtime::Owned::Str(_)) {
             return Ok(());
         }
         let literal_name = match name {
             MemberName::Ident(_) => true,
-            MemberName::Expr(x) => matches!(self.try_fold(x), Some(php_runtime::Value::Str(_))),
+            MemberName::Expr(x) => matches!(
+                self.try_fold(x).map(php_runtime::Value::into_owned),
+                Some(php_runtime::Owned::Str(_))
+            ),
         };
         if literal_name {
             return self.err("Illegal class name", line);
@@ -214,7 +217,7 @@ impl Compiler<'_> {
                     )
                 }
                 ArgKind::Positional(x) | ArgKind::Named { value: x, .. } => {
-                    self.check_const_expr(x, allow_dynamic)?
+                    self.check_const_expr(x, allow_dynamic)?;
                 }
                 _ => {}
             }

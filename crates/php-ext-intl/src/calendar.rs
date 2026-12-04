@@ -5,6 +5,7 @@
 
 use php_intl::calendar::{self as lib, IntlCalendar, Limit};
 use php_intl::{Error, Result, UErrorCode};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, PropertyPurpose, Value, ZArray, ZStr};
 use php_vm::ext::{Args, NativeFn, VmResult};
 use php_vm::Vm;
@@ -31,8 +32,8 @@ pub(crate) fn calendar_of(o: &Obj) -> Option<Result<IntlCalendar>> {
 }
 
 fn opt_string(a: &Args, n: usize) -> Option<String> {
-    a.opt(n).map(|v| match v {
-        Value::Str(z) => text(&z),
+    a.opt(n).map(|v| match v.into_owned() {
+        Owned::Str(z) => text(&z),
         _ => String::new(),
     })
 }
@@ -58,9 +59,9 @@ fn create_instance(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn from_date_time(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
-    let dto = match a.at(0) {
-        Value::Object(o) => o,
-        Value::Str(z) => {
+    let dto = match a.at(0).into_owned() {
+        Owned::Object(o) => o,
+        Owned::Str(z) => {
             let Some(cls) = vm.find_class(b"DateTime") else {
                 return Ok(Value::Null);
             };
@@ -157,10 +158,11 @@ simple!(add, |c, a, off| c.add(a.int(off), a.int(off + 1)), |()| {
 });
 simple!(
     clear,
-    |c, a, off| c.clear(
-        a.opt(off)
-            .map(|v| if let Value::Int(i) = v { i } else { 0 })
-    ),
+    |c, a, off| c.clear(a.opt(off).map(|v| if let Owned::Int(i) = v.into_owned() {
+        i
+    } else {
+        0
+    })),
     |()| Value::Bool(true)
 );
 simple!(
@@ -247,10 +249,11 @@ simple!(
 simple!(is_set, |c, a, off| c.is_set(a.int(off)), Value::Bool);
 simple!(
     is_weekend,
-    |c, a, off| c.is_weekend(
-        a.opt(off)
-            .map(|v| if let Value::Float(f) = v { f } else { 0.0 })
-    ),
+    |c, a, off| c.is_weekend(a.opt(off).map(|v| if let Owned::Float(f) = v.into_owned() {
+        f
+    } else {
+        0.0
+    })),
     Value::Bool
 );
 simple!(
@@ -287,7 +290,11 @@ simple!(
         a.int(off + 3),
         a.int(off + 4),
         a.opt(off + 5)
-            .map(|v| if let Value::Int(i) = v { i } else { 0 })
+            .map(|v| if let Owned::Int(i) = v.into_owned() {
+                i
+            } else {
+                0
+            })
     ),
     |()| Value::Null
 );
@@ -315,7 +322,7 @@ fn compare_with(
     f: fn(&IntlCalendar, &IntlCalendar) -> Result<bool>,
 ) -> VmResult<Value> {
     let off0 = usize::from(a.this.is_none());
-    let Value::Object(other) = a.at(off0) else {
+    let Owned::Object(other) = a.at(off0).into_owned() else {
         return Ok(Value::Bool(false));
     };
     let other_cal = calendar_of(&other);
@@ -412,8 +419,8 @@ fn roll(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if !(0..lib::FIELD_COUNT).contains(&field) {
         return Err(core::value_error(vm, a, off + 1, "must be a valid field"));
     }
-    let amount = match a.at(off + 1) {
-        Value::Bool(b) => {
+    let amount = match a.at(off + 1).into_owned() {
+        Owned::Bool(b) => {
             vm.php_deprecated("Passing bool is deprecated, use 1 or -1 instead")?;
             if b {
                 1
@@ -421,7 +428,7 @@ fn roll(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 -1
             }
         }
-        v => vm.value_to_int(&v)?,
+        v => vm.value_to_int(&Value::from(v))?,
     };
     run(
         vm,
@@ -500,7 +507,7 @@ fn gregorian_body(
         return Err(vm.throw("ArgumentCountError", "Too many arguments"));
     }
     let mut variant = n;
-    while variant > 0 && matches!(a.at(variant - 1), Value::Null) {
+    while variant > 0 && a.at(variant - 1).is_null() {
         variant -= 1;
     }
     if variant == 4 {
@@ -510,7 +517,12 @@ fn gregorian_body(
         ));
     }
     if variant <= 2 {
-        if variant >= 2 && !matches!(a.at(1), Value::Str(_) | Value::Null) {
+        if variant >= 2
+            && !matches!(
+                a.at(1).into_owned(),
+                Owned::Str(_) | Owned::Undef | Owned::Null
+            )
+        {
             let given = crate::core::type_name(&a.at(1));
             return Err(core::type_error(
                 vm,
@@ -542,20 +554,20 @@ fn gregorian_body(
     let mut vals = Vec::with_capacity(variant);
     for i in 0..variant {
         let v = a.at(i);
-        let iv = match &v {
-            Value::Int(x) => *x,
-            Value::Float(f) if f.fract() == 0.0 && f.is_finite() => {
+        let iv = match v.kind() {
+            Kind::Int(x) => *x,
+            Kind::Float(f) if f.fract() == 0.0 && f.is_finite() => {
                 #[allow(clippy::cast_possible_truncation)]
                 let x = *f as i64;
                 x
             }
-            Value::Bool(b) => i64::from(*b),
-            Value::Str(z) if php_intl::common::numeric_string(z.as_bytes()).is_some() => {
+            Kind::Bool(b) => i64::from(*b),
+            Kind::Str(z) if php_intl::common::numeric_string(z.as_bytes()).is_some() => {
                 vm.value_to_int(&v)?
             }
-            Value::Null if i >= 3 => 0,
-            other => {
-                let given = crate::core::type_name(other);
+            Kind::Undef | Kind::Null if i >= 3 => 0,
+            _ => {
+                let given = crate::core::type_name(&v);
                 return Err(core::type_error(
                     vm,
                     a,
@@ -618,8 +630,8 @@ fn greg_from_fields(vm: &mut Vm, a: &mut Args, count: usize) -> VmResult<Value> 
     core::reset_global();
     let mut vals: Vec<i64> = (0..count).map(|i| a.int(i)).collect();
     if count == 6 {
-        match a.opt(5) {
-            Some(Value::Int(x)) => vals[5] = x,
+        match a.opt(5).map(Value::into_owned) {
+            Some(Owned::Int(x)) => vals[5] = x,
             _ => {
                 vals.pop();
             }

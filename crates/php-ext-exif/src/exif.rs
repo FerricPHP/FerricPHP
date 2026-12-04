@@ -5,6 +5,7 @@
 
 use php_exif::{ExifConfig, ReadOptions, StreamOrigin, ThumbnailResult};
 use php_ext_streams::{bridge, res};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Value, ZStr};
 use php_streams::wrapper::{REPORT_ERRORS, STREAM_MUST_SEEK};
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
@@ -38,7 +39,7 @@ enum Source {
 /// bytes (after `try_convert_to_string()`).
 fn source_arg(vm: &mut Vm, a: &Args) -> VmResult<Source> {
     let v = a.at(0);
-    if let Value::Resource(r) = &v {
+    if let Kind::Resource(r) = v.kind() {
         return Ok(Source::Stream(res::stream_of_resource(vm, a, r)?));
     }
     let path = vm.value_to_string(&v)?.as_bytes().to_vec();
@@ -92,8 +93,8 @@ fn with_source<R>(
 fn exif_read_data(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let src = source_arg(vm, a)?;
     let opts = ReadOptions {
-        required_sections: a.opt(1).map(|v| match v {
-            Value::Str(s) => s.as_bytes().to_vec(),
+        required_sections: a.opt(1).map(|v| match v.into_owned() {
+            Owned::Str(s) => s.as_bytes().to_vec(),
             _ => Vec::new(),
         }),
         as_arrays: a.bool(2),

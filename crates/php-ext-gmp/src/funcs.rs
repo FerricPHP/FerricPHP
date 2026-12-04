@@ -2,6 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! The procedural `gmp_*()` functions.
 
+use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
 
 use php_gmp::php::{self as gmp, GmpRandom, StrOrInt};
@@ -72,12 +73,11 @@ fn int_or(a: &Args, n: usize, default: i64) -> i64 {
 pub(crate) fn init_number(vm: &mut Vm, a: &Args, func: &str) -> VmResult<Mpz> {
     let base = int_or(a, 1, 0);
     let v = if a.has(0) { a.at(0) } else { Value::Int(0) };
-    let r = match &v {
-        Value::Str(s) => gmp::gmp_init(StrOrInt::Str(s.as_bytes()), base),
-        other => {
-            let i = vm.value_to_int(other)?;
-            gmp::gmp_init(StrOrInt::Int(i), base)
-        }
+    let r = if let Kind::Str(s) = v.kind() {
+        gmp::gmp_init(StrOrInt::Str(s.as_bytes()), base)
+    } else {
+        let i = vm.value_to_int(&v)?;
+        gmp::gmp_init(StrOrInt::Int(i), base)
     };
     lift(vm, func, r)
 }
@@ -371,7 +371,7 @@ fn mutate(
     func: &str,
     f: impl FnOnce(&mut Mpz) -> Result<(), GmpError>,
 ) -> VmResult<Value> {
-    let Value::Object(o) = a.at(0) else {
+    let Owned::Object(o) = a.at(0).into_owned() else {
         return Ok(Value::Null);
     };
     if !is_gmp(&o) {

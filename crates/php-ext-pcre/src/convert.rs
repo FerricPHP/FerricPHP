@@ -345,6 +345,8 @@ pub(crate) fn match_all_plain_table(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn keeps_order_and_types() {
@@ -367,9 +369,14 @@ mod tests {
                 ArrayKey::Int(2)
             ]
         );
-        assert!(matches!(z.get_int(1), Some(Value::Null)));
-        match z.get_int(2) {
-            Some(Value::Array(a)) => assert!(matches!(a.get_int(1), Some(Value::Int(3)))),
+        assert!(matches!(
+            z.get_int(1).map(Value::kind),
+            Some(Kind::Undef | Kind::Null)
+        ));
+        match z.get_int(2).map(Value::kind) {
+            Some(Kind::Array(a)) => {
+                assert!(matches!(a.get_int(1).map(Value::kind), Some(Kind::Int(3))));
+            }
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -474,16 +481,16 @@ mod tests {
         let m = spans.matches().next().unwrap();
         for utf in [false, true] {
             let z = unnamed_subpats(m, re.capture_count() + 1, 0, utf);
-            let Some(Value::Str(g1)) = z.get_int(1) else {
+            let Some(Kind::Str(g1)) = z.get_int(1).map(Value::kind) else {
                 panic!("group 1 missing");
             };
             assert_eq!(g1.as_bytes(), "h\u{e9}llo-world".as_bytes());
             assert_eq!(g1.is_valid_utf8(), utf);
-            let Some(Value::Str(mark)) = z.get_str(b"MARK") else {
+            let Some(Kind::Str(mark)) = z.get_str(b"MARK").map(Value::kind) else {
                 panic!("MARK missing");
             };
             assert_eq!(mark.is_valid_utf8(), utf);
-            let Some(Value::Str(g2)) = z.get_int(2) else {
+            let Some(Kind::Str(g2)) = z.get_int(2).map(Value::kind) else {
                 panic!("group 2 missing");
             };
             assert!(g2.is_interned(), "one byte");
@@ -491,9 +498,9 @@ mod tests {
         let mut general = MatchArray::new();
         general.push(PValue::Str(b"abcdefghij".to_vec()));
         let z = to_zarray(general.clone(), true);
-        assert!(matches!(z.get_int(0), Some(Value::Str(s)) if s.is_valid_utf8()));
+        assert!(matches!(z.get_int(0).map(Value::kind), Some(Kind::Str(s)) if s.is_valid_utf8()));
         let z = to_zarray(general, false);
-        assert!(matches!(z.get_int(0), Some(Value::Str(s)) if !s.is_valid_utf8()));
+        assert!(matches!(z.get_int(0).map(Value::kind), Some(Kind::Str(s)) if !s.is_valid_utf8()));
     }
 
     /// The `$matches` of a pattern without names is a list (packed), as
@@ -513,11 +520,14 @@ mod tests {
             PREG_OFFSET_CAPTURE,
             false,
         );
-        let Some(Value::Array(pair)) = z.get_int(2) else {
+        let Some(Kind::Array(pair)) = z.get_int(2).map(Value::kind) else {
             panic!("pair missing");
         };
         assert!(pair.is_packed());
-        assert!(matches!(pair.get_int(1), Some(Value::Int(1))));
+        assert!(matches!(
+            pair.get_int(1).map(Value::kind),
+            Some(Kind::Int(1))
+        ));
     }
 
     #[test]

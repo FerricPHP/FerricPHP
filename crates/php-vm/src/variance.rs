@@ -10,6 +10,7 @@ use crate::object::display_name;
 use crate::opcode::ParamInfo;
 use crate::types::{mask, TypeDecl};
 use crate::vm::Vm;
+use php_runtime::Kind;
 use php_runtime::{Value, ZStr};
 use std::rc::Rc;
 
@@ -523,12 +524,12 @@ fn render_default(p: &ParamInfo, f: &Func, scope: &ZStr) -> String {
             .clone()
             .unwrap_or_else(|| "<default>".to_string());
     }
-    match &p.default_expr {
-        Some(ConstExpr::Value(v)) => match v {
-            Value::Bool(false) => "false".into(),
-            Value::Bool(true) => "true".into(),
-            Value::Null => "null".into(),
-            Value::Str(s) => {
+    if let Some(ConstExpr::Value(v)) = &p.default_expr {
+        match v.kind() {
+            Kind::Bool(false) => "false".into(),
+            Kind::Bool(true) => "true".into(),
+            Kind::Undef | Kind::Null => "null".into(),
+            Kind::Str(s) => {
                 let b = s.as_bytes();
                 let n = b.len().min(10);
                 let mut out = format!("'{}", String::from_utf8_lossy(&b[..n]));
@@ -538,48 +539,47 @@ fn render_default(p: &ParamInfo, f: &Func, scope: &ZStr) -> String {
                 out.push('\'');
                 out
             }
-            Value::Array(a) => {
+            Kind::Array(a) => {
                 if a.is_empty() {
                     "[]".into()
                 } else {
                     "[...]".into()
                 }
             }
-            Value::Int(i) => i.to_string(),
+            Kind::Int(i) => i.to_string(),
             // `smart_str_append_double(.., EG(precision))`.
-            Value::Float(f) => php_runtime::float::format_double(*f, 14, false),
+            Kind::Float(f) => php_runtime::float::format_double(*f, 14, false),
             _ => "<expression>".into(),
-        },
-        _ => {
-            let t = p.default_text.clone().unwrap_or_default();
-            let t = t.trim();
-            // `self::class` outside a trait is compiled to the class name.
-            if t.eq_ignore_ascii_case("self::class") && !scope.is_empty() {
-                return render_default(
-                    &ParamInfo {
-                        default_expr: Some(ConstExpr::Value(Value::Str(scope.clone()))),
-                        ..p.clone()
-                    },
-                    f,
-                    scope,
-                );
-            }
-            let ident = |s: &str| {
-                !s.is_empty()
-                    && s.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\\')
-            };
-            if ident(t) {
-                t.trim_start_matches('\\').to_string()
-            } else if let Some((a, b)) = t.split_once("::") {
-                if ident(a) && ident(b) {
-                    format!("{}::{}", a.trim_start_matches('\\'), b)
-                } else {
-                    "<expression>".into()
-                }
+        }
+    } else {
+        let t = p.default_text.clone().unwrap_or_default();
+        let t = t.trim();
+        // `self::class` outside a trait is compiled to the class name.
+        if t.eq_ignore_ascii_case("self::class") && !scope.is_empty() {
+            return render_default(
+                &ParamInfo {
+                    default_expr: Some(ConstExpr::Value(Value::Str(scope.clone()))),
+                    ..p.clone()
+                },
+                f,
+                scope,
+            );
+        }
+        let ident = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\\')
+        };
+        if ident(t) {
+            t.trim_start_matches('\\').to_string()
+        } else if let Some((a, b)) = t.split_once("::") {
+            if ident(a) && ident(b) {
+                format!("{}::{}", a.trim_start_matches('\\'), b)
             } else {
                 "<expression>".into()
             }
+        } else {
+            "<expression>".into()
         }
     }
 }

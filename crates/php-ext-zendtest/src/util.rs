@@ -2,6 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Small helpers shared by the modules.
 
+use php_runtime::Kind;
 use php_runtime::{Value, ZStr};
 use php_vm::class::{AttributeInfo, ConstExpr};
 use php_vm::vm::FrameKind;
@@ -26,27 +27,27 @@ pub(crate) fn caller_strict(vm: &Vm) -> bool {
 
 /// `zend_zval_type_name`.
 pub(crate) fn type_name(v: &Value) -> String {
-    match v {
-        Value::Null => "null".into(),
-        Value::Bool(_) => "bool".into(),
-        Value::Int(_) => "int".into(),
-        Value::Float(_) => "float".into(),
-        Value::Str(_) => "string".into(),
-        Value::Array(_) => "array".into(),
-        Value::Object(o) => o.class_name().to_string_lossy(),
-        Value::Resource(_) => "resource".into(),
-        Value::Reference(r) => type_name(&r.get()),
+    match v.kind() {
+        Kind::Undef | Kind::Null => "null".into(),
+        Kind::Bool(_) => "bool".into(),
+        Kind::Int(_) => "int".into(),
+        Kind::Float(_) => "float".into(),
+        Kind::Str(_) => "string".into(),
+        Kind::Array(_) => "array".into(),
+        Kind::Object(o) => o.class_name().to_string_lossy(),
+        Kind::Resource(_) => "resource".into(),
+        Kind::Reference(r) => type_name(&r.get()),
     }
 }
 
 /// `zend_zval_value_name`: like [`type_name`] but `true`/`false` and the
 /// class name for objects.
 pub(crate) fn value_name(v: &Value) -> String {
-    match v {
-        Value::Bool(true) => "true".into(),
-        Value::Bool(false) => "false".into(),
-        Value::Reference(r) => value_name(&r.get()),
-        other => type_name(other),
+    match v.kind() {
+        Kind::Bool(true) => "true".into(),
+        Kind::Bool(false) => "false".into(),
+        Kind::Reference(r) => value_name(&r.get()),
+        _ => type_name(v),
     }
 }
 

@@ -4,6 +4,7 @@
 //! `array_splice`.
 
 use crate::util::{cannot_add_element, deref_owned, with_array, with_array_in_place};
+use php_runtime::Kind;
 use php_runtime::{PhpRef, RtResult, RuntimeContext, Value, ZArray};
 
 fn len_i64(a: &ZArray) -> i64 {
@@ -49,9 +50,9 @@ pub fn array_push_plain(array: &PhpRef, values: &[Value]) -> RtResult<i64> {
         if !values.is_empty() {
             let t = a.make_mut();
             for v in values {
-                let elem = match v {
-                    Value::Int(i) => Value::Int(*i),
-                    other => other.clone(),
+                let elem = match v.kind() {
+                    Kind::Int(i) => Value::Int(*i),
+                    _ => v.clone(),
                 };
                 t.push(elem).map_err(|_| cannot_add_element())?;
             }

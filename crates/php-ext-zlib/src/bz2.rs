@@ -4,6 +4,7 @@
 //! stream functions, the `compress.bzip2://` wrapper and the `bzip2.*`
 //! filters. Registered by [`crate::Bz2`].
 
+use php_runtime::Owned;
 use std::rc::Rc;
 
 use php_bz2::filter::Bz2FilterFactory;
@@ -68,15 +69,15 @@ fn bzopen(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if m.len() != 1 || (m[0] != b'r' && m[0] != b'w') {
         return Err(a.value_error(vm, 2, "must be either \"r\" or \"w\""));
     }
-    let stream = match a.at(0) {
-        Value::Str(file) => {
+    let stream = match a.at(0).into_owned() {
+        Owned::Str(file) => {
             let r = bridge::run(vm, || bzopen_path(file.as_bytes(), m, None))?;
             match r {
                 Ok(s) => s,
                 Err(e) => return bz2_error(vm, &e),
             }
         }
-        Value::Resource(r) => {
+        Owned::Resource(r) => {
             let cell = res::stream_of_resource(vm, a, &r)?;
             let r = res::with_stream(vm, &cell, |s| bzopen_stream(s, m))?;
             match r {
@@ -86,7 +87,7 @@ fn bzopen(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
         }
         other => {
-            let given = bridge::given_type(&other);
+            let given = bridge::given_type(&Value::from(other));
             return Err(a.type_error(
                 vm,
                 1,

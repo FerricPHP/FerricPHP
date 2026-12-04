@@ -9,6 +9,7 @@ use php_intl::dateformat::{
 };
 use php_intl::timezone::{PhpZone, TimeZone, TimeZoneArg};
 use php_intl::{Error, UErrorCode};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, Value, ZArray, ZStr};
 use php_vm::ext::{Args, NativeFn, VmResult};
 use php_vm::Vm;
@@ -36,8 +37,8 @@ impl OwnedTz {
 
 /// Converts a time zone argument value (not `null`) without processing it.
 pub(crate) fn owned_tz(vm: &mut Vm, a: &Args, v: Value, n: usize) -> VmResult<OwnedTz> {
-    match v {
-        Value::Object(o) => {
+    match v.into_owned() {
+        Owned::Object(o) => {
             if dt::instance_of(&o, "IntlTimeZone") {
                 match crate::timezone::zone_of(&o) {
                     Some(t) => Ok(OwnedTz::Intl(t)),
@@ -64,7 +65,10 @@ pub(crate) fn owned_tz(vm: &mut Vm, a: &Args, v: Value, n: usize) -> VmResult<Ow
                 ))
             }
         }
-        other => Ok(OwnedTz::Str(vm.value_to_string(&other)?)),
+        other => {
+            let other = Value::from(other);
+            Ok(OwnedTz::Str(vm.value_to_string(&other)?))
+        }
     }
 }
 
@@ -86,10 +90,10 @@ impl OwnedCal {
 }
 
 fn owned_cal(vm: &mut Vm, a: &Args, v: Option<Value>, n: usize) -> VmResult<OwnedCal> {
-    Ok(match v {
-        None | Some(Value::Null) => OwnedCal::Null,
-        Some(Value::Int(i)) => OwnedCal::Type(i),
-        Some(Value::Object(o)) if dt::instance_of(&o, "IntlCalendar") => {
+    Ok(match v.map(Value::into_owned) {
+        None | Some(Owned::Undef | Owned::Null) => OwnedCal::Null,
+        Some(Owned::Int(i)) => OwnedCal::Type(i),
+        Some(Owned::Object(o)) if dt::instance_of(&o, "IntlCalendar") => {
             match crate::calendar::require(&o) {
                 Some(c) => OwnedCal::Object(c),
                 None => {
@@ -104,17 +108,17 @@ fn owned_cal(vm: &mut Vm, a: &Args, v: Option<Value>, n: usize) -> VmResult<Owne
                 }
             }
         }
-        Some(Value::Float(f)) if f.fract() == 0.0 => {
+        Some(Owned::Float(f)) if f.fract() == 0.0 => {
             #[allow(clippy::cast_possible_truncation)]
             let i = f as i64;
             OwnedCal::Type(i)
         }
-        Some(Value::Bool(b)) => OwnedCal::Type(i64::from(b)),
-        Some(Value::Str(z)) if php_intl::common::numeric_string(z.as_bytes()).is_some() => {
+        Some(Owned::Bool(b)) => OwnedCal::Type(i64::from(b)),
+        Some(Owned::Str(z)) if php_intl::common::numeric_string(z.as_bytes()).is_some() => {
             OwnedCal::Type(vm.value_to_int(&Value::Str(z))?)
         }
         Some(other) => {
-            let given = core::type_name(&other);
+            let given = core::type_name(&Value::from(other));
             return Err(core::type_error(
                 vm,
                 a,
@@ -142,12 +146,12 @@ fn ctor(vm: &mut Vm, a: &Args, o: &Obj) -> VmResult<bool> {
         )?;
         return Ok(false);
     }
-    let locale = a.opt(0).map(|v| match v {
-        Value::Str(z) => text(&z),
+    let locale = a.opt(0).map(|v| match v.into_owned() {
+        Owned::Str(z) => text(&z),
         _ => String::new(),
     });
-    let pattern = match a.opt(5) {
-        Some(Value::Str(z)) => Some(z),
+    let pattern = match a.opt(5).map(Value::into_owned) {
+        Some(Owned::Str(z)) => Some(z),
         _ => None,
     };
     let default_tz = dt::default_tz_name(vm)?;
@@ -318,19 +322,23 @@ impl OwnedDate {
 }
 
 fn tm_elem(arr: &ZArray, key: &str) -> TmElem {
-    match arr.get_str(key.as_bytes()).map(Value::deref) {
+    match arr
+        .get_str(key.as_bytes())
+        .map(Value::deref)
+        .map(Value::into_owned)
+    {
         None => TmElem::Missing,
-        Some(Value::Int(i)) => TmElem::Int(i),
+        Some(Owned::Int(i)) => TmElem::Int(i),
         Some(_) => TmElem::NonInt,
     }
 }
 
 fn owned_date(vm: &mut Vm, v: Value) -> VmResult<OwnedDate> {
-    Ok(match v {
-        Value::Int(i) => OwnedDate::Int(i),
-        Value::Float(f) => OwnedDate::Float(f),
-        Value::Str(z) => OwnedDate::Str(z),
-        Value::Array(arr) => OwnedDate::Array(TmArray {
+    Ok(match v.into_owned() {
+        Owned::Int(i) => OwnedDate::Int(i),
+        Owned::Float(f) => OwnedDate::Float(f),
+        Owned::Str(z) => OwnedDate::Str(z),
+        Owned::Array(arr) => OwnedDate::Array(TmArray {
             year: tm_elem(&arr, "tm_year"),
             mon: tm_elem(&arr, "tm_mon"),
             hour: tm_elem(&arr, "tm_hour"),
@@ -339,7 +347,7 @@ fn owned_date(vm: &mut Vm, v: Value) -> VmResult<OwnedDate> {
             mday: tm_elem(&arr, "tm_mday"),
             empty: arr.is_empty(),
         }),
-        Value::Object(o) => {
+        Owned::Object(o) => {
             if dt::instance_of(&o, "DateTimeInterface") {
                 OwnedDate::DateTime(dt::php_datetime(vm, &o)?)
             } else if dt::instance_of(&o, "IntlCalendar") {
@@ -363,10 +371,10 @@ fn format(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn format_object(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
-    let obj = match a.at(0) {
-        Value::Object(o) => o,
+    let obj = match a.at(0).into_owned() {
+        Owned::Object(o) => o,
         other => {
-            let given = core::type_name(&other);
+            let given = core::type_name(&Value::from(other));
             return Err(core::type_error(
                 vm,
                 a,
@@ -392,11 +400,11 @@ fn format_object(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     };
     let fmt_val = a.opt(1);
     let pattern_holder;
-    let format = match &fmt_val {
+    let format = match fmt_val.as_ref().map(|v| (v, v.kind())) {
         None => ObjectFormat::Default,
-        Some(Value::Array(arr)) => {
-            let get = |i: i64| match arr.get_int(i).map(Value::deref) {
-                Some(Value::Int(x)) => Some(x),
+        Some((_, Kind::Array(arr))) => {
+            let get = |i: i64| match arr.get_int(i).map(Value::deref).map(Value::into_owned) {
+                Some(Owned::Int(x)) => Some(x),
                 _ => None,
             };
             ObjectFormat::Styles {
@@ -405,14 +413,14 @@ fn format_object(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 time: get(1),
             }
         }
-        Some(Value::Int(i)) => ObjectFormat::Style(*i),
-        Some(v) => {
+        Some((_, Kind::Int(i))) => ObjectFormat::Style(*i),
+        Some((v, _)) => {
             pattern_holder = vm.value_to_string(v)?;
             ObjectFormat::Pattern(pattern_holder.as_bytes())
         }
     };
-    let locale = a.opt(2).map(|v| match v {
-        Value::Str(z) => text(&z),
+    let locale = a.opt(2).map(|v| match v.into_owned() {
+        Owned::Str(z) => text(&z),
         _ => String::new(),
     });
     let arg = match &owned {
@@ -428,12 +436,12 @@ fn format_object(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `zval_try_get_long()` (`None` = failed).
 pub(crate) fn try_get_long(vm: &mut Vm, v: &Value) -> VmResult<Option<i64>> {
-    Ok(match v {
-        Value::Int(i) => Some(*i),
-        Value::Null => Some(0),
-        Value::Bool(b) => Some(i64::from(*b)),
-        Value::Float(f) => Some(float_to_long(vm, *f)?),
-        Value::Str(z) => match php_intl::common::numeric_string(z.as_bytes()) {
+    Ok(match v.kind() {
+        Kind::Int(i) => Some(*i),
+        Kind::Undef | Kind::Null => Some(0),
+        Kind::Bool(b) => Some(i64::from(*b)),
+        Kind::Float(f) => Some(float_to_long(vm, *f)?),
+        Kind::Str(z) => match php_intl::common::numeric_string(z.as_bytes()) {
             Some(php_intl::common::Numeric::Long(l)) => Some(l),
             Some(php_intl::common::Numeric::Double(d)) => Some(float_to_long(vm, d)?),
             None => None,

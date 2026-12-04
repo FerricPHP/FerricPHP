@@ -15,6 +15,8 @@
 )]
 
 use super::common;
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 use common::{s, T};
 use php_runtime::Value;
@@ -58,7 +60,7 @@ fn rand_value(r: &mut Rng) -> Value {
 
 fn step(t: &mut T, r: &mut Rng, pool: &mut Vec<Value>) {
     let v = pool[r.below(pool.len())].clone();
-    if !matches!(v, Value::Object(_)) {
+    if !v.is_object() {
         return;
     }
     let sx = t.sxe(&v);
@@ -166,7 +168,7 @@ fn step(t: &mut T, r: &mut Rng, pool: &mut Vec<Value>) {
         },
         21 => {
             let other = pool[r.below(pool.len())].clone();
-            if let Value::Object(o) = &other {
+            if let Kind::Object(o) = &other.kind() {
                 if let Some(os) = common::Host::unwrap(&mut t.h, o) {
                     let _ = Sxe::compare(&sx, &os);
                 }
@@ -197,12 +199,12 @@ fn step(t: &mut T, r: &mut Rng, pool: &mut Vec<Value>) {
             None
         }
     };
-    if let Some(Value::Object(_)) = &res {
+    if let Some(Kind::Object(_)) = &res.as_ref().map(Value::kind) {
         pool.push(res.unwrap_or(Value::Null));
-    } else if let Some(Value::Array(a)) = &res {
+    } else if let Some(Kind::Array(a)) = &res.as_ref().map(Value::kind) {
         pool.extend(
             a.values()
-                .filter(|x| matches!(x, Value::Object(_)))
+                .filter(|x| matches!(x.kind(), Kind::Object(_)))
                 .cloned(),
         );
     }

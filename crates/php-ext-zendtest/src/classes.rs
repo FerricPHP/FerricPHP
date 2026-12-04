@@ -5,6 +5,7 @@
 
 use crate::patch::{method_in, rebuild_class};
 use crate::util::{attribute, s, value_name};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Value, ZArray, ZStr};
 use php_vm::class::{cflags, ClassConst, ClassDecl, ClassKind, ConstExpr, PropDecl, StaticProp};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, ModuleBuilder, VmResult};
@@ -410,9 +411,9 @@ fn throws_dummy(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 /// `variadicTest(string|Iterator ...$elements): static`.
 fn variadic_test(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     for (i, v) in a.values.iter().enumerate() {
-        let ok = match v {
-            Value::Str(_) => true,
-            Value::Object(o) => php_vm::object::class_of(o).instance_of_name(b"iterator"),
+        let ok = match v.kind() {
+            Kind::Str(_) => true,
+            Kind::Object(o) => php_vm::object::class_of(o).instance_of_name(b"iterator"),
             _ => false,
         };
         if !ok {
@@ -596,9 +597,9 @@ fn magic_call(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn magic_call_forward(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (f, _) = magic_call_args(vm, a);
     let r = vm.call_value(&f, Vec::new())?;
-    Ok(match r {
-        Value::Reference(r) => r.get(),
-        v => v,
+    Ok(match r.into_owned() {
+        Owned::Reference(r) => r.get(),
+        v => Value::from(v),
     })
 }
 

@@ -3,6 +3,7 @@
 //! The calling function's variables as php-stdarr's [`SymbolTable`]
 //! (`zend_rebuild_symbol_table` for `extract()` / `compact()`).
 
+use php_runtime::Kind;
 use php_runtime::{RtResult, Value, ZStr};
 use php_stdarr::symbols::{SymbolTable, VarSlot};
 use php_vm::vm::{CvSlot, Frame, FrameKind, VarStore};
@@ -167,8 +168,8 @@ impl CallerSymbols {
                 self.write_table(name, value, assign);
                 return;
             };
-            let held = match slot.get() {
-                Some(Value::Reference(r)) if assign => Some(r.clone()),
+            let held = match slot.get().map(Value::kind) {
+                Some(Kind::Reference(r)) if assign => Some(r.clone()),
                 _ => None,
             };
             let old = match held {
@@ -227,17 +228,17 @@ impl CallerSymbols {
 /// strings of an array, recursively; an array already being walked (a
 /// recursive one, which `compact()` reports) is not entered again.
 fn collect_names(v: &Value, names: &mut Vec<ZStr>, seen: &mut Vec<usize>) {
-    match v {
-        Value::Str(s) => {
+    match v.kind() {
+        Kind::Str(s) => {
             if !names.iter().any(|n: &ZStr| n.as_bytes() == s.as_bytes()) {
                 names.push(s.clone());
             }
         }
-        Value::Reference(r) => {
+        Kind::Reference(r) => {
             let inner = r.get();
             collect_names(&inner, names, seen);
         }
-        Value::Array(a) => {
+        Kind::Array(a) => {
             let addr = a.addr();
             if seen.contains(&addr) {
                 return;
@@ -286,15 +287,17 @@ impl SymbolTable for CheckedSymbols<'_> {
     }
 
     fn assign(&mut self, name: &ZStr, value: Value) -> RtResult<()> {
-        if let VarSlot::Defined(Value::Reference(r)) = self.inner.lookup_in(self.vm, name) {
-            self.vm
-                .assign_ref_ex(&r, value, Some(false))
-                .map(|_| ())
-                .map_err(|t| self.vm.runtime_error_from(t))
-        } else {
-            self.inner.write_in(self.vm, name, value, true);
-            Ok(())
+        if let VarSlot::Defined(v) = self.inner.lookup_in(self.vm, name) {
+            if let Ok(r) = v.try_into_ref() {
+                return self
+                    .vm
+                    .assign_ref_ex(&r, value, Some(false))
+                    .map(|_| ())
+                    .map_err(|t| self.vm.runtime_error_from(t));
+            }
         }
+        self.inner.write_in(self.vm, name, value, true);
+        Ok(())
     }
 
     fn set(&mut self, name: &ZStr, value: Value) {
@@ -307,7 +310,7 @@ impl SymbolTable for CallerSymbols {
         let mut st = self.vars.borrow_mut();
         match st.find(name.as_bytes()) {
             None => VarSlot::Missing,
-            Some(i) => match st.slots.get(i as usize).cloned().flatten() {
+            Some(i) => match st.slots.get(i as usize).cloned().and_then(Value::into_opt) {
                 None => VarSlot::Undefined,
                 Some(v) => VarSlot::Defined(v),
             },
@@ -317,14 +320,14 @@ impl SymbolTable for CallerSymbols {
     fn assign(&mut self, name: &ZStr, value: Value) -> RtResult<()> {
         let mut st = self.vars.borrow_mut();
         let i = st.find_or_add(name.as_bytes()) as usize;
-        match st.slots.get_mut(i) {
-            Some(Some(Value::Reference(r))) => {
+        if let Some(slot) = st.slots.get_mut(i) {
+            if let Kind::Reference(r) = slot.kind() {
                 let r = r.clone();
                 drop(st);
                 r.set(value);
+            } else {
+                slot.set(value);
             }
-            Some(slot) => *slot = Some(value),
-            None => {}
         }
         Ok(())
     }
@@ -333,7 +336,7 @@ impl SymbolTable for CallerSymbols {
         let mut st = self.vars.borrow_mut();
         let i = st.find_or_add(name.as_bytes()) as usize;
         if let Some(slot) = st.slots.get_mut(i) {
-            *slot = Some(value);
+            *slot = value;
         }
     }
 }

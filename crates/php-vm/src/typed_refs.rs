@@ -22,6 +22,7 @@ use crate::typecheck::TypeCtx;
 use crate::types::{mask, TypeDecl};
 use crate::vm::{Throw, Vm, VmResult};
 use php_runtime::{ArrayKey, Obj, ObjWeak, PhpRef, Value, ZStr};
+use php_runtime::{Kind, KindMut, Owned};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -56,12 +57,12 @@ struct Source {
 impl Source {
     /// Whether the property storage still holds `r`.
     fn holds(&self, r: &PhpRef) -> bool {
-        let is_r = |v: &Value| matches!(v, Value::Reference(x) if PhpRef::ptr_eq(x, r));
+        let is_r = |v: &Value| matches!(v.kind(), Kind::Reference(x) if PhpRef::ptr_eq(x, r));
         match &self.holder {
             Holder::Slot(w, idx) => w.upgrade().is_some_and(|o| {
                 // A slot borrowed by an ongoing write walk still holds it.
                 object::data(&o).slots.try_borrow().map_or(true, |s| {
-                    s.get(*idx).and_then(Option::as_ref).is_some_and(is_r)
+                    s.get(*idx).and_then(Value::as_opt).is_some_and(is_r)
                 })
             }),
             Holder::Static(w) => w
@@ -184,8 +185,8 @@ fn object_rc(o: &Obj) -> Option<&ObjectData> {
 fn slot_ref(o: &Obj, idx: usize) -> Option<PhpRef> {
     let d = object_rc(o)?;
     let slots = d.slots.try_borrow().ok()?;
-    match slots.get(idx)? {
-        Some(Value::Reference(r)) => Some(r.clone()),
+    match slots.get(idx)?.as_opt().map(Value::kind) {
+        Some(Kind::Reference(r)) => Some(r.clone()),
         _ => None,
     }
 }
@@ -199,18 +200,20 @@ pub(crate) fn slot_typed_ref(o: &Obj, idx: usize) -> Option<PhpRef> {
 pub(crate) fn dynamic_typed_ref(o: &Obj, key: &ArrayKey) -> Option<PhpRef> {
     let d = object_rc(o)?;
     let dynp = d.dynamic.try_borrow().ok()?;
-    match dynp.as_ref()?.get(key)? {
-        Value::Reference(r) if has_type_sources(r) => Some(r.clone()),
+    match dynp.as_ref()?.get(key)?.kind() {
+        Kind::Reference(r) if has_type_sources(r) => Some(r.clone()),
         _ => None,
     }
 }
 
 /// The typed reference held by a static property cell, if any.
 pub(crate) fn cell_typed_ref(cell: &RefCell<Value>) -> Option<PhpRef> {
-    match &*cell.try_borrow().ok()? {
-        Value::Reference(r) if has_type_sources(r) => Some(r.clone()),
+    let held = cell.try_borrow().ok()?;
+    let out = match held.kind() {
+        Kind::Reference(r) if has_type_sources(r) => Some(r.clone()),
         _ => None,
-    }
+    };
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -230,13 +233,16 @@ impl IncDecGuard {
     /// Starts the context when `old` → `new` is an int overflowing to a
     /// float.
     pub(crate) fn new(is_inc: bool, old: &Value, new: &Value) -> Self {
-        let old_is_int = match old {
-            Value::Reference(r) => matches!(r.try_borrow().as_deref(), Some(Value::Int(_))),
-            v => matches!(v, Value::Int(_)),
+        let old_is_int = match old.kind() {
+            Kind::Reference(r) => matches!(
+                r.try_borrow().as_deref().map(Value::kind),
+                Some(Kind::Int(_))
+            ),
+            _ => old.ty_in(php_runtime::tymask::LONG),
         };
         let prev = INCDEC_OVERFLOW.with(Cell::get);
         INCDEC_OVERFLOW.with(|c| {
-            c.set((old_is_int && matches!(new, Value::Float(_))).then_some(is_inc));
+            c.set((old_is_int && new.ty_in(php_runtime::tymask::DOUBLE)).then_some(is_inc));
         });
         IncDecGuard(prev)
     }
@@ -280,19 +286,19 @@ fn take_incdec_overflow() -> Option<bool> {
 
 /// `zend_zval_type_name`: `bool` for booleans, the class name for objects.
 fn zval_type_name(v: &Value) -> String {
-    match v {
-        Value::Reference(r) => zval_type_name(&r.get()),
-        Value::Object(o) => o.class_name().to_string_lossy(),
-        other => other.type_name().to_string(),
+    match v.kind() {
+        Kind::Reference(r) => zval_type_name(&r.get()),
+        Kind::Object(o) => o.class_name().to_string_lossy(),
+        _ => v.type_name().to_string(),
     }
 }
 
 /// `zend_zval_value_name`.
 fn zval_value_name(v: &Value) -> String {
-    match v {
-        Value::Reference(r) => zval_value_name(&r.get()),
-        Value::Object(o) => o.class_name().to_string_lossy(),
-        other => other.value_name(),
+    match v.kind() {
+        Kind::Reference(r) => zval_value_name(&r.get()),
+        Kind::Object(o) => o.class_name().to_string_lossy(),
+        _ => v.value_name(),
     }
 }
 
@@ -319,8 +325,8 @@ pub(crate) fn auto_init_error(r: &PhpRef) -> Option<String> {
 #[cold]
 pub(crate) fn walk_auto_init_error(r: &PhpRef) -> Option<String> {
     r.meta()?;
-    match r.try_borrow().as_deref() {
-        Some(Value::Null | Value::Bool(false)) => {}
+    match r.try_borrow().as_deref().map(Value::kind) {
+        Some(Kind::Undef | Kind::Null | Kind::Bool(false)) => {}
         _ => return None,
     }
     auto_init_error(r)
@@ -348,10 +354,10 @@ fn incdec_error_message(src: &SourceProp, is_inc: bool, via_ref: bool) -> String
 /// Writes `v` into `r` unless `r` is borrowed (a self-referencing write
 /// still walking it); returns the stored value.
 fn set_ref_value(r: &PhpRef, v: Value) -> Value {
-    let v = match v {
-        Value::Reference(x) if PhpRef::ptr_eq(&x, r) => return r.get(),
-        Value::Reference(x) => x.get(),
-        v => v,
+    let v = match v.into_owned() {
+        Owned::Reference(x) if PhpRef::ptr_eq(&x, r) => return r.get(),
+        Owned::Reference(x) => x.get(),
+        v => Value::from(v),
     };
     if let Some(mut b) = r.try_borrow_mut() {
         let old = std::mem::replace(&mut *b, v.clone());
@@ -389,13 +395,13 @@ enum Assignable {
 /// value the type does not accept as is.
 fn coercion_possible(m: u32, v: &Value, strict: bool) -> Assignable {
     if strict {
-        return if m & mask::DOUBLE != 0 && matches!(v, Value::Int(_)) {
+        return if m & mask::DOUBLE != 0 && v.ty_in(php_runtime::tymask::LONG) {
             Assignable::Coerce
         } else {
             Assignable::No
         };
     }
-    if matches!(v, Value::Null) {
+    if v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::NULL) {
         return Assignable::No;
     }
     if m & (mask::LONG | mask::DOUBLE | mask::STRING) == 0 && m & mask::BOOL != mask::BOOL {
@@ -406,7 +412,7 @@ fn coercion_possible(m: u32, v: &Value, strict: bool) -> Assignable {
 
 /// The value the UNDEF result of a failed binary operation takes when it
 /// is checked in weak mode against a property type of mask `m`
-/// (`zend_verify_weak_scalar_type_hint()`, Zend/zend_execute.c): int 0
+/// (`zend_verify_weak_scalar_type_hint()`, `Zend/zend_execute.c)`: int 0
 /// when the type takes an int (`zend_parse_arg_long_weak()` reads a type
 /// below `IS_TRUE` other than null as 0), else float 0.0 when it takes a
 /// float (`zend_parse_arg_double_weak()`); a conversion to string or bool
@@ -499,7 +505,7 @@ impl Vm {
         v: &mut Value,
         strict: bool,
     ) -> VmResult<()> {
-        if let Value::Reference(r) = v {
+        if let Some(r) = v.as_php_ref() {
             *v = r.get();
         }
         let mut first: Option<&SourceProp> = None;
@@ -558,11 +564,11 @@ impl Vm {
         if sources.is_empty() {
             return Ok(set_ref_value(r, v));
         }
-        let mut v = match v {
-            Value::Reference(x) => x.get(),
-            v => v,
+        let mut v = match v.try_into_ref() {
+            Ok(x) => x.get(),
+            Err(v) => v,
         };
-        if let (Some(is_inc), Value::Float(_)) = (incdec, &v) {
+        if let (Some(is_inc), Kind::Float(_)) = (incdec, &v.kind()) {
             if let Some(src) = sources.iter().find(|s| s.mask() & mask::DOUBLE == 0) {
                 let msg = incdec_error_message(src, is_inc, true);
                 return Err(self.make_throw("TypeError", &msg));
@@ -580,7 +586,7 @@ impl Vm {
         self.assign_ref_ex(r, v, Some(true))
     }
 
-    /// `zend_binary_assign_op_typed_ref()` (Zend/zend_execute.c) when the
+    /// `zend_binary_assign_op_typed_ref()` (`Zend/zend_execute.c`) when the
     /// operation of `$ref op= v` threw `err`: the operation's temporary
     /// result is UNDEF, and `zend_verify_ref_assignable_zval()` checks that
     /// against every property the reference belongs to (see
@@ -631,7 +637,7 @@ impl Vm {
         err
     }
 
-    /// `zend_binary_assign_op_typed_prop()` (Zend/zend_execute.c) when the
+    /// `zend_binary_assign_op_typed_prop()` (`Zend/zend_execute.c`) when the
     /// operation of `$obj->name op= v` threw `err`: a typed declared
     /// property takes the weak-mode conversion of the UNDEF result (see
     /// [`failed_op_coercion`]); `zend_verify_property_type_error()` adds
@@ -657,8 +663,8 @@ impl Vm {
                     .borrow()
                     .as_ref()
                     .and_then(|t| t.get(&ArrayKey::Str(name.clone())).cloned());
-                return match held {
-                    Some(Value::Reference(r)) => self.failed_assign_op_ref(&r, err),
+                return match held.map(Value::into_owned) {
+                    Some(Owned::Reference(r)) => self.failed_assign_op_ref(&r, err),
                     _ => err,
                 };
             }
@@ -673,9 +679,9 @@ impl Vm {
             .borrow()
             .get(slot)
             .cloned()
-            .flatten();
-        match held {
-            Some(Value::Reference(r)) => self.failed_assign_op_ref(&r, err),
+            .and_then(Value::into_opt);
+        match held.map(Value::into_owned) {
+            Some(Owned::Reference(r)) => self.failed_assign_op_ref(&r, err),
             Some(_) if !self.uses_strict_types() => {
                 if let Some(v) = pi.ty.as_ref().and_then(|t| failed_op_coercion(t.mask)) {
                     let old = object::data(obj)
@@ -720,7 +726,7 @@ impl Vm {
             .and_then(|t| failed_op_coercion(t.mask))
         {
             if let Ok(mut c) = cell.try_borrow_mut() {
-                if !matches!(&*c, Value::Reference(_)) {
+                if !c.ty_in(php_runtime::tymask::REFERENCE) {
                     let old = std::mem::replace(&mut *c, v);
                     drop(c);
                     drop(old);
@@ -849,8 +855,8 @@ impl Vm {
             decl,
         };
         let strict = strict.unwrap_or_else(|| self.uses_strict_types());
-        let r = match v {
-            Value::Reference(r) => Some(r.clone()),
+        let r = match v.kind_mut() {
+            KindMut::Reference(r) => Some(r.clone()),
             _ => None,
         };
         let val = match &r {
@@ -918,7 +924,7 @@ impl Vm {
     /// `$o->p = &$x` for declared slot `idx` of `o`: verifies the value and
     /// records the source. Call before storing `r` in the slot.
     pub(crate) fn bind_slot_ref(&mut self, o: &Obj, idx: usize, r: &Value) -> VmResult<()> {
-        let Value::Reference(r) = r else {
+        let Some(r) = r.as_php_ref() else {
             return Ok(());
         };
         let Some(pi) = object::class_of(o).props.get(idx).cloned() else {
@@ -956,7 +962,7 @@ impl Vm {
         let uninit = d
             .slots
             .try_borrow()
-            .is_ok_and(|s| matches!(s.get(idx), Some(None)));
+            .is_ok_and(|s| matches!(s.get(idx).map(Value::kind), Some(Kind::Undef)));
         // After unset(), `__get()` takes over.
         let reinit = d.slot_unset(idx) && cls.magic.get.is_some();
         if !uninit || reinit || d.lazy.borrow().is_some() {
@@ -1009,7 +1015,7 @@ impl Vm {
         name: &ZStr,
         r: &Value,
     ) -> VmResult<Option<Value>> {
-        if !matches!(r, Value::Reference(_)) {
+        if !r.ty_in(php_runtime::tymask::REFERENCE) {
             return Ok(None);
         }
         let Some(pi) = self.uninit_typed_slot(o, name) else {
@@ -1056,7 +1062,8 @@ impl Vm {
     /// an integer overflowing to a float is written back to a property
     /// whose type does not accept floats, throws the inc/dec error.
     pub(crate) fn incdec_prop_overflow(&mut self, pi: &PropInfo, v: &Value) -> VmResult<()> {
-        let (Some(is_inc), Value::Float(_), Some(ty)) = (incdec_overflow(), v, pi.ty.as_ref())
+        let (Some(is_inc), Kind::Float(_), Some(ty)) =
+            (incdec_overflow(), v.kind(), pi.ty.as_ref())
         else {
             return Ok(());
         };
@@ -1184,7 +1191,7 @@ pub(crate) fn static_accept(cell: &Rc<RefCell<Value>>) -> (u32, Option<ZStr>) {
 impl StaticInfo {
     /// Uninitialized: never assigned, no default, and still `null`.
     fn is_uninit(&self, cell: &RefCell<Value>) -> bool {
-        !self.init.get() && cell.try_borrow().is_ok_and(|v| matches!(*v, Value::Null))
+        !self.init.get() && cell.try_borrow().is_ok_and(|v| v.is_null())
     }
 }
 
@@ -1202,12 +1209,12 @@ fn type_allows_array(ty: Option<&TypeDecl>) -> bool {
 
 /// `promotes_to_array`: `null`/`false` (or a reference to one).
 fn promotes_to_array(v: Option<&Value>) -> bool {
-    match v {
-        None | Some(Value::Null | Value::Bool(false)) => true,
-        Some(Value::Reference(r)) => {
+    match v.map(Value::kind) {
+        None | Some(Kind::Undef | Kind::Null | Kind::Bool(false)) => true,
+        Some(Kind::Reference(r)) => {
             matches!(
-                r.try_borrow().as_deref(),
-                Some(Value::Null | Value::Bool(false))
+                r.try_borrow().as_deref().map(Value::kind),
+                Some(Kind::Undef | Kind::Null | Kind::Bool(false))
             )
         }
         Some(_) => false,
@@ -1302,9 +1309,9 @@ impl Vm {
                     v
                 } else {
                     self.incdec_prop_overflow(&info.prop, &v)?;
-                    let v = match v {
-                        Value::Reference(r) => r.get(),
-                        v => v,
+                    let v = match v.try_into_ref() {
+                        Ok(r) => r.get(),
+                        Err(v) => v,
                     };
                     self.coerce_prop(None, &info.prop, v)?
                 };
@@ -1313,9 +1320,9 @@ impl Vm {
                     return self.assign_ref(&r, v).map(Some);
                 }
                 let old = match cell.try_borrow_mut() {
-                    Ok(mut c) => match &mut *c {
-                        Value::Reference(r) => r.replace(v.clone()),
-                        slot => std::mem::replace(slot, v.clone()),
+                    Ok(mut c) => match c.kind() {
+                        Kind::Reference(r) => r.replace(v.clone()),
+                        _ => std::mem::replace(&mut *c, v.clone()),
                     },
                     Err(_) => return Ok(None),
                 };
@@ -1354,7 +1361,7 @@ impl Vm {
             }
             WOp::AssignRef(r) => {
                 let r = std::mem::take(r);
-                if let Value::Reference(x) = &r {
+                if let Some(x) = r.as_php_ref() {
                     self.verify_prop_assignable_by_ref(&info.prop, x)?;
                     let decl = self.find_class(info.prop.class.as_bytes());
                     add_source(
@@ -1411,7 +1418,7 @@ impl Vm {
         let idx = pi.slot as usize;
         let (promotes, uninit) = match d.slots.try_borrow() {
             Ok(s) => match s.get(idx) {
-                Some(v) => (promotes_to_array(v.as_ref()), v.is_none()),
+                Some(v) => (promotes_to_array(v.as_opt()), v.is_undef()),
                 None => return Ok(()),
             },
             Err(_) => return Ok(()),
@@ -1438,8 +1445,8 @@ impl Vm {
         }
         if uninit {
             if let Ok(mut s) = d.slots.try_borrow_mut() {
-                if let Some(slot @ None) = s.get_mut(idx) {
-                    *slot = Some(Value::Null);
+                if let Some(slot) = s.get_mut(idx).filter(|v| v.is_undef()) {
+                    slot.set(Value::Null);
                 }
             }
         }

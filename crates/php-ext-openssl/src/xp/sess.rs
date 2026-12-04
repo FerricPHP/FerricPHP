@@ -9,6 +9,7 @@
 //! inside `php_ext_streams::bridge::run` (handshakes and reads), which
 //! lends them the VM.
 
+use php_runtime::Kind;
 use std::cell::{Cell, RefCell};
 
 use openssl::ssl::{SslContextBuilder, SslSessionCacheMode};
@@ -138,12 +139,12 @@ fn validate(vm: &mut Vm, name: &str, cb: &Value, persistent: bool) -> Option<Val
         return None;
     }
     if !vm.is_callable(cb) {
-        let detail = match cb {
-            Value::Str(s) => format!(
+        let detail = match cb.kind() {
+            Kind::Str(s) => format!(
                 "function \"{}\" not found or invalid function name",
                 s.to_string_lossy()
             ),
-            Value::Array(_) => "array callback must have exactly two members".to_string(),
+            Kind::Array(_) => "array callback must have exactly two members".to_string(),
             _ => "no array or string given".to_string(),
         };
         let t = vm.throw(
@@ -182,7 +183,7 @@ pub(crate) fn setup_client(
     if let Some(v) = opts.get("session_data") {
         if crate::session::session_of(&v).is_some() {
             enable_cache = true;
-        } else if !matches!(v, Value::Null) {
+        } else if !v.is_null() {
             set_pending(vm.throw(
                 "TypeError",
                 "session_data must be an Openssl\\Session instance",
@@ -248,7 +249,7 @@ pub(crate) fn setup_server(
     }
     let mut has_sid_ctx = false;
     if let Some(v) = opts.get("session_id_context") {
-        let Value::Str(s) = &v else {
+        let Kind::Str(s) = v.kind() else {
             set_pending(vm.throw("TypeError", "session_id_context must be a non empty string"));
             return Ok(false);
         };
@@ -306,7 +307,7 @@ pub(crate) fn setup_server(
                 if let Some(s) = crate::session::session_of(&ret) {
                     s
                 } else {
-                    if !matches!(ret, Value::Null) {
+                    if !ret.is_null() {
                         php_ext_streams::bridge::with_vm(|vm| {
                             let t = vm.throw(
                                 "TypeError",
@@ -395,7 +396,7 @@ pub(crate) fn apply_client_data(
             );
             Ok(false)
         }
-        None if matches!(v, Value::Null) => Ok(true),
+        None if v.is_null() => Ok(true),
         None => {
             set_pending(vm.throw(
                 "TypeError",

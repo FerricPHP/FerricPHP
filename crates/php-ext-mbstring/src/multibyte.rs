@@ -94,6 +94,8 @@ fn settings(vm: &Vm) -> ScriptEncodingSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
     use php_runtime::{Value, ZStr};
     use php_vm::ext::IncludeOpen;
     use php_vm::VmOptions;
@@ -300,7 +302,7 @@ mod tests {
                 ],
             )
             .unwrap();
-        assert!(matches!(result, Value::Bool(false)));
+        assert!(matches!(result.kind(), Kind::Bool(false)));
         assert_eq!(
             vm.ini_string("zend.script_encoding"),
             Some(b"SJIS".to_vec())

@@ -18,6 +18,7 @@
 //! `...` placeholder adds the remaining parameters (and forwards extra
 //! arguments when the target is not variadic).
 
+use php_runtime::{Kind, Owned};
 use std::rc::Rc;
 
 use php_runtime::{Value, ZStr};
@@ -122,12 +123,12 @@ impl Vm {
         match pos {
             Some(p) => {
                 if call.args.len() <= p {
-                    call.args.resize(p + 1, None);
+                    call.args.resize(p + 1, Value::UNDEF);
                 }
                 if pfa.placeholders.len() <= p {
                     pfa.placeholders.resize(p + 1, false);
                 }
-                if call.args[p].is_some() || pfa.placeholders[p] {
+                if call.args[p].is_def() || pfa.placeholders[p] {
                     let n = name
                         .as_ref()
                         .map_or_else(String::new, ZStr::to_string_lossy);
@@ -141,7 +142,7 @@ impl Vm {
                         &format!("Named parameter ${n} overwrites previous {what}"),
                     ));
                 }
-                call.args[p] = Some(Value::Null);
+                call.args[p] = Value::Null;
                 pfa.placeholders[p] = true;
                 if let Some(n) = name {
                     pfa.named_order.push(n);
@@ -290,13 +291,18 @@ impl Vm {
         };
         let mut slots: Vec<Slot> = Vec::with_capacity(new_argc);
         for i in 0..new_argc {
-            let s = match call.args.get(i) {
+            let s = match call
+                .args
+                .get(i)
+                .and_then(Value::as_opt)
+                .map(|v| (v, v.kind()))
+            {
                 _ if pfa.is_placeholder(i) => Slot::Placeholder,
-                Some(Some(v)) => {
+                Some((v, _)) => {
                     let lit = !bind_constants
                         && i < 32
                         && const_args & (1 << i) != 0
-                        && !matches!(v, Value::Reference(_));
+                        && !v.ty_in(php_runtime::tymask::REFERENCE);
                     if lit {
                         Slot::Const(v.clone())
                     } else {
@@ -320,12 +326,11 @@ impl Vm {
             num_params += 1;
             let pname = params.get(i.min(num_args)).map(|p| p.name.clone());
             let named_pos = pname.and_then(|n| pfa.named_order.iter().position(|x| *x == n));
-            param_offset[i] = Some(match named_pos {
-                Some(np) => num_positional + np,
-                None => {
-                    num_positional += 1;
-                    num_positional - 1
-                }
+            param_offset[i] = Some(if let Some(np) = named_pos {
+                num_positional + np
+            } else {
+                num_positional += 1;
+                num_positional - 1
             });
         }
         let mut num_required = num_params;
@@ -456,7 +461,7 @@ impl Vm {
                     ),
                 ));
             }
-            if !matches!(v, Value::Reference(_)) {
+            if !v.ty_in(php_runtime::tymask::REFERENCE) {
                 *v = val;
             }
         }
@@ -749,7 +754,7 @@ impl Vm {
                     .iter()
                     .position(|n| n.as_bytes() == name.as_bytes())
                 {
-                    vars.slots[idx] = Some(v);
+                    vars.slots[idx] = v;
                 }
             };
             if let (Some(n), Some(c)) = (&names.inner, &inner_closure) {
@@ -758,9 +763,9 @@ impl Vm {
             for i in 0..new_argc {
                 if let Slot::Bound(v) = &slots[i] {
                     let v = if !is_magic && func.arg_by_ref(i) {
-                        match v {
-                            Value::Reference(r) => Value::Reference(r.clone()),
-                            other => Value::Reference(php_runtime::PhpRef::new(other.clone())),
+                        match v.kind() {
+                            Kind::Reference(r) => Value::Reference(r.clone()),
+                            _ => Value::Reference(php_runtime::PhpRef::new(v.clone())),
                         }
                     } else {
                         v.deref()
@@ -787,7 +792,7 @@ impl Vm {
         let base = self.frames.len() - 1;
         let r = self.execute(base);
         self.frames.truncate(base);
-        if let Ok(Value::Object(closure)) = &r {
+        if let Some(closure) = r.as_ref().ok().and_then(Value::as_object) {
             object::internal::<crate::closure::ClosureData, _>(closure, |data| {
                 if let Func::User(function) = &data.func {
                     if let Some(inner_name) = &names.inner {
@@ -856,13 +861,13 @@ impl Vm {
         if let Some(e) = &p.default_expr {
             let e = e.clone();
             if let Ok(v) = self.eval_const_expr(&e, scope) {
-                if !matches!(v, Value::Object(_)) {
+                if !v.ty_in(php_runtime::tymask::OBJECT) {
                     return literal_src(self, &v);
                 }
             }
         }
         if let Func::Builtin(b) = func {
-            if let Some(v) = b.defaults.get(i).cloned().flatten() {
+            if let Some(v) = b.defaults.get(i).cloned().and_then(Value::into_opt) {
                 return literal_src(self, &v);
             }
             // `zp_get_param_default_value` for internal functions: an
@@ -963,16 +968,17 @@ impl Vm {
 
 /// PHP source for a literal value.
 fn literal_src(vm: &mut Vm, v: &Value) -> VmResult<String> {
-    match v.deref() {
-        Value::Null => Ok("null".into()),
-        Value::Bool(b) => Ok(if b { "true".into() } else { "false".into() }),
-        Value::Int(i) => Ok(if i == i64::MIN {
+    match v.deref().into_owned() {
+        Owned::Undef | Owned::Null => Ok("null".into()),
+        Owned::Bool(b) => Ok(if b { "true".into() } else { "false".into() }),
+        Owned::Int(i) => Ok(if i == i64::MIN {
             "\\PHP_INT_MIN".into()
         } else {
             i.to_string()
         }),
         other => {
-            let out = php_runtime::dump::var_export(&other, vm).map_err(|e| vm.rt_throw(e))?;
+            let out = php_runtime::dump::var_export(&Value::from(other), vm)
+                .map_err(|e| vm.rt_throw(e))?;
             Ok(String::from_utf8_lossy(&out).into_owned())
         }
     }

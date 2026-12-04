@@ -7,6 +7,7 @@
 //! Commands run through `/bin/sh -c` exactly like `popen(cmd, "r")`: the
 //! child inherits stdin and stderr, its stdout is read by the parent.
 
+use php_runtime::Owned;
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Stdio};
@@ -329,8 +330,8 @@ pub fn exec(
             Ok((r.value, None, r.status))
         }
         Some(v) => {
-            let mut arr = match v.deref() {
-                Value::Array(a) => a,
+            let mut arr = match v.deref().into_owned() {
+                Owned::Array(a) => a,
                 _ => ZArray::new(),
             };
             let r = php_exec(ExecMode::ExecArray, cmd, Some(&mut arr), &mut sink, ctx)?;

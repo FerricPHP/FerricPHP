@@ -1,5 +1,11 @@
 // Consolidated allocation-counting test suite (all 3 counting-allocator tests in 1 binary).
-#![allow(dead_code, unused_imports, unused_macros, clippy::all, clippy::pedantic)]
+#![allow(
+    dead_code,
+    unused_imports,
+    unused_macros,
+    clippy::all,
+    clippy::pedantic
+)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

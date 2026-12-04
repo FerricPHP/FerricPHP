@@ -28,6 +28,7 @@ use crate::error::{
 use crate::host::{Ctx, NullHost, PdoException, PdoHost};
 use crate::stmt::{PdoStatement, Stmt};
 use php_runtime::numeric::{is_numeric_string, Number};
+use php_runtime::{KeyRef, Kind, Owned};
 use php_runtime::{Obj, RtResult, Value, ZArray, ZStr};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -255,10 +256,10 @@ fn attr_lval(cx: &mut Ctx<'_>, options: Option<&ZArray>, option: i64, default: i
 
 /// `pdo_get_long_param()`.
 pub(crate) fn get_long_param(cx: &mut Ctx<'_>, value: &Value) -> Option<i64> {
-    match value.deref() {
-        Value::Int(i) => return Some(i),
-        Value::Bool(b) => return Some(i64::from(b)),
-        Value::Str(s) => {
+    match value.deref().into_owned() {
+        Owned::Int(i) => return Some(i),
+        Owned::Bool(b) => return Some(i64::from(b)),
+        Owned::Str(s) => {
             if let Some(Number::Int(i)) = is_numeric_string(s.as_bytes(), false) {
                 return Some(i);
             }
@@ -274,9 +275,9 @@ pub(crate) fn get_long_param(cx: &mut Ctx<'_>, value: &Value) -> Option<i64> {
 
 /// `pdo_get_bool_param()`.
 pub(crate) fn get_bool_param(cx: &mut Ctx<'_>, value: &Value) -> Option<bool> {
-    match value.deref() {
-        Value::Bool(b) => Some(b),
-        Value::Int(i) => Some(i != 0),
+    match value.deref().into_owned() {
+        Owned::Bool(b) => Some(b),
+        Owned::Int(i) => Some(i != 0),
         _ => {
             cx.throw_type_error(format!(
                 "Attribute value must be of type bool for selected attribute, {} given",
@@ -466,8 +467,8 @@ impl Pdo {
                 cx.throw_value_error("PDO::ATTR_STATEMENT_CLASS value must be an array with the format array(classname, constructor_args)");
                 return Value::Null;
             };
-            let info = match item {
-                Value::Str(s) => cx.host().lookup_class(s),
+            let info = match item.kind() {
+                Kind::Str(s) => cx.host().lookup_class(s),
                 _ => None,
             };
             let Some(info) = info else {
@@ -486,9 +487,9 @@ impl Pdo {
                 );
                 return Value::Null;
             }
-            let ctor_args = match arr.get_int(1) {
-                Some(Value::Array(a)) => Some(a.clone()),
-                Some(other) => {
+            let ctor_args = match arr.get_int(1).map(|v| (v, v.kind())) {
+                Some((_, Kind::Array(a))) => Some(a.clone()),
+                Some((other, _)) => {
                     cx.throw_type_error(format!(
                         "PDO::ATTR_STATEMENT_CLASS constructor_args must be of type ?array, {} given",
                         other.value_name()
@@ -1012,8 +1013,8 @@ fn attribute_set(
             return false;
         }
         ATTR_DEFAULT_FETCH_MODE => {
-            let l = if let Value::Array(a) = value {
-                if let Some(Value::Int(m)) = a.get_int(0) {
+            let l = if let Kind::Array(a) = value.kind() {
+                if let Some(Kind::Int(m)) = a.get_int(0).map(Value::kind) {
                     if *m == FETCH_INTO || *m == FETCH_CLASS {
                         cx.throw(func.value_error(
                             arg_num,
@@ -1061,7 +1062,7 @@ fn attribute_set(
                 );
                 return false;
             }
-            let Value::Array(arr) = value else {
+            let Kind::Array(arr) = value.kind() else {
                 cx.throw(func.type_error(
                     arg_num,
                     &format!(
@@ -1078,8 +1079,8 @@ fn attribute_set(
                 ));
                 return false;
             };
-            let info = match item {
-                Value::Str(s) => cx.host().lookup_class(s),
+            let info = match item.kind() {
+                Kind::Str(s) => cx.host().lookup_class(s),
                 _ => None,
             };
             let Some(info) = info else {
@@ -1103,10 +1104,10 @@ fn attribute_set(
                 ));
                 return false;
             }
-            let ctor_args = match arr.get_int(1) {
+            let ctor_args = match arr.get_int(1).map(|v| (v, v.kind())) {
                 None => None,
-                Some(Value::Array(a)) => Some(a.clone()),
-                Some(other) => {
+                Some((_, Kind::Array(a))) => Some(a.clone()),
+                Some((other, _)) => {
                     cx.throw(func.type_error(
                         arg_num,
                         &format!(
@@ -1379,8 +1380,8 @@ fn construct_driver(
             key.extend_from_slice(username.as_deref().unwrap_or_default());
             key.push(b':');
             key.extend_from_slice(password.as_deref().unwrap_or_default());
-            match &v {
-                Value::Str(s)
+            match v.kind() {
+                Kind::Str(s)
                     if !s.is_empty() && is_numeric_string(s.as_bytes(), false).is_none() =>
                 {
                     key.push(b':');
@@ -1465,8 +1466,8 @@ fn construct_driver(
     }
     if ok {
         if let Some(opts) = options {
-            for (k, v) in opts.iter() {
-                if let php_runtime::ArrayKey::Int(attr) = k {
+            for (k, v) in opts {
+                if let KeyRef::Int(attr) = k.kind() {
                     let v = v.deref();
                     attribute_set(cx, &dbh, *attr, &v, 4, func);
                 }

@@ -9,10 +9,10 @@
 //! request handling state machine (`SoapServer::handle`), including fault
 //! responses and the SOAP error handler's server branch.
 
+use php_runtime::{KeyRef, Kind, Owned};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use php_runtime::array::ArrayKey;
 use php_runtime::{ErrorLevel, Obj, RtResult, RuntimeError, Value, ZArray, ZStr};
 
 use crate::cache::{default_cache_mode, get_sdl};
@@ -179,7 +179,7 @@ pub fn construct(
     };
     if let Some(options) = options {
         if let Some(v) = opt(Some(options), "soap_version") {
-            let Value::Int(n) = v else {
+            let Kind::Int(&n) = v.kind() else {
                 return Err(type_err(&format!(
                     "\"soap_version\" option must be of type int, {} given",
                     zend_type_name(&v)
@@ -192,12 +192,12 @@ pub fn construct(
             }
             version = n;
         }
-        match opt(Some(options), "uri") {
-            Some(Value::Str(s)) => service.uri = Some(s.as_bytes().to_vec()),
+        match opt(Some(options), "uri").map(Value::into_owned) {
+            Some(Owned::Str(s)) => service.uri = Some(s.as_bytes().to_vec()),
             Some(other) => {
                 return Err(type_err(&format!(
                     "\"uri\" option must be of type string, {} given",
-                    zend_type_name(&other)
+                    zend_type_name(&Value::from(other))
                 )))
             }
             None => {
@@ -207,7 +207,7 @@ pub fn construct(
             }
         }
         if let Some(v) = opt(Some(options), "actor") {
-            let Value::Str(s) = v else {
+            let Some(s) = v.as_str().cloned() else {
                 return Err(type_err(&format!(
                     "\"actor\" option must be of type string, {} given",
                     zend_type_name(&v)
@@ -216,7 +216,7 @@ pub fn construct(
             service.actor = Some(s.as_bytes().to_vec());
         }
         if let Some(v) = opt(Some(options), "encoding") {
-            let Value::Str(s) = v else {
+            let Some(s) = v.as_str().cloned() else {
                 return Err(type_err(&format!(
                     "\"encoding\" option must be of type string, {} given",
                     zend_type_name(&v)
@@ -233,13 +233,13 @@ pub fn construct(
             }
         }
         if let Some(v) = opt(Some(options), "classmap") {
-            let Value::Array(a) = v else {
+            let Some(a) = v.as_array().cloned() else {
                 return Err(type_err(&format!(
                     "\"classmap\" option must be of type array, {} given",
                     zend_type_name(&v)
                 )));
             };
-            if !a.keys().all(|k| matches!(k, ArrayKey::Str(_))) {
+            if !a.keys().all(|k| matches!(k.kind(), KeyRef::Str(_))) {
                 return Err(RuntimeError::ValueError(
                     "SoapServer::__construct(): Argument #2 ($options) \"classmap\" option must be an associative array".into(),
                 ));
@@ -247,7 +247,7 @@ pub fn construct(
             service.class_map = Some(a);
         }
         if let Some(v) = opt(Some(options), "typemap") {
-            let Value::Array(a) = v else {
+            let Some(a) = v.as_array().cloned() else {
                 return Err(type_err(&format!(
                     "\"typemap\" option must be of type array, {} given",
                     zend_type_name(&v)
@@ -258,7 +258,7 @@ pub fn construct(
             }
         }
         if let Some(v) = opt(Some(options), "features") {
-            let Value::Int(f) = v else {
+            let Kind::Int(&f) = v.kind() else {
                 return Err(type_err(&format!(
                     "\"features\" option must be of type int, {} given",
                     zend_type_name(&v)
@@ -267,7 +267,7 @@ pub fn construct(
             service.features = f;
         }
         if let Some(v) = opt(Some(options), "cache_wsdl") {
-            let Value::Int(c) = v else {
+            let Kind::Int(&c) = v.kind() else {
                 return Err(type_err(&format!(
                     "\"cache_wsdl\" option must be of type int, {} given",
                     zend_type_name(&v)
@@ -276,26 +276,28 @@ pub fn construct(
             cache_wsdl = c;
         }
         if let Some(v) = opt(Some(options), "send_errors") {
-            service.send_errors = match v {
-                Value::Bool(b) => b,
-                Value::Int(i) => i != 0,
+            service.send_errors = match v.into_owned() {
+                Owned::Bool(b) => b,
+                Owned::Int(i) => i != 0,
                 other => {
+                    let other = Value::from(other);
                     return Err(type_err(&format!(
                         "\"send_errors\" option must be of type bool, {} given",
                         zend_type_name(&other)
-                    )))
+                    )));
                 }
             };
         }
         if let Some(v) = opt(Some(options), "trace") {
-            service.trace = match v {
-                Value::Bool(b) => b,
-                Value::Int(i) => i != 0,
+            service.trace = match v.into_owned() {
+                Owned::Bool(b) => b,
+                Owned::Int(i) => i != 0,
                 other => {
+                    let other = Value::from(other);
                     return Err(type_err(&format!(
                         "\"trace\" option must be of type bool, {} given",
                         zend_type_name(&other)
-                    )))
+                    )));
                 }
             };
         }
@@ -395,7 +397,7 @@ pub fn get_functions(host: &mut dyn SoapHost, this: &Obj) -> RtResult<Value> {
             let class = s
                 .object
                 .as_ref()
-                .map(|o| o.class_name())
+                .map(php_runtime::Obj::class_name)
                 .unwrap_or_default();
             host.class_methods(&class)
                 .into_iter()
@@ -429,12 +431,12 @@ pub fn get_functions(host: &mut dyn SoapHost, this: &Obj) -> RtResult<Value> {
 /// `SoapServer::addFunction($functions)`.
 pub fn add_function(host: &mut dyn SoapHost, this: &Obj, functions: &Value) -> RtResult<()> {
     let s = service_snapshot(host, this)?;
-    match functions.deref() {
-        Value::Array(a) => {
+    match functions.deref().into_owned() {
+        Owned::Array(a) => {
             if s.service_type == ServiceType::Functions {
                 let mut add = Vec::new();
                 for v in a.values() {
-                    let Value::Str(name) = v.deref() else {
+                    let Owned::Str(name) = v.deref().into_owned() else {
                         return Err(RuntimeError::TypeError(
                             "SoapServer::addFunction(): Argument #1 ($functions) must contain only strings".into(),
                         ));
@@ -463,7 +465,7 @@ pub fn add_function(host: &mut dyn SoapHost, this: &Obj, functions: &Value) -> R
             }
             Ok(())
         }
-        Value::Str(name) => {
+        Owned::Str(name) => {
             let Some(canon) = host.function_exists(name.as_bytes()) else {
                 return Err(RuntimeError::TypeError(format!(
                     "SoapServer::addFunction(): Argument #1 ($functions) must be a valid function name, function \"{}\" not found",
@@ -479,7 +481,7 @@ pub fn add_function(host: &mut dyn SoapHost, this: &Obj, functions: &Value) -> R
                     .update(&canon.to_string_lossy().to_ascii_lowercase(), canon);
             })
         }
-        Value::Int(i) => {
+        Owned::Int(i) => {
             if i == SOAP_FUNCTIONS_ALL {
                 host.diagnostic(
                     ErrorLevel::Deprecated,
@@ -497,7 +499,7 @@ pub fn add_function(host: &mut dyn SoapHost, this: &Obj, functions: &Value) -> R
         }
         other => Err(RuntimeError::TypeError(format!(
             "SoapServer::addFunction(): Argument #1 ($functions) must be of type array|string|int, {} given",
-            zend_type_name(&other)
+            zend_type_name(&Value::from(other))
         ))),
     }
 }
@@ -787,8 +789,9 @@ fn handle_inner(host: &mut dyn SoapHost, this: &Obj, request: Option<&[u8]>) -> 
         let mut body = body;
         if let Some(enc) = host.server_var("HTTP_CONTENT_ENCODING") {
             if matches!(enc.as_slice(), b"gzip" | b"x-gzip" | b"deflate") {
-                if let Some(Value::Str(s)) =
-                    host.call_function(b"zlib_decode", &[Value::from(body.as_slice())])?
+                if let Some(Owned::Str(s)) = host
+                    .call_function(b"zlib_decode", &[Value::from(body.as_slice())])?
+                    .map(Value::into_owned)
                 {
                     body = s.as_bytes().to_vec();
                 } else {
@@ -885,7 +888,7 @@ fn dispatch(
         ServiceType::Object => soap_obj.clone_from(&service.object),
         ServiceType::Class => {
             if service.persistence == SOAP_PERSISTENCE_SESSION {
-                if let Some(Value::Object(o)) = host.session_get_object()? {
+                if let Some(Owned::Object(o)) = host.session_get_object()?.map(Value::into_owned) {
                     let class = service.class.clone().unwrap_or_default();
                     if o.class_name().eq_ignore_ascii_case(class.as_bytes()) {
                         soap_obj = Some(o);
@@ -969,7 +972,7 @@ fn dispatch(
                 headers.borrow_mut()[i].retval = Value::Null;
             }
             Ok(Some(v)) => {
-                if let Value::Object(o) = &v {
+                if let Kind::Object(o) = v.kind() {
                     if host.instance_of(o, "SoapFault") {
                         host.ob_discard();
                         let entry = headers.borrow()[i].clone();
@@ -1024,7 +1027,7 @@ fn dispatch(
             return server_exception(host, this, service, function, e);
         }
     };
-    if let Value::Object(o) = &retval {
+    if let Kind::Object(o) = retval.kind() {
         if host.instance_of(o, "SoapFault") {
             host.ob_discard();
             return soap_server_fault_ex(host, Some(service), function, &retval, None);

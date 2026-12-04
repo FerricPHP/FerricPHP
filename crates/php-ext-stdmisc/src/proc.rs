@@ -12,6 +12,7 @@ use crate::ctx::RtExt;
 use php_runtime::{
     ErrorLevel, Resource, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
 };
+use php_runtime::{Kind, Owned};
 use php_stdmisc::process::{self, CommandArg, ProcHost, Process};
 use php_streams::stream::CastAs;
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
@@ -60,7 +61,7 @@ impl ProcRes {
     /// Closes the parent ends of the pipes (`zend_list_close` of each).
     fn close_pipes(&self) {
         for v in std::mem::take(&mut *self.pipes.borrow_mut()) {
-            if let Value::Resource(r) = &v {
+            if let Kind::Resource(r) = v.kind() {
                 if let Some(cell) = php_ext_streams::res::cell_of(r) {
                     if let Some(mut s) = cell.take() {
                         s.close();
@@ -220,9 +221,9 @@ fn proc_open(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let spec = a.array(1);
     let cwd = a.opt(3).map(|_| a.str(3));
     let env: Option<ZArray> = a.opt(4).map(|_| a.array(4));
-    let cmd = match &command {
-        Value::Array(arr) => CommandArg::Argv(arr),
-        Value::Str(s) => CommandArg::Shell(s.as_bytes()),
+    let cmd = match command.kind() {
+        Kind::Array(arr) => CommandArg::Argv(arr),
+        Kind::Str(s) => CommandArg::Shell(s.as_bytes()),
         _ => CommandArg::Shell(b""),
     };
     let mut host = Host::default();
@@ -276,7 +277,7 @@ fn proc_open(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// The `process` resource argument #1, or the "not a valid process
 /// resource" `TypeError`.
 fn process_arg(vm: &mut Vm, a: &Args) -> VmResult<Resource> {
-    if let Value::Resource(r) = a.at(0) {
+    if let Owned::Resource(r) = a.at(0).into_owned() {
         let ok = r
             .data()
             .as_ref()

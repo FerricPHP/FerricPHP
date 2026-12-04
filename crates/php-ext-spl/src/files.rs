@@ -19,6 +19,7 @@
 
 use crate::host::BridgedHost;
 use php_ext_streams::{bridge, res};
+use php_runtime::Kind;
 use php_runtime::{RtResult, Value};
 use php_spl::directory::FileState;
 use php_spl::{SplHost, SplObject};
@@ -161,7 +162,7 @@ fn check_out(slot: &mut Option<Stream>, resource: Option<&Value>) {
     if slot.is_some() {
         return;
     }
-    if let Some(Value::Resource(r)) = resource {
+    if let Some(Kind::Resource(r)) = resource.map(Value::kind) {
         if let Some(cell) = res::cell_of(r) {
             *slot = cell.take();
         }
@@ -173,12 +174,12 @@ fn check_out(slot: &mut Option<Stream>, resource: Option<&Value>) {
 /// its stream; one SPL released (checked out, then dropped) goes away.
 fn park(stream: Option<Stream>, resource: Option<Value>) -> Option<Value> {
     let Some(mut stream) = stream else {
-        return resource.filter(|r| match r {
-            Value::Resource(r) => res::cell_of(r).is_some_and(|c| !c.is_closed()),
+        return resource.filter(|r| match r.kind() {
+            Kind::Resource(r) => res::cell_of(r).is_some_and(|c| !c.is_closed()),
             _ => false,
         });
     };
-    if let Some(Value::Resource(r)) = &resource {
+    if let Some(Kind::Resource(r)) = &resource.as_ref().map(Value::kind) {
         if let Some(cell) = res::cell_of(r) {
             drop(cell.replace_stream(stream));
             return resource;

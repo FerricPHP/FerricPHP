@@ -3,6 +3,7 @@
 //! `ResourceBundle` and the `resourcebundle_*()` functions.
 
 use php_intl::resourcebundle::{self as lib, Offset, ResourceBundle, ResourceValue};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, Value, ZArray, ZStr};
 use php_vm::ext::{Args, NativeFn, NativeIterator, VmResult};
 use php_vm::Vm;
@@ -17,7 +18,7 @@ fn ctor(vm: &mut Vm, a: &Args, o: &Obj) -> VmResult<bool> {
     }
     let opt = |n: usize| {
         a.opt(n).map(|v| {
-            if let Value::Str(z) = v {
+            if let Owned::Str(z) = v.into_owned() {
                 text(&z)
             } else {
                 String::new()
@@ -83,9 +84,9 @@ fn fetch_elem(
 ) -> VmResult<Value> {
     core::reset_both(o);
     let key;
-    let offset = match off {
-        Value::Int(i) => Offset::Index(*i),
-        Value::Str(z) => {
+    let offset = match off.kind() {
+        Kind::Int(i) => Offset::Index(*i),
+        Kind::Str(z) => {
             key = z.clone();
             Offset::Key(key.as_bytes())
         }
@@ -241,10 +242,12 @@ pub(crate) fn read_dimension(vm: &mut Vm, o: &Obj, off: &Value) -> VmResult<Opti
     ) {
         return Err(vm.throw("Error", "Cannot apply [] to ResourceBundle object"));
     }
-    match off.deref() {
-        v @ (Value::Int(_) | Value::Str(_)) => fetch_elem(vm, None, o, &v, true, None).map(Some),
+    match off.deref().into_owned() {
+        v @ (Owned::Int(_) | Owned::Str(_)) => {
+            fetch_elem(vm, None, o, &Value::from(v), true, None).map(Some)
+        }
         other => {
-            let t = core::type_name(&other);
+            let t = core::type_name(&Value::from(other));
             Err(vm.throw(
                 "TypeError",
                 &format!("Cannot access offset of type {t} on ResourceBundle"),

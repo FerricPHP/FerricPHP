@@ -11,6 +11,8 @@
 )]
 
 use super::common;
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 use std::rc::Rc;
 
@@ -25,13 +27,13 @@ fn arg(args: &[Value], i: usize) -> Value {
 }
 
 fn prop(h: &mut TestHost, v: &Value, name: &str) -> Value {
-    match v {
-        Value::Object(o) => h
+    match v.kind() {
+        Kind::Object(o) => h
             .read_property(o, name.as_bytes())
             .ok()
             .flatten()
             .unwrap_or_default(),
-        Value::Array(a) => a.get_str(name.as_bytes()).cloned().unwrap_or_default(),
+        Kind::Array(a) => a.get_str(name.as_bytes()).cloned().unwrap_or_default(),
         _ => Value::Null,
     }
 }
@@ -86,14 +88,14 @@ fn soap12_class() -> UserClass {
         Ok(Value::Object(o))
     }));
     methods.push(method("countItems", |_, _, a| {
-        Ok(Value::Int(match arg(a, 0) {
-            Value::Array(x) => i64::try_from(x.len()).unwrap_or(0),
-            Value::Null => 0,
+        Ok(Value::Int(match arg(a, 0).into_owned() {
+            Owned::Array(x) => i64::try_from(x.len()).unwrap_or(0),
+            Owned::Undef | Owned::Null => 0,
             _ => 1,
         }))
     }));
     methods.push(method("isNil", |_, _, a| {
-        Ok(Value::Bool(matches!(arg(a, 0), Value::Null)))
+        Ok(Value::Bool(arg(a, 0).is_null()))
     }));
     methods.push(method("requiredHeader", |h, this, a| {
         h.write_property(this, b"header", arg(a, 0))?;

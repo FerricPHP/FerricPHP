@@ -524,7 +524,8 @@ const MASTER_OVERRIDES: &[(&str, &str)] = &[
 ];
 
 fn fixture() -> PathBuf {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-parser")).join("tests/fixtures/error_messages.tsv")
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-parser"))
+        .join("tests/fixtures/error_messages.tsv")
 }
 
 fn escape(s: &str) -> String {

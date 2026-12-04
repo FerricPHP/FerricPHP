@@ -331,7 +331,7 @@ fn posix_initgroups(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn posix_getrlimit(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let res = match a.at(0) {
-        Value::Null => None,
+        null_v if null_v.is_null() => None,
         _ => Some(a.int(0)),
     };
     let r = with(|p| p.getrlimit(res));
@@ -472,12 +472,19 @@ impl Extension for PosixExt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn field_conversion() {
-        assert!(matches!(field_value(Field::Int(3)), Value::Int(3)));
-        assert!(matches!(field_value(Field::Null), Value::Null));
-        let Value::Array(a) = field_value(Field::List(vec![b"a".to_vec(), b"b".to_vec()])) else {
+        assert!(matches!(
+            field_value(Field::Int(3)).into_owned(),
+            Owned::Int(3)
+        ));
+        assert!(field_value(Field::Null).is_null());
+        let Owned::Array(a) =
+            field_value(Field::List(vec![b"a".to_vec(), b"b".to_vec()])).into_owned()
+        else {
             panic!("expected array");
         };
         assert_eq!(a.len(), 2);
@@ -487,7 +494,7 @@ mod tests {
     #[test]
     fn entries_keep_order() {
         let v = entries_value(vec![("b", Field::Int(1)), ("a", Field::Int(2))]);
-        let Value::Array(a) = v else {
+        let Owned::Array(a) = v.into_owned() else {
             panic!("expected array")
         };
         let keys: Vec<String> = a.keys().map(|k| format!("{k:?}")).collect();

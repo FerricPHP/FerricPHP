@@ -19,7 +19,8 @@ use crate::state::{
     session_array, throw, warn, SessionStatus,
 };
 use php_runtime::numeric::{is_numeric_string_ex, Number};
-use php_runtime::{ArrayKey, ErrorLevel, RtResult, RuntimeError, Value, ZArray, ZStr};
+use php_runtime::{ErrorLevel, RtResult, RuntimeError, Value, ZArray, ZStr};
+use php_runtime::{KeyRef, Kind, Owned};
 
 fn value_err(func: &str, arg: u32, name: &str, msg: &str) -> RuntimeError {
     RuntimeError::ValueError(format!("{func}(): Argument #{arg} (${name}) {msg}"))
@@ -77,20 +78,20 @@ pub fn session_set_cookie_params(
 ) -> RtResult<bool> {
     const F: &str = "session_set_cookie_params";
     let arg1 = lifetime_or_options.deref();
-    let options = match &arg1 {
-        Value::Array(a) => Some(a.clone()),
-        Value::Int(_) | Value::Bool(_) | Value::Null => None,
-        Value::Float(f) if f.fract() == 0.0 && f.is_finite() => None,
-        Value::Str(s)
+    let options = match arg1.kind() {
+        Kind::Array(a) => Some(a.clone()),
+        Kind::Int(_) | Kind::Bool(_) | Kind::Null => None,
+        Kind::Float(f) if f.fract() == 0.0 && f.is_finite() => None,
+        Kind::Str(s)
             if is_numeric_string_ex(s.as_bytes(), false)
                 .is_some_and(|n| matches!(n.value, Number::Int(_))) =>
         {
             None
         }
-        other => {
+        _ => {
             return Err(RuntimeError::TypeError(format!(
                 "{F}(): Argument #1 ($lifetime_or_options) must be of type array|int, {} given",
-                other.value_name()
+                arg1.value_name()
             )))
         }
     };
@@ -140,9 +141,9 @@ pub fn session_set_cookie_params(
             return Err(value_err(F, 5, "httponly", must_be_null));
         }
         let mut found = 0;
-        for (k, v) in opts.iter() {
+        for (k, v) in &opts {
             let v = v.deref();
-            let ArrayKey::Str(key) = k else {
+            let KeyRef::Str(key) = k.kind() else {
                 warn(
                     h,
                     ErrorLevel::Warning,
@@ -191,9 +192,9 @@ pub fn session_set_cookie_params(
             ));
         }
     } else {
-        let n = match &arg1 {
-            Value::Int(n) => *n,
-            other => other.to_long(h)?,
+        let n = match arg1.kind() {
+            Kind::Int(n) => *n,
+            _ => arg1.to_long(h)?,
         };
         lifetime = Some(ZStr::from(n.to_string()));
     }
@@ -345,12 +346,14 @@ fn zpp_bool(
     name: &str,
     v: &Value,
 ) -> RtResult<bool> {
-    match v.deref() {
-        Value::Bool(b) => Ok(b),
-        v @ (Value::Int(_) | Value::Float(_) | Value::Str(_) | Value::Null) => v.to_bool(h),
+    match v.deref().into_owned() {
+        Owned::Bool(b) => Ok(b),
+        v @ (Owned::Int(_) | Owned::Float(_) | Owned::Str(_) | Owned::Undef | Owned::Null) => {
+            Value::from(v).to_bool(h)
+        }
         other => Err(RuntimeError::TypeError(format!(
             "{func}(): Argument #{arg} (${name}) must be of type bool, {} given",
-            other.value_name()
+            Value::from(other).value_name()
         ))),
     }
 }
@@ -379,12 +382,12 @@ pub fn session_set_save_handler(h: &mut dyn SessionHost, args: &[Value]) -> RtRe
             )));
         };
         let obj = first.deref();
-        let o = match &obj {
-            Value::Object(o) if h.instance_of(o, "SessionHandlerInterface") => o.clone(),
-            other => {
+        let o = match obj.kind() {
+            Kind::Object(o) if h.instance_of(o, "SessionHandlerInterface") => o.clone(),
+            _ => {
                 return Err(RuntimeError::TypeError(format!(
                     "{F}(): Argument #1 ($open) must be of type SessionHandlerInterface, {} given",
-                    other.value_name()
+                    obj.value_name()
                 )))
             }
         };
@@ -868,8 +871,8 @@ pub fn session_start(h: &mut dyn SessionHost, options: Option<&ZArray>) -> RtRes
     }
     let mut read_and_close = false;
     if let Some(opts) = options {
-        for (k, v) in opts.iter() {
-            let ArrayKey::Str(key) = k else {
+        for (k, v) in opts {
+            let KeyRef::Str(key) = k.kind() else {
                 return Err(value_err(
                     F,
                     1,
@@ -878,11 +881,11 @@ pub fn session_start(h: &mut dyn SessionHost, options: Option<&ZArray>) -> RtRes
                 ));
             };
             let v = v.deref();
-            match &v {
-                Value::Str(_) | Value::Bool(_) | Value::Int(_) => {
+            match v.kind() {
+                Kind::Str(_) | Kind::Bool(_) | Kind::Int(_) => {
                     if key.as_bytes() == b"read_and_close" {
-                        let n = match &v {
-                            Value::Str(s) => match is_numeric_string_ex(s.as_bytes(), true) {
+                        let n = match v.kind() {
+                            Kind::Str(s) => match is_numeric_string_ex(s.as_bytes(), true) {
                                 Some(n)
                                     if !n.trailing_data && matches!(n.value, Number::Int(_)) =>
                                 {
@@ -900,8 +903,8 @@ pub fn session_start(h: &mut dyn SessionHost, options: Option<&ZArray>) -> RtRes
                                     )))
                                 }
                             },
-                            Value::Bool(b) => i64::from(*b),
-                            Value::Int(i) => *i,
+                            Kind::Bool(b) => i64::from(*b),
+                            Kind::Int(i) => *i,
                             _ => 0,
                         };
                         read_and_close = n > 0;
@@ -924,11 +927,11 @@ pub fn session_start(h: &mut dyn SessionHost, options: Option<&ZArray>) -> RtRes
                         }
                     }
                 }
-                other => {
+                _ => {
                     return Err(RuntimeError::TypeError(format!(
                         "{F}(): Option \"{}\" must be of type string|int|bool, {} given",
                         key.to_string_lossy(),
-                        other.value_name()
+                        v.value_name()
                     )))
                 }
             }

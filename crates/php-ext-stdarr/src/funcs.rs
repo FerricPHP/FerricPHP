@@ -12,6 +12,7 @@ use crate::memory;
 use crate::objptr;
 use crate::stack;
 use crate::symtab::CallerSymbols;
+use php_runtime::{Kind, KindMut, Owned};
 use php_runtime::{Value, ZArray, ZStr};
 use php_stdarr as sa;
 use php_vm::ext::{Args, VmResult};
@@ -212,9 +213,9 @@ pub fn array_combine(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn column_key(v: Option<Value>) -> Option<sa::basic::ColumnKey> {
-    match v? {
-        Value::Int(i) => Some(sa::basic::ColumnKey::Int(i)),
-        Value::Str(s) => Some(sa::basic::ColumnKey::Str(s)),
+    match v?.into_owned() {
+        Owned::Int(i) => Some(sa::basic::ColumnKey::Int(i)),
+        Owned::Str(s) => Some(sa::basic::ColumnKey::Str(s)),
         _ => None,
     }
 }
@@ -269,9 +270,9 @@ pub fn clamp(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// The number of elements of a numeric `range()`, if cheaply known.
 #[allow(clippy::cast_precision_loss)]
 fn range_len(start: &Value, end: &Value, step: Option<&Value>) -> Option<f64> {
-    let num = |v: &Value| match v {
-        Value::Int(i) => Some(*i as f64),
-        Value::Float(f) => Some(*f),
+    let num = |v: &Value| match v.kind() {
+        Kind::Int(i) => Some(*i as f64),
+        Kind::Float(f) => Some(*f),
         _ => None,
     };
     let step = step.map_or(Some(1.0), num)?.abs();
@@ -281,15 +282,19 @@ fn range_len(start: &Value, end: &Value, step: Option<&Value>) -> Option<f64> {
 
 pub fn range(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // Two ints and the default step: read in place, nothing cloned.
-    if let ([Value::Int(s), Value::Int(e), ..], false) = (a.values.as_slice(), a.has(2)) {
-        let n = (i128::from(*e) - i128::from(*s)).unsigned_abs() + 1;
+    let ints = (
+        a.values.first().and_then(Value::as_int),
+        a.values.get(1).and_then(Value::as_int),
+    );
+    if let ((Some(s), Some(e)), false) = (ints, a.has(2)) {
+        let n = (i128::from(e) - i128::from(s)).unsigned_abs() + 1;
         if n > 1024
             && n < u128::from(memory::HT_MAX_SIZE)
             && !memory::reserve(memory::packed_data(u64::try_from(n).unwrap_or(u64::MAX)))
         {
             return Ok(Value::Null);
         }
-        let r = sa::range::range_ints(*s, *e);
+        let r = sa::range::range_ints(s, e);
         return Ok(Value::Array(rt(vm, r)?));
     }
     let (s, e) = (a.at(0), a.at(1));
@@ -344,7 +349,7 @@ pub fn natcasesort(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// PHP's zpp performs before validating the callback that follows it.
 fn check_array_arg(vm: &mut Vm, a: &Args, allow_object: bool) -> VmResult<()> {
     let v = a.at(0);
-    if matches!(v, Value::Array(_)) || (allow_object && matches!(v, Value::Object(_))) {
+    if matches!(v.kind(), Kind::Array(_)) || (allow_object && matches!(v.kind(), Kind::Object(_))) {
         return Ok(());
     }
     let msg = format!(
@@ -390,7 +395,10 @@ pub fn array_push(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         2 => sa::stack::array_push_one(&arr, a.values[1].deref()),
         _ => {
             let rest_slice = &a.values[1..];
-            if rest_slice.iter().any(|v| matches!(v, Value::Reference(_))) {
+            if rest_slice
+                .iter()
+                .any(|v| matches!(v.kind(), Kind::Reference(_)))
+            {
                 sa::stack::array_push_owned(&arr, rest(a, 1))
             } else {
                 sa::stack::array_push_plain(&arr, rest_slice)
@@ -416,7 +424,7 @@ pub fn array_unshift(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         .values
         .iter()
         .skip(1)
-        .any(|v| matches!(v, Value::Reference(_)))
+        .any(|v| matches!(v.kind(), Kind::Reference(_)))
     {
         sa::stack::array_unshift_owned(&arr, rest(a, 1))
     } else {
@@ -433,8 +441,8 @@ pub fn array_splice(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let offset = a.int(1);
     // `php_splice()` builds the new table before it frees the old one, so
     // a big array can exhaust `memory_limit` here.
-    let in_len = match &*arr.borrow() {
-        Value::Array(z) => z.len() as u64,
+    let in_len = match arr.borrow().kind() {
+        Kind::Array(z) => z.len() as u64,
         _ => 0,
     };
     if in_len > 1024 && !memory::reserve(memory::packed_data(in_len)) {
@@ -464,14 +472,14 @@ pub fn array_splice(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // Without a used result PHP destroys the removed elements while the
     // array is being rebuilt (holding an extra reference to it), and fails
     // if a destructor modified or replaced the array meanwhile.
-    let held = match &*arr.borrow() {
-        Value::Array(z) => Some(z.clone()),
+    let held = match arr.borrow().kind() {
+        Kind::Array(z) => Some(z.clone()),
         _ => None,
     };
     drop(removed);
     vm.run_released_destructors()?;
     if let Some(held) = held {
-        let same = matches!(&*arr.borrow(), Value::Array(z) if z.addr() == held.addr());
+        let same = matches!(arr.borrow().kind(), Kind::Array(z) if z.addr() == held.addr());
         if !same {
             return Err(vm.throw("Error", "Array was modified during array_splice operation"));
         }
@@ -490,7 +498,11 @@ macro_rules! args_fn {
             // by-value variadic's never is): `rest` copied them into a
             // vector of their own, then released it (~120 instructions
             // of a two-array `array_merge()`).
-            let r = if a.values.iter().any(|v| matches!(v, Value::Reference(_))) {
+            let r = if a
+                .values
+                .iter()
+                .any(|v| matches!(v.kind(), Kind::Reference(_)))
+            {
                 let vals = rest(a, 0);
                 $f(vm, &vals)
             } else {
@@ -556,7 +568,7 @@ fn split_callbacks(vm: &mut Vm, a: &Args, ncb: usize) -> VmResult<(Vec<Value>, V
     // unwraps references only that array holds. php-stdarr copies the
     // elements for sorting first (raising their refcounts), so hand it an
     // already duplicated first array.
-    if let Some(Value::Array(first)) = arrays.first_mut() {
+    if let Some(KindMut::Array(mut first)) = arrays.first_mut().map(Value::kind_mut) {
         *first = ZArray::from_table((**first).clone());
     }
     Ok((arrays, cbs.to_vec()))
@@ -636,7 +648,10 @@ fn walk(vm: &mut Vm, a: &Args, recursive: bool) -> VmResult<Value> {
 pub fn array_map(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cbv = a.at(0);
     // The common shape, one array passed by value, is read in place.
-    if let [_, single @ Value::Array(_)] = a.values.as_slice() {
+    if let Some(single) = (a.values.len() == 2)
+        .then(|| &a.values[1])
+        .filter(|v| v.is_array())
+    {
         let r = if cbv.is_null() {
             sa::callback::array_map::<Vm>(vm, None, std::slice::from_ref(single))
         } else {
@@ -649,8 +664,8 @@ pub fn array_map(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if cbv.is_null() && arrays.len() > 1 {
         let longest = arrays
             .iter()
-            .map(|v| match v {
-                Value::Array(x) => x.len() as u64,
+            .map(|v| match v.kind() {
+                Kind::Array(x) => x.len() as u64,
                 _ => 0,
             })
             .max()
@@ -720,8 +735,8 @@ macro_rules! ptr_fn {
             let arr = by_ref(a, 0);
             // The type is tested in place: copying the array out only to
             // see it is no object cost a clone and a drop a call.
-            let obj = match &*arr.borrow() {
-                Value::Object(o) => Some(o.clone()),
+            let obj = match arr.borrow().kind() {
+                Kind::Object(o) => Some(o.clone()),
                 _ => None,
             };
             if let Some(o) = obj {
@@ -741,7 +756,7 @@ pub fn current(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // Read in place (`Z_PARAM_ARRAY_OR_OBJECT_HT` takes no reference).
     let v = a.at_ref(0);
     let f = a.func_name_str();
-    if let Value::Object(o) = &*v {
+    if let Kind::Object(o) = v.kind() {
         return objptr::run(vm, f, o, objptr::Op::Current);
     }
     let r = sa::pointer::current(vm, f, &v);
@@ -750,7 +765,7 @@ pub fn current(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 pub fn key(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let v = a.at_ref(0);
-    if let Value::Object(o) = &*v {
+    if let Kind::Object(o) = v.kind() {
         return objptr::run(vm, "key", o, objptr::Op::Key);
     }
     let r = sa::pointer::key(vm, &v);

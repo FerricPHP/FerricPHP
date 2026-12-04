@@ -87,8 +87,8 @@ fn system(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn passthru(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let r = run_printing(vm, a, |c, o, vm| exec::passthru(c, o, vm))?;
     // `passthru()` returns null on success, false when the shell failed.
-    Ok(match r {
-        Value::Bool(false) => r,
+    Ok(match r.as_bool() {
+        Some(false) => r,
         _ => Value::Null,
     })
 }

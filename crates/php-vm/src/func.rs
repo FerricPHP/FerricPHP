@@ -7,6 +7,7 @@ use crate::opcode::Code;
 use crate::opcode::{OpArray, ParamInfo};
 use crate::types::TypeDecl;
 use crate::vm::{Vm, VmResult};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, PhpRef, Value, ZStr};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::fmt;
@@ -785,7 +786,7 @@ pub struct Signature {
     pub params: Vec<ParamInfo>,
     /// Default values of optional parameters (`None` when not a simple
     /// literal; the handler then supplies it).
-    pub defaults: Vec<Option<Value>>,
+    pub defaults: Vec<Value>,
     /// Number of required parameters.
     pub required: u32,
     /// Return type.
@@ -952,17 +953,17 @@ const NO_REF_PARAM: u8 = u8::MAX;
 #[inline]
 pub(crate) fn accept_bit(v: &Value) -> u32 {
     use crate::types::mask;
-    match v {
-        Value::Null => mask::NULL,
-        Value::Bool(false) => mask::FALSE,
-        Value::Bool(true) => mask::TRUE,
-        Value::Int(_) => mask::LONG,
-        Value::Float(_) => mask::DOUBLE,
-        Value::Str(_) => mask::STRING,
-        Value::Array(_) => mask::ARRAY,
-        Value::Object(_) => mask::OBJECT,
-        Value::Resource(_) => mask::RESOURCE,
-        Value::Reference(_) => ACCEPT_REF,
+    match v.kind() {
+        Kind::Undef | Kind::Null => mask::NULL,
+        Kind::Bool(false) => mask::FALSE,
+        Kind::Bool(true) => mask::TRUE,
+        Kind::Int(_) => mask::LONG,
+        Kind::Float(_) => mask::DOUBLE,
+        Kind::Str(_) => mask::STRING,
+        Kind::Array(_) => mask::ARRAY,
+        Kind::Object(_) => mask::OBJECT,
+        Kind::Resource(_) => mask::RESOURCE,
+        Kind::Reference(_) => ACCEPT_REF,
     }
 }
 
@@ -975,7 +976,7 @@ pub(crate) fn accepted(v: &Value, bits: u32) -> bool {
         return true;
     }
     bits & crate::types::mask::CALLABLE != 0
-        && matches!(v, Value::Object(o) if crate::typecheck::is_closure_class(crate::object::class_of(o)))
+        && matches!(v.kind(), Kind::Object(o) if crate::typecheck::is_closure_class(crate::object::class_of(o)))
 }
 
 /// [`accept_bit`] of a reference: only a parameter that takes anything
@@ -996,7 +997,7 @@ pub(crate) fn accepted_param(v: &Value, bits: u32, b: &Builtin, i: usize) -> boo
     if accepted(v, bits) {
         return true;
     }
-    if bits & ACCEPT_CLASS == 0 || !matches!(v, Value::Object(_)) {
+    if bits & ACCEPT_CLASS == 0 || !v.ty_in(php_runtime::tymask::OBJECT) {
         return false;
     }
     let params = &b.signature().params;
@@ -1171,9 +1172,9 @@ impl Builtin {
     /// function, beyond the request, so its allocation is not counted as
     /// the request's memory (`memory_get_usage()`).
     pub(crate) fn cache_default(&self, i: usize, v: Option<&Value>) {
-        let entry = match v {
+        let entry = match v.map(|v| (v, v.kind())) {
             None => NamedDefault::Absent,
-            Some(v @ (Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_))) => {
+            Some((v, Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_))) => {
                 NamedDefault::Value(v.clone())
             }
             Some(_) => return,
@@ -1656,11 +1657,11 @@ pub struct Args {
 #[inline(always)]
 #[allow(clippy::inline_always)] // once per argument of a builtin call
 pub(crate) fn copy_arg(v: &Value) -> Value {
-    match v {
-        Value::Str(s) => Value::Str(s.clone()),
-        Value::Array(a) => Value::Array(a.clone()),
-        Value::Object(o) => Value::Object(o.clone()),
-        Value::Reference(r) => Value::Reference(r.clone()),
+    match v.kind() {
+        Kind::Str(s) => Value::Str(s.clone()),
+        Kind::Array(a) => Value::Array(a.clone()),
+        Kind::Object(o) => Value::Object(o.clone()),
+        Kind::Reference(r) => Value::Reference(r.clone()),
         _ => crate::call::clone_value(v),
     }
 }
@@ -1673,18 +1674,18 @@ pub(crate) fn copy_arg(v: &Value) -> Value {
 /// flags.
 #[inline(always)]
 #[allow(clippy::inline_always)] // once per builtin call
-pub(crate) fn push_sent_args(args: &mut Args, sent: &[Option<Value>]) {
+pub(crate) fn push_sent_args(args: &mut Args, sent: &[Value]) {
     debug_assert!(args.values.is_empty() && args.passed.is_empty());
     // Each arm pushes its own value: built once and pushed after the
     // match, a value was stored to the stack in two parts (tag, handle)
     // and read back whole (a failed store forward, ~12 cycles an argument).
     for arg in sent {
-        match arg {
-            Some(Value::Str(s)) => args.values.push(Value::Str(s.clone())),
-            Some(Value::Array(a)) => args.values.push(Value::Array(a.clone())),
-            Some(Value::Object(o)) => args.values.push(Value::Object(o.clone())),
-            Some(Value::Reference(r)) => args.values.push(Value::Reference(r.clone())),
-            Some(v) => args.values.push(crate::call::clone_value(v)),
+        match arg.as_opt().map(|v| (v, v.kind())) {
+            Some((_, Kind::Str(s))) => args.values.push(Value::Str(s.clone())),
+            Some((_, Kind::Array(a))) => args.values.push(Value::Array(a.clone())),
+            Some((_, Kind::Object(o))) => args.values.push(Value::Object(o.clone())),
+            Some((_, Kind::Reference(r))) => args.values.push(Value::Reference(r.clone())),
+            Some((v, _)) => args.values.push(crate::call::clone_value(v)),
             None => args.values.push(Value::Null),
         }
         args.passed.push(true);
@@ -1698,9 +1699,12 @@ pub(crate) fn push_sent_args(args: &mut Args, sent: &[Option<Value>]) {
 #[allow(clippy::inline_always)] // once per builtin call
 fn release_arg_copies(values: &mut Vec<Value>) {
     for slot in values.iter_mut() {
-        if matches!(
-            slot,
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+        if slot.ty_in(
+            php_runtime::tymask::UNDEF
+                | php_runtime::tymask::NULL
+                | php_runtime::tymask::BOOL
+                | php_runtime::tymask::LONG
+                | php_runtime::tymask::DOUBLE,
         ) {
             continue;
         }
@@ -1709,11 +1713,11 @@ fn release_arg_copies(values: &mut Vec<Value>) {
         // the out-of-line drop glue of a `Value` and its dispatch on the
         // tag again (~30 instructions an argument). A last handle (the
         // handler replaced the copy) is left to the glue.
-        match std::mem::take(slot) {
-            Value::Str(s) => drop(s),
-            Value::Array(a) if a.refcount() > 1 => drop(a),
-            Value::Object(o) if o.refcount() > 1 => drop(o),
-            Value::Reference(r) if r.refcount() > 1 => drop(r),
+        match std::mem::take(slot).into_owned() {
+            Owned::Str(s) => drop(s),
+            Owned::Array(a) if a.refcount() > 1 => drop(a),
+            Owned::Object(o) if o.refcount() > 1 => drop(o),
+            Owned::Reference(r) if r.refcount() > 1 => drop(r),
             other => drop(other),
         }
     }
@@ -1795,9 +1799,9 @@ impl Args {
     /// Argument `n` (dereferenced) if passed.
     pub fn get(&self, n: usize) -> Option<Value> {
         if self.passed.get(n).copied().unwrap_or(false) {
-            match self.values.get(n) {
-                Some(Value::Reference(r)) => Some(r.get()),
-                Some(v) => Some(v.clone()),
+            match self.values.get(n).map(|v| (v, v.kind())) {
+                Some((_, Kind::Reference(r))) => Some(r.get()),
+                Some((v, _)) => Some(v.clone()),
                 None => None,
             }
         } else {
@@ -1807,9 +1811,9 @@ impl Args {
 
     /// Argument `n` (dereferenced), `Null` if missing.
     pub fn at(&self, n: usize) -> Value {
-        match self.values.get(n) {
-            Some(Value::Reference(r)) => r.get(),
-            Some(v) => v.clone(),
+        match self.values.get(n).map(|v| (v, v.kind())) {
+            Some((_, Kind::Reference(r))) => r.get(),
+            Some((v, _)) => v.clone(),
             None => Value::Null,
         }
     }
@@ -1817,10 +1821,7 @@ impl Args {
     /// Argument `n` as a borrowed value if passed and not a PHP reference.
     pub fn get_ref(&self, n: usize) -> Option<&Value> {
         if self.passed.get(n).copied().unwrap_or(false) {
-            match self.values.get(n) {
-                Some(Value::Reference(_)) => None,
-                other => other,
-            }
+            self.values.get(n).filter(|v| !v.is_reference())
         } else {
             None
         }
@@ -1833,8 +1834,8 @@ impl Args {
 
     /// The reference passed for by-ref argument `n`.
     pub fn reference(&self, n: usize) -> Option<PhpRef> {
-        match self.values.get(n) {
-            Some(Value::Reference(r)) => Some(r.clone()),
+        match self.values.get(n).map(Value::kind) {
+            Some(Kind::Reference(r)) => Some(r.clone()),
             _ => None,
         }
     }
@@ -1979,11 +1980,11 @@ mod plain_call_tests {
             "var_dump(mixed $value, mixed ...$values): void",
             flags::VARIADIC,
         );
-        assert!(b.accepts().is_empty());
+        assert_eq!(b.accepts(), []);
         let b = builtin("array_pop(array &$array): mixed", 0);
-        assert!(b.accepts().is_empty());
+        assert_eq!(b.accepts(), []);
         let b = builtin("f($x): mixed", 0);
-        assert!(b.accepts().is_empty());
+        assert_eq!(b.accepts(), []);
     }
 
     #[test]

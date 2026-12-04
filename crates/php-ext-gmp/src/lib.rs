@@ -38,6 +38,7 @@ mod class;
 mod funcs;
 
 use php_gmp::{php as gmp, GmpError, Mpz};
+use php_runtime::Kind;
 use php_runtime::{Obj, Value};
 use php_vm::ext::{Args, Extension, ModuleBuilder, Throw, VmResult};
 use php_vm::object::{has_internal, internal};
@@ -172,8 +173,8 @@ pub(crate) fn num_arg(vm: &mut Vm, a: &Args, n: usize, func: &str) -> VmResult<M
         if caller_strict(vm) {
             return Ok(None);
         }
-        Ok(match v {
-            Value::Null => {
+        Ok(match v.kind() {
+            Kind::Undef | Kind::Null => {
                 vm.raise(
                     E_DEPRECATED,
                     &format!(
@@ -183,19 +184,19 @@ pub(crate) fn num_arg(vm: &mut Vm, a: &Args, n: usize, func: &str) -> VmResult<M
                 )?;
                 Some(0)
             }
-            Value::Bool(b) => Some(i64::from(*b)),
-            Value::Float(d) => float_to_long(vm, *d)?,
+            Kind::Bool(b) => Some(i64::from(*b)),
+            Kind::Float(d) => float_to_long(vm, *d)?,
             _ => None,
         })
     };
-    let r = match &v {
-        Value::Object(o) if is_gmp(o) => return Ok(mpz_of(o).unwrap_or_default()),
-        Value::Int(i) => return Ok(Mpz::from(*i)),
-        Value::Str(s) => gmp::parse_str(s.as_bytes(), 0, pos),
-        Value::Object(_) | Value::Array(_) | Value::Resource(_) => {
+    let r = match v.kind() {
+        Kind::Object(o) if is_gmp(o) => return Ok(mpz_of(o).unwrap_or_default()),
+        Kind::Int(i) => return Ok(Mpz::from(*i)),
+        Kind::Str(s) => gmp::parse_str(s.as_bytes(), 0, pos),
+        Kind::Object(_) | Kind::Array(_) | Kind::Resource(_) => {
             Err(GmpError::arg_type(pos, &v.value_name()))
         }
-        other => match weak(vm, other)? {
+        _ => match weak(vm, &v)? {
             Some(i) => return Ok(Mpz::from(i)),
             None => Err(GmpError::arg_type(pos, &v.value_name())),
         },

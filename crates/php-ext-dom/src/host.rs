@@ -5,6 +5,7 @@
 //! ([`crate::run`]), so the VM is reachable through
 //! [`bridge::with_vm`].
 
+use php_runtime::Owned;
 use std::io::{Read, Write};
 use std::rc::Rc;
 
@@ -87,13 +88,13 @@ fn args_to_values(vm: &mut Vm, args: Vec<XPathArg>) -> Result<Vec<Value>, Throw>
 
 /// Converts a callback's return value.
 fn ret_from_value(vm: &mut Vm, v: &Value) -> Result<XPathReturn, Throw> {
-    Ok(match v.deref() {
-        Value::Object(o) => match dom_object(&o) {
+    Ok(match v.deref().into_owned() {
+        Owned::Object(o) => match dom_object(&o) {
             Some(php_dom::dispatch::DomObject::Node(n)) => XPathReturn::Node(n),
             _ => XPathReturn::NonNodeObject,
         },
-        Value::Bool(b) => XPathReturn::Bool(b),
-        other => XPathReturn::Str(vm.value_to_string(&other)?.as_bytes().to_vec()),
+        Owned::Bool(b) => XPathReturn::Bool(b),
+        other => XPathReturn::Str(vm.value_to_string(&Value::from(other))?.as_bytes().to_vec()),
     })
 }
 

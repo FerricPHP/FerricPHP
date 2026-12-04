@@ -4,6 +4,7 @@
 
 use php_hash::{HashContext, StateElem, StateValue};
 use php_runtime::{ArrayKey, Obj, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 use php_vm::ext::{acc, class_flags, Args, ClassBuilder, ClassHooks, ModuleBuilder, VmResult};
 use php_vm::object;
 use php_vm::Vm;
@@ -65,7 +66,7 @@ pub(crate) fn with_live<R>(
     op: impl FnOnce(&mut HashContext) -> R,
 ) -> VmResult<R> {
     const INVALID: &str = "must be a valid, non-finalized HashContext";
-    let Value::Object(obj) = args.at(index) else {
+    let Owned::Object(obj) = args.at(index).into_owned() else {
         return Err(args.type_error(vm, index + 1, INVALID));
     };
     let result = object::internal::<HashObj, _>(&obj, |state| match &mut state.ctx {
@@ -123,9 +124,9 @@ fn serialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn elem(v: &Value) -> StateElem<'_> {
-    match v {
-        Value::Int(i) => StateElem::Int(*i),
-        Value::Str(s) => StateElem::Bytes(s.as_bytes()),
+    match v.kind() {
+        Kind::Int(i) => StateElem::Int(*i),
+        Kind::Str(s) => StateElem::Bytes(s.as_bytes()),
         _ => StateElem::Other,
     }
 }
@@ -144,34 +145,41 @@ fn unserialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         ));
     }
     let get = |i: i64| data.get_int(i).map(Value::deref);
+    let (g0, g1, g2, g3, g4) = (get(0), get(1), get(2), get(3), get(4));
     let (
-        Some(Value::Str(algo)),
-        Some(Value::Int(options)),
+        Some(Kind::Str(algo)),
+        Some(Kind::Int(options)),
         Some(hash),
-        Some(Value::Int(magic)),
-        Some(Value::Array(members)),
-    ) = (get(0), get(1), get(2), get(3), get(4))
+        Some(Kind::Int(magic)),
+        Some(Kind::Array(members)),
+    ) = (
+        g0.as_ref().map(Value::kind),
+        g1.as_ref().map(Value::kind),
+        g2.as_ref(),
+        g3.as_ref().map(Value::kind),
+        g4.as_ref().map(Value::kind),
+    )
     else {
         return Err(vm.throw("Exception", "Incomplete or ill-formed serialization data"));
     };
-    let result = match &hash {
-        Value::Array(st) => {
+    let result = match hash.kind() {
+        Kind::Array(st) => {
             let lookup = |j: usize| {
                 i64::try_from(j)
                     .ok()
                     .and_then(|j| st.get(&ArrayKey::Int(j)))
                     .map(elem)
             };
-            HashContext::unserialize(algo.as_bytes(), options, magic, Some(&lookup))
+            HashContext::unserialize(algo.as_bytes(), *options, *magic, Some(&lookup))
         }
-        _ => HashContext::unserialize(algo.as_bytes(), options, magic, None),
+        _ => HashContext::unserialize(algo.as_bytes(), *options, *magic, None),
     };
     let ctx = match result {
         Ok(c) => c,
         Err(e) => return Err(throw_error(vm, "HashContext::__unserialize", &e)),
     };
     object::set_internal(&o, HashObj { ctx: Some(ctx) });
-    for (k, v) in members.iter() {
+    for (k, v) in members {
         vm.set_property_raw(&o, &k.to_zstr().to_string_lossy(), v.deref());
     }
     Ok(Value::Null)

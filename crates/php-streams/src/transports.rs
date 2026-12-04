@@ -7,9 +7,9 @@
 //! asynchronous connect (`STREAM_CLIENT_ASYNC_CONNECT`). Servers and crypto
 //! (`ssl://`, `tls://`) live in the extension crates.
 
-use std::io::{self, Read};
 #[cfg(test)]
 use std::io::Write;
+use std::io::{self, Read};
 use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixDatagram, UnixStream};
@@ -474,10 +474,10 @@ fn bindto_option(ctx: Option<&ContextRef>) -> Result<Option<(String, u16)>, Conn
 ///
 /// The stream is a blocking one, as in C. C leaves an asynchronously
 /// connected descriptor non-blocking and makes a blocking stream's reads
-/// and writes wait with poll(); these socket ops rely on the descriptor's
+/// and writes wait with `poll()`; these socket ops rely on the descriptor's
 /// mode instead, so it is put back into blocking mode: a pending
-/// connection carries on in the background, and a blocking send() waits
-/// for it as C's poll() would.
+/// connection carries on in the background, and a blocking `send()` waits
+/// for it as C's `poll()` would.
 pub fn socket_client_ex(
     remote: &[u8],
     timeout: Option<Duration>,

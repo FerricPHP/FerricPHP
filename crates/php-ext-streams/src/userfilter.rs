@@ -3,6 +3,7 @@
 //! `ext/standard/user_filters.c`: `php_user_filter`, `StreamBucket`, the
 //! bucket functions and `stream_filter_*`.
 
+use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
@@ -196,7 +197,7 @@ impl UserFilterObject for FilterObject {
                     &bytes("property_exists"),
                     vec![Value::Object(obj.clone()), bytes("stream")],
                 )
-                .is_ok_and(|v| matches!(v, Value::Bool(true)));
+                .is_ok_and(|v| matches!(v.into_owned(), Owned::Bool(true)));
             if has_stream {
                 let stream = res::filter_stream_value(stream_id);
                 if let Err(t) = set_stream_property(vm, &obj, stream, &scope) {
@@ -258,9 +259,9 @@ impl UserFilterObject for FilterObject {
                 }
             };
             if consumed.is_some() {
-                *consumed = Some(match c.get() {
-                    Value::Int(i) => i,
-                    v => vm.value_to_int(&v).unwrap_or(0),
+                *consumed = Some(match c.get().into_owned() {
+                    Owned::Int(i) => i,
+                    v => vm.value_to_int(&Value::from(v)).unwrap_or(0),
                 });
             }
             // Leftover input: kept by the stream layer after PSFS_FEED_ME
@@ -374,12 +375,12 @@ fn stream_bucket_make_writeable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn attach(vm: &mut Vm, a: &Args, append: bool) -> VmResult<Value> {
     let b = fetch_brigade(vm, a, 0)?;
-    let Value::Object(o) = a.at(1) else {
+    let Owned::Object(o) = a.at(1).into_owned() else {
         return Ok(Value::Null);
     };
     let bucket_v = vm.get_property(&o, "bucket")?.deref();
-    let shared = match &bucket_v {
-        Value::Resource(r) if !r.is_closed() => r
+    let shared = match &bucket_v.kind() {
+        Kind::Resource(r) if !r.is_closed() => r
             .data()
             .as_ref()
             .and_then(|d| d.downcast_ref::<SharedBucket>())
@@ -387,7 +388,7 @@ fn attach(vm: &mut Vm, a: &Args, append: bool) -> VmResult<Value> {
         _ => None,
     };
     let Some(shared) = shared else {
-        if !matches!(bucket_v, Value::Resource(_)) {
+        if !matches!(bucket_v.kind(), Kind::Resource(_)) {
             return Err(a.type_error(
                 vm,
                 2,
@@ -405,7 +406,7 @@ fn attach(vm: &mut Vm, a: &Args, append: bool) -> VmResult<Value> {
             ),
         ));
     };
-    if let Value::Str(s) = vm.get_property(&o, "data")?.deref() {
+    if let Owned::Str(s) = vm.get_property(&o, "data")?.deref().into_owned() {
         shared.borrow_mut().data = s.as_bytes().to_vec();
     }
     let bucket = shared.borrow().clone();

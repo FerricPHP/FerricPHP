@@ -310,7 +310,7 @@ impl Compiler<'_> {
             }
             if is_superglobal_or_globals(&u.name.name) {
                 return self.err(
-                    format!("Cannot use auto-global as lexical variable"),
+                    "Cannot use auto-global as lexical variable".to_string(),
                     u.span.line,
                 );
             }
@@ -638,7 +638,7 @@ impl Compiler<'_> {
             let folded_default = p.default.as_ref().and_then(|d| self.try_fold(d));
             self.no_const_subst = saved_subst;
             let mut forced = false;
-            if let (Some(t), Some(Value::Null)) = (&mut ty, &folded_default) {
+            if let (Some(t), Some(true)) = (&mut ty, folded_default.as_ref().map(Value::is_null)) {
                 if p.modifiers.is_empty() && p.hooks.is_none() && !t.allows_null() && !t.is_mixed()
                 {
                     if t.mask & mask::VOID != 0 {
@@ -1965,9 +1965,10 @@ impl Compiler<'_> {
                             // shows (a nested array's count), where php-src's
                             // literal is the constant's own array.
                             if !deprecated
-                                && !matches!(
-                                    v,
-                                    Value::Array(_) | Value::Object(_) | Value::Reference(_)
+                                && !v.ty_in(
+                                    php_runtime::tymask::ARRAY
+                                        | php_runtime::tymask::OBJECT
+                                        | php_runtime::tymask::REFERENCE,
                                 )
                             {
                                 if let Some(cls) = self.classes.last_mut() {
@@ -2294,7 +2295,7 @@ impl Compiler<'_> {
                 }
                 ClassMemberKind::EnumCase(ec) => {
                     if kind != ClassKind::Enum {
-                        return self.err(format!("Case can only be used in enums"), m.span.line);
+                        return self.err("Case can only be used in enums".to_string(), m.span.line);
                     }
                     let v = match &ec.value {
                         Some(e) => {
@@ -2656,7 +2657,7 @@ fn uses_backing(code: &crate::opcode::OpArray, prop: &[u8]) -> bool {
     code.places.iter().any(|p| {
         matches!(p.base, crate::opcode::PlaceBase::This)
             && matches!(p.segs.first(), Some(crate::opcode::Seg::Prop(crate::opcode::Operand::Lit(i)))
-                if matches!(&code.literals[*i as usize], php_runtime::Value::Str(s) if s.as_bytes() == prop))
+                if matches!(&code.literals[*i as usize].kind(), php_runtime::Kind::Str(s) if s.as_bytes() == prop))
     })
 }
 

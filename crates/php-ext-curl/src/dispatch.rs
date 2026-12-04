@@ -12,6 +12,7 @@ use php_curl::consts::{
     CURL_WRITEFUNC_ERROR,
 };
 use php_curl::{Easy, Handler, StderrTarget};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, Value, ZArray};
 use php_vm::ext::{Throw, VmResult};
 use php_vm::Vm;
@@ -42,9 +43,9 @@ pub(crate) struct Dispatch<'a> {
 
 /// `php_curl_get_long()`: `zval_get_long()` of a callback result.
 fn get_long(vm: &mut Vm, v: &Value) -> VmResult<i64> {
-    match v {
-        Value::Int(i) => Ok(*i),
-        other => vm.value_to_int(other),
+    match v.kind() {
+        Kind::Int(i) => Ok(*i),
+        _ => vm.value_to_int(v),
     }
 }
 
@@ -129,7 +130,7 @@ impl<'a> Dispatch<'a> {
 
     /// Writes to the stream of a `PHP_CURL_FILE` handler.
     fn write_stream(&mut self, stream: Option<&Value>, data: &[u8]) -> usize {
-        let Some(Value::Resource(r)) = stream else {
+        let Some(Kind::Resource(r)) = stream.map(Value::kind) else {
             return 0;
         };
         let r = streams::write(self.vm, r, data);
@@ -240,8 +241,8 @@ impl Handler for Dispatch<'_> {
         #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
         let abort = CURL_READFUNC_ABORT as usize;
         match method {
-            Method::Direct => match stream {
-                Some(Value::Resource(r)) => {
+            Method::Direct => match stream.map(Value::into_owned) {
+                Some(Owned::Resource(r)) => {
                     let n = streams::read(self.vm, &r, buf);
                     self.check(n).unwrap_or(0)
                 }
@@ -256,13 +257,13 @@ impl Handler for Dispatch<'_> {
                     return abort;
                 };
                 self.verify(&curl);
-                match v {
-                    Value::Str(s) => {
+                match v.into_owned() {
+                    Owned::Str(s) => {
                         let n = s.len().min(buf.len());
                         buf[..n].copy_from_slice(&s.as_bytes()[..n]);
                         n
                     }
-                    Value::Int(l) => {
+                    Owned::Int(l) => {
                         if l == 0 || l == CURL_READFUNC_ABORT || l == CURL_READFUNC_PAUSE {
                             #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
                             let n = l as usize;
@@ -300,15 +301,15 @@ impl Handler for Dispatch<'_> {
             return cantseek;
         };
         self.verify(&curl);
-        match v {
-            Value::Int(l)
+        match v.into_owned() {
+            Owned::Int(l)
                 if l == CURL_SEEKFUNC_OK
                     || l == CURL_SEEKFUNC_FAIL
                     || l == CURL_SEEKFUNC_CANTSEEK =>
             {
                 as_c_int(l)
             }
-            Value::Int(_) => {
+            Owned::Int(_) => {
                 let t = self.vm.throw("ValueError", SEEK_MSG);
                 self.fail(t);
                 cantseek
@@ -429,9 +430,9 @@ impl Handler for Dispatch<'_> {
             return abort;
         };
         self.verify(&curl);
-        match v {
-            Value::Int(l) if l == CURL_PREREQFUNC_OK || l == CURL_PREREQFUNC_ABORT => as_c_int(l),
-            Value::Int(_) => {
+        match v.into_owned() {
+            Owned::Int(l) if l == CURL_PREREQFUNC_OK || l == CURL_PREREQFUNC_ABORT => as_c_int(l),
+            Owned::Int(_) => {
                 let t = self.vm.throw("ValueError", PREREQ_MSG);
                 self.fail(t);
                 abort
@@ -462,8 +463,8 @@ impl Handler for Dispatch<'_> {
             return mismatch;
         };
         self.verify(&curl);
-        match v {
-            Value::Int(l) if l == CURLKHMATCH_OK || l == CURLKHMATCH_MISMATCH => as_c_int(l),
+        match v.into_owned() {
+            Owned::Int(l) if l == CURLKHMATCH_OK || l == CURLKHMATCH_MISMATCH => as_c_int(l),
             _ => {
                 let t = self.vm.throw(
                     "Error",
@@ -561,8 +562,8 @@ pub(crate) fn run_destructors(vm: &mut Vm) -> VmResult<()> {
 /// `_php_curl_verify_handlers()`: resets handlers whose stream resource was
 /// closed, warning when `report`.
 pub(crate) fn verify_handlers(vm: &mut Vm, curl: &Curl, report: bool) -> VmResult<()> {
-    let gone = |v: &Option<Value>| match v {
-        Some(Value::Resource(r)) => !streams::is_open(r),
+    let gone = |v: &Option<Value>| match v.as_ref().map(Value::kind) {
+        Some(Kind::Resource(r)) => !streams::is_open(r),
         _ => false,
     };
     let (e, i, h, f) = {

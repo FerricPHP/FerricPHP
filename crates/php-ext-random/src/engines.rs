@@ -7,6 +7,7 @@
 //! `php_random_algo_with_state` pointer) with every `Random\Randomizer`
 //! constructed from it, so that both observe the same sequence.
 
+use php_runtime::{KeyRef, Kind, Owned};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -98,9 +99,9 @@ fn seed_arg(a: &Args) -> Value {
 }
 
 fn with_seed<R>(v: &Value, f: impl FnOnce(Seed<'_>) -> R) -> R {
-    match v {
-        Value::Int(i) => f(Seed::Int(*i)),
-        Value::Str(s) => f(Seed::Bytes(s.as_bytes())),
+    match v.kind() {
+        Kind::Int(i) => f(Seed::Int(*i)),
+        Kind::Str(s) => f(Seed::Bytes(s.as_bytes())),
         _ => f(Seed::Random),
     }
 }
@@ -196,9 +197,9 @@ fn state_to_value(v: &StateValue) -> Value {
 }
 
 fn value_to_state(v: &Value) -> StateValue {
-    match v.deref() {
-        Value::Int(i) => StateValue::Int(i),
-        Value::Str(s) => StateValue::Str(s.as_bytes().to_vec()),
+    match v.deref().into_owned() {
+        Owned::Int(i) => StateValue::Int(i),
+        Owned::Str(s) => StateValue::Str(s.as_bytes().to_vec()),
         _ => StateValue::Other,
     }
 }
@@ -206,10 +207,10 @@ fn value_to_state(v: &Value) -> StateValue {
 /// Converts a PHP array into the library's [`StateArray`].
 pub(crate) fn state_array(arr: &ZArray) -> StateArray {
     let mut out = StateArray::new();
-    for (k, v) in arr.iter() {
-        match k {
-            php_runtime::ArrayKey::Int(i) => out.insert_index(*i, value_to_state(v)),
-            php_runtime::ArrayKey::Str(_) => out.insert_string_key(),
+    for (k, v) in arr {
+        match k.kind() {
+            KeyRef::Int(i) => out.insert_index(*i, value_to_state(v)),
+            KeyRef::Str(_) => out.insert_string_key(),
         }
     }
     out
@@ -242,7 +243,7 @@ fn unserialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if data.len() != 2 {
         return Err(invalid(vm));
     }
-    let Some(Value::Array(members)) = payload_at(&data, 0) else {
+    let Some(Owned::Array(members)) = payload_at(&data, 0).map(Value::into_owned) else {
         return Err(invalid(vm));
     };
     // Engines do not allow dynamic properties, so any member fails to
@@ -250,7 +251,7 @@ fn unserialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if !members.is_empty() {
         return Err(invalid(vm));
     }
-    let Some(Value::Array(state)) = payload_at(&data, 1) else {
+    let Some(Owned::Array(state)) = payload_at(&data, 1).map(Value::into_owned) else {
         return Err(invalid(vm));
     };
     let ok = e.borrow_mut().unserialize_state(&state_array(&state));

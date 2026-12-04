@@ -10,6 +10,7 @@
 //! [`php_memlimit::try_reserve`], as PHP's fallible allocations do.
 
 use php_runtime::Value;
+use php_runtime::{KeyRef, Kind};
 use php_vm::ext::VmResult;
 use php_vm::Vm;
 
@@ -42,9 +43,9 @@ pub(crate) fn value_size(v: &Value) -> usize {
 /// [`value_size`]; `open` holds the arrays being measured, so an array
 /// that contains itself (`$t = &$a; $a[] = $t;`) is counted once.
 fn value_size_in(v: &Value, open: &mut Vec<usize>) -> usize {
-    match v {
-        Value::Str(s) if s.as_bytes().len() > 1 => zstr(s.as_bytes().len()),
-        Value::Array(a) => {
+    match v.kind() {
+        Kind::Str(s) if s.as_bytes().len() > 1 => zstr(s.as_bytes().len()),
+        Kind::Array(a) => {
             if open.contains(&a.addr()) {
                 return 0;
             }
@@ -53,9 +54,9 @@ fn value_size_in(v: &Value, open: &mut Vec<usize>) -> usize {
             } else {
                 hashed(a.len())
                     + a.keys()
-                        .map(|k| match k {
-                            php_runtime::ArrayKey::Str(s) => zstr(s.as_bytes().len()),
-                            php_runtime::ArrayKey::Int(_) => 0,
+                        .map(|k| match k.kind() {
+                            KeyRef::Str(s) => zstr(s.as_bytes().len()),
+                            KeyRef::Int(_) => 0,
                         })
                         .sum::<usize>()
             };

@@ -6,6 +6,7 @@
 use php_ext_streams::res;
 use php_runtime::float::format_double;
 use php_runtime::numeric::{is_numeric_string_ex, Number};
+use php_runtime::Kind;
 use php_runtime::Value;
 use php_vm::ext::{Args, VmResult};
 use php_vm::Vm;
@@ -52,10 +53,10 @@ fn float_to_long(d: f64) -> Option<(i64, bool)> {
 /// value is not accepted.
 #[allow(clippy::many_single_char_names)]
 pub(crate) fn parse_long_weak(vm: &mut Vm, a: &Args, n: usize, v: &Value) -> VmResult<Option<i64>> {
-    Ok(match v {
-        Value::Int(i) => Some(*i),
-        Value::Bool(b) => Some(i64::from(*b)),
-        Value::Null => {
+    Ok(match v.kind() {
+        Kind::Int(i) => Some(*i),
+        Kind::Bool(b) => Some(i64::from(*b)),
+        Kind::Undef | Kind::Null => {
             let name = a
                 .func
                 .as_ref()
@@ -67,7 +68,7 @@ pub(crate) fn parse_long_weak(vm: &mut Vm, a: &Args, n: usize, v: &Value) -> VmR
             ))?;
             Some(0)
         }
-        Value::Float(d) => match float_to_long(*d) {
+        Kind::Float(d) => match float_to_long(*d) {
             Some((l, lossy)) => {
                 if lossy {
                     let s = format_double(*d, -1, false);
@@ -80,7 +81,7 @@ pub(crate) fn parse_long_weak(vm: &mut Vm, a: &Args, n: usize, v: &Value) -> VmR
             }
             None => None,
         },
-        Value::Str(s) => match is_numeric_string_ex(s.as_bytes(), false).map(|n| n.value) {
+        Kind::Str(s) => match is_numeric_string_ex(s.as_bytes(), false).map(|n| n.value) {
             Some(Number::Int(i)) => Some(i),
             Some(Number::Float(d)) => match float_to_long(d) {
                 Some((l, lossy)) => {
@@ -99,7 +100,7 @@ pub(crate) fn parse_long_weak(vm: &mut Vm, a: &Args, n: usize, v: &Value) -> VmR
             },
             None => None,
         },
-        Value::Reference(r) => {
+        Kind::Reference(r) => {
             let inner = r.get();
             return parse_long_weak(vm, a, n, &inner);
         }
@@ -110,7 +111,7 @@ pub(crate) fn parse_long_weak(vm: &mut Vm, a: &Args, n: usize, v: &Value) -> VmR
 /// `php_posix_stream_get_fd()` / `zend_parse_arg_long()` on argument `n`.
 pub(crate) fn fd_arg(vm: &mut Vm, a: &Args, n: usize) -> VmResult<FdArg> {
     let v = a.at(n);
-    if let Value::Resource(r) = &v {
+    if let Kind::Resource(r) = v.kind() {
         // php_stream_from_zval_no_verify(): zend_fetch_resource2_ex()
         // throws for anything but an open stream.
         let cell = res::stream_of_resource(vm, a, r)?;

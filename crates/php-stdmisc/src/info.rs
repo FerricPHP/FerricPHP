@@ -4,7 +4,8 @@
 //! primitives in text (CLI) and HTML mode, and [`print_info`], which lays
 //! out the sections from data the VM supplies through [`InfoSource`].
 
-use php_runtime::{RtResult, RuntimeContext, Value, ZArray};
+use php_runtime::{KeyRef, Kind};
+use php_runtime::{RtResult, RuntimeContext, ZArray};
 
 mod logos;
 
@@ -319,20 +320,20 @@ impl InfoPrinter {
         arr: &ZArray,
         ctx: &mut (impl RuntimeContext + ?Sized),
     ) -> RtResult<()> {
-        for (k, v) in arr.iter() {
+        for (k, v) in arr {
             if !self.as_text {
                 self.print("<tr><td class=\"e\">");
             }
             self.print(format!("${name}['"));
-            match k {
-                php_runtime::ArrayKey::Str(s) => {
+            match k.kind() {
+                KeyRef::Str(s) => {
                     if self.as_text {
                         self.print(s.as_bytes());
                     } else {
                         self.print_esc(s.as_bytes());
                     }
                 }
-                php_runtime::ArrayKey::Int(i) => self.print(i.to_string()),
+                KeyRef::Int(i) => self.print(i.to_string()),
             }
             self.print("']");
             self.print(if self.as_text {
@@ -341,7 +342,7 @@ impl InfoPrinter {
                 "</td><td class=\"v\">"
             });
             let v = v.deref();
-            if let Value::Array(_) = v {
+            if let Kind::Array(_) = v.kind() {
                 let s = php_runtime::dump::print_r(&v, ctx)?;
                 if self.as_text {
                     self.print(&s);

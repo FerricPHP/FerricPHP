@@ -9,6 +9,7 @@
 //! text or binary protocol, row fetching into PHP values, field metadata
 //! navigation and the mysqlnd fetch statistics.
 
+use php_runtime::Kind;
 use std::rc::Rc;
 
 use php_runtime::{ArrayKey, HashTable, Value, ZArray};
@@ -293,8 +294,8 @@ impl ResultSet {
         }?;
         if !self.binary {
             for (l, v) in self.lengths.iter_mut().zip(row.iter()) {
-                *l = match v {
-                    Value::Str(s) => s.len(),
+                *l = match v.kind() {
+                    Kind::Str(s) => s.len(),
                     _ => 0,
                 };
             }

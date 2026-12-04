@@ -4,6 +4,8 @@
 #![allow(clippy::too_many_lines)]
 
 use super::common;
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 use common::{s, show, tempdir, FakeHost};
 use php_runtime::{Value, ZArray};
@@ -372,8 +374,9 @@ fn headers_sent_blocks_start() {
     h.headers_sent = true;
     assert!(matches!(
         h.call("session_id", |h| session_id(h, Some(&s("abc"))))
-            .unwrap(),
-        Value::Str(_)
+            .unwrap()
+            .into_owned(),
+        Owned::Str(_)
     ));
     assert!(h.take_log().is_empty());
 }
@@ -446,8 +449,14 @@ fn cookie_params() {
             "samesite"
         ]
     );
-    assert!(matches!(p.get_str(b"lifetime"), Some(Value::Int(42))));
-    assert!(matches!(p.get_str(b"partitioned"), Some(Value::Bool(true))));
+    assert!(matches!(
+        p.get_str(b"lifetime").map(Value::kind),
+        Some(Kind::Int(42))
+    ));
+    assert!(matches!(
+        p.get_str(b"partitioned").map(Value::kind),
+        Some(Kind::Bool(true))
+    ));
     // Positional form.
     assert!(h
         .call("session_set_cookie_params", |h| {
@@ -573,7 +582,7 @@ fn cache_limiters() {
                 session_cache_limiter(h, Some(&s(limiter)))
             })
             .unwrap();
-        assert!(matches!(old, Value::Str(_)));
+        assert!(matches!(old.into_owned(), Owned::Str(_)));
         assert_eq!(
             show(
                 &h.call("session_cache_expire", |h| session_cache_expire(h, Some(2)))

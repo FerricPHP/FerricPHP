@@ -27,6 +27,7 @@ use super::{
 use crate::exec::spec::plain_truth;
 use crate::opcode::{type_mask, CachedFuncKind, Op, OpArray, Operand, PlaceBase};
 use crate::vm::Frame;
+use php_runtime::Kind;
 use php_runtime::Value;
 
 /// The result field of an instruction whose result is unused.
@@ -111,7 +112,7 @@ pub(super) fn lower(code: &OpArray, i: usize) -> Option<Inst> {
         // namespaced function took the name, the row declines.
         Op::FramelessICall(ref fc) => {
             let argc = usize::from(fc.argc);
-            let Some(Value::Str(lc)) = code.literals.get(fc.name as usize) else {
+            let Some(lc) = code.literals.get(fc.name as usize).and_then(Value::as_str) else {
                 return None;
             };
             let (id, class) = crate::special::quick_id_n(lc.as_bytes(), argc)?;
@@ -205,7 +206,8 @@ fn smart_branch(code: &OpArray, i: usize, dst: Option<u32>) -> Option<(bool, u32
 /// # Safety
 /// `c` is [`NO_DST`] or a temporary offset [`lower`] validated for the
 /// frame of `st`.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 unsafe fn put_result(st: St, c: u32, v: Value) -> bool {
     if c == NO_DST {
@@ -235,7 +237,7 @@ pub(super) unsafe extern "C" fn strlen_cv(frame: *mut Frame, inst: *const Inst) 
     // SAFETY: the caller's contract: `frame` is the current frame.
     let st = unsafe { frame_st(frame) };
     // SAFETY: the caller's contract: `a` is a validated variable offset.
-    let Some(Value::Str(s)) = (unsafe { &*cv_slot(st, inst.a) }) else {
+    let Some(Kind::Str(s)) = (unsafe { &*cv_slot(st, inst.a) }).as_opt().map(Value::kind) else {
         std::hint::cold_path();
         return false;
     };
@@ -257,7 +259,7 @@ pub(super) unsafe extern "C" fn count_cv(frame: *mut Frame, inst: *const Inst) -
     // SAFETY: the caller's contract: `frame` is the current frame.
     let st = unsafe { frame_st(frame) };
     // SAFETY: as in `strlen_cv`.
-    let Some(Value::Array(a)) = (unsafe { &*cv_slot(st, inst.a) }) else {
+    let Some(Kind::Array(a)) = (unsafe { &*cv_slot(st, inst.a) }).as_opt().map(Value::kind) else {
         std::hint::cold_path();
         return false;
     };
@@ -352,7 +354,8 @@ pub(super) unsafe extern "C" fn frameless_quick_known(frame: *mut Frame, inst: *
 ///
 /// # Safety
 /// As [`frameless_quick_known`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always, clippy::cast_ptr_alignment)] // in both handlers; a literal slot offset
 unsafe fn quick_body(frame: *mut Frame, inst: &Inst) -> Br {
     let p = inst.p as u64;
@@ -375,7 +378,7 @@ unsafe fn quick_body(frame: *mut Frame, inst: &Inst) -> Br {
         // A reference is the generic op's (it reads through it), and so is
         // a result slot holding a value to release, unless that slot is
         // the argument's own.
-        if matches!(arg, Value::Reference(_))
+        if arg.ty_in(php_runtime::tymask::REFERENCE)
             // SAFETY: `dst` is the validated result field.
             || (dst != NO_DST && dst != inst.a && !is_scalar(unsafe { tmp_slot(st, dst) }))
         {
@@ -401,7 +404,7 @@ unsafe fn quick_body(frame: *mut Frame, inst: &Inst) -> Br {
     }
     let v: &Value = if inst.k == Q_ONE_CV {
         // SAFETY: `a` is a validated variable offset.
-        match unsafe { &*cv_slot(st, inst.a) } {
+        match unsafe { &*cv_slot(st, inst.a) }.as_opt() {
             Some(v) => v,
             None => return Br::Decline,
         }
@@ -434,19 +437,20 @@ unsafe fn quick_body(frame: *mut Frame, inst: &Inst) -> Br {
 /// # Safety
 /// `off` is an offset of that kind [`lower`] validated for the frame of
 /// `st`; the reference is not used past the next write to the slot.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always, clippy::cast_ptr_alignment)] // a few loads; slot offsets
 unsafe fn q_arg<'a>(st: St, kind: u8, off: u32) -> Option<&'a Value> {
     let v: &Value = match kind {
         // SAFETY: a validated variable offset (a `CvSlot` is a transparent
         // `Option<Value>`).
-        Q_CV => unsafe { &*st.cvs.add(off as usize).cast::<Option<Value>>() }.as_ref()?,
+        Q_CV => unsafe { &*st.cvs.add(off as usize).cast::<Value>() }.as_opt()?,
         // SAFETY: a validated temporary offset.
         Q_TMP => unsafe { &*st.tmps.add(off as usize).cast::<Value>() },
         // SAFETY: a validated literal offset.
         _ => unsafe { &*st.lits.add(off as usize).cast::<Value>() },
     };
-    (!matches!(v, Value::Reference(_))).then_some(v)
+    (!v.ty_in(php_runtime::tymask::REFERENCE)).then_some(v)
 }
 
 /// Leaves a consumed temporary null, as its `Send` left it: what it held is
@@ -454,7 +458,8 @@ unsafe fn q_arg<'a>(st: St, kind: u8, off: u32) -> Option<&'a Value> {
 ///
 /// # Safety
 /// As [`q_arg`]; nothing refers to the slot's value any more.
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)] // a tag test and a store
 unsafe fn q_consume(st: St, kind: u8, off: u32) {
     if kind == Q_TMP {
@@ -553,12 +558,13 @@ unsafe fn frameless_quick_n<const COUNT: u8>(frame: *mut Frame, inst: &Inst) -> 
 ///
 /// # Safety
 /// As [`cv_slot`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 unsafe fn type_test(st: St, a: u32, mask: u8) -> Option<bool> {
     // SAFETY: the caller's contract.
     unsafe { &*cv_slot(st, a) }
-        .as_ref()
+        .as_opt()
         .map(|v| type_mask::matches(mask, v))
 }
 
@@ -611,21 +617,22 @@ pub(super) unsafe extern "C" fn type_check_jmp_cv(frame: *mut Frame, inst: *cons
 ///
 /// # Safety
 /// As [`cv_slot`].
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
 #[allow(clippy::inline_always)]
 unsafe fn isset_test(st: St, a: u32, empty: bool) -> Option<bool> {
     let decide = |v: &Value| {
         if empty {
             plain_truth(v).map(|b| !b)
         } else {
-            Some(!matches!(v, Value::Null))
+            Some(!v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::NULL))
         }
     };
     // SAFETY: the caller's contract.
-    match unsafe { &*cv_slot(st, a) } {
+    match unsafe { &*cv_slot(st, a) }.as_opt().map(|v| (v, v.kind())) {
         None => Some(empty),
-        Some(Value::Reference(r)) => decide(&*r.try_borrow()?),
-        Some(v) => decide(v),
+        Some((_, Kind::Reference(r))) => decide(&*r.try_borrow()?),
+        Some((v, _)) => decide(v),
     }
 }
 

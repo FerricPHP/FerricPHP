@@ -151,6 +151,19 @@ first written.
 - **Done when:** `const` asserts pin `zval`'s and `Bucket`'s layouts to C's (`value` at 0, `u1` at 8, `u2` at 12; `Bucket`: `val` at 0, `h` at 16, `key` at 24); no
   `drop_glue::<Value>` call on a path where C calls `i_zval_ptr_dtor`;
   the PHPT gate is unchanged.
+- **Status: done.** `Value` is C's 16 bytes: the value word at 0, the
+  type byte at 8 (an enum of the codes `IS_UNDEF` to `IS_REFERENCE`, whose
+  other byte values make `Option<Value>` 16 bytes), `type_flags` at 9,
+  `extra` at 10, `u2` at 12; `Bucket` is `val` at 0, `h` at 16, `key` at
+  24 (`const` asserts in `php-runtime`). The release is `i_zval_ptr_dtor`'s
+  shape: the `Z_REFCOUNTED_P` test inline at every site, the decrement and
+  the last holder's release out of line; a copy is `ZVAL_COPY` (the value
+  word and `type_info`, `u2` not copied). The trace JIT reads and writes
+  the type at offset 8 with C's codes. Warm WordPress request (`php -S`,
+  pinned core, JIT on, 20 requests): ours 134.6-135.1 ms, 612.6 M
+  instructions, 588.3-589.3 M cycles, 44.2-44.5 M L1 icache misses, 48.3%
+  frontend-bound; C 8.5 with its JIT 36.6 ms, 186.6 M instructions, 150.5 M
+  cycles, 6.6 M icache misses, 40.3% frontend-bound.
 
 ### 2. The frame and the VM stack (`zend_execute_data`, `zend_vm_stack`)
 

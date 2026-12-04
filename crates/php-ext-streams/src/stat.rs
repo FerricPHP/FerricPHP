@@ -3,6 +3,7 @@
 //! `ext/standard/filestat.c`: the stat family, permissions, ownership,
 //! `touch()` and disk space.
 
+use php_runtime::Owned;
 use php_runtime::Value;
 use php_streams::filestat::{self as lib, FsType, Principal};
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
@@ -46,10 +47,11 @@ fn clearstatcache(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn principal(a: &Args, n: usize) -> Principal {
-    match a.at(n) {
-        Value::Int(i) => Principal::Id(i),
+    match a.at(n).into_owned() {
+        Owned::Int(i) => Principal::Id(i),
         v => Principal::Name(
-            v.as_str()
+            Value::from(v)
+                .as_str()
                 .map(|s| s.as_bytes().to_vec())
                 .unwrap_or_default(),
         ),

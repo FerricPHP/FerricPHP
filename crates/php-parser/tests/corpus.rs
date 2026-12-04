@@ -22,7 +22,8 @@ fn php_src() -> PathBuf {
 }
 
 fn fixture_path() -> PathBuf {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-parser")).join("tests/fixtures/php_lint.tsv")
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-parser"))
+        .join("tests/fixtures/php_lint.tsv")
 }
 
 /// The sections of a `.phpt` file, as `run-tests.php` splits them.

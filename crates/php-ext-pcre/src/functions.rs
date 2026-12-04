@@ -2,6 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! The `preg_*` functions (the `PHP_FUNCTION`s of `ext/pcre/php_pcre.c`).
 
+use php_runtime::{KeyOwned, Kind, KindMut, Owned};
 use std::cell::Cell;
 
 use php_pcre::{limit_from_php, MatchConfig, MatchFailure, PregError, Regex, Replacement};
@@ -122,12 +123,11 @@ fn do_match(vm: &mut Vm, a: &Args, global: bool) -> VmResult<Value> {
                 return Err(t);
             }
             let matches = if capture {
-                Some(match found.visited.flatten() {
-                    Some(m) => m,
-                    None => {
-                        memory::check(vm, 0)?;
-                        ZArray::from(HashTable::new())
-                    }
+                Some(if let Some(m) = found.visited.flatten() {
+                    m
+                } else {
+                    memory::check(vm, 0)?;
+                    ZArray::from(HashTable::new())
                 })
             } else {
                 None
@@ -250,9 +250,9 @@ pub(crate) fn match_in_place(
     pattern: &ZStr,
     subject: &ZStr,
     global: bool,
-    slot: &mut Option<Value>,
+    slot: &mut Value,
 ) -> Option<Value> {
-    if state::config_stale() || !state::ctype_is_c() || !drops_quietly(slot.as_ref(), 0) {
+    if state::config_stale() || !state::ctype_is_c() || !drops_quietly(slot.as_opt(), 0) {
         return None;
     }
     let utf_known = state::known_valid_utf8(subject);
@@ -284,9 +284,11 @@ fn drops_quietly(v: Option<&Value>, depth: u8) -> bool {
 /// [`drops_quietly`] of a value: a shared array only loses a handle, so
 /// its members are not looked at.
 fn value_drops_quietly(v: &Value, depth: u8) -> bool {
-    match v {
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) => true,
-        Value::Array(a) => {
+    match v.kind() {
+        Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) | Kind::Str(_) => {
+            true
+        }
+        Kind::Array(a) => {
             a.refcount() > 1 || (depth < 3 && a.values().all(|x| value_drops_quietly(x, depth + 1)))
         }
         _ => false,
@@ -367,14 +369,14 @@ fn in_place_all(re: &Regex, cfg: &MatchConfig, subject: &ZStr) -> Option<InPlace
 
 /// Stores `table` as the new value of the variable: into the old array's
 /// block when the variable is its only holder.
-fn store_table(slot: &mut Option<Value>, table: HashTable) {
-    if let Some(Value::Array(old)) = slot {
+fn store_table(slot: &mut Value, table: HashTable) {
+    if let KindMut::Array(mut old) = slot.kind_mut() {
         if old.refcount() == 1 && old.gc_root_mark() == 0 && !old.table().has_iterators() {
             drop(old.make_mut().replace_contents(table));
             return;
         }
     }
-    *slot = Some(Value::Array(ZArray::from(table)));
+    slot.set(Value::Array(ZArray::from(table)));
 }
 
 thread_local! {
@@ -502,7 +504,7 @@ fn replace_common(vm: &mut Vm, a: &Args, is_filter: bool) -> VmResult<Value> {
     let replacement = a.at(1);
     let subject = a.at(2);
     let limit = limit_from_php(a.int(3));
-    if matches!(replacement, Value::Array(_)) && !matches!(regex, Value::Array(_)) {
+    if matches!(replacement.kind(), Kind::Array(_)) && !matches!(regex.kind(), Kind::Array(_)) {
         return Err(a.type_error(
             vm,
             1,
@@ -510,7 +512,7 @@ fn replace_common(vm: &mut Vm, a: &Args, is_filter: bool) -> VmResult<Value> {
         ));
     }
     let mut count = 0usize;
-    let result = if let Value::Array(subjects) = &subject {
+    let result = if let Kind::Array(subjects) = subject.kind() {
         let mut out = HashTable::with_capacity(subjects.len());
         let mut pending = Pending::default();
         for (key, entry) in entries(subjects) {
@@ -628,7 +630,7 @@ fn replace_in_subject(
     count: &mut usize,
 ) -> VmResult<Option<Replaced>> {
     let subject = subject_str.as_bytes();
-    let Value::Array(patterns) = regex else {
+    let Kind::Array(patterns) = regex.kind() else {
         let pattern = vm.value_to_string(regex)?;
         let rep = vm.value_to_string(replacement)?;
         return replace_one(
@@ -642,13 +644,13 @@ fn replace_in_subject(
         );
     };
     // php_pcre_replace_array()
-    let replacements = match replacement {
-        Value::Array(r) => Some(entries(r)),
+    let replacements = match replacement.kind() {
+        Kind::Array(r) => Some(entries(r)),
         _ => None,
     };
-    let single = match replacement {
-        Value::Array(_) => None,
-        other => Some(vm.value_to_string(other)?),
+    let single = match replacement.kind() {
+        Kind::Array(_) => None,
+        _ => Some(vm.value_to_string(replacement)?),
     };
     let mut next_replacement = replacements.map(Vec::into_iter);
     // `php_pcre_replace_array()` passes each result on as the next
@@ -747,7 +749,7 @@ fn preg_replace_callback_array(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let flags = a.int(4);
     let mut count = 0usize;
     for (key, callback) in entries(&patterns) {
-        let ArrayKey::Str(pattern) = key else {
+        let KeyOwned::Str(pattern) = key.into_owned() else {
             return Err(a.type_error(vm, 1, "must contain only string patterns as keys"));
         };
         // `zend_is_callable(replace, &fcc, NULL)`: each entry is resolved
@@ -765,7 +767,7 @@ fn preg_replace_callback_array(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             flags,
             &mut count,
         )?;
-        if matches!(result, Value::Null) {
+        if result.is_null() {
             return Ok(Value::Null);
         }
         subject = result;
@@ -806,7 +808,7 @@ fn replace_func_impl(
     flags: i64,
     count: &mut usize,
 ) -> VmResult<Value> {
-    if let Value::Array(subjects) = subject {
+    if let Kind::Array(subjects) = subject.kind() {
         let mut out = HashTable::with_capacity(subjects.len());
         let mut pending = Pending::default();
         for (key, entry) in entries(subjects) {
@@ -843,7 +845,7 @@ fn replace_func_in_subject(
     count: &mut usize,
 ) -> VmResult<Option<Replaced>> {
     let subject = subject_str.as_bytes();
-    let Value::Array(patterns) = regex else {
+    let Kind::Array(patterns) = regex.kind() else {
         let pattern = vm.value_to_string(regex)?;
         return replace_func(
             vm,
@@ -936,9 +938,9 @@ fn call_replacement(
     // The resolved callable as a prepared call (`zend_fcall_info_cache`):
     // no copy of the template and no argument vector per match.
     let ret = vm.call_prepared(callback, &mut [Value::Array(to_zarray(m, false))])?;
-    match ret.deref() {
-        Value::Str(s) => Ok(s.as_bytes().to_vec()),
-        other => Ok(vm.value_to_string(&other)?.as_bytes().to_vec()),
+    match ret.deref().into_owned() {
+        Owned::Str(s) => Ok(s.as_bytes().to_vec()),
+        other => Ok(vm.value_to_string(&Value::from(other))?.as_bytes().to_vec()),
     }
 }
 
@@ -951,9 +953,9 @@ fn call_replacement_into(
     out: &mut Vec<u8>,
 ) -> VmResult<()> {
     let ret = vm.call_prepared(callback, &mut [Value::Array(arr)])?;
-    match ret.deref() {
-        Value::Str(s) => out.extend_from_slice(s.as_bytes()),
-        other => out.extend_from_slice(vm.value_to_string(&other)?.as_bytes()),
+    match ret.deref().into_owned() {
+        Owned::Str(s) => out.extend_from_slice(s.as_bytes()),
+        other => out.extend_from_slice(vm.value_to_string(&Value::from(other))?.as_bytes()),
     }
     Ok(())
 }
@@ -1033,8 +1035,8 @@ pub(crate) fn grep_in_place(pattern: &ZStr, input: &ZArray, flags: i64) -> Optio
         let re = p.cached_ref(pattern.as_bytes(), pattern.hash_value())?;
         let cfg = p.config();
         let mut out = HashTable::new();
-        for (key, entry) in input.iter() {
-            let Value::Str(s) = entry else {
+        for (key, entry) in input {
+            let Kind::Str(s) = entry.kind() else {
                 return None;
             };
             if php_pcre::grep_one(re, &cfg, s.as_bytes(), invert).ok()? {
@@ -1057,8 +1059,8 @@ fn grep_impl(vm: &mut Vm, re: &Regex, input: &ZArray, invert: bool) -> VmResult<
     let mut out = HashTable::new();
     let mut pending = Pending::default();
     // Entries are copied as they are, so references stay references.
-    for (key, entry) in input.iter() {
-        let kept = if let Value::Str(s) = entry {
+    for (key, entry) in input {
+        let kept = if let Kind::Str(s) = entry.kind() {
             if pending.is_set() {
                 continue;
             }
@@ -1089,8 +1091,8 @@ fn grep_impl(vm: &mut Vm, re: &Regex, input: &ZArray, invert: bool) -> VmResult<
 #[allow(clippy::unnecessary_wraps)] // the `NativeFn` signature
 fn preg_quote(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let s = a.str(0);
-    let delim = match a.opt(1) {
-        Some(Value::Str(d)) => Some(d),
+    let delim = match a.opt(1).map(Value::into_owned) {
+        Some(Owned::Str(d)) => Some(d),
         _ => None,
     };
     // `RETURN_EMPTY_STRING()` for an empty string, the argument itself

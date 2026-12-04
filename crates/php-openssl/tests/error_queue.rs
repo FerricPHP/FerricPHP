@@ -24,7 +24,10 @@ fn error_queue_phpt() {
     let mut o = OpenSsl::new();
     let output_file = tmp("errq_output.tmp");
     let invalid_read = format!("file://{}", fixture("invalid_file_for_read_operation.txt"));
-    let invalid_write = format!("{}/tests/fixtures", concat!(env!("CARGO_MANIFEST_DIR"), "/../php-openssl"));
+    let invalid_write = format!(
+        "{}/tests/fixtures",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../php-openssl")
+    );
     let crt = fixture_url("cert.crt");
     let csr = fixture_url("cert.csr");
     let public_key = fixture_url("public.key");

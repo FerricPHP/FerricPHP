@@ -7,6 +7,7 @@
 //! own rules and messages, implemented here.
 
 use crate::util::{caller_strict, value_name};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Value, ZStr};
 use php_vm::class::Class;
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
@@ -32,15 +33,15 @@ pub(crate) fn class_arg(
     } else {
         "a valid class name"
     };
-    let name = match &v {
-        Value::Null if nullable => return Ok(None),
-        Value::Str(s) => s.clone(),
-        Value::Object(o) if !caller_strict(vm) && has_to_string(o) => vm.value_to_string(&v)?,
-        other => {
+    let name = match v.kind() {
+        Kind::Undef | Kind::Null if nullable => return Ok(None),
+        Kind::Str(s) => s.clone(),
+        Kind::Object(o) if !caller_strict(vm) && has_to_string(o) => vm.value_to_string(&v)?,
+        _ => {
             return Err(a.type_error(
                 vm,
                 n + 1,
-                &format!("must be {what}, {} given", value_name(other)),
+                &format!("must be {what}, {} given", value_name(&v)),
             ))
         }
     };
@@ -74,10 +75,10 @@ fn obj_or_class_name_impl(vm: &mut Vm, a: &Args, nullable: bool) -> VmResult<Val
     } else {
         "an object or a valid class name"
     };
-    match &v {
-        Value::Null if nullable => Ok(Value::Null),
-        Value::Object(o) => Ok(Value::Str(php_vm::object::class_of(o).name.clone())),
-        Value::Str(s) => match vm.lookup_class(s)? {
+    match v.kind() {
+        Kind::Undef | Kind::Null if nullable => Ok(Value::Null),
+        Kind::Object(o) => Ok(Value::Str(php_vm::object::class_of(o).name.clone())),
+        Kind::Str(s) => match vm.lookup_class(s)? {
             Some(c) => Ok(Value::Str(c.name.clone())),
             None => Err(a.type_error(
                 vm,
@@ -85,11 +86,7 @@ fn obj_or_class_name_impl(vm: &mut Vm, a: &Args, nullable: bool) -> VmResult<Val
                 &format!("must be {what}, \"{}\" given", s.to_string_lossy()),
             )),
         },
-        other => Err(a.type_error(
-            vm,
-            1,
-            &format!("must be {what}, {} given", value_name(other)),
-        )),
+        _ => Err(a.type_error(vm, 1, &format!("must be {what}, {} given", value_name(&v)))),
     }
 }
 
@@ -103,9 +100,9 @@ fn obj_or_class_name_or_null(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `Z_PARAM_RESOURCE[_OR_NULL]`.
 fn resource_impl(vm: &mut Vm, a: &Args, nullable: bool) -> VmResult<Value> {
-    match a.at(0) {
-        v @ Value::Resource(_) => Ok(v),
-        Value::Null if nullable => Ok(Value::Null),
+    match a.at(0).into_owned() {
+        v @ Owned::Resource(_) => Ok(Value::from(v)),
+        Owned::Undef | Owned::Null if nullable => Ok(Value::Null),
         other => {
             let what = if nullable {
                 "resource or null"
@@ -115,7 +112,10 @@ fn resource_impl(vm: &mut Vm, a: &Args, nullable: bool) -> VmResult<Value> {
             Err(a.type_error(
                 vm,
                 1,
-                &format!("must be of type {what}, {} given", value_name(&other)),
+                &format!(
+                    "must be of type {what}, {} given",
+                    value_name(&Value::from(other))
+                ),
             ))
         }
     }
@@ -165,19 +165,19 @@ fn obj_stdclass_or_string_impl(vm: &mut Vm, a: &Args, nullable: bool) -> VmResul
             &format!("must be of type {expected}, {} given", value_name(v)),
         )
     };
-    match &v {
-        Value::Object(o) if is_std_class(o) => Ok(v.clone()),
-        Value::Str(_) => Ok(v.clone()),
-        Value::Null if nullable => Ok(Value::Null),
-        Value::Null if !strict => {
+    match v.kind() {
+        Kind::Object(o) if is_std_class(o) => Ok(v.clone()),
+        Kind::Str(_) => Ok(v.clone()),
+        Kind::Undef | Kind::Null if nullable => Ok(Value::Null),
+        Kind::Undef | Kind::Null if !strict => {
             null_deprecated(vm, a, "stdClass|string|null")?;
             Ok(Value::Str(ZStr::from("")))
         }
-        Value::Bool(_) | Value::Int(_) | Value::Float(_) if !strict => {
+        Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) if !strict => {
             Ok(Value::Str(vm.value_to_string(&v)?))
         }
-        Value::Object(o) if !strict && has_to_string(o) => Ok(Value::Str(vm.value_to_string(&v)?)),
-        other => Err(err(vm, other)),
+        Kind::Object(o) if !strict && has_to_string(o) => Ok(Value::Str(vm.value_to_string(&v)?)),
+        _ => Err(err(vm, &v)),
     }
 }
 
@@ -205,21 +205,21 @@ fn obj_stdclass_or_int_impl(vm: &mut Vm, a: &Args, nullable: bool) -> VmResult<V
             &format!("must be of type {expected}, {} given", value_name(v)),
         )
     };
-    match &v {
-        Value::Object(o) if is_std_class(o) => Ok(v.clone()),
-        Value::Int(_) => Ok(v.clone()),
-        Value::Null if nullable => Ok(Value::Null),
-        Value::Null if !strict => {
+    match v.kind() {
+        Kind::Object(o) if is_std_class(o) => Ok(v.clone()),
+        Kind::Int(_) => Ok(v.clone()),
+        Kind::Undef | Kind::Null if nullable => Ok(Value::Null),
+        Kind::Undef | Kind::Null if !strict => {
             null_deprecated(vm, a, "stdClass|int|null")?;
             Ok(Value::Int(0))
         }
-        Value::Bool(_) | Value::Float(_) | Value::Str(_) if !strict => {
+        Kind::Bool(_) | Kind::Float(_) | Kind::Str(_) if !strict => {
             match vm.parse_long_weak(&v)? {
                 Some(i) => Ok(Value::Int(i)),
                 None => Err(err(vm, &v)),
             }
         }
-        other => Err(err(vm, other)),
+        _ => Err(err(vm, &v)),
     }
 }
 

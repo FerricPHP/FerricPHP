@@ -24,6 +24,7 @@ use crate::{SORT_NUMERIC, SORT_STRING};
 use php_runtime::numeric::strtod;
 use php_runtime::string::{binary_strcasecmp, binary_strcmp, format_long, LONG_MAX_LEN};
 use php_runtime::{ops, ArrayKey, RtResult, RuntimeContext, Value, ZStr};
+use php_runtime::{KeyRef, Kind};
 use std::cell::RefCell;
 
 thread_local! {
@@ -257,17 +258,17 @@ pub fn strcoll(a: &[u8], b: &[u8]) -> i32 {
 /// to the stack, not to a string made for each comparison.
 #[inline]
 fn with_key_bytes<R>(a: &ArrayKey, b: &ArrayKey, f: impl FnOnce(&[u8], &[u8]) -> R) -> R {
-    if let (ArrayKey::Str(x), ArrayKey::Str(y)) = (a, b) {
+    if let (KeyRef::Str(x), KeyRef::Str(y)) = (a.kind(), b.kind()) {
         return f(x.as_bytes(), y.as_bytes());
     }
     let (mut buf_a, mut buf_b) = ([0u8; LONG_MAX_LEN], [0u8; LONG_MAX_LEN]);
-    let x = match a {
-        ArrayKey::Int(i) => format_long(*i, &mut buf_a),
-        ArrayKey::Str(s) => s.as_bytes(),
+    let x = match a.kind() {
+        KeyRef::Int(i) => format_long(*i, &mut buf_a),
+        KeyRef::Str(s) => s.as_bytes(),
     };
-    let y = match b {
-        ArrayKey::Int(i) => format_long(*i, &mut buf_b),
-        ArrayKey::Str(s) => s.as_bytes(),
+    let y = match b.kind() {
+        KeyRef::Int(i) => format_long(*i, &mut buf_b),
+        KeyRef::Str(s) => s.as_bytes(),
     };
     f(x, y)
 }
@@ -276,9 +277,9 @@ fn with_key_bytes<R>(a: &ArrayKey, b: &ArrayKey, f: impl FnOnce(&[u8], &[u8]) ->
 /// two types), the integer written into `buf`.
 #[inline]
 fn scalar_bytes<'a>(v: &'a Value, buf: &'a mut [u8; LONG_MAX_LEN]) -> Option<&'a [u8]> {
-    match v {
-        Value::Str(s) => Some(s.as_bytes()),
-        Value::Int(i) => Some(format_long(*i, buf)),
+    match v.kind() {
+        Kind::Str(s) => Some(s.as_bytes()),
+        Kind::Int(i) => Some(format_long(*i, buf)),
         _ => None,
     }
 }
@@ -290,23 +291,22 @@ fn scalar_bytes<'a>(v: &'a Value, buf: &'a mut [u8; LONG_MAX_LEN]) -> Option<&'a
 #[must_use]
 #[allow(clippy::cast_precision_loss)]
 pub fn fast_data_compare(kind: SortKind, reverse: bool, a: &Value, b: &Value) -> Option<i32> {
-    let r = match (kind, a, b) {
-        (SortKind::Regular, Value::Int(x), Value::Int(y)) => i32::from(x > y) - i32::from(x < y),
-        (SortKind::Regular, Value::Float(x), Value::Float(y))
-        | (SortKind::Numeric, Value::Float(x), Value::Float(y)) => threeway_f(*x, *y),
-        (SortKind::Regular, Value::Str(x), Value::Str(y)) => {
+    let r = match (kind, a.kind(), b.kind()) {
+        (SortKind::Regular, Kind::Int(x), Kind::Int(y)) => i32::from(x > y) - i32::from(x < y),
+        (SortKind::Regular | SortKind::Numeric, Kind::Float(x), Kind::Float(y)) => {
+            threeway_f(*x, *y)
+        }
+        (SortKind::Regular, Kind::Str(x), Kind::Str(y)) => {
             if ZStr::ptr_eq(x, y) {
                 0
             } else {
                 ops::smart_strcmp(x.as_bytes(), y.as_bytes())
             }
         }
-        (SortKind::Numeric, Value::Int(x), Value::Int(y)) => threeway_f(*x as f64, *y as f64),
+        (SortKind::Numeric, Kind::Int(x), Kind::Int(y)) => threeway_f(*x as f64, *y as f64),
         (SortKind::Regular | SortKind::Numeric | SortKind::LocaleString, _, _) => return None,
-        (SortKind::String, Value::Str(x), Value::Str(y)) => {
-            binary_strcmp(x.as_bytes(), y.as_bytes())
-        }
-        (SortKind::Natural | SortKind::NaturalCase, Value::Str(x), Value::Str(y)) => {
+        (SortKind::String, Kind::Str(x), Kind::Str(y)) => binary_strcmp(x.as_bytes(), y.as_bytes()),
+        (SortKind::Natural | SortKind::NaturalCase, Kind::Str(x), Kind::Str(y)) => {
             strnatcmp_ex(x.as_bytes(), y.as_bytes(), kind == SortKind::NaturalCase)
         }
         _ => {
@@ -331,15 +331,15 @@ pub fn fast_data_compare(kind: SortKind, reverse: bool, a: &Value, b: &Value) ->
 #[inline]
 #[must_use]
 pub fn fast_key_compare(kind: SortKind, reverse: bool, a: &ArrayKey, b: &ArrayKey) -> Option<i32> {
-    let r = match (kind, a, b) {
-        (SortKind::Regular | SortKind::Numeric, ArrayKey::Int(x), ArrayKey::Int(y)) => {
+    let r = match (kind, a.kind(), b.kind()) {
+        (SortKind::Regular | SortKind::Numeric, KeyRef::Int(x), KeyRef::Int(y)) => {
             if x > y {
                 1
             } else {
                 -1
             }
         }
-        (SortKind::Regular, ArrayKey::Str(x), ArrayKey::Str(y)) => {
+        (SortKind::Regular, KeyRef::Str(x), KeyRef::Str(y)) => {
             ops::smart_strcmp(x.as_bytes(), y.as_bytes())
         }
         (SortKind::Regular | SortKind::Numeric | SortKind::LocaleString, _, _) => return None,
@@ -367,12 +367,12 @@ pub fn key_compare<C: RuntimeContext + ?Sized>(
 #[must_use]
 #[allow(clippy::cast_precision_loss)]
 pub fn key_compare_numeric(a: &ArrayKey, b: &ArrayKey) -> i32 {
-    if let (ArrayKey::Int(x), ArrayKey::Int(y)) = (a, b) {
+    if let (KeyRef::Int(x), KeyRef::Int(y)) = (a.kind(), b.kind()) {
         return if x > y { 1 } else { -1 };
     }
-    let d = |k: &ArrayKey| match k {
-        ArrayKey::Int(i) => *i as f64,
-        ArrayKey::Str(s) => strtod(s.as_bytes()).0,
+    let d = |k: &ArrayKey| match k.kind() {
+        KeyRef::Int(i) => *i as f64,
+        KeyRef::Str(s) => strtod(s.as_bytes()).0,
     };
     threeway_f(d(a), d(b))
 }
@@ -444,10 +444,10 @@ pub fn data_compare<C: ArrayContext + ?Sized>(ctx: &mut C, a: &Value, b: &Value)
     let result = ops::compare(a, b, ctx)?;
     if result == 1 {
         let rhs = crate::util::deref(b);
-        if let Value::Object(ro) = &rhs {
+        if let Kind::Object(ro) = rhs.kind() {
             if ctx.is_enum(ro) {
                 let lhs = crate::util::deref(a);
-                if let Value::Object(lo) = &lhs {
+                if let Kind::Object(lo) = lhs.kind() {
                     if ctx.is_enum(lo) {
                         let (l, r) = (lo.addr(), ro.addr());
                         return Ok(match l.cmp(&r) {
@@ -491,7 +491,7 @@ pub fn data_compare_string<C: RuntimeContext + ?Sized>(
     a: &Value,
     b: &Value,
 ) -> RtResult<i32> {
-    if let (Value::Str(x), Value::Str(y)) = (a, b) {
+    if let (Kind::Str(x), Kind::Str(y)) = (a.kind(), b.kind()) {
         return Ok(binary_strcmp(x.as_bytes(), y.as_bytes()));
     }
     let (x, y) = str_pair(ctx, a, b)?;
@@ -594,11 +594,11 @@ impl<'a, 'b, C: RuntimeContext + ?Sized> UserCompare<'a, 'b, C> {
     pub fn compare(&mut self, ctx: &mut C, a: &Value, b: &Value) -> RtResult<i32> {
         let ret = self.callback.call_slice(ctx, &mut [a.clone(), b.clone()])?;
         // The usual result: an int, normalised without the conversion.
-        if let Value::Int(n) = ret {
-            return Ok(crate::util::normalize(n));
+        if let Kind::Int(n) = ret.kind() {
+            return Ok(crate::util::normalize(*n));
         }
         let ret = crate::util::deref(&ret);
-        if let Value::Bool(bv) = ret {
+        if let Kind::Bool(&bv) = ret.kind() {
             if !self.warned {
                 self.warned = true;
                 deprecated(
@@ -621,8 +621,8 @@ impl<'a, 'b, C: RuntimeContext + ?Sized> UserCompare<'a, 'b, C> {
     /// `array_uintersect_assoc`): no bool handling.
     pub fn compare_plain(&mut self, ctx: &mut C, a: &Value, b: &Value) -> RtResult<i32> {
         let ret = self.callback.call_slice(ctx, &mut [a.clone(), b.clone()])?;
-        if let Value::Int(n) = ret {
-            return Ok(crate::util::normalize(n));
+        if let Kind::Int(n) = ret.kind() {
+            return Ok(crate::util::normalize(*n));
         }
         let n = ret.to_long(ctx)?;
         Ok(crate::util::normalize(n))

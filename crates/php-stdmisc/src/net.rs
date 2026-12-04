@@ -9,6 +9,7 @@
 use php_runtime::{
     ArrayKey, ErrorLevel, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
 };
+use php_runtime::{Kind, KindMut};
 
 use crate::sys::{self, SockAddr};
 
@@ -213,14 +214,16 @@ pub fn interfaces_array(addrs: &[sys::IfAddr]) -> ZArray {
     for a in addrs {
         let key = ArrayKey::Str(ZStr::new(a.name.as_slice()));
         let iface = t.lookup(key);
-        if !matches!(iface, Value::Array(_)) {
-            *iface = Value::Array(ZArray::new());
+        if !matches!(iface.kind(), Kind::Array(_)) {
+            iface.set(Value::Array(ZArray::new()));
         }
-        let Value::Array(iface) = iface else { continue };
+        let KindMut::Array(mut iface) = iface.kind_mut() else {
+            continue;
+        };
         let it = iface.make_mut();
         let unicast = it.lookup("unicast");
-        if !matches!(unicast, Value::Array(_)) {
-            *unicast = Value::Array(ZArray::new());
+        if !matches!(unicast.kind(), Kind::Array(_)) {
+            unicast.set(Value::Array(ZArray::new()));
         }
         let mut u = ZArray::new();
         let ut = u.make_mut();
@@ -246,7 +249,7 @@ pub fn interfaces_array(addrs: &[sys::IfAddr]) -> ZArray {
                 ut.insert("ptp", Value::from(s));
             }
         }
-        if let Value::Array(un) = unicast {
+        if let KindMut::Array(mut un) = unicast.kind_mut() {
             let _ = un.make_mut().push(Value::Array(u));
         }
         if it.get_str(b"up").is_none() {

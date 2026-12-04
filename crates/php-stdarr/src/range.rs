@@ -7,12 +7,13 @@ use crate::util::{arg_value_error, warn};
 use crate::HT_MAX_SIZE;
 use php_runtime::convert::{dval_to_lval_silent, is_long_compatible};
 use php_runtime::numeric::{is_numeric_string, Number};
+use php_runtime::{Kind, Owned};
 use php_runtime::{RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr};
 
 /// The interpretation of a `range()` bound (`php_range_process_input`).
 /// The order matters: it mirrors `IS_LONG < IS_DOUBLE < IS_STRING < IS_ARRAY`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Kind {
+enum BoundKind {
     Long,
     Double,
     /// A non-numeric string (only its first byte is used).
@@ -22,7 +23,7 @@ enum Kind {
 }
 
 struct Input {
-    kind: Kind,
+    kind: BoundKind,
     lval: i64,
     dval: f64,
 }
@@ -55,21 +56,21 @@ fn process_input<C: RuntimeContext + ?Sized>(
     arg: usize,
 ) -> RtResult<Input> {
     let name = if arg == 1 { "start" } else { "end" };
-    match v {
-        Value::Int(l) => Ok(Input {
-            kind: Kind::Long,
+    match v.kind() {
+        Kind::Int(l) => Ok(Input {
+            kind: BoundKind::Long,
             lval: *l,
             dval: *l as f64,
         }),
-        Value::Float(d) => {
+        Kind::Float(d) => {
             finite_check(arg, *d)?;
             Ok(Input {
-                kind: Kind::Double,
+                kind: BoundKind::Double,
                 lval: 0,
                 dval: *d,
             })
         }
-        Value::Str(s) => {
+        Kind::Str(s) => {
             if s.is_empty() {
                 warn(
                     ctx,
@@ -77,7 +78,7 @@ fn process_input<C: RuntimeContext + ?Sized>(
                     &format!("Argument #{arg} (${name}) must not be empty, casted to 0"),
                 )?;
                 return Ok(Input {
-                    kind: Kind::Long,
+                    kind: BoundKind::Long,
                     lval: 0,
                     dval: 0.0,
                 });
@@ -86,16 +87,16 @@ fn process_input<C: RuntimeContext + ?Sized>(
                 Some(Number::Float(d)) => {
                     finite_check(arg, d)?;
                     Ok(Input {
-                        kind: Kind::Double,
+                        kind: BoundKind::Double,
                         lval: 0,
                         dval: d,
                     })
                 }
                 Some(Number::Int(l)) => Ok(Input {
                     kind: if s.len() == 1 {
-                        Kind::Digit
+                        BoundKind::Digit
                     } else {
-                        Kind::Long
+                        BoundKind::Long
                     },
                     lval: l,
                     dval: l as f64,
@@ -111,17 +112,17 @@ fn process_input<C: RuntimeContext + ?Sized>(
                         )?;
                     }
                     Ok(Input {
-                        kind: Kind::Str,
+                        kind: BoundKind::Str,
                         lval: 0,
                         dval: 0.0,
                     })
                 }
             }
         }
-        Value::Reference(r) => process_input(ctx, &r.get(), arg),
-        other => Err(RuntimeError::TypeError(format!(
+        Kind::Reference(r) => process_input(ctx, &r.get(), arg),
+        _ => Err(RuntimeError::TypeError(format!(
             "range(): Argument #{arg} (${name}) must be of type string|int|float, {} given",
-            other.value_name()
+            v.value_name()
         ))),
     }
 }
@@ -150,9 +151,9 @@ fn negative_step_error() -> RuntimeError {
 }
 
 fn first_byte(v: &Value) -> u8 {
-    match v {
-        Value::Str(s) => s.as_bytes().first().copied().unwrap_or(0),
-        Value::Reference(r) => first_byte(&r.get()),
+    match v.kind() {
+        Kind::Str(s) => s.as_bytes().first().copied().unwrap_or(0),
+        Kind::Reference(r) => first_byte(&r.get()),
         _ => 0,
     }
 }
@@ -217,7 +218,8 @@ pub fn range<C: RuntimeContext + ?Sized>(
 ) -> RtResult<ZArray> {
     // `range(1, 5)`: two ints and the default step need no input
     // classification.
-    if let (Value::Int(sl), Value::Int(el), None) = (start, end, step) {
+    if let (Kind::Int(sl), Kind::Int(el), None) = (start.kind(), end.kind(), step.map(Value::kind))
+    {
         return long_range(*sl, *el, 1, false);
     }
     let mut is_step_double = false;
@@ -225,8 +227,8 @@ pub fn range<C: RuntimeContext + ?Sized>(
     let mut step_double = 1.0f64;
     let mut step_long: i64 = 1;
     if let Some(s) = step {
-        match crate::util::deref(s) {
-            Value::Float(d) => {
+        match crate::util::deref(s).into_owned() {
+            Owned::Float(d) => {
                 if d.is_infinite() {
                     return Err(arg_value_error(
                         "range",
@@ -253,7 +255,7 @@ pub fn range<C: RuntimeContext + ?Sized>(
                     is_step_double = true;
                 }
             }
-            Value::Int(l) => {
+            Owned::Int(l) => {
                 step_long = l;
                 if step_long < 0 {
                     if step_long == i64::MIN {
@@ -272,7 +274,7 @@ pub fn range<C: RuntimeContext + ?Sized>(
             other => {
                 return Err(RuntimeError::TypeError(format!(
                     "range(): Argument #3 ($step) must be of type int|float, {} given",
-                    other.value_name()
+                    Value::from(other).value_name()
                 )))
             }
         }
@@ -284,37 +286,37 @@ pub fn range<C: RuntimeContext + ?Sized>(
     let mut s = process_input(ctx, start, 1)?;
     let mut e = process_input(ctx, end, 2)?;
 
-    if s.kind >= Kind::Str || e.kind >= Kind::Str {
-        if s.kind < Kind::Str || e.kind < Kind::Str {
-            if s.kind < Kind::Str {
-                if e.kind != Kind::Digit {
+    if s.kind >= BoundKind::Str || e.kind >= BoundKind::Str {
+        if s.kind < BoundKind::Str || e.kind < BoundKind::Str {
+            if s.kind < BoundKind::Str {
+                if e.kind != BoundKind::Digit {
                     warn(
                         ctx,
                         "range",
                         "Argument #1 ($start) must be a single byte string if argument #2 ($end) is a single byte string, argument #2 ($end) converted to 0",
                     )?;
                 }
-                e.kind = Kind::Long;
-            } else if e.kind < Kind::Str {
-                if s.kind != Kind::Digit {
+                e.kind = BoundKind::Long;
+            } else if e.kind < BoundKind::Str {
+                if s.kind != BoundKind::Digit {
                     warn(
                         ctx,
                         "range",
                         "Argument #2 ($end) must be a single byte string if argument #1 ($start) is a single byte string, argument #1 ($start) converted to 0",
                     )?;
                 }
-                s.kind = Kind::Long;
+                s.kind = BoundKind::Long;
             }
         } else if is_step_double {
-            if s.kind == Kind::Str || e.kind == Kind::Str {
+            if s.kind == BoundKind::Str || e.kind == BoundKind::Str {
                 warn(
                     ctx,
                     "range",
                     "Argument #3 ($step) must be of type int when generating an array of characters, inputs converted to 0",
                 )?;
             }
-            s.kind = Kind::Long;
-            e.kind = Kind::Long;
+            s.kind = BoundKind::Long;
+            e.kind = BoundKind::Long;
         } else {
             let mut low = i64::from(first_byte(start));
             let high = i64::from(first_byte(end));
@@ -358,7 +360,7 @@ pub fn range<C: RuntimeContext + ?Sized>(
     }
 
     // handle_numeric_inputs
-    if s.kind == Kind::Double || e.kind == Kind::Double || is_step_double {
+    if s.kind == BoundKind::Double || e.kind == BoundKind::Double || is_step_double {
         let (sd, ed) = (s.dval, e.dval);
         if sd > ed {
             if sd - ed < step_double {

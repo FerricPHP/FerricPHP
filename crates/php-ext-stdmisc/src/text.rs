@@ -4,7 +4,8 @@
 
 use crate::ctx::{RtExt, VmQuery};
 use php_lexer::WarningKind;
-use php_runtime::{ArrayKey, CastTarget, HashTable, RtResult, RuntimeContext, Value, ZArray, ZStr};
+use php_runtime::{CastTarget, HashTable, RtResult, RuntimeContext, Value, ZArray, ZStr};
+use php_runtime::{KeyRef, Kind, Owned};
 use php_stdmisc::highlight::{self, HighlightColors};
 use php_stdmisc::locale::{self, LocaleState};
 use php_stdmisc::query::{self, InputSettings};
@@ -221,33 +222,32 @@ fn php_strip_whitespace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// Any other argument shape, an object, a reference or a large result is
 /// the handler's.
 pub(crate) fn http_build_query_leaf(vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Array(data), rest @ ..] = args else {
+    let Some((Kind::Array(data), rest)) = args.split_first().map(|(d, r)| (d.kind(), r)) else {
         return None;
     };
     if rest.len() > 3 {
         return None;
     }
-    let prefix: &[u8] = match rest.first() {
+    let prefix: &[u8] = match rest.first().map(|v| v.kind()) {
         None => b"",
-        Some(Value::Str(s)) => s.as_bytes(),
+        Some(Kind::Str(s)) => s.as_bytes(),
         _ => return None,
     };
-    let explicit: Option<&[u8]> = match rest.get(1) {
-        None | Some(Value::Null) => None,
-        Some(Value::Str(s)) => Some(s.as_bytes()),
+    let explicit: Option<&[u8]> = match rest.get(1).map(|v| v.kind()) {
+        None | Some(Kind::Undef | Kind::Null) => None,
+        Some(Kind::Str(s)) => Some(s.as_bytes()),
         _ => return None,
     };
-    let enc = match rest.get(2) {
+    let enc = match rest.get(2).map(|v| v.kind()) {
         None => query::PHP_QUERY_RFC1738,
-        Some(Value::Int(n)) => *n,
+        Some(Kind::Int(n)) => *n,
         _ => return None,
     };
-    let out = match explicit {
-        Some(sep) => query::encode_plain(data, prefix, sep, enc, vm.precision()),
-        None => {
-            let ini = request_ini(vm);
-            query::encode_plain(data, prefix, &ini.separator_output, enc, vm.precision())
-        }
+    let out = if let Some(sep) = explicit {
+        query::encode_plain(data, prefix, sep, enc, vm.precision())
+    } else {
+        let ini = request_ini(vm);
+        query::encode_plain(data, prefix, &ini.separator_output, enc, vm.precision())
     };
     out.map(Value::Str)
 }
@@ -296,12 +296,12 @@ const PARSE_BODY_OPTIONS: [&[u8]; 5] = [
 /// key overrides an earlier one spelled in another case.
 fn parse_body_options(vm: &mut Vm, options: &ZArray) -> VmResult<ParseBodyOptions> {
     let mut parsed = ParseBodyOptions::default();
-    for (k, v) in options.iter() {
-        let key = match k {
-            ArrayKey::Int(_) => {
+    for (k, v) in options {
+        let key = match k.kind() {
+            KeyRef::Int(_) => {
                 return Err(vm.throw("ValueError", "Invalid integer key in $options argument"))
             }
-            ArrayKey::Str(s) => s.clone(),
+            KeyRef::Str(s) => s.clone(),
         };
         if key.as_bytes().is_empty() {
             return Err(vm.throw(
@@ -320,17 +320,20 @@ fn parse_body_options(vm: &mut Vm, options: &ZArray) -> VmResult<ParseBodyOption
             return Err(vm.throw("ValueError", &msg));
         };
         // cache_request_parse_body_option().
-        let value = match v.deref() {
-            Value::Str(s) => {
+        let value = match v.deref().into_owned() {
+            Owned::Str(s) => {
                 let (n, err) = php_support::ini::parse_quantity(s.as_bytes());
                 if let Some(err) = err {
                     vm.raise(2, &err)?;
                 }
                 n
             }
-            Value::Int(n) => n,
+            Owned::Int(n) => n,
             other => {
-                let msg = format!("Invalid {} value in $options argument", other.value_name());
+                let msg = format!(
+                    "Invalid {} value in $options argument",
+                    Value::from(other).value_name()
+                );
                 return Err(vm.throw("ValueError", &msg));
             }
         };
@@ -356,13 +359,13 @@ fn filter_post_values(
     flags: i64,
 ) -> RtResult<ZArray> {
     let mut out = HashTable::new();
-    for (k, v) in arr.iter() {
-        let nv = match v.deref() {
-            Value::Array(inner) => Value::Array(filter_post_values(q, &inner, filter, flags)?),
-            Value::Str(s) if !s.as_bytes().is_empty() => {
+    for (k, v) in arr {
+        let nv = match v.deref().into_owned() {
+            Owned::Array(inner) => Value::Array(filter_post_values(q, &inner, filter, flags)?),
+            Owned::Str(s) if !s.as_bytes().is_empty() => {
                 php_filter::apply_default_filter(q, s.as_bytes(), filter, flags)?
             }
-            other => other,
+            other => Value::from(other),
         };
         out.insert(k.clone(), nv);
     }
@@ -376,8 +379,8 @@ fn filter_post_values(
 /// what are warnings at request startup) and returns `[$post, $files]`.
 /// The CLI request has no content type (`SG(request_info).content_type`).
 fn request_parse_body(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let options = match a.opt(0) {
-        Some(Value::Array(options)) => parse_body_options(vm, &options)?,
+    let options = match a.opt(0).map(Value::into_owned) {
+        Some(Owned::Array(options)) => parse_body_options(vm, &options)?,
         _ => ParseBodyOptions::default(),
     };
     let Some(parse) = vm.parse_body_hook else {
@@ -437,17 +440,18 @@ fn default_filter(vm: &Vm) -> Option<(i64, i64)> {
 /// applies the default filter to every value of the parsed array.
 fn filter_values(q: &mut VmQuery<'_>, arr: &ZArray, filter: i64, flags: i64) -> RtResult<ZArray> {
     let mut out = HashTable::new();
-    for (k, v) in arr.iter() {
-        let nv = match v.deref() {
-            Value::Array(inner) => Value::Array(filter_values(q, &inner, filter, flags)?),
-            Value::Str(s) => {
-                match php_filter::apply_default_filter(q, s.as_bytes(), filter, flags)? {
-                    v @ Value::Str(_) => v,
-                    Value::Bool(false) | Value::Null => Value::from(""),
-                    other => Value::Str(other.to_zstr(q)?),
+    for (k, v) in arr {
+        let nv = match v.deref().into_owned() {
+            Owned::Array(inner) => Value::Array(filter_values(q, &inner, filter, flags)?),
+            Owned::Str(s) => {
+                let r = php_filter::apply_default_filter(q, s.as_bytes(), filter, flags)?;
+                match r.kind() {
+                    Kind::Str(_) => r,
+                    Kind::Bool(&false) | Kind::Undef | Kind::Null => Value::from(""),
+                    _ => Value::Str(r.to_zstr(q)?),
                 }
             }
-            other => other,
+            other => Value::from(other),
         };
         out.insert(k.clone(), nv);
     }
@@ -478,12 +482,12 @@ fn locale_arg(vm: &mut Vm, n: usize, v: Value, strict: bool) -> VmResult<Value> 
     } else {
         "?string"
     };
-    let parsed = match &v {
-        Value::Null | Value::Str(_) => Some(v.clone()),
-        Value::Int(_) | Value::Float(_) | Value::Bool(_) if !strict => {
+    let parsed = match v.kind() {
+        Kind::Undef | Kind::Null | Kind::Str(_) => Some(v.clone()),
+        Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) if !strict => {
             Some(Value::Str(vm.value_to_string(&v)?))
         }
-        Value::Object(o) if !strict => vm.cast_object(o, CastTarget::String).vm(vm)?,
+        Kind::Object(o) if !strict => vm.cast_object(o, CastTarget::String).vm(vm)?,
         _ => None,
     };
     let Some(v) = parsed else {
@@ -495,7 +499,7 @@ fn locale_arg(vm: &mut Vm, n: usize, v: Value, strict: bool) -> VmResult<Value> 
             ),
         ));
     };
-    if let Value::Str(s) = &v {
+    if let Kind::Str(s) = v.kind() {
         if s.as_bytes().contains(&0) {
             return Err(vm.throw(
                 "ValueError",
@@ -528,7 +532,7 @@ fn setlocale(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         caller.is_some_and(|f| f.kind() != php_vm::vm::FrameKind::Builtin && f.code().strict_types);
     let mut args = Vec::with_capacity(a.values.len().saturating_sub(1));
     for (i, v) in a.values.iter().skip(1).map(Value::deref).enumerate() {
-        if i == 0 && matches!(v, Value::Array(_)) {
+        if i == 0 && matches!(v.kind(), Kind::Array(_)) {
             if a.values.len() > 2 {
                 return Err(vm.throw(
                     "ArgumentCountError",

@@ -6,6 +6,7 @@
 //! connections and socket pairs use [`FdSockOps`], a socket stream over a
 //! raw descriptor.
 
+use php_runtime::Kind;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::time::Duration;
 
@@ -279,7 +280,7 @@ pub(crate) fn xport_create(
 }
 
 /// `r`, unless a user error handler threw for a warning of the failed
-/// creation: that exception is pending when php_stream_xport_create()
+/// creation: that exception is pending when `php_stream_xport_create()`
 /// returns.
 fn pending_or(r: Result<Stream, XportError>) -> VmResult<Result<Stream, XportError>> {
     match bridge::take_pending() {
@@ -356,8 +357,8 @@ fn finish_connect(
     v: &Value,
     hook: xport::ConnectHook,
 ) -> VmResult<Result<(), xport::ConnectError>> {
-    let Some(cell) = (match v {
-        Value::Resource(r) => res::cell_of(r),
+    let Some(cell) = (match v.kind() {
+        Kind::Resource(r) => res::cell_of(r),
         _ => None,
     }) else {
         return Ok(Ok(()));
@@ -1091,13 +1092,12 @@ fn stream_socket_sendto(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let r = res::with_stream(vm, &cell, |s| {
         let fd = s.cast(CastAs::FdForSelect, false)?;
         let flags = flags | libc::MSG_NOSIGNAL;
-        let r = match &addr {
-            Some(addr) => php_streams::sys::sendto(fd, &data, flags, addr),
-            None => {
-                // SAFETY: `data` is valid for `data.len()` bytes.
-                let n = unsafe { libc::send(fd, data.as_ptr().cast(), data.len(), flags) };
-                usize::try_from(n).map_err(|_| php_streams::sys::last_errno())
-            }
+        let r = if let Some(addr) = &addr {
+            php_streams::sys::sendto(fd, &data, flags, addr)
+        } else {
+            // SAFETY: `data` is valid for `data.len()` bytes.
+            let n = unsafe { libc::send(fd, data.as_ptr().cast(), data.len(), flags) };
+            usize::try_from(n).map_err(|_| php_streams::sys::last_errno())
         };
         Some(match r {
             Ok(n) => i64::try_from(n).unwrap_or(0),

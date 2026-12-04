@@ -33,6 +33,7 @@ use crate::rtcache::{
 };
 use crate::vm::{Frame, Vm, VmResult};
 use php_runtime::{BinaryOp, Value, ZStr};
+use php_runtime::{Kind, KindMut};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -45,11 +46,11 @@ use std::rc::Rc;
 #[allow(clippy::inline_always)] // the read of every static property cache hit
 fn static_cell_value(cell: &RefCell<Value>, plain: bool, mode: FetchMode) -> Option<Value> {
     let slot = cell.try_borrow().ok()?;
-    match &*slot {
-        Value::Int(i) => Some(Value::Int(*i)),
-        Value::Null if !plain && mode != FetchMode::Is => None,
-        Value::Reference(r) => r.try_borrow().map(|inner| inner.clone()),
-        v => Some(v.clone()),
+    match slot.kind() {
+        Kind::Int(i) => Some(Value::Int(*i)),
+        Kind::Undef | Kind::Null if !plain && mode != FetchMode::Is => None,
+        Kind::Reference(r) => r.try_borrow().map(|inner| inner.clone()),
+        _ => Some(slot.clone()),
     }
 }
 
@@ -111,7 +112,7 @@ pub(in crate::exec) fn fetch_class_const_in(
         if let Some(to) = to {
             if !f.symtab_attached() {
                 if let Some(slot) = f.slots.cvs_mut().get_mut(to as usize) {
-                    if super::is_plain_slot(slot.get()) {
+                    if super::is_plain_slot(slot.value()) {
                         let old = slot.set(Some(super::copy_value(v)));
                         super::super::discard_unrooted(old);
                         return Some(true);
@@ -134,14 +135,13 @@ pub(in crate::exec) fn fetch_class_const_in(
 /// property holding null (maybe uninitialized), which the generic read
 /// reports.
 pub(in crate::exec) fn static_prop_value_in(f: &Frame, pid: PlaceId) -> Option<Value> {
-    match static_prop_entry_in(f, pid, |e| {
+    if let Some(v) = static_prop_entry_in(f, pid, |e| {
         Some(static_cell_value(&e.cell, e.fast_plain, FetchMode::Read))
     }) {
-        Some(v) => v,
-        None => {
-            let (cell, typed) = static_place_cell_in(f, pid)?;
-            static_cell_value(&cell, !typed, FetchMode::Read)
-        }
+        v
+    } else {
+        let (cell, typed) = static_place_cell_in(f, pid)?;
+        static_cell_value(&cell, !typed, FetchMode::Read)
     }
 }
 
@@ -160,16 +160,15 @@ pub(in crate::exec) fn fetch_static_prop_in(
     mode: FetchMode,
 ) -> Option<bool> {
     // `Some(None)`: a hit whose value takes the generic read.
-    let v = match static_prop_entry_in(f, pid, |e| {
+    let v = if let Some(v) = static_prop_entry_in(f, pid, |e| {
         Some(static_cell_value(&e.cell, e.fast_plain, mode))
     }) {
-        Some(v) => v?,
-        None => {
-            // The fast entry is filled from the member cache (the generic
-            // op only fills that one).
-            let (cell, typed) = static_place_cell_in(f, pid)?;
-            static_cell_value(&cell, !typed, mode)?
-        }
+        v?
+    } else {
+        // The fast entry is filled from the member cache (the generic
+        // op only fills that one).
+        let (cell, typed) = static_place_cell_in(f, pid)?;
+        static_cell_value(&cell, !typed, mode)?
     };
     Some(store_fetched_in(f, dst, to, v))
 }
@@ -215,17 +214,17 @@ pub(in crate::exec) fn isset_static_prop_in(
 fn static_cell_isset(cell: &RefCell<Value>, empty: bool) -> Option<bool> {
     let slot = cell.try_borrow().ok()?;
     let guard;
-    let v: &Value = match &*slot {
-        Value::Reference(r) => {
+    let v: &Value = match slot.kind() {
+        Kind::Reference(r) => {
             guard = r.try_borrow()?;
-            &*guard
+            &guard
         }
-        v => v,
+        _ => &slot,
     };
     if empty {
         plain_truth(v).map(|t| !t)
     } else {
-        Some(!matches!(v, Value::Null))
+        Some(!v.is_null())
     }
 }
 
@@ -251,9 +250,9 @@ pub(in crate::exec) fn assign_static_prop_in(
         // `OP_DATA` operand): static caches and registries store those.
         let v = super::dim_value_in(f, val)?;
         let takes = crate::place::propcache::accepts(e.accept, &v)
-            || match (&v, &e.class_lc) {
+            || match (v.kind(), &e.class_lc) {
                 // `?Foo`: an instance of the class.
-                (Value::Object(o), Some(lc)) if !e.fast_plain => {
+                (Kind::Object(o), Some(lc)) if !e.fast_plain => {
                     crate::object::class_of(o).instance_of_name(lc.as_bytes())
                 }
                 _ => false,
@@ -276,7 +275,7 @@ pub(in crate::exec) fn assign_static_prop_in(
         return false;
     };
     // (A reference there is written through, by the full write.)
-    if matches!(&*slot, Value::Reference(_)) {
+    if slot.ty_in(php_runtime::tymask::REFERENCE) {
         return false;
     }
     let keep = dst.map(|_| v.clone());
@@ -333,8 +332,8 @@ pub(in crate::exec) fn incdec_static_prop_in(
         if !crate::place::propcache::accepts(accept, &slot) {
             return false;
         }
-        match &mut *slot {
-            Value::Int(cur) => {
+        let out = match slot.kind_mut() {
+            KindMut::Int(cur) => {
                 let old = *cur;
                 let new = if kind.is_inc() {
                     old.checked_add(1)
@@ -347,14 +346,15 @@ pub(in crate::exec) fn incdec_static_prop_in(
                 *cur = new;
                 Value::Int(if kind.is_post() { old } else { new })
             }
-            Value::Float(cur) => {
+            KindMut::Float(cur) => {
                 let old = *cur;
                 let new = if kind.is_inc() { old + 1.0 } else { old - 1.0 };
                 *cur = new;
                 Value::Float(if kind.is_post() { old } else { new })
             }
             _ => return false,
-        }
+        };
+        out
     };
     if let Some(slot) = dst.and_then(|d| f.slots.tmps_mut().get_mut(d as usize)) {
         put_tmp(slot, result);
@@ -391,10 +391,10 @@ impl Vm {
         }
         let (cell, typed) = self.static_place_cell(pid)?;
         let slot = cell.try_borrow().ok()?;
-        match &*slot {
-            Value::Null if typed && mode != FetchMode::Is => None,
-            Value::Reference(r) => r.try_borrow().map(|inner| inner.clone()),
-            v => Some(v.clone()),
+        match slot.kind() {
+            Kind::Undef | Kind::Null if typed && mode != FetchMode::Is => None,
+            Kind::Reference(r) => r.try_borrow().map(|inner| inner.clone()),
+            _ => Some(slot.clone()),
         }
     }
 
@@ -477,9 +477,9 @@ impl Vm {
         let Ok(mut slot) = cell.try_borrow_mut() else {
             return false;
         };
-        let x = match *slot {
-            Value::Int(i) => Num::Int(i),
-            Value::Float(f) => Num::Float(f),
+        let x = match slot.kind() {
+            Kind::Int(i) => Num::Int(*i),
+            Kind::Float(f) => Num::Float(*f),
             _ => return false,
         };
         let Some(r) = num_bin(BinKind::Arith(op), x, y) else {
@@ -506,7 +506,7 @@ impl Vm {
     #[inline(always)]
     fn concat_static_prop_fast(&mut self, pid: PlaceId, val: Operand, dst: Option<u32>) -> bool {
         let add = match self.peek_plain_value(val) {
-            Some(v @ (Value::Str(_) | Value::Int(_))) => v,
+            Some(v) if v.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::LONG) => v,
             _ => {
                 std::hint::cold_path();
                 return false;
@@ -525,19 +525,20 @@ impl Vm {
             std::hint::cold_path();
             return false;
         };
-        let Value::Str(s) = &mut *slot else {
+        let KindMut::Str(mut s) = slot.kind_mut() else {
             std::hint::cold_path();
             return false;
         };
-        match &add {
-            Value::Str(t) if !ZStr::ptr_eq(s, t) => s.append_str(t),
-            Value::Int(i) => s.append_long(*i),
+        match add.kind() {
+            Kind::Str(t) if !ZStr::ptr_eq(&s, t) => s.append_str(t),
+            Kind::Int(i) => s.append_long(*i),
             _ => {
                 std::hint::cold_path();
                 return false;
             }
         }
-        let keep = dst.map(|_| Value::Str(s.clone()));
+        let keep = dst.map(|_| Value::Str((*s).clone()));
+        drop(s);
         drop(slot);
         drop(add);
         // The OP_DATA temporary is consumed.
@@ -566,8 +567,8 @@ impl Vm {
             return None;
         }
         let mut slot = cell.try_borrow_mut().ok()?;
-        match &mut *slot {
-            Value::Int(cur) => {
+        let out = match slot.kind_mut() {
+            KindMut::Int(cur) => {
                 let old = *cur;
                 let new = if kind.is_inc() {
                     old.checked_add(1)?
@@ -577,14 +578,15 @@ impl Vm {
                 *cur = new;
                 Some(Value::Int(if kind.is_post() { old } else { new }))
             }
-            Value::Float(cur) => {
+            KindMut::Float(cur) => {
                 let old = *cur;
                 let new = if kind.is_inc() { old + 1.0 } else { old - 1.0 };
                 *cur = new;
                 Some(Value::Float(if kind.is_post() { old } else { new }))
             }
             _ => None,
-        }
+        };
+        out
     }
 
     /// `isset(A::$name)` / `empty(A::$name)` on a cache hit: whether the
@@ -607,17 +609,17 @@ impl Vm {
         };
         let slot = cell.try_borrow().ok()?;
         let guard;
-        let v: &Value = match &*slot {
-            Value::Reference(r) => {
+        let v: &Value = match slot.kind() {
+            Kind::Reference(r) => {
                 guard = r.try_borrow()?;
-                &*guard
+                &guard
             }
-            v => v,
+            _ => &slot,
         };
         if empty {
             plain_truth(v).map(|t| !t)
         } else {
-            Some(!matches!(v, Value::Null))
+            Some(!v.is_null())
         }
     }
 

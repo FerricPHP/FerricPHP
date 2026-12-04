@@ -8,6 +8,7 @@ use crate::func::{flags, Args, Func};
 use crate::object;
 use crate::vm::{PendingCall, Vm, VmResult};
 use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 use php_support::fmt::{php_formatted_print, ArgSource, FormatArg, FormatError, FormatOptions};
 use php_support::output::{self as ob, StartHandler};
 use std::borrow::Cow;
@@ -41,16 +42,16 @@ fn convert_args(vm: &mut Vm, vals: &[Value]) -> VmResult<Vec<FArg>> {
     let mut out = Vec::with_capacity(vals.len());
     for v in vals {
         let v = v.deref();
-        let (int, float) = match &v {
-            Value::Int(n) => {
+        let (int, float) = match v.kind() {
+            Kind::Int(n) => {
                 #[allow(clippy::cast_precision_loss)]
                 let f = *n as f64;
                 (*n, f)
             }
-            Value::Float(f) => (php_runtime::convert::dval_to_lval_cap(*f).min(i64::MAX), *f),
-            Value::Bool(b) => (i64::from(*b), f64::from(u8::from(*b))),
-            Value::Null => (0, 0.0),
-            Value::Str(s) => {
+            Kind::Float(f) => (php_runtime::convert::dval_to_lval_cap(*f), *f),
+            Kind::Bool(b) => (i64::from(*b), f64::from(u8::from(*b))),
+            Kind::Undef | Kind::Null => (0, 0.0),
+            Kind::Str(s) => {
                 let n = php_runtime::numeric::is_numeric_string_ex(s.as_bytes(), true);
                 match n.map(|x| x.value) {
                     Some(php_runtime::numeric::Number::Int(i)) => {
@@ -64,11 +65,11 @@ fn convert_args(vm: &mut Vm, vals: &[Value]) -> VmResult<Vec<FArg>> {
                     None => (0, 0.0),
                 }
             }
-            Value::Array(a) => (i64::from(!a.is_empty()), f64::from(u8::from(!a.is_empty()))),
+            Kind::Array(a) => (i64::from(!a.is_empty()), f64::from(u8::from(!a.is_empty()))),
             _ => (1, 1.0),
         };
-        let int = match &v {
-            Value::Float(f) => {
+        let int = match v.kind() {
+            Kind::Float(f) => {
                 if f.is_finite() {
                     php_runtime::convert::dval_to_lval_modular(*f)
                 } else {
@@ -77,15 +78,19 @@ fn convert_args(vm: &mut Vm, vals: &[Value]) -> VmResult<Vec<FArg>> {
             }
             _ => int,
         };
-        let string = match &v {
-            Value::Str(s) => s.as_bytes().to_vec(),
-            other => vm.to_zstr(other)?.as_bytes().to_vec(),
+        let string = match v.kind() {
+            Kind::Str(s) => s.as_bytes().to_vec(),
+            _ => vm.to_zstr(&v)?.as_bytes().to_vec(),
         };
         out.push(FArg {
             int,
             float,
             string,
-            exact: if let Value::Int(n) = v { Some(n) } else { None },
+            exact: if let Owned::Int(n) = v.into_owned() {
+                Some(n)
+            } else {
+                None
+            },
         });
     }
     Ok(out)
@@ -157,8 +162,8 @@ fn ob_start(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cb = a.at(0);
     let chunk = i(a, 1);
     let fl = if a.has(2) { i(a, 2) } else { 112 };
-    let alias = match &cb {
-        Value::Str(n) => vm
+    let alias = match cb.kind() {
+        Kind::Str(n) => vm
             .output_handler_aliases
             .get(n)
             .copied()
@@ -349,8 +354,8 @@ impl Vm {
 /// that `"C::m"` / `["C", "m"]` took from the scope, and methods only some
 /// scopes may call.
 fn scope_bound(v: &Value, call: &PendingCall) -> bool {
-    let (class, method) = match v.deref() {
-        Value::Str(s) => {
+    let (class, method) = match v.deref().into_owned() {
+        Owned::Str(s) => {
             let b = s.as_bytes();
             match b.windows(2).rposition(|w| w == b"::") {
                 Some(p) => (Some(ZStr::from(&b[..p])), ZStr::from(&b[p + 2..])),
@@ -358,16 +363,24 @@ fn scope_bound(v: &Value, call: &PendingCall) -> bool {
                 None => return false,
             }
         }
-        Value::Array(a) => {
-            let Some(Value::Str(method)) = a.get(&ArrayKey::Int(1)).map(Value::deref) else {
+        Owned::Array(a) => {
+            let Some(Owned::Str(method)) = a
+                .get(&ArrayKey::Int(1))
+                .map(Value::deref)
+                .map(Value::into_owned)
+            else {
                 return true;
             };
             if method.as_bytes().windows(2).any(|w| w == b"::") {
                 return true;
             }
-            match a.get(&ArrayKey::Int(0)).map(Value::deref) {
-                Some(Value::Str(c)) => (Some(c), method),
-                Some(Value::Object(_)) => (None, method),
+            match a
+                .get(&ArrayKey::Int(0))
+                .map(Value::deref)
+                .map(Value::into_owned)
+            {
+                Some(Owned::Str(c)) => (Some(c), method),
+                Some(Owned::Object(_)) => (None, method),
                 _ => return true,
             }
         }

@@ -1,5 +1,7 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use php_runtime::{Value, ZStr};
 use php_vm::{Vm, VmOptions};
 use std::cell::RefCell;
@@ -63,7 +65,7 @@ fn bare_string_adapters_share_unchanged_storage() {
         let repeated = vm
             .call_function("str_repeat", vec![Value::Str(input.clone()), Value::Int(1)])
             .expect("str_repeat");
-        let Value::Str(repeated) = repeated else {
+        let Owned::Str(repeated) = repeated.into_owned() else {
             panic!("string result");
         };
         assert!(ZStr::ptr_eq(&input, &repeated));
@@ -78,7 +80,7 @@ fn bare_string_adapters_share_unchanged_storage() {
                 ],
             )
             .expect("htmlspecialchars");
-        let Value::Str(escaped) = escaped else {
+        let Owned::Str(escaped) = escaped.into_owned() else {
             panic!("string result");
         };
         assert!(ZStr::ptr_eq(&input, &escaped));

@@ -7,6 +7,7 @@ use crate::object;
 use crate::opcode::{BinKind, CastKind, FetchMode, Op, Operand, PlaceId, UnKind};
 use crate::vm::{CvSlot, FinState, Frame, PendingCall, RetTarget, Throw, Vm, VmResult};
 use php_runtime::{ops, BinaryOp, ErrorLevel, Obj, PhpRef, Value, ZArray, ZStr};
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use std::rc::Rc;
 
 #[cfg(test)]
@@ -76,8 +77,8 @@ impl Vm {
 
     /// Reads a literal as a string.
     pub(crate) fn lit_str(&self, i: u32) -> ZStr {
-        match &self.frame().code().literals[i as usize] {
-            Value::Str(s) => s.clone(),
+        match self.frame().code().literals[i as usize].kind() {
+            Kind::Str(s) => s.clone(),
             other => ZStr::from(format!("{other:?}")),
         }
     }
@@ -91,24 +92,26 @@ impl Vm {
     fn peek_num(f: &Frame, op: Operand) -> Option<Num> {
         match op {
             // In place, without a borrow guard (`EX_VAR`).
-            Operand::Cv(cv) => f.peek_cv(cv, |s| match s {
-                Some(Value::Int(i)) => Some(Num::Int(*i)),
-                Some(Value::Float(x)) => Some(Num::Float(*x)),
+            Operand::Cv(cv) => f.peek_cv(cv, |s| match s.map(Value::kind) {
+                Some(Kind::Int(i)) => Some(Num::Int(*i)),
+                Some(Kind::Float(x)) => Some(Num::Float(*x)),
                 _ => None,
             }),
-            Operand::Lit(i) => match f.code().literals.get(i as usize) {
-                Some(Value::Int(v)) => Some(Num::Int(*v)),
-                Some(Value::Float(v)) => Some(Num::Float(*v)),
+            Operand::Lit(i) => match f.code().literals.get(i as usize).map(Value::kind) {
+                Some(Kind::Int(v)) => Some(Num::Int(*v)),
+                Some(Kind::Float(v)) => Some(Num::Float(*v)),
                 _ => None,
             },
             // Numbers have no Drop: the slot's value can be left in place
             // (consuming reads leave Null behind, but every later use of a
             // tmp slot is preceded by a write).
-            Operand::Tmp(t) | Operand::TmpKeep(t) => match f.slots.tmps().get(t as usize) {
-                Some(Value::Int(i)) => Some(Num::Int(*i)),
-                Some(Value::Float(x)) => Some(Num::Float(*x)),
-                _ => None,
-            },
+            Operand::Tmp(t) | Operand::TmpKeep(t) => {
+                match f.slots.tmps().get(t as usize).map(Value::kind) {
+                    Some(Kind::Int(i)) => Some(Num::Int(*i)),
+                    Some(Kind::Float(x)) => Some(Num::Float(*x)),
+                    _ => None,
+                }
+            }
             Operand::Unused => None,
         }
     }
@@ -257,7 +260,7 @@ fn num_bin(op: BinKind, x: Num, y: Num) -> Option<Value> {
 /// literal yields the other operand itself (`ZVAL_STR_COPY`, so an interned
 /// string stays interned); an empty *literal* does not, and the result is a
 /// new string even when it equals the other operand
-/// (`$row['label'] . ''` separates; ext/mysqli/tests/mysqli_result_references).
+/// (`$row['label'] . ''` separates; `ext/mysqli/tests/mysqli_result_references`).
 /// With a TMP left operand, a string nothing else holds is extended in
 /// place (`zend_string_extend`), not copied.
 fn concat_strings(a: Operand, b: Operand, s: ZStr, t: ZStr) -> ZStr {
@@ -281,18 +284,19 @@ impl Vm {
     fn bin_slow(&mut self, op: BinKind, a: Operand, b: Operand, dst: u32) -> VmResult<()> {
         let lhs = self.read(a)?;
         let rhs = self.read(b)?;
-        let result = match (op, a, lhs, rhs) {
+        let result = match (op, a, lhs.into_owned(), rhs.into_owned()) {
             // `ZEND_CONCAT` of two strings (see [`concat_strings`]).
-            (BinKind::Arith(BinaryOp::Concat), _, Value::Str(s), Value::Str(t)) => {
+            (BinKind::Arith(BinaryOp::Concat), _, Owned::Str(s), Owned::Str(t)) => {
                 Value::Str(concat_strings(a, b, s, t))
             }
             // The same with an integer right operand (`"k" . $i . ...`
             // chains): its digits are appended straight from a stack
             // buffer, as `concat_function` does after `zval_get_string`.
-            (BinKind::Arith(BinaryOp::Concat), Operand::Tmp(_), Value::Str(s), Value::Int(i)) => {
+            (BinKind::Arith(BinaryOp::Concat), Operand::Tmp(_), Owned::Str(s), Owned::Int(i)) => {
                 Value::Str(s.concat_owned_long(i))
             }
-            (_, _, lhs, rhs) => {
+            (_, _, l, r) => {
+                let (lhs, rhs) = (Value::from(l), Value::from(r));
                 let result = self.binary(op, &lhs, &rhs)?;
                 lhs.release();
                 rhs.release();
@@ -309,23 +313,24 @@ impl Vm {
         let arg = self.read(src)?;
         if let Some(Func::Builtin(b)) = self.functions.get(b"abs".as_slice()).cloned() {
             let mut call = PendingCall::new(Func::Builtin(b.clone()));
-            call.args.push(Some(arg));
+            call.args.push(arg);
             let strict = self.frame().code().strict_types;
             self.call_builtin(&b, call, strict)
         } else {
-            match arg {
-                Value::Int(n) => Ok(if n == i64::MIN {
+            match arg.into_owned() {
+                Owned::Int(n) => Ok(if n == i64::MIN {
                     #[allow(clippy::cast_precision_loss)]
                     Value::Float(-(n as f64))
                 } else {
                     Value::Int(n.abs())
                 }),
-                Value::Float(f) => Ok(Value::Float(f.abs())),
+                Owned::Float(f) => Ok(Value::Float(f.abs())),
                 other => {
+                    let other = Value::from(other);
                     let r = php_runtime::convert::try_convert_to_number(&other, self)
                         .map_err(|e| self.rt_throw(e))?;
-                    Ok(match r.unwrap_or(Value::Int(0)) {
-                        Value::Int(n) => {
+                    Ok(match r.unwrap_or(Value::Int(0)).into_owned() {
+                        Owned::Int(n) => {
                             if n == i64::MIN {
                                 #[allow(clippy::cast_precision_loss)]
                                 Value::Float(-(n as f64))
@@ -333,8 +338,8 @@ impl Vm {
                                 Value::Int(n.abs())
                             }
                         }
-                        Value::Float(f) => Value::Float(f.abs()),
-                        other => other,
+                        Owned::Float(f) => Value::Float(f.abs()),
+                        other => Value::from(other),
                     })
                 }
             }
@@ -360,22 +365,24 @@ impl Vm {
         };
         let mut len = 0usize;
         for (slot, p) in vals.iter_mut().zip(parts) {
-            let v = match self.read(*p)? {
-                v @ (Value::Str(_) | Value::Int(_)) => v,
-                v => Value::Str(self.to_zstr(&v)?),
+            let v = self.read(*p)?;
+            let v = if v.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::LONG) {
+                v
+            } else {
+                Value::Str(self.to_zstr(&v)?)
             };
-            len = len.saturating_add(match &v {
-                Value::Str(s) => s.len(),
-                Value::Int(i) => php_runtime::string::long_str_len(*i),
+            len = len.saturating_add(match v.kind() {
+                Kind::Str(s) => s.len(),
+                Kind::Int(i) => php_runtime::string::long_str_len(*i),
                 _ => 0,
             });
             *slot = v;
         }
         let mut out = php_runtime::string::ZStrBuilder::with_capacity(len);
         for v in vals.iter() {
-            match v {
-                Value::Str(s) => out.push_bytes(s.as_bytes()),
-                Value::Int(i) => out.push_long(*i),
+            match v.kind() {
+                Kind::Str(s) => out.push_bytes(s.as_bytes()),
+                Kind::Int(i) => out.push_long(*i),
                 _ => {}
             }
         }
@@ -387,9 +394,9 @@ impl Vm {
         match op {
             Operand::Tmp(t) => {
                 let v = std::mem::take(&mut self.frame_mut().slots.tmps_mut()[t as usize]);
-                Ok(match v {
-                    Value::Reference(r) => r.get(),
-                    v => v,
+                Ok(match v.try_into_ref() {
+                    Ok(r) => r.get(),
+                    Err(v) => v,
                 })
             }
             Operand::TmpKeep(t) => Ok(self.frame().slots.tmps()[t as usize].deref()),
@@ -441,10 +448,11 @@ impl Vm {
     #[inline(always)]
     #[allow(clippy::inline_always)] // see above: every CV operand read
     pub(crate) fn read_cv_defined(&self, cv: u32) -> Option<Value> {
-        self.frame().peek_cv(cv, |s| match s {
-            Some(Value::Reference(r)) => Some(r.get()),
-            Some(v) => Some(v.clone()),
-            None => None,
+        self.frame().peek_cv(cv, |s| {
+            s.map(|v| match v.kind() {
+                Kind::Reference(r) => r.get(),
+                _ => v.clone(),
+            })
         })
     }
 
@@ -459,18 +467,22 @@ impl Vm {
     #[inline(always)]
     #[allow(clippy::inline_always)] // see above
     pub(crate) fn read_cv_op_data(&self, cv: u32) -> CvOpData {
-        self.frame().peek_cv(cv, |s| match s {
-            Some(Value::Reference(r)) => {
-                let inner = r.borrow();
-                if matches!(*inner, Value::Null | Value::Bool(false) | Value::Array(_)) {
-                    CvOpData::Deferred
-                } else {
-                    CvOpData::Value(inner.clone())
+        self.frame()
+            .peek_cv(cv, |s| match s.map(|v| (v, v.kind())) {
+                Some((_, Kind::Reference(r))) => {
+                    let inner = r.borrow();
+                    if matches!(
+                        inner.kind(),
+                        Kind::Undef | Kind::Null | Kind::Bool(false) | Kind::Array(_)
+                    ) {
+                        CvOpData::Deferred
+                    } else {
+                        CvOpData::Value(inner.clone())
+                    }
                 }
-            }
-            Some(v) => CvOpData::Value(v.clone()),
-            None => CvOpData::Undefined,
-        })
+                Some((v, _)) => CvOpData::Value(v.clone()),
+                None => CvOpData::Undefined,
+            })
     }
 
     /// The object `$cv` holds and its method `lc` (`offsetset`,
@@ -493,8 +505,9 @@ impl Vm {
             .cvs()
             .get(cv as usize)
             .and_then(crate::vm::CvSlot::get)
+            .map(Value::kind)
         {
-            Some(Value::Object(o)) => o.clone(),
+            Some(Kind::Object(o)) => o.clone(),
             _ => return None,
         };
         let m = {
@@ -573,7 +586,8 @@ impl Vm {
             return Ok(false);
         }
         let f = self.frame();
-        let Some(Value::Object(obj)) = spec::props::read_hit(f, place) else {
+        let Some(Owned::Object(obj)) = spec::props::read_hit(f, place).map(Value::into_owned)
+        else {
             return Ok(false);
         };
         let Some(m) = crate::object::class_of(&obj)
@@ -687,8 +701,8 @@ impl Vm {
         let attached = f.symtab_attached();
         let slot = f.slots.cvs_mut().get_mut(idx)?;
         if matches!(
-            slot.get(),
-            Some(Value::Reference(_) | Value::Array(_) | Value::Object(_))
+            slot.get().map(Value::kind),
+            Some(Kind::Reference(_) | Kind::Array(_) | Kind::Object(_))
         ) {
             return self.cv_assign_slow(cv, v);
         }
@@ -714,15 +728,18 @@ impl Vm {
     fn cv_assign_slow(&mut self, cv: u32, v: Value) -> Option<(PhpRef, Value)> {
         let f = self.frame_mut();
         let idx = cv as usize;
-        let is_ref = matches!(f.slots.cvs().get(idx)?.get(), Some(Value::Reference(_)));
+        let is_ref = matches!(
+            f.slots.cvs().get(idx)?.get().map(Value::kind),
+            Some(Kind::Reference(_))
+        );
         if !is_ref && f.symtab_attached() {
             f.unsync_cv_from_symtab(cv);
         }
-        let old = match f.slots.cvs().get(idx)?.get() {
-            Some(Value::Reference(r)) if crate::typed_refs::has_type_sources(r) => {
+        let old = match f.slots.cvs().get(idx)?.get().map(Value::kind) {
+            Some(Kind::Reference(r)) if crate::typed_refs::has_type_sources(r) => {
                 return Some((r.clone(), v));
             }
-            Some(Value::Reference(r)) => Some(r.replace(v.clone())),
+            Some(Kind::Reference(r)) => Some(r.replace(v.clone())),
             _ => f.slots.cvs_mut()[idx].set(Some(v.clone())),
         };
         if !is_ref {
@@ -764,7 +781,7 @@ impl Vm {
             Operand::Tmp(t) => f.slots.tmps().get(t as usize),
             _ => None,
         };
-        let Some(Value::Array(other)) = other else {
+        let Some(other) = other.and_then(Value::as_array) else {
             std::hint::cold_path();
             return false;
         };
@@ -773,14 +790,15 @@ impl Vm {
             std::hint::cold_path();
             return false;
         };
-        let Some(Value::Array(mine)) = slot.as_mut().as_mut() else {
+        let Some(KindMut::Array(mut mine)) = slot.as_mut().as_opt_mut().map(Value::kind_mut) else {
             std::hint::cold_path();
             return false;
         };
-        if !php_runtime::ZArray::ptr_eq(mine, &other) {
+        if !php_runtime::ZArray::ptr_eq(&mine, &other) {
             mine.make_mut().merge(&other, false);
         }
-        let result = dst.map(|_| Value::Array(mine.clone()));
+        let result = dst.map(|_| Value::Array((*mine).clone()));
+        drop(mine);
         drop(other);
         if let Operand::Tmp(t) = val {
             if let Some(slot) = f.slots.tmps_mut().get_mut(t as usize) {
@@ -834,29 +852,29 @@ impl Vm {
         };
         let (cell, _) = self.static_prop_cached(class, *l)?;
         let held = cell.try_borrow().ok()?;
-        let Value::Array(arr) = &*held else {
+        let Some(arr) = held.as_array() else {
             std::hint::cold_path();
             return None;
         };
-        let found = match key {
-            Value::Str(s) => arr.get_sym(s),
-            Value::Int(i) => arr.get_int(*i),
+        let found = match key.kind() {
+            Kind::Str(s) => arr.get_sym(s),
+            Kind::Int(i) => arr.get_int(*i),
             _ => {
                 std::hint::cold_path();
                 return None;
             }
         };
-        let v = match found {
-            Some(Value::Reference(r)) => {
+        let v = match found.map(|v| (v, v.kind())) {
+            Some((_, Kind::Reference(r))) => {
                 let inner = r.try_borrow()?;
                 if isset {
-                    Value::Bool(!matches!(*inner, Value::Null))
+                    Value::Bool(!inner.is_null())
                 } else {
                     crate::call::clone_value(&inner)
                 }
             }
-            Some(v) if isset => Value::Bool(!matches!(v, Value::Null)),
-            Some(v) => crate::call::clone_value(v),
+            Some((v, _)) if isset => Value::Bool(!v.is_null()),
+            Some((v, _)) => crate::call::clone_value(v),
             None if isset => Value::Bool(false),
             None => {
                 std::hint::cold_path();
@@ -897,7 +915,7 @@ impl Vm {
                 match &p.base {
                     crate::opcode::PlaceBase::Global(crate::opcode::Operand::Lit(lit)) => {
                         let val = f.code().literals.get(*lit as usize)?;
-                        if let Value::Str(s) = val {
+                        if let Some(s) = val.as_str() {
                             let b = s.as_bytes();
                             if b == b"_GET" {
                                 FastKind::Get
@@ -931,7 +949,7 @@ impl Vm {
                     .borrow()
                     .slots
                     .get(slot as usize)
-                    .map_or(true, |s| s.is_none())
+                    .is_none_or(php_runtime::Value::is_undef)
                 {
                     return None;
                 }
@@ -1014,8 +1032,8 @@ impl Vm {
     #[allow(clippy::inline_always)] // see above: the result store of most instructions
     pub(crate) fn set_tmp(&mut self, t: u32, v: Value) {
         let slot = &mut self.frame_mut().slots.tmps_mut()[t as usize];
-        if let (Value::Float(ref mut dst_f), Value::Float(rf)) = (&mut *slot, &v) {
-            *dst_f = *rf;
+        if let (Some(dst_f), Some(rf)) = (slot.as_float_mut(), v.as_float()) {
+            *dst_f = rf;
             return;
         }
         // The new value in place, then the old one released inline
@@ -1049,11 +1067,12 @@ impl Vm {
             }
         };
         let slot = self.frame_mut().slots.tmps_mut().get_mut(t as usize)?;
-        if let Value::Bool(b) = *slot {
+        let t = slot.ty();
+        if t == php_runtime::ty::TRUE || t == php_runtime::ty::FALSE {
             // A bool has nothing to drop: overwrite it without the
             // out-of-line `drop_in_place` a plain assignment calls.
             std::mem::forget(std::mem::take(slot));
-            Some(b)
+            Some(t == php_runtime::ty::TRUE)
         } else {
             None
         }
@@ -1093,8 +1112,10 @@ impl Vm {
             return t;
         }
         match e {
-            E::Thrown(Value::Object(o)) => Throw::Exception(o),
-            E::Thrown(_) => Throw::Fatal,
+            E::Thrown(v) => match v.try_into_obj() {
+                Ok(o) => Throw::Exception(o),
+                Err(_) => Throw::Fatal,
+            },
             E::Fatal(m) => {
                 let _ = self.fatal(&m);
                 Throw::Fatal
@@ -1164,9 +1185,7 @@ impl Vm {
             match r {
                 Ok(v) => return Ok(v),
                 Err(Throw::Exception(e)) => {
-                    if let Err(t) = self.handle_exception(e, base) {
-                        return Err(t);
-                    }
+                    self.handle_exception(e, base)?;
                 }
                 Err(t) => {
                     self.observer_unwind(base, Some(&t));
@@ -1338,7 +1357,7 @@ impl Vm {
                         };
                         let f = self.frame_mut();
                         f.set_ip(cs as usize);
-                        ctor_failed_unfinished(&f.calls());
+                        ctor_failed_unfinished(f.calls());
                         f.calls_mut().clear();
                         // `cleanup_live_vars`: the try body's temporaries
                         // (e.g. the left operand of `new A + new B()`) are
@@ -1368,7 +1387,7 @@ impl Vm {
                         let f = self.frame_mut();
                         f.fins_mut()[fin as usize] = FinState::Exception(exc);
                         f.set_ip(fs as usize);
-                        ctor_failed_unfinished(&f.calls());
+                        ctor_failed_unfinished(f.calls());
                         f.calls_mut().clear();
                         return Ok(());
                     }
@@ -1500,7 +1519,7 @@ impl Vm {
         ctor_failed_unfinished(&calls);
         while let Some(mut call) = calls.pop() {
             for slot in &mut call.inline_args[..call.inline_count as usize] {
-                *slot = None;
+                *slot = Value::UNDEF;
             }
             call.inline_count = 0;
             call.args.clear();
@@ -2600,48 +2619,62 @@ impl Vm {
                     }
                     Op::Strlen { a, dst } => {
                         let len = match a {
-                            Operand::Cv(cv) => self.frame().peek_cv(*cv, |s| match s {
-                                Some(Value::Str(z)) => Some(z.len()),
-                                _ => None,
-                            }),
+                            Operand::Cv(cv) => {
+                                self.frame().peek_cv(*cv, |s| match s.map(Value::kind) {
+                                    Some(Kind::Str(z)) => Some(z.len()),
+                                    _ => None,
+                                })
+                            }
                             Operand::Lit(i) => {
-                                match self.frame().code().literals.get(*i as usize) {
-                                    Some(Value::Str(s)) => Some(s.len()),
+                                match self
+                                    .frame()
+                                    .code()
+                                    .literals
+                                    .get(*i as usize)
+                                    .map(Value::kind)
+                                {
+                                    Some(Kind::Str(s)) => Some(s.len()),
                                     _ => None,
                                 }
                             }
                             _ => None,
                         };
-                        let r = match len {
-                            Some(n) => Value::Int(i64::try_from(n).unwrap_or(i64::MAX)),
-                            None => {
-                                let v = self.read(*a)?;
-                                self.op_strlen_slow(v)?
-                            }
+                        let r = if let Some(n) = len {
+                            Value::Int(i64::try_from(n).unwrap_or(i64::MAX))
+                        } else {
+                            let v = self.read(*a)?;
+                            self.op_strlen_slow(v)?
                         };
                         self.set_dst(*dst, r);
                         Flow::Next
                     }
                     Op::Count { a, dst, sizeof } => {
                         let len = match a {
-                            Operand::Cv(cv) => self.frame().peek_cv(*cv, |s| match s {
-                                Some(Value::Array(arr)) => Some(arr.len()),
-                                _ => None,
-                            }),
+                            Operand::Cv(cv) => {
+                                self.frame().peek_cv(*cv, |s| match s.map(Value::kind) {
+                                    Some(Kind::Array(arr)) => Some(arr.len()),
+                                    _ => None,
+                                })
+                            }
                             Operand::Lit(i) => {
-                                match self.frame().code().literals.get(*i as usize) {
-                                    Some(Value::Array(arr)) => Some(arr.len()),
+                                match self
+                                    .frame()
+                                    .code()
+                                    .literals
+                                    .get(*i as usize)
+                                    .map(Value::kind)
+                                {
+                                    Some(Kind::Array(arr)) => Some(arr.len()),
                                     _ => None,
                                 }
                             }
                             _ => None,
                         };
-                        let r = match len {
-                            Some(n) => Value::Int(i64::try_from(n).unwrap_or(i64::MAX)),
-                            None => {
-                                let v = self.read(*a)?;
-                                self.op_count_slow(v, *sizeof)?
-                            }
+                        let r = if let Some(n) = len {
+                            Value::Int(i64::try_from(n).unwrap_or(i64::MAX))
+                        } else {
+                            let v = self.read(*a)?;
+                            self.op_count_slow(v, *sizeof)?
                         };
                         self.set_dst(*dst, r);
                         Flow::Next
@@ -2650,14 +2683,14 @@ impl Vm {
                         let r = match a {
                             Operand::Cv(cv) => {
                                 let f = self.frame();
-                                if !f.symtab_attached() {
+                                if f.symtab_attached() {
+                                    None
+                                } else {
                                     f.slots
                                         .cvs()
                                         .get(*cv as usize)
                                         .and_then(CvSlot::get)
                                         .map(|v| crate::opcode::type_mask::matches(*mask, v))
-                                } else {
-                                    None
                                 }
                             }
                             Operand::Lit(i) => self
@@ -2668,12 +2701,11 @@ impl Vm {
                                 .map(|v| crate::opcode::type_mask::matches(*mask, v)),
                             _ => None,
                         };
-                        let r = match r {
-                            Some(matched) => matched,
-                            None => {
-                                let v = self.read(*a)?;
-                                crate::opcode::type_mask::matches(*mask, &v)
-                            }
+                        let r = if let Some(matched) = r {
+                            matched
+                        } else {
+                            let v = self.read(*a)?;
+                            crate::opcode::type_mask::matches(*mask, &v)
                         };
                         self.set_dst(*dst, Value::Bool(r));
                         Flow::Next
@@ -2711,15 +2743,23 @@ impl Vm {
                     }
                     Op::Echo(a) => {
                         let fast = match a {
-                            Operand::Cv(cv) => self.frame().peek_cv(*cv, |s| match s {
-                                Some(Value::Int(i)) => Some(Ok(*i)),
-                                Some(Value::Str(s)) => Some(Err(s.clone())),
-                                _ => None,
-                            }),
+                            Operand::Cv(cv) => {
+                                self.frame().peek_cv(*cv, |s| match s.map(Value::kind) {
+                                    Some(Kind::Int(i)) => Some(Ok(*i)),
+                                    Some(Kind::Str(s)) => Some(Err(s.clone())),
+                                    _ => None,
+                                })
+                            }
                             Operand::Lit(i) => {
-                                match self.frame().code().literals.get(*i as usize) {
-                                    Some(Value::Int(i)) => Some(Ok(*i)),
-                                    Some(Value::Str(s)) => Some(Err(s.clone())),
+                                match self
+                                    .frame()
+                                    .code()
+                                    .literals
+                                    .get(*i as usize)
+                                    .map(Value::kind)
+                                {
+                                    Some(Kind::Int(i)) => Some(Ok(*i)),
+                                    Some(Kind::Str(s)) => Some(Err(s.clone())),
                                     _ => None,
                                 }
                             }
@@ -2735,11 +2775,11 @@ impl Vm {
                             }
                             None => {
                                 let v = self.read(*a)?;
-                                match &v {
-                                    Value::Str(s) => self.echo(s.as_bytes()),
+                                match v.kind() {
+                                    Kind::Str(s) => self.echo(s.as_bytes()),
                                     // `zend_long_to_str` digits from a stack buffer:
                                     // no string is materialised for an echoed int.
-                                    Value::Int(i) => {
+                                    Kind::Int(i) => {
                                         let mut buf = [0u8; php_runtime::string::LONG_MAX_LEN];
                                         self.echo(php_runtime::string::format_long(*i, &mut buf));
                                     }
@@ -3083,9 +3123,10 @@ impl Vm {
                 } else {
                     self.read_raw(*val)?
                 };
-                let v = match raw {
-                    Value::Reference(r) => self.verify_return(Some(Value::Reference(r)))?,
+                let v = match raw.into_owned() {
+                    Owned::Reference(r) => self.verify_return(Some(Value::Reference(r)))?,
                     other => {
+                        let other = Value::from(other);
                         let checked = self.verify_return((!unused).then_some(other))?;
                         self.notice("Only variable references should be returned by reference")?;
                         Value::Reference(php_runtime::PhpRef::new(checked))
@@ -3215,7 +3256,7 @@ impl Vm {
                 };
                 let cls = object::class_of(&exc).clone();
                 let mut matched = false;
-                for c in classes.iter() {
+                for c in classes {
                     if self.catch_class_matches(&cls, *c) {
                         matched = true;
                         break;
@@ -3281,7 +3322,7 @@ impl Vm {
                 if let Some(c) = self.frame_mut().cold_opt_mut() {
                     c.silence_saved.pop();
                 }
-                if let Value::Int(old) = v {
+                if let Owned::Int(old) = v.into_owned() {
                     self.error_reporting = silence_restore(self.error_reporting, old);
                 }
                 Flow::Next
@@ -3334,7 +3375,7 @@ impl Vm {
                 Flow::Next
             }
             Op::ConstDimCheck { obj } => {
-                if matches!(self.read(*obj)?, Value::Object(_)) {
+                if matches!(self.read(*obj)?.into_owned(), Owned::Object(_)) {
                     return Err(self.const_dim_on_object());
                 }
                 Flow::Next
@@ -3347,7 +3388,7 @@ impl Vm {
                 let n = self.read(*name)?;
                 let n = self.to_zstr(&n)?;
                 self.set_tmp(*dst, Value::Str(n));
-                if let Value::Object(o) = self.read(*obj)? {
+                if let Owned::Object(o) = self.read(*obj)?.into_owned() {
                     if !object::class_of(&o).is_enum() {
                         return Err(self.non_enum_const_prop());
                     }
@@ -3505,33 +3546,33 @@ impl Vm {
     /// Applies a binary operator.
     pub(crate) fn binary(&mut self, op: BinKind, a: &Value, b: &Value) -> VmResult<Value> {
         let r = match op {
-            BinKind::Arith(o) => match (o, a, b) {
-                (BinaryOp::Add, Value::Int(x), Value::Int(y)) => match x.checked_add(*y) {
+            BinKind::Arith(o) => match (o, a.kind(), b.kind()) {
+                (BinaryOp::Add, Kind::Int(x), Kind::Int(y)) => match x.checked_add(*y) {
                     Some(r) => Ok(Value::Int(r)),
                     None => ops::add(a, b, self),
                 },
-                (BinaryOp::Sub, Value::Int(x), Value::Int(y)) => match x.checked_sub(*y) {
+                (BinaryOp::Sub, Kind::Int(x), Kind::Int(y)) => match x.checked_sub(*y) {
                     Some(r) => Ok(Value::Int(r)),
                     None => ops::sub(a, b, self),
                 },
-                (BinaryOp::Concat, Value::Str(x), Value::Str(y)) => {
+                (BinaryOp::Concat, Kind::Str(x), Kind::Str(y)) => {
                     Ok(Value::Str(ZStr::concat_str(x, y)))
                 }
                 _ => ops::binary_op(o, a, b, self),
             },
             BinKind::Identical => ops::is_identical(a, b).map(Value::Bool),
             BinKind::NotIdentical => ops::is_identical(a, b).map(|r| Value::Bool(!r)),
-            BinKind::Equal => match (a, b) {
-                (Value::Int(x), Value::Int(y)) => Ok(Value::Bool(x == y)),
+            BinKind::Equal => match (a.kind(), b.kind()) {
+                (Kind::Int(x), Kind::Int(y)) => Ok(Value::Bool(x == y)),
                 _ => ops::is_equal(a, b, self).map(Value::Bool),
             },
             BinKind::NotEqual => ops::is_not_equal(a, b, self).map(Value::Bool),
-            BinKind::Less => match (a, b) {
-                (Value::Int(x), Value::Int(y)) => Ok(Value::Bool(x < y)),
+            BinKind::Less => match (a.kind(), b.kind()) {
+                (Kind::Int(x), Kind::Int(y)) => Ok(Value::Bool(x < y)),
                 _ => ops::is_smaller(a, b, self).map(Value::Bool),
             },
-            BinKind::LessEqual => match (a, b) {
-                (Value::Int(x), Value::Int(y)) => Ok(Value::Bool(x <= y)),
+            BinKind::LessEqual => match (a.kind(), b.kind()) {
+                (Kind::Int(x), Kind::Int(y)) => Ok(Value::Bool(x <= y)),
                 _ => ops::is_smaller_or_equal(a, b, self).map(Value::Bool),
             },
             BinKind::Spaceship => ops::spaceship(a, b, self),
@@ -3541,34 +3582,34 @@ impl Vm {
 
     /// `zend_is_true`.
     pub(crate) fn to_bool(&mut self, v: &Value) -> VmResult<bool> {
-        match v {
-            Value::Bool(b) => Ok(*b),
-            Value::Int(i) => Ok(*i != 0),
-            Value::Null => Ok(false),
+        match v.kind() {
+            Kind::Bool(b) => Ok(*b),
+            Kind::Int(i) => Ok(*i != 0),
+            Kind::Undef | Kind::Null => Ok(false),
             _ => v.to_bool(self).map_err(|e| self.rt_throw(e)),
         }
     }
 
     /// `zval_get_string`.
     pub(crate) fn to_zstr(&mut self, v: &Value) -> VmResult<ZStr> {
-        match v {
-            Value::Str(s) => Ok(s.clone()),
+        match v.kind() {
+            Kind::Str(s) => Ok(s.clone()),
             _ => v.to_zstr(self).map_err(|e| self.rt_throw(e)),
         }
     }
 
     /// `zval_get_long`.
     pub(crate) fn to_long(&mut self, v: &Value) -> VmResult<i64> {
-        match v {
-            Value::Int(i) => Ok(*i),
+        match v.kind() {
+            Kind::Int(i) => Ok(*i),
             _ => v.to_long(self).map_err(|e| self.rt_throw(e)),
         }
     }
 
     /// `zval_get_double`.
     pub(crate) fn to_double(&mut self, v: &Value) -> VmResult<f64> {
-        match v {
-            Value::Float(f) => Ok(*f),
+        match v.kind() {
+            Kind::Float(f) => Ok(*f),
             _ => v.to_double(self).map_err(|e| self.rt_throw(e)),
         }
     }
@@ -3580,42 +3621,43 @@ impl Vm {
     #[inline(always)]
     #[allow(clippy::inline_always)] // see above
     pub(crate) fn copy_on_assign(&self, v: Value) -> Value {
-        match v {
-            Value::Reference(r) => r.get(),
-            v => v,
+        match v.kind() {
+            Kind::Reference(r) => r.get(),
+            _ => v,
         }
     }
 
     pub(crate) fn cast(&mut self, kind: CastKind, source: Operand, raw: Value) -> VmResult<Value> {
-        let (x, reference) = match raw {
-            Value::Reference(r) => (r.get(), Some(r)),
-            other => (other, None),
+        let (x, reference) = match raw.try_into_ref() {
+            Ok(r) => (r.get(), Some(r)),
+            Err(other) => (other, None),
         };
         Ok(match kind {
             CastKind::Int => Value::Int(self.to_long(&x)?),
             CastKind::Float => Value::Float(self.to_double(&x)?),
             // A string is its own cast (`zval_get_string` adds a reference);
             // the rope compiler emits this for `"$str"`.
-            CastKind::String => match x {
-                Value::Str(_) => x,
+            CastKind::String => match x.kind() {
+                Kind::Str(_) => x,
                 _ => Value::Str(self.to_zstr(&x)?),
             },
             CastKind::Bool => Value::Bool(self.to_bool(&x)?),
             CastKind::Null => Value::Null,
-            CastKind::Array => match x {
-                Value::Array(_) => x,
-                Value::Object(o) => Value::Array(self.object_to_array(&o)?),
-                Value::Null => Value::Array(ZArray::new()),
-                other => {
-                    let other = if matches!(other, Value::Float(f) if f.is_nan()) {
+            CastKind::Array => match x.kind() {
+                Kind::Array(_) => x,
+                Kind::Object(o) => Value::Array(self.object_to_array(o)?),
+                Kind::Undef | Kind::Null => Value::Array(ZArray::new()),
+                _ => {
+                    let other = x;
+                    let other = if matches!(other.kind(), Kind::Float(f) if f.is_nan()) {
                         let held = match source {
                             Operand::Cv(cv) => self.cv_get(cv),
                             _ => reference.map(Value::Reference),
                         };
                         self.warning("unexpected NAN value was coerced to array")?;
                         // Zend wraps the value after the callback, without re-dispatching.
-                        match held {
-                            Some(Value::Reference(r)) => r.get(),
+                        match held.and_then(|h| h.try_into_ref().ok()) {
+                            Some(r) => r.get(),
                             _ => match source {
                                 Operand::Cv(cv) => self.cv_get(cv).unwrap_or(Value::Null).deref(),
                                 _ => other,
@@ -3627,20 +3669,21 @@ impl Vm {
                     Value::Array(ZArray::from_values([other]))
                 }
             },
-            CastKind::Object => match x {
-                Value::Object(_) => x,
-                Value::Array(a) => self.array_to_object(&a)?,
-                Value::Null => self.create_std_object_vm()?,
-                other => {
+            CastKind::Object => match x.kind() {
+                Kind::Object(_) => x,
+                Kind::Array(a) => self.array_to_object(a)?,
+                Kind::Undef | Kind::Null => self.create_std_object_vm()?,
+                _ => {
+                    let other = x;
                     let o = self.create_std_object_vm()?;
-                    let other = if matches!(other, Value::Float(f) if f.is_nan()) {
+                    let other = if matches!(other.kind(), Kind::Float(f) if f.is_nan()) {
                         let held = match source {
                             Operand::Cv(cv) => self.cv_get(cv),
                             _ => reference.map(Value::Reference),
                         };
                         self.warning("unexpected NAN value was coerced to object")?;
-                        match held {
-                            Some(Value::Reference(r)) => r.get(),
+                        match held.and_then(|h| h.try_into_ref().ok()) {
+                            Some(r) => r.get(),
                             _ => match source {
                                 Operand::Cv(cv) => self.cv_get(cv).unwrap_or(Value::Null).deref(),
                                 _ => other,
@@ -3649,7 +3692,7 @@ impl Vm {
                     } else {
                         other
                     };
-                    if let Value::Object(obj) = &o {
+                    if let Some(obj) = o.as_object() {
                         self.write_dynamic_prop(obj, ZStr::from("scalar"), other);
                     }
                     o
@@ -3661,7 +3704,7 @@ impl Vm {
     fn array_literal_add(&mut self, arr: u32, key: Option<Value>, v: Value) -> VmResult<()> {
         let mut a = std::mem::take(&mut self.frame_mut().slots.tmps_mut()[arr as usize]);
         let res = (|| -> VmResult<()> {
-            let Value::Array(za) = &mut a else {
+            let KindMut::Array(mut za) = a.kind_mut() else {
                 return Ok(());
             };
             match key {
@@ -3695,7 +3738,7 @@ impl Vm {
         let referenceable = match self.frame().code().places[pid as usize].base {
             crate::opcode::PlaceBase::Value(
                 crate::opcode::Operand::Tmp(t) | crate::opcode::Operand::TmpKeep(t),
-            ) => matches!(self.frame().slots.tmps()[t as usize], Value::Reference(_)),
+            ) => self.frame().slots.tmps()[t as usize].is_reference(),
             _ => true,
         };
         if referenceable {
@@ -3719,7 +3762,7 @@ impl Vm {
     #[allow(clippy::needless_pass_by_value)] // the operand value is owned by the caller's read
     fn const_array_unpack(&mut self, arr: u32, src: Value) -> VmResult<()> {
         let src = src.deref();
-        if !matches!(src, Value::Array(_)) {
+        if !src.ty_in(php_runtime::tymask::ARRAY) {
             std::hint::cold_path();
             return Err(self.make_throw(
                 "Error",
@@ -3730,33 +3773,37 @@ impl Vm {
     }
 
     fn array_unpack(&mut self, arr: u32, src: Value) -> VmResult<()> {
-        match src {
-            Value::Array(s) => {
+        match src.into_owned() {
+            Owned::Array(s) => {
                 let mut a = std::mem::take(&mut self.frame_mut().slots.tmps_mut()[arr as usize]);
-                if let Value::Array(za) = &mut a {
+                let mut occupied = false;
+                if let KindMut::Array(mut za) = a.kind_mut() {
                     let t = za.make_mut();
-                    for (k, v) in s.iter() {
+                    for (k, v) in &s {
                         let v = v.deref();
-                        match k {
-                            php_runtime::ArrayKey::Int(_) => {
+                        match k.kind() {
+                            KeyRef::Int(_) => {
                                 if t.push(v).is_err() {
-                                    self.frame_mut().slots.tmps_mut()[arr as usize] = a;
-                                    return Err(self.make_throw(
-                                        "Error",
-                                        "Cannot add element to the array as the next element is already occupied",
-                                    ));
+                                    occupied = true;
+                                    break;
                                 }
                             }
-                            php_runtime::ArrayKey::Str(_) => {
+                            KeyRef::Str(_) => {
                                 t.insert(k.clone(), v);
                             }
                         }
                     }
                 }
                 self.frame_mut().slots.tmps_mut()[arr as usize] = a;
+                if occupied {
+                    return Err(self.make_throw(
+                        "Error",
+                        "Cannot add element to the array as the next element is already occupied",
+                    ));
+                }
                 Ok(())
             }
-            Value::Object(o) if self.instance_of(&o, b"traversable") => {
+            Owned::Object(o) if self.instance_of(&o, b"traversable") => {
                 // Each element goes into the array as the iterator yields it
                 // (`ZEND_ADD_ARRAY_UNPACK`): the array under construction
                 // stays in its temporary, so when an exception ends the walk
@@ -3767,13 +3814,16 @@ impl Vm {
                     vm.array_unpack_add(arr, key, v)
                 })
             }
-            other => Err(self.make_throw(
-                "Error",
-                &format!(
-                    "Only arrays and Traversables can be unpacked, {} given",
-                    crate::typecheck::given_type(&other)
-                ),
-            )),
+            other => {
+                let other = Value::from(other);
+                Err(self.make_throw(
+                    "Error",
+                    &format!(
+                        "Only arrays and Traversables can be unpacked, {} given",
+                        crate::typecheck::given_type(&other)
+                    ),
+                ))
+            }
         }
     }
 
@@ -3783,11 +3833,11 @@ impl Vm {
     /// (`ZEND_HANDLE_NUMERIC`) is kept, an integer or numeric string key
     /// appends.
     fn array_unpack_add(&mut self, arr: u32, k: Value, v: Value) -> VmResult<()> {
-        let key = match k {
-            Value::Int(_) => None,
-            Value::Str(s) => match php_runtime::ArrayKey::from_zstr(&s) {
-                k @ php_runtime::ArrayKey::Str(_) => Some(k),
-                php_runtime::ArrayKey::Int(_) => None,
+        let key = match k.into_owned() {
+            Owned::Int(_) => None,
+            Owned::Str(s) => match php_runtime::ArrayKey::from_zstr(&s).into_owned() {
+                KeyOwned::Str(s) => Some(php_runtime::ArrayKey::Str(s)),
+                KeyOwned::Int(_) => None,
             },
             _ => {
                 std::hint::cold_path();
@@ -3797,7 +3847,13 @@ impl Vm {
                 ));
             }
         };
-        let Some(Value::Array(za)) = self.frame_mut().slots.tmps_mut().get_mut(arr as usize) else {
+        let Some(KindMut::Array(mut za)) = self
+            .frame_mut()
+            .slots
+            .tmps_mut()
+            .get_mut(arr as usize)
+            .map(Value::kind_mut)
+        else {
             return Ok(());
         };
         let t = za.make_mut();
@@ -3807,6 +3863,7 @@ impl Vm {
             }
             None => {
                 if let Err(v) = t.try_push(v) {
+                    drop(za);
                     // `zend_cannot_add_element()`, then the element is
                     // released.
                     let e = self.make_throw(
@@ -3823,9 +3880,9 @@ impl Vm {
 
     /// `ZEND_THROW` + `zend_throw_exception_object`.
     fn op_throw(&mut self, v: Value) -> Throw {
-        match v {
-            Value::Object(o) if self.instance_of(&o, b"throwable") => Throw::Exception(o),
-            Value::Object(_) => self.make_throw(
+        match v.into_owned() {
+            Owned::Object(o) if self.instance_of(&o, b"throwable") => Throw::Exception(o),
+            Owned::Object(_) => self.make_throw(
                 "Error",
                 "Cannot throw objects that do not implement Throwable",
             ),
@@ -3834,25 +3891,26 @@ impl Vm {
     }
 
     fn op_exit(&mut self, v: Value) -> VmResult<()> {
-        match v {
-            Value::Str(s) => {
+        match v.into_owned() {
+            Owned::Str(s) => {
                 self.echo(s.as_bytes());
             }
-            Value::Int(i) => {
+            Owned::Int(i) => {
                 #[allow(clippy::cast_possible_truncation)]
                 let st = i as i32;
                 self.exit_status = st;
             }
-            Value::Null => {}
-            Value::Bool(b) => {
+            Owned::Undef | Owned::Null => {}
+            Owned::Bool(b) => {
                 self.exit_status = i32::from(b);
             }
-            Value::Float(f) => {
+            Owned::Float(f) => {
                 #[allow(clippy::cast_possible_truncation)]
                 let st = f as i32;
                 self.exit_status = st;
             }
             other => {
+                let other = Value::from(other);
                 std::hint::cold_path();
                 return Err(self.make_throw(
                     "TypeError",
@@ -4045,12 +4103,15 @@ impl Vm {
     /// still in its backtrace. A returned compiled variable arrives here
     /// as a copy, so its value is released with the frame's variables, as
     /// in php-src. Returns what such a destructor threw, for the caller of
-    /// the frame (ref: Zend/zend_vm_def.h `ZEND_RETURN`).
+    /// the frame (ref: `Zend/zend_vm_def.h` `ZEND_RETURN`).
     #[inline]
     pub(crate) fn release_unused_result(&mut self, v: Value) -> Option<Throw> {
-        if matches!(
-            v,
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+        if v.ty_in(
+            php_runtime::tymask::UNDEF
+                | php_runtime::tymask::NULL
+                | php_runtime::tymask::BOOL
+                | php_runtime::tymask::LONG
+                | php_runtime::tymask::DOUBLE,
         ) {
             std::mem::forget(v);
             return None;
@@ -4123,7 +4184,7 @@ impl Vm {
         } else {
             self.read_raw(val)?
         };
-        if matches!(v, Value::Array(_)) {
+        if v.ty_in(php_runtime::tymask::ARRAY) {
             return Ok(());
         }
         Err(self.type_assert_error(&v, msg))
@@ -4159,10 +4220,13 @@ fn discard_unrooted(old: Option<Value>) {
 #[inline(always)]
 #[allow(clippy::inline_always)] // the common case is an empty or scalar slot
 fn release_slot_value(old: Option<Value>) {
-    if matches!(
-        old,
-        Some(Value::Array(_) | Value::Object(_) | Value::Reference(_))
-    ) {
+    if old.as_ref().is_some_and(|v| {
+        v.ty_in(
+            php_runtime::tymask::ARRAY
+                | php_runtime::tymask::OBJECT
+                | php_runtime::tymask::REFERENCE,
+        )
+    }) {
         release_rooted(old);
     } else {
         discard_unrooted(old);
@@ -4447,13 +4511,12 @@ impl Vm {
     /// `/proc/self/maps` (~20 syscalls, ~100us) and the bounds of the
     /// thread the VM runs on never change.
     pub(crate) fn cached_os_thread_stack(&self) -> Option<(usize, usize)> {
-        match self.os_thread_stack.get() {
-            Some(t) => Some(t),
-            None => {
-                let t = os_thread_stack();
-                self.os_thread_stack.set(t);
-                t
-            }
+        if let Some(t) = self.os_thread_stack.get() {
+            Some(t)
+        } else {
+            let t = os_thread_stack();
+            self.os_thread_stack.set(t);
+            t
         }
     }
 
@@ -4473,8 +4536,7 @@ impl Vm {
         };
         let stack_size = if max == 0 {
             self.cached_os_thread_stack()
-                .map(|(_, sz)| sz)
-                .unwrap_or(self.native_stack_size.max(8 << 20))
+                .map_or(self.native_stack_size.max(8 << 20), |(_, sz)| sz)
         } else {
             usize::try_from(max).unwrap_or(usize::MAX)
         };
@@ -4561,17 +4623,16 @@ impl Vm {
         // Both INIs are INI_SYSTEM: read them once. A reservation of 0 is
         // php-src's default of 48 KiB (`OnUpdateReservedStackSize`:
         // `ZEND_ALLOCA_MAX_SIZE + 16K`).
-        let (max, reserved) = match self.stack_limit_ini {
-            Some(t) => t,
-            None => {
-                let reserved = match self.ini.get_long("zend.reserved_stack_size") {
-                    r if r <= 0 => Self::DEFAULT_RESERVED_STACK,
-                    r => usize::try_from(r).unwrap_or(usize::MAX),
-                };
-                let t = (self.ini.get_long("zend.max_allowed_stack_size"), reserved);
-                self.stack_limit_ini = Some(t);
-                t
-            }
+        let (max, reserved) = if let Some(t) = self.stack_limit_ini {
+            t
+        } else {
+            let reserved = match self.ini.get_long("zend.reserved_stack_size") {
+                r if r <= 0 => Self::DEFAULT_RESERVED_STACK,
+                r => usize::try_from(r).unwrap_or(usize::MAX),
+            };
+            let t = (self.ini.get_long("zend.max_allowed_stack_size"), reserved);
+            self.stack_limit_ini = Some(t);
+            t
         };
         if max < 0 {
             return usize::MAX;

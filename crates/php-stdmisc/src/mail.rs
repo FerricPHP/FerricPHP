@@ -8,15 +8,14 @@
 //! invocation through `/bin/sh -c`; plus `error_log()` and
 //! `php_log_err()` (`ext/standard/basic_functions.c`, `main/main.c`).
 
+use php_runtime::{KeyRef, Kind};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Stdio};
 
-use php_runtime::{
-    ArrayKey, ErrorLevel, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
-};
+use php_runtime::{ErrorLevel, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr};
 
 use crate::sys;
 
@@ -52,8 +51,8 @@ fn header_check_value(v: &[u8]) -> Option<&'static str> {
 
 fn header_elem(out: &mut Vec<u8>, key: &[u8], val: &Value) -> RtResult<()> {
     let k = String::from_utf8_lossy(key);
-    match val {
-        Value::Str(s) => {
+    match val.kind() {
+        Kind::Str(s) => {
             if key.iter().any(|&c| !(33..=126).contains(&c) || c == b':') {
                 return Err(RuntimeError::ValueError(format!(
                     "Header name \"{k}\" contains invalid characters"
@@ -68,24 +67,24 @@ fn header_elem(out: &mut Vec<u8>, key: &[u8], val: &Value) -> RtResult<()> {
             out.extend_from_slice(b"\r\n");
             Ok(())
         }
-        Value::Array(a) => header_elems(out, key, a),
-        other => Err(RuntimeError::TypeError(format!(
+        Kind::Array(a) => header_elems(out, key, a),
+        _ => Err(RuntimeError::TypeError(format!(
             "Header \"{k}\" must be of type array|string, {} given",
-            other.value_name()
+            val.value_name()
         ))),
     }
 }
 
 fn header_elems(out: &mut Vec<u8>, key: &[u8], arr: &ZArray) -> RtResult<()> {
     let k = String::from_utf8_lossy(key);
-    for (ik, v) in arr.iter() {
-        if let ArrayKey::Str(s) = ik {
+    for (ik, v) in arr {
+        if let KeyRef::Str(s) = ik.kind() {
             return Err(RuntimeError::TypeError(format!(
                 "Header \"{k}\" must only contain numeric keys, \"{s}\" found"
             )));
         }
         let v = v.deref();
-        if !matches!(v, Value::Str(_)) {
+        if !matches!(v.kind(), Kind::Str(_)) {
             return Err(RuntimeError::TypeError(format!(
                 "Header \"{k}\" must only contain values of type string, {} found",
                 v.value_name()
@@ -110,14 +109,14 @@ pub fn build_headers(headers: &ZArray) -> RtResult<ZStr> {
         "in-reply-to",
     ];
     let mut out = Vec::new();
-    for (k, v) in headers.iter() {
-        let key = match k {
-            ArrayKey::Int(i) => {
+    for (k, v) in headers {
+        let key = match k.kind() {
+            KeyRef::Int(i) => {
                 return Err(RuntimeError::TypeError(format!(
                     "Header name cannot be numeric, {i} given"
                 )))
             }
-            ArrayKey::Str(s) => s.as_bytes(),
+            KeyRef::Str(s) => s.as_bytes(),
         };
         let v = v.deref();
         let lower = key.to_ascii_lowercase();
@@ -132,9 +131,9 @@ pub fn build_headers(headers: &ZArray) -> RtResult<ZStr> {
             ));
         }
         if let Some(target) = SINGLE.iter().find(|t| t.as_bytes() == lower.as_slice()) {
-            match &v {
-                Value::Str(_) => header_elem(&mut out, key, &v)?,
-                Value::Array(a) => {
+            match v.kind() {
+                Kind::Str(_) => header_elem(&mut out, key, &v)?,
+                Kind::Array(a) => {
                     if lower == target.as_bytes() {
                         return Err(RuntimeError::TypeError(format!(
                             "Header \"{target}\" must be of type string, array given"
@@ -142,11 +141,11 @@ pub fn build_headers(headers: &ZArray) -> RtResult<ZStr> {
                     }
                     header_elems(&mut out, key, a)?;
                 }
-                other => {
+                _ => {
                     return Err(RuntimeError::TypeError(format!(
                         "Header \"{}\" must be of type array|string, {} given",
                         String::from_utf8_lossy(key),
-                        other.value_name()
+                        v.value_name()
                     )))
                 }
             }

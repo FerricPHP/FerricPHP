@@ -10,6 +10,8 @@
 
 use php_runtime::float::format_double;
 use php_runtime::{ops, ArrayKey, CollectingContext, ErrorLevel, RuntimeError, Value, ZArray};
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 fn operands() -> Vec<Value> {
     let arr = |items: &[(ArrayKey, i64)]| {
@@ -68,9 +70,9 @@ fn hex(b: &[u8]) -> String {
 }
 
 fn json(v: &Value) -> String {
-    match v {
-        Value::Int(i) => i.to_string(),
-        Value::Array(a) => {
+    match v.kind() {
+        Kind::Int(i) => i.to_string(),
+        Kind::Array(a) => {
             if a.is_list() {
                 let items: Vec<String> = a.values().map(json).collect();
                 format!("[{}]", items.join(","))
@@ -89,13 +91,13 @@ fn json(v: &Value) -> String {
 }
 
 fn rep(v: &Value) -> String {
-    match v {
-        Value::Int(i) => format!("i:{i}"),
-        Value::Float(f) => format!("d:{}", format_double(*f, -1, true)),
-        Value::Str(s) => format!("s:{}", hex(s.as_bytes())),
-        Value::Bool(b) => format!("b:{}", i32::from(*b)),
-        Value::Null => "n".to_string(),
-        Value::Array(_) => format!("a:{}", json(v)),
+    match v.kind() {
+        Kind::Int(i) => format!("i:{i}"),
+        Kind::Float(f) => format!("d:{}", format_double(*f, -1, true)),
+        Kind::Str(s) => format!("s:{}", hex(s.as_bytes())),
+        Kind::Bool(b) => format!("b:{}", i32::from(*b)),
+        Kind::Undef | Kind::Null => "n".to_string(),
+        Kind::Array(_) => format!("a:{}", json(v)),
         _ => "?".to_string(),
     }
 }

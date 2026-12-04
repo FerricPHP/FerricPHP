@@ -15,6 +15,8 @@
     clippy::type_complexity
 )]
 
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -137,7 +139,7 @@ impl RuntimeContext for Host {
     }
 
     fn compare_objects(&mut self, op1: &Value, op2: &Value) -> RtResult<i32> {
-        if let (Value::Object(a), Value::Object(b)) = (op1, op2) {
+        if let (Kind::Object(a), Kind::Object(b)) = (op1.kind(), op2.kind()) {
             if Obj::ptr_eq(a, b) {
                 return Ok(0);
             }
@@ -147,16 +149,16 @@ impl RuntimeContext for Host {
             return Ok(1);
         }
         // zend_std_compare_objects: object vs scalar.
-        let (obj, other, lhs) = match (op1, op2) {
-            (Value::Object(o), v) => (o.clone(), v.clone(), true),
-            (v, Value::Object(o)) => (o.clone(), v.clone(), false),
+        let (obj, other, lhs) = match (op1.kind(), op2.kind()) {
+            (Kind::Object(o), _) => (o.clone(), op2.clone(), true),
+            (_, Kind::Object(o)) => (o.clone(), op1.clone(), false),
             _ => return Ok(1),
         };
-        let target = match other {
-            Value::Bool(_) => CastTarget::Bool,
-            Value::Int(_) => CastTarget::Int,
-            Value::Float(_) => CastTarget::Float,
-            Value::Null => CastTarget::Null,
+        let target = match other.kind() {
+            Kind::Bool(_) => CastTarget::Bool,
+            Kind::Int(_) => CastTarget::Int,
+            Kind::Float(_) => CastTarget::Float,
+            Kind::Undef | Kind::Null => CastTarget::Null,
             _ => CastTarget::String,
         };
         let Some(casted) = self.cast_object(&obj, target)? else {
@@ -187,7 +189,8 @@ impl SxeHost for Host {
 }
 
 pub fn fixtures() -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-simplexml")).join("../../modules/php-src/ext/simplexml/tests")
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-simplexml"))
+        .join("../../modules/php-src/ext/simplexml/tests")
 }
 
 pub fn fixture(name: &str) -> String {
@@ -281,8 +284,8 @@ impl T {
     }
 
     pub fn sxe(&mut self, v: &Value) -> SxeRef {
-        match v {
-            Value::Object(o) => self.h.sxe_unwrap(o).expect("not a SimpleXMLElement"),
+        match v.kind() {
+            Kind::Object(o) => self.h.sxe_unwrap(o).expect("not a SimpleXMLElement"),
             other => panic!("not an object: {}", other.type_name()),
         }
     }
@@ -357,7 +360,7 @@ impl T {
     pub fn path(&mut self, v: &Value, names: &[&str]) -> Value {
         let mut cur = v.clone();
         for n in names {
-            if !matches!(cur, Value::Object(_)) {
+            if !cur.is_object() {
                 return Value::Null;
             }
             cur = self.prop(&cur, n);
@@ -750,8 +753,8 @@ impl T {
     }
 
     pub fn class_of(v: &Value) -> String {
-        match v {
-            Value::Object(o) => o.class_name().to_string_lossy(),
+        match v.kind() {
+            Kind::Object(o) => o.class_name().to_string_lossy(),
             _ => String::new(),
         }
     }

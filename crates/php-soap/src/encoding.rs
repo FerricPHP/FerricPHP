@@ -10,6 +10,7 @@
 //! user `typemap` callbacks, multi-references and the SOAP 1.1/1.2,
 //! rpc/document and encoded/literal variations.
 
+use php_runtime::KeyRef;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -61,17 +62,17 @@ pub(crate) fn is_class(obj: &Obj, name: &str) -> bool {
 
 /// `Z_TYPE_P` as used to index the encoder table.
 pub(crate) fn type_code(v: &Value) -> i64 {
-    match v {
-        Value::Null => IS_NULL,
-        Value::Bool(false) => IS_FALSE,
-        Value::Bool(true) => IS_TRUE,
-        Value::Int(_) => IS_LONG,
-        Value::Float(_) => IS_DOUBLE,
-        Value::Str(_) => IS_STRING,
-        Value::Array(_) => IS_ARRAY,
-        Value::Object(_) => IS_OBJECT,
-        Value::Resource(_) => IS_RESOURCE,
-        Value::Reference(r) => type_code(&r.get()),
+    match v.kind() {
+        php_runtime::Kind::Undef | php_runtime::Kind::Null => IS_NULL,
+        php_runtime::Kind::Bool(false) => IS_FALSE,
+        php_runtime::Kind::Bool(true) => IS_TRUE,
+        php_runtime::Kind::Int(_) => IS_LONG,
+        php_runtime::Kind::Float(_) => IS_DOUBLE,
+        php_runtime::Kind::Str(_) => IS_STRING,
+        php_runtime::Kind::Array(_) => IS_ARRAY,
+        php_runtime::Kind::Object(_) => IS_OBJECT,
+        php_runtime::Kind::Resource(_) => IS_RESOURCE,
+        php_runtime::Kind::Reference(r) => type_code(&r.get()),
     }
 }
 
@@ -90,8 +91,8 @@ fn lossy(b: &[u8]) -> String {
 }
 
 fn str_of(v: Option<&Value>) -> Option<ZStr> {
-    match v.map(Value::deref) {
-        Some(Value::Str(s)) => Some(s),
+    match v.map(Value::deref).map(Value::into_owned) {
+        Some(php_runtime::Owned::Str(s)) => Some(s),
         _ => None,
     }
 }
@@ -394,11 +395,11 @@ fn insert_at(arr: &mut ZArray, pos: &[i32], val: Value) {
         return;
     }
     let slot = t.lookup(i64::from(pos[0]));
-    if !matches!(slot, Value::Array(_)) {
-        *slot = Value::Array(ZArray::new());
+    if !matches!(slot.kind(), php_runtime::Kind::Array(_)) {
+        slot.set(Value::Array(ZArray::new()));
     }
-    if let Value::Array(inner) = slot {
-        insert_at(inner, &pos[1..], val);
+    if let php_runtime::KindMut::Array(mut inner) = slot.kind_mut() {
+        insert_at(&mut inner, &pos[1..], val);
     }
 }
 
@@ -574,7 +575,7 @@ impl<'h> EncodeCtx<'h> {
 
     /// `get_serialization_string_from_zval`.
     fn serialization_string(&mut self, v: &Value) -> SoapResult<Vec<u8>> {
-        if let Value::Object(o) = v {
+        if let php_runtime::Kind::Object(o) = v.kind() {
             match self.host.enum_kind(o) {
                 EnumKind::NotEnum => {}
                 EnumKind::Pure => {
@@ -589,14 +590,14 @@ impl<'h> EncodeCtx<'h> {
 
     /// `get_serialization_long_from_zval`.
     fn serialization_long(&mut self, v: &Value) -> SoapResult<i64> {
-        if let Value::Object(o) = v {
+        if let php_runtime::Kind::Object(o) = v.kind() {
             match self.host.enum_kind(o) {
                 EnumKind::NotEnum => {}
                 EnumKind::Pure => {
                     self.defer_value_error("Non-backed enums have no default serialization");
                     return Ok(0);
                 }
-                EnumKind::Backed(Value::Int(i)) => return Ok(i),
+                EnumKind::Backed(b) if b.as_int().is_some() => return Ok(b.as_int().unwrap_or(0)),
                 EnumKind::Backed(_) => {
                     self.defer_value_error("String-backed enum cannot be serialized as int");
                     return Ok(0);
@@ -612,21 +613,23 @@ impl<'h> EncodeCtx<'h> {
         object: &Value,
         name: &[u8],
     ) -> SoapResult<Option<Value>> {
-        match object {
-            Value::Object(o) => Ok(self.host.read_property(o, name)?.map(|v| v.deref())),
-            Value::Array(a) => Ok(a.get_str(name).map(Value::deref)),
+        match object.kind() {
+            php_runtime::Kind::Object(o) => {
+                Ok(self.host.read_property(o, name)?.map(|v| v.deref()))
+            }
+            php_runtime::Kind::Array(a) => Ok(a.get_str(name).map(Value::deref)),
             _ => Ok(None),
         }
     }
 
     /// `set_zval_property`.
     fn set_property(&mut self, object: &mut Value, name: &[u8], val: Value) -> SoapResult<()> {
-        match object {
-            Value::Object(o) => {
+        match object.kind_mut() {
+            php_runtime::KindMut::Object(o) => {
                 let o = o.clone();
                 self.host.write_property(&o, name, val)?;
             }
-            Value::Array(a) => {
+            php_runtime::KindMut::Array(mut a) => {
                 a.make_mut().insert(ArrayKey::Str(ZStr::from(name)), val);
             }
             _ => {}
@@ -635,12 +638,12 @@ impl<'h> EncodeCtx<'h> {
     }
 
     fn unset_property(&mut self, object: &mut Value, name: &[u8]) -> SoapResult<()> {
-        match object {
-            Value::Object(o) => {
+        match object.kind_mut() {
+            php_runtime::KindMut::Object(o) => {
                 let o = o.clone();
                 self.host.unset_property(&o, name)?;
             }
-            Value::Array(a) => {
+            php_runtime::KindMut::Array(mut a) => {
                 a.make_mut().remove(&ArrayKey::Str(ZStr::from(name)));
             }
             _ => {}
@@ -656,7 +659,7 @@ impl<'h> EncodeCtx<'h> {
 
     /// `soap_check_zval_ref`.
     fn check_zval_ref(&mut self, doc: &mut Doc, data: &Value, node: NodeId) -> bool {
-        let Value::Object(o) = data else {
+        let php_runtime::Kind::Object(o) = data.kind() else {
             return false;
         };
         let handle = o.handle();
@@ -781,9 +784,11 @@ impl<'h> EncodeCtx<'h> {
         check_class_map: bool,
     ) -> SoapResult<Option<NodeId>> {
         let data = data.deref();
-        if let Value::Object(o) = &data {
+        if let php_runtime::Kind::Object(o) = data.kind() {
             if is_class(o, "SoapVar") {
-                let Some(Value::Int(ztype)) = self.soap_var_slot(o, "enc_type") else {
+                let Some(php_runtime::Owned::Int(ztype)) =
+                    self.soap_var_slot(o, "enc_type").map(Value::into_owned)
+                else {
                     bail!("Encoding: SoapVar has no 'enc_type' property");
                 };
                 let zstype = str_of(self.soap_var_slot(o, "enc_stype").as_ref());
@@ -840,14 +845,16 @@ impl<'h> EncodeCtx<'h> {
         let mut encode = encode;
         let mut add_type = false;
         if check_class_map {
-            if let (Some(class_map), Value::Object(o)) = (self.class_map.clone(), &data) {
+            if let (Some(class_map), php_runtime::Kind::Object(o)) =
+                (self.class_map.clone(), &data.kind())
+            {
                 if !self.protected.contains(&(o.handle() as usize)) {
                     let class = o.class_name();
-                    for (key, val) in class_map.iter() {
-                        let ArrayKey::Str(type_name) = key else {
+                    for (key, val) in &class_map {
+                        let KeyRef::Str(type_name) = key.kind() else {
                             continue;
                         };
-                        let Value::Str(cn) = val.deref() else {
+                        let php_runtime::Owned::Str(cn) = val.deref().into_owned() else {
                             continue;
                         };
                         if !cn.eq_ignore_ascii_case(class.as_bytes()) {
@@ -993,9 +1000,9 @@ impl<'h> EncodeCtx<'h> {
             ToXml::Double => self.to_xml_double(doc, &enc, data, style, parent)?,
             ToXml::Bool => self.to_xml_bool(doc, &enc, data, style, parent)?,
             ToXml::GuessArrayMap => {
-                let e = match data {
-                    Value::Array(a) if !is_list(a) => conv(APACHE_MAP),
-                    Value::Array(_) => conv(SOAP_ENC_ARRAY),
+                let e = match data.kind() {
+                    php_runtime::Kind::Array(a) if !is_list(a) => conv(APACHE_MAP),
+                    php_runtime::Kind::Array(_) => conv(SOAP_ENC_ARRAY),
                     _ => conv(IS_NULL),
                 };
                 return self.master_to_xml(doc, Some(e), data, style, parent);
@@ -1142,7 +1149,7 @@ impl<'h> EncodeCtx<'h> {
             ),
         };
         let content: Vec<u8> = content.into_iter().take_while(|&c| c != 0).collect();
-        if content.len() % 2 != 0 {
+        if !content.len().is_multiple_of(2) {
             bail!(
                 "Encoding: Type '{}' value must contain an even number of hexadecimal digits",
                 enc.type_name()
@@ -1244,7 +1251,7 @@ impl<'h> EncodeCtx<'h> {
         parent: NodeId,
     ) -> SoapResult<NodeId> {
         let ret = Self::bogus(doc, parent);
-        if matches!(data, Value::Null) {
+        if data.is_null() {
             if style == SOAP_ENCODED {
                 self.set_xsi_nil(doc, ret);
             }
@@ -1278,7 +1285,7 @@ impl<'h> EncodeCtx<'h> {
         parent: NodeId,
     ) -> SoapResult<NodeId> {
         let ret = Self::bogus(doc, parent);
-        if matches!(data, Value::Null) {
+        if data.is_null() {
             if style == SOAP_ENCODED {
                 self.set_xsi_nil(doc, ret);
             }
@@ -1302,15 +1309,15 @@ impl<'h> EncodeCtx<'h> {
     ) -> SoapResult<NodeId> {
         const HEX: &[u8; 16] = b"0123456789ABCDEF";
         let ret = Self::bogus(doc, parent);
-        if matches!(data, Value::Null) {
+        if data.is_null() {
             if style == SOAP_ENCODED {
                 self.set_xsi_nil(doc, ret);
             }
             return Ok(ret);
         }
-        let s = match data {
-            Value::Str(s) => s.as_bytes().to_vec(),
-            other => self.serialization_string(other)?,
+        let s = match data.kind() {
+            php_runtime::Kind::Str(s) => s.as_bytes().to_vec(),
+            _ => self.serialization_string(data)?,
         };
         let mut out = Vec::with_capacity(s.len() * 2);
         for b in s {
@@ -1333,13 +1340,13 @@ impl<'h> EncodeCtx<'h> {
         parent: NodeId,
     ) -> SoapResult<NodeId> {
         let ret = Self::bogus(doc, parent);
-        if matches!(data, Value::Null) {
+        if data.is_null() {
             if style == SOAP_ENCODED {
                 self.set_xsi_nil(doc, ret);
             }
             return Ok(ret);
         }
-        if let Value::Float(d) = data {
+        if let php_runtime::Kind::Float(d) = data.kind() {
             let f = d.floor();
             let s = if f.is_nan() {
                 "NAN".to_owned()
@@ -1368,7 +1375,7 @@ impl<'h> EncodeCtx<'h> {
         parent: NodeId,
     ) -> SoapResult<NodeId> {
         let ret = Self::bogus(doc, parent);
-        if matches!(data, Value::Null) {
+        if data.is_null() {
             if style == SOAP_ENCODED {
                 self.set_xsi_nil(doc, ret);
             }
@@ -1394,7 +1401,7 @@ impl<'h> EncodeCtx<'h> {
         parent: NodeId,
     ) -> SoapResult<NodeId> {
         let ret = Self::bogus(doc, parent);
-        if matches!(data, Value::Null) {
+        if data.is_null() {
             if style == SOAP_ENCODED {
                 self.set_xsi_nil(doc, ret);
             }
@@ -1420,14 +1427,14 @@ impl<'h> EncodeCtx<'h> {
         parent: NodeId,
     ) -> SoapResult<NodeId> {
         let ret = Self::bogus(doc, parent);
-        if matches!(data, Value::Null) {
+        if data.is_null() {
             if style == SOAP_ENCODED {
                 self.set_xsi_nil(doc, ret);
             }
             return Ok(ret);
         }
-        match data {
-            Value::Int(ts) => {
+        match data.kind() {
+            php_runtime::Kind::Int(ts) => {
                 let Some(tm) = self.host.localtime(*ts) else {
                     bail!("Encoding: Invalid timestamp {ts}");
                 };
@@ -1451,8 +1458,8 @@ impl<'h> EncodeCtx<'h> {
                 }
                 doc.set_content(ret, s.as_bytes());
             }
-            Value::Str(s) => doc.set_content(ret, s.as_bytes()),
-            Value::Object(o) if self.host.instance_of(o, "DateTimeInterface") => {
+            php_runtime::Kind::Str(s) => doc.set_content(ret, s.as_bytes()),
+            php_runtime::Kind::Object(o) if self.host.instance_of(o, "DateTimeInterface") => {
                 match self.host.format_date(o, ext_format) {
                     Some(s) => doc.set_content(ret, &s),
                     None => bail!("Encoding: Invalid DateTimeInterface"),
@@ -1490,7 +1497,7 @@ impl<'h> EncodeCtx<'h> {
             }
         });
         let ret = Self::bogus(doc, parent);
-        if matches!(data, Value::Null) {
+        if data.is_null() {
             if style == SOAP_ENCODED {
                 self.set_xsi_nil(doc, ret);
             }
@@ -1498,12 +1505,13 @@ impl<'h> EncodeCtx<'h> {
         }
         let saved = self.refs.take();
         let result = (|| -> SoapResult<Vec<u8>> {
-            let items: Vec<Value> = match data {
-                Value::Array(a) => a.values().cloned().collect(),
-                other => {
-                    let s = match other {
-                        Value::Str(s) => s.as_bytes().to_vec(),
-                        v => self.serialization_string(v)?,
+            let items: Vec<Value> = match data.kind() {
+                php_runtime::Kind::Array(a) => a.values().cloned().collect(),
+                _ => {
+                    let s = if let php_runtime::Kind::Str(s) = data.kind() {
+                        s.as_bytes().to_vec()
+                    } else {
+                        self.serialization_string(data)?
                     };
                     let s: Vec<u8> = s.into_iter().take_while(|&c| c != 0).collect();
                     whitespace_collapse(&s)
@@ -1566,12 +1574,12 @@ impl<'h> EncodeCtx<'h> {
         style: i64,
         parent: NodeId,
     ) -> SoapResult<Option<NodeId>> {
-        if let Value::Array(a) = data {
+        if let php_runtime::Kind::Array(a) = data.kind() {
             let mut ret = None;
             let any = conv(XSD_ANYXML);
-            for (k, el) in a.iter() {
+            for (k, el) in a {
                 ret = self.master_to_xml(doc, Some(any), el, style, parent)?;
-                if let (Some(r), ArrayKey::Str(name)) = (ret, k) {
+                if let (Some(r), KeyRef::Str(name)) = (ret, k.kind()) {
                     if doc.kind(r) != Kind::TextNoEnc {
                         doc.set_name(r, name.as_bytes());
                     }
@@ -1596,7 +1604,7 @@ impl<'h> EncodeCtx<'h> {
         let mut ret = None;
         if let Some(cb) = enc.map.as_ref().and_then(|m| m.to_xml.clone()) {
             let r = self.host.call_callable(&cb, std::slice::from_ref(data))?;
-            if let Value::Str(s) = r {
+            if let php_runtime::Owned::Str(s) = r.into_owned() {
                 if let Ok(parsed) = Doc::parse(s.as_bytes()) {
                     if let Some(first) = parsed.first_top() {
                         ret = Some(doc.import(&parsed, first));
@@ -1717,9 +1725,9 @@ fn model_array_element(sdl: &Sdl, model: &Model) -> Option<TypeId> {
 }
 
 fn identity(v: &Value) -> Option<usize> {
-    match v {
-        Value::Object(o) => Some(o.handle() as usize),
-        Value::Array(a) => Some(a.addr()),
+    match v.kind() {
+        php_runtime::Kind::Object(o) => Some(o.handle() as usize),
+        php_runtime::Kind::Array(a) => Some(a.addr()),
         _ => None,
     }
 }
@@ -1932,9 +1940,9 @@ impl EncodeCtx<'_> {
     }
 
     fn props_of(&mut self, data: &Value) -> Option<ZArray> {
-        match data {
-            Value::Object(o) => Some(self.host.property_table(o)),
-            Value::Array(a) => Some(a.clone()),
+        match data.kind() {
+            php_runtime::Kind::Object(o) => Some(self.host.property_table(o)),
+            php_runtime::Kind::Array(a) => Some(a.clone()),
             _ => None,
         }
     }
@@ -1950,7 +1958,7 @@ impl EncodeCtx<'_> {
         parent: NodeId,
     ) -> SoapResult<NodeId> {
         let enc = self.enc(encode);
-        if matches!(data, Value::Null) {
+        if data.is_null() {
             let n = Self::bogus(doc, parent);
             if style == SOAP_ENCODED {
                 self.set_xsi_nil(doc, n);
@@ -1965,12 +1973,12 @@ impl EncodeCtx<'_> {
                 return Ok(xml_param);
             }
             if let Some(prop) = prop {
-                for (key, zprop) in prop.iter() {
+                for (key, zprop) in &prop {
                     let zprop = zprop.deref();
                     let e = self.get_conversion(type_code(&zprop))?;
                     let property = self.master_to_xml(doc, Some(e), &zprop, style, xml_param)?;
-                    if let (ArrayKey::Str(k), Some(p)) = (key, property) {
-                        let name = if matches!(data, Value::Object(_)) {
+                    if let (KeyRef::Str(k), Some(p)) = (key.kind(), property) {
+                        let name = if matches!(data.kind(), php_runtime::Kind::Object(_)) {
                             unmangle(k.as_bytes())
                         } else {
                             k.as_bytes()
@@ -2037,15 +2045,17 @@ impl EncodeCtx<'_> {
             return Ok(xml_param);
         }
         if let Some(prop) = &prop {
-            let array_el = match (data, &ty.attributes, &ty.model) {
-                (Value::Array(a), None, Some(m)) if is_list(a) => model_array_element(&sdl, m),
+            let array_el = match (data.kind(), &ty.attributes, &ty.model) {
+                (php_runtime::Kind::Array(a), None, Some(m)) if is_list(a) => {
+                    model_array_element(&sdl, m)
+                }
                 _ => None,
             };
             if let Some(ael) = array_el {
                 let el = sdl.ty(ael).clone();
                 for val in prop.values() {
                     let val = val.deref();
-                    let property = if matches!(val, Value::Null) && el.nillable {
+                    let property = if val.is_null() && el.nillable {
                         let p = Self::bogus(doc, xml_param);
                         self.set_xsi_nil(doc, p);
                         Some(p)
@@ -2167,18 +2177,20 @@ impl EncodeCtx<'_> {
             ModelKind::Element(t) => {
                 let el = sdl.ty(*t);
                 let data = self.get_property(object, el.name_str().as_bytes())?;
-                if let Some(Value::Null) = data {
-                    if !el.nillable && model.min_occurs > 0 && !strict {
-                        return Ok(0);
-                    }
+                if data.as_ref().is_some_and(Value::is_null)
+                    && !el.nillable
+                    && model.min_occurs > 0
+                    && !strict
+                {
+                    return Ok(0);
                 }
                 if let Some(data) = data {
                     let multi = model.max_occurs == -1 || model.max_occurs > 1;
-                    match &data {
-                        Value::Array(a) if multi && is_list(a) => {
+                    match data.kind() {
+                        php_runtime::Kind::Array(a) if multi && is_list(a) => {
                             for val in a.values() {
                                 let val = val.deref();
-                                let property = if matches!(val, Value::Null) && el.nillable {
+                                let property = if val.is_null() && el.nillable {
                                     let p = Self::bogus(doc, node);
                                     self.set_xsi_nil(doc, p);
                                     Some(p)
@@ -2197,11 +2209,11 @@ impl EncodeCtx<'_> {
                             }
                         }
                         _ => {
-                            let property = if matches!(data, Value::Null) && el.nillable {
+                            let property = if data.is_null() && el.nillable {
                                 let p = Self::bogus(doc, node);
                                 self.set_xsi_nil(doc, p);
                                 Some(p)
-                            } else if matches!(data, Value::Null) && model.min_occurs == 0 {
+                            } else if data.is_null() && model.min_occurs == 0 {
                                 return Ok(1);
                             } else {
                                 let p = self.master_to_xml(doc, el.encode, &data, style, node)?;
@@ -2236,8 +2248,8 @@ impl EncodeCtx<'_> {
                 if let Some(data) = self.get_property(object, b"any")? {
                     let enc = conv(XSD_ANYXML);
                     let multi = model.max_occurs == -1 || model.max_occurs > 1;
-                    match &data {
-                        Value::Array(a) if multi && is_list(a) => {
+                    match data.kind() {
+                        php_runtime::Kind::Array(a) if multi && is_list(a) => {
                             for val in a.values() {
                                 self.master_to_xml(doc, Some(enc), val, style, node)?;
                             }
@@ -2372,7 +2384,7 @@ impl EncodeCtx<'_> {
                         next = doc.get_node(doc.next(n), &name, None);
                     }
                     val = Value::Array(arr);
-                } else if (!matches!(val, Value::Null) || !el.nillable)
+                } else if (!val.is_null() || !el.nillable)
                     && self.features & SOAP_SINGLE_ELEMENT_ARRAYS != 0
                     && (model.max_occurs == -1 || model.max_occurs > 1)
                 {
@@ -2418,7 +2430,7 @@ impl EncodeCtx<'_> {
             if self.get_property(ret, doc.name(n))?.is_none() {
                 let mut val = self.master_to_zval(Some(anyxml), doc, n)?;
                 if let Some(a) = &any {
-                    if !matches!(a, Value::Array(_)) {
+                    if !matches!(a.kind(), php_runtime::Kind::Array(_)) {
                         let mut arr = ZArray::new();
                         match &name {
                             Some(nm) => {
@@ -2431,14 +2443,15 @@ impl EncodeCtx<'_> {
                         any = Some(Value::Array(arr));
                     }
                 }
-                if matches!(&val, Value::Str(s) if s.as_bytes().first() == Some(&b'<')) {
+                if matches!(val.kind(), php_runtime::Kind::Str(s) if s.as_bytes().first() == Some(&b'<'))
+                {
                     name = None;
                     while let Some(next) = doc.next(n) {
                         let val2 = self.master_to_zval(Some(anyxml), doc, next)?;
-                        let Value::Str(s2) = &val2 else {
+                        let php_runtime::Kind::Str(s2) = val2.kind() else {
                             break;
                         };
-                        let Value::Str(s1) = &val else {
+                        let php_runtime::Kind::Str(s1) = val.kind() else {
                             break;
                         };
                         if s1.as_bytes().first() != Some(&b'<') {
@@ -2450,35 +2463,31 @@ impl EncodeCtx<'_> {
                 } else {
                     name = Some(doc.name(n).to_vec());
                 }
-                match any.as_mut() {
-                    None => {
-                        if let Some(nm) = name.take() {
-                            any = Some(Value::Array(ZArray::from_pairs([(
-                                ArrayKey::from_bytes(&nm),
-                                val,
-                            )])));
-                        } else {
-                            any = Some(val);
-                        }
+                if any.is_none() {
+                    if let Some(nm) = name.take() {
+                        any = Some(Value::Array(ZArray::from_pairs([(
+                            ArrayKey::from_bytes(&nm),
+                            val,
+                        )])));
+                    } else {
+                        any = Some(val);
                     }
-                    Some(Value::Array(arr)) => {
-                        if let Some(nm) = name.take() {
-                            let key = ArrayKey::from_bytes(&nm);
-                            let t = arr.make_mut();
-                            match t.get_mut(&key) {
-                                Some(Value::Array(el)) => {
-                                    let _ = el.make_mut().push(val);
-                                }
-                                Some(_) => {}
-                                None => {
-                                    t.insert(key, val);
+                } else if let Some(t) = any.as_mut().and_then(Value::as_array_mut) {
+                    if let Some(nm) = name.take() {
+                        let key = ArrayKey::from_bytes(&nm);
+                        match t.get_mut(&key) {
+                            Some(el) => {
+                                if let Some(inner) = el.as_array_mut() {
+                                    let _ = inner.push(val);
                                 }
                             }
-                        } else {
-                            let _ = arr.make_mut().push(val);
+                            None => {
+                                t.insert(key, val);
+                            }
                         }
+                    } else {
+                        let _ = t.push(val);
                     }
-                    Some(_) => {}
                 }
             }
             node = doc.next(n);
@@ -2510,7 +2519,7 @@ impl EncodeCtx<'_> {
                 if classname.is_none() {
                     classname = cm.get_str(ts.as_bytes()).map(Value::deref);
                 }
-                if let Some(Value::Str(cn)) = classname {
+                if let Some(php_runtime::Owned::Str(cn)) = classname.map(Value::into_owned) {
                     if let Some(c) = self.host.fetch_class(cn.as_bytes())? {
                         ce = c;
                     }
@@ -2552,9 +2561,12 @@ impl EncodeCtx<'_> {
                         }
                     }
                     Some(prop) => {
-                        let mut arr = match prop {
-                            Value::Array(a) => a,
-                            other => ZArray::from_values([other]),
+                        let mut arr = match prop.into_owned() {
+                            php_runtime::Owned::Array(a) => a,
+                            other => {
+                                let other = Value::from(other);
+                                ZArray::from_values([other])
+                            }
                         };
                         let _ = arr.make_mut().push(tmp_val);
                         self.set_property(&mut ret, &name, Value::Array(arr))?;
@@ -2621,7 +2633,7 @@ impl EncodeCtx<'_> {
                 };
                 self.add_xml_ref(doc, data, &ret);
                 redo_any = self.get_property(&ret, b"any")?.is_some();
-                if let Value::Object(o) = &ret {
+                if let php_runtime::Kind::Object(o) = ret.kind() {
                     if !is_std {
                         self.host.set_object_class(o, &ce);
                     }
@@ -2700,7 +2712,7 @@ impl EncodeCtx<'_> {
         array: &Value,
         out: &mut Vec<u8>,
     ) -> SoapResult<Option<EncRef>> {
-        let Value::Array(a) = array else {
+        let php_runtime::Kind::Array(a) = array.kind() else {
             out.extend_from_slice(b"xsd:anyType");
             return Ok(Some(conv(XSD_ANYTYPE)));
         };
@@ -2711,9 +2723,11 @@ impl EncodeCtx<'_> {
         let (mut cur_ns, mut prev_ns): (Option<ZStr>, Option<ZStr>) = (None, None);
         for tmp in a.values() {
             let tmp = tmp.deref();
-            match &tmp {
-                Value::Object(o) if is_class(o, "SoapVar") => {
-                    let Some(Value::Int(t)) = self.soap_var_slot(o, "enc_type") else {
+            match tmp.kind() {
+                php_runtime::Kind::Object(o) if is_class(o, "SoapVar") => {
+                    let Some(php_runtime::Owned::Int(t)) =
+                        self.soap_var_slot(o, "enc_type").map(Value::into_owned)
+                    else {
                         bail!("Encoding: SoapVar has no 'enc_type' property");
                     };
                     cur_type = t;
@@ -2724,13 +2738,13 @@ impl EncodeCtx<'_> {
                     cur_stype = str_of(self.soap_var_slot(o, "enc_stype").as_ref());
                     cur_ns = str_of(self.soap_var_slot(o, "enc_ns").as_ref());
                 }
-                Value::Array(inner) if !is_list(inner) => {
+                php_runtime::Kind::Array(inner) if !is_list(inner) => {
                     cur_type = APACHE_MAP;
                     cur_stype = None;
                     cur_ns = None;
                 }
-                other => {
-                    cur_type = type_code(other);
+                _ => {
+                    cur_type = type_code(&tmp);
                     cur_stype = None;
                     cur_ns = None;
                 }
@@ -2829,7 +2843,7 @@ impl EncodeCtx<'_> {
     ) -> SoapResult<()> {
         let dimension = dims.len();
         let d0 = dims.first().copied().unwrap_or(0);
-        if let Some(Value::Array(a)) = data {
+        if let Some(php_runtime::Kind::Array(a)) = data.map(Value::kind) {
             if self.protected.contains(&a.addr()) {
                 return Err(SoapError::Runtime(RuntimeError::ValueError(
                     "Recursive array cannot be encoded".into(),
@@ -2948,7 +2962,7 @@ impl EncodeCtx<'_> {
         } else {
             SOAP_1_2_ENC_NAMESPACE
         };
-        if matches!(data, Value::Null) {
+        if data.is_null() {
             if style == SOAP_ENCODED {
                 self.set_xsi_nil(doc, xml_param);
                 if self.features & SOAP_USE_XSI_ARRAY_TYPE != 0 {
@@ -2960,14 +2974,14 @@ impl EncodeCtx<'_> {
             return Ok(xml_param);
         }
         let converted;
-        let data = match data {
-            Value::Object(o) if self.host.instance_of(o, "Traversable") => {
+        let data = match data.kind() {
+            php_runtime::Kind::Object(o) if self.host.instance_of(o, "Traversable") => {
                 converted = self.traversable_to_array(o)?;
                 &converted
             }
-            other => other,
+            _ => data,
         };
-        if let Value::Array(a) = data {
+        if let php_runtime::Kind::Array(a) = data.kind() {
             let i = i32::try_from(a.len()).unwrap_or(i32::MAX);
             let sdl = self.sdl_rc();
             let mut array_type: Vec<u8> = Vec::new();
@@ -3010,14 +3024,18 @@ impl EncodeCtx<'_> {
                 d[0] = i;
                 let mut el = data.clone();
                 for slot in d.iter_mut().skip(1) {
-                    let first = match &el {
-                        Value::Array(x) if !x.is_empty() => x.values().next().map(Value::deref),
+                    let first = match el.kind() {
+                        php_runtime::Kind::Array(x) if !x.is_empty() => {
+                            x.values().next().map(Value::deref)
+                        }
                         _ => None,
                     };
                     if let Some(f) = first {
                         el = f;
-                        *slot = match &el {
-                            Value::Array(x) => i32::try_from(x.len()).unwrap_or(i32::MAX),
+                        *slot = match el.kind() {
+                            php_runtime::Kind::Array(x) => {
+                                i32::try_from(x.len()).unwrap_or(i32::MAX)
+                            }
                             _ => 0,
                         };
                     }
@@ -3311,13 +3329,13 @@ impl EncodeCtx<'_> {
         parent: NodeId,
     ) -> SoapResult<Option<NodeId>> {
         let xml_param = Self::bogus(doc, parent);
-        if matches!(data, Value::Null) {
+        if data.is_null() {
             if style == SOAP_ENCODED {
                 self.set_xsi_nil(doc, xml_param);
             }
             return Ok(Some(xml_param));
         }
-        if let Value::Array(a) = data {
+        if let php_runtime::Kind::Array(a) = data.kind() {
             if self.protected.contains(&a.addr()) {
                 return Err(SoapError::Runtime(RuntimeError::ValueError(
                     "Recursive array cannot be encoded".into(),
@@ -3325,17 +3343,17 @@ impl EncodeCtx<'_> {
             }
             self.protected.insert(a.addr());
             let r = (|| -> SoapResult<()> {
-                for (k, v) in a.iter() {
+                for (k, v) in a {
                     let item = doc.add_element(xml_param, b"item");
                     let key = doc.add_element(item, b"key");
-                    match k {
-                        ArrayKey::Str(s) => {
+                    match k.kind() {
+                        KeyRef::Str(s) => {
                             if style == SOAP_ENCODED {
                                 self.set_xsi_type(doc, key, b"xsd:string");
                             }
                             doc.set_content(key, s.as_bytes());
                         }
-                        ArrayKey::Int(i) => {
+                        KeyRef::Int(i) => {
                             if style == SOAP_ENCODED {
                                 self.set_xsi_type(doc, key, b"xsd:int");
                             }
@@ -3381,11 +3399,11 @@ impl EncodeCtx<'_> {
             };
             let k = self.master_to_zval(None, doc, key)?;
             let v = self.master_to_zval(None, doc, value)?;
-            match k {
-                Value::Str(s) => {
+            match k.into_owned() {
+                php_runtime::Owned::Str(s) => {
                     ret.make_mut().insert(ArrayKey::from_zstr(&s), v);
                 }
-                Value::Int(i) => {
+                php_runtime::Owned::Int(i) => {
                     ret.make_mut().insert(i, v);
                 }
                 _ => bail!(
@@ -3401,6 +3419,8 @@ impl EncodeCtx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn base64_matches_php() {
@@ -3448,10 +3468,14 @@ mod tests {
         assert_eq!(pos, [7, 0]);
         let mut arr = ZArray::new();
         insert_at(&mut arr, &[1, 0], Value::Int(5));
-        let Some(Value::Array(inner)) = arr.get(&ArrayKey::Int(1)) else {
+        let Some(php_runtime::Kind::Array(inner)) = arr.get(&ArrayKey::Int(1)).map(Value::kind)
+        else {
             panic!("nested array expected");
         };
-        assert!(matches!(inner.get(&ArrayKey::Int(0)), Some(Value::Int(5))));
+        assert!(matches!(
+            inner.get(&ArrayKey::Int(0)).map(Value::kind),
+            Some(php_runtime::Kind::Int(5))
+        ));
     }
 
     #[test]

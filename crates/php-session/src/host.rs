@@ -4,6 +4,7 @@
 
 use crate::state::SessionState;
 use php_runtime::serialize::UnserializeOptions;
+use php_runtime::Kind;
 use php_runtime::{
     ErrorLevel, Obj, PhpRef, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
 };
@@ -95,7 +96,7 @@ pub trait SessionHost: RuntimeContext {
     /// lone references.
     fn unwrap_unserialized_cells(&mut self, values: &mut [Value]) {
         for v in values {
-            if matches!(v, Value::Reference(r) if r.refcount() == 1) {
+            if matches!(v.kind(), Kind::Reference(r) if r.refcount() == 1) {
                 v.unwrap_reference();
             }
         }

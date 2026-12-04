@@ -27,6 +27,7 @@ use crate::ext::{ClassHooks, NativeIterator};
 use crate::func::{flags, Args};
 use crate::object;
 use crate::vm::{Vm, VmResult};
+use php_runtime::Owned;
 use php_runtime::{ArrayKey, HashTable, Obj, ObjWeak, PhpRef, PropertyPurpose, Value, ZArray};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -188,7 +189,7 @@ fn weakref_construct(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 
 /// `WeakReference::create()`: one `WeakReference` per live referent.
 fn weakref_create(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Value::Object(target) = a.at(0).deref() else {
+    let Owned::Object(target) = a.at(0).deref().into_owned() else {
         return Ok(Value::Null);
     };
     let handle = target.handle();
@@ -298,7 +299,7 @@ impl MapState {
             return;
         }
         e.transient = false;
-        if let Value::Reference(r) = &e.value {
+        if let Some(r) = e.value.as_php_ref() {
             if r.refcount() == 1 {
                 let v = r.get();
                 e.value = v;
@@ -398,8 +399,8 @@ fn map_state(vm: &mut Vm, o: &Obj) -> VmResult<Rc<MapCell>> {
 
 /// The key operand as an object (`WeakMap key must be an object`).
 fn key_object(vm: &mut Vm, key: &Value) -> VmResult<Obj> {
-    match key.deref() {
-        Value::Object(o) => Ok(o),
+    match key.deref().into_owned() {
+        Owned::Object(o) => Ok(o),
         _ => Err(vm.make_throw("TypeError", "WeakMap key must be an object")),
     }
 }
@@ -446,7 +447,7 @@ fn map_read_dimension(vm: &mut Vm, o: &Obj, key: &Value) -> VmResult<Option<Valu
     let Some(e) = st.entries[i].as_mut() else {
         return Ok(Some(Value::Null));
     };
-    if let Value::Reference(r) = &e.value {
+    if let Some(r) = e.value.as_php_ref() {
         return Ok(Some(Value::Reference(r.clone())));
     }
     let r = PhpRef::new(std::mem::take(&mut e.value));
@@ -631,10 +632,10 @@ impl NativeIterator for MapIter {
         if !self.by_ref {
             return Ok(e.value.deref());
         }
-        if !matches!(e.value, Value::Reference(_)) {
+        if !e.value.ty_in(php_runtime::tymask::REFERENCE) {
             e.value = Value::Reference(PhpRef::new(std::mem::take(&mut e.value)));
         }
-        let Value::Reference(r) = &e.value else {
+        let Some(r) = e.value.as_php_ref() else {
             return Ok(Value::Null);
         };
         let r = r.clone();

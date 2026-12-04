@@ -13,6 +13,7 @@ use php_runtime::{
     ArrayKey, BinaryOp, CastTarget, ErrorLevel, HashTable, Obj, ObjectDump, ObjectKind,
     PropertyPurpose, PropertySlot, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
 };
+use php_runtime::{KeyRef, Kind, Owned};
 use php_support::output::{OutputHost, OutputStack};
 use std::io::Write;
 
@@ -43,22 +44,28 @@ impl Vm {
         let mut buf = [0u8; php_runtime::string::LONG_MAX_LEN];
         let headers_sent = self.headers_sent;
         let operand = match a {
-            Operand::Cv(cv) => self.frame().peek_cv(cv, |s| match s {
-                Some(Value::Int(i)) => Some(Err(*i)),
-                Some(Value::Str(s)) => Some(Ok(s.clone())),
+            Operand::Cv(cv) => self.frame().peek_cv(cv, |s| match s.map(Value::kind) {
+                Some(Kind::Int(i)) => Some(Err(*i)),
+                Some(Kind::Str(s)) => Some(Ok(s.clone())),
                 _ => None,
             }),
-            Operand::Lit(i) => match self.frame().code().literals.get(i as usize) {
-                Some(Value::Int(i)) => Some(Err(*i)),
-                Some(Value::Str(s)) => Some(Ok(s.clone())),
+            Operand::Lit(i) => match self
+                .frame()
+                .code()
+                .literals
+                .get(i as usize)
+                .map(Value::kind)
+            {
+                Some(Kind::Int(i)) => Some(Err(*i)),
+                Some(Kind::Str(s)) => Some(Ok(s.clone())),
                 _ => None,
             },
             Operand::Tmp(t) => {
                 let slot = &mut self.frame_mut().slots.tmps_mut()[t as usize];
-                if matches!(slot, Value::Int(_) | Value::Str(_)) {
-                    match std::mem::take(slot) {
-                        Value::Str(s) => Some(Ok(s)),
-                        Value::Int(i) => Some(Err(i)),
+                if slot.ty_in(php_runtime::tymask::LONG | php_runtime::tymask::STRING) {
+                    match std::mem::take(slot).into_owned() {
+                        Owned::Str(s) => Some(Ok(s)),
+                        Owned::Int(i) => Some(Err(i)),
                         _ => None,
                     }
                 } else {
@@ -115,14 +122,14 @@ impl Vm {
             return Ok(None);
         };
         let r = self.call_method(o, &m, Vec::new())?;
-        match r.deref() {
-            Value::Str(s) => Ok(Some(s)),
+        match r.deref().into_owned() {
+            Owned::Str(s) => Ok(Some(s)),
             other => Err(self.make_throw(
                 "TypeError",
                 &format!(
                     "{}::__toString(): Return value must be of type string, {} returned",
                     object::display_name(&cls.name),
-                    crate::typecheck::given_type(&other)
+                    crate::typecheck::given_type(&Value::from(other))
                 ),
             )),
         }
@@ -200,14 +207,17 @@ impl Vm {
                     } else if pi.is_virtual() {
                         None
                     } else if let Some(frozen) = &stale {
-                        frozen.get(pi.slot as usize).cloned().flatten()
+                        frozen
+                            .get(pi.slot as usize)
+                            .cloned()
+                            .and_then(Value::into_opt)
                     } else {
                         object::data(o)
                             .slots
                             .borrow()
                             .get(pi.slot as usize)
                             .cloned()
-                            .flatten()
+                            .and_then(Value::into_opt)
                     };
                 if let Some(value) = value {
                     t.push(Some(pi.slot), crate::props::mangle(&pi), value);
@@ -282,8 +292,8 @@ impl Vm {
         let _guard = self.compare_guard(lhs)?;
         let left = object::data(lhs).slots.borrow().clone();
         let right = object::data(rhs).slots.borrow().clone();
-        for pair in left.iter().zip(right.iter()) {
-            match pair {
+        for (l, r) in left.iter().zip(right.iter()) {
+            match (l.as_opt(), r.as_opt()) {
                 (Some(lhs_value), Some(rhs_value)) => {
                     let order = php_runtime::ops::compare(lhs_value, rhs_value, self)
                         .map_err(|err| self.rt_throw(err))?;
@@ -375,7 +385,7 @@ impl RuntimeContext for Vm {
 
     fn do_operation(&mut self, op: BinaryOp, op1: &Value, op2: &Value) -> RtResult<Option<Value>> {
         for v in [op1, op2] {
-            if let Value::Object(o) = v {
+            if let Some(o) = v.as_object() {
                 if let Some(f) = crate::ext::hooks_of(o).and_then(|h| h.do_operation) {
                     return f(self, op, op1, op2).map_err(|t| self.to_rt(t));
                 }
@@ -385,7 +395,7 @@ impl RuntimeContext for Vm {
     }
 
     fn compare_objects(&mut self, op1: &Value, op2: &Value) -> RtResult<i32> {
-        if let (Value::Object(a), Value::Object(b)) = (op1, op2) {
+        if let (Kind::Object(a), Kind::Object(b)) = (op1.kind(), op2.kind()) {
             if Obj::ptr_eq(a, b) {
                 return Ok(0);
             }
@@ -393,12 +403,12 @@ impl RuntimeContext for Vm {
         // Enums use `zend_objects_not_comparable`.
         if [op1, op2]
             .iter()
-            .any(|v| matches!(v, Value::Object(o) if object::class_of(o).is_enum()))
+            .any(|v| matches!(v.kind(), Kind::Object(o) if object::class_of(o).is_enum()))
         {
             return Ok(1);
         }
         for v in [op1, op2] {
-            if let Value::Object(o) = v {
+            if let Some(o) = v.as_object() {
                 if let Some(f) = crate::ext::hooks_of(o).and_then(|h| h.compare) {
                     if let Some(r) = f(self, op1, op2).map_err(|t| self.to_rt(t))? {
                         return Ok(r);
@@ -501,13 +511,13 @@ impl RuntimeContext for Vm {
         let include_uninit = matches!(purpose, PropertyPurpose::Debug);
         let mut props = Vec::new();
         for (k, v, pi) in self.object_prop_table(obj, include_uninit) {
-            match v {
+            match v.map(Value::into_owned) {
                 // The table holds a second handle to a slot's reference: a
                 // reference only the property holds is not shown as `&`.
-                Some(Value::Reference(r)) if r.refcount() <= 2 => {
-                    props.push((k, PropertySlot::Value(r.get())))
+                Some(Owned::Reference(r)) if r.refcount() <= 2 => {
+                    props.push((k, PropertySlot::Value(r.get())));
                 }
-                Some(v) => props.push((k, PropertySlot::Value(v))),
+                Some(v) => props.push((k, PropertySlot::Value(Value::from(v)))),
                 None => {
                     if let Some(pi) = pi {
                         if let Some(ty) = &pi.ty {
@@ -602,7 +612,7 @@ impl RuntimeContext for Vm {
 
     fn create_std_object(&mut self, props: ZArray) -> RtResult<Value> {
         let o = self.create_std_object_vm().map_err(|t| self.to_rt(t))?;
-        if let Value::Object(obj) = &o {
+        if let Some(obj) = o.as_object() {
             *object::data(obj).dynamic.borrow_mut() = Some(Box::new(props.to_proptable()));
         }
         Ok(o)
@@ -626,7 +636,7 @@ impl Vm {
                 .filter(|p| p.flags & flags::STATIC == 0),
         };
         if let Some(pi) = target {
-            object::data(obj).slots.borrow_mut()[pi.slot as usize] = Some(value);
+            object::data(obj).slots.borrow_mut()[pi.slot as usize] = value;
             return;
         }
         // No declared property: the member keeps the name it was stored
@@ -669,32 +679,28 @@ impl Vm {
         if let Some(m) = cls.magic.serialize.clone() {
             let r =
                 php_runtime::serialize::serialize_locked(|| self.call_method(obj, &m, Vec::new()))?;
-            return match r {
-                Value::Array(a) => Ok(SerializedObject::Object {
+            return match r.kind() {
+                Kind::Array(a) => Ok(SerializedObject::Object {
                     class: cls.name.clone(),
-                    props: a,
+                    props: a.clone(),
                 }),
-                other => Err(self.make_throw(
+                _ => Err(self.make_throw(
                     "TypeError",
                     &format!(
                         "{}::__serialize() must return an array",
                         object::display_name(&cls.name)
                     ),
-                ))
-                .map(|x: SerializedObject| {
-                    drop(other);
-                    x
-                }),
+                )),
             };
         }
         if self.instance_of(obj, b"serializable") {
             let r = self.call_method_name(obj, "serialize", Vec::new())?;
-            return match r {
-                Value::Str(s) => Ok(SerializedObject::Custom {
+            return match r.into_owned() {
+                Owned::Str(s) => Ok(SerializedObject::Custom {
                     class: cls.name.clone(),
                     data: s.as_bytes().to_vec(),
                 }),
-                Value::Null => Ok(SerializedObject::Null),
+                Owned::Undef | Owned::Null => Ok(SerializedObject::Null),
                 _ => Err(self.make_throw(
                     "Exception",
                     &format!(
@@ -710,19 +716,17 @@ impl Vm {
         if let Some(m) = cls.magic.sleep.clone() {
             let r =
                 php_runtime::serialize::serialize_locked(|| self.call_method(obj, &m, Vec::new()))?;
-            let Value::Array(names) = r else {
-                self.warning(&format!(
-                    "serialize(): __sleep should return an array only containing the names of instance-variables to serialize"
-                ))?;
+            let Owned::Array(names) = r.into_owned() else {
+                self.warning("serialize(): __sleep should return an array only containing the names of instance-variables to serialize")?;
                 return Ok(SerializedObject::Null);
             };
             let mut out = HashTable::new();
-            for (_, n) in names.iter() {
+            for (_, n) in &names {
                 let n = self.to_zstr(&n.deref())?;
                 // Find the property by plain or mangled name.
                 let mut found = None;
-                for (k, v) in table.iter() {
-                    if let ArrayKey::Str(ks) = k {
+                for (k, v) in &table {
+                    if let KeyRef::Str(ks) = k.kind() {
                         let (_, un) = php_runtime::dump::unmangle_property_name(ks.as_bytes());
                         if un == n.as_bytes() {
                             found = Some((k.clone(), v.clone()));
@@ -754,26 +758,25 @@ impl Vm {
     }
 
     fn unserialize_create(&mut self, class: &ZStr) -> VmResult<Value> {
-        let cls = match self.lookup_class(class)? {
-            Some(c) => c,
-            None => {
-                let ic = self.find_class(b"__PHP_Incomplete_Class");
-                match ic {
-                    Some(ic) => {
-                        let o = self.instantiate_unchecked(&ic)?;
-                        self.write_dynamic_prop(
-                            &o,
-                            ZStr::from("__PHP_Incomplete_Class_Name"),
-                            Value::Str(class.clone()),
-                        );
-                        return Ok(Value::Object(o));
-                    }
-                    None => {
-                        return Err(self.make_throw(
-                            "Error",
-                            &format!("Class \"{}\" not found", class.to_string_lossy()),
-                        ))
-                    }
+        let cls = if let Some(c) = self.lookup_class(class)? {
+            c
+        } else {
+            let ic = self.find_class(b"__PHP_Incomplete_Class");
+            match ic {
+                Some(ic) => {
+                    let o = self.instantiate_unchecked(&ic)?;
+                    self.write_dynamic_prop(
+                        &o,
+                        ZStr::from("__PHP_Incomplete_Class_Name"),
+                        Value::Str(class.clone()),
+                    );
+                    return Ok(Value::Object(o));
+                }
+                None => {
+                    return Err(self.make_throw(
+                        "Error",
+                        &format!("Class \"{}\" not found", class.to_string_lossy()),
+                    ))
                 }
             }
         };
@@ -794,7 +797,7 @@ impl Vm {
     }
 
     fn unserialize_finish(&mut self, obj: &Value, props: ZArray) -> VmResult<()> {
-        let Value::Object(o) = obj else {
+        let Some(o) = obj.as_object() else {
             return Ok(());
         };
         let cls = object::class_of(o).clone();
@@ -807,10 +810,10 @@ impl Vm {
             self.call_method(o, &m, vec![Value::Array(props)])?;
             return Ok(());
         }
-        for (k, v) in props.iter() {
-            let name = match k {
-                ArrayKey::Str(s) => s.clone(),
-                ArrayKey::Int(i) => ZStr::from(i.to_string()),
+        for (k, v) in &props {
+            let name = match k.kind() {
+                KeyRef::Str(s) => s.clone(),
+                KeyRef::Int(i) => ZStr::from(i.to_string()),
             };
             self.write_mangled_prop(o, &name, v.clone());
         }
@@ -881,8 +884,8 @@ impl OutputHost for Vm {
         // below may start and flush buffers of its own, re-entering this.
         let mut threw = false;
         // Named native handlers (`php_output_handler_alias`).
-        let alias = match callback {
-            Value::Str(n) => self.output_handler_aliases.get(n).copied(),
+        let alias = match callback.kind() {
+            Kind::Str(n) => self.output_handler_aliases.get(n).copied(),
             _ => None,
         };
         // `zend_handle_delayed_oom` leaves an unwind exit pending, and
@@ -899,11 +902,14 @@ impl OutputHost for Vm {
                 callback,
                 vec![Value::Str(ZStr::from(buffer)), Value::Int(i64::from(mode))],
             )
-            .and_then(|value| match value {
-                Value::Bool(false) => Ok(None),
-                Value::Bool(true) | Value::Null => Ok(Some(Vec::new())),
-                Value::Str(s) => Ok(Some(s.as_bytes().to_vec())),
-                other => self.to_zstr(&other).map(|s| Some(s.as_bytes().to_vec())),
+            .and_then(|value| match value.into_owned() {
+                Owned::Bool(false) => Ok(None),
+                Owned::Bool(true) | Owned::Undef | Owned::Null => Ok(Some(Vec::new())),
+                Owned::Str(s) => Ok(Some(s.as_bytes().to_vec())),
+                other => {
+                    let other = Value::from(other);
+                    self.to_zstr(&other).map(|s| Some(s.as_bytes().to_vec()))
+                }
             })
         };
         let output = match r {
@@ -1018,7 +1024,9 @@ impl OutputHost for Vm {
 #[cfg(test)]
 mod tests {
     use crate::{object, Vm, VmOptions};
-    use php_runtime::{ArrayKey, Value, ZStr};
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
+    use php_runtime::{Value, ZStr};
 
     /// A member with no declared property keeps the name it was stored
     /// under, mangling included (`object_properties_load`): the upload
@@ -1027,7 +1035,7 @@ mod tests {
     #[test]
     fn a_mangled_name_without_a_declared_property_stays_mangled() {
         let mut vm = Vm::new(&VmOptions::default(), Box::new(std::io::sink()));
-        let Ok(Value::Object(o)) = vm.create_std_object_vm() else {
+        let Ok(Ok(o)) = vm.create_std_object_vm().map(Value::try_into_obj) else {
             panic!("stdClass");
         };
         vm.write_mangled_prop(&o, &ZStr::from(&b"\0A\0b"[..]), Value::Int(1));
@@ -1039,9 +1047,9 @@ mod tests {
             .as_ref()
             .map(|t| {
                 t.iter()
-                    .map(|(k, _)| match k {
-                        ArrayKey::Str(s) => s.as_bytes().to_vec(),
-                        ArrayKey::Int(i) => i.to_string().into_bytes(),
+                    .map(|(k, _)| match k.kind() {
+                        KeyRef::Str(s) => s.as_bytes().to_vec(),
+                        KeyRef::Int(i) => i.to_string().into_bytes(),
                     })
                     .collect()
             })

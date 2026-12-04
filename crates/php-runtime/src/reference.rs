@@ -25,6 +25,8 @@
 //! freeing a buffered reference takes it out (`GC_REMOVE_FROM_BUFFER`).
 
 use crate::value::Value;
+#[allow(unused_imports)]
+use crate::value::{Kind, KindMut, Owned};
 use std::alloc::{self, Layout};
 use std::any::Any;
 use std::cell::{Cell, UnsafeCell};
@@ -337,10 +339,7 @@ impl PhpRef {
         // SAFETY: the tag byte of a live value is read and nothing else;
         // whoever borrows the value cannot change its type meanwhile, as
         // nothing runs between this load and its use.
-        matches!(
-            unsafe { &*self.as_ptr() },
-            Value::Array(_) | Value::Object(_)
-        )
+        (unsafe { &*self.as_ptr() }).ty_in(crate::tymask::ARRAY | crate::tymask::OBJECT)
     }
 }
 
@@ -479,16 +478,19 @@ mod tests {
         assert_eq!(r.refcount(), 2);
         assert!(PhpRef::ptr_eq(&r, &s));
         s.set(Value::Str(ZStr::from("a value that needs a block")));
-        assert!(matches!(r.get(), Value::Str(x) if x == "a value that needs a block"));
-        assert!(matches!(&*r.borrow(), Value::Str(_)));
+        assert!(matches!(r.get().into_owned(), Owned::Str(x) if x == "a value that needs a block"));
+        assert!(r.borrow().ty_in(crate::tymask::STRING));
         *r.borrow_mut() = Value::Int(7);
-        assert!(matches!(s.take(), Value::Int(7)));
-        assert!(matches!(r.get(), Value::Null));
+        assert!(matches!(s.take().into_owned(), Owned::Int(7)));
+        assert!(r.get().is_null());
         drop(s);
         assert_eq!(r.refcount(), 1);
-        assert_eq!(r.with(|v| v.is_null()), true);
+        assert!(r.with(super::super::value::Value::is_null));
         r.with_mut(|v| *v = Value::Bool(true));
-        assert!(matches!(r.replace(Value::Null), Value::Bool(true)));
+        assert!(matches!(
+            r.replace(Value::Null).into_owned(),
+            Owned::Bool(true)
+        ));
     }
 
     #[test]

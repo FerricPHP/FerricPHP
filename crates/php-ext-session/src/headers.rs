@@ -9,6 +9,7 @@
 //! here, which keeps `delete_header_prefix` (`session_regenerate_id()`
 //! replacing the cookie) well-defined and lets tests observe them.
 
+use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
 
 use php_runtime::{Value, ZStr};
@@ -54,15 +55,15 @@ pub(crate) fn sapi_delete_prefix(vm: &mut Vm, prefix: &[u8]) -> VmResult<()> {
     if vm.response_header_hook.is_none() {
         return Ok(());
     }
-    let Value::Array(list) = vm.call_function("headers_list", Vec::new())? else {
+    let Owned::Array(list) = vm.call_function("headers_list", Vec::new())?.into_owned() else {
         return Ok(());
     };
     let hit = |l: &[u8]| l.len() > prefix.len() && l[..prefix.len()].eq_ignore_ascii_case(prefix);
     let target = name(prefix);
     let same_name: Vec<Vec<u8>> = list
         .values()
-        .filter_map(|v| match v {
-            Value::Str(s) if name(s.as_bytes()).eq_ignore_ascii_case(target) => {
+        .filter_map(|v| match v.kind() {
+            Kind::Str(s) if name(s.as_bytes()).eq_ignore_ascii_case(target) => {
                 Some(s.as_bytes().to_vec())
             }
             _ => None,

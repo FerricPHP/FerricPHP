@@ -19,6 +19,8 @@ use php_runtime::{
     ops, ArrayKey, CollectingContext, HashTable, PhpRef, RtResult, RuntimeError, Value, ZArray,
     ZStr,
 };
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use php_stdarr::symbols::{SymbolTable, VarSlot};
 use php_stdarr::{basic, callback, merge, random, range, setops, sort, stack, symbols};
 
@@ -104,7 +106,7 @@ fn crc32(data: &[u8]) -> u32 {
 /// layout-dependent functions (`array_rand`, packed fast paths) see the
 /// same tables as the oracle did.
 fn hash_layout(v: &Value) -> Value {
-    let Value::Array(a) = v else {
+    let Kind::Array(a) = v.kind() else {
         return v.clone();
     };
     if a.is_empty() {
@@ -140,12 +142,12 @@ struct Case {
 }
 
 fn field<'a>(t: &'a HashTable, k: &str) -> &'a Value {
-    t.get(&ArrayKey::from(k)).unwrap_or(&Value::Null)
+    t.get(&ArrayKey::from(k)).unwrap_or(Value::null_ref())
 }
 
 fn opt_str(v: &Value) -> Option<String> {
-    match v {
-        Value::Str(s) => Some(s.to_string_lossy()),
+    match v.kind() {
+        Kind::Str(s) => Some(s.to_string_lossy()),
         _ => None,
     }
 }
@@ -164,11 +166,11 @@ fn load_cases() -> Vec<Case> {
                 String::from_utf8_lossy(&raw)
             );
             let v = unser(&raw);
-            let Value::Array(t) = v else {
+            let Owned::Array(t) = v.into_owned() else {
                 panic!("bad case")
             };
-            let args_ser = match field(&t, "args") {
-                Value::Str(s) => s.as_bytes().to_vec(),
+            let args_ser = match field(&t, "args").kind() {
+                Kind::Str(s) => s.as_bytes().to_vec(),
                 _ => panic!("no args"),
             };
             assert!(
@@ -177,13 +179,13 @@ fn load_cases() -> Vec<Case> {
                 n + 1,
                 String::from_utf8_lossy(&args_ser)
             );
-            let natural_args: Vec<Value> = match unser(&args_ser) {
-                Value::Array(a) => a.values().cloned().collect(),
+            let natural_args: Vec<Value> = match unser(&args_ser).into_owned() {
+                Owned::Array(a) => a.values().cloned().collect(),
                 _ => panic!("args not array"),
             };
             let args = natural_args.iter().map(hash_layout).collect();
-            let msgs = match field(&t, "msgs") {
-                Value::Array(a) => a.values().map(|m| opt_str(m).unwrap_or_default()).collect(),
+            let msgs = match field(&t, "msgs").kind() {
+                Kind::Array(a) => a.values().map(|m| opt_str(m).unwrap_or_default()).collect(),
                 _ => vec![],
             };
             Case {
@@ -205,9 +207,9 @@ fn load_cases() -> Vec<Case> {
 // ---------------------------------------------------------------------------
 
 fn d(v: &Value) -> Value {
-    match v {
-        Value::Reference(r) => r.get(),
-        other => other.clone(),
+    match v.kind() {
+        Kind::Reference(r) => r.get(),
+        _ => v.clone(),
     }
 }
 
@@ -249,10 +251,12 @@ fn callback_named(name: &str) -> Option<Cb> {
         }),
         "truthy" => Box::new(|c, a| Ok(Value::Bool(arg(a, 0).to_bool(c)?))),
         "double" => Box::new(|c, a| ops::mul(&arg(a, 0), &Value::Int(2), c)),
-        "is_str" => Box::new(|_, a| Ok(Value::Bool(matches!(arg(a, 0), Value::Str(_))))),
+        "is_str" => {
+            Box::new(|_, a| Ok(Value::Bool(matches!(arg(a, 0).into_owned(), Owned::Str(_)))))
+        }
         "both" => Box::new(|c, a| {
             Ok(Value::Bool(
-                matches!(arg(a, 1), Value::Int(_))
+                matches!(arg(a, 1).into_owned(), Owned::Int(_))
                     && ops::is_smaller(&Value::Int(1), &arg(a, 0), c)?,
             ))
         }),
@@ -267,7 +271,7 @@ fn callback_named(name: &str) -> Option<Cb> {
         "pair" => Box::new(|_, a| Ok(Value::Array(ZArray::from_values([arg(a, 0), arg(a, 1)])))),
         "gt2" => Box::new(|c, a| Ok(Value::Bool(ops::is_smaller(&Value::Int(2), &arg(a, 0), c)?))),
         "walk_append" => Box::new(|c, a| {
-            let Some(Value::Reference(r)) = a.first() else {
+            let Some(Kind::Reference(r)) = a.first().map(Value::kind) else {
                 panic!("walk callback without reference")
             };
             let mut v = ops::concat(&r.get(), &Value::from("_"), c)?;
@@ -278,7 +282,7 @@ fn callback_named(name: &str) -> Option<Cb> {
             Ok(Value::Null)
         }),
         "walk_double" => Box::new(|c, a| {
-            let Some(Value::Reference(r)) = a.first() else {
+            let Some(Kind::Reference(r)) = a.first().map(Value::kind) else {
                 panic!("walk callback without reference")
             };
             let v = ops::mul(&r.get(), &Value::Int(2), c)?;
@@ -300,8 +304,8 @@ fn callback_named(name: &str) -> Option<Cb> {
 }
 
 fn as_cb(v: &Value) -> Option<Cb> {
-    match v {
-        Value::Str(s) if s.as_bytes().first() == Some(&b'@') => {
+    match v.kind() {
+        Kind::Str(s) if s.as_bytes().first() == Some(&b'@') => {
             callback_named(&s.to_string_lossy()[1..])
         }
         _ => None,
@@ -411,8 +415,10 @@ impl SymbolTable for Vars {
 
     fn assign(&mut self, name: &ZStr, value: Value) -> RtResult<()> {
         match self.0.iter_mut().find(|(n, _)| n == name) {
-            Some((_, Value::Reference(r))) => {
-                r.set(value);
+            Some((_, slot)) if slot.is_reference() => {
+                if let Kind::Reference(r) = slot.kind() {
+                    r.set(value);
+                }
             }
             Some((_, slot)) => *slot = value,
             None => self.0.push((name.clone(), value)),
@@ -430,7 +436,7 @@ impl SymbolTable for Vars {
 
 fn vars_from(v: &Value) -> Vars {
     let mut vars = Vars::default();
-    if let Value::Array(a) = v {
+    if let Kind::Array(a) = v.kind() {
         for (k, v) in a.iter() {
             vars.0.push((k.to_zstr(), v.clone()));
         }
@@ -443,34 +449,34 @@ fn vars_from(v: &Value) -> Vars {
 // ---------------------------------------------------------------------------
 
 fn arr(v: &Value) -> ZArray {
-    match v {
-        Value::Array(a) => a.clone(),
+    match v.kind() {
+        Kind::Array(a) => a.clone(),
         other => panic!("expected array, got {other:?}"),
     }
 }
 
 fn int(v: Option<&Value>, default: i64) -> i64 {
-    match v {
-        Some(Value::Int(i)) => *i,
-        Some(Value::Bool(b)) => i64::from(*b),
-        Some(Value::Null) | None => default,
+    match v.map(Value::kind) {
+        Some(Kind::Int(i)) => *i,
+        Some(Kind::Bool(b)) => i64::from(*b),
+        Some(Kind::Undef | Kind::Null) | None => default,
         Some(other) => panic!("expected int, got {other:?}"),
     }
 }
 
 fn opt_int(v: Option<&Value>) -> Option<i64> {
     match v {
-        Some(Value::Null) | None => None,
-        other => Some(int(other, 0)),
+        Some(x) if !x.is_null() && !x.is_undef() => Some(int(Some(x), 0)),
+        _ => None,
     }
 }
 
 /// `bool` parameter coercion (zpp weak mode) for the scalars in the fixture.
 fn boolean(v: Option<&Value>) -> bool {
-    match v {
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Int(i)) => *i != 0,
-        Some(Value::Str(s)) => !(s.is_empty() || s.as_bytes() == b"0"),
+    match v.map(Value::kind) {
+        Some(Kind::Bool(b)) => *b,
+        Some(Kind::Int(i)) => *i != 0,
+        Some(Kind::Str(s)) => !(s.is_empty() || s.as_bytes() == b"0"),
         _ => false,
     }
 }
@@ -544,9 +550,9 @@ fn dispatch(ctx: &mut Ctx, func: &str, args: &[Value]) -> Outcome {
         "array_multisort" => {
             let refs: Vec<Value> = args
                 .iter()
-                .map(|v| match v {
-                    Value::Array(_) => Value::Reference(PhpRef::new(v.clone())),
-                    other => other.clone(),
+                .map(|v| match v.kind() {
+                    Kind::Array(_) => Value::Reference(PhpRef::new(v.clone())),
+                    _ => v.clone(),
                 })
                 .collect();
             let result = sort::array_multisort(ctx, &refs).map(|()| t.clone());
@@ -730,8 +736,8 @@ fn dispatch(ctx: &mut Ctx, func: &str, args: &[Value]) -> Outcome {
         }
         "extract" => {
             let mut vars = vars_from(&args[0]);
-            let prefix = match args.get(3) {
-                Some(Value::Str(s)) => Some(s.clone()),
+            let prefix = match args.get(3).map(Value::kind) {
+                Some(Kind::Str(s)) => Some(s.clone()),
                 _ => None,
             };
             let r = symbols::extract(&mut vars, &args[1], int(args.get(2), 0), prefix.as_ref());
@@ -778,8 +784,8 @@ fn dispatch(ctx: &mut Ctx, func: &str, args: &[Value]) -> Outcome {
                     &mut rng,
                 )),
                 "str_shuffle" => {
-                    let s = match &rest[0] {
-                        Value::Str(s) => s.as_bytes().to_vec(),
+                    let s = match &rest[0].kind() {
+                        Kind::Str(s) => s.as_bytes().to_vec(),
                         _ => vec![],
                     };
                     simple(random::str_shuffle(&s, &mut rng).map(|v| Value::Str(ZStr::from(v))))

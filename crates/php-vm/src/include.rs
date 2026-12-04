@@ -6,6 +6,7 @@
 use crate::compiler::{self, CompileOptions, CompiledUnit, CtConstants};
 use crate::opcode::IncludeKind;
 use crate::vm::{Frame, FrameKind, RetTarget, Throw, Vm, VmResult};
+use php_runtime::Kind;
 use php_runtime::{Value, ZStr};
 use std::rc::Rc;
 
@@ -328,9 +329,13 @@ impl Vm {
         // and deprecated names are then removed.
         let mut table = self.constants.clone();
         table.retain(|_, v| {
-            matches!(
-                v,
-                Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
+            v.ty_in(
+                php_runtime::tymask::UNDEF
+                    | php_runtime::tymask::NULL
+                    | php_runtime::tymask::BOOL
+                    | php_runtime::tymask::LONG
+                    | php_runtime::tymask::DOUBLE
+                    | php_runtime::tymask::STRING,
             )
         });
         for name in &self.user_constants {
@@ -625,7 +630,7 @@ impl Vm {
     /// `cgi-fcgi`, `fpm-fcgi`, `apache2handler`) need `opcache.enable` alone.
     pub fn sapi_is_cli(&self) -> bool {
         self.constants.get(b"PHP_SAPI".as_slice()).is_none_or(
-            |v| matches!(v, Value::Str(s) if matches!(s.as_bytes(), b"cli" | b"phpdbg")),
+            |v| matches!(v.kind(), Kind::Str(s) if matches!(s.as_bytes(), b"cli" | b"phpdbg")),
         )
     }
 
@@ -769,7 +774,7 @@ impl Vm {
     pub(crate) fn declare_hoisted(&mut self, unit: &CompiledUnit) -> VmResult<()> {
         for &i in &unit.hoisted_functions {
             let f = unit.decls.functions.borrow()[i as usize].clone();
-            let lc = ZStr::from(f.name.to_ascii_lowercase());
+            let lc = f.name.to_ascii_lowercase();
             // One probe of the table (`zend_hash_add_ptr`) for a function
             // not declared yet; the observer, when there is one, is told
             // before the function is in the table, as below.
@@ -1169,8 +1174,7 @@ impl Vm {
         let ip = self
             .ini
             .get("include_path")
-            .map(<[u8]>::to_vec)
-            .unwrap_or_else(|| b".".to_vec());
+            .map_or_else(|| b".".to_vec(), <[u8]>::to_vec);
         for dir in ip.split(|&c| c == b':') {
             if dir.is_empty() {
                 continue;

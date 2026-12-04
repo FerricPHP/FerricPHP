@@ -51,14 +51,14 @@ pub const CLIENT_VERSION: u64 = 80700;
 /// Test helper: renders values compactly (`Value` has no `PartialEq`).
 #[cfg(test)]
 pub(crate) fn render(v: &php_runtime::Value) -> String {
-    use php_runtime::Value;
-    match v {
-        Value::Null => "N".into(),
-        Value::Bool(b) => format!("b:{b}"),
-        Value::Int(i) => format!("i:{i}"),
-        Value::Float(f) => format!("d:{f:?}"),
-        Value::Str(s) => format!("s:{}", s.to_string_lossy()),
-        other => format!("{other:?}"),
+    use php_runtime::Kind;
+    match v.kind() {
+        Kind::Null => "N".into(),
+        Kind::Bool(b) => format!("b:{b}"),
+        Kind::Int(i) => format!("i:{i}"),
+        Kind::Float(f) => format!("d:{f:?}"),
+        Kind::Str(s) => format!("s:{}", s.to_string_lossy()),
+        _ => format!("{v:?}"),
     }
 }
 

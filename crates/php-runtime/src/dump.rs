@@ -7,11 +7,14 @@
 //! survives when an object hook throws midway (as in PHP, where these
 //! functions write as they go).
 
-use crate::array::ArrayKey;
+#[allow(unused_imports)]
+use crate::array::{ArrayKey, KeyOwned, KeyRef};
 use crate::error::{
     ErrorLevel, ObjectDump, ObjectKind, PropertyPurpose, PropertySlot, RtResult, RuntimeContext,
 };
 use crate::float::{format_double, format_double_h};
+#[allow(unused_imports)]
+use crate::value::{Kind, KindMut, Owned};
 use crate::value::{Obj, Value};
 
 /// Splits a mangled property name (`"\0Class\0prop"`, `"\0*\0prop"`) into
@@ -91,8 +94,8 @@ fn var_dump_level(
     }
     let mut is_ref = false;
     let deref;
-    let value = match value {
-        Value::Reference(r) => {
+    let value = match value.kind() {
+        Kind::Reference(r) => {
             // php-src prints the `&` marker only when a reference has `refcount > 1`
             // (i.e. truly shared, matching `mysqli_result_references`). If `r.refcount() == 1`,
             // format the inner value without the leading `&`.
@@ -100,15 +103,15 @@ fn var_dump_level(
             deref = r.get();
             &deref
         }
-        v => v,
+        _ => value,
     };
     let common: &[u8] = if is_ref { b"&" } else { b"" };
-    match value {
-        Value::Null => {
+    match value.kind() {
+        Kind::Undef | Kind::Null => {
             out.extend_from_slice(common);
             out.extend_from_slice(b"NULL\n");
         }
-        Value::Bool(b) => {
+        Kind::Bool(b) => {
             out.extend_from_slice(common);
             out.extend_from_slice(if *b {
                 b"bool(true)\n"
@@ -116,22 +119,22 @@ fn var_dump_level(
                 b"bool(false)\n"
             });
         }
-        Value::Int(i) => {
+        Kind::Int(i) => {
             out.extend_from_slice(common);
             out.extend_from_slice(format!("int({i})\n").as_bytes());
         }
-        Value::Float(f) => {
+        Kind::Float(f) => {
             out.extend_from_slice(common);
             let s = format_double_h(*f, ctx.serialize_precision());
             out.extend_from_slice(format!("float({s})\n").as_bytes());
         }
-        Value::Str(s) => {
+        Kind::Str(s) => {
             out.extend_from_slice(common);
             out.extend_from_slice(format!("string({}) \"", s.len()).as_bytes());
             out.extend_from_slice(s.as_bytes());
             out.extend_from_slice(b"\"\n");
         }
-        Value::Array(a) => {
+        Kind::Array(a) => {
             if visiting.contains(a.addr()) {
                 out.extend_from_slice(b"*RECURSION*\n");
                 return Ok(());
@@ -141,7 +144,7 @@ fn var_dump_level(
             out.extend_from_slice(format!("array({}) {{\n", a.len()).as_bytes());
             let a = a.clone();
             let result = (|| {
-                for (k, v) in a.iter() {
+                for (k, v) in &a {
                     dump_key(out, k, level);
                     var_dump_level(out, v, level + 2, visiting, ctx)?;
                 }
@@ -154,24 +157,24 @@ fn var_dump_level(
             }
             out.extend_from_slice(b"}\n");
         }
-        Value::Object(o) => return var_dump_object(out, o, common, level, visiting, ctx),
-        Value::Resource(r) => {
+        Kind::Object(o) => return var_dump_object(out, o, common, level, visiting, ctx),
+        Kind::Resource(r) => {
             out.extend_from_slice(common);
             // `Unknown` once closed (`zend_rsrc_list_get_rsrc_type`).
             out.extend_from_slice(format!("resource({}) of type (", r.handle()).as_bytes());
             out.extend_from_slice(r.kind().as_bytes());
             out.extend_from_slice(b")\n");
         }
-        Value::Reference(_) => unreachable!("references never nest"),
+        Kind::Reference(_) => unreachable!("references never nest"),
     }
     Ok(())
 }
 
 fn dump_key(out: &mut Vec<u8>, k: &ArrayKey, level: usize) {
     spaces(out, level + 1);
-    match k {
-        ArrayKey::Int(i) => out.extend_from_slice(format!("[{i}]=>\n").as_bytes()),
-        ArrayKey::Str(s) => {
+    match k.kind() {
+        KeyRef::Int(i) => out.extend_from_slice(format!("[{i}]=>\n").as_bytes()),
+        KeyRef::Str(s) => {
             out.extend_from_slice(b"[\"");
             out.extend_from_slice(s.as_bytes());
             out.extend_from_slice(b"\"]=>\n");
@@ -181,9 +184,9 @@ fn dump_key(out: &mut Vec<u8>, k: &ArrayKey, level: usize) {
 
 fn dump_property_key(out: &mut Vec<u8>, k: &ArrayKey, level: usize) {
     spaces(out, level + 1);
-    match k {
-        ArrayKey::Int(i) => out.extend_from_slice(format!("[{i}]=>\n").as_bytes()),
-        ArrayKey::Str(s) => {
+    match k.kind() {
+        KeyRef::Int(i) => out.extend_from_slice(format!("[{i}]=>\n").as_bytes()),
+        KeyRef::Str(s) => {
             out.push(b'[');
             if let (Some(class), prop) = unmangle_property_name(s.as_bytes()) {
                 out.push(b'"');
@@ -323,8 +326,8 @@ fn print_r_level(
     visiting: &mut Visiting,
     ctx: &mut (impl RuntimeContext + ?Sized),
 ) -> RtResult<()> {
-    match value {
-        Value::Array(a) => {
+    match value.kind() {
+        Kind::Array(a) => {
             out.extend_from_slice(b"Array\n");
             if visiting.contains(a.addr()) {
                 out.extend_from_slice(b" *RECURSION*");
@@ -339,7 +342,7 @@ fn print_r_level(
             visiting.pop();
             r
         }
-        Value::Object(o) => {
+        Kind::Object(o) => {
             let class = o.class_name();
             out.extend_from_slice(cstr(class.as_bytes()));
             if visiting.contains(o.addr()) {
@@ -364,16 +367,16 @@ fn print_r_level(
             visiting.pop();
             r
         }
-        Value::Float(f) => {
+        Kind::Float(f) => {
             out.extend_from_slice(format_double(*f, ctx.precision(), false).as_bytes());
             Ok(())
         }
-        Value::Reference(r) => {
+        Kind::Reference(r) => {
             let v = r.get();
             print_r_level(out, &v, indent, visiting, ctx)
         }
-        other => {
-            let s = other.to_zstr(ctx)?;
+        _ => {
+            let s = value.to_zstr(ctx)?;
             out.extend_from_slice(s.as_bytes());
             Ok(())
         }
@@ -397,9 +400,9 @@ fn print_hash(
         };
         spaces(out, inner);
         out.push(b'[');
-        match k {
-            ArrayKey::Int(i) => out.extend_from_slice(i.to_string().as_bytes()),
-            ArrayKey::Str(s) if is_object => match unmangle_property_name(s.as_bytes()) {
+        match k.kind() {
+            KeyRef::Int(i) => out.extend_from_slice(i.to_string().as_bytes()),
+            KeyRef::Str(s) if is_object => match unmangle_property_name(s.as_bytes()) {
                 (Some(class), prop) => {
                     out.extend_from_slice(prop);
                     if class.first() == Some(&b'*') {
@@ -412,7 +415,7 @@ fn print_hash(
                 }
                 (None, prop) => out.extend_from_slice(prop),
             },
-            ArrayKey::Str(s) => out.extend_from_slice(s.as_bytes()),
+            KeyRef::Str(s) => out.extend_from_slice(s.as_bytes()),
         }
         out.extend_from_slice(b"] => ");
         print_r_level(out, v, inner + 4, visiting, ctx)?;
@@ -472,21 +475,21 @@ fn var_export_level(
     visiting: &mut Visiting,
     ctx: &mut (impl RuntimeContext + ?Sized),
 ) -> RtResult<()> {
-    match value {
-        Value::Null | Value::Resource(_) => out.extend_from_slice(b"NULL"),
-        Value::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
-        Value::Int(i) => {
+    match value.kind() {
+        Kind::Undef | Kind::Null | Kind::Resource(_) => out.extend_from_slice(b"NULL"),
+        Kind::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
+        Kind::Int(i) => {
             if *i == i64::MIN {
                 out.extend_from_slice(b"-9223372036854775807-1");
             } else {
                 out.extend_from_slice(i.to_string().as_bytes());
             }
         }
-        Value::Float(f) => {
+        Kind::Float(f) => {
             out.extend_from_slice(format_double(*f, ctx.serialize_precision(), true).as_bytes());
         }
-        Value::Str(s) => out.extend_from_slice(&export_string(s.as_bytes())),
-        Value::Array(a) => {
+        Kind::Str(s) => out.extend_from_slice(&export_string(s.as_bytes())),
+        Kind::Array(a) => {
             if visiting.contains(a.addr()) {
                 return circular(out, ctx);
             }
@@ -498,11 +501,11 @@ fn var_export_level(
             out.extend_from_slice(b"array (\n");
             let a = a.clone();
             let r = (|| {
-                for (k, v) in a.iter() {
+                for (k, v) in &a {
                     spaces(out, level + 1);
-                    match k {
-                        ArrayKey::Int(i) => out.extend_from_slice(i.to_string().as_bytes()),
-                        ArrayKey::Str(s) => out.extend_from_slice(&export_string(s.as_bytes())),
+                    match k.kind() {
+                        KeyRef::Int(i) => out.extend_from_slice(i.to_string().as_bytes()),
+                        KeyRef::Str(s) => out.extend_from_slice(&export_string(s.as_bytes())),
                     }
                     out.extend_from_slice(b" => ");
                     var_export_level(out, v, level + 2, visiting, ctx)?;
@@ -517,8 +520,8 @@ fn var_export_level(
             }
             out.push(b')');
         }
-        Value::Object(o) => return var_export_object(out, o, level, visiting, ctx),
-        Value::Reference(r) => {
+        Kind::Object(o) => return var_export_object(out, o, level, visiting, ctx),
+        Kind::Reference(r) => {
             let v = r.get();
             return var_export_level(out, &v, level, visiting, ctx);
         }
@@ -573,9 +576,9 @@ fn var_export_object(
                 continue;
             };
             spaces(out, level + 2);
-            match k {
-                ArrayKey::Int(i) => out.extend_from_slice(i.to_string().as_bytes()),
-                ArrayKey::Str(s) => {
+            match k.kind() {
+                KeyRef::Int(i) => out.extend_from_slice(i.to_string().as_bytes()),
+                KeyRef::Str(s) => {
                     let (_, prop) = unmangle_property_name(s.as_bytes());
                     out.extend_from_slice(&export_string(prop));
                 }

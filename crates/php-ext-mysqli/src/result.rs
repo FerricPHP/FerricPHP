@@ -3,6 +3,7 @@
 //! `mysqli_result` (ref: `mysqli_api.c` fetch functions, `mysqli_nonapi.c`
 //! `mysqli_fetch_*`, `mysqli_result_iterator.c`).
 
+use php_runtime::{KeyRef, Kind, Owned};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -62,7 +63,7 @@ pub fn fetch_into(vm: &mut Vm, rs: &Rc<RefCell<ResultSet>>, mode: i64) -> VmResu
 /// `mysqli_result::__construct()`
 pub fn construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let this = a.this_obj();
-    let Value::Object(link) = a.at(0) else {
+    let Owned::Object(link) = a.at(0).into_owned() else {
         return Ok(Value::Null);
     };
     let mode = a.int(1);
@@ -138,8 +139,8 @@ pub fn fetch_column(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         ));
     }
     let row = fetch_into(vm, &rs, NUM)?;
-    match row {
-        Value::Array(arr) => Ok(arr.get(&ArrayKey::Int(col)).cloned().unwrap_or(Value::Null)),
+    match row.into_owned() {
+        Owned::Array(arr) => Ok(arr.get(&ArrayKey::Int(col)).cloned().unwrap_or(Value::Null)),
         _ => Ok(Value::Bool(false)),
     }
 }
@@ -156,7 +157,11 @@ pub fn fetch_all(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         ));
     }
     let mut rows = Vec::new();
-    while let v @ Value::Array(_) = fetch_into(vm, &rs, mode)? {
+    loop {
+        let v = fetch_into(vm, &rs, mode)?;
+        if !v.is_array() {
+            break;
+        }
         rows.push(v);
     }
     Ok(Value::Array(ZArray::from_values(rows)))
@@ -167,15 +172,15 @@ pub fn fetch_object(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (o, b) = recv(vm, a)?;
     let class = if a.has(b) {
         let v = a.at(b);
-        let name = match &v {
-            Value::Str(s) => s.clone(),
-            Value::Object(obj) if php_vm::object::class_of(obj).magic.to_string.is_some() => {
+        let name = match v.kind() {
+            Kind::Str(s) => s.clone(),
+            Kind::Object(obj) if php_vm::object::class_of(obj).magic.to_string.is_some() => {
                 vm.value_to_string(&v)?
             }
-            other => {
+            _ => {
                 let msg = format!(
                     "must be a valid class name, {} given",
-                    crate::util::type_name(other)
+                    crate::util::type_name(&v)
                 );
                 return Err(a.type_error(vm, pos(a, 2), &msg));
             }
@@ -194,13 +199,13 @@ pub fn fetch_object(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             None => return Err(vm.throw("Error", "stdClass missing")),
         }
     };
-    let ctor_args = match a.get(b + 1) {
+    let ctor_args = match a.get(b + 1).map(Value::into_owned) {
         None => ZArray::new(),
-        Some(Value::Array(arr)) => arr,
+        Some(Owned::Array(arr)) => arr,
         Some(other) => {
             let msg = format!(
                 "must be of type array, {} given",
-                crate::util::type_name(&other)
+                crate::util::type_name(&Value::from(other))
             );
             return Err(a.type_error(vm, pos(a, 3), &msg));
         }
@@ -228,8 +233,9 @@ pub fn fetch_object(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let rs = fetch_result(vm, &o, Status::Valid)?;
     let row = fetch_into(vm, &rs, ASSOC)?;
-    let Value::Array(row) = row else {
-        return Ok(row);
+    let row = match row.try_into_array() {
+        Ok(row) => row,
+        Err(row) => return Ok(row),
     };
     let obj = vm.new_object(&class)?;
     let direct = class
@@ -237,10 +243,10 @@ pub fn fetch_object(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         .iter()
         .all(|p| p.flags & php_vm::func::flags::STATIC != 0)
         && class.magic.set.is_none();
-    for (k, v) in row.iter() {
-        let name = match k {
-            ArrayKey::Int(i) => i.to_string(),
-            ArrayKey::Str(s) => s.to_string_lossy(),
+    for (k, v) in &row {
+        let name = match k.kind() {
+            KeyRef::Int(i) => i.to_string(),
+            KeyRef::Str(s) => s.to_string_lossy(),
         };
         if direct {
             vm.set_property_raw(&obj, &name, v.clone());
@@ -484,7 +490,7 @@ impl NativeIterator for ResultIter {
     }
 
     fn valid(&mut self, _vm: &mut Vm) -> VmResult<bool> {
-        Ok(matches!(self.current, Value::Array(_)))
+        Ok(matches!(self.current.kind(), Kind::Array(_)))
     }
 
     fn current(&mut self, _vm: &mut Vm) -> VmResult<Value> {
@@ -498,7 +504,7 @@ impl NativeIterator for ResultIter {
     fn next(&mut self, vm: &mut Vm) -> VmResult<()> {
         let rs = fetch_result(vm, &self.result, Status::Valid)?;
         self.current = fetch_into(vm, &rs, ASSOC)?;
-        if matches!(self.current, Value::Array(_)) {
+        if matches!(self.current.kind(), Kind::Array(_)) {
             self.row_num += 1;
         }
         Ok(())
@@ -508,8 +514,10 @@ impl NativeIterator for ResultIter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
-    /// `php_add_field_properties()` (ext/mysqli/mysqli_api.c) copies
+    /// `php_add_field_properties()` (`ext/mysqli/mysqli_api.c`) copies
     /// `field->type` from the column definition unchanged: a JSON column
     /// is 245 from MySQL and 252 (LONGTEXT) from MariaDB, and a long
     /// VARCHAR named `id` in table `test` stays 253, whatever its length.
@@ -530,13 +538,12 @@ mod tests {
                 type_: ty,
                 ..Field::default()
             };
-            let Ok(Value::Object(o)) = field_object(&mut vm, &f) else {
+            let fo = field_object(&mut vm, &f);
+            let Ok(Kind::Object(o)) = fo.as_ref().map(Value::kind) else {
                 panic!("field_object must give an object");
             };
-            let Ok(Value::Int(t)) = vm.get_property(&o, "type") else {
-                panic!("type must be an int");
-            };
-            assert_eq!(t, i64::from(ty));
+            let t = vm.get_property(o, "type").ok().and_then(|v| v.as_int());
+            assert_eq!(t, Some(i64::from(ty)), "type must be an int");
         }
     }
 }

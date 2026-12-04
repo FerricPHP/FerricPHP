@@ -7,7 +7,7 @@
 //! destructor scheduling.
 //!
 //! An object is one allocation, like php-src's `zend_object` with its
-//! `properties_table` (ref: Zend/zend_objects.c `zend_objects_new`): the
+//! `properties_table` (ref: `Zend/zend_objects.c` `zend_objects_new`): the
 //! [`Obj`] cell of `php-runtime` (counts, vtable), the fixed part
 //! [`ObjectData`], then the declared property slots inline ([`Slots`]; the
 //! payload type is an `ObjectBlock<N>` with room for `N` slots, `N` the
@@ -27,13 +27,14 @@
 //! plus the tail of `zend_objects_store_del` (`GC_REMOVE_FROM_BUFFER`, the
 //! store slot invalidated, the handle back on the free list).
 //!
-//! The object store (`EG(objects_store)`, ref: Zend/zend_objects_API.c)
+//! The object store (`EG(objects_store)`, ref: `Zend/zend_objects_API.c`)
 //! holds a weak handle per live object, so a lookup by handle (shutdown
 //! destructors, `WeakReference::get()`) yields the one object every other
 //! holder has — the same identity for `===` and recursion guards, and the
 //! same refcount — as php-src's one `zend_object *` per handle does.
 
 use crate::class::Class;
+use php_runtime::Kind;
 use php_runtime::{ArrayKey, HashTable, Obj, ObjWeak, PhpObject, Value, ZStr};
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell, UnsafeCell};
@@ -282,7 +283,7 @@ impl fmt::Debug for ObjectData {
 /// count is fixed when the object is created.
 ///
 /// [`Slots::borrow`] and [`Slots::borrow_mut`] (and their `try_` forms)
-/// work as `RefCell`'s, with guards that dereference to `[Option<Value>]`.
+/// work as `RefCell`'s, with guards that dereference to `[Value]`.
 pub struct Slots {
     /// `RefCell`'s borrow state: 0 unused, `n > 0` shared borrows, -1 the
     /// exclusive one.
@@ -291,7 +292,7 @@ pub struct Slots {
     /// built in place by [`Obj::new_in_family_with`]); the pointer carries
     /// the provenance of the whole allocation (or of the separate buffer),
     /// which a reference to the fixed part does not.
-    first: Cell<NonNull<Option<Value>>>,
+    first: Cell<NonNull<Value>>,
     /// The slot count.
     len: usize,
 }
@@ -305,7 +306,7 @@ pub(crate) const SLOTS_LEN_OFF: usize = std::mem::offset_of!(Slots, len);
 
 impl Slots {
     /// `len` slots at `first`.
-    fn new(first: NonNull<Option<Value>>, len: usize) -> Self {
+    fn new(first: NonNull<Value>, len: usize) -> Self {
         Slots {
             borrow: Cell::new(0),
             first: Cell::new(first),
@@ -328,7 +329,7 @@ impl Slots {
     }
 
     #[inline]
-    fn slice(&self) -> NonNull<[Option<Value>]> {
+    fn slice(&self) -> NonNull<[Value]> {
         NonNull::slice_from_raw_parts(self.first.get(), self.len)
     }
 
@@ -378,7 +379,7 @@ impl Slots {
     /// builds once it is done.
     #[inline(always)]
     #[allow(clippy::inline_always)] // the property read's slot access
-    pub unsafe fn peek(&self) -> Option<&[Option<Value>]> {
+    pub unsafe fn peek(&self) -> Option<&[Value]> {
         if self.borrow.get() < 0 {
             return None;
         }
@@ -405,7 +406,7 @@ impl Slots {
     /// [`Slots::is_mut_borrowed`] stays `false` meanwhile.
     #[inline(always)]
     #[allow(clippy::inline_always, clippy::mut_from_ref)] // the property write's slot access
-    pub unsafe fn peek_mut(&self) -> Option<&mut [Option<Value>]> {
+    pub unsafe fn peek_mut(&self) -> Option<&mut [Value]> {
         if self.borrow.get() != 0 {
             return None;
         }
@@ -476,7 +477,7 @@ impl std::error::Error for SlotsBorrowError {}
 
 /// A shared borrow of an object's slots ([`Slots::borrow`]).
 pub struct SlotsRef<'a> {
-    slots: NonNull<[Option<Value>]>,
+    slots: NonNull<[Value]>,
     borrow: &'a Cell<isize>,
 }
 
@@ -488,16 +489,16 @@ impl SlotsRef<'_> {
     // implementing `Clone` would hold the borrow instead.
     #[allow(clippy::should_implement_trait)]
     #[must_use]
-    pub fn clone(&self) -> Vec<Option<Value>> {
+    pub fn clone(&self) -> Vec<Value> {
         self.to_vec()
     }
 }
 
 impl Deref for SlotsRef<'_> {
-    type Target = [Option<Value>];
+    type Target = [Value];
 
     #[inline]
-    fn deref(&self) -> &[Option<Value>] {
+    fn deref(&self) -> &[Value] {
         // SAFETY: `slots` is the object's initialized slot storage, which
         // lives as long as the object, kept alive by the `'a` borrow of its
         // data; the shared borrow counted in `borrow` keeps the only writer
@@ -521,16 +522,16 @@ impl fmt::Debug for SlotsRef<'_> {
 
 /// An exclusive borrow of an object's slots ([`Slots::borrow_mut`]).
 pub struct SlotsRefMut<'a> {
-    slots: NonNull<[Option<Value>]>,
+    slots: NonNull<[Value]>,
     borrow: &'a Cell<isize>,
-    _marker: PhantomData<&'a mut [Option<Value>]>,
+    _marker: PhantomData<&'a mut [Value]>,
 }
 
 impl Deref for SlotsRefMut<'_> {
-    type Target = [Option<Value>];
+    type Target = [Value];
 
     #[inline]
-    fn deref(&self) -> &[Option<Value>] {
+    fn deref(&self) -> &[Value] {
         // SAFETY: as for `SlotsRef`; the exclusive borrow (`borrow` is -1)
         // keeps every other guard away until this one is dropped.
         unsafe { self.slots.as_ref() }
@@ -539,7 +540,7 @@ impl Deref for SlotsRefMut<'_> {
 
 impl DerefMut for SlotsRefMut<'_> {
     #[inline]
-    fn deref_mut(&mut self) -> &mut [Option<Value>] {
+    fn deref_mut(&mut self) -> &mut [Value] {
         // SAFETY: as for `deref`; `&mut self` makes the reference unique.
         unsafe { self.slots.as_mut() }
     }
@@ -572,7 +573,7 @@ pub(crate) struct ObjectBlock<const N: usize> {
     data: ObjectData,
     /// Written through the [`Slots`] pointer while shared references to the
     /// payload exist, hence the `UnsafeCell`.
-    inline: UnsafeCell<[MaybeUninit<Option<Value>>; N]>,
+    inline: UnsafeCell<[MaybeUninit<Value>; N]>,
 }
 
 /// Every object payload: [`data`] finds its [`ObjectData`] through the
@@ -606,7 +607,7 @@ impl<const N: usize> Drop for ObjectBlock<N> {
             // `new_block` made with `Box::into_raw` (a separate
             // allocation, not under the drop glue's exclusive borrow of the
             // cell); nothing refers to it once the object is being freed.
-            let mut buf: Box<[Option<Value>]> = unsafe {
+            let mut buf: Box<[Value]> = unsafe {
                 Box::from_raw(ptr::slice_from_raw_parts_mut(
                     self.data.slots.first.get().as_ptr(),
                     len,
@@ -620,9 +621,8 @@ impl<const N: usize> Drop for ObjectBlock<N> {
             // reached through this drop's own exclusive reference, not the
             // `Slots` pointer, which may not be used while the drop glue
             // holds the cell (`Obj::payload_ptr`).
-            let slots: &mut [Option<Value>] = unsafe {
-                std::slice::from_raw_parts_mut(inline.as_mut_ptr().cast::<Option<Value>>(), len)
-            };
+            let slots: &mut [Value] =
+                unsafe { std::slice::from_raw_parts_mut(inline.as_mut_ptr().cast::<Value>(), len) };
             free_object(&mut self.data, slots, cell);
         }
     }
@@ -905,10 +905,10 @@ pub(crate) fn free_object_storage() {
         let d = data(o);
         // Everything is taken out before anything is released; the
         // objects themselves are freed once `live` goes.
-        let slots: Vec<Option<Value>> = d
+        let slots: Vec<Value> = d
             .slots
             .try_borrow_mut()
-            .map(|mut s| s.iter_mut().map(Option::take).collect())
+            .map(|mut s| s.iter_mut().map(Value::take_undef).collect())
             .unwrap_or_default();
         let dynamic = d.dynamic.try_borrow_mut().ok().and_then(|mut t| t.take());
         let internal = d.internal.try_borrow_mut().ok().and_then(|mut t| t.take());
@@ -923,7 +923,7 @@ pub(crate) fn free_object_storage() {
         drop((slots, dynamic, internal, lazy));
     }
     for r in &refs {
-        if let Value::Reference(r) = r {
+        if let Some(r) = r.as_php_ref() {
             r.set(Value::Null);
         }
     }
@@ -997,10 +997,10 @@ fn queue_destructor(d: &ObjectData, this: &Obj) {
 /// a no-op.
 #[inline(always)]
 #[allow(clippy::inline_always)] // a tag test in the per-slot loops
-fn owns_nothing(v: &Option<Value>) -> bool {
+fn owns_nothing(v: &Value) -> bool {
     matches!(
-        v,
-        None | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_))
+        v.as_opt().map(Value::kind),
+        None | Some(Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_))
     )
 }
 
@@ -1009,8 +1009,8 @@ fn owns_nothing(v: &Option<Value>) -> bool {
 /// possible root, no handle of anything else).
 #[inline(always)]
 #[allow(clippy::inline_always)] // a tag test in the per-slot loop
-fn releases_quietly(v: &Option<Value>) -> bool {
-    owns_nothing(v) || matches!(v, Some(Value::Str(_)))
+fn releases_quietly(v: &Value) -> bool {
+    owns_nothing(v) || matches!(v.as_opt().map(Value::kind), Some(Kind::Str(_)))
 }
 
 /// The free: `zend_object_std_dtor` and the tail of
@@ -1019,7 +1019,7 @@ fn releases_quietly(v: &Option<Value>) -> bool {
 /// object's initialized slots and `cell` its [`Obj::addr`]. Only `d`,
 /// `slots` (reached through the payload's own exclusive reference) and weak
 /// counts are touched: the cell is under the drop glue's exclusive borrow.
-fn free_object(d: &mut ObjectData, slots: &mut [Option<Value>], cell: usize) {
+fn free_object(d: &mut ObjectData, slots: &mut [Value], cell: usize) {
     let handle = d.handle.get();
     let flags = d.flags.get();
     // The common free: no side tables, no dynamic properties or native
@@ -1079,7 +1079,7 @@ fn free_object(d: &mut ObjectData, slots: &mut [Option<Value>], cell: usize) {
 /// dynamic table, the native state and the stale copies of a lazy
 /// object's slots, everything taken out before anything is released.
 #[inline(never)]
-fn free_contents(d: &mut ObjectData, slots: &mut [Option<Value>], flags: u32) {
+fn free_contents(d: &mut ObjectData, slots: &mut [Value], flags: u32) {
     let dynamic = d.dynamic.get_mut().take();
     let internal = d.internal.get_mut().take();
     let stale = if flags & oflags::STALE_PROPS == 0 {
@@ -1088,7 +1088,7 @@ fn free_contents(d: &mut ObjectData, slots: &mut [Option<Value>], flags: u32) {
         crate::lazy::take_stale_slots(d.handle.get())
     };
     for slot in slots {
-        let v = slot.take();
+        let v = slot.take_undef();
         // A scalar owns nothing: forgetting it skips the out-of-line
         // `drop_in_place` call (`zval_ptr_dtor` of a non-refcounted zval).
         if owns_nothing(&v) {
@@ -1101,9 +1101,7 @@ fn free_contents(d: &mut ObjectData, slots: &mut [Option<Value>], flags: u32) {
             // owner that refer to each other were never offered to the
             // collector: `MediaWiki`'s test suite kept 3.8 GB where
             // php-src keeps 1.2 GB.
-            if let Some(val) = &v {
-                crate::gc::possible_root(val);
-            }
+            crate::gc::possible_root(&v);
             drop(v);
         }
     }
@@ -1200,7 +1198,7 @@ fn block_layout(n: usize) -> Option<std::alloc::Layout> {
         return None;
     }
     std::alloc::Layout::from_size_align(
-        BLOCK_BASE + n * std::mem::size_of::<Option<Value>>(),
+        BLOCK_BASE + n * std::mem::size_of::<Value>(),
         std::mem::align_of::<usize>(),
     )
     .ok()
@@ -1239,8 +1237,8 @@ fn block_layout(n: usize) -> Option<std::alloc::Layout> {
 pub(crate) fn reuse_for_new(
     o: &Obj,
     d: &ObjectData,
-    defaults: &[Option<Value>],
-    fill: impl FnOnce(&mut [Option<Value>]),
+    defaults: &[Value],
+    fill: impl FnOnce(&mut [Value]),
 ) -> Option<Reused> {
     let cls = &d.class;
     let flags = d.flags.get();
@@ -1318,7 +1316,7 @@ pub(crate) fn reuse_for_new(
 /// class's evaluated default properties (`ce->default_properties_table`).
 #[inline]
 #[must_use]
-pub fn copy_slots(defaults: &[Option<Value>]) -> Vec<Option<Value>> {
+pub fn copy_slots(defaults: &[Value]) -> Vec<Value> {
     let mut slots = Vec::with_capacity(defaults.len());
     slots.extend_from_slice(defaults);
     slots
@@ -1327,20 +1325,20 @@ pub fn copy_slots(defaults: &[Option<Value>]) -> Vec<Option<Value>> {
 /// Allocates a handle and creates an object of `class` with the given slot
 /// values (`zend_objects_new` + `zend_objects_store_put`): one allocation,
 /// the slots moved in after the object's fixed part.
-pub fn new_object(class: Rc<Class>, slots: Vec<Option<Value>>) -> Obj {
+pub fn new_object(class: Rc<Class>, slots: Vec<Value>) -> Obj {
     create(class, Fill::Values(slots))
 }
 
 /// [`new_object`] with the slots copied straight from `defaults`
 /// (`object_properties_init` from `ce->default_properties_table`), with no
 /// vector in between: `new` of a class whose defaults are evaluated.
-pub fn new_object_from_defaults(class: Rc<Class>, defaults: &[Option<Value>]) -> Obj {
+pub fn new_object_from_defaults(class: Rc<Class>, defaults: &[Value]) -> Obj {
     // The exact size classes of `create`, each with its own function.
     macro_rules! exact {
         ($($n:literal)*) => {
             match defaults.len() {
                 $($n => {
-                    if let Ok(d) = <&[Option<Value>; $n]>::try_from(defaults) {
+                    if let Ok(d) = <&[Value; $n]>::try_from(defaults) {
                         return new_defaults::<$n>(class, d);
                     }
                 })*
@@ -1363,7 +1361,7 @@ pub fn new_object_from_defaults(class: Rc<Class>, defaults: &[Option<Value>]) ->
 /// instructions for an object of one slot, a `memcpy` call for its 16
 /// bytes among them.)
 #[inline(never)]
-fn new_defaults<const N: usize>(class: Rc<Class>, defaults: &[Option<Value>; N]) -> Obj {
+fn new_defaults<const N: usize>(class: Rc<Class>, defaults: &[Value; N]) -> Obj {
     STORE.with(|s| {
         let mut s = s.borrow_mut();
         let handle = s.take_handle();
@@ -1376,7 +1374,7 @@ fn new_defaults<const N: usize>(class: Rc<Class>, defaults: &[Option<Value>; N])
         let o = unsafe {
             Obj::new_in_family_with::<ObjectBlock<N>, ObjectData>(|p| {
                 let block = p.as_ptr();
-                let inline = ptr::addr_of_mut!((*block).inline).cast::<Option<Value>>();
+                let inline = ptr::addr_of_mut!((*block).inline).cast::<Value>();
                 ptr::copy_nonoverlapping(defaults.as_ptr(), inline, N);
                 for (k, v) in defaults.iter().enumerate() {
                     if !owns_nothing(v) {
@@ -1403,9 +1401,9 @@ fn new_defaults<const N: usize>(class: Rc<Class>, defaults: &[Option<Value>; N])
 /// Where the slot values of a new object come from.
 enum Fill<'a> {
     /// Moved out of a vector.
-    Values(Vec<Option<Value>>),
+    Values(Vec<Value>),
     /// Copies of the class's default properties.
-    Defaults(&'a [Option<Value>]),
+    Defaults(&'a [Value]),
 }
 
 impl Fill<'_> {
@@ -1429,10 +1427,10 @@ impl Fill<'_> {
     /// are never dropped (`MaybeUninit`).
     #[inline(always)]
     #[allow(clippy::inline_always)] // once per `new`, see above
-    fn write(self, dst: &mut [MaybeUninit<Option<Value>>]) {
+    fn write(self, dst: &mut [MaybeUninit<Value>]) {
         debug_assert_eq!(dst.len(), self.len());
         let len = dst.len().min(self.len());
-        let out = dst.as_mut_ptr().cast::<Option<Value>>();
+        let out = dst.as_mut_ptr().cast::<Value>();
         match self {
             Fill::Values(mut values) => {
                 // SAFETY: `values` holds `len` initialized values and
@@ -1460,7 +1458,7 @@ impl Fill<'_> {
     }
 
     /// The values in a buffer of their own.
-    fn into_boxed(self) -> Box<[Option<Value>]> {
+    fn into_boxed(self) -> Box<[Value]> {
         match self {
             Fill::Values(values) => values.into_boxed_slice(),
             Fill::Defaults(values) => values.into(),
@@ -1508,7 +1506,7 @@ fn new_block<const N: usize>(class: Rc<Class>, fill: Fill<'_>) -> Obj {
         let raw = Box::into_raw(fill.into_boxed());
         // SAFETY: `Box::into_raw` never returns null.
         (
-            Some(unsafe { NonNull::new_unchecked(raw.cast::<Option<Value>>()) }),
+            Some(unsafe { NonNull::new_unchecked(raw.cast::<Value>()) }),
             None,
         )
     };
@@ -1525,15 +1523,14 @@ fn new_block<const N: usize>(class: Rc<Class>, fill: Fill<'_>) -> Obj {
                 // `UnsafeCell` and arrays are laid out as their contents;
                 // `p` reaches the whole allocation, so the slot pointer
                 // keeps that provenance (see `Slots::first`).
-                let inline =
-                    ptr::addr_of_mut!((*block).inline).cast::<MaybeUninit<Option<Value>>>();
+                let inline = ptr::addr_of_mut!((*block).inline).cast::<MaybeUninit<Value>>();
                 let first = match (buf, fill) {
                     (Some(buf), _) => buf,
                     (None, fill) => {
                         if let Some(fill) = fill {
                             fill.write(std::slice::from_raw_parts_mut(inline, len));
                         }
-                        NonNull::new_unchecked(inline.cast::<Option<Value>>())
+                        NonNull::new_unchecked(inline.cast::<Value>())
                     }
                 };
                 ptr::addr_of_mut!((*block).data).write(ObjectData {
@@ -1824,7 +1821,7 @@ fn build_property_table(d: &ObjectData) {
             .props
             .iter()
             .filter(|p| !p.is_virtual())
-            .any(|p| slots.get(p.slot as usize).is_none_or(Option::is_none))
+            .any(|p| slots.get(p.slot as usize).is_none_or(Value::is_undef))
     });
     if holes {
         f |= oflags::EMPTY_IND;
@@ -1912,7 +1909,7 @@ pub fn new_native_object<T: 'static>(class: Rc<Class>, state: T, has_gc: bool) -
         let mut s = s.borrow_mut();
         let handle = s.take_handle();
         let ops_ptr = ptr::from_ref(&NativeBlock::<T>::OPS)
-            .cast::<Option<Value>>()
+            .cast::<Value>()
             .cast_mut();
         // SAFETY: `NativeBlock<T>` is `repr(C)` starting with `ObjectData`,
         // `ops_ptr` is non-null and 8-aligned (`InlineNativeOps` is align(8)),
@@ -2221,6 +2218,8 @@ impl PropTableBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     /// [`block_layout`] is what the allocator was asked for an object of
     /// that many slots: the layout of its `Rc`'s block, counts and cell.
@@ -2228,12 +2227,12 @@ mod tests {
     fn peek_sees_the_slots_unless_they_are_mutably_borrowed() {
         let vm = crate::Vm::new(&crate::VmOptions::default(), Box::new(std::io::sink()));
         let class = vm.find_class(b"stdClass").expect("stdClass");
-        let o = new_object(class, vec![Some(Value::Int(7)), None]);
+        let o = new_object(class, vec![Value::Int(7), Value::UNDEF]);
         let d = data(&o);
         // SAFETY: the closure only reads.
         let read = |d: &ObjectData| unsafe {
-            d.slots.peek().map(|s| match &s[0] {
-                Some(Value::Int(i)) => *i,
+            d.slots.peek().map(|s| match s[0].kind() {
+                Kind::Int(i) => *i,
                 _ => -1,
             })
         };
@@ -2260,7 +2259,7 @@ mod tests {
         let vm = crate::Vm::new(&crate::VmOptions::default(), Box::new(std::io::sink()));
         let cls = vm.find_class(b"stdClass").expect("stdClass");
         for n in 0..=REUSE_SLOTS {
-            let defaults = vec![Some(Value::Int(1)); n];
+            let defaults = vec![Value::Int(1); n];
             for o in [
                 new_object(cls.clone(), defaults.clone()),
                 new_object_from_defaults(cls.clone(), &defaults),
@@ -2287,7 +2286,7 @@ mod tests {
         use std::mem::{align_of, offset_of, size_of};
         assert!(size_of::<ObjectData>() <= 104);
         assert_eq!(align_of::<ObjectData>(), 8);
-        assert_eq!(size_of::<Option<Value>>(), 16);
+        assert_eq!(size_of::<Value>(), 16);
         assert_eq!(size_of::<Slots>(), 24);
         assert_eq!(offset_of!(ObjectBlock<3>, data), 0);
         assert_eq!(offset_of!(ObjectBlock<3>, inline), size_of::<ObjectData>());
@@ -2300,14 +2299,14 @@ mod tests {
     }
 
     /// `len` slots over `storage` (which must outlive them).
-    fn slots_over(storage: &mut [Option<Value>]) -> Slots {
+    fn slots_over(storage: &mut [Value]) -> Slots {
         let len = storage.len();
         Slots::new(NonNull::from(storage).cast(), len)
     }
 
     #[test]
     fn slots_borrow_like_a_refcell() {
-        let mut storage = [Some(Value::Int(1)), None, Some(Value::Int(3))];
+        let mut storage = [Value::Int(1), Value::UNDEF, Value::Int(3)];
         let slots = slots_over(&mut storage);
         assert_eq!((slots.len(), slots.is_empty()), (3, false));
         {
@@ -2315,18 +2314,18 @@ mod tests {
             let b = slots.try_borrow().expect("shared borrows stack");
             assert!(slots.try_borrow_mut().is_err());
             assert_eq!(a.len(), 3);
-            assert!(matches!(b[0], Some(Value::Int(1))));
+            assert_eq!(b[0].as_int(), Some(1));
             assert!(b.get(3).is_none());
             // `clone()` copies the values out, as `Ref<Vec<_>>` did.
-            let copy: Vec<Option<Value>> = a.clone();
+            let copy: Vec<Value> = a.clone();
             assert_eq!(copy.len(), 3);
         }
         {
             let mut m = slots.borrow_mut();
             assert!(slots.try_borrow().is_err());
             assert!(slots.try_borrow_mut().is_err());
-            m[1] = Some(Value::Int(2));
-            if let Some(Some(Value::Int(n))) = m.get_mut(2) {
+            m[1] = Value::Int(2);
+            if let Some(n) = m.get_mut(2).and_then(Value::as_int_mut) {
                 *n = 30;
             }
             m.swap(0, 2);
@@ -2334,21 +2333,21 @@ mod tests {
         let values: Vec<i64> = slots
             .borrow()
             .iter()
-            .map(|s| match s {
-                Some(Value::Int(n)) => *n,
+            .map(|s| match s.kind() {
+                Kind::Int(n) => *n,
                 _ => -1,
             })
             .collect();
         assert_eq!(values, [30, 2, 1]);
         assert!(slots.try_borrow_mut().is_ok());
         drop(slots);
-        assert!(matches!(storage[1], Some(Value::Int(2))));
+        assert_eq!(storage[1].as_int(), Some(2));
     }
 
     #[test]
     #[should_panic(expected = "already borrowed")]
     fn slots_borrow_mut_while_borrowed_panics() {
-        let mut storage = [None];
+        let mut storage = [Value::UNDEF];
         let slots = slots_over(&mut storage);
         let _shared = slots.borrow();
         let _ = slots.borrow_mut();
@@ -2357,7 +2356,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "already mutably borrowed")]
     fn slots_borrow_while_mutably_borrowed_panics() {
-        let mut storage = [None];
+        let mut storage = [Value::UNDEF];
         let slots = slots_over(&mut storage);
         let _exclusive = slots.borrow_mut();
         let _ = slots.borrow();
@@ -2373,11 +2372,11 @@ mod tests {
         // A table of its own (`ZArray::new()` shares the empty one).
         let shared = php_runtime::ZArray::from_values([Value::Int(1)]);
         for n in [0usize, 1, 2, 8, 9, 13, 48, 49, 64, 65, 300] {
-            let values: Vec<Option<Value>> = (0..n)
+            let values: Vec<Value> = (0..n)
                 .map(|i| match i % 3 {
-                    0 => None,
-                    1 => Some(Value::Int(i64::try_from(i).unwrap_or(0))),
-                    _ => Some(Value::Array(shared.clone())),
+                    0 => Value::UNDEF,
+                    1 => Value::Int(i64::try_from(i).unwrap_or(0)),
+                    _ => Value::Array(shared.clone()),
                 })
                 .collect();
             let held = n / 3;
@@ -2396,16 +2395,16 @@ mod tests {
             }
             for (i, s) in d.slots.borrow().iter().enumerate() {
                 match i % 3 {
-                    0 => assert!(s.is_none()),
+                    0 => assert!(s.is_undef()),
                     1 => assert!(
-                        matches!(s, Some(Value::Int(v)) if *v == i64::try_from(i).unwrap_or(0))
+                        matches!(s.kind(), Kind::Int(v) if *v == i64::try_from(i).unwrap_or(0))
                     ),
-                    _ => assert!(matches!(s, Some(Value::Array(_)))),
+                    _ => assert!(s.ty_in(php_runtime::tymask::ARRAY)),
                 }
             }
             if n > 0 {
-                d.slots.borrow_mut()[n - 1] = Some(Value::Int(-7));
-                assert!(matches!(d.slots.borrow()[n - 1], Some(Value::Int(-7))));
+                d.slots.borrow_mut()[n - 1] = Value::Int(-7);
+                assert_eq!(d.slots.borrow()[n - 1].as_int(), Some(-7));
             }
             let held = held - usize::from(n > 0 && (n - 1) % 3 == 2);
             assert_eq!(shared.refcount() as usize, 1 + held);
@@ -2416,8 +2415,8 @@ mod tests {
             assert_eq!(shared.refcount() as usize, 1 + 2 * held);
             assert_eq!(data(&copy).slots.len(), n);
             if n > 0 {
-                data(&copy).slots.borrow_mut()[0] = Some(Value::Int(5));
-                assert!(!matches!(d.slots.borrow()[0], Some(Value::Int(5))));
+                data(&copy).slots.borrow_mut()[0] = Value::Int(5);
+                assert_ne!(d.slots.borrow()[0].as_int(), Some(5));
             }
             drop(o);
             assert_eq!(shared.refcount() as usize, 1 + held);
@@ -2435,16 +2434,13 @@ mod tests {
         let vm = crate::Vm::new(&crate::VmOptions::default(), Box::new(std::io::sink()));
         let cls = vm.find_class(b"stdClass").expect("stdClass");
         let shared = php_runtime::ZArray::from_values([Value::Int(1)]);
-        let plain = [None, Some(Value::Int(3)), Some(Value::Float(0.5))];
-        let owning = [Some(Value::Bool(true)), Some(Value::Array(shared.clone()))];
+        let plain = [Value::UNDEF, Value::Int(3), Value::Float(0.5)];
+        let owning = [Value::Bool(true), Value::Array(shared.clone())];
         let a = new_object_from_defaults(cls.clone(), &plain);
         let b = new_object_from_defaults(cls.clone(), &owning);
         assert_eq!(shared.refcount(), 3);
-        assert!(matches!(data(&a).slots.borrow()[1], Some(Value::Int(3))));
-        assert!(matches!(
-            data(&b).slots.borrow()[0],
-            Some(Value::Bool(true))
-        ));
+        assert_eq!(data(&a).slots.borrow()[1].as_int(), Some(3));
+        assert_eq!(data(&b).slots.borrow()[0].as_bool(), Some(true));
         let (ha, hb) = (a.handle(), b.handle());
         assert_ne!(ha, hb);
         drop(a);

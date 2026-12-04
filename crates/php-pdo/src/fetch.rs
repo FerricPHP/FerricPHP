@@ -23,6 +23,7 @@ use crate::host::{Ctx, PdoHost};
 use crate::row::PdoRow;
 use crate::stmt::{PdoStatement, Stmt};
 use php_runtime::{ArrayKey, ErrorLevel, RtResult, Value, ZArray, ZStr};
+use php_runtime::{Kind, KindMut, Owned};
 use std::rc::Rc;
 
 /// The mode bits of a fetch mode (`how & ~PDO_FETCH_FLAGS`).
@@ -120,7 +121,7 @@ pub(crate) fn fetch_value(
         None => Value::Null,
     };
     let oracle_nulls = dbh.oracle_nulls.get();
-    if oracle_nulls == NULL_EMPTY_STRING && matches!(&dest, Value::Str(s) if s.is_empty()) {
+    if oracle_nulls == NULL_EMPTY_STRING && matches!(dest.kind(), Kind::Str(s) if s.is_empty()) {
         dest = Value::Null;
     }
     let type_override = if dbh.stringify.get() {
@@ -139,24 +140,24 @@ pub(crate) fn fetch_value(
                     let r = dest.to_bool(cx.host());
                     Value::Bool(cx.check(r).unwrap_or(false))
                 }
-                PARAM_STR => match &dest {
-                    Value::Bool(false) => Value::from("0"),
-                    Value::Resource(_) => {
+                PARAM_STR => match dest.kind() {
+                    Kind::Bool(false) => Value::from("0"),
+                    Kind::Resource(_) => {
                         Value::Str(ZStr::from(cx.host().read_stream(&dest).unwrap_or_default()))
                     }
-                    Value::Str(_) => dest,
+                    Kind::Str(_) => dest,
                     _ => {
                         let r = dest.to_zstr(cx.host());
                         Value::Str(cx.check(r).unwrap_or_else(ZStr::empty))
                     }
                 },
                 PARAM_NULL => Value::Null,
-                PARAM_LOB => match dest {
-                    Value::Str(s) => {
+                PARAM_LOB => match dest.into_owned() {
+                    Owned::Str(s) => {
                         let r = cx.host().memory_stream(s);
                         cx.check(r).unwrap_or(Value::Null)
                     }
-                    other => other,
+                    other => Value::from(other),
                 },
                 _ => dest,
             };
@@ -198,7 +199,7 @@ pub(crate) fn do_fetch_common(cx: &mut Ctx<'_>, st: &Stmt, ori: i64, offset: i64
         .unwrap_or_default();
     for (colno, var, ty) in bound {
         let v = fetch_value(cx, st, colno, Some(ty));
-        if let Value::Reference(r) = var {
+        if let Owned::Reference(r) = var.into_owned() {
             r.set(v);
         }
     }
@@ -221,7 +222,7 @@ fn key_pair_fetch(cx: &mut Ctx<'_>, st: &Stmt, ori: i64, offset: i64, out: &mut 
     let key = fetch_value(cx, st, 0, None);
     let val = fetch_value(cx, st, 1, None);
     let t = out.make_mut();
-    if let Value::Int(i) = key {
+    if let Some(i) = key.as_int() {
         t.insert(ArrayKey::Int(i), val);
     } else {
         let r = key.to_zstr(cx.host());
@@ -256,7 +257,7 @@ fn lazy_object(cx: &mut Ctx<'_>, st: &Rc<Stmt>) -> Option<Value> {
     let row = PdoRow::new(PdoStatement(st.clone()));
     let r = cx.host().create_row(row);
     let v = cx.check(r)?;
-    if let Value::Object(o) = &v {
+    if let Kind::Object(o) = v.kind() {
         *st.lazy_object.borrow_mut() = Some(o.downgrade());
     }
     Some(v)
@@ -364,7 +365,7 @@ fn do_fetch_row(
             if flags & FETCH_CLASSTYPE != 0 {
                 let name = fetch_value(cx, st, column_index, None);
                 column_index += 1;
-                if let Value::Str(s) = &name {
+                if let Kind::Str(s) = name.kind() {
                     ce = cx.host().lookup_class(s).map(|i| i.name);
                 }
                 if ce.is_none() {
@@ -465,11 +466,13 @@ fn do_fetch_row(
                     let key = ArrayKey::Str(name);
                     match t.get_mut(&key) {
                         Some(cur) => {
-                            if let Value::Array(a) = cur {
-                                let _ = a.make_mut().push(val);
+                            if cur.is_array() {
+                                if let KindMut::Array(mut a) = cur.kind_mut() {
+                                    let _ = a.make_mut().push(val);
+                                }
                             } else {
-                                let old = std::mem::replace(cur, Value::Null);
-                                *cur = Value::Array(ZArray::from_values([old, val]));
+                                let old = cur.replace(Value::Null);
+                                cur.set(Value::Array(ZArray::from_values([old, val])));
                             }
                         }
                         None => {
@@ -633,7 +636,7 @@ pub(crate) fn setup_fetch_mode(
                 count_error(cx, "exactly", first_arg_num);
                 return false;
             }
-            let Value::Int(c) = args[0].deref() else {
+            let Owned::Int(c) = args[0].deref().into_owned() else {
                 cx.throw(func.type_error(
                     first_arg_num,
                     &format!("must be of type int, {} given", args[0].value_name()),
@@ -665,7 +668,7 @@ pub(crate) fn setup_fetch_mode(
                     count_error(cx, "at most", ctor_arg_num);
                     return false;
                 }
-                let Value::Str(name) = args[0].deref() else {
+                let Owned::Str(name) = args[0].deref().into_owned() else {
                     cx.throw(func.wrong_type(first_arg_num, "string", &args[0]));
                     return false;
                 };
@@ -677,9 +680,9 @@ pub(crate) fn setup_fetch_mode(
                 };
                 let mut ctor_args = None;
                 if nargs == 2 {
-                    match args[1].deref() {
-                        Value::Null => {}
-                        Value::Array(a) => {
+                    match args[1].deref().into_owned() {
+                        Owned::Undef | Owned::Null => {}
+                        Owned::Array(a) => {
                             if !a.is_empty() {
                                 if !info.has_constructor {
                                     cx.throw(func.value_error(3, "must be empty when class provided in argument #2 ($class) does not have a constructor"));
@@ -706,7 +709,7 @@ pub(crate) fn setup_fetch_mode(
                 return false;
             }
             let v = args[0].deref();
-            if !matches!(v, Value::Object(_)) {
+            if !matches!(v.kind(), Kind::Object(_)) {
                 cx.throw(func.wrong_type(first_arg_num, "object", &args[0]));
                 return false;
             }
@@ -880,11 +883,11 @@ impl PdoStatement {
         }
         let mut how = mode.unwrap_or(FETCH_DEFAULT);
         let second = args.first().map(Value::deref).filter(|v| !v.is_null());
-        let ctor_args = match args.get(1).map(Value::deref) {
-            None | Some(Value::Null) => None,
-            Some(Value::Array(a)) => Some(a),
+        let ctor_args = match args.get(1).map(Value::deref).map(Value::into_owned) {
+            None | Some(Owned::Undef | Owned::Null) => None,
+            Some(Owned::Array(a)) => Some(a),
             Some(other) => {
-                cx.throw(f.wrong_type(3, "?array", &other));
+                cx.throw(f.wrong_type(3, "?array", &Value::from(other)));
                 return None;
             }
         };
@@ -900,7 +903,7 @@ impl PdoStatement {
         match fetch_mode {
             FETCH_CLASS => {
                 let fetch_class = if let Some(a2) = &second {
-                    let Value::Str(name) = a2 else {
+                    let Kind::Str(name) = a2.kind() else {
                         cx.throw(f.wrong_type(2, "string", a2));
                         return None;
                     };
@@ -957,7 +960,7 @@ impl PdoStatement {
                     return None;
                 }
                 let col = if let Some(a2) = &second {
-                    let Value::Int(c) = a2 else {
+                    let Kind::Int(c) = a2.kind() else {
                         cx.throw(f.wrong_type(2, "int", a2));
                         return None;
                     };
@@ -1005,8 +1008,8 @@ impl PdoStatement {
                 else {
                     break;
                 };
-                let key = match &gk {
-                    Value::Str(s) => ArrayKey::from_zstr(s),
+                let key = match gk.kind() {
+                    Kind::Str(s) => ArrayKey::from_zstr(s),
                     _ => ArrayKey::from_bytes(b""),
                 };
                 let t = out.make_mut();
@@ -1014,10 +1017,10 @@ impl PdoStatement {
                     t.insert(key, data);
                 } else {
                     let slot = t.lookup(key);
-                    if !matches!(slot, Value::Array(_)) {
-                        *slot = Value::Array(ZArray::new());
+                    if !matches!(slot.kind(), Kind::Array(_)) {
+                        slot.set(Value::Array(ZArray::new()));
                     }
-                    if let Value::Array(g) = slot {
+                    if let KindMut::Array(mut g) = slot.kind_mut() {
                         let _ = g.make_mut().push(data);
                     }
                 }

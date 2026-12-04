@@ -12,6 +12,7 @@ use crate::compiler::CompiledUnit;
 use crate::func::{Func, UserFunction};
 use crate::opcode::{Code, OpArray, NO_MAIN_CV};
 use php_runtime::{HashTable, Obj, PhpRef, Value, ZStr};
+use php_runtime::{Kind, Owned};
 use php_support::ini::IniRegistry;
 use php_support::output::OutputStack;
 use std::cell::RefCell;
@@ -189,18 +190,15 @@ fn symtab_map(cold: &Option<Box<FrameCold>>) -> (&[u32], *const RefCell<VarStore
 /// compiled variable that already holds its symbol-table slot's value.
 #[inline]
 fn same_handle(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Null, Value::Null) => true,
-        (Value::Bool(x), Value::Bool(y)) => x == y,
-        (Value::Int(x), Value::Int(y)) => x == y,
-        (Value::Float(x), Value::Float(y)) => x.to_bits() == y.to_bits(),
-        (Value::Str(x), Value::Str(y)) => ZStr::ptr_eq(x, y),
-        (Value::Array(x), Value::Array(y)) => php_runtime::ZArray::ptr_eq(x, y),
-        (Value::Object(x), Value::Object(y)) => Obj::ptr_eq(x, y),
-        (Value::Resource(x), Value::Resource(y)) => php_runtime::Resource::ptr_eq(x, y),
-        (Value::Reference(x), Value::Reference(y)) => PhpRef::ptr_eq(x, y),
-        _ => false,
+    use php_runtime::ty;
+    // Undefined and null are one; the booleans are their type; any other
+    // type is the same value or handle when the value words are equal
+    // (a float by its bits).
+    let (ta, tb) = (a.ty(), b.ty());
+    if ta <= ty::NULL && tb <= ty::NULL {
+        return true;
     }
+    ta == tb && (ta <= ty::TRUE || a.word() == b.word())
 }
 
 /// A variable table (symbol table): compiled variables plus dynamically
@@ -208,7 +206,7 @@ fn same_handle(a: &Value, b: &Value) -> bool {
 #[derive(Debug, Default)]
 pub struct VarStore {
     /// Values (`None` = undefined).
-    pub slots: Vec<Option<Value>>,
+    pub slots: Vec<Value>,
     /// Names, parallel to `slots`.
     pub names: VarNames,
     index: Option<NameMap<u32>>,
@@ -218,7 +216,7 @@ impl VarStore {
     /// A store for variables with the given names (its own copy).
     pub fn with_names(names: &[ZStr]) -> Self {
         VarStore {
-            slots: vec![None; names.len()],
+            slots: vec![Value::UNDEF; names.len()],
             names: VarNames {
                 shared: None,
                 owned: names.to_vec(),
@@ -232,7 +230,7 @@ impl VarStore {
     #[must_use]
     pub fn for_code(code: &Rc<Code>) -> Self {
         VarStore {
-            slots: vec![None; code.cv_names.len()],
+            slots: vec![Value::UNDEF; code.cv_names.len()],
             names: VarNames::shared(code),
             index: None,
         }
@@ -245,7 +243,7 @@ impl VarStore {
         self.names.share(code);
         self.index = None;
         self.slots.clear();
-        self.slots.resize(code.cv_names.len(), None);
+        self.slots.resize(code.cv_names.len(), Value::UNDEF);
     }
 
     fn build_index(&mut self) {
@@ -273,7 +271,7 @@ impl VarStore {
         if let Some(idx) = p {
             if self.slots.len() <= idx as usize {
                 self.slots
-                    .resize(self.names.len().max(idx as usize + 1), None);
+                    .resize(self.names.len().max(idx as usize + 1), Value::UNDEF);
             }
         }
         p
@@ -286,7 +284,8 @@ impl VarStore {
     pub fn find_cv(&mut self, cv: usize, name: &[u8]) -> Option<u32> {
         if self.names.get(cv).is_some_and(|n| n.as_bytes() == name) {
             if self.slots.len() <= cv {
-                self.slots.resize(self.names.len().max(cv + 1), None);
+                self.slots
+                    .resize(self.names.len().max(cv + 1), Value::UNDEF);
             }
             if let Ok(i) = u32::try_from(cv) {
                 return Some(i);
@@ -306,7 +305,8 @@ impl VarStore {
             .is_some_and(|n| ZStr::ptr_eq(n, name) || n.as_bytes() == name.as_bytes())
         {
             if self.slots.len() <= cv {
-                self.slots.resize(self.names.len().max(cv + 1), None);
+                self.slots
+                    .resize(self.names.len().max(cv + 1), Value::UNDEF);
             }
             if let Ok(i) = u32::try_from(cv) {
                 return Some(i);
@@ -330,7 +330,7 @@ impl VarStore {
             return i;
         }
         let i = u32::try_from(self.slots.len()).unwrap_or(0);
-        self.slots.push(None);
+        self.slots.push(Value::UNDEF);
         let z = ZStr::from(name);
         self.names.to_mut().push(z.clone());
         if let Some(m) = &mut self.index {
@@ -348,10 +348,10 @@ impl VarStore {
     pub fn to_array(&self) -> HashTable {
         let mut t = HashTable::new();
         for (n, v) in self.names.iter().zip(&self.slots) {
-            let Some(v) = v else { continue };
-            let v = match v {
-                Value::Reference(r) if r.refcount() == 1 => r.get(),
-                other => other.clone(),
+            let Some(v) = v.as_opt() else { continue };
+            let v = match v.kind() {
+                Kind::Reference(r) if r.refcount() == 1 => r.get(),
+                _ => v.clone(),
             };
             t.insert(php_runtime::ArrayKey::from_zstr(n), v);
         }
@@ -453,9 +453,9 @@ pub struct PendingCall {
     /// The called scope (`static::`).
     pub called: Option<Rc<Class>>,
     /// Arguments by position (`None` = not passed).
-    pub args: Vec<Option<Value>>,
+    pub args: Vec<Value>,
     /// Fast inline argument buffer avoiding temporary Vec allocation.
-    pub inline_args: [Option<Value>; 6],
+    pub inline_args: [Value; 6],
     /// Count of inline arguments stored in `inline_args`.
     pub inline_count: u8,
     /// The rare parts of the call (extra named arguments, the `__call`
@@ -554,7 +554,7 @@ const ARGS_POOL: usize = 8;
 #[derive(Debug, Default)]
 pub(crate) struct CallBufs {
     /// Pending-call argument vectors.
-    pub(crate) args: Vec<Vec<Option<Value>>>,
+    pub(crate) args: Vec<Vec<Value>>,
     /// ZPP value vectors.
     pub(crate) values: Vec<Vec<Value>>,
     /// ZPP passed-flag vectors.
@@ -760,7 +760,14 @@ impl PendingCall {
             is_ctor: false,
             strict: false,
             dynamic: false,
-            inline_args: [None, None, None, None, None, None],
+            inline_args: [
+                Value::UNDEF,
+                Value::UNDEF,
+                Value::UNDEF,
+                Value::UNDEF,
+                Value::UNDEF,
+                Value::UNDEF,
+            ],
             inline_count: 0,
         }
     }
@@ -781,7 +788,7 @@ impl PendingCall {
             let n = self.inline_count as usize;
             self.args.reserve(n);
             for i in 0..n {
-                self.args.push(self.inline_args[i].take());
+                self.args.push(Value::from_opt(self.inline_args[i].take()));
             }
             self.inline_count = 0;
         }
@@ -990,22 +997,24 @@ use std::cell::UnsafeCell;
 
 /// An inline compiled variable slot in a frame.
 ///
-/// Guaranteed zero-overhead `Option<Value>` representation (16 bytes,
-/// identical to `Option<Value>`), so the tape interpreter and the JIT can
-/// address slots by offset. Safe code reads through `&self` and writes
-/// only through `&mut self`, so a reference from [`CvSlot::get`] can never
-/// outlive the value it points to: a store while one is held (a
-/// destructor or `__set` run by user code replacing the variable) does
-/// not compile. The only shared-reference write is the `unsafe`
+/// A compiled variable's slot: a `zval` (16 bytes, `IS_UNDEF` when the
+/// variable is unset), so the tape interpreter and the JIT can address
+/// slots by offset. Safe code reads through `&self` and writes only
+/// through `&mut self`, so a reference from [`CvSlot::get`] can never
+/// outlive the value it points to: a store while one is held (a destructor
+/// or `__set` run by user code replacing the variable) does not compile.
+/// The only shared-reference write is the `unsafe`
 /// [`CvSlot::get_mut_unchecked`], whose callers must hold no such
 /// reference.
 #[repr(transparent)]
-pub struct CvSlot(UnsafeCell<Option<Value>>);
+pub struct CvSlot(UnsafeCell<Value>);
+
+const _: () = assert!(size_of::<CvSlot>() == 16);
 
 impl CvSlot {
     #[inline(always)]
     pub fn new(val: Option<Value>) -> Self {
-        Self(UnsafeCell::new(val))
+        Self(UnsafeCell::new(val.unwrap_or(Value::UNDEF)))
     }
 
     #[inline(always)]
@@ -1013,7 +1022,14 @@ impl CvSlot {
         // SAFETY: writes need `&mut self` (or the `unsafe`
         // `get_mut_unchecked`, whose contract excludes live shared
         // references), so no write can happen while this borrow lives.
-        unsafe { (*self.0.get()).as_ref() }
+        unsafe { (*self.0.get()).as_opt() }
+    }
+
+    /// The slot's `zval` itself (`IS_UNDEF` when unset).
+    #[inline(always)]
+    pub fn value(&self) -> &Value {
+        // SAFETY: as in `get`.
+        unsafe { &*self.0.get() }
     }
 
     #[inline(always)]
@@ -1021,15 +1037,17 @@ impl CvSlot {
         self.get().cloned()
     }
 
-    /// Stores `val`, returning the previous value (whose drop may run a
-    /// destructor: callers drop it once they no longer borrow the frame).
+    /// Stores `val` (`None`: `IS_UNDEF`), returning the previous value
+    /// (whose drop may run a destructor: callers drop it once they no
+    /// longer borrow the frame).
     #[inline(always)]
     pub fn set(&mut self, val: Option<Value>) -> Option<Value> {
-        std::mem::replace(self.0.get_mut(), val)
+        self.0.get_mut().replace(val.unwrap_or(Value::UNDEF))
     }
 
-    /// A mutable view through a shared reference, for the paths that hold
-    /// the frame only by `&` (the tape interpreter's raw slot pointers).
+    /// The slot's `zval`, writable through a shared reference, for the
+    /// paths that hold the frame only by `&` (the tape interpreter's raw
+    /// slot pointers).
     ///
     /// # Safety
     ///
@@ -1037,13 +1055,14 @@ impl CvSlot {
     /// `get_mut_unchecked`) to this slot may be alive while the returned
     /// one is used.
     #[inline(always)]
-    pub unsafe fn get_mut_unchecked(&self) -> &mut Option<Value> {
+    pub unsafe fn get_mut_unchecked(&self) -> &mut Value {
         // SAFETY: the caller guarantees exclusive access (see above).
         unsafe { &mut *self.0.get() }
     }
 
+    /// The slot's `zval`, writable (`IS_UNDEF` when unset).
     #[inline(always)]
-    pub fn as_mut(&mut self) -> &mut Option<Value> {
+    pub fn as_mut(&mut self) -> &mut Value {
         self.0.get_mut()
     }
 
@@ -1690,7 +1709,7 @@ impl FrameStack {
     /// the pooled frames' buffers do. Freeing the pool before reading the
     /// usage makes every reading see an empty pool, so that it does not
     /// depend on the calls made before (Symfony's
-    /// NativeSessionStorageTest).
+    /// `NativeSessionStorageTest`).
     ///
     /// The live builtin frames, which may sit in pooled frames that kept
     /// the buffers of an earlier user call ([`FrameStack::push_builtin`]),
@@ -2170,7 +2189,11 @@ impl FrameSlots {
     /// Gives back the temporaries' buffer when every slot is released.
     #[inline]
     fn shrink_released_tmps(&mut self) {
-        if self.tmps.iter().all(|v| matches!(v, Value::Null)) {
+        if self
+            .tmps
+            .iter()
+            .all(|v| v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::NULL))
+        {
             self.tmps = Vec::new();
             self.sync_tmps();
         }
@@ -2233,7 +2256,7 @@ pub struct Frame {
     vars_store: Rc<RefCell<VarStore>>,
     /// Arguments as passed (positional; `None` = skipped, or already moved
     /// into its compiled variable when the frame was pushed).
-    args: Vec<Option<Value>>,
+    args: Vec<Value>,
     /// `$this`.
     this: Option<Obj>,
     /// The closure being executed.
@@ -2356,7 +2379,7 @@ pub struct Frame {
 /// `Zend/zend_compile.h`, where one has the same meaning:
 /// `HAS_SYMBOL_TABLE` is `ZEND_CALL_HAS_SYMBOL_TABLE`).
 ///
-/// ref: Zend/zend_compile.h (`ZEND_CALL_INFO`, `ZEND_CALL_*`)
+/// ref: `Zend/zend_compile.h` (`ZEND_CALL_INFO`, `ZEND_CALL_*`)
 pub(crate) mod call_info {
     /// A plain call's frame: entered through a call plan
     /// (`exec::tape::calls::call_planned`) or by the prepared call of a
@@ -2389,7 +2412,7 @@ pub(crate) mod call_info {
     /// a release that leaves all of them empty. php-src's
     /// `ZEND_CALL_RELEASE_THIS`, `ZEND_CALL_CLOSURE` and the like, which
     /// `zend_vm_stack_free_call_frame`'s callers test in the same word
-    /// (ref: Zend/zend_vm_def.h `ZEND_DO_ICALL`). The bit may be set while
+    /// (ref: `Zend/zend_vm_def.h` `ZEND_DO_ICALL`). The bit may be set while
     /// the fields are empty again (it only sends a builtin's release to
     /// its full test); a field holding something while it is clear is a
     /// bug, which `Frame::release_builtin` asserts in debug builds.
@@ -2408,7 +2431,7 @@ pub(crate) mod call_info {
     pub(crate) const BUILTIN_KEPT: u32 = 1 << 5;
     /// `$this` is the caller's own, held uncounted: a method called as
     /// `$this->m()`, whose callee's `This` php-src neither counts nor
-    /// marks `ZEND_CALL_RELEASE_THIS` (ref: Zend/zend_vm_def.h
+    /// marks `ZEND_CALL_RELEASE_THIS` (ref: `Zend/zend_vm_def.h`
     /// `ZEND_INIT_METHOD_CALL`, `OP1_TYPE == IS_UNUSED`): the caller holds
     /// the object for the whole call, below this frame. Set only by
     /// `Frame::set_borrowed_this`, with `HELD`. A borrowed `$this` is
@@ -2550,7 +2573,7 @@ fn clear_frame_buffer<T>(buffer: &mut Vec<T>) {
 /// non-empty but owns nothing. The values left in it (extra arguments) are
 /// released front to back, as `clear` releases them.
 #[inline]
-fn clear_arg_buffer(buffer: &mut Vec<Option<Value>>) {
+fn clear_arg_buffer(buffer: &mut Vec<Value>) {
     if buffer.capacity() > 256 {
         *buffer = Vec::new();
         return;
@@ -2560,8 +2583,8 @@ fn clear_arg_buffer(buffer: &mut Vec<Option<Value>>) {
             release_slot(v);
         }
     }
-    // SAFETY: every element is `None` now, which owns nothing, so cutting
-    // the length to zero forgets no value (the elements are initialised
+    // SAFETY: every element is `IS_UNDEF` now, which owns nothing, so
+    // cutting the length to zero forgets no value (the elements are initialised
     // and `0 <= capacity`).
     unsafe { buffer.set_len(0) };
 }
@@ -2574,7 +2597,7 @@ fn clear_arg_buffer(buffer: &mut Vec<Option<Value>>) {
 /// instructions an argument), front to back.
 #[inline(always)]
 #[allow(clippy::inline_always)] // once per tape builtin call
-fn clear_native_args(buffer: &mut Vec<Option<Value>>) {
+fn clear_native_args(buffer: &mut Vec<Value>) {
     if buffer.capacity() > 256 {
         *buffer = Vec::new();
         return;
@@ -2582,8 +2605,8 @@ fn clear_native_args(buffer: &mut Vec<Option<Value>>) {
     for arg in &mut *buffer {
         release_native_arg(arg);
     }
-    // SAFETY: every element is `None` now, which owns nothing, so cutting
-    // the length to zero forgets no value (the elements are initialised
+    // SAFETY: every element is `IS_UNDEF` now, which owns nothing, so
+    // cutting the length to zero forgets no value (the elements are initialised
     // and `0 <= capacity`).
     unsafe { buffer.set_len(0) };
 }
@@ -2594,51 +2617,21 @@ fn clear_native_args(buffer: &mut Vec<Option<Value>>) {
 /// failed store forward on every argument).
 #[inline(always)]
 #[allow(clippy::inline_always)] // once per argument of a builtin call
-fn release_native_arg(arg: &mut Option<Value>) {
-    /// Moves the handle out of `slot` (a field of `*arg`), leaving `None`.
-    macro_rules! release {
-        ($arg:ident, $h:ident, $wrap:path) => {{
-            // SAFETY: the handle is moved out of its slot, which is then
-            // overwritten (without dropping the old value) with `None`, so
-            // it is owned, and released, exactly once.
-            let h = unsafe { std::ptr::read($h) };
-            unsafe { std::ptr::write($arg, None) };
-            if h.refcount() > 1 {
-                drop(h);
-            } else {
-                drop($wrap(h));
-            }
-        }};
+fn release_native_arg(arg: &mut Value) {
+    if !arg.is_refcounted() {
+        // Undefined, a scalar or an uncounted string: owns nothing, only
+        // the slot's state changes.
+        std::mem::forget(std::mem::replace(arg, Value::UNDEF));
+        return;
     }
-    match arg {
-        None => {}
-        Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) => {
-            // Owns nothing: only the slot's state changes.
-            std::mem::forget(std::mem::replace(arg, None));
-        }
-        Some(Value::Str(s)) => {
-            // SAFETY: as in `release!`.
-            let h = unsafe { std::ptr::read(s) };
-            unsafe { std::ptr::write(arg, None) };
-            drop(h);
-        }
-        Some(Value::Array(a)) => {
-            let a: *const php_runtime::ZArray = a;
-            release!(arg, a, Value::Array);
-        }
-        Some(Value::Object(o)) => {
-            let o: *const php_runtime::Obj = o;
-            release!(arg, o, Value::Object);
-        }
-        Some(Value::Reference(r)) => {
-            let r: *const php_runtime::PhpRef = r;
-            release!(arg, r, Value::Reference);
-        }
-        Some(_) => {
-            if let Some(v) = arg.take() {
-                release_cv(v);
-            }
-        }
+    // The handle moved out, `IS_UNDEF` left; a last handle is released as
+    // a variable's is (`release_cv`), a shared one only loses its count.
+    match std::mem::replace(arg, Value::UNDEF).into_owned() {
+        Owned::Str(s) => drop(s),
+        Owned::Array(h) if h.refcount() > 1 => drop(h),
+        Owned::Object(h) if h.refcount() > 1 => drop(h),
+        Owned::Reference(h) if h.refcount() > 1 => drop(h),
+        other => release_cv(Value::from(other)),
     }
 }
 
@@ -2694,21 +2687,17 @@ fn release_last_obj_field(slot: &mut Option<Obj>) {
 }
 
 /// Releases a value taken out of a compiled variable of a frame being
-/// released (`i_free_compiled_variables`): like [`release_slot`], and a
-/// string, or a handle of an object, array or reference that is not the
-/// last, is released inline, its count decremented (`GC_DELREF`), without
-/// the call into `Value`'s out-of-line drop glue and its dispatch on the
-/// tag again. A last handle, which frees, is left to the drop glue.
+/// released (`i_free_compiled_variables`): a value that is not counted
+/// (`Z_REFCOUNTED_P` clear: scalars, interned strings, the empty array)
+/// owns nothing and is forgotten without the drop glue's dispatch on the
+/// type; a counted one is released through it.
 #[inline(always)]
 #[allow(clippy::inline_always)] // once per compiled variable of a return
 fn release_cv(v: Value) {
-    match v {
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) => std::mem::forget(v),
-        Value::Str(s) => drop(s),
-        Value::Object(o) if o.refcount() > 1 => drop(o),
-        Value::Array(a) if a.refcount() > 1 => drop(a),
-        Value::Reference(r) if r.refcount() > 1 => drop(r),
-        other => drop(other),
+    if v.is_refcounted() {
+        drop(v);
+    } else {
+        std::mem::forget(v);
     }
 }
 
@@ -2718,9 +2707,12 @@ fn release_cv(v: Value) {
 #[inline(always)]
 #[allow(clippy::inline_always)] // once per temporary and compiled variable
 fn release_slot(v: Value) {
-    if matches!(
-        v,
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+    if v.ty_in(
+        php_runtime::tymask::UNDEF
+            | php_runtime::tymask::NULL
+            | php_runtime::tymask::BOOL
+            | php_runtime::tymask::LONG
+            | php_runtime::tymask::DOUBLE,
     ) {
         std::mem::forget(v);
     } else {
@@ -2730,68 +2722,32 @@ fn release_slot(v: Value) {
 
 /// Whether `v` is counted: anything but `null`, a boolean or a number.
 fn is_counted(v: &Value) -> bool {
-    !matches!(
-        v,
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+    !v.ty_in(
+        php_runtime::tymask::UNDEF
+            | php_runtime::tymask::NULL
+            | php_runtime::tymask::BOOL
+            | php_runtime::tymask::LONG
+            | php_runtime::tymask::DOUBLE,
     )
 }
-
-/// The tag byte of `Value::Str`, the first of the five handle variants
-/// (`Str`, `Array`, `Object`, `Resource`, `Reference`, in php-src's type
-/// order: `Value` is `repr(u8)` with its variants in that order).
-const CV_TAG_STR: u8 = 4;
-/// How many handle variants follow from [`CV_TAG_STR`] on.
-const CV_HANDLE_TAGS: u8 = 5;
 
 /// Releases a compiled variable of a returning frame in place
 /// (`i_free_compiled_variables`, with its `gc_check_possible_root`).
 ///
-/// C's loop tests each variable once, `Z_REFCOUNTED_P(cv)`, and does
-/// nothing more for one that owns nothing. So does this: the five handle
-/// kinds (`Str`, `Array`, `Object`, `Resource`, `Reference`) have adjacent
-/// tags, and the test below is one subtraction and one compare of the tag
-/// byte where the value is (`Z_REFCOUNTED_P`). An undefined variable or a
-/// scalar then costs the store of the undefined state; a string an inline
-/// count decrement; an array or a reference held elsewhere too a count
-/// decrement and the possible-root test inline; a last array or reference
-/// handle, an object or a resource one call ([`release_rooted_cv`]).
-/// Written as a `matches!` of the five
-/// variants, the compiler tested the tag with a chain of compares (a
-/// scalar, then a string, a reference, the undefined state in turn: ~11
-/// instructions for an undefined variable, against 8 now).
+/// C's loop tests each variable once, `Z_REFCOUNTED_P(cv)` (the
+/// `type_flags` byte), and does nothing more for one that owns nothing.
+/// So does this: an undefined variable, a scalar, an interned string or
+/// the shared empty array costs the test and the store of the undefined
+/// state; a string an inline count decrement; an array or a reference held
+/// elsewhere too a count decrement and the possible-root test inline; a
+/// last array or reference handle, an object or a resource one call
+/// ([`release_rooted_cv`]).
 #[inline(always)]
 #[allow(clippy::inline_always)] // once per compiled variable of a return
-fn release_cv_in_place(slot: &mut Option<Value>) {
-    // SAFETY: `Option<Value>` is 16 bytes whose first byte is `Value`'s
-    // tag (`repr(u8)`), `None` being a value of that byte that is no
-    // variant's (the layout `Value::release_opt` relies on); the byte is
-    // initialised whatever the slot holds.
-    let tag = unsafe {
-        std::ptr::from_ref::<Option<Value>>(slot)
-            .cast::<u8>()
-            .read()
-    };
-    let counted = tag.wrapping_sub(CV_TAG_STR) < CV_HANDLE_TAGS;
-    debug_assert_eq!(
-        counted,
-        matches!(
-            slot,
-            Some(
-                Value::Str(_)
-                    | Value::Array(_)
-                    | Value::Object(_)
-                    | Value::Resource(_)
-                    | Value::Reference(_)
-            )
-        )
-    );
-    if counted {
+fn release_cv_in_place(slot: &mut Value) {
+    if slot.is_refcounted() {
         // Each handle is read out of the slot where it is, the slot left
-        // undefined (its tag byte), then the count decremented
-        // (`GC_DELREF`): the tag is one of the five, so each kind's test
-        // is one compare. `take()` copied the whole 16 bytes to the stack
-        // and read the tag back from there before the dispatch (~5
-        // instructions a counted variable).
+        // undefined, then the count decremented (`GC_DELREF`).
         //
         // php-src's loop does `if (!GC_DELREF(ref)) rc_dtor_func(ref);
         // else gc_check_possible_root(ref);` inline for every kind. So
@@ -2802,36 +2758,26 @@ fn release_cv_in_place(slot: &mut Option<Value>) {
         // where the out-of-line release ([`release_rooted_cv`]) cost ~45.
         // The rest (a last handle, an object, a resource) goes out of
         // line by the slot's address, which takes it out there.
-        match slot {
-            Some(Value::Str(s)) => {
-                // SAFETY: the handle is moved out of its slot, which is
-                // then overwritten (without dropping the old value) with
-                // `None`, so it is owned, and released, exactly once.
-                let s = unsafe { std::ptr::read(s) };
-                unsafe { std::ptr::write(slot, None) };
-                drop(s);
+        // One switch on the type byte, as C's: the handle is read out
+        // of the slot (left undefined) only for the cases released here.
+        // SAFETY (each `take_handle_unchecked`): the arm's type is the
+        // slot's.
+        match slot.ty() {
+            php_runtime::ty::STRING => drop(unsafe { slot.take_handle_unchecked::<ZStr>() }),
+            php_runtime::ty::ARRAY if slot.as_array().is_some_and(|a| a.refcount() > 1) => {
+                release_shared_array(unsafe { slot.take_handle_unchecked() });
             }
-            Some(Value::Array(a)) if a.refcount() > 1 => {
-                // SAFETY: as the string's, above.
-                let a = unsafe { std::ptr::read(a) };
-                unsafe { std::ptr::write(slot, None) };
-                release_shared_array(a);
-            }
-            Some(Value::Reference(r)) if r.refcount() > 1 => {
-                // SAFETY: as the string's, above.
-                let r = unsafe { std::ptr::read(r) };
-                unsafe { std::ptr::write(slot, None) };
-                // `GC_DELREF`; the handle's own release does the
-                // reference's `gc_check_possible_root` (as
-                // `release_rooted_cv` drops it).
-                drop(r);
+            // `GC_DELREF`; the handle's own release does the reference's
+            // `gc_check_possible_root` (as `release_rooted_cv` drops it).
+            php_runtime::ty::REFERENCE if slot.as_php_ref().is_some_and(|r| r.refcount() > 1) => {
+                drop(unsafe { slot.take_handle_unchecked::<PhpRef>() });
             }
             _ => release_rooted_cv(slot),
         }
     } else {
-        // Undefined, or a scalar that owns nothing: the undefined state
-        // stored, the old bytes forgotten (one byte store).
-        std::mem::forget(slot.take());
+        // Nothing counted: the undefined state stored, the old bytes
+        // forgotten (`ZVAL_UNDEF`).
+        std::mem::forget(slot.take_keep_u2());
     }
 }
 
@@ -2861,23 +2807,24 @@ fn release_shared_array(a: php_runtime::ZArray) {
 /// the slot, not the value: a value argument was copied to the caller's
 /// stack first, in the loop over the variables.
 #[inline(never)]
-fn release_rooted_cv(slot: &mut Option<Value>) {
+fn release_rooted_cv(slot: &mut Value) {
     let Some(v) = slot.take() else {
         return;
     };
-    match v {
+    match v.into_owned() {
         // A reference held elsewhere too (`global $x`, a by-reference
         // parameter): `GC_DELREF` and `gc_check_possible_root`, which the
         // handle's own release makes inline (a reference to an array or
         // an object is recorded there). [`crate::gc::possible_root`] of
         // such a handle records nothing, so it is not called for it.
-        Value::Reference(r) if r.refcount() > 1 => drop(r),
+        Owned::Reference(r) if r.refcount() > 1 => drop(r),
         // The last handle of an array: destroyed in one pass, its
         // elements' roots buffered as they go.
-        Value::Array(a) if a.refcount() == 1 => {
+        Owned::Array(a) if a.refcount() == 1 => {
             crate::gc::release_rooted_value(Value::Array(a));
         }
         v => {
+            let v = Value::from(v);
             crate::gc::possible_root(&v);
             release_cv(v);
         }
@@ -2910,7 +2857,7 @@ pub(crate) fn refill_with<T>(v: &mut Vec<T>, n: usize, make: impl Fn() -> T) {
 ///
 /// A growth within the capacity (a frame cut for a function with fewer
 /// iterators, now readied for one with more: one readying in six of a
-/// pooled frame for another function in a WordPress request) writes the
+/// pooled frame for another function in a `WordPress` request) writes the
 /// new elements in place, inline: `resize_with` was a call of ~30
 /// instructions for one or two elements. Only a growth past the capacity
 /// (the frame's first use for that many) calls out.
@@ -3150,7 +3097,7 @@ impl Frame {
     /// from the buffer into the compiled variables).
     #[inline(always)]
     #[allow(clippy::inline_always)] // two field accesses
-    pub fn slots_args_mut(&mut self) -> (&mut FrameSlots, &mut Vec<Option<Value>>) {
+    pub fn slots_args_mut(&mut self) -> (&mut FrameSlots, &mut Vec<Value>) {
         (&mut self.slots, &mut self.args)
     }
 
@@ -3158,14 +3105,14 @@ impl Frame {
     /// header view).
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field access
-    pub fn args(&self) -> &Vec<Option<Value>> {
+    pub fn args(&self) -> &Vec<Value> {
         &self.args
     }
 
     /// The argument buffer, writable.
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field access
-    pub fn args_mut(&mut self) -> &mut Vec<Option<Value>> {
+    pub fn args_mut(&mut self) -> &mut Vec<Value> {
         &mut self.args
     }
 
@@ -3910,8 +3857,7 @@ impl Frame {
             // the one its table holds (`borrows_func`); neither is ever
             // dropped as a counted handle (`code_borrowed` and
             // `func_borrowed` stay set with them).
-            let (code, func) =
-                unsafe { (std::ptr::read(&raw const uf.code), std::ptr::read(uf)) };
+            let (code, func) = unsafe { (std::ptr::read(&raw const uf.code), std::ptr::read(uf)) };
             note_borrow(&code, true);
             let old = std::mem::replace(&mut self.code, CodeHandle::new(code));
             // Borrowed: forgotten, never counted (`CodeHandle` has no drop).
@@ -4421,7 +4367,7 @@ impl Frame {
     /// released frame (a user call's, a full release's) is cut to the
     /// builtin shape first ([`Frame::ready_builtin_cold`]).
     ///
-    /// ref: Zend/zend_execute.h (`zend_vm_stack_push_call_frame_ex`,
+    /// ref: `Zend/zend_execute.h` (`zend_vm_stack_push_call_frame_ex`,
     /// `zend_vm_init_call_frame`)
     #[inline(always)]
     #[allow(clippy::inline_always)] // once per pooled builtin call
@@ -4437,11 +4383,11 @@ impl Frame {
             self.ready_builtin_cold(empty_code, empty_vars, b, named);
             return;
         }
-        debug_assert!(self.kind == FrameKind::Builtin);
+        debug_assert_eq!(self.kind, FrameKind::Builtin);
         debug_assert!(Rc::ptr_eq(&self.code, empty_code) && !self.code_borrowed);
         debug_assert!(self.ufn.is_none() && !self.released_direct && !self.observer_hidden);
         debug_assert!(self.slots.tmps().is_empty() && self.slots.cvs().is_empty());
-        debug_assert!(info & call_info::VARS_USED == 0);
+        debug_assert_eq!(info & call_info::VARS_USED, 0);
         // `call->func = func`: the kept handle when it is `b`'s.
         let same = matches!(&self.func, Some(Func::Builtin(kept)) if Rc::ptr_eq(kept, b));
         if !same {
@@ -4593,7 +4539,7 @@ impl Frame {
             let vs = rc_mut.get_mut();
             if vs.names.owned.is_empty()
                 && vs.index.is_none()
-                && vs.slots.iter().all(Option::is_none)
+                && vs.slots.iter().all(Value::is_undef)
             {
                 // Every slot is undefined: cut without dropping.
                 forget_released(&mut vs.slots, 0);
@@ -4705,13 +4651,13 @@ impl Frame {
             self.cold = None;
         }
         // The passed-argument buffer an earlier user call left behind.
-        if self.args.iter().all(Option::is_none) {
+        if self.args.iter().all(Value::is_undef) {
             self.args = Vec::new();
         }
         // Only a store of its own that holds nothing (one kept from a
         // pooled frame, its slots cleared) is given back.
         let own_and_empty = Rc::get_mut(&mut self.vars_store)
-            .is_some_and(|rc_mut| rc_mut.get_mut().slots.iter().all(Option::is_none));
+            .is_some_and(|rc_mut| rc_mut.get_mut().slots.iter().all(Value::is_undef));
         if own_and_empty {
             drop(self.set_vars(empty_vars.clone()));
         }
@@ -4866,8 +4812,8 @@ impl Frame {
     /// `$this` is read only for a frame that holds a handle (it decides
     /// the possible root of this frame's `$this`).
     ///
-    /// ref: Zend/zend_vm_def.h (`zend_leave_helper`'s first branch),
-    /// Zend/zend_execute.c (`i_free_compiled_variables`).
+    /// ref: `Zend/zend_vm_def.h` (`zend_leave_helper`'s first branch),
+    /// `Zend/zend_execute.c` (`i_free_compiled_variables`).
     #[inline(always)]
     #[allow(clippy::inline_always)] // part of every planned return
     pub(crate) fn release_plain(&mut self, caller: &Frame) {
@@ -4986,7 +4932,9 @@ impl Frame {
         for arg in &mut self.args {
             release_cv_in_place(arg);
         }
-        self.args.clear();
+        // SAFETY: every element is `IS_UNDEF` now, which owns nothing, so
+        // cutting the length to zero forgets no value (no second pass).
+        unsafe { self.args.set_len(0) };
     }
 
     /// [`Frame::clear_for_reuse`] of a frame the tape's call protocol made
@@ -5064,7 +5012,7 @@ impl Frame {
             return false;
         };
         let vs = rc_mut.get_mut();
-        vs.names.owned.is_empty() && vs.index.is_none() && !vs.slots.iter().any(Option::is_some)
+        vs.names.owned.is_empty() && vs.index.is_none() && !vs.slots.iter().any(Value::is_def)
     }
 
     /// The temporaries of a returning frame ([`Frame::release_plain`],
@@ -5252,7 +5200,7 @@ impl Frame {
     /// `Vm::run_pooled_builtin`, run it once a call): out of line its
     /// call, register saves and restores cost ~17 instructions a call.
     ///
-    /// ref: Zend/zend_vm_def.h (`ZEND_DO_ICALL`), Zend/zend_execute.h
+    /// ref: `Zend/zend_vm_def.h` (`ZEND_DO_ICALL`), `Zend/zend_execute.h`
     /// (`zend_vm_stack_free_args`, `zend_vm_stack_free_call_frame_ex`)
     #[inline(always)]
     #[allow(clippy::inline_always)]
@@ -5525,7 +5473,7 @@ impl Frame {
     pub(crate) fn is_released_for(&self, uf: &Rc<UserFunction>) -> bool {
         let code = &uf.code;
         let store_empty = self.vars_store.try_borrow().is_ok_and(|vs| {
-            vs.slots.iter().all(Option::is_none) && vs.index.is_none() && vs.names.owned.is_empty()
+            vs.slots.iter().all(Value::is_undef) && vs.index.is_none() && vs.names.owned.is_empty()
         });
         self.kind == FrameKind::Function
             && self.ip == 0
@@ -5670,8 +5618,8 @@ impl Frame {
         if let Some(rc_mut) = Rc::get_mut(&mut self.vars_store) {
             let vs = rc_mut.get_mut();
             if same_code {
-                for slot in vs.slots.iter_mut() {
-                    *slot = None;
+                for slot in &mut vs.slots {
+                    *slot = Value::UNDEF;
                 }
             } else {
                 // Names kept shared with the previous code
@@ -5743,13 +5691,13 @@ impl Frame {
             let vs = rc_mut.get_mut();
             vs.slots.clear();
             vs.names.share(&code);
-            refill_with(&mut vs.slots, ncv, || None);
+            refill_with(&mut vs.slots, ncv, || Value::UNDEF);
             // (The store has slots and names now: `ready_released_for`
             // must look at it.)
             self.set_info(call_info::VARS_USED, true);
         } else {
             let mut vs = VarStore::for_code(&code);
-            refill_with(&mut vs.slots, ncv, || None);
+            refill_with(&mut vs.slots, ncv, || Value::UNDEF);
             drop(self.set_vars(Rc::new(RefCell::new(vs))));
         }
     }
@@ -5798,10 +5746,14 @@ impl Frame {
                     // allocate mid-script (bug79881).
                     record_slot(&mut symtab_slots, cvs.len(), slot, ncv);
                     let slot = slot as usize;
-                    st.slots.get(slot).cloned().flatten()
+                    st.slots.get(slot).cloned().and_then(Value::into_opt)
                 } else {
-                    st.find(name.as_bytes())
-                        .and_then(|slot| st.slots.get(slot as usize).cloned().flatten())
+                    st.find(name.as_bytes()).and_then(|slot| {
+                        st.slots
+                            .get(slot as usize)
+                            .cloned()
+                            .and_then(Value::into_opt)
+                    })
                 };
                 cvs.push(CvSlot::new(val));
             }
@@ -5893,7 +5845,7 @@ impl Frame {
         if st.names.is_empty() {
             st.names.share(&self.code);
             if st.slots.len() < self.code.cv_names.len() {
-                st.slots.resize(self.code.cv_names.len(), None);
+                st.slots.resize(self.code.cv_names.len(), Value::UNDEF);
             }
         }
         let mut symtab_slots = self
@@ -5908,7 +5860,7 @@ impl Frame {
             let slot = slot as usize;
             if slot < st.slots.len() {
                 if let Some(val) = self.slots.cvs().get(i).and_then(CvSlot::get) {
-                    st.slots[slot] = Some(val.clone());
+                    st.slots[slot] = val.clone();
                 }
             }
         }
@@ -5969,7 +5921,7 @@ impl Frame {
                 let Some(cv) = self.slots.cvs_mut().get_mut(i) else {
                     continue;
                 };
-                let table = st.slots.get(slot as usize).and_then(Option::as_ref);
+                let table = st.slots.get(slot as usize).and_then(Value::as_opt);
                 match (cv.get(), table) {
                     (None, None) => continue,
                     (Some(a), Some(b)) if same_handle(a, b) => continue,
@@ -6002,10 +5954,12 @@ impl Frame {
                     let Some(cv) = self.slots.cvs().get(i).and_then(CvSlot::get) else {
                         continue;
                     };
-                    if st.slots[slot].as_ref().is_some_and(|t| same_handle(t, cv)) {
+                    if st.slots[slot].as_opt().is_some_and(|t| same_handle(t, cv)) {
                         continue;
                     }
-                    if let Some(old) = std::mem::replace(&mut st.slots[slot], Some(cv.clone())) {
+                    if let Some(old) =
+                        (std::mem::replace(&mut st.slots[slot], cv.clone())).into_opt()
+                    {
                         crate::gc::release_duplicate(old);
                     }
                 }
@@ -6036,7 +5990,9 @@ impl Frame {
             if let Some(idx) = idx {
                 let idx = idx as usize;
                 if idx < st.slots.len() {
-                    if let Some(old) = std::mem::replace(&mut st.slots[idx], None) {
+                    if let Some(old) =
+                        std::mem::replace(&mut st.slots[idx], Value::UNDEF).into_opt()
+                    {
                         crate::gc::release_duplicate(old);
                     }
                 }
@@ -6103,8 +6059,8 @@ impl Frame {
             if let Some(slot) = self.slots.cvs_mut().get_mut(idx) {
                 let old = slot.set(Some(v));
                 if matches!(
-                    old,
-                    Some(Value::Array(_) | Value::Object(_) | Value::Reference(_))
+                    old.as_ref().map(|v| v.kind()),
+                    Some(Kind::Array(_) | Kind::Object(_) | Kind::Reference(_))
                 ) {
                     crate::exec::release_rooted(old);
                 } else {
@@ -6134,9 +6090,12 @@ impl Frame {
                 // scalar forgotten inline, without the out-of-line
                 // `Value::clone` and drop glue.
                 if let Some(old) = slot.replace(crate::call::clone_value(v)) {
-                    if matches!(
-                        old,
-                        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+                    if old.ty_in(
+                        php_runtime::tymask::UNDEF
+                            | php_runtime::tymask::NULL
+                            | php_runtime::tymask::BOOL
+                            | php_runtime::tymask::LONG
+                            | php_runtime::tymask::DOUBLE,
                     ) {
                         std::mem::forget(old);
                     } else {
@@ -6170,12 +6129,12 @@ impl Frame {
         let idx = cv as usize;
         let slot = self.slots.cvs().get(idx).and_then(CvSlot::get)?;
         let guard;
-        let arr = match slot {
-            Value::Array(a) => a,
-            Value::Reference(r) => {
+        let arr = match slot.kind() {
+            Kind::Array(a) => a,
+            Kind::Reference(r) => {
                 guard = r.try_borrow()?;
-                match &*guard {
-                    Value::Array(a) => a,
+                match guard.kind() {
+                    Kind::Array(a) => a,
                     _ => return None,
                 }
             }
@@ -6307,7 +6266,7 @@ pub struct Vm {
     pub included: Vec<ZStr>,
     /// Set of included files (`EG(included_files)`), probed by every
     /// `include_once`/`require_once`: hashed with [`FxHasher`], as the
-    /// VM's name tables are, not SipHash (paths are the request's own,
+    /// VM's name tables are, not `SipHash` (paths are the request's own,
     /// not chosen keys an attacker can collide).
     ///
     /// [`FxHasher`]: rustc_hash::FxHasher
@@ -6838,7 +6797,7 @@ impl Vm {
 
     /// `ZEND_BIND_GLOBAL` of `global $name` (`lit`, the name's literal in
     /// the running code) into compiled variable `cv` of a function frame,
-    /// when its run-time cache slot is warm (ref: Zend/zend_vm_def.h,
+    /// when its run-time cache slot is warm (ref: `Zend/zend_vm_def.h`,
     /// `ZEND_BIND_GLOBAL`). The steps follow the handler's:
     ///
     /// 1. `CACHED_PTR(opline->extended_value)`: the statement's own
@@ -6900,30 +6859,29 @@ impl Vm {
             // attached frame, at hand as the stack remembers it
             // (`FrameStack::hinted_global_top`: one load and the two
             // frames' tests, no walk), its store the global table.
-            let main = match self.frames.hinted_global_top(Rc::as_ptr(&self.globals)) {
-                Some((top, main)) => {
-                    if top + 1 >= self.frames.len() {
-                        std::hint::cold_path();
-                        return false;
-                    }
-                    main
-                }
-                None => {
+            let main = if let Some((top, main)) =
+                self.frames.hinted_global_top(Rc::as_ptr(&self.globals))
+            {
+                if top + 1 >= self.frames.len() {
                     std::hint::cold_path();
-                    let Some(top) = self.global_scope_top_walk() else {
-                        return false;
-                    };
-                    if top + 1 >= self.frames.len() {
-                        return false;
-                    }
-                    let Some(main) = self.frames.get(top) else {
-                        return false;
-                    };
-                    if !Rc::ptr_eq(&main.vars_store, &self.globals) {
-                        return false;
-                    }
-                    main
+                    return false;
                 }
+                main
+            } else {
+                std::hint::cold_path();
+                let Some(top) = self.global_scope_top_walk() else {
+                    return false;
+                };
+                if top + 1 >= self.frames.len() {
+                    return false;
+                }
+                let Some(main) = self.frames.get(top) else {
+                    return false;
+                };
+                if !Rc::ptr_eq(&main.vars_store, &self.globals) {
+                    return false;
+                }
+                main
             };
             // The slot answers for one global-scope op array: the main
             // frame's must be it.
@@ -6937,7 +6895,7 @@ impl Vm {
             if mi == NO_MAIN_CV {
                 // A direct entry: the table's own slot.
                 // `varname = Z_STR_P(GET_OP2_ZVAL_PTR(BP_VAR_R))`
-                let Some(Value::Str(name)) = cur.code.literals.get(lit as usize) else {
+                let Some(name) = cur.code.literals.get(lit as usize).and_then(Value::as_str) else {
                     std::hint::cold_path();
                     return false;
                 };
@@ -6964,13 +6922,15 @@ impl Vm {
                     return false;
                 }
                 // `Z_ISREF_P(value)`: `ref = Z_REF_P(value)`.
-                let Some(Some(Value::Reference(r))) = st.slots.get(idx) else {
+                let Some(Kind::Reference(r)) =
+                    st.slots.get(idx).and_then(Value::as_opt).map(Value::kind)
+                else {
                     std::hint::cold_path();
                     return false;
                 };
                 if matches!(
-                    cur.slots.cvs().get(cv as usize).and_then(CvSlot::get),
-                    Some(Value::Reference(m)) if PhpRef::ptr_eq(m, r)
+                    cur.slots.cvs().get(cv as usize).and_then(CvSlot::get).map(Value::kind),
+                    Some(Kind::Reference(m)) if PhpRef::ptr_eq(m, r)
                 ) {
                     return true;
                 }
@@ -6982,7 +6942,12 @@ impl Vm {
                 // proof, and no look at the table.
                 let i = mi as usize;
                 // `Z_ISREF_P(value)`: `ref = Z_REF_P(value)`.
-                let Some(Value::Reference(r)) = main.slots.cvs().get(i).and_then(CvSlot::get)
+                let Some(Kind::Reference(r)) = main
+                    .slots
+                    .cvs()
+                    .get(i)
+                    .and_then(CvSlot::get)
+                    .map(Value::kind)
                 else {
                     std::hint::cold_path();
                     return false;
@@ -6993,8 +6958,8 @@ impl Vm {
                 // re-bind. Without this, every iteration released its own
                 // reference and bound a fresh handle of the same slot.
                 if matches!(
-                    cur.slots.cvs().get(cv as usize).and_then(CvSlot::get),
-                    Some(Value::Reference(m)) if PhpRef::ptr_eq(m, r)
+                    cur.slots.cvs().get(cv as usize).and_then(CvSlot::get).map(Value::kind),
+                    Some(Kind::Reference(m)) if PhpRef::ptr_eq(m, r)
                 ) {
                     return true;
                 }
@@ -7062,7 +7027,7 @@ impl Vm {
             return;
         };
         let code = cur.code.clone();
-        let Some(Value::Str(name)) = code.literals.get(lit as usize) else {
+        let Some(name) = code.literals.get(lit as usize).and_then(Value::as_str) else {
             return;
         };
         {
@@ -7091,6 +7056,8 @@ impl Vm {
 mod tests {
     use super::{Frame, FrameKind};
     use crate::opcode::{Code, OpArray};
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
     use php_runtime::{Obj, PhpRef, Value, ZStr};
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -7104,8 +7071,8 @@ mod tests {
     }
 
     fn as_int(s: Option<&Value>) -> Option<i64> {
-        match s {
-            Some(Value::Int(i)) => Some(*i),
+        match s.map(Value::kind) {
+            Some(Kind::Int(i)) => Some(*i),
             _ => None,
         }
     }
@@ -7130,10 +7097,10 @@ mod tests {
         // Attached: the table holds a second handle of the array.
         assert_eq!(arr.refcount(), 3);
         // A write through the table (`write_place` on its slot) ...
-        f.vars().borrow_mut().slots[1] = Some(Value::Int(5));
+        f.vars().borrow_mut().slots[1] = Value::Int(5);
         // ... and a variable only the table has.
         let extra = f.vars().borrow_mut().find_or_add(b"extra");
-        f.vars().borrow_mut().slots[extra as usize] = Some(Value::Int(9));
+        f.vars().borrow_mut().slots[extra as usize] = Value::Int(9);
         f.detach_symbol_table();
         assert!(!f.has_info(super::call_info::HAS_SYMBOL_TABLE));
         // The table's values moved into the CVs; it keeps no duplicate.
@@ -7141,13 +7108,13 @@ mod tests {
         assert_eq!(as_int(f.slots.cvs[1].get()), Some(5));
         assert!(f.slots.cvs[2].is_none());
         let st = f.vars().borrow();
-        assert!(st.slots[..3].iter().all(Option::is_none));
-        assert!(matches!(st.slots[extra as usize], Some(Value::Int(9))));
+        assert!(st.slots[..3].iter().all(Value::is_undef));
+        assert_eq!(st.slots[extra as usize].as_int(), Some(9));
         drop(st);
         // Detaching again is a no-op; attaching copies the CVs back in.
         f.detach_symbol_table();
         f.attach_symbol_table();
-        assert!(matches!(f.vars().borrow().slots[1], Some(Value::Int(5))));
+        assert_eq!(f.vars().borrow().slots[1].as_int(), Some(5));
     }
 
     #[test]
@@ -7166,9 +7133,11 @@ mod tests {
         let mut f = frame_with(&["s"]);
         f.slots.cvs[0].set(Some(Value::Str(ZStr::from("abc"))));
         let v = f.peek_cv(0, |slot: Option<&Value>| slot.cloned());
-        assert!(matches!(&v, Some(Value::Str(s)) if s.as_bytes() == b"abc"));
+        assert!(
+            matches!(&v.as_ref().map(Value::kind), Some(Kind::Str(s)) if s.as_bytes() == b"abc")
+        );
         // The slot still holds its value.
-        assert!(f.peek_cv(0, |s| matches!(s, Some(Value::Str(_)))));
+        assert!(f.peek_cv(0, |s| matches!(s.map(Value::kind), Some(Kind::Str(_)))));
     }
 
     #[test]
@@ -7245,7 +7214,7 @@ mod tests {
         f.slots.cvs[1].set(Some(Value::Int(3)));
         f.slots
             .edit_tmps_storage(|t| *t = vec![Value::Str(s.clone()), Value::Float(1.5)]);
-        f.args.push(Some(Value::Str(s.clone())));
+        f.args.push(Value::Str(s.clone()));
         f.magic_name = Some(s.clone());
         assert_eq!(s.refcount(), 5);
         let empty = Code::new(OpArray::default());
@@ -7254,7 +7223,7 @@ mod tests {
         assert_eq!(f.slots.cvs().len(), 2);
         assert!(f.slots.cvs().iter().all(super::CvSlot::is_none));
         assert_eq!(f.slots.tmps().len(), 2);
-        assert!(f.slots.tmps().iter().all(|t| matches!(t, Value::Null)));
+        assert!(f.slots.tmps().iter().all(php_runtime::Value::is_null));
         assert!(f.args.is_empty());
         assert!(f.magic_name.is_none());
         assert!(Rc::ptr_eq(&f.code, &empty));
@@ -7284,7 +7253,7 @@ mod tests {
         assert_eq!(s.refcount(), 1);
         assert_eq!(f.slots.cvs().len(), 3);
         assert!(f.slots.cvs().iter().all(super::CvSlot::is_none));
-        assert!(f.slots.tmps().iter().all(|t| matches!(t, Value::Null)));
+        assert!(f.slots.tmps().iter().all(php_runtime::Value::is_null));
         assert!(Rc::ptr_eq(&f.code, &empty));
 
         let mut stack = super::FrameStack::new();
@@ -7439,15 +7408,15 @@ mod tests {
         // A scalar an op read in place: a return does not release
         // temporaries (`zend_leave_helper`), and it owns nothing.
         f.slots.tmps[0] = Value::Int(9);
-        f.args.push(Some(Value::Str(s.clone())));
+        f.args.push(Value::Str(s.clone()));
         assert_eq!(s.refcount(), 4);
         assert_eq!(r.refcount(), 2);
         f.release_returning(None, &empty);
         assert_eq!(s.refcount(), 2, "the array keeps its element");
         assert_eq!(r.refcount(), 1);
-        assert!(matches!(&held, Value::Array(a) if a.refcount() == 1));
+        assert!(matches!(held.kind(), Kind::Array(a) if a.refcount() == 1));
         assert!(f.slots.cvs().iter().all(super::CvSlot::is_none));
-        assert!(matches!(f.slots.tmps()[0], Value::Int(9)));
+        assert_eq!(f.slots.tmps()[0].as_int(), Some(9));
         assert!(f.args.is_empty());
         assert!(f.released_direct);
         assert!(f.is_released_for(&uf));
@@ -7463,25 +7432,18 @@ mod tests {
         let s = ZStr::from("a counted string held by the test");
         let arr = php_runtime::ZArray::from_values(vec![Value::Int(1)]);
         let r = PhpRef::new(Value::Int(2));
-        let mut slots: Vec<Option<Value>> = vec![
-            None,
-            Some(Value::Null),
-            Some(Value::Bool(true)),
-            Some(Value::Bool(false)),
-            Some(Value::Int(-1)),
-            Some(Value::Float(0.5)),
-            Some(Value::Str(s.clone())),
-            Some(Value::Array(arr.clone())),
-            Some(Value::Reference(r.clone())),
+        let mut slots: Vec<Value> = vec![
+            Value::UNDEF,
+            Value::Null,
+            Value::Bool(true),
+            Value::Bool(false),
+            Value::Int(-1),
+            Value::Float(0.5),
+            Value::Str(s.clone()),
+            Value::Array(arr.clone()),
+            Value::Reference(r.clone()),
         ];
-        let counted: Vec<bool> = slots
-            .iter()
-            .map(|slot| {
-                // SAFETY: as in `release_cv_in_place`.
-                let tag = unsafe { std::ptr::from_ref(slot).cast::<u8>().read() };
-                tag.wrapping_sub(super::CV_TAG_STR) < super::CV_HANDLE_TAGS
-            })
-            .collect();
+        let counted: Vec<bool> = slots.iter().map(Value::is_refcounted).collect();
         assert_eq!(
             counted,
             [false, false, false, false, false, false, true, true, true]
@@ -7492,7 +7454,7 @@ mod tests {
         for slot in &mut slots {
             super::release_cv_in_place(slot);
         }
-        assert!(slots.iter().all(Option::is_none));
+        assert!(slots.iter().all(Value::is_undef));
         assert_eq!(s.refcount(), 1);
         assert_eq!(arr.refcount(), 1);
         assert_eq!(r.refcount(), 1);
@@ -7512,16 +7474,16 @@ mod tests {
         let empty = php_runtime::ZArray::new();
         let r = PhpRef::new(Value::Int(3));
         assert_eq!(arr.gc_root_mark(), 0);
-        let mut slots: Vec<Option<Value>> = vec![
-            Some(Value::Array(arr.clone())),
-            Some(Value::Array(arr.clone())),
-            Some(Value::Array(empty.clone())),
-            Some(Value::Reference(r.clone())),
+        let mut slots: Vec<Value> = vec![
+            Value::Array(arr.clone()),
+            Value::Array(arr.clone()),
+            Value::Array(empty.clone()),
+            Value::Reference(r.clone()),
         ];
         for slot in &mut slots {
             super::release_cv_in_place(slot);
         }
-        assert!(slots.iter().all(Option::is_none));
+        assert!(slots.iter().all(Value::is_undef));
         assert_eq!(arr.refcount(), 1);
         assert_ne!(arr.gc_root_mark(), 0, "buffered as a possible root");
         assert_eq!(r.refcount(), 1);
@@ -7544,15 +7506,15 @@ mod tests {
         let held = ZStr::from("an element held by the test");
         let arr = php_runtime::ZArray::from_values(vec![Value::Str(held.clone())]);
         assert_eq!(held.refcount(), 2);
-        let mut slots: Vec<Option<Value>> = vec![
-            Some(Value::Str(ZStr::from("the last handle of a string"))),
-            Some(Value::Array(arr)),
-            Some(Value::Int(7)),
+        let mut slots: Vec<Value> = vec![
+            Value::Str(ZStr::from("the last handle of a string")),
+            Value::Array(arr),
+            Value::Int(7),
         ];
         for slot in &mut slots {
             super::release_cv_in_place(slot);
         }
-        assert!(slots.iter().all(Option::is_none));
+        assert!(slots.iter().all(Value::is_undef));
         assert_eq!(held.refcount(), 1);
     }
 
@@ -7574,7 +7536,7 @@ mod tests {
             ];
         });
         f.release_plain(&caller);
-        assert!(matches!(f.slots.tmps()[2], Value::Int(3)));
+        assert_eq!(f.slots.tmps()[2].as_int(), Some(3));
     }
 
     /// A counted value left in a temporary at a return is a missing
@@ -7802,10 +7764,10 @@ mod tests {
         let a = php_runtime::ZArray::from_values([Value::Int(1)]);
         let held = a.clone();
         let mut args = Vec::with_capacity(8);
-        args.push(Some(Value::Str(s.clone())));
-        args.push(Some(Value::Array(held)));
-        args.push(Some(Value::Int(4)));
-        args.push(None);
+        args.push(Value::Str(s.clone()));
+        args.push(Value::Array(held));
+        args.push(Value::Int(4));
+        args.push(Value::UNDEF);
         assert_eq!(a.refcount(), 2);
         super::clear_native_args(&mut args);
         assert!(args.is_empty());
@@ -7813,7 +7775,7 @@ mod tests {
         assert_eq!(s.refcount(), 1);
         assert_eq!(a.refcount(), 1);
         // The last handle of an array is released too.
-        args.push(Some(Value::Array(php_runtime::ZArray::new())));
+        args.push(Value::Array(php_runtime::ZArray::new()));
         super::clear_native_args(&mut args);
         assert!(args.is_empty());
     }
@@ -7822,17 +7784,17 @@ mod tests {
     fn clear_arg_buffer_releases_extra_arguments_and_keeps_the_capacity() {
         let s = ZStr::from("an extra argument");
         let mut args = Vec::with_capacity(8);
-        args.push(None);
-        args.push(Some(Value::Str(s.clone())));
-        args.push(Some(Value::Int(4)));
+        args.push(Value::UNDEF);
+        args.push(Value::Str(s.clone()));
+        args.push(Value::Int(4));
         assert_eq!(s.refcount(), 2);
         super::clear_arg_buffer(&mut args);
         assert!(args.is_empty());
         assert_eq!(args.capacity(), 8);
         assert_eq!(s.refcount(), 1);
         // An oversized buffer is let go.
-        let mut big: Vec<Option<Value>> = Vec::with_capacity(512);
-        big.push(None);
+        let mut big: Vec<Value> = Vec::with_capacity(512);
+        big.push(Value::UNDEF);
         super::clear_arg_buffer(&mut big);
         assert!(big.is_empty());
         assert_eq!(big.capacity(), 0);
@@ -7874,7 +7836,7 @@ mod tests {
             assert!(f.slots.cvs().is_empty() && f.slots.tmps().is_empty());
             assert!(Rc::ptr_eq(&f.code, &empty));
             assert!(f.ufunc().is_none());
-            f.args.push(Some(Value::Str(held.clone())));
+            f.args.push(Value::Str(held.clone()));
         }
         assert_eq!(stack.len(), 1);
         stack.release_builtin_top(&empty, &empty_vars);
@@ -7932,7 +7894,7 @@ mod tests {
         let fr = stack.push_builtin_for(&empty, &empty_vars, &f, true);
         assert!(holds(fr, &f));
         assert_eq!(name(fr), Some(b"f".to_vec()));
-        fr.args.push(Some(Value::Int(1)));
+        fr.args.push(Value::Int(1));
         assert!(fr.release_builtin(&empty_vars));
         stack.pop_cleared_top();
         assert_eq!(stack.len(), 0);
@@ -8022,7 +7984,7 @@ mod tests {
         assert_eq!((pool.len(), stack.len()), (1, 1));
         assert_eq!(stack[0].ip, 7);
         assert!(
-            matches!(stack[0].slots.tmps(), [Value::Str(s)] if s.as_bytes() == held.as_bytes())
+            matches!(stack[0].slots.tmps(), [v] if v.as_str().is_some_and(|s| s.as_bytes() == held.as_bytes()))
         );
         // Moved, not copied: one frame holds the string and the code.
         assert_eq!(held.refcount(), 2);
@@ -8054,7 +8016,7 @@ mod tests {
         assert_eq!(v.capacity(), 8);
         super::refill_with(&mut v, 20, || Value::Int(2));
         assert_eq!(v.len(), 20);
-        assert!(v.iter().all(|x| matches!(x, Value::Int(2))));
+        assert!(v.iter().all(|x| matches!(x.kind(), Kind::Int(2))));
     }
 
     /// Two functions of different shapes alternating in one pooled frame
@@ -8130,7 +8092,7 @@ mod tests {
                 let vars = f.vars().borrow();
                 assert_eq!(vars.names.len(), 1);
                 assert_eq!(vars.slots.len(), 1);
-                assert!(matches!(vars.slots[0], Some(Value::Int(r)) if r == round));
+                assert_eq!(vars.slots[0].as_int(), Some(round));
             }
             f.clear_for_reuse(&empty);
         }
@@ -8300,8 +8262,8 @@ mod tests {
         assert_eq!(a.refcount(), 1);
         assert_eq!(b.refcount(), 2);
         assert!(matches!(
-            f.slots.cvs()[1].get(),
-            Some(Value::Reference(r)) if PhpRef::ptr_eq(r, &b)
+            f.slots.cvs()[1].get().map(Value::kind),
+            Some(Kind::Reference(r)) if PhpRef::ptr_eq(r, &b)
         ));
         assert!(f.slots.cvs()[0].get().is_none());
         // Past the variables: nothing stored, the handle released.
@@ -8476,7 +8438,7 @@ mod tests {
         f.reinit_for_user(code.clone(), FrameKind::Function);
         let vars = f.vars().borrow();
         assert_eq!(vars.slots.len(), 2);
-        assert!(vars.slots.iter().all(Option::is_none));
+        assert!(vars.slots.iter().all(Value::is_undef));
     }
 
     #[test]
@@ -8492,9 +8454,9 @@ mod tests {
         // Longer than 7 bytes: a counted block (a shorter string is kept in
         // its handle and has no count to watch).
         let s = ZStr::from("a counted value");
-        f.vars().borrow_mut().slots[0] = Some(Value::Str(s.clone()));
+        f.vars().borrow_mut().slots[0] = Value::Str(s.clone());
         f.slots.tmps[0] = Value::Str(s.clone());
-        f.args.push(Some(Value::Str(s.clone())));
+        f.args.push(Value::Str(s.clone()));
         f.cold_mut()
             .named
             .push((ZStr::from("n"), Value::Str(s.clone())));

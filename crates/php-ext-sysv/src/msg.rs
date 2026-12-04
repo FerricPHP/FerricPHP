@@ -2,6 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! `ext/sysvmsg` (ref: `ext/sysvmsg/sysvmsg.c`).
 
+use php_runtime::Kind;
 use php_runtime::{ArrayKey, Value, ZArray, ZStr};
 use php_sysv::msg::{MessageQueue, Payload, QueueUpdate, CONSTANTS, MESSAGE_CORRUPTED};
 use php_sysv::SysvError;
@@ -71,16 +72,16 @@ fn msg_send(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let data = if a.bool(3) {
         serial::serialize(vm, &message)?
     } else {
-        let payload = match &message {
-            Value::Str(s) => Payload::Str(s.as_bytes()),
-            Value::Int(i) => Payload::Int(*i),
-            Value::Float(f) => Payload::Float(*f),
-            Value::Bool(b) => Payload::Bool(*b),
-            other => {
+        let payload = match message.kind() {
+            Kind::Str(s) => Payload::Str(s.as_bytes()),
+            Kind::Int(i) => Payload::Int(*i),
+            Kind::Float(f) => Payload::Float(*f),
+            Kind::Bool(b) => Payload::Bool(*b),
+            _ => {
                 return Err(throw(
                     vm,
                     a,
-                    php_sysv::msg::payload_type_error(&other.value_name()),
+                    php_sysv::msg::payload_type_error(&message.value_name()),
                 ))
             }
         };

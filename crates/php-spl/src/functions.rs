@@ -8,6 +8,7 @@
 use crate::args::Args;
 use crate::host::SplHost;
 use crate::observer::object_hash;
+use php_runtime::Owned;
 use php_runtime::{
     ArrayKey, ErrorLevel, HashTable, Obj, PropertyPurpose, RtResult, RuntimeError, Value, ZArray,
     ZStr,
@@ -47,23 +48,23 @@ pub fn autoloaders() -> Vec<Value> {
 /// A canonical identity for a callable, used to detect duplicate
 /// registrations (`zend_fcc_equals`).
 fn callable_identity(host: &mut dyn SplHost, v: &Value) -> Vec<u8> {
-    match v.deref() {
-        Value::Str(s) => {
+    match v.deref().into_owned() {
+        Owned::Str(s) => {
             let b = s.as_bytes();
             let b = b.strip_prefix(b"\\").unwrap_or(b);
             b.to_ascii_lowercase()
         }
-        Value::Array(a) if a.len() == 2 => {
-            let target = match a.get_int(0).map(Value::deref) {
-                Some(Value::Object(o)) => format!("#{}", o.handle()).into_bytes(),
-                Some(Value::Str(c)) => {
+        Owned::Array(a) if a.len() == 2 => {
+            let target = match a.get_int(0).map(Value::deref).map(Value::into_owned) {
+                Some(Owned::Object(o)) => format!("#{}", o.handle()).into_bytes(),
+                Some(Owned::Str(c)) => {
                     let b = c.as_bytes();
                     b.strip_prefix(b"\\").unwrap_or(b).to_ascii_lowercase()
                 }
                 _ => Vec::new(),
             };
-            let method = match a.get_int(1).map(Value::deref) {
-                Some(Value::Str(m)) => m.as_bytes().to_ascii_lowercase(),
+            let method = match a.get_int(1).map(Value::deref).map(Value::into_owned) {
+                Some(Owned::Str(m)) => m.as_bytes().to_ascii_lowercase(),
                 _ => Vec::new(),
             };
             let mut out = target;
@@ -71,11 +72,11 @@ fn callable_identity(host: &mut dyn SplHost, v: &Value) -> Vec<u8> {
             out.extend_from_slice(&method);
             out
         }
-        Value::Object(o) if o.class_name().eq_ignore_ascii_case(b"Closure") => {
+        Owned::Object(o) if o.class_name().eq_ignore_ascii_case(b"Closure") => {
             closure_identity(host, &o).unwrap_or_else(|| format!("#{}", o.handle()).into_bytes())
         }
         // An invokable object stands for its `__invoke()` method.
-        Value::Object(o) => format!("#{}::__invoke", o.handle()).into_bytes(),
+        Owned::Object(o) => format!("#{}::__invoke", o.handle()).into_bytes(),
         _ => Vec::new(),
     }
 }
@@ -87,12 +88,20 @@ fn callable_identity(host: &mut dyn SplHost, v: &Value) -> Vec<u8> {
 /// table with `name`) are identified by the object.
 fn closure_identity(host: &mut dyn SplHost, o: &Obj) -> Option<Vec<u8>> {
     let props = host.object_properties(o, PropertyPurpose::Debug).ok()??;
-    let Some(Value::Str(func)) = props.get_str(b"function").map(Value::deref) else {
+    let Some(Owned::Str(func)) = props
+        .get_str(b"function")
+        .map(Value::deref)
+        .map(Value::into_owned)
+    else {
         return None;
     };
     let func = func.as_bytes().to_ascii_lowercase();
-    match props.get_str(b"this").map(Value::deref) {
-        Some(Value::Object(this)) => {
+    match props
+        .get_str(b"this")
+        .map(Value::deref)
+        .map(Value::into_owned)
+    {
+        Some(Owned::Object(this)) => {
             let method = func
                 .windows(2)
                 .rposition(|w| w == b"::")
@@ -123,7 +132,7 @@ fn loader_identities(host: &mut dyn SplHost) -> Vec<Vec<u8>> {
 /// The callable as `spl_autoload_functions()` reports it: `"C::m"`
 /// strings become `[class, method]` arrays.
 fn normalize_callable(v: &Value) -> Value {
-    if let Value::Str(s) = v.deref() {
+    if let Owned::Str(s) = v.deref().into_owned() {
         let b = s.as_bytes();
         if let Some(p) = b.windows(2).position(|w| w == b"::") {
             let class = b[..p].strip_prefix(b"\\").unwrap_or(&b[..p]);
@@ -202,9 +211,9 @@ pub(crate) fn call(host: &mut dyn SplHost, name: &str, args: &[Value]) -> Option
 fn class_list(host: &mut dyn SplHost, name: &str, args: &[Value]) -> RtResult<Value> {
     let a = Args::new(name, args, &["object_or_class", "autoload"], 1, Some(2))?;
     let autoload = a.opt_bool(host, 1, true)?;
-    let info = match a.raw(0) {
-        Value::Object(o) => host.object_class_info(&o),
-        Value::Str(s) => {
+    let info = match a.raw(0).into_owned() {
+        Owned::Object(o) => host.object_class_info(&o),
+        Owned::Str(s) => {
             if let Some(i) = host.class_info(&s, autoload) {
                 i
             } else {

@@ -323,7 +323,11 @@ fn replay(st: &mut MbState, f: &str, args: &[V]) -> Option<V> {
 #[test]
 fn replay_phpt_calls() {
     std::panic::set_hook(Box::new(|_| {}));
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../php-mbstring", "/tests/fixtures/phpt/calls.tsv");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../php-mbstring",
+        "/tests/fixtures/phpt/calls.tsv"
+    );
     let data = std::fs::read(path).expect("fixture");
     let data = String::from_utf8_lossy(&data);
     let mut st = MbState::new();

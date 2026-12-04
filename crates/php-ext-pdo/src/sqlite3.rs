@@ -4,6 +4,7 @@
 //! `SQLite3Exception` classes and the `SQLITE3_*` constants.
 
 use crate::host::{bind_callable, with_sqlite};
+use php_runtime::Owned;
 use php_runtime::{Obj, Value};
 use php_sqlite::constants::{
     SQLITE3STMT_CLASS_CONSTANTS, SQLITE3_BOTH, SQLITE3_CLASS_CONSTANTS, SQLITE3_OPEN_CREATE,
@@ -183,7 +184,7 @@ fn load_extension(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn backup(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let db = this_db(a);
-    let Value::Object(dest) = a.at(0) else {
+    let Owned::Object(dest) = a.at(0).into_owned() else {
         return Ok(Value::Bool(false));
     };
     let dest = db_of(&dest);
@@ -304,7 +305,7 @@ fn set_authorizer(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 // ---------------------------------------------------------------------------
 
 fn stmt_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Value::Object(dbo) = a.at(0) else {
+    let Owned::Object(dbo) = a.at(0).into_owned() else {
         return Ok(Value::Null);
     };
     let db = db_of(&dbo);
@@ -318,9 +319,9 @@ fn stmt_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn param_key(v: &Value) -> (Option<i64>, Vec<u8>) {
-    match v.deref() {
-        Value::Int(i) => (Some(i), Vec::new()),
-        Value::Str(s) => (None, s.into_bytes()),
+    match v.deref().into_owned() {
+        Owned::Int(i) => (Some(i), Vec::new()),
+        Owned::Str(s) => (None, s.into_bytes()),
         _ => (None, Vec::new()),
     }
 }

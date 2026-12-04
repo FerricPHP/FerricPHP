@@ -23,6 +23,7 @@ use php_runtime::{
     ops, ArrayKey, ErrorLevel, HashTable, IterId, Obj, PhpRef, PropertyPurpose, RtResult,
     RuntimeError, Value, ZArray, ZStr,
 };
+use php_runtime::{KeyOwned, KeyRef, Kind, Owned};
 use std::rc::Rc;
 
 /// `ArrayObject::STD_PROP_LIST`.
@@ -86,8 +87,8 @@ impl ArrayObject {
     /// iterator is released without the count.
     fn release_ht_iter(&mut self) {
         if let Some(id) = self.ht_iter.take() {
-            match &self.array {
-                Value::Array(z) => z.iterator_del_in_place(id),
+            match self.array.kind() {
+                Kind::Array(z) => z.iterator_del_in_place(id),
                 _ => php_runtime::array::iterator_del(id),
             }
         }
@@ -127,12 +128,12 @@ fn target(host: &mut dyn SplHost, this: &Obj, st: &Rc<SplObject>) -> RtResult<(T
         if flags & IS_SELF != 0 {
             return Ok((Target::Props(obj), true));
         }
-        match array {
-            Value::Object(o) if flags & USE_OTHER != 0 => {
+        match array.into_owned() {
+            Owned::Object(o) if flags & USE_OTHER != 0 => {
                 st = state_of(host, &o)?;
                 obj = o;
             }
-            Value::Object(o) => {
+            Owned::Object(o) => {
                 // Reading the property table directly initializes a lazy
                 // object (`spl_array_get_hash_table_ptr`).
                 let o = host.init_lazy_object(&o)?;
@@ -152,13 +153,12 @@ fn with_ht<R>(
 ) -> RtResult<R> {
     match tgt {
         Target::Own(st) => st.array(|a| {
-            if !matches!(a.array, Value::Array(_)) {
+            if !matches!(a.array.kind(), Kind::Array(_)) {
                 a.array = Value::empty_array();
             }
-            match &mut a.array {
-                Value::Array(z) => f(z.make_mut()),
-                _ => unreachable!("set above"),
-            }
+            f(a.array
+                .as_array_mut()
+                .unwrap_or_else(|| unreachable!("set above")))
         }),
         Target::Props(o) => {
             let mut z = host.std_properties(o);
@@ -172,8 +172,8 @@ fn with_ht<R>(
 /// A copy of the storage table (cheap, shares the table).
 fn table(host: &mut dyn SplHost, tgt: &Target) -> RtResult<ZArray> {
     match tgt {
-        Target::Own(st) => st.array(|a| match &a.array {
-            Value::Array(z) => z.clone(),
+        Target::Own(st) => st.array(|a| match a.array.kind() {
+            Kind::Array(z) => z.clone(),
             _ => ZArray::new(),
         }),
         Target::Props(o) => Ok(host.std_properties(o)),
@@ -184,8 +184,8 @@ fn table(host: &mut dyn SplHost, tgt: &Target) -> RtResult<ZArray> {
 fn skip_protected(ht: &HashTable, mut pos: u32) -> u32 {
     loop {
         let p = ht.valid_pos(pos);
-        match ht.at(p) {
-            Some((ArrayKey::Str(s), _)) if s.as_bytes().first() == Some(&0) && !s.is_empty() => {
+        match ht.at(p).map(|(k, v)| (k.kind(), v)) {
+            Some((KeyRef::Str(s), _)) if s.as_bytes().first() == Some(&0) && !s.is_empty() => {
                 pos = ht.pos_forward(p);
                 if pos >= ht.used() {
                     return pos;
@@ -232,19 +232,19 @@ fn with_pos<R>(
 /// The key under which `offset` is stored (`get_hash_key`); `Ok(None)`
 /// for illegal offset types.
 fn hash_key(host: &mut dyn SplHost, offset: &Value, is_obj: bool) -> RtResult<Option<ArrayKey>> {
-    let h = match offset {
-        Value::Null => {
+    let h = match offset.kind() {
+        Kind::Null => {
             host.diagnostic(
                 ErrorLevel::Deprecated,
                 "Using null as an array offset is deprecated, use an empty string instead",
             )?;
             return Ok(Some(ArrayKey::Str(ZStr::empty())));
         }
-        Value::Str(s) => match handle_numeric_str(s.as_bytes()) {
+        Kind::Str(s) => match handle_numeric_str(s.as_bytes()) {
             Some(n) => n,
             None => return Ok(Some(ArrayKey::Str(s.clone()))),
         },
-        Value::Resource(r) => {
+        Kind::Resource(r) => {
             host.diagnostic(
                 ErrorLevel::Warning,
                 &format!(
@@ -255,10 +255,10 @@ fn hash_key(host: &mut dyn SplHost, offset: &Value, is_obj: bool) -> RtResult<Op
             )?;
             r.handle()
         }
-        Value::Float(d) => dval_to_lval_safe(*d, host)?,
-        Value::Bool(b) => i64::from(*b),
-        Value::Int(n) => *n,
-        Value::Reference(r) => return hash_key(host, &r.get(), is_obj),
+        Kind::Float(d) => dval_to_lval_safe(*d, host)?,
+        Kind::Bool(b) => i64::from(*b),
+        Kind::Int(n) => *n,
+        Kind::Reference(r) => return hash_key(host, &r.get(), is_obj),
         _ => return Ok(None),
     };
     Ok(Some(if is_obj {
@@ -288,9 +288,9 @@ fn illegal_offset(obj: &Obj, offset: &Value, kind: DimKind) -> RuntimeError {
 }
 
 fn undefined_key(host: &mut dyn SplHost, key: &ArrayKey) -> RtResult<()> {
-    let msg = match key {
-        ArrayKey::Int(n) => format!("Undefined array key {n}"),
-        ArrayKey::Str(s) => format!("Undefined array key \"{}\"", s.to_string_lossy()),
+    let msg = match key.kind() {
+        KeyRef::Int(n) => format!("Undefined array key {n}"),
+        KeyRef::Str(s) => format!("Undefined array key \"{}\"", s.to_string_lossy()),
     };
     host.diagnostic(ErrorLevel::Warning, &msg)
 }
@@ -435,14 +435,19 @@ fn write_dimension_ex(
         return Err(illegal_offset(this, &offset, DimKind::Write));
     };
     let garbage = with_ht(host, &tgt, |ht| match ht.get_mut(&key) {
-        Some(Value::Reference(r)) => Some(r.replace(value)),
-        Some(slot) => Some(std::mem::replace(slot, value)),
+        Some(slot) if slot.is_reference() => {
+            let Kind::Reference(r) = slot.kind() else {
+                unreachable!("a reference")
+            };
+            Some(r.replace(value))
+        }
+        Some(slot) => Some(slot.replace(value)),
         None => {
-            match &key {
-                ArrayKey::Str(s) => {
+            match key.kind() {
+                KeyRef::Str(s) => {
                     ht.insert_str_raw(s.clone(), value);
                 }
-                ArrayKey::Int(_) => {
+                KeyRef::Int(_) => {
                     ht.insert(key.clone(), value);
                 }
             }
@@ -476,9 +481,15 @@ pub fn assign_ref_dimension(
         return Err(illegal_offset(this, &offset, DimKind::Write));
     };
     let value = Value::Reference(r.clone());
-    let old = with_ht(host, &tgt, |ht| match key {
-        ArrayKey::Str(s) => ht.insert_str_raw(s, value),
-        ArrayKey::Int(_) => ht.insert(key, value),
+    let old = with_ht(host, &tgt, |ht| {
+        if key.is_int() {
+            ht.insert(key, value)
+        } else {
+            let KeyOwned::Str(s) = key.into_owned() else {
+                unreachable!("a string key")
+            };
+            ht.insert_str_raw(s, value)
+        }
     })?;
     drop(old);
     Ok(true)
@@ -617,7 +628,7 @@ fn count_helper(host: &mut dyn SplHost, this: &Obj, st: &Rc<SplObject>) -> RtRes
     if is_obj {
         Ok(to_long(
             t.keys()
-                .filter(|k| !matches!(k, ArrayKey::Str(s) if s.as_bytes().first() == Some(&0)))
+                .filter(|k| !matches!(k.kind(), KeyRef::Str(s) if s.as_bytes().first() == Some(&0)))
                 .count(),
         ))
     } else {
@@ -942,9 +953,9 @@ fn set_array(
     if st.array(|a| a.apply_count)? > 0 {
         return Err(sorting_error());
     }
-    let new_array = match array.deref() {
-        Value::Array(a) => Value::Array(a),
-        Value::Object(o) => {
+    let new_array = match array.deref().into_owned() {
+        Owned::Array(a) => Value::Array(a),
+        Owned::Object(o) => {
             let which = if host.instance_of(this, "ArrayIterator") {
                 "ArrayIterator"
             } else {
@@ -1002,8 +1013,8 @@ fn set_array(
 }
 
 fn array_or_object_arg(a: &Args<'_>, i: usize) -> RtResult<Value> {
-    match a.raw(i) {
-        v @ (Value::Array(_) | Value::Object(_)) => Ok(v),
+    match a.raw(i).into_owned() {
+        v @ (Owned::Array(_) | Owned::Object(_)) => Ok(Value::from(v)),
         _ => Err(a.type_error(i, "array")),
     }
 }
@@ -1011,10 +1022,13 @@ fn array_or_object_arg(a: &Args<'_>, i: usize) -> RtResult<Value> {
 #[allow(clippy::many_single_char_names)]
 fn class_arg(host: &mut dyn SplHost, a: &Args<'_>, i: usize) -> RtResult<ZStr> {
     let v = a.raw(i);
-    let name = match &v {
-        Value::Str(s) => s.clone(),
-        Value::Object(o) => match host.cast_object(o, php_runtime::CastTarget::String)? {
-            Some(Value::Str(s)) => s,
+    let name = match v.kind() {
+        Kind::Str(s) => s.clone(),
+        Kind::Object(o) => match host
+            .cast_object(o, php_runtime::CastTarget::String)?
+            .map(Value::into_owned)
+        {
+            Some(Owned::Str(s)) => s,
             _ => return Err(a.type_error(i, "a valid class name").into_valid()),
         },
         _ => return Err(a.type_error(i, "a valid class name").into_valid()),
@@ -1293,11 +1307,13 @@ pub(crate) fn call(
             "haschildren" => {
                 Args::none(func, args)?;
                 let flags = st.array(|s| s.flags)?;
-                Ok(Value::Bool(match current_value(host, this, &st)? {
-                    Some(Value::Array(_)) => true,
-                    Some(Value::Object(_)) => flags & CHILD_ARRAYS_ONLY == 0,
-                    _ => false,
-                }))
+                Ok(Value::Bool(
+                    match current_value(host, this, &st)?.map(Value::into_owned) {
+                        Some(Owned::Array(_)) => true,
+                        Some(Owned::Object(_)) => flags & CHILD_ARRAYS_ONLY == 0,
+                        _ => false,
+                    },
+                ))
             }
             "getchildren" => {
                 Args::none(func, args)?;
@@ -1305,7 +1321,7 @@ pub(crate) fn call(
                 let Some(entry) = current_value(host, this, &st)? else {
                     return Ok(Value::Null);
                 };
-                if let Value::Object(o) = &entry {
+                if let Kind::Object(o) = entry.kind() {
                     if flags & CHILD_ARRAYS_ONLY != 0 {
                         return Ok(Value::Null);
                     }
@@ -1340,8 +1356,8 @@ fn sort_method(
     let res = (|| -> RtResult<()> {
         match func {
             "asort" | "ksort" => {
-                let flags = match extra {
-                    Some(Value::Int(n)) => n,
+                let flags = match extra.map(Value::into_owned) {
+                    Some(Owned::Int(n)) => n,
                     _ => 0,
                 };
                 if func == "asort" {
@@ -1364,7 +1380,7 @@ fn sort_method(
         }
     })();
     st.array(|s| s.apply_count -= 1)?;
-    if let Value::Array(sorted) = r.get() {
+    if let Owned::Array(sorted) = r.get().into_owned() {
         with_ht(host, &tgt, |ht| {
             // The iterators of `foreach` by reference stay with the table.
             drop(ht.replace_contents((*sorted).clone()));
@@ -1399,14 +1415,19 @@ fn unserialize(
     let storage = data.get_int(1).map(Value::deref);
     let members = data.get_int(2).map(Value::deref);
     let iterator_class = data.get_int(3).map(Value::deref);
-    let (Some(Value::Int(flags)), Some(storage), Some(Value::Array(members))) =
-        (flags, storage, members)
-    else {
+    let (Some(Kind::Int(&flags)), Some(storage), Some(Kind::Array(members))) = (
+        flags.as_ref().map(Value::kind),
+        storage,
+        members.as_ref().map(Value::kind),
+    ) else {
         return Err(unexpected_value(
             "Incomplete or ill-typed serialization data",
         ));
     };
-    if !matches!(iterator_class, None | Some(Value::Null | Value::Str(_))) {
+    if !matches!(
+        iterator_class.as_ref().map(Value::kind),
+        None | Some(Kind::Undef | Kind::Null | Kind::Str(_))
+    ) {
         return Err(unexpected_value(
             "Incomplete or ill-typed serialization data",
         ));
@@ -1418,15 +1439,15 @@ fn unserialize(
     if flags & IS_SELF != 0 {
         st.array(|s| s.array = Value::Null)?;
     } else {
-        if !matches!(storage, Value::Array(_) | Value::Object(_)) {
+        if !matches!(storage.kind(), Kind::Array(_) | Kind::Object(_)) {
             return Err(invalid_argument(
                 "Passed variable is not an array or object",
             ));
         }
         set_array(host, func, this, st, &storage, 0, true)?;
     }
-    host.properties_load(this, &members)?;
-    if let Some(Value::Str(c)) = iterator_class {
+    host.properties_load(this, members)?;
+    if let Some(Owned::Str(c)) = iterator_class.map(Value::into_owned) {
         match host.class_is_a(&c, "ArrayIterator") {
             None => {
                 return Err(unexpected_value(format!(
@@ -1470,7 +1491,7 @@ fn legacy_unserialize(
     // An exception `spl_array_set_array()` left pending (thrown on return).
     let mut pending = None;
     let (zflags, np) = serial::unserialize_at(host, buf, p).map_err(err)?;
-    let Value::Int(flags) = zflags else {
+    let Owned::Int(flags) = zflags.into_owned() else {
         return Err(err(np));
     };
     p = np - 1;
@@ -1489,7 +1510,7 @@ fn legacy_unserialize(
             return Err(err(p));
         }
         let (array, np) = serial::unserialize_at(host, buf, p).map_err(err)?;
-        if !matches!(array, Value::Array(_) | Value::Object(_)) {
+        if !matches!(array.kind(), Kind::Array(_) | Kind::Object(_)) {
             return Err(err(np));
         }
         p = np;
@@ -1497,7 +1518,7 @@ fn legacy_unserialize(
             s.flags &= !CLONE_MASK;
             s.flags |= flags & CLONE_MASK;
         })?;
-        if let Value::Array(_) = array {
+        if let Kind::Array(_) = array.kind() {
             st.array(|s| {
                 s.release_ht_iter();
                 s.array = array;
@@ -1525,7 +1546,7 @@ fn legacy_unserialize(
     }
     p += 1;
     let (members, np) = serial::unserialize_at(host, buf, p).map_err(err)?;
-    let Value::Array(members) = members else {
+    let Owned::Array(members) = members.into_owned() else {
         return Err(err(np));
     };
     host.properties_load(this, &members)?;
@@ -1541,6 +1562,8 @@ pub fn given(v: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     /// A dropped array object gives its registered iterator slot back
     /// (`spl_array_object_free_storage`), so the next registration reuses it
@@ -1590,8 +1613,8 @@ mod tests {
             drop(held);
             // A second holder of the object's table, as `getArrayCopy()`
             // makes one: the table stays shared while the object goes.
-            let copy = match &state.array {
-                Value::Array(z) => z.clone(),
+            let copy = match state.array.kind() {
+                Kind::Array(z) => z.clone(),
                 _ => unreachable!(),
             };
             drop(state);

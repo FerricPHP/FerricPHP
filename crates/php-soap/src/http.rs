@@ -14,6 +14,7 @@
 
 use php_runtime::array::ArrayKey;
 use php_runtime::{ErrorLevel, Obj, RtResult, RuntimeError, Value, ZArray};
+use php_runtime::{KeyRef, Owned};
 
 use crate::consts::*;
 use crate::encoding::base64_encode;
@@ -262,9 +263,9 @@ pub fn header_value(headers: &[u8], name: &str) -> Option<Vec<u8>> {
             }
             return Some(headers[tmp..eol].to_vec());
         }
-        match headers[pos..].iter().position(|&c| c == b'\n') {
-            Some(p) => pos += p + 1,
-            None => return None,
+        {
+            let p = headers[pos..].iter().position(|&c| c == b'\n')?;
+            pos += p + 1;
         }
     }
 }
@@ -431,8 +432,8 @@ fn slot(host: &mut dyn SoapHost, this: &Obj, name: &str) -> Value {
 }
 
 fn slot_bytes(host: &mut dyn SoapHost, this: &Obj, name: &str) -> Option<Vec<u8>> {
-    match slot(host, this, name) {
-        Value::Str(s) => Some(s.as_bytes().to_vec()),
+    match slot(host, this, name).into_owned() {
+        Owned::Str(s) => Some(s.as_bytes().to_vec()),
         _ => None,
     }
 }
@@ -477,13 +478,14 @@ pub(crate) fn http_context_headers(
     match host
         .context_get_option(ctx, "http", "header")
         .map(|v| v.deref())
+        .map(Value::into_owned)
     {
-        Some(Value::Str(s)) if !s.is_empty() => {
+        Some(Owned::Str(s)) if !s.is_empty() => {
             context_headers(s.as_bytes(), has_auth, has_proxy_auth, has_cookies, out);
         }
-        Some(Value::Array(a)) => {
+        Some(Owned::Array(a)) => {
             for v in a.values() {
-                if let Value::Str(s) = v.deref() {
+                if let Owned::Str(s) = v.deref().into_owned() {
                     if !s.is_empty() {
                         context_headers(s.as_bytes(), has_auth, has_proxy_auth, has_cookies, out);
                     }
@@ -610,7 +612,7 @@ pub fn make_http_soap_request(
     }
     let mut request = buf.to_vec();
     let mut headers_z: Vec<u8> = Vec::new();
-    if let Value::Int(c) = slot(host, this, "compression") {
+    if let Owned::Int(c) = slot(host, this, "compression").into_owned() {
         let level = (c & 0x0f).min(9);
         let kind = c & SOAP_COMPRESSION_DEFLATE;
         if c & SOAP_COMPRESSION_ACCEPT != 0 {
@@ -632,8 +634,8 @@ pub fn make_http_soap_request(
                 )
             };
             headers_z.extend_from_slice(hdr);
-            match host.call_function(func, &args)? {
-                Some(Value::Str(s)) => request = s.as_bytes().to_vec(),
+            match host.call_function(func, &args)?.map(Value::into_owned) {
+                Some(Owned::Str(s)) => request = s.as_bytes().to_vec(),
                 _ => return Ok(None),
             }
         }
@@ -643,16 +645,16 @@ pub fn make_http_soap_request(
     } else {
         parse_url(location)
     };
-    let context = match slot(host, this, "_stream_context") {
-        Value::Resource(r) => Some(Value::Resource(r)),
+    let context = match slot(host, this, "_stream_context").into_owned() {
+        Owned::Resource(r) => Some(Value::Resource(r)),
         _ => None,
     };
     let mut redirect_max: i64 = 20;
     if let Some(ctx) = &context {
         if let Some(v) = host.context_get_option(ctx, "http", "max_redirects") {
-            match v.deref() {
-                Value::Int(i) => redirect_max = i,
-                Value::Str(s) => {
+            match v.deref().into_owned() {
+                Owned::Int(i) => redirect_max = i,
+                Owned::Str(s) => {
                     if let Some(php_runtime::numeric::Number::Int(i)) =
                         php_runtime::numeric::is_numeric_string(s.as_bytes(), true)
                     {
@@ -663,7 +665,7 @@ pub fn make_http_soap_request(
             }
         }
     }
-    let client_trace = matches!(slot(host, this, "trace"), Value::Bool(true));
+    let client_trace = matches!(slot(host, this, "trace").into_owned(), Owned::Bool(true));
     let mut http_msg: Option<Vec<u8>> = None;
     loop {
         let Some(u) = uri.clone().filter(|u| u.host.is_some()) else {
@@ -685,16 +687,16 @@ pub fn make_http_soap_request(
             u.port = if use_ssl { 443 } else { 80 };
         }
         let proxy_host = slot_bytes(host, this, "_proxy_host");
-        let proxy_port = match slot(host, this, "_proxy_port") {
-            Value::Int(p) => Some(p),
+        let proxy_port = match slot(host, this, "_proxy_port").into_owned() {
+            Owned::Int(p) => Some(p),
             _ => None,
         };
         let use_proxy = proxy_host.is_some() && proxy_port.is_some();
         let protocol = if use_ssl && !use_proxy {
-            match slot(host, this, "_ssl_method") {
-                Value::Int(SOAP_SSL_METHOD_TLS) => "tls",
-                Value::Int(SOAP_SSL_METHOD_SSLV2) => "sslv2",
-                Value::Int(SOAP_SSL_METHOD_SSLV3) => "sslv3",
+            match slot(host, this, "_ssl_method").into_owned() {
+                Owned::Int(SOAP_SSL_METHOD_TLS) => "tls",
+                Owned::Int(SOAP_SSL_METHOD_SSLV2) => "sslv2",
+                Owned::Int(SOAP_SSL_METHOD_SSLV3) => "sslv3",
                 _ => "ssl",
             }
         } else {
@@ -708,8 +710,8 @@ pub fn make_http_soap_request(
             ),
             _ => (host_name.clone(), u.port),
         };
-        let timeout = match slot(host, this, "_connection_timeout") {
-            Value::Int(t) if t > 0 => Some(t),
+        let timeout = match slot(host, this, "_connection_timeout").into_owned() {
+            Owned::Int(t) if t > 0 => Some(t),
             _ => None,
         };
         let proxy_tunnel = (use_proxy && use_ssl).then(|| {
@@ -738,7 +740,7 @@ pub fn make_http_soap_request(
         host.write_slot(this, "_use_proxy", Value::Int(i64::from(use_proxy)));
 
         let http_1_1 = !context.as_ref().is_some_and(|ctx| {
-            matches!(host.context_get_option(ctx, "http", "protocol_version").map(|v| v.deref()), Some(Value::Float(f)) if (f - 1.0).abs() < f64::EPSILON)
+            matches!(host.context_get_option(ctx, "http", "protocol_version").map(|v| v.deref()).map(Value::into_owned), Some(Owned::Float(f)) if (f - 1.0).abs() < f64::EPSILON)
         });
         let mut h: Vec<u8> = b"POST ".to_vec();
         if use_proxy && !use_ssl {
@@ -766,18 +768,23 @@ pub fn make_http_soap_request(
         if u.port != if use_ssl { 443 } else { 80 } {
             h.extend_from_slice(format!(":{}", u.port).as_bytes());
         }
-        if !http_1_1 || matches!(slot(host, this, "_keep_alive"), Value::Bool(false)) {
+        if !http_1_1
+            || matches!(
+                slot(host, this, "_keep_alive").into_owned(),
+                Owned::Bool(false)
+            )
+        {
             h.extend_from_slice(b"\r\nConnection: close\r\n");
         } else {
             h.extend_from_slice(b"\r\nConnection: Keep-Alive\r\n");
         }
-        let ua: Option<Vec<u8>> = match slot(host, this, "_user_agent") {
-            Value::Str(s) => Some(s.as_bytes().to_vec()),
+        let ua: Option<Vec<u8>> = match slot(host, this, "_user_agent").into_owned() {
+            Owned::Str(s) => Some(s.as_bytes().to_vec()),
             _ => context
                 .as_ref()
                 .and_then(|ctx| host.context_get_option(ctx, "http", "user_agent"))
-                .and_then(|v| match v.deref() {
-                    Value::Str(s) => Some(s.as_bytes().to_vec()),
+                .and_then(|v| match v.deref().into_owned() {
+                    Owned::Str(s) => Some(s.as_bytes().to_vec()),
                     _ => None,
                 })
                 .or_else(|| host.ini_get("user_agent").filter(|u| !u.is_empty())),
@@ -798,8 +805,8 @@ pub fn make_http_soap_request(
         let ctx_ct = context
             .as_ref()
             .and_then(|ctx| host.context_get_option(ctx, "http", "content_type"))
-            .and_then(|v| match v.deref() {
-                Value::Str(s) if !s.is_empty() => Some(s.as_bytes().to_vec()),
+            .and_then(|v| match v.deref().into_owned() {
+                Owned::Str(s) if !s.is_empty() => Some(s.as_bytes().to_vec()),
                 _ => None,
             });
         if soap_version == SOAP_1_2 {
@@ -831,11 +838,15 @@ pub fn make_http_soap_request(
         let mut has_auth = false;
         if let Some(login) = slot_bytes(host, this, "_login") {
             has_auth = true;
-            if let Value::Array(digest) = slot(host, this, "_digest") {
+            if let Owned::Array(digest) = slot(host, this, "_digest").into_owned() {
                 let mut digest = digest;
                 let nonce = host.random_bytes(16)?;
                 let cnonce: String = hex_lower(&nonce);
-                let nc = if let Some(Value::Int(n)) = digest.get_str(b"nc").map(Value::deref) {
+                let nc = if let Some(Owned::Int(n)) = digest
+                    .get_str(b"nc")
+                    .map(Value::deref)
+                    .map(Value::into_owned)
+                {
                     let n = n + 1;
                     digest
                         .make_mut()
@@ -848,8 +859,12 @@ pub fn make_http_soap_request(
                     "00000001".to_owned()
                 };
                 host.write_slot(this, "_digest", Value::Array(digest.clone()));
-                let dstr = |k: &str| match digest.get_str(k.as_bytes()).map(Value::deref) {
-                    Some(Value::Str(s)) => Some(s.as_bytes().to_vec()),
+                let dstr = |k: &str| match digest
+                    .get_str(k.as_bytes())
+                    .map(Value::deref)
+                    .map(Value::into_owned)
+                {
+                    Some(Owned::Str(s)) => Some(s.as_bytes().to_vec()),
                     _ => None,
                 };
                 let password = slot_bytes(host, this, "_password").unwrap_or_default();
@@ -951,28 +966,30 @@ pub fn make_http_soap_request(
             }
         }
         let mut has_cookies = false;
-        if let Value::Array(cookies) = slot(host, this, "_cookies") {
+        if let Owned::Array(cookies) = slot(host, this, "_cookies").into_owned() {
             if !cookies.is_empty() && !cookies.is_packed() {
                 has_cookies = true;
                 h.extend_from_slice(b"Cookie: ");
                 let mut first = true;
                 let path = u.path.clone().unwrap_or_else(|| b"/".to_vec());
-                for (k, data) in cookies.iter() {
-                    let ArrayKey::Str(key) = k else {
+                for (k, data) in &cookies {
+                    let KeyRef::Str(key) = k.kind() else {
                         continue;
                     };
-                    let Value::Array(data) = data.deref() else {
+                    let Owned::Array(data) = data.deref().into_owned() else {
                         continue;
                     };
-                    let Some(Value::Str(value)) = data.get_int(0).map(Value::deref) else {
+                    let Some(Owned::Str(value)) =
+                        data.get_int(0).map(Value::deref).map(Value::into_owned)
+                    else {
                         continue;
                     };
-                    let path_ok = match data.get_int(1).map(Value::deref) {
-                        Some(Value::Str(p)) => path.starts_with(p.as_bytes()),
+                    let path_ok = match data.get_int(1).map(Value::deref).map(Value::into_owned) {
+                        Some(Owned::Str(p)) => path.starts_with(p.as_bytes()),
                         _ => true,
                     };
-                    let domain_ok = match data.get_int(2).map(Value::deref) {
-                        Some(Value::Str(d)) => in_domain(host_name.as_bytes(), d.as_bytes()),
+                    let domain_ok = match data.get_int(2).map(Value::deref).map(Value::into_owned) {
+                        Some(Owned::Str(d)) => in_domain(host_name.as_bytes(), d.as_bytes()),
                         _ => true,
                     };
                     let secure_ok = use_ssl || data.get_int(3).is_none();
@@ -1075,8 +1092,8 @@ pub fn make_http_soap_request(
             if zc.get_int(2).is_none() {
                 zc.make_mut().insert(2, Value::from(host_name.as_bytes()));
             }
-            let mut cookies = match slot(host, this, "_cookies") {
-                Value::Array(a) => a,
+            let mut cookies = match slot(host, this, "_cookies").into_owned() {
+                Owned::Array(a) => a,
                 _ => ZArray::new(),
             };
             cookies
@@ -1127,8 +1144,8 @@ pub fn make_http_soap_request(
                         }
                     }
                     if !matches!(
-                        slot(host, this, "_follow_cross_origin_redirects"),
-                        Value::Bool(true)
+                        slot(host, this, "_follow_cross_origin_redirects").into_owned(),
+                        Owned::Bool(true)
                     ) && !is_allowed_redirect(&u, &new_uri)
                     {
                         return http_fault(
@@ -1147,7 +1164,7 @@ pub fn make_http_soap_request(
             }
         } else if http_status == 401 {
             let auth = header_value(&http_headers, "WWW-Authenticate:");
-            let has_digest = matches!(slot(host, this, "_digest"), Value::Array(_));
+            let has_digest = matches!(slot(host, this, "_digest").into_owned(), Owned::Array(_));
             let login = slot_bytes(host, this, "_login");
             let password = slot_bytes(host, this, "_password");
             if let (Some(auth), false, Some(_), Some(_)) = (auth, has_digest, login, password) {
@@ -1221,8 +1238,11 @@ pub fn make_http_soap_request(
                 b"deflate" if host.function_exists(b"gzuncompress").is_some() => b"gzuncompress",
                 _ => return http_fault(host, this, "Unknown Content-Encoding"),
             };
-            match host.call_function(func, &[Value::from(ret.as_slice())])? {
-                Some(Value::Str(s)) => ret = s.as_bytes().to_vec(),
+            match host
+                .call_function(func, &[Value::from(ret.as_slice())])?
+                .map(Value::into_owned)
+            {
+                Some(Owned::Str(s)) => ret = s.as_bytes().to_vec(),
                 _ => return http_fault(host, this, "Can't uncompress compressed response"),
             }
         }

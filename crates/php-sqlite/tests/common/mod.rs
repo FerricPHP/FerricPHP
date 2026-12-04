@@ -9,6 +9,8 @@ use php_runtime::{
     CastTarget, CollectingContext, ErrorLevel, Obj, PlainObject, RtResult, RuntimeContext,
     RuntimeError, Value, ZArray, ZStr,
 };
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use php_sqlite::Host;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -105,8 +107,8 @@ impl Host for TestHost {
     }
 
     fn read_stream(&mut self, value: &Value) -> Option<Vec<u8>> {
-        match value.deref() {
-            Value::Resource(r) if r.type_name().is_some_and(|t| t.as_bytes() == b"stream") => {
+        match value.deref().into_owned() {
+            Owned::Resource(r) if r.type_name().is_some_and(|t| t.as_bytes() == b"stream") => {
                 Some(self.streams.remove(&r.handle()).unwrap_or_default())
             }
             _ => None,

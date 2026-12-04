@@ -3,6 +3,7 @@
 //! `mysqli_stmt` (ref: `mysqli_api.c` `mysqli_stmt_*`, `mysqli_prepare`,
 //! `mysqli_execute_query`, `mysqli.c` `mysqli_stmt::__construct`).
 
+use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -121,7 +122,7 @@ pub fn stmt_init(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `mysqli_stmt::__construct()`
 pub fn construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let this = a.this_obj();
-    let Value::Object(link) = a.at(0) else {
+    let Owned::Object(link) = a.at(0).into_owned() else {
         return Ok(Value::Null);
     };
     let (_, c) = fetch_link(vm, &link, Status::Valid)?;
@@ -196,9 +197,12 @@ pub fn bind_param(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 "must only contain the \"b\", \"d\", \"i\", \"s\" type specifiers",
             ));
         };
-        let v = match v {
-            Value::Reference(r) => Value::Reference(r),
-            other => Value::Reference(PhpRef::new(other)),
+        let v = match v.into_owned() {
+            Owned::Reference(r) => Value::Reference(r),
+            other => {
+                let other = Value::from(other);
+                Value::Reference(PhpRef::new(other))
+            }
         };
         params.push(ParamBind::new(ty, v));
     }
@@ -216,9 +220,9 @@ pub fn bind_result(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         .values
         .iter()
         .skip(b)
-        .map(|v| match v {
-            Value::Reference(r) => r.clone(),
-            other => PhpRef::new(other.clone()),
+        .map(|v| match v.kind() {
+            Kind::Reference(r) => r.clone(),
+            _ => PhpRef::new(v.clone()),
         })
         .collect();
     if refs.len() != st.field_count() as usize {
@@ -277,7 +281,7 @@ pub fn execute(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         (c.stmt.clone(), c.query.clone())
     };
     let mut ret = true;
-    if let Value::Array(arr) = a.at(b) {
+    if let Owned::Array(arr) = a.at(b).into_owned() {
         if bind_list(vm, a, &st, &arr, pos(a, 2))? == Some(false) {
             report_stmt_error(vm, &st)?;
             ret = false;
@@ -307,7 +311,7 @@ pub fn execute_query(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Ok(Value::Bool(false));
     }
     let query = index_query(q.as_bytes());
-    if let Value::Array(arr) = a.at(b + 1) {
+    if let Owned::Array(arr) = a.at(b + 1).into_owned() {
         let r = bind_list(vm, a, &st, &arr, pos(a, 3));
         match r {
             Err(t) => {

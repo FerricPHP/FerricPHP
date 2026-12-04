@@ -3,9 +3,10 @@
 //! A small object model implementing [`JsonHost`] for the unit tests.
 
 use crate::host::{GuardKey, JsonHost};
+use php_runtime::KeyRef;
 use php_runtime::{
-    ArrayKey, Diagnostic, ErrorLevel, HashTable, Obj, ObjectDump, ObjectKind, PhpObject,
-    PropertyPurpose, PropertySlot, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
+    Diagnostic, ErrorLevel, HashTable, Obj, ObjectDump, ObjectKind, PhpObject, PropertyPurpose,
+    PropertySlot, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
 };
 use std::any::Any;
 use std::cell::RefCell;
@@ -108,7 +109,7 @@ impl TestHost {
 
     /// Sets a property of a test object.
     pub(crate) fn set_prop(obj: &Value, name: &[u8], value: Value) {
-        if let Value::Object(o) = obj {
+        if let php_runtime::Kind::Object(o) = obj.kind() {
             obj_ref(o)
                 .props
                 .borrow_mut()
@@ -146,7 +147,7 @@ impl RuntimeContext for TestHost {
             },
             Kind::BackedEnum(case, v) => ObjectKind::Enum {
                 case_name: case.clone(),
-                backing_type: Some(if matches!(v, Value::Int(_)) {
+                backing_type: Some(if matches!(v.kind(), php_runtime::Kind::Int(_)) {
                     "int"
                 } else {
                     "string"
@@ -173,12 +174,12 @@ impl RuntimeContext for TestHost {
     }
 
     fn unserialize_object_finish(&mut self, obj: &Value, props: ZArray) -> RtResult<()> {
-        if let Value::Object(o) = obj {
+        if let php_runtime::Kind::Object(o) = obj.kind() {
             let mut t = obj_ref(o).props.borrow_mut();
-            for (k, v) in props.iter() {
-                let key = match k {
-                    ArrayKey::Int(i) => ZStr::from(i.to_string()),
-                    ArrayKey::Str(s) => s.clone(),
+            for (k, v) in &props {
+                let key = match k.kind() {
+                    KeyRef::Int(i) => ZStr::from(i.to_string()),
+                    KeyRef::Str(s) => s.clone(),
                 };
                 t.insert_str_raw(key, v.clone());
             }

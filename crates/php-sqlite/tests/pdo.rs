@@ -11,6 +11,8 @@
 )]
 
 use super::common;
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 use common::{dump, s, throws_object, TestHost};
 use php_runtime::{PhpRef, Resource, RuntimeError, Value, ZArray, ZStr};
@@ -58,8 +60,8 @@ fn err_text(e: &PhpError) -> String {
 fn pdo_message(db: &PdoSqliteDbh, state: SqlState) -> String {
     let info = db.fetch_error();
     let desc = state.description().unwrap_or("<<Unknown error>>");
-    match info.as_slice() {
-        [Value::Int(code), Value::Str(msg)] => {
+    match php_runtime::Kinds::of(info.as_slice()).as_slice() {
+        &[Kind::Int(code), Kind::Str(msg)] => {
             format!(
                 "SQLSTATE[{state}]: {desc}: {code} {}",
                 msg.to_string_lossy()
@@ -808,7 +810,7 @@ fn user_functions_aggregates_collations() {
     // pdo_sqlite_createaggregate: the context is passed by reference and the
     // row counter starts at 1 (and is incremented for the final call too)
     let step = h.func("step", |_, a| {
-        let Value::Reference(r) = &a[0] else {
+        let Kind::Reference(r) = &a[0].kind() else {
             panic!("context must be a reference")
         };
         let mut cur = r

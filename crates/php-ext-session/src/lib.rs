@@ -34,6 +34,7 @@ mod upload;
 mod urlscan;
 
 use php_runtime::{ArrayKey, PropertyPurpose, RuntimeContext, Value};
+use php_runtime::{Kind, Owned};
 use php_session::SessionHost;
 use php_vm::ext::{Extension, ModuleBuilder};
 use php_vm::object::class_of;
@@ -122,11 +123,11 @@ fn request_startup(vm: &mut Vm) {
 /// `zend_get_callable_name()` with closures named after their function
 /// (`{closure:/path/file.php:12}`).
 pub(crate) fn callable_name(vm: &mut Vm, callable: &Value) -> String {
-    if let Value::Object(o) = callable.deref() {
+    if let Owned::Object(o) = callable.deref().into_owned() {
         if class_of(&o).lc_name.as_bytes() == b"closure" {
             if let Ok(Some(t)) = vm.object_properties(&o, PropertyPurpose::Debug) {
                 for key in ["name", "function"] {
-                    if let Some(Value::Str(s)) = t.get(&ArrayKey::from(key)) {
+                    if let Some(Kind::Str(s)) = t.get(&ArrayKey::from(key)).map(Value::kind) {
                         return s.to_string_lossy();
                     }
                 }

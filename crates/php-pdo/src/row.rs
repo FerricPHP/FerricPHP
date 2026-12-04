@@ -9,6 +9,7 @@ use crate::host::{Ctx, PdoException, PdoHost};
 use crate::stmt::{PdoStatement, Stmt};
 use php_runtime::numeric::{is_numeric_string, Number};
 use php_runtime::{ArrayKey, PropertyPurpose, RtResult, RuntimeError, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 
 /// The state of a `PDORow` object (`pdo_row_t`): the statement it reads
 /// from. The VM stores it in the object created by
@@ -80,7 +81,7 @@ impl PdoRow {
 
     fn prop_read(&self, cx: &mut Ctx<'_>, name: &ZStr) -> Value {
         if name.as_bytes() == b"queryString" {
-            if let Some(Value::Object(o)) = &self.stmt_object {
+            if let Some(Kind::Object(o)) = &self.stmt_object.as_ref().map(Value::kind) {
                 let r = cx.host().property_read(o, name);
                 return cx.check(r).flatten().unwrap_or(Value::Null);
             }
@@ -111,10 +112,10 @@ impl PdoRow {
         let Some(offset) = offset else {
             return Err(RuntimeError::Error("Cannot append to PDORow offset".into()));
         };
-        let v = match offset.deref() {
-            Value::Int(i) => self.read_column_number(&mut cx, i).unwrap_or(Value::Null),
+        let v = match offset.deref().into_owned() {
+            Owned::Int(i) => self.read_column_number(&mut cx, i).unwrap_or(Value::Null),
             other => {
-                let r = other.to_zstr(cx.host());
+                let r = Value::from(other).to_zstr(cx.host());
                 match cx.check(r) {
                     Some(name) => self.prop_read(&mut cx, &name),
                     None => Value::Null,
@@ -161,8 +162,8 @@ impl PdoRow {
         check_empty: bool,
     ) -> RtResult<bool> {
         let mut cx = Ctx::new(host);
-        let r = match offset.deref() {
-            Value::Int(column) => {
+        let r = match offset.deref().into_owned() {
+            Owned::Int(column) => {
                 let count = self.stmt().map_or(0, |s| s.column_count.get());
                 if check_empty {
                     match self.read_column_number(&mut cx, column) {
@@ -177,7 +178,7 @@ impl PdoRow {
                 }
             }
             other => {
-                let r = other.to_zstr(cx.host());
+                let r = Value::from(other).to_zstr(cx.host());
                 match cx.check(r) {
                     Some(name) => self.prop_exists(&mut cx, name.as_bytes(), check_empty),
                     None => false,
@@ -216,8 +217,8 @@ impl PdoRow {
     /// current row. Other purposes use the row's own (empty) properties.
     pub fn debug_properties(&self, host: &mut dyn PdoHost) -> RtResult<ZArray> {
         let mut cx = Ctx::new(host);
-        let mut props = match &self.stmt_object {
-            Some(Value::Object(o)) => {
+        let mut props = match &self.stmt_object.as_ref().map(Value::kind) {
+            Some(Kind::Object(o)) => {
                 let r = cx.host().object_properties(o, PropertyPurpose::ArrayCast);
                 cx.check(r).flatten().unwrap_or_default()
             }

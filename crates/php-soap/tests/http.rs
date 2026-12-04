@@ -5,6 +5,8 @@
 //! redirects and digest authentication.
 
 use super::common;
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 use common::{with_big_stack, TestHost};
 use php_runtime::array::ArrayKey;
@@ -56,9 +58,9 @@ fn sent(h: &TestHost) -> Vec<String> {
 }
 
 fn fault_string(h: &mut TestHost, c: &php_runtime::Obj) -> String {
-    match h.read_slot(c, "__soap_fault") {
-        Some(Value::Object(f)) => match h.read_slot(&f, "faultstring") {
-            Some(Value::Str(s)) => s.to_string_lossy(),
+    match h.read_slot(c, "__soap_fault").map(Value::into_owned) {
+        Some(Owned::Object(f)) => match h.read_slot(&f, "faultstring").map(Value::into_owned) {
+            Some(Owned::Str(s)) => s.to_string_lossy(),
             _ => String::new(),
         },
         _ => String::new(),
@@ -75,7 +77,7 @@ fn request_bytes_and_content_length_body() {
         );
         let c = client(&mut h, &[]);
         let r = do_request(&mut h, &c, "http://example.com:8080/soap/server.php?x=1");
-        assert!(matches!(r, Value::Str(ref s) if s.as_bytes() == b"hello"));
+        assert!(matches!(r.into_owned(), Owned::Str(ref s) if s.as_bytes() == b"hello"));
         let req = sent(&h);
         assert_eq!(
             req[0],
@@ -90,8 +92,9 @@ fn request_bytes_and_content_length_body() {
             ("tcp", "example.com", 8080)
         );
         assert!(matches!(
-            h.read_slot(&c, "__last_request_headers"),
-            Some(Value::Str(_))
+            h.read_slot(&c, "__last_request_headers")
+                .map(Value::into_owned),
+            Some(Owned::Str(_))
         ));
     });
 }
@@ -126,7 +129,7 @@ fn soap12_content_type_basic_auth_and_cookies() {
             None,
         )
         .expect("request");
-        assert!(matches!(r, Value::Str(ref s) if s.is_empty()));
+        assert!(matches!(r.into_owned(), Owned::Str(ref s) if s.is_empty()));
         let req = sent(&h);
         assert_eq!(
             req[0],
@@ -134,7 +137,7 @@ fn soap12_content_type_basic_auth_and_cookies() {
         );
         // Cookies were stored: secure one is only sent over https.
         let cookies = php_soap::client::get_cookies(&mut h, &c);
-        let Value::Array(a) = cookies else {
+        let Owned::Array(a) = cookies.into_owned() else {
             panic!("cookies")
         };
         assert_eq!(a.len(), 2);
@@ -159,9 +162,9 @@ fn chunked_and_close_delimited_bodies() {
             .push(b"HTTP/1.0 200 OK\r\n\r\nuntil close".to_vec());
         let c = client(&mut h, &[]);
         let r = do_request(&mut h, &c, "http://example.com/");
-        assert!(matches!(r, Value::Str(ref s) if s.as_bytes() == b"hello world"));
+        assert!(matches!(r.into_owned(), Owned::Str(ref s) if s.as_bytes() == b"hello world"));
         let r = do_request(&mut h, &c, "http://example.com/");
-        assert!(matches!(r, Value::Str(ref s) if s.as_bytes() == b"until close"));
+        assert!(matches!(r.into_owned(), Owned::Str(ref s) if s.as_bytes() == b"until close"));
     });
 }
 
@@ -175,21 +178,21 @@ fn status_line_without_code_and_errors() {
         h.net.responses.push(b"HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/html\r\nContent-Length: 4\r\n\r\noops".to_vec());
         let c = client(&mut h, &[]);
         let r = do_request(&mut h, &c, "http://example.com/");
-        assert!(matches!(r, Value::Str(ref s) if s.is_empty()));
+        assert!(matches!(r.into_owned(), Owned::Str(ref s) if s.is_empty()));
         let r = do_request(&mut h, &c, "http://example.com/");
-        assert!(matches!(r, Value::Null));
+        assert!(r.is_null());
         assert_eq!(fault_string(&mut h, &c), "Internal Server Error");
         let r = do_request(&mut h, &c, "ftp://example.com/");
-        assert!(matches!(r, Value::Null));
+        assert!(r.is_null());
         assert_eq!(
             fault_string(&mut h, &c),
             "Unknown protocol. Only http and https are allowed."
         );
         let r = do_request(&mut h, &c, "test://");
-        assert!(matches!(r, Value::Null));
+        assert!(r.is_null());
         assert_eq!(fault_string(&mut h, &c), "Unable to parse URL");
         let r = do_request(&mut h, &c, "http://example.com/");
-        assert!(matches!(r, Value::Null));
+        assert!(r.is_null());
         assert_eq!(fault_string(&mut h, &c), "Could not connect to host");
     });
 }
@@ -210,10 +213,10 @@ fn redirects_follow_same_origin_only() {
         );
         let c = client(&mut h, &[]);
         let r = do_request(&mut h, &c, "http://example.com/dir/first.php");
-        assert!(matches!(r, Value::Str(ref s) if s.as_bytes() == b"ok"));
+        assert!(matches!(r.into_owned(), Owned::Str(ref s) if s.as_bytes() == b"ok"));
         assert!(sent(&h)[1].starts_with("POST /dir/next.php HTTP/1.1\r\n"));
         let r = do_request(&mut h, &c, "http://example.com/");
-        assert!(matches!(r, Value::Null));
+        assert!(r.is_null());
         assert_eq!(
             fault_string(&mut h, &c),
             "Redirection to a different origin is not allowed"
@@ -243,7 +246,7 @@ fn digest_challenge_is_answered() {
             ],
         );
         let r = do_request(&mut h, &c, "http://example.com/x");
-        assert!(matches!(r, Value::Str(ref s) if s.as_bytes() == b"ok"));
+        assert!(matches!(r.into_owned(), Owned::Str(ref s) if s.as_bytes() == b"ok"));
         let second = &sent(&h)[1];
         assert!(second.contains("Authorization: Digest username=\"u\", realm=\"r\", nonce=\"n\", uri=\"/x\", qop=auth, nc=00000001, cnonce=\""), "{second}");
         assert!(second.contains("\", opaque=\"o\"\r\n"), "{second}");

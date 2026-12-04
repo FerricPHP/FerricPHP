@@ -263,6 +263,8 @@ pub const DEPRECATED_CONSTANTS: &[(&str, &str, &str)] = &[(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn constant_table_is_complete() {
@@ -270,7 +272,7 @@ mod tests {
         assert_eq!(c.len(), 81);
         assert!(c
             .iter()
-            .any(|(n, v)| *n == "XSD_ANYXML" && matches!(v, Value::Int(147))));
+            .any(|(n, v)| *n == "XSD_ANYXML" && matches!(v.kind(), Kind::Int(147))));
         assert!(c.iter().any(|(n, _)| *n == "SOAP_SSL_METHOD_SSLv23"));
     }
 }

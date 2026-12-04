@@ -6,6 +6,7 @@
 //! The object's internal state is a [`State`]; `None` until the
 //! constructor (or `__unserialize`) has run.
 
+use php_runtime::{Kind, Owned};
 use std::cmp::Ordering;
 
 use php_bcmath::{BcError, BinaryOp as BcOp, Number, Operand};
@@ -94,15 +95,15 @@ fn caller_strict(vm: &Vm) -> bool {
 
 /// `bcmath_number_parse_num` (operator operands). `None` is `FAILURE`.
 fn operator_arg(vm: &mut Vm, v: &Value) -> VmResult<Option<Arg>> {
-    Ok(match v {
-        Value::Reference(r) => return operator_arg(vm, &r.get()),
-        Value::Object(o) if is_number(o) => number_of(o).map(Arg::Num),
-        Value::Int(i) => Some(Arg::Int(*i)),
-        Value::Str(s) => Some(Arg::Str(s.clone())),
+    Ok(match v.kind() {
+        Kind::Reference(r) => return operator_arg(vm, &r.get()),
+        Kind::Object(o) if is_number(o) => number_of(o).map(Arg::Num),
+        Kind::Int(i) => Some(Arg::Int(*i)),
+        Kind::Str(s) => Some(Arg::Str(s.clone())),
         // `zend_parse_arg_long_slow` refuses everything in strict mode.
         _ if caller_strict(vm) => None,
-        Value::Bool(b) => Some(Arg::Int(i64::from(*b))),
-        Value::Float(d) => float_to_long(vm, *d)?.map(Arg::Int),
+        Kind::Bool(b) => Some(Arg::Int(i64::from(*b))),
+        Kind::Float(d) => float_to_long(vm, *d)?.map(Arg::Int),
         _ => None,
     })
 }
@@ -111,17 +112,17 @@ fn operator_arg(vm: &mut Vm, v: &Value) -> VmResult<Option<Arg>> {
 fn method_arg(vm: &mut Vm, a: &Args, n: usize, method: &str, pname: &str) -> VmResult<Arg> {
     let v = a.at(n);
     let func = format!("{CLASS}::{method}");
-    match &v {
-        Value::Object(o) if is_number(o) => {
+    match v.kind() {
+        Kind::Object(o) if is_number(o) => {
             if let Some(num) = number_of(o) {
                 return Ok(Arg::Num(num));
             }
         }
-        Value::Int(i) => return Ok(Arg::Int(*i)),
-        Value::Str(s) => return Ok(Arg::Str(s.clone())),
+        Kind::Int(i) => return Ok(Arg::Int(*i)),
+        Kind::Str(s) => return Ok(Arg::Str(s.clone())),
         _ if caller_strict(vm) => {}
-        Value::Bool(b) => return Ok(Arg::Int(i64::from(*b))),
-        Value::Null => {
+        Kind::Bool(b) => return Ok(Arg::Int(i64::from(*b))),
+        Kind::Undef | Kind::Null => {
             vm.raise(
                 E_DEPRECATED,
                 &format!(
@@ -131,13 +132,13 @@ fn method_arg(vm: &mut Vm, a: &Args, n: usize, method: &str, pname: &str) -> VmR
             )?;
             return Ok(Arg::Int(0));
         }
-        Value::Float(d) => {
+        Kind::Float(d) => {
             if let Some(l) = float_to_long(vm, *d)? {
                 return Ok(Arg::Int(l));
             }
             return Ok(Arg::Str(vm.value_to_string(&v)?));
         }
-        Value::Object(obj)
+        Kind::Object(obj)
             if php_vm::object::class_of(obj)
                 .find_method(b"__tostring")
                 .is_some() =>
@@ -172,8 +173,8 @@ fn this_initialized(a: &Args) -> bool {
 
 fn construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let v = a.at(0);
-    let arg = match &v {
-        Value::Int(i) => Arg::Int(*i),
+    let arg = match v.kind() {
+        Kind::Int(i) => Arg::Int(*i),
         _ => Arg::Str(vm.value_to_string(&v)?),
     };
     let r = Number::construct(this_initialized(a), arg.operand());
@@ -283,8 +284,12 @@ fn serialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn unserialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let data = a.array(0);
-    let value = match data.get_str(b"value").map(Value::deref) {
-        Some(Value::Str(s)) => Some(s),
+    let value = match data
+        .get_str(b"value")
+        .map(Value::deref)
+        .map(Value::into_owned)
+    {
+        Some(Owned::Str(s)) => Some(s),
         _ => None,
     };
     let r = Number::unserialize(this_initialized(a), value.as_ref().map(ZStr::as_bytes));

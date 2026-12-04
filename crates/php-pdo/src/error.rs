@@ -8,6 +8,7 @@ use crate::consts::{ERRMODE_EXCEPTION, ERRMODE_SILENT, ERRMODE_WARNING};
 use crate::dbh::Dbh;
 use crate::host::{Ctx, PdoException};
 use crate::stmt::Stmt;
+use php_runtime::Kind;
 use php_runtime::{RuntimeError, Value, ZArray};
 use php_sqlite::pdo::sqlstate;
 
@@ -123,7 +124,7 @@ pub(crate) fn handle_error(cx: &mut Ctx<'_>, dbh: &Dbh, stmt: Option<&Stmt>) {
                     let _ = t.push(v);
                 }
             }
-            if let Some(Value::Int(i)) = arr.get_int(1) {
+            if let Some(Kind::Int(i)) = arr.get_int(1).map(Value::kind) {
                 native_code = *i;
             }
             if let Some(v) = arr.get_int(2) {

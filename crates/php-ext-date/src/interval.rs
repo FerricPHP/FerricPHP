@@ -4,6 +4,7 @@
 
 use php_date::api::{self, DateStringIntervalError, Interval, IntervalKind};
 use php_date::{RelTime, UNSET};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, PropertyPurpose, Value, ZArray, ZStr};
 use php_vm::ext::{acc, Args, ClassBuilder, ClassHooks, ModuleBuilder, PropCtx, VmResult};
 use php_vm::object;
@@ -77,8 +78,8 @@ fn format(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `date_interval_object_to_hash()`.
 fn add_interval_props(props: &mut ZArray, iv: &Interval) {
-    if let Value::Array(d) = to_php(&iv.props()) {
-        for (k, v) in d.iter() {
+    if let Owned::Array(d) = to_php(&iv.props()).into_owned() {
+        for (k, v) in &d {
             props.make_mut().insert(k.clone(), v.clone());
         }
     }
@@ -92,8 +93,8 @@ fn get_long(vm: &mut Vm, v: &Value) -> VmResult<i64> {
 /// Whether `v`'s type is at most `IS_STRING` (scalar or null).
 fn scalar(v: &Value) -> bool {
     matches!(
-        v,
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
+        v.kind(),
+        Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) | Kind::Str(_)
     )
 }
 
@@ -125,7 +126,7 @@ fn a64i(vm: &mut Vm, v: &Value) -> VmResult<i64> {
 /// `php_date_interval_initialize_from_hash()`.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn from_hash(vm: &mut Vm, h: &ZArray) -> VmResult<Interval> {
-    if let Some(Value::Str(s)) = get_str(h, "date_string").cloned() {
+    if let Some(Owned::Str(s)) = get_str(h, "date_string").cloned().map(Value::into_owned) {
         return match Interval::from_date_string_property(s.as_bytes()) {
             Ok(iv) => Ok(iv),
             Err(m) => Err(vm.throw("Error", &lossy(&m))),
@@ -152,9 +153,9 @@ fn from_hash(vm: &mut Vm, h: &ZArray) -> VmResult<Interval> {
     r.weekday_behavior = long(vm, "weekday_behavior", -1)? as i32;
     r.first_last_day_of = long(vm, "first_last_day_of", -1)? as i32;
     r.invert = long(vm, "invert", 0)? as i32;
-    r.days = match get_str(h, "days").cloned() {
-        Some(Value::Bool(false)) => UNSET,
-        Some(v) if scalar(&v) => a64i(vm, &v)?,
+    r.days = match get_str(h, "days") {
+        Some(v) if v.as_bool() == Some(false) => UNSET,
+        Some(v) if scalar(v) => a64i(vm, v)?,
         _ => -1,
     };
     r.special_type = long(vm, "special_type", 0)? as u32;
@@ -292,13 +293,13 @@ fn has_property(vm: &mut Vm, o: &Obj, name: &ZStr, check_empty: bool) -> VmResul
     if check_empty {
         Ok(Some(vm.value_to_bool(&v)?))
     } else {
-        Ok(Some(!matches!(v, Value::Null)))
+        Ok(Some(!v.is_null()))
     }
 }
 
 /// `date_interval_compare_objects()`.
 fn compare(vm: &mut Vm, a: &Value, b: &Value) -> VmResult<Option<i32>> {
-    let (Value::Object(x), Value::Object(y)) = (a, b) else {
+    let (Kind::Object(x), Kind::Object(y)) = (a.kind(), b.kind()) else {
         return Ok(None);
     };
     if !object::has_internal::<IntervalObj>(x) || !object::has_internal::<IntervalObj>(y) {

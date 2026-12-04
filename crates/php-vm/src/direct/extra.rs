@@ -10,6 +10,7 @@ use super::strings::{fits, trim_args, with_default_charset, zstr_size, ELEM_EMPT
 use super::Entry;
 use crate::vm::Vm;
 use php_runtime::string::ZStrBuilder;
+use php_runtime::Kind;
 use php_runtime::{Value, ZArray, ZStr};
 use php_stdstr::error::Notices;
 use php_stdstr::sink::ByteSink;
@@ -74,12 +75,12 @@ fn warm_tables() {
 /// `htmlspecialchars(string $string, int $flags = ..., ?string $encoding =
 /// null, bool $double_encode = true)` (ref: `ext/standard/html.c`).
 fn htmlspecialchars(vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (s, flags, double) = match args {
-        [Value::Str(s)] => (s, html::DEFAULT_FLAGS, true),
-        [Value::Str(s), Value::Int(f)] | [Value::Str(s), Value::Int(f), Value::Null] => {
+    let (s, flags, double) = match php_runtime::Kinds::of(args).as_slice() {
+        &[Kind::Str(s)] => (s, html::DEFAULT_FLAGS, true),
+        &[Kind::Str(s), Kind::Int(f)] | &[Kind::Str(s), Kind::Int(f), Kind::Undef | Kind::Null] => {
             (s, *f, true)
         }
-        [Value::Str(s), Value::Int(f), Value::Null, Value::Bool(d)] => (s, *f, *d),
+        &[Kind::Str(s), Kind::Int(f), Kind::Undef | Kind::Null, Kind::Bool(d)] => (s, *f, *d),
         _ => return None,
     };
     if s.is_empty() {
@@ -104,9 +105,9 @@ fn htmlspecialchars(vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `htmlspecialchars_decode(string $string, int $flags = ...)` (ref:
 /// `ext/standard/html.c`).
 fn htmlspecialchars_decode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (s, flags) = match args {
-        [Value::Str(s)] => (s, html::DEFAULT_FLAGS),
-        [Value::Str(s), Value::Int(f)] => (s, *f),
+    let (s, flags) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s)] => (s, html::DEFAULT_FLAGS),
+        [Kind::Str(s), Kind::Int(f)] => (s, *f),
         _ => return None,
     };
     warm_tables();
@@ -125,12 +126,12 @@ fn htmlspecialchars_decode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// piece, a NaN, a glue that is not a string and a result the memory limit
 /// may not allow are left to the handler.
 fn implode(vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (glue, pieces) = match args {
-        [Value::Str(g), Value::Array(p)] => (g.as_bytes(), p),
-        [Value::Array(p)] => (&[][..], p),
+    let (glue, pieces) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(g), Kind::Array(p)] => (g.as_bytes(), p),
+        [Kind::Array(p)] => (&[][..], p),
         _ => return None,
     };
-    let glue_valid = args.len() == 1 || matches!(args[0], Value::Str(g) if g.is_valid_utf8());
+    let glue_valid = args.len() == 1 || matches!(args[0].kind(), Kind::Str(g) if g.is_valid_utf8());
     let count = pieces.len();
     if count == 0 {
         return Some(Value::Str(ZStr::empty()));
@@ -139,20 +140,20 @@ fn implode(vm: &Vm, args: &[&Value]) -> Option<Value> {
     let mut valid = count == 1 || glue_valid;
     let mut all_str = true;
     for v in pieces.values() {
-        match v {
-            Value::Str(s) => {
+        match v.kind() {
+            Kind::Str(s) => {
                 known = known.saturating_add(s.len());
                 valid &= s.is_valid_utf8();
             }
-            Value::Int(n) => {
+            Kind::Int(n) => {
                 known = known.saturating_add(php_runtime::string::long_str_len(*n));
                 all_str = false;
             }
-            Value::Float(f) if !f.is_nan() => {
+            Kind::Float(f) if !f.is_nan() => {
                 known = known.saturating_add(24);
                 all_str = false;
             }
-            Value::Null | Value::Bool(_) => {
+            Kind::Undef | Kind::Null | Kind::Bool(_) => {
                 known = known.saturating_add(1);
                 all_str = false;
             }
@@ -160,7 +161,7 @@ fn implode(vm: &Vm, args: &[&Value]) -> Option<Value> {
         }
     }
     if count == 1 {
-        if let Some(Value::Str(s)) = pieces.values().next() {
+        if let Some(s) = pieces.values().next().and_then(Value::as_str) {
             return Some(Value::Str(s.clone()));
         }
     }
@@ -169,8 +170,8 @@ fn implode(vm: &Vm, args: &[&Value]) -> Option<Value> {
         return None;
     }
     if all_str {
-        let strs = pieces.values().map(|v| match v {
-            Value::Str(s) => s.as_bytes(),
+        let strs = pieces.values().map(|v| match v.kind() {
+            Kind::Str(s) => s.as_bytes(),
             _ => &[],
         });
         return Some(Value::Str(ZStr::join_exact(glue, total, valid, strs)));
@@ -180,15 +181,15 @@ fn implode(vm: &Vm, args: &[&Value]) -> Option<Value> {
         if i > 0 {
             out.push_bytes(glue);
         }
-        match v {
-            Value::Str(s) => out.push_bytes(s.as_bytes()),
-            Value::Int(n) => out.push_long(*n),
-            Value::Float(f) => {
+        match v.kind() {
+            Kind::Str(s) => out.push_bytes(s.as_bytes()),
+            Kind::Int(n) => out.push_long(*n),
+            Kind::Float(f) => {
                 out.push_bytes(
                     php_runtime::float::format_double_zstr(*f, vm.precision, false).as_bytes(),
                 );
             }
-            Value::Bool(true) => out.push_bytes(b"1"),
+            Kind::Bool(true) => out.push_bytes(b"1"),
             _ => {}
         }
     }
@@ -201,7 +202,7 @@ fn implode(vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// `ucfirst()`, `lcfirst()` (ref: `ext/standard/string.c`).
 fn first_byte_mapped(args: &[&Value], map: fn(&u8) -> u8) -> Option<Value> {
-    let [Value::Str(s)] = args else {
+    let &[Kind::Str(s)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     let Some(c) = s.as_bytes().first() else {
@@ -238,12 +239,12 @@ fn rtrim(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `str_pad(string $string, int $length, string $pad_string = " ", int
 /// $pad_type = STR_PAD_RIGHT)` (ref: `ext/standard/string.c`).
 fn str_pad(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (s, len, pad, ty) = match args {
-        [Value::Str(s), Value::Int(l)] => (s, *l, &b" "[..], transform::STR_PAD_RIGHT),
-        [Value::Str(s), Value::Int(l), Value::Str(p)] => {
+    let (s, len, pad, ty) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s), Kind::Int(l)] => (s, *l, &b" "[..], transform::STR_PAD_RIGHT),
+        [Kind::Str(s), Kind::Int(l), Kind::Str(p)] => {
             (s, *l, p.as_bytes(), transform::STR_PAD_RIGHT)
         }
-        [Value::Str(s), Value::Int(l), Value::Str(p), Value::Int(t)] => (s, *l, p.as_bytes(), *t),
+        [Kind::Str(s), Kind::Int(l), Kind::Str(p), Kind::Int(t)] => (s, *l, p.as_bytes(), *t),
         _ => return None,
     };
     let target = usize::try_from(len).unwrap_or(0);
@@ -269,9 +270,9 @@ fn str_pad(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `str_split(string $string, int $length = 1)` (ref:
 /// `ext/standard/string.c`).
 fn str_split(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (s, len) = match args {
-        [Value::Str(s)] => (s, 1),
-        [Value::Str(s), Value::Int(l)] => (s, *l),
+    let (s, len) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s)] => (s, 1),
+        [Kind::Str(s), Kind::Int(l)] => (s, *l),
         _ => return None,
     };
     let chunk = usize::try_from(len).ok().filter(|&c| c > 0)?;
@@ -294,9 +295,9 @@ fn str_split(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// int $replacement_cost = 1, int $deletion_cost = 1)` (ref:
 /// `ext/standard/levenshtein.c`).
 fn levenshtein(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (a, b, ins, rep, del) = match args {
-        [Value::Str(a), Value::Str(b)] => (a, b, 1, 1, 1),
-        [Value::Str(a), Value::Str(b), Value::Int(i), Value::Int(r), Value::Int(d)] => {
+    let (a, b, ins, rep, del) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(a), Kind::Str(b)] => (a, b, 1, 1, 1),
+        [Kind::Str(a), Kind::Str(b), Kind::Int(i), Kind::Int(r), Kind::Int(d)] => {
             (a, b, *i, *r, *d)
         }
         _ => return None,
@@ -317,7 +318,7 @@ fn levenshtein(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `similar_text(string $string1, string $string2)` without `$percent` (a
 /// by-reference parameter) (ref: `ext/standard/string.c`).
 fn similar_text(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Str(a), Value::Str(b)] = args else {
+    let &[Kind::Str(a), Kind::Str(b)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     Some(Value::Int(
@@ -328,11 +329,11 @@ fn similar_text(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `version_compare(string $version1, string $version2, ?string $operator =
 /// null)` of strings without a null byte (ref: `ext/standard/versioning.c`).
 fn version_compare(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (a, b, op) = match args {
-        [Value::Str(a), Value::Str(b)] | [Value::Str(a), Value::Str(b), Value::Null] => {
+    let (a, b, op) = match php_runtime::Kinds::of(args).as_slice() {
+        &[Kind::Str(a), Kind::Str(b)] | &[Kind::Str(a), Kind::Str(b), Kind::Undef | Kind::Null] => {
             (a, b, None)
         }
-        [Value::Str(a), Value::Str(b), Value::Str(op)] => (a, b, Some(op)),
+        &[Kind::Str(a), Kind::Str(b), Kind::Str(op)] => (a, b, Some(op)),
         _ => return None,
     };
     if a.as_bytes().contains(&0) || b.as_bytes().contains(&0) {
@@ -362,36 +363,36 @@ fn str_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// [`str_replace`], and `str_ireplace()` (`ci`).
 pub(super) fn replace_values(args: &[&Value], ci: bool) -> Option<Value> {
-    let [search, replace, Value::Str(subject)] = args else {
+    let &[search, replace, Kind::Str(subject)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     if subject.is_empty() {
         return Some(Value::Str(subject.clone()));
     }
     match (search, replace) {
-        (Value::Str(needle), Value::Str(rep)) => {
+        (Kind::Str(needle), Kind::Str(rep)) => {
             if needle.is_empty() {
                 return Some(Value::Str(subject.clone()));
             }
             replace_one(subject, needle.as_bytes(), rep.as_bytes(), ci).map(Value::Str)
         }
-        (Value::Array(needles), Value::Str(_) | Value::Array(_)) => {
+        (Kind::Array(needles), Kind::Str(_) | Kind::Array(_)) => {
             let mut repl = match replace {
-                Value::Array(r) => Some(r.iter()),
+                Kind::Array(r) => Some(r.iter()),
                 _ => None,
             };
             let mut cur = subject.clone();
-            for (_, n) in needles.iter() {
-                let Value::Str(needle) = n else {
+            for (_, n) in needles {
+                let Some(needle) = n.as_str() else {
                     return None;
                 };
                 let rep = match (&mut repl, replace) {
-                    (Some(it), _) => match it.next() {
-                        Some((_, Value::Str(r))) => r.as_bytes(),
+                    (Some(it), _) => match it.next().map(|(_, v)| v.kind()) {
+                        Some(Kind::Str(r)) => r.as_bytes(),
                         Some(_) => return None,
                         None => &[][..],
                     },
-                    (None, Value::Str(r)) => r.as_bytes(),
+                    (None, Kind::Str(r)) => r.as_bytes(),
                     _ => return None,
                 };
                 if needle.is_empty() {
@@ -467,7 +468,7 @@ fn replace_one(subject: &ZStr, sb: &[u8], rb: &[u8], ci: bool) -> Option<ZStr> {
 /// handler's to report).
 fn sscanf(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     use php_stdstr::scanf::{self, ScanValue, SscanfResult};
-    let [Value::Str(s), Value::Str(f)] = args else {
+    let &[Kind::Str(s), Kind::Str(f)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     match scanf::sscanf(s.as_bytes(), f.as_bytes(), 0).ok()? {
@@ -488,9 +489,9 @@ fn sscanf(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// int $limit = -1)` of a compiled pattern (ref: `ext/pcre/php_pcre.c`):
 /// the PCRE extension's in-place hook answers it, or declines.
 fn preg_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (p, r, s, limit) = match args {
-        [Value::Str(p), Value::Str(r), Value::Str(s)] => (p, r, s, -1),
-        [Value::Str(p), Value::Str(r), Value::Str(s), Value::Int(l)] => (p, r, s, *l),
+    let (p, r, s, limit) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(p), Kind::Str(r), Kind::Str(s)] => (p, r, s, -1),
+        [Kind::Str(p), Kind::Str(r), Kind::Str(s), Kind::Int(l)] => (p, r, s, *l),
         _ => return None,
     };
     crate::ext::preg_replace_in_place(p, r, s, limit)
@@ -499,10 +500,10 @@ fn preg_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `preg_split(string $pattern, string $subject, int $limit = -1, int
 /// $flags = 0)` of a compiled pattern (see [`preg_replace`]).
 fn preg_split(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (p, s, limit, flags) = match args {
-        [Value::Str(p), Value::Str(s)] => (p, s, -1, 0),
-        [Value::Str(p), Value::Str(s), Value::Int(l)] => (p, s, *l, 0),
-        [Value::Str(p), Value::Str(s), Value::Int(l), Value::Int(f)] => (p, s, *l, *f),
+    let (p, s, limit, flags) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(p), Kind::Str(s)] => (p, s, -1, 0),
+        [Kind::Str(p), Kind::Str(s), Kind::Int(l)] => (p, s, *l, 0),
+        [Kind::Str(p), Kind::Str(s), Kind::Int(l), Kind::Int(f)] => (p, s, *l, *f),
         _ => return None,
     };
     crate::ext::preg_split_in_place(p, s, limit, flags)
@@ -511,9 +512,9 @@ fn preg_split(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `preg_grep(string $pattern, array $array, int $flags = 0)` of a
 /// compiled pattern and an array of strings (see [`preg_replace`]).
 fn preg_grep(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (p, a, flags) = match args {
-        [Value::Str(p), Value::Array(a)] => (p, a, 0),
-        [Value::Str(p), Value::Array(a), Value::Int(f)] => (p, a, *f),
+    let (p, a, flags) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(p), Kind::Array(a)] => (p, a, 0),
+        [Kind::Str(p), Kind::Array(a), Kind::Int(f)] => (p, a, *f),
         _ => return None,
     };
     crate::ext::preg_grep_in_place(p, a, flags)
@@ -566,6 +567,8 @@ pub(super) const ENTRIES: &[Entry] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     fn s(v: &str) -> Value {
         Value::Str(ZStr::from(v))
@@ -577,8 +580,8 @@ mod tests {
 
     fn replaced(search: &Value, replace: &Value, subject: &str) -> Option<String> {
         let subject = s(subject);
-        match replace_values(&[search, replace, &subject], false)? {
-            Value::Str(r) => Some(r.to_string_lossy()),
+        match replace_values(&[search, replace, &subject], false)?.into_owned() {
+            Owned::Str(r) => Some(r.to_string_lossy()),
             _ => None,
         }
     }

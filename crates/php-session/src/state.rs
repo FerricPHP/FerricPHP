@@ -18,6 +18,7 @@ use crate::serializer::{self, Decoded, Serializer};
 use crate::sid;
 use crate::user::{Slot, UserHandlers};
 use php_runtime::{ErrorLevel, PhpRef, RtResult, RuntimeError, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 use std::rc::Rc;
 
 /// `MAX_MODULES`.
@@ -311,8 +312,8 @@ pub(crate) fn track_init(h: &mut dyn SessionHost) {
 /// `IF_SESSION_VARS()`: the current `$_SESSION` array.
 pub(crate) fn session_array(h: &mut dyn SessionHost) -> Option<ZArray> {
     let r = h.session().http_session_vars.clone()?;
-    match r.get() {
-        Value::Array(a) => Some(a),
+    match r.get().into_owned() {
+        Owned::Array(a) => Some(a),
         _ => None,
     }
 }
@@ -409,7 +410,7 @@ impl serializer::NestedDecode for SessionDecoder<'_> {
     }
 
     fn store(&mut self, name: ZStr, value: Value) {
-        if let Value::Reference(cell) = &value {
+        if let Kind::Reference(cell) = value.kind() {
             self.stored.push((name.clone(), cell.clone()));
         }
         set_session_var(self.host, name, value);
@@ -443,8 +444,8 @@ fn normalize_session_vars(h: &mut dyn SessionHost, stored: &[(ZStr, PhpRef)]) {
         };
         for (name, cell) in stored {
             let ours = matches!(
-                t.get_str(name.as_bytes()),
-                Some(Value::Reference(c)) if PhpRef::ptr_eq(c, cell)
+                t.get_str(name.as_bytes()).map(Value::kind),
+                Some(Kind::Reference(c)) if PhpRef::ptr_eq(c, cell)
             );
             if !ours {
                 continue;
@@ -970,7 +971,7 @@ pub(crate) fn cache_limiter(h: &mut dyn SessionHost) -> i32 {
 
 fn proposed_id(h: &mut dyn SessionHost, v: &Value) {
     let s = h.session();
-    if let Value::Str(id) = v.deref() {
+    if let Owned::Str(id) = v.deref().into_owned() {
         s.id = Some(id);
         s.send_cookie = false;
     } else {
@@ -1016,8 +1017,12 @@ fn external_referer(h: &mut dyn SessionHost) -> bool {
     if h.session().id.is_none() || chk.is_empty() {
         return false;
     }
-    match h.server_var("HTTP_REFERER").map(|v| v.deref()) {
-        Some(Value::Str(r)) if !r.is_empty() => {
+    match h
+        .server_var("HTTP_REFERER")
+        .map(|v| v.deref())
+        .map(Value::into_owned)
+    {
+        Some(Owned::Str(r)) if !r.is_empty() => {
             !r.as_bytes().windows(chk.len()).any(|w| w == chk.as_bytes())
         }
         _ => false,

@@ -6,6 +6,7 @@ use php_date::api;
 use php_date::parse::{parse_timezone_spec, TimezoneSpec};
 use php_date::tz::{self, TzInfo};
 use php_runtime::{HashTable, Obj, PropertyPurpose, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 use php_vm::ext::{acc, Args, ClassBuilder, ClassHooks, ModuleBuilder, VmResult};
 use php_vm::object;
 use php_vm::Vm;
@@ -70,10 +71,16 @@ fn construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `php_date_timezone_initialize_from_hash()`.
 fn from_hash(h: &ZArray) -> Option<TimezoneSpec> {
-    let Some(Value::Int(tt)) = get_str(h, "timezone_type").map(Value::deref) else {
+    let Some(Owned::Int(tt)) = get_str(h, "timezone_type")
+        .map(Value::deref)
+        .map(Value::into_owned)
+    else {
         return None;
     };
-    let Some(Value::Str(name)) = get_str(h, "timezone").map(Value::deref) else {
+    let Some(Owned::Str(name)) = get_str(h, "timezone")
+        .map(Value::deref)
+        .map(Value::into_owned)
+    else {
         return None;
     };
     api::timezone_from_hash(tt, name.as_bytes())
@@ -123,7 +130,7 @@ fn unserialize(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn get_name(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let name = if let Some(o) = a.this.as_ref() {
         tz_name(vm, o)?
-    } else if let Some(Value::Object(o)) = a.values.first() {
+    } else if let Some(Kind::Object(o)) = a.values.first().map(Value::kind) {
         tz_name(vm, o)?
     } else {
         let (o, _) = this_or_arg(a);
@@ -201,7 +208,7 @@ fn transitions_array(tz: &TzInfo, begin: i64, end: i64) -> ZArray {
             ];
             let mut el = template.clone();
             for (slot, v) in el.values_mut().zip(vals) {
-                *slot = v;
+                slot.set(v);
             }
             // Sequential keys: the next index is never taken.
             let _ = list.push(Value::Array(ZArray::from_table(el)));
@@ -280,7 +287,7 @@ fn properties_for(_vm: &mut Vm, o: &Obj, purpose: PropertyPurpose) -> VmResult<O
 
 /// `date_object_compare_timezone()`.
 fn compare(vm: &mut Vm, a: &Value, b: &Value) -> VmResult<Option<i32>> {
-    let (Value::Object(x), Value::Object(y)) = (a, b) else {
+    let (Kind::Object(x), Kind::Object(y)) = (a.kind(), b.kind()) else {
         return Ok(None);
     };
     if !object::has_internal::<TzObj>(x) || !object::has_internal::<TzObj>(y) {

@@ -16,6 +16,7 @@
 //!   handler) and a fatal error becomes a fault response whose text is the
 //!   error message (`vm.last_error`).
 
+use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -129,8 +130,10 @@ pub(crate) fn to_throw(vm: &mut Vm, e: RuntimeError) -> Throw {
     }
     let class = e.builtin_class();
     match e {
-        RuntimeError::Thrown(Value::Object(o)) => Throw::Exception(o),
-        RuntimeError::Thrown(_) => Throw::Fatal,
+        RuntimeError::Thrown(v) => match v.try_into_obj() {
+            Ok(o) => Throw::Exception(o),
+            Err(_) => Throw::Fatal,
+        },
         RuntimeError::Fatal(m) => {
             let reported = REPORTED_FATAL.with(|r| r.borrow_mut().take());
             if m.is_empty() || reported.as_deref() == Some(m.as_str()) {
@@ -450,7 +453,7 @@ impl SoapHost for VmHost<'_> {
     fn read_property(&mut self, obj: &Obj, name: &[u8]) -> RtResult<Option<Value>> {
         if let Some(pi) = Self::declared_prop(obj, name) {
             return Ok(data(obj).slots.borrow()[pi.slot as usize]
-                .as_ref()
+                .as_opt()
                 .map(Value::deref));
         }
         if let Some(t) = data(obj).dynamic.borrow().as_ref() {
@@ -470,7 +473,7 @@ impl SoapHost for VmHost<'_> {
 
     fn write_property(&mut self, obj: &Obj, name: &[u8], value: Value) -> RtResult<()> {
         if let Some(pi) = Self::declared_prop(obj, name) {
-            data(obj).slots.borrow_mut()[pi.slot as usize] = Some(value);
+            data(obj).slots.borrow_mut()[pi.slot as usize] = value;
             return Ok(());
         }
         let n = String::from_utf8_lossy(name).into_owned();
@@ -481,7 +484,7 @@ impl SoapHost for VmHost<'_> {
 
     fn unset_property(&mut self, obj: &Obj, name: &[u8]) -> RtResult<()> {
         if let Some(pi) = Self::declared_prop(obj, name) {
-            data(obj).slots.borrow_mut()[pi.slot as usize] = None;
+            data(obj).slots.borrow_mut()[pi.slot as usize] = Value::UNDEF;
             return Ok(());
         }
         if let Some(t) = data(obj).dynamic.borrow_mut().as_mut() {
@@ -500,7 +503,7 @@ impl SoapHost for VmHost<'_> {
                 if p.flags & flags::STATIC != 0 || p.is_virtual() {
                     continue;
                 }
-                if let Some(Some(v)) = slots.get(p.slot as usize) {
+                if let Some(v) = slots.get(p.slot as usize).and_then(Value::as_opt) {
                     t.insert(ArrayKey::Str(mangle(p.flags, &p.class, &p.name)), v.clone());
                 }
             }
@@ -516,13 +519,18 @@ impl SoapHost for VmHost<'_> {
 
     fn read_slot(&mut self, obj: &Obj, name: &str) -> Option<Value> {
         let slot = Self::internal_slot(obj, name)?;
-        data(obj).slots.borrow().get(slot).cloned().flatten()
+        data(obj)
+            .slots
+            .borrow()
+            .get(slot)
+            .cloned()
+            .and_then(Value::into_opt)
     }
 
     fn write_slot(&mut self, obj: &Obj, name: &str, value: Value) {
         if let Some(slot) = Self::internal_slot(obj, name) {
             if let Some(s) = data(obj).slots.borrow_mut().get_mut(slot) {
-                *s = Some(value);
+                *s = value;
             }
         } else {
             self.vm.set_property_raw(obj, name, value);
@@ -547,10 +555,12 @@ impl SoapHost for VmHost<'_> {
         let cls = class_of(obj).clone();
         if cls.lc_name.as_bytes() == b"generator" {
             // `get_iterator` checks for a finished generator first.
-            let Value::Array(a) = self.call_named(
-                "iterator_to_array",
-                vec![Value::Object(obj.clone()), Value::Bool(true)],
-            )?
+            let Owned::Array(a) = self
+                .call_named(
+                    "iterator_to_array",
+                    vec![Value::Object(obj.clone()), Value::Bool(true)],
+                )?
+                .into_owned()
             else {
                 return Ok(Vec::new());
             };
@@ -566,7 +576,7 @@ impl SoapHost for VmHost<'_> {
                     .vm
                     .call_method_by_name(&cur, "getIterator", Vec::new())
                     .map_err(|t| to_rt(self.vm, t))?;
-                let Value::Object(it) = it else {
+                let Owned::Object(it) = it.into_owned() else {
                     return Ok(Vec::new());
                 };
                 if class_of(&it).instance_of_name(b"iterator") {
@@ -582,8 +592,10 @@ impl SoapHost for VmHost<'_> {
         match self
             .vm
             .call_method_by_name(obj, "format", vec![Value::from(format)])
+            .as_ref()
+            .map(Value::kind)
         {
-            Ok(Value::Str(s)) => Some(s.as_bytes().to_vec()),
+            Ok(Kind::Str(s)) => Some(s.as_bytes().to_vec()),
             _ => None,
         }
     }
@@ -595,17 +607,21 @@ impl SoapHost for VmHost<'_> {
         let off = self
             .call_named("date", vec![Value::from("Z"), Value::Int(ts)])
             .ok()?;
-        let Value::Array(a) = lt else {
+        let Owned::Array(a) = lt.into_owned() else {
             return None;
         };
-        let field = |k: &str| match a.get_str(k.as_bytes()).map(Value::deref) {
-            Some(Value::Int(i)) => i,
+        let field = |k: &str| match a
+            .get_str(k.as_bytes())
+            .map(Value::deref)
+            .map(Value::into_owned)
+        {
+            Some(Owned::Int(i)) => i,
             _ => 0,
         };
         let n = |v: i64| u32::try_from(v).unwrap_or(0);
-        let gmtoff = match off {
-            Value::Str(s) => s.to_string_lossy().trim().parse().unwrap_or(0),
-            Value::Int(i) => i,
+        let gmtoff = match off.into_owned() {
+            Owned::Str(s) => s.to_string_lossy().trim().parse().unwrap_or(0),
+            Owned::Int(i) => i,
             _ => 0,
         };
         Some(LocalTime {
@@ -621,8 +637,8 @@ impl SoapHost for VmHost<'_> {
 
     fn exception_object(&mut self, err: &RuntimeError) -> Option<Obj> {
         match err {
-            RuntimeError::Thrown(Value::Object(o)) => Some(o.clone()),
-            RuntimeError::Thrown(_) | RuntimeError::Fatal(_) => None,
+            RuntimeError::Thrown(v) => v.as_object().cloned(),
+            RuntimeError::Fatal(_) => None,
             RuntimeError::Custom { class, .. }
                 if class.as_bytes() == EXIT_MARK || class.as_bytes() == BAILOUT_MARK =>
             {
@@ -660,14 +676,20 @@ impl SoapHost for VmHost<'_> {
     }
 
     fn defined_functions(&mut self) -> Vec<ZStr> {
-        let Ok(Value::Array(a)) = self.call_named("get_defined_functions", Vec::new()) else {
+        let Some(a) = self
+            .call_named("get_defined_functions", Vec::new())
+            .ok()
+            .and_then(|v| v.try_into_array().ok())
+        else {
             return Vec::new();
         };
         let mut out = Vec::new();
         for key in [&b"internal"[..], b"user"] {
-            if let Some(Value::Array(list)) = a.get_str(key).map(Value::deref) {
+            if let Some(Owned::Array(list)) =
+                a.get_str(key).map(Value::deref).map(Value::into_owned)
+            {
                 for v in list.values() {
-                    if let Value::Str(s) = v.deref() {
+                    if let Owned::Str(s) = v.deref().into_owned() {
                         let canon = self.function_exists(s.as_bytes()).unwrap_or(s);
                         out.push(canon);
                     }
@@ -766,9 +788,9 @@ impl SoapHost for VmHost<'_> {
         }
         let vm = &mut *self.vm;
         let r = silenced(vm, |vm| vm.call_function("file_get_contents", args));
-        match r {
-            Ok(Value::Str(s)) => Ok(s.as_bytes().to_vec()),
-            Ok(_) => Err(format!("failed to load external entity \"{url}\"\n")),
+        match r.map(Value::try_into_str) {
+            Ok(Ok(s)) => Ok(s.as_bytes().to_vec()),
+            Ok(Err(_)) => Err(format!("failed to load external entity \"{url}\"\n")),
             Err(t) => {
                 // A user stream wrapper threw: keep the exception pending.
                 if let Throw::Exception(_) = t {
@@ -780,8 +802,12 @@ impl SoapHost for VmHost<'_> {
     }
 
     fn realpath(&mut self, path: &str) -> Option<String> {
-        match self.call_named("realpath", vec![Value::from(path)]) {
-            Ok(Value::Str(s)) => Some(s.to_string_lossy()),
+        match self
+            .call_named("realpath", vec![Value::from(path)])
+            .as_ref()
+            .map(Value::kind)
+        {
+            Ok(Kind::Str(s)) => Some(s.to_string_lossy()),
             _ => None,
         }
     }
@@ -828,11 +854,16 @@ impl SoapHost for VmHost<'_> {
         // `$_SERVER` first.
         self.vm.is_auto_global(b"_SERVER");
         let server = global_array(self.vm, b"_SERVER")?;
-        match server.get_str(name.as_bytes()).map(Value::deref) {
-            Some(Value::Str(s)) => Some(s.as_bytes().to_vec()),
-            Some(v @ (Value::Int(_) | Value::Float(_) | Value::Bool(_))) => {
-                v.to_zstr(&mut *self.vm).ok().map(|s| s.as_bytes().to_vec())
-            }
+        match server
+            .get_str(name.as_bytes())
+            .map(Value::deref)
+            .map(Value::into_owned)
+        {
+            Some(Owned::Str(s)) => Some(s.as_bytes().to_vec()),
+            Some(v @ (Owned::Int(_) | Owned::Float(_) | Owned::Bool(_))) => Value::from(v)
+                .to_zstr(&mut *self.vm)
+                .ok()
+                .map(|s| s.as_bytes().to_vec()),
             _ => None,
         }
     }
@@ -865,13 +896,19 @@ impl SoapHost for VmHost<'_> {
         wrapper: &str,
         option: &str,
     ) -> Option<Value> {
-        let Ok(Value::Array(opts)) =
-            self.call_named("stream_context_get_options", vec![context.clone()])
+        let Some(opts) = self
+            .call_named("stream_context_get_options", vec![context.clone()])
+            .ok()
+            .and_then(|v| v.try_into_array().ok())
         else {
             return None;
         };
-        match opts.get_str(wrapper.as_bytes()).map(Value::deref) {
-            Some(Value::Array(w)) => w.get_str(option.as_bytes()).map(Value::deref),
+        match opts
+            .get_str(wrapper.as_bytes())
+            .map(Value::deref)
+            .map(Value::into_owned)
+        {
+            Some(Owned::Array(w)) => w.get_str(option.as_bytes()).map(Value::deref),
             _ => None,
         }
     }
@@ -894,8 +931,11 @@ impl SoapHost for VmHost<'_> {
 
     fn random_bytes(&mut self, n: usize) -> RtResult<Vec<u8>> {
         let len = i64::try_from(n).unwrap_or(0);
-        match self.call_named("random_bytes", vec![Value::Int(len)])? {
-            Value::Str(s) => Ok(s.as_bytes().to_vec()),
+        match self
+            .call_named("random_bytes", vec![Value::Int(len)])?
+            .into_owned()
+        {
+            Owned::Str(s) => Ok(s.as_bytes().to_vec()),
             _ => Ok(vec![0; n]),
         }
     }
@@ -914,7 +954,7 @@ impl SoapHost for VmHost<'_> {
     fn session_get_object(&mut self) -> RtResult<Option<Value>> {
         // PHP_SESSION_DISABLED = 0, PHP_SESSION_ACTIVE = 2.
         let status = self.call_named("session_status", Vec::new())?;
-        if !matches!(status, Value::Int(0 | 2)) {
+        if !matches!(status.kind(), Kind::Int(0 | 2)) {
             self.call_named("session_start", Vec::new())?;
         }
         let Some(sess) = global_array(self.vm, b"_SESSION") else {
@@ -926,20 +966,16 @@ impl SoapHost for VmHost<'_> {
     fn session_set_object(&mut self, value: Value) {
         let mut g = self.vm.globals.borrow_mut();
         let i = g.find_or_add(b"_SESSION") as usize;
-        match &mut g.slots[i] {
-            Some(Value::Reference(r)) => {
-                let mut cur = r.get();
-                if let Value::Array(a) = &mut cur {
-                    a.make_mut()
-                        .insert(ArrayKey::from_bytes(b"_bogus_session_name"), value);
-                    r.set(cur);
-                }
+        let slot = &mut g.slots[i];
+        if let Kind::Reference(r) = slot.kind() {
+            let r = r.clone();
+            let mut cur = r.get();
+            if let Some(a) = cur.as_array_mut() {
+                a.insert(ArrayKey::from_bytes(b"_bogus_session_name"), value);
+                r.set(cur);
             }
-            Some(Value::Array(a)) => {
-                a.make_mut()
-                    .insert(ArrayKey::from_bytes(b"_bogus_session_name"), value);
-            }
-            _ => {}
+        } else if let Some(a) = slot.as_array_mut() {
+            a.insert(ArrayKey::from_bytes(b"_bogus_session_name"), value);
         }
     }
 }
@@ -948,8 +984,14 @@ impl SoapHost for VmHost<'_> {
 fn global_array(vm: &Vm, name: &[u8]) -> Option<ZArray> {
     let mut g = vm.globals.borrow_mut();
     let i = g.find(name)? as usize;
-    match g.slots.get(i).and_then(Option::as_ref).map(Value::deref) {
-        Some(Value::Array(a)) => Some(a),
+    match g
+        .slots
+        .get(i)
+        .and_then(Value::as_opt)
+        .map(Value::deref)
+        .map(Value::into_owned)
+    {
+        Some(Owned::Array(a)) => Some(a),
         _ => None,
     }
 }

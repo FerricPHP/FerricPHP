@@ -4,6 +4,7 @@
 //! the library's calling protocol through [`UserWrapperClass`] and
 //! [`UserStreamObject`].
 
+use php_runtime::Owned;
 use std::cell::RefCell;
 use std::os::fd::RawFd;
 use std::rc::Rc;
@@ -141,9 +142,9 @@ pub fn call_method(obj: &Obj, method: &str, args: &mut [SValue], by_ref: &[usize
             })
             .collect();
         match vm.call_method_by_name(obj, method, vals) {
-            Ok(Value::Object(o)) if method == user::methods::READ => {
+            Ok(v) if v.is_object() && method == user::methods::READ => {
                 // convert_to_string() of the returned value.
-                match vm.value_to_string(&Value::Object(o)) {
+                match vm.value_to_string(&v) {
                     Ok(s) => UserCall::Returned(SValue::Str(s.as_bytes().to_vec())),
                     Err(t) => {
                         bridge::set_pending(t);
@@ -189,7 +190,7 @@ impl UserStreamObject for WrapperObject {
     }
 
     fn cast_stream(&mut self, stream_id: u64, kind: CastAs) -> Option<RawFd> {
-        let Value::Resource(r) = res::stream_value_by_id(stream_id)? else {
+        let Owned::Resource(r) = res::stream_value_by_id(stream_id)?.into_owned() else {
             return None;
         };
         let cell = res::cell_of(&r)?;

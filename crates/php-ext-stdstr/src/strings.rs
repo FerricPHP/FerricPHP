@@ -2,11 +2,12 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! `ext/standard/string.c` functions.
 
+use php_runtime::{KeyRef, Kind, Owned};
 use std::borrow::Cow;
 use std::cell::RefCell;
 
 use php_runtime::string::ZStrBuilder;
-use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
+use php_runtime::{HashTable, Value, ZArray, ZStr};
 use php_stdstr::analysis::{self, CharCounts, WordCount};
 use php_stdstr::error::Notices;
 use php_stdstr::search::{self, Strtok};
@@ -189,9 +190,9 @@ fn explode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// (a copy only then).
 #[inline]
 fn deref_cow(v: &Value) -> Cow<'_, Value> {
-    match v {
-        Value::Reference(r) => Cow::Owned(r.get()),
-        v => Cow::Borrowed(v),
+    match v.kind() {
+        Kind::Reference(r) => Cow::Owned(r.get()),
+        _ => Cow::Borrowed(v),
     }
 }
 
@@ -199,9 +200,9 @@ fn deref_cow(v: &Value) -> Cow<'_, Value> {
 /// (see [`implode_valid_utf8`]).
 #[inline]
 fn piece_valid_utf8(v: &Value) -> bool {
-    match v {
-        Value::Str(s) => s.is_valid_utf8(),
-        Value::Object(_) | Value::Resource(_) => false,
+    match v.kind() {
+        Kind::Str(s) => s.is_valid_utf8(),
+        Kind::Object(_) | Kind::Resource(_) => false,
         _ => true,
     }
 }
@@ -221,7 +222,7 @@ fn implode_zstr(vm: &mut Vm, glue: &ZStr, pieces: &ZArray) -> VmResult<ZStr> {
     }
     if pieces.len() == 1 {
         if let Some((_, v)) = pieces.iter().next() {
-            if let Value::Str(s) = &*deref_cow(v) {
+            if let Kind::Str(s) = deref_cow(v).kind() {
                 return Ok(s.clone());
             }
         }
@@ -231,11 +232,11 @@ fn implode_zstr(vm: &mut Vm, glue: &ZStr, pieces: &ZArray) -> VmResult<ZStr> {
     }
     let mut known = 0usize;
     let mut valid = pieces.len() == 1 || glue.is_valid_utf8();
-    for (_, v) in pieces.iter() {
+    for (_, v) in pieces {
         let v = deref_cow(v);
-        known = known.saturating_add(match &*v {
-            Value::Str(s) => s.len(),
-            Value::Int(n) => php_runtime::string::long_str_len(*n),
+        known = known.saturating_add(match v.kind() {
+            Kind::Str(s) => s.len(),
+            Kind::Int(n) => php_runtime::string::long_str_len(*n),
             _ => 0,
         });
         valid &= piece_valid_utf8(&v);
@@ -252,10 +253,11 @@ fn implode_zstr(vm: &mut Vm, glue: &ZStr, pieces: &ZArray) -> VmResult<ZStr> {
         if i > 0 {
             out.push_bytes(glue.as_bytes());
         }
-        match &*deref_cow(v) {
-            Value::Str(s) => out.push_bytes(s.as_bytes()),
-            Value::Int(n) => out.push_long(*n),
-            other => out.push_bytes(to_str(vm, other)?.as_bytes()),
+        let v = deref_cow(v);
+        match v.kind() {
+            Kind::Str(s) => out.push_bytes(s.as_bytes()),
+            Kind::Int(n) => out.push_long(*n),
+            _ => out.push_bytes(to_str(vm, &v)?.as_bytes()),
         }
     }
     let out = out.finish();
@@ -274,7 +276,7 @@ fn implode_strings(vm: &mut Vm, glue: &ZStr, pieces: &ZArray) -> Option<VmResult
     let mut known = 0usize;
     let mut valid = glue.is_valid_utf8();
     for v in pieces.values() {
-        let Value::Str(s) = v else {
+        let Kind::Str(s) = v.kind() else {
             return None;
         };
         known = known.saturating_add(s.len());
@@ -284,8 +286,8 @@ fn implode_strings(vm: &mut Vm, glue: &ZStr, pieces: &ZArray) -> Option<VmResult
     if let Err(e) = mem::check(vm, mem::zstr(total)) {
         return Some(Err(e));
     }
-    let strs = pieces.values().map(|v| match v {
-        Value::Str(s) => s.as_bytes(),
+    let strs = pieces.values().map(|v| match v.kind() {
+        Kind::Str(s) => s.as_bytes(),
         _ => &[],
     });
     Some(Ok(ZStr::join_exact(glue.as_bytes(), total, valid, strs)))
@@ -296,26 +298,27 @@ fn implode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // `Z_PARAM_ARRAY_HT_OR_NULL`): no copy of either per call.
     let first = a.at_ref(0);
     let second = a.opt_ref(1);
-    let (glue, pieces) = match second.as_deref() {
-        None => match &*first {
-            Value::Array(p) => (ZStr::empty(), p),
-            _ => {
+    let (glue, pieces) = match second.as_deref().map(|v| (v, v.kind())) {
+        None => {
+            if let Kind::Array(p) = first.kind() {
+                (ZStr::empty(), p)
+            } else {
                 let fname = a.func_name();
                 return Err(vm.throw(
-                    "TypeError",
-                    &format!(
-                        "{fname}(): If argument #1 ($separator) is of type string, argument #2 ($array) must be of type array, null given"
-                    ),
-                ));
+                "TypeError",
+                &format!(
+                    "{fname}(): If argument #1 ($separator) is of type string, argument #2 ($array) must be of type array, null given"
+                ),
+            ));
             }
-        },
-        Some(Value::Array(p)) => match &*first {
-            Value::Array(_) => {
+        }
+        Some((_, Kind::Array(p))) => match first.kind() {
+            Kind::Array(_) => {
                 return Err(a.type_error(vm, 1, "must be of type string, array given"));
             }
-            other => (to_str(vm, other)?, p),
+            _ => (to_str(vm, &first)?, p),
         },
-        Some(other) => {
+        Some((other, _)) => {
             let msg = format!("must be of type ?array, {} given", crate::type_name(other));
             return Err(a.type_error(vm, 2, &msg));
         }
@@ -483,8 +486,8 @@ struct Cursor {
 
 impl Cursor {
     fn new(v: &Value) -> Option<Self> {
-        match v {
-            Value::Array(arr) => Some(Self {
+        match v.kind() {
+            Kind::Array(arr) => Some(Self {
                 values: arr.iter().map(|(_, v)| v.deref()).collect(),
                 pos: 0,
             }),
@@ -507,33 +510,36 @@ fn substr_replace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let from = a.at(2);
     let len = a.opt(3);
     let mut repl_cur = Cursor::new(&repl);
-    let Value::Array(subjects) = subject else {
-        let s = to_str(vm, &subject)?;
-        if matches!(from, Value::Array(_)) {
-            return Err(crate::throw(vm, &search::substr_replace_array_error(3)));
+    let subjects = match subject.try_into_array() {
+        Ok(subjects) => subjects,
+        Err(subject) => {
+            let s = to_str(vm, &subject)?;
+            if matches!(from.kind(), Kind::Array(_)) {
+                return Err(crate::throw(vm, &search::substr_replace_array_error(3)));
+            }
+            if len.as_ref().is_some_and(Value::is_array) {
+                return Err(crate::throw(vm, &search::substr_replace_array_error(4)));
+            }
+            let r = match &mut repl_cur {
+                Some(c) => match c.next() {
+                    Some(v) => to_str(vm, &v)?,
+                    None => ZStr::empty(),
+                },
+                None => to_str(vm, &repl)?,
+            };
+            let f = vm.value_to_int(&from)?;
+            let l = match &len {
+                Some(v) => Some(vm.value_to_int(v)?),
+                None => None,
+            };
+            let sb = s.as_bytes();
+            let (start, cut) = search::substr_replace_range(sb.len(), f, l);
+            return Ok(Value::Str(ZStr::concat3(
+                &sb[..start],
+                r.as_bytes(),
+                &sb[start + cut..],
+            )));
         }
-        if matches!(len, Some(Value::Array(_))) {
-            return Err(crate::throw(vm, &search::substr_replace_array_error(4)));
-        }
-        let r = match &mut repl_cur {
-            Some(c) => match c.next() {
-                Some(v) => to_str(vm, &v)?,
-                None => ZStr::empty(),
-            },
-            None => to_str(vm, &repl)?,
-        };
-        let f = vm.value_to_int(&from)?;
-        let l = match &len {
-            Some(v) => Some(vm.value_to_int(v)?),
-            None => None,
-        };
-        let sb = s.as_bytes();
-        let (start, cut) = search::substr_replace_range(sb.len(), f, l);
-        return Ok(Value::Str(ZStr::concat3(
-            &sb[..start],
-            r.as_bytes(),
-            &sb[start + cut..],
-        )));
     };
     let repl_str = if repl_cur.is_none() {
         to_str(vm, &repl)?
@@ -552,20 +558,20 @@ fn substr_replace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         _ => None,
     };
     let mut estimate = 0usize;
-    for (_, v) in subjects.iter() {
-        let len = match v.deref() {
-            Value::Str(s) => s.len(),
+    for (_, v) in &subjects {
+        let len = match v.deref().into_owned() {
+            Owned::Str(s) => s.len(),
             _ => 0,
         };
-        let r = match &repl {
-            Value::Array(_) => 0,
+        let r = match repl.kind() {
+            Kind::Array(_) => 0,
             _ => repl_str.len(),
         };
         estimate = estimate.saturating_add(mem::elem(len.saturating_add(r)));
     }
     mem::check(vm, estimate)?;
     let mut out = HashTable::new();
-    for (k, v) in subjects.iter() {
+    for (k, v) in &subjects {
         let orig = to_str(vm, &v.deref())?;
         let f = match &mut from_cur {
             Some(c) => match c.next() {
@@ -665,18 +671,18 @@ fn strtr(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let from = a.at(1);
     if a.has(2) {
         // Z_PARAM_STR(from_str)
-        let from = match from {
-            Value::Array(_) | Value::Resource(_) => {
+        let from = match from.kind() {
+            Kind::Array(_) | Kind::Resource(_) => {
                 let msg = format!("must be of type string, {} given", crate::type_name(&from));
                 return Err(a.type_error(vm, 2, &msg));
             }
-            Value::Null => {
+            Kind::Undef | Kind::Null => {
                 vm.php_deprecated(
                     "Passing null to parameter #2 ($from) of type array|string is deprecated",
                 )?;
                 ZStr::empty()
             }
-            other => to_str(vm, &other)?,
+            _ => to_str(vm, &from)?,
         };
         let to = a.str(2);
         if s.is_empty() {
@@ -684,9 +690,12 @@ fn strtr(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
         return Ok(Value::Str(strtr_chars(s, from.as_bytes(), to.as_bytes())));
     }
-    let Value::Array(pairs) = from else {
-        let msg = format!("must be of type array, {} given", crate::type_name(&from));
-        return Err(a.type_error(vm, 2, &msg));
+    let pairs = match from.try_into_array() {
+        Ok(pairs) => pairs,
+        Err(from) => {
+            let msg = format!("must be of type array, {} given", crate::type_name(&from));
+            return Err(a.type_error(vm, 2, &msg));
+        }
     };
     if s.is_empty() {
         return Ok(bytes(ZStr::empty()));
@@ -729,9 +738,9 @@ fn strtr_one_pair(vm: &mut Vm, s: ZStr, pairs: &ZArray) -> VmResult<Value> {
     let Some((k, v)) = pairs.iter().next() else {
         return Ok(Value::Str(s));
     };
-    let key: Cow<'_, [u8]> = match k {
-        ArrayKey::Int(i) => Cow::Owned(i.to_string().into_bytes()),
-        ArrayKey::Str(k) => Cow::Borrowed(k.as_bytes()),
+    let key: Cow<'_, [u8]> = match k.kind() {
+        KeyRef::Int(i) => Cow::Owned(i.to_string().into_bytes()),
+        KeyRef::Str(k) => Cow::Borrowed(k.as_bytes()),
     };
     let val = to_str(vm, v)?;
     if key.is_empty() {
@@ -770,12 +779,12 @@ fn strtr_one_pair(vm: &mut Vm, s: ZStr, pairs: &ZArray) -> VmResult<Value> {
 /// instructions a call.
 fn strtr_table(vm: &mut Vm, s: ZStr, pairs: &ZArray) -> VmResult<ZStr> {
     let mut keys = transform::StrtrKeys::new();
-    for (k, _) in pairs.iter() {
-        let taken = match k {
-            ArrayKey::Int(i) => keys.add(i.to_string().as_bytes(), s.len()),
-            ArrayKey::Str(k) => keys.add(k.as_bytes(), s.len()),
+    for (k, _) in pairs {
+        let taken = match k.kind() {
+            KeyRef::Int(i) => keys.add(i.to_string().as_bytes(), s.len()),
+            KeyRef::Str(k) => keys.add(k.as_bytes(), s.len()),
         };
-        if !taken && matches!(k, ArrayKey::Str(k) if k.is_empty()) {
+        if !taken && matches!(k.kind(), KeyRef::Str(k) if k.is_empty()) {
             vm.php_warning("Ignoring replacement of empty string")?;
         }
     }
@@ -866,9 +875,9 @@ fn stripslashes(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// A string argument read in place when it is a string (no copy of the
 /// handle), else converted ([`to_str`]).
 fn str_cow<'a>(vm: &mut Vm, v: &'a Value) -> VmResult<Cow<'a, ZStr>> {
-    match v {
-        Value::Str(s) => Ok(Cow::Borrowed(s)),
-        other => Ok(Cow::Owned(to_str(vm, other)?)),
+    match v.kind() {
+        Kind::Str(s) => Ok(Cow::Borrowed(s)),
+        _ => Ok(Cow::Owned(to_str(vm, v)?)),
     }
 }
 
@@ -947,7 +956,7 @@ fn replace_in_subject(
     if subject.is_empty() {
         return Ok((subject, 0));
     }
-    let Value::Array(searches) = search else {
+    let Kind::Array(searches) = search.kind() else {
         let s = str_cow(vm, search)?;
         let r = str_cow(vm, replace)?;
         if s.is_empty() {
@@ -955,7 +964,7 @@ fn replace_in_subject(
         }
         return replace_found(subject, &s, &r, ci, |n| mem::check(vm, mem::zstr(n)));
     };
-    let mut repl_iter = if let Value::Array(r) = replace {
+    let mut repl_iter = if let Kind::Array(r) = replace.kind() {
         Some(r.iter())
     } else {
         None
@@ -967,7 +976,7 @@ fn replace_in_subject(
     };
     let mut subject = subject;
     let mut count = 0;
-    for (_, entry) in searches.iter() {
+    for (_, entry) in searches {
         let s = to_str(vm, entry)?;
         let r = match &mut repl_iter {
             Some(it) => match it.next() {
@@ -997,7 +1006,7 @@ fn str_replace_common(vm: &mut Vm, a: &Args, ci: bool) -> VmResult<Value> {
     let search = a.at_ref(0);
     let replace = a.at_ref(1);
     let subject = a.at_ref(2);
-    if !matches!(*search, Value::Array(_)) && matches!(*replace, Value::Array(_)) {
+    if !matches!(search.kind(), Kind::Array(_)) && matches!(replace.kind(), Kind::Array(_)) {
         return Err(a.type_error(
             vm,
             2,
@@ -1005,9 +1014,9 @@ fn str_replace_common(vm: &mut Vm, a: &Args, ci: bool) -> VmResult<Value> {
         ));
     }
     let mut count = 0;
-    let result = if let Value::Array(subjects) = &*subject {
+    let result = if let Kind::Array(subjects) = subject.kind() {
         let mut out = HashTable::new();
-        for (k, v) in subjects.iter() {
+        for (k, v) in subjects {
             let s = to_str(vm, &v.deref())?;
             let (r, n) = replace_in_subject(vm, &search, &replace, s, ci)?;
             count += n;
@@ -1064,16 +1073,16 @@ fn strip_tags_fn(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if a.opt_ref(1).is_none() && search::find_any_byte2(s.as_bytes(), b'<', 0).is_none() {
         return Ok(Value::Str(s.into_owned()));
     }
-    let allowed = match a.opt(1) {
+    let allowed = match a.opt(1).map(Value::into_owned) {
         None => None,
-        Some(Value::Array(list)) => {
+        Some(Owned::Array(list)) => {
             let mut tags = Vec::with_capacity(list.len());
-            for (_, v) in list.iter() {
+            for (_, v) in &list {
                 tags.push(to_str(vm, &v.deref())?.as_bytes().to_vec());
             }
             strip_tags::allowed_tags_from_list(&tags)
         }
-        Some(v) => Some(to_str(vm, &v)?.as_bytes().to_vec()),
+        Some(v) => Some(to_str(vm, &Value::from(v))?.as_bytes().to_vec()),
     };
     Ok(bytes(strip_tags::strip_tags(
         s.as_bytes(),
@@ -1556,7 +1565,7 @@ mod tests {
         ZArray::from_values(items)
     }
 
-    /// The `implode` cases of ext/zend_test/tests/strings_marked_as_utf8.phpt.
+    /// The `implode` cases of `ext/zend_test/tests/strings_marked_as_utf8.phpt`.
     #[test]
     fn implode_flags_follow_php_implode() {
         let a = || Value::Str(ZStr::from_byte(b'a'));

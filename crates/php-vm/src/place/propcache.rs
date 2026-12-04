@@ -59,6 +59,7 @@ use crate::props::PropLookup;
 use crate::types::{mask, TypeDecl};
 use crate::vm::{Frame, FrameKind, Vm, VmResult};
 use php_runtime::{ops, ArrayKey, BinaryOp, Obj, PhpRef, Value, ZArray, ZStr};
+use php_runtime::{Kind, KindMut};
 use std::rc::{Rc, Weak};
 
 /// Reads (`FETCH_OBJ_R`/`_IS`) may use the value: no native
@@ -239,7 +240,7 @@ fn store_entry(code: &crate::opcode::Code, idx: usize, len: usize, entry: PropCa
     let stored = match cache.get_mut(idx) {
         Some(slot) => {
             let mut entry = entry;
-            let mut old = std::mem::replace(slot, PropCacheEntry::default());
+            let mut old = std::mem::take(slot);
             // The replaced entry, for another class, becomes the first
             // alternate, before the others it had (at most `MAX_ALTS`: a
             // base class's method running for several subclasses). The
@@ -343,19 +344,22 @@ pub(crate) fn accepts(accept: u32, value: &Value) -> bool {
     if accept == u32::MAX {
         return true;
     }
-    let bit = match value {
-        Value::Null => mask::NULL,
-        Value::Bool(true) => mask::TRUE,
-        Value::Bool(false) => mask::FALSE,
-        Value::Int(_) => mask::LONG,
-        Value::Float(_) => mask::DOUBLE,
-        Value::Str(_) => mask::STRING,
-        Value::Array(_) => mask::ARRAY | mask::ITERABLE,
-        Value::Object(_) => mask::OBJECT,
-        Value::Resource(_) => mask::RESOURCE,
-        Value::Reference(_) => 0,
-    };
-    accept & bit != 0
+    // Each type code's bit (`ZEND_TYPE_CONTAINS_CODE`), indexed by the
+    // type byte: no switch on the type.
+    const BITS: [u32; 11] = [
+        mask::NULL,
+        mask::NULL,
+        mask::FALSE,
+        mask::TRUE,
+        mask::LONG,
+        mask::DOUBLE,
+        mask::STRING,
+        mask::ARRAY | mask::ITERABLE,
+        mask::OBJECT,
+        mask::RESOURCE,
+        0,
+    ];
+    accept & BITS[usize::from(value.ty())] != 0
 }
 
 /// The lower-case class name of a property type naming exactly one class
@@ -378,7 +382,7 @@ pub(crate) fn single_class_name(ty: &TypeDecl) -> Option<ZStr> {
 /// comparison (php-src resolves the type's class once instead of by name).
 #[inline(always)]
 fn class_accepts(code: &crate::opcode::Code, idx: usize, key: &Key, value: &Value) -> bool {
-    let Value::Object(obj) = value else {
+    let Some(obj) = value.as_object() else {
         return false;
     };
     let cls = object::class_of(obj);
@@ -403,7 +407,7 @@ pub(crate) fn learn_accepted_class(
     entry_class: usize,
     value: &Value,
 ) -> bool {
-    let Value::Object(obj) = value else {
+    let Some(obj) = value.as_object() else {
         return false;
     };
     let cls = object::class_of(obj);
@@ -531,13 +535,14 @@ pub(crate) fn with_base_obj<R>(
         .cvs()
         .get(base as usize)
         .and_then(crate::vm::CvSlot::get)
+        .map(Value::kind)
     {
-        Some(Value::Object(obj)) => Some(access(obj)),
+        Some(Kind::Object(obj)) => Some(access(obj)),
         // A reference being modified elsewhere (`descend`'s "Cannot modify
         // a value while it is being iterated") is left to the walk.
-        Some(Value::Reference(rf)) => match rf.try_borrow() {
-            Some(inner) => match &*inner {
-                Value::Object(obj) => Some(access(obj)),
+        Some(Kind::Reference(rf)) => match rf.try_borrow() {
+            Some(inner) => match inner.kind() {
+                Kind::Object(obj) => Some(access(obj)),
                 _ => None,
             },
             None => None,
@@ -559,14 +564,18 @@ fn with_value<R>(
 ) -> Probe<R> {
     if key.flags & PC_DYN == 0 {
         let slots = data.slots.borrow();
-        let res = match slots.get(key.slot as usize) {
-            Some(Some(value)) => access(value),
+        let res = match slots
+            .get(key.slot as usize)
+            .and_then(Value::as_opt)
+            .map(|v| (v, v.kind()))
+        {
+            Some((value, _)) => access(value),
             _ => Probe::Slow,
         };
         drop(slots);
         return res;
     }
-    let Some(Value::Str(name)) = code.literals.get(key.lit as usize) else {
+    let Some(name) = code.literals.get(key.lit as usize).and_then(Value::as_str) else {
         return Probe::Slow;
     };
     let table = data.dynamic.borrow();
@@ -584,18 +593,18 @@ fn with_value_mut<R>(
     key: &Key,
     data: &ObjectData,
     code: &OpArray,
-    access: impl FnOnce(&mut Value) -> Probe<R>,
+    access: impl FnOnce(&mut php_runtime::Slot) -> Probe<R>,
 ) -> Probe<R> {
     if key.flags & PC_DYN == 0 {
         let mut slots = data.slots.borrow_mut();
-        let res = match slots.get_mut(key.slot as usize) {
-            Some(Some(value)) => access(value),
+        let res = match slots.get_mut(key.slot as usize).and_then(Value::as_opt_mut) {
+            Some(value) => access(php_runtime::Slot::from_mut(value)),
             _ => Probe::Slow,
         };
         drop(slots);
         return res;
     }
-    let Some(Value::Str(name)) = code.literals.get(key.lit as usize) else {
+    let Some(name) = code.literals.get(key.lit as usize).and_then(Value::as_str) else {
         return Probe::Slow;
     };
     let mut table = data.dynamic.borrow_mut();
@@ -613,11 +622,11 @@ fn with_value_mut<R>(
 /// Runs `access` on the array a value holds, also through a reference.
 #[inline(always)]
 fn with_array<R>(value: &Value, access: impl FnOnce(&ZArray) -> Probe<R>) -> Probe<R> {
-    match value {
-        Value::Array(arr) => access(arr),
-        Value::Reference(r) => match r.try_borrow() {
-            Some(inner) => match &*inner {
-                Value::Array(arr) => access(arr),
+    match value.kind() {
+        Kind::Array(arr) => access(arr),
+        Kind::Reference(r) => match r.try_borrow() {
+            Some(inner) => match inner.kind() {
+                Kind::Array(arr) => access(arr),
                 _ => Probe::Slow,
             },
             None => Probe::Slow,
@@ -643,11 +652,15 @@ fn with_array_mut<R>(
         return Probe::Slow;
     }
     let mut slots = data.slots.borrow_mut();
-    let res = match slots.get_mut(key.slot as usize) {
-        Some(Some(Value::Array(arr))) => access(arr),
-        Some(Some(Value::Reference(r))) => match r.try_borrow_mut() {
-            Some(mut inner) => match &mut *inner {
-                Value::Array(arr) => access(arr),
+    let res = match slots
+        .get_mut(key.slot as usize)
+        .and_then(Value::as_opt_mut)
+        .map(Value::kind_mut)
+    {
+        Some(KindMut::Array(mut arr)) => access(&mut arr),
+        Some(KindMut::Reference(r)) => match r.try_borrow_mut() {
+            Some(mut inner) => match inner.kind_mut() {
+                KindMut::Array(mut arr) => access(&mut arr),
                 _ => Probe::Slow,
             },
             None => Probe::Slow,
@@ -665,36 +678,39 @@ fn with_array_mut<R>(
 /// (`zend_assign_to_typed_ref` & co.) or one borrowed elsewhere (the
 /// deferred self-assignment cases of the walk).
 #[inline(always)]
-fn deref_mut<R>(value: &mut Value, access: impl FnOnce(&mut Value) -> Probe<R>) -> Probe<R> {
-    match value {
-        Value::Reference(r) => {
+fn deref_mut<R>(
+    value: &mut php_runtime::Slot,
+    access: impl FnOnce(&mut php_runtime::Slot) -> Probe<R>,
+) -> Probe<R> {
+    match value.kind() {
+        Kind::Reference(r) => {
             if crate::typed_refs::has_type_sources(r) {
                 return Probe::Slow;
             }
             match r.try_borrow_mut() {
-                Some(mut inner) => access(&mut inner),
+                Some(mut inner) => access(php_runtime::Slot::from_mut(&mut inner)),
                 None => Probe::Slow,
             }
         }
-        other => access(other),
+        _ => access(value),
     }
 }
 
 /// `ZVAL_DEREF` + `ZVAL_COPY`: the value a read hands out.
 #[inline(always)]
 fn deref_clone(value: &Value) -> Value {
-    match value {
-        Value::Reference(r) => r.get(),
-        other => other.clone(),
+    match value.kind() {
+        Kind::Reference(r) => r.get(),
+        _ => value.clone(),
     }
 }
 
 /// Replaces a current value, also through a reference without type
 /// sources (see [`deref_mut`]).
 #[inline(always)]
-fn store_over(cur: &mut Value, value: &Value) -> Probe<Option<Value>> {
+fn store_over(cur: &mut php_runtime::Slot, value: &Value) -> Probe<Option<Value>> {
     deref_mut(cur, |target| {
-        Probe::Hit(Some(std::mem::replace(target, value.clone())))
+        Probe::Hit(Some(target.replace(value.clone())))
     })
 }
 
@@ -717,10 +733,10 @@ fn store_value(
     let idx = key.slot as usize;
     let mut slots = data.slots.borrow_mut();
     let res = match slots.get_mut(idx) {
-        Some(Some(cur)) => store_over(cur, value),
-        Some(cell @ None) => {
+        Some(cur) if cur.is_def() => store_over(php_runtime::Slot::from_mut(cur), value),
+        Some(cell) => {
             if key.flags & PC_NO_SET != 0 || (key.accept != u32::MAX && !data.slot_unset(idx)) {
-                *cell = Some(value.clone());
+                cell.set(value.clone());
                 Probe::Hit(None)
             } else {
                 Probe::Slow
@@ -744,7 +760,7 @@ fn store_value(
 #[inline(always)]
 fn unset_value(key: &Key, data: &ObjectData, code: &OpArray) -> Probe<Option<Value>> {
     if key.flags & PC_DYN != 0 {
-        let Some(Value::Str(name)) = code.literals.get(key.lit as usize) else {
+        let Some(name) = code.literals.get(key.lit as usize).and_then(Value::as_str) else {
             return Probe::Slow;
         };
         let akey = ArrayKey::Str(name.clone());
@@ -772,8 +788,8 @@ fn unset_value(key: &Key, data: &ObjectData, code: &OpArray) -> Probe<Option<Val
     let idx = key.slot as usize;
     let mut slots = data.slots.borrow_mut();
     let res = match slots.get_mut(idx) {
-        Some(cell @ Some(_)) => Probe::Hit(cell.take()),
-        Some(None) if key.accept != u32::MAX && !data.slot_unset(idx) => Probe::Hit(None),
+        Some(cell) if cell.is_def() => Probe::Hit(cell.take()),
+        Some(_) if key.accept != u32::MAX && !data.slot_unset(idx) => Probe::Hit(None),
         _ => Probe::Slow,
     };
     drop(slots);
@@ -788,9 +804,9 @@ fn unset_value(key: &Key, data: &ObjectData, code: &OpArray) -> Probe<Option<Val
 /// `increment_function` on a double): the result, `Slow` otherwise. The
 /// value keeps its type, so a typed property stays valid.
 #[inline]
-fn incdec_in_place(value: &mut Value, kind: IncDecKind) -> Probe<Value> {
-    match value {
-        Value::Int(cur) => {
+fn incdec_in_place(value: &mut php_runtime::Slot, kind: IncDecKind) -> Probe<Value> {
+    match value.kind_mut() {
+        KindMut::Int(cur) => {
             let old = *cur;
             let new = if kind.is_inc() {
                 old.checked_add(1)
@@ -805,7 +821,7 @@ fn incdec_in_place(value: &mut Value, kind: IncDecKind) -> Probe<Value> {
                 None => Probe::Slow,
             }
         }
-        Value::Float(cur) => {
+        KindMut::Float(cur) => {
             let old = *cur;
             let new = if kind.is_inc() { old + 1.0 } else { old - 1.0 };
             *cur = new;
@@ -837,26 +853,26 @@ fn pure_op(op: BinaryOp) -> bool {
 #[inline(always)]
 #[allow(clippy::cast_precision_loss)] // the int overflow result is the float operation
 fn numeric_op(op: BinaryOp, a: &Value, b: &Value) -> Option<Value> {
-    use Value::{Float, Int};
-    Some(match (op, a, b) {
+    use php_runtime::Kind::{Float, Int};
+    Some(match (op, a.kind(), b.kind()) {
         (BinaryOp::Add, Int(x), Int(y)) => match x.checked_add(*y) {
-            Some(r) => Int(r),
-            None => Float(*x as f64 + *y as f64),
+            Some(r) => Value::Int(r),
+            None => Value::Float(*x as f64 + *y as f64),
         },
         (BinaryOp::Sub, Int(x), Int(y)) => match x.checked_sub(*y) {
-            Some(r) => Int(r),
-            None => Float(*x as f64 - *y as f64),
+            Some(r) => Value::Int(r),
+            None => Value::Float(*x as f64 - *y as f64),
         },
         (BinaryOp::Mul, Int(x), Int(y)) => match x.checked_mul(*y) {
-            Some(r) => Int(r),
-            None => Float(*x as f64 * *y as f64),
+            Some(r) => Value::Int(r),
+            None => Value::Float(*x as f64 * *y as f64),
         },
-        (BinaryOp::BitAnd, Int(x), Int(y)) => Int(x & y),
-        (BinaryOp::BitOr, Int(x), Int(y)) => Int(x | y),
-        (BinaryOp::BitXor, Int(x), Int(y)) => Int(x ^ y),
+        (BinaryOp::BitAnd, Int(x), Int(y)) => Value::Int(x & y),
+        (BinaryOp::BitOr, Int(x), Int(y)) => Value::Int(x | y),
+        (BinaryOp::BitXor, Int(x), Int(y)) => Value::Int(x ^ y),
         (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul, Int(_) | Float(_), Int(_) | Float(_)) => {
             let (x, y) = (as_f64(a), as_f64(b));
-            Float(match op {
+            Value::Float(match op {
                 BinaryOp::Add => x + y,
                 BinaryOp::Sub => x - y,
                 _ => x * y,
@@ -872,9 +888,9 @@ fn numeric_op(op: BinaryOp, a: &Value, b: &Value) -> Option<Value> {
 #[inline(always)]
 #[allow(clippy::cast_precision_loss)] // `zval_get_double` of an int
 fn as_f64(v: &Value) -> f64 {
-    match v {
-        Value::Int(i) => *i as f64,
-        Value::Float(f) => *f,
+    match v.kind() {
+        Kind::Int(i) => *i as f64,
+        Kind::Float(f) => *f,
         _ => 0.0,
     }
 }
@@ -883,16 +899,16 @@ fn as_f64(v: &Value) -> f64 {
 /// (`concat_function` with `result == op1`: extended in place when
 /// nothing else holds it, `zend_string_extend`).
 #[inline(always)]
-fn append_in_place(value: &mut Value, rhs: &Value) -> Probe<Value> {
-    match (value, rhs) {
-        (Value::Str(s), Value::Str(add)) => {
+fn append_in_place(value: &mut php_runtime::Slot, rhs: &Value) -> Probe<Value> {
+    match (value.kind_mut(), rhs.kind()) {
+        (KindMut::Str(mut s), Kind::Str(add)) => {
             s.append(add.as_bytes());
-            Probe::Hit(Value::Str(s.clone()))
+            Probe::Hit(Value::Str((*s).clone()))
         }
         // The digits go straight into the string (`ZStr::append_long`).
-        (Value::Str(s), Value::Int(i)) => {
+        (KindMut::Str(mut s), Kind::Int(i)) => {
             s.append_long(*i);
-            Probe::Hit(Value::Str(s.clone()))
+            Probe::Hit(Value::Str((*s).clone()))
         }
         _ => Probe::Slow,
     }
@@ -904,9 +920,9 @@ fn append_in_place(value: &mut Value, rhs: &Value) -> Probe<Value> {
 #[inline(always)]
 fn in_place_op(op: BinaryOp, rhs: &Value) -> bool {
     if op == BinaryOp::Concat {
-        matches!(rhs, Value::Str(_) | Value::Int(_))
+        rhs.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::LONG)
     } else {
-        pure_op(op) && matches!(rhs, Value::Int(_) | Value::Float(_))
+        pure_op(op) && rhs.ty_in(php_runtime::tymask::LONG | php_runtime::tymask::DOUBLE)
     }
 }
 
@@ -916,7 +932,12 @@ fn in_place_op(op: BinaryOp, rhs: &Value) -> bool {
 /// a typed slot must admit strings), a numeric operator replaces a number
 /// by a result the type admits. The result, or `Slow`, nothing changed.
 #[inline(always)]
-fn operate_in_place(cur: &mut Value, accept: u32, op: BinaryOp, rhs: &Value) -> Probe<Value> {
+fn operate_in_place(
+    cur: &mut php_runtime::Slot,
+    accept: u32,
+    op: BinaryOp,
+    rhs: &Value,
+) -> Probe<Value> {
     if op == BinaryOp::Concat {
         if accept != u32::MAX && accept & mask::STRING == 0 {
             return Probe::Slow;
@@ -925,7 +946,7 @@ fn operate_in_place(cur: &mut Value, accept: u32, op: BinaryOp, rhs: &Value) -> 
     }
     match numeric_op(op, cur, rhs) {
         Some(new) if accepts(accept, &new) => {
-            *cur = new.clone();
+            cur.set(new.clone());
             Probe::Hit(new)
         }
         _ => Probe::Slow,
@@ -938,9 +959,9 @@ fn operate_in_place(cur: &mut Value, accept: u32, op: BinaryOp, rhs: &Value) -> 
 /// warning may be involved).
 #[inline(always)]
 fn isset_value(value: &Value, empty: bool) -> Result<bool, Value> {
-    match value {
-        Value::Reference(r) => isset_plain(&r.get(), empty),
-        other => isset_plain(other, empty),
+    match value.kind() {
+        Kind::Reference(r) => isset_plain(&r.get(), empty),
+        _ => isset_plain(value, empty),
     }
 }
 
@@ -949,16 +970,16 @@ fn isset_value(value: &Value, empty: bool) -> Result<bool, Value> {
 #[allow(clippy::float_cmp)] // `zend_is_true`: exactly 0.0 (or -0.0) is false
 fn isset_plain(value: &Value, empty: bool) -> Result<bool, Value> {
     if !empty {
-        return Ok(!matches!(value, Value::Null));
+        return Ok(!value.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::NULL));
     }
-    Ok(match value {
-        Value::Null => true,
-        Value::Bool(b) => !*b,
-        Value::Int(i) => *i == 0,
-        Value::Float(f) if !f.is_nan() => *f == 0.0,
-        Value::Str(s) => s.is_empty() || s.as_bytes() == b"0",
-        Value::Array(a) => a.is_empty(),
-        other => return Err(other.clone()),
+    Ok(match value.kind() {
+        Kind::Undef | Kind::Null => true,
+        Kind::Bool(b) => !*b,
+        Kind::Int(i) => *i == 0,
+        Kind::Float(f) if !f.is_nan() => *f == 0.0,
+        Kind::Str(s) => s.is_empty() || s.as_bytes() == b"0",
+        Kind::Array(a) => a.is_empty(),
+        _ => return Err(value.clone()),
     })
 }
 
@@ -966,12 +987,12 @@ fn isset_plain(value: &Value, empty: bool) -> Result<bool, Value> {
 /// keys, `ZEND_HANDLE_NUMERIC_STR`), also through a reference; `None` for
 /// any other type, whose conversion may raise a diagnostic.
 fn simple_key(v: &Value) -> Option<ArrayKey> {
-    match v {
-        Value::Int(i) => Some(ArrayKey::Int(*i)),
-        Value::Str(s) => Some(ArrayKey::from_zstr(s)),
-        Value::Reference(r) => r.try_borrow().and_then(|inner| match &*inner {
-            Value::Int(i) => Some(ArrayKey::Int(*i)),
-            Value::Str(s) => Some(ArrayKey::from_zstr(s)),
+    match v.kind() {
+        Kind::Int(i) => Some(ArrayKey::Int(*i)),
+        Kind::Str(s) => Some(ArrayKey::from_zstr(s)),
+        Kind::Reference(r) => r.try_borrow().and_then(|inner| match inner.kind() {
+            Kind::Int(i) => Some(ArrayKey::Int(*i)),
+            Kind::Str(s) => Some(ArrayKey::from_zstr(s)),
             _ => None,
         }),
         _ => None,
@@ -1199,7 +1220,7 @@ impl Vm {
             (PlaceBase::This, [Seg::Prop(Operand::Lit(lit)), ..]) => (PROP_CACHE_THIS, *lit),
             _ => return false,
         };
-        let Some(Value::Str(name)) = code.literals.get(lit as usize) else {
+        let Some(name) = code.literals.get(lit as usize).and_then(Value::as_str) else {
             return false;
         };
         let Some(cls) = with_base_obj(frame, base, |obj| object::class_of(obj).clone()) else {
@@ -1226,10 +1247,12 @@ impl Vm {
     fn prop_cache_name(&self, pid: PlaceId) -> ZStr {
         let code = &self.frame().code();
         match code.places[pid as usize].segs.first() {
-            Some(Seg::Prop(Operand::Lit(lit))) => match code.literals.get(*lit as usize) {
-                Some(Value::Str(name)) => name.clone(),
-                _ => ZStr::default(),
-            },
+            Some(Seg::Prop(Operand::Lit(lit))) => {
+                match code.literals.get(*lit as usize).map(Value::kind) {
+                    Some(Kind::Str(name)) => name.clone(),
+                    _ => ZStr::default(),
+                }
+            }
             _ => ZStr::default(),
         }
     }
@@ -1274,8 +1297,8 @@ impl Vm {
     #[inline]
     fn head_object(&self, pid: PlaceId) -> Option<Obj> {
         self.probe_fill(pid, PC_READ, |key, _, data, code| {
-            with_value(key, data, code, |value| match value {
-                Value::Object(obj) => Probe::Hit(obj.clone()),
+            with_value(key, data, code, |value| match value.kind() {
+                Kind::Object(obj) => Probe::Hit(obj.clone()),
                 _ => Probe::Slow,
             })
         })
@@ -1301,12 +1324,13 @@ impl Vm {
                                 {
                                     let slot = entry.slot as usize;
                                     if let Ok(slots) = data.slots.try_borrow() {
-                                        if let Some(Some(value)) = slots.get(slot) {
-                                            return match value {
-                                                Value::Reference(r) => {
+                                        if let Some(value) = slots.get(slot).and_then(Value::as_opt)
+                                        {
+                                            return match value.kind() {
+                                                Kind::Reference(r) => {
                                                     r.try_borrow().map(|inner| inner.clone())
                                                 }
-                                                other => Some(other.clone()),
+                                                _ => Some(value.clone()),
                                             };
                                         }
                                     }
@@ -1350,12 +1374,11 @@ impl Vm {
             std::hint::cold_path();
             return None;
         }
-        let name = match code.literals.get(key.lit as usize) {
-            Some(Value::Str(s)) => s.clone(),
-            _ => {
-                std::hint::cold_path();
-                return None;
-            }
+        let name = if let Some(s) = code.literals.get(key.lit as usize).and_then(Value::as_str) {
+            s.clone()
+        } else {
+            std::hint::cold_path();
+            return None;
         };
         with_base_obj(frame, key.base, |obj| {
             let data = object::data(obj);
@@ -1519,7 +1542,7 @@ impl Vm {
         if !matches!(place.segs.last(), Some(Seg::Prop(Operand::Lit(l))) if *l == lit) {
             return None;
         }
-        let Some(Value::Str(name)) = code.literals.get(lit as usize) else {
+        let Some(name) = code.literals.get(lit as usize).and_then(Value::as_str) else {
             return None;
         };
         let entry = self.cache_entry_for(object::class_of(obj), name, frame.scope(), 0, lit);
@@ -1568,9 +1591,9 @@ impl Vm {
                 return Probe::Slow;
             }
             with_value(key, data, code, |value| {
-                let ok = match value {
-                    Value::Reference(_) => false,
-                    Value::Array(_) | Value::Object(_) => true,
+                let ok = match value.kind() {
+                    Kind::Reference(_) => false,
+                    Kind::Array(_) | Kind::Object(_) => true,
                     _ => key.accept == u32::MAX,
                 };
                 if ok {
@@ -1614,7 +1637,7 @@ impl Vm {
     /// (`Err`) for the generic walk.
     #[inline(always)]
     pub(crate) fn prop_cache_assign(&self, pid: PlaceId, v: Value) -> Result<Value, Value> {
-        if matches!(v, Value::Reference(_)) {
+        if v.ty_in(php_runtime::tymask::REFERENCE) {
             std::hint::cold_path();
             return Err(v);
         }
@@ -1628,7 +1651,7 @@ impl Vm {
                             let type_ok = entry.accept == u32::MAX
                                 || accepts(entry.accept, &v)
                                 || (entry.ok_class_addr != 0
-                                    && matches!(&v, Value::Object(o) if Rc::as_ptr(object::class_of(o)) as usize == entry.ok_class_addr));
+                                    && matches!(v.kind(), Kind::Object(o) if Rc::as_ptr(object::class_of(o)) as usize == entry.ok_class_addr));
 
                             if type_ok {
                                 let slot = entry.slot as usize;
@@ -1646,16 +1669,17 @@ impl Vm {
                                         if let Ok(mut slots) = data.slots.try_borrow_mut() {
                                             if let Some(cell) = slots.get_mut(slot) {
                                                 let mut old = None;
-                                                let ok = match cell {
+                                                let ok = match cell.as_opt_mut() {
                                                     Some(cur) => {
-                                                        if !matches!(cur, Value::Reference(_)) {
+                                                        if cur.ty_in(php_runtime::tymask::REFERENCE)
+                                                        {
+                                                            false
+                                                        } else {
                                                             old = Some(std::mem::replace(
                                                                 cur,
                                                                 v.clone(),
                                                             ));
                                                             true
-                                                        } else {
-                                                            false
                                                         }
                                                     }
                                                     None => {
@@ -1663,7 +1687,7 @@ impl Vm {
                                                             || (accept != u32::MAX
                                                                 && !data.slot_unset(slot))
                                                         {
-                                                            *cell = Some(v.clone());
+                                                            *cell = v.clone();
                                                             data.set_slot_unset(slot, false);
                                                             true
                                                         } else {
@@ -1718,7 +1742,7 @@ impl Vm {
         pid: PlaceId,
         v: Value,
     ) -> Result<Value, Value> {
-        if matches!(v, Value::Reference(_)) {
+        if v.ty_in(php_runtime::tymask::REFERENCE) {
             std::hint::cold_path();
             return Err(v);
         }
@@ -1759,7 +1783,7 @@ impl Vm {
         dim: Option<&ArrayKey>,
         v: Value,
     ) -> Result<Value, Value> {
-        if matches!(v, Value::Reference(_)) {
+        if v.ty_in(php_runtime::tymask::REFERENCE) {
             std::hint::cold_path();
             return Err(v);
         }
@@ -1768,13 +1792,13 @@ impl Vm {
                 let table = arr.make_mut();
                 let Some(dim) = dim else {
                     return match table.push(v.clone()) {
-                        Ok(_) => Probe::Hit(None),
+                        Ok(()) => Probe::Hit(None),
                         Err(_) => Probe::Slow,
                     };
                 };
                 match table.get_mut(dim) {
-                    Some(Value::Reference(_)) => Probe::Slow,
-                    Some(elem) => Probe::Hit(Some(std::mem::replace(elem, v.clone()))),
+                    Some(elem) if elem.is_reference() => Probe::Slow,
+                    Some(elem) => Probe::Hit(Some(elem.replace(v.clone()))),
                     None => {
                         table.insert(dim.clone(), v.clone());
                         Probe::Hit(None)
@@ -1839,7 +1863,10 @@ impl Vm {
     ) -> Option<Value> {
         self.probe_fill(pid, PC_READ | PC_WRITE, |key, _, data, _| {
             with_array_mut(key, data, |arr| {
-                if !matches!(arr.get(dim), Some(Value::Int(_) | Value::Float(_))) {
+                if !matches!(
+                    arr.get(dim).map(Value::kind),
+                    Some(Kind::Int(_) | Kind::Float(_))
+                ) {
                     return Probe::Slow;
                 }
                 match arr.make_mut().get_mut(dim) {
@@ -1866,15 +1893,15 @@ impl Vm {
         op: BinaryOp,
         rhs: &Value,
     ) -> VmResult<Option<Value>> {
-        if !matches!(rhs, Value::Int(_) | Value::Float(_)) {
+        if !rhs.ty_in(php_runtime::tymask::LONG | php_runtime::tymask::DOUBLE) {
             return Ok(None);
         }
         if pure_op(op) {
             return Ok(self.prop_cache_assign_op_pure(pid, op, rhs));
         }
         let hit = self.probe_fill(pid, PC_READ | PC_WRITE, |key, obj, data, code| {
-            with_value(key, data, code, |value| match value {
-                Value::Int(_) | Value::Float(_) => Probe::Hit((obj.clone(), value.clone(), *key)),
+            with_value(key, data, code, |value| match value.kind() {
+                Kind::Int(_) | Kind::Float(_) => Probe::Hit((obj.clone(), value.clone(), *key)),
                 _ => Probe::Slow,
             })
         });
@@ -1925,7 +1952,7 @@ impl Vm {
         op: BinaryOp,
         rhs: &Value,
     ) -> Option<Value> {
-        if !pure_op(op) || !matches!(rhs, Value::Int(_) | Value::Float(_)) {
+        if !pure_op(op) || !rhs.ty_in(php_runtime::tymask::LONG | php_runtime::tymask::DOUBLE) {
             std::hint::cold_path();
             return None;
         }
@@ -1933,7 +1960,7 @@ impl Vm {
             with_value_mut(key, data, code, |value| {
                 deref_mut(value, |cur| match numeric_op(op, cur, rhs) {
                     Some(new) if accepts(key.accept, &new) => {
-                        *cur = new.clone();
+                        cur.set(new.clone());
                         Probe::Hit(new)
                     }
                     _ => Probe::Slow,
@@ -1991,9 +2018,9 @@ impl Vm {
         let concat = op == BinaryOp::Concat;
         self.probe_fill(pid, PC_READ | PC_WRITE, |key, _, data, _| {
             with_array_mut(key, data, |arr| {
-                let fits = match arr.get(dim) {
-                    Some(Value::Str(_)) => concat,
-                    Some(Value::Int(_) | Value::Float(_)) => !concat,
+                let fits = match arr.get(dim).map(Value::kind) {
+                    Some(Kind::Str(_)) => concat,
+                    Some(Kind::Int(_) | Kind::Float(_)) => !concat,
                     _ => false,
                 };
                 if !fits {
@@ -2023,7 +2050,7 @@ impl Vm {
     /// (undefined, a reference, a number), and readonly, set-restricted,
     /// hooked or natively handled properties (no `PC_WRITE`).
     pub(crate) fn prop_cache_concat(&self, pid: PlaceId, rhs: &Value) -> Option<Value> {
-        if !matches!(rhs, Value::Str(_) | Value::Int(_)) {
+        if !rhs.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::LONG) {
             std::hint::cold_path();
             return None;
         }
@@ -2082,7 +2109,7 @@ impl Vm {
             if key.flags & PC_NO_MAGIC_ISSET != 0 {
                 // A magic-free dynamic name: an absent one is simply not
                 // set (`zend_std_has_property` without a handler).
-                if let Some(Value::Str(name)) = code.literals.get(key.lit as usize) {
+                if let Some(name) = code.literals.get(key.lit as usize).and_then(Value::as_str) {
                     let table = data.dynamic.borrow();
                     return match table.as_deref().and_then(|t| t.get_str(name)) {
                         Some(value) => Probe::Hit(isset_value(value, empty)),

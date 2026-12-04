@@ -12,6 +12,7 @@ use crate::class::{cflags, Class, ClassConst};
 use crate::func::{flags, Args};
 use crate::object;
 use crate::vm::{Vm, VmResult};
+use php_runtime::Owned;
 use php_runtime::{Obj, Value, ZStr};
 use std::rc::Rc;
 
@@ -33,7 +34,7 @@ pub(crate) fn const_value_of(vm: &mut Vm, cls: &Rc<Class>, c: &Rc<ClassConst>) -
 
 /// The backing value of an enum case object.
 pub(crate) fn backing_value(v: &Value) -> Value {
-    if let Value::Object(o) = v {
+    if let Some(o) = v.as_object() {
         let cls = object::class_of(o).clone();
         if let Some(pi) = cls.prop_map.get(&ZStr::from("value")) {
             return object::data(o)
@@ -41,7 +42,7 @@ pub(crate) fn backing_value(v: &Value) -> Value {
                 .borrow()
                 .get(pi.slot as usize)
                 .cloned()
-                .flatten()
+                .and_then(Value::into_opt)
                 .unwrap_or_default();
         }
     }
@@ -89,10 +90,10 @@ fn this_const(vm: &mut Vm, a: &Args) -> VmResult<(Rc<Class>, Rc<ClassConst>)> {
 
 fn rcc_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let o = this(a);
-    let c = match a.at(0) {
-        Value::Object(x) => object::class_of(&x).clone(),
+    let c = match a.at(0).into_owned() {
+        Owned::Object(x) => object::class_of(&x).clone(),
         v => {
-            let s = vm.to_zstr(&v)?;
+            let s = vm.to_zstr(&Value::from(v))?;
             match vm.lookup_class(&s)? {
                 Some(c) => c,
                 None => {
@@ -324,7 +325,7 @@ fn clone_error(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 // ---------------------------------------------------------------------
 
 /// Finds a global constant (`zend_get_constant_ex()`,
-/// Zend/zend_constants.c): the lookup `constant()` makes, namespace part
+/// `Zend/zend_constants.c)`: the lookup `constant()` makes, namespace part
 /// case-insensitive, plus `true`/`false`/`null` in any case. Returns the
 /// table key, the name the constant was declared with, and the value.
 fn find_constant(vm: &Vm, name: &[u8]) -> Option<(ZStr, ZStr, Value)> {

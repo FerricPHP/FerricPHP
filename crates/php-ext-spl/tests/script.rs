@@ -4,6 +4,8 @@
 
 use php_ext_spl::host::{std_properties, BridgedHost, VmHost};
 use php_runtime::{ArrayKey, Obj, PhpRef, Value, ZStr};
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use php_spl::SplHost;
 use php_vm::{Vm, VmOptions};
 use std::cell::RefCell;
@@ -234,11 +236,11 @@ fn mangled_private_and_protected_references_bind_exact_slots_through_bridge() {
     let stored = std_properties(&obj);
     for (i, (name, r)) in names.iter().zip(&refs).enumerate() {
         assert!(
-            matches!(stored.get(&key(name)), Some(Value::Reference(actual)) if PhpRef::ptr_eq(actual, r))
+            matches!(stored.get(&key(name)).map(Value::kind), Some(Kind::Reference(actual)) if PhpRef::ptr_eq(actual, r))
         );
         let mut globals = vm.globals.borrow_mut();
         let slot = globals.find_or_add(format!("r{i}").as_bytes()) as usize;
-        globals.slots[slot] = Some(Value::Reference(r.clone()));
+        globals.slots[slot] = Value::Reference(r.clone());
     }
     vm.run_main(
         br#"<?php
@@ -276,9 +278,9 @@ fn failed_binding_keeps_storage_and_incoming_reference_unchanged() {
         .set_std_properties(&obj, props)
         .is_err());
     assert!(
-        matches!(std_properties(&obj).get(&key("foo")), Some(Value::Str(s)) if s.as_bytes() == b"bar")
+        matches!(std_properties(&obj).get(&key("foo")).map(Value::kind), Some(Kind::Str(s)) if s.as_bytes() == b"bar")
     );
-    assert!(matches!(r.get(), Value::Array(a) if a.is_empty()));
+    assert!(matches!(r.get().into_owned(), Owned::Array(a) if a.is_empty()));
 }
 
 #[test]
@@ -304,25 +306,25 @@ fn later_binding_failure_rolls_back_storage_and_coercion() {
         assert!(VmHost::new(&mut vm).set_std_properties(&obj, props).is_err());
         let after = std_properties(&obj);
         for name in ["first", "second"] {
-            match (after.get(&key(name)), before.get(&key(name))) {
-                (Some(Value::Str(actual)), Some(Value::Str(expected))) => {
+            match (after.get(&key(name)).map(Value::kind), before.get(&key(name)).map(Value::kind)) {
+                (Some(Kind::Str(actual)), Some(Kind::Str(expected))) => {
                     assert_eq!(actual, expected);
                 }
-                (Some(Value::Int(actual)), Some(Value::Int(expected))) => {
+                (Some(Kind::Int(actual)), Some(Kind::Int(expected))) => {
                     assert_eq!(actual, expected);
                 }
                 values => panic!("property changed: {values:?}"),
             }
         }
-        assert!(matches!(r.get(), Value::Int(42)));
+        assert!(matches!(r.get().into_owned(), Owned::Int(42)));
         {
             let mut globals = vm.globals.borrow_mut();
             let slot = globals.find_or_add(b"r") as usize;
-            globals.slots[slot] = Some(Value::Reference(r.clone()));
+            globals.slots[slot] = Value::Reference(r.clone());
         }
         vm.run_main(b"<?php $r = [];", &ZStr::from("test.php"))
             .expect("rolled-back reference has no live type sources");
-        assert!(matches!(r.get(), Value::Array(a) if a.is_empty()));
+        assert!(matches!(r.get().into_owned(), Owned::Array(a) if a.is_empty()));
     }
 }
 

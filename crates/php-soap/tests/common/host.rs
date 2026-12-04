@@ -4,6 +4,8 @@
 
 #![allow(dead_code, clippy::missing_panics_doc, clippy::must_use_candidate)]
 
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -594,7 +596,7 @@ impl SoapHost for TestHost {
 
     fn exception_object(&mut self, err: &RuntimeError) -> Option<Obj> {
         let (class, msg) = match err {
-            RuntimeError::Thrown(Value::Object(o)) => return Some(o.clone()),
+            RuntimeError::Thrown(v) if v.is_object() => return v.as_object().cloned(),
             RuntimeError::Error(m) => ("Error", m.clone()),
             RuntimeError::TypeError(m) => ("TypeError", m.clone()),
             RuntimeError::ValueError(m) => ("ValueError", m.clone()),
@@ -610,10 +612,10 @@ impl SoapHost for TestHost {
     }
 
     fn call_callable(&mut self, callable: &Value, args: &[Value]) -> RtResult<Value> {
-        if let Value::Array(a) = callable.deref() {
-            if let (Some(Value::Object(o)), Some(Value::Str(m))) = (
-                a.get_int(0).map(Value::deref),
-                a.get_int(1).map(Value::deref),
+        if let Owned::Array(a) = callable.deref().into_owned() {
+            if let (Some(Kind::Object(o)), Some(Kind::Str(m))) = (
+                a.get_int(0).map(Value::deref).as_ref().map(Value::kind),
+                a.get_int(1).map(Value::deref).as_ref().map(Value::kind),
             ) {
                 if let Some(f) =
                     self.find_method(&o.class_name().to_string_lossy(), &m.to_string_lossy())
@@ -700,16 +702,16 @@ impl SoapHost for TestHost {
         }
         if n.eq_ignore_ascii_case("__doRequest") && self.is_a(&class, "SoapClient") {
             let s = |i: usize| -> Vec<u8> {
-                match args.get(i).map(Value::deref) {
-                    Some(Value::Str(s)) => s.as_bytes().to_vec(),
+                match args.get(i).map(Value::deref).map(Value::into_owned) {
+                    Some(Owned::Str(s)) => s.as_bytes().to_vec(),
                     _ => Vec::new(),
                 }
             };
-            let version = match args.get(3) {
-                Some(Value::Int(v)) => *v,
+            let version = match args.get(3).map(Value::kind) {
+                Some(Kind::Int(v)) => *v,
                 _ => 1,
             };
-            let one_way = matches!(args.get(4), Some(Value::Bool(true)));
+            let one_way = matches!(args.get(4).map(Value::kind), Some(Kind::Bool(true)));
             let r = php_soap::client::do_request_method(
                 self,
                 obj,
@@ -851,7 +853,7 @@ impl SoapHost for TestHost {
         wrapper: &str,
         option: &str,
     ) -> Option<Value> {
-        let Value::Resource(r) = context.deref() else {
+        let Owned::Resource(r) = context.deref().into_owned() else {
             return None;
         };
         let data = r.data();
@@ -863,7 +865,7 @@ impl SoapHost for TestHost {
     }
 
     fn context_set_option(&mut self, context: &Value, wrapper: &str, option: &str, value: Value) {
-        let Value::Resource(r) = context.deref() else {
+        let Owned::Resource(r) = context.deref().into_owned() else {
             return;
         };
         let data = r.data();
@@ -915,17 +917,23 @@ impl TestHost {
         };
         let opt =
             |h: &mut Self, name: &str| context.and_then(|c| h.context_get_option(c, "http", name));
-        let protocol = match opt(self, "protocol_version").map(|v| v.deref()) {
-            Some(Value::Float(f)) => format!("{f:.1}"),
-            Some(Value::Str(s)) => String::from_utf8_lossy(s.as_bytes()).into_owned(),
+        let protocol = match opt(self, "protocol_version")
+            .map(|v| v.deref())
+            .map(Value::into_owned)
+        {
+            Some(Owned::Float(f)) => format!("{f:.1}"),
+            Some(Owned::Str(s)) => String::from_utf8_lossy(s.as_bytes()).into_owned(),
             _ => "1.1".to_owned(),
         };
         let mut user = Vec::new();
-        match opt(self, "header").map(|v| v.deref()) {
-            Some(Value::Str(s)) => user.extend_from_slice(s.as_bytes()),
-            Some(Value::Array(a)) => {
+        match opt(self, "header")
+            .map(|v| v.deref())
+            .map(Value::into_owned)
+        {
+            Some(Owned::Str(s)) => user.extend_from_slice(s.as_bytes()),
+            Some(Owned::Array(a)) => {
                 for v in a.values() {
-                    if let Value::Str(s) = v.deref() {
+                    if let Owned::Str(s) = v.deref().into_owned() {
                         user.extend_from_slice(s.as_bytes());
                         user.extend_from_slice(b"\r\n");
                     }

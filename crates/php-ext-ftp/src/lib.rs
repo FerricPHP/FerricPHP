@@ -18,6 +18,7 @@
 
 mod streamio;
 
+use php_runtime::{Kind, Owned};
 use std::cell::{RefCell, RefMut};
 use std::rc::Rc;
 
@@ -65,7 +66,7 @@ enum Access<'a> {
 
 /// The handle of argument 0 (an object without state behaves as closed).
 fn handle(a: &Args) -> Rc<Handle> {
-    if let Value::Object(o) = a.at(0) {
+    if let Owned::Object(o) = a.at(0).into_owned() {
         if let Some(h) = object::internal::<Rc<Handle>, _>(&o, |h| Rc::clone(h)) {
             return h;
         }
@@ -376,12 +377,15 @@ fn ftp_mlsd(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         f.mlsd(dir.as_bytes())
             .map_or(Value::Bool(false), list_value)
     })?;
-    let Value::Array(lines) = lines else {
-        return Ok(lines);
+    let lines = match lines.try_into_array() {
+        Ok(lines) => lines,
+        Err(lines) => return Ok(lines),
     };
     let mut out = ZArray::new();
     for line in lines.values() {
-        let Value::Str(line) = line else { continue };
+        let Kind::Str(line) = line.kind() else {
+            continue;
+        };
         match php_ftp::parse_mlsd_line(line.as_bytes()) {
             Ok(entry) => {
                 let mut e = ZArray::new();
@@ -437,18 +441,18 @@ fn ftp_site(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `zend_zval_value_name`.
 fn value_name(v: &Value) -> String {
-    match v {
-        Value::Null => "null".into(),
-        Value::Bool(true) => "true".into(),
-        Value::Bool(false) => "false".into(),
-        Value::Int(_) => "int".into(),
-        Value::Float(_) => "float".into(),
-        Value::Str(_) => "string".into(),
-        Value::Array(_) => "array".into(),
-        Value::Object(o) => object::class_of(o).name.to_string_lossy(),
-        Value::Resource(r) if r.is_closed() => "resource (closed)".into(),
-        Value::Resource(_) => "resource".into(),
-        Value::Reference(r) => value_name(&r.get()),
+    match v.kind() {
+        Kind::Undef | Kind::Null => "null".into(),
+        Kind::Bool(true) => "true".into(),
+        Kind::Bool(false) => "false".into(),
+        Kind::Int(_) => "int".into(),
+        Kind::Float(_) => "float".into(),
+        Kind::Str(_) => "string".into(),
+        Kind::Array(_) => "array".into(),
+        Kind::Object(o) => object::class_of(o).name.to_string_lossy(),
+        Kind::Resource(r) if r.is_closed() => "resource (closed)".into(),
+        Kind::Resource(_) => "resource".into(),
+        Kind::Reference(r) => value_name(&r.get()),
     }
 }
 
@@ -464,7 +468,7 @@ fn ftp_set_option(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     };
     match option {
         php_ftp::OPT_TIMEOUT_SEC => {
-            let Value::Int(t) = value else {
+            let Some(t) = value.as_int() else {
                 drop(ftp);
                 let msg = format!(
                     "must be of type int for the FTP_TIMEOUT_SEC option, {} given",
@@ -494,7 +498,7 @@ fn ftp_set_option(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             } else {
                 "FTP_USEPASVADDRESS"
             };
-            let Value::Bool(b) = value else {
+            let Some(b) = value.as_bool() else {
                 drop(ftp);
                 let msg = format!(
                     "must be of type bool for the {name} option, {} given",

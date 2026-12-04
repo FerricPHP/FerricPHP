@@ -5,6 +5,7 @@
 
 use php_gd::info::{GD_METHOD_COUNT, IMAGE_FILTER_MAX};
 use php_gd::{affine, Filter, Image, Rect};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Value, ZArray};
 use php_vm::ext::{Args, ModuleBuilder, VmResult};
 use php_vm::Vm;
@@ -95,15 +96,18 @@ fn scatter(vm: &mut Vm, a: &Args, im: &Image) -> VmResult<Value> {
     let sub = zpp_long(vm, a, 2)?;
     let plus = zpp_long(vm, a, 3)?;
     let colors = if a.len() > 4 {
-        match a.at(4) {
-            Value::Array(arr) => Some(arr),
+        match a.at(4).into_owned() {
+            Owned::Array(arr) => Some(arr),
             other => {
                 return Err(unnamed_arg_error(
                     vm,
                     a,
                     "TypeError",
                     5,
-                    &format!("must be of type array, {} given", other.value_name()),
+                    &format!(
+                        "must be of type array, {} given",
+                        Value::from(other).value_name()
+                    ),
                 ))
             }
         }
@@ -166,7 +170,10 @@ fn imageconvolution(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let mut matrix = [[0f32; 3]; 3];
     for (i, row) in matrix.iter_mut().enumerate() {
-        let Some(Value::Array(r)) = m.get_int(i64::try_from(i).unwrap_or(0)).map(Value::deref)
+        let Some(Owned::Array(r)) = m
+            .get_int(i64::try_from(i).unwrap_or(0))
+            .map(Value::deref)
+            .map(Value::into_owned)
         else {
             continue;
         };
@@ -383,8 +390,8 @@ fn imageaffine(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let Some(v) = m.get_int(i64::try_from(i).unwrap_or(0)).map(Value::deref) else {
             continue;
         };
-        match v {
-            Value::Int(_) | Value::Float(_) | Value::Str(_) => {
+        match v.kind() {
+            Kind::Int(_) | Kind::Float(_) | Kind::Str(_) => {
                 let d = vm.value_to_float(&v)?;
                 #[allow(clippy::cast_precision_loss)]
                 if d < INT_MIN as f64 || d > INT_MAX as f64 {
@@ -401,8 +408,8 @@ fn imageaffine(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
         }
     }
-    let clip = match a.opt(2) {
-        Some(Value::Array(r)) => {
+    let clip = match a.opt(2).map(Value::into_owned) {
+        Some(Owned::Array(r)) => {
             let mut vals = [0i32; 4];
             for (i, (key, article)) in [("x", "an"), ("y", "a"), ("width", "a"), ("height", "a")]
                 .into_iter()
@@ -441,7 +448,7 @@ fn imageaffinematrixget(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let opt = a.at(1);
     let res = match kind {
         0 | 1 => {
-            let Value::Array(o) = &opt else {
+            let Kind::Array(o) = opt.kind() else {
                 return Err(a.type_error(
                     vm,
                     2,
@@ -463,7 +470,7 @@ fn imageaffinematrixget(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
         }
         2..=4 => {
-            if matches!(opt, Value::Array(_)) {
+            if matches!(opt.kind(), Kind::Array(_)) {
                 return Err(a.type_error(
                     vm,
                     2,
@@ -492,8 +499,8 @@ fn matrix_arg(
     i: usize,
 ) -> VmResult<()> {
     if let Some(v) = m.get_int(i64::try_from(i).unwrap_or(0)).map(Value::deref) {
-        match v {
-            Value::Int(_) | Value::Float(_) | Value::Str(_) => out[i] = vm.value_to_float(&v)?,
+        match v.kind() {
+            Kind::Int(_) | Kind::Float(_) | Kind::Str(_) => out[i] = vm.value_to_float(&v)?,
             _ => {
                 return Err(a.type_error(
                     vm,
@@ -612,7 +619,7 @@ fn ttftext(vm: &mut Vm, a: &Args, draw: bool) -> VmResult<Value> {
     }
     let angle = angle * (std::f64::consts::PI / 180.0);
     let mut linespacing = None;
-    if let Some(Value::Array(ext)) = a.get(ext_idx) {
+    if let Some(Owned::Array(ext)) = a.get(ext_idx).map(Value::into_owned) {
         if !ext.is_packed() {
             if let Some(v) = ext.get_str(b"linespacing").cloned() {
                 linespacing = Some(vm.value_to_float(&v)?);

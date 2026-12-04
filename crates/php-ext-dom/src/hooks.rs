@@ -8,6 +8,7 @@ use php_dom::dispatch::{self, DomObject, PropRead};
 use php_dom::lists::Offset;
 use php_dom::Node;
 use php_runtime::{ArrayKey, HashTable, Obj, PropertyPurpose, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 use php_vm::ext::{ClassHooks, DimensionCtx, NativeIterator, PropCtx, VmResult};
 use php_vm::func::flags;
 use php_vm::object::{class_of, data, display_name, set_internal};
@@ -179,14 +180,14 @@ fn read_property(vm: &mut Vm, o: &Obj, name: &ZStr) -> VmResult<Option<Value>> {
 /// `Dom\Implementation` in a property slot of the document object: the
 /// document object keeps it alive (and releases it before its own handle).
 fn keep_cached(o: &Obj, v: &Value) {
-    let Value::Object(io) = v else {
+    let Kind::Object(io) = v.kind() else {
         return;
     };
     php_vm::object::internal::<DomState, _>(o, |s| {
         let held = s
             .keep
             .iter()
-            .any(|k| matches!(k, Value::Object(x) if Obj::ptr_eq(x, io)));
+            .any(|k| matches!(k.kind(), Kind::Object(x) if Obj::ptr_eq(x, io)));
         if !held {
             s.keep.push(v.clone());
         }
@@ -207,16 +208,16 @@ fn find_prop(class: &str, name: &str) -> Option<(&'static str, &'static PropInfo
 
 /// `zend_zval_type_name`-style name for messages.
 fn type_name(v: &Value) -> String {
-    match v {
-        Value::Null => "null".into(),
-        Value::Bool(_) => "bool".into(),
-        Value::Int(_) => "int".into(),
-        Value::Float(_) => "float".into(),
-        Value::Str(_) => "string".into(),
-        Value::Array(_) => "array".into(),
-        Value::Object(o) => display_name(&class_of(o).name).to_string_lossy(),
-        Value::Resource(_) => "resource".into(),
-        Value::Reference(r) => type_name(&r.get()),
+    match v.kind() {
+        Kind::Undef | Kind::Null => "null".into(),
+        Kind::Bool(_) => "bool".into(),
+        Kind::Int(_) => "int".into(),
+        Kind::Float(_) => "float".into(),
+        Kind::Str(_) => "string".into(),
+        Kind::Array(_) => "array".into(),
+        Kind::Object(o) => display_name(&class_of(o).name).to_string_lossy(),
+        Kind::Resource(_) => "resource".into(),
+        Kind::Reference(r) => type_name(&r.get()),
     }
 }
 
@@ -243,9 +244,9 @@ fn coerce(vm: &mut Vm, v: &Value, ty: &str, decl: &str, name: &str) -> VmResult<
     }
     match base {
         "mixed" => Ok(v),
-        "string" => match &v {
-            Value::Array(_) | Value::Resource(_) => Err(fail(vm, &v)),
-            Value::Object(o) => {
+        "string" => match v.kind() {
+            Kind::Array(_) | Kind::Resource(_) => Err(fail(vm, &v)),
+            Kind::Object(o) => {
                 if class_of(o).magic.to_string.is_some() {
                     Ok(Value::Str(vm.value_to_string(&v)?))
                 } else {
@@ -254,21 +255,21 @@ fn coerce(vm: &mut Vm, v: &Value, ty: &str, decl: &str, name: &str) -> VmResult<
             }
             _ => Ok(Value::Str(vm.value_to_string(&v)?)),
         },
-        "bool" => match &v {
-            Value::Array(_) | Value::Object(_) | Value::Resource(_) => Err(fail(vm, &v)),
+        "bool" => match v.kind() {
+            Kind::Array(_) | Kind::Object(_) | Kind::Resource(_) => Err(fail(vm, &v)),
             _ => Ok(Value::Bool(vm.value_to_bool(&v)?)),
         },
-        "int" => match &v {
-            Value::Int(_) => Ok(v),
-            Value::Bool(b) => Ok(Value::Int(i64::from(*b))),
-            Value::Float(_) | Value::Str(_) => match vm.parse_long_weak(&v)? {
+        "int" => match v.kind() {
+            Kind::Int(_) => Ok(v),
+            Kind::Bool(b) => Ok(Value::Int(i64::from(*b))),
+            Kind::Float(_) | Kind::Str(_) => match vm.parse_long_weak(&v)? {
                 Some(i) => Ok(Value::Int(i)),
                 None => Err(fail(vm, &v)),
             },
             _ => Err(fail(vm, &v)),
         },
-        cls => match &v {
-            Value::Object(o) => {
+        cls => match v.kind() {
+            Kind::Object(o) => {
                 let ok = vm
                     .find_class(cls.as_bytes())
                     .is_some_and(|c| class_of(o).is_subclass_of(&c));
@@ -383,7 +384,7 @@ fn std_properties(o: &Obj) -> HashTable {
             if pi.flags & flags::STATIC != 0 || pi.is_virtual() {
                 continue;
             }
-            if let Some(Some(v)) = slots.get(pi.slot as usize) {
+            if let Some(v) = slots.get(pi.slot as usize).and_then(Value::as_opt) {
                 t.insert(
                     ArrayKey::Str(mangle(pi.flags, &pi.class, &pi.name)),
                     v.clone(),
@@ -437,8 +438,8 @@ fn properties_for(vm: &mut Vm, o: &Obj, purpose: PropertyPurpose) -> VmResult<Op
 const E_WARNING: i64 = 2;
 
 fn to_offset(vm: &mut Vm, v: &Value) -> VmResult<Offset> {
-    Ok(match v.deref() {
-        Value::Resource(r) => {
+    Ok(match v.deref().into_owned() {
+        Owned::Resource(r) => {
             let id = r.handle();
             vm.raise(
                 E_WARNING,
@@ -446,13 +447,13 @@ fn to_offset(vm: &mut Vm, v: &Value) -> VmResult<Offset> {
             )?;
             Offset::Int(id)
         }
-        Value::Int(i) => Offset::Int(i),
-        Value::Float(f) => Offset::Float(f),
-        Value::Str(s) => Offset::Str(s.as_bytes().to_vec()),
-        Value::Null => Offset::Null,
-        Value::Bool(b) => Offset::Bool(b),
-        Value::Array(a) => Offset::Array(!a.is_empty()),
-        other => Offset::Other(type_name(&other)),
+        Owned::Int(i) => Offset::Int(i),
+        Owned::Float(f) => Offset::Float(f),
+        Owned::Str(s) => Offset::Str(s.as_bytes().to_vec()),
+        Owned::Undef | Owned::Null => Offset::Null,
+        Owned::Bool(b) => Offset::Bool(b),
+        Owned::Array(a) => Offset::Array(!a.is_empty()),
+        other => Offset::Other(type_name(&Value::from(other))),
     })
 }
 

@@ -107,29 +107,31 @@ impl Plain<'_> {
 
 impl FormatArg for Plain<'_> {
     fn as_int(&self) -> i64 {
-        match self.v {
-            Value::Int(i) => *i,
-            Value::Bool(b) => i64::from(*b),
-            Value::Null => 0,
+        match self.v.kind() {
+            php_runtime::Kind::Int(i) => *i,
+            php_runtime::Kind::Bool(b) => i64::from(*b),
+            php_runtime::Kind::Undef | php_runtime::Kind::Null => 0,
             _ => self.give_up(),
         }
     }
     #[allow(clippy::cast_precision_loss)]
     fn as_float(&self) -> f64 {
-        match self.v {
-            Value::Int(i) => *i as f64,
-            Value::Float(f) => *f,
-            Value::Bool(b) => f64::from(u8::from(*b)),
-            Value::Null => 0.0,
+        match self.v.kind() {
+            php_runtime::Kind::Int(i) => *i as f64,
+            php_runtime::Kind::Float(f) => *f,
+            php_runtime::Kind::Bool(b) => f64::from(u8::from(*b)),
+            php_runtime::Kind::Undef | php_runtime::Kind::Null => 0.0,
             _ => self.give_up(),
         }
     }
     fn as_str(&self) -> Cow<'_, [u8]> {
-        match self.v {
-            Value::Str(s) => Cow::Borrowed(s.as_bytes()),
-            Value::Int(i) => Cow::Owned(i.to_string().into_bytes()),
-            Value::Bool(true) => Cow::Borrowed(b"1"),
-            Value::Bool(false) | Value::Null => Cow::Borrowed(b""),
+        match self.v.kind() {
+            php_runtime::Kind::Str(s) => Cow::Borrowed(s.as_bytes()),
+            php_runtime::Kind::Int(i) => Cow::Owned(i.to_string().into_bytes()),
+            php_runtime::Kind::Bool(&true) => Cow::Borrowed(b"1"),
+            php_runtime::Kind::Bool(&false)
+            | php_runtime::Kind::Undef
+            | php_runtime::Kind::Null => Cow::Borrowed(b""),
             _ => {
                 self.bail.set(true);
                 Cow::Borrowed(b"")
@@ -137,14 +139,14 @@ impl FormatArg for Plain<'_> {
         }
     }
     fn as_str_in<'a>(&'a self, scratch: &'a mut [u8; 21]) -> Cow<'a, [u8]> {
-        match self.v {
-            Value::Int(i) => Cow::Borrowed(i64_digits(scratch, *i)),
+        match self.v.kind() {
+            php_runtime::Kind::Int(i) => Cow::Borrowed(i64_digits(scratch, *i)),
             _ => self.as_str(),
         }
     }
     fn exact_int(&self) -> Option<i64> {
-        match self.v {
-            Value::Int(i) => Some(*i),
+        match self.v.kind() {
+            php_runtime::Kind::Int(i) => Some(*i),
             _ => None,
         }
     }
@@ -255,12 +257,12 @@ fn format_into(
     };
     // Fast path: one formatting pass when no conversion can have a side
     // effect (the common `%d`/`%s`/`%.2f` over ints, strings and floats).
-    if !values.iter().any(|v| matches!(v, Value::Reference(_))) {
+    if !values.iter().any(|v| v.is_reference()) {
         let bail = Cell::new(false);
         let mut diags: Vec<Diagnostic> = Vec::new();
         let r = if values.len() <= INLINE {
             let plain: [Plain<'_>; INLINE] = std::array::from_fn(|i| Plain {
-                v: values.get(i).copied().unwrap_or(&Value::Null),
+                v: values.get(i).copied().unwrap_or(Value::null_ref()),
                 bail: &bail,
             });
             let refs: [&dyn FormatArg; INLINE] =
@@ -277,10 +279,7 @@ fn format_into(
         out.clear();
     }
     let values: Vec<Value> = values.iter().map(|v| Value::deref(v)).collect();
-    let exact = |v: &Value| match v {
-        Value::Int(i) => Some(*i),
-        _ => None,
-    };
+    let exact = |v: &Value| v.as_int();
     let log = RefCell::new(Vec::new());
     {
         let rec: Vec<Recorder<'_>> = values

@@ -2,6 +2,7 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! `UConverter`.
 
+use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
 
 use php_intl::converter::{self as lib, CallbackValue, PhpCallbacks, UConverter};
@@ -33,11 +34,11 @@ impl std::fmt::Debug for PhpCb {
 }
 
 fn to_cb_value(v: &Value) -> CallbackValue {
-    match v.deref() {
-        Value::Null => CallbackValue::Null,
-        Value::Int(i) => CallbackValue::Int(i),
-        Value::Str(z) => CallbackValue::Str(z.as_bytes().to_vec()),
-        Value::Array(arr) => CallbackValue::Array(arr.values().map(to_cb_value).collect()),
+    match v.deref().into_owned() {
+        Owned::Undef | Owned::Null => CallbackValue::Null,
+        Owned::Int(i) => CallbackValue::Int(i),
+        Owned::Str(z) => CallbackValue::Str(z.as_bytes().to_vec()),
+        Owned::Array(arr) => CallbackValue::Array(arr.values().map(to_cb_value).collect()),
         _ => CallbackValue::Other,
     }
 }
@@ -54,7 +55,7 @@ impl PhpCb {
             return CallbackValue::Undef;
         }
         let r = vmbridge::with_vm(|vm| vm.call_method_by_name(&self.0, method, args));
-        if let Value::Int(e) = err_ref.get() {
+        if let Owned::Int(e) = err_ref.get().into_owned() {
             *error = e;
         } else if let Some(Ok(_)) = &r {
             *error =
@@ -136,14 +137,14 @@ fn construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let o = a.this_obj();
     core::reset_global();
     let dest = a.opt(0).map(|v| {
-        if let Value::Str(z) = v {
+        if let Owned::Str(z) = v.into_owned() {
             text(&z)
         } else {
             String::new()
         }
     });
     let src = a.opt(1).map(|v| {
-        if let Value::Str(z) = v {
+        if let Owned::Str(z) = v.into_owned() {
             text(&z)
         } else {
             String::new()
@@ -337,9 +338,13 @@ fn transcode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     core::reset_global();
     let opts = a.opt(3);
     let get = |k: &str| -> Option<ZStr> {
-        match &opts {
-            Some(Value::Array(arr)) => match arr.get_str(k.as_bytes()).map(Value::deref) {
-                Some(Value::Str(z)) => Some(z),
+        match &opts.as_ref().map(Value::kind) {
+            Some(Kind::Array(arr)) => match arr
+                .get_str(k.as_bytes())
+                .map(Value::deref)
+                .map(Value::into_owned)
+            {
+                Some(Owned::Str(z)) => Some(z),
                 _ => None,
             },
             _ => None,

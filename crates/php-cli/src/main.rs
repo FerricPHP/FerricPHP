@@ -93,7 +93,7 @@ fn usage(argv0: &[u8]) -> Vec<u8> {
 
 /// `php_get_version()`: the PHP line, then `get_zend_version()`, the
 /// engine line followed by one `zend_append_version_info()` line per
-/// started zend_extension. opcache is always built in and its
+/// started `zend_extension`. opcache is always built in and its
 /// `accel_startup` always succeeds (ext/opcache/ZendAccelerator.c
 /// `opcache_extension_entry`), so its line is always there.
 fn version_banner() -> String {
@@ -725,7 +725,7 @@ fn release(vm: Vm, how: Release) {
 
 /// `php_request_startup()`: output buffering, `zend_activate()`, the
 /// execution timer (`max_execution_time` from `-d` or php.ini), RINIT and
-/// memory_limit accounting.
+/// `memory_limit` accounting.
 fn request_startup(vm: &mut Vm) {
     vm.request_startup();
 }
@@ -1161,9 +1161,12 @@ fn process_stdin(vm: &mut Vm, req: &Request) -> i32 {
     let mut index: i64 = 0;
     while r.is_ok() && vm.exit_status == 0 {
         let Some(stdin) = &stdin else { break };
-        let line = match vm.call_value(&Value::Str(ZStr::from("fgets")), vec![stdin.clone()]) {
-            Ok(Value::Str(s)) => s,
-            Ok(_) => break,
+        let line = match vm
+            .call_value(&Value::Str(ZStr::from("fgets")), vec![stdin.clone()])
+            .map(Value::try_into_str)
+        {
+            Ok(Ok(s)) => s,
+            Ok(Err(_)) => break,
             Err(t) => {
                 r = Err(t);
                 break;
@@ -1221,6 +1224,8 @@ fn lint(cfg: &Config, src: &[u8], php_self: &[u8], how: Release) -> i32 {
 mod tests {
     use super::memcap::{address_space_cap, meminfo_kb};
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn usage_uses_program_basename() {
@@ -1486,15 +1491,15 @@ mod tests {
         let value = vm
             .call_function("get_cfg_var", vec![Value::from("items")])
             .unwrap();
-        assert!(matches!(value, Value::Array(_)));
+        assert!(matches!(value.kind(), Kind::Array(_)));
         let value = vm
             .call_function("get_cfg_var", vec![Value::from("/app")])
             .unwrap();
-        assert!(matches!(value, Value::Array(_)));
+        assert!(matches!(value.kind(), Kind::Array(_)));
         let value = vm
             .call_function("get_cfg_var", vec![Value::from("precision")])
             .unwrap();
-        assert!(matches!(value, Value::Str(value) if value.as_bytes() == b"11"));
+        assert!(matches!(value.kind(), Kind::Str(value) if value.as_bytes() == b"11"));
         assert_eq!(vm.ini_long("precision"), 11);
         let _ = std::fs::remove_file(path);
     }

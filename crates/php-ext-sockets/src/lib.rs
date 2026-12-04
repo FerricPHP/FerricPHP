@@ -19,6 +19,7 @@ mod conv;
 mod objects;
 mod stream;
 
+use php_runtime::{Kind, Owned};
 use std::cell::RefCell;
 
 use php_ext_streams::res;
@@ -188,7 +189,7 @@ fn socket_close(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
     })
     .flatten();
-    if let Some(Value::Resource(r)) = &stream {
+    if let Some(Kind::Resource(r)) = &stream.as_ref().map(Value::kind) {
         if let Some(cell) = res::cell_of(r) {
             if let Some(mut st) = cell.take() {
                 r.close();
@@ -215,7 +216,10 @@ fn socket_atmark(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// changes the mode through its stream first.
 fn set_blocking(vm: &mut Vm, a: &Args, blocking: bool) -> VmResult<Value> {
     let state = with_sock(a, 0, |s| (s.sock.is_closed(), s.stream.clone()));
-    if let Some((false, Some(Value::Resource(r)))) = state {
+    if let Some(Owned::Resource(r)) = state
+        .and_then(|(closed, s)| (!closed).then_some(s).flatten())
+        .map(Value::into_owned)
+    {
         if let Some(cell) = res::cell_of(&r).filter(|c| !r.is_closed() && !c.is_closed()) {
             let rc = res::with_stream(vm, &cell, |s| {
                 s.set_option(&mut StreamOption::Blocking(blocking))
@@ -365,9 +369,9 @@ fn socket_select(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let mut originals: [Option<ZArray>; 3] = [None, None, None];
     let mut converted: [Option<Vec<php_sockets::Value>>; 3] = [None, None, None];
     for i in 0..3 {
-        if let Value::Array(arr) = a.at(i) {
+        if let Owned::Array(arr) = a.at(i).into_owned() {
             let mut vals = Vec::with_capacity(arr.len());
-            for (_, v) in arr.iter() {
+            for (_, v) in &arr {
                 vals.push(conv::to_svalue(vm, &v.deref())?);
             }
             converted[i] = Some(vals);

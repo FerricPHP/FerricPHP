@@ -6,6 +6,7 @@
 //! `SSL_CTX_set_psk_find_session_callback`, which the `openssl` crate does
 //! not wrap, hence the small FFI block below).
 
+use php_runtime::Kind;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -110,11 +111,14 @@ fn call_psk_cb(cb: &Value, identity: Option<&[u8]>) -> Result<Option<PskValue>, 
                 return Err(());
             }
         };
-        match &ret {
-            Value::Null => Ok(None),
-            Value::Object(o) if php_vm::object::class_of(o).name.as_bytes() == b"Openssl\\Psk" => {
-                let get = |vm: &mut Vm, name: &str| match vm.get_property(o, name) {
-                    Ok(Value::Str(s)) => Some(s.as_bytes().to_vec()),
+        match ret.kind() {
+            Kind::Undef | Kind::Null => Ok(None),
+            Kind::Object(o) if php_vm::object::class_of(o).name.as_bytes() == b"Openssl\\Psk" => {
+                let get = |vm: &mut Vm, name: &str| match vm
+                    .get_property(o, name)
+                    .map(Value::try_into_str)
+                {
+                    Ok(Ok(s)) => Some(s.as_bytes().to_vec()),
                     _ => None,
                 };
                 let psk = get(vm, "psk");
@@ -270,12 +274,12 @@ fn validate(vm: &mut Vm, name: &str, cb: &Value, persistent: bool) -> Option<Val
         return None;
     }
     if !vm.is_callable(cb) {
-        let detail = match cb {
-            Value::Str(s) => format!(
+        let detail = match cb.kind() {
+            Kind::Str(s) => format!(
                 "function \"{}\" not found or invalid function name",
                 s.to_string_lossy()
             ),
-            Value::Array(_) => "array callback must have exactly two members".to_string(),
+            Kind::Array(_) => "array callback must have exactly two members".to_string(),
             _ => "no array or string given".to_string(),
         };
         let t = vm.throw(

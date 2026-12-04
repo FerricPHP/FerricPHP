@@ -8,6 +8,7 @@
 //! — as `(object, method)` pairs that follow the object when it is
 //! swapped, exactly like the C extension's `calling_scope == NULL` trick.
 
+use php_runtime::{Kind, KindMut, Owned};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -90,7 +91,7 @@ type State = Rc<ParserState>;
 
 /// The parser state of argument 0 (typed `XMLParser` by the signature).
 fn state_of(vm: &mut Vm, a: &Args) -> VmResult<(Obj, State)> {
-    if let Value::Object(o) = a.at(0) {
+    if let Owned::Object(o) = a.at(0).into_owned() {
         if let Some(s) = object::internal::<State, _>(&o, |s| Rc::clone(s)) {
             return Ok((o, s));
         }
@@ -282,27 +283,26 @@ impl XmlHandlers for VmHandlers<'_> {
 /// `None` when it is not an array.
 fn with_array<R>(r: &PhpRef, f: impl FnOnce(&mut HashTable) -> R) -> Option<R> {
     let mut v = r.try_borrow_mut()?;
-    match &mut *v {
-        Value::Array(a) => Some(f(a.make_mut())),
-        Value::Reference(inner) => {
-            let inner = inner.clone();
-            drop(v);
-            with_array(&inner, f)
-        }
-        _ => None,
-    }
+    let inner = if let Kind::Reference(inner) = v.kind() {
+        inner.clone()
+    } else {
+        let out = match v.kind_mut() {
+            KindMut::Array(mut a) => Some(f(a.make_mut())),
+            _ => None,
+        };
+        return out;
+    };
+    drop(v);
+    with_array(&inner, f)
 }
 
 /// Runs `f` on the array element `v` (looking through a reference).
-fn with_elem<R>(v: &mut Value, f: impl FnOnce(&mut HashTable) -> R) -> Option<R> {
-    match v {
-        Value::Array(a) => Some(f(a.make_mut())),
-        Value::Reference(r) => {
-            let r = r.clone();
-            with_array(&r, f)
-        }
-        _ => None,
+fn with_elem<R>(v: &mut php_runtime::Slot, f: impl FnOnce(&mut HashTable) -> R) -> Option<R> {
+    if let Kind::Reference(r) = v.kind() {
+        let r = r.clone();
+        return with_array(&r, f);
     }
+    v.as_array_mut().map(f)
 }
 
 fn entry_value(entry: StructEntry) -> Value {
@@ -426,14 +426,16 @@ impl StructSink for RefSink {
     fn append_value(&mut self, index: i64, text: &[u8]) -> Option<bool> {
         with_array(&self.data, |a| {
             let e = a.get_mut(&ArrayKey::Int(index))?;
-            with_elem(e, |e| match e.get_mut(&ArrayKey::from("value")) {
-                Some(Value::Str(s)) => {
-                    let mut b = s.as_bytes().to_vec();
-                    b.extend_from_slice(text);
-                    *s = ZStr::from(b);
-                    true
+            with_elem(e, |e| {
+                match e.get_mut(&ArrayKey::from("value")).map(|v| v.kind_mut()) {
+                    Some(KindMut::Str(mut s)) => {
+                        let mut b = s.as_bytes().to_vec();
+                        b.extend_from_slice(text);
+                        *s = ZStr::from(b);
+                        true
+                    }
+                    _ => false,
                 }
-                _ => false,
             })
         })
         .flatten()
@@ -457,21 +459,22 @@ impl StructSink for RefSink {
             let e = a.get_mut(&pos)?;
             with_elem(e, |e| {
                 let is_cdata = matches!(
-                    e.get(&ArrayKey::from("type")).map(Value::deref),
-                    Some(Value::Str(t)) if t.as_bytes() == b"cdata"
+                    e.get(&ArrayKey::from("type")).map(Value::deref).map(Value::into_owned),
+                    Some(Owned::Str(t)) if t.as_bytes() == b"cdata"
                 );
                 if !is_cdata {
                     return false;
                 }
-                match e.get_mut(&ArrayKey::from("value")) {
-                    Some(Value::Str(s)) => {
+                let out = match e.get_mut(&ArrayKey::from("value")).map(|v| v.kind_mut()) {
+                    Some(KindMut::Str(mut s)) => {
                         let mut b = s.as_bytes().to_vec();
                         b.extend_from_slice(text);
                         *s = ZStr::from(b);
                         true
                     }
                     _ => false,
-                }
+                };
+                out
             })
         })
         .flatten()
@@ -617,8 +620,8 @@ fn xml_parse_into_struct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 // ---------------------------------------------------------------------
 
 fn create(vm: &mut Vm, a: &Args, ns: bool) -> VmResult<Value> {
-    let encoding = a.opt(0).map(|v| match v {
-        Value::Str(s) => s.as_bytes().to_vec(),
+    let encoding = a.opt(0).map(|v| match v.into_owned() {
+        Owned::Str(s) => s.as_bytes().to_vec(),
         _ => Vec::new(),
     });
     let parser = if ns {
@@ -681,7 +684,7 @@ fn xml_parser_set_option(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (_, st) = state_of(vm, a)?;
     let opt = a.int(1);
     let value = a.at(2);
-    if !matches!(value, Value::Bool(_) | Value::Int(_) | Value::Str(_)) {
+    if !matches!(value.kind(), Kind::Bool(_) | Kind::Int(_) | Kind::Str(_)) {
         vm.php_warning(&format!(
             "Argument #3 ($value) must be of type string|int|bool, {} given",
             value.type_name()
@@ -751,19 +754,24 @@ enum HandlerArg {
 }
 
 fn classify(vm: &mut Vm, v: Value) -> HandlerArg {
-    match v {
-        Value::Null => HandlerArg::Null,
-        v if vm.is_callable(&v) => HandlerArg::Callable(v),
-        Value::Str(s) => HandlerArg::Name(s),
-        _ => HandlerArg::Invalid,
+    if v.is_null() {
+        return HandlerArg::Null;
+    }
+    if vm.is_callable(&v) {
+        return HandlerArg::Callable(v);
+    }
+    match v.try_into_str() {
+        Ok(s) => HandlerArg::Name(s),
+        Err(_) => HandlerArg::Invalid,
     }
 }
 
 /// The string a `S` parameter would accept (callable strings included).
 fn as_string(arg: &HandlerArg) -> Option<ZStr> {
     match arg {
-        HandlerArg::Name(s) | HandlerArg::Callable(Value::Str(s)) => Some(s.clone()),
-        _ => None,
+        HandlerArg::Name(s) => Some(s.clone()),
+        HandlerArg::Callable(v) => v.as_str().cloned(),
+        HandlerArg::Null | HandlerArg::Invalid => None,
     }
 }
 
@@ -874,7 +882,10 @@ fn xml_set_element_handler(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 (s, e)
             }
             _ => {
-                let n = if matches!(a.at(1), Value::Null | Value::Str(_)) {
+                let n = if matches!(
+                    a.at(1).into_owned(),
+                    Owned::Undef | Owned::Null | Owned::Str(_)
+                ) {
                     3
                 } else {
                     2
@@ -912,7 +923,7 @@ single_setter! {
 
 fn xml_set_object(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (_, st) = state_of(vm, a)?;
-    let Value::Object(new_this) = a.at(1) else {
+    let Owned::Object(new_this) = a.at(1).into_owned() else {
         return Ok(Value::Bool(true));
     };
     let old = st.object.borrow().clone();
@@ -950,7 +961,7 @@ fn xml_set_object(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 /// `zend_objects_not_comparable`.
 fn not_comparable(_vm: &mut Vm, l: &Value, r: &Value) -> VmResult<Option<i32>> {
-    if let (Value::Object(a), Value::Object(b)) = (l, r) {
+    if let (Kind::Object(a), Kind::Object(b)) = (l.kind(), r.kind()) {
         if Obj::ptr_eq(a, b) {
             return Ok(Some(0));
         }
@@ -1081,6 +1092,8 @@ fn handler_sig(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     #[test]
     fn handler_parameters_reflect_the_stub_type() {
@@ -1091,7 +1104,9 @@ mod tests {
             let s = php_vm::ext::parse_signature(&sig);
             for p in &s.params[1..] {
                 assert_eq!(
-                    p.ty.as_ref().map(|t| t.to_php_string()).as_deref(),
+                    p.ty.as_ref()
+                        .map(php_vm::types::TypeDecl::to_php_string)
+                        .as_deref(),
                     Some("callable|string|null"),
                     "{sig}"
                 );
@@ -1128,14 +1143,14 @@ mod tests {
         e.set("tag", StructValue::Str(b"A".to_vec()));
         e.set("type", StructValue::Str(b"open".to_vec()));
         e.set("level", StructValue::Int(1));
-        let Value::Array(a) = entry_value(e) else {
+        let Owned::Array(a) = entry_value(e).into_owned() else {
             panic!("not an array")
         };
         let keys: Vec<String> = a
             .keys()
-            .map(|k| match k {
-                ArrayKey::Str(s) => s.to_string_lossy(),
-                ArrayKey::Int(i) => i.to_string(),
+            .map(|k| match k.kind() {
+                KeyRef::Str(s) => s.to_string_lossy(),
+                KeyRef::Int(i) => i.to_string(),
             })
             .collect();
         assert_eq!(keys, ["tag", "type", "level"]);
@@ -1162,19 +1177,21 @@ mod tests {
         sink.mark_complete(0);
         assert!(sink.add_index(b"A", 0));
         assert!(sink.add_index(b"A", 1));
-        let Value::Array(d) = data.get() else {
+        let Owned::Array(d) = data.get().into_owned() else {
             panic!()
         };
-        let Some(Value::Array(first)) = d.get_int(0).cloned() else {
+        let Some(Owned::Array(first)) = d.get_int(0).cloned().map(Value::into_owned) else {
             panic!()
         };
-        assert!(matches!(first.get_str(b"value"), Some(Value::Str(s)) if s.as_bytes() == b"xy"));
         assert!(
-            matches!(first.get_str(b"type"), Some(Value::Str(s)) if s.as_bytes() == b"complete")
+            matches!(first.get_str(b"value").map(Value::kind), Some(Kind::Str(s)) if s.as_bytes() == b"xy")
         );
-        let Value::Array(i) = info.get() else {
+        assert!(
+            matches!(first.get_str(b"type").map(Value::kind), Some(Kind::Str(s)) if s.as_bytes() == b"complete")
+        );
+        let Owned::Array(i) = info.get().into_owned() else {
             panic!()
         };
-        assert!(matches!(i.get_str(b"A"), Some(Value::Array(l)) if l.len() == 2));
+        assert!(matches!(i.get_str(b"A").map(Value::kind), Some(Kind::Array(l)) if l.len() == 2));
     }
 }

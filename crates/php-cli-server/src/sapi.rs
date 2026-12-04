@@ -12,6 +12,7 @@
 use crate::headers::{HeaderFacts, HeaderOp, SapiHeaders};
 use crate::request::Request;
 use php_runtime::{ArrayKey, Value, ZArray, ZStr};
+use php_runtime::{KeyRef, Kind, Owned};
 use php_vm::ext::{Args, Extension, ModuleBuilder, NativeFn};
 use php_vm::{Throw, Vm, VmOptions, VmResult};
 use std::cell::{Cell, RefCell};
@@ -543,7 +544,7 @@ fn add_response_header(vm: &mut Vm, line: &[u8], replace: bool, code: i64) -> Vm
 fn header_remove(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let name = a
         .opt(0)
-        .filter(|v| !matches!(v, Value::Null))
+        .filter(|v| !matches!(v.kind(), Kind::Undef | Kind::Null))
         .map(|_| a.str(0));
     let r = ctx_or(Ok(false), |c| match &name {
         None => c.header_op(HeaderOp::DeleteAll),
@@ -632,8 +633,8 @@ fn setcookie_common(vm: &mut Vm, a: &mut Args, raw: bool) -> VmResult<Value> {
         value: a.has(1).then(|| a.str(1).as_bytes().to_vec()),
         ..Cookie::default()
     };
-    match a.get(2) {
-        Some(Value::Array(opts)) => {
+    match a.get(2).map(Value::into_owned) {
+        Some(Owned::Array(opts)) => {
             if (3..7).any(|i| a.has(i)) {
                 return Err(vm.throw(
                     "ArgumentCountError",
@@ -642,9 +643,9 @@ fn setcookie_common(vm: &mut Vm, a: &mut Args, raw: bool) -> VmResult<Value> {
                     ),
                 ));
             }
-            for (k, v) in opts.iter() {
+            for (k, v) in &opts {
                 let v = v.deref();
-                let ArrayKey::Str(k) = k else {
+                let KeyRef::Str(k) = k.kind() else {
                     return Err(vm.throw(
                         "ValueError",
                         &format!("{func}(): option array cannot have numeric keys"),
@@ -668,7 +669,7 @@ fn setcookie_common(vm: &mut Vm, a: &mut Args, raw: bool) -> VmResult<Value> {
                 }
             }
         }
-        Some(v) => c.expires = vm.value_to_int(&v)?,
+        Some(v) => c.expires = vm.value_to_int(&Value::from(v))?,
         None => {}
     }
     if a.has(3) {
@@ -949,7 +950,7 @@ fn apache_response_headers(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 #[allow(clippy::unnecessary_wraps)]
 pub fn router_return(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let v = a.at(0);
-    with_ctx(|c| c.router_declined.set(matches!(v, Value::Bool(false))));
+    with_ctx(|c| c.router_declined.set(matches!(v.kind(), Kind::Bool(false))));
     Ok(v)
 }
 
@@ -1231,8 +1232,8 @@ fn open_script_handle(vm: &mut Vm, path: &[u8]) -> Option<php_runtime::Resource>
     .flatten();
     let handle = stream.map(|s| php_ext_streams::res::new_stream(s, None));
     php_runtime::Resource::set_next_handle(number);
-    match handle {
-        Some(Value::Resource(r)) => Some(r),
+    match handle.map(Value::into_owned) {
+        Some(Owned::Resource(r)) => Some(r),
         _ => None,
     }
 }
@@ -1465,7 +1466,7 @@ fn powered_by_line() -> &'static [u8] {
 /// them, the uploads it did not move are deleted, and the INI directives it
 /// changed go back. Then the VM goes back to `boot`, the worker script's
 /// own context (its output and `php://input`). What is not undone, as for
-/// FrankenPHP's workers: the script's objects, globals, handlers,
+/// `FrankenPHP`'s workers: the script's objects, globals, handlers,
 /// resources and `putenv()` (the environment is the process's, shared by
 /// every worker thread).
 pub fn worker_request_end(

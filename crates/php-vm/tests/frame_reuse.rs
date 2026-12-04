@@ -1,6 +1,8 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Reuse and argument-introspection regressions for pooled user frames.
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use php_runtime::{Value, ZStr};
 use php_vm::vm::{Frame, FrameKind};
 use php_vm::{Vm, VmOptions};
@@ -64,9 +66,7 @@ fn oversized_frame_buffers_are_released_and_values_dropped() {
     frame
         .slots
         .edit_tmps_storage(|t| t.resize(1024, Value::Str(value.clone())));
-    frame
-        .args_mut()
-        .resize(1024, Some(Value::Str(value.clone())));
+    frame.args_mut().resize(1024, Value::Str(value.clone()));
     frame
         .cold_mut()
         .named
@@ -77,7 +77,7 @@ fn oversized_frame_buffers_are_released_and_values_dropped() {
     frame.cold_mut().silence_saved.resize(1024, 1);
     {
         let mut vars = frame.vars().borrow_mut();
-        vars.slots.resize(1024, Some(Value::Str(value.clone())));
+        vars.slots.resize(1024, Value::Str(value.clone()));
         vars.names.to_mut().resize(1024, value);
     }
     let class = vm.classes[&ZStr::from("stdclass")].clone();
@@ -89,7 +89,7 @@ fn oversized_frame_buffers_are_released_and_values_dropped() {
     frame
         .slots
         .edit_tmps_storage(|t| t.push(Value::Object(object.clone())));
-    frame.args_mut().push(Some(Value::Object(object.clone())));
+    frame.args_mut().push(Value::Object(object.clone()));
     frame
         .cold_mut()
         .named
@@ -98,7 +98,7 @@ fn oversized_frame_buffers_are_released_and_values_dropped() {
         .vars()
         .borrow_mut()
         .slots
-        .push(Some(Value::Object(object.clone())));
+        .push(Value::Object(object.clone()));
     assert_eq!(object.refcount(), 9);
     frame.clear_for_pool(&vm.empty_code);
     assert_eq!(object.refcount(), 1);
@@ -121,13 +121,13 @@ fn ordinary_buffers_retain_capacity_and_shared_stores_survive() {
     let mut frame = Frame::new_pooled(vm.empty_code.clone());
     frame.slots.edit_tmps_storage(|t| t.push(Value::Int(42)));
     let capacity = frame.slots.edit_tmps_storage(|t| t.capacity());
-    frame.vars().borrow_mut().slots.push(Some(Value::Int(42)));
+    frame.vars().borrow_mut().slots.push(Value::Int(42));
     let shared = frame.vars().clone();
     frame.clear_for_pool(&vm.empty_code);
     assert_eq!(frame.slots.edit_tmps_storage(|t| t.capacity()), capacity);
     assert!(frame.slots.tmps().is_empty());
     assert!(!Rc::ptr_eq(&shared, frame.vars()));
-    assert!(matches!(shared.borrow().slots[0], Some(Value::Int(42))));
+    assert!(shared.borrow().slots[0].as_int() == Some(42));
     assert!(frame.vars().borrow().slots.is_empty());
 }
 
@@ -190,7 +190,8 @@ fn unpacked_assertion_rejects_generated_positional_description() {
 }
 
 fn reference_phpt(path: &str) {
-    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-vm")).join("../../modules/php-src");
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-vm"))
+        .join("../../modules/php-src");
     let text = std::fs::read_to_string(root.join(path)).expect("read-only reference PHPT");
     let (_, file) = text.split_once("--FILE--\n").expect("FILE section");
     let (source, expected) = file
@@ -306,7 +307,8 @@ var_dump($partial->bindTo(new C, D::class));
 }
 
 fn reference_fatal_phpt(path: &str) {
-    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-vm")).join("../../modules/php-src");
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-vm"))
+        .join("../../modules/php-src");
     let text = std::fs::read_to_string(root.join(path)).expect("read-only reference PHPT");
     let (_, file) = text.split_once("--FILE--\n").expect("FILE section");
     let (source, expected) = file.split_once("--EXPECTF--\n").expect("EXPECTF section");
@@ -407,7 +409,8 @@ fn pfa_closure_invoke_unknown_default_matches_reference() {
 
 #[test]
 fn func_num_args_reference_locations_are_exact() {
-    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-vm")).join("../../modules/php-src");
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-vm"))
+        .join("../../modules/php-src");
     let text = std::fs::read_to_string(root.join("Zend/tests/func_num_args_basic.phpt"))
         .expect("reference PHPT");
     let (_, file) = text.split_once("--FILE--\n").expect("FILE");

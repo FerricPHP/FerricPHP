@@ -1100,7 +1100,7 @@ impl Doc {
         let mut polled = 0usize;
         while let Some((lxn, parent, depth)) = stack.pop() {
             polled += 1;
-            if polled % BUDGET_POLL == 0 {
+            if polled.is_multiple_of(BUDGET_POLL) {
                 budget(0)?;
             }
             let kind = match lxn.node_type() {

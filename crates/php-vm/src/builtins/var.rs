@@ -9,6 +9,7 @@ use crate::func::Args;
 use crate::object;
 use crate::vm::{Vm, VmResult};
 use php_runtime::{ArrayKey, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 
 fn var_dump(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let _scope = dump::begin_dump();
@@ -96,14 +97,14 @@ fn gettype(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn get_debug_type(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let v = a.at(0);
-    Ok(sv(match &v {
-        Value::Null => "null".to_string(),
-        Value::Bool(_) => "bool".into(),
-        Value::Int(_) => "int".into(),
-        Value::Float(_) => "float".into(),
-        Value::Str(_) => "string".into(),
-        Value::Array(_) => "array".into(),
-        Value::Resource(r) => {
+    Ok(sv(match v.kind() {
+        Kind::Undef | Kind::Null => "null".to_string(),
+        Kind::Bool(_) => "bool".into(),
+        Kind::Int(_) => "int".into(),
+        Kind::Float(_) => "float".into(),
+        Kind::Str(_) => "string".into(),
+        Kind::Array(_) => "array".into(),
+        Kind::Resource(r) => {
             if r.is_closed() {
                 "resource (closed)".into()
             } else {
@@ -113,7 +114,7 @@ fn get_debug_type(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 )
             }
         }
-        Value::Object(o) => {
+        Kind::Object(o) => {
             let c = object::class_of(o);
             if c.flags & crate::class::cflags::ANON != 0 {
                 let parent = c
@@ -126,7 +127,7 @@ fn get_debug_type(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 c.name.to_string_lossy()
             }
         }
-        Value::Reference(_) => String::new(),
+        Kind::Reference(_) => String::new(),
     }))
 }
 
@@ -148,35 +149,39 @@ fn settype(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             }
         },
         b"bool" | b"boolean" => Value::Bool(vm.to_bool(&v)?),
-        b"array" => match v {
-            Value::Array(_) => v,
-            Value::Null => Value::Array(ZArray::new()),
-            Value::Object(o) => Value::Array(vm.object_to_array(&o)?),
-            Value::Float(f) if f.is_nan() => {
+        b"array" => match v.kind() {
+            Kind::Array(_) => v,
+            Kind::Undef | Kind::Null => Value::Array(ZArray::new()),
+            Kind::Object(o) => Value::Array(vm.object_to_array(o)?),
+            Kind::Float(f) if f.is_nan() => {
                 vm.warning("unexpected NAN value was coerced to array")?;
                 Value::Array(ZArray::from_values([r.get()]))
             }
-            other => Value::Array(ZArray::from_values([other])),
+            _ => {
+                let other = v;
+                Value::Array(ZArray::from_values([other]))
+            }
         },
         b"null" => {
-            if matches!(v, Value::Float(f) if f.is_nan()) {
+            if matches!(v.kind(), Kind::Float(f) if f.is_nan()) {
                 vm.warning("unexpected NAN value was coerced to null")?;
             }
             Value::Null
         }
-        b"object" => match v {
-            Value::Object(_) => v,
-            Value::Array(arr) => vm.array_to_object(&arr)?,
-            Value::Null => vm.create_std_object_vm()?,
-            other => {
-                let other = if matches!(other, Value::Float(f) if f.is_nan()) {
+        b"object" => match v.kind() {
+            Kind::Object(_) => v,
+            Kind::Array(arr) => vm.array_to_object(arr)?,
+            Kind::Undef | Kind::Null => vm.create_std_object_vm()?,
+            _ => {
+                let other = v;
+                let other = if matches!(other.kind(), Kind::Float(f) if f.is_nan()) {
                     vm.warning("unexpected NAN value was coerced to object")?;
                     r.get()
                 } else {
                     other
                 };
                 let o = vm.create_std_object_vm()?;
-                if let Value::Object(obj) = &o {
+                if let Some(obj) = o.as_object() {
                     vm.write_dynamic_prop(obj, ZStr::from("scalar"), other);
                 }
                 o
@@ -195,7 +200,7 @@ fn intval(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let v = a.at(0);
     let base = if a.has(1) { i(a, 1) } else { 10 };
     if base != 10 {
-        if let Value::Str(s) = &v {
+        if let Some(s) = v.as_str() {
             // `ZEND_STRTOL(str, NULL, (int)base)`: the base is cut to a C
             // `int`, and one `strtol()` refuses (neither 0 nor 2..=36)
             // gives 0.
@@ -248,7 +253,7 @@ fn intval(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             };
             let digits: String = t
                 .chars()
-                .take_while(|c| c.to_digit(u32::try_from(base).unwrap_or(10)).is_some())
+                .take_while(|c| c.is_digit(u32::try_from(base).unwrap_or(10)))
                 .collect();
             let n = i128::from_str_radix(&digits, u32::try_from(base).unwrap_or(10)).unwrap_or(0);
             let n = if neg { -n } else { n };
@@ -277,49 +282,49 @@ fn boolval(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 macro_rules! is_fn {
     ($name:ident, $pat:pat) => {
         fn $name(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-            Ok(Value::Bool(matches!(a.at(0), $pat)))
+            Ok(Value::Bool(matches!(a.at(0).into_owned(), $pat)))
         }
     };
 }
 
-is_fn!(is_int, Value::Int(_));
-is_fn!(is_float, Value::Float(_));
-is_fn!(is_string, Value::Str(_));
-is_fn!(is_bool, Value::Bool(_));
-is_fn!(is_array, Value::Array(_));
-is_fn!(is_object, Value::Object(_));
-is_fn!(is_null, Value::Null);
+is_fn!(is_int, Owned::Int(_));
+is_fn!(is_float, Owned::Float(_));
+is_fn!(is_string, Owned::Str(_));
+is_fn!(is_bool, Owned::Bool(_));
+is_fn!(is_array, Owned::Array(_));
+is_fn!(is_object, Owned::Object(_));
+is_fn!(is_null, Owned::Undef | Owned::Null);
 is_fn!(
     is_scalar,
-    Value::Int(_) | Value::Float(_) | Value::Str(_) | Value::Bool(_)
+    Owned::Int(_) | Owned::Float(_) | Owned::Str(_) | Owned::Bool(_)
 );
 
 fn is_resource(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Bool(
-        matches!(a.at(0), Value::Resource(r) if !r.is_closed()),
+        matches!(a.at(0).into_owned(), Owned::Resource(r) if !r.is_closed()),
     ))
 }
 
 fn is_numeric(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::Bool(match a.at(0) {
-        Value::Int(_) | Value::Float(_) => true,
-        Value::Str(s) => php_runtime::numeric::is_numeric(s.as_bytes()),
+    Ok(Value::Bool(match a.at(0).into_owned() {
+        Owned::Int(_) | Owned::Float(_) => true,
+        Owned::Str(s) => php_runtime::numeric::is_numeric(s.as_bytes()),
         _ => false,
     }))
 }
 
 fn is_iterable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::Bool(match a.at(0) {
-        Value::Array(_) => true,
-        Value::Object(o) => vm.instance_of(&o, b"traversable"),
+    Ok(Value::Bool(match a.at(0).into_owned() {
+        Owned::Array(_) => true,
+        Owned::Object(o) => vm.instance_of(&o, b"traversable"),
         _ => false,
     }))
 }
 
 fn is_countable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    Ok(Value::Bool(match a.at(0) {
-        Value::Array(_) => true,
-        Value::Object(o) => vm.instance_of(&o, b"countable"),
+    Ok(Value::Bool(match a.at(0).into_owned() {
+        Owned::Array(_) => true,
+        Owned::Object(o) => vm.instance_of(&o, b"countable"),
         _ => false,
     }))
 }
@@ -332,7 +337,7 @@ fn is_countable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// call a full resolution builds and drops (~250 instructions). Any other
 /// string is resolved in full.
 fn is_defined_function_name(vm: &Vm, v: &Value) -> bool {
-    let Value::Str(s) = v else {
+    let Some(s) = v.as_str() else {
         return false;
     };
     let name = s.as_bytes();
@@ -349,33 +354,40 @@ fn is_callable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Ok(Value::Bool(true));
     }
     let r = if syntax_only {
-        match &v {
-            Value::Str(_) => true,
-            Value::Object(_) => vm.is_callable_value(&v),
-            Value::Array(x) => {
+        match v.kind() {
+            Kind::Str(_) => true,
+            Kind::Object(_) => vm.is_callable_value(&v),
+            Kind::Array(x) => {
                 x.len() == 2
                     && matches!(
-                        x.get(&ArrayKey::Int(0)).map(Value::deref),
-                        Some(Value::Object(_) | Value::Str(_))
+                        x.get(&ArrayKey::Int(0))
+                            .map(Value::deref)
+                            .map(Value::into_owned),
+                        Some(Owned::Object(_) | Owned::Str(_))
                     )
                     && matches!(
-                        x.get(&ArrayKey::Int(1)).map(Value::deref),
-                        Some(Value::Str(_))
+                        x.get(&ArrayKey::Int(1))
+                            .map(Value::deref)
+                            .map(Value::into_owned),
+                        Some(Owned::Str(_))
                     )
             }
             _ => false,
         }
     } else {
-        let is_relative_array = match &v {
-            Value::Array(x) if x.len() == 2 => {
+        let is_relative_array = match v.kind() {
+            Kind::Array(x) if x.len() == 2 => {
                 let target = x.get(&ArrayKey::Int(0)).map(Value::deref);
                 let method = x.get(&ArrayKey::Int(1)).map(Value::deref);
-                match (target, method) {
-                    (Some(Value::Object(o)), Some(Value::Str(m))) => {
-                        let cname = object::class_of(&o).name.clone();
+                match (
+                    target.as_ref().map(Value::kind),
+                    method.as_ref().map(Value::kind),
+                ) {
+                    (Some(Kind::Object(o)), Some(Kind::Str(m))) => {
+                        let cname = object::class_of(o).name.clone();
                         Some((cname, m.clone()))
                     }
-                    (Some(Value::Str(cname)), Some(Value::Str(m))) => {
+                    (Some(Kind::Str(cname)), Some(Kind::Str(m))) => {
                         Some((cname.clone(), m.clone()))
                     }
                     _ => None,

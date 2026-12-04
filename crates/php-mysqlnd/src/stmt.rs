@@ -8,6 +8,7 @@
 //! prepare, parameter binding and binary encoding, execute, buffered /
 //! unbuffered / cursor fetching, long data, reset and close.
 
+use php_runtime::Kind;
 use std::cell::{RefCell, RefMut};
 use std::rc::Rc;
 
@@ -474,9 +475,11 @@ impl StmtData {
         // the values the request is built from (`copies`, or the dereferenced bound value)
         let mut data: Vec<Value> = params
             .iter()
-            .map(|p| match &p.value {
-                Some(Value::Reference(r)) => r.get(),
-                Some(v) => v.clone(),
+            .map(|p| match p.value.as_ref() {
+                Some(v) => match v.kind() {
+                    Kind::Reference(r) => r.get(),
+                    _ => v.clone(),
+                },
                 None => Value::Null,
             })
             .collect();
@@ -484,12 +487,12 @@ impl StmtData {
         let mut resend = false;
         for (i, p) in params.iter().enumerate() {
             let v = &mut data[i];
-            if !matches!(v, Value::Null)
+            if !v.is_null()
                 && matches!(
                     p.type_,
                     MYSQL_TYPE_LONG | MYSQL_TYPE_LONGLONG | MYSQL_TYPE_TINY
                 )
-                && !matches!(v, Value::Int(_))
+                && !matches!(v.kind(), Kind::Int(_))
             {
                 let d = v.to_double(ctx)?;
                 #[allow(clippy::cast_precision_loss)]
@@ -509,9 +512,9 @@ impl StmtData {
                 if t == MYSQL_TYPE_LONG {
                     t = MYSQL_TYPE_LONGLONG;
                 }
-                if !matches!(data[i], Value::Null)
+                if !data[i].is_null()
                     && matches!(t, MYSQL_TYPE_LONG | MYSQL_TYPE_LONGLONG)
-                    && matches!(data[i], Value::Str(_))
+                    && matches!(data[i].kind(), Kind::Str(_))
                 {
                     t = MYSQL_TYPE_VAR_STRING;
                 }
@@ -521,14 +524,16 @@ impl StmtData {
         self.send_types_to_server = resend;
         // 2. calculate_param_values_size: conversions
         for (i, p) in params.iter().enumerate() {
-            if p.type_ != MYSQL_TYPE_LONG_BLOB && matches!(data[i], Value::Null) {
+            if p.type_ != MYSQL_TYPE_LONG_BLOB && data[i].is_null() {
                 continue;
             }
             match p.type_ {
-                MYSQL_TYPE_LONGLONG | MYSQL_TYPE_LONG if !matches!(data[i], Value::Str(_)) => {
+                MYSQL_TYPE_LONGLONG | MYSQL_TYPE_LONG
+                    if !matches!(data[i].kind(), Kind::Str(_)) =>
+                {
                     data[i] = Value::Int(data[i].to_long(ctx)?);
                 }
-                MYSQL_TYPE_VAR_STRING if !matches!(data[i], Value::Str(_)) => {
+                MYSQL_TYPE_VAR_STRING if !matches!(data[i].kind(), Kind::Str(_)) => {
                     data[i] = Value::Str(data[i].to_zstr(ctx)?);
                 }
                 _ => {}
@@ -537,7 +542,7 @@ impl StmtData {
         // 3. store_param_values
         for (i, p) in params.iter().enumerate() {
             let unbound = p.value.is_none();
-            if !unbound && matches!(data[i], Value::Null) {
+            if !unbound && data[i].is_null() {
                 out[null_offset + i / 8] |= 1 << (i & 7);
                 continue;
             }
@@ -547,13 +552,13 @@ impl StmtData {
                     out.extend_from_slice(&d.to_le_bytes());
                 }
                 MYSQL_TYPE_LONGLONG | MYSQL_TYPE_LONG | MYSQL_TYPE_TINY => {
-                    if let Value::Str(s) = &data[i] {
+                    if let Kind::Str(s) = data[i].kind() {
                         put_lenenc(&mut out, s.len() as u64);
                         out.extend_from_slice(s.as_bytes());
                     } else {
-                        let l = match data[i] {
-                            Value::Int(l) => l,
-                            ref v => v.to_long(ctx)?,
+                        let l = match data[i].kind() {
+                            Kind::Int(l) => *l,
+                            _ => data[i].to_long(ctx)?,
                         };
                         match p.type_ {
                             MYSQL_TYPE_LONGLONG => out.extend_from_slice(&l.to_le_bytes()),
@@ -574,9 +579,9 @@ impl StmtData {
                     }
                 }
                 MYSQL_TYPE_VAR_STRING => {
-                    let s: ZStr = match &data[i] {
-                        Value::Str(s) => s.clone(),
-                        v => v.to_zstr(ctx)?,
+                    let s: ZStr = match data[i].kind() {
+                        Kind::Str(s) => s.clone(),
+                        _ => data[i].to_zstr(ctx)?,
                     };
                     put_lenenc(&mut out, s.len() as u64);
                     out.extend_from_slice(s.as_bytes());

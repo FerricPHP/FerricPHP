@@ -23,6 +23,7 @@ mod misc;
 mod strings;
 mod url;
 
+use php_runtime::Kind;
 use php_runtime::{ArrayKey, HashTable, Value, ZArray, ZStr};
 use php_stdstr::error::{Level, Notices, StdError, StdResult};
 use php_vm::ext::{Extension, ModuleBuilder, Throw, VmResult};
@@ -149,10 +150,10 @@ pub(crate) fn type_name(v: &Value) -> String {
 /// Converts a value with `zval_get_string()` semantics; plain strings and
 /// integers avoid the VM round trip.
 pub(crate) fn to_str(vm: &mut Vm, v: &Value) -> VmResult<ZStr> {
-    match v {
-        Value::Str(s) => Ok(s.clone()),
-        Value::Reference(r) => to_str(vm, &r.get()),
-        other => vm.value_to_string(other),
+    match v.kind() {
+        Kind::Str(s) => Ok(s.clone()),
+        Kind::Reference(r) => to_str(vm, &r.get()),
+        _ => vm.value_to_string(v),
     }
 }
 

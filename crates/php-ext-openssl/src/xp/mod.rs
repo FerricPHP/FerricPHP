@@ -34,6 +34,7 @@ pub(crate) fn reset_request() {
     early::reset_request();
 }
 
+use php_runtime::Owned;
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{BorrowedFd, FromRawFd};
 use std::time::{Duration, Instant};
@@ -295,7 +296,7 @@ fn take_exception() -> Option<php_vm::ext::Throw> {
 
 /// The `session_stream` context option's TLS state (cloned context only).
 fn session_stream(opts: &SslOpts) -> Option<SessionParent> {
-    let Some(Value::Resource(r)) = opts.get("session_stream") else {
+    let Some(Owned::Resource(r)) = opts.get("session_stream").map(Value::into_owned) else {
         return None;
     };
     let cell = php_ext_streams::res::cell_of(&r)?;

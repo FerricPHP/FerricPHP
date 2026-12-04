@@ -14,6 +14,7 @@ use crate::object::{state_of, SplObject};
 use crate::serial;
 use crate::util::{private_prop, this_obj, to_long, DimKind};
 use php_runtime::{ops, ArrayKey, HashTable, Obj, RtResult, RuntimeError, Value, ZArray, ZStr};
+use php_runtime::{Kind, Owned};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -90,9 +91,11 @@ impl ObjectStorage {
 }
 
 fn entry(v: &Value) -> Option<(Obj, Value)> {
-    let Value::Array(a) = v else { return None };
-    let o = match a.get_int(0) {
-        Some(Value::Object(o)) => o.clone(),
+    let Kind::Array(a) = v.kind() else {
+        return None;
+    };
+    let o = match a.get_int(0).map(Value::kind) {
+        Some(Kind::Object(o)) => o.clone(),
         _ => return None,
     };
     Some((o, a.get_int(1).cloned().unwrap_or_default()))
@@ -124,12 +127,12 @@ fn get_hash(host: &mut dyn SplHost, this: &Obj, obj: &Obj) -> RtResult<ArrayKey>
     GET_HASH_DEPTH.with(|d| d.set(d.get() + 1));
     let r = host.call_method(this, "getHash", &[Value::Object(obj.clone())]);
     GET_HASH_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
-    match r?.deref() {
-        Value::Str(s) => Ok(ArrayKey::Str(s)),
+    match r?.deref().into_owned() {
+        Owned::Str(s) => Ok(ArrayKey::Str(s)),
         other => Err(type_error(format!(
             "{}::getHash(): Return value must be of type string, {} returned",
             this.class_name(),
-            crate::args::value_name(&other)
+            crate::args::value_name(&Value::from(other))
         ))),
     }
 }
@@ -157,7 +160,7 @@ pub fn attach(
         if let Some(existing) = s.storage.get_mut(&key) {
             let old = existing.clone();
             if let Some((o, _)) = entry(&old) {
-                *existing = make_entry(&o, inf);
+                existing.set(make_entry(&o, inf));
             }
             Some(old)
         } else {
@@ -325,7 +328,7 @@ pub(crate) fn call(
                     let slot = s.storage.at_mut(p)?;
                     let old = slot.clone();
                     let (o, _) = entry(&old)?;
-                    *slot = make_entry(&o, inf);
+                    slot.set(make_entry(&o, inf));
                     Some(old)
                 })?;
                 drop(garbage);
@@ -398,8 +401,10 @@ pub(crate) fn call(
                 let data = a.array(0)?;
                 let storage = data.get_int(0).map(Value::deref);
                 let members = data.get_int(1).map(Value::deref);
-                let (Some(Value::Array(storage)), Some(Value::Array(members))) = (storage, members)
-                else {
+                let (Some(Kind::Array(storage)), Some(Kind::Array(members))) = (
+                    storage.as_ref().map(Value::kind),
+                    members.as_ref().map(Value::kind),
+                ) else {
                     return Err(unexpected_value(
                         "Incomplete or ill-typed serialization data",
                     ));
@@ -411,7 +416,7 @@ pub(crate) fn call(
                 for v in storage.values() {
                     match key.take() {
                         Some(k) => {
-                            let Value::Object(o) = k.deref() else {
+                            let Owned::Object(o) = k.deref().into_owned() else {
                                 return Err(unexpected_value("Non-object key"));
                             };
                             attach(host, this, &st, &o, Some(v.deref()))?;
@@ -419,7 +424,7 @@ pub(crate) fn call(
                         None => key = Some(v.clone()),
                     }
                 }
-                host.properties_load(this, &members)?;
+                host.properties_load(this, members)?;
                 Ok(Value::Null)
             }
             "__debuginfo" => {
@@ -527,7 +532,7 @@ fn legacy_unserialize(
     }
     p = p.max(2);
     let (count, np) = serial::unserialize_at(host, buf, p).map_err(err)?;
-    let Value::Int(mut count) = count else {
+    let Owned::Int(mut count) = count.into_owned() else {
         return Err(err(np));
     };
     p = np - 1; // back to the ';'
@@ -552,7 +557,7 @@ fn legacy_unserialize(
             p = np;
             inf = Some(v);
         }
-        let Value::Object(o) = entry_v else {
+        let Owned::Object(o) = entry_v.into_owned() else {
             return Err(err(p));
         };
         attach(host, this, st, &o, inf)?;
@@ -570,7 +575,7 @@ fn legacy_unserialize(
     }
     p += 1;
     let (members, np) = serial::unserialize_at(host, buf, p).map_err(err)?;
-    let Value::Array(members) = members else {
+    let Owned::Array(members) = members.into_owned() else {
         return Err(err(np));
     };
     host.properties_load(this, &members)?;
@@ -627,10 +632,10 @@ fn multiple_call(
                 let a = Args::new(func, args, &["iterator", "info"], 1, Some(2))?;
                 let it = a.object_of(host, 0, "Iterator")?;
                 let info = a.raw(1);
-                let info = match info {
-                    Value::Null => None,
-                    Value::Str(_) | Value::Int(_) => Some(info),
-                    Value::Float(_) | Value::Bool(_) => {
+                let info = match info.ty() {
+                    php_runtime::ty::UNDEF | php_runtime::ty::NULL => None,
+                    php_runtime::ty::STRING | php_runtime::ty::LONG => Some(info),
+                    php_runtime::ty::DOUBLE | php_runtime::ty::FALSE | php_runtime::ty::TRUE => {
                         match crate::args::parse_long_weak(host, &info)? {
                             crate::args::LongParse::Ok(n) => Some(Value::Int(n)),
                             _ => Some(Value::Str(info.to_zstr(host)?)),
@@ -692,7 +697,7 @@ fn multiple_call(
                 let expect = flags & MIT_NEED_ALL != 0;
                 for (it, _) in entries {
                     let r = host.call_method(&it, "valid", &[])?;
-                    let valid = matches!(r.deref(), Value::Bool(true));
+                    let valid = matches!(r.deref().into_owned(), Owned::Bool(true));
                     if expect != valid {
                         return Ok(Value::Bool(!expect));
                     }
@@ -724,7 +729,7 @@ fn get_all(host: &mut dyn SplHost, st: &SplObject, current: bool) -> RtResult<Va
     let mut out = HashTable::with_capacity(entries.len());
     for (it, inf) in entries {
         let r = host.call_method(&it, "valid", &[])?;
-        let valid = matches!(r.deref(), Value::Bool(true));
+        let valid = matches!(r.deref().into_owned(), Owned::Bool(true));
         let retval = if valid {
             host.call_method(&it, name, &[])?
         } else if flags & MIT_NEED_ALL != 0 {
@@ -735,11 +740,11 @@ fn get_all(host: &mut dyn SplHost, st: &SplObject, current: bool) -> RtResult<Va
             Value::Null
         };
         if flags & MIT_KEYS_ASSOC != 0 {
-            match inf.deref() {
-                Value::Int(n) => {
+            match inf.deref().into_owned() {
+                Owned::Int(n) => {
                     out.insert(ArrayKey::Int(n), retval);
                 }
-                Value::Str(s) => {
+                Owned::Str(s) => {
                     out.insert(ArrayKey::from_zstr(&s), retval);
                 }
                 _ => {
@@ -765,8 +770,8 @@ pub fn read_dimension(
     offset: Option<&Value>,
     kind: DimKind,
 ) -> RtResult<Value> {
-    let o = match offset.map(Value::deref) {
-        Some(Value::Object(o))
+    let o = match offset.map(Value::deref).map(Value::into_owned) {
+        Some(Owned::Object(o))
             if !host.has_user_method(obj, "getHash")
                 && !host.has_user_method(obj, "offsetGet")
                 && !host.has_user_method(obj, "offsetExists") =>
@@ -793,8 +798,8 @@ pub fn write_dimension(
     value: Value,
 ) -> RtResult<()> {
     mutating_within_get_hash()?;
-    let o = match offset.map(Value::deref) {
-        Some(Value::Object(o)) if !overridden(host, obj, "offsetSet") => o,
+    let o = match offset.map(Value::deref).map(Value::into_owned) {
+        Some(Owned::Object(o)) if !overridden(host, obj, "offsetSet") => o,
         _ => {
             let off = offset.cloned().unwrap_or_default();
             return host
@@ -821,8 +826,8 @@ pub fn has_dimension(
     offset: &Value,
     check_empty: bool,
 ) -> RtResult<bool> {
-    let o = match offset.deref() {
-        Value::Object(o)
+    let o = match offset.deref().into_owned() {
+        Owned::Object(o)
             if !host.has_user_method(obj, "getHash")
                 && !host.has_user_method(obj, "offsetGet")
                 && !host.has_user_method(obj, "offsetExists") =>
@@ -847,8 +852,8 @@ pub fn unset_dimension(
     offset: &Value,
 ) -> RtResult<()> {
     mutating_within_get_hash()?;
-    match offset.deref() {
-        Value::Object(o) if !overridden(host, obj, "offsetUnset") => {
+    match offset.deref().into_owned() {
+        Owned::Object(o) if !overridden(host, obj, "offsetUnset") => {
             let removed =
                 st.storage(|s| s.storage.remove(&ArrayKey::Int(i64::from(o.handle()))))?;
             drop(removed);

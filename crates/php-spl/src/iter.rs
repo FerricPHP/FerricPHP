@@ -7,6 +7,7 @@ use crate::args::{value_name, Args};
 use crate::exceptions::{error, exception};
 use crate::host::{MethodIterator, ObjectIterator, SplHost};
 use php_runtime::convert::dval_to_lval_safe;
+use php_runtime::Owned;
 use php_runtime::{ArrayKey, ErrorLevel, HashTable, Obj, RtResult, Value, ZArray, ZStr};
 use std::any::Any;
 
@@ -66,8 +67,8 @@ pub fn get_iterator_unhandled(
     }
     if host.instance_of(obj, "IteratorAggregate") {
         let r = host.call_method(obj, "getIterator", &[])?;
-        return match r.deref() {
-            Value::Object(o) if host.instance_of(&o, "Traversable") => {
+        return match r.deref().into_owned() {
+            Owned::Object(o) if host.instance_of(&o, "Traversable") => {
                 get_iterator_unhandled(host, &o, by_ref)
             }
             _ => Err(exception(format!(
@@ -129,9 +130,9 @@ pub fn set_zval_key(
     key: &Value,
     value: Value,
 ) -> RtResult<()> {
-    let k = match key.deref() {
-        Value::Str(s) => ArrayKey::from_zstr(&s),
-        Value::Resource(r) => {
+    let k = match key.deref().into_owned() {
+        Owned::Str(s) => ArrayKey::from_zstr(&s),
+        Owned::Resource(r) => {
             host.diagnostic(
                 ErrorLevel::Warning,
                 &format!(
@@ -142,10 +143,10 @@ pub fn set_zval_key(
             )?;
             ArrayKey::Int(r.handle())
         }
-        Value::Bool(b) => ArrayKey::Int(i64::from(b)),
-        Value::Int(n) => ArrayKey::Int(n),
-        Value::Float(d) => ArrayKey::Int(dval_to_lval_safe(d, host)?),
-        Value::Null => {
+        Owned::Bool(b) => ArrayKey::Int(i64::from(b)),
+        Owned::Int(n) => ArrayKey::Int(n),
+        Owned::Float(d) => ArrayKey::Int(dval_to_lval_safe(d, host)?),
+        Owned::Undef | Owned::Null => {
             host.diagnostic(
                 ErrorLevel::Deprecated,
                 "Using null as an array offset is deprecated, use an empty string instead",
@@ -155,7 +156,7 @@ pub fn set_zval_key(
         other => {
             return Err(crate::exceptions::type_error(format!(
                 "Cannot access offset of type {} on array",
-                other.type_name()
+                Value::from(other).type_name()
             )))
         }
     };
@@ -182,9 +183,9 @@ pub fn apply(
 }
 
 fn iterable_arg(a: &Args<'_>, i: usize, ty: &str, host: &mut dyn SplHost) -> RtResult<Value> {
-    match a.raw(i) {
-        v @ Value::Array(_) => Ok(v),
-        Value::Object(o) if host.instance_of(&o, "Traversable") => Ok(Value::Object(o)),
+    match a.raw(i).into_owned() {
+        v @ Owned::Array(_) => Ok(Value::from(v)),
+        Owned::Object(o) if host.instance_of(&o, "Traversable") => Ok(Value::Object(o)),
         _ => Err(a.type_error(i, ty)),
     }
 }
@@ -200,15 +201,15 @@ pub fn iterator_to_array(host: &mut dyn SplHost, args: &[Value]) -> RtResult<Val
     )?;
     let it = iterable_arg(&a, 0, "Traversable|array", host)?;
     let use_keys = a.opt_bool(host, 1, true)?;
-    let obj = match it {
-        Value::Array(arr) => {
+    let obj = match it.into_owned() {
+        Owned::Array(arr) => {
             return Ok(Value::Array(if use_keys {
                 arr
             } else {
                 ZArray::from_table(arr.to_list())
             }))
         }
-        Value::Object(o) => o,
+        Owned::Object(o) => o,
         _ => unreachable!("checked by iterable_arg"),
     };
     let mut out = HashTable::new();
@@ -235,9 +236,9 @@ pub fn iterator_to_array(host: &mut dyn SplHost, args: &[Value]) -> RtResult<Val
 pub fn iterator_count(host: &mut dyn SplHost, args: &[Value]) -> RtResult<Value> {
     let a = Args::new("iterator_count", args, &["iterator"], 1, Some(1))?;
     let it = iterable_arg(&a, 0, "Traversable|array", host)?;
-    let obj = match it {
-        Value::Array(arr) => return Ok(Value::Int(crate::util::to_long(arr.len()))),
-        Value::Object(o) => o,
+    let obj = match it.into_owned() {
+        Owned::Array(arr) => return Ok(Value::Int(crate::util::to_long(arr.len()))),
+        Owned::Object(o) => o,
         _ => unreachable!("checked by iterable_arg"),
     };
     let mut count: i64 = 0;
@@ -262,9 +263,9 @@ pub fn iterator_apply(host: &mut dyn SplHost, args: &[Value]) -> RtResult<Value>
     )?;
     let obj = a.object_of(host, 0, "Traversable")?;
     let callback = a.callable(host, 1)?;
-    let params: Vec<Value> = match a.raw(2) {
-        Value::Null => Vec::new(),
-        Value::Array(p) => p.values().cloned().collect(),
+    let params: Vec<Value> = match a.raw(2).into_owned() {
+        Owned::Undef | Owned::Null => Vec::new(),
+        Owned::Array(p) => p.values().cloned().collect(),
         _ => return Err(a.type_error(2, "?array")),
     };
     let mut count: i64 = 0;

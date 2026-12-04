@@ -15,6 +15,7 @@ use crate::{ArrayContext, Callback, SORT_ASC, SORT_DESC, SORT_FLAG_CASE};
 use crate::{SORT_LOCALE_STRING, SORT_NATURAL, SORT_NUMERIC, SORT_REGULAR, SORT_STRING};
 use php_runtime::sort::zend_sort;
 use php_runtime::{ArrayKey, HashTable, PhpRef, RtResult, RuntimeError, Value, ZArray};
+use php_runtime::{KeyRef, Kind, KindMut, Owned};
 
 /// Sorts a table in place with one of PHP's internal comparisons
 /// (`zend_array_sort` with the function chosen by `php_get_*_compare_func`).
@@ -166,9 +167,9 @@ fn php_sort<C: ArrayContext + ?Sized>(
     renumber: bool,
 ) -> RtResult<()> {
     let kind = SortKind::from_flags(flags);
-    let live = match &*array.borrow() {
-        Value::Array(a) => !by_key && can_observe_sort(a),
-        other => return Err(not_array_error(func, 1, Some("array"), other)),
+    let live = match array.borrow().kind() {
+        Kind::Array(a) => !by_key && can_observe_sort(a),
+        _ => return Err(not_array_error(func, 1, Some("array"), &array.get())),
     };
     if live {
         return sort_live(ctx, array, kind, reverse, renumber);
@@ -176,10 +177,10 @@ fn php_sort<C: ArrayContext + ?Sized>(
     // No PHP code can run and nothing can reach the array while it is
     // sorted, so it is sorted outside the reference, separated first when
     // shared (`Z_PARAM_ARRAY_HT_EX(array, 0, 1)`).
-    let mut work = match array.replace(Value::Null) {
-        Value::Array(a) => a,
+    let mut work = match array.replace(Value::Null).into_owned() {
+        Owned::Array(a) => a,
         other => {
-            array.set(other);
+            array.set(Value::from(other));
             return Ok(());
         }
     };
@@ -195,8 +196,12 @@ fn php_sort<C: ArrayContext + ?Sized>(
 /// (`$a[0] =& $a`). Only objects, arrays and references can lead there;
 /// comparing scalars never runs PHP code. Key sorts compare keys only.
 fn can_observe_sort(a: &ZArray) -> bool {
-    a.values()
-        .any(|v| matches!(v, Value::Array(_) | Value::Object(_) | Value::Reference(_)))
+    a.values().any(|v| {
+        matches!(
+            v.kind(),
+            Kind::Array(_) | Kind::Object(_) | Kind::Reference(_)
+        )
+    })
 }
 
 /// A value sort that PHP code or a self-reference may observe: php-src
@@ -219,8 +224,8 @@ fn sort_live<C: ArrayContext + ?Sized>(
     // The table becomes the variable's alone (`Z_PARAM_ARRAY_EX(array, 0,
     // 1)` separates it), then this call holds one more handle, as
     // `zend_array_sort`'s `GC_ADDREF`: a write meanwhile separates it.
-    let orig = match &mut *array.borrow_mut() {
-        Value::Array(a) => {
+    let orig = match array.borrow_mut().kind_mut() {
+        KindMut::Array(mut a) => {
             a.make_mut();
             a.clone()
         }
@@ -237,7 +242,7 @@ fn sort_live<C: ArrayContext + ?Sized>(
     );
     let unchanged = array
         .try_borrow()
-        .is_some_and(|v| matches!(&*v, Value::Array(a) if ZArray::ptr_eq(a, &orig)));
+        .is_some_and(|v| matches!(v.kind(), Kind::Array(a) if ZArray::ptr_eq(a, &orig)));
     if !unchanged {
         // SAFETY: as above; whoever still holds the table finds its keys
         // again.
@@ -247,8 +252,8 @@ fn sort_live<C: ArrayContext + ?Sized>(
     if unchanged {
         // Back into the same table, which keeps the positions of a
         // `foreach` by reference over it (`zend_hash_sort` sorts in place).
-        let old = match &mut *array.borrow_mut() {
-            Value::Array(a) => Some(a.make_mut().replace_contents(work)),
+        let old = match array.borrow_mut().kind_mut() {
+            KindMut::Array(mut a) => Some(a.make_mut().replace_contents(work)),
             _ => None,
         };
         // The old contents go after the borrow ends.
@@ -342,9 +347,9 @@ fn php_usort<C: ArrayContext + ?Sized>(
     by_key: bool,
     renumber: bool,
 ) -> RtResult<()> {
-    let arr = match array.get() {
-        Value::Array(a) => a,
-        other => return Err(not_array_error(func, 1, Some("array"), &other)),
+    let arr = match array.get().into_owned() {
+        Owned::Array(a) => a,
+        other => return Err(not_array_error(func, 1, Some("array"), &Value::from(other))),
     };
     if arr.is_empty() {
         return Ok(());
@@ -403,8 +408,8 @@ pub fn array_multisort<C: ArrayContext + ?Sized>(ctx: &mut C, args: &[Value]) ->
     let mut sort_order = SORT_ASC;
     let mut sort_type = SORT_REGULAR;
     for (i, arg) in args.iter().enumerate() {
-        match crate::util::deref(arg) {
-            Value::Array(_) => {
+        match crate::util::deref(arg).into_owned() {
+            Owned::Array(_) => {
                 if i > 0 {
                     funcs.push((SortKind::from_flags(sort_type), sort_order != SORT_ASC));
                     sort_order = SORT_ASC;
@@ -414,7 +419,7 @@ pub fn array_multisort<C: ArrayContext + ?Sized>(ctx: &mut C, args: &[Value]) ->
                 order_allowed = true;
                 type_allowed = true;
             }
-            Value::Int(flag) => match flag & !SORT_FLAG_CASE {
+            Owned::Int(flag) => match flag & !SORT_FLAG_CASE {
                 SORT_ASC | SORT_DESC => {
                     if order_allowed {
                         sort_order = if flag == SORT_DESC {
@@ -466,8 +471,8 @@ pub fn array_multisort<C: ArrayContext + ?Sized>(ctx: &mut C, args: &[Value]) ->
     }
     let tables: Vec<ZArray> = arrays
         .iter()
-        .map(|&i| match crate::util::deref(&args[i]) {
-            Value::Array(a) => a,
+        .map(|&i| match crate::util::deref(&args[i]).into_owned() {
+            Owned::Array(a) => a,
             _ => ZArray::new(),
         })
         .collect();
@@ -489,24 +494,20 @@ pub fn array_multisort<C: ArrayContext + ?Sized>(ctx: &mut C, args: &[Value]) ->
     // scalar comparisons run no user code, so the variable can be emptied
     // meanwhile).
     if let ([argi], [table]) = (arrays.as_slice(), tables.as_slice()) {
-        if let (Value::Reference(r), true) = (&args[*argi], table.is_packed()) {
-            let scalars = table.values().all(|v| {
-                matches!(
-                    v,
-                    Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
-                )
-            });
+        if let (Kind::Reference(r), true) = (args[*argi].kind(), table.is_packed()) {
+            let scalars = table.values().all(Value::is_plain);
             if scalars {
                 let (kind, reverse) = funcs[0];
                 drop(tables);
                 let taken = std::mem::replace(&mut *r.borrow_mut(), Value::Null);
-                return match taken {
-                    Value::Array(mut work) => {
+                return match taken.into_owned() {
+                    Owned::Array(mut work) => {
                         let res = sort_table(ctx, work.make_mut(), false, reverse, kind, true);
                         *r.borrow_mut() = Value::Array(work);
                         res
                     }
                     other => {
+                        let other = Value::from(other);
                         *r.borrow_mut() = other;
                         Ok(())
                     }
@@ -545,11 +546,11 @@ pub fn array_multisort<C: ArrayContext + ?Sized>(ctx: &mut C, args: &[Value]) ->
             let mut n: i64 = 0;
             for &k in &order {
                 let (key, val) = columns[i][k];
-                match key {
-                    ArrayKey::Str(s) => {
+                match key.kind() {
+                    KeyRef::Str(s) => {
                         out.insert(ArrayKey::Str(s.clone()), val.clone());
                     }
-                    ArrayKey::Int(_) => {
+                    KeyRef::Int(_) => {
                         out.insert(ArrayKey::Int(n), val.clone());
                         n += 1;
                     }
@@ -558,13 +559,13 @@ pub fn array_multisort<C: ArrayContext + ?Sized>(ctx: &mut C, args: &[Value]) ->
             out.set_next_free_element(i64::try_from(size).unwrap_or(i64::MAX));
             ZArray::from_table(out)
         };
-        if let Value::Reference(r) = &args[argi] {
+        if let Kind::Reference(r) = args[argi].kind() {
             // PHP restructures the original tables in place; when user code
             // (an object comparison) replaced the variable meanwhile, the
             // result is lost with the old table (gh22678).
-            let unchanged = r
-                .try_borrow()
-                .is_some_and(|v| matches!(&*v, Value::Array(a) if ZArray::ptr_eq(a, &tables[i])));
+            let unchanged = r.try_borrow().is_some_and(
+                |v| matches!(v.kind(), Kind::Array(a) if ZArray::ptr_eq(a, &tables[i])),
+            );
             if unchanged {
                 r.set(Value::Array(out));
             }

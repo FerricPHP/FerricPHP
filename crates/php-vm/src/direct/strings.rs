@@ -7,6 +7,7 @@ use super::extra::Out;
 use super::{str_value, Entry};
 use crate::vm::Vm;
 use php_runtime::string::{long_str_len, ZStrBuilder};
+use php_runtime::Kind;
 use php_runtime::{Value, ZArray, ZStr};
 use php_stdstr::analysis::{self, WordCount};
 use php_stdstr::error::Notices;
@@ -71,7 +72,7 @@ fn url_encode(s: &ZStr, raw: bool) -> Value {
 macro_rules! of_string {
     ($name:ident, $body:expr) => {
         fn $name(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-            let [Value::Str(s)] = args else {
+            let &[Kind::Str(s)] = php_runtime::Kinds::of(args).as_slice() else {
                 return None;
             };
             let f: fn(&ZStr) -> Value = $body;
@@ -92,7 +93,7 @@ of_string!(bin2hex, |s| {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let src = s.as_bytes();
     Value::Str(ZStr::build(src.len() * 2, |out| {
-        for (pair, &b) in out.chunks_exact_mut(2).zip(src) {
+        for (pair, &b) in out.as_chunks_mut::<2>().0.iter_mut().zip(src) {
             pair[0] = HEX[usize::from(b >> 4)];
             pair[1] = HEX[usize::from(b & 15)];
         }
@@ -155,9 +156,9 @@ of_string!(soundex, |s| str_value(analysis::soundex(s.as_bytes())));
 
 /// `nl2br()` (ref: `ext/standard/string.c`).
 fn nl2br(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (s, xhtml) = match args {
-        [Value::Str(s)] => (s, true),
-        [Value::Str(s), Value::Bool(b)] => (s, *b),
+    let (s, xhtml) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s)] => (s, true),
+        [Kind::Str(s), Kind::Bool(b)] => (s, *b),
         _ => return None,
     };
     let b = s.as_bytes();
@@ -180,9 +181,9 @@ fn nl2br(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `trim()`, `ltrim()`, `rtrim()` and `chop()` (ref: `ext/standard/string.c`
 /// `php_trim_int`).
 pub(super) fn trim_args(args: &[&Value], mode: TrimMode) -> Option<Value> {
-    let (s, what) = match args {
-        [Value::Str(s)] => (s, None),
-        [Value::Str(s), Value::Str(w)] => (s, Some(w)),
+    let (s, what) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s)] => (s, None),
+        [Kind::Str(s), Kind::Str(w)] => (s, Some(w)),
         _ => return None,
     };
     let r = if let Some(w) = what {
@@ -211,9 +212,9 @@ fn chop(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// `basename()` (ref: `ext/standard/string.c` `php_basename`).
 fn basename(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (p, suffix) = match args {
-        [Value::Str(p)] => (p, &[][..]),
-        [Value::Str(p), Value::Str(suf)] => (p, suf.as_bytes()),
+    let (p, suffix) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(p)] => (p, &[][..]),
+        [Kind::Str(p), Kind::Str(suf)] => (p, suf.as_bytes()),
         _ => return None,
     };
     Some(str_value(transform::basename(p.as_bytes(), suffix)))
@@ -222,9 +223,9 @@ fn basename(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `str_word_count()` of format 0 or 1 without a character list (ref:
 /// `ext/standard/string.c`).
 fn str_word_count(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (s, format) = match args {
-        [Value::Str(s)] => (s, 0),
-        [Value::Str(s), Value::Int(f)] if matches!(*f, 0 | 1) => (s, *f),
+    let (s, format) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s)] => (s, 0),
+        [Kind::Str(s), Kind::Int(f)] if matches!(*f, 0 | 1) => (s, *f),
         _ => return None,
     };
     if format == 1 {
@@ -250,9 +251,9 @@ fn str_word_count(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// `base64_decode()` (ref: `ext/standard/base64.c`).
 fn base64_decode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (s, strict) = match args {
-        [Value::Str(s)] => (s, false),
-        [Value::Str(s), Value::Bool(b)] => (s, *b),
+    let (s, strict) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s)] => (s, false),
+        [Kind::Str(s), Kind::Bool(b)] => (s, *b),
         _ => return None,
     };
     let mut out = Out(ZStrBuilder::new());
@@ -268,10 +269,10 @@ fn base64_decode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `chunk_split()` with a positive length (ref: `ext/standard/string.c`).
 fn chunk_split(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     const CRLF: &[u8] = b"\r\n";
-    let (s, len, end) = match args {
-        [Value::Str(s)] => (s, 76, CRLF),
-        [Value::Str(s), Value::Int(l)] => (s, *l, CRLF),
-        [Value::Str(s), Value::Int(l), Value::Str(e)] => (s, *l, e.as_bytes()),
+    let (s, len, end) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s)] => (s, 76, CRLF),
+        [Kind::Str(s), Kind::Int(l)] => (s, *l, CRLF),
+        [Kind::Str(s), Kind::Int(l), Kind::Str(e)] => (s, *l, e.as_bytes()),
         _ => return None,
     };
     if len <= 0 {
@@ -290,7 +291,7 @@ fn chunk_split(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// (a line of up to 61 bytes per 45 input bytes, `src.len() / 2 * 3 + 46`
 /// reserved as the library does); a larger one is the framed call's.
 pub(super) fn convert_uuencode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Str(s)] = args else {
+    let &[Kind::Str(s)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     let estimate = s.len().saturating_mul(2).saturating_add(64);
@@ -307,7 +308,7 @@ pub(super) fn convert_uuencode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// argument itself when nothing in it is escaped. A list with a `.` (its
 /// range warnings) is the framed call's.
 pub(super) fn addcslashes(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Str(s), Value::Str(chars)] = args else {
+    let &[Kind::Str(s), Kind::Str(chars)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     let list = chars.as_bytes();
@@ -358,9 +359,9 @@ fn chunk_split_str(src: &[u8], cl: usize, end: &[u8]) -> ZStr {
 
 /// `ucwords()` (ref: `ext/standard/string.c`).
 fn ucwords(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (s, custom) = match args {
-        [Value::Str(s)] => (s, None),
-        [Value::Str(s), Value::Str(d)] => (s, Some(d)),
+    let (s, custom) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s)] => (s, None),
+        [Kind::Str(s), Kind::Str(d)] => (s, Some(d)),
         _ => return None,
     };
     if s.is_empty() {
@@ -383,7 +384,7 @@ fn ucwords(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// `hex2bin()` of a valid hexadecimal string (ref: `ext/standard/string.c`).
 fn hex2bin(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Str(s)] = args else {
+    let &[Kind::Str(s)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     let mut n = Notices::new();
@@ -394,7 +395,9 @@ fn hex2bin(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `str_ireplace()` of three strings, without a count (ref:
 /// `ext/standard/string.c` `php_str_replace_in_subject`).
 fn str_ireplace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Str(needle), Value::Str(replace), Value::Str(subject)] = args else {
+    let &[Kind::Str(needle), Kind::Str(replace), Kind::Str(subject)] =
+        php_runtime::Kinds::of(args).as_slice()
+    else {
         return None;
     };
     let (sb, rb, hay) = (needle.as_bytes(), replace.as_bytes(), subject.as_bytes());
@@ -427,9 +430,9 @@ fn str_ireplace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// `html_entity_decode()` without an encoding (ref: `ext/standard/html.c`).
 fn html_entity_decode(vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (s, flags) = match args {
-        [Value::Str(s)] => (s, html::DEFAULT_FLAGS),
-        [Value::Str(s), Value::Int(f)] => (s, *f),
+    let (s, flags) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s)] => (s, html::DEFAULT_FLAGS),
+        [Kind::Str(s), Kind::Int(f)] => (s, *f),
         _ => return None,
     };
     if search::find_byte(s.as_bytes(), b'&').is_none() {
@@ -444,9 +447,9 @@ fn html_entity_decode(vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// `htmlentities()` without an encoding (ref: `ext/standard/html.c`).
 fn htmlentities(vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (s, flags) = match args {
-        [Value::Str(s)] => (s, html::DEFAULT_FLAGS),
-        [Value::Str(s), Value::Int(f)] => (s, *f),
+    let (s, flags) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s)] => (s, html::DEFAULT_FLAGS),
+        [Kind::Str(s), Kind::Int(f)] => (s, *f),
         _ => return None,
     };
     let mut n = Notices::new();
@@ -459,11 +462,11 @@ fn htmlentities(vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `wordwrap()` (ref: `ext/standard/string.c`).
 fn wordwrap(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     const NL: &[u8] = b"\n";
-    let (text, width, brk, cut) = match args {
-        [Value::Str(t)] => (t, 75, NL, false),
-        [Value::Str(t), Value::Int(w)] => (t, *w, NL, false),
-        [Value::Str(t), Value::Int(w), Value::Str(b)] => (t, *w, b.as_bytes(), false),
-        [Value::Str(t), Value::Int(w), Value::Str(b), Value::Bool(c)] => (t, *w, b.as_bytes(), *c),
+    let (text, width, brk, cut) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(t)] => (t, 75, NL, false),
+        [Kind::Str(t), Kind::Int(w)] => (t, *w, NL, false),
+        [Kind::Str(t), Kind::Int(w), Kind::Str(b)] => (t, *w, b.as_bytes(), false),
+        [Kind::Str(t), Kind::Int(w), Kind::Str(b), Kind::Bool(c)] => (t, *w, b.as_bytes(), *c),
         _ => return None,
     };
     if text.is_empty() {
@@ -500,8 +503,8 @@ fn wordwrap(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// `substr_replace()` of a string or array of strings/ints (ref: `ext/standard/string.c`).
 fn substr_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    match args {
-        [Value::Str(s), Value::Str(r), Value::Int(f)] => {
+    match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s), Kind::Str(r), Kind::Int(f)] => {
             let bytes = s.as_bytes();
             let (start, cut) = search::substr_replace_range(bytes.len(), *f, None);
             Some(Value::Str(ZStr::concat3(
@@ -510,7 +513,7 @@ fn substr_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
                 &bytes[start + cut..],
             )))
         }
-        [Value::Str(s), Value::Str(r), Value::Int(f), Value::Int(l)] => {
+        [Kind::Str(s), Kind::Str(r), Kind::Int(f), Kind::Int(l)] => {
             let bytes = s.as_bytes();
             let (start, cut) = search::substr_replace_range(bytes.len(), *f, Some(*l));
             Some(Value::Str(ZStr::concat3(
@@ -519,9 +522,9 @@ fn substr_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
                 &bytes[start + cut..],
             )))
         }
-        [Value::Array(subjects), repl, from] => substr_replace_array(subjects, repl, from, None),
-        [Value::Array(subjects), repl, from, len] => {
-            substr_replace_array(subjects, repl, from, Some(len))
+        [Kind::Array(subjects), _, _] => substr_replace_array(subjects, args[1], args[2], None),
+        [Kind::Array(subjects), _, _, _] => {
+            substr_replace_array(subjects, args[1], args[2], Some(args[3]))
         }
         _ => None,
     }
@@ -529,9 +532,9 @@ fn substr_replace(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 
 /// Scalar `int`/`string` formatted into a stack buffer (no heap alloc for ints).
 fn scalar_str_bytes<'a>(v: &'a Value, buf: &'a mut [u8; 24]) -> Option<&'a [u8]> {
-    match v {
-        Value::Str(s) => Some(s.as_bytes()),
-        Value::Int(n) => Some(int_bytes(*n, buf)),
+    match v.kind() {
+        Kind::Str(s) => Some(s.as_bytes()),
+        Kind::Int(n) => Some(int_bytes(*n, buf)),
         _ => None,
     }
 }
@@ -561,19 +564,19 @@ fn substr_replace_array(
     len: Option<&Value>,
 ) -> Option<Value> {
     let mut r_buf = [0u8; 24];
-    let (mut repl_iter, repl_scalar) = match repl {
-        Value::Array(a) => (Some(a.values()), None),
+    let (mut repl_iter, repl_scalar) = match repl.kind() {
+        Kind::Array(a) => (Some(a.values()), None),
         _ => (None, Some(scalar_str_bytes(repl, &mut r_buf)?)),
     };
-    let (mut from_iter, from_scalar) = match from {
-        Value::Array(a) => (Some(a.values()), 0i64),
-        Value::Int(n) => (None, *n),
+    let (mut from_iter, from_scalar) = match from.kind() {
+        Kind::Array(a) => (Some(a.values()), 0i64),
+        Kind::Int(n) => (None, *n),
         _ => return None,
     };
-    let (mut len_iter, len_scalar) = match len {
-        None | Some(Value::Null) => (None, None),
-        Some(Value::Array(a)) => (Some(a.values()), None),
-        Some(Value::Int(n)) => (None, Some(*n)),
+    let (mut len_iter, len_scalar) = match len.map(Value::kind) {
+        None | Some(Kind::Undef | Kind::Null) => (None, None),
+        Some(Kind::Array(a)) => (Some(a.values()), None),
+        Some(Kind::Int(n)) => (None, Some(*n)),
         Some(_) => return None,
     };
     let mut out = if subjects.table().is_packed() {
@@ -583,19 +586,19 @@ fn substr_replace_array(
     };
     let mut s_buf = [0u8; 24];
     let mut r_elem_buf = [0u8; 24];
-    for (k, v) in subjects.iter() {
+    for (k, v) in subjects {
         let sb = scalar_str_bytes(v, &mut s_buf)?;
         let f = match &mut from_iter {
-            Some(it) => match it.next() {
-                Some(Value::Int(n)) => *n,
+            Some(it) => match it.next().map(Value::kind) {
+                Some(Kind::Int(n)) => *n,
                 Some(_) => return None,
                 None => 0,
             },
             None => from_scalar,
         };
         let l = match &mut len_iter {
-            Some(it) => match it.next() {
-                Some(Value::Int(n)) => Some(*n),
+            Some(it) => match it.next().map(Value::kind) {
+                Some(Kind::Int(n)) => Some(*n),
                 Some(_) => return None,
                 None => None,
             },
@@ -619,9 +622,9 @@ fn substr_replace_array(
 /// `ext/standard/string.c` `php_implode`).
 fn implode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let empty = ZStr::empty();
-    let (glue, pieces) = match args {
-        [Value::Array(p)] => (&empty, p),
-        [Value::Str(g), Value::Array(p)] => (g, p),
+    let (glue, pieces) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Array(p)] => (&empty, p),
+        [Kind::Str(g), Kind::Array(p)] => (g, p),
         _ => return None,
     };
     let count = pieces.len();
@@ -632,15 +635,15 @@ fn implode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let mut all_str = true;
     let mut valid = count == 1 || glue.is_valid_utf8();
     for v in pieces.values() {
-        match v {
-            Value::Str(s) => {
+        match v.kind() {
+            Kind::Str(s) => {
                 if count == 1 {
                     return Some(Value::Str(s.clone()));
                 }
                 known = known.saturating_add(s.len());
                 valid &= s.is_valid_utf8();
             }
-            Value::Int(n) => {
+            Kind::Int(n) => {
                 all_str = false;
                 known = known.saturating_add(long_str_len(*n));
             }
@@ -652,8 +655,8 @@ fn implode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         return None;
     }
     if all_str {
-        let strs = pieces.values().map(|v| match v {
-            Value::Str(s) => s.as_bytes(),
+        let strs = pieces.values().map(|v| match v.kind() {
+            Kind::Str(s) => s.as_bytes(),
             _ => &[],
         });
         return Some(Value::Str(ZStr::join_exact(
@@ -668,9 +671,9 @@ fn implode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
         if i > 0 {
             out.push_bytes(glue.as_bytes());
         }
-        match v {
-            Value::Str(s) => out.push_bytes(s.as_bytes()),
-            Value::Int(n) => out.push_long(*n),
+        match v.kind() {
+            Kind::Str(s) => out.push_bytes(s.as_bytes()),
+            Kind::Int(n) => out.push_long(*n),
             _ => {}
         }
     }
@@ -702,9 +705,9 @@ fn occurrences(hay: &[u8], needle: &[u8]) -> usize {
 /// `explode()` with a non-empty separator (ref: `ext/standard/string.c`
 /// `php_explode`).
 fn explode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (sep, s, limit) = match args {
-        [Value::Str(sep), Value::Str(s)] => (sep, s, i64::MAX),
-        [Value::Str(sep), Value::Str(s), Value::Int(l)] => (sep, s, *l),
+    let (sep, s, limit) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(sep), Kind::Str(s)] => (sep, s, i64::MAX),
+        [Kind::Str(sep), Kind::Str(s), Kind::Int(l)] => (sep, s, *l),
         _ => return None,
     };
     if sep.is_empty() {

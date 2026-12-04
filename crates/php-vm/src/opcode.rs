@@ -15,6 +15,7 @@
 //! without holding pointers across opcodes.
 
 use crate::types::TypeDecl;
+use php_runtime::Kind;
 use php_runtime::{BinaryOp, Value, ZStr};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -410,9 +411,9 @@ impl MatchTable {
     /// The jump target for a (dereferenced) subject value.
     #[must_use]
     pub fn target(&self, v: &Value) -> Label {
-        match v {
-            Value::Int(i) => self.int_case(*i),
-            Value::Str(s) => self.str_case(s),
+        match v.kind() {
+            Kind::Int(i) => self.int_case(*i),
+            Kind::Str(s) => self.str_case(s),
             _ => None,
         }
         .unwrap_or(self.default)
@@ -459,9 +460,9 @@ impl MatchTable {
     #[inline]
     #[must_use]
     pub fn switch_target(&self, v: &Value) -> Option<Label> {
-        let to = match v {
-            Value::Int(i) if self.strs.is_empty() => self.int_case(*i),
-            Value::Str(s) if self.ints.is_empty() => self.str_case(s),
+        let to = match v.kind() {
+            Kind::Int(i) if self.strs.is_empty() => self.int_case(*i),
+            Kind::Str(s) if self.ints.is_empty() => self.str_case(s),
             _ => return None,
         };
         Some(to.unwrap_or(self.default))
@@ -1422,22 +1423,30 @@ pub mod type_mask {
     /// `is_scalar()`
     pub const SCALAR: u8 = BOOL | INT | FLOAT | STRING;
 
+    /// Each type code's bit (`IS_UNDEF` reads as `null`; a resource and a
+    /// reference are tested apart).
+    const BITS: [u8; 11] = [
+        NULL, NULL, BOOL, BOOL, INT, FLOAT, STRING, ARRAY, OBJECT, RESOURCE, 0,
+    ];
+
     /// Whether `v` (dereferenced) has one of the types in `mask`
-    /// (`ZEND_TYPE_CHECK`).
+    /// (`ZEND_TYPE_CHECK`): the type's bit against the mask, as C's
+    /// `(1 << Z_TYPE_P(value)) & mask`, without a switch on the type.
+    #[inline]
     pub fn matches(mask: u8, v: &php_runtime::Value) -> bool {
-        use php_runtime::Value;
-        match v {
-            Value::Null => mask & NULL != 0,
-            Value::Bool(_) => mask & BOOL != 0,
-            Value::Int(_) => mask & INT != 0,
-            Value::Float(_) => mask & FLOAT != 0,
-            Value::Str(_) => mask & STRING != 0,
-            Value::Array(_) => mask & ARRAY != 0,
-            Value::Object(_) => mask & OBJECT != 0,
+        use php_runtime::{ty, Kind};
+        match v.ty() {
             // `opline->extended_value != MAY_BE_RESOURCE ||
             // zend_rsrc_list_get_rsrc_type(...)`.
-            Value::Resource(r) => mask & RESOURCE != 0 && (mask != RESOURCE || !r.is_closed()),
-            Value::Reference(r) => matches(mask, &r.get()),
+            ty::RESOURCE => {
+                mask & RESOURCE != 0
+                    && (mask != RESOURCE || matches!(v.kind(), Kind::Resource(r) if !r.is_closed()))
+            }
+            ty::REFERENCE => match v.kind() {
+                Kind::Reference(r) => matches(mask, &php_runtime::PhpRef::borrow(r)),
+                _ => false,
+            },
+            t => BITS[usize::from(t)] & mask != 0,
         }
     }
 }

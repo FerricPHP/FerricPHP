@@ -27,6 +27,7 @@ use crate::compiler::{CompiledUnit, FunctionTable};
 use crate::func::{flags, UserFunction};
 use crate::opcode::{ClassSpec, Op, OpArray, Operand};
 use model::{StackOf, ZLine, Z};
+use php_runtime::Kind;
 use php_runtime::Value;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -384,24 +385,24 @@ fn fmt_g(f: f64) -> String {
             s.to_string()
         }
     };
-    if !(-4..6).contains(&exp) {
-        let sign = if exp < 0 { '-' } else { '+' };
-        format!("{}e{sign}{:02}", trim(mant), exp.abs())
-    } else {
+    if (-4..6).contains(&exp) {
         let decimals = usize::try_from(5 - exp).unwrap_or(0);
         trim(&format!("{f:.decimals$}"))
+    } else {
+        let sign = if exp < 0 { '-' } else { '+' };
+        format!("{}e{sign}{:02}", trim(mant), exp.abs())
     }
 }
 
 /// `zend_dump_const` (without the leading space).
 fn write_const(out: &mut Vec<u8>, v: &Value) {
-    match v {
-        Value::Null => out.extend_from_slice(b"null"),
-        Value::Bool(false) => out.extend_from_slice(b"bool(false)"),
-        Value::Bool(true) => out.extend_from_slice(b"bool(true)"),
-        Value::Int(i) => out.extend_from_slice(format!("int({i})").as_bytes()),
-        Value::Float(f) => out.extend_from_slice(format!("float({})", fmt_g(*f)).as_bytes()),
-        Value::Str(s) => {
+    match v.kind() {
+        Kind::Undef | Kind::Null => out.extend_from_slice(b"null"),
+        Kind::Bool(false) => out.extend_from_slice(b"bool(false)"),
+        Kind::Bool(true) => out.extend_from_slice(b"bool(true)"),
+        Kind::Int(i) => out.extend_from_slice(format!("int({i})").as_bytes()),
+        Kind::Float(f) => out.extend_from_slice(format!("float({})", fmt_g(*f)).as_bytes()),
+        Kind::Str(s) => {
             out.extend_from_slice(b"string(\"");
             for &c in s.as_bytes() {
                 match c {
@@ -421,10 +422,10 @@ fn write_const(out: &mut Vec<u8>, v: &Value) {
             }
             out.extend_from_slice(b"\")");
         }
-        Value::Array(_) => out.extend_from_slice(b"array(...)"),
-        Value::Object(_) => out.extend_from_slice(b"zval(type=8)"),
-        Value::Resource(_) => out.extend_from_slice(b"zval(type=9)"),
-        Value::Reference(_) => out.extend_from_slice(b"zval(type=10)"),
+        Kind::Array(_) => out.extend_from_slice(b"array(...)"),
+        Kind::Object(_) => out.extend_from_slice(b"zval(type=8)"),
+        Kind::Resource(_) => out.extend_from_slice(b"zval(type=9)"),
+        Kind::Reference(_) => out.extend_from_slice(b"zval(type=10)"),
     }
 }
 
@@ -461,13 +462,13 @@ fn write_z(out: &mut Vec<u8>, z: &Z, is_var: bool, d: &Done, names: &[php_runtim
 /// ` default:` (the default target follows as the extended jump).
 fn write_jump_table(out: &mut Vec<u8>, jt: &[(Value, Z)]) {
     for (k, z) in jt {
-        match k {
-            Value::Str(s) => {
+        match k.kind() {
+            Kind::Str(s) => {
                 out.extend_from_slice(b" \"");
                 out.extend_from_slice(s.as_bytes());
                 out.extend_from_slice(b"\":");
             }
-            Value::Int(i) => out.extend_from_slice(format!(" {i}:").as_bytes()),
+            Kind::Int(i) => out.extend_from_slice(format!(" {i}:").as_bytes()),
             _ => {}
         }
         if let Z::Label(l) | Z::ZLabel(l) = z {
@@ -756,22 +757,22 @@ fn format_operand(out: &mut String, op: &Operand, op_array: &OpArray) {
         }
         Operand::Lit(l) => {
             if let Some(val) = op_array.literals.get(*l as usize) {
-                match val {
-                    Value::Null => out.push_str("null"),
-                    Value::Bool(b) => {
+                match val.kind() {
+                    Kind::Undef | Kind::Null => out.push_str("null"),
+                    Kind::Bool(b) => {
                         let _ = write!(out, "bool({b})");
                     }
-                    Value::Int(i) => {
+                    Kind::Int(i) => {
                         let _ = write!(out, "int({i})");
                     }
-                    Value::Float(f) => {
+                    Kind::Float(f) => {
                         let _ = write!(out, "float({f})");
                     }
-                    Value::Str(s) => {
+                    Kind::Str(s) => {
                         let _ =
                             write!(out, "string(\"{}\")", String::from_utf8_lossy(s.as_bytes()));
                     }
-                    Value::Array(_) => out.push_str("array(...)"),
+                    Kind::Array(_) => out.push_str("array(...)"),
                     _ => {
                         let _ = write!(out, "lit({l})");
                     }
@@ -788,7 +789,7 @@ fn format_operand(out: &mut String, op: &Operand, op_array: &OpArray) {
 fn format_class_spec(out: &mut String, class: &ClassSpec, op_array: &OpArray) {
     match class {
         ClassSpec::Named(l) => {
-            if let Some(Value::Str(s)) = op_array.literals.get(*l as usize) {
+            if let Some(s) = op_array.literals.get(*l as usize).and_then(Value::as_str) {
                 let _ = write!(out, "{}", String::from_utf8_lossy(s.as_bytes()));
             } else {
                 let _ = write!(out, "class_lit({l})");
@@ -809,17 +810,17 @@ fn format_op(out: &mut String, op: &Op, op_array: &OpArray) {
             format_operand(out, src, op_array);
         }
         Op::Bin { op, a, b, dst } => {
-            let _ = write!(out, "T{dst} = {:?} ", op);
+            let _ = write!(out, "T{dst} = {op:?} ");
             format_operand(out, a, op_array);
             out.push(' ');
             format_operand(out, b, op_array);
         }
         Op::Unary { op, a, dst } => {
-            let _ = write!(out, "T{dst} = {:?} ", op);
+            let _ = write!(out, "T{dst} = {op:?} ");
             format_operand(out, a, op_array);
         }
         Op::Cast { kind, a, dst } => {
-            let _ = write!(out, "T{dst} = CAST({:?}) ", kind);
+            let _ = write!(out, "T{dst} = CAST({kind:?}) ");
             format_operand(out, a, op_array);
         }
         Op::Jmp(t) => {
@@ -917,13 +918,13 @@ fn format_op(out: &mut String, op: &Op, op_array: &OpArray) {
             jmp_if,
             ..
         } => {
-            let _ = write!(out, "T{dst} = CMP_JMP({:?}, if={jmp_if}, {target:04}) ", op);
+            let _ = write!(out, "T{dst} = CMP_JMP({op:?}, if={jmp_if}, {target:04}) ");
             format_operand(out, a, op_array);
             out.push(' ');
             format_operand(out, b, op_array);
         }
         Op::BinAssignCv { op, a, b, dst, cv } => {
-            let _ = write!(out, "T{dst} = BIN_ASSIGN_CV(CV{cv}, {:?}) ", op);
+            let _ = write!(out, "T{dst} = BIN_ASSIGN_CV(CV{cv}, {op:?}) ");
             format_operand(out, a, op_array);
             out.push(' ');
             format_operand(out, b, op_array);

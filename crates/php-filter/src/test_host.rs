@@ -4,6 +4,7 @@
 //! callbacks by name, and marks `Filter\FilterFailedException`s.
 
 use crate::host::FilterHost;
+use php_runtime::Owned;
 use php_runtime::{
     CastTarget, Diagnostic, ErrorLevel, Obj, PhpObject, RtResult, RuntimeContext, RuntimeError,
     Value, ZStr,
@@ -86,17 +87,17 @@ impl FilterHost for TestHost {
     }
 
     fn is_callable(&mut self, callable: &Value) -> bool {
-        matches!(callable.deref(), Value::Str(s) if matches!(s.as_bytes(), b"strtoupper" | b"identity" | b"to_null" | b"thrower"))
+        matches!(callable.deref().into_owned(), Owned::Str(s) if matches!(s.as_bytes(), b"strtoupper" | b"identity" | b"to_null" | b"thrower"))
     }
 
     fn call_callback(&mut self, callable: &Value, arg: Value) -> RtResult<Value> {
-        let Value::Str(name) = callable.deref() else {
+        let Owned::Str(name) = callable.deref().into_owned() else {
             return Ok(Value::Null);
         };
         Ok(match name.as_bytes() {
-            b"strtoupper" => match arg {
-                Value::Str(s) => Value::Str(s.to_ascii_uppercase()),
-                other => other,
+            b"strtoupper" => match arg.into_owned() {
+                Owned::Str(s) => Value::Str(s.to_ascii_uppercase()),
+                other => Value::from(other),
             },
             b"identity" => arg,
             b"thrower" => return Err(RuntimeError::Error("thrown from callback".into())),

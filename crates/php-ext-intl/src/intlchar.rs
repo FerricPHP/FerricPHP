@@ -4,6 +4,7 @@
 
 use php_intl::datepatterngenerator::{self as dtpg, IntlDatePatternGenerator};
 use php_intl::intlchar::{self as lib, CharOrInt, CodePoint};
+use php_runtime::{Kind, Owned};
 use php_runtime::{Obj, Value, ZArray, ZStr};
 use php_vm::ext::{Args, NativeFn, VmResult};
 use php_vm::Vm;
@@ -20,12 +21,12 @@ enum Cp {
 
 impl Cp {
     fn of(v: &Value) -> Self {
-        match v {
-            Value::Str(z) => Self::Str(z.clone()),
-            Value::Int(i) => Self::Int(*i),
-            Value::Bool(b) => Self::Int(i64::from(*b)),
+        match v.kind() {
+            Kind::Str(z) => Self::Str(z.clone()),
+            Kind::Int(i) => Self::Int(*i),
+            Kind::Bool(b) => Self::Int(i64::from(*b)),
             #[allow(clippy::cast_possible_truncation)]
-            Value::Float(f) => Self::Int(*f as i64),
+            Kind::Float(f) => Self::Int(*f as i64),
             _ => Self::Int(0),
         }
     }
@@ -287,7 +288,7 @@ fn dtpg_ctor(vm: &mut Vm, a: &Args, o: &Obj) -> VmResult<bool> {
         return Ok(false);
     }
     let loc = a.opt(0).map(|v| {
-        if let Value::Str(z) = v {
+        if let Owned::Str(z) = v.into_owned() {
             text(&z)
         } else {
             String::new()

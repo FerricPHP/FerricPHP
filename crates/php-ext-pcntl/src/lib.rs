@@ -23,6 +23,7 @@
 
 mod host;
 
+use php_runtime::{KeyRef, Kind};
 use std::cell::RefCell;
 
 use php_pcntl::{
@@ -146,17 +147,17 @@ fn opt_int(a: &Args, n: usize) -> Option<i64> {
 /// `zval_try_get_long()` for an element of a `$signals` array: `None`
 /// when the value cannot be used as an integer.
 fn try_long(v: &Value) -> Option<i64> {
-    match v {
-        Value::Int(i) => Some(*i),
-        Value::Bool(b) => Some(i64::from(*b)),
-        Value::Null => Some(0),
-        Value::Float(f) => float_to_long(*f),
-        Value::Str(s) => match is_numeric_string_ex(s.as_bytes(), true).map(|n| n.value) {
+    match v.kind() {
+        Kind::Int(i) => Some(*i),
+        Kind::Bool(b) => Some(i64::from(*b)),
+        Kind::Undef | Kind::Null => Some(0),
+        Kind::Float(f) => float_to_long(*f),
+        Kind::Str(s) => match is_numeric_string_ex(s.as_bytes(), true).map(|n| n.value) {
             Some(Number::Int(i)) => Some(i),
             Some(Number::Float(f)) => float_to_long(f),
             None => None,
         },
-        Value::Reference(r) => try_long(&r.get()),
+        Kind::Reference(r) => try_long(&r.get()),
         _ => None,
     }
 }
@@ -174,7 +175,7 @@ fn float_to_long(f: f64) -> Option<i64> {
 fn signal_args(arr: &ZArray) -> (Vec<Option<i64>>, Vec<String>) {
     let mut ints = Vec::with_capacity(arr.len());
     let mut names = Vec::new();
-    for (_, v) in arr.iter() {
+    for (_, v) in arr {
         let v = v.deref();
         let n = try_long(&v);
         if n.is_none() {
@@ -334,7 +335,7 @@ fn pcntl_exec(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             return Err(throw(vm, a, php_pcntl::exec_args_not_list()));
         }
         let mut out = Vec::with_capacity(arr.len());
-        for (_, v) in arr.iter() {
+        for (_, v) in &arr {
             out.push(vm.value_to_string(&v.deref())?.as_bytes().to_vec());
         }
         Some(out)
@@ -344,11 +345,11 @@ fn pcntl_exec(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let env = if a.has(2) {
         let arr = a.array(2);
         let mut out = Vec::with_capacity(arr.len());
-        for (k, v) in arr.iter() {
+        for (k, v) in &arr {
             let value = vm.value_to_string(&v.deref())?.as_bytes().to_vec();
-            let key = match k {
-                ArrayKey::Int(i) => i.to_string().into_bytes(),
-                ArrayKey::Str(s) => s.as_bytes().to_vec(),
+            let key = match k.kind() {
+                KeyRef::Int(i) => i.to_string().into_bytes(),
+                KeyRef::Str(s) => s.as_bytes().to_vec(),
             };
             out.push((key, value));
         }
@@ -435,7 +436,7 @@ fn pcntl_signal(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     }
     let restart = a.opt(2).map(|_| a.bool(2));
     let handle = a.at(1);
-    let handler = if let Value::Int(i) = handle {
+    let handler = if let Some(i) = handle.as_int() {
         match php_pcntl::int_handler::<Value>(i) {
             Ok(h) => h,
             Err(e) => return Err(throw(vm, a, e)),
@@ -565,9 +566,9 @@ fn pcntl_setcpuaffinity(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cpus: Vec<CpuArg<'_>> = values
         .iter()
         .zip(&names)
-        .map(|(v, name)| match v {
-            Value::Int(i) => CpuArg::Int(*i),
-            Value::Str(s) => CpuArg::Str(s.as_bytes()),
+        .map(|(v, name)| match v.kind() {
+            Kind::Int(i) => CpuArg::Int(*i),
+            Kind::Str(s) => CpuArg::Str(s.as_bytes()),
             _ => CpuArg::Invalid(name),
         })
         .collect();

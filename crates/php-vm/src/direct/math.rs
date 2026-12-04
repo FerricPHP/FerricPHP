@@ -9,12 +9,13 @@
 use super::{str_value, Entry};
 use crate::vm::Vm;
 use php_runtime::numeric::str_to_f64;
+use php_runtime::Kind;
 use php_runtime::{Value, ZArray, ZStr};
 use php_stdstr::error::Notices;
 use php_stdstr::math;
 use php_support::fmt::{number_format as number_format_bytes, Number as PfmtNumber};
 
-/// `pi()` (ref: `ext/standard/math.c` PHP_FUNCTION(pi)).
+/// `pi()` (ref: `ext/standard/math.c` `PHP_FUNCTION(pi)`).
 fn pi(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     args.is_empty()
         .then_some(Value::Float(std::f64::consts::PI))
@@ -28,8 +29,8 @@ fn pow(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let [a, b] = args else {
         return None;
     };
-    match (*a, *b) {
-        (Value::Int(base), Value::Int(exp)) => {
+    match (a.kind(), b.kind()) {
+        (Kind::Int(base), Kind::Int(exp)) => {
             if *exp < 0 {
                 if *base == 0 {
                     return None;
@@ -45,35 +46,33 @@ fn pow(_vm: &Vm, args: &[&Value]) -> Option<Value> {
             while i >= 1 {
                 if i % 2 != 0 {
                     i -= 1;
-                    match l1.checked_mul(l2) {
-                        Some(r) => l1 = r,
-                        None => {
-                            let d = l1 as f64 * l2 as f64;
-                            return Some(Value::Float(d * (l2 as f64).powf(i as f64)));
-                        }
+                    if let Some(r) = l1.checked_mul(l2) {
+                        l1 = r
+                    } else {
+                        let d = l1 as f64 * l2 as f64;
+                        return Some(Value::Float(d * (l2 as f64).powf(i as f64)));
                     }
                 } else {
                     i /= 2;
-                    match l2.checked_mul(l2) {
-                        Some(r) => l2 = r,
-                        None => {
-                            let d = l2 as f64 * l2 as f64;
-                            return Some(Value::Float(l1 as f64 * d.powf(i as f64)));
-                        }
+                    if let Some(r) = l2.checked_mul(l2) {
+                        l2 = r
+                    } else {
+                        let d = l2 as f64 * l2 as f64;
+                        return Some(Value::Float(l1 as f64 * d.powf(i as f64)));
                     }
                 }
             }
             Some(Value::Int(l1))
         }
-        (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) => {
-            let x = match a {
-                Value::Int(i) => *i as f64,
-                Value::Float(f) => *f,
+        (Kind::Int(_) | Kind::Float(_), Kind::Int(_) | Kind::Float(_)) => {
+            let x = match a.kind() {
+                Kind::Int(i) => *i as f64,
+                Kind::Float(f) => *f,
                 _ => return None,
             };
-            let y = match b {
-                Value::Int(i) => *i as f64,
-                Value::Float(f) => *f,
+            let y = match b.kind() {
+                Kind::Int(i) => *i as f64,
+                Kind::Float(f) => *f,
                 _ => return None,
             };
             if x == 0.0 && y < 0.0 {
@@ -85,18 +84,18 @@ fn pow(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     }
 }
 
-/// `floatval()` of a scalar (ref: `ext/standard/type.c` PHP_FUNCTION(floatval)).
+/// `floatval()` of a scalar (ref: `ext/standard/type.c` `PHP_FUNCTION(floatval)`).
 #[allow(clippy::cast_precision_loss)]
 fn floatval(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let [v] = args else {
         return None;
     };
-    Some(Value::Float(match v {
-        Value::Float(f) => *f,
-        Value::Int(i) => *i as f64,
-        Value::Bool(b) => f64::from(u8::from(*b)),
-        Value::Null => 0.0,
-        Value::Str(s) => short_decimal(s.as_bytes()).unwrap_or_else(|| str_to_f64(s.as_bytes())),
+    Some(Value::Float(match v.kind() {
+        Kind::Float(f) => *f,
+        Kind::Int(i) => *i as f64,
+        Kind::Bool(b) => f64::from(u8::from(*b)),
+        Kind::Undef | Kind::Null => 0.0,
+        Kind::Str(s) => short_decimal(s.as_bytes()).unwrap_or_else(|| str_to_f64(s.as_bytes())),
         _ => return None,
     }))
 }
@@ -135,12 +134,12 @@ fn short_decimal(s: &[u8]) -> Option<f64> {
     Some(mant as f64 / POW10[frac.unwrap_or(0)])
 }
 
-/// `hrtime()` (ref: `ext/standard/hrtime.c` PHP_FUNCTION(hrtime)).
+/// `hrtime()` (ref: `ext/standard/hrtime.c` `PHP_FUNCTION(hrtime)`).
 #[allow(clippy::cast_possible_wrap)]
 fn hrtime(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let as_number = match args {
+    let as_number = match *php_runtime::Kinds::of(args).as_slice() {
         [] => false,
-        [Value::Bool(b)] => *b,
+        [Kind::Bool(b)] => *b,
         _ => return None,
     };
     let mut ts = libc::timespec {
@@ -163,11 +162,11 @@ fn hrtime(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     })
 }
 
-/// `hebrev()` (ref: `ext/standard/string.c` PHP_FUNCTION(hebrev)).
+/// `hebrev()` (ref: `ext/standard/string.c` `PHP_FUNCTION(hebrev)`).
 fn hebrev(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (s, max) = match args {
-        [Value::Str(s)] => (s, 0),
-        [Value::Str(s), Value::Int(n)] => (s, *n),
+    let (s, max) = match *php_runtime::Kinds::of(args).as_slice() {
+        [Kind::Str(s)] => (s, 0),
+        [Kind::Str(s), Kind::Int(n)] => (s, *n),
         _ => return None,
     };
     Some(str_value(php_stdstr::transform::hebrev(s.as_bytes(), max)))
@@ -196,12 +195,12 @@ fn pow2_digits(n: i64, shift: u32) -> Value {
 }
 
 /// A function of one int that gives a string (ref: `ext/standard/math.c`
-/// PHP_FUNCTION(decbin), `decoct`, `dechex`: `_php_math_longtobase_pwr2`
+/// `PHP_FUNCTION(decbin)`, `decoct`, `dechex`: `_php_math_longtobase_pwr2`
 /// with a shift of 1, 3 and 4).
 macro_rules! of_int {
     ($name:ident, $shift:expr) => {
         fn $name(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-            let [Value::Int(n)] = args else {
+            let &[Kind::Int(n)] = php_runtime::Kinds::of(args).as_slice() else {
                 return None;
             };
             Some(pow2_digits(*n, $shift))
@@ -215,11 +214,11 @@ of_int!(dechex, 4);
 
 /// A function of one string that gives an int or float, when it gives no
 /// notice and throws nothing (ref: `ext/standard/math.c`
-/// PHP_FUNCTION(bindec), `hexdec`, `octdec`).
+/// `PHP_FUNCTION(bindec)`, `hexdec`, `octdec`).
 macro_rules! to_number {
     ($name:ident, $f:path) => {
         fn $name(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-            let [Value::Str(s)] = args else {
+            let &[Kind::Str(s)] = php_runtime::Kinds::of(args).as_slice() else {
                 return None;
             };
             let mut notices = Notices::new();
@@ -239,11 +238,12 @@ to_number!(bindec, math::bindec);
 to_number!(hexdec, math::hexdec);
 to_number!(octdec, math::octdec);
 
-/// `base_convert()` (ref: `ext/standard/math.c` PHP_FUNCTION(base_convert)):
+/// `base_convert()` (ref: `ext/standard/math.c` `PHP_FUNCTION(base_convert))`:
 /// the bases in range and the digits valid, so it gives no notice and
 /// throws nothing.
 fn base_convert(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Str(s), Value::Int(from), Value::Int(to)] = args else {
+    let &[Kind::Str(s), Kind::Int(from), Kind::Int(to)] = php_runtime::Kinds::of(args).as_slice()
+    else {
         return None;
     };
     let mut notices = Notices::new();
@@ -257,52 +257,54 @@ fn base_convert(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// The `$binary` argument of the digest functions: `true` for the raw
 /// bytes, `false` (or absent) for the hex form.
 fn digest(raw: &[u8], binary: Option<&&Value>) -> Option<Value> {
-    match binary {
-        None | Some(Value::Bool(false)) => {
+    match binary.map(|v| v.kind()) {
+        None | Some(Kind::Bool(false)) => {
             const HEX: &[u8; 16] = b"0123456789abcdef";
             Some(Value::Str(ZStr::build(raw.len() * 2, |out| {
-                for (pair, &b) in out.chunks_exact_mut(2).zip(raw) {
+                for (pair, &b) in out.as_chunks_mut::<2>().0.iter_mut().zip(raw) {
                     pair[0] = HEX[usize::from(b >> 4)];
                     pair[1] = HEX[usize::from(b & 15)];
                 }
             })))
         }
-        Some(Value::Bool(true)) => Some(Value::Str(ZStr::new(raw))),
+        Some(Kind::Bool(true)) => Some(Value::Str(ZStr::new(raw))),
         Some(_) => None,
     }
 }
 
-/// `md5()` of a string (ref: `ext/standard/md5.c` PHP_FUNCTION(md5)).
+/// `md5()` of a string (ref: `ext/standard/md5.c` `PHP_FUNCTION(md5)`).
 fn md5(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (Value::Str(s), rest @ ([] | [_])) = (*args.first()?, args.get(1..)?) else {
+    let (Kind::Str(s), rest @ ([] | [_])) = ((*args.first()?).kind(), args.get(1..)?) else {
         return None;
     };
     digest(&php_hash::md5(s.as_bytes()), rest.first())
 }
 
-/// `sha1()` of a string (ref: `ext/standard/sha1.c` PHP_FUNCTION(sha1)).
+/// `sha1()` of a string (ref: `ext/standard/sha1.c` `PHP_FUNCTION(sha1)`).
 fn sha1(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (Value::Str(s), rest @ ([] | [_])) = (*args.first()?, args.get(1..)?) else {
+    let (Kind::Str(s), rest @ ([] | [_])) = ((*args.first()?).kind(), args.get(1..)?) else {
         return None;
     };
     digest(&php_hash::sha1(s.as_bytes()), rest.first())
 }
 
-/// `crc32()` of a string (ref: `ext/standard/crc32.c` PHP_FUNCTION(crc32)).
+/// `crc32()` of a string (ref: `ext/standard/crc32.c` `PHP_FUNCTION(crc32)`).
 fn crc32(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Str(s)] = args else {
+    let &[Kind::Str(s)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     Some(Value::Int(i64::from(php_hash::crc32(s.as_bytes()))))
 }
 
 /// `hash()` of two strings, with no options (ref: `ext/hash/hash.c`
-/// PHP_FUNCTION(hash)): an unknown algorithm throws and an algorithm
+/// `PHP_FUNCTION(hash))`: an unknown algorithm throws and an algorithm
 /// that reports a diagnostic is left to the framed call.
 fn hash(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (Value::Str(algo), Value::Str(data), rest @ ([] | [_])) =
-        (*args.first()?, *args.get(1)?, args.get(2..)?)
-    else {
+    let (Kind::Str(algo), Kind::Str(data), rest @ ([] | [_])) = (
+        (*args.first()?).kind(),
+        (*args.get(1)?).kind(),
+        args.get(2..)?,
+    ) else {
         return None;
     };
     let mut out = [0u8; php_hash::MAX_DIGEST_SIZE];
@@ -311,12 +313,15 @@ fn hash(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 }
 
 /// `hash_hmac()` of three strings (ref: `ext/hash/hash.c`
-/// PHP_FUNCTION(hash_hmac)): an algorithm that is not a cryptographic
+/// `PHP_FUNCTION(hash_hmac))`: an algorithm that is not a cryptographic
 /// hash throws, which the framed call reports.
 fn hash_hmac(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let (Value::Str(algo), Value::Str(data), Value::Str(key), rest @ ([] | [_])) =
-        (*args.first()?, *args.get(1)?, *args.get(2)?, args.get(3..)?)
-    else {
+    let (Kind::Str(algo), Kind::Str(data), Kind::Str(key), rest @ ([] | [_])) = (
+        (*args.first()?).kind(),
+        (*args.get(1)?).kind(),
+        (*args.get(2)?).kind(),
+        args.get(3..)?,
+    ) else {
         return None;
     };
     let mac = php_hash::hash_hmac(algo.as_bytes(), data.as_bytes(), key.as_bytes()).ok()?;
@@ -331,27 +336,27 @@ const NUMBER_FORMAT_SEP: usize = 16;
 
 /// A separator argument: absent or `null` is the default.
 fn separator<'a>(arg: Option<&&'a Value>, default: &'a [u8]) -> Option<&'a [u8]> {
-    match arg {
-        None | Some(Value::Null) => Some(default),
-        Some(Value::Str(s)) if s.len() <= NUMBER_FORMAT_SEP => Some(s.as_bytes()),
+    match arg.map(|v| v.kind()) {
+        None | Some(Kind::Null) => Some(default),
+        Some(Kind::Str(s)) if s.len() <= NUMBER_FORMAT_SEP => Some(s.as_bytes()),
         Some(_) => None,
     }
 }
 
 /// `number_format()` of an int or float (ref: `ext/standard/math.c`
-/// PHP_FUNCTION(number_format)); a `null` separator is the default.
+/// `PHP_FUNCTION(number_format)`); a `null` separator is the default.
 fn number_format(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     if !(1..=4).contains(&args.len()) {
         return None;
     }
-    let num = match args[0] {
-        Value::Int(i) => PfmtNumber::Int(*i),
-        Value::Float(f) => PfmtNumber::Float(*f),
+    let num = match args[0].kind() {
+        Kind::Int(i) => PfmtNumber::Int(*i),
+        Kind::Float(f) => PfmtNumber::Float(*f),
         _ => return None,
     };
-    let dec = match args.get(1) {
+    let dec = match args.get(1).map(|v| v.kind()) {
         None => 0,
-        Some(Value::Int(d)) if (-NUMBER_FORMAT_DECIMALS..=NUMBER_FORMAT_DECIMALS).contains(d) => {
+        Some(Kind::Int(d)) if (-NUMBER_FORMAT_DECIMALS..=NUMBER_FORMAT_DECIMALS).contains(d) => {
             i32::try_from(*d).ok()?
         }
         Some(_) => return None,
@@ -367,18 +372,18 @@ fn number_format(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// needs no coercion notice).
 #[allow(clippy::cast_precision_loss)]
 fn num_f64(v: &Value) -> Option<f64> {
-    match v {
-        Value::Float(f) => Some(*f),
-        Value::Int(i) => Some(*i as f64),
+    match v.kind() {
+        Kind::Float(f) => Some(*f),
+        Kind::Int(i) => Some(*i as f64),
         _ => None,
     }
 }
 
 /// `intdiv()` of two ints; the division by zero and `PHP_INT_MIN / -1`
 /// throw, so the framed call answers them (ref: `ext/standard/math.c`
-/// PHP_FUNCTION(intdiv)).
+/// `PHP_FUNCTION(intdiv)`).
 fn intdiv(_vm: &Vm, args: &[&Value]) -> Option<Value> {
-    let [Value::Int(a), Value::Int(b)] = args else {
+    let &[Kind::Int(a), Kind::Int(b)] = php_runtime::Kinds::of(args).as_slice() else {
         return None;
     };
     a.checked_div(*b).map(Value::Int)
@@ -403,15 +408,15 @@ of_two_floats!(fmod, math::fmod);
 of_two_floats!(fpow, math::fpow);
 of_two_floats!(hypot, math::hypot);
 
-/// `is_numeric()` (ref: `ext/standard/type.c` PHP_FUNCTION(is_numeric)).
+/// `is_numeric()` (ref: `ext/standard/type.c` `PHP_FUNCTION(is_numeric)`).
 fn is_numeric(_vm: &Vm, args: &[&Value]) -> Option<Value> {
     let [v] = args else {
         return None;
     };
-    Some(Value::Bool(match v {
-        Value::Int(_) | Value::Float(_) => true,
-        Value::Str(s) => php_runtime::numeric::is_numeric(s.as_bytes()),
-        Value::Null | Value::Bool(_) | Value::Array(_) => false,
+    Some(Value::Bool(match v.kind() {
+        Kind::Int(_) | Kind::Float(_) => true,
+        Kind::Str(s) => php_runtime::numeric::is_numeric(s.as_bytes()),
+        Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Array(_) => false,
         _ => return None,
     }))
 }
@@ -453,6 +458,8 @@ pub(super) const ENTRIES: &[Entry] = &[
 mod tests {
     use super::pow2_digits;
     use php_runtime::Value;
+    #[allow(unused_imports)]
+    use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
     /// `decbin()`, `decoct()`, `dechex()` as `/usr/bin/php8.5` gives them
     /// for 0, 5, -1, 255, `PHP_INT_MAX` and `PHP_INT_MIN`.
@@ -481,8 +488,8 @@ mod tests {
                 "8000000000000000",
             ),
         ];
-        let s = |v: Value| match v {
-            Value::Str(z) => String::from_utf8(z.as_bytes().to_vec()).unwrap(),
+        let s = |v: Value| match v.into_owned() {
+            Owned::Str(z) => String::from_utf8(z.as_bytes().to_vec()).unwrap(),
             _ => panic!("not a string"),
         };
         for (n, bin, oct, hex) in cases {

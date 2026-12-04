@@ -9,6 +9,7 @@ use super::classbuilder::ClassBuilder;
 use crate::class::cflags;
 use crate::func::{flags, Args};
 use crate::vm::{Vm, VmResult};
+use php_runtime::Owned;
 use php_runtime::{ArrayKey, Obj, Value, ZStr};
 
 const PUB: u32 = flags::PUBLIC;
@@ -18,7 +19,7 @@ fn attribute_construct(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let f = if a.has(0) { a.at(0) } else { Value::Int(63) };
     let d = crate::object::data(&o);
     if let Some(slot) = d.slots.borrow_mut().get_mut(0) {
-        *slot = Some(f);
+        *slot = f;
     }
     Ok(Value::Null)
 }
@@ -34,8 +35,8 @@ fn incomplete_msg(o: &Obj, what: &str) -> String {
             t.get(&ArrayKey::Str(ZStr::from("__PHP_Incomplete_Class_Name")))
                 .map(Value::deref)
         })
-        .and_then(|v| match v {
-            Value::Str(s) => Some(s.to_string_lossy()),
+        .and_then(|v| match v.into_owned() {
+            Owned::Str(s) => Some(s.to_string_lossy()),
             _ => None,
         })
         .unwrap_or_else(|| "unknown".into());
@@ -131,14 +132,14 @@ fn sensitive_value_properties(
 fn sensitive_value_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let o = a.this_obj();
     let d = crate::object::data(&o);
-    if d.slots.borrow().first().is_some_and(Option::is_some) {
+    if d.slots.borrow().first().is_some_and(Value::is_def) {
         return Err(vm.make_throw(
             "Error",
             "Cannot modify readonly property SensitiveParameterValue::$value",
         ));
     }
     if let Some(slot) = d.slots.borrow_mut().first_mut() {
-        *slot = Some(a.at(0));
+        *slot = a.at(0);
     }
     Ok(Value::Null)
 }
@@ -150,7 +151,7 @@ fn sensitive_value_get(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         .slots
         .borrow()
         .first()
-        .and_then(|s| s.as_ref().map(Value::deref));
+        .and_then(|s| s.as_opt().map(Value::deref));
     Ok(v.unwrap_or_default())
 }
 
@@ -165,12 +166,12 @@ fn deprecated_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let d = crate::object::data(&o);
     let n = d.slots.borrow().len();
     for i in 0..n {
-        if d.slots.borrow()[i].is_some() {
+        if d.slots.borrow()[i].is_def() {
             let pname = if i == 0 { "message" } else { "since" };
             let msg = format!("Cannot modify readonly property {}::${pname}", d.class.name);
             return Err(vm.make_throw("Error", &msg));
         }
-        d.slots.borrow_mut()[i] = Some(a.get(i).unwrap_or(Value::Null));
+        d.slots.borrow_mut()[i] = a.get(i).unwrap_or(Value::Null);
     }
     Ok(Value::Null)
 }

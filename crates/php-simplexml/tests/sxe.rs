@@ -14,6 +14,8 @@
 )]
 
 use super::common;
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 use common::{fixture, s, trim, T};
 use php_runtime::Value;
@@ -95,7 +97,7 @@ fn sxe_003_manual_iteration() {
     let sxe = t.load_string_ex(SXE_XML, Some("SimpleXMLIterator"), 0, "", false);
     let sx = t.sxe(&sxe);
     let ch = Sxe::get_children(&sx);
-    if let Value::Object(_) = ch {
+    if ch.is_object() {
         t.foreach(&ch, |t, k, v| dump_entry(t, &k, &v));
     } else {
         t.echo("\nWarning: foreach() argument must be of type array|object, null given in /t/sxe_003.php on line 1\n");
@@ -239,7 +241,7 @@ fn as_xml_fragment_filename() {
     let c2 = t.prop(&sxe, "container2");
     let sx = t.sxe(&c2);
     let r = Sxe::as_xml(&sx, Some(out.to_string_lossy().as_bytes())).unwrap();
-    assert!(matches!(r, Value::Bool(true)));
+    assert!(matches!(r.into_owned(), Owned::Bool(true)));
     let content = std::fs::read_to_string(&out).unwrap();
     t.echo(content);
     let _ = std::fs::remove_file(&out);

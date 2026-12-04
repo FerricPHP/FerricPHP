@@ -4,6 +4,8 @@ use php_runtime::{
     ops, ArrayKey, CastTarget, CollectingContext, ErrorLevel, Obj, PhpRef, PlainObject, Resource,
     RtResult, RuntimeContext, RuntimeError, Value, ZArray,
 };
+#[allow(unused_imports)]
+use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 
 fn array(items: &[(ArrayKey, Value)]) -> Value {
     Value::Array(ZArray::from_pairs(items.iter().cloned()))
@@ -108,11 +110,7 @@ fn null_and_boolean_comparisons_use_truthiness_not_array_rank() {
     ] {
         assert_comparison(&a, &Value::Bool(false), false_result);
         assert_comparison(&Value::Bool(false), &a, -false_result);
-        let null_result = if matches!(a, Value::Str(_)) {
-            1
-        } else {
-            false_result
-        };
+        let null_result = if a.is_string() { 1 } else { false_result };
         assert_comparison(&a, &Value::Null, null_result);
         assert_comparison(&Value::Null, &a, -null_result);
         assert_comparison(&a, &Value::Bool(true), true_result);
@@ -267,7 +265,7 @@ fn numeric_object_cast_failure_emits_exact_notice_in_either_direction() {
             (
                 &other,
                 &o,
-                if matches!(&other, Value::Float(f) if f.is_nan()) {
+                if matches!(&other.kind(), Kind::Float(f) if f.is_nan()) {
                     1
                 } else {
                     -expected
@@ -392,8 +390,8 @@ fn recursive_array_guard_is_released_after_failure() {
     assert_comparison(&a, &a, 0);
     assert_comparison(&a, &Value::empty_array(), 1);
     for value in [a, b] {
-        if let Value::Array(table) = value {
-            if let Some(Value::Reference(reference)) = table.get_int(0) {
+        if let Owned::Array(table) = value.into_owned() {
+            if let Some(Kind::Reference(reference)) = table.get_int(0).map(Value::kind) {
                 reference.set(Value::Null);
             }
         }

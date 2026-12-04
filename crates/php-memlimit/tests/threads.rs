@@ -221,7 +221,10 @@ fn owner_fast_paths_count_exactly() {
             assert_eq!(s.peak, top);
         }
         let s = a.stats();
-        assert_eq!((s.current, s.peak, s.frees), (base.current, top, base.frees));
+        assert_eq!(
+            (s.current, s.peak, s.frees),
+            (base.current, top, base.frees)
+        );
 
         // Every bin's list holds blocks now: allocating again takes the fast
         // path only (`Stats::allocs` unchanged), zeroed blocks included.

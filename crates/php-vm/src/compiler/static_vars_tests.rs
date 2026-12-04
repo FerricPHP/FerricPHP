@@ -8,6 +8,7 @@ use super::optimizer::DEFAULT_OPTIMIZATION_LEVEL;
 use super::{compile, CompileOptions, CompiledUnit};
 use crate::opcode::Code;
 use crate::opcode::{Op, OpArray};
+use php_runtime::Kind;
 use php_runtime::Value;
 use std::rc::Rc;
 
@@ -53,7 +54,7 @@ fn binds(code: &OpArray) -> usize {
 }
 
 fn is_int(v: Option<&Value>, n: i64) -> bool {
-    matches!(v, Some(Value::Int(i)) if *i == n)
+    matches!(v.map(Value::kind), Some(Kind::Int(i)) if *i == n)
 }
 
 #[test]
@@ -69,7 +70,7 @@ fn table_records_statics_in_declaration_order() {
         ["a", "b", "c"]
     );
     assert!(is_int(t[0].1.as_ref(), 42));
-    assert!(matches!(t[1].1, Some(Value::Null)));
+    assert!(t[1].1.as_ref().is_some_and(Value::is_null));
     assert!(t[2].1.is_none(), "a call is not a constant initializer");
     assert_eq!(code.num_statics, 3);
     assert_eq!(binds(&code), 6);

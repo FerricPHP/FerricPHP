@@ -1,12 +1,13 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Fast request shutdown for a process that exits next (ref:
-//! Zend/zend_execute_API.c `shutdown_executor()` with `fast_shutdown`,
-//! `zend_shutdown_executor_values()`; Zend/zend_hash.c `zend_hash_discard()`).
+//! `Zend/zend_execute_API.c` `shutdown_executor()` with `fast_shutdown`,
+//! `zend_shutdown_executor_values()`; `Zend/zend_hash.c` `zend_hash_discard()`).
 
 use crate::class::cflags;
 use crate::func::Func;
 use crate::vm::Vm;
+use php_runtime::Kind;
 use php_runtime::Value;
 
 impl Vm {
@@ -40,7 +41,7 @@ impl Vm {
     /// already: shutdown functions, destructors, the extensions' request
     /// shutdown hooks (which close every stream and write the session),
     /// output flushing, headers. A host that runs another request on the
-    /// same thread (`--repeat`, the built-in web server, mod_php) must drop
+    /// same thread (`--repeat`, the built-in web server, `mod_php`) must drop
     /// the `Vm` instead.
     pub fn discard(self) {
         let Vm {
@@ -153,11 +154,13 @@ impl Vm {
 /// Whether `v` holds an object or a resource, possibly inside arrays or
 /// behind a reference: releasing it may run a native payload's `Drop`.
 fn holds_payload(v: &Value) -> bool {
-    match v {
-        Value::Object(_) | Value::Resource(_) => true,
-        Value::Array(a) => a.values().any(holds_payload),
-        Value::Reference(r) => holds_payload(&r.borrow()),
-        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) => false,
+    match v.kind() {
+        Kind::Object(_) | Kind::Resource(_) => true,
+        Kind::Array(a) => a.values().any(holds_payload),
+        Kind::Reference(r) => holds_payload(&r.borrow()),
+        Kind::Undef | Kind::Null | Kind::Bool(_) | Kind::Int(_) | Kind::Float(_) | Kind::Str(_) => {
+            false
+        }
     }
 }
 

@@ -15,6 +15,7 @@ use crate::{
 };
 use php_runtime::dump::var_export;
 use php_runtime::{CollectingContext, RuntimeError, Value, ZArray};
+use php_runtime::{Kind, Owned};
 
 fn arr(pairs: &[(&str, Value)]) -> ZArray {
     ZArray::from_pairs(pairs.iter().map(|(k, v)| (*k, v.clone())))
@@ -430,10 +431,13 @@ fn references_filter_var_array_with_ref() {
     let outer = ZArray::from_values([Value::Reference(r.clone())]);
     let mut h = TestHost::default();
     let v = filter_var_array(&mut h, &outer, &FilterArgs::Long(FILTER_VALIDATE_INT), true).unwrap();
-    let Value::Array(res) = v else {
+    let Owned::Array(res) = v.into_owned() else {
         panic!("array")
     };
-    assert!(matches!(res.get_int(0), Some(Value::Reference(_))));
+    assert!(matches!(
+        res.get_int(0).map(Value::kind),
+        Some(Kind::Reference(_))
+    ));
     assert_eq!(export(&r.get()), "array (\n  0 => false,\n)");
 }
 
@@ -442,7 +446,7 @@ fn recursive_references_terminate() {
     // $a = [1]; $a[] = &$a;
     let mut a = Value::Array(ZArray::from_values([s("1")]));
     let r = a.make_ref();
-    let Value::Array(mut table) = r.get() else {
+    let Owned::Array(mut table) = r.get().into_owned() else {
         unreachable!()
     };
     table.make_mut().push(Value::Reference(r.clone())).unwrap();
@@ -455,7 +459,7 @@ fn recursive_references_terminate() {
         &FilterArgs::Long(FILTER_REQUIRE_ARRAY),
     )
     .unwrap();
-    let Value::Array(res) = v else {
+    let Owned::Array(res) = v.into_owned() else {
         panic!("array")
     };
     assert_eq!(export(res.get_int(0).unwrap()), "1");

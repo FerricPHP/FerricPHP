@@ -1,11 +1,11 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Compaction passes:
-//! - Pass 9: Temporary variable compaction (ZEND_OPTIMIZER_PASS_9)
-//! - Pass 10: NOP removal with full label and exception table remapping (ZEND_OPTIMIZER_PASS_10)
-//! - Pass 11: Literal table compaction & deduplication (ZEND_OPTIMIZER_PASS_11)
-//! - Pass 12: Adjust used stack / compact CV slots (ZEND_OPTIMIZER_PASS_12)
-//! - Pass 13: Remove unused variables (ZEND_OPTIMIZER_PASS_13)
+//! - Pass 9: Temporary variable compaction (`ZEND_OPTIMIZER_PASS_9`)
+//! - Pass 10: NOP removal with full label and exception table remapping (`ZEND_OPTIMIZER_PASS_10`)
+//! - Pass 11: Literal table compaction & deduplication (`ZEND_OPTIMIZER_PASS_11`)
+//! - Pass 12: Adjust used stack / compact CV slots (`ZEND_OPTIMIZER_PASS_12`)
+//! - Pass 13: Remove unused variables (`ZEND_OPTIMIZER_PASS_13`)
 
 use super::{
     def_tmp, for_each_label_mut, for_each_operand, for_each_operand_mut, for_each_place_operand,
@@ -13,6 +13,7 @@ use super::{
 };
 use crate::opcode::{ArgSrc, ClassSpec, Op, OpArray, Operand, Place, PlaceBase, Seg};
 use php_runtime::Value;
+use php_runtime::{KeyOwned, Kind};
 use std::collections::HashMap;
 
 /// Pass 10: Removes NOP instructions and updates all jump targets, try regions, and live ranges.
@@ -360,12 +361,12 @@ enum LitKey<'a> {
 
 impl<'a> LitKey<'a> {
     fn of(v: &'a Value) -> Option<Self> {
-        Some(match v {
-            Value::Null => LitKey::Null,
-            Value::Bool(b) => LitKey::Bool(*b),
-            Value::Int(i) => LitKey::Int(*i),
-            Value::Float(f) => LitKey::Float(f.to_bits()),
-            Value::Str(s) => LitKey::Str(s.as_bytes()),
+        Some(match v.kind() {
+            Kind::Undef | Kind::Null => LitKey::Null,
+            Kind::Bool(b) => LitKey::Bool(*b),
+            Kind::Int(i) => LitKey::Int(*i),
+            Kind::Float(f) => LitKey::Float(f.to_bits()),
+            Kind::Str(s) => LitKey::Str(s.as_bytes()),
             _ => return None,
         })
     }
@@ -700,7 +701,7 @@ pub(crate) fn has_dynamic_var_access(op_array: &OpArray) -> bool {
             Op::Include { .. } => return true,
             Op::InitFCall { name, fallback, .. } => {
                 let is_dynamic_fn = |idx: u32| {
-                    if let Some(Value::Str(s)) = op_array.literals.get(idx as usize) {
+                    if let Some(s) = op_array.literals.get(idx as usize).and_then(Value::as_str) {
                         let bytes = s.as_bytes();
                         bytes.eq_ignore_ascii_case(b"compact")
                             || bytes.eq_ignore_ascii_case(b"extract")
@@ -1057,8 +1058,8 @@ fn scalar_array_vars(
                 let key_ok = match &p.segs[..] {
                     [Seg::Append] => true,
                     [Seg::Dim(Operand::Lit(l))] => matches!(
-                        op_array.literals.get(*l as usize),
-                        Some(Value::Int(_) | Value::Str(_))
+                        op_array.literals.get(*l as usize).map(Value::kind),
+                        Some(Kind::Int(_) | Kind::Str(_))
                     ),
                     _ => false,
                 };
@@ -1107,7 +1108,7 @@ fn scalar_array_vars(
     only
 }
 
-/// Pass 13: Removes assignments to variables that are never read and never referenced (ZEND_OPTIMIZER_PASS_13).
+/// Pass 13: Removes assignments to variables that are never read and never referenced (`ZEND_OPTIMIZER_PASS_13`).
 pub(crate) fn remove_unused_variables(op_array: &mut OpArray, ctx: &OptContext<'_>) -> bool {
     let num_cvs = op_array.cv_names.len();
     if num_cvs == 0 || has_dynamic_var_access(op_array) {
@@ -1163,11 +1164,11 @@ pub(crate) fn remove_unused_variables(op_array: &mut OpArray, ctx: &OptContext<'
     // A key that is, or may be, the largest int: an append after it
     // throws ("the next element is already occupied").
     let may_be_last_key = |k: &Operand| match k {
-        Operand::Lit(l) => match op_array.literals.get(*l as usize) {
-            Some(Value::Int(i)) => *i == i64::MAX,
-            Some(Value::Str(s)) => matches!(
-                php_runtime::ArrayKey::from_zstr(s),
-                php_runtime::ArrayKey::Int(i64::MAX)
+        Operand::Lit(l) => match op_array.literals.get(*l as usize).map(Value::kind) {
+            Some(Kind::Int(i)) => *i == i64::MAX,
+            Some(Kind::Str(s)) => matches!(
+                php_runtime::ArrayKey::from_zstr(s).into_owned(),
+                KeyOwned::Int(i64::MAX)
             ),
             _ => true,
         },
@@ -1205,14 +1206,14 @@ pub(crate) fn remove_unused_variables(op_array: &mut OpArray, ctx: &OptContext<'
         };
         if let Some((cv, val)) = target {
             let lit_array = matches!(val, Operand::Lit(l)
-                if matches!(op_array.literals.get(l as usize), Some(Value::Array(_))));
+                if matches!(op_array.literals.get(l as usize).map(Value::kind), Some(Kind::Array(_))));
             let array_var = matches!(val, Operand::Cv(c)
                 if scalar_arrays.get(c as usize).copied().unwrap_or(false));
             // (An array literal built in place is an array as well.)
             let built = matches!(val, Operand::Tmp(t) if array_tmp(t));
             let room = match val {
-                Operand::Lit(l) => matches!(op_array.literals.get(l as usize),
-                    Some(Value::Array(a)) if a.get_int(i64::MAX).is_none()),
+                Operand::Lit(l) => matches!(op_array.literals.get(l as usize).map(Value::kind),
+                    Some(Kind::Array(a)) if a.get_int(i64::MAX).is_none()),
                 Operand::Tmp(t) => built && build_keeps_room(t),
                 _ => false,
             };
@@ -1256,8 +1257,8 @@ pub(crate) fn remove_unused_variables(op_array: &mut OpArray, ctx: &OptContext<'
     let dim_ok = |seg: &Seg| match seg {
         Seg::Append => true,
         Seg::Dim(Operand::Lit(l)) => matches!(
-            op_array.literals.get(*l as usize),
-            Some(Value::Int(_) | Value::Str(_))
+            op_array.literals.get(*l as usize).map(Value::kind),
+            Some(Kind::Int(_) | Kind::Str(_))
         ),
         _ => false,
     };
@@ -1392,12 +1393,7 @@ pub(crate) fn remove_unused_variables(op_array: &mut OpArray, ctx: &OptContext<'
         let mut used_in_non_plain_assign = !plain_assign_places.contains(&pid_u32);
 
         if let PlaceBase::Cv(cv) = place.base {
-            if !place.segs.is_empty() {
-                // If place has segments (e.g. $a[0]), $a is read as container
-                if let Some(c) = read_counts.get_mut(cv as usize) {
-                    *c += 1;
-                }
-            } else {
+            if place.segs.is_empty() {
                 for op in &op_array.ops {
                     match op {
                         Op::Assign { place: p, .. } if *p == pid_u32 => {
@@ -1457,6 +1453,11 @@ pub(crate) fn remove_unused_variables(op_array: &mut OpArray, ctx: &OptContext<'
                     if let Some(c) = read_counts.get_mut(cv as usize) {
                         *c += 1;
                     }
+                }
+            } else {
+                // If place has segments (e.g. $a[0]), $a is read as container
+                if let Some(c) = read_counts.get_mut(cv as usize) {
+                    *c += 1;
                 }
             }
         }
@@ -1649,15 +1650,13 @@ pub(crate) fn remove_unused_variables(op_array: &mut OpArray, ctx: &OptContext<'
                 name,
                 dst,
                 to,
-            } => {
-                if removable(*to) {
-                    *op = Op::FetchClassConst {
-                        class: class.clone(),
-                        name: Operand::Lit(*name),
-                        dst: *dst,
-                    };
-                    changed = true;
-                }
+            } if removable(*to) => {
+                *op = Op::FetchClassConst {
+                    class: class.clone(),
+                    name: Operand::Lit(*name),
+                    dst: *dst,
+                };
+                changed = true;
             }
             _ => {}
         }
@@ -1666,7 +1665,7 @@ pub(crate) fn remove_unused_variables(op_array: &mut OpArray, ctx: &OptContext<'
     changed
 }
 
-/// Pass 12: Adjusts used stack by compacting unused CV slots (ZEND_OPTIMIZER_PASS_12).
+/// Pass 12: Adjusts used stack by compacting unused CV slots (`ZEND_OPTIMIZER_PASS_12`).
 pub(crate) fn compact_cvs(op_array: &mut OpArray, ctx: &OptContext<'_>) -> bool {
     let num_cvs = op_array.cv_names.len();
     if num_cvs == 0 || has_dynamic_var_access(op_array) {

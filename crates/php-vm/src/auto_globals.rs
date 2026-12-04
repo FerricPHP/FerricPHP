@@ -2,9 +2,9 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! Just-in-time auto-globals (`CG(auto_globals)`).
 //!
-//! ref: Zend/zend_compile.c (`zend_register_auto_global`,
+//! ref: `Zend/zend_compile.c` (`zend_register_auto_global`,
 //! `zend_is_auto_global`, `zend_activate_auto_globals`) and
-//! main/php_variables.c (`php_startup_auto_globals`,
+//! `main/php_variables.c` (`php_startup_auto_globals`,
 //! `php_auto_globals_create_*`).
 //!
 //! With `auto_globals_jit` php-src creates `$_SERVER`, `$_ENV` and
@@ -155,7 +155,7 @@ impl Vm {
                     .get_array
                     .clone()
                     .unwrap_or_else(|| Value::Array(ZArray::new()));
-                g.slots[slot as usize] = Some(arr);
+                g.slots[slot as usize] = arr;
                 self.ext.auto_globals.cached_slots[0] = Some(slot);
             }
         }
@@ -176,7 +176,7 @@ impl Vm {
         if let Some(slot) = self.ext.auto_globals.cached_slots[idx] {
             let g = self.globals.borrow();
             if let Some(slot_val) = g.slots.get(slot as usize) {
-                return match slot_val {
+                return match slot_val.as_opt() {
                     Some(val) => val.deref(),
                     None => Value::Null,
                 };
@@ -192,7 +192,7 @@ impl Vm {
         if let Some(slot) = self.ext.auto_globals.cached_slots[idx] {
             let g = self.globals.borrow();
             if let Some(slot_val) = g.slots.get(slot as usize) {
-                return match slot_val {
+                return match slot_val.as_opt() {
                     Some(val) => val.deref(),
                     None => Value::Null,
                 };
@@ -205,7 +205,7 @@ impl Vm {
         let mut g = self.globals.borrow_mut();
         if let Some(slot) = g.find(name) {
             self.ext.auto_globals.cached_slots[idx] = Some(slot);
-            return match &g.slots[slot as usize] {
+            return match g.slots[slot as usize].as_opt() {
                 Some(v) => v.deref(),
                 None => Value::Null,
             };
@@ -227,7 +227,7 @@ impl Vm {
         } else {
             Value::Array(ZArray::new())
         };
-        g.slots[slot as usize] = Some(arr.clone());
+        g.slots[slot as usize] = arr.clone();
         self.ext.auto_globals.cached_slots[idx] = Some(slot);
         if idx == 0 && self.ext.auto_globals.get_array.is_none() {
             self.ext.auto_globals.get_array = Some(arr.clone());

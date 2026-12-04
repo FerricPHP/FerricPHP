@@ -5,6 +5,7 @@
 use php_runtime::{
     ArrayKey, ErrorLevel, HashTable, PhpRef, RtResult, RuntimeContext, RuntimeError, Value, ZArray,
 };
+use php_runtime::{KeyRef, Kind, KindMut, Owned};
 
 /// The value to store when copying an element into another array
 /// (`zval_add_ref` / the `Z_REFCOUNT == 1` unwrapping done by most array
@@ -13,11 +14,11 @@ use php_runtime::{
 #[must_use]
 #[inline]
 pub fn copy_elem(v: &Value) -> Value {
-    match v {
+    match v.kind() {
         // A number is copied without the out-of-line `Value::clone`.
-        Value::Int(i) => Value::Int(*i),
-        Value::Reference(r) if r.refcount() == 1 => r.get(),
-        other => other.clone(),
+        Kind::Int(i) => Value::Int(*i),
+        Kind::Reference(r) if r.refcount() == 1 => r.get(),
+        _ => v.clone(),
     }
 }
 
@@ -26,18 +27,18 @@ pub fn copy_elem(v: &Value) -> Value {
 #[must_use]
 #[inline]
 pub fn clone_val(v: &Value) -> Value {
-    match v {
-        Value::Int(i) => Value::Int(*i),
-        other => other.clone(),
+    match v.kind() {
+        Kind::Int(i) => Value::Int(*i),
+        _ => v.clone(),
     }
 }
 
 /// `ZVAL_DEREF` + copy.
 #[must_use]
 pub fn deref(v: &Value) -> Value {
-    match v {
-        Value::Reference(r) => r.get(),
-        other => other.clone(),
+    match v.kind() {
+        Kind::Reference(r) => r.get(),
+        _ => v.clone(),
     }
 }
 
@@ -98,9 +99,10 @@ pub fn cannot_add_element() -> RuntimeError {
 /// copy-on-write separation while the function works on the table.
 pub fn take_array(r: &PhpRef, func: &str, n: usize, name: &str) -> RtResult<ZArray> {
     let v = r.replace(Value::Null);
-    match v {
-        Value::Array(a) => Ok(a),
+    match v.into_owned() {
+        Owned::Array(a) => Ok(a),
         other => {
+            let other = Value::from(other);
             let err = not_array_error(func, n, Some(name), &other);
             r.set(other);
             Err(err)
@@ -132,10 +134,13 @@ pub fn with_array_in_place<R>(
     f: impl FnOnce(&mut ZArray) -> R,
 ) -> RtResult<R> {
     let mut slot = r.borrow_mut();
-    match &mut *slot {
-        Value::Array(a) => Ok(f(a)),
-        other => Err(not_array_error(func, n, Some(name), other)),
+    if slot.as_array().is_none() {
+        return Err(not_array_error(func, n, Some(name), &slot));
     }
+    let KindMut::Array(mut a) = slot.kind_mut() else {
+        unreachable!("an array")
+    };
+    Ok(f(&mut a))
 }
 
 /// `ZVAL_COPY_DEREF` of a value already owned: the value itself, or a
@@ -144,9 +149,9 @@ pub fn with_array_in_place<R>(
 #[must_use]
 #[inline]
 pub fn deref_owned(v: Value) -> Value {
-    match v {
-        Value::Reference(r) => r.get(),
-        v => v,
+    match v.into_owned() {
+        Owned::Reference(r) => r.get(),
+        v => Value::from(v),
     }
 }
 
@@ -182,15 +187,15 @@ pub fn with_bound_array<R>(
     name: &str,
     f: impl FnOnce(&mut HashTable) -> RtResult<R>,
 ) -> RtResult<R> {
-    let orig = match r.get() {
-        Value::Array(a) => a,
-        other => return Err(not_array_error(func, n, Some(name), &other)),
+    let orig = match r.get().into_owned() {
+        Owned::Array(a) => a,
+        other => return Err(not_array_error(func, n, Some(name), &Value::from(other))),
     };
     let mut work: HashTable = (*orig).clone();
     let res = f(&mut work);
     let unchanged = r
         .try_borrow()
-        .is_some_and(|v| matches!(&*v, Value::Array(a) if ZArray::ptr_eq(a, &orig)));
+        .is_some_and(|v| matches!(v.kind(), Kind::Array(a) if ZArray::ptr_eq(a, &orig)));
     drop(orig);
     if unchanged {
         r.set(Value::Array(ZArray::from_table(work)));
@@ -285,13 +290,13 @@ impl Guard {
 /// makes the table on the first element as php-src does.
 #[inline]
 pub(crate) fn add_new(out: &mut HashTable, k: &ArrayKey, v: Value) {
-    match k {
-        ArrayKey::Int(i) if *i == out.next_index() => {
+    match k.kind() {
+        KeyRef::Int(i) if *i == out.next_index() => {
             let _ = out.push(v);
         }
-        ArrayKey::Int(i) => {
+        KeyRef::Int(i) => {
             out.insert_int(*i, v);
         }
-        ArrayKey::Str(s) => out.add_new_str(s.clone(), v),
+        KeyRef::Str(s) => out.add_new_str(s.clone(), v),
     }
 }

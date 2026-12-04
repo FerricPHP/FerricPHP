@@ -255,7 +255,8 @@ const STMTS: &[&str] = &[
 ];
 
 fn fixture() -> PathBuf {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-parser")).join("tests/fixtures/construct_exports.tsv")
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-parser"))
+        .join("tests/fixtures/construct_exports.tsv")
 }
 
 fn escape(s: &str) -> String {
@@ -358,8 +359,8 @@ fn regenerate() {
 /// class names and callees, parenthesized arrow functions, promoted
 /// property visibility, `final` constants, `readonly` anonymous classes).
 fn master_overrides() -> Vec<(String, String)> {
-    let path =
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-parser")).join("tests/fixtures/construct_exports_master.tsv");
+    let path = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-parser"))
+        .join("tests/fixtures/construct_exports_master.tsv");
     std::fs::read_to_string(path)
         .unwrap_or_default()
         .lines()

@@ -18,6 +18,7 @@ use php_runtime::{
     ops, ArrayKey, CastTarget, HashTable, RtResult, RuntimeContext, RuntimeError, Value, ZArray,
     ZStr,
 };
+use php_runtime::{KeyOwned, KeyRef, Kind, Owned};
 
 // ---------------------------------------------------------------------------
 // count
@@ -38,7 +39,7 @@ fn count_recursive_inner<C: RuntimeContext + ?Sized>(
     let mut cnt = i64::try_from(a.len()).unwrap_or(i64::MAX);
     let mut res = Ok(());
     for v in a.values() {
-        if let Value::Array(sub) = deref(v) {
+        if let Owned::Array(sub) = deref(v).into_owned() {
             match count_recursive_inner(ctx, func, &sub, guard) {
                 Ok(n) => cnt += n,
                 Err(e) => {
@@ -79,16 +80,16 @@ pub fn count<C: ArrayContext + ?Sized>(
             "must be either COUNT_NORMAL or COUNT_RECURSIVE",
         ));
     }
-    match value {
-        Value::Array(a) => {
+    match value.kind() {
+        Kind::Array(a) => {
             if mode == COUNT_RECURSIVE {
                 php_count_recursive(ctx, func, a)
             } else {
                 Ok(i64::try_from(a.len()).unwrap_or(i64::MAX))
             }
         }
-        Value::Reference(r) => count(ctx, func, &r.get(), mode),
-        Value::Object(o) => match ArrayContext::count_object(ctx, o)? {
+        Kind::Reference(r) => count(ctx, func, &r.get(), mode),
+        Kind::Object(o) => match ArrayContext::count_object(ctx, o)? {
             Some(n) => Ok(n),
             None => Err(countable_error(func, value)),
         },
@@ -118,7 +119,7 @@ fn minmax_array<C: RuntimeContext + ?Sized>(
     arg: &Value,
     max: bool,
 ) -> RtResult<Value> {
-    let Value::Array(a) = arg else {
+    let Kind::Array(a) = arg.kind() else {
         return Err(not_array_error(func, 1, Some("value"), arg));
     };
     let mut result: Option<&Value> = None;
@@ -164,23 +165,23 @@ fn minmax<C: RuntimeContext + ?Sized>(
         [first, rest @ ..] => {
             let better_f = |cur: f64, x: f64| if max { cur < x } else { cur > x };
             let mut idx = 0usize;
-            let mut mode = match first {
-                Value::Int(l) => Mode::Long(*l),
-                Value::Float(d) => Mode::Double(*d),
+            let mut mode = match first.kind() {
+                Kind::Int(l) => Mode::Long(*l),
+                Kind::Float(d) => Mode::Double(*d),
                 _ => Mode::Generic,
             };
             for (j, arg) in rest.iter().enumerate() {
                 let i = j + 1;
                 loop {
                     match mode {
-                        Mode::Long(l) => match arg {
-                            Value::Int(x) => {
+                        Mode::Long(l) => match arg.kind() {
+                            Kind::Int(x) => {
                                 if (max && l < *x) || (!max && l > *x) {
                                     mode = Mode::Long(*x);
                                     idx = i;
                                 }
                             }
-                            Value::Float(_) if dval_to_lval_silent(l as f64) == l => {
+                            Kind::Float(_) if dval_to_lval_silent(l as f64) == l => {
                                 mode = Mode::Double(l as f64);
                                 continue;
                             }
@@ -189,14 +190,14 @@ fn minmax<C: RuntimeContext + ?Sized>(
                                 continue;
                             }
                         },
-                        Mode::Double(d) => match arg {
-                            Value::Float(x) => {
+                        Mode::Double(d) => match arg.kind() {
+                            Kind::Float(x) => {
                                 if better_f(d, *x) {
                                     mode = Mode::Double(*x);
                                     idx = i;
                                 }
                             }
-                            Value::Int(x) if dval_to_lval_silent(*x as f64) == *x => {
+                            Kind::Int(x) if dval_to_lval_silent(*x as f64) == *x => {
                                 if better_f(d, *x as f64) {
                                     mode = Mode::Double(*x as f64);
                                     idx = i;
@@ -254,7 +255,7 @@ pub fn clamp<C: RuntimeContext + ?Sized>(
 ) -> RtResult<Value> {
     let (value, min, max) = (deref(value), deref(min), deref(max));
     for (n, name, bound) in [(2, "min", &min), (3, "max", &max)] {
-        if matches!(bound, Value::Float(f) if f.is_nan()) {
+        if matches!(bound.kind(), Kind::Float(f) if f.is_nan()) {
             return Err(arg_value_error("clamp", n, Some(name), "must not be NAN"));
         }
     }
@@ -284,19 +285,19 @@ fn frameless_minmax<C: RuntimeContext + ?Sized>(
 ) -> RtResult<Value> {
     // `true` selects lhs.
     let pick_f = |l: f64, r: f64| if max { l >= r } else { l < r };
-    let take_lhs = match (lhs, rhs) {
-        (Value::Int(l), Value::Int(r)) => {
+    let take_lhs = match (lhs.kind(), rhs.kind()) {
+        (Kind::Int(l), Kind::Int(r)) => {
             if max {
                 l >= r
             } else {
                 l < r
             }
         }
-        (Value::Int(l), Value::Float(r)) if dval_to_lval_silent(*l as f64) == *l => {
+        (Kind::Int(l), Kind::Float(r)) if dval_to_lval_silent(*l as f64) == *l => {
             pick_f(*l as f64, *r)
         }
-        (Value::Float(l), Value::Float(r)) => pick_f(*l, *r),
-        (Value::Float(l), Value::Int(r)) if dval_to_lval_silent(*r as f64) == *r => {
+        (Kind::Float(l), Kind::Float(r)) => pick_f(*l, *r),
+        (Kind::Float(l), Kind::Int(r)) if dval_to_lval_silent(*r as f64) == *r => {
             pick_f(*l, *r as f64)
         }
         _ => {
@@ -361,19 +362,19 @@ fn value_matches<C: RuntimeContext + ?Sized>(
     v: &Value,
     strict: bool,
 ) -> RtResult<bool> {
-    Ok(match (needle, v) {
-        (Value::Int(a), Value::Int(b)) => a == b,
+    Ok(match (needle.kind(), v.kind()) {
+        (Kind::Int(a), Kind::Int(b)) => a == b,
         // `ops::is_identical`/`ops::is_equal` look through references.
-        (_, Value::Reference(_)) => {
+        (_, Kind::Reference(_)) => {
             if strict {
                 ops::is_identical(needle, v)?
             } else {
                 ops::is_equal(needle, v, ctx)?
             }
         }
-        (Value::Str(a), Value::Str(b)) if strict => a == b,
-        (Value::Str(a), Value::Str(b)) => fast_equal_strings(a, b),
-        (Value::Int(_) | Value::Str(_), _) if strict => false,
+        (Kind::Str(a), Kind::Str(b)) if strict => a == b,
+        (Kind::Str(a), Kind::Str(b)) => fast_equal_strings(a, b),
+        (Kind::Int(_) | Kind::Str(_), _) if strict => false,
         _ if strict => ops::is_identical(needle, v)?,
         _ => ops::is_equal(needle, v, ctx)?,
     })
@@ -469,16 +470,16 @@ pub fn array_count_values<C: RuntimeContext + ?Sized>(
     let mut out = if array
         .values()
         .next()
-        .is_some_and(|v| matches!(v, Value::Int(0)))
+        .is_some_and(|v| matches!(v.kind(), Kind::Int(0)))
     {
         HashTable::new()
     } else {
         HashTable::with_capacity_mixed(array.len())
     };
     for v in array.values() {
-        let key = match deref(v) {
-            Value::Int(i) => ArrayKey::Int(i),
-            Value::Str(s) => ArrayKey::from_zstr(&s),
+        let key = match deref(v).into_owned() {
+            Owned::Int(i) => ArrayKey::Int(i),
+            Owned::Str(s) => ArrayKey::from_zstr(&s),
             _ => {
                 warn(
                     ctx,
@@ -489,10 +490,11 @@ pub fn array_count_values<C: RuntimeContext + ?Sized>(
             }
         };
         let slot = out.lookup(key);
-        *slot = match slot {
-            Value::Int(n) => Value::Int(*n + 1),
-            _ => Value::Int(1),
+        let n = match slot.kind() {
+            Kind::Int(n) => *n + 1,
+            _ => 1,
         };
+        slot.set(Value::Int(n));
     }
     Ok(ZArray::from_table(out))
 }
@@ -505,7 +507,7 @@ pub fn array_flip<C: RuntimeContext + ?Sized>(ctx: &mut C, array: &HashTable) ->
     let first_is_zero = array
         .values()
         .next()
-        .is_some_and(|v| matches!(v, Value::Int(0)));
+        .is_some_and(|v| matches!(v.kind(), Kind::Int(0)));
     let mut out = if first_is_zero {
         HashTable::with_capacity(array.len())
     } else {
@@ -517,15 +519,15 @@ pub fn array_flip<C: RuntimeContext + ?Sized>(ctx: &mut C, array: &HashTable) ->
         };
         // The new value: the old key (a list's key is its position).
         let old_key = || key.map_or_else(|| Value::Int(i64::from(pos)), ArrayKey::to_value);
-        match v {
-            Value::Int(i) => {
+        match v.kind() {
+            Kind::Int(i) => {
                 out.insert_int(*i, old_key());
             }
-            Value::Str(s) => match ArrayKey::from_zstr(s) {
-                ArrayKey::Int(i) => {
+            Kind::Str(s) => match ArrayKey::from_zstr(s).into_owned() {
+                KeyOwned::Int(i) => {
                     out.insert_int(i, old_key());
                 }
-                ArrayKey::Str(s) => {
+                KeyOwned::Str(s) => {
                     out.insert_str_raw(s, old_key());
                 }
             },
@@ -549,10 +551,10 @@ pub fn array_flip<C: RuntimeContext + ?Sized>(ctx: &mut C, array: &HashTable) ->
 /// be one.
 #[inline]
 fn flip_key(v: &Value) -> Option<ArrayKey> {
-    match v {
-        Value::Int(i) => Some(ArrayKey::Int(*i)),
-        Value::Str(s) => Some(ArrayKey::from_zstr(s)),
-        Value::Reference(r) => flip_key(&r.get()),
+    match v.kind() {
+        Kind::Int(i) => Some(ArrayKey::Int(*i)),
+        Kind::Str(s) => Some(ArrayKey::from_zstr(s)),
+        Kind::Reference(r) => flip_key(&r.get()),
         _ => None,
     }
 }
@@ -569,11 +571,11 @@ pub fn array_change_key_case(array: &HashTable, case: i64) -> RtResult<ZArray> {
     }
     let mut out = HashTable::with_capacity(array.len());
     for (k, v) in array {
-        match k {
-            ArrayKey::Int(i) => {
+        match k.kind() {
+            KeyRef::Int(i) => {
                 let _ = out.add(ArrayKey::Int(*i), copy_elem(v));
             }
-            ArrayKey::Str(s) => {
+            KeyRef::Str(s) => {
                 let nk = if case == CASE_UPPER {
                     s.to_ascii_uppercase()
                 } else {
@@ -624,23 +626,23 @@ pub fn array_key_exists<C: RuntimeContext + ?Sized>(
     key: &Value,
     array: &HashTable,
 ) -> RtResult<bool> {
-    Ok(match key {
+    Ok(match key.kind() {
         // The key's cached hash, not one computed from its bytes again.
-        Value::Str(s) => array.get_sym(s).is_some(),
-        Value::Int(i) => array.get_int(*i).is_some(),
-        Value::Null => {
+        Kind::Str(s) => array.get_sym(s).is_some(),
+        Kind::Int(i) => array.get_int(*i).is_some(),
+        Kind::Null => {
             ctx.diagnostic(
                 php_runtime::ErrorLevel::Deprecated,
                 "Using null as the key parameter for array_key_exists() is deprecated, use an empty string instead",
             )?;
             array.get_str(b"").is_some()
         }
-        Value::Float(d) => {
+        Kind::Float(d) => {
             let i = php_runtime::convert::dval_to_lval_safe(*d, ctx)?;
             array.get_int(i).is_some()
         }
-        Value::Bool(b) => array.get_int(i64::from(*b)).is_some(),
-        Value::Resource(r) => {
+        Kind::Bool(b) => array.get_int(i64::from(*b)).is_some(),
+        Kind::Resource(r) => {
             ctx.diagnostic(
                 php_runtime::ErrorLevel::Warning,
                 &format!(
@@ -651,7 +653,7 @@ pub fn array_key_exists<C: RuntimeContext + ?Sized>(
             )?;
             array.get_int(r.handle()).is_some()
         }
-        Value::Reference(r) => return array_key_exists(ctx, func, &r.get(), array),
+        Kind::Reference(r) => return array_key_exists(ctx, func, &r.get(), array),
         _ => {
             return Err(arg_type_error(
                 func,
@@ -712,12 +714,12 @@ pub fn array_fill_keys<C: RuntimeContext + ?Sized>(
 ) -> RtResult<ZArray> {
     let mut out = HashTable::with_capacity(keys.len());
     for k in keys.values() {
-        let key = match k {
-            Value::Int(i) => ArrayKey::Int(*i),
-            Value::Str(s) => ArrayKey::from_zstr(s),
-            other => match deref(other) {
-                Value::Int(i) => ArrayKey::Int(i),
-                other => ArrayKey::from_zstr(&other.to_zstr(ctx)?),
+        let key = match k.kind() {
+            Kind::Int(i) => ArrayKey::Int(*i),
+            Kind::Str(s) => ArrayKey::from_zstr(s),
+            _ => match deref(k).into_owned() {
+                Owned::Int(i) => ArrayKey::Int(i),
+                k => ArrayKey::from_zstr(&Value::from(k).to_zstr(ctx)?),
             },
         };
         let _ = out.add(key, copy_elem(value));
@@ -764,9 +766,9 @@ pub fn array_pad(array: &ZArray, length: i64, value: &Value) -> RtResult<ZArray>
         pad(&mut out);
     }
     let packed = array.is_packed();
-    for (k, v) in array.iter() {
-        match k {
-            ArrayKey::Str(s) if !packed => {
+    for (k, v) in array {
+        match k.kind() {
+            KeyRef::Str(s) if !packed => {
                 let _ = out.add(ArrayKey::Str(s.clone()), v.clone());
             }
             _ => {
@@ -790,9 +792,9 @@ pub fn array_reverse(array: &HashTable, preserve_keys: bool) -> ZArray {
     }
     let mut out = HashTable::with_capacity(array.len());
     for (k, v) in array.iter().rev() {
-        match k {
-            ArrayKey::Str(_) if !packed => add_new(&mut out, k, copy_elem(v)),
-            ArrayKey::Int(_) if preserve_keys => add_new(&mut out, k, copy_elem(v)),
+        match k.kind() {
+            KeyRef::Str(_) if !packed => add_new(&mut out, k, copy_elem(v)),
+            KeyRef::Int(_) if preserve_keys => add_new(&mut out, k, copy_elem(v)),
             _ => {
                 let _ = out.push(copy_elem(v));
             }
@@ -851,10 +853,10 @@ pub fn array_slice(
     }
     let mut out = HashTable::with_capacity(take);
     for (k, v) in array.iter().skip(skip).take(take) {
-        match k {
-            ArrayKey::Str(_) => add_new(&mut out, k, copy_elem(v)),
-            ArrayKey::Int(_) if preserve_keys => add_new(&mut out, k, copy_elem(v)),
-            ArrayKey::Int(_) => {
+        match k.kind() {
+            KeyRef::Str(_) => add_new(&mut out, k, copy_elem(v)),
+            KeyRef::Int(_) if preserve_keys => add_new(&mut out, k, copy_elem(v)),
+            KeyRef::Int(_) => {
                 let _ = out.push(copy_elem(v));
             }
         }
@@ -932,17 +934,17 @@ pub fn array_combine<C: RuntimeContext + ?Sized>(
     let mut out = if keys
         .values()
         .next()
-        .is_some_and(|k| matches!(k, Value::Int(0)))
+        .is_some_and(|k| matches!(k.kind(), Kind::Int(0)))
     {
         HashTable::with_capacity(keys.len())
     } else {
         HashTable::with_capacity_mixed(keys.len())
     };
     for (k, v) in keys.values().zip(values.values()) {
-        let key = match k {
-            Value::Int(i) => ArrayKey::Int(*i),
-            Value::Str(s) => ArrayKey::from_zstr(s),
-            other => ArrayKey::from_zstr(&other.to_zstr(ctx)?),
+        let key = match k.kind() {
+            Kind::Int(i) => ArrayKey::Int(*i),
+            Kind::Str(s) => ArrayKey::from_zstr(s),
+            _ => ArrayKey::from_zstr(&k.to_zstr(ctx)?),
         };
         out.insert(key, copy_elem(v));
     }
@@ -963,10 +965,10 @@ impl ColumnKey {
     /// Converts an `int|string` argument value.
     #[must_use]
     pub fn from_value(v: &Value) -> Option<Self> {
-        match v {
-            Value::Int(i) => Some(ColumnKey::Int(*i)),
-            Value::Str(s) => Some(ColumnKey::Str(s.clone())),
-            Value::Reference(r) => Self::from_value(&r.get()),
+        match v.kind() {
+            Kind::Int(i) => Some(ColumnKey::Int(*i)),
+            Kind::Str(s) => Some(ColumnKey::Str(s.clone())),
+            Kind::Reference(r) => Self::from_value(&r.get()),
             _ => None,
         }
     }
@@ -995,9 +997,9 @@ fn column_fetch<C: ArrayContext + ?Sized>(
     key: &ColumnKey,
     ak: &ArrayKey,
 ) -> RtResult<Option<Value>> {
-    match data {
-        Value::Object(o) => Ok(ctx.column_property(o, &key.prop_name())?.map(|v| deref(&v))),
-        Value::Array(a) => Ok(a.get(ak).map(deref)),
+    match data.kind() {
+        Kind::Object(o) => Ok(ctx.column_property(o, &key.prop_name())?.map(|v| deref(&v))),
+        Kind::Array(a) => Ok(a.get(ak).map(deref)),
         _ => Ok(None),
     }
 }
@@ -1019,12 +1021,12 @@ pub fn array_column<C: ArrayContext + ?Sized>(
     let index = index.map(|i| (i, i.array_key()));
     for data in input.values() {
         let held;
-        let data = match data {
-            Value::Reference(r) => {
+        let data = match data.kind() {
+            Kind::Reference(r) => {
                 held = r.get();
                 &held
             }
-            other => other,
+            _ => data,
         };
         let colval = match &column {
             None => data.clone(),
@@ -1067,9 +1069,9 @@ fn binop_step<C: RuntimeContext + ?Sized>(
     entry: &Value,
     op: fn(&Value, &Value, &mut C) -> RtResult<Value>,
 ) -> RtResult<()> {
-    if let Value::Object(o) = entry {
+    if let Kind::Object(o) = entry.kind() {
         match ctx.cast_object(o, CastTarget::Number)? {
-            Some(dst @ (Value::Int(_) | Value::Float(_))) => {
+            Some(dst) if matches!(dst.ty(), php_runtime::ty::LONG | php_runtime::ty::DOUBLE) => {
                 *acc = op(acc, &dst, ctx)?;
             }
             _ => warn(
@@ -1086,9 +1088,9 @@ fn binop_step<C: RuntimeContext + ?Sized>(
     }
     // The operation threw (and PHP clears the exception): resources and
     // strings keep their pre-8.3 integer behaviour, then warn.
-    match entry {
-        Value::Resource(r) => *acc = op(acc, &Value::Int(r.handle()), ctx)?,
-        Value::Str(_) => *acc = op(acc, &Value::Int(0), ctx)?,
+    match entry.kind() {
+        Kind::Resource(r) => *acc = op(acc, &Value::Int(r.handle()), ctx)?,
+        Kind::Str(_) => *acc = op(acc, &Value::Int(0), ctx)?,
         _ => {}
     }
     warn(
@@ -1129,8 +1131,8 @@ pub fn array_sum<C: RuntimeContext + ?Sized>(ctx: &mut C, input: &HashTable) -> 
     let mut is_float = false;
     let mut iter = input.values();
     while let Some(entry) = iter.next() {
-        match entry {
-            Value::Int(n) => {
+        match entry.kind() {
+            Kind::Int(n) => {
                 if is_float {
                     #[allow(clippy::cast_precision_loss)]
                     {
@@ -1146,7 +1148,7 @@ pub fn array_sum<C: RuntimeContext + ?Sized>(ctx: &mut C, input: &HashTable) -> 
                     is_float = true;
                 }
             }
-            Value::Float(f) => {
+            Kind::Float(f) => {
                 if is_float {
                     float_acc += *f;
                 } else {
@@ -1184,8 +1186,8 @@ pub fn array_product<C: RuntimeContext + ?Sized>(
     let mut is_float = false;
     let mut iter = input.values();
     while let Some(entry) = iter.next() {
-        match entry {
-            Value::Int(n) => {
+        match entry.kind() {
+            Kind::Int(n) => {
                 if is_float {
                     #[allow(clippy::cast_precision_loss)]
                     {
@@ -1201,7 +1203,7 @@ pub fn array_product<C: RuntimeContext + ?Sized>(
                     is_float = true;
                 }
             }
-            Value::Float(f) => {
+            Kind::Float(f) => {
                 if is_float {
                     float_acc *= *f;
                 } else {
@@ -1272,26 +1274,40 @@ mod search_tests {
         let mut search = |n: Value, h: &HashTable, strict: bool| {
             array_search(&mut ctx, &n, h, strict).unwrap_or(Value::Null)
         };
-        assert!(matches!(search(Value::Int(2), &a, true), Value::Str(k) if k.as_bytes() == b"k"));
-        assert!(matches!(search(s("2"), &a, true), Value::Int(1)));
-        assert!(matches!(search(Value::Float(2.0), &a, true), Value::Int(2)));
-        assert!(matches!(search(s("1"), &a, false), Value::Int(0)));
-        assert!(matches!(search(s("a"), &a, true), Value::Int(3)));
+        assert!(
+            matches!(search(Value::Int(2), &a, true).kind(), php_runtime::Kind::Str(k) if k.as_bytes() == b"k")
+        );
         assert!(matches!(
-            search(Value::Int(3), &a, false),
-            Value::Bool(false)
+            search(s("2"), &a, true).kind(),
+            php_runtime::Kind::Int(1)
         ));
         assert!(matches!(
-            search(Value::Int(2), &list(vec![Value::Int(1), s("2")]), false),
-            Value::Int(1)
+            search(Value::Float(2.0), &a, true).kind(),
+            php_runtime::Kind::Int(2)
         ));
         assert!(matches!(
-            search(s("b"), &list(vec![s("a"), s("b")]), true),
-            Value::Int(1)
+            search(s("1"), &a, false).kind(),
+            php_runtime::Kind::Int(0)
         ));
         assert!(matches!(
-            search(Value::Int(1), &list(vec![s("1")]), true),
-            Value::Bool(false)
+            search(s("a"), &a, true).kind(),
+            php_runtime::Kind::Int(3)
+        ));
+        assert!(matches!(
+            search(Value::Int(3), &a, false).kind(),
+            php_runtime::Kind::Bool(false)
+        ));
+        assert!(matches!(
+            search(Value::Int(2), &list(vec![Value::Int(1), s("2")]), false).kind(),
+            php_runtime::Kind::Int(1)
+        ));
+        assert!(matches!(
+            search(s("b"), &list(vec![s("a"), s("b")]), true).kind(),
+            php_runtime::Kind::Int(1)
+        ));
+        assert!(matches!(
+            search(Value::Int(1), &list(vec![s("1")]), true).kind(),
+            php_runtime::Kind::Bool(false)
         ));
         let mut ctx = CollectingContext::new();
         assert_eq!(
