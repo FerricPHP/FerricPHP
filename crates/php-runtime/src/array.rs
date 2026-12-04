@@ -1327,21 +1327,31 @@ impl HashTable {
 
     /// `zend_hash_update`: the element with exactly this string key (no
     /// integer-like conversion); returns the value it replaced.
+    ///
+    /// `_zend_hash_add_or_update_i`'s order: one probe (a list, or a table
+    /// with no block, misses at its two empty heads), the value replaced in
+    /// place; a new key is appended out of line.
     #[inline]
     pub fn insert_str_raw(&mut self, s: ZStr, value: Value) -> Option<Value> {
+        let h = str_h(&s);
+        let b = self.find_str(&s, h);
+        if !b.is_null() {
+            // SAFETY: a found bucket is live.
+            return unsafe { (*b).val.replace(value) };
+        }
+        self.str_add_new(s, h, value);
+        None
+    }
+
+    /// `_zend_hash_add_or_update_i`'s add: `s`, whose hash is `h`, is not
+    /// in the table.
+    #[inline(never)]
+    fn str_add_new(&mut self, s: ZStr, h: u32, value: Value) {
         if self.flags & PACKED != 0 {
             self.packed_to_hash();
         }
-        let h = str_h(&s);
-        let b = self.find_str(&s, h);
-        // SAFETY: a found bucket is live; else the key is new.
-        unsafe {
-            if !b.is_null() {
-                return (*b).val.replace(value);
-            }
-            self.append_str(s, h, value);
-        }
-        None
+        // SAFETY: the caller's probe found no such key.
+        unsafe { self.append_str(s, h, value) };
     }
 
     /// `zend_hash_add_new`: appends a string key the caller knows is absent,
@@ -2666,24 +2676,110 @@ impl HashTable {
 
     /// `zend_hash_lookup` / `zend_hash_index_lookup`: the element with key
     /// `key`, added as `null` when there is none.
+    #[inline]
     pub fn lookup(&mut self, key: impl Into<ArrayKey>) -> &mut Value {
-        let key = key.into();
-        if let Some(v) = self.get_mut(&key) {
-            let v: *mut Value = v;
-            // SAFETY: the element lives as long as the borrow of `self`;
-            // the pointer only ends the first borrow early.
-            return unsafe { &mut *v };
-        }
-        match &key {
-            ArrayKey::Int(k) => {
-                self.insert_int(*k, Value::Null);
+        self.lookup_ex(key).0
+    }
+
+    /// `zend_hash_index_lookup`: the element with integer key `k`, added as
+    /// `null` when there is none, and whether it was added. One probe.
+    #[inline]
+    pub fn index_lookup_ex(&mut self, k: i64) -> (&mut Value, bool) {
+        // SAFETY: an index below `used` is an initialised slot; a found
+        // bucket is live. The references come from raw pointers into the
+        // block, so they end no borrow of `self` early, and live as long as
+        // the borrow of `self` the result keeps.
+        unsafe {
+            if self.flags & PACKED != 0 {
+                if (k as u64) < u64::from(self.used) {
+                    if let Some(v) = (*self.slots().add(k as usize)).as_mut() {
+                        return (v, false);
+                    }
+                }
+            } else {
+                let b = self.find_int(k);
+                if !b.is_null() {
+                    return (chained_val(b), false);
+                }
             }
-            ArrayKey::Str(s) => {
-                self.insert_str_raw(s.clone(), Value::Null);
-            }
         }
-        self.get_mut(&key)
-            .unwrap_or_else(|| unreachable!("the element was just added"))
+        (self.index_add_null(k), true)
+    }
+
+    /// `zend_hash_index_lookup`'s miss: `k` is not in the table.
+    #[inline(never)]
+    fn index_add_null(&mut self, k: i64) -> &mut Value {
+        if self.flags & PACKED != 0 {
+            // Positions, not a search: the list's own paths, which may make
+            // the table a hash.
+            self.insert_int(k, Value::Null);
+            return self
+                .get_int_mut(k)
+                .unwrap_or_else(|| unreachable!("the element was just added"));
+        }
+        // SAFETY: the key is not in the table (the caller's probe); the
+        // appended bucket is the last one and live.
+        unsafe {
+            self.append(kw_int(k), k as u64, k as u32, Value::Null);
+            if k >= self.next_free {
+                self.next_free = k.saturating_add(1);
+            }
+            chained_val(self.bucket(self.used - 1))
+        }
+    }
+
+    /// `zend_hash_lookup`: the element with exactly the string key `s` (no
+    /// integer-like conversion), added as `null` when there is none, and
+    /// whether it was added. One probe, by the string's cached hash.
+    #[inline]
+    pub fn str_lookup_ex(&mut self, s: &ZStr) -> (&mut Value, bool) {
+        let h = str_h(s);
+        // A list, or a table with no block, reads two empty heads: a miss.
+        let b = self.find_str(s, h);
+        if !b.is_null() {
+            // SAFETY: a found bucket is live; `self` is borrowed mutably.
+            return (unsafe { chained_val(b) }, false);
+        }
+        (self.str_add_null(s.clone(), h), true)
+    }
+
+    /// [`str_lookup_ex`](Self::str_lookup_ex) with a key the table may keep.
+    #[inline]
+    fn str_lookup_own(&mut self, s: ZStr) -> (&mut Value, bool) {
+        let h = str_h(&s);
+        let b = self.find_str(&s, h);
+        if !b.is_null() {
+            // SAFETY: a found bucket is live; `self` is borrowed mutably.
+            return (unsafe { chained_val(b) }, false);
+        }
+        (self.str_add_null(s, h), true)
+    }
+
+    /// `zend_symtable_lookup` (`ZEND_HANDLE_NUMERIC_STR`, then
+    /// `zend_hash_index_lookup` or `zend_hash_lookup`): the element a string
+    /// offset names, integer-like strings as integers, added as `null` when
+    /// there is none, and whether it was added. One probe.
+    #[inline]
+    pub fn sym_lookup_ex(&mut self, s: &ZStr) -> (&mut Value, bool) {
+        match numeric_key(s.as_bytes()) {
+            Some(k) => self.index_lookup_ex(k),
+            None => self.str_lookup_ex(s),
+        }
+    }
+
+    /// `zend_hash_lookup`'s miss: `s`, whose hash is `h`, is not in the
+    /// table.
+    #[inline(never)]
+    fn str_add_null(&mut self, s: ZStr, h: u32) -> &mut Value {
+        if self.flags & PACKED != 0 {
+            self.packed_to_hash();
+        }
+        // SAFETY: the key is not in the table (the caller's probe); the
+        // appended bucket is the last one and live.
+        unsafe {
+            self.append_str(s, h, Value::Null);
+            chained_val(self.bucket(self.used - 1))
+        }
     }
 
     /// `zend_hash_next_index_insert`, returning the new element.
@@ -3351,11 +3447,14 @@ impl HashTable {
         Err(v)
     }
 
-    /// `zend_hash_lookup`, also saying whether the element was added.
+    /// `zend_hash_lookup` / `zend_hash_index_lookup`, also saying whether
+    /// the element was added: one probe, and on a miss one append.
+    #[inline]
     pub fn lookup_ex(&mut self, key: impl Into<ArrayKey>) -> (&mut Value, bool) {
-        let key = key.into();
-        let added = !self.contains_key(&key);
-        (self.lookup(key), added)
+        match key.into() {
+            ArrayKey::Int(k) => self.index_lookup_ex(k),
+            ArrayKey::Str(s) => self.str_lookup_own(s),
+        }
     }
 
     /// The key at position `pos`, as a value.
@@ -4803,6 +4902,65 @@ mod tests {
         assert!(t.get_str("5").is_none());
         assert_eq!(t.next_index(), 6);
         assert!(!t.add(5, Value::Null) && t.add(6, Value::Null) && t.len() == 3);
+    }
+
+    /// `zend_hash_lookup` / `zend_hash_index_lookup` / `zend_symtable`'s:
+    /// one probe, a miss added as null at the end, a hit left in place.
+    #[test]
+    fn lookups_add_null_once() {
+        // A list: a hit, the next slot, a hole (the table becomes a hash),
+        // a key far past the end.
+        let mut t = HashTable::new();
+        t.push(Value::Int(10)).unwrap();
+        t.push(Value::Int(11)).unwrap();
+        let (v, added) = t.index_lookup_ex(1);
+        assert!(!added && matches!(v, Value::Int(11)));
+        let (v, added) = t.index_lookup_ex(2);
+        assert!(added && matches!(v, Value::Null));
+        *v = Value::Int(12);
+        assert!(t.is_packed() && t.len() == 3 && t.next_index() == 3);
+        let _ = t.remove(&ArrayKey::Int(1));
+        let (v, added) = t.index_lookup_ex(1);
+        assert!(added && matches!(v, Value::Null));
+        *v = Value::Int(21);
+        let keys: Vec<_> = t.keys().cloned().collect();
+        assert_eq!(keys, [ArrayKey::Int(0), ArrayKey::Int(2), ArrayKey::Int(1)]);
+        let (_, added) = t.index_lookup_ex(-7);
+        assert!(added && t.len() == 4 && t.next_index() == 3);
+
+        // Strings: a string of digits is the int key, anything else the
+        // string; a list turns into a hash for its first string key.
+        let mut t = HashTable::new();
+        t.push(Value::Int(1)).unwrap();
+        let s = ZStr::from("0");
+        let (v, added) = t.sym_lookup_ex(&s);
+        assert!(!added && matches!(v, Value::Int(1)));
+        let s = ZStr::from("05");
+        let (v, added) = t.sym_lookup_ex(&s);
+        assert!(added && matches!(v, Value::Null));
+        *v = Value::Int(5);
+        assert!(!t.is_packed());
+        let (v, added) = t.sym_lookup_ex(&ZStr::from("05"));
+        assert!(!added && matches!(v, Value::Int(5)));
+        let (_, added) = t.str_lookup_ex(&ZStr::from("1"));
+        assert!(added && t.get_str("1").is_some() && t.get_int(1).is_none());
+        let (_, added) = t.sym_lookup_ex(&ZStr::from("1"));
+        assert!(added && t.get_int(1).is_some() && t.len() == 4);
+
+        // `lookup` / `lookup_ex` over either kind of key.
+        let mut t = HashTable::new();
+        *t.lookup("a") = Value::Int(1);
+        let (v, added) = t.lookup_ex("a");
+        assert!(!added && matches!(v, Value::Int(1)));
+        let (v, added) = t.lookup_ex(9);
+        assert!(added && matches!(v, Value::Null));
+        assert_eq!(t.len(), 2);
+        assert!(matches!(
+            t.insert_str_raw(ZStr::from("a"), Value::Int(2)),
+            Some(Value::Int(1))
+        ));
+        assert!(t.insert_str_raw(ZStr::from("b"), Value::Int(3)).is_none());
+        assert!(matches!(t.get_str("b"), Some(Value::Int(3))) && t.len() == 3);
     }
 
     #[test]

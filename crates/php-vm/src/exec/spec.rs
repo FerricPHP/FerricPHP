@@ -1,5 +1,8 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend_vm_def.h, Zend/zend_execute.c. Similarity metric to original: 0%
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+//   Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Fast paths of the specialised ops ([`Op::CmpJmp`], [`Op::BinAssignCv`],
 //! [`Op::IncDecCv`], [`Op::AssignOpCv`], [`Op::FetchDimCv`],
 //! [`Op::FetchDimsCv`], [`Op::IssetDimCv`], [`Op::AssignDimCv`],
@@ -680,6 +683,78 @@ fn write_keys_in(f: &Frame, place: PlaceId) -> Option<([Option<ArrayKey>; MAX_WR
     Some((keys, segs.len()))
 }
 
+/// The offsets of the dimension chain `place` of frame `f` (and how
+/// many), borrowed where they live: every segment a dimension whose
+/// offset is an int or a string ([`dim_ref_in`]), at most
+/// [`MAX_WRITE_DIMS`] of them, all read before a write walk changes
+/// anything. Nothing is cloned or converted: the `FETCH_DIM_W` chain
+/// reads each offset in place, as C's handlers read `OP2`.
+///
+/// An offset read from compiled variable `target` itself is refused, so
+/// that the caller may write the array in that slot while the offsets
+/// are borrowed (an int or a string there is no array to write anyway);
+/// `u32::MAX` names no variable.
+#[inline(always)]
+#[allow(clippy::inline_always)] // hot offset collection of the nested write paths
+fn write_refs_in(
+    f: &Frame,
+    place: PlaceId,
+    target: u32,
+) -> Option<([DimRef<'_>; MAX_WRITE_DIMS], usize)> {
+    let segs = &f.code().places.get(place as usize)?.segs;
+    if segs.len() > MAX_WRITE_DIMS {
+        std::hint::cold_path();
+        return None;
+    }
+    let mut keys = [DimRef::Int(0); MAX_WRITE_DIMS];
+    for (key, seg) in keys.iter_mut().zip(segs) {
+        let Seg::Dim(dim) = *seg else {
+            std::hint::cold_path();
+            return None;
+        };
+        if dim == Operand::Cv(target) {
+            std::hint::cold_path();
+            return None;
+        }
+        *key = dim_ref_in(f, dim)?;
+    }
+    Some((keys, segs.len()))
+}
+
+/// `zend_fetch_dimension_address_inner(ht, dim, BP_VAR_W)`'s lookup of an
+/// int or string offset: `zend_hash_index_lookup`, or, for a string,
+/// `ZEND_HANDLE_NUMERIC_STR` then `zend_hash_lookup`; the element (a new
+/// `null` when there was none) and whether it was added. One probe.
+#[inline(always)]
+#[allow(clippy::inline_always)] // hot element lookup of the nested write paths
+fn table_dim_lookup<'t>(arr: &'t mut HashTable, d: DimRef<'_>) -> (&'t mut Value, bool) {
+    match d {
+        DimRef::Int(i) => arr.index_lookup_ex(i),
+        DimRef::Str(s) => arr.sym_lookup_ex(s),
+    }
+}
+
+/// The container step of the `FETCH_DIM_W` chain: the element of `tbl` at
+/// `key` (added when missing), a null one made an empty array
+/// (`ZVAL_ARR(container, zend_new_array(8))`), separated
+/// (`SEPARATE_ARRAY`). `None` when the element holds anything else.
+#[inline(always)]
+#[allow(clippy::inline_always)] // one step of the nested write loops
+fn fetch_dim_w_array<'t>(tbl: &'t mut HashTable, key: DimRef<'_>) -> Option<&'t mut HashTable> {
+    let (elem, _) = table_dim_lookup(tbl, key);
+    if matches!(elem, Value::Null) {
+        // A null owns nothing: no drop glue to run.
+        std::mem::forget(std::mem::replace(elem, Value::Array(ZArray::new())));
+    }
+    match elem {
+        Value::Array(inner) => Some(inner.make_mut()),
+        _ => {
+            std::hint::cold_path();
+            None
+        }
+    }
+}
+
 /// Releases the consumed string temporaries among the offsets of `place`
 /// of frame `f` (see [`release_str_tmp_in`]).
 fn release_place_str_tmps(f: &mut Frame, place: PlaceId) {
@@ -698,104 +773,91 @@ fn release_place_str_tmps(f: &mut Frame, place: PlaceId) {
     }
 }
 
-/// `tbl[k1][k2]... = v` along `keys` (all `Some`): the `FETCH_DIM_W`
-/// chain, separating each nested array (`SEPARATE_ARRAY`) and turning a
-/// missing or null container element into an empty array (as the generic
-/// walk's `descend` does, silently), then the `ASSIGN_DIM` store of `v`
-/// over a plain element or none. The old element on success; `v` back
-/// otherwise: the walk then met an existing element of another kind
-/// (reference, object, string, `false`, ...), having separated arrays on
-/// the way, which the generic write repeats as a no-op, and created
+/// `tbl[k1][k2]... = v` along `keys`: the `FETCH_DIM_W` chain, separating
+/// each nested array (`SEPARATE_ARRAY`) and turning a missing or null
+/// container element into an empty array (as the generic walk's `descend`
+/// does, silently), then the `ASSIGN_DIM` store of `v` over a plain
+/// element or none. The old element on success (a null for a new one);
+/// `v` back otherwise: the walk then met an existing element of another
+/// kind (reference, object, string, `false`, ...), having separated arrays
+/// on the way, which the generic write repeats as a no-op, and created
 /// nothing (a created array has no elements to stop at).
 ///
-/// Each key is used once and moved out of `keys` where the table takes
-/// it (a clone of a string key's handle, and its release, saved a level).
-fn assign_dims(
-    tbl: &mut HashTable,
-    keys: &mut [Option<ArrayKey>],
-    v: Value,
-) -> Result<Value, Value> {
-    let Some((first, rest)) = keys.split_first_mut() else {
+/// One lookup a level (`zend_hash_lookup`), the element written in place.
+fn assign_dims(mut tbl: &mut HashTable, keys: &[DimRef<'_>], v: Value) -> Result<Value, Value> {
+    let Some((&last, path)) = keys.split_last() else {
         std::hint::cold_path();
         return Err(v);
     };
-    let Some(key) = first.take() else {
-        std::hint::cold_path();
-        return Err(v);
-    };
-    if rest.is_empty() {
-        return match tbl.get_mut(&key) {
-            Some(slot) if is_plain_value(slot) => Ok(std::mem::replace(slot, v)),
-            Some(_) => Err(v),
-            None => Ok(std::mem::replace(tbl.lookup_ex(key).0, v)),
+    for &key in path {
+        let Some(inner) = fetch_dim_w_array(tbl, key) else {
+            return Err(v);
         };
+        tbl = inner;
     }
-    let (elem, _) = tbl.lookup_ex(key);
-    if matches!(elem, Value::Null) {
-        *elem = Value::Array(ZArray::new());
+    let (slot, added) = table_dim_lookup(tbl, last);
+    if added || is_plain_value(slot) {
+        Ok(std::mem::replace(slot, v))
+    } else {
+        Err(v)
     }
-    let Value::Array(inner) = elem else {
-        std::hint::cold_path();
-        return Err(v);
-    };
-    assign_dims(inner.make_mut(), rest, v)
 }
 
-/// `tbl[k1][k2]... op= y` along `keys` (all `Some`) when every container
-/// exists and is an array and the element is a plain number, the result
-/// staying in the int domain or being a float (the `FETCH_DIM_RW` hits,
-/// each array separated, and `ZEND_ASSIGN_DIM_OP`'s numeric fast path).
-/// `false` otherwise, the walk having at most separated arrays (a missing
-/// key warns on the generic path).
-fn assign_op_dims(tbl: &mut HashTable, keys: &[Option<ArrayKey>], op: BinaryOp, y: Num) -> bool {
-    let Some((Some(key), rest)) = keys.split_first() else {
+/// `tbl[k1][k2]... op= y` along `keys` when every container exists and is
+/// an array and the element is a plain number, the result staying in the
+/// int domain or being a float (the `FETCH_DIM_RW` hits, each array
+/// separated, and `ZEND_ASSIGN_DIM_OP`'s numeric fast path). `false`
+/// otherwise, the walk having at most separated arrays (a missing key
+/// warns on the generic path).
+fn assign_op_dims(mut tbl: &mut HashTable, keys: &[DimRef<'_>], op: BinaryOp, y: Num) -> bool {
+    let Some((&last, path)) = keys.split_last() else {
         std::hint::cold_path();
         return false;
     };
-    let Some(elem) = tbl.get_mut(key) else {
-        std::hint::cold_path();
-        return false;
-    };
-    if rest.is_empty() {
-        let x = match *elem {
-            Value::Int(i) => Num::Int(i),
-            Value::Float(v) => Num::Float(v),
-            _ => {
-                std::hint::cold_path();
-                return false;
-            }
-        };
-        let Some(r) = num_bin(BinKind::Arith(op), x, y) else {
+    for &key in path {
+        let Some(Value::Array(inner)) = table_dim_mut(tbl, key) else {
             std::hint::cold_path();
             return false;
         };
-        // A number replaces a number: no drop glue to run.
-        std::mem::forget(std::mem::replace(elem, r));
-        return true;
+        tbl = inner.make_mut();
     }
-    let Value::Array(inner) = elem else {
+    let Some(elem) = table_dim_mut(tbl, last) else {
         std::hint::cold_path();
         return false;
     };
-    assign_op_dims(inner.make_mut(), rest, op, y)
-}
-
-fn dims_has_str(arr: &ZArray, keys: &[Option<ArrayKey>]) -> bool {
-    let Some((Some(key), rest)) = keys.split_first() else {
+    let x = match *elem {
+        Value::Int(i) => Num::Int(i),
+        Value::Float(v) => Num::Float(v),
+        _ => {
+            std::hint::cold_path();
+            return false;
+        }
+    };
+    let Some(r) = num_bin(BinKind::Arith(op), x, y) else {
+        std::hint::cold_path();
         return false;
     };
-    match (rest.is_empty(), arr.get(key)) {
+    // A number replaces a number: no drop glue to run.
+    std::mem::forget(std::mem::replace(elem, r));
+    true
+}
+
+fn dims_has_str(arr: &HashTable, keys: &[DimRef<'_>]) -> bool {
+    let Some((&key, rest)) = keys.split_first() else {
+        return false;
+    };
+    match (rest.is_empty(), table_dim(arr, key)) {
         (true, Some(Value::Str(_))) => true,
         (false, Some(Value::Array(inner))) => dims_has_str(inner, rest),
         _ => false,
     }
 }
 
-fn concat_dims(tbl: &mut HashTable, keys: &[Option<ArrayKey>], add: &Value) -> bool {
-    let Some((Some(key), rest)) = keys.split_first() else {
+fn concat_dims(tbl: &mut HashTable, keys: &[DimRef<'_>], add: &Value) -> bool {
+    let Some((&key, rest)) = keys.split_first() else {
         return false;
     };
-    let Some(elem) = tbl.get_mut(key) else {
+    let Some(elem) = table_dim_mut(tbl, key) else {
         return false;
     };
     if rest.is_empty() {
@@ -1403,7 +1465,7 @@ impl Vm {
             std::hint::cold_path();
             return false;
         }
-        let Some((keys, n)) = write_keys_in(f, place) else {
+        let Some((keys, n)) = write_refs_in(f, place, cv) else {
             std::hint::cold_path();
             return false;
         };
@@ -1419,8 +1481,9 @@ impl Vm {
             std::hint::cold_path();
             return false;
         };
-        // SAFETY: no other reference into the slot is alive: the keys and
-        // the appended value are owned copies.
+        // SAFETY: no other reference into the slot is alive: the appended
+        // value is an owned copy and the offsets live in other slots
+        // ([`write_refs_in`] refuses one read from this variable).
         let val_mut = unsafe { slot.get_mut_unchecked() };
         let Some(Value::Array(arr)) = val_mut else {
             std::hint::cold_path();

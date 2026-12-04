@@ -1,5 +1,8 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend_vm_def.h, Zend/zend_execute.c. Similarity metric to original: 0%
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+//   Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Frame-local fast paths of the specialised dimension ops and of `.=` on
 //! a compiled variable ([`Op::FetchDimCv`], [`Op::FetchDimsCv`],
 //! [`Op::IssetDimCv`], [`Op::AssignDimCv`], [`Op::AssignDimsCv`],
@@ -36,9 +39,10 @@
 use super::super::{num_bin, Num};
 use super::{
     assign_dims, assign_op_dims, copy_value, cv_dim_hit_in, dim_int_in, dim_key_in, dim_ref_in,
-    dim_value_in, dims_value_in, dims_value_of, discard_plain, isset_dim_in, plain_value_in,
-    put_tmp, release_place_str_tmps, release_str_tmp_in, store_fetched_in, string_offset_char,
-    table_dim, table_dim_mut, write_keys_in, DimRef,
+    dim_value_in, dims_value_in, dims_value_of, discard_plain, fetch_dim_w_array, isset_dim_in,
+    plain_value_in, put_tmp, release_place_str_tmps, release_str_tmp_in, store_fetched_in,
+    string_offset_char, table_dim, table_dim_lookup, table_dim_mut, write_keys_in, write_refs_in,
+    DimRef,
 };
 use crate::opcode::{BinKind, IncDecKind, Op, Operand, PlaceBase, PlaceId, Seg};
 use crate::vm::{CvSlot, ForeachIter, Frame, FrameKind, Vm};
@@ -505,7 +509,7 @@ fn assign_int_dim_other(tbl: &mut HashTable, i: i64, v: Value) -> bool {
         }
         Err(v) => v,
     };
-    let (slot, added) = tbl.lookup_ex(ArrayKey::Int(i));
+    let (slot, added) = tbl.index_lookup_ex(i);
     if !added && matches!(slot, Value::Reference(_)) {
         return false;
     }
@@ -513,32 +517,22 @@ fn assign_int_dim_other(tbl: &mut HashTable, i: i64, v: Value) -> bool {
     true
 }
 
-/// `tbl[s] = v` for a string offset with symbol-table semantics: an
-/// existing element is found (`zend_symtable_find`) and overwritten
-/// without building a key; a missing one is added under the key the
-/// string converts to. The replaced element is released
-/// ([`release_elem`]); `false`, nothing changed, when it is a reference.
+/// `tbl[s] = v` for a string offset with symbol-table semantics
+/// (`zend_fetch_dimension_address_inner_W`: `ZEND_HANDLE_NUMERIC_STR`,
+/// then `zend_hash_lookup` by the string's cached hash, or
+/// `zend_hash_index_lookup`): one probe, the element found or added as
+/// null and overwritten where it is (`zend_assign_to_variable`). The
+/// replaced element is released ([`release_elem`]); `false`, nothing
+/// changed, when it is a reference.
 #[inline(never)]
 fn assign_str_dim(tbl: &mut HashTable, s: &ZStr, v: Value) -> bool {
-    // A key that is surely no integer in digits (`ZEND_HANDLE_NUMERIC_STR`
-    // leaves it alone) is found as it is with its stored hash and without
-    // a call (`zend_hash_find_known_hash`); the others are looked at for
-    // an integer first.
-    let found = if ArrayKey::surely_str(s.as_bytes()) {
-        tbl.lean_find_mut(s, s.hash_now())
-    } else {
-        tbl.get_sym_mut(s)
-    };
-    if let Some(slot) = found {
-        if matches!(slot, Value::Reference(_)) {
-            std::hint::cold_path();
-            return false;
-        }
-        release_elem(std::mem::replace(slot, v));
+    let (slot, added) = tbl.sym_lookup_ex(s);
+    if added {
+        // A new element: the null the lookup added owns nothing.
+        std::mem::forget(std::mem::replace(slot, v));
         return true;
     }
-    let (slot, added) = tbl.lookup_ex(ArrayKey::from_zstr(s));
-    if !added && matches!(slot, Value::Reference(_)) {
+    if matches!(slot, Value::Reference(_)) {
         std::hint::cold_path();
         return false;
     }
@@ -686,7 +680,7 @@ pub(in crate::exec) fn assign_dims_cv_in(
 #[inline(always)]
 #[allow(clippy::inline_always)] // the body of `assign_dims_cv_in`
 fn assign_dims_plain_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) -> bool {
-    let Some((mut keys, n)) = write_keys_in(f, place) else {
+    let Some((keys, n)) = write_refs_in(f, place, cv) else {
         return false;
     };
     let Some(v) = plain_value_in(f, val) else {
@@ -695,14 +689,15 @@ fn assign_dims_plain_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) ->
     let Some(slot) = f.slots.cvs().get(cv as usize) else {
         return false;
     };
-    // SAFETY: the keys and the value are owned copies; nothing else
-    // borrows the slot while the array in it is updated.
+    // SAFETY: the value is an owned copy and the offsets live in other
+    // slots ([`write_refs_in`] refuses one read from this variable);
+    // nothing else borrows the slot while the array in it is updated.
     let val_mut = unsafe { slot.get_mut_unchecked() };
     let Some(Value::Array(arr)) = val_mut else {
         return false;
     };
     f.unsync_cv_from_symtab(cv);
-    let res = assign_dims(arr.make_mut(), &mut keys[..n], v);
+    let res = assign_dims(arr.make_mut(), &keys[..n], v);
     if f.symtab_attached() {
         f.sync_cv_to_symtab(cv, &Value::Array(arr.clone()));
     }
@@ -739,7 +734,7 @@ fn assign_dims_wide_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) -> 
         std::hint::cold_path();
         return false;
     }
-    let Some((mut keys, n)) = write_keys_in(f, place) else {
+    let Some((keys, n)) = write_refs_in(f, place, cv) else {
         std::hint::cold_path();
         return false;
     };
@@ -747,15 +742,18 @@ fn assign_dims_wide_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) -> 
         std::hint::cold_path();
         return false;
     };
-    let Some(slot) = f.slots.cvs_mut().get_mut(cv as usize) else {
+    let Some(slot) = f.slots.cvs().get(cv as usize) else {
         std::hint::cold_path();
         return false;
     };
-    let res = match slot.as_mut() {
-        Some(Value::Array(arr)) => assign_dims_wide(arr.make_mut(), &mut keys[..n], v),
+    // SAFETY: the value is an owned handle and the offsets live in other
+    // slots ([`write_refs_in`] refuses one read from this variable);
+    // nothing else borrows the slot while the array in it is updated.
+    let res = match unsafe { slot.get_mut_unchecked() } {
+        Some(Value::Array(arr)) => assign_dims_wide(arr.make_mut(), &keys[..n], v),
         Some(Value::Reference(r)) => match r.try_borrow_mut() {
             Some(mut held) => match &mut *held {
-                Value::Array(arr) => assign_dims_wide(arr.make_mut(), &mut keys[..n], v),
+                Value::Array(arr) => assign_dims_wide(arr.make_mut(), &keys[..n], v),
                 _ => Err(v),
             },
             None => Err(v),
@@ -778,46 +776,38 @@ fn assign_dims_wide_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) -> 
     true
 }
 
-/// `tbl[k1][k2]... = v` along `keys` (all `Some`) for
-/// [`assign_dims_wide_in`]: each container on the way an array
-/// (separated) or missing or null (an empty array put there), then `v`
-/// stored over any element that is no reference, or added. The old
-/// element (`None` for a new key) on success; `v` back otherwise.
+/// `tbl[k1][k2]... = v` along `keys` for [`assign_dims_wide_in`]: the
+/// `FETCH_DIM_W` chain ([`fetch_dim_w_array`]: each container on the way
+/// an array, separated, or missing or null, an empty array put there),
+/// then `v` stored over any element that is no reference, or added
+/// (`ZEND_ASSIGN_DIM`'s `zend_hash_lookup` and `zend_assign_to_variable`).
+/// The old element (`None` for a new key) on success; `v` back otherwise.
 fn assign_dims_wide(
-    tbl: &mut HashTable,
-    keys: &mut [Option<ArrayKey>],
+    mut tbl: &mut HashTable,
+    keys: &[DimRef<'_>],
     v: Value,
 ) -> Result<Option<Value>, Value> {
-    // Each key is used once and moved where the table takes it
-    // (`assign_dims`).
-    let Some((first, rest)) = keys.split_first_mut() else {
+    let Some((&last, path)) = keys.split_last() else {
         std::hint::cold_path();
         return Err(v);
     };
-    let Some(key) = first.take() else {
-        std::hint::cold_path();
-        return Err(v);
-    };
-    if rest.is_empty() {
-        return match tbl.get_mut(&key) {
-            Some(Value::Reference(_)) => Err(v),
-            Some(slot) => Ok(Some(std::mem::replace(slot, v))),
-            None => {
-                // A new element: the null the lookup adds owns nothing.
-                std::mem::forget(std::mem::replace(tbl.lookup_ex(key).0, v));
-                Ok(None)
-            }
+    for &key in path {
+        let Some(inner) = fetch_dim_w_array(tbl, key) else {
+            return Err(v);
         };
+        tbl = inner;
     }
-    let (elem, _) = tbl.lookup_ex(key);
-    if matches!(elem, Value::Null) {
-        *elem = Value::Array(ZArray::new());
+    let (slot, added) = table_dim_lookup(tbl, last);
+    if added {
+        // A new element: the null the lookup added owns nothing.
+        std::mem::forget(std::mem::replace(slot, v));
+        return Ok(None);
     }
-    let Value::Array(inner) = elem else {
+    if matches!(slot, Value::Reference(_)) {
         std::hint::cold_path();
         return Err(v);
-    };
-    assign_dims_wide(inner.make_mut(), rest, v)
+    }
+    Ok(Some(std::mem::replace(slot, v)))
 }
 
 /// [`Op::AssignOpDimsCv`](crate::opcode::Op::AssignOpDimsCv):
@@ -834,7 +824,7 @@ pub(in crate::exec) fn assign_op_dims_cv_in(
     place: PlaceId,
     val: Operand,
 ) -> bool {
-    let Some((keys, n)) = write_keys_in(f, place) else {
+    let Some((keys, n)) = write_refs_in(f, place, cv) else {
         return false;
     };
     let Some(y) = Vm::peek_num(f, val) else {
@@ -843,7 +833,8 @@ pub(in crate::exec) fn assign_op_dims_cv_in(
     let Some(slot) = f.slots.cvs().get(cv as usize) else {
         return false;
     };
-    // SAFETY: the keys are owned copies and `y` a copied number.
+    // SAFETY: `y` is a copied number and the offsets live in other slots
+    // ([`write_refs_in`] refuses one read from this variable).
     let val_mut = unsafe { slot.get_mut_unchecked() };
     let Some(Value::Array(arr)) = val_mut else {
         return false;
@@ -1387,6 +1378,120 @@ g2
         );
     }
 
+    /// The one-lookup element paths (`zend_hash_lookup` along the
+    /// `FETCH_DIM_W` chain, `ZEND_ISSET_ISEMPTY_DIM_OBJ` testing in place,
+    /// `ZEND_FETCH_DIM_R` copying any element): integer-like string offsets
+    /// in variables, separation of a shared array, a compound write and an
+    /// append at the end of a chain, an array behind a reference, `empty()`
+    /// of an array element. Expected output from `/usr/bin/php8.5`.
+    #[test]
+    fn element_lookups_match_c() {
+        let src = r#"<?php
+function f() {
+    $a = [];
+    $k = "5"; $s = "05"; $t = "x";
+    $a[$k][$s][$t] = 1;
+    $a[$k][$s][$t] += 2;
+    $a[5]["05"]["y"] = [1, 2];
+    $a[$k][$s]["y"][] = 3;
+    $a[-1][0] = "neg";
+    $a["-1"][1] = "negs";
+    $b = $a;
+    $b[$k][$s][$t] = "copy";
+    $a[$k][$s][$t] .= "!";
+    var_dump($a, $b[5]["05"]["x"]);
+    var_dump(isset($a[$k][$s]["y"]), isset($a["5"]["05"]["z"]), empty($a[5]["05"]["y"]), empty($a[$k][$s]["q"]));
+    $e = ["k" => []];
+    var_dump(empty($e["k"]), isset($e["k"]), empty($e["k"][0]));
+    $r = &$a;
+    $r["5"]["05"]["w"] = new stdClass;
+    var_dump(count($a[5]["05"]));
+    $h = ["a" => 1];
+    $n = "7";
+    $h[$n] = 2; $h[$n] = 3; $h["07"] = 4;
+    $l = [1, 2];
+    $l["1"] = 9; $l["2"] = 10;
+    var_dump($h, $l, isset($h[$n]), isset($h["07"]), isset($l["1"]));
+    $m = ["k" => [1, 2], "o" => new ArrayObject([])];
+    $q = "k"; $o = "o";
+    $x = $m[$q]; $x[] = 3;
+    var_dump($m[$q], $x, get_class($m[$o]));
+}
+f();
+"#;
+        let expected = r#"array(2) {
+  [5]=>
+  array(1) {
+    ["05"]=>
+    array(2) {
+      ["x"]=>
+      string(2) "3!"
+      ["y"]=>
+      array(3) {
+        [0]=>
+        int(1)
+        [1]=>
+        int(2)
+        [2]=>
+        int(3)
+      }
+    }
+  }
+  [-1]=>
+  array(2) {
+    [0]=>
+    string(3) "neg"
+    [1]=>
+    string(4) "negs"
+  }
+}
+string(4) "copy"
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+int(3)
+array(3) {
+  ["a"]=>
+  int(1)
+  [7]=>
+  int(3)
+  ["07"]=>
+  int(4)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(9)
+  [2]=>
+  int(10)
+}
+bool(true)
+bool(true)
+bool(true)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+string(11) "ArrayObject"
+"#;
+        assert_eq!(run(src), expected);
+    }
+
     /// Normalised keys, packed holes, a variable holding an object (its
     /// destructor runs at the assignment, value before key), one bound by
     /// reference, an attached symbol table.
@@ -1468,6 +1573,60 @@ pub(super) fn is_dims_value(f: &Frame, cur: Option<&Value>, segs: &[Seg]) -> Opt
         }
         Some(Value::Array(a)) => is_dims_value(f, table_dim(a, dim_ref_in(f, *dim)?), rest),
         Some(_) => None,
+    }
+}
+
+/// `isset()` (`empty` false) or `empty()` of `cur[d1]...[dn]`: the walk
+/// of [`is_dims_value`] (`ZEND_FETCH_DIM_IS` along the chain), and
+/// `ZEND_ISSET_ISEMPTY_DIM_OBJ`'s test of the last element where it is
+/// (`Z_TYPE_P(value) > IS_NULL` / `!i_zend_is_true(value)`), nothing
+/// copied: an element that is an array is no longer given a handle and
+/// released again. `None` where [`is_dims_value`] declines, and for an
+/// object whose truth its class decides.
+pub(super) fn isset_dims_test(
+    f: &Frame,
+    cur: Option<&Value>,
+    segs: &[Seg],
+    empty: bool,
+) -> Option<bool> {
+    let Some((Seg::Dim(dim), rest)) = segs.split_first() else {
+        if !segs.is_empty() {
+            std::hint::cold_path();
+            return None;
+        }
+        return match cur {
+            None => Some(empty),
+            Some(Value::Reference(r)) => {
+                let inner = r.try_borrow()?;
+                isset_leaf(&inner, empty)
+            }
+            Some(v) => isset_leaf(v, empty),
+        };
+    };
+    match cur {
+        // Not set: a missing key, an undefined variable, a scalar container.
+        None | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) => Some(empty),
+        Some(Value::Reference(r)) => {
+            let inner = r.try_borrow()?;
+            if matches!(&*inner, Value::Reference(_)) {
+                std::hint::cold_path();
+                return None;
+            }
+            isset_dims_test(f, Some(&*inner), segs, empty)
+        }
+        Some(Value::Array(a)) => isset_dims_test(f, table_dim(a, dim_ref_in(f, *dim)?), rest, empty),
+        Some(_) => None,
+    }
+}
+
+/// The test of [`isset_dims_test`] on the element it reached.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a tag test
+fn isset_leaf(v: &Value, empty: bool) -> Option<bool> {
+    if empty {
+        super::plain_truth(v).map(|t| !t)
+    } else {
+        Some(!v.is_null())
     }
 }
 
@@ -1627,12 +1786,7 @@ pub(in crate::exec) fn isset_tmp_dims_in(
             return None;
         }
         let (cur, base) = tmp_base(f, b)?;
-        let v = is_dims_value(f, Some(cur), segs)?;
-        let r = if empty {
-            !super::plain_truth(&v)?
-        } else {
-            !v.is_null()
-        };
+        let r = isset_dims_test(f, Some(cur), segs, empty)?;
         (r, base)
     };
     release_tmp_place(f, place, base);
@@ -1724,12 +1878,7 @@ pub(in crate::exec) fn isset_cv_dims_in(
         if segs.is_empty() || !plain_dims(f, segs) {
             return None;
         }
-        let v = is_dims_value(f, f.slots.cvs().get(cv as usize)?.get(), segs)?;
-        if empty {
-            !super::plain_truth(&v)?
-        } else {
-            !v.is_null()
-        }
+        isset_dims_test(f, f.slots.cvs().get(cv as usize)?.get(), segs, empty)?
     };
     release_place_str_tmps(f, place);
     Some(r)

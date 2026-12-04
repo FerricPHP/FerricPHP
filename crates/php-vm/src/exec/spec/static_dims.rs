@@ -16,8 +16,8 @@
 //! ref: Zend/zend_vm_def.h `ZEND_FETCH_STATIC_PROP_*`,
 //! Zend/zend_execute.c `zend_fetch_static_property_address`.
 
-use super::dims::{is_dims_value, plain_dims};
-use super::{assign_dims, dims_value_of, release_place_str_tmps, write_keys_in};
+use super::dims::{is_dims_value, isset_dims_test, plain_dims};
+use super::{assign_dims, dims_value_of, release_place_str_tmps, write_refs_in};
 use crate::opcode::{ClassSpec, Operand, PlaceBase, PlaceId, Seg};
 use crate::vm::Frame;
 use php_runtime::Value;
@@ -100,12 +100,7 @@ pub(in crate::exec) fn isset_static_dims_in(
         if !plain_dims(f, segs) {
             return None;
         }
-        let v = is_dims_value(f, Some(&*cur), segs)?;
-        if empty {
-            !super::plain_truth(&v)?
-        } else {
-            !v.is_null()
-        }
+        isset_dims_test(f, Some(&*cur), segs, empty)?
     };
     release_place_str_tmps(f, pid);
     Some(r)
@@ -129,7 +124,8 @@ pub(in crate::exec) fn assign_static_dims_in(
     if !is_static_dims(f, pid) {
         return Err(v);
     }
-    let Some((mut keys, n)) = write_keys_in(f, pid) else {
+    // No compiled variable is written: the offsets may come from any.
+    let Some((keys, n)) = write_refs_in(f, pid, u32::MAX) else {
         return Err(v);
     };
     let Some((cell, _)) = crate::rtcache::static_place_cell_in(f, pid) else {
@@ -143,7 +139,7 @@ pub(in crate::exec) fn assign_static_dims_in(
         let Value::Array(arr) = &mut *slot else {
             return Err(v);
         };
-        match assign_dims(arr.make_mut(), &mut keys[..n], v) {
+        match assign_dims(arr.make_mut(), &keys[..n], v) {
             Ok(old) => old,
             Err(v) => return Err(v),
         }

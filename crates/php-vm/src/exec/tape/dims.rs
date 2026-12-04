@@ -1,5 +1,8 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend_vm_def.h, Zend/zend_execute.c. Similarity metric to original: 3%
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+//   Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Tape instructions for the array elements of a variable.
 //!
 //! See the "Families" section of [`super`] for the contract of a handler
@@ -785,8 +788,8 @@ pub(super) unsafe fn fetch_dim_key(frame: *mut Frame, inst: &Inst) -> Br {
 /// literal (`$a['x']`, whose hash the literal keeps),
 /// the int key when it is an integer in digits (`ArrayKey::small_int`),
 /// else hashed here when it was just built, the array held directly, its
-/// table has the key, the element a plain value (a scalar or a string) copied
-/// into the result temporary, which holds a scalar. The string of a
+/// table has the key, the element anything but a reference copied into the
+/// result temporary (`ZVAL_COPY`), which holds a scalar. The string of a
 /// consumed key temporary is released (`FREE_OP2`). `false`, nothing
 /// changed, for anything else.
 #[inline(always)]
@@ -845,15 +848,24 @@ fn fetch_str_lean(f: &mut Frame, inst: &Inst) -> bool {
         }
         return true;
     };
-    if !found.is_plain() {
+    if matches!(found, Value::Reference(_)) {
+        // `ZVAL_COPY_DEREF` of a reference: the general path's.
+        std::hint::cold_path();
         return false;
     }
     let Some(slot) = tmps.get_mut(inst.p) else {
         return false;
     };
     // The slot holds a scalar (seen above): nothing to release.
-    if let Value::Str(s) = found {
-        std::mem::forget(std::mem::replace(slot, Value::Str(s.clone())));
+    if !matches!(
+        found,
+        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+    ) {
+        // A string, an array, an object: one more handle (`ZVAL_COPY`),
+        // as `ZEND_FETCH_DIM_R` copies any element it finds; an array
+        // element no longer leaves for the general read (three calls and a
+        // second lookup).
+        std::mem::forget(std::mem::replace(slot, found.clone()));
     } else {
         // SAFETY: `found` is a scalar (plain and no string) in the array's
         // table, `slot` a temporary of the frame: both valid for 16 bytes
@@ -1671,10 +1683,10 @@ pub(super) unsafe fn isset_dim_lean(frame: *mut Frame, inst: &Inst) -> bool {
 /// lookup (`zend_hash_find_known_hash` with a string's stored hash, or
 /// `zend_hash_index_find`) and a type test, here without a call (a
 /// literal's own bucket key matches by pointer). The offset is an int or
-/// a string that is surely no integer in digits, in a variable, a
-/// temporary or a literal; the array the one the variable holds directly
-/// (a list or an empty table has no string key). `None` for anything
-/// else ([`isset_dim`]: an offset of another type or in digits, a
+/// a string (a string of digits is the int key, `ZEND_HANDLE_NUMERIC_STR`),
+/// in a variable, a temporary or a literal; the array the one the variable
+/// holds directly (a list or an empty table has no string key). `None` for
+/// anything else ([`isset_dim`]: an offset of another type, a
 /// reference, another container, an element whose truth needs a
 /// conversion). A consumed key temporary is the caller's to release.
 #[inline(always)]
@@ -1695,9 +1707,14 @@ fn isset_lean(f: &Frame, inst: &Inst) -> Option<bool> {
         // A string literal has this row only when it is no integer key
         // (`ArrayKey::from_zstr`, when the row is built): only a variable
         // or a temporary is tested here.
-        Value::Str(s) if kind == KIND_LIT || ArrayKey::surely_str(s.as_bytes()) => {
-            arr.lean_find(s, s.hash_now())
-        }
+        Value::Str(s) if kind == KIND_LIT => arr.lean_find(s, s.hash_now()),
+        // `ZEND_HANDLE_NUMERIC_STR`: a string of digits is the int key
+        // (its first byte settles almost every key without a call), any
+        // other string is found by its stored hash.
+        Value::Str(s) => match ArrayKey::small_int(s.as_bytes()) {
+            Some(i) => arr.lean_get_int(i),
+            None => arr.lean_find(s, s.hash_now()),
+        },
         Value::Int(i) => arr.lean_get_int(*i),
         _ => {
             std::hint::cold_path();
@@ -2107,20 +2124,33 @@ fn assign_key(f: &mut Frame, inst: &Inst) -> Option<()> {
         return None;
     }
     let kind = dim_kind(inst);
-    // One more handle of the key: the array's variable is written while it
-    // is used.
-    let key = key_str(f, kind, inst.b)?.clone();
+    // The key is read where it lives, as C's handler reads `OP2`, not
+    // taken as a handle of its own: it is in another slot than the array's
+    // variable and the value's temporary (both tested), or a literal, and
+    // the write changes neither.
+    if (kind == KIND_CV && inst.b == inst.a)
+        || (matches!(kind, KIND_TMP | KIND_TMPKEEP)
+            && matches!(val_kind(inst), KIND_TMP | KIND_TMPKEEP)
+            && inst.b as usize == inst.p)
+    {
+        std::hint::cold_path();
+        return None;
+    }
+    let key: *const ZStr = key_str(f, kind, inst.b)?;
     let v = plain_value(f, inst)?;
+    // SAFETY: `key` points into a slot or a literal the steps below do not
+    // write (see above); the frame's slot vectors do not move meanwhile.
+    let key = unsafe { &*key };
     let written = match f
         .slots
         .cvs_mut()
         .get_mut(inst.a as usize)
         .map(CvSlot::as_mut)
     {
-        Some(Some(Value::Array(arr))) => write_key(arr, &key, v),
+        Some(Some(Value::Array(arr))) => write_key(arr, key, v),
         Some(Some(Value::Reference(r))) => match r.try_borrow_mut() {
             Some(mut held) => match &mut *held {
-                Value::Array(arr) => write_key(arr, &key, v),
+                Value::Array(arr) => write_key(arr, key, v),
                 _ => Err(v),
             },
             None => Err(v),
@@ -2256,17 +2286,18 @@ fn write_into(arr: &mut ZArray, i: Option<i64>, v: Value) -> Result<(), Value> {
 #[inline(always)]
 #[allow(clippy::inline_always)] // part of `assign_int_wide`
 fn store_int(tbl: &mut HashTable, i: i64, v: Value) -> Result<(), Value> {
-    if let Some(slot) = tbl.get_int_mut(i) {
-        if !slot.is_plain() {
-            std::hint::cold_path();
-            return Err(v);
-        }
-        discard_plain(std::mem::replace(slot, v));
+    // `zend_hash_index_lookup`: one probe, the element found or added.
+    let (slot, added) = tbl.index_lookup_ex(i);
+    if added {
+        // A new key: added as null, then stored over (nothing to release).
+        std::mem::forget(std::mem::replace(slot, v));
         return Ok(());
     }
-    // A new key: added as null, then stored over (nothing to release).
-    let (slot, _) = tbl.lookup_ex(ArrayKey::Int(i));
-    std::mem::forget(std::mem::replace(slot, v));
+    if !slot.is_plain() {
+        std::hint::cold_path();
+        return Err(v);
+    }
+    discard_plain(std::mem::replace(slot, v));
     Ok(())
 }
 
