@@ -4520,29 +4520,37 @@ pub(super) fn generic_now(
             std::hint::cold_path();
             return None;
         }
-        let limit = native_limit(&b).min(first_ref);
-        let table = b.accepts();
-        let last = table.last().copied();
         let mut n = 0;
-        let dst = loop {
-            match ops.get(at + 1 + n)? {
-                &Op::DoCall { dst } => break dst,
-                Op::Send { src } if n < limit => {
-                    let v = generic_arg(caller, src)?;
-                    if let Some(last) = last {
-                        let bits = table.get(n).copied().unwrap_or(last);
-                        if !crate::func::accepted_param(v, bits, &b, n) {
-                            std::hint::cold_path();
-                            return None;
+        let dst = if let &Op::DoCall { dst } = ops.get(at + 1)? {
+            // `f()`: `ZEND_INIT_FCALL` straight followed by
+            // `ZEND_DO_ICALL`, no argument to check or move (the
+            // parameters' table is not read).
+            dst
+        } else {
+            let limit = native_limit(&b).min(first_ref);
+            let table = b.accepts();
+            let last = table.last().copied();
+            let dst = loop {
+                match ops.get(at + 1 + n)? {
+                    &Op::DoCall { dst } => break dst,
+                    Op::Send { src } if n < limit => {
+                        let v = generic_arg(caller, src)?;
+                        if let Some(last) = last {
+                            let bits = table.get(n).copied().unwrap_or(last);
+                            if !crate::func::accepted_param(v, bits, &b, n) {
+                                std::hint::cold_path();
+                                return None;
+                            }
                         }
                     }
+                    _ => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 }
-                _ => {
-                    std::hint::cold_path();
-                    return None;
-                }
-            }
-            n += 1;
+                n += 1;
+            };
+            dst
         };
         let sig = b.signature();
         let nparams = sig.params.len();
@@ -4558,15 +4566,21 @@ pub(super) fn generic_now(
             nparams
         };
         // Checked above: each one is pushed.
-        for op in &ops[at + 1..at + 1 + n] {
-            if let Op::Send { src } = op {
-                push_native_arg(caller, frame.args_mut(), src);
+        if n != 0 {
+            for op in &ops[at + 1..at + 1 + n] {
+                if let Op::Send { src } = op {
+                    push_native_arg(caller, frame.args_mut(), src);
+                }
             }
         }
         (n, required, upto, dst)
     };
     let done = at + 1 + n;
-    match native_call_tail(vm, b, kind, n, live, required, upto, dst, done + 1) {
+    // No argument at or past the first by-reference parameter was taken
+    // (`limit`), and a function's frame holds no `$this`: the tail without
+    // either's bookkeeping.
+    debug_assert!(!b.sends_ref_within(n));
+    match native_call_tail::<false, false>(vm, b, kind, n, live, required, upto, dst, done + 1) {
         Ok(()) => Some(done | done_flag),
         Err(t) => {
             vm.tape_throw = Some(t);
@@ -7382,7 +7396,7 @@ pub(super) fn call_native(
         // (Matched above.)
         return Ok(Ok(()));
     };
-    Ok(native_call_tail(
+    Ok(native_call_tail::<true, true>(
         vm, b, kind, n, live, required, upto, dst, caller_ip,
     ))
 }
@@ -7491,6 +7505,42 @@ fn native_leaf_late(
     None
 }
 
+/// Whether the call statistics (`callstats`, `BUZZS_CALL_STATS`) count
+/// [`native_call_tail`]'s builtin calls: [`STATS_UNKNOWN`] until the first
+/// call asks `callstats::enabled`, then [`STATS_OFF`] or [`STATS_ON`]. One
+/// relaxed load and a compare a call, where `callstats::note_native`'s
+/// `LazyLock` deref was an out-of-line call into `Once::call_once_force`
+/// on every builtin call (php-src's `ZEND_DO_ICALL` counts nothing).
+static CALL_STATS: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(STATS_UNKNOWN);
+const STATS_UNKNOWN: u8 = 0;
+const STATS_OFF: u8 = 1;
+const STATS_ON: u8 = 2;
+
+/// `callstats::note_native` of builtin `b`, behind [`CALL_STATS`].
+#[inline(always)]
+#[allow(clippy::inline_always)] // a load and a test per builtin call
+fn note_native_call(b: &Builtin) {
+    if php_runtime::hint::unexpected(
+        CALL_STATS.load(std::sync::atomic::Ordering::Relaxed) != STATS_OFF,
+    ) {
+        note_native_cold(b);
+    }
+}
+
+/// [`note_native_call`]'s first call, and every call when the statistics
+/// are on.
+#[cold]
+#[inline(never)]
+fn note_native_cold(b: &Builtin) {
+    if crate::callstats::enabled() {
+        CALL_STATS.store(STATS_ON, std::sync::atomic::Ordering::Relaxed);
+        crate::callstats::note_native(b.name.as_bytes());
+    } else {
+        CALL_STATS.store(STATS_OFF, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// The generic part of a builtin's call made by the tape ([`call_native`],
 /// [`generic_now`]): its `n` arguments are in the pooled frame at index
 /// `live` (the number of live frames when the call started), and the
@@ -7499,13 +7549,26 @@ fn native_leaf_late(
 /// handler runs with copies of the arguments and the declared defaults of
 /// the omitted trailing parameters up to `upto` (from `required` on), in
 /// that frame, which is released afterwards; the result goes to `dst`.
+///
+/// `REFS`: a by-reference argument may have been sent ([`send_ref`]);
+/// `false` where the caller proved none was (`generic_now` takes no
+/// argument at or past the first by-reference parameter), which leaves
+/// the typed-reference writes and the references' unwrapping out of the
+/// code. `METHOD`: the pooled frame may hold a method's `$this` and
+/// scopes (`prepare_method`); `false` for a function's call by name, whose
+/// frame holds none (a released frame's are empty: `Frame::release_native`
+/// refuses one that has them, and the full release then empties them). Were
+/// one there anyway, `release_native` refuses the frame and
+/// `Vm::pop_frames_to` releases it whole, as before. php-src specialises
+/// `ZEND_DO_ICALL` the same way: it has no `$this` and no by-reference
+/// bookkeeping of its own (ref: Zend/zend_vm_def.h `ZEND_DO_ICALL`).
 #[inline(always)]
 #[allow(
     clippy::inline_always,
     clippy::too_many_arguments,
     clippy::too_many_lines
 )] // twice: `call_native`, `generic_now`
-fn native_call_tail(
+fn native_call_tail<const REFS: bool, const METHOD: bool>(
     vm: &mut Vm,
     b: Rc<Builtin>,
     kind: PlainCall,
@@ -7517,7 +7580,7 @@ fn native_call_tail(
     caller_ip: usize,
 ) -> VmResult<()> {
     // A by-reference argument was sent ([`send_ref`]).
-    let sent_ref = b.sends_ref_within(n);
+    let sent_ref = REFS && b.sends_ref_within(n);
     // The handler's copies of the arguments (php-src's handler reads them
     // in the frame), then the declared defaults of the omitted trailing
     // parameters, not marked as passed, in a pooled record taken whole for
@@ -7556,11 +7619,13 @@ fn native_call_tail(
         frame.set_observer_hidden(false);
         // A method's `$this` and called scope, readied on the frame by
         // `prepare_method` (a function's frame has none).
-        if let Some(this) = frame.this_ref() {
-            args.this = Some(this.clone());
-        }
-        if let Some(called) = frame.called_ref() {
-            args.called = Some(Rc::clone(called));
+        if METHOD {
+            if let Some(this) = frame.this_ref() {
+                args.this = Some(this.clone());
+            }
+            if let Some(called) = frame.called_ref() {
+                args.called = Some(Rc::clone(called));
+            }
         }
     }
     // `SAVE_OPLINE()`: the handler may report the caller's line.
@@ -7570,7 +7635,7 @@ fn native_call_tail(
     if vm.magic_call_name.is_some() {
         vm.magic_call_name = None;
     }
-    crate::callstats::note_native(b.name.as_bytes());
+    note_native_call(&b);
     let handler = b.handler;
     args.func = Some(b);
     let mut r = handler(vm, &mut args);
@@ -7623,16 +7688,19 @@ fn native_call_tail(
         vm.frames.truncate(live + 1);
     }
     let released = vm.frames.len() == live + 1 && {
+        let frame = vm.frames.pooled_at_mut(live);
         // A method's `$this` and scopes go after the arguments, as
         // `zend_vm_stack_free_args()` runs before `OBJ_RELEASE(This)`.
-        let frame = vm.frames.pooled_at_mut(live);
-        if frame.this().is_some() && !frame.args().is_empty() {
-            frame.args_mut().clear();
-        }
-        if frame.this().is_some() || frame.scope().is_some() || frame.called().is_some() {
-            *frame.this_mut() = None;
-            *frame.scope_mut() = None;
-            *frame.called_mut() = None;
+        // (A function's frame has none: `METHOD`.)
+        if METHOD {
+            if frame.this().is_some() && !frame.args().is_empty() {
+                frame.args_mut().clear();
+            }
+            if frame.this().is_some() || frame.scope().is_some() || frame.called().is_some() {
+                *frame.this_mut() = None;
+                *frame.scope_mut() = None;
+                *frame.called_mut() = None;
+            }
         }
         frame.release_native(&vm.empty_vars)
     };
