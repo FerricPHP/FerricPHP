@@ -1897,10 +1897,18 @@ fn num_of(f: &Frame, lits: &[Value], op: Operand) -> Option<Num> {
     } else if let Operand::Lit(i) = op {
         lits.get(i as usize)?
     } else {
-        match op {
-            Operand::Tmp(t) | Operand::TmpKeep(t) => f.slots.tmps().get(t as usize)?,
-            Operand::Cv(_) | Operand::Lit(_) | Operand::Unused => return None,
-        }
+        // A temporary's number is read in place and left there (it owns
+        // nothing, and the slot's next use writes it). Not a reference: a
+        // consumed temporary's reference is released by the op that reads
+        // it (`FREE_OP1`), which the generic op does.
+        return match op {
+            Operand::Tmp(t) | Operand::TmpKeep(t) => match f.slots.tmps().get(t as usize)? {
+                Value::Int(i) => Some(Num::Int(*i)),
+                Value::Float(x) => Some(Num::Float(*x)),
+                _ => None,
+            },
+            Operand::Cv(_) | Operand::Lit(_) | Operand::Unused => None,
+        };
     };
     match v {
         Value::Int(i) => Some(Num::Int(*i)),

@@ -1935,8 +1935,10 @@ pub(in crate::exec) fn in_array_in(
         match needle {
             Value::Str(s) => keys.get_str(s.as_bytes()).is_some(),
             Value::Int(i) if strict => keys.get_int(*i).is_some(),
-            // A consumed array or object needle would be released here.
-            Value::Array(_) | Value::Object(_) if matches!(a, Operand::Tmp(_)) => return false,
+            // A consumed array, object or resource needle would be
+            // released here (`FREE_OP1`, which `release_str_tmp_in` below
+            // does for a string only): the generic op frees it.
+            v if matches!(a, Operand::Tmp(_)) && !v.is_plain() => return false,
             _ if strict => false,
             Value::Null | Value::Bool(false) => keys.get_str(b"").is_some(),
             _ => return false,
