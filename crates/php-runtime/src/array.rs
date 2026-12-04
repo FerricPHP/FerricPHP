@@ -4085,6 +4085,16 @@ impl ZArray {
 
     #[inline(never)]
     fn separate(&mut self) -> &mut HashTable {
+        if self.is_empty_handle() {
+            // The empty array's first write (`$a = []; $a[] = 1;`, a null
+            // container made an array on a write): a new table
+            // (`zend_array_dup` of an empty source), with nothing to copy
+            // and no iterator to carry over (the shared empty table has
+            // none). The empty handle owns nothing.
+            *self = ZArray::boxed(HashTable::new());
+            // SAFETY: just allocated, count 1.
+            return unsafe { &mut (*self.0.as_ptr()).table };
+        }
         let src = self.table();
         let new = ZArray::boxed(src.clone());
         if src.has_iterators() {
@@ -5318,6 +5328,35 @@ mod tests {
         ));
         assert!(t.insert_str_raw(ZStr::from("b"), Value::Int(3)).is_none());
         assert!(matches!(t.get_str("b"), Some(Value::Int(3))) && t.len() == 3);
+    }
+
+    /// The first write of the empty array makes a table of its own, count
+    /// 1, as a fresh list (packed, next key 0); the empty array it came
+    /// from stays empty, and a list built from it keeps counting from 0.
+    #[test]
+    fn empty_array_first_write_is_a_new_table() {
+        let shared = ZArray::new();
+        let mut e = shared.clone();
+        let t = e.make_mut();
+        assert!(t.is_packed() && t.is_empty() && !t.has_iterators());
+        t.push(Value::Int(7)).unwrap();
+        t.push(Value::Int(8)).unwrap();
+        assert_eq!(e.refcount(), 1);
+        assert!(!ZArray::ptr_eq(&e, &shared));
+        assert!(shared.is_empty() && shared.addr() == ZArray::new().addr());
+        assert!(matches!(e.get(&ArrayKey::Int(0)), Some(Value::Int(7))));
+        assert!(matches!(e.get(&ArrayKey::Int(1)), Some(Value::Int(8))));
+        // A second write is in place.
+        let before = e.addr();
+        e.make_mut().insert(k("x"), Value::Null);
+        assert_eq!((e.addr(), e.len()), (before, 3));
+        assert_eq!(*e.table(), {
+            let mut t = HashTable::new();
+            t.push(Value::Int(7)).unwrap();
+            t.push(Value::Int(8)).unwrap();
+            t.insert(k("x"), Value::Null);
+            t
+        });
     }
 
     #[test]

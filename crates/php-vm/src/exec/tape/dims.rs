@@ -762,16 +762,23 @@ unsafe fn fetch_int_any(frame: *mut Frame, inst: &Inst) -> Br {
 }
 
 /// `TOp::FetchDimC`, and the int paths' way on: a read with a string
-/// offset ([`fetch_key`]), else the general read ([`fetch_dim`]).
+/// offset ([`fetch_str_lean`], [`fetch_key`]), else the general read
+/// ([`fetch_dim`]). The row's fields alone choose the step first: the read
+/// into a folded variable ([`fetch_dim_to`]) and the operand of `??` with
+/// a literal key ([`fetch_dim_is`]) have steps of their own, which each
+/// came after a call that declined and the lean head's tests before.
 ///
 /// # Safety
 /// As [`fetch_dim`].
 #[inline(never)]
 pub(super) unsafe fn fetch_dim_key(frame: *mut Frame, inst: &Inst) -> Br {
+    if inst.d != NO_TO {
+        // SAFETY: the caller's contract, passed on.
+        return unsafe { fetch_dim_to(frame, inst) };
+    }
     // `$a['literal'] ?? x`: the silent read's own path, which takes a
-    // literal key (the lean head and the reference path below do not; each
-    // was a call and a decline first).
-    if inst.e != 0 && inst.d == NO_TO && dim_kind(inst) == KIND_LIT {
+    // literal key (the lean head does not).
+    if inst.e != 0 && dim_kind(inst) == KIND_LIT {
         // SAFETY: the caller's contract, passed on.
         return unsafe { fetch_dim_is(frame, inst) };
     }
@@ -779,32 +786,38 @@ pub(super) unsafe fn fetch_dim_key(frame: *mut Frame, inst: &Inst) -> Br {
     if fetch_str_lean(unsafe { &mut *frame }, inst) {
         return Br::Fall;
     }
-    // SAFETY: the caller's contract, passed on; the lean path's borrow of
-    // the frame has ended.
-    unsafe { fetch_dim_key_any(frame, inst) }
+    if inst.e != 0 {
+        // SAFETY: the caller's contract, passed on; the lean path's borrow
+        // of the frame has ended.
+        return unsafe { fetch_dim_is(frame, inst) };
+    }
+    // SAFETY: as above.
+    unsafe { fetch_dim_key_general(frame, inst) }
 }
 
 /// The commonest `$cv[$key]` read with a string key, without a call until
 /// the key is released: the key in a consumed temporary, a variable or a
 /// literal (`$a['x']`, whose hash the literal keeps),
 /// the int key when it is an integer in digits (`ArrayKey::small_int`),
-/// else hashed here when it was just built, the array held directly, its
-/// table has the key, the element anything but a reference copied into the
-/// result temporary (`ZVAL_COPY`), which holds a scalar. The string of a
+/// else hashed here when it was just built, the array held directly or
+/// through a reference (a `global` or `static` variable, a by-reference
+/// parameter: `ZEND_FETCH_DIM_R`'s `ZVAL_DEREF` of the container), its
+/// table has the key, the element copied into the result temporary, which
+/// holds a scalar (`ZVAL_COPY_DEREF`: an element held by reference gives
+/// the value behind it). The string of a
 /// consumed key temporary is released (`FREE_OP2`). `false`, nothing
-/// changed, for anything else.
+/// changed, for anything else. The row has no folded variable (the
+/// caller's test).
 #[inline(always)]
 #[allow(clippy::inline_always)] // the head of `fetch_dim_key`
 fn fetch_str_lean(f: &mut Frame, inst: &Inst) -> bool {
     let (slots, code) = f.slots_code_mut();
     let literals = &code.literals;
     let (cvs, tmps) = slots.split_mut();
-    if inst.d != NO_TO
-        || !matches!(
-            tmps.get(inst.p),
-            Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_))
-        )
-    {
+    if !matches!(
+        tmps.get(inst.p),
+        Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_))
+    ) {
         return false;
     }
     let kind = dim_kind(inst);
@@ -817,8 +830,21 @@ fn fetch_str_lean(f: &mut Frame, inst: &Inst) -> bool {
     let Some(Value::Str(key)) = key else {
         return false;
     };
-    let Some(Value::Array(arr)) = cvs.get(inst.a as usize).and_then(CvSlot::get) else {
-        return false;
+    let held;
+    let arr = match cvs.get(inst.a as usize).and_then(CvSlot::get) {
+        Some(Value::Array(arr)) => arr,
+        Some(Value::Reference(r)) => {
+            let Some(h) = r.try_borrow() else {
+                return false;
+            };
+            held = h;
+            let Value::Array(arr) = &*held else {
+                std::hint::cold_path();
+                return false;
+            };
+            arr
+        }
+        _ => return false,
     };
     // An integer in digits is the int key (`ZEND_HANDLE_NUMERIC_STR`);
     // anything else, a key that starts with a digit included, is the string.
@@ -849,16 +875,20 @@ fn fetch_str_lean(f: &mut Frame, inst: &Inst) -> bool {
         }
         return true;
     };
-    if matches!(found, Value::Reference(_)) {
-        // `ZVAL_COPY_DEREF` of a reference: the general path's.
-        std::hint::cold_path();
-        return false;
-    }
     let Some(slot) = tmps.get_mut(inst.p) else {
         return false;
     };
     // The slot holds a scalar (seen above): nothing to release.
-    if !matches!(
+    if let Value::Reference(r) = found {
+        // `ZVAL_COPY_DEREF` of an element held by reference: the value
+        // behind it, one more handle of it, as `ZEND_FETCH_DIM_R` copies
+        // it (the general read, two calls and the lookup again, before).
+        std::hint::cold_path();
+        let Some(inner) = r.try_borrow() else {
+            return false;
+        };
+        std::mem::forget(std::mem::replace(slot, (*inner).clone()));
+    } else if !matches!(
         found,
         Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
     ) {
@@ -892,67 +922,6 @@ fn fetch_str_lean(f: &mut Frame, inst: &Inst) -> bool {
     true
 }
 
-/// [`fetch_dim_key`] past its lean path: a read with a string offset
-/// ([`fetch_key`]), else the general read ([`fetch_dim`]).
-///
-/// # Safety
-/// As [`fetch_dim`].
-#[inline(never)]
-unsafe fn fetch_dim_key_any(frame: *mut Frame, inst: &Inst) -> Br {
-    // SAFETY: the caller's contract; `frame` is the current frame.
-    if let Some(br) = fetch_ref_lean(unsafe { &mut *frame }, inst) {
-        return br;
-    }
-    // The operand of `??` into its temporary and the read into a folded
-    // variable have steps of their own (the row's fields alone are looked
-    // at, before anything is touched).
-    if inst.d != NO_TO {
-        // SAFETY: the caller's contract, passed on.
-        return unsafe { fetch_dim_to(frame, inst) };
-    }
-    if inst.e != 0 {
-        // SAFETY: the caller's contract, passed on.
-        return unsafe { fetch_dim_is(frame, inst) };
-    }
-    // SAFETY: the caller's contract, passed on.
-    unsafe { fetch_dim_key_general(frame, inst) }
-}
-
-/// `$cv[$key]` into the row's temporary when the variable holds a
-/// reference to an array (a `global` or `static` variable, a by-reference
-/// parameter), as `ZEND_FETCH_DIM_R` reads it after `ZVAL_DEREF`: one
-/// lookup ([`fetch_str_lean`]'s), the element copied ([`elem_copy`]), a
-/// consumed key temporary released. The general path ([`fetch_key`])
-/// came after two more calls and the symbol-table lookup. `None`,
-/// nothing changed, for anything else (a missing key warns there).
-fn fetch_ref_lean(f: &mut Frame, inst: &Inst) -> Option<Br> {
-    if inst.d != NO_TO {
-        std::hint::cold_path();
-        return None;
-    }
-    let kind = dim_kind(inst);
-    let v = {
-        let key = key_str(f, kind, inst.b)?;
-        let Value::Reference(r) = f.slots.cvs().get(inst.a as usize)?.get()? else {
-            std::hint::cold_path();
-            return None;
-        };
-        let held = r.try_borrow()?;
-        let Value::Array(arr) = &*held else {
-            std::hint::cold_path();
-            return None;
-        };
-        let el = match ArrayKey::small_int(key.as_bytes()) {
-            Some(i) => arr.lean_get_int(i),
-            None => arr.lean_find(key, key.hash_now()),
-        };
-        elem_copy(el?)?
-    };
-    let br = store_into_tmp(f, inst.p, v)?;
-    release_key(f, kind, inst.b);
-    Some(br)
-}
-
 /// `$v = $cv[$key]` ([`fetch_to_lean`]), else [`fetch_dim_key_general`].
 ///
 /// # Safety
@@ -974,7 +943,8 @@ unsafe fn fetch_dim_to(frame: *mut Frame, inst: &Inst) -> Br {
 /// the int key a string of digits is (`ZEND_HANDLE_NUMERIC_STR`), and the
 /// element's copy into the variable. Taken when the key is a string in a
 /// variable, a temporary or a literal, the array the one the variable
-/// holds directly and has the key, the element no reference, and the
+/// holds, directly or through a reference (the container's `ZVAL_DEREF`),
+/// and has the key, the element no reference, and the
 /// variable holds nothing a release could make a root of
 /// ([`store_plain_into`]); a consumed key temporary is released
 /// (`FREE_OP2`). The general path ([`fetch_key`]) looked the key's bytes
@@ -990,9 +960,21 @@ fn fetch_to_lean(f: &mut Frame, inst: &Inst) -> Option<Br> {
     let kind = dim_kind(inst);
     let v = {
         let key = key_str(f, kind, inst.b)?;
-        let Value::Array(arr) = f.slots.cvs().get(inst.a as usize)?.get()? else {
-            std::hint::cold_path();
-            return None;
+        let held;
+        let arr = match f.slots.cvs().get(inst.a as usize)?.get()? {
+            Value::Array(arr) => arr,
+            Value::Reference(r) => {
+                held = r.try_borrow()?;
+                let Value::Array(arr) = &*held else {
+                    std::hint::cold_path();
+                    return None;
+                };
+                arr
+            }
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         let el = match ArrayKey::small_int(key.as_bytes()) {
             Some(i) => arr.lean_get_int(i),
@@ -1005,8 +987,8 @@ fn fetch_to_lean(f: &mut Frame, inst: &Inst) -> Option<Br> {
     Some(br)
 }
 
-/// [`fetch_dim_key_any`]'s way on: a read with a string offset
-/// ([`fetch_key`]), else the general read ([`fetch_dim`]).
+/// [`fetch_dim_key`]'s way on past its lean head: a read with a string
+/// offset ([`fetch_key`]), else the general read ([`fetch_dim`]).
 ///
 /// # Safety
 /// As [`fetch_dim`].
@@ -1686,16 +1668,31 @@ pub(super) unsafe fn isset_dim_lean(frame: *mut Frame, inst: &Inst) -> bool {
 /// literal's own bucket key matches by pointer). The offset is an int or
 /// a string (a string of digits is the int key, `ZEND_HANDLE_NUMERIC_STR`),
 /// in a variable, a temporary or a literal; the array the one the variable
-/// holds directly (a list or an empty table has no string key). `None` for
-/// anything else ([`isset_dim`]: an offset of another type, a
-/// reference, another container, an element whose truth needs a
-/// conversion). A consumed key temporary is the caller's to release.
+/// holds, directly or through a reference (a `global`, a `static`, a
+/// by-reference parameter: the container's `ZVAL_DEREF`, which sent half
+/// the calls on to [`isset_dim`] and a second decode of the key before);
+/// a list or an empty table has no string key. `None` for anything else
+/// ([`isset_dim`]: an offset of another type, another container, an
+/// element whose truth needs a conversion). A consumed key temporary is
+/// the caller's to release.
 #[inline(always)]
 #[allow(clippy::inline_always)] // the body of `isset_dim_lean`
 fn isset_lean(f: &Frame, inst: &Inst) -> Option<bool> {
-    let Some(Value::Array(arr)) = f.slots.cvs().get(inst.a as usize).and_then(CvSlot::get) else {
-        std::hint::cold_path();
-        return None;
+    let held;
+    let arr = match f.slots.cvs().get(inst.a as usize).and_then(CvSlot::get) {
+        Some(Value::Array(arr)) => arr,
+        Some(Value::Reference(r)) => {
+            held = r.try_borrow()?;
+            let Value::Array(arr) = &*held else {
+                std::hint::cold_path();
+                return None;
+            };
+            arr
+        }
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     let kind = dim_kind(inst);
     let key = match kind {

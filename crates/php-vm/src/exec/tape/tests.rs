@@ -2210,6 +2210,61 @@ fn isset_of_a_string_literal_key_has_its_own_row() {
     );
 }
 
+/// The lean element rows through a variable that holds a reference to an
+/// array (a `global`, a by-reference parameter): `isset` / `empty`
+/// (`IssetDimL`), the read into a temporary and into a folded variable
+/// (`FetchDimC`), the operand of `??`, an element held by reference read
+/// through (`ZVAL_COPY_DEREF`), and the missing keys that still warn on the
+/// general path; the array is written afterwards through the global.
+/// Expected output from `/usr/bin/php8.5 -n`.
+#[test]
+fn element_rows_look_through_a_reference_to_the_array() {
+    let src = r#"<?php
+$g = ['a' => 1, 'b' => null, 's' => 'str', 'arr' => [1, 2], '5' => 'five', 'f' => 0.0];
+$v = 10;
+$g['ref'] = &$v;
+function f(&$p, $k) {
+    global $g;
+    $r = [];
+    for ($i = 0; $i < 3; $i++) {
+        $r[] = isset($g['a']); $r[] = isset($g['b']); $r[] = isset($g[$k]); $r[] = isset($g['nope']);
+        $r[] = empty($g['f']); $r[] = empty($g['s']); $r[] = isset($g['ref']); $r[] = isset($g[5]);
+        $r[] = isset($p['x']); $r[] = empty($p['y']);
+        $x = $g['s']; $r[] = $x;
+        $y = $g[$k]; $r[] = $y;
+        $r[] = $g['ref'];
+        $r[] = $g['nope'] ?? 'dflt';
+        $r[] = $g[$k] ?? 'dflt';
+        $r[] = $g['ref'] ?? 'dflt';
+        $r[] = $p['x'] . '!';
+        $z = $p['x']; $r[] = $z;
+        $r[] = count($g['arr']);
+    }
+    $w = $g['zz'];
+    $r[] = $w;
+    $r[] = $g["z$k"];
+    return $r;
+}
+$p = ['x' => 'px'];
+echo implode(',', array_map(fn($v) => var_export($v, true), f($p, 'a'))), "\n";
+$g['arr'][] = 3;
+echo count($g['arr']), $v, "\n";
+"#;
+    let arrays = op_arrays(src);
+    let tape = check(&arrays[1]);
+    let rows = |op: TOp| tape.iter().filter(|inst| inst.op == op).count();
+    assert_eq!((rows(TOp::IssetDimL), rows(TOp::IssetDimC)), (10, 0));
+    let pass = "true,false,true,false,true,false,true,true,true,true,'str',1,10,'dflt',1,10,'px!','px',2";
+    assert_eq!(
+        run(src),
+        format!(
+            "\nWarning: Undefined array key \"zz\" in t.php on line 22\n\
+             \nWarning: Undefined array key \"za\" in t.php on line 24\n\
+             {pass},{pass},{pass},NULL,NULL\n310\n"
+        )
+    );
+}
+
 /// `isset($a['x']['y'])` / `empty(...)` of a variable's nested elements
 /// gets a row (`IssetDimsC`) instead of leaving the tape for
 /// `hot::step_ext`; one offset, a plain variable and a property's
