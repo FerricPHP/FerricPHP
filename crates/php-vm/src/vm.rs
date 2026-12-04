@@ -2867,6 +2867,43 @@ impl Frame {
         );
     }
 
+    /// The header of a planned call's frame, written at once as
+    /// `i_init_func_execute_data` and `ZEND_DO_UCALL` write it: the
+    /// result target `dst` (a caller's temporary, `None` for a discarded
+    /// result) with its slot's address `addr` (`EX(return_value)`, see
+    /// [`Frame::set_return`]), the caller's strictness, the passed
+    /// argument count (`ZEND_CALL_NUM_ARGS`), the first op (`EX(opline)`),
+    /// and the call's flags (`ZEND_CALL_INFO`: `PLAIN`, and
+    /// `RET_UNPLACED` for a temporary without its address) in one write
+    /// of the word. The frame is a readied one: the release left the
+    /// other fields as the call wants them.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // part of every planned call
+    pub(crate) fn init_planned(
+        &mut self,
+        dst: Option<u32>,
+        addr: Option<NonNull<Value>>,
+        strict: bool,
+        argc: u32,
+        ip: usize,
+    ) {
+        debug_assert!(addr.is_none() || dst.is_some());
+        self.ret = dst.map_or(RetTarget::Discard, RetTarget::Tmp);
+        self.return_value = addr;
+        let unplaced = if dst.is_some() && addr.is_none() {
+            call_info::RET_UNPLACED
+        } else {
+            0
+        };
+        self.call_info.set(
+            (self.call_info.get() & !call_info::RET_UNPLACED) | call_info::PLAIN | unplaced,
+        );
+        self.caller_strict = strict;
+        self.direct_argc = argc;
+        self.ip = ip;
+        self.direct = true;
+    }
+
     /// The caller's result slot ([`Frame::set_return`]): meaningful only
     /// while `call_info::RET_UNPLACED` is clear.
     #[inline(always)]

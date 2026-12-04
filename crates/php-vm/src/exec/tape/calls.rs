@@ -1,4 +1,4 @@
-// Derived from php-src Zend/zend_vm_def.h, Zend/zend_execute.h. Similarity metric to original: 2%
+// Derived from php-src Zend/zend_vm_def.h, Zend/zend_execute.h, Zend/zend_execute.c. Similarity metric to original: 2%
 //   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
 //   Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Dmitry Stogov <dmitry@php.net>
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
@@ -1346,7 +1346,7 @@ pub(super) fn call_plain(vm: &mut Vm, code: &crate::opcode::Code, at: usize, sit
     if plan.fetches {
         return call_plain_fetching(vm, code, at, plan);
     }
-    call_planned(vm, code, at, plan, None)
+    call_planned::<false>(vm, code, at, plan)
 }
 
 /// A getter plan's call without a frame: the receiver is of the plan's
@@ -1430,29 +1430,123 @@ fn getter_call(vm: &mut Vm, plan: &Plan) -> bool {
     true
 }
 
-/// [`call_plain`] of a plan with arguments read from places or `$this`:
-/// the values read wait in a buffer of this function's until every
-/// argument is known to pass. (Out of line, so that a plan without such
-/// arguments has no buffer to set up and to drop.)
+/// [`call_plain`] of a plan with arguments read from places, `$this` or
+/// class constants: its own copy of the call sequence, so that a plan
+/// without such arguments carries no code for them.
 #[inline(never)]
 fn call_plain_fetching(vm: &mut Vm, code: &OpArray, at: usize, plan: &Plan) -> bool {
-    let mut fetched: [Value; PLAN_ARGS] = std::array::from_fn(|_| Value::Null);
-    call_planned(vm, code, at, plan, Some(&mut fetched))
+    call_planned::<true>(vm, code, at, plan)
 }
 
-/// [`call_plain`] of the site's plan `plan`. `fetched`: the buffer for
-/// the values of arguments read from places or `$this`, for a plan that
-/// has such (inlined into each of its two callers, so that the one
-/// without a buffer carries nothing for them).
+/// The plan's function, without taking a count: `None` once it is gone.
+/// The planned call reads its parameter types and readies the frame for
+/// it, and keeps no handle of its own (php-src's `fbc`, a plain pointer
+/// the function table keeps valid): the frame's `func` takes the counted
+/// one when it changes. Before, the call upgraded the weak handle and
+/// dropped it again (an increment, a decrement and a test of the count
+/// on most calls).
+#[inline(always)]
+#[allow(clippy::inline_always)] // part of `call_planned`
+fn plan_fn(plan: &Plan) -> Option<std::mem::ManuallyDrop<Rc<UserFunction>>> {
+    if plan.uf.strong_count() == 0 {
+        std::hint::cold_path();
+        return None;
+    }
+    // SAFETY: a strong handle exists (the function table's or the
+    // class's), so `as_ptr` is the live function's `Rc` pointer, which
+    // `from_raw` takes back. The `ManuallyDrop` never releases the count
+    // it did not take. The function stays alive while the call is set up:
+    // no PHP code runs, and the readying clones its own counted handle
+    // (`Frame::borrow_user_code`, `Frame::set_func`) before it lets the
+    // frame's previous function go.
+    Some(std::mem::ManuallyDrop::new(unsafe {
+        Rc::from_raw(plan.uf.as_ptr())
+    }))
+}
+
+/// Whether the parameter `i` of `typed` (the callee, when a parameter
+/// declares a type) takes `v` as it is.
+#[inline(always)]
+#[allow(clippy::inline_always)] // part of `call_planned`
+fn plan_accepts(typed: Option<&UserFunction>, i: usize, v: &Value) -> bool {
+    match typed
+        .and_then(|uf| uf.params.get(i))
+        .and_then(|p| p.ty.as_ref())
+    {
+        Some(ty) => crate::call::param_accepts(ty, v),
+        None => true,
+    }
+}
+
+/// Stores argument `v` into the readied frame's compiled variable `slot`
+/// (`ZEND_SEND_VAL`/`ZEND_SEND_VAR`'s `ZVAL_COPY` into
+/// `ZEND_CALL_VAR(call, opline->result.var)`): over nothing, as C writes
+/// over the uninitialised slot.
+#[inline(always)]
+#[allow(clippy::inline_always)] // one store per argument
+fn plan_put(slot: &mut Option<Value>, v: Value) {
+    debug_assert!(slot.is_none());
+    // SAFETY: a readied frame's compiled variables are undefined (`None`
+    // owns nothing): writing over one forgets nothing.
+    unsafe { std::ptr::write(slot, Some(v)) };
+}
+
+/// A planned call handed back after its first `upto` arguments were
+/// stored into the readied frame: they go back (a moved temporary to the
+/// caller's slot, a copy dropped), and a frame readied for this call
+/// returns to the released state (`Frame::release_unentered`), so the
+/// prepared call that now makes it finds everything as it was.
+#[cold]
+#[inline(never)]
+fn unplan_args(
+    frame: &mut crate::vm::Frame,
+    caller: &mut crate::vm::Frame,
+    plan: &Plan,
+    upto: usize,
+    empty_code: &Rc<crate::opcode::Code>,
+) {
+    for i in 0..upto {
+        let Some(v) = frame
+            .slots
+            .cvs_mut()
+            .get_mut(i)
+            .and_then(|slot| slot.as_mut().take())
+        else {
+            continue;
+        };
+        if plan.kinds[i] == PLAN_TMP {
+            if let Some(t) = caller.slots.tmps_mut().get_mut(plan.idx[i] as usize) {
+                drop(std::mem::replace(t, v));
+                continue;
+            }
+        }
+        drop(v);
+    }
+    if !frame.released_direct() {
+        frame.release_unentered(empty_code);
+    }
+}
+
+/// [`call_plain`] of the site's plan `plan`, inlined into each of its
+/// two callers: `FETCHES`, whether the plan has arguments read from
+/// places, `$this` or class constants.
+///
+/// The order is php-src's: the frame is readied first
+/// (`ZEND_INIT_FCALL`'s `zend_vm_stack_push_call_frame`), each argument
+/// then checked and stored into its compiled variable in one pass
+/// (`ZEND_SEND_VAR`/`ZEND_SEND_VAL`), then the header set and the frame
+/// entered (`ZEND_DO_UCALL`, `i_init_func_execute_data`). Before, the
+/// arguments were read twice (a pass of checks before the readying, a
+/// pass of copies after it); a hand-back now undoes the stores instead
+/// ([`unplan_args`], cold).
+///
+/// ref: Zend/zend_vm_def.h (`ZEND_INIT_FCALL`, `ZEND_SEND_VAL`,
+/// `ZEND_SEND_VAR`, `ZEND_DO_UCALL`), Zend/zend_execute.c
+/// (`i_init_func_execute_data`), Zend/zend_execute.h
+/// (`zend_vm_stack_push_call_frame_ex`).
 #[inline(always)]
 #[allow(clippy::inline_always, clippy::too_many_lines)] // the call sequence, in one piece
-fn call_planned(
-    vm: &mut Vm,
-    code: &OpArray,
-    at: usize,
-    plan: &Plan,
-    mut fetched: Option<&mut [Value; PLAN_ARGS]>,
-) -> bool {
+fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, plan: &Plan) -> bool {
     let live = vm.frames.len();
     if vm.observer.enabled || live == 0 || live > 50_000 {
         std::hint::cold_path();
@@ -1534,165 +1628,119 @@ fn call_planned(
         },
     }
     let n = plan.n as usize;
-    // Every argument a defined value held as it is, which its parameter
-    // takes as it is.
-    let typed = if plan.typed {
-        match plan.uf.upgrade() {
-            Some(uf) => Some(uf),
-            None => {
-                std::hint::cold_path();
-                return false;
-            }
+    // `zend_vm_stack_push_call_frame`: the pooled frame readied for the
+    // function before the arguments are stored into it. A frame the last
+    // call of the same function released is ready as it is
+    // (`ready_frame`'s one test), and stays marked released until every
+    // argument has passed, so that a hand-back leaves it so; any other is
+    // readied out of line (its inlined readying cost the sequence more in
+    // register spills than its prologue).
+    let same = frame.released_direct() && frame.ufn_addr() == plan.uf_addr;
+    let uf = if php_runtime::hint::expected(same) && !plan.typed {
+        None
+    } else {
+        let Some(uf) = plan_fn(plan) else {
+            std::hint::cold_path();
+            return false;
+        };
+        if !same {
+            ready_frame_slow(frame, &uf);
         }
+        Some(uf)
+    };
+    // The callee when a parameter declares a type: each argument is then
+    // tested against its parameter's.
+    let typed: Option<&UserFunction> = if plan.typed {
+        uf.as_deref().map(Rc::as_ref)
     } else {
         None
     };
-    // Only variables, no declared types: each one defined and no
-    // reference, without the dispatch below.
-    let checked = if plan.all_cv && typed.is_none() {
-        let cvs = caller.slots.cvs();
-        for &idx in &plan.idx[..n] {
-            match cvs.get(idx as usize).and_then(crate::vm::CvSlot::get) {
-                Some(Value::Reference(_)) | None => {
-                    std::hint::cold_path();
-                    return false;
-                }
-                Some(_) => {}
-            }
-        }
-        n
-    } else {
-        0
-    };
-    for i in checked..n {
-        let v = match plan.kinds[i] {
-            PLAN_CV => match caller
-                .slots
-                .cvs()
-                .get(plan.idx[i] as usize)
-                .and_then(crate::vm::CvSlot::get)
-            {
-                Some(Value::Reference(_)) | None => {
-                    std::hint::cold_path();
-                    return false;
-                }
-                Some(v) => v,
-            },
-            PLAN_TMP => match caller.slots.tmps().get(plan.idx[i] as usize) {
-                Some(Value::Reference(_)) | None => {
-                    std::hint::cold_path();
-                    return false;
-                }
-                Some(v) => v,
-            },
-            // Read now, moved in by the second pass.
-            PLAN_PLACE | PLAN_THIS | PLAN_CCONST => {
-                let Some(fetched) = fetched.as_deref_mut() else {
-                    std::hint::cold_path();
-                    return false;
-                };
-                let v = match plan.kinds[i] {
-                    PLAN_THIS => caller.this().map(|o| Value::Object(o.clone())),
-                    PLAN_PLACE => caller.send_place_hit(plan.idx[i]),
-                    _ => plan_class_const(code, caller, plan.idx[i]),
-                };
-                match v {
-                    Some(v) if !matches!(v, Value::Reference(_)) => {
-                        fetched[i] = v;
-                        &fetched[i]
-                    }
-                    _ => {
+    // `ZEND_SEND_VAR`/`ZEND_SEND_VAL`, one pass: each argument a defined
+    // value held as it is, which its parameter takes as it is, copied (a
+    // temporary moved) into its compiled variable. The first that is not
+    // hands the call back (`failed`).
+    let mut failed = None;
+    {
+        let slots = frame.slots.cvs_mut();
+        if plan.all_cv && typed.is_none() {
+            // Only variables, no declared types: without the dispatch on
+            // the kind.
+            let src = caller.slots.cvs();
+            for (i, (slot, &idx)) in slots.iter_mut().zip(&plan.idx[..n]).enumerate() {
+                match src.get(idx as usize).and_then(crate::vm::CvSlot::get) {
+                    Some(Value::Reference(_)) | None => {
                         std::hint::cold_path();
-                        return false;
+                        failed = Some(i);
+                        break;
                     }
+                    Some(v) => plan_put(slot.as_mut(), clone_value(v)),
                 }
             }
-            _ => match code.literals.get(plan.idx[i] as usize) {
-                Some(v) => v,
-                None => {
+        } else {
+            for (i, slot) in slots.iter_mut().enumerate().take(n) {
+                let slot = slot.as_mut();
+                let idx = plan.idx[i] as usize;
+                let ok = match plan.kinds[i] {
+                    PLAN_CV => match caller.slots.cvs().get(idx).and_then(crate::vm::CvSlot::get) {
+                        Some(v) if !matches!(v, Value::Reference(_)) && plan_accepts(typed, i, v) => {
+                            plan_put(slot, clone_value(v));
+                            true
+                        }
+                        _ => false,
+                    },
+                    PLAN_TMP => match caller.slots.tmps_mut().get_mut(idx) {
+                        Some(t)
+                            if !matches!(*t, Value::Reference(_)) && plan_accepts(typed, i, &*t) =>
+                        {
+                            plan_put(slot, std::mem::take(t));
+                            true
+                        }
+                        _ => false,
+                    },
+                    PLAN_PLACE | PLAN_THIS | PLAN_CCONST => {
+                        // (A plan without such arguments is never here:
+                        // `Plan::fetches`.)
+                        let v = if FETCHES {
+                            match plan.kinds[i] {
+                                PLAN_THIS => caller.this().map(|o| Value::Object(o.clone())),
+                                PLAN_PLACE => caller.send_place_hit(plan.idx[i]),
+                                _ => plan_class_const(code, caller, plan.idx[i]),
+                            }
+                        } else {
+                            None
+                        };
+                        match v {
+                            Some(v)
+                                if !matches!(v, Value::Reference(_))
+                                    && plan_accepts(typed, i, &v) =>
+                            {
+                                plan_put(slot, v);
+                                true
+                            }
+                            _ => false,
+                        }
+                    }
+                    _ => match code.literals.get(idx) {
+                        Some(v) if plan_accepts(typed, i, v) => {
+                            plan_put(slot, clone_value(v));
+                            true
+                        }
+                        _ => false,
+                    },
+                };
+                if !ok {
                     std::hint::cold_path();
-                    return false;
-                }
-            },
-        };
-        if let Some(uf) = &typed {
-            if let Some(ty) = uf.params.get(i).and_then(|p| p.ty.as_ref()) {
-                if !crate::call::param_accepts(ty, v) {
-                    std::hint::cold_path();
-                    return false;
+                    failed = Some(i);
+                    break;
                 }
             }
         }
     }
-    if frame.released_direct() && frame.ufn_addr() == plan.uf_addr {
-        frame.set_released_direct(false);
-    } else {
-        let uf = match typed {
-            Some(uf) => uf,
-            None => match plan.uf.upgrade() {
-                Some(uf) => uf,
-                None => {
-                    std::hint::cold_path();
-                    return false;
-                }
-            },
-        };
-        // (Out of line: the readying inlined here cost the call sequence
-        // more in register spills than its prologue.)
-        ready_frame_slow(frame, &uf);
+    if let Some(upto) = failed {
+        unplan_args(frame, caller, plan, upto, &vm.empty_code);
+        return false;
     }
-    // The frame is released: its compiled variables are undefined, and
-    // each argument is stored over nothing (no old value to test and drop).
-    // The first loop found every source defined.
-    let slots = frame.slots.cvs_mut();
-    let copied = if plan.all_cv {
-        let src = caller.slots.cvs();
-        for (slot, &idx) in slots.iter_mut().zip(&plan.idx[..n]) {
-            let Some(v) = src.get(idx as usize).and_then(crate::vm::CvSlot::get) else {
-                continue;
-            };
-            let v = clone_value(v);
-            let slot = slot.as_mut();
-            if slot.is_some() {
-                // (Not reached: a readied frame's variables are undefined.)
-                drop(slot.take());
-            }
-            // SAFETY: as below: the slot is `None`, which owns nothing.
-            unsafe { std::ptr::write(slot, Some(v)) };
-        }
-        n
-    } else {
-        0
-    };
-    for i in copied..n.min(slots.len()) {
-        let idx = plan.idx[i] as usize;
-        let v = match plan.kinds[i] {
-            PLAN_CV => match caller.slots.cvs().get(idx).and_then(crate::vm::CvSlot::get) {
-                Some(v) => clone_value(v),
-                None => continue,
-            },
-            PLAN_TMP => match caller.slots.tmps_mut().get_mut(idx) {
-                Some(t) => std::mem::take(t),
-                None => continue,
-            },
-            PLAN_PLACE | PLAN_THIS | PLAN_CCONST => match fetched.as_deref_mut() {
-                Some(fetched) => std::mem::take(&mut fetched[i]),
-                None => continue,
-            },
-            _ => match code.literals.get(idx) {
-                Some(v) => clone_value(v),
-                None => continue,
-            },
-        };
-        let slot = slots[i].as_mut();
-        if slot.is_some() {
-            // (Not reached: a readied frame's variables are undefined.)
-            drop(slot.take());
-        }
-        // SAFETY: the slot is `None`, which owns nothing: writing over it
-        // without a drop forgets nothing.
-        unsafe { std::ptr::write(slot, Some(v)) };
-    }
+    frame.set_released_direct(false);
     if let PlanKind::Method(obj) = &plan.kind {
         // `$this`: the temporary's handle moved out, else a copy.
         let this = match *obj {
@@ -1741,20 +1789,19 @@ fn call_planned(
         fill(frame.scope_mut(), scope);
         fill(frame.called_mut(), called);
     }
-    // `EX(return_value)`: the result slot's address stored with the
-    // target (`Frame::set_return`), so the plain return writes through it.
-    frame.set_return(
-        plan.dst.map_or(RetTarget::Discard, RetTarget::Tmp),
+    // `i_init_func_execute_data`: the header in one sequence, with
+    // `EX(return_value)` the result slot's address, so the plain return
+    // writes through it.
+    frame.init_planned(
+        plan.dst,
         plan.dst.and_then(|t| caller.slots.tmp_addr(t)),
+        code.strict_types,
+        u32::from(plan.n),
+        plan.first_op,
     );
-    frame.set_caller_strict(code.strict_types);
-    frame.set_direct_argc(u32::from(plan.n));
-    frame.set_ip(plan.first_op);
     if plan.defaults {
         bind_planned_defaults(frame, plan, n);
     }
-    frame.set_direct(true);
-    frame.set_plain(true);
     // A variadic call's extras, put into the compiled variables after the
     // bound ones by the loop above, go to the argument buffer.
     if plan.bound < plan.n {
