@@ -30,9 +30,17 @@ exit status is 0 only when both are met.
 They run when app-tests/apps/ has the two applications and the database is
 reachable (see timing_apps.py), and are skipped with a note otherwise.
 
+Web servers (timing_webservers.py, --webservers): how much load each copes
+with. php-server as it ships, against nginx and Caddy in front of php-fpm
+(C's and ours) and `php -S` (ours and C's), on the same WordPress install,
+loaded with ab at 1, 2, 4, ... simulated users until a stack stops coping
+(errors or a slow 95th percentile); plus a static file on php-server, nginx
+and Caddy. Its verdict: php-server's peak requests per second >= the best
+other server stack's / 1.10, and it copes with as many users.
+
 usage: python3 perf/bench/timing.py [<candidate-php>] [--ref PHP (default /usr/bin/php8.5)] [--filter RX] [--rounds N]
                                     [--no-build] [--apps | --apps-only | --no-apps] [--no-funcs | --funcs-only]
-                                    [--func-threshold F (default 1.10)]
+                                    [--webservers | --webservers-only] [--func-threshold F (default 1.10)]
   Without <candidate-php>, it first builds the release `php` from this checkout
   (`cargo build --release -p php-cli`, so target/release/php, or CARGO_TARGET_DIR
   when set; a few seconds when nothing changed, up to ~15 minutes after source
@@ -43,7 +51,10 @@ usage: python3 perf/bench/timing.py [<candidate-php>] [--ref PHP (default /usr/b
   pages without a login) and prints what BUZZS_CALL_STATS counts.
   --no-funcs skips dynamic internal-function discovery; --funcs-only times only
   the dynamically discovered internal functions slower than C by >= --func-threshold (1.10x).
-  --filter applies to all names (ops/<fn>.php, apps/wordpress/home, ...).
+  --webservers adds the web-server table after the rest; --webservers-only times
+  only it (see timing_webservers.py for its environment: cores, seconds per level,
+  the most users, the coping limits). --rounds does not apply to it.
+  --filter applies to all names (ops/<fn>.php, apps/wordpress/home, web/wp/home, ...).
 Exit status: 0 = every total within 1.10 x C, 1 = over, 2 = usage / environment error.
 """
 import os
@@ -58,6 +69,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import timing_apps  # noqa: E402 (beside this script, also under python3 -I)
 import timing_funcs  # noqa: E402
+import timing_webservers  # noqa: E402
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
 ZEND = os.path.join(ROOT, 'modules', 'php-src', 'Zend')
 FLOOR = 1.10
@@ -124,6 +136,7 @@ def main():
     build = True
     apps = 'no'
     funcs = 'yes'
+    web = 'no'
     func_threshold = FLOOR
     rounds = int(os.environ.get('ROUNDS', '3'))
     while args:
@@ -150,6 +163,10 @@ def main():
         elif a == '--funcs-only':
             funcs = 'only'
             apps = 'no'
+        elif a == '--webservers':
+            web = 'yes'
+        elif a == '--webservers-only':
+            web = 'only'
         elif a == '--func-threshold':
             func_threshold = float(args.pop(0))
         elif not a.startswith('-') and cand is None:
@@ -175,6 +192,8 @@ def main():
             return 2
     print(f'# candidate {cand}\n# reference {ref}\n# {rounds} rounds, cores {cores or "any"}, '
           'fastest round per input\n', flush=True)
+    if web == 'only':
+        return 0 if time_webservers(cand, ref, filt) else 1
     slow_funcs = []
     vdir = None
     if apps != 'only' and funcs != 'no':
@@ -232,91 +251,67 @@ def main():
         # Last: what BUZZS_CALL_STATS counts on the same pages (does not
         # change the verdict).
         app_callstats(cand, filt)
+    if web != 'no':
+        ok = time_webservers(cand, ref, filt) and ok
     return 0 if ok else 1
 
 
-def app_callstats(cand, filt):
-    """perf/bench/callstats.sh on our server for each app the apps table
-    timed: the pages --filter selects, two requests each (uncached, then
-    cached), under the apps run lock this process holds. Pages sent with
-    POST data or a logged-in session are left out (the statistics run
-    makes plain GET requests on a server of its own)."""
-    if timing_apps.unavailable() or not timing_apps.holds_run_lock():
-        return
-    script = os.path.join(HERE, 'callstats.sh')
-    env = dict(os.environ, SERVER=timing_apps.server_binary(cand), APPS_LOCK_HELD='1',
-               REQUESTS='2')
-    for app, pages in (('wordpress', timing_apps.WORDPRESS),
-                       ('mediawiki', timing_apps.MEDIAWIKI)):
-        paths = [path for label, path, post, login in pages
-                 if post is None and not login
-                 and (not filt or filt.search(f'apps/{app}/{label}'))]
-        if not paths:
+def time_webservers(cand, ref, filt):
+    """The web-server sweeps and their verdict; whether it is met (or skipped)."""
+    w = timing_webservers
+    print(f'\n# web servers: ab -k, simulated users 1, 2, 4, ... {w.MAX_USERS}, {w.SECONDS} s per '
+          f'level; a stack copes while errors <= {w.MAX_ERR_PCT:g}% and p95 <= '
+          f'{w.MAX_P95_MS:g} ms\n# servers on cores {w.CORES} ({w.ncores(w.CORES)} CPUs), ab on core '
+          f'{w.LOAD_CORE}; php-server as it ships (no tuning flags); php-fpm '
+          f'{w.ncores(w.CORES)} static workers; nginx {w.ncores(w.CORES)} workers; php -S one process\n',
+          flush=True)
+    print(f"{'stack':<22} {'page':<20} {'users':>6} {'req/s':>9} {'mean ms':>9} {'p50 ms':>7} "
+          f"{'p95 ms':>7} {'errors':>7}")
+    summary = {}
+    for section, stack, label, users, rep, note in w.measure(cand, ref, filt):
+        if rep is None:
+            print(f'{stack:<22} {label:<20} {"--":>6}  # {note}', flush=True)
             continue
-        print(f'\n# callstats: {app}, {len(paths)} page(s) x 2 requests '
-              f'(BUZZS_CALL_STATS=1, perf/bench/callstats.sh)', flush=True)
-        r = subprocess.run([script, app, *paths], env=env)
-        if r.returncode != 0:
-            print(f'# callstats: {app} failed (exit {r.returncode})', flush=True)
-
-
-def time_apps(cand, ref, cores, rounds, filt):
-    """The apps table and its verdict; whether it is met (or skipped)."""
-    why = timing_apps.unavailable()
-    if why:
-        print(f'\n# apps skipped: {why}')
-        return True
-    ours_server = timing_apps.server_binary(cand)
-    print(f"\n# apps: two requests per page on a fresh server each round: the first (uncached)\n"
-          f"# and the one right after it (cached); fastest of {rounds} rounds per column\n"
-          f"# servers: C {ref} -S, ours {ours_server}; withjit: C with "
-          f"{' '.join(timing_apps.C_JIT)}, ours as built (trace JIT on);\n"
-          f"# nojit: C as installed (opcache.jit=disable), ours with BUZZS_JIT=0\n")
-    cols = ['uncached-C-withjit', 'uncached-ours-withjit', 'uncached-C-nojit',
-            'uncached-ours-nojit', 'cached-C-withjit', 'cached-ours-withjit',
-            'ratio-uncached-withjit', 'ratio-cached-withjit']
-    widths = [len(c) for c in cols]
-    print(f"{'page':<36} " + ' '.join(f'{c:>{w}}' for c, w in zip(cols, widths)))
-
-    def row(name, vals, tail=''):
-        print(f'{name:<36} ' + ' '.join(f'{v:>{w}}' for v, w in zip(vals, widths)) + tail,
-              flush=True)
-
-    keys = [('cj', 0), ('oj', 0), ('cn', 0), ('on', 0), ('cj', 1), ('oj', 1)]
-    tot = {k: 0.0 for k in keys}
-    wrong = []
-    for name, times, note in timing_apps.measure(cand, ref, cores, rounds, filt):
-        if times is None or any(times[k][i] == float('inf') for k, i in keys):
-            wrong.append(name)
-            row(name, [''] * len(cols), f'  # {note}')
-            continue
-        ms = [f'{times[k][i] * 1000:.1f}' for k, i in keys]
-        if note:
-            # A page answered differently (an error, a redirect) in any of
-            # the four servers is no result: not counted, and the run fails.
-            wrong.append(name)
-            row(name, ms + ['--', '--'], f'  # {note}, not counted')
-            continue
-        for k, i in keys:
-            tot[(k, i)] += times[k][i]
-        row(name, ms + [f"{times['oj'][0] / times['cj'][0]:.2f}",
-                        f"{times['oj'][1] / times['cj'][1]:.2f}"])
-    if not tot[('cj', 0)]:
-        print('\n# apps: nothing timed')
+        errors = rep['failed'] + rep['non2xx']
+        coped = w.copes(rep)
+        flag = '' if coped else '  # NOT COPING'
+        flag += '  # ab-bound' if rep['bound'] else ''
+        flag += f"  # ab: {rep['err']}" if not rep['ok'] else ''
+        print(f"{stack:<22} {label:<20} {users:6d} {rep['rps']:9.1f} {rep['mean']:9.1f} "
+              f"{rep['p50']:7.0f} {rep['p95']:7.0f} {errors:7d}{flag}", flush=True)
+        s = summary.setdefault((label, stack), {'peak': 0.0, 'users': 0})
+        if coped:
+            s['peak'] = max(s['peak'], rep['rps'])
+            s['users'] = max(s['users'], users)
+    if not summary:
+        print('\n# web servers: nothing measured')
         return False
-    r1 = tot[('oj', 0)] / tot[('cj', 0)]
-    r2 = tot[('oj', 1)] / tot[('cj', 1)]
-    rn = tot[('on', 0)] / tot[('cn', 0)]
-    print()
-    row('APPS TOTAL', [f'{tot[k] * 1000:.1f}' for k in keys] + [f'{r1:.2f}', f'{r2:.2f}'])
-    ok = r1 <= FLOOR and r2 <= FLOOR and not wrong
-    print(f'\n# uncached with no JIT on either side: {rn:.2f} x C')
-    print(f'# criterion: apps uncached and cached totals with JIT on both sides <= {FLOOR:.2f} x C '
-          f'and every page answered as C does: {"MET" if ok else "NOT MET"} '
-          f'({r1:.3f} uncached, {r2:.3f} cached wall'
-          + (f'; {len(wrong)} page(s) answered differently' if wrong else '') + ')')
+    print(f"\n{'stack':<22} {'page':<20} {'peak req/s':>11} {'most users coped':>17}")
+    for (label, stack), s in sorted(summary.items()):
+        print(f"{stack:<22} {label:<20} {s['peak']:11.1f} {s['users']:17d}")
+    # The verdict: php-server against the best other server stack on each
+    # page (the development servers, php -S, are not the bar).
+    ok = True
+    verdicts = []
+    for (label, stack), s in sorted(summary.items()):
+        if stack != 'php-server':
+            continue
+        others = [o for (l2, st), o in summary.items()
+                  if l2 == label and st != 'php-server' and not st.startswith('php -S')]
+        if not others:
+            continue
+        peak = max(o['peak'] for o in others)
+        users = max(o['users'] for o in others)
+        ratio = s['peak'] / peak if peak else float('inf')
+        met = ratio >= 1 / FLOOR and s['users'] >= users
+        ok = ok and met
+        verdicts.append(f"{label} {ratio:.2f}x peak, {s['users']} vs {users} users")
+    if verdicts:
+        print(f"\n# criterion: php-server's peak req/s >= the best other server stack's / {FLOOR:.2f} "
+              f"and it copes with as many users: {'MET' if ok else 'NOT MET'} ({'; '.join(verdicts)})")
+    else:
+        print('\n# criterion: no other server stack to compare with (see the notes above)')
     return ok
-
 
 if __name__ == '__main__':
     sys.exit(main())
