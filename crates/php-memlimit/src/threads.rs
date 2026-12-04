@@ -25,9 +25,13 @@
 //!   the heap that holds a block; blocks of mimalloc's main heap are
 //!   [`GLOBAL`](crate::GLOBAL)'s.
 //!
-//! Until the first thread attaches, [`ThreadAlloc`] forwards straight to
-//! [`GLOBAL`](crate::GLOBAL) after one load of a flag: the single-threaded
-//! SAPIs pay nothing else.
+//! A small allocation or free of the thread that owns its allocator (the
+//! request thread: php-cli's only thread, or an attached PHP thread)
+//! reads one thread-local, `OWNED`, which names that allocator, as
+//! `AG(mm_heap)` names the thread's heap in C: no owner test, no second
+//! TLS access. Until the first thread attaches, the other paths of
+//! [`ThreadAlloc`] forward straight to [`GLOBAL`](crate::GLOBAL) after one
+//! load of a flag: the single-threaded SAPIs pay nothing else.
 
 use crate::counting::CountingAlloc;
 use crate::heap;
@@ -168,15 +172,67 @@ static THREADED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// The pool allocator the calling thread is attached to (an element
-    /// of [`POOL`]), null for [`GLOBAL`]: `AG(mm_heap)` of a ZTS build,
-    /// one TLS load. Const-initialised and without a destructor, so the
-    /// allocator can read it at any time without allocating.
+    /// of [`POOL`]), null for [`GLOBAL`]. Const-initialised and without a
+    /// destructor, so the allocator can read it at any time without
+    /// allocating.
     static ATTACHED: Cell<*const CountingAlloc<MiHeap>> = const { Cell::new(ptr::null()) };
+    /// The calling thread's allocator ([`current`]) while the thread owns
+    /// it ([`CountingAlloc::is_owner`]), [`NOT_OWNED`] otherwise:
+    /// `AG(mm_heap)`, the heap `_emalloc` and `_efree` use without asking
+    /// whose it is. [`ThreadAlloc`]'s fast paths read it and nothing else
+    /// thread-local: one TLS load finds the allocator and proves that the
+    /// thread may use its unlocked free lists. Same constraints as
+    /// `ATTACHED`.
+    ///
+    /// Invariant: when it is not [`NOT_OWNED`], it is `current()` and the
+    /// calling thread owns it. Ownership is only ever given up by the
+    /// owner itself, and every place that does so ([`forget_owned`]: an
+    /// unbind, observing) or that changes `current()` (attaching, the
+    /// guard's drop) updates it first; every place that takes ownership
+    /// for longer than one call ([`refresh_owned`]: an explicit bind,
+    /// `request_start`, the end of observing, attaching) sets it after.
+    static OWNED: Cell<*const CountingAlloc<MiHeap>> = const { Cell::new(NOT_OWNED) };
+}
+
+/// [`OWNED`] of a thread that owns no allocator `ThreadAlloc` serves it
+/// from: a non-null address no allocator (a static) has and no chunk
+/// header names ([`heap::chunk_home`] is a static allocator, or null for
+/// the unit tests' bare heaps), so the free fast path needs one compare
+/// and no null test.
+const NOT_OWNED: *const CountingAlloc<MiHeap> = ptr::dangling();
+
+/// [`OWNED`]: one TLS load.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the one TLS load of every allocation and free
+fn owned() -> *const CountingAlloc<MiHeap> {
+    OWNED.with(Cell::get)
+}
+
+/// Re-derives the calling thread's [`OWNED`] after it took ownership of
+/// an allocator or changed allocators: `current()` if the thread owns it.
+pub(crate) fn refresh_owned() {
+    let cur = current();
+    let now = if cur.is_owner() {
+        ptr::from_ref(cur)
+    } else {
+        NOT_OWNED
+    };
+    OWNED.with(|o| o.set(now));
+}
+
+/// Clears the calling thread's [`OWNED`] if it is the allocator at
+/// `alloc` (type-erased: any `CountingAlloc` may call it), before that
+/// allocator's ownership is given up.
+pub(crate) fn forget_owned(alloc: *const u8) {
+    OWNED.with(|o| {
+        if ptr::eq(o.get().cast::<u8>(), alloc) {
+            o.set(NOT_OWNED);
+        }
+    });
 }
 
 /// The pool allocator the calling thread is attached to, if any.
-#[inline(always)]
-#[allow(clippy::inline_always)] // one TLS load in every allocation
+#[inline]
 fn attached() -> Option<&'static CountingAlloc<MiHeap>> {
     let a = ATTACHED.with(Cell::get);
     // SAFETY: non-null only between `attach_thread` and the guard's drop,
@@ -236,6 +292,8 @@ pub fn attach_thread() -> Option<Attached> {
             return None;
         }
         ATTACHED.with(|s| s.set(ptr::from_ref(alloc)));
+        // `current()` is `alloc` now, which the thread owns.
+        refresh_owned();
         THREADED.store(true, Release);
         return Some(Attached {
             slot,
@@ -250,11 +308,14 @@ impl Drop for Attached {
         let alloc = &POOL[self.slot];
         // What the thread frees from now on goes back through the remote
         // lists; the next thread that takes the slot takes them over.
-        // The slot first: from here on the thread's allocations go to
-        // `GLOBAL`, so none takes `alloc_attached`'s owner-free path on an
-        // allocator being unbound.
+        // The slot first, and `OWNED` with it: from here on the thread's
+        // allocations go to `GLOBAL`, so none takes `ThreadAlloc`'s owner
+        // fast path on an allocator being unbound.
+        forget_owned(ptr::from_ref(alloc).cast::<u8>());
         ATTACHED.with(|s| s.set(ptr::null()));
         alloc.unbind_current_thread();
+        // `GLOBAL`, should this thread own it.
+        refresh_owned();
         TAKEN[self.slot].store(false, Release);
     }
 }
@@ -311,46 +372,48 @@ pub struct ThreadAlloc;
 unsafe impl GlobalAlloc for ThreadAlloc {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // An attached PHP thread's allocation: its own allocator, which it
-        // owns, so the fast path skips the owner test (`_emalloc` on
-        // `AG(mm_heap)`, the thread's heap: one TLS load finds it).
-        if let Some(a) = attached() {
-            // SAFETY: forwarded contract; `attach_thread` bound `a` to
-            // this thread.
-            return unsafe { a.alloc_attached(layout) };
+        // `_emalloc` on `AG(mm_heap)`: one TLS load gives the heap the
+        // thread owns, if any; no owner test follows.
+        let a = owned();
+        if !ptr::eq(a, NOT_OWNED) {
+            // SAFETY: forwarded contract; `OWNED` is `current()`, a static
+            // allocator the calling thread owns (its invariant).
+            return unsafe { (*a).alloc_owned(layout, false) };
         }
         // SAFETY: forwarded contract.
-        unsafe { GLOBAL.alloc(layout) }
+        unsafe { alloc_unowned(layout, false) }
     }
 
     #[inline]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let a = owned();
+        if !ptr::eq(a, NOT_OWNED) {
+            // SAFETY: as in `alloc`.
+            return unsafe { (*a).alloc_owned(layout, true) };
+        }
         // SAFETY: forwarded contract.
-        unsafe { current().alloc_zeroed(layout) }
+        unsafe { alloc_unowned(layout, true) }
     }
 
     #[inline]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // The commonest free: a small block of a heap the calling thread
-        // owns (its own, attached or not). As `_efree` /
-        // `zend_mm_free_heap`, the chunk's header names the heap (here
-        // the allocator embedding it) and the run's page-map entry the
-        // bin; the layout is not needed. One chunk-map test, one header
-        // load, one owner test, the push.
+        // The commonest free: a small block of the heap the calling thread
+        // owns. As `_efree` / `zend_mm_free_heap`, the chunk's header
+        // names the heap (here the allocator embedding it) and the run's
+        // page-map entry the bin; the layout is not needed. One chunk-map
+        // test, one header load compared with `OWNED` (which both finds
+        // the thread's heap and proves it owns it), the push.
         if heap::is_heap_block(ptr) {
             // SAFETY: a block of a live heap chunk, held by the caller.
             let home = unsafe { heap::chunk_home(ptr) }.cast::<CountingAlloc<MiHeap>>();
-            debug_assert!(!home.is_null());
-            // SAFETY: every heap chunk a block handed to this allocator
-            // lies in belongs to `GLOBAL` or a `POOL` allocator (the only
-            // allocators `ThreadAlloc` serves from), whose `bind` recorded
-            // itself as the heap's home before the chunk was made: a
-            // `CountingAlloc<MiHeap>` in a static.
-            let a = unsafe { &*home };
-            if a.is_owner() {
-                // SAFETY: a live block of `a`'s heap, given up by the
-                // caller; the calling thread owns `a`.
-                unsafe { a.free_small_owned(ptr) };
+            let a = owned();
+            if ptr::eq(home, a) {
+                // SAFETY: `home` equals `OWNED`, so it is not `NOT_OWNED`
+                // (no chunk names that address) and, by `OWNED`'s
+                // invariant, a static allocator the calling thread owns;
+                // `ptr` is a live block of its heap, given up by the
+                // caller.
+                unsafe { (*a).free_small_owned(ptr) };
                 return;
             }
         }
@@ -386,10 +449,34 @@ unsafe impl GlobalAlloc for ThreadAlloc {
     }
 }
 
-/// [`ThreadAlloc`]'s `dealloc` for everything but a small block of a heap
-/// the calling thread owns: blocks of mimalloc, and heap blocks of
-/// another thread's heap (or of the observed thread, whose ownership is
-/// parked), each given to the allocator that served it.
+/// [`ThreadAlloc`]'s `alloc`/`alloc_zeroed` on a thread that owns no
+/// allocator it is served from: [`current`] in full (its own owner test
+/// included, so a thread that owns it without [`OWNED`] saying so, as
+/// during a [collection](CountingAlloc::collect_heap), stays correct).
+///
+/// # Safety
+///
+/// `GlobalAlloc::alloc`'s contract for `layout`.
+#[cold]
+#[inline(never)]
+unsafe fn alloc_unowned(layout: Layout, zeroed: bool) -> *mut u8 {
+    let a = current();
+    // SAFETY: forwarded contract.
+    unsafe {
+        if zeroed {
+            a.alloc_zeroed(layout)
+        } else {
+            a.alloc(layout)
+        }
+    }
+}
+
+/// [`ThreadAlloc`]'s `dealloc` for everything but a small block of the
+/// heap [`OWNED`] names: blocks of mimalloc, and heap blocks of another
+/// thread's heap (or of the observed thread, whose ownership is parked,
+/// or of a heap the thread holds only for a collection), each given to
+/// the allocator that served it, whose general path tests ownership
+/// itself.
 ///
 /// # Safety
 ///
