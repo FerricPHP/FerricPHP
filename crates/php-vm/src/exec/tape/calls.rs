@@ -3103,40 +3103,41 @@ pub(super) fn prepare(vm: &mut Vm, name: u32) -> Option<Prepared> {
         // No pooled frame at this depth yet: the generic call pushes one.
         return None;
     };
-    let func = {
+    // `ZEND_INIT_FCALL`'s run-time cache hit (`CACHED_PTR`), one dispatch
+    // on what the entry holds: the callee and how many arguments `send`
+    // takes.
+    let (target, limit) = {
         let cache = caller.code().fcall_cache.borrow();
         let entry = cache.get(name as usize)?.as_ref()?;
-        // A builtin the tape does not call goes the generic way without
-        // its handle being copied first.
-        if let crate::opcode::CachedFuncKind::Builtin(b) = &entry.func {
-            if b.plain_call_upto().0 == PlainCall::No {
-                std::hint::cold_path();
-                return None;
+        match &entry.func {
+            crate::opcode::CachedFuncKind::User(w) => {
+                let uf = w.upgrade()?;
+                let limit = prepares(&uf)?;
+                (Callee::User(uf), limit)
+            }
+            crate::opcode::CachedFuncKind::Builtin(b) => {
+                // Plain up to the first by-reference parameter
+                // (`first_ref`): `send` stops there, and an argument at it
+                // is sent by reference (`send_ref`) or the call becomes the
+                // generic one. A builtin the tape does not call goes the
+                // generic way without its handle being copied first.
+                let (kind, first_ref) = b.plain_call_known();
+                // A pooled frame's argument buffer is empty.
+                if kind == PlainCall::No || !frame.args().is_empty() {
+                    std::hint::cold_path();
+                    return None;
+                }
+                let limit = native_limit(b).min(first_ref);
+                (Callee::Native(Rc::clone(b), kind), limit)
             }
         }
-        entry.get()?
     };
-    let (target, limit) = match func {
-        Func::User(uf) => {
-            let limit = prepares(&uf)?;
-            ready_frame(frame, &uf);
-            (Callee::User(uf), limit)
-        }
-        Func::Builtin(b) => {
-            // Plain up to the first by-reference parameter (`first_ref`):
-            // `send` stops there, and an argument at it is sent by
-            // reference (`send_ref`) or the call becomes the generic one.
-            // (Worked out by the test above: read from its two cells.)
-            let (kind, first_ref) = b.plain_call_known();
-            // A pooled frame's argument buffer is empty.
-            if kind == PlainCall::No || !frame.args().is_empty() {
-                std::hint::cold_path();
-                return None;
-            }
-            let limit = native_limit(&b).min(first_ref);
-            (Callee::Native(b, kind), limit)
-        }
-    };
+    // `zend_vm_stack_push_call_frame`: the pooled frame readied for the
+    // function (after the cache's borrow: the readying may release the
+    // function the frame held before).
+    if let Callee::User(uf) = &target {
+        ready_frame(frame, uf);
+    }
     Some(Prepared {
         callee: target,
         limit,
@@ -4294,20 +4295,24 @@ pub(super) fn direct_now(
             return None;
         };
         let id = b.leaf_id();
+        let (kind, first_ref) = b.plain_call_known();
         if id < crate::direct::BASE
             || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
-            || b.plain_call_known().0 != PlainCall::Named
+            || kind != PlainCall::Named
         {
             std::hint::cold_path();
             return None;
         }
+        // The arguments it takes by value: up to the first by-reference
+        // parameter (`sends_ref_within`'s test, made once for the call).
+        let limit = first_ref.min(LEAF_ARGS);
         let mut sent: [&Value; LEAF_ARGS] = [&Value::Null; LEAF_ARGS];
         let mut tmps: [Option<u32>; LEAF_ARGS] = [None; LEAF_ARGS];
         let mut n = 0;
         let dst = loop {
             let src = match ops.get(at + 1 + n)? {
                 &Op::DoCall { dst } => break dst,
-                Op::Send { src } if n < LEAF_ARGS && !b.sends_ref_within(n + 1) => src,
+                Op::Send { src } if n < limit => src,
                 _ => {
                     std::hint::cold_path();
                     return None;
@@ -4417,50 +4422,54 @@ pub(super) fn generic_now(
         std::hint::cold_path();
         return None;
     }
+    // `ZEND_INIT_FCALL`'s run-time cache read first, before the frame
+    // stack is looked at: a site this does not take (a user function's, a
+    // builtin with a shortcut, which `prepare` then readies) is left after
+    // the cache entry's one cell, not after the pool's tests too.
+    let (b, kind, first_ref) = {
+        use crate::opcode::{SITE_GENERIC, SITE_SHORTCUT, SITE_UNSETTLED};
+        let caller = vm.frames.last()?;
+        let cache = caller.code().fcall_cache.borrow();
+        let entry = cache.get(name as usize)?.as_ref()?;
+        // What the site's first call found (`CachedFunc::site`): a site
+        // with a shortcut is left at once; one without skips the tests.
+        let site = entry.site.get();
+        if site == SITE_SHORTCUT {
+            return None;
+        }
+        let crate::opcode::CachedFuncKind::Builtin(b) = &entry.func else {
+            entry.site.set(SITE_SHORTCUT);
+            return None;
+        };
+        let (kind, first_ref) = if site == SITE_GENERIC {
+            b.plain_call_known()
+        } else {
+            debug_assert_eq!(site, SITE_UNSETTLED);
+            match generic_only(b) {
+                Some(k) => {
+                    entry.site.set(SITE_GENERIC);
+                    k
+                }
+                None => {
+                    entry.site.set(SITE_SHORTCUT);
+                    return None;
+                }
+            }
+        };
+        (Rc::clone(b), kind, first_ref)
+    };
     let live = vm.frames.len();
-    if live == 0 || live > 50_000 {
+    if live > 50_000 {
         std::hint::cold_path();
         return None;
     }
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
-    let (b, kind, n, required, upto, dst) = {
+    let (n, required, upto, dst) = {
         let (caller, frame) = vm.frames.both_mut(live)?;
         if !frame.args().is_empty() {
             std::hint::cold_path();
             return None;
         }
-        let (b, kind, first_ref) = {
-            use crate::opcode::{SITE_GENERIC, SITE_SHORTCUT, SITE_UNSETTLED};
-            let cache = caller.code().fcall_cache.borrow();
-            let entry = cache.get(name as usize)?.as_ref()?;
-            // What the site's first call found (`CachedFunc::site`): a site
-            // with a shortcut is left at once; one without skips the tests.
-            let site = entry.site.get();
-            if site == SITE_SHORTCUT {
-                std::hint::cold_path();
-                return None;
-            }
-            let crate::opcode::CachedFuncKind::Builtin(b) = &entry.func else {
-                entry.site.set(SITE_SHORTCUT);
-                return None;
-            };
-            let (kind, first_ref) = if site == SITE_GENERIC {
-                b.plain_call_known()
-            } else {
-                debug_assert_eq!(site, SITE_UNSETTLED);
-                match generic_only(b) {
-                    Some(k) => {
-                        entry.site.set(SITE_GENERIC);
-                        k
-                    }
-                    None => {
-                        entry.site.set(SITE_SHORTCUT);
-                        return None;
-                    }
-                }
-            };
-            (Rc::clone(b), kind, first_ref)
-        };
         let limit = native_limit(&b).min(first_ref);
         let table = b.accepts();
         let last = table.last().copied();
@@ -4504,7 +4513,7 @@ pub(super) fn generic_now(
                 push_native_arg(caller, frame.args_mut(), src);
             }
         }
-        (b, kind, n, required, upto, dst)
+        (n, required, upto, dst)
     };
     let done = at + 1 + n;
     match native_call_tail(vm, b, kind, n, live, required, upto, dst, done + 1) {
@@ -4570,6 +4579,9 @@ pub(super) fn leaf_now(
     if let Some(done) = in_place_by_id(vm, b, id, ops, at) {
         return Some(done | done_flag);
     }
+    // The first by-reference parameter (`sends_ref_within`'s test, made
+    // once for the call rather than once per argument).
+    let first_ref = b.plain_call_known().1;
     let caller = vm.frames.last()?;
     // The sent values, read where they are.
     let mut sent: [&Value; LEAF_ARGS] = [&Value::Null; LEAF_ARGS];
@@ -4592,8 +4604,7 @@ pub(super) fn leaf_now(
             // classes read it like any other value, and their handler
             // works through the handle.)
             Op::Send { src }
-                if n < LEAF_ARGS
-                    && (arr_mut || (n == 0 && by_ref0) || !b.sends_ref_within(n + 1)) =>
+                if n < LEAF_ARGS && (arr_mut || (n == 0 && by_ref0) || n < first_ref) =>
             {
                 src
             }
@@ -7232,45 +7243,28 @@ pub(super) fn call_native(
         std::hint::cold_path();
         return Err(prep);
     };
-    if crate::interrupt::safe_point_due() && crate::interrupt::take_trace_fatal() {
+    if php_runtime::hint::unexpected(crate::interrupt::safe_point_due())
+        && crate::interrupt::take_trace_fatal()
+    {
+        std::hint::cold_path();
         return Ok(Err(crate::vm::Throw::Fatal));
     }
-    // A pure method (`ReflectionMethod::getName()`): its handler without a
-    // frame of its own; on an error the call is made as below.
-    if b.flags & flags::PURE != 0 && pure_args(b, prep.n) {
-        if let Some(r) = call_pure(vm, b, prep.n, prep.calls_len, dst, caller_ip) {
-            return Ok(r);
+    // The shortcuts (`native_shortcuts`), behind one test of the cells
+    // they are chosen by: a builtin with none of them goes straight to
+    // `ZEND_DO_ICALL`'s sequence below without their code in line.
+    let leaf_tried = if b.flags & flags::PURE != 0
+        || (prep.by_name
+            && (b.flags & flags::FRAMELESS != 0
+                || b.leaf_id() != crate::special::leaf::NONE
+                || (prep.n == 1 && b.fast_eval_id() != crate::call::fe::NONE)))
+    {
+        match native_shortcuts(vm, b, &prep, dst, caller_ip) {
+            Ok(r) => return Ok(r),
+            Err(tried) => tried,
         }
-    }
-    // A one-argument call `Vm::fast_builtin_call` evaluates without the
-    // handler (`is_string()`, `count()`, ...): the same, in place. The ids
-    // are global functions', found by name: a method of the same name
-    // (`BcMath\Number::sqrt()`) is not one of them, as there.
-    if prep.by_name && prep.n == 1 && b.fast_eval_id() != crate::call::fe::NONE {
-        if let Some(r) = vm.fast_eval_prepared(b, prep.calls_len, dst, caller_ip) {
-            return Ok(r);
-        }
-    }
-    // `ZEND_FRAMELESS_ICALL_n`: a function with a frameless class, called
-    // on the caller's frame when its arguments allow it.
-    if prep.by_name && b.flags & flags::FRAMELESS != 0 {
-        if let Some(r) = vm.frameless_icall_prepared(b, prep.n, prep.calls_len, dst, caller_ip) {
-            return Ok(r);
-        }
-    }
-    // A leaf builtin (`special::leaf`) whose arguments were computed
-    // after the call started, so `leaf_now` could not take it.
-    // (Whether `leaf_prepared` looked at these arguments: then the leaf
-    // test below, which asks the same of them, is not made again.)
-    let leaf_tried = prep.by_name
-        && b.leaf_id() != crate::special::leaf::NONE
-        && !vm.observer.enabled
-        && prep.n <= LEAF_ARGS;
-    if prep.by_name && b.leaf_id() != crate::special::leaf::NONE {
-        if let Some(r) = vm.leaf_prepared(b, prep.n, prep.calls_len, dst, caller_ip) {
-            return Ok(r);
-        }
-    }
+    } else {
+        false
+    };
     let n = prep.n;
     let live = vm.frames.len();
     // The declared parameters' counts, read once for the checks below and
@@ -7319,38 +7313,15 @@ pub(super) fn call_native(
     // throws nothing, runs no PHP code), so it is called on the caller's,
     // as a frameless function is. Not a method that happens to have such
     // a name (readied with its `$this` or scopes).
+    // (A method of a leaf function's name, or a call `leaf_prepared` did
+    // not look at: rare, out of line.)
     let leaf = b.leaf_id();
-    if leaf != crate::special::leaf::NONE
-        && !leaf_tried
+    if php_runtime::hint::unexpected(leaf != crate::special::leaf::NONE && !leaf_tried)
         && b.flags & (flags::DEPRECATED | flags::NODISCARD) == 0
         && !b.sends_ref_within(n)
     {
-        let frame = vm.frames.pooled_at(live);
-        let mut sent: [&Value; LEAF_ARGS] = [&Value::Null; LEAF_ARGS];
-        let mut plain = frame.args().len() <= LEAF_ARGS;
-        for (slot, arg) in sent.iter_mut().zip(frame.args()) {
-            match arg {
-                Some(v) => *slot = v,
-                None => plain = false,
-            }
-        }
-        if plain && frame.this().is_none() && frame.called().is_none() && frame.scope().is_none() {
-            if leaf >= crate::direct::BASE {
-                if let Some(v) = crate::direct::eval(vm, leaf, &sent[..frame.args().len()]) {
-                    vm.frames.pooled_at_mut(live).args_mut().clear();
-                    vm.frames.pooled_at_mut(live - 1).set_ip(caller_ip);
-                    if let Err(e) = vm.check_interrupt() {
-                        return Ok(Err(e));
-                    }
-                    vm.put_call_result(dst, v);
-                    return Ok(Ok(()));
-                }
-            } else if vm.leaf_args(leaf, &sent[..frame.args().len()]) {
-                vm.frames.pooled_at_mut(live - 1).set_ip(caller_ip);
-                if let Some(r) = vm.frameless_handler_call(b, n, dst, live) {
-                    return Ok(r);
-                }
-            }
+        if let Some(r) = native_leaf_late(vm, b, leaf, n, live, dst, caller_ip) {
+            return Ok(r);
         }
     }
     let kind = *kind;
@@ -7364,6 +7335,110 @@ pub(super) fn call_native(
     Ok(native_call_tail(
         vm, b, kind, n, live, required, upto, dst, caller_ip,
     ))
+}
+
+/// The shortcuts [`call_native`] tries before the generic call, in its
+/// order: a pure method's handler without a frame, a one-argument call
+/// evaluated without the handler, a frameless call, a leaf call. Out of
+/// line, so that `call_native`'s own code is `ZEND_DO_ICALL`'s sequence
+/// (php-src specialises these as separate opcodes, `ZEND_FRAMELESS_ICALL_n`,
+/// not branches of `ZEND_DO_ICALL`). `Ok`: the call was made, its outcome;
+/// `Err`: none applied, with whether `leaf_prepared` looked at the
+/// arguments (the later leaf test is then not made again).
+#[inline(never)]
+fn native_shortcuts(
+    vm: &mut Vm,
+    b: &Rc<Builtin>,
+    prep: &Prepared,
+    dst: Option<u32>,
+    caller_ip: usize,
+) -> Result<VmResult<()>, bool> {
+    // A pure method (`ReflectionMethod::getName()`): its handler without a
+    // frame of its own; on an error the call is made as below.
+    if b.flags & flags::PURE != 0 && pure_args(b, prep.n) {
+        if let Some(r) = call_pure(vm, b, prep.n, prep.calls_len, dst, caller_ip) {
+            return Ok(r);
+        }
+    }
+    // A one-argument call `Vm::fast_builtin_call` evaluates without the
+    // handler (`is_string()`, `count()`, ...): the same, in place. The ids
+    // are global functions', found by name: a method of the same name
+    // (`BcMath\Number::sqrt()`) is not one of them, as there.
+    if prep.by_name && prep.n == 1 && b.fast_eval_id() != crate::call::fe::NONE {
+        if let Some(r) = vm.fast_eval_prepared(b, prep.calls_len, dst, caller_ip) {
+            return Ok(r);
+        }
+    }
+    // `ZEND_FRAMELESS_ICALL_n`: a function with a frameless class, called
+    // on the caller's frame when its arguments allow it.
+    if prep.by_name && b.flags & flags::FRAMELESS != 0 {
+        if let Some(r) = vm.frameless_icall_prepared(b, prep.n, prep.calls_len, dst, caller_ip) {
+            return Ok(r);
+        }
+    }
+    // A leaf builtin (`special::leaf`) whose arguments were computed
+    // after the call started, so `leaf_now` could not take it.
+    // (Whether `leaf_prepared` looked at these arguments: then the leaf
+    // test in `call_native`, which asks the same of them, is not made
+    // again.)
+    let leaf_tried = prep.by_name
+        && b.leaf_id() != crate::special::leaf::NONE
+        && !vm.observer.enabled
+        && prep.n <= LEAF_ARGS;
+    if prep.by_name && b.leaf_id() != crate::special::leaf::NONE {
+        if let Some(r) = vm.leaf_prepared(b, prep.n, prep.calls_len, dst, caller_ip) {
+            return Ok(r);
+        }
+    }
+    Err(leaf_tried)
+}
+
+/// [`call_native`]'s leaf call of a builtin `leaf_prepared` did not look
+/// at (a method of a leaf function's name, more than [`LEAF_ARGS`]
+/// arguments, an observer): a leaf function (`special::leaf`, id `leaf`)
+/// with arguments of its class's shapes has no use for a frame (it
+/// reports nothing, throws nothing, runs no PHP code), so it is called
+/// on the caller's, as a frameless function is. Not a method that
+/// happens to have such a name (readied with its `$this` or scopes).
+/// `Some`: the call was made, its outcome; `None`: the generic call
+/// follows.
+#[cold]
+#[inline(never)]
+fn native_leaf_late(
+    vm: &mut Vm,
+    b: &Rc<Builtin>,
+    leaf: u16,
+    n: usize,
+    live: usize,
+    dst: Option<u32>,
+    caller_ip: usize,
+) -> Option<VmResult<()>> {
+    let frame = vm.frames.pooled_at(live);
+    let mut sent: [&Value; LEAF_ARGS] = [&Value::Null; LEAF_ARGS];
+    let mut plain = frame.args().len() <= LEAF_ARGS;
+    for (slot, arg) in sent.iter_mut().zip(frame.args()) {
+        match arg {
+            Some(v) => *slot = v,
+            None => plain = false,
+        }
+    }
+    if plain && frame.this().is_none() && frame.called().is_none() && frame.scope().is_none() {
+        if leaf >= crate::direct::BASE {
+            if let Some(v) = crate::direct::eval(vm, leaf, &sent[..frame.args().len()]) {
+                vm.frames.pooled_at_mut(live).args_mut().clear();
+                vm.frames.pooled_at_mut(live - 1).set_ip(caller_ip);
+                if let Err(e) = vm.check_interrupt() {
+                    return Some(Err(e));
+                }
+                vm.put_call_result(dst, v);
+                return Some(Ok(()));
+            }
+        } else if vm.leaf_args(leaf, &sent[..frame.args().len()]) {
+            vm.frames.pooled_at_mut(live - 1).set_ip(caller_ip);
+            return vm.frameless_handler_call(b, n, dst, live);
+        }
+    }
+    None
 }
 
 /// The generic part of a builtin's call made by the tape ([`call_native`],
