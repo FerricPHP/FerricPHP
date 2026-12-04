@@ -26,6 +26,10 @@
 //! and collector sources are per thread. A thread only clears it when it is
 //! the only thread executing PHP code (`ExecutionGuard` counts them), so
 //! it can never clear a flag another executing thread still needs.
+//! Under ZTS the flag is per thread (`DUE`, a constant-initialised
+//! thread-local byte); the timer thread and SAPI threads raise it through
+//! the address the thread registers for as long as it lives
+//! (`ThreadSignals::raise_remote`).
 //!
 //! The delayed `memory_limit` violation is recorded by `php-memlimit`,
 //! which raises the flag through its pending hook
@@ -74,7 +78,7 @@ static SAFE_POINT: SafePoint = SafePoint::new();
 /// The address of the safe point's `due` flag, for the trace JIT's
 /// machine code to poll per loop iteration (the poll is `cmp byte
 /// [addr], 0`: `AtomicBool` is one byte, and the flag is process-wide in
-/// NTS or heap-pinned per thread in ZTS, so the address is stable for the
+/// NTS or this thread's [`DUE`] in ZTS, so the address is stable for the
 /// thread's lifetime).
 pub(crate) fn jit_poll_addr() -> *const u8 {
     #[cfg(not(feature = "zts"))]
@@ -83,8 +87,24 @@ pub(crate) fn jit_poll_addr() -> *const u8 {
     }
     #[cfg(feature = "zts")]
     {
-        THREAD_SIGNALS.with(|s| std::ptr::addr_of!(s.safe_point).cast::<u8>())
+        DUE.with(|d| std::ptr::from_ref(d).cast::<u8>())
     }
+}
+
+#[cfg(feature = "zts")]
+thread_local! {
+    /// This thread's safe-point flag under ZTS (`EG(vm_interrupt)`, which
+    /// is per thread there): constant-initialised, with nothing to drop,
+    /// so it lives in the thread's static TLS block for the thread's whole
+    /// life and the per-instruction poll ([`safe_point_due`]) is one
+    /// compare of a thread-pointer-relative byte, as C's
+    /// `EG(vm_interrupt)` test is one compare. (Kept in the reference
+    /// counted [`ThreadSignals`], it took a lazy-initialisation test and
+    /// two dependent loads per poll; the tape's loops cached its address
+    /// in a cell of their own and still paid two loads.) Other threads
+    /// raise it through the address [`ThreadSignals::due`] holds while the
+    /// thread lives ([`ThreadSignals::raise_remote`]).
+    static DUE: AtomicBool = const { AtomicBool::new(false) };
 }
 
 #[cfg(feature = "zts")]
@@ -92,7 +112,11 @@ pub(crate) fn jit_poll_addr() -> *const u8 {
 struct ThreadSignals {
     interrupt: AtomicBool,
     timed_out: AtomicBool,
-    safe_point: AtomicBool,
+    /// The address of the owning thread's [`DUE`] while that thread runs,
+    /// 0 once its thread-local state is torn down ([`SignalsOwner`]'s
+    /// drop). Read and written under the lock, so a raise from another
+    /// thread never writes the flag after the thread's TLS is gone.
+    due: Mutex<usize>,
     timer: TimerCells,
 }
 
@@ -102,18 +126,68 @@ impl ThreadSignals {
         Self {
             interrupt: AtomicBool::new(false),
             timed_out: AtomicBool::new(false),
-            safe_point: AtomicBool::new(false),
+            due: Mutex::new(0),
             timer: TimerCells::new(),
         }
+    }
+
+    /// Raises the safe-point flag of the thread these signals belong to,
+    /// from any thread (the timer thread, a SAPI's thread): a no-op once
+    /// that thread's thread-local state is gone.
+    fn raise_remote(&self) {
+        let addr = self.due.lock().unwrap_or_else(PoisonError::into_inner);
+        if *addr != 0 {
+            // SAFETY: a non-zero address is the owning thread's `DUE`,
+            // stored by `SignalsOwner::new` on that thread and cleared
+            // under this lock by `SignalsOwner`'s drop before the thread's
+            // thread-local storage is released (`DUE` has no destructor of
+            // its own: its storage goes with the thread's TLS block, after
+            // every thread-local destructor ran). The lock is held for the
+            // store, so the flag is live while it is written.
+            unsafe { (*(*addr as *const AtomicBool)).store(true, Ordering::Release) };
+        }
+    }
+}
+
+/// This thread's [`ThreadSignals`], which other threads reach through weak
+/// handles ([`ThreadSignalHandle`], the ZTS timer list): registers the
+/// thread's [`DUE`] with them, and unregisters it when the thread's
+/// thread-local state is torn down.
+#[cfg(feature = "zts")]
+#[derive(Debug)]
+struct SignalsOwner(std::sync::Arc<ThreadSignals>);
+
+#[cfg(feature = "zts")]
+impl SignalsOwner {
+    fn new() -> Self {
+        let s = std::sync::Arc::new(ThreadSignals::new());
+        *s.due.lock().unwrap_or_else(PoisonError::into_inner) =
+            DUE.with(|d| std::ptr::from_ref(d) as usize);
+        Self(s)
+    }
+}
+
+#[cfg(feature = "zts")]
+impl Drop for SignalsOwner {
+    fn drop(&mut self) {
+        *self.0.due.lock().unwrap_or_else(PoisonError::into_inner) = 0;
+    }
+}
+
+#[cfg(feature = "zts")]
+impl std::ops::Deref for SignalsOwner {
+    type Target = ThreadSignals;
+
+    fn deref(&self) -> &ThreadSignals {
+        &self.0
     }
 }
 
 #[cfg(feature = "zts")]
 thread_local! {
-    /// Per-thread `EG(vm_interrupt)`, `EG(timed_out)`, safe-point flag and
-    /// execution timer under ZTS.
-    static THREAD_SIGNALS: std::sync::Arc<ThreadSignals> =
-        std::sync::Arc::new(ThreadSignals::new());
+    /// Per-thread `EG(timed_out)`, interrupt request and execution timer
+    /// under ZTS (the safe-point flag is [`DUE`]).
+    static THREAD_SIGNALS: SignalsOwner = SignalsOwner::new();
 }
 
 #[cfg(feature = "zts")]
@@ -131,7 +205,7 @@ impl ThreadSignalHandle {
     pub fn request_interrupt(&self) {
         if let Some(s) = self.0.upgrade() {
             s.interrupt.store(true, Ordering::Release);
-            s.safe_point.store(true, Ordering::Release);
+            s.raise_remote();
         }
     }
 
@@ -144,7 +218,7 @@ impl ThreadSignalHandle {
             return false;
         }
         s.interrupt.store(true, Ordering::Release);
-        s.safe_point.store(true, Ordering::Release);
+        s.raise_remote();
         true
     }
 }
@@ -153,7 +227,7 @@ impl ThreadSignalHandle {
 #[cfg(feature = "zts")]
 #[must_use]
 pub fn current_signal_handle() -> ThreadSignalHandle {
-    THREAD_SIGNALS.with(|s| ThreadSignalHandle(std::sync::Arc::downgrade(s)))
+    THREAD_SIGNALS.with(|s| ThreadSignalHandle(std::sync::Arc::downgrade(&s.0)))
 }
 
 thread_local! {
@@ -238,8 +312,10 @@ impl SafePoint {
 }
 
 /// Whether the executor must run its safe-point work after the current
-/// instruction (one relaxed load: the per-instruction poll).
-#[inline]
+/// instruction (one relaxed load: the per-instruction poll; under ZTS a
+/// compare of this thread's [`DUE`], off the thread pointer).
+#[inline(always)]
+#[allow(clippy::inline_always)] // the per-instruction poll of every executor loop
 pub(crate) fn safe_point_due() -> bool {
     #[cfg(not(feature = "zts"))]
     {
@@ -247,7 +323,7 @@ pub(crate) fn safe_point_due() -> bool {
     }
     #[cfg(feature = "zts")]
     {
-        THREAD_SIGNALS.with(|s| s.safe_point.load(Ordering::Relaxed))
+        DUE.with(|d| d.load(Ordering::Relaxed))
     }
 }
 
@@ -271,7 +347,7 @@ pub(crate) fn raise_safe_point() {
     }
     #[cfg(feature = "zts")]
     {
-        THREAD_SIGNALS.with(|s| s.safe_point.store(true, Ordering::Release));
+        DUE.with(|d| d.store(true, Ordering::Release));
     }
 }
 
@@ -311,15 +387,15 @@ pub(crate) fn resync_safe_point() {
     }
     #[cfg(feature = "zts")]
     {
-        THREAD_SIGNALS.with(|s| {
-            let _ = s.safe_point.swap(false, Ordering::AcqRel);
+        DUE.with(|d| {
+            let _ = d.swap(false, Ordering::AcqRel);
             if crate::object::has_pending_destructors()
                 || crate::gc::wants_run()
-                || s.interrupt.load(Ordering::Acquire)
+                || THREAD_SIGNALS.with(|s| s.interrupt.load(Ordering::Acquire))
                 || php_memlimit::is_pending()
                 || TRACE_FATAL.with(Cell::get)
             {
-                s.safe_point.store(true, Ordering::Release);
+                d.store(true, Ordering::Release);
             }
         });
     }
@@ -409,10 +485,8 @@ pub fn request_interrupt() {
     }
     #[cfg(feature = "zts")]
     {
-        THREAD_SIGNALS.with(|s| {
-            s.interrupt.store(true, Ordering::Release);
-            s.safe_point.store(true, Ordering::Release);
-        });
+        THREAD_SIGNALS.with(|s| s.interrupt.store(true, Ordering::Release));
+        DUE.with(|d| d.store(true, Ordering::Release));
     }
 }
 
@@ -508,7 +582,7 @@ pub(crate) fn arm_timer(seconds: i64, hard: i64) {
     }
     #[cfg(feature = "zts")]
     {
-        let signals = THREAD_SIGNALS.with(std::sync::Arc::clone);
+        let signals = THREAD_SIGNALS.with(|s| std::sync::Arc::clone(&s.0));
         signals.timed_out.store(false, Ordering::Release);
         if seconds <= 0 || seconds > 999_999_999 {
             signals.timer.deadline.store(0, Ordering::Release);
@@ -607,7 +681,7 @@ fn watchdog() {
                 }
                 Tick::Fired => {
                     s.interrupt.store(true, Ordering::Release);
-                    s.safe_point.store(true, Ordering::Release);
+                    s.raise_remote();
                 }
                 Tick::Kill { secs, hard } => hard_timeout_exit(secs, hard),
             }
@@ -869,7 +943,7 @@ pub fn sapi_timer_expired() -> bool {
                 return false;
             }
             s.interrupt.store(true, Ordering::Release);
-            s.safe_point.store(true, Ordering::Release);
+            DUE.with(|d| d.store(true, Ordering::Release));
             true
         })
     }
@@ -1104,6 +1178,57 @@ mod tests {
         assert!(INTERRUPT.swap(false, Ordering::AcqRel));
         #[cfg(feature = "zts")]
         assert!(super::THREAD_SIGNALS.with(|s| s.interrupt.swap(false, Ordering::AcqRel)));
+    }
+
+    /// A handle raises the safe-point flag of the thread it belongs to (the
+    /// thread-local `DUE` the executor polls), not the caller's; once that
+    /// thread is gone, the handle does nothing.
+    #[cfg(feature = "zts")]
+    #[test]
+    fn a_handle_raises_its_own_threads_safe_point() {
+        let (handle_tx, handle_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let t = std::thread::spawn(move || {
+            DUE.with(|d| d.store(false, Ordering::Relaxed));
+            handle_tx.send(current_signal_handle()).expect("send handle");
+            go_rx.recv().expect("go");
+            let due = safe_point_due();
+            let pending = THREAD_SIGNALS.with(|s| s.interrupt.swap(false, Ordering::AcqRel));
+            DUE.with(|d| d.store(false, Ordering::Relaxed));
+            (due, pending)
+        });
+        let h = handle_rx.recv().expect("handle");
+        DUE.with(|d| d.store(false, Ordering::Relaxed));
+        h.request_interrupt();
+        assert!(!safe_point_due(), "the caller's flag is its own");
+        go_tx.send(()).expect("go");
+        assert_eq!(t.join().expect("thread"), (true, true));
+        // The thread ended: its signals are gone with it.
+        h.request_interrupt();
+        assert!(!h.sapi_timer_expired());
+        assert!(!safe_point_due());
+    }
+
+    /// `raise_safe_point` and `resync_safe_point` work on this thread's
+    /// flag, which is the address the JIT's machine code polls. (ZTS: the
+    /// process-wide NTS flag is not cleared while other test threads run.)
+    #[cfg(feature = "zts")]
+    #[test]
+    fn the_polled_flag_is_the_raised_one() {
+        std::thread::spawn(|| {
+            resync_safe_point();
+            assert!(!safe_point_due());
+            raise_safe_point();
+            assert!(safe_point_due());
+            // SAFETY: the address of this thread's live flag (one byte).
+            assert_eq!(unsafe { *jit_poll_addr() }, 1);
+            resync_safe_point();
+            assert!(!safe_point_due());
+            // SAFETY: as above.
+            assert_eq!(unsafe { *jit_poll_addr() }, 0);
+        })
+        .join()
+        .expect("flag thread");
     }
 
     #[cfg(feature = "zts")]

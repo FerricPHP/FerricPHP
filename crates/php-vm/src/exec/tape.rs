@@ -625,54 +625,16 @@ fn step_out(ip: *const Inst) -> Out {
     }
 }
 
-#[cfg(feature = "zts")]
-thread_local! {
-    /// The address of this thread's safe-point flag
-    /// (`interrupt::jit_poll_addr`, stable for the thread's lifetime), for
-    /// [`due`]. Set by [`arm_poll`] on every entry of [`run_tape`], the
-    /// only function whose code polls through it (with [`light_run`],
-    /// which only `run_tape`'s loop calls).
-    ///
-    /// `interrupt::safe_point_due` reads the flag through the lazily
-    /// initialised `THREAD_SIGNALS`: each of the ~460 polls the core loops
-    /// inline then carried the initialisation test and a call to its slow
-    /// path, ~30 bytes apiece (the C executor's `EG(vm_interrupt)` test is
-    /// one compare). Through this constant-initialised cell a poll is two
-    /// loads and a branch, with nothing out of line.
-    static POLL_FLAG: std::cell::Cell<*const std::sync::atomic::AtomicBool> =
-        const { std::cell::Cell::new(std::ptr::null()) };
-}
-
-/// Points [`POLL_FLAG`] at this thread's safe-point flag: on every entry of
-/// a function that polls with [`due`] (so a thread whose signal state is
-/// gone fails here, as `safe_point_due` would, rather than reading a stale
-/// address).
-#[inline(always)]
-#[allow(clippy::inline_always)] // one store on the way into the loops
-fn arm_poll() {
-    #[cfg(feature = "zts")]
-    POLL_FLAG.with(|c| c.set(crate::interrupt::jit_poll_addr().cast()));
-}
-
 /// `interrupt::safe_point_due`, for the code of [`run_tape`],
-/// [`run_core`] and [`light_run`] (after [`arm_poll`]): the same relaxed
-/// load of the same flag.
+/// [`run_core`] and [`light_run`]: `EG(vm_interrupt)`'s test, one compare
+/// of the flag in place (under ZTS a constant-initialised thread-local
+/// byte, addressed off the thread pointer: no lazy-initialisation test
+/// and no pointer to load first, so nothing to set up on the way into the
+/// loops either).
 #[inline(always)]
 #[allow(clippy::inline_always)] // the per-instruction poll
 fn due() -> bool {
-    #[cfg(not(feature = "zts"))]
-    {
-        crate::interrupt::safe_point_due()
-    }
-    #[cfg(feature = "zts")]
-    {
-        let flag = POLL_FLAG.with(std::cell::Cell::get);
-        debug_assert!(!flag.is_null(), "poll before arm_poll");
-        // SAFETY: `arm_poll` stored the address of this thread's flag on
-        // entry of the function polling (it lives as long as the thread),
-        // and the cell is only read by those functions' code.
-        unsafe { (*flag).load(std::sync::atomic::Ordering::Relaxed) }
-    }
+    crate::interrupt::safe_point_due()
 }
 
 /// A row that declined (its operands are not what it handles): the way
@@ -2896,9 +2858,6 @@ fn usable(f: &Frame, code: &OpArray) -> bool {
 #[inline(never)]
 #[allow(clippy::too_many_lines)]
 pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
-    // Every poll below (and in `run_core`) reads this thread's flag
-    // through `POLL_FLAG`.
-    arm_poll();
     let mut switched = 0;
     // The current frame's code: taken from the frame on the first round,
     // which looks the frame up anyway.
@@ -3600,9 +3559,8 @@ const LIGHT_FRAME: usize = usize::MAX - 1;
 /// caller's frame is found once, the argument copies
 /// (`calls::light_call`) and the return (`calls::light_return`) are inline
 /// here, and only making the real frame (`calls::light_materialize`) is
-/// out of line. No `arm_poll`: the only caller is `run_tape`'s loop
-/// (through `calls::call_plain`), which armed this thread's poll flag on
-/// entry. The interrupt test is `ZEND_VM_ENTER`'s `ZEND_VM_INTERRUPT_CHECK`.
+/// out of line. The interrupt test is `ZEND_VM_ENTER`'s
+/// `ZEND_VM_INTERRUPT_CHECK`.
 ///
 /// # Safety
 /// No light frame is running (they never nest: a leaf makes no call).
