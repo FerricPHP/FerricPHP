@@ -1,5 +1,10 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend_types.h, Zend/zend_variables.h, Zend/zend_variables.c, Zend/zend_gc.h. Similarity metric to original: 2%
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+//   (Zend/zend_types.h) Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Dmitry Stogov <dmitry@php.net>, Xinchen Hui <laruence@php.net>
+//   (Zend/zend_variables.h, Zend/zend_variables.c) Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Dmitry Stogov <dmitry@php.net>
+//   (Zend/zend_gc.h) Authors: David Wang <planetbeing@gmail.com>, Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! PHP values: [`Value`], the `zval` of this runtime (`Zend/zend_types.h`),
 //! and the handles it holds: [`Obj`] (`zend_object*`), [`Resource`]
 //! (`zend_resource*`) and, from `reference.rs`, [`PhpRef`]
@@ -112,14 +117,29 @@ pub(crate) unsafe fn addref_raw_n(p: *const u8, n: u32) {
     }
 }
 
-/// `zval_ptr_dtor`: releases what the 16 bytes at `p` (a `Value` or an
+/// `i_zval_ptr_dtor`: releases what the 16 bytes at `p` (a `Value` or an
 /// `Option<Value>`) hold. The bytes are left as they were: the caller
 /// treats the slot as empty afterwards.
+///
+/// One test for every type, as php-src's `Z_REFCOUNTED`: the tag is one of
+/// the five handle tags and the handle's low bits are clear (an interned or
+/// short string, or the empty array, is not counted). Then the count, the
+/// first 32 bits of every counted block: the last holder goes out of line
+/// to the cold [`drop_last`] (`rc_dtor_func`), any other is one decrement
+/// and, for a reference, `gc_check_possible_root`. No jump table and no
+/// call while the count stays above zero, where `drop_in_place::<Value>`
+/// dispatches on the tag through a table and a call.
+///
+/// php-src decrements first and destroys at zero; here the test is for 1
+/// before the decrement, because an object's last handle lets the object
+/// act while it still counts that handle (`release_last`), and the cold
+/// path's own release does the decrement.
 ///
 /// # Safety
 ///
 /// `p` points at a valid `Value` or `Option<Value>` that is not used again.
 #[inline(always)]
+#[allow(clippy::inline_always)] // `i_zval_ptr_dtor` is `zend_always_inline`
 pub(crate) unsafe fn drop_raw(p: *mut u8) {
     // SAFETY: as in `addref_raw`; the last holder goes through the type's
     // own release.
@@ -133,6 +153,8 @@ pub(crate) unsafe fn drop_raw(p: *mut u8) {
                     *rc -= 1;
                     // `gc_check_possible_root` of a reference that is not
                     // buffered yet (its `GC_INFO`, the word after the count).
+                    // Arrays and objects are buffered by the engine's
+                    // release sites (`php_vm::gc`), not by the release.
                     if *p == TAG_REFERENCE {
                         let r = &*p.add(8).cast::<PhpRef>();
                         if r.gc_mark() == 0 && r.holds_collectable() {
@@ -145,7 +167,15 @@ pub(crate) unsafe fn drop_raw(p: *mut u8) {
     }
 }
 
-/// `rc_dtor_func`: the last holder of a counted value lets go.
+/// `rc_dtor_func`: the last holder of a counted value lets go. Out of line
+/// and cold, so that the inline release ([`drop_raw`]) stays a few
+/// instructions wherever it is used.
+///
+/// # Safety
+///
+/// `p` points at a valid `Value` or `Option<Value>` holding a counted
+/// handle whose count is 1, and is not used again.
+#[cold]
 #[inline(never)]
 unsafe fn drop_last(p: *mut u8) {
     // SAFETY: the caller's.
@@ -166,6 +196,34 @@ impl Clone for Value {
 }
 
 impl Value {
+    /// `zval_ptr_dtor`: releases the value, as dropping it does, with the
+    /// release inline ([`drop_raw`]): a scalar costs the tag test, an
+    /// uncounted string one more test, a counted value whose count stays
+    /// above zero the decrement, and only the last holder calls out (cold,
+    /// `rc_dtor_func`). `drop(v)` is the same release through
+    /// `drop_in_place::<Value>`, a call and a jump table; hot paths use
+    /// this.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // `i_zval_ptr_dtor` is `zend_always_inline`
+    pub fn release(self) {
+        let mut v = std::mem::ManuallyDrop::new(self);
+        // SAFETY: `ManuallyDrop` is `repr(transparent)`: the pointer is to a
+        // valid `Value` that nothing uses or drops again.
+        unsafe { drop_raw((&raw mut v).cast::<u8>()) }
+    }
+
+    /// [`release`](Self::release) of a slot that may be empty (`IS_UNDEF`
+    /// is not counted): the same one test, as `None` has a tag that is not
+    /// a handle tag.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // `i_zval_ptr_dtor` is `zend_always_inline`
+    pub fn release_opt(v: Option<Value>) {
+        let mut v = std::mem::ManuallyDrop::new(v);
+        // SAFETY: as in `release`; `Option<Value>` is 16 bytes with the tag
+        // first (`addref_raw` and `drop_raw` take either).
+        unsafe { drop_raw((&raw mut v).cast::<u8>()) }
+    }
+
     /// A string value of `s`.
     #[inline]
     #[must_use]
@@ -863,7 +921,9 @@ impl Drop for Obj {
 
 /// The last handle of an object lets go: the object acts first (it may
 /// take a new handle), then the count drops and, at zero, the object is
-/// freed. Out of line, as `zend_objects_store_del` is.
+/// freed. Out of line and cold, as `zend_objects_store_del` is behind
+/// `rc_dtor_func`.
+#[cold]
 #[inline(never)]
 fn release_last_obj(o: &Obj) {
     o.as_dyn().release_last(o);
@@ -884,6 +944,7 @@ unsafe fn box_layout(fat: *const dyn PhpObject) -> Layout {
         .map_or(Layout::new::<ObjHead>(), |(l, _)| l.pad_to_align())
 }
 
+#[cold]
 #[inline(never)]
 fn free_obj(p: NonNull<ObjHead>) {
     // SAFETY: the last strong handle is gone. The object is dropped; the
@@ -1197,6 +1258,8 @@ impl Drop for Resource {
     }
 }
 
+/// `zend_list_free` at zero: out of line and cold, as `rc_dtor_func`.
+#[cold]
 #[inline(never)]
 fn free_resource(p: NonNull<ResBox>) {
     // SAFETY: the last handle is gone; the block came from a `Box`.
@@ -1222,5 +1285,56 @@ mod tests {
         let p = unsafe { o.downcast_ref_unchecked::<Dummy>() };
         assert!(std::ptr::eq(p, o.downcast_ref::<Dummy>().expect("payload")));
         assert_eq!(p.class, "X");
+    }
+
+    /// `Value::release` is `drop`: each counted type loses one count, the
+    /// last holder is freed, and nothing uncounted is touched.
+    #[test]
+    fn release_matches_drop() {
+        let text = "a string long enough to need a counted block";
+        let s = Value::Str(ZStr::from(text));
+        let t = s.clone();
+        s.release();
+        assert!(matches!(&t, Value::Str(x) if x == text));
+        t.release();
+
+        let a = ZArray::from_values([Value::Int(1)]);
+        let v = Value::Array(a.clone());
+        assert_eq!(a.refcount(), 2);
+        v.release();
+        assert_eq!(a.refcount(), 1);
+        Value::Array(a).release();
+
+        let o = Obj::dummy("X");
+        let v = Value::Object(o.clone());
+        assert_eq!(o.refcount(), 2);
+        v.release();
+        assert_eq!(o.refcount(), 1);
+        let weak = o.downgrade();
+        Value::Object(o).release();
+        assert!(weak.upgrade().is_none());
+
+        let r = PhpRef::new(Value::Int(3));
+        let v = Value::Reference(r.clone());
+        assert_eq!(r.refcount(), 2);
+        v.release();
+        assert_eq!(r.refcount(), 1);
+        Value::Reference(r).release();
+
+        let res = Resource::new("test", None);
+        let v = Value::Resource(res.clone());
+        assert_eq!(res.refcount(), 2);
+        v.release();
+        assert_eq!(res.refcount(), 1);
+        Value::Resource(res).release();
+
+        Value::Null.release();
+        Value::Int(1).release();
+        Value::Str(ZStr::from("x")).release();
+        Value::empty_array().release();
+        Value::release_opt(None);
+        let o = Obj::dummy("Y");
+        Value::release_opt(Some(Value::Object(o.clone())));
+        assert_eq!(o.refcount(), 1);
     }
 }

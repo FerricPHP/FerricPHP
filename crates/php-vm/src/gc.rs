@@ -857,16 +857,42 @@ fn released_array(a: &php_runtime::ZArray) {
 /// in order (`i_zval_ptr_dtor`), a scalar or a string in the destroy loop
 /// itself, a counted array, object or reference by [`release_element`],
 /// which buffers it as a possible root if it stays held.
+///
+/// One dispatch on the tag, as `i_zval_ptr_dtor` with
+/// `gc_check_possible_root` is: each arm is [`possible_root`]'s test for
+/// that type, then the handle's own inline release, never
+/// `drop_in_place::<Value>` (a call and a jump table); strings, resources
+/// and scalars are [`Value::release`].
 #[inline]
 pub(crate) fn release_rooted_value(v: Value) {
     match v {
         Value::Array(a) if a.refcount() == 1 && !a.is_empty() && !is_protected() => {
             a.release_last_with(&mut release_element);
         }
-        other => {
-            possible_root(&other);
-            drop(other);
+        Value::Array(a) => {
+            // `possible_root` of an array that is empty, protected or held
+            // elsewhere.
+            if a.refcount() == 1 {
+                if !a.is_empty() {
+                    released_array(&a);
+                }
+            } else if a.gc_root_mark() == 0 {
+                php_runtime::ref_roots::array_released(&a);
+            }
+            drop(a);
         }
+        Value::Object(o) => {
+            root_obj(&o);
+            drop(o);
+        }
+        Value::Reference(r) => {
+            // Releasing the last handle of a reference releases its value.
+            if r.refcount() == 1 {
+                released_ref(&r);
+            }
+            drop(r);
+        }
+        other => other.release(),
     }
 }
 
@@ -921,8 +947,10 @@ pub(crate) fn release_duplicate(v: Value) {
     };
     if quiet {
         let was = php_runtime::ref_roots::set_recording(false);
-        drop(v);
+        v.release();
         php_runtime::ref_roots::set_recording(was);
+    } else {
+        v.release();
     }
 }
 

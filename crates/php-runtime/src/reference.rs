@@ -1,5 +1,9 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend_types.h, Zend/zend_gc.h. Similarity metric to original: 0%
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+//   (Zend/zend_types.h) Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Dmitry Stogov <dmitry@php.net>, Xinchen Hui <laruence@php.net>
+//   (Zend/zend_gc.h) Authors: David Wang <planetbeing@gmail.com>, Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! PHP references: [`PhpRef`], the `zend_reference` of this runtime
 //! (`Zend/zend_types.h`).
 //!
@@ -186,7 +190,7 @@ impl PhpRef {
     /// place, so a destructor it runs sees the reference updated.
     #[inline(always)]
     pub fn set(&self, value: Value) {
-        drop(self.replace(value));
+        self.replace(value).release();
     }
 
     /// Replaces the value and returns the old one.
@@ -427,6 +431,9 @@ impl Drop for PhpRef {
     }
 }
 
+/// `rc_dtor_func` of a reference: out of line and cold, so that the
+/// inline release stays the decrement and the possible-root check.
+#[cold]
 #[inline(never)]
 fn free_ref(p: NonNull<RefBox>) {
     // SAFETY: the last handle is gone; a buffered reference leaves the
