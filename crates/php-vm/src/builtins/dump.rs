@@ -350,6 +350,7 @@ impl Drop for Depth {
 }
 
 /// `zend_call_stack_size_error()`.
+#[cold]
 pub(crate) fn stack_size_error(vm: &mut Vm) -> crate::vm::Throw {
     let size = stack_budget(vm).unwrap_or(DEFAULT_STACK);
     vm.make_throw(

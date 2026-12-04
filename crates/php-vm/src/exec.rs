@@ -175,7 +175,10 @@ fn num_bin(op: BinKind, x: Num, y: Num) -> Option<Value> {
             BinKind::NotEqual | BinKind::NotIdentical => Value::Bool(xf != yf),
             BinKind::Less => Value::Bool(xf < yf),
             BinKind::LessEqual => Value::Bool(xf <= yf),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         });
     }
     if let (Num::Int(x), Num::Int(y)) = (x, y) {
@@ -218,7 +221,10 @@ fn num_bin(op: BinKind, x: Num, y: Num) -> Option<Value> {
                 std::cmp::Ordering::Equal => 0,
                 std::cmp::Ordering::Greater => 1,
             }),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         });
     }
     let mixed = matches!(
@@ -240,7 +246,10 @@ fn num_bin(op: BinKind, x: Num, y: Num) -> Option<Value> {
         BinKind::NotIdentical => Value::Bool(mixed || xf != yf),
         BinKind::Less => Value::Bool(xf < yf),
         BinKind::LessEqual => Value::Bool(xf <= yf),
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     })
 }
 
@@ -268,6 +277,7 @@ impl Vm {
     /// Generic [`Op::Bin`] evaluation, out of line so the dispatch loop
     /// stays small (the sealed numeric forms handle the hot cases).
     #[inline(never)]
+    #[cold]
     fn bin_slow(&mut self, op: BinKind, a: Operand, b: Operand, dst: u32) -> VmResult<()> {
         let lhs = self.read(a)?;
         let rhs = self.read(b)?;
@@ -293,6 +303,7 @@ impl Vm {
     }
 
     #[inline(never)]
+    #[cold]
     fn op_abs_slow(&mut self, src: Operand) -> VmResult<Value> {
         let arg = self.read(src)?;
         if let Some(Func::Builtin(b)) = self.functions.get(b"abs".as_slice()).cloned() {
@@ -689,6 +700,7 @@ impl Vm {
     /// through), an array or an object (a possible GC root once released).
     #[must_use]
     #[inline(never)]
+    #[cold]
     fn cv_assign_slow(&mut self, cv: u32, v: Value) -> Option<(PhpRef, Value)> {
         let f = self.frame_mut();
         let idx = cv as usize;
@@ -724,9 +736,11 @@ impl Vm {
     /// `false`, nothing changed, otherwise (the generic op).
     pub(crate) fn array_union_cv(&mut self, cv: u32, val: Operand, dst: Option<u32>) -> bool {
         let Some(f) = self.frames.last_mut() else {
+            std::hint::cold_path();
             return false;
         };
         if f.symtab_attached() {
+            std::hint::cold_path();
             return false;
         }
         let other = match val {
@@ -740,13 +754,16 @@ impl Vm {
             _ => None,
         };
         let Some(Value::Array(other)) = other else {
+            std::hint::cold_path();
             return false;
         };
         let other = other.clone();
         let Some(slot) = f.slots.cvs_mut().get_mut(cv as usize) else {
+            std::hint::cold_path();
             return false;
         };
         let Some(Value::Array(mine)) = slot.as_mut().as_mut() else {
+            std::hint::cold_path();
             return false;
         };
         if !php_runtime::ZArray::ptr_eq(mine, &other) {
@@ -787,9 +804,11 @@ impl Vm {
             [Seg::Dim(dim)],
         ) = (&p.base, p.segs.as_slice())
         else {
+            std::hint::cold_path();
             return None;
         };
         if f.symtab_attached() {
+            std::hint::cold_path();
             return None;
         }
         let dim = *dim;
@@ -797,17 +816,24 @@ impl Vm {
             Operand::Lit(i) => f.code().literals.get(i as usize)?,
             Operand::Cv(cv) => f.slots.cvs().get(cv as usize)?.get()?,
             Operand::Tmp(t) => f.slots.tmps().get(t as usize)?,
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         let (cell, _) = self.static_prop_cached(class, *l)?;
         let held = cell.try_borrow().ok()?;
         let Value::Array(arr) = &*held else {
+            std::hint::cold_path();
             return None;
         };
         let found = match key {
             Value::Str(s) => arr.get_sym(s),
             Value::Int(i) => arr.get_int(*i),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         let v = match found {
             Some(Value::Reference(r)) => {
@@ -821,7 +847,10 @@ impl Vm {
             Some(v) if isset => Value::Bool(!matches!(v, Value::Null)),
             Some(v) => crate::call::clone_value(v),
             None if isset => Value::Bool(false),
-            None => return None,
+            None => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         drop(held);
         // A temporary offset is consumed, as the generic walk's read of it.
@@ -925,6 +954,7 @@ impl Vm {
     /// old values that are possible GC roots), after
     /// [`Vm::assign_cv_fast`] did not apply.
     #[inline(never)]
+    #[cold]
     fn assign_cv_generic(&mut self, cv: u32, val: Operand, dst: Option<u32>) -> VmResult<()> {
         let v = self.read(val)?;
         let v = self.copy_on_assign(v);
@@ -1007,7 +1037,10 @@ impl Vm {
             // int, non-NaN float, string, array; undefined (warning),
             // references, objects and resources go generic.
             Operand::Cv(cv) => return self.peek_cv_bool(cv),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         let slot = self.frame_mut().slots.tmps_mut().get_mut(t as usize)?;
         if let Value::Bool(b) = *slot {
@@ -1166,6 +1199,7 @@ impl Vm {
     #[inline(never)]
     fn run_base_on_tape(&mut self, base: usize) -> Option<VmResult<Value>> {
         if self.frames.len() != base + 1 {
+            std::hint::cold_path();
             return None;
         }
         let top = self.frames.last()?;
@@ -1177,6 +1211,7 @@ impl Vm {
         // returns from the frame `base`).
         let code: &crate::opcode::Code = unsafe { &*Rc::as_ptr(top.code()) };
         if !tape::worth_entering(code, ip) {
+            std::hint::cold_path();
             return None;
         }
         // The base frame's plain return may end the execution on the
@@ -1348,7 +1383,7 @@ impl Vm {
             // unfinished calls and live temporaries (foreach iterators,
             // intermediate results) are released while it is still the
             // current frame.
-            if self.observer.enabled {
+            if php_runtime::hint::unexpected(self.observer.enabled) {
                 self.observer_end_frame(fidx, None, Some(&Throw::Exception(exc.clone())));
             }
             self.release_frame_temporaries();
@@ -1357,6 +1392,7 @@ impl Vm {
                 Err(t) => return Err(self.abandon_unwinding(t, base)),
             };
             if fidx <= base && self.frames[fidx].kind() == crate::vm::FrameKind::Main {
+                std::hint::cold_path();
                 return Err(Throw::Exception(exc));
             }
             let popped = self.frames.pop();
@@ -1384,6 +1420,7 @@ impl Vm {
                 Err(t) => return Err(self.abandon_unwinding(t, base)),
             };
             if fidx <= base {
+                std::hint::cold_path();
                 return Err(Throw::Exception(exc));
             }
         }
@@ -1690,6 +1727,7 @@ impl Vm {
                             // resume point is stored (`SAVE_OPLINE`), and the
                             // exception unwinds from there.
                             if last == hot::THREW {
+                                std::hint::cold_path();
                                 return Err(self.tape_throw.take().unwrap_or(Throw::Fatal));
                             }
                             ip = self.safe_point(next, &ops[last])?;
@@ -2366,8 +2404,9 @@ impl Vm {
                         match t {
                             Some(o) => self.set_tmp(*dst, Value::Object(o)),
                             None => {
+                                std::hint::cold_path();
                                 return Err(self
-                                    .make_throw("Error", "Using $this when not in object context"))
+                                    .make_throw("Error", "Using $this when not in object context"));
                             }
                         }
                         Flow::Next
@@ -2480,6 +2519,7 @@ impl Vm {
                     Op::CallableConvert { dst, const_expr } => {
                         let call = self.frame_mut().calls_mut().pop().expect("pending call");
                         if *const_expr && call.magic_name.is_some() {
+                            std::hint::cold_path();
                             return Err(self.make_throw(
                                 "Error",
                                 "Creating a callable for the magic __callStatic() method is not supported in constant expressions",
@@ -3081,6 +3121,7 @@ impl Vm {
                     }
                     Op::ConstDimCheck { obj } => {
                         if matches!(self.read(*obj)?, Value::Object(_)) {
+                            std::hint::cold_path();
                             return Err(self.const_dim_on_object());
                         }
                         Flow::Next
@@ -3095,6 +3136,7 @@ impl Vm {
                         self.set_tmp(*dst, Value::Str(n));
                         if let Value::Object(o) = self.read(*obj)? {
                             if !object::class_of(&o).is_enum() {
+                                std::hint::cold_path();
                                 return Err(self.non_enum_const_prop());
                             }
                         }
@@ -3337,6 +3379,7 @@ impl Vm {
     /// the instruction just run [defers](defers_oom) a pending OOM.
     fn safe_point_checks(&mut self, defers: bool) -> VmResult<()> {
         if crate::interrupt::take_trace_fatal() {
+            std::hint::cold_path();
             return Err(Throw::Fatal);
         }
         if object::has_pending_destructors() {
@@ -3518,6 +3561,7 @@ impl Vm {
             match key {
                 None => {
                     if za.make_mut().push(v).is_err() {
+                        std::hint::cold_path();
                         return Err(self.make_throw(
                             "Error",
                             "Cannot add element to the array as the next element is already occupied",
@@ -3570,6 +3614,7 @@ impl Vm {
     fn const_array_unpack(&mut self, arr: u32, src: Value) -> VmResult<()> {
         let src = src.deref();
         if !matches!(src, Value::Array(_)) {
+            std::hint::cold_path();
             return Err(self.make_throw(
                 "Error",
                 "Only arrays can be unpacked in constant expression",
@@ -3639,6 +3684,7 @@ impl Vm {
                 php_runtime::ArrayKey::Int(_) => None,
             },
             _ => {
+                std::hint::cold_path();
                 return Err(self.make_throw(
                     "Error",
                     "Keys must be of type int|string during array unpacking",
@@ -3701,6 +3747,7 @@ impl Vm {
                 self.exit_status = st;
             }
             other => {
+                std::hint::cold_path();
                 return Err(self.make_throw(
                     "TypeError",
                     &format!(
@@ -3936,16 +3983,19 @@ impl Vm {
     }
 
     /// Reports an `E_WARNING`.
+    #[cold]
     pub(crate) fn warning(&mut self, msg: &str) -> VmResult<()> {
         self.error(i64::from(ErrorLevel::Warning.bits()), msg)
     }
 
     /// Reports an `E_NOTICE`.
+    #[cold]
     pub(crate) fn notice(&mut self, msg: &str) -> VmResult<()> {
         self.error(i64::from(ErrorLevel::Notice.bits()), msg)
     }
 
     /// Reports an `E_DEPRECATED`.
+    #[cold]
     pub(crate) fn deprecated(&mut self, msg: &str) -> VmResult<()> {
         self.error(i64::from(ErrorLevel::Deprecated.bits()), msg)
     }
@@ -4181,6 +4231,7 @@ impl Vm {
 
     /// Raises a recorded `memory_limit` violation as PHP's fatal error
     /// (`zend_handle_delayed_oom`), at the location it was first seen.
+    #[cold]
     pub(crate) fn raise_pending_oom(&mut self) -> VmResult<()> {
         let site = OOM_SITE.with(|s| s.borrow_mut().take());
         if let Some(over) = php_memlimit::take() {
@@ -4312,6 +4363,7 @@ impl Vm {
     pub fn call_stack_usable_size(&self) -> Option<usize> {
         let (max, reserved) = self.stack_size_inis();
         if max < 0 {
+            std::hint::cold_path();
             return None;
         }
         let reserved = match reserved {
@@ -4354,6 +4406,7 @@ impl Vm {
     /// [`Vm::native_stack_exhausted`] for `here`, the address of a local of
     /// the caller, when the base or the budget is yet to be worked out.
     #[inline(never)]
+    #[cold]
     fn native_stack_exhausted_slow(&mut self, here: usize) -> bool {
         if self.native_stack_base == 0 {
             if let Some((high, sz)) = os_thread_stack() {

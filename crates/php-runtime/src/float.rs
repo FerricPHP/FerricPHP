@@ -524,6 +524,7 @@ fn round_shortest(d: &SmallDigits, n: usize) -> Option<SmallDigits> {
 
 /// The general (heap) digit generation behind [`zend_dtoa`], for any
 /// number of digits.
+#[cold]
 fn dtoa_slow(abs: f64, shortest: bool, ndigits: i32) -> (String, i32) {
     if shortest {
         let d = shortest_digits(abs);

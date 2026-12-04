@@ -138,16 +138,23 @@ fn with_hit_obj<R>(
                 guard = r.try_borrow()?;
                 match &*guard {
                     Value::Object(o) => o,
-                    _ => return None,
+                    _ => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 }
             }
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         }
     };
     let od = object::data(obj);
     if Rc::as_ptr(&od.class) as usize != hit.class
         || !od.lazy.try_borrow().is_ok_and(|l| l.is_none())
     {
+        std::hint::cold_path();
         return None;
     }
     access(od)
@@ -191,6 +198,7 @@ fn hit_accepts(hit: &Hit, v: &Value) -> bool {
 #[inline(always)]
 fn dyn_name<'a>(f: &'a Frame, hit: &Hit) -> Option<&'a ZStr> {
     if hit.flags & PC_DYN == 0 {
+        std::hint::cold_path();
         return None;
     }
     match f.code().literals.get(hit.lit as usize) {
@@ -213,13 +221,17 @@ fn hit_data<'a>(f: &'a Frame, hit: &Hit) -> Option<&'a ObjectData> {
     } else {
         match f.slots.cvs().get(hit.base as usize)?.get()? {
             Value::Object(o) => o,
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         }
     };
     let od = object::data(obj);
     if Rc::as_ptr(&od.class) as usize != hit.class
         || !od.lazy.try_borrow().is_ok_and(|l| l.is_none())
     {
+        std::hint::cold_path();
         return None;
     }
     Some(od)
@@ -673,15 +685,19 @@ fn elem_copy_ref(r: &php_runtime::PhpRef, key: super::DimRef<'_>) -> Option<Valu
 #[inline(never)]
 fn is_dim_miss_hit(f: &Frame, pid: PlaceId, dim: Operand) -> bool {
     let Some(hit) = hit_key(f, pid, PC_READ, PC_DYN) else {
+        std::hint::cold_path();
         return false;
     };
     let Some(key) = super::dim_ref_in(f, dim) else {
+        std::hint::cold_path();
         return false;
     };
     let Some(od) = hit_data(f, &hit) else {
+        std::hint::cold_path();
         return false;
     };
     let Ok(slots) = od.slots.try_borrow() else {
+        std::hint::cold_path();
         return false;
     };
     let miss = match slots.get(hit.slot) {
@@ -735,9 +751,11 @@ fn assign_dim_hit(
 ) -> bool {
     use super::dims::{assign_write_sep, WriteDim};
     let Some((class, slot, base, _)) = plain_key(f, pid, PC_READ | PC_WRITE) else {
+        std::hint::cold_path();
         return false;
     };
     let Some(v) = super::dim_value_in(f, val) else {
+        std::hint::cold_path();
         return false;
     };
     let wd = if dim == Operand::Unused {
@@ -746,14 +764,19 @@ fn assign_dim_hit(
         match super::dim_ref_in(f, dim) {
             Some(super::DimRef::Int(i)) => WriteDim::Int(i),
             Some(super::DimRef::Str(s)) => WriteDim::Str(s),
-            None => return false,
+            None => {
+                std::hint::cold_path();
+                return false;
+            }
         }
     };
     let Some(od) = plain_obj(f, base, class) else {
+        std::hint::cold_path();
         return false;
     };
     let ret = dst.map(|_| copy_value(&v));
     let Ok(mut slots) = od.slots.try_borrow_mut() else {
+        std::hint::cold_path();
         return false;
     };
     let ok = match slots.get_mut(slot) {
@@ -769,6 +792,7 @@ fn assign_dim_hit(
     };
     drop(slots);
     if !ok {
+        std::hint::cold_path();
         return false;
     }
     if matches!(wd, WriteDim::Str(_)) {
@@ -855,7 +879,10 @@ fn incdec_dim_hit(f: &mut Frame, pid: PlaceId, dim: Operand, kind: IncDecKind) -
                 let n = if kind.is_inc() { x + 1.0 } else { x - 1.0 };
                 (Value::Float(x), Value::Float(n))
             }
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         let el = super::table_dim_mut(arr.make_mut(), key)?;
         // A number replaces a number: no drop glue to run.
@@ -967,7 +994,10 @@ fn store_in(
                 Some(cur) if !matches!(cur, Value::Reference(_)) => {
                     return Some(Some(std::mem::replace(cur, new_val)));
                 }
-                Some(_) => return None,
+                Some(_) => {
+                    std::hint::cold_path();
+                    return None;
+                }
                 None => {
                     t.insert(key, new_val);
                     return Some(None);
@@ -977,6 +1007,7 @@ fn store_in(
         let mut table = od.dynamic.try_borrow_mut().ok()?;
         let cur = table.as_deref_mut()?.get_mut(&key)?;
         if matches!(cur, Value::Reference(_)) {
+            std::hint::cold_path();
             return None;
         }
         return Some(Some(std::mem::replace(cur, new_val)));
@@ -990,6 +1021,7 @@ fn store_in(
     if hit.flags & PC_WRITE == 0
         && (cell.is_some() || od.flags.get() & crate::object::oflags::CLONING != 0)
     {
+        std::hint::cold_path();
         return None;
     }
     match cell {
@@ -1022,11 +1054,15 @@ fn assign_hit(f: &mut Frame, pid: PlaceId, val: Operand, dst: Option<u32>) -> bo
     // A write, or a readonly property's initialization (`PC_INIT` alone:
     // `store_in` takes only its uninitialized slot).
     let Some(hit) = write_hit_key(f, pid) else {
+        std::hint::cold_path();
         return false;
     };
     let dyn_key = match dyn_name(f, &hit) {
         Some(name) => Some(ArrayKey::Str(name.clone())),
-        None if hit.flags & PC_DYN != 0 => return false,
+        None if hit.flags & PC_DYN != 0 => {
+            std::hint::cold_path();
+            return false;
+        }
         None => None,
     };
     let src = match val {
@@ -1036,12 +1072,14 @@ fn assign_hit(f: &mut Frame, pid: PlaceId, val: Operand, dst: Option<u32>) -> bo
         Operand::Unused => None,
     };
     let Some(src) = src else {
+        std::hint::cold_path();
         return false;
     };
     if matches!(src, Value::Reference(_))
         || !(hit_accepts(&hit, src)
             || crate::place::propcache::learn_accepted_class(f.code(), pid as usize, src))
     {
+        std::hint::cold_path();
         return false;
     }
     let new_val = copy_value(src);
@@ -1054,6 +1092,7 @@ fn assign_hit(f: &mut Frame, pid: PlaceId, val: Operand, dst: Option<u32>) -> bo
         None
     };
     let Some(old) = old else {
+        std::hint::cold_path();
         return false;
     };
     // The old value is released once nothing is borrowed (a scalar is
@@ -1150,7 +1189,10 @@ fn assign_op_in(
                             BinaryOp::Add => *n as f64 + y,
                             BinaryOp::Sub => *n as f64 - y,
                             BinaryOp::Mul => *n as f64 * y,
-                            _ => return None,
+                            _ => {
+                                std::hint::cold_path();
+                                return None;
+                            }
                         };
                         if accept == u32::MAX || (accept & crate::types::mask::DOUBLE != 0) {
                             *cell = Value::Float(res);
@@ -1210,6 +1252,7 @@ fn assign_op_hit(f: &Frame, pid: PlaceId, op: BinaryOp, val: Operand) -> Option<
 fn incdec_in(od: &ObjectData, slot: usize, kind: IncDecKind) -> Option<Value> {
     let mut slots = od.slots.try_borrow_mut().ok()?;
     let Some(Some(cell)) = slots.get_mut(slot) else {
+        std::hint::cold_path();
         return None;
     };
     match cell {
@@ -1486,6 +1529,7 @@ fn plain_obj(f: &Frame, base: u32, class: usize) -> Option<&ObjectData> {
 #[inline(always)]
 fn assign_plain(f: &mut Frame, pid: PlaceId, val: Operand, dst: Option<u32>) -> bool {
     let Some((class, slot, base, accept, flags, ok_class)) = plain_write_key(f, pid) else {
+        std::hint::cold_path();
         return false;
     };
     // The temporaries, for the move out of a consumed one below.
@@ -1503,6 +1547,7 @@ fn assign_plain(f: &mut Frame, pid: PlaceId, val: Operand, dst: Option<u32>) -> 
         Operand::Tmp(_) | Operand::TmpKeep(_) | Operand::Unused => None,
     };
     let Some(src) = src else {
+        std::hint::cold_path();
         return false;
     };
     // `hit_accepts`: the builtin types the property takes as-is, or an
@@ -1513,15 +1558,19 @@ fn assign_plain(f: &mut Frame, pid: PlaceId, val: Operand, dst: Option<u32>) -> 
         || matches!(src, Value::Object(o)
             if ok_class != 0 && Rc::as_ptr(object::class_of(o)) as usize == ok_class);
     if matches!(src, Value::Reference(_)) || !accepted {
+        std::hint::cold_path();
         return false;
     }
     let Some(od) = plain_obj(f, base, class) else {
+        std::hint::cold_path();
         return false;
     };
     let Ok(mut slots) = od.slots.try_borrow_mut() else {
+        std::hint::cold_path();
         return false;
     };
     let Some(cell) = slots.get_mut(slot) else {
+        std::hint::cold_path();
         return false;
     };
     // A consumed temporary (`Operand::Tmp`, released right after the store)
@@ -1591,7 +1640,10 @@ fn assign_plain(f: &mut Frame, pid: PlaceId, val: Operand, dst: Option<u32>) -> 
             od.set_slot_unset(slot, false);
             None
         }
-        _ => return false,
+        _ => {
+            std::hint::cold_path();
+            return false;
+        }
     };
     drop(slots);
     // The old value is released once nothing is borrowed (a destructor
@@ -1616,6 +1668,7 @@ fn assign_plain(f: &mut Frame, pid: PlaceId, val: Operand, dst: Option<u32>) -> 
 /// dynamic property, an undefined slot, a class-typed property, a
 /// reference base).
 #[inline(never)]
+#[cold]
 fn assign_hit_slow(f: &mut Frame, pid: PlaceId, val: Operand, dst: Option<u32>) -> bool {
     assign_hit(f, pid, val, dst)
 }
@@ -2402,12 +2455,15 @@ pub(super) fn dim_keys_in(
 #[inline(never)]
 pub(super) fn unset_prop_dims_in(f: &mut Frame, pid: PlaceId) -> bool {
     let Some(hit) = hit_key(f, pid, PC_WRITE, PC_DYN) else {
+        std::hint::cold_path();
         return false;
     };
     let Some((keys, n)) = prop_dim_keys_in(f, pid) else {
+        std::hint::cold_path();
         return false;
     };
     let Some(keys) = keys.get(..n) else {
+        std::hint::cold_path();
         return false;
     };
     let slot = hit.slot;
@@ -2430,6 +2486,7 @@ pub(super) fn unset_prop_dims_in(f: &mut Frame, pid: PlaceId) -> bool {
         res
     });
     let Some(removed) = removed else {
+        std::hint::cold_path();
         return false;
     };
     super::release_place_str_tmps(f, pid);
@@ -2499,6 +2556,7 @@ fn dims_isset(f: &Frame, cur: &Value, segs: &[crate::opcode::Seg], empty: bool) 
     };
     for seg in segs {
         let crate::opcode::Seg::Dim(dim) = seg else {
+            std::hint::cold_path();
             return None;
         };
         let key = super::dim_ref_in(f, *dim)?;
@@ -2508,7 +2566,10 @@ fn dims_isset(f: &Frame, cur: &Value, segs: &[crate::opcode::Seg], empty: bool) 
                 None => return Some(empty),
             },
             Value::Null => return Some(empty),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         };
     }
     isset_deref(cur, empty)
@@ -2709,10 +2770,12 @@ fn dims_to_object(f: &Frame, cur: &Value, segs: &[crate::opcode::Seg]) -> Option
     };
     for seg in segs {
         let crate::opcode::Seg::Dim(dim) = seg else {
+            std::hint::cold_path();
             return None;
         };
         let key = super::dim_ref_in(f, *dim)?;
         let Value::Array(a) = cur else {
+            std::hint::cold_path();
             return None;
         };
         cur = super::table_dim(a, key)?;
@@ -2746,11 +2809,13 @@ fn read_tail_hit(f: &Frame, idx: usize, lit: u32, obj: &Obj) -> Option<Value> {
             || e.scope_addr != scope_addr(f)
             || e.flags & PC_READ == 0
         {
+            std::hint::cold_path();
             return None;
         }
         (e.slot as usize, e.flags)
     };
     if !od.lazy.try_borrow().is_ok_and(|l| l.is_none()) {
+        std::hint::cold_path();
         return None;
     }
     let dyn_prop = if flags & PC_DYN == 0 {
@@ -2758,7 +2823,10 @@ fn read_tail_hit(f: &Frame, idx: usize, lit: u32, obj: &Obj) -> Option<Value> {
     } else {
         match f.code().literals.get(lit as usize) {
             Some(Value::Str(name)) => Some(name),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         }
     };
     read_in(od, slot, dyn_prop)
@@ -2778,6 +2846,7 @@ fn chain_object(f: &Frame, pid: PlaceId) -> Option<(Obj, usize, u32)> {
     use crate::opcode::Seg;
     let p = f.code().places.get(pid as usize)?;
     let (Seg::Prop(Operand::Lit(lit)), mid) = p.segs.split_last()? else {
+        std::hint::cold_path();
         return None;
     };
     if crate::place::propcache::cacheable_head(p) {
@@ -2792,9 +2861,11 @@ fn chain_object(f: &Frame, pid: PlaceId) -> Option<(Obj, usize, u32)> {
         return Some((o?, f.code().places.len() + pid as usize, *lit));
     }
     let PlaceBase::Cv(cv) = p.base else {
+        std::hint::cold_path();
         return None;
     };
     if mid.is_empty() {
+        std::hint::cold_path();
         return None;
     }
     let o = dims_to_object(f, f.slots.cvs().get(cv as usize)?.get()?, mid)?;
@@ -2897,6 +2968,7 @@ fn assign_chain_in(f: &mut Frame, pid: PlaceId, v: Value) -> Option<Option<Value
     let (obj, idx, lit) = chain_object(f, pid)?;
     let hit = tail_hit(f, idx, lit, &obj, PC_WRITE)?;
     if matches!(v, Value::Reference(_)) || !hit_accepts(&hit, &v) {
+        std::hint::cold_path();
         return None;
     }
     let dyn_key = if hit.flags & PC_DYN == 0 {
@@ -2904,7 +2976,10 @@ fn assign_chain_in(f: &mut Frame, pid: PlaceId, v: Value) -> Option<Option<Value
     } else {
         match f.code().literals.get(lit as usize) {
             Some(Value::Str(name)) => Some(ArrayKey::Str(name.clone())),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         }
     };
     let old = store_in(object::data(&obj), &hit, dyn_key, v)?;
@@ -2945,6 +3020,7 @@ impl Vm {
         let stale = {
             let f = self.frame();
             let Ok(cache) = f.code().prop_cache.try_borrow() else {
+                std::hint::cold_path();
                 return false;
             };
             match cache.get(pid as usize) {
@@ -3044,6 +3120,7 @@ impl Vm {
             return Some(r);
         }
         if !self.prop_head_refill(pid) {
+            std::hint::cold_path();
             return None;
         }
         isset_prop_dims_in(self.user_frame_mut()?, pid, empty)
@@ -3055,6 +3132,7 @@ impl Vm {
     /// otherwise for the generic assignment.
     pub(crate) fn assign_prop_dims_fast(&mut self, pid: PlaceId, v: Value) -> Result<Value, Value> {
         let Some(f) = self.user_frame_mut() else {
+            std::hint::cold_path();
             return Err(v);
         };
         if !is_prop_dims_place(f, pid) {

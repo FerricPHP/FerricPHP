@@ -118,6 +118,7 @@ impl Vm {
     pub(crate) fn op_get_class(&mut self, a: Operand) -> VmResult<Value> {
         if matches!(a, Operand::Unused) {
             let Some(scope) = self.frame().scope().cloned() else {
+                std::hint::cold_path();
                 return Err(self.make_throw(
                     "Error",
                     "get_class() without arguments must be called from within a class",
@@ -366,6 +367,7 @@ impl Vm {
     }
 
     /// `ZVAL_UNDEFINED_OP*()` for a compiled-variable operand.
+    #[cold]
     fn warn_undefined_cv(&mut self, op: Operand) -> VmResult<()> {
         if let Operand::Cv(cv) = op {
             let name = self.frame().code().cv_names[cv as usize].clone();
@@ -381,13 +383,14 @@ impl Vm {
     #[inline(never)]
     fn special_func_fallback(&mut self, name: &str, v: Value) -> VmResult<Value> {
         let Some(Func::Builtin(b)) = self.functions.get(name.as_bytes()).cloned() else {
+            std::hint::cold_path();
             return Err(self.make_throw("Error", &format!("Call to undefined function {name}()")));
         };
         let mut call = PendingCall::new(Func::Builtin(b.clone()));
         call.args.push(Some(v));
         call.direct = true;
         let strict = self.frame().code().strict_types;
-        if self.observer.enabled {
+        if php_runtime::hint::unexpected(self.observer.enabled) {
             self.observer.quiet_builtin = true;
         }
         self.call_builtin(&b, call, strict)
@@ -1252,14 +1255,23 @@ pub(crate) fn quick_id(lc: &[u8]) -> Option<(u8, u32)> {
             b"trim" => QUICK_TRIM,
             b"ltrim" => QUICK_LTRIM,
             b"rtrim" => QUICK_RTRIM,
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         },
         fl::CASE => match lc {
             b"strtolower" => QUICK_LOWER,
             b"strtoupper" => QUICK_UPPER,
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         },
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     Some((id, class))
 }
@@ -1322,6 +1334,7 @@ pub(crate) fn quick_eval(id: u8, v: &Value) -> Option<Value> {
         // (A reference is the handler's: the tests answer of its value.)
         (id, v) if (QUICK_FAST..=QUICK_FAST + crate::call::fe::LAST).contains(&id) => {
             if matches!(v, Value::Reference(_)) {
+                std::hint::cold_path();
                 return None;
             }
             crate::call::fast_eval(id - QUICK_FAST, v)
@@ -1430,7 +1443,10 @@ pub(crate) fn quick_id_n(lc: &[u8], argc: usize) -> Option<(u8, u32)> {
         (b"trim", 2) => QUICK_TRIM,
         (b"ltrim", 2) => QUICK_LTRIM,
         (b"rtrim", 2) => QUICK_RTRIM,
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     Some((id, frameless_flags(lc) >> flags::FRAMELESS_SHIFT))
 }
@@ -1528,7 +1544,10 @@ pub(crate) fn quick_eval_2(id: u8, a: &Value, b: &Value) -> Option<Value> {
         (QUICK_RTRIM, Str(v), Str(chars)) if !has_char_range(chars.as_bytes()) => {
             Str(trim_chars(v, chars, TrimMode::Right))
         }
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     })
 }
 
@@ -1615,7 +1634,10 @@ fn in_array_identical(needle: &Value, haystack: &ZArray) -> Option<bool> {
             return Some(false);
         }
         Value::Null | Value::Bool(_) | Value::Float(_) => {}
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     }
     for v in haystack.values() {
         let hit = match v {
@@ -1650,7 +1672,10 @@ fn in_array_loose(needle: &Value, haystack: &ZArray) -> Option<bool> {
                         }
                         continue;
                     }
-                    _ => return None,
+                    _ => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 };
                 if ZStr::ptr_eq(n, s) {
                     return Some(true);
@@ -1677,7 +1702,10 @@ fn in_array_loose(needle: &Value, haystack: &ZArray) -> Option<bool> {
                             return Some(true);
                         }
                     }
-                    _ => return None,
+                    _ => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 }
             }
             Some(false)
@@ -1723,21 +1751,25 @@ impl Vm {
     #[inline]
     #[allow(clippy::too_many_lines)] // one call's steps in the handler's order
     pub(crate) fn frameless_icall_in_place(&mut self, dst: Option<u32>) -> Option<VmResult<Value>> {
-        if self.observer.enabled {
+        if php_runtime::hint::unexpected(self.observer.enabled) {
+            std::hint::cold_path();
             return None;
         }
         let frame = self.frames.last_mut()?;
         let call = frame.calls_mut().last_mut()?;
         let Func::Builtin(b) = &call.func else {
+            std::hint::cold_path();
             return None;
         };
         let class = (b.flags & flags::FRAMELESS) >> flags::FRAMELESS_SHIFT;
         if class == 0 || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0 {
+            std::hint::cold_path();
             return None;
         }
         let n = usize::from(call.inline_count);
         let sent = call.inline_args.get(..n)?;
         if !call.args.is_empty() || !plain_call(call) || !frameless_args(class, sent) {
+            std::hint::cold_path();
             return None;
         }
         // `in_array()`, `array_key_exists()` and the `str_contains()`
@@ -1936,6 +1968,7 @@ impl Vm {
     ) -> Option<VmResult<()>> {
         let class = (b.flags & flags::FRAMELESS) >> flags::FRAMELESS_SHIFT;
         if class == 0 || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0 {
+            std::hint::cold_path();
             return None;
         }
         let live = self.frames.len();
@@ -1944,6 +1977,7 @@ impl Vm {
             || frame.args().len() != n
             || !frameless_args(class, &frame.args())
         {
+            std::hint::cold_path();
             return None;
         }
         caller.set_ip(caller_ip);
@@ -2016,6 +2050,7 @@ impl Vm {
             // its shapes (`leaf_args`); every other class' is not.
             || (!matches!(id, leaf::ARR_POP | leaf::ARR_PUSH) && b.sends_ref_within(n))
         {
+            std::hint::cold_path();
             return None;
         }
         let live = self.frames.len();
@@ -2024,6 +2059,7 @@ impl Vm {
                 let caller = self.frames.pooled(live.checked_sub(1)?)?;
                 let frame = self.frames.pooled(live)?;
                 if caller.calls().len() != calls_len || frame.args().len() != n {
+                    std::hint::cold_path();
                     return None;
                 }
                 let mut sent: [&Value; MAX] = [&Value::Null; MAX];
@@ -2046,6 +2082,7 @@ impl Vm {
             let caller = self.frames.pooled(live.checked_sub(1)?)?;
             let frame = self.frames.pooled(live)?;
             if caller.calls().len() != calls_len || frame.args().len() != n {
+                std::hint::cold_path();
                 return None;
             }
             let mut sent: [&Value; MAX] = [&Value::Null; MAX];
@@ -2053,6 +2090,7 @@ impl Vm {
                 *slot = arg.as_ref()?;
             }
             if !self.leaf_args(id, &sent[..n]) {
+                std::hint::cold_path();
                 return None;
             }
         }
@@ -2205,7 +2243,10 @@ impl Vm {
                     b"str_contains" => search::str_contains(h, n),
                     b"str_starts_with" => search::str_starts_with(h, n),
                     b"str_ends_with" => search::str_ends_with(h, n),
-                    _ => return None,
+                    _ => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 };
                 Some(Ok(Value::Bool(r)))
             }
@@ -2267,9 +2308,13 @@ impl Vm {
                     Operand::Lit(l) => frame.code().literals.get(l as usize)?,
                     Operand::Cv(cv) => frame.slots.cvs().get(cv as usize)?.get()?,
                     Operand::Tmp(t) => frame.slots.tmps().get(t as usize)?,
-                    _ => return None,
+                    _ => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 };
                 if matches!(v, Value::Reference(_)) {
+                    std::hint::cold_path();
                     return None;
                 }
                 *slot = v;
@@ -2282,6 +2327,7 @@ impl Vm {
                 && direct_in_place(class)
                 && quick_id_n(name, n).is_none();
             if !direct && !frameless_args_ref(class, args) {
+                std::hint::cold_path();
                 return None;
             }
             match (class, args) {
@@ -2292,7 +2338,10 @@ impl Vm {
                         b"str_contains" => php_stdstr::search::str_contains(h, nd),
                         b"str_starts_with" => php_stdstr::search::str_starts_with(h, nd),
                         b"str_ends_with" => php_stdstr::search::str_ends_with(h, nd),
-                        _ => return None,
+                        _ => {
+                            std::hint::cold_path();
+                            return None;
+                        }
                     }))
                 }
                 (fl::KEY_EXISTS, [Value::Str(k), Value::Array(a)]) => {
@@ -2313,7 +2362,10 @@ impl Vm {
                     Got::Done(match args {
                         [a, b2] => quick_eval_2(id, a, b2)?,
                         [a, b2, c] => quick_eval_3(id, a, b2, c)?,
-                        _ => return None,
+                        _ => {
+                            std::hint::cold_path();
+                            return None;
+                        }
                     })
                 }
             }
@@ -2326,7 +2378,10 @@ impl Vm {
                     Err(e) => return Some(Err(self.rt_throw(e))),
                 }
             }
-            Got::InArray(..) => return None,
+            Got::InArray(..) => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         let frame = self.frames.last_mut()?;
         // Temporary arguments are consumed (their `Send`s would have moved
@@ -2371,9 +2426,13 @@ impl Vm {
                 Operand::Lit(l) => frame.code().literals.get(l as usize)?,
                 Operand::Cv(cv) => frame.slots.cvs().get(cv as usize)?.get()?,
                 Operand::Tmp(t) => frame.slots.tmps().get(t as usize)?,
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             };
             if matches!(arg, Value::Reference(_)) || !frameless_arg1(class, arg) {
+                std::hint::cold_path();
                 return None;
             }
             match class {
@@ -2454,11 +2513,13 @@ impl Vm {
         fc: &FramelessCall,
         ip: usize,
     ) -> Option<VmResult<()>> {
-        if self.observer.enabled {
+        if php_runtime::hint::unexpected(self.observer.enabled) {
+            std::hint::cold_path();
             return None;
         }
         let frame = self.frames.last_mut()?;
         if frame.symtab_attached() {
+            std::hint::cold_path();
             return None;
         }
         // The builtin's handle straight from its cache entry, tested
@@ -2467,14 +2528,17 @@ impl Vm {
             None => {
                 let cache = frame.code().fcall_cache.borrow();
                 let Some(Some(entry)) = cache.get(fc.name as usize) else {
+                    std::hint::cold_path();
                     return None;
                 };
                 let crate::opcode::CachedFuncKind::Builtin(b) = &entry.func else {
+                    std::hint::cold_path();
                     return None;
                 };
                 if b.flags & flags::FRAMELESS == 0
                     || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
                 {
+                    std::hint::cold_path();
                     return None;
                 }
                 Rc::clone(b)
@@ -2500,15 +2564,22 @@ impl Vm {
                 let b = match cached {
                     Some(Some(b)) => b,
                     // A user function took the name: the generic ops.
-                    Some(None) => return None,
+                    Some(None) => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                     None => match self.frameless_ns_first_run(ns, fc.name, slot)? {
                         Func::Builtin(b) => b,
-                        Func::User(_) => return None,
+                        Func::User(_) => {
+                            std::hint::cold_path();
+                            return None;
+                        }
                     },
                 };
                 if b.flags & flags::FRAMELESS == 0
                     || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
                 {
+                    std::hint::cold_path();
                     return None;
                 }
                 b

@@ -127,6 +127,7 @@ fn builtin_display(vm: &Vm, a: &Args) -> String {
 }
 
 /// Throws a `ValueError` "`func()`: Argument #n ($name) msg".
+#[cold]
 pub(crate) fn value_error(vm: &mut Vm, a: &Args, n: usize, msg: &str) -> crate::vm::Throw {
     let fname = builtin_display(vm, a);
     let pname = pname_of(a, n);
@@ -145,6 +146,7 @@ fn pname_of(a: &Args, n: usize) -> std::string::String {
 }
 
 /// Throws a `TypeError` "`func()`: Argument #n ($name) msg".
+#[cold]
 pub(crate) fn type_error(vm: &mut Vm, a: &Args, n: usize, msg: &str) -> crate::vm::Throw {
     let fname = builtin_display(vm, a);
     let pname = pname_of(a, n);

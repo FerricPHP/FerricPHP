@@ -108,6 +108,7 @@ impl Vm {
     }
 
     /// Reports an error at the current location.
+    #[cold]
     pub fn error(&mut self, level: i64, msg: &str) -> VmResult<()> {
         let (file, line) = self.current_location();
         self.error_at(level, msg, &file, line)
@@ -268,6 +269,7 @@ impl Vm {
     /// with the opline on `ZEND_INCLUDE_OR_EVAL`): `kind()` or
     /// `kind('name')` prefixes it, and under `html_errors` it is escaped and
     /// linked to the `function.kind` manual page.
+    #[cold]
     pub(crate) fn include_warning(&mut self, kind: &str, name: &[u8], msg: &str) -> VmResult<()> {
         self.include_error(level::WARNING, kind, name, msg)
     }
@@ -276,6 +278,7 @@ impl Vm {
     /// and notices while a wrapper `include` opens
     /// (`php_stream_open_for_zend_ex`, reported by the `php-ext-streams`
     /// include opener).
+    #[cold]
     pub fn include_error(
         &mut self,
         level: i64,
@@ -300,6 +303,7 @@ impl Vm {
     }
 
     /// Reports an error at a given location.
+    #[cold]
     pub fn error_at(&mut self, level: i64, msg: &str, file: &ZStr, line: u32) -> VmResult<()> {
         self.error_at_bytes(level, msg.as_bytes(), file, line)
     }
@@ -308,6 +312,7 @@ impl Vm {
     /// `E_CORE_ERROR` or `E_CORE_WARNING` has none (`get_filename_lineno()`
     /// of `Zend/zend.c`): it is reported in "Unknown" on line 0, also when
     /// a script's `ini_set()` raised it.
+    #[cold]
     pub fn error_bytes(&mut self, level: i64, msg: &[u8]) -> VmResult<()> {
         if level == level::CORE_ERROR || level == level::CORE_WARNING {
             return self.error_at_bytes(level, msg, &ZStr::from("Unknown"), 0);
@@ -318,6 +323,7 @@ impl Vm {
 
     /// Reports an error (binary-safe message) at a given location.
     #[allow(clippy::too_many_lines)]
+    #[cold]
     pub fn error_at_bytes(
         &mut self,
         level: i64,
@@ -653,6 +659,7 @@ impl Vm {
     }
 
     /// Reports a fatal error at the current location and returns the bailout.
+    #[cold]
     pub fn fatal(&mut self, msg: &str) -> Throw {
         let (file, line) = self.current_location();
         self.report_fatal(msg, &file, line);
@@ -660,10 +667,12 @@ impl Vm {
     }
 
     /// Reports a fatal error (`E_ERROR`) without user handlers.
+    #[cold]
     pub(crate) fn report_fatal(&mut self, msg: &str, file: &ZStr, line: u32) {
         self.report_fatal_bytes(msg.as_bytes(), file, line);
     }
 
+    #[cold]
     fn report_fatal_bytes(&mut self, msg: &[u8], file: &ZStr, line: u32) {
         crate::classlink::emit_recorded_before_fatal(self);
         self.note_error_backtrace(level::ERROR);

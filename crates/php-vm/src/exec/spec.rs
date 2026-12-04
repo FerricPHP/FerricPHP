@@ -168,7 +168,10 @@ pub(super) fn operand_simple(f: &Frame, op: Operand) -> Option<&Value> {
             return is_plain_value(v).then_some(v);
         }
         Operand::TmpKeep(t) => f.slots.tmps().get(t as usize)?,
-        Operand::Unused => return None,
+        Operand::Unused => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     match v {
         Value::Reference(_) => None,
@@ -365,10 +368,16 @@ fn cv_dim_hit_in(f: &Frame, cv: u32, dim: Operand) -> Option<Value> {
             guard = r.try_borrow()?;
             match &*guard {
                 Value::Array(a) => a,
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             }
         }
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     Some(match table_dim(arr, d)? {
         Value::Reference(r) => r.get(),
@@ -466,10 +475,12 @@ fn dims_value_of(f: &Frame, cur: &Value, segs: &[Seg]) -> Option<Value> {
     let mut cur = cur;
     for seg in segs {
         let Seg::Dim(dim) = seg else {
+            std::hint::cold_path();
             return None;
         };
         let key = dim_ref_in(f, *dim)?;
         let Value::Array(a) = cur else {
+            std::hint::cold_path();
             return None;
         };
         cur = table_dim(a, key)?;
@@ -510,6 +521,7 @@ impl ArgPlace {
         // A variable of a frame with an attached symbol table is left to
         // the walk, as the plain variable sends leave it (`send_in`).
         if cv_base && f.symtab_attached() {
+            std::hint::cold_path();
             return None;
         }
         Some(match (&p.base, p.segs.as_slice()) {
@@ -535,7 +547,10 @@ impl ArgPlace {
                 },
                 [],
             ) => ArgPlace::Static,
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         })
     }
 }
@@ -560,6 +575,7 @@ impl Frame {
     #[inline(never)]
     pub(crate) fn send_place_hit(&mut self, pid: PlaceId) -> Option<Value> {
         if self.kind() == FrameKind::Builtin {
+            std::hint::cold_path();
             return None;
         }
         match ArgPlace::of(self, pid)? {
@@ -575,9 +591,11 @@ impl Frame {
             ArgPlace::TmpDims(t) => {
                 let v = {
                     let Value::Array(a) = self.slots.tmps().get(t as usize)? else {
+                        std::hint::cold_path();
                         return None;
                     };
                     if a.refcount() < 2 {
+                        std::hint::cold_path();
                         return None;
                     }
                     let segs = &self.code().places.get(pid as usize)?.segs;
@@ -648,11 +666,13 @@ const MAX_WRITE_DIMS: usize = 4;
 fn write_keys_in(f: &Frame, place: PlaceId) -> Option<([Option<ArrayKey>; MAX_WRITE_DIMS], usize)> {
     let segs = &f.code().places.get(place as usize)?.segs;
     if segs.len() > MAX_WRITE_DIMS {
+        std::hint::cold_path();
         return None;
     }
     let mut keys: [Option<ArrayKey>; MAX_WRITE_DIMS] = Default::default();
     for (key, seg) in keys.iter_mut().zip(segs) {
         let Seg::Dim(dim) = seg else {
+            std::hint::cold_path();
             return None;
         };
         *key = Some(dim_key_in(f, *dim)?);
@@ -696,9 +716,11 @@ fn assign_dims(
     v: Value,
 ) -> Result<Value, Value> {
     let Some((first, rest)) = keys.split_first_mut() else {
+        std::hint::cold_path();
         return Err(v);
     };
     let Some(key) = first.take() else {
+        std::hint::cold_path();
         return Err(v);
     };
     if rest.is_empty() {
@@ -713,6 +735,7 @@ fn assign_dims(
         *elem = Value::Array(ZArray::new());
     }
     let Value::Array(inner) = elem else {
+        std::hint::cold_path();
         return Err(v);
     };
     assign_dims(inner.make_mut(), rest, v)
@@ -726,18 +749,24 @@ fn assign_dims(
 /// key warns on the generic path).
 fn assign_op_dims(tbl: &mut HashTable, keys: &[Option<ArrayKey>], op: BinaryOp, y: Num) -> bool {
     let Some((Some(key), rest)) = keys.split_first() else {
+        std::hint::cold_path();
         return false;
     };
     let Some(elem) = tbl.get_mut(key) else {
+        std::hint::cold_path();
         return false;
     };
     if rest.is_empty() {
         let x = match *elem {
             Value::Int(i) => Num::Int(i),
             Value::Float(v) => Num::Float(v),
-            _ => return false,
+            _ => {
+                std::hint::cold_path();
+                return false;
+            }
         };
         let Some(r) = num_bin(BinKind::Arith(op), x, y) else {
+            std::hint::cold_path();
             return false;
         };
         // A number replaces a number: no drop glue to run.
@@ -745,6 +774,7 @@ fn assign_op_dims(tbl: &mut HashTable, keys: &[Option<ArrayKey>], op: BinaryOp, 
         return true;
     }
     let Value::Array(inner) = elem else {
+        std::hint::cold_path();
         return false;
     };
     assign_op_dims(inner.make_mut(), rest, op, y)
@@ -800,6 +830,7 @@ fn isset_dim_in(f: &Frame, cv: u32, dim: Operand, empty: bool) -> Option<bool> {
         // from the end). `empty()` and other offsets: the generic op.
         Value::Str(s) if !empty => {
             let DimRef::Int(i) = key else {
+                std::hint::cold_path();
                 return None;
             };
             let len = i64::try_from(s.len()).ok()?;
@@ -810,10 +841,16 @@ fn isset_dim_in(f: &Frame, cv: u32, dim: Operand, empty: bool) -> Option<bool> {
             guard = r.try_borrow()?;
             match &*guard {
                 Value::Array(a) => a,
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             }
         }
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     let Some(v) = table_dim(arr, key) else {
         return Some(empty);
@@ -949,9 +986,11 @@ impl Vm {
         let f = self.frame_mut();
         let idx = cv as usize;
         let Some(slot) = f.slots.cvs_mut().get_mut(idx) else {
+            std::hint::cold_path();
             return Err(v);
         };
         if !is_plain_slot(slot.get()) {
+            std::hint::cold_path();
             return Err(v);
         }
         if let (Some(Value::Float(dst_f)), Value::Float(rf)) = (slot.as_mut(), &v) {
@@ -1020,6 +1059,7 @@ impl Vm {
                 // The main frame's variable is the global's value only
                 // while no top-level include or `eval` runs above it.
                 if !self.main_is_global_top() {
+                    std::hint::cold_path();
                     return None;
                 }
                 let main = self.frames.first()?;
@@ -1348,35 +1388,46 @@ impl Vm {
     #[inline]
     pub(super) fn concat_dims_cv_fast(&mut self, place: PlaceId, val: Operand) -> bool {
         let Some(f) = self.frames.last_mut() else {
+            std::hint::cold_path();
             return false;
         };
         let Some(p) = f.code().places.get(place as usize) else {
+            std::hint::cold_path();
             return false;
         };
         let crate::opcode::PlaceBase::Cv(cv) = p.base else {
+            std::hint::cold_path();
             return false;
         };
         if p.segs.is_empty() {
+            std::hint::cold_path();
             return false;
         }
         let Some((keys, n)) = write_keys_in(f, place) else {
+            std::hint::cold_path();
             return false;
         };
         let add = match plain_value_in(f, val) {
             Some(v @ (Value::Str(_) | Value::Int(_))) => v,
-            _ => return false,
+            _ => {
+                std::hint::cold_path();
+                return false;
+            }
         };
         let idx = cv as usize;
         let Some(slot) = f.slots.cvs().get(idx) else {
+            std::hint::cold_path();
             return false;
         };
         // SAFETY: no other reference into the slot is alive: the keys and
         // the appended value are owned copies.
         let val_mut = unsafe { slot.get_mut_unchecked() };
         let Some(Value::Array(arr)) = val_mut else {
+            std::hint::cold_path();
             return false;
         };
         if !dims_has_str(arr, &keys[..n]) {
+            std::hint::cold_path();
             return false;
         }
         if f.symtab_attached() {
@@ -1388,6 +1439,7 @@ impl Vm {
         }
         drop(add);
         if !ok {
+            std::hint::cold_path();
             return false;
         }
         release_place_str_tmps(f, place);

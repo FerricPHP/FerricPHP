@@ -507,26 +507,35 @@ impl Vm {
     fn concat_static_prop_fast(&mut self, pid: PlaceId, val: Operand, dst: Option<u32>) -> bool {
         let add = match self.peek_plain_value(val) {
             Some(v @ (Value::Str(_) | Value::Int(_))) => v,
-            _ => return false,
+            _ => {
+                std::hint::cold_path();
+                return false;
+            }
         };
         let cell = if let Some((cell, _)) = self.static_prop_cache_probe(pid) {
             cell
         } else {
             let Some((cell, _)) = self.static_place_cell(pid) else {
+                std::hint::cold_path();
                 return false;
             };
             cell
         };
         let Ok(mut slot) = cell.try_borrow_mut() else {
+            std::hint::cold_path();
             return false;
         };
         let Value::Str(s) = &mut *slot else {
+            std::hint::cold_path();
             return false;
         };
         match &add {
             Value::Str(t) if !ZStr::ptr_eq(s, t) => s.append_str(t),
             Value::Int(i) => s.append_long(*i),
-            _ => return false,
+            _ => {
+                std::hint::cold_path();
+                return false;
+            }
         }
         let keep = dst.map(|_| Value::Str(s.clone()));
         drop(slot);
@@ -553,6 +562,7 @@ impl Vm {
     pub(crate) fn inc_dec_static_prop_fast(&self, pid: PlaceId, kind: IncDecKind) -> Option<Value> {
         let (cell, typed) = self.static_place_cell(pid)?;
         if typed {
+            std::hint::cold_path();
             return None;
         }
         let mut slot = cell.try_borrow_mut().ok()?;

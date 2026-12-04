@@ -214,6 +214,7 @@ unsafe fn put_result(st: St, c: u32, v: Value) -> bool {
     // SAFETY: the caller's contract.
     let slot = unsafe { tmp_slot(st, c) };
     if !is_scalar(slot) {
+        std::hint::cold_path();
         return false;
     }
     // A scalar has nothing to drop.
@@ -235,6 +236,7 @@ pub(super) unsafe extern "C" fn strlen_cv(frame: *mut Frame, inst: *const Inst) 
     let st = unsafe { frame_st(frame) };
     // SAFETY: the caller's contract: `a` is a validated variable offset.
     let Some(Value::Str(s)) = (unsafe { &*cv_slot(st, inst.a) }) else {
+        std::hint::cold_path();
         return false;
     };
     let n = i64::try_from(s.len()).unwrap_or(i64::MAX);
@@ -256,6 +258,7 @@ pub(super) unsafe extern "C" fn count_cv(frame: *mut Frame, inst: *const Inst) -
     let st = unsafe { frame_st(frame) };
     // SAFETY: as in `strlen_cv`.
     let Some(Value::Array(a)) = (unsafe { &*cv_slot(st, inst.a) }) else {
+        std::hint::cold_path();
         return false;
     };
     let n = i64::try_from(a.len()).unwrap_or(i64::MAX);
@@ -289,10 +292,12 @@ pub(super) unsafe extern "C" fn frameless_quick(frame: *mut Frame, inst: *const 
     // SAFETY: the caller's contract: a row of the frame's tape.
     let inst = unsafe { &*inst };
     if super::jit::OBSERVER_ON.load(std::sync::atomic::Ordering::Relaxed) {
+        std::hint::cold_path();
         return Br::Decline;
     }
     // SAFETY: the caller's contract: `frame` is the current frame.
     if !frameless_site_known(unsafe { (*frame).code() }, inst) {
+        std::hint::cold_path();
         return Br::Decline;
     }
     // SAFETY: the caller's contract.
@@ -334,6 +339,7 @@ pub(super) unsafe extern "C" fn frameless_quick_known(frame: *mut Frame, inst: *
     // SAFETY: the caller's contract: a row of the frame's tape.
     let inst = unsafe { &*inst };
     if super::jit::OBSERVER_ON.load(std::sync::atomic::Ordering::Relaxed) {
+        std::hint::cold_path();
         return Br::Decline;
     }
     // SAFETY: the caller's contract.
@@ -373,9 +379,11 @@ unsafe fn quick_body(frame: *mut Frame, inst: &Inst) -> Br {
             // SAFETY: `dst` is the validated result field.
             || (dst != NO_DST && dst != inst.a && !is_scalar(unsafe { tmp_slot(st, dst) }))
         {
+            std::hint::cold_path();
             return Br::Decline;
         }
         let Some(r) = crate::special::quick_eval(inst.e, arg) else {
+            std::hint::cold_path();
             return Br::Decline;
         };
         // The argument is consumed, as its `Send` moved it: nothing refers
@@ -404,9 +412,11 @@ unsafe fn quick_body(frame: *mut Frame, inst: &Inst) -> Br {
     // A result slot holding a value to release is the generic op's.
     // SAFETY: `dst` is the validated result field.
     if dst != NO_DST && !is_scalar(unsafe { tmp_slot(st, dst) }) {
+        std::hint::cold_path();
         return Br::Decline;
     }
     let Some(r) = crate::special::quick_eval(inst.e, v) else {
+        std::hint::cold_path();
         return Br::Decline;
     };
     // SAFETY: as above; the slot was just seen to hold a scalar.
@@ -483,11 +493,13 @@ unsafe fn frameless_quick_n<const COUNT: u8>(frame: *mut Frame, inst: &Inst) -> 
         || (count == 3 && kc == Q_TMP && inst.d == dst);
     // SAFETY: `dst` is the validated result field.
     if dst != NO_DST && !over_arg && !is_scalar(unsafe { tmp_slot(st, dst) }) {
+        std::hint::cold_path();
         return Br::Decline;
     }
     // SAFETY: `inst.a` is an offset of kind `ka` that `lower` validated; the
     // references below are dropped before the temporaries are consumed.
     let Some(a) = (unsafe { q_arg(st, ka, inst.a) }) else {
+        std::hint::cold_path();
         return Br::Decline;
     };
     let result = match count {
@@ -495,6 +507,7 @@ unsafe fn frameless_quick_n<const COUNT: u8>(frame: *mut Frame, inst: &Inst) -> 
         2 => {
             // SAFETY: as for `a`: `inst.b` is a validated offset of kind `kb`.
             let Some(b) = (unsafe { q_arg(st, kb, inst.b) }) else {
+                std::hint::cold_path();
                 return Br::Decline;
             };
             crate::special::quick_eval_2(inst.e, a, b)
@@ -504,12 +517,14 @@ unsafe fn frameless_quick_n<const COUNT: u8>(frame: *mut Frame, inst: &Inst) -> 
             // kinds `kb` and `kc`.
             let (Some(b), Some(c)) = (unsafe { (q_arg(st, kb, inst.b), q_arg(st, kc, inst.d)) })
             else {
+                std::hint::cold_path();
                 return Br::Decline;
             };
             crate::special::quick_eval_3(inst.e, a, b, c)
         }
     };
     let Some(r) = result else {
+        std::hint::cold_path();
         return Br::Decline;
     };
     // The arguments are not read past this point (the jump polls for what
@@ -580,7 +595,10 @@ pub(super) unsafe extern "C" fn type_check_jmp_cv(frame: *mut Frame, inst: *cons
     match unsafe { type_test(st, inst.a, inst.k) } {
         Some(r) if r == (inst.e != 0) => Br::Jump,
         Some(_) => Br::Fall,
-        None => Br::Decline,
+        None => {
+            std::hint::cold_path();
+            Br::Decline
+        }
     }
 }
 
@@ -644,6 +662,9 @@ pub(super) unsafe extern "C" fn isset_jmp_cv(frame: *mut Frame, inst: *const Ins
     match unsafe { isset_test(st, inst.a, inst.b != 0) } {
         Some(r) if r == (inst.e != 0) => Br::Jump,
         Some(_) => Br::Fall,
-        None => Br::Decline,
+        None => {
+            std::hint::cold_path();
+            Br::Decline
+        }
     }
 }

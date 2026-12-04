@@ -299,6 +299,7 @@ fn zval_value_name(v: &Value) -> String {
 /// `zend_verify_ref_array_assignable`: the message of the error raised
 /// when a `null`/`false` held by `r` would be auto-vivified into an array,
 /// `None` when that is allowed (or `r` is untyped).
+#[cold]
 pub(crate) fn auto_init_error(r: &PhpRef) -> Option<String> {
     r.meta()?;
     type_sources(r)
@@ -315,6 +316,7 @@ pub(crate) fn auto_init_error(r: &PhpRef) -> Option<String> {
 
 /// For a write walk about to auto-vivify the value held by reference `r`
 /// into an array: the error message when a type source forbids it.
+#[cold]
 pub(crate) fn walk_auto_init_error(r: &PhpRef) -> Option<String> {
     r.meta()?;
     match r.try_borrow().as_deref() {
@@ -464,6 +466,7 @@ impl Vm {
             .then_some(tmp))
     }
 
+    #[cold]
     fn ref_type_error(&mut self, src: &SourceProp, v: &Value) -> Throw {
         let msg = format!(
             "Cannot assign {} to reference held by property {} of type {}",
@@ -474,6 +477,7 @@ impl Vm {
         self.make_throw("TypeError", &msg)
     }
 
+    #[cold]
     fn conflicting_coercion_error(&mut self, a: &SourceProp, b: &SourceProp, v: &Value) -> Throw {
         let msg = format!(
             "Cannot assign {} to reference held by property {} of type {} and property {} of type {}, as this would result in an inconsistent type conversion",
@@ -1220,6 +1224,7 @@ impl Vm {
     }
 
     /// `zend_throw_auto_init_in_prop_error`.
+    #[cold]
     fn auto_init_in_prop_error(&mut self, prop: &Rc<PropInfo>) -> Throw {
         let src = self.source_of(prop);
         let msg = format!(
@@ -1230,6 +1235,7 @@ impl Vm {
         self.make_throw("TypeError", &msg)
     }
 
+    #[cold]
     fn uninit_static_error(&mut self, prop: &PropInfo) -> Throw {
         let msg = format!(
             "Typed static property {}::${} must not be accessed before initialization",

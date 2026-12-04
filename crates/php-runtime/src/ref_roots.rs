@@ -293,7 +293,6 @@ pub fn array_released(a: &ZArray) {
 /// `GC_REMOVE_FROM_BUFFER` of the array block `p`, being freed, whose mark
 /// is `mark` (not 0): its slot is freed (the next root reuses it), unless
 /// the slot holds another block. Nothing here drops a value.
-#[cold]
 #[inline(never)]
 pub(crate) fn array_freed(p: *const ArrBox, mark: u32) {
     if mark == ZArray::GC_IMMUTABLE {

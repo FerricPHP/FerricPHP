@@ -299,6 +299,7 @@ impl JitCtx {
     #[inline]
     pub(crate) fn maybe_for_tape(tape: &Tape, tape_slice: &[Inst]) -> Option<JitCtx> {
         if !enabled() {
+            std::hint::cold_path();
             return None;
         }
         // SAFETY: the loads pair with [`Tape`]'s stores at decode; a
@@ -312,6 +313,7 @@ impl JitCtx {
             )
         };
         if cnt.is_null() || tr.is_null() {
+            std::hint::cold_path();
             return None;
         }
         Some(JitCtx {
@@ -1241,6 +1243,7 @@ fn classify(st: &St, inst: &Inst) -> Option<(u16, JitMeta)> {
         TOp::NumAssignOpC => {
             let (ka, kb) = (inst.k >> 4, inst.k & 0xf);
             if ka != KC {
+                std::hint::cold_path();
                 return None;
             }
             JitMeta {
@@ -1332,7 +1335,10 @@ fn classify(st: &St, inst: &Inst) -> Option<(u16, JitMeta)> {
                 MOVE_CV => KC,
                 MOVE_TMP => KT,
                 MOVE_LIT => KL,
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             };
             JitMeta {
                 class: C_ASSIGN_R,
@@ -1394,7 +1400,10 @@ fn plan_move(st: &St, inst: &Inst) -> Option<JitMeta> {
                     ),
                     TAG_NULL => (KL, CONST_NULL, 0),
                     TAG_BOOL => (KL, CONST_BOOL, i64::from(*p.add(BOOL_BYTE as usize))),
-                    _ => return None,
+                    _ => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 }
             }
         }
@@ -1703,18 +1712,25 @@ fn jit_site_in_place(
                 // the frame running the trace.
                 SiteArg::Lit(p) => match unsafe { &*p } {
                     php_runtime::Value::Str(z) => z,
-                    _ => return None,
+                    _ => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 },
                 a => match BuiltinSite::sent(a, f)? {
                     php_runtime::Value::Str(z) => {
                         pattern_owned = z.clone();
                         &pattern_owned
                     }
-                    _ => return None,
+                    _ => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 },
             };
             // Held apart from the frame: the subject may be `$matches`.
             let php_runtime::Value::Str(subject) = BuiltinSite::sent(s.args[1], f)? else {
+                std::hint::cold_path();
                 return None;
             };
             let subject = subject.clone();
@@ -1736,6 +1752,7 @@ fn jit_site_call(vm: &mut crate::vm::Vm, f: &mut crate::vm::Frame, s: &BuiltinSi
         let Some(v) = BuiltinSite::sent(a, f).filter(|v| {
             s.bits[k] == u32::MAX || crate::func::accepted_param(v, s.bits[k], &s.b, k)
         }) else {
+            std::hint::cold_path();
             return false;
         };
         *slot = v;
@@ -2061,10 +2078,12 @@ fn keyed_row_helper(op: TOp) -> usize {
 fn plan_new(code: &crate::opcode::Code, tape: &[Inst], i: usize) -> Option<(JitMeta, usize)> {
     let inst = tape.get(i)?;
     if inst.b >= code.num_tmps {
+        std::hint::cold_path();
         return None;
     }
     let end = jump_target(tape, i);
     if end <= i || end > tape.len() {
+        std::hint::cold_path();
         return None;
     }
     let handler = jit_row_new as *const ();
@@ -2614,6 +2633,7 @@ fn plan_row(code: &crate::opcode::Code, i: usize, inst: &Inst) -> Option<(u16, J
         // result replaces what its temporary held.
         TOp::RopeT => {
             let Some(Op::Rope { parts, .. }) = code.ops.get(inst.a as usize) else {
+                std::hint::cold_path();
                 return None;
             };
             (m.db, m.arith) = (
@@ -2637,6 +2657,7 @@ fn plan_row(code: &crate::opcode::Code, i: usize, inst: &Inst) -> Option<(u16, J
         // `p`; the row covers the `Nop`s behind an op at its `InitFCall`.
         TOp::FramelessQ => {
             let Some(Op::FramelessICall(fc)) = code.ops.get(i) else {
+                std::hint::cold_path();
                 return None;
             };
             m.db = u32::try_from(inst.p as u64 & 0xffff_ffff).ok()?;
@@ -2666,7 +2687,10 @@ fn plan_row(code: &crate::opcode::Code, i: usize, inst: &Inst) -> Option<(u16, J
             };
             (C_ROW, handler, 1 + fc.tail())
         }
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     m.class = class;
     m.lit_a = i64::try_from(handler as usize).ok()?;
@@ -2782,6 +2806,7 @@ fn classify_float(st: &St, tape: &[Inst], i: usize) -> Option<(u16, JitMeta)> {
     }
     let mut m = inst.op.jit_meta()?;
     if !matches!(m.class, J_ARITH_TMP | J_ARITH_CV | J_CMP | J_ASSIGN_OP) {
+        std::hint::cold_path();
         return None;
     }
     if m.ka == KL {
@@ -2803,6 +2828,7 @@ fn classify_float(st: &St, tape: &[Inst], i: usize) -> Option<(u16, JitMeta)> {
         }
     }
     if m.lf == 0 {
+        std::hint::cold_path();
         return None;
     }
     match m.class {
@@ -2816,6 +2842,7 @@ fn classify_float(st: &St, tape: &[Inst], i: usize) -> Option<(u16, JitMeta)> {
         }
         J_CMP => {
             if inst.k & crate::opcode::cmp_outcome::IDENTITY != 0 || jump_target(tape, i) <= i {
+                std::hint::cold_path();
                 return None;
             }
             m.class = J_CMPS;
@@ -2823,6 +2850,7 @@ fn classify_float(st: &St, tape: &[Inst], i: usize) -> Option<(u16, JitMeta)> {
         }
         _ => {
             if m.arith > 2 || m.lf != 2 || !cv_holds_float(st, KC, inst.a) {
+                std::hint::cold_path();
                 return None;
             }
             m.class = J_ASSIGN_OPS;
@@ -3427,9 +3455,11 @@ fn prop_dst(code: &crate::opcode::Code, dst: Option<u32>) -> Option<u32> {
 /// the direction and `kc` the post-ness of the `IncDecKind`.
 fn plan_prop_incdec(scope: usize, code: &crate::opcode::Code, inst: &Inst) -> Option<JitMeta> {
     let Some(Op::IncDecObjProp { place, kind, dst }) = code.ops.get(inst.d as usize) else {
+        std::hint::cold_path();
         return None;
     };
     if *place != inst.a {
+        std::hint::cold_path();
         return None;
     }
     let mut m = prop_common(scope, code, inst, PC_READ | PC_WRITE)?;
@@ -3980,6 +4010,7 @@ fn plan_dim(st: &St, code: &crate::opcode::Code, inst: &Inst) -> Option<(u16, Ji
     // must be an int, or (`key`: the offset of a read) a string.
     let operand = |kind: u8, idx: u32, key: bool| -> Option<(u8, u32, i64, bool)> {
         if idx >= super::SLOT_LIMIT {
+            std::hint::cold_path();
             return None;
         }
         match kind {
@@ -4007,6 +4038,7 @@ fn plan_dim(st: &St, code: &crate::opcode::Code, inst: &Inst) -> Option<(u16, Ji
         }
     };
     if inst.a >= super::SLOT_LIMIT || inst.a as usize >= code.cv_names.len() {
+        std::hint::cold_path();
         return None;
     }
     let sb = inst.a << SLOT_SHIFT;
@@ -4019,6 +4051,7 @@ fn plan_dim(st: &St, code: &crate::opcode::Code, inst: &Inst) -> Option<(u16, Ji
             // off, its compile wasted (`read_str_offset` in
             // Zend/micro_bench.php).
             if matches!(cv_now(st, sb), Some(php_runtime::Value::Str(_))) {
+                std::hint::cold_path();
                 return None;
             }
             let (kb, slot, lit_b, _) = operand(dk, inst.b, true)?;
@@ -4029,11 +4062,13 @@ fn plan_dim(st: &St, code: &crate::opcode::Code, inst: &Inst) -> Option<(u16, Ji
             let (kc, db, step) = if inst.d == u32::MAX {
                 let t = u32::try_from(inst.p).ok()?;
                 if t >= code.num_tmps || t >= super::SLOT_LIMIT {
+                    std::hint::cold_path();
                     return None;
                 }
                 (KT, t << SLOT_SHIFT, 1)
             } else {
                 if inst.d as usize >= code.cv_names.len() || inst.d >= super::SLOT_LIMIT {
+                    std::hint::cold_path();
                     return None;
                 }
                 (KC, inst.d << SLOT_SHIFT, 2)
@@ -4077,6 +4112,7 @@ fn plan_dim(st: &St, code: &crate::opcode::Code, inst: &Inst) -> Option<(u16, Ji
                     DIM_OP_ADD | DIM_OP_SUB | DIM_OP_MUL | DIM_OP_OR | DIM_OP_AND | DIM_OP_XOR
                 );
                 if kb == KSKIP || !known {
+                    std::hint::cold_path();
                     return None;
                 }
                 (C_DIMOP, inst.e)
@@ -4555,6 +4591,7 @@ fn plan_vm_read(code: &crate::opcode::Code, i: usize) -> Option<(JitMeta, usize)
             ..
         } => {
             if cv as usize >= code.cv_names.len() {
+                std::hint::cold_path();
                 return None;
             }
             (KC, cv << SLOT_SHIFT, 2)
@@ -4570,7 +4607,10 @@ fn plan_vm_read(code: &crate::opcode::Code, i: usize) -> Option<(JitMeta, usize)
             mode: FetchMode::Read,
             ..
         } => (KT, tmp(dst)?, 1),
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     let m = JitMeta {
         class: C_VMREAD,
@@ -4589,6 +4629,7 @@ fn plan_vm_read(code: &crate::opcode::Code, i: usize) -> Option<(JitMeta, usize)
 fn global_tag_now(st: &St, at: usize) -> Option<u8> {
     let vm = TRACE_VM.with(Cell::get);
     if vm.is_null() || st.f.is_null() {
+        std::hint::cold_path();
         return None;
     }
     // SAFETY: `TRACE_VM` names the VM of the frame the plan is made in
@@ -6571,7 +6612,10 @@ fn jcc_for(mask: u8) -> Option<u8> {
         4 => 0x8F, // jg
         5 => 0x85, // jne
         6 => 0x8D, // jge
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     })
 }
 
@@ -9189,11 +9233,15 @@ impl Emitter {
                 // (`plan_dim`), alive as long as the trace.
                 let lit = unsafe { &*(m.lit_b as *const php_runtime::Value) };
                 let php_runtime::Value::Int(at) = lit else {
+                    std::hint::cold_path();
                     return false;
                 };
                 self.movabs(true, *at);
             }
-            _ => return false,
+            _ => {
+                std::hint::cold_path();
+                return false;
+            }
         }
         let direct = self.synth_label();
         // What the variable holds: an array, or a reference to one.
@@ -9679,6 +9727,7 @@ fn native_callee(
 ) -> Option<(usize, usize)> {
     let cache = code.fcall_cache.try_borrow().ok()?;
     let Some(Func::User(callee)) = cache.get(name as usize)?.as_ref()?.get() else {
+        std::hint::cold_path();
         return None;
     };
     if Rc::ptr_eq(&callee, uf) {
@@ -10343,6 +10392,7 @@ fn emit_native(plan: &NPlan) -> (Vec<u8>, usize) {
 /// Compile `uf` whole: its entry's address, or `None` when it is refused.
 fn compile_native(uf: &Rc<crate::func::UserFunction>, sig: u8) -> Option<usize> {
     if TRACES.load(Ordering::Relaxed) >= MAX_TRACES {
+        std::hint::cold_path();
         return None;
     }
     let _g = COMPILE
@@ -10351,6 +10401,7 @@ fn compile_native(uf: &Rc<crate::func::UserFunction>, sig: u8) -> Option<usize> 
     let plan = plan_native(uf, sig)?;
     let (code, body) = if cfg!(target_arch = "aarch64") {
         if plan.sig != 0 || plan.ret != nx::NK_INT {
+            std::hint::cold_path();
             return None;
         }
         a64::emit_native(&plan)?
@@ -10388,10 +10439,12 @@ pub(crate) fn native_call(
     let shape = &uf.call_shape;
     let mut entry = shape.native.get();
     if entry == NATIVE_REFUSED {
+        std::hint::cold_path();
         return None;
     }
     if entry == 0 {
         if shape.native_count.get() == 0 && settle_early(uf) {
+            std::hint::cold_path();
             return None;
         }
         let n = shape.native_count.get() + 1;
@@ -10407,10 +10460,12 @@ pub(crate) fn native_call(
         };
         shape.native.set(entry);
         if entry == NATIVE_REFUSED {
+            std::hint::cold_path();
             return None;
         }
     }
     if shape.native_sig.get() != sig {
+        std::hint::cold_path();
         return None;
     }
     let mut a = [0i64; NATIVE_MAX_ARGS];
@@ -10507,6 +10562,7 @@ fn place(code: &[u8]) -> Option<*mut u8> {
 /// (like the trace pages themselves). `None` when the mapping fails.
 fn mmap_scratch(total: usize) -> Option<*mut u8> {
     if total == 0 {
+        std::hint::cold_path();
         return None;
     }
     let len = total.next_multiple_of(PAGE);
@@ -10522,6 +10578,7 @@ fn mmap_scratch(total: usize) -> Option<*mut u8> {
         )
     };
     if p == (-1isize) as *mut c_void {
+        std::hint::cold_path();
         return None;
     }
     Some(p.cast::<u8>())
@@ -10889,6 +10946,7 @@ fn refused_edge(ctx: &JitCtx, target: *const Inst) -> *const Inst {
 /// As [`back_edge`]; `st` holds the slot bases of the frame.
 #[inline(never)]
 #[allow(clippy::too_many_lines)] // every way a trace leaves, in one place
+#[cold]
 unsafe fn back_edge_slow(
     st: St,
     ctx: &JitCtx,
@@ -11293,6 +11351,7 @@ fn plan_extra_row(code: &crate::opcode::Code, inst: &Inst) -> Option<(u16, JitMe
         }
         TOp::FetchObjProp | TOp::FetchObjPropTo => {
             if !plain_prop_place(code, inst.a) {
+                std::hint::cold_path();
                 return None;
             }
             m.db = tmp(inst.b)?;
@@ -11313,9 +11372,13 @@ fn plan_extra_row(code: &crate::opcode::Code, inst: &Inst) -> Option<(u16, JitMe
                 } => (*place, Some(*val), *dst, false),
                 Op::IncDecObjProp { place, dst, .. } => (*place, None, *dst, false),
                 Op::IssetObjProp { place, dst, .. } => (*place, None, Some(*dst), true),
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             };
             if place != inst.a || !plain_prop_place(code, place) {
+                std::hint::cold_path();
                 return None;
             }
             if let Some(Operand::Tmp(t)) = val {
@@ -11336,7 +11399,10 @@ fn plan_extra_row(code: &crate::opcode::Code, inst: &Inst) -> Option<(u16, JitMe
             m.inc = false;
             jit_row_exit as *const ()
         }
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     m.class = C_ROW;
     m.lit_a = i64::try_from(handler as usize).ok()?;
@@ -11363,6 +11429,7 @@ fn plan_prop_row(
         return Some((class, m));
     }
     if missed {
+        std::hint::cold_path();
         return None;
     }
     plan_extra_row(code, inst).map(|(c, m, _)| (c, m))

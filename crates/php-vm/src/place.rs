@@ -565,6 +565,7 @@ fn string_offset(dim: &Value, diags: &mut Diags, unset: bool) -> Result<i64, Wal
                 }
             }
             if unset {
+                std::hint::cold_path();
                 return Err(WalkErr::Error("Cannot unset string offsets".into()));
             }
             Err(WalkErr::TypeError(
@@ -782,6 +783,7 @@ fn assign_string_offset(
         Value::Object(_) | Value::Reference(_) => return Err(WalkErr::StringOffsetObject),
     };
     if bytes.is_empty() {
+        std::hint::cold_path();
         return Err(WalkErr::Error(
             "Cannot assign an empty string to a string offset".into(),
         ));
@@ -1153,6 +1155,7 @@ fn slow_key(
     }
     if k.is_null() {
         if let Some(step) = undefined_offset_site(arr, segs, i, diags) {
+            std::hint::cold_path();
             return Err(step);
         }
     }
@@ -1167,6 +1170,7 @@ fn slow_key(
     let key = key_of(k, diags, ctx).map_err(Step::Err)?;
     if diags.len() > n {
         if let Some(step) = key_site(arr, i, diags, n) {
+            std::hint::cold_path();
             return Err(step);
         }
     }
@@ -1358,10 +1362,12 @@ fn record_append(seg: usize, key: i64) {
 /// appended (the walk is repeated over `segs` as is).
 fn take_appended_segs(segs: &[RSeg]) -> Option<Vec<RSeg>> {
     if !segs.iter().any(|s| matches!(s, RSeg::Append)) {
+        std::hint::cold_path();
         return None;
     }
     let rec = APPENDED.with(|a| std::mem::take(&mut *a.borrow_mut()));
     if rec.is_empty() {
+        std::hint::cold_path();
         return None;
     }
     let mut out = segs.to_vec();
@@ -1437,6 +1443,7 @@ fn concat_cv_in_place(
 ) -> Option<Value> {
     let p = &f.code().places[pid as usize];
     let (PlaceBase::Cv(cv), true) = (&p.base, p.segs.is_empty()) else {
+        std::hint::cold_path();
         return None;
     };
     let idx = *cv as usize;
@@ -1445,10 +1452,14 @@ fn concat_cv_in_place(
     // operand or a literal, never a borrow of a variable slot.
     let val = unsafe { slot.get_mut_unchecked() };
     let Some(Value::Str(s)) = val else {
+        std::hint::cold_path();
         return None;
     };
     match rhs {
-        Value::Str(add) if ZStr::ptr_eq(s, add) => return None,
+        Value::Str(add) if ZStr::ptr_eq(s, add) => {
+            std::hint::cold_path();
+            return None;
+        }
         Value::Str(add) => {
             if f.symtab_attached() {
                 f.unsync_cv_from_symtab(*cv);
@@ -1461,7 +1472,10 @@ fn concat_cv_in_place(
             }
             s.append_long(*i);
         }
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     }
     if f.symtab_attached() {
         f.sync_cv_to_symtab(*cv, &Value::Str(s.clone()));
@@ -1631,18 +1645,24 @@ pub(crate) fn apply_final(v: &mut Value, wop: &mut WOp) -> Step {
 /// write-back of a compound assignment is skipped.
 fn concat_in_place(slot: &mut Value, segs: &[RSeg], wop: &mut WOp) -> Option<Step> {
     let WOp::AssignOp(BinaryOp::Concat, rhs) = wop else {
+        std::hint::cold_path();
         return None;
     };
     if segs.iter().any(|seg| matches!(seg, RSeg::Append)) {
+        std::hint::cold_path();
         return None;
     }
     let Value::Str(s) = slot else {
+        std::hint::cold_path();
         return None;
     };
     match rhs {
         Value::Str(add) => s.append_str(add),
         Value::Int(i) => s.append_long(*i),
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     }
     let result = Value::Str(s.clone());
     *wop = WOp::FetchRw;
@@ -1655,6 +1675,7 @@ fn concat_in_place(slot: &mut Value, segs: &[RSeg], wop: &mut WOp) -> Option<Ste
 /// [`WOp::AssignDeref`] walk, whose containers are unshared arrays.
 fn last_entry(v: &Value, segs: &[RSeg], i: usize, src: &PhpRef) -> Option<usize> {
     if i >= segs.len() {
+        std::hint::cold_path();
         return None;
     }
     match v {
@@ -1669,7 +1690,10 @@ fn last_entry(v: &Value, segs: &[RSeg], i: usize, src: &PhpRef) -> Option<usize>
             let key = match &segs[i] {
                 RSeg::Append => a.last().map(|(k, _)| k.clone())?,
                 RSeg::Dim(k) => key_of(k, &mut Vec::new(), KeyCtx::Write).ok()?,
-                RSeg::Prop(_) => return None,
+                RSeg::Prop(_) => {
+                    std::hint::cold_path();
+                    return None;
+                }
             };
             last_entry(a.get(&key)?, segs, i + 1, src)
         }
@@ -1785,10 +1809,12 @@ impl Vm {
     #[inline]
     fn cv_read_base(&self, base: &PlaceBase) -> Option<RBase> {
         let PlaceBase::Cv(cv) = base else {
+            std::hint::cold_path();
             return None;
         };
         let f = self.frame();
         if f.symtab_attached() {
+            std::hint::cold_path();
             return None;
         }
         let cv = *cv as usize;
@@ -2150,14 +2176,17 @@ impl Vm {
     #[inline]
     fn cv_assign_ref_fast(&mut self, pid: PlaceId, v: Value) -> Result<Value, Value> {
         let Value::Reference(r) = v else {
+            std::hint::cold_path();
             return Err(v);
         };
         let Some(f) = self.frames.last_mut() else {
+            std::hint::cold_path();
             return Err(Value::Reference(r));
         };
         // Not the main script's frame: the global table may still hold its
         // own handle of the old value ([`Vm::bare_cv_slot`]).
         if f.symtab_attached() || f.kind() != crate::vm::FrameKind::Function {
+            std::hint::cold_path();
             return Err(Value::Reference(r));
         }
         let cv = match f.code().places.get(pid as usize) {
@@ -2168,6 +2197,7 @@ impl Vm {
             _ => return Err(Value::Reference(r)),
         };
         let Some(slot) = f.slots.cvs_mut().get_mut(cv) else {
+            std::hint::cold_path();
             return Err(Value::Reference(r));
         };
         let old = slot.set(Some(Value::Reference(r.clone())));
@@ -2204,10 +2234,12 @@ impl Vm {
                 crate::vm::FrameKind::Main | crate::vm::FrameKind::Function
             )
         {
+            std::hint::cold_path();
             return None;
         }
         let p = f.code().places.get(pid as usize)?;
         let (PlaceBase::Cv(cv), true) = (&p.base, p.segs.is_empty()) else {
+            std::hint::cold_path();
             return None;
         };
         let cv = *cv as usize;
@@ -2243,6 +2275,7 @@ impl Vm {
                     crate::vm::FrameKind::Main | crate::vm::FrameKind::Function
                 )
             {
+                std::hint::cold_path();
                 return None;
             }
             let p = f.code().places.get(pid as usize)?;
@@ -2252,7 +2285,10 @@ impl Vm {
                 (PlaceBase::Cv(_) | PlaceBase::This, [Seg::Prop(Operand::Lit(_)), Seg::Dim(k)]) => {
                     Shape::PropDim(quiet_key(f, *k)?)
                 }
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             }
         };
         match shape {
@@ -2332,6 +2368,7 @@ impl Vm {
     #[inline]
     fn cv_unset_fast(&mut self, pid: PlaceId) -> bool {
         let Some(cv) = self.bare_cv_slot(pid) else {
+            std::hint::cold_path();
             return false;
         };
         let Some(slot) = self
@@ -2339,6 +2376,7 @@ impl Vm {
             .last_mut()
             .and_then(|f| f.slots.cvs_mut().get_mut(cv as usize))
         else {
+            std::hint::cold_path();
             return false;
         };
         let old = slot.set(None);
@@ -2388,9 +2426,11 @@ impl Vm {
         v: Value,
     ) -> Result<VmResult<Value>, Value> {
         let Some(cv) = self.bare_cv_slot(pid) else {
+            std::hint::cold_path();
             return Err(v);
         };
         let Some(f) = self.frames.last() else {
+            std::hint::cold_path();
             return Err(v);
         };
         let vars = Rc::as_ptr(f.vars_store());
@@ -2404,6 +2444,7 @@ impl Vm {
             None => return Err(v),
         };
         if op == BinaryOp::Add && matches!((&cur, &v), (Value::Array(_), Value::Array(_))) {
+            std::hint::cold_path();
             return Err(v);
         }
         let nv = match self.assign_op_value(op, &cur, &v) {
@@ -2476,10 +2517,12 @@ impl Vm {
         use BinaryOp::{Add, BitAnd, BitOr, BitXor, Div, Mod, Mul, ShiftLeft, ShiftRight, Sub};
         let f = self.frames.last()?;
         if f.symtab_attached() {
+            std::hint::cold_path();
             return None;
         }
         let p = f.code().places.get(pid as usize)?;
         let (PlaceBase::Cv(cv), []) = (&p.base, p.segs.as_slice()) else {
+            std::hint::cold_path();
             return None;
         };
         let cv = *cv;
@@ -2490,7 +2533,10 @@ impl Vm {
             .and_then(crate::vm::CvSlot::get)?
         {
             n @ (Value::Int(_) | Value::Float(_)) => n.clone(),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         let silent = match (op, v) {
             (
@@ -2507,6 +2553,7 @@ impl Vm {
             _ => false,
         };
         if !silent {
+            std::hint::cold_path();
             return None;
         }
         let nv = match ops::binary_op(op, &cur, v, self) {
@@ -2660,6 +2707,7 @@ impl Vm {
                     // write fetch throws, a read outside an object is an
                     // undefined variable.
                     if write {
+                        std::hint::cold_path();
                         return Err(self.make_throw("Error", "Cannot re-assign $this"));
                     }
                     match self.frame().this().cloned() {
@@ -2784,6 +2832,7 @@ impl Vm {
         rewalk: impl FnOnce(&mut Self, WOp) -> VmResult<Value>,
     ) -> VmResult<Value> {
         let WOp::Assign(val) = wop else {
+            std::hint::cold_path();
             return Err(self.walk_err(WalkErr::StringOffsetObject));
         };
         let s = self.to_zstr(&val.deref())?;
@@ -2937,7 +2986,8 @@ impl Vm {
                 }
                 Some(o) => Step::Obj(o, 0),
                 None => {
-                    return Err(self.make_throw("Error", "Using $this when not in object context"))
+                    std::hint::cold_path();
+                    return Err(self.make_throw("Error", "Using $this when not in object context"));
                 }
             },
             RBase::Cell(cell) => {
@@ -3044,6 +3094,7 @@ impl Vm {
             self.flush_diags(diags)
         };
         if let Err(t) = flushed {
+            std::hint::cold_path();
             return Err(match again {
                 Some(b) => self.undo_rw_insert(b, segs, t),
                 None => {
@@ -3517,6 +3568,7 @@ impl Vm {
             }
         };
         let Some(&c) = bytes.first() else {
+            std::hint::cold_path();
             return Err(
                 self.make_throw("Error", "Cannot assign an empty string to a string offset")
             );
@@ -3746,6 +3798,7 @@ impl Vm {
     /// read, operate and write-back path.
     fn plain_prop_concat(o: &Obj, name: &ZStr, rhs: &Value) -> Option<Value> {
         if !matches!(rhs, Value::Str(_) | Value::Int(_)) {
+            std::hint::cold_path();
             return None;
         }
         let idx = Self::plain_property_slot(o, name, true)?;
@@ -3976,6 +4029,7 @@ impl Vm {
                                         // exception the "Undefined
                                         // variable" warning threw.
                                         if let Some(t) = self.held_value_warning(segs)? {
+                                            std::hint::cold_path();
                                             return Err(
                                                 self.native_dim_write_held(&obj, keyopt, &wop, t)
                                             );
@@ -4066,6 +4120,7 @@ impl Vm {
                                             if let Value::Reference(target_ref) = &v {
                                                 self.assign_ref(target_ref, r.clone())?;
                                             } else {
+                                                std::hint::cold_path();
                                                 return Err(self.make_throw(
                                                     "Error",
                                                     "Cannot assign by reference to an array dimension of an object",
@@ -4499,6 +4554,7 @@ impl Vm {
     /// an exception the error handler throws: that exception is returned
     /// (see [`Vm::rw_undefined_var`]); an exit or a fatal error stops at
     /// once.
+    #[cold]
     fn held_value_warning(&mut self, segs: &[RSeg]) -> VmResult<Option<Throw>> {
         match take_pending(segs, VALUE) {
             Some(name) => self.rw_undefined_var(&name),
@@ -4953,6 +5009,7 @@ impl Vm {
     #[inline]
     pub(crate) fn concat_assign_cv(&mut self, pid: PlaceId, v: &Value, dst: Option<u32>) -> bool {
         let Some(result) = concat_cv_in_place(self.frame(), pid, v, dst.is_some()) else {
+            std::hint::cold_path();
             return false;
         };
         if let Some(t) = dst {
@@ -4974,12 +5031,14 @@ impl Vm {
         dst: Option<u32>,
     ) -> bool {
         let Operand::Lit(l) = val else {
+            std::hint::cold_path();
             return false;
         };
         let f = self.frame();
         let Some(result) =
             concat_cv_in_place(f, pid, &f.code().literals[l as usize], dst.is_some())
         else {
+            std::hint::cold_path();
             return false;
         };
         if let Some(t) = dst {
@@ -5259,6 +5318,7 @@ impl Vm {
         let code = self.frame().code().clone();
         let p = &code.places[pid as usize];
         if let (PlaceBase::StaticProp { class, name }, true) = (&p.base, p.segs.is_empty()) {
+            std::hint::cold_path();
             return Err(self.unset_static_prop(class, *name));
         }
         // Fast path: UNSET_OBJ of a cached property.
@@ -5291,6 +5351,7 @@ impl Vm {
         }
         if segs.is_empty() {
             if let RBase::Cell(_) = base {
+                std::hint::cold_path();
                 return Err(self.make_throw("Error", "Attempt to unset static property"));
             }
             if let RBase::This(_) = base {
@@ -5429,6 +5490,7 @@ impl Vm {
                 // container or any later offset is read
                 // (`zend_use_undef_in_read_context`).
                 if matches!(p.segs.first(), Some(Seg::Append)) {
+                    std::hint::cold_path();
                     return Err(self.make_throw("Error", "Cannot use [] for reading"));
                 }
             }
@@ -5461,6 +5523,7 @@ impl Vm {
             (v, &segs[1..])
         } else if matches!(place.base, PlaceBase::GlobalsArray) && !segs.is_empty() {
             let Seg::Dim(dim_op) = &segs[0] else {
+                std::hint::cold_path();
                 return Err(self.make_throw("Error", "Cannot use [] for reading"));
             };
             let k = self.read_dim_operand(*dim_op)?;
@@ -5534,6 +5597,7 @@ impl Vm {
                     }
                 }
                 Seg::Append => {
+                    std::hint::cold_path();
                     return Err(self.make_throw("Error", "Cannot use [] for reading"));
                 }
                 Seg::Prop(op) => {
@@ -5604,6 +5668,7 @@ impl Vm {
                     if mode == FetchMode::Is && segs.is_empty() {
                         Value::Null
                     } else {
+                        std::hint::cold_path();
                         return Err(
                             self.make_throw("Error", "Using $this when not in object context")
                         );
@@ -5736,6 +5801,7 @@ impl Vm {
                     }
                 }
                 if !self.instance_of(&o, b"arrayaccess") {
+                    std::hint::cold_path();
                     return Err(self.make_throw(
                         "Error",
                         &format!(
@@ -5785,14 +5851,17 @@ impl Vm {
     /// name of an auto-global.
     pub(crate) fn isset_global_fast(&mut self, pid: PlaceId, empty: bool) -> Option<bool> {
         if empty {
+            std::hint::cold_path();
             return None;
         }
         let f = self.frame();
         let p = f.code().places.get(pid as usize)?;
         let PlaceBase::Global(name) = p.base else {
+            std::hint::cold_path();
             return None;
         };
         if !p.segs.is_empty() {
+            std::hint::cold_path();
             return None;
         }
         let k = match name {
@@ -5802,9 +5871,13 @@ impl Vm {
                 .get(cv as usize)
                 .and_then(crate::vm::CvSlot::get)?,
             Operand::Lit(l) => f.code().literals.get(l as usize)?,
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         let Value::Str(name) = k else {
+            std::hint::cold_path();
             return None;
         };
         // An auto-global's name is the walk's: `isset()` does not create
@@ -5812,6 +5885,7 @@ impl Vm {
         // below would.
         let bytes = name.as_bytes();
         if bytes.first() == Some(&b'_') && crate::auto_globals::index(bytes).is_some() {
+            std::hint::cold_path();
             return None;
         }
         let k = k.clone();
@@ -5879,6 +5953,7 @@ impl Vm {
                 // ZEND_ISSET_ISEMPTY_PROP_OBJ / FETCH_*_IS on an unset `$this`
                 // (zend_this_not_in_object_context_helper).
                 RBase::This(None) if !segs.is_empty() => {
+                    std::hint::cold_path();
                     return Err(self.make_throw("Error", "Using $this when not in object context"));
                 }
                 RBase::This(o) => o.map(Value::Object),
@@ -5936,7 +6011,8 @@ impl Vm {
                         _ => Value::Null,
                     },
                     Seg::Append => {
-                        return Err(self.make_throw("Error", "Cannot use [] for reading"))
+                        std::hint::cold_path();
+                        return Err(self.make_throw("Error", "Cannot use [] for reading"));
                     }
                 };
                 cur = Some(v);
@@ -6013,6 +6089,7 @@ impl Vm {
                             }
                         }
                         if !self.instance_of(&o, b"arrayaccess") {
+                            std::hint::cold_path();
                             return Err(self.make_throw(
                                 "Error",
                                 &format!(
@@ -6262,6 +6339,7 @@ impl Vm {
                 Some(Value::Reference(r)) => {
                     if let Some(Value::Reference(m)) = held.as_ref() {
                         if !PhpRef::ptr_eq(m, r) {
+                            std::hint::cold_path();
                             return None;
                         }
                     }
@@ -6272,6 +6350,7 @@ impl Vm {
                     // reference: the generic bind attaches the table
                     // and makes it the one both sides see.
                     if matches!(held, Some(Value::Reference(_))) {
+                        std::hint::cold_path();
                         return None;
                     }
                     // Main's variable is authoritative while the table
@@ -6357,6 +6436,7 @@ pub(crate) enum PropContainer {
 fn stored_property(obj: &Obj, name: &ZStr) -> Option<Value> {
     let d = object::data(obj);
     if d.class.magic.get.is_some() || d.lazy.borrow().is_some() {
+        std::hint::cold_path();
         return None;
     }
     match d.class.prop_map.get(name) {
@@ -6383,7 +6463,10 @@ fn quiet_key(f: &crate::vm::Frame, k: Operand) -> Option<ArrayKey> {
     let v = match k {
         Operand::Lit(i) => f.code().literals.get(i as usize)?,
         Operand::Cv(cv) => f.slots.cvs().get(cv as usize)?.get()?,
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     match v {
         Value::Int(i) => Some(ArrayKey::Int(*i)),
@@ -6429,6 +6512,7 @@ fn held_string_step(v: &Value, i: usize) -> Option<Step> {
     HELD_STRING.with(|h| {
         let mut h = h.try_borrow_mut().ok()?;
         if !matches!(&*h, Some((at, _)) if *at == i) {
+            std::hint::cold_path();
             return None;
         }
         let (_, held) = h.take()?;

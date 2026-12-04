@@ -60,6 +60,7 @@ impl Vm {
                     self.functions.get(lc.as_bytes()).cloned()
                 };
                 let Some(f) = f else {
+                    std::hint::cold_path();
                     return Err(
                         self.make_throw("Error", &format!("Call to undefined function {name}()"))
                     );
@@ -393,9 +394,11 @@ impl Vm {
     #[inline]
     pub(crate) fn init_closure_call_fast(&mut self, cv: u32) -> bool {
         let Some(frame) = self.frames.last_mut() else {
+            std::hint::cold_path();
             return false;
         };
         if frame.symtab_attached() {
+            std::hint::cold_path();
             return false;
         }
         // The variable's object is borrowed, not copied: the call takes
@@ -501,6 +504,7 @@ impl Vm {
             }
             Value::Array(a) => {
                 if a.len() != 2 {
+                    std::hint::cold_path();
                     return Err(
                         self.make_throw("Error", "Array callback must have exactly two elements")
                     );
@@ -508,6 +512,7 @@ impl Vm {
                 let (Some(target), Some(method)) =
                     (a.get(&ArrayKey::Int(0)), a.get(&ArrayKey::Int(1)))
                 else {
+                    std::hint::cold_path();
                     return Err(
                         self.make_throw("Error", "Array callback has to contain indices 0 and 1")
                     );
@@ -517,12 +522,14 @@ impl Vm {
                 // `zend_init_dynamic_call_array`: the target is checked
                 // before the method name.
                 if !matches!(target, Value::Object(_) | Value::Str(_)) {
+                    std::hint::cold_path();
                     return Err(self.make_throw(
                         "Error",
                         "First array member is not a valid class name or object",
                     ));
                 }
                 let Value::Str(m) = method else {
+                    std::hint::cold_path();
                     return Err(
                         self.make_throw("Error", "Second array member is not a valid method")
                     );
@@ -639,6 +646,7 @@ impl Vm {
     #[inline]
     pub(crate) fn init_method_call_fast(&mut self, obj: Operand, lit: u32, slot: usize) -> bool {
         let Some(frame) = self.frames.last_mut() else {
+            std::hint::cold_path();
             return false;
         };
         init_method_call_in(frame, obj, lit, slot)
@@ -655,10 +663,12 @@ impl Vm {
     #[inline]
     fn init_cached_method_call(&mut self, obj: Value, lit: u32) -> Result<(), Value> {
         let Value::Object(o) = obj else {
+            std::hint::cold_path();
             return Err(obj);
         };
         let cls = object::class_of(&o);
         if cls.hooks.as_ref().and_then(|h| h.get_method).is_some() {
+            std::hint::cold_path();
             return Err(Value::Object(o));
         }
         let f = self.frame();
@@ -681,6 +691,7 @@ impl Vm {
         }
 
         let Some(Value::Str(name)) = f.code().literals.get(lit as usize) else {
+            std::hint::cold_path();
             return Err(Value::Object(o));
         };
         if name.eq_ignore_ascii_case(b"__invoke") {
@@ -691,6 +702,7 @@ impl Vm {
             }
         }
         let Some(m) = self.call_bufs.methods.get(cls, f.scope(), name) else {
+            std::hint::cold_path();
             return Err(Value::Object(o));
         };
         let called = cls.clone();
@@ -736,9 +748,11 @@ impl Vm {
 
     pub(crate) fn op_init_method_call(&mut self, obj: Value, name: Value) -> VmResult<()> {
         let Value::Str(name) = name else {
+            std::hint::cold_path();
             return Err(self.make_throw("Error", "Method name must be a string"));
         };
         let Value::Object(o) = obj else {
+            std::hint::cold_path();
             return Err(self.make_throw(
                 "Error",
                 &format!(
@@ -1175,6 +1189,7 @@ impl Vm {
                     // `ZEND_ACC_ABSTRACT`: an interface's or abstract
                     // class's `__callStatic` cannot be called (GH-17718).
                     if cs.is_abstract() {
+                        std::hint::cold_path();
                         return Err(self.abstract_method_error(&cs.scope(), name));
                     }
                     // The trampoline forwards the called scope like a
@@ -1211,6 +1226,7 @@ impl Vm {
             }
         };
         if m.is_abstract() {
+            std::hint::cold_path();
             return Err(self.abstract_method_error(&m.scope(), &m.name));
         }
         if m.is_static() {
@@ -1276,9 +1292,11 @@ impl Vm {
     #[inline]
     fn init_relative_static_call_cached(&mut self, spec: &ClassSpec, lit: u32) -> bool {
         let Some(f) = self.frames.last_mut() else {
+            std::hint::cold_path();
             return false;
         };
         if f.kind() == FrameKind::Builtin {
+            std::hint::cold_path();
             return false;
         }
         let slot = f.ip().wrapping_sub(1);
@@ -1393,12 +1411,14 @@ impl Vm {
         // (FETCH_CLASS / INIT_STATIC_METHOD_CALL).
         let cls = self.resolve_class_spec(class)?;
         let Value::Str(name) = self.read(name)? else {
+            std::hint::cold_path();
             return Err(self.make_throw("Error", "Method name must be a string"));
         };
         // `X::__construct()` compiles to `ZEND_INIT_STATIC_METHOD_CALL` with
         // an unused method operand: it calls `ce->constructor`, never a
         // `__callStatic` fallback.
         if cls.magic.construct.is_none() && name.as_bytes().eq_ignore_ascii_case(b"__construct") {
+            std::hint::cold_path();
             return Err(self.make_throw("Error", "Cannot call constructor"));
         }
         let call = self.static_method_call(&cls, &name, forward)?;
@@ -1599,6 +1619,7 @@ impl Vm {
             !magic && call.func.arg_by_ref(arg_idx)
         };
         if by_ref {
+            std::hint::cold_path();
             return Err(self.not_passable_by_reference(pos));
         }
         self.push_arg(pos, None, v)
@@ -1616,6 +1637,7 @@ impl Vm {
     #[inline]
     pub(crate) fn send_fast(&mut self, src: &ArgSrc) -> bool {
         let Some(frame) = self.frames.last_mut() else {
+            std::hint::cold_path();
             return false;
         };
         send_in(frame, src)
@@ -1901,6 +1923,7 @@ impl Vm {
             ArgSrc::Val(op) => {
                 let v = self.read(*op)?;
                 if by_ref && !prefer_ref {
+                    std::hint::cold_path();
                     return Err(self.not_passable_by_reference(pos));
                 }
                 v
@@ -1927,6 +1950,7 @@ impl Vm {
                     matches!(p.base, crate::opcode::PlaceBase::GlobalsArray) && p.segs.is_empty()
                 };
                 if by_ref && globals && !prefer_ref {
+                    std::hint::cold_path();
                     return Err(self.not_passable_by_reference(pos));
                 }
                 if by_ref && !globals {
@@ -2028,6 +2052,7 @@ impl Vm {
             }
             (Some(_), None) => {
                 if call.has_named && !unpacked {
+                    std::hint::cold_path();
                     return Err(self.make_throw(
                         "Error",
                         "Cannot use positional argument after named argument",
@@ -2038,6 +2063,7 @@ impl Vm {
             (None, Some(n)) => {
                 call.has_named = true;
                 if call.named.iter().any(|(k, _)| *k == n) {
+                    std::hint::cold_path();
                     return Err(self.make_throw(
                         "Error",
                         &format!(
@@ -2069,9 +2095,11 @@ impl Vm {
     /// a by-reference parameter, too many arguments): the generic send.
     fn send_unpack_inline(&mut self, src: Operand) -> bool {
         let Some(f) = self.frames.last_mut() else {
+            std::hint::cold_path();
             return false;
         };
         if f.symtab_attached() {
+            std::hint::cold_path();
             return false;
         }
         let arr = match src {
@@ -2082,16 +2110,26 @@ impl Vm {
                 .and_then(crate::vm::CvSlot::get)
             {
                 Some(Value::Array(a)) => a.clone(),
-                _ => return false,
+                _ => {
+                    std::hint::cold_path();
+                    return false;
+                }
             },
             Operand::Tmp(t) => match f.slots.tmps().get(t as usize) {
                 Some(Value::Array(a)) => a.clone(),
-                _ => return false,
+                _ => {
+                    std::hint::cold_path();
+                    return false;
+                }
             },
-            _ => return false,
+            _ => {
+                std::hint::cold_path();
+                return false;
+            }
         };
         let n = arr.len();
         let Some(call) = f.calls_mut().last_mut() else {
+            std::hint::cold_path();
             return false;
         };
         let start = call.inline_count as usize;
@@ -2104,6 +2142,7 @@ impl Vm {
             || !arr.is_list()
             || (start..start + n).any(|i| call.func.arg_by_ref(i))
         {
+            std::hint::cold_path();
             return false;
         }
         for (slot, v) in call.inline_args[start..start + n]
@@ -2216,6 +2255,7 @@ impl Vm {
                 // `have_named_params` is the one `ZEND_SEND_UNPACK`'s own: a
                 // later unpack's positional elements follow a named one.
                 if *have_named {
+                    std::hint::cold_path();
                     return Err(self.make_throw(
                         "Error",
                         "Cannot use positional argument after named argument during unpacking",
@@ -2225,10 +2265,11 @@ impl Vm {
                 (Some(call.arg_count()), None)
             }
             _ => {
+                std::hint::cold_path();
                 return Err(self.make_throw(
                     "Error",
                     "Keys must be of type int|string during argument unpacking",
-                ))
+                ));
             }
         };
         let (by_ref, n, prefer_ref) = {
@@ -2380,28 +2421,34 @@ impl Vm {
     #[inline(never)]
     #[allow(clippy::same_item_push)] // `resize` is an out-of-line call (see the argument buffer)
     pub(crate) fn push_simple_ucall(&mut self, dst: Option<u32>, caller_ip: usize) -> bool {
-        if self.observer.enabled {
+        if php_runtime::hint::unexpected(self.observer.enabled) {
+            std::hint::cold_path();
             return false;
         }
         let live = self.frames.len();
         // `push_user_call`'s stack-depth backstop is the general path's.
         if live == 0 || live > 50_000 {
+            std::hint::cold_path();
             return false;
         }
         let (spare_args, closure) = {
             let Some((caller, frame)) = self.frames.both_mut(live) else {
+                std::hint::cold_path();
                 return false;
             };
             let caller_strict = caller.code().strict_types;
             let pending = caller.calls().len();
             let Some(call) = caller.calls_mut().last_mut() else {
+                std::hint::cold_path();
                 return false;
             };
             let Func::User(uf) = &call.func else {
+                std::hint::cold_path();
                 return false;
             };
             let n = call.inline_count as usize;
             if !simple_ucall(uf, call, n) {
+                std::hint::cold_path();
                 return false;
             }
             // A plain declaration (no static variables, by-reference or
@@ -2613,11 +2660,13 @@ impl Vm {
         ) {
             return self.return_generic::<false>(val, base, ip);
         }
-        if self.observer.enabled {
+        if php_runtime::hint::unexpected(self.observer.enabled) {
+            std::hint::cold_path();
             return None;
         }
         let fidx = self.frames.len().checked_sub(1)?;
         if fidx <= base {
+            std::hint::cold_path();
             return None;
         }
         let old = {
@@ -2627,6 +2676,7 @@ impl Vm {
                 || frame.generator().is_some()
                 || Rc::ptr_eq(frame.vars_store(), &self.globals)
             {
+                std::hint::cold_path();
                 return None;
             }
             // The user function, through the frame's uncounted address of
@@ -2639,6 +2689,7 @@ impl Vm {
             // and is not mutated while `uf` is used.
             let uf = unsafe { &*ufp.as_ptr() };
             if uf.flags & (flags::RETURN_REF | flags::GENERATOR) != 0 {
+                std::hint::cold_path();
                 return None;
             }
             let rt = uf.return_type.as_ref();
@@ -2830,6 +2881,7 @@ impl Vm {
         ip: usize,
     ) -> bool {
         let Some(fidx) = self.frames.len().checked_sub(1) else {
+            std::hint::cold_path();
             return false;
         };
         // `AT_BASE`: the base frame of the nested execution
@@ -2845,6 +2897,7 @@ impl Vm {
             fidx > base
         };
         if !placed || self.observer.enabled {
+            std::hint::cold_path();
             return false;
         }
         // (Split by hand, as in the planned call: see
@@ -2854,9 +2907,11 @@ impl Vm {
             callers.last_mut().map(|f| &mut **f),
             rest.first_mut().map(|f| &mut **f),
         ) else {
+            std::hint::cold_path();
             return false;
         };
         if !frame.plain_releasable() {
+            std::hint::cold_path();
             return false;
         }
         // The caller's result slot (a scalar there owns nothing and is
@@ -2867,7 +2922,10 @@ impl Vm {
             match frame.ret() {
                 RetTarget::Tmp(t) => match caller.slots.tmps_mut().get_mut(t as usize) {
                     Some(slot) if is_scalar(slot) => Some(slot),
-                    _ => return false,
+                    _ => {
+                        std::hint::cold_path();
+                        return false;
+                    }
                 },
                 RetTarget::Discard => None,
             }
@@ -2909,10 +2967,14 @@ impl Vm {
                         }
                     }
                 }
-                _ => return false,
+                _ => {
+                    std::hint::cold_path();
+                    return false;
+                }
             },
             Operand::Cv(cv) => {
                 let Some(slot) = slots.cvs_mut().get_mut(cv as usize) else {
+                    std::hint::cold_path();
                     return false;
                 };
                 match (slot.as_mut(), dst.as_deref_mut()) {
@@ -2924,7 +2986,10 @@ impl Vm {
                     // Unused: the value stays in its variable, released
                     // with the frame's.
                     (Some(v), None) if !matches!(v, Value::Reference(_)) && takes(v) => {}
-                    _ => return false,
+                    _ => {
+                        std::hint::cold_path();
+                        return false;
+                    }
                 }
             }
             Operand::Lit(l) => match code.literals.get(l as usize) {
@@ -2933,14 +2998,20 @@ impl Vm {
                         std::mem::forget(std::mem::replace(d, clone_value(lit)));
                     }
                 }
-                _ => return false,
+                _ => {
+                    std::hint::cold_path();
+                    return false;
+                }
             },
             Operand::Unused if rt.is_none_or(crate::types::TypeDecl::is_void) => {
                 if let Some(d) = dst.as_deref_mut() {
                     std::mem::forget(std::mem::replace(d, Value::Null));
                 }
             }
-            _ => return false,
+            _ => {
+                std::hint::cold_path();
+                return false;
+            }
         }
         // `SAVE_OPLINE()`: the release below may report this line.
         frame.set_ip(ip);
@@ -2961,6 +3032,7 @@ impl Vm {
         ip: usize,
     ) -> Option<Value> {
         if self.frames.len() != base + 1 || !self.frames.last().is_some_and(|f| f.plain()) {
+            std::hint::cold_path();
             return None;
         }
         let outer = std::mem::replace(&mut self.tape_base, base + 1);
@@ -2991,6 +3063,7 @@ impl Vm {
     /// otherwise of a frame above it.
     #[inline(never)]
     #[allow(clippy::too_many_lines)] // the direct path's shape, in full
+    #[cold]
     fn return_generic<const AT_BASE: bool>(
         &mut self,
         val: Operand,
@@ -3000,7 +3073,7 @@ impl Vm {
         // A parameter of the type, so the ordinary return compiles to the
         // tests it had before (it is every call's return).
         let at_base = AT_BASE;
-        if self.observer.enabled {
+        if php_runtime::hint::unexpected(self.observer.enabled) {
             return None;
         }
         let fidx = self.frames.len().checked_sub(1)?;
@@ -3695,12 +3768,14 @@ impl Vm {
             || call.closure.is_some()
             || call.pfa.is_some()
         {
+            std::hint::cold_path();
             return None;
         }
         // The arguments are in the inline buffer, or all in the argument
         // vector (`ZEND_SEND_UNPACK` of a list: `array_merge(...$lists)`).
         let from_vec = call.inline_count == 0 && !call.args.is_empty();
         if call.inline_count > 0 && !call.args.is_empty() {
+            std::hint::cold_path();
             return None;
         }
         let n = if from_vec {
@@ -3710,12 +3785,14 @@ impl Vm {
         };
         let (kind, upto) = b.plain_call_upto();
         if kind != crate::func::PlainCall::Named {
+            std::hint::cold_path();
             return None;
         }
         let sig = b.signature();
         let nparams = sig.params.len();
         let variadic = b.flags & flags::VARIADIC != 0;
         if n < sig.required as usize || (!variadic && n > nparams) {
+            std::hint::cold_path();
             return None;
         }
         let sent: &[Option<Value>] = if from_vec {
@@ -3725,6 +3802,7 @@ impl Vm {
         };
         let class = (b.flags & flags::FRAMELESS) >> flags::FRAMELESS_SHIFT;
         if frameless_elsewhere && class != 0 && crate::special::frameless_args(class, sent) {
+            std::hint::cold_path();
             return None;
         }
         let table = b.accepts();
@@ -3736,6 +3814,7 @@ impl Vm {
         // (typed-reference writes, `flush_typed_arg_writes`).
         let taken = sent.iter().enumerate().all(|(i, arg)| {
             let Some(v) = arg else {
+                std::hint::cold_path();
                 return false;
             };
             if i >= upto {
@@ -3747,6 +3826,7 @@ impl Vm {
             crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), &b, i)
         });
         if !taken {
+            std::hint::cold_path();
             return None;
         }
         // A resolution left by an earlier builtin's callable argument is
@@ -3829,10 +3909,12 @@ impl Vm {
             || !template.args.is_empty()
             || template.inline_count != 0
         {
+            std::hint::cold_path();
             return None;
         }
         let n = args.len();
         if args.iter().any(Value::is_reference) {
+            std::hint::cold_path();
             return None;
         }
         let id = b.fast_eval_id();
@@ -3868,15 +3950,18 @@ impl Vm {
         }
         let (kind, upto) = b.plain_call_upto();
         if kind != crate::func::PlainCall::Named {
+            std::hint::cold_path();
             return None;
         }
         let sig = b.signature();
         let nparams = sig.params.len();
         if n < sig.required as usize || (b.flags & flags::VARIADIC == 0 && n > nparams) {
+            std::hint::cold_path();
             return None;
         }
         let class = (b.flags & flags::FRAMELESS) >> flags::FRAMELESS_SHIFT;
         if class != 0 && crate::special::frameless_values(class, args) {
+            std::hint::cold_path();
             return None;
         }
         let table = b.accepts();
@@ -3891,6 +3976,7 @@ impl Vm {
             crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), &b, i)
         });
         if !taken {
+            std::hint::cold_path();
             return None;
         }
         if let Err(e) = self.check_interrupt() {
@@ -4020,17 +4106,20 @@ impl Vm {
             || m.is_static()
             || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
         {
+            std::hint::cold_path();
             return Err(args);
         }
         let n = args.len();
         let (kind, upto) = b.plain_call_upto();
         if kind != crate::func::PlainCall::Named || n > upto {
+            std::hint::cold_path();
             return Err(args);
         }
         let sig = b.signature();
         let nparams = sig.params.len();
         let variadic = b.flags & flags::VARIADIC != 0;
         if n < sig.required as usize || (!variadic && n > nparams) {
+            std::hint::cold_path();
             return Err(args);
         }
         // By-value arguments are passed dereferenced (`call_pending_ex`).
@@ -4045,12 +4134,14 @@ impl Vm {
         if !args.iter().enumerate().all(|(i, v)| {
             crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), &b, i)
         }) {
+            std::hint::cold_path();
             return Err(args);
         }
         let class = (b.flags & flags::FRAMELESS) >> flags::FRAMELESS_SHIFT;
         if class != 0 {
             let sent: Vec<Option<Value>> = args.iter().cloned().map(Some).collect();
             if crate::special::frameless_args(class, &sent) {
+                std::hint::cold_path();
                 return Err(args);
             }
         }
@@ -4204,18 +4295,21 @@ impl Vm {
         caller_ip: usize,
     ) -> Option<VmResult<()>> {
         if b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0 {
+            std::hint::cold_path();
             return None;
         }
         let id = b.fast_eval_id();
         let live = self.frames.len();
         let (caller, frame) = self.frames.both_mut(live)?;
         if caller.calls().len() != calls_len || frame.args().len() != 1 {
+            std::hint::cold_path();
             return None;
         }
         // The names are global functions': a method of the same name
         // (`BcMath\Number::sqrt($scale)`, readied with its `$this` and
         // scopes) is not one of them.
         if frame.this().is_some() || frame.called().is_some() || frame.scope().is_some() {
+            std::hint::cold_path();
             return None;
         }
         let v = match frame.args()[0].as_ref()? {
@@ -4566,7 +4660,10 @@ pub(crate) fn float_fn_id(name: &[u8]) -> Option<u8> {
         b"is_nan" => ff::IS_NAN,
         b"is_finite" => ff::IS_FINITE,
         b"is_infinite" => ff::IS_INFINITE,
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     })
 }
 
@@ -5285,6 +5382,7 @@ impl Vm {
 
     /// An argument error raised before a builtin's handler ran: the
     /// internal-leave notification, then the frame pop.
+    #[cold]
     fn builtin_arg_error(&mut self, depth: usize, e: Throw) -> VmResult<Value> {
         if let (Throw::Exception(o), Some(Func::Builtin(b))) = (
             &e,
@@ -5302,6 +5400,7 @@ impl Vm {
         r
     }
 
+    #[cold]
     fn arg_count_error_builtin(&mut self, fname: &str, b: &Builtin, given: usize) -> Throw {
         let variadic = b.flags & flags::VARIADIC != 0;
         let nparams = b.params.len();
@@ -5334,6 +5433,7 @@ impl Vm {
     // RECV
     // ------------------------------------------------------------------
 
+    #[cold]
     fn recv_type_error(&mut self, n: u32, v: &Value) -> Throw {
         let f = self.frame();
         let func = f.func_ref().clone();
@@ -5559,6 +5659,7 @@ impl Vm {
             .map(|s| (s.1.clone(), s.2))
     }
 
+    #[cold]
     fn missing_arg_error(&mut self, n: u32) -> Throw {
         let f = self.frame();
         let uf = f.ufunc().cloned().expect("user frame");
@@ -5681,15 +5782,19 @@ impl Vm {
     #[inline(never)]
     pub(crate) fn recv_variadic_plain(&mut self, n: u32, cv: u32) -> bool {
         let Some(f) = self.frames.last() else {
+            std::hint::cold_path();
             return false;
         };
         let Some(uf) = f.ufunc() else {
+            std::hint::cold_path();
             return false;
         };
         let Some(p) = uf.params.get(n as usize) else {
+            std::hint::cold_path();
             return false;
         };
         if !f.named().is_empty() || !p.variadic {
+            std::hint::cold_path();
             return false;
         }
         let extra = f.args().iter().skip(n as usize).flatten();
@@ -5702,6 +5807,7 @@ impl Vm {
                 .clone()
                 .all(|v| !v.is_reference() && accepts_without_coercion(t.mask, v))
             {
+                std::hint::cold_path();
                 return false;
             }
         }
@@ -6066,6 +6172,7 @@ impl Vm {
         args: &mut [Value],
     ) -> Option<VmResult<Value>> {
         let Func::User(uf) = &m.func else {
+            std::hint::cold_path();
             return None;
         };
         let n = args.len();
@@ -6079,6 +6186,7 @@ impl Vm {
             || n < uf.required as usize
             || n > uf.params.len()
         {
+            std::hint::cold_path();
             return None;
         }
         // By-value arguments are passed dereferenced (`call_pending`).
@@ -6094,6 +6202,7 @@ impl Vm {
                 .zip(args.iter())
                 .all(|(p, v)| p.ty.as_ref().is_none_or(|ty| param_accepts(ty, v)))
         {
+            std::hint::cold_path();
             return None;
         }
         // `zend_call_function` services pending interrupts before entering
@@ -6401,6 +6510,7 @@ impl Vm {
             || template.dynamic
             || args.iter().any(Value::is_reference)
         {
+            std::hint::cold_path();
             return None;
         }
         // `zend_call_function` services pending interrupts first, as
@@ -6451,9 +6561,11 @@ impl Vm {
         args: &mut [Value],
     ) -> Option<VmResult<Value>> {
         let Func::User(uf) = &template.func else {
+            std::hint::cold_path();
             return None;
         };
         if template.is_ctor {
+            std::hint::cold_path();
             return None;
         }
         self.call_user_direct(
@@ -6629,6 +6741,7 @@ impl Vm {
             || uf.call_shape() == crate::func::CallShape::NOT_PLAIN
             || uf.flags & flags::VARIADIC != 0
         {
+            std::hint::cold_path();
             return None;
         }
         let mut ints = [0i64; jit::NATIVE_MAX_ARGS];
@@ -6640,7 +6753,10 @@ impl Vm {
                     *slot = i64::from_ne_bytes(f.to_bits().to_ne_bytes());
                     sig |= 1 << k;
                 }
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             }
         }
         // The interrupt check of `call_pending`, before the call.
@@ -6720,6 +6836,7 @@ impl Vm {
                     if call.args.len() <= p {
                         call.args.resize(p + 1, None);
                     } else if call.args[p].is_some() {
+                        std::hint::cold_path();
                         return Err(self.make_throw(
                             "Error",
                             &format!(
@@ -6732,6 +6849,7 @@ impl Vm {
                 }
                 None => {
                     if !call.func.is_variadic() && !call.is_magic_trampoline() {
+                        std::hint::cold_path();
                         return Err(self.make_throw(
                             "Error",
                             &format!("Unknown named parameter ${}", k.to_string_lossy()),
@@ -6902,6 +7020,7 @@ impl Vm {
             self.functions.get(lc.as_bytes()).cloned()
         };
         let Some(f) = f else {
+            std::hint::cold_path();
             return Err(self.make_throw("Error", &format!("Call to undefined function {name}()")));
         };
         let quiet = matches!(&f, Func::Builtin(_)) && self.observer.enabled;
@@ -7406,6 +7525,7 @@ pub(crate) fn init_relative_static_in(
     slot: usize,
 ) -> bool {
     let Some(cls) = relative_spec_class(f, spec) else {
+        std::hint::cold_path();
         return false;
     };
     let scope_addr = f.scope().map_or(0, |s| Rc::as_ptr(s) as usize);
@@ -7426,6 +7546,7 @@ pub(crate) fn init_relative_static_in(
         _ => None,
     };
     let Some((func, scope, is_static)) = hit else {
+        std::hint::cold_path();
         return false;
     };
     let (this, called) = if is_static {
@@ -7436,10 +7557,12 @@ pub(crate) fn init_relative_static_in(
         (None, called)
     } else {
         let Some(this) = f.this() else {
+            std::hint::cold_path();
             return false;
         };
         let called = object::class_of(this);
         if !called.is_subclass_of(cls) {
+            std::hint::cold_path();
             return false;
         }
         (Some(this.clone()), Rc::clone(called))
@@ -7469,22 +7592,35 @@ pub(crate) fn init_method_call_in(frame: &mut Frame, obj: Operand, lit: u32, slo
                 .and_then(crate::vm::CvSlot::get)
             {
                 Some(Value::Object(o)) => o,
-                _ => return false,
+                _ => {
+                    std::hint::cold_path();
+                    return false;
+                }
             }
         }
         Operand::Tmp(t) => match frame.slots.tmps().get(t as usize) {
             Some(Value::Object(o)) => o,
-            _ => return false,
+            _ => {
+                std::hint::cold_path();
+                return false;
+            }
         },
         // `$this->name()` (op1 `IS_UNUSED`): the frame's `$this`.
         Operand::Unused => match frame.this() {
             Some(o) => o,
-            None => return false,
+            None => {
+                std::hint::cold_path();
+                return false;
+            }
         },
-        _ => return false,
+        _ => {
+            std::hint::cold_path();
+            return false;
+        }
     };
     let cls = object::class_of(o);
     if cls.hooks.as_ref().and_then(|h| h.get_method).is_some() {
+        std::hint::cold_path();
         return false;
     }
     let cls_addr = Rc::as_ptr(cls) as usize;
@@ -7492,6 +7628,7 @@ pub(crate) fn init_method_call_in(frame: &mut Frame, obj: Operand, lit: u32, slo
     let Some((func, scope, is_static)) =
         method_entry_hit(frame.code(), slot, cls_addr, scope_addr, lit)
     else {
+        std::hint::cold_path();
         return false;
     };
     let called = Rc::clone(cls);
@@ -7699,6 +7836,7 @@ pub(crate) fn init_ns_fcall_in(frame: &mut Frame, name: u32, site: usize) -> boo
         }
     };
     let Some(func) = cached else {
+        std::hint::cold_path();
         return false;
     };
     push_call_in_place(frame.calls_mut(), move || PendingCall::new(func));
@@ -7720,6 +7858,7 @@ pub(crate) fn init_fcall_in(frame: &mut Frame, name: u32) -> bool {
         .get(name as usize)
         .and_then(|c| c.as_ref().and_then(crate::opcode::CachedFunc::get));
     let Some(func) = cached else {
+        std::hint::cold_path();
         return false;
     };
     push_call_in_place(frame.calls_mut(), move || PendingCall {
@@ -7741,6 +7880,7 @@ pub(crate) fn send_in(frame: &mut Frame, src: &ArgSrc) -> bool {
     let symtab_attached = frame.symtab_attached();
     let (calls, slots, code) = frame.calls_slots_code_mut();
     let Some(call) = calls.last_mut() else {
+        std::hint::cold_path();
         return false;
     };
     let idx = call.inline_count as usize;
@@ -7750,11 +7890,13 @@ pub(crate) fn send_in(frame: &mut Frame, src: &ArgSrc) -> bool {
         || call.magic_name.is_some()
         || sends_by_ref(&call.func, idx)
     {
+        std::hint::cold_path();
         return false;
     }
     let cv = match src {
         ArgSrc::Val(Operand::Lit(i)) => {
             let Some(v) = code.literals.get(*i as usize) else {
+                std::hint::cold_path();
                 return false;
             };
             call.inline_args[idx] = Some(clone_value(v));
@@ -7763,6 +7905,7 @@ pub(crate) fn send_in(frame: &mut Frame, src: &ArgSrc) -> bool {
         }
         ArgSrc::Val(Operand::Tmp(t)) | ArgSrc::CallResult(Operand::Tmp(t)) => {
             let Some(slot) = slots.tmps_mut().get_mut(*t as usize) else {
+                std::hint::cold_path();
                 return false;
             };
             let v = match std::mem::take(slot) {
@@ -7790,9 +7933,13 @@ pub(crate) fn send_in(frame: &mut Frame, src: &ArgSrc) -> bool {
             }
         }
         ArgSrc::TempPlace(pid) => return send_place_in(frame, *pid, idx),
-        _ => return false,
+        _ => {
+            std::hint::cold_path();
+            return false;
+        }
     };
     if symtab_attached {
+        std::hint::cold_path();
         return false;
     }
     let v = match slots
@@ -7802,7 +7949,10 @@ pub(crate) fn send_in(frame: &mut Frame, src: &ArgSrc) -> bool {
     {
         Some(Value::Reference(r)) => r.get(),
         Some(v) => clone_value(v),
-        None => return false,
+        None => {
+            std::hint::cold_path();
+            return false;
+        }
     };
     call.inline_args[idx] = Some(v);
     call.inline_count += 1;
@@ -7818,11 +7968,13 @@ pub(crate) fn send_in(frame: &mut Frame, src: &ArgSrc) -> bool {
 #[inline(never)]
 fn send_place_in(frame: &mut Frame, pid: crate::opcode::PlaceId, idx: usize) -> bool {
     let Some(v) = frame.send_place_hit(pid) else {
+        std::hint::cold_path();
         return false;
     };
     // `send_in` checked the call and its slot; reading the place changes
     // no pending call.
     let Some(call) = frame.calls_mut().last_mut() else {
+        std::hint::cold_path();
         return false;
     };
     call.inline_args[idx] = Some(v);
@@ -8343,17 +8495,19 @@ impl Vm {
         let call = match self.zend_is_callable(cb, false) {
             Ok(Ok(call)) => call,
             Ok(Err(reason)) => {
+                std::hint::cold_path();
                 return Err(self.make_throw(
                     "TypeError",
                     &format!(
                         "{fname}(): Argument #1 ($callback) must be a valid callback, {reason}"
                     ),
-                ))
+                ));
             }
             // An error handler threw on the "Use of "self" in callables"
             // deprecation: `zend_is_callable_check_class` fails, and the
             // opcode's `TypeError` gets the exception as its previous one.
             Err(Throw::Exception(prev)) if names_callable_keyword(cb) => {
+                std::hint::cold_path();
                 return Err(cuf_keyword_error(self, fname, &prev));
             }
             Err(t) => return Err(t),
@@ -8573,6 +8727,7 @@ impl Vm {
                 }
                 ArrayKey::Int(_) => {
                     if have_named {
+                        std::hint::cold_path();
                         return Err(self.make_throw(
                             "Error",
                             "Cannot use positional argument after named argument",
@@ -8616,13 +8771,14 @@ impl Vm {
                 match parsed {
                     Some(l) => l,
                     None => {
+                        std::hint::cold_path();
                         return Err(self.make_throw(
                             "TypeError",
                             &format!(
                             "array_slice(): Argument #3 ($length) must be of type ?int, {} given",
                             given_type(&other)
                         ),
-                        ))
+                        ));
                     }
                 }
             }

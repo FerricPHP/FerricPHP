@@ -2054,6 +2054,7 @@ fn lower_block(s: &ZStr) -> ZStr {
 }
 
 #[inline(never)]
+#[cold]
 fn lower_block_slow(s: &ZStr) -> ZStr {
     // SAFETY: `s` is a block; its area is whole zero-padded words, and a
     // zero byte is not a letter.
@@ -2530,7 +2531,7 @@ impl Table {
         slots[i] = e;
     }
 
-    #[cold]
+    #[inline(never)]
     fn grow(&mut self) {
         let cap = (self.slots.len() * 2).max(1024);
         let mut slots = vec![

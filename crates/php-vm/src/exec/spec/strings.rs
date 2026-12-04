@@ -38,7 +38,10 @@ fn peek_str_int<'a>(f: &'a Frame, lits: &'a [Value], op: Operand) -> Option<&'a 
         Operand::Lit(i) => lits.get(i as usize)?,
         Operand::Cv(cv) => f.slots.cvs().get(cv as usize).and_then(CvSlot::get)?,
         Operand::Tmp(t) | Operand::TmpKeep(t) => f.slots.tmps().get(t as usize)?,
-        Operand::Unused => return None,
+        Operand::Unused => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     matches!(v, Value::Str(_) | Value::Int(_)).then_some(v)
 }

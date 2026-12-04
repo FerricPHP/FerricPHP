@@ -773,7 +773,10 @@ fn numeric_op(op: BinaryOp, a: &Value, b: &Value) -> Option<Value> {
                 _ => x * y,
             })
         }
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     })
 }
 
@@ -1245,19 +1248,25 @@ impl Vm {
     fn magic_dynamic_key(&self, pid: PlaceId, need: u16) -> Option<(Obj, ZStr)> {
         let frame = self.frame();
         if frame.kind() == FrameKind::Builtin {
+            std::hint::cold_path();
             return None;
         }
         let code: &crate::opcode::Code = frame.code();
         let key = Key::of(code, pid as usize)?;
         if key.class == 0 || key.flags & (PC_DYN | need) != (PC_DYN | need) {
+            std::hint::cold_path();
             return None;
         }
         if scope_addr(frame) != key.scope {
+            std::hint::cold_path();
             return None;
         }
         let name = match code.literals.get(key.lit as usize) {
             Some(Value::Str(s)) => s.clone(),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         with_base_obj(frame, key.base, |obj| {
             let data = object::data(obj);
@@ -1269,6 +1278,7 @@ impl Vm {
                     .as_ref()
                     .is_some_and(|t| t.get_str(&name).is_some())
             {
+                std::hint::cold_path();
                 return None;
             }
             Some((obj.clone(), name))
@@ -1292,6 +1302,7 @@ impl Vm {
         // (`zend_std_read_property` past `zend_get_property_guard`): the
         // generic walk makes it.
         if !self.has_read_magic(&obj, &name, mode) {
+            std::hint::cold_path();
             return None;
         }
         if crate::callstats::enabled() {
@@ -1308,6 +1319,7 @@ impl Vm {
     pub(crate) fn magic_write_target(&mut self, pid: PlaceId) -> Option<(Obj, ZStr)> {
         let (obj, name) = self.magic_dynamic_key(pid, PC_MAGIC_SET)?;
         if !self.has_magic(&obj, &name, crate::props::G_SET) {
+            std::hint::cold_path();
             return None;
         }
         Some((obj, name))
@@ -1323,6 +1335,7 @@ impl Vm {
     ) -> Option<VmResult<bool>> {
         let (obj, name) = self.magic_dynamic_key(pid, PC_MAGIC_ISSET)?;
         if !self.has_magic(&obj, &name, crate::props::G_ISSET) {
+            std::hint::cold_path();
             return None;
         }
         Some(self.magic_isset(&obj, &name, empty))
@@ -1440,9 +1453,11 @@ impl Vm {
         mode: FetchMode,
     ) -> Option<Value> {
         let Operand::Lit(lit) = name else {
+            std::hint::cold_path();
             return None;
         };
         if mode == FetchMode::List {
+            std::hint::cold_path();
             return None;
         }
         self.tail_probe(pid, obj, lit, PC_READ, |key, data, code, _| {
@@ -1511,6 +1526,7 @@ impl Vm {
     #[inline(always)]
     pub(crate) fn prop_cache_assign(&self, pid: PlaceId, v: Value) -> Result<Value, Value> {
         if matches!(v, Value::Reference(_)) {
+            std::hint::cold_path();
             return Err(v);
         }
         let frame = self.frame();
@@ -1614,11 +1630,13 @@ impl Vm {
         v: Value,
     ) -> Result<Value, Value> {
         if matches!(v, Value::Reference(_)) {
+            std::hint::cold_path();
             return Err(v);
         }
         let old = match self.nested(pid) {
             Some(Nested::Prop(lit)) => {
                 let Some(obj) = self.head_object(pid) else {
+                    std::hint::cold_path();
                     return Err(v);
                 };
                 self.tail_probe(pid, &obj, lit, PC_WRITE, |key, data, code, idx| {
@@ -1653,6 +1671,7 @@ impl Vm {
         v: Value,
     ) -> Result<Value, Value> {
         if matches!(v, Value::Reference(_)) {
+            std::hint::cold_path();
             return Err(v);
         }
         let old = self.probe_fill(pid, PC_READ | PC_WRITE, |key, _, data, _| {
@@ -1818,6 +1837,7 @@ impl Vm {
         rhs: &Value,
     ) -> Option<Value> {
         if !pure_op(op) || !matches!(rhs, Value::Int(_) | Value::Float(_)) {
+            std::hint::cold_path();
             return None;
         }
         self.probe_fill(pid, PC_READ | PC_WRITE, |key, _, data, code| {
@@ -1848,6 +1868,7 @@ impl Vm {
         rhs: &Value,
     ) -> Option<Value> {
         if !in_place_op(op, rhs) {
+            std::hint::cold_path();
             return None;
         }
         match self.nested(pid)? {
@@ -1914,6 +1935,7 @@ impl Vm {
     /// hooked or natively handled properties (no `PC_WRITE`).
     pub(crate) fn prop_cache_concat(&self, pid: PlaceId, rhs: &Value) -> Option<Value> {
         if !matches!(rhs, Value::Str(_) | Value::Int(_)) {
+            std::hint::cold_path();
             return None;
         }
         self.probe_fill(pid, PC_READ | PC_WRITE, |key, _, data, code| {

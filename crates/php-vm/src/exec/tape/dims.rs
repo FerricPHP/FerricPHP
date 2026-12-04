@@ -168,6 +168,7 @@ fn folded_assign(code: &OpArray, i: usize, to: Option<u32>) -> Option<(u32, u32)
         None => Some((NO_TO, 0)),
         Some(cv) => {
             if cv as usize >= code.cv_names.len() || cv == NO_TO {
+                std::hint::cold_path();
                 return None;
             }
             Some((cv, rel(code, i, u32::try_from(i + 2).ok()?)?))
@@ -301,7 +302,10 @@ fn fetched(r: Option<bool>) -> Br {
     match r {
         Some(true) => Br::Jump,
         Some(false) => Br::Fall,
-        None => Br::Decline,
+        None => {
+            std::hint::cold_path();
+            Br::Decline
+        }
     }
 }
 
@@ -685,7 +689,10 @@ pub(super) unsafe fn fetch_dim(frame: *mut Frame, inst: &Inst) -> Br {
         // `$a['k'] ?? d` whose key is not there: `ZEND_FETCH_DIM_IS`'s
         // silent null, out of line.
         None if inst.e != 0 => fetched(fetch_dim_is_miss_in(f, inst.a, dim, inst.p as u32, to)),
-        None => Br::Decline,
+        None => {
+            std::hint::cold_path();
+            Br::Decline
+        }
     }
 }
 
@@ -907,16 +914,19 @@ unsafe fn fetch_dim_key_any(frame: *mut Frame, inst: &Inst) -> Br {
 /// nothing changed, for anything else (a missing key warns there).
 fn fetch_ref_lean(f: &mut Frame, inst: &Inst) -> Option<Br> {
     if inst.d != NO_TO {
+        std::hint::cold_path();
         return None;
     }
     let kind = dim_kind(inst);
     let v = {
         let key = key_str(f, kind, inst.b)?;
         let Value::Reference(r) = f.slots.cvs().get(inst.a as usize)?.get()? else {
+            std::hint::cold_path();
             return None;
         };
         let held = r.try_borrow()?;
         let Value::Array(arr) = &*held else {
+            std::hint::cold_path();
             return None;
         };
         let el = match ArrayKey::small_int(key.as_bytes()) {
@@ -961,12 +971,14 @@ unsafe fn fetch_dim_to(frame: *mut Frame, inst: &Inst) -> Br {
 #[allow(clippy::inline_always)] // the body of `fetch_dim_to`
 fn fetch_to_lean(f: &mut Frame, inst: &Inst) -> Option<Br> {
     if f.symtab_attached() {
+        std::hint::cold_path();
         return None;
     }
     let kind = dim_kind(inst);
     let v = {
         let key = key_str(f, kind, inst.b)?;
         let Value::Array(arr) = f.slots.cvs().get(inst.a as usize)?.get()? else {
+            std::hint::cold_path();
             return None;
         };
         let el = match ArrayKey::small_int(key.as_bytes()) {
@@ -1029,9 +1041,11 @@ fn fetch_is_lean(f: &mut Frame, inst: &Inst) -> Option<Br> {
     let v = {
         let key = key_str(f, kind, inst.b)?;
         if !ArrayKey::surely_str(key.as_bytes()) {
+            std::hint::cold_path();
             return None;
         }
         let Value::Array(arr) = f.slots.cvs().get(inst.a as usize)?.get()? else {
+            std::hint::cold_path();
             return None;
         };
         match arr.lean_find(key, key.hash_now()) {
@@ -1061,14 +1075,21 @@ fn fetch_key(f: &mut Frame, inst: &Inst) -> Option<Br> {
             Value::Array(arr) => elem_copy(arr.get_sym(key)?)?,
             Value::Reference(r) => match &*r.try_borrow()? {
                 Value::Array(arr) => elem_copy(arr.get_sym(key)?)?,
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             },
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         }
     };
     let br = if inst.d == NO_TO {
         store_into_tmp(f, inst.p, v)?
     } else if f.symtab_attached() {
+        std::hint::cold_path();
         return None;
     } else {
         store_plain_into(f, inst.d, v)?
@@ -1086,15 +1107,18 @@ fn fetch_key(f: &mut Frame, inst: &Inst) -> Option<Br> {
 /// nothing changed, for anything else.
 pub(super) fn fetch_key_missing(f: &mut Frame, inst: &Inst) -> Option<Br> {
     if inst.d != NO_TO {
+        std::hint::cold_path();
         return None;
     }
     let kind = dim_kind(inst);
     {
         let key = key_str(f, kind, inst.b)?;
         let Value::Array(arr) = f.slots.cvs().get(inst.a as usize)?.get()? else {
+            std::hint::cold_path();
             return None;
         };
         if arr.get_sym(key).is_some() {
+            std::hint::cold_path();
             return None;
         }
     }
@@ -1113,7 +1137,10 @@ fn key_str(f: &Frame, kind: u8, idx: u32) -> Option<&ZStr> {
         KIND_CV => f.slots.cvs().get(idx as usize)?.get()?,
         KIND_TMP | KIND_TMPKEEP => f.slots.tmps().get(idx as usize)?,
         KIND_LIT => f.code().literals.get(idx as usize)?,
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     match v {
         Value::Str(s) => Some(s),
@@ -1192,13 +1219,16 @@ fn fetch_packed_into_tmp(f: &mut Frame, inst: &Inst, i: i64) -> Option<Br> {
 pub(super) fn fetch_packed_two(f: &mut Frame, inst: &Inst) -> Option<Br> {
     let [Seg::Dim(first), Seg::Dim(second)] = f.code().places.get(inst.d as usize)?.segs.as_slice()
     else {
+        std::hint::cold_path();
         return None;
     };
     let (i, k) = (operand_int(f, *first)?, operand_int(f, *second)?);
     let Value::Array(arr) = f.slots.cvs().get(inst.a as usize)?.get()? else {
+        std::hint::cold_path();
         return None;
     };
     let Value::Array(row) = arr.get_packed(i)? else {
+        std::hint::cold_path();
         return None;
     };
     let v = plain_copy(row.get_packed(k)?)?;
@@ -1276,7 +1306,10 @@ fn elem_copy(v: &Value) -> Option<Value> {
         Value::Float(x) => Value::Float(*x),
         Value::Bool(b) => Value::Bool(*b),
         Value::Null => Value::Null,
-        Value::Reference(_) => return None,
+        Value::Reference(_) => {
+            std::hint::cold_path();
+            return None;
+        }
         v => v.clone(),
     })
 }
@@ -1293,6 +1326,7 @@ fn store_into_tmp(f: &mut Frame, t: usize, v: Value) -> Option<Br> {
         slot,
         Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
     ) {
+        std::hint::cold_path();
         return None;
     }
     std::mem::forget(std::mem::replace(slot, v));
@@ -1329,6 +1363,7 @@ pub(super) unsafe fn fetch_dim_str(frame: *mut Frame, inst: &Inst) -> Br {
 #[allow(clippy::inline_always)] // the head of `fetch_dim`
 fn fetch_packed_into_cv(f: &mut Frame, inst: &Inst, i: i64) -> Option<Br> {
     if f.symtab_attached() {
+        std::hint::cold_path();
         return None;
     }
     let v = match f.slots.cvs().get(inst.a as usize)?.get()? {
@@ -1343,7 +1378,10 @@ fn fetch_packed_into_cv(f: &mut Frame, inst: &Inst, i: i64) -> Option<Br> {
             let c = *s.as_bytes().get(usize::try_from(i).ok()?)?;
             Value::Str(php_runtime::ZStr::from_byte(c))
         }
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     store_plain_into(f, inst.d, v)
 }
@@ -1442,7 +1480,10 @@ fn plain_copy(v: &Value) -> Option<Value> {
         Value::Bool(b) => Value::Bool(*b),
         Value::Null => Value::Null,
         Value::Str(s) => Value::Str(s.clone()),
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     })
 }
 
@@ -1462,6 +1503,7 @@ fn plain_copy(v: &Value) -> Option<Value> {
 #[allow(clippy::inline_always)] // the head of `assign_dim`
 fn assign_packed(f: &mut Frame, inst: &Inst, i: Option<i64>) -> Option<()> {
     if f.symtab_attached() {
+        std::hint::cold_path();
         return None;
     }
     // A table that is no list, and an array behind a reference, are the
@@ -1470,6 +1512,7 @@ fn assign_packed(f: &mut Frame, inst: &Inst, i: Option<i64>) -> Option<()> {
         f.slots.cvs().get(inst.a as usize).and_then(CvSlot::get),
         Some(Value::Array(arr)) if arr.is_packed()
     ) {
+        std::hint::cold_path();
         return None;
     }
     let vk = val_kind(inst);
@@ -1480,11 +1523,15 @@ fn assign_packed(f: &mut Frame, inst: &Inst, i: Option<i64>) -> Option<()> {
         KIND_TMP => {
             let t = f.slots.tmps_mut().get_mut(inst.p)?;
             if !t.is_plain() {
+                std::hint::cold_path();
                 return None;
             }
             std::mem::take(t)
         }
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     match write_plain(f, inst.a, i, v) {
         Ok(()) => Some(()),
@@ -1509,9 +1556,11 @@ fn assign_packed(f: &mut Frame, inst: &Inst, i: Option<i64>) -> Option<()> {
 fn write_plain(f: &mut Frame, cv: u32, i: Option<i64>, v: Value) -> Result<(), Value> {
     let Some(Some(Value::Array(arr))) = f.slots.cvs_mut().get_mut(cv as usize).map(CvSlot::as_mut)
     else {
+        std::hint::cold_path();
         return Err(v);
     };
     if arr.is_untouched() {
+        std::hint::cold_path();
         return Err(v);
     }
     // A shared table (a literal's) is separated here, as `SEPARATE_ARRAY`
@@ -1522,6 +1571,7 @@ fn write_plain(f: &mut Frame, cv: u32, i: Option<i64>, v: Value) -> Result<(), V
     };
     if let Some(slot) = tbl.get_packed_mut(i) {
         if !slot.is_plain() {
+            std::hint::cold_path();
             return Err(v);
         }
         discard_plain(std::mem::replace(slot, v));
@@ -1577,7 +1627,10 @@ pub(super) unsafe fn fetch_dims_general(frame: *mut Frame, inst: &Inst) -> Br {
         Some(r) => fetched(Some(r)),
         // `$a['k']['j'] ?? d` with a key missing on the way (`Is` mode).
         None if inst.e != 0 => fetched(fetch_dims_is_miss_in(f, inst.a, inst.d, inst.p as u32, to)),
-        None => Br::Decline,
+        None => {
+            std::hint::cold_path();
+            Br::Decline
+        }
     }
 }
 
@@ -1628,6 +1681,7 @@ pub(super) unsafe fn isset_dim_lean(frame: *mut Frame, inst: &Inst) -> bool {
 #[allow(clippy::inline_always)] // the body of `isset_dim_lean`
 fn isset_lean(f: &Frame, inst: &Inst) -> Option<bool> {
     let Some(Value::Array(arr)) = f.slots.cvs().get(inst.a as usize).and_then(CvSlot::get) else {
+        std::hint::cold_path();
         return None;
     };
     let kind = dim_kind(inst);
@@ -1645,7 +1699,10 @@ fn isset_lean(f: &Frame, inst: &Inst) -> Option<bool> {
             arr.lean_find(s, s.hash_now())
         }
         Value::Int(i) => arr.lean_get_int(*i),
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     let empty = inst.e != 0;
     let Some(v) = found else {
@@ -1677,9 +1734,11 @@ pub(super) unsafe fn isset_dims(frame: *mut Frame, inst: &Inst) -> bool {
     // SAFETY: as in `fetch_dim`.
     let f = unsafe { &mut *frame };
     let Some(r) = isset_cv_dims_in(f, inst.a, inst.b, inst.e != 0) else {
+        std::hint::cold_path();
         return false;
     };
     let Some(slot) = f.slots.tmps_mut().get_mut((inst.c >> SLOT_SHIFT) as usize) else {
+        std::hint::cold_path();
         return false;
     };
     put_tmp(slot, Value::Bool(r));
@@ -1816,11 +1875,13 @@ pub(super) unsafe fn assign_dim_key(frame: *mut Frame, inst: &Inst) -> bool {
 #[allow(clippy::inline_always)] // the head of `assign_dim_key`
 fn assign_str_lean(f: &mut Frame, inst: &Inst) -> bool {
     if dim_kind(inst) != KIND_TMP || f.symtab_attached() {
+        std::hint::cold_path();
         return false;
     }
     let (slots, code) = f.slots_code_mut();
     let (cvs, tmps) = slots.split_mut();
     let Some(Value::Str(key)) = tmps.get(inst.b as usize) else {
+        std::hint::cold_path();
         return false;
     };
     // An integer in digits is the int key (`ZEND_HANDLE_NUMERIC_STR`);
@@ -1829,19 +1890,27 @@ fn assign_str_lean(f: &mut Frame, inst: &Inst) -> bool {
     let v = match val_kind(inst) {
         KIND_CV => cvs.get(inst.p).and_then(CvSlot::get),
         KIND_LIT => code.literals.get(inst.p),
-        _ => return false,
+        _ => {
+            std::hint::cold_path();
+            return false;
+        }
     };
     let v = match v {
         Some(Value::Int(i)) => Value::Int(*i),
         Some(Value::Float(x)) => Value::Float(*x),
         Some(Value::Bool(b)) => Value::Bool(*b),
         Some(Value::Null) => Value::Null,
-        _ => return false,
+        _ => {
+            std::hint::cold_path();
+            return false;
+        }
     };
     let Some(Some(Value::Array(arr))) = cvs.get_mut(inst.a as usize).map(CvSlot::as_mut) else {
+        std::hint::cold_path();
         return false;
     };
     let Some(table) = arr.get_mut_unshared() else {
+        std::hint::cold_path();
         return false;
     };
     if let Some(i) = int_key {
@@ -1851,6 +1920,7 @@ fn assign_str_lean(f: &mut Frame, inst: &Inst) -> bool {
                     el,
                     Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
                 ) {
+                    std::hint::cold_path();
                     return false;
                 }
                 // A scalar over a scalar: nothing to release.
@@ -1877,6 +1947,7 @@ fn assign_str_lean(f: &mut Frame, inst: &Inst) -> bool {
             el,
             Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
         ) {
+            std::hint::cold_path();
             return false;
         }
         // A scalar over a scalar: nothing to release.
@@ -1890,9 +1961,11 @@ fn assign_str_lean(f: &mut Frame, inst: &Inst) -> bool {
     }
     // A new key: the temporary's string moves into the bucket.
     let Some(slot) = tmps.get_mut(inst.b as usize) else {
+        std::hint::cold_path();
         return false;
     };
     let Value::Str(key) = std::mem::take(slot) else {
+        std::hint::cold_path();
         return false;
     };
     match table.lean_append(key, h, v) {
@@ -2030,6 +2103,7 @@ fn assign_lit_lean(f: &mut Frame, inst: &Inst) -> bool {
 #[allow(clippy::inline_always)] // the body of `assign_dim_key`
 fn assign_key(f: &mut Frame, inst: &Inst) -> Option<()> {
     if f.symtab_attached() {
+        std::hint::cold_path();
         return None;
     }
     let kind = dim_kind(inst);
@@ -2084,6 +2158,7 @@ fn write_key(arr: &mut ZArray, key: &ZStr, v: Value) -> Result<(), Value> {
 #[allow(clippy::inline_always)] // the body of `assign_int_any`
 fn assign_int_wide(f: &mut Frame, inst: &Inst) -> Option<()> {
     if f.symtab_attached() {
+        std::hint::cold_path();
         return None;
     }
     let i = if dim_kind(inst) == KIND_UNUSED {
@@ -2147,6 +2222,7 @@ pub(super) fn write_wide(f: &mut Frame, cv: u32, i: Option<i64>, v: Value) -> Re
         Some(Some(Value::Array(arr))) => write_into(arr, i, v),
         Some(Some(Value::Reference(r))) => {
             let Some(mut held) = r.try_borrow_mut() else {
+                std::hint::cold_path();
                 return Err(v);
             };
             match &mut *held {
@@ -2164,6 +2240,7 @@ pub(super) fn write_wide(f: &mut Frame, cv: u32, i: Option<i64>, v: Value) -> Re
 #[allow(clippy::inline_always)] // part of `assign_int_wide`
 fn write_into(arr: &mut ZArray, i: Option<i64>, v: Value) -> Result<(), Value> {
     let Some(tbl) = arr.get_mut_unshared() else {
+        std::hint::cold_path();
         return Err(v);
     };
     match i {
@@ -2181,6 +2258,7 @@ fn write_into(arr: &mut ZArray, i: Option<i64>, v: Value) -> Result<(), Value> {
 fn store_int(tbl: &mut HashTable, i: i64, v: Value) -> Result<(), Value> {
     if let Some(slot) = tbl.get_int_mut(i) {
         if !slot.is_plain() {
+            std::hint::cold_path();
             return Err(v);
         }
         discard_plain(std::mem::replace(slot, v));
@@ -2262,27 +2340,36 @@ fn assign_op_str(f: &mut Frame, inst: &Inst) -> bool {
     // `+=` with the key in a variable: the dispatcher's tests. (The key's
     // tag is tested below, where the key is read.)
     if f.symtab_attached() {
+        std::hint::cold_path();
         return false;
     }
     let y = match val_kind(inst) {
         KIND_CV => f.slots.cvs().get(inst.p).and_then(CvSlot::get),
         KIND_LIT => f.code().literals.get(inst.p),
-        _ => return false,
+        _ => {
+            std::hint::cold_path();
+            return false;
+        }
     };
     let Some(&Value::Int(y)) = y else {
+        std::hint::cold_path();
         return false;
     };
     let Some((arr, key)) = two_slots_mut(f.slots.cvs_mut(), inst.a as usize, inst.b as usize)
     else {
+        std::hint::cold_path();
         return false;
     };
     let (Some(Value::Array(arr)), Some(Value::Str(key))) = (arr.as_mut(), key.get()) else {
+        std::hint::cold_path();
         return false;
     };
     let Some(table) = arr.get_mut_unshared() else {
+        std::hint::cold_path();
         return false;
     };
     let Some(Value::Int(x)) = table.lean_zstr_probe_mut(key) else {
+        std::hint::cold_path();
         return false;
     };
     match x.checked_add(y) {
@@ -2382,15 +2469,20 @@ fn assign_op_int(f: &mut Frame, inst: &Inst) -> Option<()> {
         }
     }
     if f.symtab_attached() {
+        std::hint::cold_path();
         return None;
     }
     let y = match val_kind(inst) {
         KIND_CV => f.slots.cvs().get(inst.p)?.get()?,
         KIND_TMP | KIND_TMPKEEP => f.slots.tmps().get(inst.p)?,
         KIND_LIT => f.code().literals.get(inst.p)?,
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     let Value::Int(y) = *y else {
+        std::hint::cold_path();
         return None;
     };
     let kind = dim_kind(inst);
@@ -2415,9 +2507,13 @@ fn assign_op_int(f: &mut Frame, inst: &Inst) -> Option<()> {
                 key,
             )?
         }
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     let Value::Int(x) = el else {
+        std::hint::cold_path();
         return None;
     };
     *x = match inst.e {
@@ -2427,7 +2523,10 @@ fn assign_op_int(f: &mut Frame, inst: &Inst) -> Option<()> {
         8 => *x | y,
         9 => *x & y,
         10 => *x ^ y,
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     release_key(f, kind, inst.b);
     Some(())
@@ -2439,6 +2538,7 @@ fn assign_op_int(f: &mut Frame, inst: &Inst) -> Option<()> {
 /// As [`fetch_dim`].
 #[inline(never)]
 #[allow(clippy::cast_possible_truncation)]
+#[cold]
 unsafe fn assign_op_dim_general(frame: *mut Frame, inst: &Inst) -> bool {
     // SAFETY: as in `fetch_dim`.
     let f = unsafe { &mut *frame };
@@ -2514,7 +2614,10 @@ fn concat_rhs<'a>(f: &'a Frame, lits: &'a [Value], inst: &Inst) -> Option<&'a Va
         KIND_CV => f.slots.cvs().get(inst.b as usize)?.get()?,
         KIND_TMP | KIND_TMPKEEP => f.slots.tmps().get(inst.b as usize)?,
         KIND_LIT => lits.get(inst.b as usize)?,
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     matches!(v, Value::Str(_) | Value::Int(_) | Value::Null).then_some(v)
 }
@@ -2560,6 +2663,7 @@ unsafe fn concat_onto_tmp(frame: *mut Frame, inst: &Inst) -> bool {
         return unsafe { concat_general(frame, inst) };
     }
     let Some(Value::Str(s)) = f.slots.tmps_mut().get_mut(ta).map(std::mem::take) else {
+        std::hint::cold_path();
         return false;
     };
     let r = match concat_rhs(f, lits, inst) {
@@ -2609,6 +2713,7 @@ unsafe fn concat_new(frame: *mut Frame, inst: &Inst) -> bool {
     // SAFETY: as in `fetch_dim`.
     let f = unsafe { &mut *frame };
     if f.slots.tmps().len() <= inst.p {
+        std::hint::cold_path();
         return false;
     }
     let ak = dim_kind(inst);
@@ -2650,6 +2755,7 @@ unsafe fn concat_new(frame: *mut Frame, inst: &Inst) -> bool {
 /// # Safety
 /// As [`fetch_dim`].
 #[inline(never)]
+#[cold]
 unsafe fn concat_general(frame: *mut Frame, inst: &Inst) -> bool {
     // SAFETY: the caller's contract; `frame` is the current frame.
     let code = unsafe { &(*frame).code() };
@@ -2658,6 +2764,7 @@ unsafe fn concat_general(frame: *mut Frame, inst: &Inst) -> bool {
     // SAFETY: as in `fetch_dim`.
     let f = unsafe { &mut *frame };
     if f.slots.tmps().len() <= inst.p {
+        std::hint::cold_path();
         return false;
     }
     let (a, b) = (
@@ -2665,6 +2772,7 @@ unsafe fn concat_general(frame: *mut Frame, inst: &Inst) -> bool {
         operand(val_kind(inst), inst.b),
     );
     let Some(s) = concat_in(f, lits, a, b) else {
+        std::hint::cold_path();
         return false;
     };
     put_tmp(&mut f.slots.tmps_mut()[inst.p], Value::Str(s));
@@ -2692,14 +2800,17 @@ pub(super) unsafe fn rope_tmp(frame: *mut Frame, inst: &Inst) -> bool {
         )
     };
     let Some(Op::Rope { parts, .. }) = ops.get(inst.a as usize) else {
+        std::hint::cold_path();
         return false;
     };
     // SAFETY: as in `fetch_dim`.
     let f = unsafe { &mut *frame };
     if f.slots.tmps().len() <= inst.p {
+        std::hint::cold_path();
         return false;
     }
     let Some(s) = rope_in(f, lits, parts) else {
+        std::hint::cold_path();
         return false;
     };
     put_tmp(&mut f.slots.tmps_mut()[inst.p], Value::Str(s));
@@ -2863,6 +2974,7 @@ pub(super) unsafe fn init_array(frame: *mut Frame, inst: &Inst) -> bool {
     // SAFETY: as in `fetch_dim`.
     let f = unsafe { &mut *frame };
     let Some(slot) = f.slots.tmps_mut().get_mut(inst.p) else {
+        std::hint::cold_path();
         return false;
     };
     put_tmp(slot, Value::Array(ZArray::new()));
@@ -3027,9 +3139,11 @@ unsafe fn array_add_next(frame: *mut Frame, inst: &Inst) -> bool {
     // SAFETY: as in `fetch_dim`.
     let f = unsafe { &mut *frame };
     let Some(first) = literal_first(f, inst.a) else {
+        std::hint::cold_path();
         return false;
     };
     let Some(v) = literal_value(f, lits, inst) else {
+        std::hint::cold_path();
         return false;
     };
     let Some(table) = literal_table(f, inst, first) else {
@@ -3134,7 +3248,10 @@ pub(super) unsafe fn fe_fetch(frame: *mut Frame, inst: &Inst) -> Br {
     match fe_fetch_array_in(f, inst.a, inst.b, key) {
         Some(true) => Br::Fall,
         Some(false) => Br::Jump,
-        None => Br::Decline,
+        None => {
+            std::hint::cold_path();
+            Br::Decline
+        }
     }
 }
 
@@ -3251,28 +3368,35 @@ fn fe_step_packed(f: &mut Frame, inst: &Inst) -> bool {
         )
     }
     if f.symtab_attached() {
+        std::hint::cold_path();
         return false;
     }
     let (slots, iters) = f.slots_iters_mut();
     // The table first: a hash leaves at once for the plain step.
     let Some(Some(ForeachIter::Array { arr, pos })) = iters.get_mut(inst.a as usize) else {
+        std::hint::cold_path();
         return false;
     };
     if !arr.is_packed() {
+        std::hint::cold_path();
         return false;
     }
     let Some(to) = slots.cvs_mut().get_mut(inst.b as usize) else {
+        std::hint::cold_path();
         return false;
     };
     let to = to.as_mut();
     if to.as_ref().is_some_and(|old| !scalar(old)) {
+        std::hint::cold_path();
         return false;
     }
     let at = *pos;
     let Some(v) = arr.get_packed(i64::from(at)) else {
+        std::hint::cold_path();
         return false;
     };
     if !scalar(v) {
+        std::hint::cold_path();
         return false;
     }
     *pos = at + 1;
@@ -3493,17 +3617,20 @@ fn fe_step_counted(f: &mut Frame, inst: &Inst, with_key: bool) -> bool {
         }
     }
     if f.symtab_attached() {
+        std::hint::cold_path();
         return false;
     }
     let (slots, iters) = f.slots_iters_mut();
     let (to, key_to) = if with_key {
         let Some((to, key_to)) = two_slots_mut(slots.cvs_mut(), inst.b as usize, inst.d as usize)
         else {
+            std::hint::cold_path();
             return false;
         };
         (to.as_mut(), Some(key_to.as_mut()))
     } else {
         let Some(to) = slots.cvs_mut().get_mut(inst.b as usize) else {
+            std::hint::cold_path();
             return false;
         };
         (to.as_mut(), None)
@@ -3511,19 +3638,25 @@ fn fe_step_counted(f: &mut Frame, inst: &Inst, with_key: bool) -> bool {
     if !(plain_cell(to.as_ref()) || held_cell(to.as_ref()))
         || key_to.as_ref().is_some_and(|k| !plain_cell(k.as_ref()))
     {
+        std::hint::cold_path();
         return false;
     }
     let Some(Some(ForeachIter::Array { arr, pos })) = iters.get_mut(inst.a as usize) else {
+        std::hint::cold_path();
         return false;
     };
     let at = *pos;
     let Some((v, key)) = arr.entry_at(at) else {
+        std::hint::cold_path();
         return false;
     };
     let new = match v {
         Value::Object(o) => Value::Object(o.clone()),
         Value::Array(a) => Value::Array(a.clone()),
-        _ => return false,
+        _ => {
+            std::hint::cold_path();
+            return false;
+        }
     };
     *pos = at + 1;
     let old_key = match key_to {
@@ -3574,9 +3707,11 @@ fn fe_fetch_into(f: &mut Frame, inst: &Inst, with_key: bool) -> Br {
         )
     };
     if f.symtab_attached() || is_ref(f, inst.b) || (with_key && is_ref(f, inst.d)) {
+        std::hint::cold_path();
         return Br::Decline;
     }
     let Some(Some(ForeachIter::Array { arr, pos })) = f.iters_mut().get_mut(inst.a as usize) else {
+        std::hint::cold_path();
         return Br::Decline;
     };
     let (v, k) = if with_key {
@@ -3704,12 +3839,14 @@ fn concat_cv_plain(f: &mut Frame, lits: &[Value], inst: &Inst) -> Option<()> {
     let vi = inst.p;
     let kind = val_kind(inst);
     if f.symtab_attached() || (kind == KIND_CV && vi == cv) {
+        std::hint::cold_path();
         return None;
     }
     if !matches!(
         f.slots.cvs().get(cv).and_then(CvSlot::get),
         Some(Value::Str(_))
     ) {
+        std::hint::cold_path();
         return None;
     }
     // The right-hand side, checked before anything changes; a consumed
@@ -3725,13 +3862,17 @@ fn concat_cv_plain(f: &mut Frame, lits: &[Value], inst: &Inst) -> Option<()> {
             taken = std::mem::take(slot);
             &taken
         }
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     let slot = f.slots.cvs().get(cv)?;
     // SAFETY: `rhs` never points into this slot (another variable's, a
     // literal, a kept temporary or the taken one), so the string is the
     // only borrow of the slot.
     let Some(Value::Str(s)) = (unsafe { slot.get_mut_unchecked() }) else {
+        std::hint::cold_path();
         return None;
     };
     match rhs {
@@ -3759,6 +3900,7 @@ fn str_or_int(v: &Value) -> bool {
 /// As [`fetch_dim`].
 #[inline(never)]
 #[allow(clippy::cast_possible_truncation)]
+#[cold]
 unsafe fn concat_cv_general(frame: *mut Frame, inst: &Inst) -> bool {
     // SAFETY: as in `fetch_dim`.
     let f = unsafe { &mut *frame };
@@ -3786,6 +3928,7 @@ pub(super) unsafe fn in_array(frame: *mut Frame, inst: &Inst) -> bool {
         dst,
     }) = f.code().ops.get(inst.d as usize)
     else {
+        std::hint::cold_path();
         return false;
     };
     in_array_in(f, a, set, strict, dst)

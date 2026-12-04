@@ -5,3 +5,11 @@ jobs = 6
 
 [env]
 RUST_TEST_THREADS = "6"
+
+# Keep the compiler's hot and cold text apart, as GCC and GNU ld do for C
+# PHP's ZEND_COLD / ZEND_VM_COLD code: `#[cold]` functions are emitted in
+# `.text.unlikely.*` sections, which LLD merges into the middle of `.text`
+# unless told to keep the prefixes; grouped, the rarely run code stays out
+# of the hot code's instruction-cache lines and pages.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-Wl,-z,keep-text-section-prefix"]

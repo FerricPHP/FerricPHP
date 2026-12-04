@@ -257,7 +257,7 @@ impl Vm {
     /// Begin notification for the frame just pushed. Free without observers.
     #[inline]
     pub(crate) fn observer_begin_top(&mut self) {
-        if self.observer.enabled {
+        if php_runtime::hint::unexpected(self.observer.enabled) {
             self.observer_begin_top_slow();
         }
     }
@@ -318,7 +318,7 @@ impl Vm {
         retval: Option<&Value>,
         thrown: Option<&Throw>,
     ) {
-        if self.observer.enabled {
+        if php_runtime::hint::unexpected(self.observer.enabled) {
             self.observer_end_frame_slow(index, retval, thrown);
         }
     }
@@ -362,7 +362,7 @@ impl Vm {
     /// End notifications for every frame above `base` (outermost last).
     #[inline]
     pub(crate) fn observer_unwind(&mut self, base: usize, thrown: Option<&Throw>) {
-        if self.observer.enabled {
+        if php_runtime::hint::unexpected(self.observer.enabled) {
             for index in (base..self.frames.len()).rev() {
                 self.observer_end_frame_slow(index, None, thrown);
             }
@@ -377,7 +377,7 @@ impl Vm {
         index: usize,
         result: Option<&Result<Value, Throw>>,
     ) {
-        if self.observer.enabled {
+        if php_runtime::hint::unexpected(self.observer.enabled) {
             self.observer_internal_slow(index, result);
         }
     }
@@ -454,7 +454,7 @@ impl Vm {
     /// `zend_observer_class_linked_notify`. Free without observers.
     #[inline]
     pub(crate) fn observer_declared(&mut self, lcname: &ZStr, class: bool) {
-        if self.observer.enabled {
+        if php_runtime::hint::unexpected(self.observer.enabled) {
             self.observer_declared_slow(lcname, class);
         }
     }

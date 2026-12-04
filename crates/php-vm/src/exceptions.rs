@@ -133,6 +133,7 @@ impl Vm {
 
     /// Throws an exception of the given class.
     #[allow(dead_code)]
+    #[cold]
     pub(crate) fn throw_error(&mut self, class: &str, msg: &str) -> Throw {
         self.make_throw(class, msg)
     }
@@ -776,6 +777,7 @@ impl Vm {
     }
 
     /// `UnhandledMatchError` for a subject (`zend_match_unhandled_error`).
+    #[cold]
     pub(crate) fn match_error(&mut self, v: &Value) -> Throw {
         let v = v.deref();
         let max_len = self.ini.get_long("zend.exception_string_param_max_len");
@@ -1042,7 +1044,7 @@ fn exc_to_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let file = vm.to_zstr(&file_v)?;
         let line_v = read_prop(vm, &e, "line")?;
         let line = vm.to_long(&line_v)?;
-        let trace = if vm.observer.enabled {
+        let trace = if php_runtime::hint::unexpected(vm.observer.enabled) {
             observed_trace_as_string(vm, &e)?
         } else {
             trace_as_string(vm, &e)?

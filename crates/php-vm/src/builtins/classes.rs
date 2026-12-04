@@ -46,6 +46,7 @@ fn incomplete_msg(o: &Obj, what: &str) -> String {
 
 /// `php_error_docref()` from an object handler: prefixed with the active
 /// function (`main` at the top level).
+#[cold]
 fn handler_warning(vm: &mut Vm, msg: &str) -> VmResult<()> {
     use crate::vm::FrameKind;
     let name = match vm.frames.last() {

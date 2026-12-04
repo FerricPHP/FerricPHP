@@ -284,7 +284,7 @@ pub(super) fn run_steps(
         if ip == DECLINED {
             return (at, NO_SAFE_POINT);
         }
-        if crate::interrupt::safe_point_due() {
+        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
             return (ip, at);
         }
     }
@@ -306,6 +306,7 @@ pub(super) const DECLINED: usize = usize::MAX;
 #[allow(clippy::inline_always, clippy::too_many_lines)] // one arm per hot op, like `Vm::run`
 pub(super) fn step(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usize {
     let Some(op) = ops.get(at) else {
+        std::hint::cold_path();
         return DECLINED;
     };
     let mut ip = at + 1;
@@ -315,12 +316,18 @@ pub(super) fn step(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usiz
         Op::JmpZ(a, t) => match take_bool(f, a) {
             Some(false) => ip = t as usize,
             Some(true) => {}
-            None => return DECLINED,
+            None => {
+                std::hint::cold_path();
+                return DECLINED;
+            }
         },
         Op::JmpNz(a, t) => match take_bool(f, a) {
             Some(true) => ip = t as usize,
             Some(false) => {}
-            None => return DECLINED,
+            None => {
+                std::hint::cold_path();
+                return DECLINED;
+            }
         },
         // `&&` / `||` (`ZEND_JMPZ_EX`, `ZEND_JMPNZ_EX`): the jump
         // leaves the boolean in `dst`.
@@ -330,7 +337,10 @@ pub(super) fn step(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usiz
                 ip = target as usize;
             }
             Some(true) => {}
-            None => return DECLINED,
+            None => {
+                std::hint::cold_path();
+                return DECLINED;
+            }
         },
         Op::JmpNzEx { a, dst, target } => match take_bool(f, a) {
             Some(true) => {
@@ -338,7 +348,10 @@ pub(super) fn step(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usiz
                 ip = target as usize;
             }
             Some(false) => {}
-            None => return DECLINED,
+            None => {
+                std::hint::cold_path();
+                return DECLINED;
+            }
         },
         // `!a` and `(bool) a` (`ZEND_BOOL_NOT`, `ZEND_BOOL`) of a
         // value whose truth needs no conversion.
@@ -348,29 +361,38 @@ pub(super) fn step(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usiz
             dst,
         } => {
             let Some(b) = operand_truth(f, a) else {
+                std::hint::cold_path();
                 return DECLINED;
             };
             set_tmp_in(f, dst, Value::Bool(b != (un == UnKind::Not)));
         }
         Op::AssignCv { cv, val, dst } => {
             if !assign_cv_in(f, cv, val, dst) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
         Op::Move { src, dst } => {
             if !move_in(f, src, dst) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
         Op::Coalesce { a, dst, target } => match coalesce_in(f, a, dst) {
             Some(true) => ip = target as usize,
             Some(false) => {}
-            None => return DECLINED,
+            None => {
+                std::hint::cold_path();
+                return DECLINED;
+            }
         },
         Op::JmpSet { a, dst, target } => match jmp_set_in(f, a, dst) {
             Some(true) => ip = target as usize,
             Some(false) => {}
-            None => return DECLINED,
+            None => {
+                std::hint::cold_path();
+                return DECLINED;
+            }
         },
         Op::JmpNull {
             a,
@@ -380,7 +402,10 @@ pub(super) fn step(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usiz
         } => match jmp_null_in(f, a, dst, chain) {
             Some(true) => ip = target as usize,
             Some(false) => {}
-            None => return DECLINED,
+            None => {
+                std::hint::cold_path();
+                return DECLINED;
+            }
         },
         // Smart branch (`ZEND_IS_SMALLER_LONG_SPEC` +
         // `ZEND_VM_SMART_BRANCH`): jumps, or skips the jump op after
@@ -398,7 +423,10 @@ pub(super) fn step(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usiz
                 Some(j) => j,
                 None => match equality(f, kind, a, b) {
                     Some(r) => r == jmp_if,
-                    None => return DECLINED,
+                    None => {
+                        std::hint::cold_path();
+                        return DECLINED;
+                    }
                 },
             };
             if jump {
@@ -417,18 +445,22 @@ pub(super) fn step(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usiz
                 // `ZEND_CONCAT` of strings and integers.
                 if kind == BinKind::Arith(BinaryOp::Concat) {
                     if f.slots.tmps().len() <= dst as usize {
+                        std::hint::cold_path();
                         return DECLINED;
                     }
                     let Some(s) = concat_ext(f, lits, a, b) else {
+                        std::hint::cold_path();
                         return DECLINED;
                     };
                     set_tmp_in(f, dst, Value::Str(s));
                     return ip;
                 }
                 let Some(r) = equality(f, kind, a, b) else {
+                    std::hint::cold_path();
                     return DECLINED;
                 };
                 let Some(slot) = f.slots.tmps_mut().get_mut(dst as usize) else {
+                    std::hint::cold_path();
                     return DECLINED;
                 };
                 put_tmp(slot, Value::Bool(r));
@@ -449,15 +481,18 @@ pub(super) fn step(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usiz
             // `dst`, and the `AssignCv` after the op stores it.
             None if kind == BinKind::Arith(BinaryOp::Concat) => {
                 if f.slots.tmps().len() <= dst as usize {
+                    std::hint::cold_path();
                     return DECLINED;
                 }
                 let Some(s) = concat_ext(f, lits, a, b) else {
+                    std::hint::cold_path();
                     return DECLINED;
                 };
                 set_tmp_in(f, dst, Value::Str(s));
             }
             None => {
                 let Some(r) = equality(f, kind, a, b) else {
+                    std::hint::cold_path();
                     return DECLINED;
                 };
                 if store_plain(f, cv, Value::Bool(r)) {
@@ -469,6 +504,7 @@ pub(super) fn step(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usiz
         },
         Op::IncDecCv { cv, kind, dst, .. } => {
             if !incdec_cv(f, cv, kind, dst) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
@@ -479,6 +515,7 @@ pub(super) fn step(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usiz
         // read back from its slot (which now holds that number).
         Op::IncDecCvCmpJmp { cv, kind, .. } => {
             let Some((_, new)) = incdec_cv_num(f, cv, kind) else {
+                std::hint::cold_path();
                 return DECLINED;
             };
             if let Some(&Op::CmpJmp {
@@ -516,12 +553,16 @@ pub(super) fn step(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usiz
                 }
             }
             Some(false) => {}
-            None => return DECLINED,
+            None => {
+                std::hint::cold_path();
+                return DECLINED;
+            }
         },
         Op::AssignOpCvCmpJmp {
             cv, op: kind, val, ..
         } => {
             if !assign_op_cv(f, lits, cv, kind, val, None) {
+                std::hint::cold_path();
                 return DECLINED;
             }
             if let Some(&Op::CmpJmp {
@@ -550,7 +591,10 @@ pub(super) fn step(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usiz
                 None => ip += 1,
             },
             Some(false) => {}
-            None => return DECLINED,
+            None => {
+                std::hint::cold_path();
+                return DECLINED;
+            }
         },
         Op::AssignOpCvJmp {
             cv,
@@ -561,6 +605,7 @@ pub(super) fn step(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usiz
             ..
         } => {
             if !assign_op_cv(f, lits, cv, kind, val, None) {
+                std::hint::cold_path();
                 return DECLINED;
             }
             match f.peek_cv(cv, slot_truth) {
@@ -577,6 +622,7 @@ pub(super) fn step(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usiz
             ..
         } => {
             if !assign_op_cv(f, lits, cv, kind, val, dst) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
@@ -615,6 +661,7 @@ pub(super) fn step(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usiz
 #[allow(clippy::too_many_lines)] // one arm per hot op, like `step`
 pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usize {
     let Some(op) = ops.get(at) else {
+        std::hint::cold_path();
         return DECLINED;
     };
     crate::callstats::note_op("ext", op);
@@ -627,6 +674,7 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
         // variable.
         Op::FetchConst { name, dst, .. } => {
             if spec::fetch_const_in(f, name, dst, None).is_none() {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
@@ -634,7 +682,10 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
             match spec::fetch_const_in(f, name, dst, Some(to)) {
                 Some(true) => ip += 1,
                 Some(false) => {}
-                None => return DECLINED,
+                None => {
+                    std::hint::cold_path();
+                    return DECLINED;
+                }
             }
         }
         Op::FetchClassConst {
@@ -643,6 +694,7 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
             dst,
         } => {
             if spec::fetch_class_const_in(f, class, name, dst, None).is_none() {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
@@ -654,12 +706,16 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
         } => match spec::fetch_class_const_in(f, class, name, dst, Some(to)) {
             Some(true) => ip += 1,
             Some(false) => {}
-            None => return DECLINED,
+            None => {
+                std::hint::cold_path();
+                return DECLINED;
+            }
         },
         // `ZEND_FETCH_THIS` in a method (without `$this`, the generic op
         // throws).
         Op::FetchThis { dst } => {
             let Some(this) = f.this().cloned() else {
+                std::hint::cold_path();
                 return DECLINED;
             };
             set_tmp_in(f, dst, Value::Object(this));
@@ -672,15 +728,20 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
         } => match spec::fetch_static_prop_in(f, place, dst, to, mode) {
             Some(true) => ip += 1,
             Some(false) => {}
-            None => return DECLINED,
+            None => {
+                std::hint::cold_path();
+                return DECLINED;
+            }
         },
         Op::AssignStaticProp { place, val, dst } => {
             if !spec::assign_static_prop_in(f, place, val, dst) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
         Op::IssetStaticProp { place, dst, empty } => {
             if !spec::isset_static_prop_in(f, place, dst, empty) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
@@ -691,6 +752,7 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
         | Op::IssetObjProp { .. }
         | Op::New { .. } => {
             if !spec::prop_op_in(f, op, &mut ip) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
@@ -704,6 +766,7 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
         // `ZEND_STRLEN` of a string, `ZEND_COUNT` of an array.
         Op::Strlen { a, dst } => {
             let Some(n) = strlen_in(f, lits, a) else {
+                std::hint::cold_path();
                 return DECLINED;
             };
             set_dst_in(f, dst, Value::Int(n));
@@ -719,6 +782,7 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
         // a diagnostic.
         Op::TypeCheck { a, mask, dst } => {
             let Some(r) = type_check_in(f, lits, a, mask) else {
+                std::hint::cold_path();
                 return DECLINED;
             };
             set_dst_in(f, dst, Value::Bool(r));
@@ -735,6 +799,7 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
             dst,
         } => {
             let Some(r) = instanceof_in(f, lits, a, class) else {
+                std::hint::cold_path();
                 return DECLINED;
             };
             set_tmp_in(f, dst, Value::Bool(r));
@@ -743,6 +808,7 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
         Op::Isset { place, dst } => {
             let Some(r) = isset_cv_in(f, place, false).or_else(|| isset_place_in(f, place, false))
             else {
+                std::hint::cold_path();
                 return DECLINED;
             };
             set_tmp_in(f, dst, Value::Bool(r));
@@ -750,6 +816,7 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
         Op::Empty { place, dst } => {
             let Some(r) = isset_cv_in(f, place, true).or_else(|| isset_place_in(f, place, true))
             else {
+                std::hint::cold_path();
                 return DECLINED;
             };
             set_tmp_in(f, dst, Value::Bool(r));
@@ -763,6 +830,7 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
             ..
         } => {
             if !crate::call::init_fcall_in(f, name) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
@@ -773,6 +841,7 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
             name: Operand::Lit(lit),
         } => {
             if !crate::call::init_method_call_in(f, obj, lit, at) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
@@ -786,6 +855,7 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
         ) =>
         {
             if !crate::call::init_relative_static_in(f, class, lit, at) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
@@ -797,11 +867,13 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
             ..
         } => {
             if !crate::call::init_ns_fcall_in(f, name, lits.len() + at + 1) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
         Op::Send { ref src } => {
             if !crate::call::send_in(f, src) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
@@ -810,6 +882,7 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
         // is) a reference, in its slot.
         Op::MakeRef { place, dst } => {
             let Some(r) = ref_cv_in(f, place) else {
+                std::hint::cold_path();
                 return DECLINED;
             };
             set_tmp_in(f, dst, Value::Reference(r));
@@ -822,11 +895,13 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
             dst,
         } => {
             if !assign_ref_cv_in(f, place, src, dst) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
         Op::Free(Operand::Tmp(t)) => {
             let Some(slot) = f.slots.tmps_mut().get_mut(t as usize) else {
+                std::hint::cold_path();
                 return DECLINED;
             };
             if !is_plain_slot(Some(&*slot)) {
@@ -841,6 +916,7 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
                     _ => false,
                 };
                 if !shared {
+                    std::hint::cold_path();
                     return DECLINED;
                 }
             }
@@ -864,7 +940,10 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
         }) {
             Some(true) => ip += 1,
             Some(false) => {}
-            None => return DECLINED,
+            None => {
+                std::hint::cold_path();
+                return DECLINED;
+            }
         },
         Op::FetchDimsCv {
             cv,
@@ -879,7 +958,10 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
         }) {
             Some(true) => ip += 1,
             Some(false) => {}
-            None => return DECLINED,
+            None => {
+                std::hint::cold_path();
+                return DECLINED;
+            }
         },
         Op::IssetDimCv {
             cv,
@@ -889,16 +971,19 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
             ..
         } => {
             if !isset_dim_cv_in(f, cv, dim, dst, empty) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
         Op::AssignDimCv { cv, dim, val, .. } => {
             if !assign_dim_cv_in(f, cv, dim, val) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
         Op::AssignDimsCv { cv, val, place } => {
             if !assign_dims_cv_in(f, cv, place, val) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
@@ -910,6 +995,7 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
             ..
         } => {
             if !assign_op_dim_cv_in(f, cv, dim, kind, val) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
@@ -920,6 +1006,7 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
             place,
         } => {
             if !assign_op_dims_cv_in(f, cv, kind, place, val) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
@@ -927,6 +1014,7 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
             cv, dim, kind, dst, ..
         } => {
             let Some(r) = incdec_dim_cv_in(f, cv, dim, kind) else {
+                std::hint::cold_path();
                 return DECLINED;
             };
             // The result is an int or a float: an unused one needs no
@@ -948,9 +1036,11 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
             dst,
         } => {
             if f.slots.tmps().len() <= dst as usize {
+                std::hint::cold_path();
                 return DECLINED;
             }
             let Some(s) = cast_string_in(f, lits, a) else {
+                std::hint::cold_path();
                 return DECLINED;
             };
             set_tmp_in(f, dst, Value::Str(s));
@@ -959,15 +1049,18 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
         // that convert silently (`exec/spec/casts.rs`).
         Op::Cast { kind, a, dst } => {
             if !spec::cast_in(f, kind, a, dst) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
         // `ZEND_ROPE_END` of strings and integers.
         Op::Rope { ref parts, dst } => {
             if f.slots.tmps().len() <= dst as usize {
+                std::hint::cold_path();
                 return DECLINED;
             }
             let Some(s) = rope_in(f, lits, parts) else {
+                std::hint::cold_path();
                 return DECLINED;
             };
             set_tmp_in(f, dst, Value::Str(s));
@@ -997,7 +1090,10 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
             None => match crate::iter::fe_fetch_ref_in(f, iter, val, key) {
                 Some(true) => {}
                 Some(false) => ip = end as usize,
-                None => return DECLINED,
+                None => {
+                    std::hint::cold_path();
+                    return DECLINED;
+                }
             },
         },
         // `FE_RESET_R` of an array, and `FE_FREE` of its iterator.
@@ -1010,10 +1106,14 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
         } => match fe_reset_array_in(f, lits, subject, iter) {
             Some(true) => {}
             Some(false) => ip = end as usize,
-            None => return DECLINED,
+            None => {
+                std::hint::cold_path();
+                return DECLINED;
+            }
         },
         Op::FeFree { iter } => {
             if !fe_free_array_in(f, iter) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
@@ -1025,12 +1125,14 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
             dst,
         } => {
             if !spec::in_array_in(f, a, set, strict, dst) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
         // `ZEND_ARRAY_KEY_EXISTS` of an int or string key in an array.
         Op::KeyExists { key, array, dst } => {
             if !spec::key_exists_in(f, key, array, dst) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
@@ -1041,9 +1143,11 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
         // them), and when some were pending already, nothing is done.
         Op::FeFreeOnReturn { iter, .. } => {
             if crate::object::has_pending_destructors() || !fe_free_array_in(f, iter) {
+                std::hint::cold_path();
                 return DECLINED;
             }
             if crate::object::has_pending_destructors() {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
@@ -1054,7 +1158,10 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
         Op::RecvInit { n, cv, .. } => match recv_literal_default_in(f, ops, lits, at, n, cv) {
             Some(next) => ip = next,
             None if (n as usize) >= f.num_args() => {}
-            None => return DECLINED,
+            None => {
+                std::hint::cold_path();
+                return DECLINED;
+            }
         },
         // The default those ops computed into a temporary, bound.
         Op::RecvDefault {
@@ -1063,10 +1170,14 @@ pub(super) fn step_ext(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> 
             val: Operand::Tmp(t),
         } => {
             if !recv_computed_default_in(f, n, cv, t) {
+                std::hint::cold_path();
                 return DECLINED;
             }
         }
-        _ => return DECLINED,
+        _ => {
+            std::hint::cold_path();
+            return DECLINED;
+        }
     }
     ip
 }
@@ -1086,6 +1197,7 @@ pub(super) fn fe_reset_array_in(
     iter: u32,
 ) -> Option<bool> {
     if f.iters().get(iter as usize)?.is_some() {
+        std::hint::cold_path();
         return None;
     }
     let arr = match subject {
@@ -1094,26 +1206,40 @@ pub(super) fn fe_reset_array_in(
                 Value::Array(a) => a.clone(),
                 Value::Reference(r) => match &*r.try_borrow()? {
                     Value::Array(a) => a.clone(),
-                    _ => return None,
+                    _ => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 },
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             }
         }
         Operand::Lit(i) => match lits.get(i as usize)? {
             Value::Array(a) => a.clone(),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         },
         Operand::Tmp(t) => {
             let slot = f.slots.tmps_mut().get_mut(t as usize)?;
             if !matches!(slot, Value::Array(_)) {
+                std::hint::cold_path();
                 return None;
             }
             let Value::Array(a) = std::mem::take(slot) else {
+                std::hint::cold_path();
                 return None;
             };
             a
         }
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     if arr.is_empty() {
         // The handle goes (a temporary's array is released with it).
@@ -1228,6 +1354,7 @@ fn recv_computed_default_in(f: &mut Frame, n: u32, cv: u32, t: u32) -> bool {
 #[inline]
 pub(super) fn fe_free_array_in(f: &mut Frame, iter: u32) -> bool {
     let Some(slot) = f.iters_mut().get_mut(iter as usize) else {
+        std::hint::cold_path();
         return false;
     };
     match slot {
@@ -1269,26 +1396,39 @@ fn strlen_in(f: &mut Frame, lits: &[Value], a: Operand) -> Option<i64> {
     let n = match a {
         Operand::Cv(cv) => match f.slots.cvs().get(cv as usize).and_then(CvSlot::get)? {
             Value::Str(s) => s.len(),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         },
         Operand::Lit(i) => match lits.get(i as usize)? {
             Value::Str(s) => s.len(),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         },
         Operand::TmpKeep(t) => match f.slots.tmps().get(t as usize)? {
             Value::Str(s) => s.len(),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         },
         Operand::Tmp(t) => {
             let slot = f.slots.tmps_mut().get_mut(t as usize)?;
             let Value::Str(s) = slot else {
+                std::hint::cold_path();
                 return None;
             };
             let n = s.len();
             drop(std::mem::take(slot));
             n
         }
-        Operand::Unused => return None,
+        Operand::Unused => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     Some(i64::try_from(n).unwrap_or(i64::MAX))
 }
@@ -1302,26 +1442,39 @@ pub(super) fn count_in(f: &mut Frame, lits: &[Value], a: Operand) -> Option<i64>
     let n = match a {
         Operand::Cv(cv) => match f.slots.cvs().get(cv as usize).and_then(CvSlot::get)? {
             Value::Array(arr) => arr.len(),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         },
         Operand::Lit(i) => match lits.get(i as usize)? {
             Value::Array(arr) => arr.len(),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         },
         Operand::TmpKeep(t) => match f.slots.tmps().get(t as usize)? {
             Value::Array(arr) => arr.len(),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         },
         Operand::Tmp(t) => {
             let slot = f.slots.tmps_mut().get_mut(t as usize)?;
             let Value::Array(arr) = slot else {
+                std::hint::cold_path();
                 return None;
             };
             let n = arr.len();
             drop(std::mem::take(slot));
             n
         }
-        Operand::Unused => return None,
+        Operand::Unused => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     Some(i64::try_from(n).unwrap_or(i64::MAX))
 }
@@ -1382,7 +1535,10 @@ pub(super) fn instanceof_in(
         }
         Operand::Lit(i) => is_obj(lits.get(i as usize)?),
         Operand::TmpKeep(t) | Operand::Tmp(t) => is_obj(f.slots.tmps().get(t as usize)?),
-        Operand::Cv(_) | Operand::Unused => return None,
+        Operand::Cv(_) | Operand::Unused => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     if !operand_is_obj {
         if let Operand::Tmp(t) = a {
@@ -1406,7 +1562,10 @@ pub(super) fn instanceof_in(
         ClassSpec::SelfClass => f.scope().cloned()?,
         ClassSpec::Static => f.called().cloned()?,
         ClassSpec::Parent => f.scope()?.parent.clone()?,
-        ClassSpec::Dyn(_) => return None,
+        ClassSpec::Dyn(_) => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     let test = |v: &Value| -> Option<bool> {
         Some(match v {
@@ -1452,13 +1611,16 @@ pub(super) fn instanceof_in(
 #[allow(clippy::inline_always)]
 fn isset_cv_in(f: &Frame, place: crate::opcode::PlaceId, empty: bool) -> Option<bool> {
     if f.symtab_attached() {
+        std::hint::cold_path();
         return None;
     }
     let p = f.code().places.get(place as usize)?;
     let crate::opcode::PlaceBase::Cv(cv) = &p.base else {
+        std::hint::cold_path();
         return None;
     };
     if !p.segs.is_empty() {
+        std::hint::cold_path();
         return None;
     }
     let decide = |v: &Value| {
@@ -1489,7 +1651,10 @@ fn isset_place_in(f: &mut Frame, place: crate::opcode::PlaceId, empty: bool) -> 
     let cv = match f.code().places.get(place as usize)?.base {
         crate::opcode::PlaceBase::Value(_) => None,
         crate::opcode::PlaceBase::Cv(cv) => Some(cv),
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     match cv {
         None => spec::isset_tmp_dims_in(f, place, empty),
@@ -1612,24 +1777,31 @@ fn assign_ref_cv_in(f: &mut Frame, place: PlaceId, src: u32, dst: Option<u32>) -
     // A function's frame only: the main script's global table may still
     // hold its own handle of the old value (`Vm::bare_cv_slot`).
     if f.kind() != FrameKind::Function {
+        std::hint::cold_path();
         return false;
     }
     let Some(cv) = bare_cv_in(f, place) else {
+        std::hint::cold_path();
         return false;
     };
     if cv >= f.slots.cvs().len() {
+        std::hint::cold_path();
         return false;
     }
     let Some(tmp) = f.slots.tmps_mut().get_mut(src as usize) else {
+        std::hint::cold_path();
         return false;
     };
     if !matches!(tmp, Value::Reference(_)) {
+        std::hint::cold_path();
         return false;
     }
     let Value::Reference(r) = std::mem::take(tmp) else {
+        std::hint::cold_path();
         return false;
     };
     let Some(slot) = f.slots.cvs_mut().get_mut(cv) else {
+        std::hint::cold_path();
         return false;
     };
     let old = slot.set(Some(Value::Reference(r.clone())));
@@ -1657,7 +1829,10 @@ fn operand_truth(f: &mut Frame, op: Operand) -> Option<bool> {
                 Value::Bool(b) => b,
                 Value::Int(i) => i != 0,
                 Value::Float(x) if !x.is_nan() => x != 0.0,
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             };
             // A scalar: nothing to drop.
             std::mem::forget(std::mem::take(slot));
@@ -1712,6 +1887,7 @@ fn int_of(f: &Frame, lits: &[Value], op: Operand) -> Option<i64> {
     } else if let Operand::Lit(i) = op {
         lits.get(i as usize)?
     } else {
+        std::hint::cold_path();
         return None;
     };
     match v {
@@ -1917,14 +2093,17 @@ fn equality(f: &mut Frame, op: BinKind, a: Operand, b: Operand) -> Option<bool> 
 #[allow(clippy::inline_always, clippy::many_single_char_names)]
 fn bin_tmp(f: &mut Frame, lits: &[Value], op: BinKind, a: Operand, b: Operand, dst: u32) -> bool {
     let Some(x) = num_of(f, lits, a) else {
+        std::hint::cold_path();
         return false;
     };
     let Some(y) = num_of(f, lits, b) else {
+        std::hint::cold_path();
         return false;
     };
     // Reading the operands changed nothing: a missing slot can decline
     // before the result is computed.
     let Some(slot) = f.slots.tmps_mut().get_mut(dst as usize) else {
+        std::hint::cold_path();
         return false;
     };
     match arith_num(op, x, y) {
@@ -1956,9 +2135,11 @@ fn bin_tmp_other(slot: &mut Value, op: BinKind, x: Num, y: Num) -> bool {
 #[allow(clippy::inline_always)]
 fn store_plain(f: &mut Frame, cv: u32, v: Value) -> bool {
     let Some(slot) = f.slots.cvs_mut().get_mut(cv as usize).map(CvSlot::as_mut) else {
+        std::hint::cold_path();
         return false;
     };
     if !is_plain_slot(slot.as_ref()) {
+        std::hint::cold_path();
         return false;
     }
     discard_unrooted(slot.replace(v));
@@ -2035,6 +2216,7 @@ fn bin_assign_cv_other(
 #[allow(clippy::inline_always)]
 fn incdec_cv(f: &mut Frame, cv: u32, kind: IncDecKind, dst: Option<u32>) -> bool {
     let Some((old, new)) = incdec_cv_num(f, cv, kind) else {
+        std::hint::cold_path();
         return false;
     };
     // An unused result is never built (an int or a float: nothing to drop).
@@ -2090,10 +2272,16 @@ fn incdec_cv_num(f: &mut Frame, cv: u32, kind: IncDecKind) -> Option<(Num, Num)>
                     *x = new;
                     (Num::Float(old), Num::Float(new))
                 }
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             }
         }
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     if f.symtab_attached() {
         sync_cv_cold(f, cv);
@@ -2128,15 +2316,20 @@ fn assign_op_cv(
 ) -> bool {
     // The operand first: it may be this very variable (`$x += $x`).
     let Some(y) = num_of(f, lits, val) else {
+        std::hint::cold_path();
         return false;
     };
     let Some(slot) = f.slots.cvs_mut().get_mut(cv as usize).map(CvSlot::as_mut) else {
+        std::hint::cold_path();
         return false;
     };
     let x = match *slot {
         Some(Value::Int(i)) => Num::Int(i),
         Some(Value::Float(v)) => Num::Float(v),
-        _ => return false,
+        _ => {
+            std::hint::cold_path();
+            return false;
+        }
     };
     let Some(n) = arith_num(BinKind::Arith(op), x, y) else {
         return assign_op_cv_other(f, cv, op, x, y, dst);
@@ -2204,22 +2397,37 @@ fn assign_operand(f: &mut Frame, val: Operand) -> Option<Value> {
         // left to the generic path (it derefs and releases it).
         Operand::Tmp(t) => match f.slots.tmps_mut().get_mut(t as usize) {
             Some(s) if !matches!(s, Value::Reference(_)) => std::mem::take(s),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         },
         Operand::TmpKeep(t) => match f.slots.tmps().get(t as usize) {
             Some(s) if !matches!(s, Value::Reference(_)) => scalar_copy(s),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         },
         Operand::Lit(i) => match f.code().literals.get(i as usize) {
             Some(l) if !matches!(l, Value::Reference(_)) => scalar_copy(l),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         },
         Operand::Cv(src) => match f.slots.cvs().get(src as usize).and_then(CvSlot::get) {
             Some(Value::Reference(r)) => r.get(),
             Some(s) => scalar_copy(s),
-            None => return None,
+            None => {
+                std::hint::cold_path();
+                return None;
+            }
         },
-        Operand::Unused => return None,
+        Operand::Unused => {
+            std::hint::cold_path();
+            return None;
+        }
     })
 }
 
@@ -2374,17 +2582,22 @@ fn coalesce_in(f: &mut Frame, a: Operand, dst: u32) -> Option<bool> {
 #[inline(never)]
 fn coalesce_tmp_in(f: &mut Frame, a: Operand, dst: u32) -> Option<bool> {
     let Operand::Tmp(t) = a else {
+        std::hint::cold_path();
         return None;
     };
     match f.slots.tmps().get(t as usize)? {
         Value::Null => return Some(false),
-        Value::Reference(_) => return None,
+        Value::Reference(_) => {
+            std::hint::cold_path();
+            return None;
+        }
         _ => {}
     }
     if !matches!(
         f.slots.tmps().get(dst as usize)?,
         Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
     ) {
+        std::hint::cold_path();
         return None;
     }
     let v = std::mem::take(&mut f.slots.tmps_mut()[t as usize]);
@@ -2421,6 +2634,7 @@ fn jmp_set_in(f: &mut Frame, a: Operand, dst: u32) -> Option<bool> {
 #[inline(never)]
 fn jmp_set_tmp_in(f: &mut Frame, a: Operand, dst: u32) -> Option<bool> {
     let Operand::Tmp(t) = a else {
+        std::hint::cold_path();
         return None;
     };
     let truth = plain_truth(f.slots.tmps().get(t as usize)?)?;
@@ -2432,6 +2646,7 @@ fn jmp_set_tmp_in(f: &mut Frame, a: Operand, dst: u32) -> Option<bool> {
         f.slots.tmps().get(dst as usize)?,
         Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
     ) {
+        std::hint::cold_path();
         return None;
     }
     let v = std::mem::take(&mut f.slots.tmps_mut()[t as usize]);

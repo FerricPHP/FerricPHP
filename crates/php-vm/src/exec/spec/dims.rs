@@ -239,22 +239,29 @@ pub(in crate::exec) fn assign_op_dim_cv_in(
 #[inline(never)]
 fn concat_dim_cv_in(f: &mut Frame, cv: u32, dim: Operand, val: Operand) -> bool {
     let Some(key) = dim_key_in(f, dim) else {
+        std::hint::cold_path();
         return false;
     };
     let add = match plain_value_in(f, val) {
         Some(v @ (Value::Str(_) | Value::Int(_))) => v,
-        _ => return false,
+        _ => {
+            std::hint::cold_path();
+            return false;
+        }
     };
     let Some(slot) = f.slots.cvs().get(cv as usize) else {
+        std::hint::cold_path();
         return false;
     };
     // SAFETY: `key` and `add` are owned copies; nothing else borrows the
     // slot while the array in it is updated.
     let val_mut = unsafe { slot.get_mut_unchecked() };
     let Some(Value::Array(arr)) = val_mut else {
+        std::hint::cold_path();
         return false;
     };
     if !matches!(arr.get(&key), Some(Value::Str(_))) {
+        std::hint::cold_path();
         return false;
     }
     f.unsync_cv_from_symtab(cv);
@@ -363,26 +370,35 @@ pub(in crate::exec) fn incdec_dim_cv_in(
 #[inline(never)]
 fn assign_op_dim_ref_in(f: &mut Frame, cv: u32, dim: Operand, op: BinaryOp, y: Num) -> bool {
     let Some(key) = dim_ref_in(f, dim) else {
+        std::hint::cold_path();
         return false;
     };
     let Some(Value::Reference(r)) = f.slots.cvs().get(cv as usize).and_then(CvSlot::get) else {
+        std::hint::cold_path();
         return false;
     };
     let Some(mut guard) = r.try_borrow_mut() else {
+        std::hint::cold_path();
         return false;
     };
     let Value::Array(arr) = &mut *guard else {
+        std::hint::cold_path();
         return false;
     };
     let x = match table_dim(arr, key) {
         Some(Value::Int(i)) => Num::Int(*i),
         Some(Value::Float(x)) => Num::Float(*x),
-        _ => return false,
+        _ => {
+            std::hint::cold_path();
+            return false;
+        }
     };
     let Some(res) = num_bin(BinKind::Arith(op), x, y) else {
+        std::hint::cold_path();
         return false;
     };
     let Some(el) = table_dim_mut(arr.make_mut(), key) else {
+        std::hint::cold_path();
         return false;
     };
     // A number replaces a number: no drop glue to run.
@@ -405,10 +421,12 @@ fn assign_op_dim_ref_in(f: &mut Frame, cv: u32, dim: Operand, op: BinaryOp, y: N
 fn incdec_dim_ref_in(f: &mut Frame, cv: u32, dim: Operand, kind: IncDecKind) -> Option<Value> {
     let key = dim_ref_in(f, dim)?;
     let Some(Value::Reference(r)) = f.slots.cvs().get(cv as usize).and_then(CvSlot::get) else {
+        std::hint::cold_path();
         return None;
     };
     let mut guard = r.try_borrow_mut()?;
     let Value::Array(arr) = &mut *guard else {
+        std::hint::cold_path();
         return None;
     };
     let (old, new) = match table_dim(arr, key)? {
@@ -426,7 +444,10 @@ fn incdec_dim_ref_in(f: &mut Frame, cv: u32, dim: Operand, kind: IncDecKind) -> 
             let n = if kind.is_inc() { x + 1.0 } else { x - 1.0 };
             (Value::Float(x), Value::Float(n))
         }
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     let el = table_dim_mut(arr.make_mut(), key)?;
     // A number replaces a number: no drop glue to run.
@@ -449,6 +470,7 @@ fn incdec_dim_ref_in(f: &mut Frame, cv: u32, dim: Operand, kind: IncDecKind) -> 
 fn assign_int_dim(tbl: &mut HashTable, i: i64, v: Value) -> bool {
     if let Some(slot) = tbl.get_packed_mut(i) {
         if matches!(slot, Value::Reference(_)) {
+            std::hint::cold_path();
             return false;
         }
         release_elem(std::mem::replace(slot, v));
@@ -509,6 +531,7 @@ fn assign_str_dim(tbl: &mut HashTable, s: &ZStr, v: Value) -> bool {
     };
     if let Some(slot) = found {
         if matches!(slot, Value::Reference(_)) {
+            std::hint::cold_path();
             return false;
         }
         release_elem(std::mem::replace(slot, v));
@@ -516,6 +539,7 @@ fn assign_str_dim(tbl: &mut HashTable, s: &ZStr, v: Value) -> bool {
     }
     let (slot, added) = tbl.lookup_ex(ArrayKey::from_zstr(s));
     if !added && matches!(slot, Value::Reference(_)) {
+        std::hint::cold_path();
         return false;
     }
     release_elem(std::mem::replace(slot, v));
@@ -712,15 +736,19 @@ fn assign_dims_plain_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) ->
 #[inline(never)]
 fn assign_dims_wide_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) -> bool {
     if f.symtab_attached() {
+        std::hint::cold_path();
         return false;
     }
     let Some((mut keys, n)) = write_keys_in(f, place) else {
+        std::hint::cold_path();
         return false;
     };
     let Some(v) = dim_value_in(f, val) else {
+        std::hint::cold_path();
         return false;
     };
     let Some(slot) = f.slots.cvs_mut().get_mut(cv as usize) else {
+        std::hint::cold_path();
         return false;
     };
     let res = match slot.as_mut() {
@@ -735,6 +763,7 @@ fn assign_dims_wide_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) -> 
         _ => Err(v),
     };
     let Ok(old) = res else {
+        std::hint::cold_path();
         return false;
     };
     if let Some(old) = old {
@@ -762,9 +791,11 @@ fn assign_dims_wide(
     // Each key is used once and moved where the table takes it
     // (`assign_dims`).
     let Some((first, rest)) = keys.split_first_mut() else {
+        std::hint::cold_path();
         return Err(v);
     };
     let Some(key) = first.take() else {
+        std::hint::cold_path();
         return Err(v);
     };
     if rest.is_empty() {
@@ -783,6 +814,7 @@ fn assign_dims_wide(
         *elem = Value::Array(ZArray::new());
     }
     let Value::Array(inner) = elem else {
+        std::hint::cold_path();
         return Err(v);
     };
     assign_dims_wide(inner.make_mut(), rest, v)
@@ -1127,12 +1159,15 @@ impl Vm {
     #[inline]
     pub(crate) fn unset_dims_fast(&mut self, pid: PlaceId) -> bool {
         let Some(f) = self.frames.last_mut() else {
+            std::hint::cold_path();
             return false;
         };
         if f.kind() == FrameKind::Builtin {
+            std::hint::cold_path();
             return false;
         }
         let Some(p) = f.code().places.get(pid as usize) else {
+            std::hint::cold_path();
             return false;
         };
         let head = match (&p.base, p.segs.as_slice()) {
@@ -1140,7 +1175,10 @@ impl Vm {
             (PlaceBase::Cv(_) | PlaceBase::This, [Seg::Prop(Operand::Lit(_)), Seg::Dim(_), ..]) => {
                 None
             }
-            _ => return false,
+            _ => {
+                std::hint::cold_path();
+                return false;
+            }
         };
         match head {
             Some(cv) => unset_dims_cv_in(f, cv, pid),
@@ -1423,6 +1461,7 @@ pub(super) fn is_dims_value(f: &Frame, cur: Option<&Value>, segs: &[Seg]) -> Opt
         Some(Value::Reference(r)) => {
             let inner = r.try_borrow()?;
             if matches!(&*inner, Value::Reference(_)) {
+                std::hint::cold_path();
                 return None;
             }
             is_dims_value(f, Some(&*inner), segs)

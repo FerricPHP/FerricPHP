@@ -690,6 +690,7 @@ fn plan_class_const(code: &OpArray, caller: &crate::vm::Frame, at: u32) -> Optio
         ..
     }) = code.ops.get(at as usize)
     else {
+        std::hint::cold_path();
         return None;
     };
     crate::rtcache::class_const_hit_in(caller, class, *name)
@@ -753,7 +754,6 @@ fn set_plan(slot: &PlanSlot, plan: Option<Box<Plan>>) {
 
 /// Stores the plan of the call site at `at` for `callee`, or the mark
 /// that the site gets none.
-#[cold]
 #[inline(never)]
 fn plan_store(code: &crate::opcode::Code, at: usize, site: usize, callee: Option<PlanCallee>) {
     let Some(slot) = plan_slot(code, site) else {
@@ -1126,15 +1126,18 @@ fn plan_static_handles(plan: &Plan, caller: &crate::vm::Frame) -> Option<PlanHan
 #[inline(never)]
 pub(super) fn call_plain(vm: &mut Vm, code: &crate::opcode::Code, at: usize, site: usize) -> bool {
     let Some(slot) = plan_slot(code, site) else {
+        std::hint::cold_path();
         return false;
     };
     // Borrowed while the frame is set up only: no PHP code runs in between
     // (a nested call of the same site finds the slot borrowed and is made
     // the usual way).
     let Ok(plan) = slot.try_borrow() else {
+        std::hint::cold_path();
         return false;
     };
     let Some(Some(plan)) = &*plan else {
+        std::hint::cold_path();
         return false;
     };
     // A leaf callee runs on a light frame to its return
@@ -1160,16 +1163,20 @@ pub(super) fn call_plain(vm: &mut Vm, code: &crate::opcode::Code, at: usize, sit
 /// getter's plain return. `false`, nothing changed, otherwise.
 #[inline(never)]
 fn getter_call(vm: &mut Vm, plan: &Plan) -> bool {
-    if crate::interrupt::safe_point_due() {
+    if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+        std::hint::cold_path();
         return false;
     }
     let PlanKind::Method(obj) = &plan.kind else {
+        std::hint::cold_path();
         return false;
     };
     let Some(uf) = plan.uf.upgrade() else {
+        std::hint::cold_path();
         return false;
     };
     let Some(caller) = vm.frames.last_mut() else {
+        std::hint::cold_path();
         return false;
     };
     let v = {
@@ -1181,14 +1188,23 @@ fn getter_call(vm: &mut Vm, plan: &Plan) -> bool {
                 .and_then(crate::vm::CvSlot::get)
             {
                 Some(Value::Object(o)) => o,
-                _ => return false,
+                _ => {
+                    std::hint::cold_path();
+                    return false;
+                }
             },
             Operand::Unused => match caller.this() {
                 Some(o) => o,
-                None => return false,
+                None => {
+                    std::hint::cold_path();
+                    return false;
+                }
             },
             // (A temporary receiver is consumed by the call: left to it.)
-            _ => return false,
+            _ => {
+                std::hint::cold_path();
+                return false;
+            }
         };
         let cls = crate::object::class_of(o);
         let scope_addr = caller.scope().map_or(0, |s| Rc::as_ptr(s) as usize);
@@ -1196,12 +1212,16 @@ fn getter_call(vm: &mut Vm, plan: &Plan) -> bool {
             || plan.class_addr != Rc::as_ptr(cls) as usize
             || cls.hooks.as_ref().and_then(|h| h.get_method).is_some()
         {
+            std::hint::cold_path();
             return false;
         }
         let od = crate::object::data(o);
         match accessor_get(&uf, plan.getter, od, plan.class_addr, plan.getter_scope) {
             Some(v) => v,
-            None => return false,
+            None => {
+                std::hint::cold_path();
+                return false;
+            }
         }
     };
     match plan
@@ -1240,6 +1260,7 @@ fn call_planned(
 ) -> bool {
     let live = vm.frames.len();
     if vm.observer.enabled || live == 0 || live > 50_000 {
+        std::hint::cold_path();
         return false;
     }
     if plan.getter != NO_GETTER && getter_call(vm, plan) {
@@ -1253,6 +1274,7 @@ fn call_planned(
         callers.last_mut().map(|f| &mut **f),
         pool.first_mut().map(|f| &mut **f),
     ) else {
+        std::hint::cold_path();
         return false;
     };
     // What the call's frame holds besides its arguments. A method's
@@ -1271,18 +1293,30 @@ fn call_planned(
                         .and_then(crate::vm::CvSlot::get)
                     {
                         Some(Value::Object(o)) => o,
-                        _ => return false,
+                        _ => {
+                            std::hint::cold_path();
+                            return false;
+                        }
                     }
                 }
                 Operand::Tmp(t) => match caller.slots.tmps().get(t as usize) {
                     Some(Value::Object(o)) => o,
-                    _ => return false,
+                    _ => {
+                        std::hint::cold_path();
+                        return false;
+                    }
                 },
                 Operand::Unused => match caller.this() {
                     Some(o) => o,
-                    None => return false,
+                    None => {
+                        std::hint::cold_path();
+                        return false;
+                    }
                 },
-                _ => return false,
+                _ => {
+                    std::hint::cold_path();
+                    return false;
+                }
             };
             let cls = crate::object::class_of(o);
             let cls_addr = Rc::as_ptr(cls) as usize;
@@ -1292,12 +1326,16 @@ fn call_planned(
                 || (plan.class_addr != cls_addr
                     && !plan_takes_class(plan, caller.code(), at, cls_addr))
             {
+                std::hint::cold_path();
                 return false;
             }
         }
         PlanKind::Static | PlanKind::Relative(_) => match plan_static_handles(plan, caller) {
             Some(h) => handles = Some(h),
-            None => return false,
+            None => {
+                std::hint::cold_path();
+                return false;
+            }
         },
     }
     let n = plan.n as usize;
@@ -1306,7 +1344,10 @@ fn call_planned(
     let typed = if plan.typed {
         match plan.uf.upgrade() {
             Some(uf) => Some(uf),
-            None => return false,
+            None => {
+                std::hint::cold_path();
+                return false;
+            }
         }
     } else {
         None
@@ -1317,7 +1358,10 @@ fn call_planned(
         let cvs = caller.slots.cvs();
         for &idx in &plan.idx[..n] {
             match cvs.get(idx as usize).and_then(crate::vm::CvSlot::get) {
-                Some(Value::Reference(_)) | None => return false,
+                Some(Value::Reference(_)) | None => {
+                    std::hint::cold_path();
+                    return false;
+                }
                 Some(_) => {}
             }
         }
@@ -1333,16 +1377,23 @@ fn call_planned(
                 .get(plan.idx[i] as usize)
                 .and_then(crate::vm::CvSlot::get)
             {
-                Some(Value::Reference(_)) | None => return false,
+                Some(Value::Reference(_)) | None => {
+                    std::hint::cold_path();
+                    return false;
+                }
                 Some(v) => v,
             },
             PLAN_TMP => match caller.slots.tmps().get(plan.idx[i] as usize) {
-                Some(Value::Reference(_)) | None => return false,
+                Some(Value::Reference(_)) | None => {
+                    std::hint::cold_path();
+                    return false;
+                }
                 Some(v) => v,
             },
             // Read now, moved in by the second pass.
             PLAN_PLACE | PLAN_THIS | PLAN_CCONST => {
                 let Some(fetched) = fetched.as_deref_mut() else {
+                    std::hint::cold_path();
                     return false;
                 };
                 let v = match plan.kinds[i] {
@@ -1355,17 +1406,24 @@ fn call_planned(
                         fetched[i] = v;
                         &fetched[i]
                     }
-                    _ => return false,
+                    _ => {
+                        std::hint::cold_path();
+                        return false;
+                    }
                 }
             }
             _ => match code.literals.get(plan.idx[i] as usize) {
                 Some(v) => v,
-                None => return false,
+                None => {
+                    std::hint::cold_path();
+                    return false;
+                }
             },
         };
         if let Some(uf) = &typed {
             if let Some(ty) = uf.params.get(i).and_then(|p| p.ty.as_ref()) {
                 if !crate::call::param_accepts(ty, v) {
+                    std::hint::cold_path();
                     return false;
                 }
             }
@@ -1378,7 +1436,10 @@ fn call_planned(
             Some(uf) => uf,
             None => match plan.uf.upgrade() {
                 Some(uf) => uf,
-                None => return false,
+                None => {
+                    std::hint::cold_path();
+                    return false;
+                }
             },
         };
         // (Out of line: the readying inlined here cost the call sequence
@@ -1514,7 +1575,6 @@ fn call_planned(
 /// release frees them after the compiled variables
 /// (`Frame::release_plain`). Out of line: a call without extras pays one
 /// test.
-#[cold]
 #[inline(never)]
 fn variadic_extras_of(plan: &Plan, frame: &mut crate::vm::Frame) {
     let bound = usize::from(plan.bound);
@@ -1821,7 +1881,10 @@ fn site_srcs(code: &OpArray, inst: &Inst) -> Option<([Src; MAX_ARGS], usize)> {
                         sum.0 = u32::MAX;
                         sum.1
                     }
-                    _ => return None,
+                    _ => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 };
                 *srcs.get_mut(n)? = from;
                 n += 1;
@@ -1870,11 +1933,17 @@ fn arg_view<'a>(f: &'a crate::vm::Frame, site: &'a NewSite, src: Src) -> Option<
                 BinaryOp::Add => lhs.checked_add(rhs)?,
                 BinaryOp::Sub => lhs.checked_sub(rhs)?,
                 BinaryOp::Mul => lhs.checked_mul(rhs)?,
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             })
         }
         Src::ParamDefault(k) => Arg::Held(site.dflt.get(usize::from(k))?),
-        Src::Cv(_) | Src::None => return None,
+        Src::Cv(_) | Src::None => {
+            std::hint::cold_path();
+            return None;
+        }
     })
 }
 
@@ -1900,10 +1969,14 @@ fn new_args_end(code: &OpArray, i: usize) -> Option<u32> {
                     ArgSrc::Val(Operand::Tmp(t)) => {
                         *sums.iter_mut().find(|s| **s == *t)? = u32::MAX;
                     }
-                    _ => return None,
+                    _ => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 }
                 sends += 1;
                 if sends > MAX_ARGS {
+                    std::hint::cold_path();
                     return None;
                 }
             }
@@ -1919,7 +1992,10 @@ fn new_args_end(code: &OpArray, i: usize) -> Option<u32> {
             Op::DoCall { dst: None } if sums.iter().all(|s| *s == u32::MAX) => {
                 return u32::try_from(i + k + 2).ok();
             }
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         }
     }
     None
@@ -2427,7 +2503,10 @@ fn sent_args(f: &crate::vm::Frame, inst: &Inst, args: &mut NewArgs) -> Option<()
                     ArgSrc::Val(Operand::Tmp(tmp)) => {
                         Value::Int(sums.iter().find(|s| s.0 == *tmp)?.1)
                     }
-                    _ => return None,
+                    _ => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 };
                 args.push(v)?;
             }
@@ -2442,7 +2521,10 @@ fn sent_args(f: &crate::vm::Frame, inst: &Inst, args: &mut NewArgs) -> Option<()
                     BinaryOp::Add => lhs.checked_add(rhs)?,
                     BinaryOp::Sub => lhs.checked_sub(rhs)?,
                     BinaryOp::Mul => lhs.checked_mul(rhs)?,
-                    _ => return None,
+                    _ => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 };
                 *sums.get_mut(made)? = (*dst, sum);
                 made += 1;
@@ -2480,9 +2562,11 @@ fn literal_defaults(uf: &UserFunction, given: usize, args: &mut NewArgs) -> Opti
             }),
         ) = (code.ops.get(at), code.ops.get(at + 1))
         else {
+            std::hint::cold_path();
             return None;
         };
         if rn != n || dn != n || cv != n || dcv != n || skip as usize != at + 2 {
+            std::hint::cold_path();
             return None;
         }
         let v = code.literals.get(lit as usize)?;
@@ -2490,6 +2574,7 @@ fn literal_defaults(uf: &UserFunction, given: usize, args: &mut NewArgs) -> Opti
             v,
             Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
         ) {
+            std::hint::cold_path();
             return None;
         }
         args.push(clone_value(v))?;
@@ -2588,9 +2673,11 @@ fn quick_call(code: &OpArray, i: usize) -> Option<(u8, u32)> {
         ..
     } = code.ops.get(i)?
     else {
+        std::hint::cold_path();
         return None;
     };
     let Value::Str(lc) = code.literals.get(*name as usize)? else {
+        std::hint::cold_path();
         return None;
     };
     let quick = crate::special::quick_id(lc.as_bytes())?;
@@ -2619,7 +2706,10 @@ fn quick_call(code: &OpArray, i: usize) -> Option<(u8, u32)> {
             | Op::InitMethodCall { .. }
             | Op::InitStaticCall { .. }
             | Op::InitParentHook { .. }
-            | Op::New { .. } => return None,
+            | Op::New { .. } => {
+                std::hint::cold_path();
+                return None;
+            }
             _ => j += 1,
         }
     }
@@ -2798,12 +2888,14 @@ pub(super) struct Prepared {
 /// is prepared. `None`, having changed nothing, otherwise: the generic
 /// `InitFCall` runs.
 pub(super) fn prepare(vm: &mut Vm, name: u32) -> Option<Prepared> {
-    if vm.observer.enabled {
+    if php_runtime::hint::unexpected(vm.observer.enabled) {
+        std::hint::cold_path();
         return None;
     }
     let live = vm.frames.len();
     // `push_user_call`'s stack-depth backstop is the generic path's.
     if live == 0 || live > 50_000 {
+        std::hint::cold_path();
         return None;
     }
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
@@ -2818,6 +2910,7 @@ pub(super) fn prepare(vm: &mut Vm, name: u32) -> Option<Prepared> {
         // its handle being copied first.
         if let crate::opcode::CachedFuncKind::Builtin(b) = &entry.func {
             if b.plain_call_upto().0 == PlainCall::No {
+                std::hint::cold_path();
                 return None;
             }
         }
@@ -2837,6 +2930,7 @@ pub(super) fn prepare(vm: &mut Vm, name: u32) -> Option<Prepared> {
             let (kind, first_ref) = b.plain_call_known();
             // A pooled frame's argument buffer is empty.
             if kind == PlainCall::No || !frame.args().is_empty() {
+                std::hint::cold_path();
                 return None;
             }
             let limit = native_limit(&b).min(first_ref);
@@ -2865,17 +2959,20 @@ pub(super) fn prepare(vm: &mut Vm, name: u32) -> Option<Prepared> {
 /// the generic op pushes it). `None`, nothing changed, otherwise (a user
 /// function's call starts the generic way).
 pub(super) fn prepare_ns(vm: &mut Vm, name: u32, site: usize) -> Option<Prepared> {
-    if vm.observer.enabled {
+    if php_runtime::hint::unexpected(vm.observer.enabled) {
+        std::hint::cold_path();
         return None;
     }
     let live = vm.frames.len();
     if live == 0 || live > 50_000 {
+        std::hint::cold_path();
         return None;
     }
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
     let (caller, frame) = vm.frames.both_mut(live)?;
     // A pooled frame's argument buffer is empty.
     if !frame.args().is_empty() {
+        std::hint::cold_path();
         return None;
     }
     let func = {
@@ -2886,6 +2983,7 @@ pub(super) fn prepare_ns(vm: &mut Vm, name: u32, site: usize) -> Option<Prepared
         };
         if let crate::opcode::CachedFuncKind::Builtin(b) = &entry.func {
             if b.plain_call_upto().0 != PlainCall::Named {
+                std::hint::cold_path();
                 return None;
             }
         }
@@ -2912,6 +3010,7 @@ pub(super) fn prepare_ns(vm: &mut Vm, name: u32, site: usize) -> Option<Prepared
     // Plain up to the first by-reference parameter, as in [`prepare`].
     let (kind, first_ref) = b.plain_call_known();
     if kind != PlainCall::Named {
+        std::hint::cold_path();
         return None;
     }
     let limit = native_limit(&b).min(first_ref);
@@ -2956,7 +3055,8 @@ pub(super) fn prepare_quick(
     class: u32,
     at: usize,
 ) -> Option<Prepared> {
-    if vm.observer.enabled {
+    if php_runtime::hint::unexpected(vm.observer.enabled) {
+        std::hint::cold_path();
         return None;
     }
     let caller = vm.frames.last()?;
@@ -2964,9 +3064,11 @@ pub(super) fn prepare_quick(
         let cache = caller.code().fcall_cache.try_borrow().ok()?;
         let entry = cache.get(name as usize)?.as_ref()?;
         let crate::opcode::CachedFuncKind::Builtin(b) = &entry.func else {
+            std::hint::cold_path();
             return None;
         };
         if !crate::special::frameless_class_is(b.flags, class) {
+            std::hint::cold_path();
             return None;
         }
     }
@@ -3162,11 +3264,13 @@ pub(crate) fn push_method_from_native(
 ) -> Option<usize> {
     let live = vm.frames.len();
     if live == 0 || live > 50_000 {
+        std::hint::cold_path();
         return None;
     }
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
     let frame = vm.frames.pooled_mut(live)?;
     if !frame.args().is_empty() {
+        std::hint::cold_path();
         return None;
     }
     let n = args.len();
@@ -3230,6 +3334,7 @@ pub(crate) fn push_callback_from_native(
 ) -> Option<usize> {
     let live = vm.frames.len();
     if live == 0 || live > 50_000 {
+        std::hint::cold_path();
         return None;
     }
     // The closure's data, borrowed once for the test and the binding.
@@ -3240,13 +3345,17 @@ pub(crate) fn push_callback_from_native(
             .and_then(|x| x.downcast_ref::<crate::closure::ClosureData>())
         {
             Some(d) if d.magic_name.is_none() => Some(d),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         },
         None => None,
     };
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
     let frame = vm.frames.pooled_mut(live)?;
     if !frame.args().is_empty() {
+        std::hint::cold_path();
         return None;
     }
     let n = args.len();
@@ -3328,11 +3437,13 @@ pub(super) fn prepare_method(
     slot: usize,
     resolved: Option<MethodEntry>,
 ) -> Option<Prepared> {
-    if vm.observer.enabled {
+    if php_runtime::hint::unexpected(vm.observer.enabled) {
+        std::hint::cold_path();
         return None;
     }
     let live = vm.frames.len();
     if live == 0 || live > 50_000 {
+        std::hint::cold_path();
         return None;
     }
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
@@ -3346,18 +3457,28 @@ pub(super) fn prepare_method(
                 .and_then(crate::vm::CvSlot::get)
             {
                 Some(Value::Object(o)) => o,
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             }
         }
         Operand::Tmp(t) => match caller.slots.tmps().get(t as usize) {
             Some(Value::Object(o)) => o,
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         },
         Operand::Unused => caller.this()?,
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     let cls = crate::object::class_of(o);
     if cls.hooks.as_ref().and_then(|h| h.get_method).is_some() {
+        std::hint::cold_path();
         return None;
     }
     let cls_addr = Rc::as_ptr(cls) as usize;
@@ -3433,6 +3554,7 @@ pub(super) fn pure_method_now(
 ) -> Option<usize> {
     // (A pending interrupt is the usual call's to service, after it.)
     if vm.observer.enabled || crate::interrupt::safe_point_due() {
+        std::hint::cold_path();
         return None;
     }
     let mut sends = [Operand::Unused; MAX_ARGS];
@@ -3482,7 +3604,10 @@ pub(super) fn pure_method_now(
                 n += 1;
                 next_op += 2;
             }
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         }
     };
     let picked = {
@@ -3496,17 +3621,27 @@ pub(super) fn pure_method_now(
                     .and_then(crate::vm::CvSlot::get)
                 {
                     Some(Value::Object(o)) => o,
-                    _ => return None,
+                    _ => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 }
             }
             Operand::Tmp(t) => match caller.slots.tmps().get(t as usize) {
                 Some(Value::Object(o)) => o,
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             },
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         let cls = crate::object::class_of(o);
         if cls.hooks.as_ref().and_then(|h| h.get_method).is_some() {
+            std::hint::cold_path();
             return None;
         }
         let cls_addr = Rc::as_ptr(cls) as usize;
@@ -3514,9 +3649,11 @@ pub(super) fn pure_method_now(
         let (func, _scope, is_static) =
             crate::call::method_entry_hit(caller.code(), at, cls_addr, scope_addr, lit)?;
         let Func::Builtin(b) = func else {
+            std::hint::cold_path();
             return None;
         };
         if is_static || b.flags & flags::PURE == 0 || !pure_args(&b, n) {
+            std::hint::cold_path();
             return None;
         }
         // A getter without arguments (`$m->getName()`): its result read
@@ -3542,6 +3679,7 @@ pub(super) fn pure_method_now(
     let nparams = sig.params.len();
     let required = sig.required as usize;
     if n < required || (b.flags & flags::VARIADIC == 0 && n > nparams) {
+        std::hint::cold_path();
         return None;
     }
     // (No parameter, the commonest getter: no buffer to borrow.)
@@ -3733,16 +3871,21 @@ fn accessor_read(
         Accessor::IssetDim(place, i) | Accessor::KeyExists(place, i) => {
             let (slot, _) = accessor_slot(uf, place, cls_addr, scope, PC_READ)?;
             if !od.not_lazy() {
+                std::hint::cold_path();
                 return None;
             }
             let slots = od.slots.try_borrow().ok()?;
             let Some(Some(Value::Array(a))) = slots.get(slot) else {
+                std::hint::cold_path();
                 return None;
             };
             let el = match args.get(i as usize)? {
                 Value::Str(k) => a.get_sym(k.as_bytes()),
                 Value::Int(k) => a.get_int(*k),
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             };
             let found = match (acc, el) {
                 (Accessor::KeyExists(..), el) => el.is_some(),
@@ -3762,6 +3905,7 @@ fn accessor_read(
             // Every test before the store: a refusal changes nothing.
             if this {
                 if !returns(&result) {
+                    std::hint::cold_path();
                     return None;
                 }
             } else if !uf
@@ -3769,11 +3913,13 @@ fn accessor_read(
                 .as_ref()
                 .is_none_or(crate::types::TypeDecl::is_void)
             {
+                std::hint::cold_path();
                 return None;
             }
             let (slot, accept) = accessor_slot(uf, place, cls_addr, scope, PC_READ | PC_WRITE)?;
             let v = args.get_mut(i as usize)?;
             if matches!(v, Value::Reference(_)) || !accepts(accept, v) || !od.not_lazy() {
+                std::hint::cold_path();
                 return None;
             }
             let old = {
@@ -3782,7 +3928,10 @@ fn accessor_read(
                     Some(cur) if !matches!(cur, Value::Reference(_)) => {
                         std::mem::replace(cur, std::mem::take(v))
                     }
-                    _ => return None,
+                    _ => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 }
             };
             // `zval_ptr_dtor` of the old value, once nothing is borrowed.
@@ -3862,6 +4011,7 @@ pub(super) fn in_place_now(
 ) -> Option<usize> {
     let live = vm.frames.len();
     if vm.observer.enabled || live == 0 || live > 50_000 {
+        std::hint::cold_path();
         return None;
     }
     let b = match &vm
@@ -3875,11 +4025,15 @@ pub(super) fn in_place_now(
         .func
     {
         crate::opcode::CachedFuncKind::Builtin(b) => b.clone(),
-        crate::opcode::CachedFuncKind::User(_) => return None,
+        crate::opcode::CachedFuncKind::User(_) => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     if b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
         || b.plain_call_known().0 != PlainCall::Named
     {
+        std::hint::cold_path();
         return None;
     }
     let id = b.leaf_id();
@@ -3927,7 +4081,8 @@ pub(super) fn direct_now(
     at: usize,
     done_flag: usize,
 ) -> Option<usize> {
-    if vm.observer.enabled {
+    if php_runtime::hint::unexpected(vm.observer.enabled) {
+        std::hint::cold_path();
         return None;
     }
     let caller = vm.frames.last()?;
@@ -3935,6 +4090,7 @@ pub(super) fn direct_now(
         let cache = caller.code().fcall_cache.borrow();
         let entry = cache.get(name as usize)?.as_ref()?;
         let crate::opcode::CachedFuncKind::Builtin(b) = &entry.func else {
+            std::hint::cold_path();
             return None;
         };
         let id = b.leaf_id();
@@ -3942,6 +4098,7 @@ pub(super) fn direct_now(
             || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
             || b.plain_call_known().0 != PlainCall::Named
         {
+            std::hint::cold_path();
             return None;
         }
         let mut sent: [&Value; LEAF_ARGS] = [&Value::Null; LEAF_ARGS];
@@ -3951,7 +4108,10 @@ pub(super) fn direct_now(
             let src = match ops.get(at + 1 + n)? {
                 &Op::DoCall { dst } => break dst,
                 Op::Send { src } if n < LEAF_ARGS && !b.sends_ref_within(n + 1) => src,
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             };
             sent[n] = match *src {
                 ArgSrc::Val(Operand::Lit(l)) => caller.code().literals.get(l as usize)?,
@@ -3966,7 +4126,10 @@ pub(super) fn direct_now(
                     let cv = place_cv(caller.code(), pid)?;
                     caller.slots.cvs().get(cv as usize)?.get()?
                 }
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             };
             n += 1;
         };
@@ -4024,7 +4187,10 @@ fn generic_arg<'a>(caller: &'a crate::vm::Frame, src: &ArgSrc) -> Option<&'a Val
             let cv = place_cv(caller.code(), pid)?;
             caller.slots.cvs().get(cv as usize)?.get()?
         }
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     (!matches!(v, Value::Reference(_))).then_some(v)
 }
@@ -4048,16 +4214,19 @@ pub(super) fn generic_now(
     threw_flag: usize,
 ) -> Option<usize> {
     if vm.observer.enabled || crate::interrupt::safe_point_due() {
+        std::hint::cold_path();
         return None;
     }
     let live = vm.frames.len();
     if live == 0 || live > 50_000 {
+        std::hint::cold_path();
         return None;
     }
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
     let (b, kind, n, required, upto, dst) = {
         let (caller, frame) = vm.frames.both_mut(live)?;
         if !frame.args().is_empty() {
+            std::hint::cold_path();
             return None;
         }
         let (b, kind, first_ref) = {
@@ -4068,6 +4237,7 @@ pub(super) fn generic_now(
             // with a shortcut is left at once; one without skips the tests.
             let site = entry.site.get();
             if site == SITE_SHORTCUT {
+                std::hint::cold_path();
                 return None;
             }
             let crate::opcode::CachedFuncKind::Builtin(b) = &entry.func else {
@@ -4103,11 +4273,15 @@ pub(super) fn generic_now(
                     if let Some(last) = last {
                         let bits = table.get(n).copied().unwrap_or(last);
                         if !crate::func::accepted_param(v, bits, &b, n) {
+                            std::hint::cold_path();
                             return None;
                         }
                     }
                 }
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             }
             n += 1;
         };
@@ -4116,6 +4290,7 @@ pub(super) fn generic_now(
         let variadic = b.flags & flags::VARIADIC != 0;
         let required = sig.required as usize;
         if n < required || (!variadic && n > nparams) {
+            std::hint::cold_path();
             return None;
         }
         let upto = if variadic {
@@ -4167,6 +4342,7 @@ pub(super) fn leaf_now(
     threw_flag: usize,
 ) -> Option<usize> {
     let Callee::Native(b, PlainCall::Named) = &call.callee else {
+        std::hint::cold_path();
         return None;
     };
     let id = b.leaf_id();
@@ -4174,6 +4350,7 @@ pub(super) fn leaf_now(
         || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0
         || vm.observer.enabled
     {
+        std::hint::cold_path();
         return None;
     }
     // An array mutator's first parameter is by reference: one of its
@@ -4201,7 +4378,10 @@ pub(super) fn leaf_now(
     let dst = loop {
         let src = match ops.get(at + 1 + n) {
             Some(s) => s,
-            None => return None,
+            None => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         let src = match src {
             &Op::DoCall { dst } => break dst,
@@ -4217,24 +4397,36 @@ pub(super) fn leaf_now(
             {
                 src
             }
-            _other => return None,
+            _other => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         sent[n] = match *src {
             ArgSrc::Val(Operand::Lit(l)) => match caller.code().literals.get(l as usize) {
                 Some(v) => v,
-                None => return None,
+                None => {
+                    std::hint::cold_path();
+                    return None;
+                }
             },
             ArgSrc::Val(Operand::Tmp(t)) => {
                 tmps[n] = Some(t);
                 match caller.slots.tmps().get(t as usize) {
                     Some(v) => v,
-                    None => return None,
+                    None => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 }
             }
             ArgSrc::Val(Operand::Cv(cv)) if !caller.symtab_attached() => {
                 match caller.slots.cvs().get(cv as usize).and_then(|s| s.get()) {
                     Some(v) => v,
-                    None => return None,
+                    None => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 }
             }
             // `ZEND_SEND_VAR_EX` of a plain variable: by value (a leaf
@@ -4243,14 +4435,23 @@ pub(super) fn leaf_now(
             ArgSrc::Place(pid) if !caller.symtab_attached() => {
                 let cv = match place_cv(caller.code(), pid) {
                     Some(cv) => cv,
-                    None => return None,
+                    None => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 };
                 match caller.slots.cvs().get(cv as usize).and_then(|s| s.get()) {
                     Some(v) => v,
-                    None => return None,
+                    None => {
+                        std::hint::cold_path();
+                        return None;
+                    }
                 }
             }
-            ref _other => return None,
+            ref _other => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         n += 1;
     };
@@ -4270,6 +4471,7 @@ pub(super) fn leaf_now(
         return Some(done | done_flag);
     }
     if !vm.leaf_args(id, &sent[..n]) {
+        std::hint::cold_path();
         return None;
     }
     // An array mutator's handler needs no `Args`: it works through the
@@ -4451,21 +4653,27 @@ pub(super) fn arr_mut_plain(
         in_place::SHIFT => arr::SHIFT,
         in_place::PUSH => arr::PUSH,
         in_place::UNSHIFT => arr::UNSHIFT,
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     let caller = vm.frames.last_mut()?;
     if caller.symtab_attached() {
+        std::hint::cold_path();
         return None;
     }
     let Some(Op::Send {
         src: ArgSrc::Place(pid),
     }) = ops.get(at + 1)
     else {
+        std::hint::cold_path();
         return None;
     };
     let cv = place_cv(caller.code(), *pid)? as usize;
     let (extra, tmp, done) = if matches!(op, arr::PUSH | arr::UNSHIFT) {
         let Some(Op::Send { src }) = ops.get(at + 2) else {
+            std::hint::cold_path();
             return None;
         };
         let (v, tmp) = match *src {
@@ -4478,9 +4686,13 @@ pub(super) fn arr_mut_plain(
                 let c = place_cv(caller.code(), p)?;
                 (caller.slots.cvs().get(c as usize)?.get()?, None)
             }
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         if matches!(v, Value::Reference(_)) {
+            std::hint::cold_path();
             return None;
         }
         (Some(crate::func::copy_arg(v)), tmp, at + 3)
@@ -4488,6 +4700,7 @@ pub(super) fn arr_mut_plain(
         (None, None, at + 2)
     };
     let Some(&Op::DoCall { dst }) = ops.get(done) else {
+        std::hint::cold_path();
         return None;
     };
     let slot = caller.slots.cvs_mut().get_mut(cv)?;
@@ -4527,7 +4740,10 @@ pub(super) fn arr_site_op(b: &Builtin, n_args: usize) -> Option<u8> {
         in_place::SHIFT => (arr::SHIFT, 1),
         in_place::PUSH => (arr::PUSH, 2),
         in_place::UNSHIFT => (arr::UNSHIFT, 2),
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     (n == n_args).then_some(op)
 }
@@ -4546,6 +4762,7 @@ pub(super) fn arr_mut_site(
     extra: Option<Value>,
 ) -> Option<Value> {
     if f.symtab_attached() {
+        std::hint::cold_path();
         return None;
     }
     let slot = f.slots.cvs_mut().get_mut(cv)?;
@@ -4590,6 +4807,7 @@ pub(super) fn preg_site(
     subject: &php_runtime::ZStr,
 ) -> Option<Value> {
     if f.symtab_attached() {
+        std::hint::cold_path();
         return None;
     }
     let slot = f.slots.cvs_mut().get_mut(cv)?.as_mut();
@@ -4619,19 +4837,25 @@ pub(super) fn preg_plain(
     let global = match b.name.as_bytes() {
         b"preg_match" => false,
         b"preg_match_all" => true,
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     let caller = vm.frames.last_mut()?;
     if caller.symtab_attached() {
+        std::hint::cold_path();
         return None;
     }
     let Some(&Op::DoCall { dst }) = ops.get(at + 4) else {
+        std::hint::cold_path();
         return None;
     };
     let Some(Op::Send {
         src: ArgSrc::Place(pid),
     }) = ops.get(at + 3)
     else {
+        std::hint::cold_path();
         return None;
     };
     let cv = place_cv(caller.code(), *pid)? as usize;
@@ -4644,7 +4868,10 @@ pub(super) fn preg_plain(
                 let c = place_cv(caller.code(), p)?;
                 (caller.slots.cvs().get(c as usize)?.get()?, None)
             }
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         match v {
             Value::Str(s) => Some((s.clone(), tmp)),
@@ -4654,6 +4881,7 @@ pub(super) fn preg_plain(
     let (Some(Op::Send { src: pattern }), Some(Op::Send { src: subject })) =
         (ops.get(at + 1), ops.get(at + 2))
     else {
+        std::hint::cold_path();
         return None;
     };
     let (pattern, pattern_tmp) = read(pattern)?;
@@ -4714,17 +4942,22 @@ pub(super) fn by_ref0_plain(
         // One list, ascending: `sort()` (the leaf shape of the call).
         in_place::MULTISORT => Some((false, false, true)),
         in_place::SPLICE => None,
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     let natural = matches!(ip, in_place::NATSORT | in_place::NATCASESORT);
     let caller = vm.frames.last_mut()?;
     if caller.symtab_attached() {
+        std::hint::cold_path();
         return None;
     }
     let Some(Op::Send {
         src: ArgSrc::Place(pid),
     }) = ops.get(at + 1)
     else {
+        std::hint::cold_path();
         return None;
     };
     let cv = place_cv(caller.code(), *pid)? as usize;
@@ -4743,20 +4976,28 @@ pub(super) fn by_ref0_plain(
             Value::Int(n) if a1.is_none() => a1 = Some(Some(*n)),
             Value::Int(n) if a2.is_none() && sort.is_none() => a2 = Some(Some(*n)),
             Value::Null if a2.is_none() && a1.is_some() && sort.is_none() => a2 = Some(None),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         }
         done += 1;
     }
     let Some(&Op::DoCall { dst }) = ops.get(done) else {
+        std::hint::cold_path();
         return None;
     };
     // `sort`: `[flags]`; `array_splice`: `offset[, length]`.
     match (sort.is_some(), a1.is_some(), a2.is_some()) {
         (true, _, false) | (false, true, _) => {}
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     }
     let multisort = ip == in_place::MULTISORT;
     if (multisort || natural) && a1.is_some() {
+        std::hint::cold_path();
         return None;
     }
     // A by-key sort compares keys only, whatever the values are.
@@ -4778,12 +5019,14 @@ pub(super) fn by_ref0_plain(
         Value::Reference(r) => {
             let r = r.clone();
             if !scalar(&r.borrow()) {
+                std::hint::cold_path();
                 return None;
             }
             Some(r)
         }
         v => {
             if !scalar(v) {
+                std::hint::cold_path();
                 return None;
             }
             None
@@ -4795,6 +5038,7 @@ pub(super) fn by_ref0_plain(
     };
     crate::callstats::note_native(b.name.as_bytes());
     let Value::Array(mut work) = taken else {
+        std::hint::cold_path();
         return None;
     };
     let out = if let Some((by_key, reverse, renumber)) = sort {
@@ -4868,13 +5112,17 @@ impl ByRef0Site {
             in_place::NATSORT | in_place::NATCASESORT => Some((false, false, false)),
             in_place::MULTISORT => Some((false, false, true)),
             in_place::SPLICE => None,
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         let natural = matches!(ip, in_place::NATSORT | in_place::NATCASESORT);
         let Some(Op::Send {
             src: ArgSrc::Place(pid),
         }) = code.ops.get(at + 1)
         else {
+            std::hint::cold_path();
             return None;
         };
         place_cv(code, *pid)?;
@@ -4893,17 +5141,24 @@ impl ByRef0Site {
                 Value::Int(n) if a1.is_none() => a1 = Some(Some(*n)),
                 Value::Int(n) if a2.is_none() && sort.is_none() => a2 = Some(Some(*n)),
                 Value::Null if a2.is_none() && a1.is_some() && sort.is_none() => a2 = Some(None),
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             }
             done += 1;
         }
         // `sort`: `[flags]`; `array_splice`: `offset[, length]`.
         match (sort.is_some(), a1.is_some(), a2.is_some()) {
             (true, _, false) | (false, true, _) => {}
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         }
         let multisort = ip == in_place::MULTISORT;
         if (multisort || natural) && a1.is_some() {
+            std::hint::cold_path();
             return None;
         }
         let kind = if sort.is_none() {
@@ -4940,6 +5195,7 @@ pub(super) fn by_ref0_site(
     cv: usize,
 ) -> Option<Value> {
     if f.symtab_attached() {
+        std::hint::cold_path();
         return None;
     }
     let (by_key, multisort) = (s.by_key, s.multisort);
@@ -4960,12 +5216,14 @@ pub(super) fn by_ref0_site(
         Value::Reference(r) => {
             let r = r.clone();
             if !scalar(&r.borrow()) {
+                std::hint::cold_path();
                 return None;
             }
             Some(r)
         }
         v => {
             if !scalar(v) {
+                std::hint::cold_path();
                 return None;
             }
             None
@@ -4976,6 +5234,7 @@ pub(super) fn by_ref0_site(
         None => std::mem::replace(target, Value::Null),
     };
     let Value::Array(mut work) = taken else {
+        std::hint::cold_path();
         return None;
     };
     let out = if let Some((by_key, reverse, renumber)) = s.sort {
@@ -5021,6 +5280,7 @@ fn unwrap_lone_ref(target: &mut Value) {
 /// a value that is no array.
 fn arr_apply(op: u8, v: &mut Value, extra: Option<Value>) -> Option<Value> {
     let Value::Array(a) = v else {
+        std::hint::cold_path();
         return None;
     };
     let len = |a: &php_runtime::ZArray| Value::Int(i64::try_from(a.len()).unwrap_or(i64::MAX));
@@ -5358,11 +5618,13 @@ fn pure_method_done(
 /// `$this`) and the call is prepared. `None`, having changed nothing,
 /// otherwise.
 pub(super) fn prepare_static(vm: &mut Vm, at: usize) -> Option<Prepared> {
-    if vm.observer.enabled {
+    if php_runtime::hint::unexpected(vm.observer.enabled) {
+        std::hint::cold_path();
         return None;
     }
     let live = vm.frames.len();
     if live == 0 || live > 50_000 {
+        std::hint::cold_path();
         return None;
     }
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
@@ -5375,6 +5637,7 @@ pub(super) fn prepare_static(vm: &mut Vm, at: usize) -> Option<Prepared> {
         .get(slot)
         .and_then(|c| c.as_ref().and_then(crate::opcode::CachedFunc::get_call))?;
     let Func::User(uf) = func else {
+        std::hint::cold_path();
         return None;
     };
     let limit = prepares(&uf)?;
@@ -5481,16 +5744,19 @@ pub(super) fn prepare_relative_static(
     lit: u32,
     at: usize,
 ) -> Option<Prepared> {
-    if vm.observer.enabled {
+    if php_runtime::hint::unexpected(vm.observer.enabled) {
+        std::hint::cold_path();
         return None;
     }
     let live = vm.frames.len();
     if live == 0 || live > 50_000 {
+        std::hint::cold_path();
         return None;
     }
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
     let (caller, frame) = vm.frames.both_mut(live)?;
     if caller.kind() == FrameKind::Builtin {
+        std::hint::cold_path();
         return None;
     }
     let cls = crate::call::relative_spec_class(caller, spec)?;
@@ -5502,9 +5768,11 @@ pub(super) fn prepare_relative_static(
             || cached.scope_addr != scope_addr
             || cached.name_lit != Some(lit)
         {
+            std::hint::cold_path();
             return None;
         }
         let Some(Func::User(uf)) = cached.func.get() else {
+            std::hint::cold_path();
             return None;
         };
         let scope = cached
@@ -5524,6 +5792,7 @@ pub(super) fn prepare_relative_static(
         let this = caller.this()?;
         let late_bound = crate::object::class_of(this);
         if !late_bound.is_subclass_of(cls) {
+            std::hint::cold_path();
             return None;
         }
         (Some(this.clone()), Rc::clone(late_bound))
@@ -5553,16 +5822,19 @@ pub(super) fn prepare_relative_static(
 /// itself, and the call is prepared. `None`, having changed nothing,
 /// otherwise.
 pub(super) fn prepare_closure(vm: &mut Vm, cv: u32) -> Option<Prepared> {
-    if vm.observer.enabled {
+    if php_runtime::hint::unexpected(vm.observer.enabled) {
+        std::hint::cold_path();
         return None;
     }
     let live = vm.frames.len();
     if live == 0 || live > 50_000 {
+        std::hint::cold_path();
         return None;
     }
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
     let (caller, frame) = vm.frames.both_mut(live)?;
     if caller.symtab_attached() {
+        std::hint::cold_path();
         return None;
     }
     let Some(cv) = caller
@@ -5571,6 +5843,7 @@ pub(super) fn prepare_closure(vm: &mut Vm, cv: u32) -> Option<Prepared> {
         .get(cv as usize)
         .and_then(crate::vm::CvSlot::get)
     else {
+        std::hint::cold_path();
         return None;
     };
     // `global $c;` keeps the closure behind the lazy global reference.
@@ -5579,14 +5852,24 @@ pub(super) fn prepare_closure(vm: &mut Vm, cv: u32) -> Option<Prepared> {
         Value::Reference(r) => match r.try_borrow() {
             Some(inner) => match &*inner {
                 Value::Object(o) => o.clone(),
-                _ => return None,
+                _ => {
+                    std::hint::cold_path();
+                    return None;
+                }
             },
-            None => return None,
+            None => {
+                std::hint::cold_path();
+                return None;
+            }
         },
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     let data = crate::object::data(&o);
     if data.class.lc_name.as_bytes() != b"closure" {
+        std::hint::cold_path();
         return None;
     }
     let internal = data.internal.try_borrow().ok()?;
@@ -5594,9 +5877,11 @@ pub(super) fn prepare_closure(vm: &mut Vm, cv: u32) -> Option<Prepared> {
         .as_ref()
         .and_then(|x| x.downcast_ref::<crate::closure::ClosureData>())?;
     let Func::User(uf) = &d.func else {
+        std::hint::cold_path();
         return None;
     };
     if d.magic_name.is_some() {
+        std::hint::cold_path();
         return None;
     }
     let limit = prepares(uf)?;
@@ -5649,6 +5934,7 @@ pub(super) enum NewDone {
 pub(super) fn new_object(vm: &mut Vm, lit: u32, dst: u32, skip: u32) -> Option<NewDone> {
     let live = vm.frames.len();
     if live == 0 {
+        std::hint::cold_path();
         return None;
     }
     let observed = vm.observer.enabled;
@@ -5656,6 +5942,7 @@ pub(super) fn new_object(vm: &mut Vm, lit: u32, dst: u32, skip: u32) -> Option<N
     let (callers, pool) = vm.frames.pair_mut(live);
     let caller = callers?;
     if dst as usize >= caller.slots.tmps().len() {
+        std::hint::cold_path();
         return None;
     }
     let cls = caller
@@ -5669,6 +5956,7 @@ pub(super) fn new_object(vm: &mut Vm, lit: u32, dst: u32, skip: u32) -> Option<N
         // Without a `skip` target (arguments being evaluated), the generic
         // op starts the placeholder call that evaluates them.
         if skip == 0 {
+            std::hint::cold_path();
             return None;
         }
         let o = crate::props::new_plain(&cls)?;
@@ -5717,13 +6005,16 @@ pub(super) fn new_object(vm: &mut Vm, lit: u32, dst: u32, skip: u32) -> Option<N
 /// call and the generic `Send` runs.
 pub(super) fn send(vm: &mut Vm, prep: &mut Prepared, src: &ArgSrc) -> bool {
     if prep.n >= prep.limit {
+        std::hint::cold_path();
         return false;
     }
     let live = vm.frames.len();
     let Some((caller, frame)) = vm.frames.both_mut(live) else {
+        std::hint::cold_path();
         return false;
     };
     if caller.calls().len() != prep.calls_len {
+        std::hint::cold_path();
         return false;
     }
     send_in(caller, frame, prep, src)
@@ -5918,6 +6209,7 @@ fn push_native_arg(
         },
         ArgSrc::Val(Operand::Tmp(t)) | ArgSrc::CallResult(Operand::Tmp(t)) => {
             let Some(slot) = caller.slots.tmps_mut().get_mut(*t as usize) else {
+                std::hint::cold_path();
                 return false;
             };
             match std::mem::take(slot) {
@@ -6041,35 +6333,44 @@ pub(super) fn send_ref(vm: &mut Vm, prep: &mut Prepared, src: &ArgSrc) -> bool {
 fn send_ref_user(vm: &mut Vm, prep: &mut Prepared, src: &ArgSrc) -> bool {
     let n = prep.n;
     let Callee::User(uf) = &prep.callee else {
+        std::hint::cold_path();
         return false;
     };
     if n != prep.limit || n >= MAX_ARGS || n >= uf.code.cv_names.len() {
+        std::hint::cold_path();
         return false;
     }
     if !uf.params.get(n).is_some_and(|p| p.by_ref && !p.variadic) {
+        std::hint::cold_path();
         return false;
     }
     let ArgSrc::Place(pid) = src else {
+        std::hint::cold_path();
         return false;
     };
     let live = vm.frames.len();
     let Some((caller, frame)) = vm.frames.both_mut(live) else {
+        std::hint::cold_path();
         return false;
     };
     if caller.calls().len() != prep.calls_len
         || caller.symtab_attached()
         || !matches!(caller.kind(), FrameKind::Main | FrameKind::Function)
     {
+        std::hint::cold_path();
         return false;
     }
     let Some(cv) = place_cv(caller.code(), *pid) else {
+        std::hint::cold_path();
         return false;
     };
     let Some(slot) = caller.slots.cvs_mut().get_mut(cv as usize) else {
+        std::hint::cold_path();
         return false;
     };
     let r = slot.as_mut().get_or_insert(Value::Null).make_ref();
     let Some(dst) = frame.slots.cvs_mut().get_mut(n) else {
+        std::hint::cold_path();
         return false;
     };
     // A prepared frame's compiled variables are empty.
@@ -6130,11 +6431,13 @@ fn send_ref_native(vm: &mut Vm, prep: &mut Prepared, src: &ArgSrc) -> bool {
         return send_prefer_ref_value(vm, prep, src);
     };
     let Callee::Native(b, _) = &prep.callee else {
+        std::hint::cold_path();
         return false;
     };
     let n = prep.n;
     let limit = native_limit(b);
     if n >= limit || !b.param_ref_at(n).0 {
+        std::hint::cold_path();
         return false;
     }
     let next = (n + 1..limit)
@@ -6145,16 +6448,21 @@ fn send_ref_native(vm: &mut Vm, prep: &mut Prepared, src: &ArgSrc) -> bool {
     match (caller, vm.frames.pooled(live)) {
         (Some(caller), Some(frame))
             if caller.calls().len() == prep.calls_len && frame.args().len() == n => {}
-        _ => return false,
+        _ => {
+            std::hint::cold_path();
+            return false;
+        }
     }
     // The current frame is the caller (the prepared one is above it).
     let Some(r) = vm
         .cv_make_ref_fast(*pid)
         .or_else(|| vm.place_make_ref_quiet(*pid))
     else {
+        std::hint::cold_path();
         return false;
     };
     let Some(frame) = vm.frames.pooled_mut(live) else {
+        std::hint::cold_path();
         return false;
     };
     frame.args_mut().push(Some(Value::Reference(r)));
@@ -6267,17 +6575,21 @@ pub(super) fn enter(
     let live = vm.frames.len();
     let n = prep.n;
     let Callee::User(uf) = &prep.callee else {
+        std::hint::cold_path();
         return Err(prep);
     };
     // (`n <= prep.limit`, at most the declared parameters but into a
     // variadic one: `prepares`.)
     if n < uf.required as usize || n > prep.limit {
+        std::hint::cold_path();
         return Err(prep);
     }
     let Some((caller, frame)) = vm.frames.both_mut(live) else {
+        std::hint::cold_path();
         return Err(prep);
     };
     if caller.calls().len() != prep.calls_len {
+        std::hint::cold_path();
         return Err(prep);
     }
     let shape = uf.call_shape();
@@ -6294,6 +6606,7 @@ pub(super) fn enter(
                     .get()
                     .is_some_and(|v| crate::call::param_accepts(ty, v))
                 {
+                    std::hint::cold_path();
                     return Err(prep);
                 }
             }
@@ -6528,25 +6841,31 @@ fn variadic_extras(frame: &mut crate::vm::Frame, v: usize, n: usize) {
 /// call as usual.
 pub(super) fn compiled(vm: &mut Vm, prep: &Prepared, dst: Option<u32>) -> bool {
     let Callee::User(uf) = &prep.callee else {
+        std::hint::cold_path();
         return false;
     };
     // One load for every function that is not compiled whole.
     if uf.call_shape.native.get() == super::jit::NATIVE_REFUSED || prep.ctor {
+        std::hint::cold_path();
         return false;
     }
     let n = prep.n;
     if n != uf.params.len() || n > super::jit::NATIVE_MAX_ARGS || uf.flags & flags::VARIADIC != 0 {
+        std::hint::cold_path();
         return false;
     }
     let live = vm.frames.len();
     let Some((caller, frame)) = vm.frames.both_mut(live) else {
+        std::hint::cold_path();
         return false;
     };
     if caller.calls().len() != prep.calls_len {
+        std::hint::cold_path();
         return false;
     }
     let mut args = [0i64; super::jit::NATIVE_MAX_ARGS];
     let Some(slots) = frame.slots.cvs().get(..n) else {
+        std::hint::cold_path();
         return false;
     };
     let mut sig = 0u8;
@@ -6564,6 +6883,7 @@ pub(super) fn compiled(vm: &mut Vm, prep: &Prepared, dst: Option<u32>) -> bool {
         }
     }
     let Some(r) = super::jit::native_call(uf, &args[..n], sig) else {
+        std::hint::cold_path();
         return false;
     };
     if let Some(slots) = frame.slots.cvs_mut().get_mut(..n) {
@@ -6705,6 +7025,7 @@ pub(super) fn call_native(
     caller_ip: usize,
 ) -> Result<VmResult<()>, Prepared> {
     let Callee::Native(b, kind) = &prep.callee else {
+        std::hint::cold_path();
         return Err(prep);
     };
     if crate::interrupt::safe_point_due() && crate::interrupt::take_trace_fatal() {
@@ -6756,12 +7077,15 @@ pub(super) fn call_native(
         let variadic = b.flags & flags::VARIADIC != 0;
         let required = sig.required as usize;
         if n < required || (!variadic && n > nparams) {
+            std::hint::cold_path();
             return Err(prep);
         }
         let Some((caller, frame)) = vm.frames.both(live) else {
+            std::hint::cold_path();
             return Err(prep);
         };
         if caller.calls().len() != prep.calls_len || frame.args().len() != n {
+            std::hint::cold_path();
             return Err(prep);
         }
         // The types zpp accepts as they are (`call_builtin_impl`'s
@@ -6773,6 +7097,7 @@ pub(super) fn call_native(
         let table = b.accepts();
         if let Some(&last) = table.last() {
             if !args_accepted(&frame.args(), table, last, b) {
+                std::hint::cold_path();
                 return Err(prep);
             }
         }
@@ -7132,6 +7457,7 @@ fn call_pure(
     let nparams = sig.params.len();
     let required = sig.required as usize;
     if n < required || (b.flags & flags::VARIADIC == 0 && n > nparams) {
+        std::hint::cold_path();
         return None;
     }
     let mut values = vm.call_bufs.values.pop().unwrap_or_default();
@@ -7356,11 +7682,13 @@ pub(super) fn materialize(vm: &mut Vm, prep: Prepared) {
 /// the generic op resolves the callback (`zend_is_callable`) and reports
 /// what it must.
 pub(super) fn prepare_user_call(vm: &mut Vm, callee: Operand, at: usize) -> Option<Prepared> {
-    if vm.observer.enabled {
+    if php_runtime::hint::unexpected(vm.observer.enabled) {
+        std::hint::cold_path();
         return None;
     }
     let live = vm.frames.len();
     if live == 0 || live > 50_000 {
+        std::hint::cold_path();
         return None;
     }
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
@@ -7374,13 +7702,19 @@ pub(super) fn prepare_user_call(vm: &mut Vm, callee: Operand, at: usize) -> Opti
                 .and_then(crate::vm::CvSlot::get)?,
             Operand::Tmp(t) => calling.slots.tmps().get(t as usize)?,
             Operand::Lit(l) => calling.code().literals.get(l as usize)?,
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         match cb {
             Value::Str(s) => user_call_named(calling, frame, s.as_bytes(), at)?,
             Value::Array(a) => user_call_method(calling, frame, a, at)?,
             Value::Object(o) => user_call_object(calling, frame, o)?,
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         }
     };
     // `FREE_OP2` of a temporary callback (the call holds what it needs).
@@ -7421,12 +7755,18 @@ pub(super) fn user_call_quick(vm: &mut Vm, callee: Operand, at: usize) -> Option
                 .and_then(crate::vm::CvSlot::get)?,
             Operand::Tmp(t) => f.slots.tmps().get(t as usize)?,
             Operand::Lit(l) => f.code().literals.get(l as usize)?,
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         let call = match cb {
             Value::Str(s) => quick_function(&vm.functions, s.as_bytes())?,
             Value::Array(a) => quick_method(f, a)?,
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         (cb.clone(), call)
     };
@@ -7537,14 +7877,17 @@ pub(super) fn prepare_pending(vm: &mut Vm, call: PendingCall) -> Result<Prepared
         || !call.args.is_empty()
         || !call.named.is_empty()
     {
+        std::hint::cold_path();
         return Err(call);
     }
     let live = vm.frames.len();
     if live == 0 || live > 50_000 {
+        std::hint::cold_path();
         return Err(call);
     }
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
     let Some((caller, frame)) = vm.frames.both_mut(live) else {
+        std::hint::cold_path();
         return Err(call);
     };
     let (callee, limit) = match &call.func {
@@ -7557,6 +7900,7 @@ pub(super) fn prepare_pending(vm: &mut Vm, call: PendingCall) -> Result<Prepared
                 prepares(uf)
             };
             let Some(limit) = limit else {
+                std::hint::cold_path();
                 return Err(call);
             };
             (Callee::User(Rc::clone(uf)), limit)
@@ -7570,6 +7914,7 @@ pub(super) fn prepare_pending(vm: &mut Vm, call: PendingCall) -> Result<Prepared
                 || forbids_dynamic_call(b)
                 || !frame.args().is_empty()
             {
+                std::hint::cold_path();
                 return Err(call);
             }
             let limit = if b.flags & flags::VARIADIC != 0 {
@@ -7876,6 +8221,7 @@ fn user_call_object(
 /// declines, and for an argument out of order.
 pub(super) fn send_user(vm: &mut Vm, prep: &mut Prepared, src: Operand, n: u32) -> bool {
     if n as usize != prep.n + 1 {
+        std::hint::cold_path();
         return false;
     }
     send(vm, prep, &ArgSrc::Val(src))
@@ -7896,13 +8242,16 @@ pub(super) fn send_user(vm: &mut Vm, prep: &mut Prepared, src: Operand, n: u32) 
 pub(super) fn send_array(vm: &mut Vm, prep: &mut Prepared, src: Operand) -> bool {
     use php_runtime::ArrayKey;
     if prep.n != 0 {
+        std::hint::cold_path();
         return false;
     }
     let live = vm.frames.len();
     let Some((caller, frame)) = vm.frames.both_mut(live) else {
+        std::hint::cold_path();
         return false;
     };
     if caller.calls().len() != prep.calls_len {
+        std::hint::cold_path();
         return false;
     }
     let n = {
@@ -7917,6 +8266,7 @@ pub(super) fn send_array(vm: &mut Vm, prep: &mut Prepared, src: Operand) -> bool
             _ => None,
         };
         let Some(Value::Array(ht)) = v else {
+            std::hint::cold_path();
             return false;
         };
         let n = ht.len();
@@ -7926,16 +8276,19 @@ pub(super) fn send_array(vm: &mut Vm, prep: &mut Prepared, src: Operand) -> bool
             Callee::Quick(..) => false,
         };
         if !fits {
+            std::hint::cold_path();
             return false;
         }
         for (k, v) in ht.iter() {
             if !matches!(k, ArrayKey::Int(_)) || v.is_reference() {
+                std::hint::cold_path();
                 return false;
             }
         }
         match &prep.callee {
             Callee::User(_) => {
                 let Some(slots) = frame.slots.cvs_mut().get_mut(..n) else {
+                    std::hint::cold_path();
                     return false;
                 };
                 for (slot, (_, v)) in slots.iter_mut().zip(ht.iter()) {
@@ -7951,7 +8304,10 @@ pub(super) fn send_array(vm: &mut Vm, prep: &mut Prepared, src: Operand) -> bool
                     frame.args_mut().push(Some(clone_value(v)));
                 }
             }
-            Callee::Quick(..) => return false,
+            Callee::Quick(..) => {
+                std::hint::cold_path();
+                return false;
+            }
         }
         n
     };
@@ -7985,13 +8341,16 @@ pub(super) fn send_array_slice(
     skip: u32,
 ) -> bool {
     if prep.n != 0 {
+        std::hint::cold_path();
         return false;
     }
     let live = vm.frames.len();
     let Some((caller, frame)) = vm.frames.both_mut(live) else {
+        std::hint::cold_path();
         return false;
     };
     if caller.calls().len() != prep.calls_len {
+        std::hint::cold_path();
         return false;
     }
     let n = {
@@ -8006,11 +8365,15 @@ pub(super) fn send_array_slice(
             _ => None,
         };
         let Some(Value::Array(ht)) = read(src) else {
+            std::hint::cold_path();
             return false;
         };
         let (start, n) = match slice_range(ht.len(), read(len), skip) {
             Some(r) => r,
-            None => return false,
+            None => {
+                std::hint::cold_path();
+                return false;
+            }
         };
         let fits = match &prep.callee {
             Callee::User(uf) => n >= uf.required as usize && n <= prep.limit,
@@ -8018,11 +8381,13 @@ pub(super) fn send_array_slice(
             Callee::Quick(..) => false,
         };
         if !fits || ht.iter().skip(start).take(n).any(|(_, v)| v.is_reference()) {
+            std::hint::cold_path();
             return false;
         }
         match &prep.callee {
             Callee::User(_) => {
                 let Some(slots) = frame.slots.cvs_mut().get_mut(..n) else {
+                    std::hint::cold_path();
                     return false;
                 };
                 for (slot, (_, v)) in slots.iter_mut().zip(ht.iter().skip(start)) {
@@ -8037,7 +8402,10 @@ pub(super) fn send_array_slice(
                     frame.args_mut().push(Some(clone_value(v)));
                 }
             }
-            Callee::Quick(..) => return false,
+            Callee::Quick(..) => {
+                std::hint::cold_path();
+                return false;
+            }
         }
         n
     };
@@ -8064,7 +8432,10 @@ fn slice_range(count: usize, len: Option<&Value>, skip: u32) -> Option<(usize, u
     let len = match len? {
         Value::Int(l) => *l,
         Value::Null => i64::try_from(count.wrapping_sub(skip)).unwrap_or(i64::MAX),
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     if skip >= count {
         return Some((skip, 0));
@@ -8092,9 +8463,11 @@ fn slice_range(count: usize, len: Option<&Value>, skip: u32) -> Option<(usize, u
 pub(super) fn init_dyn_call_named(vm: &mut Vm, cv: u32) -> bool {
     let call = {
         let Some(f) = vm.frames.pooled(vm.frames.len().wrapping_sub(1)) else {
+            std::hint::cold_path();
             return false;
         };
         if f.symtab_attached() {
+            std::hint::cold_path();
             return false;
         }
         let Some(Value::Str(s)) = f
@@ -8103,11 +8476,15 @@ pub(super) fn init_dyn_call_named(vm: &mut Vm, cv: u32) -> bool {
             .get(cv as usize)
             .and_then(crate::vm::CvSlot::get)
         else {
+            std::hint::cold_path();
             return false;
         };
         match quick_function(&vm.functions, s.as_bytes()) {
             Some(call) => call,
-            None => return false,
+            None => {
+                std::hint::cold_path();
+                return false;
+            }
         }
     };
     vm.frame_mut().calls_mut().push(call);
@@ -8131,6 +8508,7 @@ pub(super) fn init_dyn_call_named(vm: &mut Vm, cv: u32) -> bool {
 pub(super) fn init_dyn_static_call(vm: &mut Vm, class: Operand, lit: u32) -> bool {
     let (cls, m) = {
         let Some(f) = vm.frames.pooled(vm.frames.len().wrapping_sub(1)) else {
+            std::hint::cold_path();
             return false;
         };
         let v = match class {
@@ -8145,24 +8523,34 @@ pub(super) fn init_dyn_static_call(vm: &mut Vm, class: Operand, lit: u32) -> boo
         let cls = match v {
             Some(Value::Str(name)) => match vm.find_class(name.as_bytes()) {
                 Some(c) => c,
-                None => return false,
+                None => {
+                    std::hint::cold_path();
+                    return false;
+                }
             },
             Some(Value::Object(o)) if matches!(class, Operand::Cv(_)) => {
                 Rc::clone(crate::object::class_of(o))
             }
-            _ => return false,
+            _ => {
+                std::hint::cold_path();
+                return false;
+            }
         };
         let Some(Value::Str(mname)) = f.code().literals.get(lit as usize) else {
+            std::hint::cold_path();
             return false;
         };
         let mut buf = [0u8; 64];
         let Some(lc) = lower_into(&mut buf, mname.as_bytes()) else {
+            std::hint::cold_path();
             return false;
         };
         let Some(m) = cls.methods.get(lc) else {
+            std::hint::cold_path();
             return false;
         };
         if m.visibility() != flags::PUBLIC || !m.is_static() || m.is_abstract() {
+            std::hint::cold_path();
             return false;
         }
         let m = Rc::clone(m);
@@ -8290,12 +8678,15 @@ pub(super) unsafe fn light_call(
     // The plan's own shape is looked at once, when its leaf state is
     // settled ([`light_settle`]): a settled leaf call tests one cell.
     if plan.leaf.get() != 1 && !light_settle(plan) {
+        std::hint::cold_path();
         return false;
     }
-    if vm.observer.enabled {
+    if php_runtime::hint::unexpected(vm.observer.enabled) {
+        std::hint::cold_path();
         return false;
     }
     let Some(caller) = vm.frames.last_mut() else {
+        std::hint::cold_path();
         return false;
     };
     let n = plan.n as usize;
@@ -8394,6 +8785,7 @@ pub(super) unsafe fn light_return(
         )
     };
     let Some(caller) = vm.frames.last_mut() else {
+        std::hint::cold_path();
         return false;
     };
     // Releasing what is left must run no user code: scalars and strings.
@@ -8406,21 +8798,33 @@ pub(super) unsafe fn light_return(
     let dst = match plan.dst {
         Some(t) => match caller.slots.tmps().get(t as usize) {
             Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) => Some(t),
-            _ => return false,
+            _ => {
+                std::hint::cold_path();
+                return false;
+            }
         },
         None => None,
     };
     let v = match val {
         Operand::Tmp(t) => match tmps.get(t as usize) {
             Some(v) if plain(v) || dst.is_some() => (t as usize, true),
-            _ => return false,
+            _ => {
+                std::hint::cold_path();
+                return false;
+            }
         },
         Operand::Cv(c) => match cvs.get(c as usize) {
             Some(Some(v)) if plain(v) || dst.is_some() => (c as usize, false),
-            _ => return false,
+            _ => {
+                std::hint::cold_path();
+                return false;
+            }
         },
         Operand::Lit(_) | Operand::Unused => (usize::MAX, false),
-        Operand::TmpKeep(_) => return false,
+        Operand::TmpKeep(_) => {
+            std::hint::cold_path();
+            return false;
+        }
     };
     // Every other slot must release without user code; whether any holds
     // a string (the only plain value that owns something) is noted on the
@@ -8434,7 +8838,10 @@ pub(super) unsafe fn light_return(
             None => {}
             Some(Value::Str(_)) => strings = true,
             Some(x) if plain(x) => {}
-            Some(_) => return false,
+            Some(_) => {
+                std::hint::cold_path();
+                return false;
+            }
         }
     }
     for (i, t) in tmps.iter().enumerate() {
@@ -8444,7 +8851,10 @@ pub(super) unsafe fn light_return(
         match t {
             Value::Str(_) => strings = true,
             x if plain(x) => {}
-            _ => return false,
+            _ => {
+                std::hint::cold_path();
+                return false;
+            }
         }
     }
     let result = match val {

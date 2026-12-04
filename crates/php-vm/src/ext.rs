@@ -1431,6 +1431,7 @@ impl Vm {
     }
 
     /// Converts a runtime-layer error into a VM throw (exception object).
+    #[cold]
     pub fn throw_runtime_error(&mut self, e: php_runtime::RuntimeError) -> Throw {
         self.rt_throw(e)
     }
@@ -1479,6 +1480,7 @@ impl Vm {
     }
 
     /// The `Error` `zend_call_stack_size_error()` throws.
+    #[cold]
     pub fn stack_size_error(&mut self) -> Throw {
         crate::builtins::dump::stack_size_error(self)
     }
@@ -1508,37 +1510,44 @@ impl Vm {
 
     /// Emits a warning prefixed with the running native function
     /// (`"func(): message"`, `php_error_docref`).
+    #[cold]
     pub fn php_warning(&mut self, message: &str) -> VmResult<()> {
         self.docref(crate::errors::level::WARNING, message)
     }
 
     /// Binary-safe [`Vm::php_warning`].
+    #[cold]
     pub fn php_warning_bytes(&mut self, message: &[u8]) -> VmResult<()> {
         self.docref_bytes(crate::errors::level::WARNING, message)
     }
 
     /// Binary-safe docref error of any level.
+    #[cold]
     pub fn php_error_bytes(&mut self, level: i64, message: &[u8]) -> VmResult<()> {
         self.docref_bytes(level, message)
     }
 
     /// Binary-safe [`Vm::raise`].
+    #[cold]
     pub fn raise_bytes(&mut self, level: i64, message: &[u8]) -> VmResult<()> {
         self.error_bytes(level, message)
     }
 
     /// Emits a notice prefixed with the running native function.
+    #[cold]
     pub fn php_notice(&mut self, message: &str) -> VmResult<()> {
         self.docref(crate::errors::level::NOTICE, message)
     }
 
     /// Emits a deprecation prefixed with the running native function.
+    #[cold]
     pub fn php_deprecated(&mut self, message: &str) -> VmResult<()> {
         self.docref(crate::errors::level::DEPRECATED, message)
     }
 
     /// Emits an error of any level without a function prefix
     /// (`zend_error`).
+    #[cold]
     pub fn raise(&mut self, level: i64, message: &str) -> VmResult<()> {
         self.error(level, message)
     }
@@ -2073,12 +2082,14 @@ impl Args {
 
     /// Throws `ValueError("func(): Argument #n ($name) msg")`
     /// (`zend_argument_value_error`); `n` is 1-based.
+    #[cold]
     pub fn value_error(&self, vm: &mut Vm, n: usize, msg: &str) -> Throw {
         crate::builtins::util::value_error(vm, self, n, msg)
     }
 
     /// Throws `TypeError("func(): Argument #n ($name) msg")`
     /// (`zend_argument_type_error`); `n` is 1-based.
+    #[cold]
     pub fn type_error(&self, vm: &mut Vm, n: usize, msg: &str) -> Throw {
         crate::builtins::util::type_error(vm, self, n, msg)
     }

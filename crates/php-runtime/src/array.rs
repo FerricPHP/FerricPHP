@@ -848,7 +848,6 @@ impl HashTable {
 
     /// `zend_hash_do_resize`: makes room for one more bucket, by squeezing
     /// out the holes when there are enough of them, else by doubling.
-    #[cold]
     #[inline(never)]
     fn hash_grow(&mut self) {
         debug_assert!(!self.is_packed());
@@ -1202,6 +1201,7 @@ impl HashTable {
     }
 
     #[inline(never)]
+    #[cold]
     fn push_slow(&mut self, value: Value) -> Result<(), NextIndexOccupied> {
         let k = self.next_index();
         if k == i64::MAX && self.get_int(k).is_some() {
@@ -3998,7 +3998,6 @@ impl ZArray {
         unsafe { (*self.0.as_ptr()).table.iterator_del(id) }
     }
 
-    #[cold]
     #[inline(never)]
     fn separate(&mut self) -> &mut HashTable {
         let src = self.table();

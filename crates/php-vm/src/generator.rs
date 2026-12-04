@@ -350,7 +350,7 @@ impl Vm {
         // With observers the yielded value must be stored before the end
         // notification reads it; otherwise update once, after the pop.
         let mut update = Some(update);
-        if self.observer.enabled {
+        if php_runtime::hint::unexpected(self.observer.enabled) {
             if let Some(g) = self.frame().generator().cloned() {
                 if let Some(u) = update.take() {
                     with(&g, u);

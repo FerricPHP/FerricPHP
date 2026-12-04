@@ -272,6 +272,7 @@ impl Vm {
             .collect()
     }
 
+    #[cold]
     fn fiber_error(&mut self, msg: &str) -> Throw {
         self.make_throw("FiberError", msg)
     }
@@ -576,7 +577,7 @@ impl Vm {
                     d.depth = MAX_DEPTH - budget;
                     d.error_reporting = er;
                 });
-                if self.observer.enabled {
+                if php_runtime::hint::unexpected(self.observer.enabled) {
                     // `zend_fiber_init_context`.
                     self.observer_fiber_lifecycle(&context_of(fiber, None), false);
                 }
@@ -651,7 +652,7 @@ fn fiber_body(vm: &mut Vm, s: Suspender, call: PendingCall) {
         d.transfer = Some(out);
         d.state = FiberState::Dead;
     });
-    if vm.observer.enabled {
+    if php_runtime::hint::unexpected(vm.observer.enabled) {
         // The final switch back to the caller (`zend_fiber_trampoline`).
         let depth = vm.fibers.len();
         let from = context_of(&fiber, None);
@@ -796,7 +797,7 @@ fn suspend_innermost(vm: &mut Vm, v: Value, kind: FiberKind) -> VmResult<Value> 
         return Err(vm.fiber_error("Cannot suspend in a force-closed fiber"));
     }
     check_switch(vm)?;
-    if vm.observer.enabled {
+    if php_runtime::hint::unexpected(vm.observer.enabled) {
         // `zend_fiber_suspend_internal` clears `caller` before switching.
         let from = context_of(&fiber, None);
         let to = vm.fiber_stack_context(index);

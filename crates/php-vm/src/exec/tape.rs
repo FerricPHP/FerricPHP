@@ -638,7 +638,7 @@ macro_rules! take_jump {
         {
             $ip = $ip.byte_offset($inst.c as i32 as isize);
         }
-        if crate::interrupt::safe_point_due() {
+        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
             return Out {
                 ip: $ip,
                 at,
@@ -671,7 +671,7 @@ macro_rules! take_jump {
             // that allocates): it is serviced before the next instruction
             // runs, as the check above does for an interpreted jump, and
             // reported at the row the trace named.
-            if crate::interrupt::safe_point_due() {
+            if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
                 return Out {
                     ip: $ip,
                     at: (&*$ctx).poll_at(at),
@@ -727,7 +727,7 @@ macro_rules! fam_arm {
         }
         let at = $ip;
         $ip = $ip.add($n);
-        if crate::interrupt::safe_point_due() {
+        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
             return Out {
                 ip: $ip,
                 at,
@@ -747,7 +747,7 @@ macro_rules! fam_arm {
         }
         let at = $ip;
         $ip = $ip.add($n);
-        if crate::interrupt::safe_point_due() {
+        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
             return Out {
                 ip: $ip,
                 at,
@@ -768,7 +768,7 @@ macro_rules! fam_arm {
             Br::Fall => {
                 let at = $ip;
                 $ip = $ip.add($n);
-                if crate::interrupt::safe_point_due() {
+                if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
                     return Out {
                         ip: $ip,
                         at,
@@ -790,7 +790,7 @@ macro_rules! fam_arm {
         }
         let at = $ip;
         $ip = $ip.byte_offset(off);
-        if crate::interrupt::safe_point_due() {
+        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
             return Out {
                 ip: $ip,
                 at,
@@ -810,7 +810,7 @@ macro_rules! fam_arm {
         }
         let at = $ip;
         $ip = $ip.add($n);
-        if crate::interrupt::safe_point_due() {
+        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
             return Out {
                 ip: $ip,
                 at,
@@ -831,7 +831,7 @@ macro_rules! fam_arm {
             Br::Fall => {
                 let at = $ip;
                 $ip = $ip.add($n);
-                if crate::interrupt::safe_point_due() {
+                if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
                     return Out {
                         ip: $ip,
                         at,
@@ -1078,7 +1078,7 @@ macro_rules! tape_ops {
                                 {
                                     ip = ip.byte_offset(inst.c as i32 as isize).add(1);
                                 }
-                                if crate::interrupt::safe_point_due() {
+                                if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
                                     return Out { ip, at, why: WHY_POLL };
                                 }
                             }
@@ -1202,7 +1202,7 @@ macro_rules! tape_ops {
                             }
                             let at = ip;
                             ip = ip.add(1);
-                            if crate::interrupt::safe_point_due() {
+                            if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
                                 return Out { ip, at, why: WHY_POLL };
                             }
                             continue;
@@ -1229,7 +1229,7 @@ macro_rules! tape_ops {
                             }
                             let at = ip;
                             ip = ip.add(1);
-                            if crate::interrupt::safe_point_due() {
+                            if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
                                 return Out { ip, at, why: WHY_POLL };
                             }
                             continue;
@@ -1617,6 +1617,7 @@ fn step_slow(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usize {
                 .and_then(crate::vm::CvSlot::get),
             Some(Value::Object(_))
         ) {
+            std::hint::cold_path();
             return DECLINED;
         }
     }
@@ -1637,6 +1638,7 @@ fn step_slow(f: &mut Frame, ops: &[Op], lits: &[Value], at: usize) -> usize {
             _ => None,
         };
         if matches!(obj, Some(Value::Object(_))) {
+            std::hint::cold_path();
             return DECLINED;
         }
     }
@@ -1852,7 +1854,10 @@ fn lower_place(code: &OpArray, i: usize) -> Option<Inst> {
             Operand::Cv(c) => (ECHO_CV, c),
             Operand::Lit(l) => (ECHO_LIT, l),
             Operand::Tmp(t) => (ECHO_TMP, t),
-            _ => return None,
+            _ => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         return in_range(a).then(|| Inst {
             k,
@@ -2399,7 +2404,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                             // below (sized for its code, no symbol table).
                             fresh = true;
                             switched = SWITCHED;
-                            if crate::interrupt::safe_point_due() {
+                            if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
                                 return (0, LEFT);
                             }
                             reload = true;
@@ -2422,7 +2427,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                             // afresh: the handler may have attached its
                             // symbol table).
                             let d = next & !CALLED;
-                            if crate::interrupt::safe_point_due() {
+                            if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
                                 return ((d + 1) | switched, d);
                             }
                             d + 1
@@ -2524,7 +2529,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                             p = np;
                             continue;
                         }
-                        if crate::interrupt::safe_point_due() {
+                        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
                             return (0, LEFT);
                         }
                         reload = true;
@@ -2559,7 +2564,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                 } else {
                     next
                 };
-                if crate::interrupt::safe_point_due() {
+                if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
                     flush(vm, &mut prep);
                     return (next | switched, at);
                 }
@@ -2603,7 +2608,8 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                         fresh = false;
                         match calls::call_native(vm, call, dst, at + 1) {
                             Ok(Ok(())) => {
-                                if crate::interrupt::safe_point_due() {
+                                if php_runtime::hint::unexpected(crate::interrupt::safe_point_due())
+                                {
                                     return ((at + 1) | switched, at);
                                 }
                                 ip = at + 1;
@@ -2623,7 +2629,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                     // machine code and is done, as the builtin's above.
                     Some(call) if calls::compiled(vm, &call, dst) => {
                         fresh = false;
-                        if crate::interrupt::safe_point_due() {
+                        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
                             return ((at + 1) | switched, at);
                         }
                         ip = at + 1;
@@ -2644,7 +2650,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                     None => match frameless_pending(vm, dst, at + 1) {
                         Some(Ok(())) => {
                             fresh = false;
-                            if crate::interrupt::safe_point_due() {
+                            if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
                                 return ((at + 1) | switched, at);
                             }
                             ip = at + 1;
@@ -2669,7 +2675,9 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                                 }
                                 match vm.op_do_call(dst) {
                                     Ok(false) => {
-                                        if crate::interrupt::safe_point_due() {
+                                        if php_runtime::hint::unexpected(
+                                            crate::interrupt::safe_point_due(),
+                                        ) {
                                             return ((at + 1) | switched, at);
                                         }
                                         ip = at + 1;
@@ -2717,7 +2725,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
         // The frame's op array may be freed with it: `ops`, `lits` and
         // the op are not read again before they are reloaded above.
         switched = SWITCHED;
-        if crate::interrupt::safe_point_due() {
+        if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
             return (0, LEFT);
         }
         // `LOAD_OPLINE()` of the new current frame, as `Vm::run` does: at
@@ -2739,7 +2747,8 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
 #[inline(always)]
 #[allow(clippy::inline_always)] // twice in `run_tape`, a few loads
 unsafe fn take_up(vm: &mut Vm) -> Option<(*const Code, *mut Frame, *const Inst, *const Inst)> {
-    if crate::interrupt::safe_point_due() {
+    if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
+        std::hint::cold_path();
         return None;
     }
     let f = vm.frames.last_mut()?;
@@ -2756,6 +2765,7 @@ unsafe fn take_up(vm: &mut Vm) -> Option<(*const Code, *mut Frame, *const Inst, 
         .is_null()
         || !usable(f, c)
     {
+        std::hint::cold_path();
         return None;
     }
     let base = tape.as_ptr();
@@ -2791,7 +2801,7 @@ const LIGHT_FRAME: usize = usize::MAX - 1;
 /// No light frame is running (they never nest: a leaf makes no call).
 #[inline(never)]
 unsafe fn light_run(vm: &mut Vm, code: &OpArray, plan: &calls::Plan) -> usize {
-    if crate::interrupt::safe_point_due() {
+    if php_runtime::hint::unexpected(crate::interrupt::safe_point_due()) {
         return LIGHT_NONE;
     }
     let slots: *mut Value = vm.light_slots.as_mut_ptr().cast();
@@ -2877,6 +2887,7 @@ fn frameless_pending(
         frame.calls().last().map(|c| &c.func),
         Some(crate::func::Func::Builtin(b)) if b.flags & crate::func::flags::FRAMELESS != 0
     ) {
+        std::hint::cold_path();
         return None;
     }
     frame.set_ip(caller_ip);
@@ -3057,6 +3068,7 @@ fn run_call(
         Some(&Op::InitMethodCall { obj, name }) => {
             flush(vm, prep);
             let Some(f) = vm.frames.last_mut() else {
+                std::hint::cold_path();
                 return DECLINED;
             };
             return if super::spec::init_dyn_method_call_in(f, obj, name, at) {
@@ -3182,6 +3194,7 @@ fn run_call(
         _ => {}
     }
     let Some(f) = vm.frames.last_mut() else {
+        std::hint::cold_path();
         return DECLINED;
     };
     hot::step_ext(f, ops, lits, at)
@@ -3232,9 +3245,11 @@ fn plan_method_site(vm: &Vm, obj: Operand, lit: u32, at: usize, site: usize) {
 #[inline(never)]
 fn init_dyn_method_call_vm(vm: &mut Vm, obj: Operand, name: Operand, at: usize) -> usize {
     let Some(f) = vm.frames.last() else {
+        std::hint::cold_path();
         return DECLINED;
     };
     if f.symtab_attached() {
+        std::hint::cold_path();
         return DECLINED;
     }
     let peek = |o: Operand| match o {
@@ -3255,6 +3270,7 @@ fn init_dyn_method_call_vm(vm: &mut Vm, obj: Operand, name: Operand, at: usize) 
         n => matches!(peek(n), Some(Value::Str(_))),
     };
     if !obj_ok || !name_ok {
+        std::hint::cold_path();
         return DECLINED;
     }
     vm.frame_mut().set_ip(at + 1);
@@ -3282,7 +3298,6 @@ fn init_dyn_method_call_vm(vm: &mut Vm, obj: Operand, name: Operand, at: usize) 
 /// method threw, or `DECLINED`, nothing changed, for anything else (the
 /// op then runs in `Vm::run`). Out of line and cold: the tape's loop
 /// carries only the call.
-#[cold]
 #[inline(never)]
 fn declined_vm_step(
     vm: &mut Vm,
@@ -3471,6 +3486,7 @@ fn declined_vm_step(
     // on the tape.
     if let Some(Op::New { class, dst, skip }) = ops.get(at) {
         if matches!(class, ClassSpec::Named(_)) {
+            std::hint::cold_path();
             return DECLINED;
         }
         let (dst, skip) = (*dst, *skip);
@@ -3508,6 +3524,7 @@ fn declined_cast_object(
     {
         let is_object = {
             let Some(f) = vm.frames.last() else {
+                std::hint::cold_path();
                 return DECLINED;
             };
             !f.symtab_attached()
@@ -3526,6 +3543,7 @@ fn declined_cast_object(
                 }
         };
         if !is_object {
+            std::hint::cold_path();
             return DECLINED;
         }
         flush(vm, prep);
@@ -3571,7 +3589,10 @@ fn declined_dim_object(
 ) -> usize {
     let cv = match ops.get(at) {
         Some(&Op::AssignDimCv { cv, .. } | &Op::FetchDimCv { cv, .. }) => cv,
-        _ => return DECLINED,
+        _ => {
+            std::hint::cold_path();
+            return DECLINED;
+        }
     };
     let is_object = vm
         .frames
@@ -3580,6 +3601,7 @@ fn declined_dim_object(
         .and_then(crate::vm::CvSlot::get)
         .is_some_and(|v| matches!(v, Value::Object(_)));
     if !is_object {
+        std::hint::cold_path();
         return DECLINED;
     }
     flush(vm, prep);
@@ -3706,6 +3728,7 @@ fn run_vm_op(vm: &mut Vm, ops: &[Op], at: usize) -> usize {
             // a static cache).
             let fast = fast.or_else(|| {
                 if !matches!(mode, FetchMode::Read | FetchMode::Is) || !static_base(vm, place) {
+                    std::hint::cold_path();
                     return None;
                 }
                 super::spec::fetch_static_dims_in(vm.frame_mut(), place, mode == FetchMode::Is)
@@ -3774,9 +3797,11 @@ fn run_vm_op(vm: &mut Vm, ops: &[Op], at: usize) -> usize {
         Some(&Op::MakeClosure { idx, dst }) => {
             let f = vm.frame();
             if f.symtab_attached() {
+                std::hint::cold_path();
                 return DECLINED;
             }
             let Some(func) = f.code().decls.functions.borrow().get(idx as usize).cloned() else {
+                std::hint::cold_path();
                 return DECLINED;
             };
             let undefined = |cv: u32| {
@@ -3791,6 +3816,7 @@ fn run_vm_op(vm: &mut Vm, ops: &[Op], at: usize) -> usize {
                 .iter()
                 .any(|u| !u.by_ref && !u.implicit && undefined(u.parent_cv))
             {
+                std::hint::cold_path();
                 return DECLINED;
             }
             match vm.make_closure(&func) {
@@ -3818,6 +3844,7 @@ fn run_vm_op(vm: &mut Vm, ops: &[Op], at: usize) -> usize {
         // temporary released once the store is done.
         Some(&Op::Assign { place, val, dst }) => {
             let Some(v) = super::spec::dim_value_in(vm.frame(), val) else {
+                std::hint::cold_path();
                 return DECLINED;
             };
             let first = if static_base(vm, place) {
@@ -4070,12 +4097,15 @@ pub(super) fn global_slot_addr(vm: &Vm, f: &Frame, at: usize) -> usize {
 fn auto_global_of(code: &OpArray, place: u32) -> Option<usize> {
     let p = code.places.get(place as usize)?;
     if !p.segs.is_empty() {
+        std::hint::cold_path();
         return None;
     }
     let crate::opcode::PlaceBase::Global(Operand::Lit(lit)) = &p.base else {
+        std::hint::cold_path();
         return None;
     };
     let Value::Str(name) = code.literals.get(*lit as usize)? else {
+        std::hint::cold_path();
         return None;
     };
     let name = name.as_bytes();

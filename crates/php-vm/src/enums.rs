@@ -442,6 +442,7 @@ impl Vm {
     }
 
     /// The reason a value is not callable (for "must be a valid callback").
+    #[cold]
     pub(crate) fn callable_error(&mut self, v: &Value) -> String {
         match self.zend_is_callable(v, true) {
             Ok(Err(e)) => e,

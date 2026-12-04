@@ -1538,6 +1538,7 @@ impl Vm {
     /// is the declaring file, not the running frame's, which differs when
     /// the class is bound while its includer is still executing (a relative
     /// `require_once`).
+    #[cold]
     fn fatal_at(&mut self, msg: &str, line: u32) -> Throw {
         let linking = LINK_STATE.with(|st| st.borrow().linking.last().map(|d| d.filename.clone()));
         let file = match linking {
@@ -2714,6 +2715,7 @@ fn inherited_constant_conflict(
 /// The `Access level to C::X must be ... (as in class P)` check of
 /// `do_inherit_constant_check` for an own constant (`name`, `fl`) overriding the
 /// inherited `parent`.
+#[cold]
 fn constant_access_level_error(
     display: &ZStr,
     (name, fl): (&ZStr, u32),

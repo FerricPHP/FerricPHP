@@ -865,6 +865,7 @@ struct Unserializer<'a> {
     d: UnserRc,
 }
 
+#[cold]
 fn warn_depth(vm: &mut Vm, max: i64) -> VmResult<()> {
     vm.docref(
         E_WARNING,

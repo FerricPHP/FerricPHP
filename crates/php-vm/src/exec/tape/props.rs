@@ -325,6 +325,7 @@ pub(super) unsafe fn concat_prop(frame: *mut Frame, inst: &Inst) -> bool {
         place, val, dst, ..
     }) = code.ops.get(inst.d as usize)
     else {
+        std::hint::cold_path();
         return false;
     };
     crate::exec::spec::concat_prop_in(f, place, val, dst)
@@ -342,6 +343,7 @@ pub(super) unsafe fn fetch_this(frame: *mut Frame, inst: &Inst) -> bool {
     // SAFETY: the caller's contract.
     let f = unsafe { &mut *frame };
     let Some(this) = f.this_ref() else {
+        std::hint::cold_path();
         return false;
     };
     let v = php_runtime::Value::Object(this.clone());
@@ -363,6 +365,7 @@ pub(super) unsafe fn incdec_static(frame: *mut Frame, inst: &Inst) -> bool {
     // A handle of its own on the op array, as in `prop_in`.
     let code = Rc::clone(f.code());
     let Some(&Op::IncDec { place, kind, dst }) = code.ops.get(inst.d as usize) else {
+        std::hint::cold_path();
         return false;
     };
     incdec_static_prop_in(f, place, kind, dst)
@@ -413,6 +416,7 @@ pub(super) unsafe fn this_const_to(frame: *mut Frame, inst: &Inst) -> Br {
     // SAFETY: the caller's contract.
     let f = unsafe { &mut *frame };
     let Some(v) = this_const_value(f, inst) else {
+        std::hint::cold_path();
         return Br::Decline;
     };
     if store_fetched_in(f, inst.b, Some(inst.d), v) {
@@ -473,6 +477,7 @@ unsafe fn assign_prop(frame: *mut Frame, inst: &Inst) -> bool {
     // SAFETY: the caller's contract.
     let f = unsafe { &mut *frame };
     let Some(&Op::AssignObjProp { place, val, dst }) = f.code().ops.get(inst.d as usize) else {
+        std::hint::cold_path();
         return false;
     };
     f.prop_assign_hit(place, val, dst)
@@ -546,6 +551,7 @@ pub(super) unsafe fn assign_prop_dim(frame: *mut Frame, inst: &Inst) -> bool {
         dst,
     }) = f.code().ops.get(inst.d as usize)
     else {
+        std::hint::cold_path();
         return false;
     };
     assign_prop_dim_in(f, place, dim, val, dst)
@@ -630,7 +636,10 @@ unsafe fn fetch_prop_dim_cold(frame: *mut Frame, inst: &Inst) -> Br {
     match fetch_prop_dim_rest(f, inst.a, dim_operand(inst), inst.b & 0xffff, to, mode) {
         Some(true) => Br::Jump,
         Some(false) => Br::Fall,
-        None => Br::Decline,
+        None => {
+            std::hint::cold_path();
+            Br::Decline
+        }
     }
 }
 
@@ -655,6 +664,7 @@ pub(super) unsafe fn fetch_prop_to(frame: *mut Frame, inst: &Inst) -> Br {
 
 /// The hits [`fetch_prop_to`]'s lean form leaves, as [`fetch_prop_cold`].
 #[inline(never)]
+#[cold]
 fn fetch_prop_to_cold(f: &mut Frame, inst: &Inst) -> Br {
     let v = match read_hit(f, inst.a) {
         Some(v) => v,

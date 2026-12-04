@@ -197,7 +197,10 @@ fn plain_operand(f: &Frame, lits: &[Value], op: Operand) -> Option<Value> {
         },
         Operand::Lit(i) => lits.get(i as usize)?,
         Operand::Tmp(t) | Operand::TmpKeep(t) => f.slots.tmps().get(t as usize)?,
-        Operand::Unused => return None,
+        Operand::Unused => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     plain_copy(v)
 }
@@ -567,7 +570,10 @@ fn equal_values(op: BinKind, x: &Value, y: &Value) -> Option<bool> {
     let identity = match op {
         BinKind::Identical | BinKind::NotIdentical => true,
         BinKind::Equal | BinKind::NotEqual => false,
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     };
     let negate = matches!(op, BinKind::NotIdentical | BinKind::NotEqual);
     let same = match (x, y) {
@@ -588,6 +594,7 @@ fn equal_values(op: BinKind, x: &Value, y: &Value) -> Option<bool> {
             } else if identity && std::mem::discriminant(lhs) != std::mem::discriminant(rhs) {
                 false
             } else {
+                std::hint::cold_path();
                 return None;
             }
         }

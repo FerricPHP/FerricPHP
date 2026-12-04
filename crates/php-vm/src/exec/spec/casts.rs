@@ -38,7 +38,10 @@ fn long_of(v: &Value) -> Option<i64> {
             },
         },
         Value::Array(a) => i64::from(!a.is_empty()),
-        _ => return None,
+        _ => {
+            std::hint::cold_path();
+            return None;
+        }
     })
 }
 

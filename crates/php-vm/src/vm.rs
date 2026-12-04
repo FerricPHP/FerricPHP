@@ -3632,7 +3632,6 @@ impl Frame {
 
     /// The extra arguments of a variadic call ([`Frame::release_plain`]),
     /// released in order as the compiled variables are.
-    #[cold]
     #[inline(never)]
     fn release_extra_args(&mut self) {
         for arg in &mut self.args {
@@ -4190,6 +4189,7 @@ impl Frame {
         // ready as it is; else it is emptied the same way here.
         if self.vars_used.get() {
             let Some(rc_mut) = Rc::get_mut(&mut self.vars_store) else {
+                std::hint::cold_path();
                 return false;
             };
             let vs = rc_mut.get_mut();
@@ -5326,6 +5326,7 @@ impl Vm {
     pub(crate) fn bind_static_cached(&mut self, cv: u32, idx: u32) -> bool {
         let r = {
             let Some(f) = self.frames.last() else {
+                std::hint::cold_path();
                 return false;
             };
             let found = match (&f.statics, f.ufunc()) {
@@ -5341,6 +5342,7 @@ impl Vm {
                 (None, None) => None,
             };
             let Some(r) = found else {
+                std::hint::cold_path();
                 return false;
             };
             r
@@ -5373,9 +5375,11 @@ impl Vm {
         let mut remember = None;
         let r = {
             let Some(cur) = self.frames.last() else {
+                std::hint::cold_path();
                 return false;
             };
             let Some(lit_value @ Value::Str(name)) = cur.code.literals.get(lit as usize) else {
+                std::hint::cold_path();
                 return false;
             };
             let bytes = name.as_bytes();
@@ -5383,16 +5387,20 @@ impl Vm {
             let e = crate::place::global_slot_entry(addr);
             let (ca, ci) = self.global_slot_cache[e];
             if ca != addr {
+                std::hint::cold_path();
                 return false;
             }
             let idx = ci as usize;
             let Ok(st) = self.globals.try_borrow() else {
+                std::hint::cold_path();
                 return false;
             };
             if st.names.get(idx).is_none_or(|n| n != name) {
+                std::hint::cold_path();
                 return false;
             }
             let Some(Some(Value::Reference(r))) = st.slots.get(idx) else {
+                std::hint::cold_path();
                 return false;
             };
             // Re-`global` of a variable already bound in this frame (a
@@ -5407,13 +5415,16 @@ impl Vm {
                 return true;
             }
             if self.frames.len() < 2 {
+                std::hint::cold_path();
                 return false;
             }
             let Some(top) = self.global_scope_top() else {
+                std::hint::cold_path();
                 return false;
             };
             // The frame the generic bind would synchronise.
             let Some(main) = self.frames.get(top) else {
+                std::hint::cold_path();
                 return false;
             };
             // A `global` statement does not attach the main frame's
@@ -5427,6 +5438,7 @@ impl Vm {
                 || (attached
                     && !std::ptr::eq(symtab_map(&main.cold).1, Rc::as_ptr(&main.vars_store)))
             {
+                std::hint::cold_path();
                 return false;
             }
             // The main frame's variable of this name, if it has one: the
@@ -5483,18 +5495,25 @@ impl Vm {
                         Some(i as usize)
                     }
                     // Recorded elsewhere: the generic bind.
-                    Some(_) => return false,
+                    Some(_) => {
+                        std::hint::cold_path();
+                        return false;
+                    }
                     None => None,
                 }
             };
             if let Some(i) = main_cv {
                 if names.get(i).is_none_or(|n| n != name) {
+                    std::hint::cold_path();
                     return false;
                 }
                 match main.slots.cvs().get(i).and_then(CvSlot::get) {
                     None => {}
                     Some(Value::Reference(m)) if PhpRef::ptr_eq(m, r) => {}
-                    Some(_) => return false,
+                    Some(_) => {
+                        std::hint::cold_path();
+                        return false;
+                    }
                 }
             }
             r.clone()

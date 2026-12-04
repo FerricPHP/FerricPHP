@@ -301,6 +301,7 @@ impl Vm {
         m && !self.guard_active(o, name, kind)
     }
 
+    #[cold]
     fn inaccessible_error(
         &mut self,
         cls: &Rc<Class>,
@@ -323,6 +324,7 @@ impl Vm {
         )
     }
 
+    #[cold]
     pub(crate) fn undefined_property_warning(&mut self, o: &Obj, name: &ZStr) -> VmResult<()> {
         self.warning(&format!(
             "Undefined property: {}::${}",
@@ -402,6 +404,7 @@ impl Vm {
         self.call_pending(call)
     }
 
+    #[cold]
     fn virtual_error(&mut self, o: &Obj, pi: &PropInfo, msg: &str) -> crate::vm::Throw {
         self.make_throw(
             "Error",
@@ -497,6 +500,7 @@ impl Vm {
         let data = object::data(o);
         let cls = &data.class;
         if cls.hooks.is_some() || data.lazy.borrow().is_some() {
+            std::hint::cold_path();
             return None;
         }
         let pi = cls.prop_map.get(name)?;
@@ -507,14 +511,17 @@ impl Vm {
                     .get(name)
                     .is_some_and(|sp| sp.visibility() == flags::PRIVATE)
             }) {
+                std::hint::cold_path();
                 return None;
             }
             if pi.visibility() != flags::PUBLIC {
+                std::hint::cold_path();
                 return None;
             }
         } else if pi.visibility() == flags::PRIVATE
             && !pi.class.eq_ignore_ascii_case(cls.name.as_bytes())
         {
+            std::hint::cold_path();
             return None;
         }
         let blocked = flags::STATIC
@@ -525,6 +532,7 @@ impl Vm {
                 0
             };
         if pi.flags & blocked != 0 || pi.hooks.is_some() || (write && pi.ty.is_some()) {
+            std::hint::cold_path();
             return None;
         }
         let slot = pi.slot as usize;
@@ -597,17 +605,21 @@ impl Vm {
         v: Value,
     ) -> Result<Value, Value> {
         if matches!(v, Value::Reference(_)) {
+            std::hint::cold_path();
             return Err(v);
         }
         let Some((o, name)) = self.dyn_prop_target(pid) else {
+            std::hint::cold_path();
             return Err(v);
         };
         let Some(slot) = Self::dyn_prop_slot(&o, &name, true, self.frame().scope()) else {
+            std::hint::cold_path();
             return Err(v);
         };
         let data = object::data(&o);
         let mut slots = data.slots.borrow_mut();
         let Some(cell) = slots.get_mut(slot) else {
+            std::hint::cold_path();
             return Err(v);
         };
         let old = cell.replace(v.clone());
@@ -669,6 +681,7 @@ impl Vm {
                             return Ok(self.call_hook(o, g, &pi, Vec::new())?.deref());
                         }
                         if pi.is_virtual() {
+                            std::hint::cold_path();
                             return Err(self.virtual_error(
                                 o,
                                 &pi,
@@ -676,6 +689,7 @@ impl Vm {
                             ));
                         }
                     } else if pi.is_virtual() {
+                        std::hint::cold_path();
                         return Err(self.virtual_error(
                             o,
                             &pi,
@@ -945,6 +959,7 @@ impl Vm {
         false
     }
 
+    #[cold]
     fn asym_error(&mut self, cls_name: &ZStr, pi: &PropInfo, op: &str) -> crate::vm::Throw {
         let vis = if pi.flags & flags::SET_PRIVATE != 0 {
             "private(set)"
@@ -966,6 +981,7 @@ impl Vm {
 
     /// The scope named by `zend_asymmetric_visibility_property_modification_error`
     /// (`zend_get_called_scope`).
+    #[cold]
     fn asym_error_scope(&self) -> String {
         let called = self
             .frames
@@ -1187,6 +1203,7 @@ impl Vm {
                 ArrayKey::Int(i) => ZStr::from(i.to_string()),
             };
             if cls.flags & (cflags::NO_DYNAMIC_PROPERTIES | cflags::READONLY) != 0 {
+                std::hint::cold_path();
                 return Err(self.make_throw(
                     "Error",
                     &format!(
@@ -1244,6 +1261,7 @@ impl Vm {
         v: &Value,
     ) -> VmResult<()> {
         if pi.is_virtual() {
+            std::hint::cold_path();
             return Err(self.make_throw(
                 "Error",
                 &format!(
@@ -1377,6 +1395,7 @@ impl Vm {
                             return Ok(v);
                         }
                         if pi.is_virtual() {
+                            std::hint::cold_path();
                             return Err(self.virtual_error(
                                 o,
                                 &pi,
@@ -1384,6 +1403,7 @@ impl Vm {
                             ));
                         }
                     } else if pi.is_virtual() {
+                        std::hint::cold_path();
                         return Err(self.virtual_error(
                             o,
                             &pi,
@@ -1417,6 +1437,7 @@ impl Vm {
                 if release_check {
                     let rc_after = o.refcount();
                     if rc_after < rc_before && (rc_after as usize) <= temps {
+                        std::hint::cold_path();
                         return Err(self.released_while_assigning(&pi));
                     }
                 }
@@ -1441,6 +1462,7 @@ impl Vm {
                     return self.magic_write(o, name, v);
                 }
                 if pi.flags & flags::READONLY != 0 && pi.visibility() == flags::PUBLIC {
+                    std::hint::cold_path();
                     return Err(self.make_throw(
                         "Error",
                         &format!(
@@ -1506,6 +1528,7 @@ impl Vm {
     ) -> VmResult<()> {
         let cls = object::class_of(o).clone();
         if cls.flags & cflags::READONLY != 0 {
+            std::hint::cold_path();
             return Err(self.make_throw(
                 "Error",
                 &format!(
@@ -1516,6 +1539,7 @@ impl Vm {
             ));
         }
         if cls.is_enum() || cls.flags & cflags::NO_DYNAMIC_PROPERTIES != 0 {
+            std::hint::cold_path();
             return Err(self.make_throw(
                 "Error",
                 &format!(
@@ -1534,6 +1558,7 @@ impl Vm {
             ))?;
             let rc_after = o.refcount();
             if temps > 0 && rc_after < rc_before && (rc_after as usize) <= temps {
+                std::hint::cold_path();
                 return Err(self.make_throw(
                     "Error",
                     &format!(
@@ -1692,6 +1717,7 @@ impl Vm {
                         return self.hooked_container(o, &pi, &h);
                     }
                     if pi.is_virtual() {
+                        std::hint::cold_path();
                         return Err(self.virtual_error(
                             o,
                             &pi,
@@ -1705,6 +1731,7 @@ impl Vm {
                 let magic = !defined && !uninit && self.has_magic(o, name, G_GET);
                 if !defined && !magic && rw {
                     if pi.ty.is_some() {
+                        std::hint::cold_path();
                         return Err(self.uninit_prop_error(&pi));
                     }
                     self.undefined_property_warning(o, name)?;
@@ -1736,6 +1763,7 @@ impl Vm {
                 if !defined {
                     if let Some(ty) = &pi.ty {
                         if ty.mask & crate::types::mask::ARRAY == 0 && !ty.is_mixed() {
+                            std::hint::cold_path();
                             return Err(self.uninit_prop_error(&pi));
                         }
                     }
@@ -1788,6 +1816,7 @@ impl Vm {
 
     /// `zend_readonly_property_indirect_modification_error` /
     /// the "indirectly modify" set-visibility error.
+    #[cold]
     fn indirect_modification_error(&mut self, pi: &PropInfo) -> crate::vm::Throw {
         if pi.flags & flags::READONLY != 0 {
             return self.make_throw(
@@ -1804,6 +1833,7 @@ impl Vm {
     }
 
     /// "Typed property `C::$p` must not be accessed before initialization".
+    #[cold]
     fn uninit_prop_error(&mut self, pi: &PropInfo) -> crate::vm::Throw {
         self.make_throw(
             "Error",
@@ -1849,6 +1879,7 @@ impl Vm {
         Ok(match &h.get {
             Some(g) => self.call_hook(o, g, pi, Vec::new())?,
             None if pi.is_virtual() => {
+                std::hint::cold_path();
                 return Err(self.virtual_error(
                     o,
                     pi,
@@ -1994,6 +2025,7 @@ impl Vm {
                 PropContainer::Declared(_) => None,
                 PropContainer::Dynamic(key) => Some(key),
                 PropContainer::Value(_) => {
+                    std::hint::cold_path();
                     return Err(
                         self.make_throw("Error", "Cannot assign by reference to overloaded object")
                     );
@@ -2072,6 +2104,7 @@ impl Vm {
         match self.lookup_prop(&cls, name, scope.as_ref()) {
             PropLookup::Found(pi) => {
                 if pi.hooks.is_some() {
+                    std::hint::cold_path();
                     return Err(self.virtual_error(o, &pi, "Cannot unset hooked property"));
                 }
                 let idx = pi.slot as usize;
@@ -2194,6 +2227,7 @@ impl Vm {
                         };
                     }
                     if pi.is_virtual() {
+                        std::hint::cold_path();
                         return Err(self.virtual_error(
                             o,
                             &pi,
@@ -2290,6 +2324,7 @@ impl Vm {
                 if let Some(h) = pi.hooks.clone() {
                     match &h.get {
                         None if pi.is_virtual() => {
+                            std::hint::cold_path();
                             return Err(self.virtual_error(
                                 o,
                                 &pi,
@@ -2305,6 +2340,7 @@ impl Vm {
                             });
                         }
                         Some(_) if pi.is_virtual() => {
+                            std::hint::cold_path();
                             return Err(self.virtual_error(
                                 o,
                                 &pi,
@@ -2461,18 +2497,22 @@ impl Vm {
     #[inline(never)]
     fn instantiate_checked(&mut self, cls: &Rc<Class>) -> VmResult<Obj> {
         if cls.is_interface() {
+            std::hint::cold_path();
             return Err(self.make_throw(
                 "Error",
                 &format!("Cannot instantiate interface {}", cls.name),
             ));
         }
         if cls.is_trait() {
+            std::hint::cold_path();
             return Err(self.make_throw("Error", &format!("Cannot instantiate trait {}", cls.name)));
         }
         if cls.is_enum() {
+            std::hint::cold_path();
             return Err(self.make_throw("Error", &format!("Cannot instantiate enum {}", cls.name)));
         }
         if cls.flags & cflags::ABSTRACT != 0 {
+            std::hint::cold_path();
             return Err(self.make_throw(
                 "Error",
                 &format!("Cannot instantiate abstract class {}", cls.name),
@@ -2634,6 +2674,7 @@ impl Vm {
             || d.flags.get() & (oflags::PROP_ORDER | oflags::STALE_PROPS) != 0
             || d.lazy.borrow().is_some()
         {
+            std::hint::cold_path();
             return None;
         }
         let arr = match d.dynamic.borrow().as_ref() {
@@ -2647,7 +2688,10 @@ impl Vm {
             {
                 ZArray::from_table((**t).clone())
             }
-            Some(_) => return None,
+            Some(_) => {
+                std::hint::cold_path();
+                return None;
+            }
         };
         Some(arr)
     }
@@ -2731,6 +2775,7 @@ impl Vm {
         }
         let cls = object::class_of(&o).clone();
         if cls.is_enum() {
+            std::hint::cold_path();
             return Err(self.make_throw(
                 "Error",
                 &format!(
@@ -2740,6 +2785,7 @@ impl Vm {
             ));
         }
         if cls.flags & cflags::NO_CLONE != 0 {
+            std::hint::cold_path();
             return Err(self.make_throw(
                 "Error",
                 &format!(
@@ -2939,6 +2985,7 @@ fn parent_backing_get(vm: &mut Vm, a: &mut crate::func::Args) -> VmResult<Value>
     let cls = object::class_of(&o).clone();
     if let Some(pi) = cls.prop_map.get(&name).cloned() {
         if pi.is_virtual() {
+            std::hint::cold_path();
             return Err(vm.virtual_error(&o, &pi, "Must not read from virtual property"));
         }
         let v = object::data(&o).slots.borrow()[pi.slot as usize].clone();
@@ -2972,6 +3019,7 @@ fn parent_backing_set(vm: &mut Vm, a: &mut crate::func::Args) -> VmResult<Value>
     let cls = object::class_of(&o).clone();
     if let Some(pi) = cls.prop_map.get(&name).cloned() {
         if pi.is_virtual() {
+            std::hint::cold_path();
             return Err(vm.virtual_error(&o, &pi, "Must not write to virtual property"));
         }
         let v = vm.coerce_prop(Some(&o), &pi, v)?;
@@ -2996,12 +3044,14 @@ impl Vm {
         let scope = self.scope();
         let this = self.frame().this().cloned();
         let Some(parent) = scope.as_ref().and_then(|s| s.parent.clone()) else {
+            std::hint::cold_path();
             return Err(self.make_throw(
                 "Error",
                 "Cannot use \"parent\" when current class scope has no parent",
             ));
         };
         let Some(pi) = parent.prop_map.get(&prop).cloned() else {
+            std::hint::cold_path();
             return Err(self.make_throw(
                 "Error",
                 &format!(
@@ -3012,6 +3062,7 @@ impl Vm {
             ));
         };
         if pi.visibility() == flags::PRIVATE {
+            std::hint::cold_path();
             return Err(self.make_throw(
                 "Error",
                 &format!(
