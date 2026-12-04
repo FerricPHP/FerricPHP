@@ -2442,6 +2442,9 @@ impl Vm {
                 return false;
             };
             let caller_strict = caller.code().strict_types;
+            // The result slot's address (`EX(return_value)`), taken before
+            // the pending call borrows the caller.
+            let ret_addr = dst.and_then(|t| caller.slots.tmp_addr(t));
             let pending = caller.calls().len();
             let Some(call) = caller.calls_mut().last_mut() else {
                 std::hint::cold_path();
@@ -2487,7 +2490,7 @@ impl Vm {
             set_opt(frame.this_mut(), call.this.take());
             set_opt(frame.scope_mut(), call.scope.take());
             set_opt(frame.called_mut(), call.called.take());
-            frame.set_ret(dst.map_or(RetTarget::Discard, RetTarget::Tmp));
+            frame.set_return(dst.map_or(RetTarget::Discard, RetTarget::Tmp), ret_addr);
             frame.set_caller_strict(caller_strict);
             frame.set_called_from_internal(false);
             // `new`'s constructor call (`ZEND_NEW` pushes it like any
@@ -2883,8 +2886,14 @@ impl Vm {
     /// Zend/zend_execute.c (`i_free_compiled_variables`). What C does at a
     /// return and what this does in its place:
     /// - `retval_ptr`/`return_value`: the operand, `TMP` tested first; the
-    ///   result slot is the caller's temporary that `ret` names (C stores
-    ///   its address at the call, `EX(return_value)`).
+    ///   result slot's address was stored at the call, as C's
+    ///   `EX(return_value)` (`Frame::set_return`), and is written through
+    ///   without a lookup.
+    /// - `call_info & (ZEND_CALL_CODE | ZEND_CALL_TOP |
+    ///   ZEND_CALL_HAS_SYMBOL_TABLE | ...)`: one mask test of the frame's
+    ///   flags word (`Frame::plain_return_ready`), with the pending calls
+    ///   and the closure or'ed in; a closure's frame takes the full test
+    ///   out of line.
     /// - `ZVAL_COPY_VALUE(return_value, retval_ptr)` for a `TMP`: a move
     ///   (the temporary left `null`), not a swap.
     /// - `i_free_compiled_variables`: [`crate::vm::Frame::release_plain`]'s
@@ -2895,10 +2904,10 @@ impl Vm {
     /// - `EG(vm_stack_top) = (zval*)execute_data`: `FrameStack::pop_returned`
     ///   lowers the top to the frame's index, known here.
     ///
-    /// What is still more than C's: the tests of the frame and of the
-    /// result slot before anything is changed (C's handler is chosen for
-    /// the frame's kind by `call_info`; ours declines to `return_simple`),
-    /// the sweep of the temporaries (C has none, see
+    /// What is still more than C's: the frame's position and the result
+    /// slot's scalar tested before anything is changed (C's handler is
+    /// chosen for the frame's kind by `call_info`; ours declines to
+    /// `return_simple`), the sweep of the temporaries (C has none, see
     /// `Frame::release_plain`), and the stores of the released state of
     /// the call's fields (C writes its frame header at the next call; our
     /// pooled frame is shared with builtin calls and the call protocols
@@ -2910,10 +2919,7 @@ impl Vm {
         base: usize,
         ip: usize,
     ) -> bool {
-        let Some(fidx) = self.frames.len().checked_sub(1) else {
-            std::hint::cold_path();
-            return false;
-        };
+        let live = self.frames.len();
         // `AT_BASE`: the base frame of the nested execution
         // `Vm::run_base_on_tape` runs on the tape (a method native code
         // called: `offsetGet()`, `__toString()`, ...), whose value is the
@@ -2921,16 +2927,21 @@ impl Vm {
         // `Flow::Done`). A parameter of the type, so the ordinary return
         // compiles to the tests it had before.
         let at_base = AT_BASE;
+        // The frame is the top one, above `base` (and so above a caller):
+        // one comparison (`live > base + 1`; `base` is a frame index, far
+        // below `usize::MAX`).
         let placed = if at_base {
-            fidx == base && fidx > 0 && self.tape_base == base + 1
+            live == base + 1 && base > 0 && self.tape_base == base + 1
         } else {
-            fidx > base
+            live > base + 1
         };
-        // (C has an observer variant of the handler instead: `SPEC(OBSERVER)`.)
-        if !placed || php_runtime::hint::unexpected(self.observer.enabled) {
+        // (C has an observer variant of the handler instead:
+        // `SPEC(OBSERVER)`.) One branch for the two.
+        if !placed | php_runtime::hint::unexpected(self.observer.enabled) {
             std::hint::cold_path();
             return false;
         }
+        let fidx = live - 1;
         // (Split by hand, as in the planned call: see
         // `FrameStack::split_pooled_mut`.)
         let (callers, rest) = self.frames.split_pooled_mut(fidx);
@@ -2941,24 +2952,50 @@ impl Vm {
             std::hint::cold_path();
             return false;
         };
-        if !frame.plain_releasable() {
+        // `zend_leave_helper`'s one test of `call_info`: the flags word
+        // masked is `PLAIN` alone (no symbol table, rare state or variable
+        // store looked at, the result slot's address stored at the call),
+        // no pending call, no closure. A closure's frame takes the full
+        // test, out of line.
+        if !frame.plain_return_ready() && !frame.plain_releasable() {
             std::hint::cold_path();
             return false;
         }
-        // The caller's result slot (a scalar there owns nothing and is
-        // overwritten), or none for an unused result.
+        // The caller's result slot, `EX(return_value)`: its address was
+        // stored at the call (`Frame::set_return`), or none for an unused
+        // result. A scalar there owns nothing and is overwritten.
+        debug_assert!(
+            at_base
+                || frame.return_value()
+                    == match frame.ret() {
+                        RetTarget::Tmp(t) => caller.slots.tmp_addr(t),
+                        RetTarget::Discard => None,
+                    },
+            "a plain frame's result slot is the caller's temporary `ret` names"
+        );
         let mut dst = if at_base {
             Some(&mut self.tape_base_value)
         } else {
-            match frame.ret() {
-                RetTarget::Tmp(t) => match caller.slots.tmps_mut().get_mut(t as usize) {
-                    Some(slot) if is_scalar(slot) => Some(slot),
-                    _ => {
+            match frame.return_value() {
+                Some(p) => {
+                    // SAFETY: `return_value` is the address of the caller's
+                    // temporary that `ret` names, stored at the call
+                    // (`Frame::set_return`; `RET_UNPLACED` is clear, tested
+                    // above), and the caller (`caller`, live below this
+                    // frame) has not had its temporaries refitted or
+                    // released since: that happens only when a frame is
+                    // readied or released, never while it is live (see
+                    // `Frame`'s `return_value`). Nothing else borrows that
+                    // slot here: `caller` is used below for its `$this`
+                    // alone, and `frame`'s slots are its own buffers.
+                    let slot = unsafe { &mut *p.as_ptr() };
+                    if !is_scalar(slot) {
                         std::hint::cold_path();
                         return false;
                     }
-                },
-                RetTarget::Discard => None,
+                    Some(slot)
+                }
+                None => None,
             }
         };
         // The declared return type must take the value as it is

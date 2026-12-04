@@ -1741,7 +1741,12 @@ fn call_planned(
         fill(frame.scope_mut(), scope);
         fill(frame.called_mut(), called);
     }
-    frame.set_ret(plan.dst.map_or(RetTarget::Discard, RetTarget::Tmp));
+    // `EX(return_value)`: the result slot's address stored with the
+    // target (`Frame::set_return`), so the plain return writes through it.
+    frame.set_return(
+        plan.dst.map_or(RetTarget::Discard, RetTarget::Tmp),
+        plan.dst.and_then(|t| caller.slots.tmp_addr(t)),
+    );
     frame.set_caller_strict(code.strict_types);
     frame.set_direct_argc(u32::from(plan.n));
     frame.set_ip(plan.first_op);
@@ -6807,7 +6812,11 @@ pub(super) fn enter(
             }
         }
     }
-    frame.set_ret(dst.map_or(RetTarget::Discard, RetTarget::Tmp));
+    // `EX(return_value)` (`Frame::set_return`).
+    frame.set_return(
+        dst.map_or(RetTarget::Discard, RetTarget::Tmp),
+        dst.and_then(|t| caller.slots.tmp_addr(t)),
+    );
     frame.set_caller_strict(caller.code().strict_types);
     frame.set_called_from_internal(false);
     frame.set_is_ctor(prep.ctor);
@@ -9094,6 +9103,10 @@ pub(super) unsafe fn light_materialize(vm: &mut Vm, plan: &Plan, slots: *mut Val
     let live = vm.frames.len();
     vm.frames.ensure_pooled(&vm.empty_code, &vm.empty_vars);
     let strict = vm.frames.last().is_some_and(|f| f.code().strict_types);
+    // `EX(return_value)`: the caller's (the current frame's) result slot.
+    let ret_addr = plan
+        .dst
+        .and_then(|t| vm.frames.last_mut()?.slots.tmp_addr(t));
     let frame = vm.frames.pooled_at_mut(live);
     if frame.released_direct() && frame.ufn_addr() == plan.uf_addr {
         frame.set_released_direct(false);
@@ -9118,7 +9131,7 @@ pub(super) unsafe fn light_materialize(vm: &mut Vm, plan: &Plan, slots: *mut Val
             }
         }
     }
-    frame.set_ret(plan.dst.map_or(RetTarget::Discard, RetTarget::Tmp));
+    frame.set_return(plan.dst.map_or(RetTarget::Discard, RetTarget::Tmp), ret_addr);
     frame.set_caller_strict(strict);
     frame.set_direct_argc(u32::from(plan.n));
     frame.set_ip(ip);

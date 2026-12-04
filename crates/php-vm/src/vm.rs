@@ -1,4 +1,4 @@
-// Derived from php-src Zend/zend_vm_def.h, Zend/zend_execute.c. Similarity metric to original: 3%
+// Derived from php-src Zend/zend_vm_def.h, Zend/zend_execute.c, Zend/zend_execute.h, Zend/zend_compile.h. Similarity metric to original: 3%
 //   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
 //   Authors: Andi Gutmans <andi@php.net>
 //            Zeev Suraski <zeev@php.net>
@@ -1714,6 +1714,17 @@ impl FrameSlots {
         unsafe { std::slice::from_raw_parts_mut(self.tmp_ptr.as_ptr(), self.ntmp as usize) }
     }
 
+    /// The address of temporary `t` (`EX_VAR(opline->result.var)`), for a
+    /// callee's result slot (`Frame::set_return`); `None` past the
+    /// temporaries. It stays valid while these slots are not refitted
+    /// (`fit_tmps`) or released: see `Frame`'s `return_value`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a bounds test and an add
+    #[must_use]
+    pub fn tmp_addr(&mut self, t: u32) -> Option<NonNull<Value>> {
+        self.tmps_mut().get_mut(t as usize).map(NonNull::from)
+    }
+
     /// Empties the temporaries' vector for the pool (`clear_frame_buffer`).
     #[inline]
     fn clear_tmps_buffer(&mut self) {
@@ -1840,18 +1851,16 @@ pub struct Frame {
     fins: Vec<FinState>,
     /// Pending calls.
     calls: Vec<PendingCall>,
-    /// Whether a symbol table has been attached.
-    symtab_attached: bool,
+    /// The call's flags (`ZEND_CALL_INFO(call)`, php-src's
+    /// `This.u1.type_info`): [`call_info`]'s bits, one word that the
+    /// plain return tests with one mask ([`Frame::plain_return_ready`]).
+    /// A `Cell`: [`Frame::vars`] marks the store as looked at
+    /// (`VARS_USED`) through a shared borrow.
+    call_info: std::cell::Cell<u32>,
     /// Variables / attached symbol table. Reached through [`Frame::vars`],
-    /// which marks the store as looked at (`vars_used`); only the frame's
-    /// own readying and release read the field itself.
+    /// which marks the store as looked at (`call_info::VARS_USED`); only
+    /// the frame's own readying and release read the field itself.
     vars_store: Rc<RefCell<VarStore>>,
-    /// Whether anything has reached the variable store since the frame
-    /// was readied ([`Frame::vars`], [`Frame::set_vars`]). Unset, the
-    /// store is as the readying left it: this frame's alone, without
-    /// values, own names or a name index, so a return has nothing to test
-    /// or release there (three loads and a loop a call otherwise).
-    vars_used: std::cell::Cell<bool>,
     /// Arguments as passed (positional; `None` = skipped, or already moved
     /// into its compiled variable when the frame was pushed).
     args: Vec<Option<Value>>,
@@ -1908,11 +1917,9 @@ pub struct Frame {
     /// The box outlives its use: a frame that needed it once keeps it,
     /// emptied, for the next call in its slot (as it kept the buffers when
     /// they were fields: an `@` in a loop's callee allocates once, and
-    /// `memory_get_usage()` does not move), and `cold_used` says whether
+    /// `memory_get_usage()` does not move), and `call_info::COLD` says whether
     /// it holds anything. Not in use, it is empty.
     cold: Option<Box<FrameCold>>,
-    /// Whether `cold` is in use: the one test of the rare state.
-    cold_used: bool,
     /// Builtin being executed (for backtraces).
     builtin_name: Option<ZStr>,
     /// Original method name for `__call` frames.
@@ -1943,13 +1950,61 @@ pub struct Frame {
     /// (`exec::tape::calls::ready_frame`). Cleared by every other release
     /// and by every readying.
     released_direct: bool,
+    /// The caller's result slot (`EX(return_value)`): the address of the
+    /// caller's temporary that `ret` names, stored with it at the call
+    /// ([`Frame::set_return`]), so that the plain return writes the value
+    /// through it without looking the slot up. `None` for a discarded
+    /// result. Meaningful only while `call_info::RET_UNPLACED` is clear
+    /// (every write of `ret` that does not give the address sets it:
+    /// [`Frame::set_ret`]); read by `Vm::return_plain` only.
+    ///
+    /// Valid while the frame is live: it points into the caller's
+    /// temporaries' buffer ([`FrameSlots`]' `tmps`), which is resized
+    /// only when the caller's frame is readied for a call
+    /// ([`FrameSlots::fit_tmps`]) or released (`clear_tmps_buffer`,
+    /// `shrink_released_tmps`), never while it is live, and so never
+    /// while a frame it called is (the caller stays live below its
+    /// callee; a fiber or generator moves the frames' boxes, not the
+    /// buffers).
+    return_value: Option<NonNull<Value>>,
+}
+
+/// The bits of [`Frame`]'s `call_info` word (php-src's `ZEND_CALL_*` of
+/// `Zend/zend_compile.h`, where one has the same meaning:
+/// `HAS_SYMBOL_TABLE` is `ZEND_CALL_HAS_SYMBOL_TABLE`).
+///
+/// ref: Zend/zend_compile.h (`ZEND_CALL_INFO`, `ZEND_CALL_*`)
+pub(crate) mod call_info {
     /// A plain call's frame: entered through a call plan
-    /// (`exec::tape::calls::call_plain`) or by the prepared call of a
+    /// (`exec::tape::calls::call_planned`) or by the prepared call of a
     /// plain declaration (`calls::enter`), with nothing but its slots, a
     /// method's `$this` and scopes to release. Its return is
     /// `Vm::return_plain`, which releases it through
-    /// [`Frame::release_plain`]. Cleared by every release.
-    plain: bool,
+    /// `Frame::release_plain`. Cleared by every release. (C has no such
+    /// bit: its return tests the bits that make a frame not plain.)
+    pub(crate) const PLAIN: u32 = 1 << 0;
+    /// Whether anything has reached the variable store since the frame
+    /// was readied (`Frame::vars`, `Frame::set_vars`). Unset, the store
+    /// is as the readying left it: this frame's alone, without values,
+    /// own names or a name index, so a return has nothing to test or
+    /// release there (three loads and a loop a call otherwise).
+    pub(crate) const VARS_USED: u32 = 1 << 1;
+    /// The frame's `ret` names a temporary whose address `return_value`
+    /// does not hold (`Frame::set_ret` without it).
+    pub(crate) const RET_UNPLACED: u32 = 1 << 2;
+    /// Whether the rare state (`FrameCold`: extra named arguments, the
+    /// generator, a caught exception, `@` masks, symbol-table slots) is
+    /// in use: php-src's `ZEND_CALL_HAS_EXTRA_NAMED_PARAMS`,
+    /// `ZEND_CALL_GENERATOR` and side tables, one bit here.
+    pub(crate) const COLD: u32 = 1 << 3;
+    /// `ZEND_CALL_HAS_SYMBOL_TABLE`: a symbol table has been attached.
+    pub(crate) const HAS_SYMBOL_TABLE: u32 = 1 << 20;
+    /// What `Vm::return_plain` tests at once (`zend_leave_helper`'s
+    /// `call_info & (ZEND_CALL_CODE | ZEND_CALL_TOP |
+    /// ZEND_CALL_HAS_SYMBOL_TABLE | ...)`): the frame is plain when its
+    /// word, masked, is `PLAIN` alone.
+    pub(crate) const RETURN_MASK: u32 =
+        PLAIN | VARS_USED | RET_UNPLACED | COLD | HAS_SYMBOL_TABLE;
 }
 
 /// The user function a frame's `func` holds ([`Frame::ufunc`]), from the
@@ -2589,14 +2644,14 @@ impl Frame {
     #[allow(clippy::inline_always)] // a field read
     #[must_use]
     pub fn symtab_attached(&self) -> bool {
-        self.symtab_attached
+        self.has_info(call_info::HAS_SYMBOL_TABLE)
     }
 
     /// Sets `symtab_attached`.
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field write
     pub fn set_symtab_attached(&mut self, v: bool) {
-        self.symtab_attached = v;
+        self.set_info(call_info::HAS_SYMBOL_TABLE, v);
     }
 
     /// `is_ctor` (a frame flag; see `perf/REDESIGN-FRAMES.md`, header view).
@@ -2695,14 +2750,31 @@ impl Frame {
     #[allow(clippy::inline_always)] // a field read
     #[must_use]
     pub(crate) fn plain(&self) -> bool {
-        self.plain
+        self.has_info(call_info::PLAIN)
     }
 
     /// Sets `plain`.
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field write
     pub(crate) fn set_plain(&mut self, v: bool) {
-        self.plain = v;
+        self.set_info(call_info::PLAIN, v);
+    }
+
+    /// Whether the flags word has `bit` ([`call_info`]'s).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a load and a test
+    fn has_info(&self, bit: u32) -> bool {
+        self.call_info.get() & bit != 0
+    }
+
+    /// Sets or clears `bit` of the flags word ([`call_info`]'s): a
+    /// read-modify-write, which a constant `on` folds to one `or` or
+    /// `and`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a load, an `or`/`and` and a store
+    fn set_info(&self, bit: u32, on: bool) {
+        let w = self.call_info.get();
+        self.call_info.set(if on { w | bit } else { w & !bit });
     }
 
     /// The foreach iterators.
@@ -2785,6 +2857,49 @@ impl Frame {
     #[allow(clippy::inline_always)] // a field write
     pub fn set_ret(&mut self, v: RetTarget) {
         self.ret = v;
+        // Without the slot's address: a temporary is unplaced (the plain
+        // return declines it), a discarded result is placed as it is.
+        self.return_value = None;
+        self.set_info(call_info::RET_UNPLACED, matches!(v, RetTarget::Tmp(_)));
+    }
+
+    /// Sets the `ret` field with the result slot's address
+    /// (`EX(return_value) = EX_VAR(opline->result.var)` of `ZEND_DO_UCALL`,
+    /// `i_init_func_execute_data`'s `return_value`): `addr` is the
+    /// caller's temporary that `v` names ([`FrameSlots::tmp_addr`]),
+    /// `None` for a discarded result; a temporary without its address is
+    /// left unplaced, as [`Frame::set_ret`] leaves it.
+    ///
+    /// The address stays valid while this frame is live: see the
+    /// `return_value` field.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // part of every planned call
+    pub(crate) fn set_return(&mut self, v: RetTarget, addr: Option<NonNull<Value>>) {
+        debug_assert!(addr.is_none() || matches!(v, RetTarget::Tmp(_)));
+        self.ret = v;
+        self.return_value = addr;
+        self.set_info(
+            call_info::RET_UNPLACED,
+            matches!(v, RetTarget::Tmp(_)) && addr.is_none(),
+        );
+    }
+
+    /// The caller's result slot ([`Frame::set_return`]): meaningful only
+    /// while `call_info::RET_UNPLACED` is clear.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a field read
+    #[must_use]
+    pub(crate) fn return_value(&self) -> Option<NonNull<Value>> {
+        self.return_value
+    }
+
+    /// The released state of the return target: the result discarded.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // two stores and a mask
+    fn reset_ret(&mut self) {
+        self.ret = RetTarget::Discard;
+        self.return_value = None;
+        self.set_info(call_info::RET_UNPLACED, false);
     }
 
     /// The `kind` field.
@@ -3067,7 +3182,7 @@ impl Frame {
     /// The rare state, created empty when the frame has none yet.
     #[inline]
     pub fn cold_mut(&mut self) -> &mut FrameCold {
-        self.cold_used = true;
+        self.set_info(call_info::COLD, true);
         self.cold.get_or_insert_with(Box::default)
     }
 
@@ -3076,14 +3191,14 @@ impl Frame {
     /// is not followed.
     #[inline]
     pub fn vars(&self) -> &Rc<RefCell<VarStore>> {
-        self.vars_used.set(true);
+        self.set_info(call_info::VARS_USED, true);
         &self.vars_store
     }
 
     /// Replaces the variable store, returning the old one.
     #[inline]
     pub fn set_vars(&mut self, vars: Rc<RefCell<VarStore>>) -> Rc<RefCell<VarStore>> {
-        self.vars_used.set(true);
+        self.set_info(call_info::VARS_USED, true);
         std::mem::replace(&mut self.vars_store, vars)
     }
 
@@ -3091,13 +3206,13 @@ impl Frame {
     #[inline]
     #[must_use]
     pub fn has_cold(&self) -> bool {
-        self.cold_used
+        self.has_info(call_info::COLD)
     }
 
     /// The rare state, when the frame has it.
     #[inline]
     fn cold_opt(&self) -> Option<&FrameCold> {
-        if self.cold_used {
+        if self.has_info(call_info::COLD) {
             self.cold.as_deref()
         } else {
             None
@@ -3107,7 +3222,7 @@ impl Frame {
     /// The rare state to change, when the frame has it.
     #[inline]
     pub(crate) fn cold_opt_mut(&mut self) -> Option<&mut FrameCold> {
-        if self.cold_used {
+        if self.has_info(call_info::COLD) {
             self.cold.as_deref_mut()
         } else {
             None
@@ -3155,9 +3270,9 @@ impl Frame {
     #[inline(never)]
     fn drop_empty_cold(&mut self) -> bool {
         if self.cold.as_ref().is_none_or(|c| c.is_empty()) {
-            self.cold_used = false;
+            self.set_info(call_info::COLD, false);
         }
-        !self.cold_used
+        !self.has_info(call_info::COLD)
     }
 
     /// Empties what is left of the rare state (in the order the fields
@@ -3175,7 +3290,7 @@ impl Frame {
             clear_frame_buffer(&mut c.symtab_slots);
             c.symtab_slots_of = std::ptr::null();
         }
-        self.cold_used = false;
+        self.set_info(call_info::COLD, false);
     }
 
     /// The extra named arguments of [`Frame::clear_for_reuse`].
@@ -3194,8 +3309,7 @@ impl Frame {
             iters: Vec::with_capacity(4),
             fins: Vec::with_capacity(2),
             calls: Vec::with_capacity(4),
-            symtab_attached: false,
-            vars_used: std::cell::Cell::new(true),
+            call_info: std::cell::Cell::new(call_info::VARS_USED),
             vars_store: Rc::new(RefCell::new(VarStore {
                 slots: Vec::with_capacity(8),
                 names: VarNames::default(),
@@ -3223,7 +3337,6 @@ impl Frame {
                 silence_saved: Vec::with_capacity(2),
                 ..FrameCold::default()
             })),
-            cold_used: false,
             builtin_name: None,
             magic_name: None,
             caller_strict: false,
@@ -3233,7 +3346,7 @@ impl Frame {
             direct: false,
             direct_argc: 0,
             released_direct: false,
-            plain: false,
+            return_value: None,
         }
     }
 
@@ -3249,7 +3362,7 @@ impl Frame {
         clear_frame_buffer(&mut self.fins);
         clear_frame_buffer(&mut self.calls);
         self.slots.clear_cvs_buffer();
-        self.symtab_attached = false;
+        self.set_info(call_info::HAS_SYMBOL_TABLE, false);
         if let Some(rc_mut) = Rc::get_mut(&mut self.vars_store) {
             let vs = rc_mut.get_mut();
             clear_frame_buffer(&mut vs.slots);
@@ -3271,10 +3384,10 @@ impl Frame {
         self.set_code(empty_code.clone());
         self.ip = 0;
         self.clear_scopes();
-        self.ret = RetTarget::Discard;
+        self.reset_ret();
         self.is_ctor = false;
         self.cold = None;
-        self.cold_used = false;
+        self.set_info(call_info::COLD, false);
         self.builtin_name = None;
         self.magic_name = None;
         self.caller_strict = false;
@@ -3345,7 +3458,7 @@ impl Frame {
         if self.kind == FrameKind::Function
             && !self.direct
             && self.ip == 0
-            && !self.symtab_attached
+            && !self.has_info(call_info::HAS_SYMBOL_TABLE)
             && self.this.is_none()
             && self.closure.is_none()
             && self.scope.is_none()
@@ -3437,8 +3550,7 @@ impl Frame {
             iters: Vec::new(),
             fins: Vec::new(),
             calls: Vec::new(),
-            symtab_attached: false,
-            vars_used: std::cell::Cell::new(true),
+            call_info: std::cell::Cell::new(call_info::VARS_USED),
             vars_store: empty_vars.clone(),
             args: Vec::new(),
             this: None,
@@ -3456,7 +3568,6 @@ impl Frame {
             kind: FrameKind::Builtin,
             is_ctor: false,
             cold: None,
-            cold_used: false,
             builtin_name: None,
             magic_name: None,
             caller_strict: false,
@@ -3466,7 +3577,7 @@ impl Frame {
             direct: false,
             direct_argc: 0,
             released_direct: false,
-            plain: false,
+            return_value: None,
         }
     }
 
@@ -3524,7 +3635,7 @@ impl Frame {
                 release_cv(old);
             }
         }
-        self.symtab_attached = false;
+        self.set_info(call_info::HAS_SYMBOL_TABLE, false);
     }
 
     /// The fields after the variable store of [`Frame::clear_for_reuse`].
@@ -3533,7 +3644,7 @@ impl Frame {
     #[inline(always)]
     #[allow(clippy::inline_always)] // part of every return
     fn clear_rest_for_reuse(&mut self, empty_code: &Rc<Code>, shared: SharedNames) {
-        if self.cold_used {
+        if self.has_info(call_info::COLD) {
             self.clear_cold_named();
         }
         clear_arg_buffer(&mut self.args);
@@ -3541,7 +3652,7 @@ impl Frame {
         clear_opt(&mut self.closure);
         // Generator, caught exception and static variables: one test for
         // the three fields a plain call leaves empty.
-        if self.cold_used || self.statics.is_some() {
+        if self.has_info(call_info::COLD) || self.statics.is_some() {
             self.clear_rare_handles();
         }
         if self.keeps_function() {
@@ -3577,10 +3688,13 @@ impl Frame {
         }
         self.ip = 0;
         self.clear_scopes();
-        self.ret = RetTarget::Discard;
+        self.reset_ret();
         self.is_ctor = false;
         // `@` masks, builtin and `__call` names: one test for the three.
-        if self.cold_used || self.builtin_name.is_some() || self.magic_name.is_some() {
+        if self.has_info(call_info::COLD)
+            || self.builtin_name.is_some()
+            || self.magic_name.is_some()
+        {
             self.clear_rare_names();
         }
         self.caller_strict = false;
@@ -3588,28 +3702,48 @@ impl Frame {
         self.observed = false;
         self.observer_hidden = false;
         self.direct = false;
-        self.plain = false;
+        self.set_info(call_info::PLAIN, false);
         self.direct_argc = 0;
         self.released_direct = false;
     }
 
     /// Whether a [`Frame::plain`] frame still is as its call left it but
     /// for its slots: no symbol table attached or looked at, no rare
-    /// state, no pending call. (What [`Frame::direct_releasable`] tests,
+    /// state, no pending call, its result slot's address at hand
+    /// ([`Frame::set_return`]). (What [`Frame::direct_releasable`] tests,
     /// less what the mark already says: the frame is a direct one of a
     /// function that is kept and has no static variables.)
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // part of every planned return
+    ///
+    /// The return's own test is [`Frame::plain_return_ready`]; this is
+    /// what it falls back to for a closure's frame.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn plain_releasable(&self) -> bool {
-        self.plain
-            && !self.symtab_attached
-            && !self.cold_used
+        self.call_info.get() & call_info::RETURN_MASK == call_info::PLAIN
             && self.calls.is_empty()
-            && !self.vars_used.get()
             // A closure's function is kept in the pooled frame only when
             // something else holds it too (`keeps_function`, as the direct
             // release requires): a named function's table always does.
             && (self.closure.is_none() || self.keeps_function())
+    }
+
+    /// [`Frame::plain_releasable`] of a frame without a closure, in one
+    /// test: `zend_leave_helper`'s `call_info & (ZEND_CALL_CODE |
+    /// ZEND_CALL_TOP | ZEND_CALL_HAS_SYMBOL_TABLE | ...)`, the flags word
+    /// masked ([`call_info::RETURN_MASK`]) being `PLAIN` alone, with the
+    /// pending calls' count and the closure handle or'ed in without a
+    /// branch of their own (C keeps no pending call in the frame, and
+    /// tests `ZEND_CALL_CLOSURE` in the same word). `false` for a frame
+    /// the full test may still take (a closure's).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // part of every plain return
+    #[must_use]
+    pub(crate) fn plain_return_ready(&self) -> bool {
+        let info = self.call_info.get() & call_info::RETURN_MASK;
+        ((info ^ call_info::PLAIN) as usize
+            | self.calls.len()
+            | usize::from(self.closure.is_some()))
+            == 0
     }
 
     /// The release of a [`Frame::plain_releasable`] frame at its return:
@@ -3663,12 +3797,16 @@ impl Frame {
         // the compiler (seven stores for the ten fields).
         self.ip = 0;
         self.ret = RetTarget::Discard;
+        self.return_value = None;
         self.is_ctor = false;
         self.caller_strict = false;
         // (Set by a call from native code, `calls::push_method_from_native`.)
         self.called_from_internal = false;
         self.direct = false;
-        self.plain = false;
+        // `PLAIN` and `RET_UNPLACED` cleared in one read-modify-write (a
+        // bit the release itself set, `VARS_USED`, is kept).
+        self.call_info
+            .set(self.call_info.get() & !(call_info::PLAIN | call_info::RET_UNPLACED));
         self.direct_argc = 0;
         self.released_direct = true;
     }
@@ -3745,8 +3883,8 @@ impl Frame {
     #[allow(clippy::inline_always)] // part of every direct return
     fn direct_releasable(&mut self) -> bool {
         if !self.direct
-            || self.symtab_attached
-            || (self.cold_used && !self.drop_empty_cold())
+            || self.has_info(call_info::HAS_SYMBOL_TABLE)
+            || (self.has_info(call_info::COLD) && !self.drop_empty_cold())
             || !self.calls.is_empty()
             || !self.keeps_function()
         {
@@ -3754,7 +3892,7 @@ impl Frame {
         }
         // The variable store: untouched since the frame was readied
         // (`vars_used`), it is as a release leaves it.
-        if !self.vars_used.get() {
+        if !self.has_info(call_info::VARS_USED) {
             debug_assert!(self.vars_store_is_clean());
             return true;
         }
@@ -3769,7 +3907,7 @@ impl Frame {
             forget_released(&mut vs.slots, 0);
             clear_opt(&mut vs.names.shared);
         }
-        self.vars_used.set(false);
+        self.set_info(call_info::VARS_USED, false);
         true
     }
 
@@ -3870,11 +4008,11 @@ impl Frame {
         release_obj_field(&mut self.closure);
         self.ip = 0;
         self.clear_scopes();
-        self.ret = RetTarget::Discard;
+        self.reset_ret();
         self.is_ctor = false;
         self.caller_strict = false;
         self.direct = false;
-        self.plain = false;
+        self.set_info(call_info::PLAIN, false);
         self.direct_argc = 0;
         self.called_from_internal = false;
         // Every field is in its released state now, and the function's
@@ -3923,7 +4061,7 @@ impl Frame {
             self.release_direct_rest();
             return;
         }
-        if self.symtab_attached {
+        if self.has_info(call_info::HAS_SYMBOL_TABLE) {
             crate::gc::frame_released(self, caller_this);
         } else {
             crate::gc::cvs_released(self.slots.cvs());
@@ -3972,9 +4110,9 @@ impl Frame {
     #[allow(clippy::inline_always)]
     pub(crate) fn release_native(&mut self, empty_vars: &Rc<RefCell<VarStore>>) -> bool {
         if self.kind != FrameKind::Builtin
-            || self.symtab_attached
+            || self.has_info(call_info::HAS_SYMBOL_TABLE)
             || !self.calls.is_empty()
-            || self.cold_used
+            || self.has_info(call_info::COLD)
             || self.magic_name.is_some()
             || self.this.is_some()
             || self.closure.is_some()
@@ -3990,7 +4128,7 @@ impl Frame {
             // release, cost this call ~260 instructions and the next
             // user call a new store).
             || !(Rc::ptr_eq(&self.vars_store, empty_vars)
-                || !self.vars_used.get()
+                || !self.has_info(call_info::VARS_USED)
                 || self.holds_empty_store())
         {
             return false;
@@ -4006,7 +4144,7 @@ impl Frame {
         }
         release_name_field(&mut self.builtin_name);
         self.ip = 0;
-        self.ret = RetTarget::Discard;
+        self.reset_ret();
         self.is_ctor = false;
         self.caller_strict = false;
         self.called_from_internal = false;
@@ -4030,9 +4168,9 @@ impl Frame {
     #[inline]
     pub(crate) fn release_native_call(&mut self, empty_vars: &Rc<RefCell<VarStore>>) -> bool {
         if self.kind != FrameKind::Builtin
-            || self.symtab_attached
+            || self.has_info(call_info::HAS_SYMBOL_TABLE)
             || !self.calls.is_empty()
-            || self.cold_used
+            || self.has_info(call_info::COLD)
             || self.magic_name.is_some()
             || self.closure.is_some()
             || self.statics.is_some()
@@ -4040,7 +4178,7 @@ impl Frame {
             || !self.slots.cvs().is_empty()
             || !self.args.is_empty()
             || !(Rc::ptr_eq(&self.vars_store, empty_vars)
-                || !self.vars_used.get()
+                || !self.has_info(call_info::VARS_USED)
                 || self.holds_empty_store())
         {
             return false;
@@ -4054,14 +4192,14 @@ impl Frame {
         clear_opt(&mut self.builtin_name);
         self.ip = 0;
         self.clear_scopes();
-        self.ret = RetTarget::Discard;
+        self.reset_ret();
         self.is_ctor = false;
         self.caller_strict = false;
         self.called_from_internal = false;
         self.observed = false;
         self.observer_hidden = false;
         self.direct = false;
-        self.plain = false;
+        self.set_info(call_info::PLAIN, false);
         self.direct_argc = 0;
         self.released_direct = false;
         true
@@ -4101,7 +4239,7 @@ impl Frame {
     #[inline(never)]
     fn clear_rare_names(&mut self) {
         // (The `@` masks and the symbol-table map: what is left of it.)
-        if self.cold_used {
+        if self.has_info(call_info::COLD) {
             self.reset_cold();
         }
         clear_opt(&mut self.builtin_name);
@@ -4204,9 +4342,9 @@ impl Frame {
             && self.ip == 0
             && !self.direct
             && self.direct_argc == 0
-            && !self.symtab_attached
+            && !self.has_info(call_info::HAS_SYMBOL_TABLE)
             && self.calls.is_empty()
-            && !self.cold_used
+            && !self.has_info(call_info::COLD)
             && self.args.is_empty()
             && self.this.is_none()
             && self.closure.is_none()
@@ -4271,7 +4409,7 @@ impl Frame {
         // The variable store: untouched since the release that left it
         // without slots and shared names (`direct_releasable`), it is
         // ready as it is; else it is emptied the same way here.
-        if self.vars_used.get() {
+        if self.has_info(call_info::VARS_USED) {
             let Some(rc_mut) = Rc::get_mut(&mut self.vars_store) else {
                 std::hint::cold_path();
                 return false;
@@ -4311,10 +4449,10 @@ impl Frame {
         if !self.calls.is_empty() {
             self.calls.clear();
         }
-        if self.cold_used {
+        if self.has_info(call_info::COLD) {
             self.reset_cold();
         }
-        self.symtab_attached = false;
+        self.set_info(call_info::HAS_SYMBOL_TABLE, false);
         // A recycled frame may still hold this code (`keeps_function`).
         let same_code = Rc::ptr_eq(&self.code, code);
         if !same_code {
@@ -4397,7 +4535,7 @@ impl Frame {
             refill_with(&mut vs.slots, ncv, || None);
             // (The store has slots and names now: `ready_released_for`
             // must look at it.)
-            self.vars_used.set(true);
+            self.set_info(call_info::VARS_USED, true);
         } else {
             let mut vs = VarStore::for_code(&code);
             refill_with(&mut vs.slots, ncv, || None);
@@ -4480,8 +4618,19 @@ impl Frame {
                 vec![FinState::None; nfin]
             },
             calls: Vec::with_capacity(4),
-            symtab_attached,
-            vars_used: std::cell::Cell::new(true),
+            call_info: std::cell::Cell::new(
+                call_info::VARS_USED
+                    | if symtab_attached { call_info::HAS_SYMBOL_TABLE } else { 0 }
+                    // A script's frame has the rare state from the start,
+                    // like its symbol-table entries above: the first
+                    // generic access of a variable must not allocate
+                    // (bug79881, `memory_get_usage()`).
+                    | if add_names || !symtab_slots.is_empty() || !symtab_slots_of.is_null() {
+                        call_info::COLD
+                    } else {
+                        0
+                    },
+            ),
             vars_store: vars,
             args: Vec::with_capacity(8),
             this: None,
@@ -4498,10 +4647,6 @@ impl Frame {
             ret: RetTarget::Discard,
             kind,
             is_ctor: false,
-            // A script's frame has the rare state from the start, like its
-            // symbol-table entries above: the first generic access of a
-            // variable must not allocate (bug79881, `memory_get_usage()`).
-            cold_used: add_names || !symtab_slots.is_empty() || !symtab_slots_of.is_null(),
             cold: if !add_names && symtab_slots.is_empty() && symtab_slots_of.is_null() {
                 None
             } else {
@@ -4520,18 +4665,18 @@ impl Frame {
             direct: false,
             direct_argc: 0,
             released_direct: false,
-            plain: false,
+            return_value: None,
         }
     }
 
     /// Attaches the symbol table to this frame on demand (`zend_attach_symbol_table`),
     /// populating it from the current CV slots.
     pub fn attach_symbol_table(&mut self) {
-        if self.symtab_attached {
+        if self.has_info(call_info::HAS_SYMBOL_TABLE) {
             return;
         }
-        self.symtab_attached = true;
-        self.vars_used.set(true);
+        self.set_info(call_info::HAS_SYMBOL_TABLE, true);
+        self.set_info(call_info::VARS_USED, true);
         let mut st = self.vars_store.borrow_mut();
         if st.names.is_empty() {
             st.names.share(&self.code);
@@ -4572,12 +4717,12 @@ impl Frame {
     /// not compiled variables stay in it. The next attach copies the CVs
     /// back in.
     pub fn detach_symbol_table(&mut self) {
-        if !self.symtab_attached {
+        if !self.has_info(call_info::HAS_SYMBOL_TABLE) {
             return;
         }
-        self.symtab_attached = false;
+        self.set_info(call_info::HAS_SYMBOL_TABLE, false);
         let (symtab_slots, symtab_slots_of) = symtab_map(&self.cold);
-        self.vars_used.set(true);
+        self.set_info(call_info::VARS_USED, true);
         let valid = std::ptr::eq(symtab_slots_of, Rc::as_ptr(&self.vars_store));
         let mut st = self.vars_store.borrow_mut();
         for (i, name) in self.code.cv_names.iter().enumerate() {
@@ -4600,11 +4745,11 @@ impl Frame {
     /// A CV already holding the slot's value (the same handle) is left as
     /// it is: most are, when the table is synchronised after each write.
     pub fn sync_from_symbol_table(&mut self) {
-        if !self.symtab_attached {
+        if !self.has_info(call_info::HAS_SYMBOL_TABLE) {
             return;
         }
         let (symtab_slots, symtab_slots_of) = symtab_map(&self.cold);
-        self.vars_used.set(true);
+        self.set_info(call_info::VARS_USED, true);
         let valid = std::ptr::eq(symtab_slots_of, Rc::as_ptr(&self.vars_store));
         let mut st = self.vars_store.borrow_mut();
         for (i, name) in self.code.cv_names.iter().enumerate() {
@@ -4627,11 +4772,11 @@ impl Frame {
 
     /// Synchronizes all CV slots into the attached symbol table.
     pub fn sync_cvs_to_symtab(&self) {
-        if !self.symtab_attached {
+        if !self.has_info(call_info::HAS_SYMBOL_TABLE) {
             return;
         }
         let (symtab_slots, symtab_slots_of) = symtab_map(&self.cold);
-        self.vars_used.set(true);
+        self.set_info(call_info::VARS_USED, true);
         let valid = std::ptr::eq(symtab_slots_of, Rc::as_ptr(&self.vars_store));
         let mut st = self.vars_store.borrow_mut();
         for (i, name) in self.code.cv_names.iter().enumerate() {
@@ -4662,7 +4807,7 @@ impl Frame {
     /// Call [`Frame::sync_cv_to_symtab`] once the mutation is complete.
     #[inline(always)]
     pub fn unsync_cv_from_symtab(&self, cv: u32) {
-        if self.symtab_attached {
+        if self.has_info(call_info::HAS_SYMBOL_TABLE) {
             self.unsync_cv_from_symtab_slow(cv);
         }
     }
@@ -4672,7 +4817,7 @@ impl Frame {
     fn unsync_cv_from_symtab_slow(&self, cv: u32) {
         if let Some(name) = self.code.cv_names.get(cv as usize) {
             let (symtab_slots, symtab_slots_of) = symtab_map(&self.cold);
-            self.vars_used.set(true);
+            self.set_info(call_info::VARS_USED, true);
             let valid = std::ptr::eq(symtab_slots_of, Rc::as_ptr(&self.vars_store));
             let mut st = self.vars_store.borrow_mut();
             let idx = mapped_slot(symtab_slots, valid, &mut st, cv as usize, name);
@@ -4692,8 +4837,8 @@ impl Frame {
     /// [`Frame::sync_from_symbol_table`].
     #[inline]
     pub fn clear_cv_for_symtab_slot(&mut self, store: &Rc<RefCell<VarStore>>, sym_idx: usize) {
-        self.vars_used.set(true);
-        if self.symtab_attached && Rc::ptr_eq(store, &self.vars_store) {
+        self.set_info(call_info::VARS_USED, true);
+        if self.has_info(call_info::HAS_SYMBOL_TABLE) && Rc::ptr_eq(store, &self.vars_store) {
             let st = self.vars_store.borrow();
             if let Some(name) = st.names.get(sym_idx) {
                 if self
@@ -4726,7 +4871,7 @@ impl Frame {
     /// Synchronizes a single modified CV slot into the attached symbol table.
     #[inline(always)]
     pub fn sync_cv_to_symtab(&self, cv: u32, v: &Value) {
-        if self.symtab_attached {
+        if self.has_info(call_info::HAS_SYMBOL_TABLE) {
             self.sync_cv_to_symtab_slow(cv, v);
         }
     }
@@ -4736,7 +4881,7 @@ impl Frame {
     fn sync_cv_to_symtab_slow(&self, cv: u32, v: &Value) {
         if let Some(name) = self.code.cv_names.get(cv as usize) {
             let (symtab_slots, symtab_slots_of) = symtab_map(&self.cold);
-            self.vars_used.set(true);
+            self.set_info(call_info::VARS_USED, true);
             let valid = std::ptr::eq(symtab_slots_of, Rc::as_ptr(&self.vars_store));
             let mut st = self.vars_store.borrow_mut();
             let idx = match mapped_slot(symtab_slots, valid, &mut st, cv as usize, name) {
@@ -5304,7 +5449,7 @@ impl Vm {
             .take(running)
             .take_while(|f| f.kind == FrameKind::Main || Rc::ptr_eq(&f.vars_store, &globals))
         {
-            if f.symtab_attached {
+            if f.has_info(call_info::HAS_SYMBOL_TABLE) {
                 f.sync_from_symbol_table();
             }
         }
@@ -5321,7 +5466,7 @@ impl Vm {
     /// (php-src's attached tables hold `IS_INDIRECT` slots into the CVs).
     pub fn sync_symbol_table_writes(&mut self, vars: &Rc<RefCell<VarStore>>) {
         for f in &mut self.frames {
-            if f.symtab_attached && Rc::ptr_eq(&f.vars_store, vars) {
+            if f.has_info(call_info::HAS_SYMBOL_TABLE) && Rc::ptr_eq(&f.vars_store, vars) {
                 f.sync_from_symbol_table();
             }
         }
@@ -5390,7 +5535,7 @@ impl Vm {
             return;
         };
         if let Some(f) = self.frames.get_mut(top) {
-            if !f.symtab_attached {
+            if !f.has_info(call_info::HAS_SYMBOL_TABLE) {
                 f.attach_symbol_table();
             }
             f.sync_cvs_to_symtab();
@@ -5535,7 +5680,7 @@ impl Vm {
             // An attached frame (include/`eval`, or one attached by an
             // older path) records its variables' table slots; they must
             // be this table's.
-            let attached = main.symtab_attached;
+            let attached = main.has_info(call_info::HAS_SYMBOL_TABLE);
             let (map, map_of) = symtab_map(&main.cold);
             if attached && !std::ptr::eq(map_of, Rc::as_ptr(&main.vars_store)) {
                 std::hint::cold_path();
@@ -5653,7 +5798,7 @@ mod tests {
         let extra = f.vars().borrow_mut().find_or_add(b"extra");
         f.vars().borrow_mut().slots[extra as usize] = Some(Value::Int(9));
         f.detach_symbol_table();
-        assert!(!f.symtab_attached);
+        assert!(!f.has_info(super::call_info::HAS_SYMBOL_TABLE));
         // The table's values moved into the CVs; it keeps no duplicate.
         assert_eq!(arr.refcount(), 2);
         assert_eq!(as_int(f.slots.cvs[1].get()), Some(5));
@@ -5851,7 +5996,7 @@ mod tests {
         assert!(!f.released_direct);
         f.direct = true;
         f.direct_argc = 1;
-        f.ret = super::RetTarget::Tmp(0);
+        f.set_ret(super::RetTarget::Tmp(0));
         f.ip = 3;
         assert!(f.release_direct());
         assert!(f.released_direct);
@@ -5898,7 +6043,7 @@ mod tests {
         drop(f.set_func(Some(crate::func::Func::User(uf.clone()))));
         f.direct = true;
         f.direct_argc = 3;
-        f.ret = super::RetTarget::Tmp(0);
+        f.set_ret(super::RetTarget::Tmp(0));
         f.ip = 4;
         let s = ZStr::from("a string held by the frame");
         let arr = php_runtime::ZArray::from_values(vec![Value::Int(1), Value::Str(s.clone())]);
@@ -5951,7 +6096,7 @@ mod tests {
         // A frame that went further than readying (a result target set):
         // the full release.
         f.reinit_same_call(&code, FrameKind::Function);
-        f.ret = super::RetTarget::Tmp(1);
+        f.set_ret(super::RetTarget::Tmp(1));
         let s = ZStr::from("held");
         f.slots.tmps[1] = Value::Str(s.clone());
         f.release_unentered(&empty);
@@ -6537,7 +6682,7 @@ mod tests {
             .named
             .push((ZStr::from("n"), Value::Str(s.clone())));
         f.ip = 5;
-        f.ret = super::RetTarget::Tmp(2);
+        f.set_ret(super::RetTarget::Tmp(2));
         f.caller_strict = true;
         assert_eq!(s.refcount(), 5);
         f.clear_for_pool(&empty);
