@@ -46,8 +46,8 @@ For each structure in scope, all five, every time:
 1. **Fields and layout are C's, exactly.** The Rust type has every field
    of the C struct, in C's order, with C's sizes, and nothing C does not
    have. `#[repr(C)]` and `const` assertions pin the total size and the
-   offset of every field to C's values on x86-64, as `HashTable`
-   (40 bytes, `zend_array`'s fields) and `Bucket` (32 bytes) already are.
+   offset of every field to C's values on x86-64, as measured from
+   php-src's own headers by `scripts/c_layout.c`.
    A field C has and we lack, or a field we have and C lacks, fails the
    step.
 2. **Ownership is C's, exactly.** Where C holds a raw pointer whose
@@ -96,7 +96,7 @@ however much faster its paths have become.
 | `zval` (16 bytes: `value` at offset 0, `u1.type_info` at 8, `u2` at 12) | `Value`, a `#[repr(u8)]` enum: the tag at offset 0, the payload at 8; `Option<Value>` 16 bytes, `None` as `IS_UNDEF` | no | the value and the type are in the other order; no `u2` word (C keeps `next`, `cache_slot`, `num_args`, `fe_pos`, `fe_iter_idx`, `property_guard` there). Every structure that holds a `zval` (`Bucket`, `zend_reference`, the frame's CVs and temporaries, `properties_table`) inherits the difference: none of them can be C's until `zval` is |
 | `zend_refcounted_h` (refcount, type info) | `count: Cell<u32>`, `gc: Cell<u32>` on `ArrBox`, `RefBox`, the string header | yes | |
 | `zend_string` (refcount, flags, hash, len, bytes) | `ZStr`: a tagged word over a 24-byte `zend_string` header, the bytes and a NUL; short strings inline in the word | out of scope | inline short strings are ours (C interns them); measured not slower |
-| `zend_array` | `HashTable` (40 bytes, `zend_array`'s fields) | yes | |
+| `zend_array` (56 bytes: `gc` 0, `u` 8, `nTableMask` 12, `arData` 16, `nNumUsed` 24, `nNumOfElements` 28, `nTableSize` 32, `nInternalPointer` 36, `nNextFreeElement` 40, `pDestructor` 48) | `HashTable`, 40 bytes | no | 16 bytes short of C's: not C's fields at C's offsets |
 | `Bucket` (`zval val`, `zend_ulong h`, `zend_string *key`) | `Bucket { val: Option<Value>, key: ArrayKey }`, 32 bytes; packed lists of 16-byte `Value`s | no | its value is our `Value`, not C's `zval` (see `zval`): same size, different layout |
 | `zend_reference` | `RefBox`: count, GC info, value, typed sources, a borrow-state word | no | a borrow-state word C does not have |
 | `zend_object` (gc, handle, `ce`, handlers, `properties`, `properties_table[]`) | `ObjectData`: handle, `class: Rc<Class>`, inline slots, `dynamic: RefCell<Option<Box<HashTable>>>`, `internal: RefCell<Option<Box<dyn Any>>>`, flags | no | the class is a counted `Rc`, not a pointer; no `handlers` pointer; dynamic properties and internal state behind `RefCell`s; freed handles are not reused as C reuses them |
