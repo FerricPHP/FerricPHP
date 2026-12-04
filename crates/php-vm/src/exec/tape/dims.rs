@@ -35,6 +35,7 @@ use crate::opcode::{
     BinKind, CastKind, FetchMode, IncDecKind, Op, OpArray, Operand, PlaceBase, Seg,
 };
 use crate::vm::{CvSlot, ForeachIter, Frame};
+use php_runtime::hint::unexpected;
 use php_runtime::{ArrayKey, BinaryOp, HashTable, Value, ZArray, ZStr};
 
 /// The kind of an operand, as stored in `k`: a compiled variable, a
@@ -3306,533 +3307,143 @@ pub(super) unsafe fn fe_fetch(frame: *mut Frame, inst: &Inst) -> Br {
     }
 }
 
-/// `TOp::FeFetchV`: a `foreach`'s step with the assignment of the value to
-/// its variable ([`fe_fetch_into`]).
+/// `TOp::FeFetchV`: `ZEND_FE_FETCH_R` over an array with a `CV` for the
+/// value: the next element assigned to the loop's variable ([`fe_step`]).
 ///
 /// # Safety
 /// As [`fetch_dim`].
 #[inline(never)]
 pub(super) unsafe fn fe_fetch_v(frame: *mut Frame, inst: &Inst) -> Br {
     // SAFETY: as in `fetch_dim`.
-    if fe_step_packed(unsafe { &mut *frame }, inst) {
-        return Br::Fall;
-    }
-    // SAFETY: the caller's contract, passed on; the packed step's borrow
-    // of the frame has ended.
-    unsafe { fe_fetch_v_rest(frame, inst) }
+    fe_step(unsafe { &mut *frame }, inst, false)
 }
 
-/// [`fe_fetch_v`] past its packed step: the plain and counted steps, then
-/// the general one. Out of line, so that their saved registers are not
-/// the packed step's.
-///
-/// # Safety
-/// As [`fetch_dim`].
-#[inline(never)]
-unsafe fn fe_fetch_v_rest(frame: *mut Frame, inst: &Inst) -> Br {
-    // SAFETY: as in `fetch_dim`.
-    let f = unsafe { &mut *frame };
-    // The counted step in the same body: past the plain step's decline its
-    // tests are the same loads, and no second prologue or call is paid.
-    if fe_step_plain(f, inst, false) || fe_step_counted(f, inst, false) {
-        return Br::Fall;
-    }
-    // SAFETY: the caller's contract, passed on; the lean paths' borrow of
-    // the frame has ended.
-    unsafe { fe_fetch_v_any(frame, inst) }
-}
-
-/// [`fe_step_packed`] with the key: `foreach ($list as $k => $v)` over a
-/// list of scalars, the position stored as the key (a list's key is its
-/// position), both loop variables holding nothing or a scalar.
-#[inline(always)]
-#[allow(clippy::inline_always)] // once, the hot half of `fe_fetch_kv`
-fn fe_step_packed_kv(f: &mut Frame, inst: &Inst) -> bool {
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a tag test
-    fn scalar(v: &Value) -> bool {
-        matches!(
-            v,
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
-        )
-    }
-    if f.symtab_attached() {
-        return false;
-    }
-    let (slots, iters) = f.slots_iters_mut();
-    // The table first: a hash (the commonest `foreach` with a key) leaves
-    // at once for the plain step, with the loop variables untouched.
-    let Some(Some(ForeachIter::Array { arr, pos })) = iters.get_mut(inst.a as usize) else {
-        return false;
-    };
-    if !arr.is_packed() {
-        return false;
-    }
-    let Some((to, key_to)) = two_slots_mut(slots.cvs_mut(), inst.b as usize, inst.d as usize)
-    else {
-        return false;
-    };
-    let (to, key_to) = (to.as_mut(), key_to.as_mut());
-    if to.as_ref().is_some_and(|old| !scalar(old))
-        || key_to.as_ref().is_some_and(|old| !scalar(old))
-    {
-        return false;
-    }
-    let at = *pos;
-    let Some(v) = arr.get_packed(i64::from(at)) else {
-        return false;
-    };
-    if !scalar(v) {
-        return false;
-    }
-    *pos = at + 1;
-    // SAFETY: as in `fe_step_packed`: a scalar copied by its bytes over a
-    // variable that owns nothing.
-    unsafe {
-        std::ptr::copy_nonoverlapping(
-            std::ptr::from_ref(v).cast::<u8>(),
-            std::ptr::from_mut(to).cast::<u8>(),
-            std::mem::size_of::<Value>(),
-        );
-    }
-    // (The old key owns nothing: a scalar or nothing.)
-    std::mem::forget(key_to.replace(Value::Int(i64::from(at))));
-    true
-}
-
-/// The step of a `foreach ($list as $v)` over a list of scalars
-/// (`ZEND_FE_FETCH_R` of a packed array, `ZEND_HASH_FOREACH`'s packed
-/// branch): the scalar at exactly the iterator's position copied into a
-/// loop variable that holds nothing or a scalar, so that nothing is
-/// released. Anything else (a hole, the end, an element or a variable
-/// that owns something, a table that is no list) is left to
-/// [`fe_step_plain`] and the steps after it, with nothing changed.
-#[inline(always)]
-#[allow(clippy::inline_always)] // once, the hot half of `fe_fetch_v`
-fn fe_step_packed(f: &mut Frame, inst: &Inst) -> bool {
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a tag test
-    fn scalar(v: &Value) -> bool {
-        matches!(
-            v,
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
-        )
-    }
-    if f.symtab_attached() {
-        std::hint::cold_path();
-        return false;
-    }
-    let (slots, iters) = f.slots_iters_mut();
-    // The table first: a hash leaves at once for the plain step.
-    let Some(Some(ForeachIter::Array { arr, pos })) = iters.get_mut(inst.a as usize) else {
-        std::hint::cold_path();
-        return false;
-    };
-    if !arr.is_packed() {
-        std::hint::cold_path();
-        return false;
-    }
-    let Some(to) = slots.cvs_mut().get_mut(inst.b as usize) else {
-        std::hint::cold_path();
-        return false;
-    };
-    let to = to.as_mut();
-    if to.as_ref().is_some_and(|old| !scalar(old)) {
-        std::hint::cold_path();
-        return false;
-    }
-    let at = *pos;
-    let Some(v) = arr.get_packed(i64::from(at)) else {
-        std::hint::cold_path();
-        return false;
-    };
-    if !scalar(v) {
-        std::hint::cold_path();
-        return false;
-    }
-    *pos = at + 1;
-    // SAFETY: as in `fe_step_plain`'s scalar case: `v` is a scalar in the
-    // iterator's table and `to` a variable of the frame holding nothing or
-    // a scalar, so neither owns anything; both are valid for a value's 16
-    // bytes and distinct, and a `Some` has its value's layout (the trace
-    // JIT's `value_layout` test pins it). The old bytes are overwritten
-    // without a release: they own nothing.
-    unsafe {
-        std::ptr::copy_nonoverlapping(
-            std::ptr::from_ref(v).cast::<u8>(),
-            std::ptr::from_mut(to).cast::<u8>(),
-            std::mem::size_of::<Value>(),
-        );
-    }
-    true
-}
-
-/// [`fe_fetch_v`] past its lean path.
-///
-/// # Safety
-/// As [`fetch_dim`].
-#[inline(never)]
-unsafe fn fe_fetch_v_any(frame: *mut Frame, inst: &Inst) -> Br {
-    // SAFETY: as in `fetch_dim`.
-    let f = unsafe { &mut *frame };
-    if fe_at_end(f, inst.a) {
-        return Br::Jump;
-    }
-    fe_fetch_into(f, inst, false)
-}
-
-/// `TOp::FeFetchKV`: the same with the key's assignment.
+/// `TOp::FeFetchKV`: the same with the key's assignment (`ZEND_FE_FETCH_R`
+/// and the `ZEND_ASSIGN` of its result to the key's variable).
 ///
 /// # Safety
 /// As [`fetch_dim`].
 #[inline(never)]
 pub(super) unsafe fn fe_fetch_kv(frame: *mut Frame, inst: &Inst) -> Br {
     // SAFETY: as in `fetch_dim`.
-    if fe_step_packed_kv(unsafe { &mut *frame }, inst) {
-        return Br::Fall;
-    }
-    // SAFETY: as in `fetch_dim`.
-    // (Not the counted step here as in `fe_fetch_v`: with the key's
-    // stores it needs six more saved registers, which the plain step,
-    // over strings, paid: 116 an element to 121.)
-    if fe_step_plain(unsafe { &mut *frame }, inst, true) {
-        return Br::Fall;
-    }
-    // SAFETY: the caller's contract, passed on; the lean paths' borrow of
-    // the frame has ended.
-    unsafe { fe_fetch_kv_any(frame, inst) }
+    fe_step(unsafe { &mut *frame }, inst, true)
 }
 
-/// [`fe_fetch_kv`] past its lean path.
-///
-/// # Safety
-/// As [`fetch_dim`].
+/// Whether a loop variable can be written directly (`zend_assign_to_variable`
+/// without its `Z_ISREF_P` branch): it exists and is no reference.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a bounds test and a tag test
+fn fe_assignable(cell: Option<&CvSlot>) -> bool {
+    cell.is_some_and(|c| !matches!(c.get(), Some(Value::Reference(_))))
+}
+
+/// `i_zval_ptr_dtor` of what a loop variable held before the step wrote
+/// it: inline for anything but an array or an object (nothing for a
+/// scalar, the decrement for a string), [`fe_release_rooted`] for those
+/// (`gc_check_possible_root`, or the destructor of the last holder).
+#[inline(always)]
+#[allow(clippy::inline_always)] // a tag test and `Value::release_opt`
+fn fe_release(old: Option<Value>) {
+    if matches!(old, Some(Value::Array(_) | Value::Object(_))) {
+        fe_release_rooted(old);
+    } else {
+        Value::release_opt(old);
+    }
+}
+
+/// [`fe_release`] of an array or an object: out of line, so that the
+/// handlers' common path keeps few registers. An object still held
+/// elsewhere (the previous element, which the array still holds) is one
+/// decrement and `gc_check_possible_root`; anything else goes through
+/// `release_rooted` (the last holder's destructor, an array's root).
 #[inline(never)]
-unsafe fn fe_fetch_kv_any(frame: *mut Frame, inst: &Inst) -> Br {
-    // SAFETY: as in `fetch_dim`.
-    let f = unsafe { &mut *frame };
-    if fe_step_counted(f, inst, true) {
-        return Br::Fall;
-    }
-    if fe_at_end(f, inst.a) {
-        return Br::Jump;
-    }
-    fe_fetch_into(f, inst, true)
-}
-
-/// Whether by-value array iterator `iter` stands past its table's last
-/// used slot: the step every loop ends with, which the lean path declines
-/// (no element at the position). The loop jumps out with nothing changed,
-/// as [`fe_fetch_into`] and the generic op do there (`ZEND_FE_FETCH_R`'s
-/// `fe_fetch_r_exit`: no variable written, the position kept), whatever
-/// the loop variables hold, so no other test comes first.
-#[inline(always)]
-#[allow(clippy::inline_always)] // two loads and a compare in the miss handlers
-fn fe_at_end(f: &Frame, iter: u32) -> bool {
-    matches!(
-        f.iters().get(iter as usize),
-        Some(Some(ForeachIter::Array { arr, pos })) if *pos >= arr.used()
-    )
-}
-
-/// The commonest step of a `foreach` over an array, as [`fe_fetch_into`]
-/// makes it but without its general steps and without a call: the element
-/// at exactly the iterator's position (no hole before it, not the end), a
-/// plain value (a scalar or a string), and loop variables that hold
-/// nothing or a plain value. The value and the key are stored, the strings
-/// the variables held released, the iterator moved on. `false`, nothing
-/// changed, for anything else.
-#[inline(always)]
-#[allow(clippy::inline_always)] // the head of the two handlers
-fn fe_step_plain(f: &mut Frame, inst: &Inst, with_key: bool) -> bool {
-    /// Whether a loop variable holds nothing or a plain value: what the
-    /// step replaces with no more than the release of a string.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // two tag tests
-    fn plain_cell(cell: Option<&Value>) -> bool {
-        matches!(
-            cell,
-            None | Some(
-                Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
-            )
-        )
-    }
-    /// Releases what such a variable held: a string by its own drop (one
-    /// handle fewer, or freed), nothing for anything else.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a tag test
-    fn release_plain(old: Option<Value>) {
-        match old {
-            Some(Value::Str(s)) => drop(s),
-            // Nothing, or a scalar: it owns nothing.
-            other => std::mem::forget(other),
-        }
-    }
-    if f.symtab_attached() {
-        return false;
-    }
-    let (slots, iters) = f.slots_iters_mut();
-    let (to, key_to) = if with_key {
-        let Some((to, key_to)) = two_slots_mut(slots.cvs_mut(), inst.b as usize, inst.d as usize)
-        else {
-            return false;
-        };
-        (to.as_mut(), Some(key_to.as_mut()))
-    } else {
-        let Some(to) = slots.cvs_mut().get_mut(inst.b as usize) else {
-            return false;
-        };
-        (to.as_mut(), None)
-    };
-    if !plain_cell(to.as_ref()) || key_to.as_ref().is_some_and(|k| !plain_cell(k.as_ref())) {
-        return false;
-    }
-    let Some(Some(ForeachIter::Array { arr, pos })) = iters.get_mut(inst.a as usize) else {
-        return false;
-    };
-    let at = *pos;
-    let Some((v, key)) = arr.entry_at(at) else {
-        return false;
-    };
-    if !v.is_plain() {
-        return false;
-    }
-    *pos = at + 1;
-    // (A `match`: as an `Option::map` closure it was a call, 19 an element.)
-    let old_key = match key_to {
-        Some(key_to) => key_to.replace(match key {
-            Some(ArrayKey::Str(s)) => Value::Str(s.clone()),
-            Some(ArrayKey::Int(i)) => Value::Int(*i),
-            None => Value::Int(i64::from(at)),
-        }),
-        None => None,
-    };
-    let old = if let Value::Str(s) = v {
-        to.replace(Value::Str(s.clone()))
-    } else {
-        // SAFETY: `v` is a scalar (plain and no string: seen above) in the
-        // iterator's table, `to` a variable of the frame: both valid for
-        // 16 bytes and distinct. The old value is moved out by its bytes
-        // (`old` owns it from here) and the slot is written over at once,
-        // before anything reads it, so nothing is released twice. A scalar
-        // owns nothing, so its bytes are its copy, and a `Some` has its
-        // value's layout (the tag is the value's own: the trace JIT's
-        // `value_layout` test pins it). The safe form was measured first:
-        // the value rebuilt through a jump on its tag and stored tag and
-        // payload apart left zend:hash2 at 1.23 times the C count.
-        unsafe {
-            let old = std::ptr::read(to);
-            std::ptr::copy_nonoverlapping(
-                std::ptr::from_ref(v).cast::<u8>(),
-                std::ptr::from_mut(to).cast::<u8>(),
-                std::mem::size_of::<Value>(),
-            );
-            old
-        }
-    };
-    release_plain(old);
-    release_plain(old_key);
-    true
-}
-
-/// [`fe_step_plain`] for an element that is an object or an array (a
-/// handle of it, as `ZVAL_COPY`), tried in the same handler
-/// where the plain step declined. The key variable holds nothing or a
-/// plain value; the value variable holds that, or an object or array
-/// still referenced elsewhere (the previous element, which the array still
-/// holds), whose release is a possible root and one handle fewer
-/// (`release_rooted` without anything that can run code). `false`, nothing
-/// changed, for anything else: a reference in a variable (`=&`, `global`,
-/// `static`) or the element, a variable whose old value's release may free
-/// it, a symbol table mirroring the variables, a hole or the end.
-#[inline(always)]
-#[allow(clippy::inline_always)] // the head of the two handlers' second steps
-fn fe_step_counted(f: &mut Frame, inst: &Inst, with_key: bool) -> bool {
-    #[inline(always)]
-    #[allow(clippy::inline_always)]
-    fn plain_cell(cell: Option<&Value>) -> bool {
-        matches!(
-            cell,
-            None | Some(
-                Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_)
-            )
-        )
-    }
-    #[inline(always)]
-    #[allow(clippy::inline_always)]
-    fn held_cell(cell: Option<&Value>) -> bool {
-        match cell {
-            Some(Value::Object(o)) => o.refcount() >= 2,
-            Some(Value::Array(a)) => a.refcount() >= 2,
-            _ => false,
-        }
-    }
-    if f.symtab_attached() {
-        std::hint::cold_path();
-        return false;
-    }
-    let (slots, iters) = f.slots_iters_mut();
-    let (to, key_to) = if with_key {
-        let Some((to, key_to)) = two_slots_mut(slots.cvs_mut(), inst.b as usize, inst.d as usize)
-        else {
-            std::hint::cold_path();
-            return false;
-        };
-        (to.as_mut(), Some(key_to.as_mut()))
-    } else {
-        let Some(to) = slots.cvs_mut().get_mut(inst.b as usize) else {
-            std::hint::cold_path();
-            return false;
-        };
-        (to.as_mut(), None)
-    };
-    if !(plain_cell(to.as_ref()) || held_cell(to.as_ref()))
-        || key_to.as_ref().is_some_and(|k| !plain_cell(k.as_ref()))
-    {
-        std::hint::cold_path();
-        return false;
-    }
-    let Some(Some(ForeachIter::Array { arr, pos })) = iters.get_mut(inst.a as usize) else {
-        std::hint::cold_path();
-        return false;
-    };
-    let at = *pos;
-    let Some((v, key)) = arr.entry_at(at) else {
-        std::hint::cold_path();
-        return false;
-    };
-    let new = match v {
-        Value::Object(o) => Value::Object(o.clone()),
-        Value::Array(a) => Value::Array(a.clone()),
-        _ => {
-            std::hint::cold_path();
-            return false;
-        }
-    };
-    *pos = at + 1;
-    let old_key = match key_to {
-        Some(key_to) => key_to.replace(match key {
-            Some(ArrayKey::Str(s)) => Value::Str(s.clone()),
-            Some(ArrayKey::Int(i)) => Value::Int(*i),
-            None => Value::Int(i64::from(at)),
-        }),
-        None => None,
-    };
-    match to.replace(new) {
-        Some(Value::Object(o)) => {
-            // `held_cell`: the count is 2 or more, so it stays referenced.
+fn fe_release_rooted(old: Option<Value>) {
+    match old {
+        Some(Value::Object(o)) if o.refcount() >= 2 => {
             crate::gc::possible_root_held_obj(&o);
             drop(o);
         }
-        Some(Value::Array(a)) => {
-            crate::gc::possible_root_array(&a);
-            drop(a);
-        }
-        // A string by its own drop; a scalar owns nothing.
-        other => drop(other),
+        other => crate::exec::release_rooted(other),
     }
-    // The key variable held nothing or a plain value: a string is released
-    // inline, anything else owns nothing (no out-of-line drop glue).
-    match old_key {
-        Some(Value::Str(s)) => drop(s),
-        other => std::mem::forget(other),
-    }
-    true
 }
 
-/// The step of a by-value `foreach` over an array together with the
-/// assignments of the element to the loop's variables (`ZEND_FE_FETCH_R`
-/// with a `CV` for the value, and the `ZEND_ASSIGN` of the key): the next
-/// element's value (dereferenced) into the value's variable and its key
-/// into the key's, and the fall through past those assignments; the jump
-/// out of the loop at the end. Declines, nothing changed, another kind of
-/// iterator (by reference, objects, generators) and a loop variable that
-/// is a reference: `hot::step_ext` and the generic ops run those.
+/// The body of [`fe_fetch_v`] and [`fe_fetch_kv`], as
+/// `ZEND_FE_FETCH_R_SPEC_VAR_CV` runs it over an array: the position read
+/// once, the holes skipped in a tight loop (`Z_TYPE_INFO_P(value) ==
+/// IS_UNDEF`, packed or hash), the jump out at the end (`fe_fetch_r_exit`:
+/// nothing written, the position kept), else the position moved past the
+/// element, the element copied (`ZVAL_COPY_DEREF`: one count added, or the
+/// value behind a reference) into the value's variable and the old value
+/// released (`zend_assign_to_variable`), then, with a key, the key (the
+/// position of a list, the bucket's key of a hash) into the key's
+/// variable the same way (the fused `ZEND_ASSIGN`).
+///
+/// Declines, nothing changed, another kind of iterator (by reference,
+/// objects, generators), a frame with an attached symbol table, and a
+/// loop variable that is a reference: `hot::step_ext` and the generic ops
+/// run those.
 #[inline(always)]
-#[allow(clippy::inline_always, clippy::cast_possible_truncation)] // the two handlers' body
-fn fe_fetch_into(f: &mut Frame, inst: &Inst, with_key: bool) -> Br {
-    let is_ref = |f: &Frame, cv: u32| {
-        matches!(
-            f.slots.cvs().get(cv as usize).and_then(CvSlot::get),
-            Some(Value::Reference(_))
-        )
-    };
-    if f.symtab_attached() || is_ref(f, inst.b) || (with_key && is_ref(f, inst.d)) {
-        std::hint::cold_path();
+#[allow(clippy::inline_always)] // the body of the two handlers
+fn fe_step(f: &mut Frame, inst: &Inst, with_key: bool) -> Br {
+    if unexpected(f.symtab_attached()) {
         return Br::Decline;
     }
-    let Some(Some(ForeachIter::Array { arr, pos })) = f.iters_mut().get_mut(inst.a as usize) else {
+    let (slots, iters) = f.slots_iters_mut();
+    let Some(Some(ForeachIter::Array { arr, pos })) = iters.get_mut(inst.a as usize) else {
         std::hint::cold_path();
         return Br::Decline;
     };
-    let (v, k) = if with_key {
-        let Some((p, v, k)) = arr.fe_fetch_with_key(*pos) else {
+    let ht: &HashTable = arr;
+    let used = ht.used();
+    let mut at = *pos;
+    // `while (1) { if (pos >= nNumUsed) goto exit; if (!UNDEF) break;
+    // pos++; }`, for both layouts (`entry_at` tests the layout, which the
+    // loop does not change).
+    let (v, key) = loop {
+        if unexpected(at >= used) {
             return Br::Jump;
-        };
-        let v = copy_deref(v);
-        *pos = p + 1;
-        (v, Some(k))
-    } else {
-        let Some((p, v)) = arr.fe_fetch(*pos) else {
-            return Br::Jump;
-        };
-        let v = copy_deref(v);
-        *pos = p + 1;
-        (v, None)
+        }
+        match ht.entry_at(at) {
+            Some(e) => break e,
+            None => {
+                std::hint::cold_path();
+                at += 1;
+            }
+        }
     };
-    fe_assign(f, inst.b, v);
-    if let Some(k) = k {
-        fe_assign(f, inst.d, k);
+    let cvs = slots.cvs_mut();
+    let (to, key_to) = (inst.b as usize, inst.d as usize);
+    if unexpected(!fe_assignable(cvs.get(to)) || (with_key && !fe_assignable(cvs.get(key_to)))) {
+        return Br::Decline;
+    }
+    // `ZVAL_COPY_DEREF`.
+    let new = if let Value::Reference(r) = v {
+        std::hint::cold_path();
+        r.get()
+    } else {
+        v.clone()
+    };
+    let new_key = if with_key {
+        Some(match key {
+            None => Value::Int(i64::from(at)),
+            Some(ArrayKey::Int(i)) => Value::Int(*i),
+            Some(ArrayKey::Str(s)) => Value::Str(s.clone()),
+        })
+    } else {
+        None
+    };
+    *pos = at + 1;
+    // The value's variable first, its old value released (which may run a
+    // destructor), then the key's, as C's `FE_FETCH_R` and `ASSIGN` do.
+    if let Some(cell) = cvs.get_mut(to) {
+        fe_release(cell.set(Some(new)));
+    }
+    if let Some(k) = new_key {
+        if let Some(cell) = cvs.get_mut(key_to) {
+            fe_release(cell.set(Some(k)));
+        }
     }
     Br::Fall
-}
-
-/// A copy of an element for a loop variable (`ZVAL_COPY_DEREF`).
-#[inline(always)]
-#[allow(clippy::inline_always)] // part of `fe_fetch_into`
-fn copy_deref(v: &Value) -> Value {
-    match v {
-        Value::Int(x) => Value::Int(*x),
-        Value::Float(x) => Value::Float(*x),
-        Value::Bool(b) => Value::Bool(*b),
-        Value::Null => Value::Null,
-        Value::Reference(r) => r.get(),
-        v => v.clone(),
-    }
-}
-
-/// The assignment of a fetched value to a loop variable that is no
-/// reference (`zend_assign_to_variable`): over nothing, a scalar or a
-/// string the value is stored and an old string released; an old array or
-/// object is released after the store (`release_rooted`: a possible root,
-/// a destructor).
-#[inline(always)]
-#[allow(clippy::inline_always)] // part of `fe_fetch_into`
-fn fe_assign(f: &mut Frame, cv: u32, v: Value) {
-    let rooted = matches!(
-        f.slots.cvs().get(cv as usize).and_then(CvSlot::get),
-        Some(Value::Array(_) | Value::Object(_))
-    );
-    if rooted {
-        // `hot::assign_cv_in`'s store, without the temporary's round trip:
-        // the variable holds an array or an object, no symbol table is
-        // attached (`fe_fetch_into` tested both), the value is no
-        // reference. The new value is stored first, then the old one
-        // released (a possible root, or a destructor that may run).
-        if let Some(slot) = f.slots.cvs_mut().get_mut(cv as usize) {
-            let old = slot.set(Some(v));
-            crate::exec::release_rooted(old);
-        }
-    } else if let Some(slot) = f.slots.cvs_mut().get_mut(cv as usize) {
-        match slot.set(Some(v)) {
-            // An old string by its own drop (one fewer handle, or freed).
-            Some(Value::Str(s)) => drop(s),
-            old @ (None | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_))) => {
-                std::mem::forget(old);
-            }
-            other => drop(other),
-        }
-    }
 }
 
 /// `Op::ConcatCv`: `$cv .= val`. Without a used result the lean path
