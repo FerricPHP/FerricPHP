@@ -11592,7 +11592,7 @@ mod layout_tests {
         want.put(&[0x0F, 0x85, 0, 0, 0, 0]); // jne to the poll exit
         assert_eq!(em.code, want.code);
         // The rows a handler row is planned for, by what they leave behind.
-        let code = crate::opcode::OpArray::default();
+        let code = crate::opcode::Code::new(crate::opcode::OpArray::default());
         let strlen = Inst {
             c: 0x40,
             ..Inst::plain(TOp::StrlenC)
@@ -11618,10 +11618,10 @@ mod layout_tests {
         assert!(plan_row(&code, 0, &Inst::plain(TOp::FramelessQ)).is_none());
         // The generic rows: the result temporary and what it holds, a
         // consumed operand, and nothing for a temporary outside the frame.
-        let code = crate::opcode::OpArray {
+        let code = crate::opcode::Code::new(crate::opcode::OpArray {
             num_tmps: 4,
             ..crate::opcode::OpArray::default()
-        };
+        });
         let cast = Inst {
             k: 1,
             a: 2,
