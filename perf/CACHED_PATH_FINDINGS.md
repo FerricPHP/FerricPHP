@@ -1,134 +1,132 @@
-# Why a repeat WordPress request costs 3.7x C, and what closes it
+# Why a repeat WordPress request costs 3.2-4.1x C, and what closes it
 
-Measured 2026-12-03 on `master`. Instruction counts from callgrind, which
-counts instructions whatever the load on the box. Times are the fastest of
-several warm requests, pinned to one core. Commands are in "How measured" at
-the end.
+Measured 2026-12-04 on `master` at 3cfb0756 (release build, `php -S`).
+Instruction counts come
+from callgrind, which counts executed instructions whatever the load on
+the box. Times are the fastest of 10 warm requests, pinned to one core.
+The commands are in "How measured" at the end.
 
 ## The numbers
 
 | WordPress home, warm repeat request | C 8.5 | ours | ratio |
-|---|---|---|---|
-| JIT off on both (C `opcache.jit=disable`, ours `BUZZS_JIT=0`) | 41 ms | 147 ms | 3.6 |
-| JIT on on both (C `opcache.jit=tracing`, 64M buffer) | 40 ms | 152 ms | 3.8 |
-| instructions, one request, JIT on | 235 M | 773 M | 3.3 |
+|---|---:|---:|---:|
+| wall, JIT off on both (C `opcache.jit=disable`, ours `BUZZS_JIT=0`) | 43.4 ms | 162.6 ms | 3.7 |
+| wall, JIT on on both (C `opcache.jit=tracing`, 64M buffer) | 36.6 ms | 148.9 ms | 4.1 |
+| instructions, one request, JIT off | 234.6 M | 750.7 M | 3.2 |
+| instructions, one request, JIT on | 200.3 M | 753.2 M | 3.8 |
 
-Neither JIT helps WordPress: it runs thousands of different functions a
-few times each per request, so very little gets hot enough to compile.
-The apps gap is therefore our interpreter against C's interpreter.
+C's tracing JIT saves C 15% of its instructions (235 to 200 M); ours saves
+nothing on WordPress (751 M off, 753 M on): the page runs thousands of
+functions a few times each, and almost no loop gets hot enough to trace.
+The gap is our interpreter against C's interpreter.
 
-Apps table, last clean run (all four configurations, every page answered
-as C's): uncached 2.71x, cached 4.06x with the JIT on both sides.
+### The CPU's view (perf stat, 20 warm requests, C JIT off, ours JIT on)
 
-## The handover's five questions, answered by measurement
+| per request | C | ours | ratio |
+|---|---:|---:|---:|
+| instructions | 233 M | 754 M | 3.2 |
+| cycles | 163 M | 702 M | 4.3 |
+| instructions per cycle | 1.43 | 1.07 | |
+| L1 instruction-cache misses | 5.5 M | 50.7 M | **9.2** |
+| iTLB misses | 24 k | 181 k | 7.4 |
+| page faults (whole run of 20) | 1,044 | 227 | |
 
-1. **Is the compiled script decoded once per VM or on every request?**
-   Once. A thread keeps its compiled units (`Rc<CompiledUnit>`) in the
-   opcache extension by script; a hit reuses the unit, and nothing is
-   re-decoded. A file-cache image is decoded only on the first load into a
-   VM. Timestamps are re-checked only when `revalidate_freq` has passed.
-   Each hit calls `CompiledUnit::clear_runtime_caches()`: measured at
-   about 2 ms for 498 calls in one request, so cheap.
-2. **What `include.rs`'s `CachedScript` (9df09b6b) holds.** The unit plus
-   the file's mtime and size; a hit costs one `stat`, `install_cached_unit`
-   and `declare_hoisted`. Used only when opcache is off. It did not clear
-   the run-time caches: request 2 saw request 1's classes (with opcache
-   off, WordPress answered 500 from the second request on). Fixed in
-   5fa48055, with a regression test.
-3. **What `php-server` redoes per request.** The VM is reused:
-   `run_request`, then `ini_deactivate`, `request_reset`, memory
-   collection, and the preload installed again. The request's functions
-   and classes are dropped and the run-time caches cleared on each opcache
-   hit. The tape (lowered code) and the JIT traces are kept.
-4. **Where the opcache hit is decided.** In `php-ext-opcache`'s
-   precompiled and compile hooks, for the main script and for includes.
-   `php-server` and `php -S` are web SAPIs: `opcache.enable` turns opcache
-   on for them, whatever `opcache.enable_cli` says. The VM's own include
-   cache is used only when opcache is off.
-5. **The suspects, ranked.**
+Two causes multiply: 3.2x the instructions, run at 25% fewer instructions
+per cycle. The second comes from code footprint: a request runs through
+nine times as many instruction-cache misses as C's. Our hot code is spread
+over far more distinct functions and paths (the tape rows, their slow
+paths, the specialised `spec::` and `dims::` variants, monomorphised
+generics) than C's one `execute_ex` with its handlers. Disk reads and page
+faults play no part: the binary is loaded once per server, and ours takes
+fewer page faults than C.
 
-   | suspect | measured effect |
-   |---|---|
-   | per-VM decode of the compiled script | none: not happening |
-   | per-request recompile of the root script | none: not happening |
-   | tape plans rebuilt per request | none: keeping them made no difference |
-   | run-time caches refilled per request | none: skipping the clear on every opcache hit (a throwaway switch) served the same page in 175 ms against 172 ms with it, best of 7 warm requests. The first-pass cost seen in micro-benchmarks is not the refill |
-   | **per-operation interpreter cost** | **the dominant cause:** 773 M against 235 M instructions per request |
+## Same work, dearer steps
 
-## Where the 773 M instructions go
+Call counts from the same callgrind runs show that we do the same amount
+of work as C, not more:
 
-| category | ours | for comparison |
-|---|---|---|
-| array operations | 188 M | almost all of C's 235 M request |
-| interpreter dispatch (`run_tape`, `step_ext`, `run_vm_op`) | 183 M | C's whole `execute_ex` is 51 M |
-| calls and returns | 131 M | |
-| GC and refcounting | 49 M | |
-| strings and memcpy | 43 M | |
-| allocation and freeing | 41 M | |
-| properties and objects | 38 M | |
-| other | 100 M | |
+| per request | C | ours |
+|---|---:|---:|
+| array copies (`zend_array_dup` / `HashTable::clone`) | 43,037 | 44,523 |
+| allocations (`_emalloc*` / `__rust_alloc`) | about 240 k | 275 k |
+| frees (`_efree*` / `__rust_dealloc`) | about 210 k | 249 k |
 
-Per operation, JIT off:
+So no operation is repeated needlessly; each one costs more.
+
+## Where our 753 M instructions go (JIT on)
+
+| category | ours | C, what can be attributed |
+|---|---:|---|
+| arrays (tables, `dims::`, `foreach`, release) | 202 M | 40 M in `zend_hash_*`/`zend_array_*` (the rest is inline in unnamed handlers) |
+| interpreter dispatch (`run_tape`, `step_ext`, `run_vm_op`, `spec::`) | 186 M | 53 M in `execute_ex`; 113 M in handlers the distribution binary leaves unnamed |
+| calls and returns | 163 M | inline in the handlers |
+| allocation and freeing | 35 M | 15 M |
+| strings and memcpy | 26 M | 9 M |
+| builtin bodies | 17 M | |
+| `global`/`static` binds | 15 M | inline |
+| properties and objects | 15 M | 4 M |
+| `Value` clone and drop | 11 M | inline |
+| other | 82 M | |
+
+The functions that cost most per call (self cost only, this request):
+
+| function | calls | instructions each |
+|---|---:|---:|
+| `Vm::return_plain` (a user function returns) | 111 k | **300** |
+| `calls::call_plain` (a planned user call) | 88 k | 250 |
+| `Vm::bind_global_cached` (`global $x`) | 54 k | **167** |
+| `spec::write_keys_in` (nested array write) | 71 k | 143 |
+| `hot::step_ext` (an op leaving the tape) | 123 k | 96 |
+| `tape::run_call` | 127 k | 93 |
+| `dims::isset_dim_lean` | 123 k | 66 |
+| `__rust_dealloc` | 249 k | 60 (C `_efree` 32, `_efree_56` 17) |
+| `__rust_alloc` | 275 k | 48 (C `_emalloc` 43, `_emalloc_56` 27) |
+| `gc::release_element` (one array element freed) | 249 k | 33 |
+
+`run_tape`'s own loop is a further 94 M (12.5%).
+
+## Per operation (JIT off, `scripts/percall.sh`)
 
 | operation | C | ours |
-|---|---|---|
-| plain user-function call | 142 instructions | 551 instructions |
-| entering a built-in with no shortcut (generic path) | about 150-250 | about 1,200 |
-| freeing a small block | about 10-15 | about 60 |
+|---|---:|---:|
+| plain user-function call `g(1)` | 142 | 453 |
+| builtin with no shortcut, `gc_enabled()` | 109 | 709 |
+| freeing a small block | 17-32 | 60 |
 
-A line-level profile of the plain call shows about 100 lines of 5 to 20
-instructions each, with no single line worth more than 20 instructions:
-`Option` matches, bounds checks, plan-slot borrows, the observer and depth
-checks, the frame's slot set-up (`cv_ptr`, `tmp_ptr`), and the return-type
-check. That is the shape of the design, not a bug to patch.
+## What closes it
 
-## What reaching 1.10x needs
+The gap is now two factors: 3.2x the instructions and 1.34x the cycles
+per instruction. In the order of what one change can buy:
 
-A redesign of the interpreter's hot structures, in this order (each step
-measured with callgrind and `scripts/acceptance.sh`, with PHPT after each):
-
-1. **Frames.** A flat frame with compiled variables and temporaries at
-   fixed offsets from one base pointer, not pointer-and-length slices
-   behind `Option`s. Target: plain call plus return at 200 instructions or
-   less (from 551).
-2. **Built-in entry.** Handlers read their arguments in the call frame,
-   as C's do, instead of copies in a separate `Args` buffer. A call site
-   remembers after its first call that no shortcut applies. Target: the
-   generic entry at 300 instructions or less (from about 1,200).
-3. ~~**Run-time caches per request.**~~ Measured after this was written:
-   not clearing them at all gains nothing on WordPress (see the suspects
-   table), so this step is dropped.
-4. **Array fast paths.** Element read, write, `isset` and foreach on
-   packed and hash tables, measured against C's per-op counts.
-5. **The allocator's free path.** Target: 20 instructions or less per
-   small free (from about 60).
-
-Estimate: 3-6 weeks in all.
-
-How much each step can gain is the open question. `REDESIGN-FRAMES.md`
-("Stage 3.4/3.5", "Estimate") puts the full frame redesign at -2% to -5%
-on the apps, because calls are 15-17% of the instructions; step 3 is
-measured at zero. Reaching 1.10x from 3.3x means removing 2/3 of all
-instructions, so no single step closes it: the per-op cost of every
-category in the table above has to come down to C's level.
-
-## Measured on the way: the harness
-
-- timing.py's suite and ops rows compare our trace JIT against C's bare
-  interpreter: C runs with opcache and its JIT off. Like for like on
-  Zend's own benchmarks, ours is slower: `bench.php` 609 against 215 ms
-  with the JIT off on both, 142 against 88 ms with it on on both.
-- Short ops inputs are mostly start-up time (C about 22 ms, ours about
-  10 ms), so cheap functions look better there than they are per call.
-- The apps table now has with-JIT and no-JIT columns, refuses to measure
-  on a port another server holds, and allows one apps run at a time.
+1. **Returns and calls** (163 M): a return costing 300 instructions of
+   its own, more than C's whole call and return (142), is the first thing
+   to take apart line by line; then `call_plain` (250).
+2. **`global` binds** (167 each, 54 k per WordPress request).
+3. **Leaving the tape** (`step_ext`, `run_call`, `run_vm_op`: about 245 k
+   exits per request at about 95 each): the ops that leave most
+   (`perf/bench/callstats.sh`) get rows.
+4. **Array writes and releases**: `write_keys_in` (143 each), the
+   per-element release call (33 each, 249 k).
+5. **The allocator's free path**: 60 against C's 17-32.
+6. **Code footprint**: 9x C's instruction-cache misses. Fewer, denser hot
+   paths (one release path, one call path), and cold paths kept out of
+   line, raise instructions per cycle on every change above.
 
 ## How measured
 
-- Per-call instruction counts: `callgrind` of a loop at N and at 0
-  iterations, `(Ir(N) - Ir(0)) / N`, for `/usr/bin/php8.5 -d memory_limit=1G`
-  and `target/release/php`, both with `-d opcache.enable_cli=0`.
-- One request: `valgrind --tool=callgrind --instr-atstart=no` on the
-  server, then `callgrind_control -i on`, one warm request, `-i off`.
-- Line level: `cargo build --profile profiling -p php-cli`, then
-  `callgrind_annotate --auto=yes`.
+All against the WordPress install `perf/bench/timing.py --apps` makes
+(`target/timing-apps/wordpress`), served by `php -S` with
+`timing_apps.SETTINGS` (production values, opcache on), JIT settings as
+in the tables. The script is `measure.sh` of this session, steps:
+
+- Wall: `taskset -c 13 php -S`, 3 warm-up requests, then the best
+  `curl -w %{time_total}` of 10.
+- Instructions: `valgrind --tool=callgrind --smc-check=all
+  --instr-atstart=no` on the server, 3 warm-up requests,
+  `callgrind_control -i on`, one request, `-i off`. Function costs with
+  `callgrind_annotate --inclusive=no`; call counts summed from the
+  `calls=` lines of the output file.
+- CPU counters: `perf stat -e
+  instructions:u,cycles:u,page-faults,L1-icache-load-misses,iTLB-load-misses
+  -p <server>` over 20 warm requests.
+- Per call: `BUZZS_JIT=0 scripts/percall.sh`.
