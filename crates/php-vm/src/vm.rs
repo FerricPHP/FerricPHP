@@ -2405,6 +2405,20 @@ pub(crate) mod call_info {
     /// reader that keeps the object (a closure binding `$this`, a
     /// backtrace, an exception) clones it, which counts.
     pub(crate) const THIS_BORROWED: u32 = 1 << 6;
+    /// The frame's call was made by its caller running on its tape: a
+    /// planned call (`exec::tape::calls::call_planned`, reached only from
+    /// `run_tape`'s call instruction, which runs a frame whose op array
+    /// is lowered, whose tape state is prepared, and whose slots fit the
+    /// code). Those stay so while the caller is live below this frame (a
+    /// live frame's slots are not refitted, a tape's state is not undone),
+    /// so the return takes the caller up testing only what a callee can
+    /// change (`exec::tape::take_up`'s `UP_LEAVE`: a symbol table
+    /// attached, a safe point due), as php-src's `ZEND_VM_LEAVE` reloads
+    /// `execute_data` and the opline. Set by `Frame::init_planned` with
+    /// `PLAIN`; cleared wherever `PLAIN` is set by another call
+    /// (`Frame::set_plain`) or cleared by a release, so it is never left
+    /// from an earlier call in the frame.
+    pub(crate) const CALLER_TAPED: u32 = 1 << 7;
     /// What `Frame::release_builtin` tests at once: a builtin's frame that
     /// acquired nothing (`HELD`), whose store nothing reached (`VARS_USED`),
     /// without rare state or a symbol table, is released by
@@ -3254,7 +3268,19 @@ impl Frame {
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field write
     pub(crate) fn set_plain(&mut self, v: bool) {
-        self.set_info(call_info::PLAIN, v);
+        // (A call other than a planned one: its caller's tape is not
+        // known, `call_info::CALLER_TAPED`.)
+        let w = self.call_info.get() & !(call_info::PLAIN | call_info::CALLER_TAPED);
+        self.call_info.set(if v { w | call_info::PLAIN } else { w });
+    }
+
+    /// Whether the frame's call was made from its caller's tape
+    /// ([`call_info::CALLER_TAPED`]).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a load and a test
+    #[must_use]
+    pub(crate) fn caller_taped(&self) -> bool {
+        self.has_info(call_info::CALLER_TAPED)
     }
 
     /// Whether the flags word has `bit` ([`call_info`]'s).
@@ -3409,8 +3435,14 @@ impl Frame {
         } else {
             0
         };
-        self.call_info
-            .set((self.call_info.get() & !call_info::RET_UNPLACED) | call_info::PLAIN | unplaced);
+        // (`CALLER_TAPED`: only `run_tape`'s call instruction makes a
+        // planned call, from the caller's tape.)
+        self.call_info.set(
+            (self.call_info.get() & !call_info::RET_UNPLACED)
+                | call_info::PLAIN
+                | call_info::CALLER_TAPED
+                | unplaced,
+        );
         self.caller_strict = strict;
         self.direct_argc = argc;
         self.ip = ip;
@@ -4669,7 +4701,7 @@ impl Frame {
         // is released above; a kept builtin's handles too (`take_func`,
         // `clear_rare_names`).
         self.set_info(
-            call_info::PLAIN | call_info::HELD | call_info::BUILTIN_KEPT,
+            call_info::PLAIN | call_info::CALLER_TAPED | call_info::HELD | call_info::BUILTIN_KEPT,
             false,
         );
         self.direct_argc = 0;
@@ -4786,7 +4818,10 @@ impl Frame {
         // which a builtin readied in the frame next settles:
         // `Frame::ready_builtin_bare`).
         self.call_info
-            .set(self.call_info.get() & !(call_info::PLAIN | call_info::RET_UNPLACED));
+            .set(
+                self.call_info.get()
+                    & !(call_info::PLAIN | call_info::CALLER_TAPED | call_info::RET_UNPLACED),
+            );
         self.direct_argc = 0;
         self.released_direct = true;
     }
@@ -5005,7 +5040,7 @@ impl Frame {
         // (`HELD` is left: a closure's frame may keep a `__call` name. A
         // builtin readied in the frame next settles it:
         // `Frame::ready_builtin_bare`.)
-        self.set_info(call_info::PLAIN, false);
+        self.set_info(call_info::PLAIN | call_info::CALLER_TAPED, false);
         self.direct_argc = 0;
         self.called_from_internal = false;
         // Every field is in its released state now, and the function's
@@ -5150,6 +5185,7 @@ impl Frame {
                 & !(call_info::HELD
                     | call_info::VARS_USED
                     | call_info::PLAIN
+                    | call_info::CALLER_TAPED
                     | call_info::RET_UNPLACED))
                 | call_info::BUILTIN_KEPT,
         );
@@ -5235,7 +5271,10 @@ impl Frame {
         self.direct = false;
         // Everything `HELD` stands for is empty now (tested or released
         // above).
-        self.set_info(call_info::PLAIN | call_info::HELD, false);
+        self.set_info(
+            call_info::PLAIN | call_info::CALLER_TAPED | call_info::HELD,
+            false,
+        );
         self.direct_argc = 0;
         self.released_direct = false;
         true
@@ -8257,6 +8296,27 @@ mod tests {
         drop(taken);
         assert_eq!(Rc::strong_count(&cls), base);
         drop(vm);
+    }
+
+    /// `call_info::CALLER_TAPED` belongs to the call that set it: a
+    /// planned call sets it with `PLAIN`, any other call that marks its
+    /// frame plain clears it, and so does every release, so the return of
+    /// a later call in the same frame never takes it for its own.
+    #[test]
+    fn caller_taped_is_set_by_a_planned_call_and_cleared_by_any_other() {
+        let empty = Code::new(OpArray::default());
+        let caller = Frame::new_pooled(empty.clone());
+        let mut f = Frame::new_pooled(empty.clone());
+        f.init_planned(None, None, false, 0, 0);
+        assert!(f.plain() && f.caller_taped());
+        f.release_plain(&caller);
+        assert!(!f.plain() && !f.caller_taped());
+        f.init_planned(None, None, false, 0, 0);
+        f.set_plain(true);
+        assert!(f.plain() && !f.caller_taped());
+        f.init_planned(None, None, false, 0, 0);
+        f.clear_for_reuse(&empty);
+        assert!(!f.plain() && !f.caller_taped());
     }
 }
 

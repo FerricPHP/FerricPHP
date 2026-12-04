@@ -3042,7 +3042,7 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                             // SAFETY: the callee's frame (or the caller's,
                             // after a light call) is current, made so by
                             // the call (`FRESH`).
-                            if let Some((nc, nf, nb, np)) = unsafe { take_up::<true>(vm) } {
+                            if let Some((nc, nf, nb, np)) = unsafe { take_up::<UP_FRESH>(vm) } {
                                 code = nc;
                                 // SAFETY: held by the frame `nf`.
                                 c = unsafe { &*nc };
@@ -3174,13 +3174,24 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                         let Some(&Op::Return { val }) = ops.get(at) else {
                             break at;
                         };
+                        // (Read before the release clears it: whether the
+                        // caller made this call from its tape.)
+                        let taped = f.caller_taped();
                         if !vm.return_plain::<false>(val, base, at + 1) {
                             ret_declined = true;
                             break at;
                         }
                         switched = SWITCHED;
-                        // SAFETY: the caller's frame is current.
-                        if let Some((nc, nf, nb, np)) = unsafe { take_up::<false>(vm) } {
+                        // SAFETY: the caller's frame is current; with
+                        // `taped`, it made the call just returned from, from
+                        // its tape (`call_info::CALLER_TAPED`, set by the
+                        // planned call alone).
+                        let up = if taped {
+                            unsafe { take_up::<UP_LEAVE>(vm) }
+                        } else {
+                            unsafe { take_up::<UP_RETURN>(vm) }
+                        };
+                        if let Some((nc, nf, nb, np)) = up {
                             code = nc;
                             // SAFETY: held by the frame `nf`.
                             c = unsafe { &*nc };
@@ -3257,7 +3268,9 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                                 // SAFETY: the callee's frame, just pushed
                                 // (sized for its code, no symbol table: the
                                 // `fresh` below), is current.
-                                if let Some((nc, nf, nb, np)) = unsafe { take_up::<true>(vm) } {
+                                if let Some((nc, nf, nb, np)) =
+                                    unsafe { take_up::<UP_FRESH>(vm) }
+                                {
                                     code = nc;
                                     // SAFETY: held by the frame `nf`.
                                     c = unsafe { &*nc };
@@ -3477,19 +3490,40 @@ fn keep_throw(vm: &mut Vm, t: crate::vm::Throw) {
 /// tables (the loop then needs the back-edge hook) or the frame is not
 /// [`usable`].
 ///
-/// `FRESH`: the frame was just made current by a call (`ZEND_VM_ENTER`):
-/// pushed for the callee, sized for its code with no symbol table, or the
-/// caller after a light call, which ran on the tape before it and which a
-/// leaf callee cannot change; [`usable`] holds without its three tests, as
-/// for the frame loop's `fresh`. A return (`ZEND_VM_LEAVE`) takes the
-/// caller up with them.
+/// [`take_up`] of a frame a call just made current.
+const UP_FRESH: u8 = 0;
+/// [`take_up`] of the caller a return just made current, which made the
+/// call from its tape (`Frame::caller_taped`).
+const UP_LEAVE: u8 = 1;
+/// [`take_up`] of the caller a return just made current, of any call.
+const UP_RETURN: u8 = 2;
+
+/// `MODE` [`UP_FRESH`]: the frame was just made current by a call
+/// (`ZEND_VM_ENTER`): pushed for the callee, sized for its code with no
+/// symbol table, or the caller after a light call, which ran on the tape
+/// before it and which a leaf callee cannot change; [`usable`] holds
+/// without its three tests, as for the frame loop's `fresh`.
+///
+/// [`UP_LEAVE`]: a return (`ZEND_VM_LEAVE`) made current the caller of a
+/// call made from its tape (`call_info::CALLER_TAPED`): its op array was
+/// lowered and this thread's tape state prepared then, and its slots fit
+/// its code; none of that changes while the caller is live below its
+/// callee (a live frame's slots are not refitted, a tape's state is never
+/// undone), so only what a callee can change is tested: a symbol table
+/// attached to the caller (the global scope's, by `$GLOBALS`), and the
+/// JIT's tables, which a call made from the hooked core does not rule out.
+///
+/// [`UP_RETURN`]: a return made current the caller of any call, which
+/// takes all the tests.
 ///
 /// # Safety
 /// The op array returned is held by the frame; it is valid while the frame
-/// stays current, as `run_tape`'s `code` is.
+/// stays current, as `run_tape`'s `code` is. With [`UP_LEAVE`], the
+/// current frame made the call the return just returned from, from its
+/// tape (as above).
 #[inline(always)]
 #[allow(clippy::inline_always)] // three times in `run_tape`, a few loads
-unsafe fn take_up<const FRESH: bool>(
+unsafe fn take_up<const MODE: u8>(
     vm: &mut Vm,
 ) -> Option<(*const Code, *mut Frame, *const Inst, *const Inst)> {
     if php_runtime::hint::unexpected(due()) {
@@ -3502,14 +3536,27 @@ unsafe fn take_up<const FRESH: bool>(
     let c: &Code = unsafe { &*code };
     let tape = c.lowered.get()?;
     // This thread's tape state exists once it ran the tape here.
-    c.tape.prepared.get()?;
-    debug_assert!(!FRESH || usable(f, c), "a frame a call made current is usable");
+    if MODE == UP_LEAVE {
+        debug_assert!(c.tape.prepared.get().is_some(), "a taped caller's tape is prepared");
+        debug_assert!(
+            f.slots.cvs().len() >= c.cv_names.len() && f.slots.tmps().len() >= c.num_tmps as usize,
+            "a taped caller's slots fit its code"
+        );
+    } else {
+        c.tape.prepared.get()?;
+    }
+    debug_assert!(MODE != UP_FRESH || usable(f, c), "a frame a call made current is usable");
+    let unusable = match MODE {
+        UP_FRESH => false,
+        UP_LEAVE => f.symtab_attached(),
+        _ => !usable(f, c),
+    };
     if !c
         .tape
         .jit_cnt
         .load(std::sync::atomic::Ordering::Relaxed)
         .is_null()
-        || (!FRESH && !usable(f, c))
+        || unusable
     {
         std::hint::cold_path();
         return None;
