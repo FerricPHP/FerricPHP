@@ -3684,7 +3684,7 @@ try { $b->t = "x"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
 class Dyn { public function get() { return $this->d ?? 'none'; } public function set($v) { $this->d = $v; } }
 $d1 = new Dyn; $d2 = new Dyn;
 echo $d1->get(), ' '; $d1->set(3); echo $d1->get(), ' ', $d2->get(), "\n";
-$a = new A; $a->a = [1, 2]; $copy = $a->a; $a->run(0, 9); echo json_encode($copy), json_encode($a->a), "\n";
+$a = new A; $a->a = [1, 2]; $copy = $a->a; $a->run(0, 9); echo "[", $copy[0], ",", $copy[1], "][", $a->a[0], ",", $a->a[1], ",", $a->a[2], "]\n";
 class X1 { public $v = 'x1'; public $w = []; }
 class X2 { public $p = 0; public $v = 'x2'; public $w = []; }
 class X3 { public $p = 0; public $q = 0; public $v = 'x3'; public $w = []; }
