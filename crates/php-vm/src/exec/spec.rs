@@ -1305,7 +1305,33 @@ impl Vm {
             };
             (op, f.code().clone())
         };
+        let v = self.fetch_global_named(pid, mode, name_op, &code)?;
+        // A temporary name is consumed, as `ZEND_FETCH_R`'s `FREE_OP1` frees
+        // it (`$GLOBALS[$this->v]`): only once the value is found, because
+        // on `None` the generic fetch reads (and takes) it instead.
+        if let Operand::Tmp(t) = name_op {
+            if let Some(slot) = self.frame_mut().slots.tmps_mut().get_mut(t as usize) {
+                drop(std::mem::take(slot));
+            }
+        }
+        Some(v)
+    }
 
+    /// [`Vm::fetch_global_fast`] past its cache hit: the global variable
+    /// named by `name_op` (a literal, a variable or a temporary, which is
+    /// read in place and left to the caller to free), from the main
+    /// frame's variables or the global symbol table, filling the op's
+    /// run-time cache for a literal name. `None`, nothing taken, when the
+    /// generic fetch has to run.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the body of `fetch_global_fast`, split for its one exit
+    fn fetch_global_named(
+        &mut self,
+        pid: PlaceId,
+        mode: FetchMode,
+        name_op: Operand,
+        code: &crate::opcode::Code,
+    ) -> Option<Value> {
         // Only a literal name can be cached per instruction: `$GLOBALS[$k]`
         // names a different variable whenever `$k` changes.
         let cacheable = matches!(name_op, Operand::Lit(_));
