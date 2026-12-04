@@ -20,6 +20,8 @@ mod stack;
 #[cfg(test)]
 mod static_vars_tests;
 mod stmt;
+#[cfg(test)]
+mod tmp_free_tests;
 
 pub use stack::CompileStackLimit;
 
