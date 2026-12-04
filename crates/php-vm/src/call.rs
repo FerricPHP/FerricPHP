@@ -2961,16 +2961,10 @@ impl Vm {
             return false;
         }
         let fidx = live - 1;
-        // (Split by hand, as in the planned call: see
-        // `FrameStack::split_pooled_mut`.)
-        let (callers, rest) = self.frames.split_pooled_mut(fidx);
-        let (Some(caller), Some(frame)) = (
-            callers.last_mut().map(|f| &mut **f),
-            rest.first_mut().map(|f| &mut **f),
-        ) else {
-            std::hint::cold_path();
-            return false;
-        };
+        // SAFETY: `placed`: `live > base + 1 >= 1`, or at the base
+        // `live == base + 1` with `base > 0`; so `1 <= fidx < live`, the
+        // contract of `returning_pair_mut`.
+        let (caller, frame) = unsafe { self.frames.returning_pair_mut(fidx) };
         // `zend_leave_helper`'s one test of `call_info`: the flags word
         // masked is `PLAIN` alone (no symbol table, rare state or variable
         // store looked at, the result slot's address stored at the call),
@@ -3030,119 +3024,100 @@ impl Vm {
         } = frame.return_parts_mut();
         let rt = crate::vm::ufn_of(func, ufn).and_then(|u| u.return_type.as_ref());
         // (The scopes are read only for a declared type.)
-        let takes = |v: &Value| {
-            rt.is_none() || return_accepts_in(rt, v, in_scope.as_ref(), late_bound.as_ref())
-        };
-        // `ZEND_RETURN`'s `TMP` first, tested alone (the usual operand: a
-        // returned expression), before the dispatch on the others: as a
-        // `match` arm it was one target of a jump table every return
-        // loaded and jumped through.
+        let takes = |v: &Value| return_plain_takes(rt, v, in_scope, late_bound);
+        // `ZEND_RETURN`'s `TMP`, then its `CV`, each tested alone, and the
+        // rarer operands (a literal, none) out of line
+        // (`return_plain_other`): as a `match` of the five kinds it was a
+        // jump table every return loaded and jumped through, with the
+        // registers it needed spilled around it.
         if let Operand::Tmp(s) = val {
-            match slots.tmps_mut().get_mut(s as usize) {
-                // (An unused result whose release may run a destructor is
-                // `return_generic`'s.)
-                Some(slot)
-                    if !matches!(slot, Value::Reference(_))
-                        && takes(slot)
-                        && (dst.is_some() || !may_destruct(slot)) =>
-                {
-                    // `ZVAL_COPY_VALUE(return_value, retval_ptr)`: the value
-                    // moved, the temporary left `null` (C leaves it as it
-                    // is: nothing reads a consumed `TMP`; the sweep below
-                    // must not see the value twice). The result slot holds
-                    // a scalar (tested above): overwritten, not dropped. A
-                    // swap of the two cost three more moves.
+            let Some(slot) = slots.tmps_mut().get_mut(s as usize) else {
+                std::hint::cold_path();
+                return false;
+            };
+            // (An unused result whose release may run a destructor is
+            // `return_generic`'s.)
+            if matches!(slot, Value::Reference(_))
+                || !takes(slot)
+                || (dst.is_none() && may_destruct(slot))
+            {
+                std::hint::cold_path();
+                return false;
+            }
+            match dst.as_deref_mut() {
+                // `ZVAL_COPY_VALUE(return_value, retval_ptr)`: the 16 bytes
+                // exchanged (two loads, two stores), then `null` stored
+                // over the result slot's old scalar, now in the temporary
+                // (it owns nothing: tested above). C leaves the temporary
+                // as it is (nothing reads a consumed `TMP`); ours is left
+                // `null` because the sweep below must not see the value
+                // twice. `mem::take` and a `replace` copied the value
+                // through the stack in byte-offset pieces (13 instructions).
+                Some(d) => {
+                    std::mem::swap(d, slot);
+                    std::mem::forget(std::mem::replace(slot, Value::Null));
+                }
+                // `if (!return_value)`: released (`Z_DELREF`,
+                // `rc_dtor_func`).
+                None => {
                     let v = std::mem::take(slot);
-                    match dst.as_deref_mut() {
-                        Some(d) => std::mem::forget(std::mem::replace(d, v)),
-                        // `if (!return_value)`: released
-                        // (`Z_DELREF`, `rc_dtor_func`).
-                        None => {
-                            if is_scalar(&v) {
-                                std::mem::forget(v);
-                            } else {
-                                drop(v);
-                            }
-                        }
+                    if is_scalar(&v) {
+                        std::mem::forget(v);
+                    } else {
+                        drop(v);
                     }
                 }
-                _ => {
-                    std::hint::cold_path();
-                    return false;
-                }
             }
-        } else {
-            match val {
-                Operand::Cv(cv) => {
-                    let Some(slot) = slots.cvs_mut().get_mut(cv as usize) else {
-                        std::hint::cold_path();
-                        return false;
-                    };
-                    match (slot.as_mut(), dst.as_deref_mut()) {
-                        (Some(v), Some(d)) if returns_directly(v) && takes(v) => {
-                            std::mem::swap(d, v);
-                        }
-                        (Some(v @ (Value::Array(_) | Value::Object(_))), Some(d)) if takes(v) => {
-                            let copy = clone_value(v);
-                            std::mem::forget(std::mem::replace(d, copy));
-                        }
-                        // A variable bound by reference (`global $x; return
-                        // $x;`, a by-reference parameter): `retval_ptr =
-                        // Z_REFVAL_P(retval_ptr)`, `Z_ADDREF_P` of a counted
-                        // value, `ZVAL_COPY_VALUE(return_value, ...)`. The
-                        // reference stays in the variable and loses its
-                        // handle with the frame's variables below
-                        // (`i_free_compiled_variables`). It went to
-                        // `return_simple`, through a tape exit and
-                        // `Vm::run`'s `Return` arm, and the caller's tape
-                        // taken up again after it.
-                        (Some(Value::Reference(r)), Some(d)) => {
-                            let copy = {
-                                let inner: &Value = &PhpRef::borrow(r);
-                                if !takes(inner) {
-                                    std::hint::cold_path();
-                                    return false;
-                                }
-                                clone_value(inner)
-                            };
-                            std::mem::forget(std::mem::replace(d, copy));
-                        }
-                        // Unused: the value stays in its variable, released
-                        // with the frame's (a reference too: `if
-                        // (!return_value)` copies nothing out of a CV).
-                        (Some(Value::Reference(r)), None)
-                            if {
-                                let inner: &Value = &PhpRef::borrow(r);
-                                takes(inner)
-                            } => {}
-                        (Some(v), None) if !matches!(v, Value::Reference(_)) && takes(v) => {}
-                        _ => {
+        } else if let Operand::Cv(cv) = val {
+            let Some(slot) = slots.cvs_mut().get_mut(cv as usize) else {
+                std::hint::cold_path();
+                return false;
+            };
+            match (slot.as_mut(), dst.as_deref_mut()) {
+                (Some(v), Some(d)) if returns_directly(v) && takes(v) => {
+                    std::mem::swap(d, v);
+                }
+                (Some(v @ (Value::Array(_) | Value::Object(_))), Some(d)) if takes(v) => {
+                    let copy = clone_value(v);
+                    std::mem::forget(std::mem::replace(d, copy));
+                }
+                // A variable bound by reference (`global $x; return $x;`,
+                // a by-reference parameter): `retval_ptr =
+                // Z_REFVAL_P(retval_ptr)`, `Z_ADDREF_P` of a counted value,
+                // `ZVAL_COPY_VALUE(return_value, ...)`. The reference stays
+                // in the variable and loses its handle with the frame's
+                // variables below (`i_free_compiled_variables`). It went to
+                // `return_simple`, through a tape exit and `Vm::run`'s
+                // `Return` arm, and the caller's tape taken up again after
+                // it.
+                (Some(Value::Reference(r)), Some(d)) => {
+                    let copy = {
+                        let inner: &Value = &PhpRef::borrow(r);
+                        if !takes(inner) {
                             std::hint::cold_path();
                             return false;
                         }
-                    }
+                        clone_value(inner)
+                    };
+                    std::mem::forget(std::mem::replace(d, copy));
                 }
-                Operand::Lit(l) => match code.literals.get(l as usize) {
-                    Some(lit) if !matches!(lit, Value::Reference(_)) && takes(lit) => {
-                        if let Some(d) = dst.as_deref_mut() {
-                            std::mem::forget(std::mem::replace(d, clone_value(lit)));
-                        }
-                    }
-                    _ => {
-                        std::hint::cold_path();
-                        return false;
-                    }
-                },
-                Operand::Unused if rt.is_none_or(crate::types::TypeDecl::is_void) => {
-                    if let Some(d) = dst.as_deref_mut() {
-                        std::mem::forget(std::mem::replace(d, Value::Null));
-                    }
-                }
+                // Unused: the value stays in its variable, released with
+                // the frame's (a reference too: `if (!return_value)` copies
+                // nothing out of a CV).
+                (Some(Value::Reference(r)), None)
+                    if {
+                        let inner: &Value = &PhpRef::borrow(r);
+                        takes(inner)
+                    } => {}
+                (Some(v), None) if !matches!(v, Value::Reference(_)) && takes(v) => {}
                 _ => {
                     std::hint::cold_path();
                     return false;
                 }
             }
+        } else if !return_plain_other(val, &code.literals, rt, in_scope, late_bound, dst) {
+            std::hint::cold_path();
+            return false;
         }
         // `SAVE_OPLINE()`: the release below may report this line.
         frame.set_ip(ip);
@@ -7757,6 +7732,61 @@ fn root_released_args(args: &[Option<Value>]) {
 #[inline(never)]
 fn release_result_slot(v: Value) {
     drop(v);
+}
+
+/// Whether [`Vm::return_plain`]'s value is one its frame's declared return
+/// type takes as it is ([`return_accepts_in`]); any value for a function
+/// without one. The scopes are read only for a declared type.
+#[inline(always)]
+#[allow(clippy::inline_always)] // once per plain return
+#[allow(clippy::ref_option)] // the frame's fields, read only for a declared type
+fn return_plain_takes(
+    rt: Option<&crate::types::TypeDecl>,
+    v: &Value,
+    scope: &Option<Rc<Class>>,
+    called: &Option<Rc<Class>>,
+) -> bool {
+    rt.is_none() || return_accepts_in(rt, v, scope.as_ref(), called.as_ref())
+}
+
+/// [`Vm::return_plain`] of a literal or of no operand (`return 1;`,
+/// `return;`), out of line so that the return of a temporary or a
+/// compiled variable tests the operand's kind with two compares instead of
+/// a jump table: the value written to the result slot `dst` (a scalar
+/// there, tested by the caller), or nothing for an unused result. `false`,
+/// nothing changed, for any other operand or a value the declared type
+/// must coerce or refuse (`return_simple`'s).
+#[inline(never)]
+#[allow(clippy::ref_option)] // the frame's fields, read only for a declared type
+fn return_plain_other(
+    val: Operand,
+    lits: &[Value],
+    rt: Option<&crate::types::TypeDecl>,
+    scope: &Option<Rc<Class>>,
+    called: &Option<Rc<Class>>,
+    dst: Option<&mut Value>,
+) -> bool {
+    match val {
+        Operand::Lit(l) => match lits.get(l as usize) {
+            Some(lit)
+                if !matches!(lit, Value::Reference(_))
+                    && return_plain_takes(rt, lit, scope, called) =>
+            {
+                if let Some(d) = dst {
+                    std::mem::forget(std::mem::replace(d, clone_value(lit)));
+                }
+                true
+            }
+            _ => false,
+        },
+        Operand::Unused if rt.is_none_or(crate::types::TypeDecl::is_void) => {
+            if let Some(d) = dst {
+                std::mem::forget(std::mem::replace(d, Value::Null));
+            }
+            true
+        }
+        _ => false,
+    }
 }
 
 /// A value [`Vm::return_simple`] moves out of a compiled variable: a

@@ -1152,6 +1152,26 @@ impl FrameStack {
         self.vec.split_at_mut(i)
     }
 
+    /// The caller (`idx - 1`) and the returning top frame (`idx`), for
+    /// `Vm::return_plain`: `EX(prev_execute_data)` and `execute_data`,
+    /// read as two loads, without the bounds tests of `split_at_mut` and
+    /// of the two slices' ends (five compares a return).
+    ///
+    /// # Safety
+    ///
+    /// `1 <= idx < self.len()`: the frame and its caller are live (and so
+    /// in `vec`, whose first `live` elements are the live frames).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // two loads per plain return
+    pub(crate) unsafe fn returning_pair_mut(&mut self, idx: usize) -> (&mut Frame, &mut Frame) {
+        debug_assert!((1..self.live).contains(&idx) && self.live <= self.vec.len());
+        let p = self.vec.as_mut_ptr();
+        // SAFETY: `idx - 1` and `idx` are distinct indices below
+        // `live <= vec.len()` (the caller's contract), so both boxes exist;
+        // each frame is its own heap block, borrowed mutably with `self`.
+        unsafe { (&mut **p.add(idx - 1), &mut **p.add(idx)) }
+    }
+
     /// Frame `i`, live or the released one a call is readied in.
     #[inline(always)]
     #[allow(clippy::inline_always)] // a bounds test
@@ -2544,59 +2564,69 @@ fn release_tmp_in_place(t: &mut Value) {
 }
 
 /// Releases a compiled variable of a returning frame in place
-/// (`i_free_compiled_variables`, with its `gc_check_possible_root`): the
-/// tag is tested where the value is, so a scalar costs the store of the
-/// undefined state and nothing else (no move of the value to the stack,
-/// no dispatch on its tag again, as [`release_cv`] after `take` did), a
-/// string an inline count decrement, and an array, an object or a
-/// reference one call ([`release_rooted_cv`]).
+/// (`i_free_compiled_variables`, with its `gc_check_possible_root`).
+///
+/// C's loop tests each variable once, `Z_REFCOUNTED_P(cv)`, and does
+/// nothing more for one that owns nothing. So does this: the five handle
+/// kinds (`Str`, `Array`, `Object`, `Resource`, `Reference`) have adjacent
+/// tags, and the `matches!` below is one subtraction and one compare of
+/// the tag where the value is. An undefined variable or a scalar then
+/// costs the store of the undefined state; a string an inline count
+/// decrement; an array, an object, a resource or a reference one call
+/// ([`release_rooted_cv`]). The `match` on each kind before (scalar,
+/// string, reference, undefined, in turn) tested the tag with a chain of
+/// four compares for every variable that was not a scalar.
 #[inline(always)]
 #[allow(clippy::inline_always)] // once per compiled variable of a return
 fn release_cv_in_place(slot: &mut Option<Value>) {
-    match slot {
-        None => {}
-        Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) => {
-            // Owns nothing: the value is forgotten, not dropped.
-            std::mem::forget(slot.take());
-        }
-        Some(Value::Str(_)) => match slot.take() {
+    if matches!(
+        slot,
+        Some(
+            Value::Str(_)
+                | Value::Array(_)
+                | Value::Object(_)
+                | Value::Resource(_)
+                | Value::Reference(_)
+        )
+    ) {
+        // The value taken out (the slot left undefined first, as before),
+        // then released: the taken tag is one of the five, so the string
+        // test is one compare.
+        match slot.take() {
             Some(Value::Str(s)) => drop(s),
-            // Not reached: the slot held a string just above.
-            other => drop(other),
-        },
+            Some(v) => release_rooted_cv(v),
+            None => {}
+        }
+    } else {
+        // Undefined, or a scalar that owns nothing: the undefined state
+        // stored, the old bytes forgotten (one byte store).
+        std::mem::forget(slot.take());
+    }
+}
+
+/// [`release_cv_in_place`] of an array, an object, a resource or a
+/// reference, taken out of its slot: what `crate::gc::cvs_released`
+/// records for it ([`crate::gc::possible_root`]: a handle released to a
+/// non-zero count, or the elements of an array whose last handle goes),
+/// then its release. Out of line: the call is that of `possible_root` it
+/// replaces.
+#[inline(never)]
+fn release_rooted_cv(v: Value) {
+    match v {
         // A reference held elsewhere too (`global $x`, a by-reference
         // parameter): `GC_DELREF` and `gc_check_possible_root`, which the
         // handle's own release makes inline (a reference to an array or
         // an object is recorded there). [`crate::gc::possible_root`] of
-        // such a handle records nothing, so the out-of-line call is not
-        // needed for it.
-        Some(Value::Reference(r)) if r.refcount() > 1 => match slot.take() {
-            Some(Value::Reference(r)) => drop(r),
-            // Not reached: the slot held a reference just above.
-            other => drop(other),
-        },
-        Some(_) => release_rooted_cv(slot),
-    }
-}
-
-/// [`release_cv_in_place`] of an array, an object or a reference: what
-/// `crate::gc::cvs_released` records for it ([`crate::gc::possible_root`]:
-/// a handle released to a non-zero count, or the elements of an array
-/// whose last handle goes), then its release. Out of line: the call is
-/// that of `possible_root` it replaces.
-#[inline(never)]
-fn release_rooted_cv(slot: &mut Option<Value>) {
-    if let Some(v) = slot.take() {
-        match v {
-            // The last handle of an array: destroyed in one pass, its
-            // elements' roots buffered as they go.
-            Value::Array(a) if a.refcount() == 1 => {
-                crate::gc::release_rooted_value(Value::Array(a));
-            }
-            v => {
-                crate::gc::possible_root(&v);
-                release_cv(v);
-            }
+        // such a handle records nothing, so it is not called for it.
+        Value::Reference(r) if r.refcount() > 1 => drop(r),
+        // The last handle of an array: destroyed in one pass, its
+        // elements' roots buffered as they go.
+        Value::Array(a) if a.refcount() == 1 => {
+            crate::gc::release_rooted_value(Value::Array(a));
+        }
+        v => {
+            crate::gc::possible_root(&v);
+            release_cv(v);
         }
     }
 }
@@ -4517,6 +4547,15 @@ impl Frame {
         // temporary, ext/standard/tests/file/userstreams.phpt).
         let (fours, rest) = self.slots.tmps_mut().as_chunks_mut::<4>();
         for four in fours {
+            // Four `null`s, the usual four: nothing to store (their tags
+            // or'ed and tested once). Storing `null` over them cost four
+            // stores each time.
+            if !four
+                .iter()
+                .fold(false, |any, t| any | !matches!(t, Value::Null))
+            {
+                continue;
+            }
             if four.iter().fold(false, |any, t| any | is_counted(t)) {
                 for t in four {
                     release_tmp_in_place(t);
