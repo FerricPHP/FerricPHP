@@ -960,7 +960,9 @@ macro_rules! tape_ops {
             CallSend,
             /// An op that is no call but needs the VM ([`run_vm_op`]).
             VmOp,
-            /// `global $name` (`ZEND_BIND_GLOBAL`), run with the VM at hand
+            /// `global $name` (`ZEND_BIND_GLOBAL`): the warm bind in the
+            /// core loop ([`bind_row`], when `k` is [`BIND_IN_CORE`]: the
+            /// continuation's offset in `c`), else run with the VM at hand
             /// as [`TOp::VmOp`] is, but by [`run_tape`]'s VM exit itself
             /// ([`bind_global_row`]): the variable in `a`, the name's
             /// literal in `b`.
@@ -1218,6 +1220,26 @@ macro_rules! tape_ops {
                         }
                         let at = ip;
                         ip = ip.add(1);
+                        if php_runtime::hint::unexpected(due()) {
+                            return Out { ip, at, why: WHY_POLL };
+                        }
+                    }
+                    // `global $x` / `static $x` on the warm path
+                    // ([`bind_row`]), here, as php-src's
+                    // `ZEND_BIND_GLOBAL` / `ZEND_BIND_STATIC` handlers run
+                    // in `execute_ex`: on to the row's continuation (`c`:
+                    // the next op, or past the static's initialiser), with
+                    // the safe point the VM exit had after it. A miss
+                    // leaves for the VM exit's slow bind, as before.
+                    TOp::BindGlobalV | TOp::BindStaticV if inst.k == BIND_IN_CORE => {
+                        if !bind_row(inst) {
+                            return Out { ip, at: ip, why: WHY_VM };
+                        }
+                        let at = ip;
+                        #[allow(clippy::cast_possible_wrap)]
+                        {
+                            ip = ip.byte_offset(inst.c as i32 as isize);
+                        }
                         if php_runtime::hint::unexpected(due()) {
                             return Out { ip, at, why: WHY_POLL };
                         }
@@ -1894,7 +1916,26 @@ fn lower_op(code: &OpArray, i: usize) -> Option<Inst> {
         .or_else(|| family("strs", strs::lower))
         .or_else(|| family("calls", calls::lower))
         .or_else(|| family("places", lower_place))
-        .or_else(|| family("calls", calls::lower_entry))
+        .or_else(|| family("calls", lower_entry))
+}
+
+/// [`calls::lower_entry`], with a bind row's continuation in `c` for the
+/// core loop ([`bind_row`]): the byte offset to the op after it
+/// (`global`) or past the initialiser (`static`, its `skip`), and
+/// [`BIND_IN_CORE`] in `k`. A continuation the offset cannot hold leaves
+/// the row as it was (`k` 0: the VM exit binds it).
+fn lower_entry(code: &OpArray, i: usize) -> Option<Inst> {
+    let mut inst = calls::lower_entry(code, i)?;
+    let to = match inst.op {
+        TOp::BindGlobalV => u32::try_from(i + 1).ok(),
+        TOp::BindStaticV => Some(inst.d),
+        _ => None,
+    };
+    if let Some(c) = to.and_then(|to| rel(code, i, to)) {
+        inst.c = c;
+        inst.k = BIND_IN_CORE;
+    }
+    Some(inst)
 }
 
 /// Whether `p` is a place one of the frame-local nested-access paths can
@@ -4715,6 +4756,43 @@ fn echo_row(vm: &mut Vm, inst: &Inst, at: usize) -> usize {
         at + 1
     } else {
         DECLINED
+    }
+}
+
+/// A bind row's `k` ([`lower_entry`]): its `c` holds the continuation,
+/// and the core loop binds on the warm path itself ([`bind_row`]).
+const BIND_IN_CORE: u8 = 1;
+
+/// A [`TOp::BindGlobalV`] / [`TOp::BindStaticV`] row in the core loop:
+/// [`bind_global`] / [`bind_static`]'s warm bind (`Vm::bind_global_cached`,
+/// `Vm::bind_static_cached`, over a variable whose old value releases
+/// nothing). `false`, nothing changed, when it declines: the row then
+/// leaves for [`run_tape`]'s VM exit ([`bind_global_row`],
+/// [`bind_static_row`]), which tries the same and runs the generic op.
+///
+/// # Safety
+/// As [`place_row`]'s: called from [`run_core`] only, after [`run_tape`]
+/// set [`CORE_VM`]; the warm binds run no user code, attach no symbol
+/// table and replace no slot vector (they write the variable's slot in
+/// place).
+#[inline(never)]
+unsafe fn bind_row(inst: &Inst) -> bool {
+    let vm = CORE_VM.with(std::cell::Cell::get);
+    if vm.is_null() {
+        std::hint::cold_path();
+        return false;
+    }
+    // SAFETY: the caller's contract: `run_tape`'s VM, suspended in its
+    // call of the core loop.
+    let vm = unsafe { &mut *vm };
+    if !bind_target_plain(vm, inst.a) {
+        std::hint::cold_path();
+        return false;
+    }
+    if inst.op == TOp::BindGlobalV {
+        vm.bind_global_cached(inst.a, inst.b)
+    } else {
+        vm.bind_static_cached(inst.a, inst.b)
     }
 }
 
