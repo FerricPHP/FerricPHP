@@ -1616,20 +1616,14 @@ fn in_array_identical(needle: &Value, haystack: &ZArray) -> Option<bool> {
     match needle {
         Value::Str(n) => return in_array_str(n, haystack),
         // An int needle (the common case): its own loop, without the
-        // dispatch on the needle's type per element.
+        // dispatch on the needle's type per element, one for each table
+        // kind (see [`in_array_str`]).
         Value::Int(n) => {
-            for v in haystack.values() {
-                match v {
-                    Value::Int(x) if x == n => return Some(true),
-                    Value::Reference(r) => {
-                        if matches!(&*r.try_borrow()?, Value::Int(x) if x == n) {
-                            return Some(true);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            return Some(false);
+            return if haystack.is_packed() {
+                in_values_int(*n, haystack.values())
+            } else {
+                in_values_int(*n, haystack.values())
+            };
         }
         Value::Null | Value::Bool(_) | Value::Float(_) => {}
         _ => {
@@ -1715,10 +1709,45 @@ fn in_array_loose(needle: &Value, haystack: &ZArray) -> Option<bool> {
 /// [`in_array_identical`] of the string `needle`: `zend_string_equals`
 /// of each string element (the same string first, then the length, then
 /// the bytes).
+///
+/// One loop for each table kind, the kind tested once: `values()` steps
+/// by the element size of the table's kind (a packed table's values, a
+/// hash's buckets), which, known in each branch, is a constant there, as
+/// C's loop over `zval`s or `Bucket`s has one, instead of a register
+/// added to the pointer and a separate count kept per element.
 fn in_array_str(needle: &ZStr, haystack: &ZArray) -> Option<bool> {
+    if haystack.is_packed() {
+        in_values_str(needle, haystack.values())
+    } else {
+        in_values_str(needle, haystack.values())
+    }
+}
+
+/// [`in_array_identical`] of the int `needle` over `values`.
+#[inline(always)]
+#[allow(clippy::inline_always)] // one copy per table kind (see `in_array_str`)
+fn in_values_int<'a>(n: i64, values: impl Iterator<Item = &'a Value>) -> Option<bool> {
+    for v in values {
+        match v {
+            Value::Int(x) if *x == n => return Some(true),
+            Value::Reference(r) => {
+                if matches!(&*r.try_borrow()?, Value::Int(x) if *x == n) {
+                    return Some(true);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(false)
+}
+
+/// [`in_array_str`] over `values`.
+#[inline(always)]
+#[allow(clippy::inline_always)] // one copy per table kind (see `in_array_str`)
+fn in_values_str<'a>(needle: &ZStr, values: impl Iterator<Item = &'a Value>) -> Option<bool> {
     let n = needle.as_bytes();
     let eq = |s: &ZStr| ZStr::ptr_eq(s, needle) || s.as_bytes() == n;
-    for v in haystack.values() {
+    for v in values {
         let hit = match v {
             Value::Str(s) => eq(s),
             Value::Reference(r) => matches!(&*r.try_borrow()?, Value::Str(s) if eq(s)),

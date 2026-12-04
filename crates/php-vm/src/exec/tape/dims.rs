@@ -1943,8 +1943,12 @@ pub(super) unsafe fn assign_dim_int(frame: *mut Frame, inst: &Inst) -> bool {
     unsafe { assign_int_any(frame, inst) }
 }
 
-/// The second step of a write with an int offset ([`assign_int_wide`]),
-/// else the write with a string offset ([`assign_dim_key`]).
+/// The second step of a write with an int offset or an append
+/// ([`assign_int_wide`]), else the general write ([`assign_dim`]): the
+/// string-key steps of [`assign_dim_key`] take no int offset and no
+/// append (each looks for a string first), so they are not walked
+/// through on the way, as they were for every `$cv[] = [...]` and
+/// `$cv[$i] = $object`.
 ///
 /// # Safety
 /// As [`fetch_dim`].
@@ -1955,7 +1959,7 @@ unsafe fn assign_int_any(frame: *mut Frame, inst: &Inst) -> bool {
         return true;
     }
     // SAFETY: as above; the path's borrow of the frame has ended.
-    unsafe { assign_dim_key(frame, inst) }
+    unsafe { assign_dim(frame, inst) }
 }
 
 /// `TOp::AssignDimC`, and the int paths' way on: a write with a string
@@ -1973,9 +1977,29 @@ pub(super) unsafe fn assign_dim_key(frame: *mut Frame, inst: &Inst) -> bool {
     if holds_object(unsafe { &*frame }, inst.a as usize) {
         return false;
     }
+    // SAFETY: as above.
+    if wide_value(unsafe { &*frame }, inst) {
+        // SAFETY: the caller's contract, passed on.
+        return unsafe { assign_dim(frame, inst) };
+    }
     // SAFETY: the caller's contract, passed on; the lean path's borrow of
     // the frame has ended.
     unsafe { assign_dim_key_any(frame, inst) }
+}
+
+/// Whether the value operand of a write holds an array or an object (in a
+/// variable or a temporary): no string-key step takes one (each copies a
+/// scalar or a string), the general write ([`assign_dim`]) does, so it
+/// goes there at once (`$cv[$key] = [...]`, `$cv[$key] = new C`).
+#[inline(always)]
+#[allow(clippy::inline_always)] // two loads and a tag test in `assign_dim_key`
+fn wide_value(f: &Frame, inst: &Inst) -> bool {
+    let v = match val_kind(inst) {
+        KIND_CV => f.slots.cvs().get(inst.p).and_then(CvSlot::get),
+        KIND_TMP | KIND_TMPKEEP => f.slots.tmps().get(inst.p),
+        _ => None,
+    };
+    matches!(v, Some(Value::Array(_) | Value::Object(_)))
 }
 
 /// The commonest `$cv[$key] = value` with a string key, without a call
@@ -2001,9 +2025,8 @@ fn assign_str_lean(f: &mut Frame, inst: &Inst) -> bool {
         std::hint::cold_path();
         return false;
     };
-    // An integer in digits is the int key (`ZEND_HANDLE_NUMERIC_STR`);
-    // anything else is the string.
-    let int_key = ArrayKey::small_int(key.as_bytes());
+    // The value is looked at before the key's bytes are: one of another
+    // kind (an array, an object, a temporary) leaves at once.
     let v = match val_kind(inst) {
         KIND_CV => cvs.get(inst.p).and_then(CvSlot::get),
         KIND_LIT => code.literals.get(inst.p),
@@ -2022,6 +2045,9 @@ fn assign_str_lean(f: &mut Frame, inst: &Inst) -> bool {
             return false;
         }
     };
+    // An integer in digits is the int key (`ZEND_HANDLE_NUMERIC_STR`);
+    // anything else is the string.
+    let int_key = ArrayKey::small_int(key.as_bytes());
     let Some(Some(Value::Array(arr))) = cvs.get_mut(inst.a as usize).map(CvSlot::as_mut) else {
         std::hint::cold_path();
         return false;

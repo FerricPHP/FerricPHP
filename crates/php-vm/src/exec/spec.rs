@@ -701,13 +701,38 @@ fn write_refs_in(
     place: PlaceId,
     target: u32,
 ) -> Option<([DimRef<'_>; MAX_WRITE_DIMS], usize)> {
+    write_refs_str_in(f, place, target).map(|r| (r.keys, r.n))
+}
+
+/// The offsets of a dimension chain ([`write_refs_str_in`]), and the
+/// consumed temporaries among them that hold strings: those a completed
+/// write releases ([`release_str_tmps`], C's `FREE_OP2` of each
+/// `FETCH_DIM_W`), without a second walk over the place's segments.
+#[derive(Clone, Copy)]
+struct WriteRefs<'a> {
+    keys: [DimRef<'a>; MAX_WRITE_DIMS],
+    n: usize,
+    str_tmps: [u32; MAX_WRITE_DIMS],
+    n_str: usize,
+}
+
+/// [`write_refs_in`], with the consumed string temporaries among the
+/// offsets noted as they are read ([`WriteRefs`]).
+#[inline(always)]
+#[allow(clippy::inline_always)] // hot offset collection of the nested write paths
+fn write_refs_str_in(f: &Frame, place: PlaceId, target: u32) -> Option<WriteRefs<'_>> {
     let segs = &f.code().places.get(place as usize)?.segs;
     if segs.len() > MAX_WRITE_DIMS {
         std::hint::cold_path();
         return None;
     }
-    let mut keys = [DimRef::Int(0); MAX_WRITE_DIMS];
-    for (key, seg) in keys.iter_mut().zip(segs) {
+    let mut r = WriteRefs {
+        keys: [DimRef::Int(0); MAX_WRITE_DIMS],
+        n: segs.len(),
+        str_tmps: [0; MAX_WRITE_DIMS],
+        n_str: 0,
+    };
+    for (key, seg) in r.keys.iter_mut().zip(segs) {
         let Seg::Dim(dim) = *seg else {
             std::hint::cold_path();
             return None;
@@ -717,8 +742,29 @@ fn write_refs_in(
             return None;
         }
         *key = dim_ref_in(f, dim)?;
+        if let (Operand::Tmp(t), DimRef::Str(_)) = (dim, *key) {
+            if let Some(at) = r.str_tmps.get_mut(r.n_str) {
+                *at = t;
+                r.n_str += 1;
+            }
+        }
     }
-    Some((keys, segs.len()))
+    Some(r)
+}
+
+/// Releases the consumed string temporaries [`write_refs_str_in`] noted
+/// (each still holds its string: the write changed no temporary but the
+/// value's), as [`release_place_str_tmps`] releases them from the place.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a test of the count when there are none
+fn release_str_tmps(f: &mut Frame, tmps: &[u32]) {
+    for &t in tmps {
+        if let Some(slot) = f.slots.tmps_mut().get_mut(t as usize) {
+            if matches!(slot, Value::Str(_)) {
+                *slot = Value::Null;
+            }
+        }
+    }
 }
 
 /// `zend_fetch_dimension_address_inner(ht, dim, BP_VAR_W)`'s lookup of an

@@ -40,9 +40,9 @@ use super::super::{num_bin, Num};
 use super::{
     assign_dims, assign_op_dims, copy_value, cv_dim_hit_in, dim_int_in, dim_key_in, dim_ref_in,
     dim_value_in, dims_value_in, dims_value_of, discard_plain, fetch_dim_w_array, isset_dim_in,
-    plain_value_in, put_tmp, release_place_str_tmps, release_str_tmp_in, store_fetched_in,
-    string_offset_char, table_dim, table_dim_lookup, table_dim_mut, write_keys_in, write_refs_in,
-    DimRef,
+    plain_value_in, put_tmp, release_place_str_tmps, release_str_tmp_in, release_str_tmps,
+    store_fetched_in, string_offset_char, table_dim, table_dim_lookup, table_dim_mut,
+    write_keys_in, write_refs_in, write_refs_str_in, DimRef,
 };
 use crate::opcode::{BinKind, IncDecKind, Op, Operand, PlaceBase, PlaceId, Seg};
 use crate::vm::{CvSlot, ForeachIter, Frame, FrameKind, Vm};
@@ -466,19 +466,19 @@ fn incdec_dim_ref_in(f: &mut Frame, cv: u32, dim: Operand, kind: IncDecKind) -> 
 /// is overwritten where it is (`zend_hash_index_find` on `HT_IS_PACKED`,
 /// inline); otherwise the element is found or added
 /// (`zend_hash_index_lookup`, as null, then overwritten). The replaced
-/// element is released ([`release_elem`]). `false`, nothing changed, when
+/// element is released ([`release_elem`]). `v` back, nothing changed, when
 /// the existing element is a reference (the generic assignment writes
 /// through it).
 #[inline(always)]
 #[allow(clippy::inline_always)] // the packed overwrite is the hot `$a[$i] = $v`
-fn assign_int_dim(tbl: &mut HashTable, i: i64, v: Value) -> bool {
+fn assign_int_dim(tbl: &mut HashTable, i: i64, v: Value) -> Result<(), Value> {
     if let Some(slot) = tbl.get_packed_mut(i) {
         if matches!(slot, Value::Reference(_)) {
             std::hint::cold_path();
-            return false;
+            return Err(v);
         }
         release_elem(std::mem::replace(slot, v));
-        return true;
+        return Ok(());
     }
     assign_int_dim_other(tbl, i, v)
 }
@@ -499,22 +499,22 @@ fn release_elem(old: Value) {
 
 /// [`assign_int_dim`] past a packed hit: an append or a hash table.
 #[inline(never)]
-fn assign_int_dim_other(tbl: &mut HashTable, i: i64, v: Value) -> bool {
+fn assign_int_dim_other(tbl: &mut HashTable, i: i64, v: Value) -> Result<(), Value> {
     let v = match tbl.assign_packed_int(i, v) {
         Ok(old) => {
             if let Some(old) = old {
                 release_elem(old);
             }
-            return true;
+            return Ok(());
         }
         Err(v) => v,
     };
     let (slot, added) = tbl.index_lookup_ex(i);
     if !added && matches!(slot, Value::Reference(_)) {
-        return false;
+        return Err(v);
     }
     release_elem(std::mem::replace(slot, v));
-    true
+    Ok(())
 }
 
 /// `tbl[s] = v` for a string offset with symbol-table semantics
@@ -522,22 +522,22 @@ fn assign_int_dim_other(tbl: &mut HashTable, i: i64, v: Value) -> bool {
 /// then `zend_hash_lookup` by the string's cached hash, or
 /// `zend_hash_index_lookup`): one probe, the element found or added as
 /// null and overwritten where it is (`zend_assign_to_variable`). The
-/// replaced element is released ([`release_elem`]); `false`, nothing
+/// replaced element is released ([`release_elem`]); `v` back, nothing
 /// changed, when it is a reference.
 #[inline(never)]
-fn assign_str_dim(tbl: &mut HashTable, s: &ZStr, v: Value) -> bool {
+fn assign_str_dim(tbl: &mut HashTable, s: &ZStr, v: Value) -> Result<(), Value> {
     let (slot, added) = tbl.sym_lookup_ex(s);
     if added {
         // A new element: the null the lookup added owns nothing.
         std::mem::forget(std::mem::replace(slot, v));
-        return true;
+        return Ok(());
     }
     if matches!(slot, Value::Reference(_)) {
         std::hint::cold_path();
-        return false;
+        return Err(v);
     }
     release_elem(std::mem::replace(slot, v));
-    true
+    Ok(())
 }
 
 /// The offset of an [`Op::AssignDimCv`](crate::opcode::Op::AssignDimCv).
@@ -549,16 +549,20 @@ pub(super) enum WriteDim<'a> {
     Str(&'a ZStr),
 }
 
-/// Stores `v` into `tbl` at `dim`; `false` as [`assign_int_dim`] /
-/// [`assign_str_dim`], or for an append to a full array (the next index
-/// is taken: the generic op throws).
+/// Stores `v` into `tbl` at `dim`; `v` back, nothing changed, as
+/// [`assign_int_dim`] / [`assign_str_dim`], or for an append to a full
+/// array (the next index is taken: the generic op throws).
 #[inline(always)]
 #[allow(clippy::inline_always)]
-pub(super) fn assign_write_dim(tbl: &mut HashTable, dim: WriteDim<'_>, v: Value) -> bool {
+pub(super) fn assign_write_dim(
+    tbl: &mut HashTable,
+    dim: WriteDim<'_>,
+    v: Value,
+) -> Result<(), Value> {
     match dim {
         WriteDim::Int(i) => assign_int_dim(tbl, i, v),
         WriteDim::Str(s) => assign_str_dim(tbl, s, v),
-        WriteDim::Append => tbl.push(v).is_ok(),
+        WriteDim::Append => tbl.try_push(v),
     }
 }
 
@@ -570,10 +574,10 @@ pub(super) fn assign_write_dim(tbl: &mut HashTable, dim: WriteDim<'_>, v: Value)
 #[allow(clippy::inline_always)] // two loads and a compare before the write
 pub(super) fn assign_write_sep(arr: &mut ZArray, dim: WriteDim<'_>, v: Value) -> bool {
     if arr.get_mut_unshared().is_none() {
-        return assign_write_dim(arr.make_mut(), dim, v);
+        return assign_write_dim(arr.make_mut(), dim, v).is_ok();
     }
     match arr.get_mut_unshared() {
-        Some(tbl) => assign_write_dim(tbl, dim, v),
+        Some(tbl) => assign_write_dim(tbl, dim, v).is_ok(),
         // (Not reached: the handle was just found alone.)
         None => false,
     }
@@ -589,6 +593,11 @@ pub(super) fn assign_write_sep(arr: &mut ZArray, dim: WriteDim<'_>, v: Value) ->
 /// overwritten, like the generic walk's `descend`). Returns `false`
 /// otherwise, having changed nothing but possibly the separation the
 /// generic write repeats as a no-op.
+///
+/// A consumed value temporary moves into the element
+/// ([`take_dim_value_in`]), as C's `ZEND_ASSIGN_DIM` with a `TMP_VAR`
+/// `OP_DATA` moves it: no handle added and then the temporary's released
+/// (an out-of-line drop of an array or an object) after the store.
 #[inline(always)]
 #[allow(clippy::inline_always)] // hot array-dimension write of the dispatch loops
 pub(in crate::exec) fn assign_dim_cv_in(
@@ -597,7 +606,7 @@ pub(in crate::exec) fn assign_dim_cv_in(
     dim: Operand,
     val: Operand,
 ) -> bool {
-    let Some(v) = dim_value_in(f, val) else {
+    let Some(v) = take_dim_value_in(f, val) else {
         return false;
     };
     // A string offset stays borrowed: an existing element needs no key of
@@ -609,63 +618,89 @@ pub(in crate::exec) fn assign_dim_cv_in(
     } else if let Some(DimRef::Str(s)) = dim_ref_in(f, dim) {
         WriteDim::Str(s)
     } else {
+        untake_dim_value_in(f, val, v);
         return false;
     };
     let str_dim = matches!(wd, WriteDim::Str(_));
-    let Some(slot) = f.slots.cvs().get(cv as usize) else {
-        return false;
-    };
-    // SAFETY: the offset borrows another operand (a string offset is never
-    // the array-holding slot itself) and `v` is an owned copy; nothing
-    // else reads or writes this slot while the array in it is updated.
-    let val_mut = unsafe { slot.get_mut_unchecked() };
-    let ok = match val_mut {
-        Some(Value::Array(arr)) => {
-            if f.symtab_attached() {
-                f.unsync_cv_from_symtab(cv);
-                let ok = assign_write_dim(arr.make_mut(), wd, v);
-                f.sync_cv_to_symtab(cv, &Value::Array(arr.clone()));
-                ok
-            } else {
-                assign_write_dim(arr.make_mut(), wd, v)
+    let res = match f.slots.cvs().get(cv as usize) {
+        // SAFETY: the offset borrows another operand (a string offset is
+        // never the array-holding slot itself) and `v` is owned; nothing
+        // else reads or writes this slot while the array in it is updated.
+        Some(slot) => match unsafe { slot.get_mut_unchecked() } {
+            Some(Value::Array(arr)) => {
+                if f.symtab_attached() {
+                    f.unsync_cv_from_symtab(cv);
+                    let res = assign_write_dim(arr.make_mut(), wd, v);
+                    f.sync_cv_to_symtab(cv, &Value::Array(arr.clone()));
+                    res
+                } else {
+                    assign_write_dim(arr.make_mut(), wd, v)
+                }
             }
-        }
-        Some(Value::Reference(r)) => {
-            let Some(mut guard) = r.try_borrow_mut() else {
-                return false;
-            };
-            let Value::Array(arr) = &mut *guard else {
-                return false;
-            };
-            assign_write_dim(arr.make_mut(), wd, v)
-        }
-        _ => return false,
+            Some(Value::Reference(r)) => match r.try_borrow_mut() {
+                Some(mut guard) => match &mut *guard {
+                    Value::Array(arr) => assign_write_dim(arr.make_mut(), wd, v),
+                    _ => Err(v),
+                },
+                None => Err(v),
+            },
+            _ => Err(v),
+        },
+        None => Err(v),
     };
-    if !ok {
+    if let Err(v) = res {
+        untake_dim_value_in(f, val, v);
         return false;
     }
     if str_dim {
         release_str_tmp_in(f, dim);
     }
-    if let Operand::Tmp(t) = val {
-        if let Some(slot) = f.slots.tmps_mut().get_mut(t as usize) {
-            put_tmp(slot, Value::Null);
-        }
-    }
     true
 }
 
+/// The value operand of an element write (`ZEND_ASSIGN_DIM`'s `OP_DATA`):
+/// a plain value, an array or an object ([`dim_value_in`]), moved out of
+/// a consumed temporary (its slot left `Null`) rather than copied, as C
+/// moves a `TMP_VAR`'s value into the element. [`untake_dim_value_in`]
+/// gives it back when the write does not happen.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the head of every element write
+fn take_dim_value_in(f: &mut Frame, op: Operand) -> Option<Value> {
+    if let Operand::Tmp(t) = op {
+        let slot = f.slots.tmps_mut().get_mut(t as usize)?;
+        if !(slot.is_plain() || matches!(slot, Value::Array(_) | Value::Object(_))) {
+            std::hint::cold_path();
+            return None;
+        }
+        return Some(std::mem::take(slot));
+    }
+    dim_value_in(f, op)
+}
+
+/// Gives back a value [`take_dim_value_in`] took, for a write that did not
+/// happen: a consumed temporary's goes back into its slot (which holds the
+/// `Null` the take left: nothing to release); a copy is released (the
+/// operand it was copied from keeps what it holds alive).
+#[inline(always)]
+#[allow(clippy::inline_always)] // the failure tail of every element write
+fn untake_dim_value_in(f: &mut Frame, op: Operand, v: Value) {
+    if let Operand::Tmp(t) = op {
+        if let Some(slot) = f.slots.tmps_mut().get_mut(t as usize) {
+            std::mem::forget(std::mem::replace(slot, v));
+            return;
+        }
+    }
+    drop(v);
+}
+
 /// [`Op::AssignDimsCv`](crate::opcode::Op::AssignDimsCv): `$cv[d1][d2]... =
-/// val;` when `$cv` holds an array (not a reference), every offset is an
-/// int or a string and the value is plain ([`assign_dims`]); the offset
-/// and `OP_DATA` temporaries are consumed. Returns `false` otherwise,
-/// having changed nothing but possibly separations the generic write
-/// repeats.
-///
-/// What this plain path leaves goes on to [`assign_dims_wide_in`] (arrays
-/// and objects written or written over, the array behind a reference),
-/// which the generic place walk ran before: 31,000 writes a request of a
-/// large framework application's page.
+/// val;` when every offset is an int or a string: in a frame without a
+/// symbol table, [`assign_dims_wide_in`] (one pass: the offsets read
+/// once, the chain walked once, whatever the value and the element
+/// written over); with one, the plain path ([`assign_dims_plain_in`]).
+/// The offset and `OP_DATA` temporaries are consumed. Returns `false`
+/// otherwise, having changed nothing but possibly separations and created
+/// empty arrays the generic write repeats as no-ops.
 #[inline]
 pub(in crate::exec) fn assign_dims_cv_in(
     f: &mut Frame,
@@ -673,12 +708,18 @@ pub(in crate::exec) fn assign_dims_cv_in(
     place: PlaceId,
     val: Operand,
 ) -> bool {
-    assign_dims_plain_in(f, cv, place, val) || assign_dims_wide_in(f, cv, place, val)
+    if f.symtab_attached() {
+        std::hint::cold_path();
+        return assign_dims_plain_in(f, cv, place, val);
+    }
+    assign_dims_wide_in(f, cv, place, val)
 }
 
-/// The plain path of [`assign_dims_cv_in`].
-#[inline(always)]
-#[allow(clippy::inline_always)] // the body of `assign_dims_cv_in`
+/// [`assign_dims_cv_in`] in a frame whose symbol table is attached: `$cv`
+/// holds an array (not a reference), the value is plain ([`assign_dims`])
+/// and so is the element written over, and the variable is mirrored into
+/// the symbol table around the write.
+#[inline(never)]
 fn assign_dims_plain_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) -> bool {
     let Some((keys, n)) = write_refs_in(f, place, cv) else {
         return false;
@@ -714,64 +755,66 @@ fn assign_dims_plain_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) ->
     true
 }
 
-/// [`assign_dims_cv_in`] for what it leaves to the generic place walk
-/// and C runs on the same fast path (`ZEND_FETCH_DIM_W` along the chain,
-/// then `ZEND_ASSIGN_DIM` + `OP_DATA` and `zend_assign_to_variable`): a
-/// value that is an array or an object (a new handle of it), an element
-/// written over that is an array or an object (released after the store,
-/// a possible root; a destructor it owes runs at the row's safe point,
-/// before the next op, as C runs it inside the assignment), and the array
-/// held through a reference (a `global`, a by-reference parameter). Every
-/// offset an int or a string, the containers on the way arrays (each
-/// separated when shared) or missing or null (made empty arrays), the
-/// element no reference. A frame with a symbol table, an element or a
-/// container that is a reference, an object, a string or `false` on the
-/// way: `false`, nothing changed but separations and created empty
-/// arrays the generic write repeats as no-ops (it would create them too).
-#[inline(never)]
+/// [`assign_dims_cv_in`] in a frame without a symbol table, as C runs it
+/// (`ZEND_FETCH_DIM_W` along the chain, then `ZEND_ASSIGN_DIM` +
+/// `OP_DATA` and `zend_assign_to_variable`): the value plain, an array or
+/// an object (a new handle of a variable's; a consumed temporary's moved,
+/// [`take_dim_value_in`]), the element written over anything but a
+/// reference (an array or an object released after the store, a possible
+/// root; a destructor it owes runs at the row's safe point, before the
+/// next op, as C runs it inside the assignment), the array held directly
+/// or through a reference (a `global`, a by-reference parameter). Every
+/// offset an int or a string, read once ([`write_refs_str_in`], which
+/// also notes the string temporaries to release), the containers on the
+/// way arrays (each separated when shared) or missing or null (made empty
+/// arrays). An element or a container that is a reference, an object, a
+/// string or `false` on the way: `false`, nothing changed but separations
+/// and created empty arrays the generic write repeats as no-ops (it would
+/// create them too), a moved value back in its temporary.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the body of `assign_dims_cv_in`
 fn assign_dims_wide_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) -> bool {
-    if f.symtab_attached() {
-        std::hint::cold_path();
-        return false;
-    }
-    let Some((keys, n)) = write_refs_in(f, place, cv) else {
+    let Some(v) = take_dim_value_in(f, val) else {
         std::hint::cold_path();
         return false;
     };
-    let Some(v) = dim_value_in(f, val) else {
+    let Some(refs) = write_refs_str_in(f, place, cv) else {
         std::hint::cold_path();
+        untake_dim_value_in(f, val, v);
         return false;
     };
-    let Some(slot) = f.slots.cvs().get(cv as usize) else {
-        std::hint::cold_path();
-        return false;
-    };
-    // SAFETY: the value is an owned handle and the offsets live in other
-    // slots ([`write_refs_in`] refuses one read from this variable);
-    // nothing else borrows the slot while the array in it is updated.
-    let res = match unsafe { slot.get_mut_unchecked() } {
-        Some(Value::Array(arr)) => assign_dims_wide(arr.make_mut(), &keys[..n], v),
-        Some(Value::Reference(r)) => match r.try_borrow_mut() {
-            Some(mut held) => match &mut *held {
-                Value::Array(arr) => assign_dims_wide(arr.make_mut(), &keys[..n], v),
-                _ => Err(v),
+    let (str_tmps, n_str) = (refs.str_tmps, refs.n_str);
+    let keys = &refs.keys[..refs.n];
+    let res = match f.slots.cvs().get(cv as usize) {
+        // SAFETY: the value is owned and the offsets live in other slots
+        // ([`write_refs_str_in`] refuses one read from this variable);
+        // nothing else borrows the slot while the array in it is updated.
+        Some(slot) => match unsafe { slot.get_mut_unchecked() } {
+            Some(Value::Array(arr)) => assign_dims_wide(arr.make_mut(), keys, v),
+            Some(Value::Reference(r)) => match r.try_borrow_mut() {
+                Some(mut held) => match &mut *held {
+                    Value::Array(arr) => assign_dims_wide(arr.make_mut(), keys, v),
+                    _ => Err(v),
+                },
+                None => Err(v),
             },
-            None => Err(v),
+            _ => Err(v),
         },
-        _ => Err(v),
+        None => Err(v),
     };
-    let Ok(old) = res else {
-        std::hint::cold_path();
-        return false;
+    let old = match res {
+        Ok(old) => old,
+        Err(v) => {
+            std::hint::cold_path();
+            untake_dim_value_in(f, val, v);
+            return false;
+        }
     };
     if let Some(old) = old {
         release_elem(old);
     }
-    release_place_str_tmps(f, place);
-    if let Operand::Tmp(t) = val {
-        if let Some(slot) = f.slots.tmps_mut().get_mut(t as usize) {
-            put_tmp(slot, Value::Null);
-        }
+    if n_str != 0 {
+        release_str_tmps(f, str_tmps.get(..n_str).unwrap_or(&[]));
     }
     true
 }
@@ -782,6 +825,8 @@ fn assign_dims_wide_in(f: &mut Frame, cv: u32, place: PlaceId, val: Operand) -> 
 /// then `v` stored over any element that is no reference, or added
 /// (`ZEND_ASSIGN_DIM`'s `zend_hash_lookup` and `zend_assign_to_variable`).
 /// The old element (`None` for a new key) on success; `v` back otherwise.
+#[inline(always)]
+#[allow(clippy::inline_always)] // the walk of `assign_dims_wide_in`, its one caller
 fn assign_dims_wide(
     mut tbl: &mut HashTable,
     keys: &[DimRef<'_>],
@@ -824,9 +869,10 @@ pub(in crate::exec) fn assign_op_dims_cv_in(
     place: PlaceId,
     val: Operand,
 ) -> bool {
-    let Some((keys, n)) = write_refs_in(f, place, cv) else {
+    let Some(refs) = write_refs_str_in(f, place, cv) else {
         return false;
     };
+    let (str_tmps, n_str) = (refs.str_tmps, refs.n_str);
     let Some(y) = Vm::peek_num(f, val) else {
         return false;
     };
@@ -834,20 +880,22 @@ pub(in crate::exec) fn assign_op_dims_cv_in(
         return false;
     };
     // SAFETY: `y` is a copied number and the offsets live in other slots
-    // ([`write_refs_in`] refuses one read from this variable).
+    // ([`write_refs_str_in`] refuses one read from this variable).
     let val_mut = unsafe { slot.get_mut_unchecked() };
     let Some(Value::Array(arr)) = val_mut else {
         return false;
     };
     f.unsync_cv_from_symtab(cv);
-    let ok = assign_op_dims(arr.make_mut(), &keys[..n], op, y);
+    let ok = assign_op_dims(arr.make_mut(), &refs.keys[..refs.n], op, y);
     if f.symtab_attached() {
         f.sync_cv_to_symtab(cv, &Value::Array(arr.clone()));
     }
     if !ok {
         return false;
     }
-    release_place_str_tmps(f, place);
+    if n_str != 0 {
+        release_str_tmps(f, str_tmps.get(..n_str).unwrap_or(&[]));
+    }
     true
 }
 
@@ -1209,6 +1257,528 @@ mod tests {
         drop(vm);
         let out = sink.0.borrow().clone();
         String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// Nested element writes (`Op::AssignDimsCv`, one pass in a frame
+    /// without a symbol table): array and object values from temporaries,
+    /// literals and variables, string offsets in temporaries (released),
+    /// numeric-string offsets, auto-vivified levels, objects written over
+    /// (destructors before the next statement), copy-on-write, the
+    /// variable's own array as the value, references as the element and as
+    /// a container, scalar, string and `false` containers, `ArrayAccess`
+    /// at a level, the next index taken, and the reference counts after.
+    /// Run twice. Expected output from C PHP 8.5.
+    #[test]
+    fn nested_writes_match_php() {
+        let out = run(r#"<?php
+class D { function __construct(public $n) {} function __destruct() { echo "~D{$this->n};"; } }
+class AA implements ArrayAccess {
+    public $d = [];
+    function offsetExists($o): bool { return isset($this->d[$o]); }
+    function offsetGet($o): mixed { echo "get($o);"; return $this->d[$o] ?? null; }
+    function offsetSet($o, $v): void { echo "set(" . var_export($o, true) . ");"; if ($o === null) $this->d[] = $v; else $this->d[$o] = $v; }
+    function offsetUnset($o): void {}
+}
+function mk($i) { return ['v' => $i, 'w' => [$i]]; }
+function nested($r) {
+    $a = [];
+    $k = 'key';
+    for ($i = 0; $i < 3; $i++) {
+        $a[$k . $i]['x'] = mk($i);          // tmp array value, string tmp offset
+        $a[$i][$k] = [$i, $i + 1];          // literal array value
+        $a['n'][$i . ''] = $i;              // numeric-string tmp offset: int key
+        $a['o'][$i] = new D("$i");       // object value
+        $a['o'][$i] = new D("$i'");      // object over object: destructor
+        echo "after$i;";
+        $a['p'][] = mk($i);                 // append of a tmp array
+        $a['q'][$k][$i][] = $i;             // four levels, auto-vivified
+    }
+    echo "\n";
+    var_dump(array_keys($a), $a['n'], $a['key1'], $a['q']);
+    unset($a['o']);
+    echo "\n";
+    // copy-on-write: the copy keeps its old elements
+    $b = $a;
+    $b['key0']['x'] = mk(9);
+    $b[1]['key'] = 'replaced';
+    var_dump($a['key0']['x']['v'], $b['key0']['x']['v'], $a[1]['key'], $b[1]['key']);
+    // a value that is the variable itself
+    $c = ['z' => 1];
+    $c['self']['s'] = $c;
+    var_dump($c);
+    // references inside the array and as the container
+    $e = ['r' => ['t' => 1]];
+    $ref = &$e['r']['t'];
+    $e['r']['t'] = [5];
+    var_dump($ref);
+    $inner = ['u' => 0];
+    $f = ['m' => &$inner];
+    $f['m']['u'] = new D("in");
+    $f['m']['u'] = [7];
+    echo "\n";
+    var_dump($inner);
+    $g = [1];
+    $h = &$g;
+    $g['a']['b'] = mk(2);
+    var_dump($h['a']['b']['v']);
+    // null / missing levels auto-vivify, false is deprecated, scalars and strings fail
+    $n = null;
+    $n['a']['b'] = [1];
+    var_dump($n);
+    $s = ['x' => 5, 'y' => 'str', 'z' => false];
+    try { $s['x']['k'] = [1]; } catch (Error $ex) { echo get_class($ex), ': ', $ex->getMessage(), "\n"; }
+    try { $s['y']['k'] = [1]; } catch (Error $ex) { echo get_class($ex), ': ', $ex->getMessage(), "\n"; }
+    try { $s['y'][0] = [1]; } catch (Error $ex) { echo get_class($ex), ': ', $ex->getMessage(), "\n"; }
+    $s['z']['k'] = [2];
+    var_dump($s['z']);
+    // ArrayAccess at a level
+    $o = ['obj' => new AA];
+    $o['obj']['k'] = [3];
+    $o['obj'][] = new D("aa");
+    echo "\n";
+    var_dump(count($o['obj']->d));
+    // next element occupied
+    $m = [PHP_INT_MAX => 1];
+    try { $m[] = [1]; } catch (Error $ex) { echo $ex->getMessage(), "\n"; }
+    $mm = ['l' => [PHP_INT_MAX => 1]];
+    try { $mm['l'][] = [1]; } catch (Error $ex) { echo $ex->getMessage(), "\n"; }
+    // refcounts
+    $arr = [1, 2];
+    $t = [];
+    $t['a']['b'] = $arr;
+    $t['c'] = $arr;
+    debug_zval_dump($arr);
+    $t['d']['e'] = mk(1);
+    debug_zval_dump($t['d']);
+    $obj = new stdClass;
+    $t['o']['p'] = $obj;
+    $t['q'] = $obj;
+    debug_zval_dump($obj);
+}
+for ($r = 0; $r < 2; $r++) { nested($r); echo "--\n"; }
+"#);
+        let once = r#"~D0;after0;~D1;after1;~D2;after2;
+array(10) {
+  [0]=>
+  string(4) "key0"
+  [1]=>
+  int(0)
+  [2]=>
+  string(1) "n"
+  [3]=>
+  string(1) "o"
+  [4]=>
+  string(1) "p"
+  [5]=>
+  string(1) "q"
+  [6]=>
+  string(4) "key1"
+  [7]=>
+  int(1)
+  [8]=>
+  string(4) "key2"
+  [9]=>
+  int(2)
+}
+array(3) {
+  [0]=>
+  int(0)
+  [1]=>
+  int(1)
+  [2]=>
+  int(2)
+}
+array(1) {
+  ["x"]=>
+  array(2) {
+    ["v"]=>
+    int(1)
+    ["w"]=>
+    array(1) {
+      [0]=>
+      int(1)
+    }
+  }
+}
+array(1) {
+  ["key"]=>
+  array(3) {
+    [0]=>
+    array(1) {
+      [0]=>
+      int(0)
+    }
+    [1]=>
+    array(1) {
+      [0]=>
+      int(1)
+    }
+    [2]=>
+    array(1) {
+      [0]=>
+      int(2)
+    }
+  }
+}
+~D0';~D1';~D2';
+int(0)
+int(9)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+string(8) "replaced"
+array(2) {
+  ["z"]=>
+  int(1)
+  ["self"]=>
+  array(1) {
+    ["s"]=>
+    array(1) {
+      ["z"]=>
+      int(1)
+    }
+  }
+}
+array(1) {
+  [0]=>
+  int(5)
+}
+~Din;
+array(1) {
+  ["u"]=>
+  array(1) {
+    [0]=>
+    int(7)
+  }
+}
+int(2)
+array(1) {
+  ["a"]=>
+  array(1) {
+    ["b"]=>
+    array(1) {
+      [0]=>
+      int(1)
+    }
+  }
+}
+Error: Cannot use a scalar value as an array
+TypeError: Cannot access offset of type string on string
+
+Warning: Array to string conversion in t.php on line 59
+
+Warning: Only the first byte will be assigned to the string offset in t.php on line 59
+
+Deprecated: Automatic conversion of false to array is deprecated in t.php on line 60
+array(1) {
+  ["k"]=>
+  array(1) {
+    [0]=>
+    int(2)
+  }
+}
+set('k');set(NULL);
+int(2)
+Cannot add element to the array as the next element is already occupied
+Cannot add element to the array as the next element is already occupied
+array(2) packed refcount(5){
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(1) refcount(2){
+  ["e"]=>
+  array(2) refcount(1){
+    ["v"]=>
+    int(1)
+    ["w"]=>
+    array(1) packed refcount(1){
+      [0]=>
+      int(1)
+    }
+  }
+}
+object(stdClass)#1 (0) refcount(4){
+}
+~Daa;"#;
+        assert_eq!(out, format!("{once}--\n{once}--\n"));
+    }
+
+    /// Single element writes on the tape rows (`AssignDimIC`, `AssignDimC`
+    /// and the general write they end in): appends and int, string,
+    /// numeric-string and literal offsets with array and object values
+    /// (a consumed temporary's moved into the element), objects written
+    /// over, copy-on-write, a reference element, the array behind a
+    /// reference, null, `false`, scalar and string containers, the next
+    /// index taken and `ArrayAccess`; nested writes in a frame with a
+    /// symbol table; strict `in_array()` over packed and hash tables with
+    /// every needle type (`-0.0`, `NAN`, arrays, objects, references).
+    /// Expected output from C PHP 8.5.
+    #[test]
+    fn element_writes_and_strict_in_array_match_php() {
+        let out = run(r#"<?php
+class D { function __construct(public $n) {} function __destruct() { echo "~D{$this->n};"; } }
+function mk($i) { return [$i, $i * 2]; }
+function single($r) {
+    $a = [];
+    $l = [];
+    $h = ['k' => 0];
+    for ($i = 0; $i < 4; $i++) {
+        $l[] = mk($i);                  // append of a temporary array
+        $l[] = new D("$i");          // append of a temporary object
+        $l[$i] = [$i];                  // int offset over an array
+        $k = "s$i";
+        $h[$k] = mk($i);                // string offset in a variable, tmp array
+        $h['s' . $i] = [$i];            // string offset in a temporary, over an array
+        $h[$i . ''] = mk($i);           // numeric string temporary: int key
+        $h['lit'] = new D("lit$i");  // literal key, object over object
+        echo "a$i;";
+        $v = [$i];
+        $h['cv'] = $v;                  // array from a variable
+        $a[$i] = $h;                    // the whole table as a value
+    }
+    echo "\n";
+    var_dump(count($l), $l[0], $l[7] instanceof D, array_keys($h), $h[2], $h['cv'], count($a));
+    debug_zval_dump($v);
+    unset($l, $a);
+    $h['lit'] = 0;
+    echo "\n";
+    // copy-on-write of a shared table
+    $c = ['x' => [1]];
+    $d = $c;
+    $d['x'] = mk(5);
+    $d[] = mk(6);
+    var_dump($c, $d);
+    // a reference element is written through
+    $e = [0, ['in']];
+    $ref = &$e[1];
+    $e[1] = mk(7);
+    var_dump($ref);
+    // the array behind a reference
+    $g = [];
+    $gr = &$g;
+    $gr['q'] = mk(8);
+    $gr[] = new D("g");
+    echo count($g), "\n";
+    $g = null;
+    echo "\n";
+    // scalars, strings, null, false as the container
+    $s = 5;
+    try { $s['k'] = [1]; } catch (Error $ex) { echo $ex->getMessage(), "\n"; }
+    $n = null;
+    $n['k'] = mk(1);
+    $n[] = mk(2);
+    var_dump($n);
+    $f = false;
+    $f[] = [1];
+    var_dump($f);
+    $str = 'abc';
+    try { $str[] = [1]; } catch (Error $ex) { echo $ex->getMessage(), "\n"; }
+    try { $str['x'] = 'y'; } catch (Error $ex) { echo get_class($ex), ': ', $ex->getMessage(), "\n"; }
+    // the next index taken
+    $m = [PHP_INT_MAX => 1];
+    try { $m[] = mk(1); } catch (Error $ex) { echo $ex->getMessage(), "\n"; }
+    // ArrayAccess
+    $o = new ArrayObject([]);
+    $o['k'] = mk(3);
+    $o[] = [4];
+    var_dump(count($o));
+}
+for ($r = 0; $r < 2; $r++) { single($r); echo "--\n"; }
+
+function symtab() {
+    $name = 'dyn';
+    $$name = ['p' => []];
+    $a = ['x' => []];
+    $a['x']['y'] = 1;
+    $a['x']['z'] = [2];
+    $a['w']['v'] = new stdClass;
+    $a['n'] = [3];
+    $dyn['p']['q'] = 'r';
+    var_dump(get_defined_vars()['a'], $dyn);
+}
+symtab();
+
+function search() {
+    $o1 = new stdClass; $o2 = new stdClass;
+    $x = 'needle';
+    $hay = ['a', 'b', 'nee' . 'dle', 1, 2.0, -0.0, NAN, null, false, [1, 2], $o1];
+    $hash = ['k1' => 'a', 'k2' => 1, 'k3' => 'needle', 'k4' => 2.0, 'k5' => [1, 2], 'k6' => $o1];
+    unset($hash['k1']);
+    $r = 'refd'; $withref = [1, &$r, 3]; $intref = 7; $withref[] = &$intref;
+    $cases = [];
+    foreach ([$hay, $hash, $withref, []] as $arr) {
+        $row = [];
+        foreach (['needle', 'a', 'z', '1', 1, 2, 2.0, 0.0, -0.0, NAN, null, false, true, [1, 2], [2, 1], $o1, $o2, 'refd', 7, 3] as $n) {
+            $row[] = in_array($n, $arr, true) ? 'T' : 'F';
+        }
+        echo implode('', $row), "\n";
+    }
+    $big = range(0, 99);
+    $bigs = array_map('strval', $big);
+    $hs = array_flip($bigs);
+    $hs = array_flip($hs);
+    for ($i = 0; $i < 3; $i++) {
+        echo in_array(99, $big, true) ? 'T' : 'F', in_array('99', $big, true) ? 'T' : 'F',
+            in_array('99', $bigs, true) ? 'T' : 'F', in_array(99, $bigs, true) ? 'T' : 'F',
+            in_array('5' . '0', $hs, true) ? 'T' : 'F', in_array(50, $hs, true) ? 'T' : 'F',
+            in_array('100', $hs, true) ? 'T' : 'F', "\n";
+    }
+}
+search();
+"#);
+        let once = r#"a0;~D0;a1;a2;~D1;a3;
+int(8)
+array(1) {
+  [0]=>
+  int(0)
+}
+bool(true)
+array(11) {
+  [0]=>
+  string(1) "k"
+  [1]=>
+  string(2) "s0"
+  [2]=>
+  int(0)
+  [3]=>
+  string(3) "lit"
+  [4]=>
+  string(2) "cv"
+  [5]=>
+  string(2) "s1"
+  [6]=>
+  int(1)
+  [7]=>
+  string(2) "s2"
+  [8]=>
+  int(2)
+  [9]=>
+  string(2) "s3"
+  [10]=>
+  int(3)
+}
+array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(4)
+}
+array(1) {
+  [0]=>
+  int(3)
+}
+int(4)
+array(1) packed refcount(3){
+  [0]=>
+  int(3)
+}
+~D2;~D3;~Dlit0;~Dlit1;~Dlit2;~Dlit3;
+array(1) {
+  ["x"]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+array(2) {
+  ["x"]=>
+  array(2) {
+    [0]=>
+    int(5)
+    [1]=>
+    int(10)
+  }
+  [0]=>
+  array(2) {
+    [0]=>
+    int(6)
+    [1]=>
+    int(12)
+  }
+}
+array(2) {
+  [0]=>
+  int(7)
+  [1]=>
+  int(14)
+}
+2
+~Dg;
+Cannot use a scalar value as an array
+array(2) {
+  ["k"]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+  [0]=>
+  array(2) {
+    [0]=>
+    int(2)
+    [1]=>
+    int(4)
+  }
+}
+
+Deprecated: Automatic conversion of false to array is deprecated in t.php on line 55
+array(1) {
+  [0]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+[] operator not supported for strings
+TypeError: Cannot access offset of type string on string
+Cannot add element to the array as the next element is already occupied
+int(2)
+"#;
+        let rest = r#"array(3) {
+  ["x"]=>
+  array(2) {
+    ["y"]=>
+    int(1)
+    ["z"]=>
+    array(1) {
+      [0]=>
+      int(2)
+    }
+  }
+  ["w"]=>
+  array(1) {
+    ["v"]=>
+    object(stdClass)#1 (0) {
+    }
+  }
+  ["n"]=>
+  array(1) {
+    [0]=>
+    int(3)
+  }
+}
+array(1) {
+  ["p"]=>
+  array(1) {
+    ["q"]=>
+    string(1) "r"
+  }
+}
+TTFFTFTTTFTTFTFTFFFF
+TFFFTFTFFFFFFTFTFFFF
+FFFFTFFFFFFFFFFFFTTT
+FFFFFFFFFFFFFFFFFFFF
+TFTFFTF
+TFTFFTF
+TFTFFTF
+"#;
+        assert_eq!(out, format!("{once}--\n{once}--\n{rest}"));
     }
 
     /// Reads and `isset`/`empty` with string offsets that are integer keys
