@@ -2707,32 +2707,80 @@ fn release_tmp_in_place(t: &mut Value) {
     }
 }
 
+/// The tag byte of `Value::Str`, the first of the five handle variants
+/// (`Str`, `Array`, `Object`, `Resource`, `Reference`, in php-src's type
+/// order: `Value` is `repr(u8)` with its variants in that order).
+const CV_TAG_STR: u8 = 4;
+/// How many handle variants follow from [`CV_TAG_STR`] on.
+const CV_HANDLE_TAGS: u8 = 5;
+
+/// [`release_tmp_in_place`] of four adjacent temporaries
+/// ([`Frame::release_direct_tmps`]), in order. Four `null`s, the usual
+/// four, cost one test of their tags or'ed together; scalars are
+/// overwritten with `null` (they own nothing); only when one is counted
+/// is each released in turn.
+#[inline(always)]
+#[allow(clippy::inline_always)] // once per four temporaries of a return
+fn release_four_tmps(four: &mut [Value; 4]) {
+    if !four
+        .iter()
+        .fold(false, |any, t| any | !matches!(t, Value::Null))
+    {
+        return;
+    }
+    if four.iter().fold(false, |any, t| any | is_counted(t)) {
+        for t in four {
+            release_tmp_in_place(t);
+        }
+    } else {
+        for t in four {
+            // A scalar owns nothing: overwritten, not dropped.
+            std::mem::forget(std::mem::replace(t, Value::Null));
+        }
+    }
+}
+
 /// Releases a compiled variable of a returning frame in place
 /// (`i_free_compiled_variables`, with its `gc_check_possible_root`).
 ///
 /// C's loop tests each variable once, `Z_REFCOUNTED_P(cv)`, and does
 /// nothing more for one that owns nothing. So does this: the five handle
 /// kinds (`Str`, `Array`, `Object`, `Resource`, `Reference`) have adjacent
-/// tags, and the `matches!` below is one subtraction and one compare of
-/// the tag where the value is. An undefined variable or a scalar then
-/// costs the store of the undefined state; a string an inline count
-/// decrement; an array, an object, a resource or a reference one call
-/// ([`release_rooted_cv`]). The `match` on each kind before (scalar,
-/// string, reference, undefined, in turn) tested the tag with a chain of
-/// four compares for every variable that was not a scalar.
+/// tags, and the test below is one subtraction and one compare of the tag
+/// byte where the value is (`Z_REFCOUNTED_P`). An undefined variable or a
+/// scalar then costs the store of the undefined state; a string an inline
+/// count decrement; an array, an object, a resource or a reference one
+/// call ([`release_rooted_cv`]). Written as a `matches!` of the five
+/// variants, the compiler tested the tag with a chain of compares (a
+/// scalar, then a string, a reference, the undefined state in turn: ~11
+/// instructions for an undefined variable, against 8 now).
 #[inline(always)]
 #[allow(clippy::inline_always)] // once per compiled variable of a return
 fn release_cv_in_place(slot: &mut Option<Value>) {
-    if matches!(
-        slot,
-        Some(
-            Value::Str(_)
-                | Value::Array(_)
-                | Value::Object(_)
-                | Value::Resource(_)
-                | Value::Reference(_)
+    // SAFETY: `Option<Value>` is 16 bytes whose first byte is `Value`'s
+    // tag (`repr(u8)`), `None` being a value of that byte that is no
+    // variant's (the layout `Value::release_opt` relies on); the byte is
+    // initialised whatever the slot holds.
+    let tag = unsafe {
+        std::ptr::from_ref::<Option<Value>>(slot)
+            .cast::<u8>()
+            .read()
+    };
+    let counted = tag.wrapping_sub(CV_TAG_STR) < CV_HANDLE_TAGS;
+    debug_assert_eq!(
+        counted,
+        matches!(
+            slot,
+            Some(
+                Value::Str(_)
+                    | Value::Array(_)
+                    | Value::Object(_)
+                    | Value::Resource(_)
+                    | Value::Reference(_)
+            )
         )
-    ) {
+    );
+    if counted {
         // The value taken out (the slot left undefined first, as before),
         // then released: the taken tag is one of the five, so the string
         // test is one compare.
@@ -4586,19 +4634,20 @@ impl Frame {
     /// roots, in variable order), then a method's `$this` (its possible
     /// root first) and scopes, as [`Frame::release_returning`] releases
     /// them, then the call's fields. A plan's frame has no closure and no
-    /// argument buffer to release.
+    /// argument buffer to release. `caller` is the calling frame, whose
+    /// `$this` is read only for a frame that holds a handle (it decides
+    /// the possible root of this frame's `$this`).
     ///
     /// ref: Zend/zend_vm_def.h (`zend_leave_helper`'s first branch),
     /// Zend/zend_execute.c (`i_free_compiled_variables`).
     #[inline(always)]
     #[allow(clippy::inline_always)] // part of every planned return
-    pub(crate) fn release_plain(&mut self, caller_this: Option<&Obj>) {
+    pub(crate) fn release_plain(&mut self, caller: &Frame) {
         // TODO(ALIGNING_DATA.md step 1): C frees no temporary here
         // (`zend_leave_helper` has no loop over them: every `TMP` is
         // consumed, or freed by `ZEND_FREE`/`FE_FREE`, before `RETURN`).
-        // This sweep goes once that invariant, asserted in debug builds at
-        // the top of `release_direct_tmps`, is known to hold for our
-        // compiler's code.
+        // This sweep goes once that invariant holds for our compiler's code
+        // and handlers (see `release_direct_tmps` for one that does not).
         self.release_direct_tmps();
         // `i_free_compiled_variables`: `i_zval_ptr_dtor` of each variable,
         // in order.
@@ -4607,19 +4656,25 @@ impl Frame {
         }
         // `call_info & (ZEND_CALL_FREE_EXTRA_ARGS | ZEND_CALL_RELEASE_THIS
         // | ZEND_CALL_CLOSURE)`: one test for everything a plain
-        // function's call does not hold (a variadic call's extra arguments,
-        // `$this`, a closure, a method's scopes), the fields or'ed without
-        // a branch each. Before, the extra arguments, the two handles and
-        // the scopes were three tests and a flag's store, taken on every
-        // return.
-        let handles = self.this.is_some()
-            | self.closure.is_some()
-            | self.scope.is_some()
-            | self.called.is_some()
-            | self.scopes_borrowed;
-        if handles | !self.args.is_empty() {
-            self.release_plain_held(caller_this);
+        // function's call does not hold. `$this`, a closure, a method's
+        // scopes (counted or borrowed) are what `call_info::HELD` stands
+        // for (every accessor that can store one sets it), so the flags
+        // word read once replaces the five fields' loads; a variadic
+        // call's extra arguments are or'ed in. `HELD` may be set while the
+        // fields are empty (a frame a method used before, until a release
+        // clears it): `release_plain_held` tests them itself.
+        if self.has_info(call_info::HELD) | !self.args.is_empty() {
+            self.release_plain_held(caller.this());
         }
+        debug_assert!(
+            self.this.is_none()
+                && self.closure.is_none()
+                && self.scope.is_none()
+                && self.called.is_none()
+                && !self.scopes_borrowed
+                && self.args.is_empty(),
+            "a frame holding a handle without `HELD`"
+        );
         // The released state of the call's fields. C writes nothing here:
         // its next call initialises the frame header
         // (`i_init_func_execute_data`, `ZEND_DO_UCALL`). Ours is a pooled
@@ -4654,6 +4709,12 @@ impl Frame {
     /// (`zend_vm_stack_free_extra_args_ex`), then the call's own handle
     /// (`$this` or the closure's object, its possible root first:
     /// `OBJ_RELEASE`), then the scopes.
+    ///
+    /// Then `call_info::HELD` is cleared when nothing it stands for is
+    /// left (no static variables, `__call` name or pending call either),
+    /// as C's next call writes a `call_info` without
+    /// `ZEND_CALL_RELEASE_THIS`: the next plain return in this pooled frame
+    /// then passes over this release with the one test of the flags word.
     #[inline(always)]
     #[allow(clippy::inline_always)] // part of every method's planned return
     fn release_plain_held(&mut self, caller_this: Option<&Obj>) {
@@ -4670,6 +4731,9 @@ impl Frame {
             release_obj_field(&mut self.closure);
         }
         self.clear_scopes();
+        if self.statics.is_none() & self.magic_name.is_none() & self.calls.is_empty() {
+            self.set_info(call_info::HELD, false);
+        }
     }
 
     /// The extra arguments of a variadic call ([`Frame::release_plain`]),
@@ -4785,30 +4849,26 @@ impl Frame {
         // ours do not all do so yet, and this sweep releases what they
         // leave (a string `strchr()` returned into an `if` condition's
         // temporary, ext/standard/tests/file/userstreams.phpt).
-        let (fours, rest) = self.slots.tmps_mut().as_chunks_mut::<4>();
-        for four in fours {
-            // Four `null`s, the usual four: nothing to store (their tags
-            // or'ed and tested once). Storing `null` over them cost four
-            // stores each time.
-            if !four
-                .iter()
-                .fold(false, |any, t| any | !matches!(t, Value::Null))
-            {
-                continue;
-            }
-            if four.iter().fold(false, |any, t| any | is_counted(t)) {
-                for t in four {
+        let tmps = self.slots.tmps_mut();
+        let rem = tmps.len() % 4;
+        for four in tmps.as_chunks_mut::<4>().0 {
+            release_four_tmps(four);
+        }
+        if rem != 0 {
+            // The last one to three temporaries: the last four, which
+            // overlap the chunks swept above (those are `null` now, and a
+            // second pass over a `null` stores `null` again), so that the
+            // temporaries are released in order by one more chunk instead
+            // of a loop of its own (~18 instructions a return for its
+            // setup and one to three steps). A frame with fewer than four
+            // takes them one by one.
+            if tmps.len() < 4 {
+                for t in tmps {
                     release_tmp_in_place(t);
                 }
-            } else {
-                for t in four {
-                    // A scalar owns nothing: overwritten, not dropped.
-                    std::mem::forget(std::mem::replace(t, Value::Null));
-                }
+            } else if let Some(four) = tmps.last_chunk_mut::<4>() {
+                release_four_tmps(four);
             }
-        }
-        for t in rest {
-            release_tmp_in_place(t);
         }
     }
 
@@ -7077,6 +7137,98 @@ mod tests {
         assert!(f.is_released_for(&uf));
         drop(held);
         assert_eq!(s.refcount(), 1);
+    }
+
+    /// `release_cv_in_place` reads the tag byte of an `Option<Value>`: the
+    /// undefined state and every scalar are not counted, the five handle
+    /// variants are, and each is released to its other holders' count.
+    #[test]
+    fn release_cv_in_place_tests_the_tag_byte() {
+        let s = ZStr::from("a counted string held by the test");
+        let arr = php_runtime::ZArray::from_values(vec![Value::Int(1)]);
+        let r = PhpRef::new(Value::Int(2));
+        let mut slots: Vec<Option<Value>> = vec![
+            None,
+            Some(Value::Null),
+            Some(Value::Bool(true)),
+            Some(Value::Bool(false)),
+            Some(Value::Int(-1)),
+            Some(Value::Float(0.5)),
+            Some(Value::Str(s.clone())),
+            Some(Value::Array(arr.clone())),
+            Some(Value::Reference(r.clone())),
+        ];
+        let counted: Vec<bool> = slots
+            .iter()
+            .map(|slot| {
+                // SAFETY: as in `release_cv_in_place`.
+                let tag = unsafe { std::ptr::from_ref(slot).cast::<u8>().read() };
+                tag.wrapping_sub(super::CV_TAG_STR) < super::CV_HANDLE_TAGS
+            })
+            .collect();
+        assert_eq!(
+            counted,
+            [false, false, false, false, false, false, true, true, true]
+        );
+        assert_eq!(s.refcount(), 2);
+        assert_eq!(arr.refcount(), 2);
+        assert_eq!(r.refcount(), 2);
+        for slot in &mut slots {
+            super::release_cv_in_place(slot);
+        }
+        assert!(slots.iter().all(Option::is_none));
+        assert_eq!(s.refcount(), 1);
+        assert_eq!(arr.refcount(), 1);
+        assert_eq!(r.refcount(), 1);
+    }
+
+    /// `release_direct_tmps` releases every temporary, for every count
+    /// (fewer than four, a multiple of four, and the last one to three
+    /// swept again by an overlapping chunk), whatever position holds a
+    /// counted value, and leaves them all `null`.
+    #[test]
+    fn release_direct_tmps_releases_every_count_and_position() {
+        let s = ZStr::from("a counted string left in a temporary");
+        for n in 0..=11usize {
+            for at in 0..n.max(1) {
+                let mut f = Frame::new_pooled(Code::new(OpArray::default()));
+                f.slots.edit_tmps_storage(|v| {
+                    *v = (0..n)
+                        .map(|i| match i % 3 {
+                            _ if i == at => Value::Str(s.clone()),
+                            0 => Value::Null,
+                            1 => Value::Int(i64::try_from(i).unwrap_or(0)),
+                            _ => Value::Bool(true),
+                        })
+                        .collect();
+                });
+                assert_eq!(s.refcount(), if n == 0 { 1 } else { 2 });
+                f.release_direct_tmps();
+                assert!(f.slots.tmps().iter().all(Value::is_null), "{n} {at}");
+                assert_eq!(s.refcount(), 1, "{n} {at}");
+            }
+        }
+    }
+
+    /// The plain release clears `call_info::HELD` once nothing it stands
+    /// for is left, so the next plain return in the pooled frame tests the
+    /// flags word alone; what the release does not empty (a `__call` name,
+    /// static variables) keeps it set.
+    #[test]
+    fn release_plain_clears_held_when_nothing_is_left() {
+        let empty = Code::new(OpArray::default());
+        let caller = Frame::new_pooled(empty.clone());
+        let mut f = Frame::new_pooled(empty.clone());
+        *f.magic_name_mut() = Some(ZStr::from("missing"));
+        assert!(f.has_info(super::call_info::HELD));
+        f.release_plain(&caller);
+        assert!(f.has_info(super::call_info::HELD), "the name is left");
+        *f.magic_name_mut() = None;
+        f.release_plain(&caller);
+        assert!(!f.has_info(super::call_info::HELD));
+        *f.statics_mut() = Some(Rc::new(RefCell::new(Vec::new())));
+        f.release_plain(&caller);
+        assert!(f.has_info(super::call_info::HELD), "the statics are left");
     }
 
     /// A frame a prepared call readied and never entered (the call turned

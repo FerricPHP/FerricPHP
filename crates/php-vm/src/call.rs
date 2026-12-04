@@ -2918,8 +2918,9 @@ impl Vm {
     /// - `i_free_compiled_variables`: [`crate::vm::Frame::release_plain`]'s
     ///   loop over the compiled variables, as C's.
     /// - `call_info & (ZEND_CALL_RELEASE_THIS | ZEND_CALL_CLOSURE | ...)`:
-    ///   one test in `release_plain` for `$this`, a closure, scopes and
-    ///   extra arguments, which a plain function's return passes over.
+    ///   one test in `release_plain` of the flags word's `HELD` bit for
+    ///   `$this`, a closure and scopes, with the extra arguments or'ed in,
+    ///   which a plain function's return passes over.
     /// - `EG(vm_stack_top) = (zval*)execute_data`: `FrameStack::pop_returned`
     ///   lowers the top to the frame's index, known here.
     ///
@@ -3046,16 +3047,29 @@ impl Vm {
             }
             match dst.as_deref_mut() {
                 // `ZVAL_COPY_VALUE(return_value, retval_ptr)`: the 16 bytes
-                // exchanged (two loads, two stores), then `null` stored
-                // over the result slot's old scalar, now in the temporary
-                // (it owns nothing: tested above). C leaves the temporary
-                // as it is (nothing reads a consumed `TMP`); ours is left
-                // `null` because the sweep below must not see the value
-                // twice. `mem::take` and a `replace` copied the value
-                // through the stack in byte-offset pieces (13 instructions).
+                // copied over the result slot's old scalar (it owns
+                // nothing: tested above), then `null` stored in the
+                // temporary's tag. C leaves the temporary as it is
+                // (nothing reads a consumed `TMP`); ours is left `null`
+                // because the sweep below must not see the value twice.
+                // As a typed move (`mem::swap`, `mem::take`, `replace`) the
+                // value went through registers in byte-offset pieces, the
+                // tag, the bytes after it and the word (11 instructions).
                 Some(d) => {
-                    std::mem::swap(d, slot);
-                    std::mem::forget(std::mem::replace(slot, Value::Null));
+                    // SAFETY: `d` (the caller's temporary) and `slot` (this
+                    // frame's) are distinct live slots, so the two do not
+                    // overlap; `d`'s old value is a scalar, which owns
+                    // nothing, so overwriting it forgets no handle; the
+                    // value then has one owner, `d`, as `slot` is left
+                    // `null`.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            std::ptr::from_ref::<Value>(slot),
+                            std::ptr::from_mut::<Value>(d),
+                            1,
+                        );
+                        std::ptr::write(std::ptr::from_mut::<Value>(slot), Value::Null);
+                    }
                 }
                 // `if (!return_value)`: released (`Z_DELREF`,
                 // `rc_dtor_func`).
@@ -3075,7 +3089,21 @@ impl Vm {
             };
             match (slot.as_mut(), dst.as_deref_mut()) {
                 (Some(v), Some(d)) if returns_directly(v) && takes(v) => {
-                    std::mem::swap(d, v);
+                    // The value moved to the result slot and the slot's old
+                    // scalar into the variable, released with it below. An
+                    // untyped exchange of the 16 bytes (two words each
+                    // way): `mem::swap`'s typed one moves a `Value` in
+                    // byte-offset pieces (see the `TMP` case above).
+                    // SAFETY: `d` (the caller's temporary) and `v` (this
+                    // frame's compiled variable) are distinct live slots,
+                    // so they do not overlap; each keeps one owner.
+                    unsafe {
+                        std::ptr::swap_nonoverlapping(
+                            std::ptr::from_mut::<Value>(d),
+                            std::ptr::from_mut::<Value>(v),
+                            1,
+                        );
+                    }
                 }
                 (Some(v @ (Value::Array(_) | Value::Object(_))), Some(d)) if takes(v) => {
                     let copy = clone_value(v);
@@ -3124,7 +3152,10 @@ impl Vm {
         // `zend_leave_helper`'s fast path: `i_free_compiled_variables`, then
         // the one test of `call_info` for the call's own handles
         // (`ZEND_CALL_RELEASE_THIS`, `ZEND_CALL_CLOSURE`, extra arguments).
-        frame.release_plain(caller.this());
+        // The caller is passed whole: its `$this` is read only by a frame
+        // that holds a handle, not loaded and kept across the variables'
+        // release on every return.
+        frame.release_plain(caller);
         // `EG(vm_stack_top) = (zval*)execute_data`: the frame's index is
         // known (`fidx`), so the top is lowered to it without reading and
         // testing the count again.
