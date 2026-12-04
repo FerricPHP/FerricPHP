@@ -2483,3 +2483,39 @@ end
 "#
     );
 }
+
+/// A `Send` into a call the tape prepared, after an argument computed by
+/// ops of its own (`f($i, $o->p, $i + 1)`): the `Send`s after it and the
+/// call at its `DoCall` are made right there (`run_call`), for user
+/// functions, builtins, a by-reference parameter and a variadic builtin,
+/// with a destructor queued by an argument's temporary running before the
+/// call, as in php-src.
+#[test]
+fn sends_after_a_computed_argument_make_the_call() {
+    assert_eq!(
+        run(r#"<?php
+function f($a, $b, $c) { return "$a-$b-$c"; }
+function g(&$r, $v) { $r .= $v; return strlen($r); }
+class O { public $p = 'P'; public $n = 2; }
+class D { public $k; function __construct($k) { $this->k = $k; } function __destruct() { echo "~{$this->k} "; } }
+function h($x, $y) { return $x . '|' . $y; }
+function run() {
+    $o = new O;
+    $s = '';
+    for ($i = 0; $i < 4; $i++) {
+        echo f($i, $o->p, $i + 1), " ", f($o->p, $i * 2, $o->n), " ";
+        echo str_repeat($o->p, $o->n), " ", substr("abcdef", $i, $o->n), " ";
+        echo g($s, $o->p), " ", h((new D($i))->k, $i), " ", max(1, $o->n, $i), "\n";
+    }
+    echo $s, " ", implode(",", [$o->p, $i]), "\n";
+}
+run();
+"#),
+        "0-P-1 P-0-2 PP ab 1 ~0 0|0 2
+1-P-2 P-2-2 PP bc 2 ~1 1|1 2
+2-P-3 P-4-2 PP cd 3 ~2 2|2 2
+3-P-4 P-6-2 PP de 4 ~3 3|3 3
+PPPP P,4
+"
+    );
+}

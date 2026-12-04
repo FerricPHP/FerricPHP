@@ -3961,6 +3961,26 @@ fn run_call(
                         return next;
                     }
                 } else if calls::send(vm, call, src) || calls::send_ref(vm, call, src) {
+                    // The call's arguments right after this one, and the
+                    // call itself when its `DoCall` follows them, as
+                    // `send_and_enter` makes them after the call's start:
+                    // without a way out of the core and back for each (an
+                    // argument computed by ops of its own, `f($x, $o->p,
+                    // $y)`, left the remaining `Send`s and the `DoCall` to
+                    // a round trip apiece). Nothing runs in between (a
+                    // `Send` moves or copies a value), as from the start.
+                    if matches!(ops.get(at + 1), Some(Op::Send { .. } | Op::DoCall { .. })) {
+                        if let Some(mut call) = prep.take() {
+                            let next = if !matches!(ops.get(at + 1), Some(Op::Send { .. })) {
+                                at + 1
+                            } else if call.is_native() {
+                                calls::send_native_run(vm, &mut call, ops, at + 1)
+                            } else {
+                                send_following(vm, &mut call, ops, at)
+                            };
+                            return enter_after_sends(vm, prep, call, ops, next);
+                        }
+                    }
                     return at + 1;
                 }
             }
