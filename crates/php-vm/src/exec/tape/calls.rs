@@ -3493,7 +3493,10 @@ fn ready_frame(frame: &mut crate::vm::Frame, uf: &Rc<UserFunction>) {
 fn ready_frame_slow(frame: &mut crate::vm::Frame, uf: &Rc<UserFunction>) {
     // Released by the return of another function's call (two thirds of
     // an application's calls): only the slot sizes, the store's names and
-    // the handles change.
+    // the handles change. A declared function's handles are borrowed from
+    // its table, as php-src's `EX(func) = fbc` (`Frame::borrow_user_code`,
+    // `vm::borrows_func`): the exchange stores two pointers and moves no
+    // reference count; a closure's or a generator's function is counted.
     if frame.released_direct() && frame.ready_released_for(uf) {
         return;
     }

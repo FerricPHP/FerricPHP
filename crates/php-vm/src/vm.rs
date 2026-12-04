@@ -1724,6 +1724,9 @@ impl FrameStack {
     }
 
     /// Takes the live frames from `at` on off the stack, in their boxes.
+    /// Their function handles become counted ([`Frame::own_handles`]): a
+    /// suspended fiber keeps them, and may outlive the request's tables
+    /// (`borrows_func`).
     pub fn split_off(&mut self, at: usize) -> Vec<Box<Frame>> {
         if at >= self.live {
             return Vec::new();
@@ -1731,7 +1734,11 @@ impl FrameStack {
         let count = self.live - at;
         self.forget_global_top();
         self.live = at;
-        self.vec.drain(at..(at + count)).collect()
+        let mut taken: Vec<Box<Frame>> = self.vec.drain(at..(at + count)).collect();
+        for f in &mut taken {
+            f.own_handles();
+        }
+        taken
     }
 
     /// Replaces the live frames in `range` by `replace_with` (frames in
@@ -2219,9 +2226,18 @@ pub struct Frame {
     /// Static variable storage for this call (closures have their own).
     statics: Option<Rc<RefCell<Vec<Option<PhpRef>>>>>,
     /// The function (None for top-level code). Written through
-    /// [`Frame::set_func`] and [`Frame::take_func`] only, which keep `ufn`
-    /// in step.
+    /// [`Frame::set_func`], [`Frame::take_func`], [`Frame::release_func`]
+    /// and [`Frame::borrow_user_code`] only, which keep `ufn` and
+    /// `func_borrowed` in step.
     func: Option<Func>,
+    /// Whether `func` is borrowed: a bitwise copy of a declared function's
+    /// handle, not counted (php-src's `EX(func)`, a plain pointer whose
+    /// lifetime the function table guarantees). Never dropped as a counted
+    /// handle: [`Frame::release_func`] and the frame's drop forget it,
+    /// [`Frame::own_func`] counts it before `func` hands it out. Set only
+    /// by [`Frame::borrow_user_code`], for a function [`borrows_func`]
+    /// accepts.
+    func_borrowed: bool,
     /// The user function `func` holds, uncounted (stage 3.1,
     /// `perf/REDESIGN-FRAMES.md`): `func`'s own handle keeps it alive, so
     /// the frame holds one counted handle, not two. Read by
@@ -2412,10 +2428,42 @@ pub(crate) fn ufn_of(
         user_fn(func).map_or(0, |u| Rc::as_ptr(u) as usize)
     );
     // SAFETY: `ufn` is the address of the function `func` holds (every
-    // write of `func` sets it: `Frame::set_func`, `Frame::take_func`), and
-    // `func` is borrowed for the result's lifetime, so the function lives
-    // at least that long.
+    // write of `func` sets it: `Frame::set_func`, `Frame::take_func`,
+    // `Frame::release_func`, `Frame::borrow_user_code`), and `func` is
+    // borrowed for the result's lifetime, so the function lives at least
+    // that long: a counted `func` keeps it alive, a borrowed one stands for
+    // the table's handle, which outlives the frame's (`borrows_func`).
     ufn.map(|p| unsafe { &*p.as_ptr() })
+}
+
+/// Whether a frame readied for `uf` may hold its function borrowed
+/// (`Frame::func_borrowed`, uncounted, as php-src's `EX(func)`): `uf` is a
+/// declared function or method, which the function table or its class's
+/// method table holds from its declaration to the request's end, and
+/// whose frame never leaves the call stack before its return.
+///
+/// The tables let a user function go only in `Vm::request_reset` (the
+/// functions' and classes' passes, after the request's shutdown, when no
+/// PHP code runs again in the request: destructors are off, and every
+/// frame left over is only dropped, `FrameStack::clear`, which forgets a
+/// borrowed handle without reading it), and when the process discards
+/// the tables. The frames that would outlive their call, or whose
+/// function the tables do not hold, keep counted handles:
+///
+/// - a closure's function (`CLOSURE`, `FAKE_CLOSURE`): its closure object
+///   holds it, and the object can die while a pooled frame still keeps the
+///   function for the next call (`Frame::keeps_function`); a closure's
+///   template is held by its declaring unit, which an include can drop;
+/// - a generator function's (`GENERATOR`): its frame moves into the
+///   generator object, which may run its `finally` blocks after the call;
+/// - a frame that a suspended fiber takes off the stack
+///   (`FrameStack::split_off` counts its handles, `Frame::own_handles`).
+#[inline(always)]
+#[allow(clippy::inline_always)] // a mask test
+#[must_use]
+pub(crate) fn borrows_func(uf: &UserFunction) -> bool {
+    use crate::func::flags;
+    uf.flags & (flags::CLOSURE | flags::FAKE_CLOSURE | flags::GENERATOR) == 0
 }
 
 /// What the shared compiled-variable names of a frame's variable store
@@ -2746,12 +2794,19 @@ pub(crate) fn refill_with<T>(v: &mut Vec<T>, n: usize, make: impl Fn() -> T) {
 
 /// Cuts or grows `v`, whose elements are all in their released state, to
 /// `n` elements, making the new ones with `make`: the ones kept are not
-/// written ([`Frame::reinit_for_call`]).
-#[inline]
+/// written ([`Frame::reinit_for_call`]). When the frame has room for `n`
+/// (the common case: most functions have no iterator or finally state)
+/// it is one length store, as php-src's frame sizes are
+/// (`i_init_func_execute_data`); only a growth makes elements.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a compare and a store, twice per readying
 fn fit_released<T>(v: &mut Vec<T>, n: usize, make: impl Fn() -> T) {
-    if v.len() > n {
-        forget_released(v, n);
-    } else if v.len() < n {
+    if n <= v.len() {
+        // SAFETY: `n` is at most the length, and the elements cut are
+        // released: they own nothing, so not dropping them forgets nothing
+        // (the callers' contract, above).
+        unsafe { v.set_len(n) };
+    } else {
         v.resize_with(n, make);
     }
 }
@@ -3563,6 +3618,12 @@ impl Drop for Frame {
             // not used again.
             unsafe { ManuallyDrop::drop(&mut self.code.0) };
         }
+        if self.func_borrowed {
+            // Borrowed: forgotten, never counted, and not read (the
+            // function may be gone already: a frame dropped after the
+            // request's tables, `borrows_func`).
+            std::mem::forget(self.func.take());
+        }
     }
 }
 
@@ -3580,8 +3641,11 @@ impl Frame {
     }
 
     /// Makes `uf` the frame's function and its code the frame's code,
-    /// borrowed: no reference count changes for the code (the readying of
-    /// a released frame for another function).
+    /// borrowed: no reference count changes for the code, nor for the
+    /// function when [`borrows_func`] accepts it (the readying of a
+    /// released frame for another function: `EX(func) = fbc`, two pointers
+    /// stored, the previous function's handle forgotten when it was
+    /// borrowed too).
     #[inline(always)]
     #[allow(clippy::inline_always)] // once per changed callee
     pub(crate) fn borrow_user_code(&mut self, uf: &Rc<UserFunction>) {
@@ -3591,8 +3655,10 @@ impl Frame {
         // releasing it): it stands for the handle the function owns. The
         // invariant of a borrowed code (`CodeHandle`): the function, which
         // owns the counted handle, outlives the borrow. `func` holds the
-        // function from right below on, and `set_func`/`take_func` make
-        // the code owned before `func` lets the function go.
+        // function from right below on (counted, or borrowed from the
+        // table that holds it to the request's end: `borrows_func`), and
+        // `set_func`/`take_func`/`release_func` make the code owned before
+        // `func` lets the function go.
         let borrowed = unsafe { std::ptr::read(&raw const uf.code) };
         note_borrow(&borrowed, true);
         let old = std::mem::replace(&mut self.code, CodeHandle::new(borrowed));
@@ -3601,9 +3667,80 @@ impl Frame {
         } else {
             drop(ManuallyDrop::into_inner(old.0));
         }
-        let new = Func::User(Rc::clone(uf));
+        let lends = borrows_func(uf);
+        let new = if lends {
+            // SAFETY: a bitwise copy of the caller's handle of `uf`, never
+            // dropped as a counted one (`func_borrowed` is set with it:
+            // `release_func` and the frame's drop forget it, `own_func`
+            // counts it before it is handed out). It stands for the handle
+            // the function table or the class's method table holds:
+            // `borrows_func` accepted `uf`, a declared function or method
+            // that the table keeps from its declaration to the request's
+            // end, past every use of this frame (see there).
+            Func::User(unsafe { std::ptr::read(uf) })
+        } else {
+            Func::User(Rc::clone(uf))
+        };
         self.ufn = Some(NonNull::from(&**uf));
-        drop(self.func.replace(new));
+        let old = self.func.replace(new);
+        if std::mem::replace(&mut self.func_borrowed, lends) {
+            // The previous function's handle was never counted.
+            std::mem::forget(old);
+        } else if let Some(old) = old {
+            drop(old);
+        }
+    }
+
+    /// Before `func` is handed out or let go otherwise: a borrowed `func`
+    /// becomes counted, so that the handle given out (`set_func`,
+    /// `take_func`) is a handle of its own.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a test
+    fn own_func(&mut self) {
+        if self.func_borrowed {
+            self.own_func_slow();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn own_func_slow(&mut self) {
+        self.func_borrowed = false;
+        if let Some(Func::User(u)) = &self.func {
+            // SAFETY: the borrowed handle is a bitwise copy of the table's
+            // live handle (`borrows_func`: the function lives while the
+            // frame can run or be looked at); counting it once makes it a
+            // handle of its own, which `func` then drops as any other.
+            unsafe { Rc::increment_strong_count(Rc::as_ptr(u)) };
+        }
+    }
+
+    /// Both function handles counted ([`Frame::own_func`],
+    /// [`Frame::own_code`]): for a frame that leaves the call stack and
+    /// may outlive the request's tables (a suspended fiber's,
+    /// [`FrameStack::split_off`]).
+    #[inline]
+    pub(crate) fn own_handles(&mut self) {
+        self.own_func();
+        self.own_code();
+    }
+
+    /// Lets go of the function (`func` empty after): a counted handle is
+    /// dropped, a borrowed one forgotten (it was never counted), the code
+    /// made owned first when it is borrowed from it. What `take_func`
+    /// followed by a drop does, without counting a borrowed handle to
+    /// drop it at once.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a few tests
+    pub(crate) fn release_func(&mut self) {
+        self.own_code();
+        self.ufn = None;
+        let old = self.func.take();
+        if std::mem::replace(&mut self.func_borrowed, false) {
+            std::mem::forget(old);
+        } else if let Some(old) = old {
+            drop(old);
+        }
     }
 
     /// Before `func` changes otherwise: a borrowed `code` becomes owned
@@ -3767,6 +3904,7 @@ impl Frame {
             closure: None,
             statics: None,
             func: None,
+            func_borrowed: false,
             ufn: None,
             code: CodeHandle::new(empty_code),
             code_borrowed: false,
@@ -3827,7 +3965,7 @@ impl Frame {
             c.pending_exc = None;
         }
         self.statics = None;
-        drop(self.take_func());
+        self.release_func();
         self.set_code(empty_code.clone());
         self.ip = 0;
         self.clear_scopes();
@@ -3986,7 +4124,7 @@ impl Frame {
         // Kept by `keeps_function` for a user function (`ufunc` is
         // derived from it).
         if self.func.is_some() {
-            drop(self.take_func());
+            self.release_func();
         }
         if !Rc::ptr_eq(&self.code, empty_code) {
             self.set_code(empty_code.clone());
@@ -4061,7 +4199,12 @@ impl Frame {
                 std::hint::cold_path();
                 self.own_code();
                 self.ufn = None;
-                drop(other);
+                if std::mem::replace(&mut self.func_borrowed, false) {
+                    // Never counted (`borrow_user_code`).
+                    std::mem::forget(other);
+                } else {
+                    drop(other);
+                }
             }
         }
         release_name_field(&mut self.builtin_name);
@@ -4148,7 +4291,7 @@ impl Frame {
     fn forget_kept_builtin(&mut self) {
         self.set_info(call_info::BUILTIN_KEPT, false);
         if self.func.is_some() {
-            drop(self.take_func());
+            self.release_func();
         }
         release_name_field(&mut self.builtin_name);
     }
@@ -4236,6 +4379,7 @@ impl Frame {
             closure: None,
             statics: None,
             func: None,
+            func_borrowed: false,
             ufn: None,
             code: CodeHandle::new(empty_code.clone()),
             code_borrowed: false,
@@ -4364,7 +4508,7 @@ impl Frame {
                 }
             }
             if self.func.is_some() {
-                drop(self.take_func());
+                self.release_func();
             }
             if !Rc::ptr_eq(&self.code, empty_code) {
                 self.set_code(empty_code.clone());
@@ -5028,15 +5172,19 @@ impl Frame {
     #[allow(clippy::inline_always)] // two stores
     pub fn set_func(&mut self, f: Option<Func>) -> Option<Func> {
         self.own_code();
+        // (The handle returned is the caller's: counted.)
+        self.own_func();
         self.ufn = user_fn(f.as_ref()).map(|u| NonNull::from(&**u));
         std::mem::replace(&mut self.func, f)
     }
 
-    /// Takes the function out.
+    /// Takes the function out (a counted handle: a borrowed one is counted
+    /// first). A caller that only drops it calls [`Frame::release_func`].
     #[inline(always)]
     #[allow(clippy::inline_always)] // two stores
     pub fn take_func(&mut self) -> Option<Func> {
         self.own_code();
+        self.own_func();
         self.ufn = None;
         self.func.take()
     }
@@ -5121,7 +5269,9 @@ impl Frame {
                     // pool keeps none alive. A closure's are in `statics`.)
                     && (u.code.num_statics == 0
                         || (u.flags & crate::func::flags::CLOSURE == 0 && self.statics.is_none()))
-                    && Rc::strong_count(u) > 1
+                    // (A borrowed handle is the table's own: the table
+                    // holds the function, `borrows_func`.)
+                    && (self.func_borrowed || Rc::strong_count(u) > 1)
             }
             _ => false,
         }
@@ -5164,7 +5314,10 @@ impl Frame {
         fit_released(&mut self.iters, code.num_iters as usize, || None);
         fit_released(&mut self.fins, code.num_finally as usize, || FinState::None);
         // The released frame holds its last function's handles
-        // (`keeps_function`): replaced, the code borrowed from the new one.
+        // (`keeps_function`): replaced, the code borrowed from the new one,
+        // and the function itself borrowed from its table when it is a
+        // declared one (`borrows_func`): no count moves, as php-src's
+        // `EX(func) = fbc` stores a pointer.
         let _ = code;
         self.borrow_user_code(uf);
         self.released_direct = false;
@@ -5378,6 +5531,7 @@ impl Frame {
             closure: None,
             statics: None,
             func: None,
+            func_borrowed: false,
             ufn: None,
             code: CodeHandle::new(code),
             code_borrowed: false,
@@ -7468,18 +7622,90 @@ mod tests {
         assert_eq!(Rc::strong_count(&code_b), b0 + 1);
         drop(ub);
         assert!(Rc::ptr_eq(&f.code, &code_b));
-        // Borrowed again from a function that is dropped with the frame.
+        // Borrowed again from a function that outlives the frame (as the
+        // function table outlives every frame: `borrows_func`), the
+        // function borrowed too: its count does not move, and the frame's
+        // drop releases neither handle.
         let uc = user_function(code_b.clone());
         f.direct = false;
         f.released_direct = true;
         let before = Rc::strong_count(&code_b);
+        let uc0 = Rc::strong_count(&uc);
         assert!(f.ready_released_for(&uc));
+        assert!(f.func_borrowed && f.code_borrowed);
+        assert_eq!(Rc::strong_count(&uc), uc0);
+        assert_eq!(Rc::strong_count(&code_b), before - 1);
+        drop(f);
+        assert_eq!(Rc::strong_count(&uc), uc0);
         assert_eq!(Rc::strong_count(&code_b), before - 1);
         drop(uc);
-        drop(f);
         assert_eq!(Rc::strong_count(&code_b), before - 2);
         drop(ua);
         assert_eq!(Rc::strong_count(&code_a), 1);
+    }
+
+    /// A declared function's handle is borrowed by the readying of a
+    /// released frame (`borrows_func`): exchanging two declared functions
+    /// moves no count; `set_func`, `take_func` and `own_handles` count it
+    /// before it is handed out or the frame leaves the stack, and
+    /// `release_func` forgets it. A closure's function stays counted.
+    #[test]
+    fn borrowed_function_is_counted_only_when_handed_out() {
+        let empty = Code::new(OpArray::default());
+        let code_a = Code::new(OpArray::default());
+        let code_b = Code::new(OpArray::default());
+        let ua = user_function(code_a.clone());
+        let ub = user_function(code_b.clone());
+        let mut f = Frame::new_pooled(empty.clone());
+        f.reinit_for_call(&code_a, FrameKind::Function);
+        drop(f.set_func(Some(crate::func::Func::User(ua.clone()))));
+        f.direct = true;
+        assert!(f.release_direct());
+        let (a0, b0) = (Rc::strong_count(&ua), Rc::strong_count(&ub));
+        // Owned `ua` let go, `ub` borrowed.
+        assert!(f.ready_released_for(&ub));
+        assert!(f.func_borrowed);
+        assert_eq!(Rc::strong_count(&ua), a0 - 1);
+        assert_eq!(Rc::strong_count(&ub), b0);
+        // Released and readied again for `ua`: the borrowed `ub` is
+        // forgotten, `ua` borrowed; no count moves.
+        f.direct = true;
+        assert!(f.release_direct());
+        assert!(f.ready_released_for(&ua));
+        assert!(f.func_borrowed && f.is_released_for(&ua));
+        assert_eq!(Rc::strong_count(&ua), a0 - 1);
+        assert_eq!(Rc::strong_count(&ub), b0);
+        // Handed out: counted first.
+        let taken = f.take_func();
+        assert!(!f.func_borrowed && f.ufunc().is_none());
+        assert_eq!(Rc::strong_count(&ua), a0);
+        drop(taken);
+        assert_eq!(Rc::strong_count(&ua), a0 - 1);
+        // Borrowed again, then the frame leaves the stack (a fiber's).
+        drop(f.set_func(Some(crate::func::Func::User(ua.clone()))));
+        f.set_code(code_a.clone());
+        f.direct = true;
+        assert!(f.release_direct());
+        assert!(f.ready_released_for(&ub));
+        f.own_handles();
+        assert!(!f.func_borrowed && !f.code_borrowed);
+        assert_eq!(Rc::strong_count(&ub), b0 + 1);
+        f.release_func();
+        assert_eq!(Rc::strong_count(&ub), b0);
+        // A closure's function is counted.
+        let mut uclosure = user_function(code_b.clone());
+        Rc::get_mut(&mut uclosure).expect("unshared").flags = crate::func::flags::CLOSURE;
+        drop(f.set_func(Some(crate::func::Func::User(ub.clone()))));
+        f.set_code(code_b.clone());
+        f.direct = true;
+        assert!(f.release_direct());
+        let c0 = Rc::strong_count(&uclosure);
+        assert!(f.ready_released_for(&uclosure));
+        assert!(!f.func_borrowed);
+        assert_eq!(Rc::strong_count(&uclosure), c0 + 1);
+        assert_eq!(Rc::strong_count(&ub), b0);
+        drop(f);
+        assert_eq!(Rc::strong_count(&uclosure), c0);
     }
 
     #[test]
