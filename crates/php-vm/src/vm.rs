@@ -6173,6 +6173,14 @@ pub struct Vm {
     /// The native stack budget worked out for a stack size
     /// (`Vm::native_stack_exhausted`): `(size, budget)`.
     pub(crate) stack_budget: Option<(usize, usize)>,
+    /// The nested-execution depth at which the native stack whose base is
+    /// the second field overflowed (`Vm::execute`), for the request: a
+    /// later execution as deep on that stack overflows too. php-src's
+    /// frames are the same at the same depth, whichever path reached it
+    /// (`stack_limit_008`: a `catch` block calls back as deep as the call
+    /// that overflowed); ours are not (a frame resumed after a caught
+    /// exception runs in `Vm::run`, not on the tape).
+    pub(crate) stack_overflow_mark: Option<(u32, usize)>,
     /// `zend.max_allowed_stack_size` and `zend.reserved_stack_size` as set
     /// ([`Vm::stack_size_inis`]), read once.
     pub(crate) stack_size_inis: std::cell::Cell<Option<(i64, i64)>>,

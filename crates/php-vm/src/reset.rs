@@ -438,6 +438,7 @@ impl Vm {
         self.script_path = ZStr::empty();
         self.argv.clear();
         self.depth = 0;
+        self.stack_overflow_mark = None;
         self.once_flags.clear();
         self.tick_functions.clear();
         self.user_ticks.clear();

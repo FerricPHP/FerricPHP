@@ -1116,7 +1116,11 @@ impl Vm {
     pub fn execute(&mut self, base: usize) -> VmResult<Value> {
         // `zend_call_stack_overflowed()`: nested executions (callbacks,
         // destructors, __clone, ...) use the native stack.
-        if self.native_stack_exhausted() {
+        if self.native_stack_exhausted() || self.past_stack_overflow_mark() {
+            std::hint::cold_path();
+            if !self.past_stack_overflow_mark() {
+                self.stack_overflow_mark = Some((self.depth, self.native_stack_base));
+            }
             self.observer_unwind(base, None);
             self.frames.truncate(base);
             return Err(crate::builtins::dump::stack_size_error(self));
@@ -4498,6 +4502,15 @@ impl Vm {
             }
         }
         self.native_stack_exhausted_slow(here)
+    }
+
+    /// Whether this nested execution is as deep as one that overflowed this
+    /// native stack in the request (`Vm::stack_overflow_mark`).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a test per nested execution
+    fn past_stack_overflow_mark(&self) -> bool {
+        self.stack_overflow_mark
+            .is_some_and(|(d, b)| self.depth >= d && b == self.native_stack_base)
     }
 
     /// [`Vm::native_stack_exhausted`] for `here`, the address of a local of
