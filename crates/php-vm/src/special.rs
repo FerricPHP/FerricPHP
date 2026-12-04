@@ -1108,7 +1108,9 @@ impl Vm {
         // (The rest of the call, a `plain_call` with no cold part to speak
         // of, goes with `call`.)
         let PendingCall {
-            func, args: mut sent, ..
+            func,
+            args: mut sent,
+            ..
         } = call;
         let handle = match func {
             Func::Builtin(handle) => handle,

@@ -2110,12 +2110,10 @@ impl Vm {
                     | Op::AssignOpCv { .. }
                     | Op::AssignOpDimCv { .. }
                     | Op::AssignOpDimsCv { .. }
-                    | Op::AssertCheck { .. } => {
-                        match self.run_cold_op(op, code, &mut ip, base)? {
-                            Some(flow) => flow,
-                            None => continue 'ops,
-                        }
-                    }
+                    | Op::AssertCheck { .. } => match self.run_cold_op(op, code, &mut ip, base)? {
+                        Some(flow) => flow,
+                        None => continue 'ops,
+                    },
                     Op::Move { src, dst } => {
                         let v = self.read(*src)?;
                         self.set_tmp(*dst, v);

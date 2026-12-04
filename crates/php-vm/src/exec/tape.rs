@@ -2384,9 +2384,9 @@ unsafe fn place_row(inst: &Inst) -> bool {
                 PL_FETCH_TMP => {
                     super::spec::fetch_tmp_dims_in(vm.frame_mut(), place, mode == FetchMode::Is)
                 }
-                _ if mode == FetchMode::Read => vm.static_dim_fast(place, false).or_else(|| {
-                    super::spec::fetch_static_dims_in(vm.frame_mut(), place, false)
-                }),
+                _ if mode == FetchMode::Read => vm
+                    .static_dim_fast(place, false)
+                    .or_else(|| super::spec::fetch_static_dims_in(vm.frame_mut(), place, false)),
                 _ => super::spec::fetch_static_dims_in(vm.frame_mut(), place, true),
             };
             let Some(v) = v else {

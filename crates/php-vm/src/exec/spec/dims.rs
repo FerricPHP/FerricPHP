@@ -1614,7 +1614,9 @@ pub(super) fn isset_dims_test(
             }
             isset_dims_test(f, Some(&*inner), segs, empty)
         }
-        Some(Value::Array(a)) => isset_dims_test(f, table_dim(a, dim_ref_in(f, *dim)?), rest, empty),
+        Some(Value::Array(a)) => {
+            isset_dims_test(f, table_dim(a, dim_ref_in(f, *dim)?), rest, empty)
+        }
         Some(_) => None,
     }
 }

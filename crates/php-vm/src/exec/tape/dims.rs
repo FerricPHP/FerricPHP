@@ -35,7 +35,7 @@ use crate::opcode::{
     BinKind, CastKind, FetchMode, IncDecKind, Op, OpArray, Operand, PlaceBase, Seg,
 };
 use crate::vm::{CvSlot, ForeachIter, Frame};
-use php_runtime::hint::unexpected;
+use php_runtime::hint::{expected, unexpected};
 use php_runtime::{ArrayKey, BinaryOp, HashTable, Value, ZArray, ZStr};
 
 /// The kind of an operand, as stored in `k`: a compiled variable, a
@@ -3329,6 +3329,16 @@ pub(super) unsafe fn fe_fetch_kv(frame: *mut Frame, inst: &Inst) -> Br {
     fe_step(unsafe { &mut *frame }, inst, true)
 }
 
+/// A value that owns nothing (`Z_REFCOUNTED` false and no reference).
+#[inline(always)]
+#[allow(clippy::inline_always)] // a tag test
+fn fe_scalar(v: &Value) -> bool {
+    matches!(
+        v,
+        Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
+    )
+}
+
 /// Whether a loop variable can be written directly (`zend_assign_to_variable`
 /// without its `Z_ISREF_P` branch): it exists and is no reference.
 #[inline(always)]
@@ -3393,6 +3403,48 @@ fn fe_step(f: &mut Frame, inst: &Inst, with_key: bool) -> Br {
         std::hint::cold_path();
         return Br::Decline;
     };
+    // A list of scalars into variables holding scalars (or nothing), the
+    // common case: no hole loop, no layout test per element, no copy or
+    // release of a counted value (`fe_step_packed`, which this step had
+    // before it served hashes too: 8 elements cost 932 instructions with
+    // it, 1,026 without).
+    if expected(arr.is_packed()) {
+        let at = *pos;
+        if let Some(v) = arr.get_packed(i64::from(at)) {
+            let cvs = slots.cvs_mut();
+            let (to, key_to) = (inst.b as usize, inst.d as usize);
+            let fits = |c: Option<&CvSlot>| c.is_some_and(|c| c.get().is_none_or(fe_scalar));
+            if fe_scalar(v)
+                && fits(cvs.get(to))
+                && (!with_key || (key_to != to && fits(cvs.get(key_to))))
+            {
+                *pos = at + 1;
+                if let Some(cell) = cvs.get_mut(to) {
+                    let to = cell.as_mut();
+                    // SAFETY: `v` is a scalar of the iterator's table and
+                    // `to` a variable of this frame holding nothing or a
+                    // scalar: neither owns anything, both are a value's 16
+                    // bytes and distinct, and a `Some` has its value's
+                    // layout (the trace JIT's `value_layout` test pins it).
+                    // The old bytes are overwritten without a release.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            std::ptr::from_ref(v).cast::<u8>(),
+                            std::ptr::from_mut(to).cast::<u8>(),
+                            std::mem::size_of::<Value>(),
+                        );
+                    }
+                }
+                if with_key {
+                    if let Some(cell) = cvs.get_mut(key_to) {
+                        // The old key is a scalar or nothing: owns nothing.
+                        std::mem::forget(cell.set(Some(Value::Int(i64::from(at)))));
+                    }
+                }
+                return Br::Fall;
+            }
+        }
+    }
     let ht: &HashTable = arr;
     let used = ht.used();
     let mut at = *pos;

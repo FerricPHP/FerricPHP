@@ -3876,7 +3876,8 @@ impl Vm {
             std::hint::cold_path();
             return None;
         }
-        self.frames.ensure_pooled(&self.empty_code, &self.empty_vars);
+        self.frames
+            .ensure_pooled(&self.empty_code, &self.empty_vars);
         let (b, args, spare) = {
             let (caller, frame) = self.frames.both_mut(live)?;
             let pending = caller.calls().len();
@@ -3909,8 +3910,7 @@ impl Vm {
                 return None;
             }
             let sig = b.signature();
-            if n < sig.required as usize
-                || (b.flags & flags::VARIADIC == 0 && n > sig.params.len())
+            if n < sig.required as usize || (b.flags & flags::VARIADIC == 0 && n > sig.params.len())
             {
                 std::hint::cold_path();
                 return None;

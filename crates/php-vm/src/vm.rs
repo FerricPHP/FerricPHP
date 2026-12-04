@@ -2170,8 +2170,7 @@ pub(crate) mod call_info {
     /// `call_info & (ZEND_CALL_CODE | ZEND_CALL_TOP |
     /// ZEND_CALL_HAS_SYMBOL_TABLE | ...)`): the frame is plain when its
     /// word, masked, is `PLAIN` alone.
-    pub(crate) const RETURN_MASK: u32 =
-        PLAIN | VARS_USED | RET_UNPLACED | COLD | HAS_SYMBOL_TABLE;
+    pub(crate) const RETURN_MASK: u32 = PLAIN | VARS_USED | RET_UNPLACED | COLD | HAS_SYMBOL_TABLE;
 }
 
 /// The user function a frame's `func` holds ([`Frame::ufunc`]), from the
@@ -3079,9 +3078,8 @@ impl Frame {
         } else {
             0
         };
-        self.call_info.set(
-            (self.call_info.get() & !call_info::RET_UNPLACED) | call_info::PLAIN | unplaced,
-        );
+        self.call_info
+            .set((self.call_info.get() & !call_info::RET_UNPLACED) | call_info::PLAIN | unplaced);
         self.caller_strict = strict;
         self.direct_argc = argc;
         self.ip = ip;

@@ -1682,7 +1682,9 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
                 let idx = plan.idx[i] as usize;
                 let ok = match plan.kinds[i] {
                     PLAN_CV => match caller.slots.cvs().get(idx).and_then(crate::vm::CvSlot::get) {
-                        Some(v) if !matches!(v, Value::Reference(_)) && plan_accepts(typed, i, v) => {
+                        Some(v)
+                            if !matches!(v, Value::Reference(_)) && plan_accepts(typed, i, v) =>
+                        {
                             plan_put(slot, clone_value(v));
                             true
                         }
@@ -1690,7 +1692,8 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
                     },
                     PLAN_TMP => match caller.slots.tmps_mut().get_mut(idx) {
                         Some(t)
-                            if !matches!(*t, Value::Reference(_)) && plan_accepts(typed, i, &*t) =>
+                            if !matches!(*t, Value::Reference(_))
+                                && plan_accepts(typed, i, &*t) =>
                         {
                             plan_put(slot, std::mem::take(t));
                             true
