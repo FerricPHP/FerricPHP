@@ -1825,6 +1825,24 @@ fn plan_enter_this(
     plan: &Plan,
     obj: Operand,
 ) {
+    // `$this->m()`: the callee's `$this` is the caller's own, held
+    // uncounted, and its scopes too (`ZEND_INIT_METHOD_CALL` with an
+    // `UNUSED` object: no `GC_ADDREF`, no `ZEND_CALL_RELEASE_THIS`). A
+    // handle taken here and released at the return before.
+    if let (Operand::Unused, Some(o), Some(ms)) = (obj, caller.this(), &plan.method_scope) {
+        let cls_ptr: *const crate::class::Class = Rc::as_ptr(crate::object::class_of(o));
+        // SAFETY: `o` is the calling frame's `$this`, which it holds
+        // until the frame readied here, entered right after as its callee
+        // (`call_planned`), has returned; the frame holds no `$this` yet
+        // (readied). The scopes as below: `called` is `o`'s class and
+        // `scope` the method's (that class or an ancestor), alive while
+        // `o` is; the frame holds neither.
+        unsafe {
+            frame.set_borrowed_this(o);
+            frame.set_borrowed_scopes(ms.as_ptr(), cls_ptr);
+        }
+        return;
+    }
     // `$this`: the temporary's handle moved out, else a copy.
     let this = match obj {
         Operand::Tmp(t) => match caller

@@ -2387,6 +2387,20 @@ pub(crate) mod call_info {
     /// and full release (`Frame::reinit_same_call` drops the kept handles
     /// for a user call).
     pub(crate) const BUILTIN_KEPT: u32 = 1 << 5;
+    /// `$this` is the caller's own, held uncounted: a method called as
+    /// `$this->m()`, whose callee's `This` php-src neither counts nor
+    /// marks `ZEND_CALL_RELEASE_THIS` (ref: Zend/zend_vm_def.h
+    /// `ZEND_INIT_METHOD_CALL`, `OP1_TYPE == IS_UNUSED`): the caller holds
+    /// the object for the whole call, below this frame. Set only by
+    /// `Frame::set_borrowed_this`, with `HELD`. A borrowed `$this` is
+    /// never released as a counted handle: the releases forget it
+    /// (`Frame::release_this`, `Frame::clear_this`, the frame's drop), and
+    /// it is counted first (`Frame::own_this`) before it may change
+    /// (`Frame::this_mut`) or the frame may outlive its caller's hold
+    /// (`Frame::own_handles`, a fiber's frames taken off the stack). Every
+    /// reader that keeps the object (a closure binding `$this`, a
+    /// backtrace, an exception) clones it, which counts.
+    pub(crate) const THIS_BORROWED: u32 = 1 << 6;
     /// What `Frame::release_builtin` tests at once: a builtin's frame that
     /// acquired nothing (`HELD`), whose store nothing reached (`VARS_USED`),
     /// without rare state or a symbol table, is released by
@@ -3507,10 +3521,94 @@ impl Frame {
     #[allow(clippy::inline_always)] // a field read
     pub fn this_mut(&mut self) -> &mut Option<Obj> {
         // (`$this` keeps borrowed scopes alive: once it may change, they
-        // are counted.)
+        // are counted. A borrowed `$this` is counted too: the handle
+        // handed out may be taken or replaced.)
         self.own_scopes();
+        self.own_this();
         self.set_info(call_info::HELD, true);
         &mut self.this
+    }
+
+    /// Makes a borrowed `$this` ([`call_info::THIS_BORROWED`]) counted.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a flag test on every mutable access
+    fn own_this(&mut self) {
+        if self.has_info(call_info::THIS_BORROWED) {
+            self.own_this_slow();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn own_this_slow(&mut self) {
+        self.set_info(call_info::THIS_BORROWED, false);
+        if let Some(o) = &self.this {
+            // The count the borrowed handle lacked, added: the field now
+            // owns its handle (the caller still holds the object, so it
+            // is alive).
+            std::mem::forget(o.clone());
+        }
+    }
+
+    /// Lets go of a borrowed `$this` ([`call_info::THIS_BORROWED`], set):
+    /// forgotten, never counted, and not read (the frame's drop may run
+    /// after the caller's).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a store and a mask
+    fn forget_borrowed_this(&mut self) {
+        debug_assert!(self.has_info(call_info::THIS_BORROWED));
+        self.set_info(call_info::THIS_BORROWED, false);
+        std::mem::forget(self.this.take());
+    }
+
+    /// Empties `$this` at a return ([`release_obj_field`]): a borrowed one
+    /// is forgotten, a counted one released.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // in each return's release
+    fn release_this(&mut self) {
+        if self.has_info(call_info::THIS_BORROWED) {
+            self.forget_borrowed_this();
+        } else {
+            release_obj_field(&mut self.this);
+        }
+    }
+
+    /// Empties `$this` ([`clear_opt`]): a borrowed one is forgotten, a
+    /// counted one released.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // in each full release
+    fn clear_this(&mut self) {
+        if self.has_info(call_info::THIS_BORROWED) {
+            self.forget_borrowed_this();
+        } else {
+            clear_opt(&mut self.this);
+        }
+    }
+
+    /// Sets the `$this` of a readied frame holding none to the calling
+    /// frame's own `$this`, uncounted ([`call_info::THIS_BORROWED`]):
+    /// php-src's `ZEND_INIT_METHOD_CALL` with an `UNUSED` object operand
+    /// (`$this->m()`), which adds no reference and leaves
+    /// `ZEND_CALL_RELEASE_THIS` unset.
+    ///
+    /// # Safety
+    /// `this` is the `$this` of the frame that calls this one, which holds
+    /// it, unchanged, until this frame has returned (a frame's `$this`
+    /// changes only through [`Frame::this_mut`], which nothing calls on a
+    /// caller while its callee runs), and this frame is entered right
+    /// after as that frame's callee.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // once per planned `$this->m()` call
+    pub(crate) unsafe fn set_borrowed_this(&mut self, this: &Obj) {
+        debug_assert!(self.this.is_none() && !self.has_info(call_info::THIS_BORROWED));
+        // SAFETY: a bitwise copy of the caller's handle, never dropped as a
+        // counted one (`THIS_BORROWED` is set with it: the releases and the
+        // frame's drop forget it, `own_this` counts it before it is handed
+        // out); the caller's handle keeps the object alive meanwhile (the
+        // contract above).
+        self.this = Some(unsafe { std::ptr::read(this) });
+        self.call_info
+            .set(self.call_info.get() | call_info::THIS_BORROWED | call_info::HELD);
     }
 
     /// The `scope` field.
@@ -3623,6 +3721,12 @@ impl Frame {
 
 impl Drop for Frame {
     fn drop(&mut self) {
+        if self.has_info(call_info::THIS_BORROWED) {
+            // Borrowed: forgotten, never counted, and not read (the caller,
+            // dropped first when a stack is dropped whole, may have
+            // released the object already).
+            std::mem::forget(self.this.take());
+        }
         if self.scopes_borrowed {
             std::mem::forget(self.scope.take());
             std::mem::forget(self.called.take());
@@ -3734,13 +3838,15 @@ impl Frame {
     }
 
     /// Both function handles counted ([`Frame::own_func`],
-    /// [`Frame::own_code`]): for a frame that leaves the call stack and
-    /// may outlive the request's tables (a suspended fiber's,
-    /// [`FrameStack::split_off`]).
+    /// [`Frame::own_code`]), and a borrowed `$this` ([`Frame::own_this`]):
+    /// for a frame that leaves the call stack and may outlive the
+    /// request's tables or its caller's hold of the object (a suspended
+    /// fiber's, [`FrameStack::split_off`]).
     #[inline]
     pub(crate) fn own_handles(&mut self) {
         self.own_func();
         self.own_code();
+        self.own_this();
     }
 
     /// Lets go of the function (`func` empty after): a counted handle is
@@ -3976,7 +4082,7 @@ impl Frame {
         }
         self.clear_cold_named();
         clear_frame_buffer(&mut self.args);
-        self.this = None;
+        self.clear_this();
         self.closure = None;
         if let Some(c) = &mut self.cold {
             c.generator = None;
@@ -4372,7 +4478,7 @@ impl Frame {
     #[cold]
     #[inline(never)]
     fn clear_held_slow(&mut self) {
-        clear_opt(&mut self.this);
+        self.clear_this();
         clear_opt(&mut self.closure);
         self.clear_scopes();
         clear_opt(&mut self.magic_name);
@@ -4494,7 +4600,7 @@ impl Frame {
             self.clear_cold_named();
         }
         clear_arg_buffer(&mut self.args);
-        clear_opt(&mut self.this);
+        self.clear_this();
         clear_opt(&mut self.closure);
         // Generator, caught exception and static variables: one test for
         // the three fields a plain call leaves empty.
@@ -4695,6 +4801,13 @@ impl Frame {
         if !self.args.is_empty() {
             self.release_extra_args();
         }
+        // A `$this` borrowed from the caller (`$this->m()`): no
+        // `ZEND_CALL_RELEASE_THIS`, so nothing to release, and no possible
+        // root (it is the caller's `$this`, which `call_handle_released`
+        // passes over).
+        if self.has_info(call_info::THIS_BORROWED) {
+            self.forget_borrowed_this();
+        }
         // The call's own handle: `$this`, or a closure's object (its
         // possible root first), as `release_direct_rest` releases them.
         if self.this.is_some() || self.closure.is_some() {
@@ -4871,7 +4984,7 @@ impl Frame {
     #[inline(always)]
     #[allow(clippy::inline_always)] // part of every direct return
     fn release_direct_rest(&mut self) {
-        release_obj_field(&mut self.this);
+        self.release_this();
         release_obj_field(&mut self.closure);
         self.ip = 0;
         self.clear_scopes();
@@ -5094,7 +5207,7 @@ impl Frame {
         {
             return false;
         }
-        release_obj_field(&mut self.this);
+        self.release_this();
         match self.take_func() {
             Some(Func::Builtin(b)) => drop(b),
             None => {}
@@ -8016,6 +8129,92 @@ mod tests {
         assert!(!f.caller_strict);
         assert!(f.slots.tmps().is_empty() && f.args.is_empty() && f.named().is_empty());
         assert!(f.vars().borrow().slots.is_empty());
+    }
+
+    /// A `$this` borrowed from the caller (`$this->m()`,
+    /// `call_info::THIS_BORROWED`) takes no count, as php-src's callee
+    /// `This` without `ZEND_CALL_RELEASE_THIS`, and every release forgets
+    /// it: the plain return's, the full one, the pool's and the drop.
+    #[test]
+    fn a_borrowed_this_is_never_counted_nor_released() {
+        use super::call_info::THIS_BORROWED;
+        let empty = Code::new(OpArray::default());
+        let o = Obj::dummy("C");
+        let mut caller = Frame::new_pooled(empty.clone());
+        *caller.this_mut() = Some(o.clone());
+        assert_eq!(o.refcount(), 2);
+        let mut f = Frame::new_pooled(empty.clone());
+        // SAFETY: `caller` holds `o` past every use of `f` below.
+        unsafe { f.set_borrowed_this(&o) };
+        assert_eq!(o.refcount(), 2);
+        assert!(f.this().is_some_and(|t| Obj::ptr_eq(t, &o)));
+        f.release_plain(&caller);
+        assert!(f.this().is_none() && !f.has_info(THIS_BORROWED));
+        assert!(!f.has_info(super::call_info::HELD));
+        assert_eq!(o.refcount(), 2);
+        // SAFETY: as above.
+        unsafe { f.set_borrowed_this(&o) };
+        f.clear_for_reuse(&empty);
+        assert!(f.this().is_none() && !f.has_info(THIS_BORROWED));
+        assert_eq!(o.refcount(), 2);
+        // SAFETY: as above.
+        unsafe { f.set_borrowed_this(&o) };
+        f.clear_for_pool(&empty);
+        assert!(f.this().is_none() && !f.has_info(THIS_BORROWED));
+        assert_eq!(o.refcount(), 2);
+        // SAFETY: as above.
+        unsafe { f.set_borrowed_this(&o) };
+        drop(f);
+        assert_eq!(o.refcount(), 2);
+        drop(caller);
+        assert_eq!(o.refcount(), 1);
+    }
+
+    /// A borrowed `$this` handed out to change (`this_mut`: a closure's
+    /// binding, a `__call` frame's) is counted first, so the handle taken
+    /// is one of its own.
+    #[test]
+    fn this_mut_counts_a_borrowed_this() {
+        let empty = Code::new(OpArray::default());
+        let o = Obj::dummy("C");
+        let mut f = Frame::new_pooled(empty);
+        // SAFETY: `o` outlives `f`.
+        unsafe { f.set_borrowed_this(&o) };
+        assert_eq!(o.refcount(), 1);
+        let taken = f.this_mut().take();
+        assert!(!f.has_info(super::call_info::THIS_BORROWED));
+        assert_eq!(o.refcount(), 2);
+        drop(taken);
+        assert_eq!(o.refcount(), 1);
+        drop(f);
+        assert_eq!(o.refcount(), 1);
+    }
+
+    /// A frame a suspended fiber takes off the stack (`split_off`) counts
+    /// its borrowed `$this`: it may outlive its caller's hold (the fiber
+    /// kept after the caller returned), and is then released as any other.
+    #[test]
+    fn split_off_counts_a_borrowed_this() {
+        let empty = Code::new(OpArray::default());
+        let o = Obj::dummy("C");
+        let mut stack = super::FrameStack::new();
+        let mut caller = Frame::new_pooled(empty.clone());
+        *caller.this_mut() = Some(o.clone());
+        let mut callee = Frame::new_pooled(empty);
+        // SAFETY: the caller holds `o` until the callee is split off and
+        // counts it.
+        unsafe { callee.set_borrowed_this(&o) };
+        stack.push(caller);
+        stack.push(callee);
+        assert_eq!(o.refcount(), 2);
+        let taken = stack.split_off(1);
+        assert_eq!(o.refcount(), 3);
+        assert!(!taken[0].has_info(super::call_info::THIS_BORROWED));
+        // The caller goes first: the fiber's frame still holds the object.
+        stack.clear();
+        assert_eq!(o.refcount(), 2);
+        drop(taken);
+        assert_eq!(o.refcount(), 1);
     }
 }
 
