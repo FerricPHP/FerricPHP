@@ -3025,9 +3025,9 @@ impl Vm {
         let rt = crate::vm::ufn_of(func, ufn).and_then(|u| u.return_type.as_ref());
         // (The scopes are read only for a declared type.)
         let takes = |v: &Value| return_plain_takes(rt, v, in_scope, late_bound);
-        // `ZEND_RETURN`'s `TMP`, then its `CV`, each tested alone, and the
-        // rarer operands (a literal, none) out of line
-        // (`return_plain_other`): as a `match` of the five kinds it was a
+        // `ZEND_RETURN`'s `TMP`, then its `CV`, then a scalar `CONST`, each
+        // tested alone, and the rarer operands (another literal, none) out
+        // of line (`return_plain_other`): as a `match` of the five kinds it was a
         // jump table every return loaded and jumped through, with the
         // registers it needed spilled around it.
         if let Operand::Tmp(s) = val {
@@ -3141,6 +3141,42 @@ impl Vm {
                     std::hint::cold_path();
                     return false;
                 }
+            }
+        } else if let Some(lit) = match val {
+            // `return true;`, `return null;`, `return 0;` (a fifth of a
+            // request's returns): `ZEND_RETURN`'s `CONST` operand,
+            // `ZVAL_COPY_VALUE(return_value, retval_ptr)`, here as in C.
+            // Out of line (`return_plain_other`) it cost a call with its
+            // arguments on the stack and its own prologue (~25
+            // instructions a return).
+            Operand::Lit(l) => code.literals.get(l as usize).filter(|v| is_scalar(v)),
+            _ => None,
+        } {
+            if !takes(lit) {
+                std::hint::cold_path();
+                return false;
+            }
+            if let Some(d) = dst.as_deref_mut() {
+                // SAFETY: `lit` is a scalar, which owns nothing, so its 16
+                // bytes are a copy of it (`clone_value`'s result); `d`'s old
+                // value is a scalar too (tested above), so overwriting it
+                // forgets no handle; `lit` (the op array's) and `d` (the
+                // caller's temporary) do not overlap.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        std::ptr::from_ref::<Value>(lit),
+                        std::ptr::from_mut::<Value>(d),
+                        1,
+                    );
+                }
+            }
+        } else if matches!(val, Operand::Unused)
+            && rt.is_none_or(crate::types::TypeDecl::is_void)
+        {
+            // `return;` and the implicit one at a body's end: `null` stored
+            // over the result slot's scalar (it owns nothing: tested above).
+            if let Some(d) = dst.as_deref_mut() {
+                std::mem::forget(std::mem::replace(d, Value::Null));
             }
         } else if !return_plain_other(val, &code.literals, rt, in_scope, late_bound, dst) {
             std::hint::cold_path();
@@ -7779,8 +7815,9 @@ fn return_plain_takes(
     rt.is_none() || return_accepts_in(rt, v, scope.as_ref(), called.as_ref())
 }
 
-/// [`Vm::return_plain`] of a literal or of no operand (`return 1;`,
-/// `return;`), out of line so that the return of a temporary or a
+/// [`Vm::return_plain`] of a literal that is not a scalar (`return 'x';`;
+/// a scalar one is copied in line) or of no operand (`return;`), out of
+/// line so that the return of a temporary or a
 /// compiled variable tests the operand's kind with two compares instead of
 /// a jump table: the value written to the result slot `dst` (a scalar
 /// there, tested by the caller), or nothing for an unused result. `false`,

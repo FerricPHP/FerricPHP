@@ -2737,13 +2737,22 @@ fn release_cv_in_place(slot: &mut Option<Value>) {
         )
     );
     if counted {
-        // The value taken out (the slot left undefined first, as before),
-        // then released: the taken tag is one of the five, so the string
-        // test is one compare.
-        match slot.take() {
-            Some(Value::Str(s)) => drop(s),
-            Some(v) => release_rooted_cv(v),
-            None => {}
+        // A string's handle read out of the slot where it is, the slot
+        // left undefined (its tag byte), then the count decremented
+        // (`GC_DELREF`): the tag is one of the five, so the string test is
+        // one compare. `take()` copied the whole 16 bytes to the stack and
+        // read the tag back from there before the dispatch (~5
+        // instructions a counted variable). The other four kinds go out of
+        // line by the slot's address, which takes them out there.
+        if let Some(Value::Str(s)) = slot {
+            // SAFETY: the handle is moved out of its slot, which is then
+            // overwritten (without dropping the old value) with `None`, so
+            // it is owned, and released, exactly once.
+            let s = unsafe { std::ptr::read(s) };
+            unsafe { std::ptr::write(slot, None) };
+            drop(s);
+        } else {
+            release_rooted_cv(slot);
         }
     } else {
         // Undefined, or a scalar that owns nothing: the undefined state
@@ -2753,13 +2762,18 @@ fn release_cv_in_place(slot: &mut Option<Value>) {
 }
 
 /// [`release_cv_in_place`] of an array, an object, a resource or a
-/// reference, taken out of its slot: what `crate::gc::cvs_released`
-/// records for it ([`crate::gc::possible_root`]: a handle released to a
-/// non-zero count, or the elements of an array whose last handle goes),
-/// then its release. Out of line: the call is that of `possible_root` it
-/// replaces.
+/// reference: taken out of its slot (left undefined first, as `take`
+/// leaves it), then what `crate::gc::cvs_released` records for it
+/// ([`crate::gc::possible_root`]: a handle released to a non-zero count,
+/// or the elements of an array whose last handle goes), then its release.
+/// Out of line: the call is that of `possible_root` it replaces. Given
+/// the slot, not the value: a value argument was copied to the caller's
+/// stack first, in the loop over the variables.
 #[inline(never)]
-fn release_rooted_cv(v: Value) {
+fn release_rooted_cv(slot: &mut Option<Value>) {
+    let Some(v) = slot.take() else {
+        return;
+    };
     match v {
         // A reference held elsewhere too (`global $x`, a by-reference
         // parameter): `GC_DELREF` and `gc_check_possible_root`, which the
@@ -4689,7 +4703,12 @@ impl Frame {
             release_obj_field(&mut self.closure);
         }
         self.clear_scopes();
-        if self.statics.is_none() & self.magic_name.is_none() & self.calls.is_empty() {
+        // (No pending call is left: the plain return takes only a frame
+        // without one, `plain_return_ready`/`plain_releasable`, and the
+        // release of its variables pushes none on it: a destructor runs in
+        // a frame of its own. Its count was the third load here.)
+        debug_assert!(self.calls.is_empty(), "a plain release with a pending call");
+        if self.statics.is_none() & self.magic_name.is_none() {
             self.set_info(call_info::HELD, false);
         }
     }
@@ -7140,6 +7159,26 @@ mod tests {
         assert_eq!(s.refcount(), 1);
         assert_eq!(arr.refcount(), 1);
         assert_eq!(r.refcount(), 1);
+    }
+
+    /// `release_cv_in_place` of a last handle: a string is freed where it
+    /// is, an array (out of line, by the slot's address) releases its
+    /// elements with it; the slot is left undefined either way.
+    #[test]
+    fn release_cv_in_place_releases_last_handles() {
+        let held = ZStr::from("an element held by the test");
+        let arr = php_runtime::ZArray::from_values(vec![Value::Str(held.clone())]);
+        assert_eq!(held.refcount(), 2);
+        let mut slots: Vec<Option<Value>> = vec![
+            Some(Value::Str(ZStr::from("the last handle of a string"))),
+            Some(Value::Array(arr)),
+            Some(Value::Int(7)),
+        ];
+        for slot in &mut slots {
+            super::release_cv_in_place(slot);
+        }
+        assert!(slots.iter().all(Option::is_none));
+        assert_eq!(held.refcount(), 1);
     }
 
     /// A return releases no temporary (`zend_leave_helper` has no loop
