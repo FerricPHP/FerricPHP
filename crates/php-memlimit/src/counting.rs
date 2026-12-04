@@ -1,6 +1,14 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend_alloc.c. Similarity metric to original: 3%
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+//   Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! [`CountingAlloc`]: the accounting [`GlobalAlloc`] wrapper.
+//!
+//! ref: Zend/zend_alloc.c (`zend_mm_alloc_small`, `zend_mm_free_small`,
+//! `zend_mm_free_heap`, `_emalloc`, `_efree`): the small-block fast paths
+//! keep what `ZEND_MM_STAT` keeps (`heap->size`, `heap->peak`) and
+//! nothing more.
 
 use std::alloc::{GlobalAlloc, Layout};
 use std::cell::Cell;
@@ -231,9 +239,14 @@ pub struct Stats {
     pub current: usize,
     /// Highest `current` since the last peak reset.
     pub peak: usize,
-    /// Successful `alloc`/`alloc_zeroed` calls.
+    /// Successful `alloc`/`alloc_zeroed` calls that took the general
+    /// path. The small-block fast paths, like `zend_mm_alloc_small`,
+    /// count bytes only; the first allocation from every bin takes the
+    /// general path, so this is non-zero once anything was allocated.
     pub allocs: usize,
-    /// `dealloc` calls.
+    /// `dealloc` calls that took the general path (not the small-block
+    /// fast path of the owner thread, which, like `zend_mm_free_small`,
+    /// counts bytes only).
     pub frees: usize,
     /// Successful `realloc` calls.
     pub reallocs: usize,
@@ -1110,24 +1123,6 @@ impl<A> CountingAlloc<A> {
         }
     }
 
-    /// The owner thread's accounting of a block when nothing is special:
-    /// adds `size` live bytes and raises the peak, unless that would cross
-    /// the soft threshold; then nothing changes and `false` is returned
-    /// (the general path decides). Plain loads and stores only.
-    #[inline]
-    fn count_fast(&self, size: usize) -> bool {
-        let owned = self.owned.load(Relaxed).wrapping_add(size);
-        let new = owned.wrapping_add(self.shared.load(Relaxed));
-        if new > self.soft_raw.load(Relaxed) {
-            return false;
-        }
-        self.owned.store(owned, Relaxed);
-        if new > self.peak.load(Relaxed) {
-            self.peak.store(new, Relaxed);
-        }
-        true
-    }
-
     /// Accounts for a block of `layout` that would be allocated now and
     /// freed right away, without the block: `true` when that leaves the
     /// counts as they are and the peak where the allocation would have
@@ -1333,37 +1328,34 @@ impl<A> CountingAlloc<A> {
         self.raise_peak(new, owner);
     }
 
-    /// The free fast path of [`GlobalAlloc::dealloc`] for a small heap
-    /// block whose chunk is this allocator's (`zend_mm_free_small` plus
-    /// the accounting): `info` is the block layout's [`heap::small_layout_info`].
-    /// `false`, nothing changed, when the calling thread does not own this
-    /// allocator: the caller frees it the general way.
+    /// The free fast path for a small heap block of this allocator, on
+    /// its owner thread: `zend_mm_free_heap`'s small-block branch and
+    /// `zend_mm_free_small` (the bin from the run's page-map entry, one
+    /// free-list push, `heap->size -= bin_data_size[bin_num]`). No call
+    /// counter: `ZEND_MM_STAT` keeps the size and the peak only.
     ///
     /// # Safety
     ///
-    /// `ptr` is a live block of this allocator's heap, allocated with the
-    /// layout `info` was found for, and the caller gives it up.
+    /// The calling thread is the owner ([`is_owner`](Self::is_owner));
+    /// `ptr` is a live block of this allocator's heap
+    /// ([`heap::is_heap_block`]: the caller guarantees the block is this
+    /// allocator's, or found the allocator from its chunk), and the caller
+    /// gives it up.
     #[inline(always)]
     #[allow(clippy::inline_always)] // the hot half of every small free
-    pub(crate) unsafe fn free_small_owned(&self, ptr: *mut u8, info: u32) -> bool {
-        if !self.is_owner() {
-            return false;
-        }
-        // SAFETY: a block of this heap's bin for its layout (contract);
-        // the calling thread owns the heap (tested above).
-        unsafe { self.heap.push(ptr, heap::size_info_bin(info)) };
-        self.owned.store(
-            self.owned
-                .load(Relaxed)
-                .wrapping_sub(heap::size_info_charge(info)),
-            Relaxed,
-        );
-        bump(&self.frees);
-        true
+    pub(crate) unsafe fn free_small_owned(&self, ptr: *mut u8) {
+        // SAFETY: forwarded contract.
+        let size = unsafe { self.heap.free_small(ptr) };
+        self.owned
+            .store(self.owned.load(Relaxed).wrapping_sub(size), Relaxed);
     }
 
-    #[inline]
-    fn is_owner(&self) -> bool {
+    /// Whether the calling thread owns this allocator and its heap: one
+    /// load and a compare with the thread's token (`AG(mm_heap)` is the
+    /// thread's own heap in C, so `_efree` needs no such test).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // in every fast path
+    pub(crate) fn is_owner(&self) -> bool {
         self.owner.load(Relaxed) == thread_token()
     }
 
@@ -1426,6 +1418,11 @@ impl<A> CountingAlloc<A> {
 
     /// Takes the heap for the calling thread unless another thread owns it.
     fn bind(&self) -> Bind {
+        // Before the heap can make its first chunk (only an owner
+        // allocates from it, and every owner binds first): the chunk
+        // headers name this allocator ([`heap::chunk_home`]). Always the
+        // same value, so a binder that loses the race writes nothing new.
+        self.heap.set_home(ptr::from_ref(self).cast::<u8>());
         let me = thread_token();
         // Acquire: see the heap as the previous owner left it.
         match self.owner.compare_exchange(0, me, Acquire, Relaxed) {
@@ -1947,6 +1944,15 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
 
     /// [`alloc_fast`](Self::alloc_fast), the owner test made only when
     /// `CHECK_OWNER` (an attached thread's allocator is its own).
+    ///
+    /// `zend_mm_alloc_small` with `ZEND_MM_STAT`: the bin and its element
+    /// size from one table load (`ZEND_MM_SMALL_SIZE_TO_BIN`,
+    /// `bin_data_size[]`), `heap->size` and `heap->peak` raised, the head
+    /// of the bin's free list popped. Before anything is written, the new
+    /// size is tested against the soft threshold (the `memory_limit`
+    /// accounting C does only when it maps a chunk, see the type's docs);
+    /// past it, or with an empty list, nothing has changed and null sends
+    /// the caller to the general path. No call counter.
     #[inline(always)]
     #[allow(clippy::inline_always)] // the body of both fast paths
     unsafe fn alloc_fast_as<const CHECK_OWNER: bool>(
@@ -1958,24 +1964,36 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         let Some(info) = heap::small_layout_info(layout) else {
             return ptr::null_mut();
         };
-        let bin = heap::size_info_bin(info);
         if CHECK_OWNER && !self.is_owner() {
             return ptr::null_mut();
         }
-        // SAFETY: the calling thread owns the heap; `bin` comes from
-        // `small_layout_info`, as `small_bin` finds it.
-        let p = unsafe { self.heap.pop(bin) };
+        // SAFETY: `size_info_bin` of a `SIZE_INFO` entry is below `BINS`.
+        let head = unsafe { self.heap.free_head(heap::size_info_bin(info)) };
+        let p = head.load(Relaxed);
         if p.is_null() {
+            std::hint::cold_path();
             return p;
         }
-        if !self.count_fast(heap::size_info_charge(info)) {
+        let owned = self
+            .owned
+            .load(Relaxed)
+            .wrapping_add(heap::size_info_charge(info));
+        let new = owned.wrapping_add(self.shared.load(Relaxed));
+        if new > self.soft_raw.load(Relaxed) {
             // Over the soft threshold: the general path decides (and pops
-            // this block again).
-            // SAFETY: popped just above, not handed out.
-            unsafe { self.heap.push(p, bin) };
+            // this block itself).
+            std::hint::cold_path();
             return ptr::null_mut();
         }
-        bump(&self.allocs);
+        // SAFETY: `p` heads the bin's free list, which only the owner (the
+        // calling thread: tested above, or the attached thread's own
+        // allocator) touches: a free block holding the next link
+        // (`zend_mm_get_next_free_slot`).
+        head.store(unsafe { heap::read_next(p) }, Relaxed);
+        self.owned.store(owned, Relaxed);
+        if new > self.peak.load(Relaxed) {
+            self.peak.store(new, Relaxed);
+        }
         if zeroed {
             // SAFETY: the block holds at least `layout.size()` bytes (its
             // bin's size) and is ours alone.
@@ -2037,7 +2055,7 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
     /// The caller upholds `GlobalAlloc::dealloc`'s contract.
     #[cold]
     #[inline(never)]
-    unsafe fn dealloc_general(&self, ptr: *mut u8, layout: Layout) {
+    pub(crate) unsafe fn dealloc_general(&self, ptr: *mut u8, layout: Layout) {
         // Uncounted blocks are registered with their exact size, counted
         // ones are charged their size class.
         let raw = layout.size();
@@ -2109,26 +2127,19 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for CountingAlloc<A> {
 
     #[inline]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // Fast path: a heap block freed by the owner (`zend_mm_free_small`
-        // plus the accounting), without calls.
-        if let Some(info) = heap::small_layout_info(layout) {
-            if heap::is_heap_block(ptr) && self.is_owner() {
-                // SAFETY: `ptr` lies in a heap chunk, so it is a block of
-                // this allocator's heap (the caller guarantees it was
-                // allocated here, and `inner`'s own blocks cannot overlap a
-                // chunk, itself a live `inner` block), of the bin its layout
-                // maps to; the calling thread owns the heap.
-                unsafe { self.heap.push(ptr, heap::size_info_bin(info)) };
-                self.owned.store(
-                    self.owned
-                        .load(Relaxed)
-                        .wrapping_sub(heap::size_info_charge(info)),
-                    Relaxed,
-                );
-                bump(&self.frees);
-                return;
-            }
+        // Fast path: a heap block freed by the owner (`_efree`:
+        // `zend_mm_free_heap` and `zend_mm_free_small` plus the
+        // accounting), without calls. Like C, the bin comes from the run's
+        // page-map entry, not from the layout.
+        if heap::is_heap_block(ptr) && self.is_owner() {
+            // SAFETY: `ptr` lies in a heap chunk, so it is a block of this
+            // allocator's heap (the caller guarantees it was allocated
+            // here, and `inner`'s own blocks cannot overlap a chunk, itself
+            // a live `inner` block); the calling thread owns the heap.
+            unsafe { self.free_small_owned(ptr) };
+            return;
         }
+        std::hint::cold_path();
         // SAFETY: caller upholds `GlobalAlloc::dealloc`'s contract.
         unsafe { self.dealloc_general(ptr, layout) }
     }

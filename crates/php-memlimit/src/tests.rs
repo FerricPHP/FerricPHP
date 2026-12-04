@@ -759,7 +759,9 @@ fn heap_observer_hears_the_observed_thread_only() {
         ]
     );
     let s = a.stats();
-    assert_eq!((s.current, s.allocs, s.frees, s.reallocs), (0, 4, 4, 1));
+    // The call counters count the general path only: `quiet` and the last
+    // 32-byte block were freed by the owner on the fast path.
+    assert_eq!((s.current, s.allocs, s.frees, s.reallocs), (0, 4, 2, 1));
 }
 
 #[test]
@@ -1215,7 +1217,8 @@ fn owner_fast_path_accounts_like_the_general_one() {
     let y_addr = y.p.addr();
     drop(y);
     let s = a.stats();
-    assert_eq!((s.current, s.peak, s.frees), (24, 1048, 1));
+    // The fast path counts bytes only, as `zend_mm_free_small`.
+    assert_eq!((s.current, s.peak, s.frees), (24, 1048, 0));
     let z = alloc(&a, 500);
     assert_eq!(a.stats().peak, 1048, "below the peak: unchanged");
     let w = alloc(&a, 1000);
@@ -1233,7 +1236,32 @@ fn owner_fast_path_accounts_like_the_general_one() {
     drop(z);
     drop(x);
     let s = a.stats();
-    assert_eq!((s.current, s.allocs, s.frees), (0, 5, 5));
+    // `w` reused `y`'s block on the fast path; only `big` was freed on the
+    // general path.
+    assert_eq!((s.current, s.allocs, s.frees), (0, 4, 1));
+    a.unbind_current_thread();
+}
+
+#[test]
+fn owner_free_finds_the_bin_in_the_page_map() {
+    // The free fast path takes the bin from the run's page-map entry, as
+    // `_efree` does, not from the layout: every size class, including runs
+    // of several pages (whose later pages hold the bin too), must give its
+    // charge back exactly and its block back to its own bin.
+    let a = CountingAlloc::new(System);
+    assert!(a.bind_to_current_thread());
+    for size in [1, 8, 9, 56, 57, 320, 321, 1000, 2560, 3072] {
+        let blocks: Vec<Block<'_>> = (0..40).map(|_| alloc(&a, size)).collect();
+        assert!(blocks.iter().all(|b| is_heap_block(b.p)), "{size}");
+        let last = blocks.last().expect("blocks").p.addr();
+        assert_eq!(a.stats().current, 40 * zend_size(size), "{size}");
+        drop(blocks);
+        assert_eq!(a.stats().current, 0, "{size}");
+        // The last block freed heads its bin's list: it comes back first.
+        let again = alloc(&a, size);
+        assert_eq!(again.p.addr(), last, "{size}");
+    }
+    assert_eq!(a.stats().current, 0);
     a.unbind_current_thread();
 }
 

@@ -1,5 +1,8 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend_alloc.c. Similarity metric to original: 9%
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+//   Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Dmitry Stogov <dmitry@php.net>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! The request thread's small-block heap: a port of the small-size part of
 //! `Zend/zend_alloc.c` (`zend_mm`).
 //!
@@ -166,16 +169,26 @@ const INFO_SIZE_SHIFT: u32 = 8;
 /// `align` (a power of two), or `None` when the heap does not serve it
 /// (larger than [`MAX_SMALL_SIZE`] once rounded up to its alignment, or
 /// aligned to more than [`MAX_SMALL_ALIGN`]).
-#[inline]
+///
+/// The table index is the size rounded up to its alignment and then to
+/// 8 bytes, in eighths. For an alignment of 8 or less (php-src's every
+/// request, and nearly all of Rust's) that is `(size + 7) >> 3`, an add
+/// and a shift; the table's bounds check is the size test
+/// (`(size + 7) >> 3 <= MAX_SMALL_SIZE / 8` exactly when `size <=
+/// MAX_SMALL_SIZE`). A 16-byte alignment rounds to 16 first.
+#[inline(always)]
+#[allow(clippy::inline_always)] // in every allocation's fast path
 fn small_info(size: usize, align: usize) -> Option<u32> {
     // A `Layout`'s size rounded up to its alignment does not overflow
-    // `isize`, so this cannot wrap.
-    let size = (size + (align - 1)) & !(align - 1);
-    if align <= MAX_SMALL_ALIGN && size <= MAX_SMALL_SIZE {
-        Some(SIZE_INFO[(size + 7) >> 3])
+    // `isize`, so none of this can wrap.
+    let index = if align <= 8 {
+        (size + 7) >> 3
+    } else if align <= MAX_SMALL_ALIGN {
+        ((size + (MAX_SMALL_ALIGN - 1)) & !(MAX_SMALL_ALIGN - 1)) >> 3
     } else {
-        None
-    }
+        return None;
+    };
+    SIZE_INFO.get(index).copied()
 }
 
 /// The bin of a [`SIZE_INFO`] entry.
@@ -192,7 +205,8 @@ pub fn size_info_charge(info: u32) -> usize {
 
 /// The [`SIZE_INFO`] entry of a layout the heap serves: its bin
 /// ([`size_info_bin`]) and charge ([`size_info_charge`]) in one load.
-#[inline]
+#[inline(always)]
+#[allow(clippy::inline_always)] // in every allocation's fast path
 pub fn small_layout_info(layout: Layout) -> Option<u32> {
     small_info(layout.size(), layout.align())
 }
@@ -290,6 +304,25 @@ pub fn is_heap_block(p: *const u8) -> bool {
         .is_some_and(|w| w.load(Relaxed) & (1u64 << (chunk & 63)) != 0)
 }
 
+/// The allocator whose heap holds the heap block `p`, as its chunk's
+/// header records it ([`Heap::set_home`]); null for a heap without one
+/// (only this module's unit tests make such heaps). The pointer carries
+/// the whole allocator's provenance, so the free fast path reaches the
+/// allocator's owner token and counters from it (`zend_mm_chunk.heap`,
+/// which `zend_mm_free_heap` follows to the heap).
+///
+/// # Safety
+///
+/// As [`chunk_heap`].
+#[inline(always)]
+#[allow(clippy::inline_always, clippy::cast_ptr_alignment)] // the free fast path
+pub(crate) unsafe fn chunk_home(p: *const u8) -> *const u8 {
+    let chunk = p.map_addr(|a| a & !(CHUNK_SIZE - 1)).cast::<Chunk>();
+    // SAFETY: as in `chunk_heap`: written once before any block of the
+    // chunk was handed out, read through a raw pointer.
+    unsafe { ptr::addr_of!((*chunk).home).read() }
+}
+
 /// The heap that holds the heap block `p`: the owner recorded in its
 /// chunk's header (`zend_mm_chunk.heap`).
 ///
@@ -354,7 +387,7 @@ const CHUNK_LAYOUT: Layout = match Layout::from_size_align(CHUNK_SIZE, CHUNK_SIZ
 /// page), holding a link written by [`write_next`].
 #[inline]
 #[allow(clippy::cast_ptr_alignment)] // heap blocks are 8-aligned, see above
-unsafe fn read_next(p: *mut u8) -> *mut u8 {
+pub(crate) unsafe fn read_next(p: *mut u8) -> *mut u8 {
     // SAFETY: see the function's contract.
     unsafe { p.cast::<*mut u8>().read() }
 }
@@ -383,6 +416,10 @@ struct Chunk {
     /// when the chunk is made: with one heap per PHP thread, a block freed
     /// on any thread goes back to the heap that holds it ([`chunk_heap`]).
     heap: *const Heap,
+    /// The allocator that embeds [`heap`](Self::heap) ([`Heap::home`]),
+    /// written with it: the free fast path's way to the heap's owner and
+    /// counters ([`chunk_home`]).
+    home: *const u8,
     /// The next chunk of the heap's list, null for the last.
     next: *mut Chunk,
     /// Pages not in use (`free_pages`).
@@ -637,6 +674,10 @@ pub(crate) struct Heap {
     gc_chunks: AtomicUsize,
     /// Pages in use when the last [`gc`](Self::gc) finished. Owner only.
     gc_pages: AtomicUsize,
+    /// The allocator this heap is a field of, type-erased, with the whole
+    /// allocator's provenance ([`set_home`](Self::set_home)); copied into
+    /// every chunk header ([`chunk_home`]). Null until set.
+    home: AtomicPtr<u8>,
 }
 
 /// How many pages (beyond those in use after the last collection) the
@@ -655,7 +696,17 @@ impl Heap {
             chunks: AtomicUsize::new(0),
             gc_chunks: AtomicUsize::new(0),
             gc_pages: AtomicUsize::new(0),
+            home: AtomicPtr::new(ptr::null_mut()),
         }
+    }
+
+    /// Records `home`, the allocator this heap is a field of, for the
+    /// chunk headers made from now on ([`chunk_home`]). The allocator
+    /// sets it whenever a thread takes the heap, so before any chunk
+    /// exists; it never changes (the heap never moves: allocators are
+    /// statics).
+    pub(crate) fn set_home(&self, home: *const u8) {
+        self.home.store(home.cast_mut(), Relaxed);
     }
 
     /// Chunks held.
@@ -673,7 +724,8 @@ impl Heap {
     /// The calling thread owns the heap and `bin < BINS`.
     #[inline]
     pub(crate) unsafe fn pop(&self, bin: usize) -> *mut u8 {
-        let head = &self.free[bin];
+        // SAFETY: `bin < BINS` (contract).
+        let head = unsafe { self.free_head(bin) };
         let p = head.load(Relaxed);
         if !p.is_null() {
             // SAFETY: `p` heads this bin's free list, which only the owner
@@ -702,11 +754,66 @@ impl Heap {
     /// [`small_bin`]) that is not used again.
     #[inline]
     pub(crate) unsafe fn push(&self, p: *mut u8, bin: usize) {
-        let head = &self.free[bin];
+        // SAFETY: a block's bin is below `BINS` (contract).
+        let head = unsafe { self.free_head(bin) };
         // SAFETY: the block is being freed, so the caller has exclusive
         // access to it; the list is the owner's.
         unsafe { write_next(p, head.load(Relaxed)) };
         head.store(p, Relaxed);
+    }
+
+    /// Bin `bin`'s free-list head (`heap->free_slot[bin_num]`), without
+    /// the bounds check: every caller's bin comes from [`SIZE_INFO`] or a
+    /// run's page-map entry, both below [`BINS`].
+    ///
+    /// # Safety
+    ///
+    /// `bin < BINS`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // one address computation
+    pub(crate) unsafe fn free_head(&self, bin: usize) -> &AtomicPtr<u8> {
+        debug_assert!(bin < BINS);
+        // SAFETY: `bin < BINS` (contract).
+        unsafe { self.free.get_unchecked(bin) }
+    }
+
+    /// `zend_mm_free_heap()`'s small-block half followed by
+    /// `zend_mm_free_small()`, on the owner thread: the block's bin from
+    /// its run's page-map entry (`chunk->map[page_num]`,
+    /// `ZEND_MM_SRUN_BIN_NUM`; the second and later pages of a run hold
+    /// the same bin bits, see [`nrun`]), the block pushed onto that bin's
+    /// free list. Returns the bin's element size (`bin_data_size[bin_num]`,
+    /// what the caller takes off `heap->size`). Neither the layout nor a
+    /// lookup table is needed: a load of the page-map entry, a mask, and
+    /// the push.
+    ///
+    /// # Safety
+    ///
+    /// The calling thread owns the heap; `p` is a live block of this heap
+    /// (it lies in one of its chunks: [`is_heap_block`] and [`chunk_heap`]
+    /// or [`chunk_home`] say so) that is not used again.
+    #[inline(always)]
+    #[allow(clippy::inline_always, clippy::cast_ptr_alignment)] // the free fast path
+    pub(crate) unsafe fn free_small(&self, p: *mut u8) -> usize {
+        // `ZEND_MM_ALIGNED_BASE` / `ZEND_MM_ALIGNED_OFFSET`.
+        let chunk = p.map_addr(|a| a & !(CHUNK_SIZE - 1)).cast::<Chunk>();
+        let page = (p.addr() & (CHUNK_SIZE - 1)) / PAGE_SIZE;
+        // SAFETY: `chunk` is the live chunk holding `p` (contract) and
+        // `page < PAGES`; the page map is the owner's (the caller), and
+        // only this entry is read, through a raw pointer.
+        let info = unsafe {
+            ptr::addr_of!((*chunk).map)
+                .cast::<u32>()
+                .add(page)
+                .read()
+        };
+        let bin = info_bin(info);
+        // SAFETY: a page of a live small run holds its run's bin, below
+        // `BINS`; `p` is a block of that bin, given up (contract).
+        unsafe {
+            self.push(p, bin);
+            usize::from(*BIN_SIZE.get_unchecked(bin))
+        }
     }
 
     /// `zend_mm_alloc_small()`: a block of bin `bin`, or null when no
@@ -859,6 +966,7 @@ impl Heap {
         unsafe {
             chunk.write(Chunk {
                 heap: ptr::from_ref(self),
+                home: self.home.load(Relaxed).cast_const(),
                 next: ptr::null_mut(),
                 free_pages: USABLE_PAGES as u32,
                 free_tail: FIRST_PAGE as u32,
@@ -1367,6 +1475,7 @@ mod tests {
         map[0] = lrun(FIRST_PAGE);
         let c = Box::into_raw(Box::new(Chunk {
             heap: ptr::null(),
+            home: ptr::null(),
             next: ptr::null_mut(),
             free_pages: u32::try_from(USABLE_PAGES).expect("pages"),
             free_tail: u32::try_from(FIRST_PAGE).expect("page"),
