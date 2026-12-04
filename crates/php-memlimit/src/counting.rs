@@ -259,10 +259,8 @@ pub struct Stats {
 ///
 /// The hot path on the request's thread (see
 /// [`bind_to_current_thread`](Self::bind_to_current_thread)) uses no locked
-/// instructions at all: a thread-local address compare (under
-/// [`ThreadAlloc`](crate::ThreadAlloc), one thread-local load that names
-/// the owned allocator, and no owner test), relaxed
-/// loads/stores of the live-byte counter, a relaxed load of the
+/// instructions at all: a thread-local address compare, relaxed
+/// loads/stores of the live-byte and call counters, a relaxed load of the
 /// precomputed soft threshold and a relaxed peak compare and store. Other
 /// threads pay one `fetch_add`/`fetch_sub` on a separate counter and a
 /// `fetch_max` for the peak; everything about limits happens on a
@@ -995,10 +993,8 @@ impl<A> CountingAlloc<A> {
             {
                 return;
             }
-            // Route this thread's frees through the non-owner path (and
-            // its allocations off `ThreadAlloc`'s owner fast path, first).
-            // Release: whoever takes the heap next must see its lists.
-            crate::threads::forget_owned(ptr::from_ref(self).cast::<u8>());
+            // Route this thread's frees through the non-owner path. Release:
+            // whoever takes the heap next must see its lists.
             if self
                 .owner
                 .compare_exchange(token, 0, Release, Relaxed)
@@ -1019,7 +1015,6 @@ impl<A> CountingAlloc<A> {
             }
         }
         self.update_thresholds();
-        crate::threads::refresh_owned();
     }
 
     /// Whether some thread's heap operations are being
@@ -1087,7 +1082,6 @@ impl<A> CountingAlloc<A> {
         if self.bind() == Bind::Taken {
             self.request_bound.store(true, Relaxed);
         }
-        crate::threads::refresh_owned();
         self.forgiven.store(0, Relaxed);
         self.forgiven_huge.store(0, Relaxed);
         self.force_limit(None);
@@ -1416,7 +1410,6 @@ impl<A> CountingAlloc<A> {
         match self.bind() {
             Bind::Taken | Bind::Owner => {
                 self.request_bound.store(false, Relaxed);
-                crate::threads::refresh_owned();
                 true
             }
             Bind::Foreign => false,
@@ -1450,9 +1443,6 @@ impl<A> CountingAlloc<A> {
         if self.observing.load(Relaxed) == me {
             self.observed_owner.store(false, Relaxed);
         }
-        // `ThreadAlloc`'s fast paths stop using the heap before it is
-        // given up.
-        crate::threads::forget_owned(ptr::from_ref(self).cast::<u8>());
         // Release: the next owner must see the heap's lists.
         if self.owner.compare_exchange(me, 0, Release, Relaxed).is_ok() {
             self.request_bound.store(false, Relaxed);
@@ -1932,30 +1922,28 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
         unsafe { self.alloc_fast_as::<true>(layout, zeroed) }
     }
 
-    /// `alloc`/`alloc_zeroed` of the thread that owns this allocator, as
-    /// `ThreadAlloc` knows from its one TLS load (`threads.rs`, `OWNED`):
-    /// `_emalloc` on `AG(mm_heap)`, the fast path without the owner test,
-    /// else the general one (a tail call).
+    /// `alloc` of a thread attached to this allocator
+    /// ([`crate::attach_thread`] binds it to the thread first), which owns
+    /// it: the fast path without the owner test, else the general one.
     ///
     /// # Safety
     ///
     /// The caller upholds `GlobalAlloc::alloc`'s contract, and the calling
-    /// thread owns this allocator ([`is_owner`](Self::is_owner)).
+    /// thread is the one this allocator is bound to.
     #[inline(always)]
-    #[allow(clippy::inline_always)] // the hot half of every allocation
-    pub(crate) unsafe fn alloc_owned(&self, layout: Layout, zeroed: bool) -> *mut u8 {
+    #[allow(clippy::inline_always)] // the hot half of every attached allocation
+    pub(crate) unsafe fn alloc_attached(&self, layout: Layout) -> *mut u8 {
         // SAFETY: forwarded contract; the thread owns the allocator.
-        let p = unsafe { self.alloc_fast_as::<false>(layout, zeroed) };
+        let p = unsafe { self.alloc_fast_as::<false>(layout, false) };
         if p.is_null() {
             // SAFETY: as above.
-            return unsafe { self.alloc_general(layout, zeroed) };
+            return unsafe { self.alloc_general(layout, false) };
         }
         p
     }
 
     /// [`alloc_fast`](Self::alloc_fast), the owner test made only when
-    /// `CHECK_OWNER` (`ThreadAlloc` knows the owner from its `OWNED`
-    /// thread-local: [`alloc_owned`](Self::alloc_owned)).
+    /// `CHECK_OWNER` (an attached thread's allocator is its own).
     ///
     /// `zend_mm_alloc_small` with `ZEND_MM_STAT`: the bin and its element
     /// size from one table load (`ZEND_MM_SMALL_SIZE_TO_BIN`,
@@ -1998,8 +1986,8 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
             return ptr::null_mut();
         }
         // SAFETY: `p` heads the bin's free list, which only the owner (the
-        // calling thread: tested above, or guaranteed by `alloc_owned`'s
-        // caller) touches: a free block holding the next link
+        // calling thread: tested above, or the attached thread's own
+        // allocator) touches: a free block holding the next link
         // (`zend_mm_get_next_free_slot`).
         head.store(unsafe { heap::read_next(p) }, Relaxed);
         self.owned.store(owned, Relaxed);
