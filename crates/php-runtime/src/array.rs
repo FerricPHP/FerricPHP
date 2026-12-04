@@ -4433,6 +4433,7 @@ pub trait ElementRelease {
 
 /// [`ElementRelease`] as dropping does it (`Drop` of the last handle of an
 /// array): no root buffering beyond what the handles' own releases do.
+#[derive(Debug)]
 pub struct PlainRelease;
 
 impl ElementRelease for PlainRelease {
@@ -4486,6 +4487,7 @@ impl ZArray {
 const TAG_STR: u8 = 4;
 const TAG_ARRAY: u8 = 5;
 const TAG_OBJECT: u8 = 6;
+#[cfg_attr(not(test), allow(dead_code))] // the tag-layout test pins it
 const TAG_RESOURCE: u8 = 7;
 const TAG_REFERENCE: u8 = 8;
 
