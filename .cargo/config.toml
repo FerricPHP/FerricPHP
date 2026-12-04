@@ -10,6 +10,9 @@ RUST_TEST_THREADS = "6"
 # PHP's ZEND_COLD / ZEND_VM_COLD code: `#[cold]` functions are emitted in
 # `.text.unlikely.*` sections, which LLD merges into the middle of `.text`
 # unless told to keep the prefixes; grouped, the rarely run code stays out
-# of the hot code's instruction-cache lines and pages.
+# of the hot code's instruction-cache lines and pages. LLVM's hot/cold
+# splitting moves the cold blocks of each function (behind the branch hints,
+# `php_runtime::hint`) into separate cold functions, as GCC's default
+# `-freorder-blocks-and-partition` moves C PHP's into `.text.unlikely`.
 [target.x86_64-unknown-linux-gnu]
-rustflags = ["-C", "link-arg=-Wl,-z,keep-text-section-prefix"]
+rustflags = ["-C", "link-arg=-Wl,-z,keep-text-section-prefix", "-C", "llvm-args=-hot-cold-split=true"]
