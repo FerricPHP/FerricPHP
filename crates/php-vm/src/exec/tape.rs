@@ -219,7 +219,7 @@ impl Tape {
                 if sites != 0 {
                     let _ = self
                         .plans
-                        .set((0..sites).map(|_| std::cell::RefCell::new(None)).collect());
+                        .set((0..sites).map(|_| calls::PlanSlot::empty()).collect());
                 }
                 // Tables only for a tape that has a loop the JIT could
                 // ever compile: without them `run_tape` picks the core
@@ -240,9 +240,7 @@ impl Tape {
         }
         if let Some(plans) = self.plans.get() {
             for slot in plans {
-                if let Ok(mut p) = slot.try_borrow_mut() {
-                    *p = None;
-                }
+                slot.clear();
             }
         }
     }

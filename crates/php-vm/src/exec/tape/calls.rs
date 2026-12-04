@@ -894,16 +894,90 @@ fn plan_class_const(code: &OpArray, caller: &crate::vm::Frame, at: u32) -> Optio
     crate::rtcache::class_const_hit_in(caller, class, *name)
 }
 
-/// A call site's plan: unset until the site is looked at, then its plan
-/// or none.
-/// A call site's plan: `None` until the site is looked at, then the plan
-/// or `Some(None)`, the mark that it gets none. Emptied between requests
+/// A call site's plan, as php-src keeps a call's cached function in its
+/// run-time cache slot: one word read with one load and tested once. Null
+/// until the site is looked at, then the plan (a box this slot owns) or
+/// [`PLAN_NONE`], the mark that it gets none. Emptied between requests
 /// with the other run-time caches ([`Tape::clear_plans`]): a plan names
 /// classes and functions by address, and the next request declares them
 /// again, at addresses an earlier request's may have had.
 ///
+/// A plan is read without a borrow count ([`PlanSlot::plan`], the
+/// guard's increment and decrement and its flag test cost every planned
+/// call ~13 instructions with the nested `Option`): a filled slot is
+/// written only by [`PlanSlot::clear`], which runs between requests or
+/// when an include takes up a cached unit again (`Code::clear_caches`),
+/// never while a plan read from it is in use (see `call_plain`).
+///
 /// [`Tape::clear_plans`]: super::Tape::clear_plans
-pub(super) type PlanSlot = std::cell::RefCell<Option<Option<Box<Plan>>>>;
+pub(super) struct PlanSlot(std::cell::Cell<*mut Plan>);
+
+/// [`PlanSlot`]'s mark of a site that gets no plan: an address no plan
+/// has (a `Plan` is aligned to more than one byte).
+#[inline(always)]
+#[allow(clippy::inline_always)] // a constant
+fn plan_none() -> *mut Plan {
+    std::ptr::without_provenance_mut(1)
+}
+
+impl PlanSlot {
+    /// A slot not looked at yet.
+    pub(super) fn empty() -> Self {
+        PlanSlot(std::cell::Cell::new(std::ptr::null_mut()))
+    }
+
+    /// The site's plan, when it has one.
+    ///
+    /// # Safety
+    /// The slot is not cleared ([`PlanSlot::clear`]) while the plan
+    /// returned is in use.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a load and a compare per planned call
+    unsafe fn plan(&self) -> Option<&Plan> {
+        let p = self.0.get();
+        if p.addr() <= 1 {
+            return None;
+        }
+        // SAFETY: a pointer other than null and the mark is a box this
+        // slot owns (`fill`), freed only by `clear` (the contract).
+        Some(unsafe { &*p })
+    }
+
+    /// Whether the site has not been looked at for a plan yet.
+    #[inline]
+    fn is_missing(&self) -> bool {
+        self.0.get().is_null()
+    }
+
+    /// Fills the slot when it is still empty: with the plan, or the mark
+    /// that the site gets none. A slot filled already is left as it is
+    /// (and `plan` dropped).
+    fn fill(&self, plan: Option<Box<Plan>>) {
+        if !self.0.get().is_null() {
+            return;
+        }
+        self.0.set(match plan {
+            Some(b) => Box::into_raw(b),
+            None => plan_none(),
+        });
+    }
+
+    /// Empties the slot, freeing its plan.
+    pub(super) fn clear(&self) {
+        let p = self.0.replace(std::ptr::null_mut());
+        if p.addr() > 1 {
+            // SAFETY: a box this slot owned (`fill`), taken out of it
+            // above, so freed once.
+            drop(unsafe { Box::from_raw(p) });
+        }
+    }
+}
+
+impl Drop for PlanSlot {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
 
 /// Gives every [`CALL_PLAN`] instruction of `tape` its site number in `p`
 /// (the index of its [`PlanSlot`]); returns how many there are.
@@ -928,16 +1002,12 @@ fn plan_slot(code: &crate::opcode::Code, site: usize) -> Option<&PlanSlot> {
 /// Whether plan site `site` has not been looked at for a plan yet.
 #[inline]
 pub(super) fn plan_missing(code: &crate::opcode::Code, site: usize) -> bool {
-    plan_slot(code, site).is_some_and(|slot| slot.try_borrow().is_ok_and(|p| p.is_none()))
+    plan_slot(code, site).is_some_and(PlanSlot::is_missing)
 }
 
-/// Fills a site's slot that is still empty (a slot in use is left as it is).
+/// Fills a site's slot that is still empty.
 fn set_plan(slot: &PlanSlot, plan: Option<Box<Plan>>) {
-    if let Ok(mut p) = slot.try_borrow_mut() {
-        if p.is_none() {
-            *p = Some(plan);
-        }
-    }
+    slot.fill(plan);
 }
 
 /// Stores the plan of the call site at `at` for `callee`, or the mark
@@ -1407,19 +1477,20 @@ pub(super) fn call_plain(vm: &mut Vm, code: &crate::opcode::Code, at: usize, sit
         std::hint::cold_path();
         return false;
     };
-    // The plan read as php-src reads its run-time cache slot: without a
-    // borrow count (the guard's increment, its store and the decrement at
-    // the end, with the guard's address kept across the call, cost every
-    // planned call ~7 instructions).
+    // The plan read as php-src reads its run-time cache slot: one load and
+    // one test, without a borrow count or a nested `Option`.
     // SAFETY: a filled slot is never written while the request runs:
     // `set_plan` fills only an empty one, and `Tape::clear_plans` empties
     // them between requests or when an include takes up a cached unit
     // again (`Code::clear_caches`), neither of which anything below
-    // reaches before the plan's last use. The planned call runs no PHP
-    // code until the callee is entered (`call_planned`, `getter_call`:
-    // a property cache hit); the leaf's light frame does, and borrows
-    // the slot for it, below.
-    let Ok(Some(Some(plan))) = (unsafe { slot.try_borrow_unguarded() }) else {
+    // reaches before the plan's last use. The planned call runs no user
+    // code until the callee is entered (`call_planned`, `getter_call`: a
+    // property cache hit), and neither does a leaf's light frame
+    // (`super::leaf_safe`: numeric core instructions, jumps and the
+    // return, which reach neither the VM nor an error handler; what it
+    // cannot run is handed to a real frame, `light_materialize`, after
+    // the plan's last use).
+    let Some(plan) = (unsafe { slot.plan() }) else {
         std::hint::cold_path();
         return false;
     };
@@ -1428,12 +1499,6 @@ pub(super) fn call_plain(vm: &mut Vm, code: &crate::opcode::Code, at: usize, sit
     // the current frame, the caller after the call (or the real frame made
     // for what the light frame could not run).
     if plan.leaf.get() != 2 {
-        // Borrowed while the leaf runs (a nested call of the same site
-        // finds the slot borrowed and is made the usual way).
-        let Ok(_held) = slot.try_borrow() else {
-            std::hint::cold_path();
-            return false;
-        };
         // SAFETY: no light frame runs (a leaf makes no call).
         if unsafe { super::light_run(vm, code, plan) } != super::LIGHT_NONE {
             return true;
