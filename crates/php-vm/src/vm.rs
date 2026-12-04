@@ -2003,7 +2003,8 @@ pub(crate) mod call_info {
     /// `call_info & (ZEND_CALL_CODE | ZEND_CALL_TOP |
     /// ZEND_CALL_HAS_SYMBOL_TABLE | ...)`): the frame is plain when its
     /// word, masked, is `PLAIN` alone.
-    pub(crate) const RETURN_MASK: u32 = PLAIN | VARS_USED | RET_UNPLACED | COLD | HAS_SYMBOL_TABLE;
+    pub(crate) const RETURN_MASK: u32 =
+        PLAIN | VARS_USED | RET_UNPLACED | COLD | HAS_SYMBOL_TABLE;
 }
 
 /// The user function a frame's `func` holds ([`Frame::ufunc`]), from the
@@ -2262,6 +2263,22 @@ fn is_counted(v: &Value) -> bool {
         v,
         Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
     )
+}
+
+/// Releases a temporary of a returning frame in place
+/// ([`Frame::release_direct_tmps`]): `null` costs the test alone, a
+/// scalar the store of `null`, and only a counted value is moved out and
+/// dropped.
+#[inline(always)]
+#[allow(clippy::inline_always)] // once per temporary of a return
+fn release_tmp_in_place(t: &mut Value) {
+    match t {
+        Value::Null => {}
+        Value::Bool(_) | Value::Int(_) | Value::Float(_) => {
+            std::mem::forget(std::mem::replace(t, Value::Null));
+        }
+        _ => drop(std::mem::take(t)),
+    }
 }
 
 /// Releases a compiled variable of a returning frame in place
@@ -3963,14 +3980,10 @@ impl Frame {
     #[inline(always)]
     #[allow(clippy::inline_always)] // part of every direct return
     fn release_direct_tmps(&mut self) {
-        // `zend_leave_helper` frees no temporary: php-src's compiler consumes
-        // or frees each one (`ZEND_FREE`, `FE_FREE` before a `return` inside
-        // a loop or `switch`) before `RETURN`, and ours does the same
-        // (`emit_return_unwind`). So a return leaves its temporaries as they
-        // are: none holds a counted value, and a scalar left behind owns
-        // nothing and is overwritten before it is read (a temporary is
-        // always written first). The whole Zend PHPT suite ran with the
-        // assertion below in a debug build and it never fired.
+        // C's invariant (`zend_leave_helper` frees no temporary): every
+        // temporary is consumed or freed (`ZEND_FREE`, `FE_FREE` before a
+        // `return` in a loop or `switch`) before `RETURN`. Checked here in
+        // debug builds before the sweep below relies on it.
         debug_assert!(
             !self.slots.tmps().iter().any(is_counted),
             "a counted temporary at a plain return of {:?} (ip {}): {:?}",
@@ -3984,6 +3997,22 @@ impl Frame {
                 .map(|(i, t)| (i, std::mem::discriminant(t)))
                 .collect::<Vec<_>>()
         );
+        let (fours, rest) = self.slots.tmps_mut().as_chunks_mut::<4>();
+        for four in fours {
+            if four.iter().fold(false, |any, t| any | is_counted(t)) {
+                for t in four {
+                    release_tmp_in_place(t);
+                }
+            } else {
+                for t in four {
+                    // A scalar owns nothing: overwritten, not dropped.
+                    std::mem::forget(std::mem::replace(t, Value::Null));
+                }
+            }
+        }
+        for t in rest {
+            release_tmp_in_place(t);
+        }
     }
 
     /// [`Frame::release_returning`]'s release of the passed arguments.
@@ -4525,9 +4554,7 @@ impl Frame {
     /// newly built frame); [`Frame::reinit_for_call`] relies on it. For
     /// debug assertions.
     pub(crate) fn slots_released(&self) -> bool {
-        // A released frame's temporaries hold no counted value; scalars a
-        // return left behind own nothing (`Frame::release_direct_tmps`).
-        !self.slots.tmps().iter().any(is_counted)
+        self.slots.tmps().iter().all(Value::is_null)
             && self.slots.cvs().iter().all(CvSlot::is_none)
             && self.iters.iter().all(Option::is_none)
             && self.fins.iter().all(|f| matches!(f, FinState::None))
