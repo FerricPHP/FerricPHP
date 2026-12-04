@@ -2180,7 +2180,7 @@ impl Vm {
     }
 
     /// Stores a call's result in its temporary, or releases it when the
-    /// result is unused (a scalar without the out-of-line drop call).
+    /// result is unused (inline: a scalar is one tag test).
     ///
     /// Always inline, and called directly, not from a closure given to
     /// `Result::map` (which came out of line: ~33 instructions a call).
@@ -2197,26 +2197,11 @@ impl Vm {
                     drop(v);
                     return;
                 };
-                let old = std::mem::replace(slot, v);
-                if matches!(
-                    old,
-                    Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
-                ) {
-                    std::mem::forget(old);
-                } else {
-                    drop(old);
-                }
+                // The result in place, then the old value released inline
+                // (`i_zval_ptr_dtor`: a scalar is one tag test).
+                std::mem::replace(slot, v).release();
             }
-            None => {
-                if matches!(
-                    v,
-                    Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
-                ) {
-                    std::mem::forget(v);
-                } else {
-                    drop(v);
-                }
-            }
+            None => v.release(),
         }
     }
 }
@@ -2389,7 +2374,7 @@ impl Vm {
         for operand in &fc.vals[..n] {
             if let Operand::Tmp(t) = *operand {
                 if let Some(slot) = frame.slots.tmps_mut().get_mut(t as usize) {
-                    drop(std::mem::take(slot));
+                    std::mem::take(slot).release();
                 }
             }
         }
@@ -2446,7 +2431,7 @@ impl Vm {
         // A temporary argument is consumed (its `Send` would have moved it).
         if let Operand::Tmp(t) = fc.vals[0] {
             if let Some(slot) = frame.slots.tmps_mut().get_mut(t as usize) {
-                drop(std::mem::take(slot));
+                std::mem::take(slot).release();
             }
         }
         frame.set_ip(ip);
@@ -2662,7 +2647,7 @@ impl Vm {
         for operand in &fc.vals[..n] {
             if let Operand::Tmp(t) = *operand {
                 if let Some(slot) = frame.slots.tmps_mut().get_mut(t as usize) {
-                    drop(std::mem::take(slot));
+                    std::mem::take(slot).release();
                 }
             }
         }

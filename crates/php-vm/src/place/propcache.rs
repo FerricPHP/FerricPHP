@@ -1672,7 +1672,7 @@ impl Vm {
                                                     }
                                                 };
                                                 drop(slots);
-                                                drop(old);
+                                                Value::release_opt(old);
                                                 return ok;
                                             }
                                         }
@@ -1697,7 +1697,7 @@ impl Vm {
         });
         match old {
             Some(old) => {
-                drop(old);
+                Value::release_opt(old);
                 Ok(v)
             }
             None => Err(v),
@@ -1741,7 +1741,7 @@ impl Vm {
         };
         match old {
             Some(old) => {
-                drop(old);
+                Value::release_opt(old);
                 Ok(v)
             }
             None => Err(v),
@@ -1784,7 +1784,7 @@ impl Vm {
         });
         match old {
             Some(old) => {
-                drop(old);
+                Value::release_opt(old);
                 Ok(v)
             }
             None => Err(v),
@@ -1904,7 +1904,7 @@ impl Vm {
                 store_over(slot, &new)
             });
             if let Probe::Hit(old) = stored {
-                drop(old);
+                Value::release_opt(old);
                 return Ok(Some(new));
             }
         }
@@ -2175,7 +2175,7 @@ impl Vm {
                 if let Some(v) = &old {
                     crate::gc::possible_root(v);
                 }
-                drop(old);
+                Value::release_opt(old);
                 true
             }
             None => false,

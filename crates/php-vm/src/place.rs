@@ -1025,7 +1025,7 @@ pub(crate) fn descend(
                                 if let Some(v) = &old {
                                     crate::gc::possible_root(v);
                                 }
-                                drop(old);
+                                Value::release_opt(old);
                             }
                             return Step::Done(Value::Null);
                         }
@@ -1576,7 +1576,7 @@ pub(crate) fn apply_final(v: &mut Value, wop: &mut WOp) -> Step {
                     }
                     let old = r.replace(val.clone());
                     crate::gc::possible_root(&old);
-                    drop(old);
+                    old.release();
                 }
                 _ => {
                     // `zval_ptr_dtor` of the value replaced (an element, a
@@ -1585,7 +1585,7 @@ pub(crate) fn apply_final(v: &mut Value, wop: &mut WOp) -> Step {
                     // overwritten.
                     let old = std::mem::replace(v, val.clone());
                     crate::gc::possible_root(&old);
-                    drop(old);
+                    old.release();
                 }
             }
             Step::Done(val)
@@ -1596,13 +1596,13 @@ pub(crate) fn apply_final(v: &mut Value, wop: &mut WOp) -> Step {
             let r = std::mem::take(r);
             let old = std::mem::replace(v, r.clone());
             crate::gc::possible_root(&old);
-            drop(old);
+            old.release();
             Step::Done(r)
         }
         WOp::Unset => {
             let old = std::mem::take(v);
             crate::gc::possible_root(&old);
-            drop(old);
+            old.release();
             Step::Done(Value::Null)
         }
         WOp::AssignDeref(d) => {
@@ -1617,7 +1617,7 @@ pub(crate) fn apply_final(v: &mut Value, wop: &mut WOp) -> Step {
                 Value::Reference(r) => d.hit = DeferredHit::Ref(r.clone()),
                 _ => {
                     let old = std::mem::take(v);
-                    drop(old);
+                    old.release();
                     d.hit = DeferredHit::Slot;
                 }
             }
@@ -2204,7 +2204,7 @@ impl Vm {
         if let Some(old) = &old {
             crate::gc::possible_root(old);
         }
-        drop(old);
+        Value::release_opt(old);
         Ok(Value::Reference(r))
     }
 
@@ -2383,7 +2383,7 @@ impl Vm {
         if let Some(old) = &old {
             crate::gc::possible_root(old);
         }
-        drop(old);
+        Value::release_opt(old);
         true
     }
 
@@ -2457,7 +2457,7 @@ impl Vm {
         };
         // The old value's handle is released before the write, so that
         // the release below sees the count php-src's would.
-        drop(cur);
+        cur.release();
         // The same frame: user code run by the operation (`__toString()`)
         // returned to it, unless a fiber switched stacks meanwhile.
         let Some(f) = self
@@ -2491,7 +2491,7 @@ impl Vm {
         if let Some(old) = &old {
             crate::gc::possible_root(old);
         }
-        drop(old);
+        Value::release_opt(old);
         Ok(Ok(nv))
     }
 
@@ -3733,7 +3733,7 @@ impl Vm {
                 if let Some(old) = &old {
                     crate::gc::possible_root(old);
                 }
-                drop(old);
+                Value::release_opt(old);
                 Ok(v)
             }
             WOp::FetchRw => {
@@ -3773,7 +3773,7 @@ impl Vm {
                 if let Some(old) = &old {
                     crate::gc::possible_root(old);
                 }
-                drop(old);
+                Value::release_opt(old);
                 Ok(r)
             }
             WOp::Unset => {
@@ -3781,7 +3781,7 @@ impl Vm {
                 if let Some(old) = &old {
                     crate::gc::possible_root(old);
                 }
-                drop(old);
+                Value::release_opt(old);
                 Ok(Value::Null)
             }
             w @ WOp::AssignDeref(_) => self.write_var_root(store, idx, w.resolve_deferred()),
@@ -3881,7 +3881,7 @@ impl Vm {
                                     return Err(self.failed_assign_op_prop(&obj, name, t));
                                 }
                             };
-                            drop(cur);
+                            cur.release();
                             self.write_property(&obj, name, nv)
                         }
                         WOp::MakeRef => self.property_ref(&obj, name).map(Value::Reference),
@@ -4864,7 +4864,7 @@ impl Vm {
                 });
             }
         };
-        drop(cur);
+        cur.release();
         let r = self.write_place(base2, &segs, WOp::Assign(nv))?;
         match pending {
             Some(t) => Err(t),

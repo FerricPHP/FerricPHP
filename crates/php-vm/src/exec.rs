@@ -294,7 +294,8 @@ impl Vm {
             }
             (_, _, lhs, rhs) => {
                 let result = self.binary(op, &lhs, &rhs)?;
-                drop((lhs, rhs));
+                lhs.release();
+                rhs.release();
                 result
             }
         };
@@ -676,13 +677,14 @@ impl Vm {
     ///
     /// The common case, a slot that is undefined or holds no reference,
     /// array or object (nothing to assign through, no possible GC root to
-    /// buffer), is a plain store; the old value is dropped without the
-    /// out-of-line drop call when it is a scalar.
+    /// buffer), is a plain store; the old value is released inline after
+    /// it.
     #[must_use]
     #[inline]
     pub(crate) fn cv_assign(&mut self, cv: u32, v: Value) -> Option<(PhpRef, Value)> {
         let f = self.frame_mut();
         let idx = cv as usize;
+        let attached = f.symtab_attached();
         let slot = f.slots.cvs_mut().get_mut(idx)?;
         if matches!(
             slot.get(),
@@ -690,9 +692,17 @@ impl Vm {
         ) {
             return self.cv_assign_slow(cv, v);
         }
-        let old = slot.set(Some(v.clone()));
-        f.sync_cv_to_symtab(cv, &v);
-        discard_unrooted(old);
+        if attached {
+            std::hint::cold_path();
+            let old = slot.set(Some(v.clone()));
+            f.sync_cv_to_symtab(cv, &v);
+            discard_unrooted(old);
+            v.release();
+        } else {
+            // No symbol table to copy into: `v` moves into the slot, then
+            // the old value is released (`zend_assign_to_variable`).
+            discard_unrooted(slot.set(Some(v)));
+        }
         None
     }
 
@@ -721,7 +731,8 @@ impl Vm {
         if let Some(old) = &old {
             crate::gc::possible_root(old);
         }
-        drop(old);
+        Value::release_opt(old);
+        v.release();
         None
     }
 
@@ -773,7 +784,7 @@ impl Vm {
         drop(other);
         if let Operand::Tmp(t) = val {
             if let Some(slot) = f.slots.tmps_mut().get_mut(t as usize) {
-                drop(std::mem::take(slot));
+                std::mem::take(slot).release();
             }
         }
         if let (Some(d), Some(r)) = (dst, result) {
@@ -860,7 +871,7 @@ impl Vm {
                 .last_mut()
                 .and_then(|f| f.slots.tmps_mut().get_mut(t as usize))
             {
-                drop(std::mem::take(slot));
+                std::mem::take(slot).release();
             }
         }
         Some(v)
@@ -1007,15 +1018,10 @@ impl Vm {
             *dst_f = *rf;
             return;
         }
-        let old = std::mem::replace(slot, v);
-        // The slot almost always holds a scalar (or the `Null` a consuming
-        // read left behind): skip the out-of-line `drop_in_place` call.
-        if matches!(
-            old,
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
-        ) {
-            std::mem::forget(old);
-        }
+        // The new value in place, then the old one released inline
+        // (`i_zval_ptr_dtor`): the slot almost always holds a scalar (or
+        // the `Null` a consuming read left behind), one tag test.
+        std::mem::replace(slot, v).release();
     }
 
     /// The boolean held by temporary `op`, consumed, if it holds one: the
@@ -1073,13 +1079,10 @@ impl Vm {
     pub(crate) fn set_dst(&mut self, dst: Option<u32>, v: Value) {
         if let Some(t) = dst {
             self.set_tmp(t, v);
-        } else if matches!(
-            v,
-            Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)
-        ) {
-            // An unused scalar result (`$i++;`): skip the out-of-line
-            // `drop_in_place` call, as `set_tmp` does for the old value.
-            std::mem::forget(v);
+        } else {
+            // An unused result (`$i++;`): released inline, as `set_tmp`
+            // releases the old value.
+            v.release();
         }
     }
 
@@ -2936,7 +2939,7 @@ impl Vm {
                     }
                     Op::Free(a) => {
                         let v = self.read_raw(*a)?;
-                        drop(v);
+                        v.release();
                         Flow::Next
                     }
                     Op::Throw(a) => {
@@ -3949,7 +3952,7 @@ impl Vm {
             std::mem::forget(v);
             return None;
         }
-        drop(v);
+        v.release();
         if object::has_pending_destructors() {
             self.run_pending_destructors().err()
         } else {
@@ -4038,17 +4041,12 @@ impl Vm {
 
 /// Releases the old value of a variable slot that holds no possible GC
 /// root (no array, object or reference: `gc::possible_root` would ignore
-/// it). Scalars own nothing and are forgotten, which skips the
-/// out-of-line `drop_in_place` call; strings and resources are dropped.
+/// it), with the release inline ([`Value::release_opt`]): an empty slot or
+/// a scalar costs the tag test, never the out-of-line `drop_in_place`.
 #[inline(always)]
 #[allow(clippy::inline_always)] // a call would defeat the point
 fn discard_unrooted(old: Option<Value>) {
-    match old {
-        None | Some(Value::Null | Value::Bool(_) | Value::Int(_) | Value::Float(_)) => {
-            std::mem::forget(old);
-        }
-        other => drop(other),
-    }
+    Value::release_opt(old);
 }
 
 /// Releases the old value of a variable slot (`i_zval_ptr_dtor` /
