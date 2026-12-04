@@ -897,7 +897,7 @@ fn plan_class_const(code: &OpArray, caller: &crate::vm::Frame, at: u32) -> Optio
 /// A call site's plan, as php-src keeps a call's cached function in its
 /// run-time cache slot: one word read with one load and tested once. Null
 /// until the site is looked at, then the plan (a box this slot owns) or
-/// [`PLAN_NONE`], the mark that it gets none. Emptied between requests
+/// [`plan_none`], the mark that it gets none. Emptied between requests
 /// with the other run-time caches ([`Tape::clear_plans`]): a plan names
 /// classes and functions by address, and the next request declares them
 /// again, at addresses an earlier request's may have had.

@@ -3483,13 +3483,6 @@ fn keep_throw(vm: &mut Vm, t: crate::vm::Throw) {
     vm.tape_throw = Some(t);
 }
 
-/// The current frame of `vm`, which a call or a return just made current,
-/// for [`run_tape`]'s loop to go on in without a round through its frame
-/// loop: its op array, the frame, its tape and the instruction at its
-/// resume point. `None` when a safe point is due, its tape has the JIT's
-/// tables (the loop then needs the back-edge hook) or the frame is not
-/// [`usable`].
-///
 /// [`take_up`] of a frame a call just made current.
 const UP_FRESH: u8 = 0;
 /// [`take_up`] of the caller a return just made current, which made the
@@ -3498,6 +3491,13 @@ const UP_LEAVE: u8 = 1;
 /// [`take_up`] of the caller a return just made current, of any call.
 const UP_RETURN: u8 = 2;
 
+/// The current frame of `vm`, which a call or a return just made current,
+/// for [`run_tape`]'s loop to go on in without a round through its frame
+/// loop: its op array, the frame, its tape and the instruction at its
+/// resume point. `None` when a safe point is due, its tape has the JIT's
+/// tables (the loop then needs the back-edge hook) or the frame is not
+/// [`usable`].
+///
 /// `MODE` [`UP_FRESH`]: the frame was just made current by a call
 /// (`ZEND_VM_ENTER`): pushed for the callee, sized for its code with no
 /// symbol table, or the caller after a light call, which ran on the tape
