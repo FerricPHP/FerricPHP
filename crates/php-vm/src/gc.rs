@@ -66,6 +66,7 @@ pub use traverse::{register_traverse, register_traverse_with, GcTraverse, GcVisi
 
 use crate::object::{oflags, ObjectData};
 use crate::vm::{Vm, VmResult};
+use php_runtime::array::ElementRelease;
 use php_runtime::{Obj, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -866,7 +867,7 @@ fn released_array(a: &php_runtime::ZArray) {
 /// [`possible_root`], then its drop) with an array whose last handle this
 /// is destroyed in one pass (`zend_array_destroy`): each element released
 /// in order (`i_zval_ptr_dtor`), a scalar or a string in the destroy loop
-/// itself, a counted array, object or reference by [`release_element`],
+/// itself, a counted array, object or reference by [`ReleaseElement`],
 /// which buffers it as a possible root if it stays held.
 ///
 /// One dispatch on the tag, as `i_zval_ptr_dtor` with
@@ -878,7 +879,7 @@ fn released_array(a: &php_runtime::ZArray) {
 pub(crate) fn release_rooted_value(v: Value) {
     match v {
         Value::Array(a) if a.refcount() == 1 && !a.is_empty() && !is_protected() => {
-            a.release_last_with(&mut release_element);
+            a.release_last_with::<ReleaseElement>();
         }
         Value::Array(a) => {
             // `possible_root` of an array that is empty, protected or held
@@ -909,36 +910,47 @@ pub(crate) fn release_rooted_value(v: Value) {
 
 /// `i_zval_ptr_dtor` of a counted array, object or reference element of an
 /// array being destroyed ([`release_rooted_value`]; the destroy loop does
-/// the `Z_REFCOUNTED` test and releases everything else itself). An array
-/// whose last handle this is goes through `rc_dtor_func`, that is
-/// `zend_array_destroy` again; anything that stays held is
-/// `gc_check_possible_root`'d before its count goes down.
-#[inline(always)]
-#[allow(clippy::inline_always)] // the body of the destroy loop
-fn release_element(v: Value) {
-    match v {
-        Value::Array(a) => {
-            if a.refcount() == 1 {
-                a.release_last_with(&mut release_element);
-            } else {
-                if a.gc_root_mark() == 0 {
-                    php_runtime::ref_roots::array_released(&a);
-                }
-                drop(a);
+/// the `Z_REFCOUNTED` test and releases strings and resources itself). An
+/// array whose last handle this is goes through `rc_dtor_func`, that is
+/// `zend_array_destroy` again (out of line: the recursion is a call per
+/// nested array); anything that stays held is `gc_check_possible_root`'d
+/// before its count goes down.
+///
+/// A zero-sized hook whose methods are inlined into the destroy loop
+/// (`php_runtime::array::free_array_with` is monomorphised on it), as
+/// `i_zval_ptr_dtor` is `zend_always_inline` there: no call per element,
+/// and the element's handle is read out of its slot, not moved as a value.
+struct ReleaseElement;
+
+impl ElementRelease for ReleaseElement {
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the body of the destroy loop
+    fn release_array(a: php_runtime::ZArray) {
+        if a.refcount() == 1 {
+            a.release_last_with::<ReleaseElement>();
+        } else {
+            if a.gc_root_mark() == 0 {
+                php_runtime::ref_roots::array_released(&a);
             }
+            drop(a);
         }
-        Value::Object(o) => {
-            root_obj(&o);
-            drop(o);
+    }
+
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the body of the destroy loop
+    fn release_object(o: Obj) {
+        root_obj(&o);
+        drop(o);
+    }
+
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the body of the destroy loop
+    fn release_reference(r: php_runtime::PhpRef) {
+        // Releasing the last handle of a reference releases its value.
+        if r.refcount() == 1 {
+            released_ref(&r);
         }
-        Value::Reference(r) => {
-            // Releasing the last handle of a reference releases its value.
-            if r.refcount() == 1 {
-                released_ref(&r);
-            }
-            drop(r);
-        }
-        other => drop(other),
+        drop(r);
     }
 }
 

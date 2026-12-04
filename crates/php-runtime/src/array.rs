@@ -4408,18 +4408,63 @@ impl Drop for ZArray {
     }
 }
 
+/// The engine's part of `i_zval_ptr_dtor` for the elements of an array
+/// being destroyed (`zend_array_destroy`): what is done with a counted
+/// array, object or reference element, `gc_check_possible_root` included.
+/// The destroy loop does the `Z_REFCOUNTED` test and releases strings and
+/// resources itself; each method gets the element's handle, read out of
+/// its slot (no move of the 16-byte value), and owns it.
+///
+/// Implemented by zero-sized types whose methods are `#[inline(always)]`:
+/// the destroy loop is monomorphised per implementation, so the hook is
+/// inlined into it as `i_zval_ptr_dtor` is in C, never a call per element.
+/// A nested array whose last handle this is goes back through
+/// [`ZArray::release_last_with`] with the same hook (the destroy itself is
+/// out of line, so the recursion is a call per nested array, as
+/// `rc_dtor_func` → `zend_array_destroy` is).
+pub trait ElementRelease {
+    /// An array element (counted: not the shared empty array).
+    fn release_array(a: ZArray);
+    /// An object element.
+    fn release_object(o: crate::Obj);
+    /// A reference element.
+    fn release_reference(r: crate::PhpRef);
+}
+
+/// [`ElementRelease`] as dropping does it (`Drop` of the last handle of an
+/// array): no root buffering beyond what the handles' own releases do.
+pub struct PlainRelease;
+
+impl ElementRelease for PlainRelease {
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the body of the destroy loop
+    fn release_array(a: ZArray) {
+        drop(a);
+    }
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the body of the destroy loop
+    fn release_object(o: crate::Obj) {
+        drop(o);
+    }
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // the body of the destroy loop
+    fn release_reference(r: crate::PhpRef) {
+        drop(r);
+    }
+}
+
 impl ZArray {
     /// Releases this handle as dropping it does; when it is the last, the
     /// table is destroyed as `zend_array_destroy` does it: out of the root
     /// buffer if it is in it (`GC_REMOVE_FROM_BUFFER`), then
     /// `i_zval_ptr_dtor` of each element in order. An element that is not
     /// counted costs one test; a counted string or resource is released in
-    /// place; a counted array, object or reference is handed to `release`,
-    /// which owns it and releases it (the collector's root buffering:
+    /// place; a counted array, object or reference is handed to `H`, which
+    /// owns it and releases it (the collector's root buffering:
     /// `gc_check_possible_root`, or the nested array's own destruction).
     #[inline(always)]
     #[allow(clippy::inline_always)] // a count test in front of the destroy
-    pub fn release_last_with<F: FnMut(Value)>(self, release: &mut F) {
+    pub fn release_last_with<H: ElementRelease>(self) {
         let this = std::mem::ManuallyDrop::new(self);
         if this.is_empty_handle() {
             return;
@@ -4429,40 +4474,53 @@ impl ZArray {
         let n = c.get() - 1;
         c.set(n);
         if n == 0 {
-            free_array_with(this.0, release);
+            free_array_with::<H>(this.0);
         }
     }
 }
 
 /// The tags of [`Value`] (`#[repr(u8)]`, php-src's type order) that the
 /// destroy loop of [`free_array_with`] tests: tags `TAG_STR` to
-/// `TAG_REFERENCE` hold a handle, as `value.rs` lays them out
-/// (`tag_layout_is_what_free_array_with_tests` pins them).
+/// `TAG_REFERENCE` hold a handle in the word at offset 8, as `value.rs`
+/// lays them out (`tag_layout_is_what_free_array_with_tests` pins them).
 const TAG_STR: u8 = 4;
+const TAG_ARRAY: u8 = 5;
+const TAG_OBJECT: u8 = 6;
 const TAG_RESOURCE: u8 = 7;
 const TAG_REFERENCE: u8 = 8;
 
 /// `i_zval_ptr_dtor` of the element slot at `slot` (a `Value`, or a hole:
-/// `None`) of a table being destroyed. `Z_REFCOUNTED` is one test of the
-/// tag and one of the handle's low bits (an interned or short string and
-/// the empty array are not counted); nothing else is done for the rest.
+/// `None`) of a table being destroyed, in place. `Z_REFCOUNTED` is one
+/// test of the tag and one of the handle's low bits (an interned or short
+/// string and the empty array are not counted); nothing else is done for
+/// the rest. A string or resource is `GC_DELREF`'d here (`rc_dtor_func`
+/// out of line at zero; neither is collectable); an array, object or
+/// reference goes to `H`, inline, with its handle word.
 ///
 /// # Safety
 ///
 /// `slot` is an initialised element slot, not used again.
 #[inline(always)]
-unsafe fn release_slot<F: FnMut(Value)>(slot: *mut u8, release: &mut F) {
-    // SAFETY: the caller's; the handle word is read only under a handle tag.
+unsafe fn release_slot<H: ElementRelease>(slot: *mut u8) {
+    // SAFETY: the caller's. The handle word is read only under a handle
+    // tag; a `#[repr(u8)]` enum lays each variant out as a `repr(C)` struct
+    // of the tag and its field, so the field of every handle variant (an
+    // 8-byte, 8-aligned `repr(transparent)` pointer) is the word at offset
+    // 8. Reading it as its handle type moves that handle out of the slot,
+    // which is not used again.
     unsafe {
         let tag = *slot;
         if tag.wrapping_sub(TAG_STR) <= TAG_REFERENCE - TAG_STR
             && slot.add(8).cast::<usize>().read() & 3 == 0
         {
-            if tag == TAG_STR || tag == TAG_RESOURCE {
-                // `GC_DELREF`; `rc_dtor_func` at zero. Neither is a root.
-                drop_raw(slot);
-            } else {
-                release(ptr::read(slot.cast::<Value>()));
+            let word = slot.add(8);
+            match tag {
+                TAG_ARRAY => H::release_array(word.cast::<ZArray>().read()),
+                TAG_OBJECT => H::release_object(word.cast::<crate::Obj>().read()),
+                TAG_REFERENCE => H::release_reference(word.cast::<crate::PhpRef>().read()),
+                // `TAG_STR`, `TAG_RESOURCE`: `GC_DELREF`; `rc_dtor_func` at
+                // zero. Neither is a root.
+                _ => drop_raw(slot),
             }
         }
     }
@@ -4470,15 +4528,15 @@ unsafe fn release_slot<F: FnMut(Value)>(slot: *mut u8, release: &mut F) {
 
 /// `zend_array_destroy` of the block `p`, whose last handle is gone: out
 /// of the root buffer only if it is in it (`GC_REMOVE_FROM_BUFFER`; no
-/// root bookkeeping otherwise), the elements released through `release`
-/// in one loop per storage kind with the packed / static-keys tests
-/// hoisted out of it, the data block freed in the same branch (no second
-/// test of the kind or the size), then the `ArrBox` (`FREE_HASHTABLE`).
-/// Both release paths come here: [`ZArray::release_last_with`] with the
-/// engine's root-buffering release, and `Drop` ([`free_array`]) with
-/// [`Value::release`].
+/// root bookkeeping otherwise), the elements released in place by
+/// [`release_slot`] with the hook `H` inlined, in one loop per storage kind
+/// with the packed / static-keys tests hoisted out of it, the data block
+/// freed in the same branch (no second test of the kind or the size), then
+/// the `ArrBox` (`FREE_HASHTABLE`). Both release paths come here:
+/// [`ZArray::release_last_with`] with the engine's root-buffering hook,
+/// and `Drop` ([`free_array`]) with [`PlainRelease`].
 #[inline(never)]
-fn free_array_with<F: FnMut(Value)>(p: NonNull<ArrBox>, release: &mut F) {
+fn free_array_with<H: ElementRelease>(p: NonNull<ArrBox>) {
     // SAFETY: the last handle is gone; the block came from a `Box` of an
     // `ArrBox`, and nothing else reaches its table. Every element below
     // `used` is initialised and is released once; the data block has the
@@ -4503,7 +4561,7 @@ fn free_array_with<F: FnMut(Value)>(p: NonNull<ArrBox>, release: &mut F) {
                 let mut zv = data;
                 let end = data.add(used * 16);
                 while zv != end {
-                    release_slot(zv, release);
+                    release_slot::<H>(zv);
                     zv = zv.add(16);
                 }
                 alloc::dealloc(data.sub(8), packed_layout(cap));
@@ -4513,12 +4571,12 @@ fn free_array_with<F: FnMut(Value)>(p: NonNull<ArrBox>, release: &mut F) {
                 if t.flags & STATIC_KEYS != 0 {
                     // `HT_HAS_STATIC_KEYS_ONLY`: no key is released.
                     while bk != end {
-                        release_slot(bk, release);
+                        release_slot::<H>(bk);
                         bk = bk.add(32);
                     }
                 } else {
                     while bk != end {
-                        release_slot(bk, release);
+                        release_slot::<H>(bk);
                         ptr::drop_in_place(bk.add(16).cast::<ArrayKey>());
                         bk = bk.add(32);
                     }
@@ -4561,12 +4619,12 @@ unsafe fn array_destroy_unbuffer(b: *mut ArrBox, gc: u32) {
 
 /// `rc_dtor_func` of an array (`zend_array_destroy`) whose last handle is
 /// dropped: [`free_array_with`] with each counted element released as
-/// `i_zval_ptr_dtor` does ([`Value::release`]). Inline: the call is the
+/// `i_zval_ptr_dtor` does ([`PlainRelease`]). Inline: the call is the
 /// one to the out-of-line destroy itself.
 #[inline(always)]
 #[allow(clippy::inline_always)] // a direct call to the destroy
 fn free_array(p: NonNull<ArrBox>) {
-    free_array_with(p, &mut Value::release);
+    free_array_with::<PlainRelease>(p);
 }
 
 impl Default for ZArray {
@@ -4667,6 +4725,11 @@ mod tests {
             TAG_RESOURCE
         );
         assert_eq!(
+            tag_of(&Value::Array(ZArray::from_values([Value::Int(1)]))),
+            TAG_ARRAY
+        );
+        assert_eq!(tag_of(&Value::Object(crate::Obj::dummy("X"))), TAG_OBJECT);
+        assert_eq!(
             tag_of(&Value::Reference(crate::PhpRef::new(Value::Null))),
             TAG_REFERENCE
         );
@@ -4702,12 +4765,9 @@ mod tests {
         ]);
         assert_eq!(s.refcount(), 2);
         assert_eq!(inner.refcount(), 2);
-        let mut seen = Vec::new();
-        a.release_last_with(&mut |v: Value| {
-            seen.push(tag_of(&v));
-            drop(v);
-        });
-        assert_eq!(seen, vec![5, TAG_REFERENCE]);
+        take_seen();
+        a.release_last_with::<Recording>();
+        assert_eq!(take_seen(), vec![TAG_ARRAY, TAG_REFERENCE]);
         assert_eq!(s.refcount(), 1);
         assert_eq!(inner.refcount(), 1);
         assert_eq!(r.refcount(), 1);
@@ -4722,21 +4782,175 @@ mod tests {
             let _ = t.insert(7i64, Value::Int(7));
             let _ = t.remove(&ArrayKey::from(7i64));
         }
-        let mut n = 0;
-        h.release_last_with(&mut |v: Value| {
-            n += 1;
-            drop(v);
-        });
-        assert_eq!(n, 1);
+        h.release_last_with::<Recording>();
+        assert_eq!(take_seen(), vec![TAG_ARRAY]);
         assert_eq!(s.refcount(), 1);
         assert_eq!(inner.refcount(), 1);
 
         // Not the last handle: only the count goes down.
         let shared = ZArray::from_values([Value::Array(inner.clone())]);
         let other = shared.clone();
-        shared.release_last_with(&mut |_v: Value| unreachable!());
+        shared.release_last_with::<Recording>();
+        assert!(take_seen().is_empty());
         assert_eq!(other.refcount(), 1);
         assert_eq!(inner.refcount(), 2);
+    }
+
+    thread_local! {
+        /// The tags [`Recording`] was handed, in order.
+        static SEEN: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// The objects whose last handle went ([`LastNoted::release_last`]).
+        static LAST: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn take_seen() -> Vec<u8> {
+        SEEN.with(|s| std::mem::take(&mut *s.borrow_mut()))
+    }
+
+    fn take_last() -> Vec<u32> {
+        LAST.with(|s| std::mem::take(&mut *s.borrow_mut()))
+    }
+
+    /// An [`ElementRelease`] that notes each element it is handed and
+    /// destroys a nested array whose last handle it is with itself, as the
+    /// engine's hook does.
+    struct Recording;
+
+    impl ElementRelease for Recording {
+        fn release_array(a: ZArray) {
+            SEEN.with(|s| s.borrow_mut().push(TAG_ARRAY));
+            if a.refcount() == 1 {
+                a.release_last_with::<Recording>();
+            } else {
+                drop(a);
+            }
+        }
+        fn release_object(o: crate::Obj) {
+            SEEN.with(|s| s.borrow_mut().push(TAG_OBJECT));
+            drop(o);
+        }
+        fn release_reference(r: crate::PhpRef) {
+            SEEN.with(|s| s.borrow_mut().push(TAG_REFERENCE));
+            drop(r);
+        }
+    }
+
+    /// An object that notes when its last handle goes (where the VM
+    /// queues the destructor), by its handle number.
+    struct LastNoted(u32);
+
+    impl crate::PhpObject for LastNoted {
+        fn handle(&self) -> u32 {
+            self.0
+        }
+        fn class_name(&self) -> ZStr {
+            ZStr::from("LastNoted")
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn release_last(&self, _this: &crate::Obj) {
+            LAST.with(|s| s.borrow_mut().push(self.0));
+        }
+    }
+
+    /// A packed array of nested arrays whose last handles it holds: each
+    /// is destroyed in turn (depth first, in order), and what they hold is
+    /// released; through `Drop` and through the hook alike.
+    #[test]
+    fn destroy_frees_nested_arrays() {
+        let s = ZStr::from(String::from("a string that needs a block"));
+        let make = || {
+            ZArray::from_values([
+                Value::Array(ZArray::from_values([
+                    Value::Str(s.clone()),
+                    Value::Array(ZArray::from_values([Value::Str(s.clone())])),
+                ])),
+                Value::Int(1),
+                Value::Array(ZArray::from_values([Value::Str(s.clone())])),
+            ])
+        };
+        let a = make();
+        assert_eq!(s.refcount(), 4);
+        drop(a);
+        assert_eq!(s.refcount(), 1);
+
+        let a = make();
+        take_seen();
+        a.release_last_with::<Recording>();
+        assert_eq!(take_seen(), vec![TAG_ARRAY, TAG_ARRAY, TAG_ARRAY]);
+        assert_eq!(s.refcount(), 1);
+    }
+
+    /// An element array held elsewhere too: its count goes down, it is not
+    /// destroyed, and what it holds stays.
+    #[test]
+    fn destroy_decrements_shared_nested_array() {
+        let s = ZStr::from(String::from("a string that needs a block"));
+        let inner = ZArray::from_values([Value::Str(s.clone())]);
+        let a = ZArray::from_values([Value::Array(inner.clone()), Value::Array(inner.clone())]);
+        assert_eq!(inner.refcount(), 3);
+        drop(a);
+        assert_eq!(inner.refcount(), 1);
+        assert_eq!(s.refcount(), 2);
+
+        let a = ZArray::from_values([Value::Array(inner.clone())]);
+        take_seen();
+        a.release_last_with::<Recording>();
+        assert_eq!(take_seen(), vec![TAG_ARRAY]);
+        assert_eq!(inner.refcount(), 1);
+        assert_eq!(s.refcount(), 2);
+    }
+
+    /// A reference element: a shared one loses a count; the last handle
+    /// of one frees it and releases its value (an array it held alone).
+    #[test]
+    fn destroy_releases_reference_elements() {
+        let s = ZStr::from(String::from("a string that needs a block"));
+        let shared = crate::PhpRef::new(Value::Str(s.clone()));
+        let only = crate::PhpRef::new(Value::Array(ZArray::from_values([Value::Str(s.clone())])));
+        let a = ZArray::from_values([Value::Reference(shared.clone()), Value::Reference(only)]);
+        assert_eq!(shared.refcount(), 2);
+        assert_eq!(s.refcount(), 3);
+        drop(a);
+        assert_eq!(shared.refcount(), 1);
+        assert_eq!(s.refcount(), 2);
+
+        let a = ZArray::from_values([Value::Reference(shared.clone())]);
+        take_seen();
+        a.release_last_with::<Recording>();
+        assert_eq!(take_seen(), vec![TAG_REFERENCE]);
+        assert_eq!(shared.refcount(), 1);
+    }
+
+    /// An object element: a shared one loses a count, the last handle of
+    /// one lets the object act (the VM queues its destructor there), in
+    /// element order, after the walk has reached it.
+    #[test]
+    fn destroy_releases_object_elements() {
+        let kept = crate::Obj::new(LastNoted(1));
+        let a = ZArray::from_values([
+            Value::Object(crate::Obj::new(LastNoted(2))),
+            Value::Object(kept.clone()),
+            Value::Object(crate::Obj::new(LastNoted(3))),
+        ]);
+        assert_eq!(kept.refcount(), 2);
+        take_last();
+        drop(a);
+        assert_eq!(take_last(), vec![2, 3]);
+        assert_eq!(kept.refcount(), 1);
+
+        let a = ZArray::from_values([
+            Value::Object(kept.clone()),
+            Value::Object(crate::Obj::new(LastNoted(4))),
+        ]);
+        take_seen();
+        a.release_last_with::<Recording>();
+        assert_eq!(take_seen(), vec![TAG_OBJECT, TAG_OBJECT]);
+        assert_eq!(take_last(), vec![4]);
+        assert_eq!(kept.refcount(), 1);
+        drop(kept);
+        assert_eq!(take_last(), vec![1]);
     }
 
     /// `zend_array_destroy` through `Drop` (the same destroy as
