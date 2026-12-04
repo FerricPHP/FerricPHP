@@ -25,7 +25,7 @@
 use crate::opcode::Operand;
 use crate::vm::{CvSlot, Frame};
 use php_runtime::convert::long_to_zstr;
-use php_runtime::string::{long_str_len, ZStrBuilder};
+use php_runtime::string::{long_str_len, ZStrFill};
 use php_runtime::{Value, ZStr};
 
 /// The value operand `op` of frame `f` holds when it is a string or an
@@ -57,12 +57,13 @@ fn part_len(v: &Value) -> usize {
     }
 }
 
-/// Appends the string form of a string or integer part.
+/// Copies the string form of a string or integer part into the result
+/// (`ROPE_END`'s `memcpy`, `smart_str_append_long`'s digits).
 #[inline(always)]
 #[allow(clippy::inline_always)]
-fn push_part(out: &mut ZStrBuilder, v: &Value) {
+fn push_part(out: &mut ZStrFill<'_>, v: &Value) {
     match v {
-        Value::Str(s) => out.push_bytes(s.as_bytes()),
+        Value::Str(s) => out.push(s.as_bytes()),
         Value::Int(i) => out.push_long(*i),
         _ => {}
     }
@@ -86,10 +87,12 @@ fn consume_tmp(f: &mut Frame, op: Operand) {
 const ROPE_PARTS: usize = 8;
 
 /// [`Op::Rope`](crate::opcode::Op::Rope) when every part is a string or an
-/// integer ([`peek_str_int`]): the parts are measured, copied into one
-/// string of the result's size class, and the temporaries among them
-/// released. `None`,
-/// nothing changed, otherwise.
+/// integer ([`peek_str_int`]): `ZEND_ROPE_END`'s two passes. The parts are
+/// measured, copied into one string allocated once at that length
+/// (`ZStr::fill_exact`: the size class of the result, nothing zeroed, no
+/// capacity check per part; a result of up to 7 bytes in the handle), and
+/// the temporaries among them released. `None`, nothing changed,
+/// otherwise.
 #[inline]
 pub(in crate::exec) fn rope_in(f: &mut Frame, lits: &[Value], parts: &[Operand]) -> Option<ZStr> {
     // The parts as the first pass finds them (`ROPE_ADD` keeps them in
@@ -106,22 +109,23 @@ pub(in crate::exec) fn rope_in(f: &mut Frame, lits: &[Value], parts: &[Operand])
     }
     // One allocation, of the size class of the result (`ROPE_END`'s
     // `zend_string_alloc`), so a concatenation onto it grows in place.
-    let mut out = ZStrBuilder::with_capacity(len);
-    if parts.len() <= ROPE_PARTS {
-        for v in seen.iter().take(parts.len()).flatten() {
-            push_part(&mut out, v);
-        }
-    } else {
-        for &p in parts {
-            if let Some(v) = peek_str_int(f, lits, p) {
-                push_part(&mut out, v);
+    let s = ZStr::fill_exact(len, false, |out| {
+        if parts.len() <= ROPE_PARTS {
+            for v in seen.iter().take(parts.len()).flatten() {
+                push_part(out, v);
+            }
+        } else {
+            for &p in parts {
+                if let Some(v) = peek_str_int(f, lits, p) {
+                    push_part(out, v);
+                }
             }
         }
-    }
+    });
     for &p in parts {
         consume_tmp(f, p);
     }
-    Some(out.finish())
+    Some(s)
 }
 
 /// `ZEND_CONCAT` of two strings or integers, exactly as `Vm::bin_slow`
@@ -194,12 +198,16 @@ pub(in crate::exec) fn concat_in(
                 ZStr::concat_str_spare(s, t)
             }
         }
+        // An integer on either side: `concat_function`'s
+        // `zend_string_alloc` of the two lengths and two copies, the digits
+        // counted (`long_str_len`) and then written straight into the
+        // result.
         _ => {
             let len = part_len(x).saturating_add(part_len(y));
-            let mut out = ZStrBuilder::with_capacity(len);
-            push_part(&mut out, x);
-            push_part(&mut out, y);
-            out.finish()
+            ZStr::fill_exact(len, false, |out| {
+                push_part(out, x);
+                push_part(out, y);
+            })
         }
     };
     consume_tmp(f, a);

@@ -2674,6 +2674,11 @@ fn concat_release_rhs(f: &mut Frame, inst: &Inst) {
 /// string; an empty `T` yields `b` itself. Anything else goes to
 /// [`concat_general`], nothing changed.
 ///
+/// As `ZEND_CONCAT`'s handler reads its operands once: the left string is
+/// taken out of its temporary first (it is the op's to consume), the right
+/// operand is classified once, and only when that declines is the string
+/// put back.
+///
 /// # Safety
 /// As [`fetch_dim`].
 #[inline(never)]
@@ -2685,39 +2690,54 @@ unsafe fn concat_onto_tmp(frame: *mut Frame, inst: &Inst) -> bool {
     // SAFETY: as in `fetch_dim`.
     let f = unsafe { &mut *frame };
     let ta = inst.a as usize;
-    let fits = f.slots.tmps().len() > inst.p
-        && matches!(f.slots.tmps().get(ta), Some(Value::Str(_)))
-        && !(matches!(val_kind(inst), KIND_TMP | KIND_TMPKEEP) && inst.b as usize == ta)
-        && concat_rhs(f, lits, inst).is_some();
-    if !fits {
+    if f.slots.tmps().len() <= inst.p
+        || (matches!(val_kind(inst), KIND_TMP | KIND_TMPKEEP) && inst.b as usize == ta)
+    {
+        std::hint::cold_path();
         // SAFETY: the caller's contract, passed on.
         return unsafe { concat_general(frame, inst) };
     }
-    let Some(Value::Str(s)) = f.slots.tmps_mut().get_mut(ta).map(std::mem::take) else {
+    let Some(Value::Str(s)) = f
+        .slots
+        .tmps_mut()
+        .get_mut(ta)
+        .filter(|v| matches!(v, Value::Str(_)))
+        .map(std::mem::take)
+    else {
         std::hint::cold_path();
-        return false;
+        // SAFETY: the caller's contract, passed on.
+        return unsafe { concat_general(frame, inst) };
     };
     let r = match concat_rhs(f, lits, inst) {
         Some(Value::Str(t)) if s.is_empty() => t.clone(),
         // An empty LITERAL on the right is not `ZEND_CONCAT`'s shortcut
         // (that one needs `OP2_TYPE != IS_CONST`): a left string somebody
         // else holds, or an interned one, is copied into a new string
-        // (`zend_string_alloc` + `memcpy`), which is what
-        // `$row['k'] . ''` is written for; one nobody else holds is
+        // (`concat_function`'s `zend_string_alloc` + `memcpy`), which is
+        // what `$row['k'] . ''` is written for; one nobody else holds is
         // extended by nothing and stays itself.
         Some(Value::Str(t))
             if t.is_empty()
                 && val_kind(inst) == KIND_LIT
                 && (s.refcount() != 1 || s.is_interned()) =>
         {
-            ZStr::from(s.as_bytes())
+            ZStr::concat_str(&s, t)
         }
         Some(Value::Str(t)) => s.concat_owned_str_spare(t),
         Some(Value::Int(n)) => s.concat_owned_long_spare(*n),
         // `$s . null`: the string itself (`concat_function`'s empty
-        // operand); also unreachable cases (checked above, and `b` is not
-        // the temporary just taken).
-        _ => s,
+        // operand).
+        Some(_) => s,
+        None => {
+            // Not a string, int or null on the right: the string goes
+            // back and the general path converts, nothing changed.
+            std::hint::cold_path();
+            if let Some(slot) = f.slots.tmps_mut().get_mut(ta) {
+                *slot = Value::Str(s);
+            }
+            // SAFETY: the caller's contract, passed on.
+            return unsafe { concat_general(frame, inst) };
+        }
     };
     concat_release_rhs(f, inst);
     if let Some(slot) = f.slots.tmps_mut().get_mut(inst.p) {

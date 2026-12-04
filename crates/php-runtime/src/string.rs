@@ -758,6 +758,54 @@ unsafe fn new_block(len: usize, flags: u32) -> *mut u8 {
     }
 }
 
+/// `ZEND_MM_MAX_SMALL_SIZE`: the largest block `zend_mm` serves from a bin
+/// (`php-memlimit`'s `heap::MAX_SMALL_SIZE`). From 32 bytes up to it, the
+/// bins are exactly the size classes of [`class_size`].
+const MAX_SMALL_SIZE: usize = 3072;
+const _: () = assert!(class_size(26) == MAX_SMALL_SIZE);
+
+/// A counted block for `len` bytes that takes its whole allocator bin, as
+/// `zend_string_alloc` gets a `zend_mm` bin and `zend_string_extend` then
+/// keeps the block while the new length fits (`zend_mm_realloc_heap`): a
+/// block of up to [`MAX_SMALL_SIZE`] bytes is allocated at its bin's size,
+/// the size class recorded in the flags and the capacity in the hash field,
+/// so a `.=` onto it appends in place. Larger ones are exact. Refcount 1,
+/// flags `flags`; every byte from the end of the `len` bytes' last word to
+/// the end of the block is zero, and the caller writes exactly `len` bytes.
+/// `php-memlimit` charges the bin either way, so `memory_get_usage()` is the
+/// same as for [`new_block`].
+#[inline(always)]
+unsafe fn new_block_bin(len: usize, flags: u32) -> *mut u8 {
+    debug_assert!(len <= MAX_LEN);
+    let exact = exact_size(len);
+    if exact <= 32 || exact > MAX_SMALL_SIZE {
+        // SAFETY: forwarded.
+        return unsafe { new_block(len, flags) };
+    }
+    let k = class_for(exact);
+    let size = class_size(k);
+    let k = if size == exact { 0 } else { k };
+    // SAFETY: `size` >= `exact` >= 40; the stores lie inside the block.
+    unsafe {
+        let p = raw_alloc(size);
+        wr64(p, 1 | u64::from(flags | (k << CAP_SHIFT)) << 32);
+        // No hash yet: the field holds the capacity, for a later `.=`.
+        wr64(p.add(OFF_HASH), (size - HDR - 1) as u64);
+        wr64(p.add(OFF_LEN), len as u64);
+        // The word holding the NUL, then the rest of the bin.
+        let mut i = exact - 8;
+        if size - i <= 64 {
+            while i < size {
+                wr64(p.add(i), 0);
+                i += 8;
+            }
+        } else {
+            ptr::write_bytes(p.add(i), 0, size - i);
+        }
+        p
+    }
+}
+
 /// The size a counted block was allocated with.
 #[inline(always)]
 unsafe fn block_size(p: *const u8) -> usize {
@@ -793,7 +841,10 @@ unsafe fn block_of(src: *const u8, len: usize, flags: u32) -> *mut u8 {
     }
 }
 
-/// A new counted block holding `a` then `b`.
+/// A new counted block holding `a` then `b` (`concat_function`'s
+/// `zend_string_alloc` and two `memcpy`s), of its whole bin
+/// ([`new_block_bin`]), so that a `.=` onto the result, or the next step of
+/// an `a . b . c` chain, appends in place.
 #[inline(always)]
 unsafe fn block_of2(a: *const u8, la: usize, b: *const u8, lb: usize, flags: u32) -> *mut u8 {
     // Two slice lengths do not overflow.
@@ -802,7 +853,7 @@ unsafe fn block_of2(a: *const u8, la: usize, b: *const u8, lb: usize, flags: u32
     }
     // SAFETY: the caller guarantees the two byte ranges.
     unsafe {
-        let p = new_block(la + lb, flags);
+        let p = new_block_bin(la + lb, flags);
         copy_bytes(a, p.add(HDR), la);
         copy_bytes(b, p.add(HDR + la), lb);
         p
@@ -1310,9 +1361,10 @@ impl ZStr {
             } else {
                 0
             };
-            // SAFETY: the area is 16 bytes; both stores lie in it.
+            // SAFETY: the area is 16 bytes; both stores lie in it. The
+            // block is its bin (40 bytes), its capacity recorded.
             unsafe {
-                let p = new_block(la + lb, flags);
+                let p = new_block_bin(la + lb, flags);
                 wr64(p.add(HDR), wa);
                 wr64(p.add(HDR + la), wb);
                 return ZStr::from_block(p);
@@ -1350,7 +1402,7 @@ impl ZStr {
                 copy_bytes(c.as_ptr(), buf.as_mut_ptr().add(la + lb), lc);
                 return ZStr::from_bits(inline_bits(u64::from_le_bytes(buf), la + lb + lc, 0));
             }
-            let p = new_block(la + lb + lc, 0);
+            let p = new_block_bin(la + lb + lc, 0);
             copy_bytes(a.as_ptr(), p.add(HDR), la);
             copy_bytes(b.as_ptr(), p.add(HDR + la), lb);
             copy_bytes(c.as_ptr(), p.add(HDR + la + lb), lc);
@@ -1368,13 +1420,60 @@ impl ZStr {
             };
             len = n;
         }
-        ZStr::build(len, |buf| {
-            let mut at = 0;
+        ZStr::fill_exact(len, false, |w| {
             for p in parts {
-                buf[at..at + p.len()].copy_from_slice(p);
-                at += p.len();
+                w.push(p);
             }
         })
+    }
+
+    /// A string of exactly `len` bytes that `fill` writes, part after part,
+    /// into one allocation (`ZEND_ROPE_END`: `zend_string_alloc` of the
+    /// measured length, then a `memcpy` per part). Nothing is zeroed first
+    /// and no part grows the string. A result of up to [`INLINE_MAX`] bytes
+    /// is built in the handle and allocates nothing; a block takes its
+    /// whole bin, so a `.=` onto it appends in place. `valid_utf8` is
+    /// `IS_STR_VALID_UTF8` for a block.
+    ///
+    /// # Panics
+    /// When the parts come to more than `len` bytes ("String size
+    /// overflow" when `len` itself is too long). Parts that come to fewer
+    /// leave the rest zero.
+    #[inline(always)]
+    #[must_use]
+    pub fn fill_exact(len: usize, valid_utf8: bool, fill: impl FnOnce(&mut ZStrFill<'_>)) -> ZStr {
+        if INLINE_SHORT && len <= INLINE_MAX {
+            let mut b = [0u8; 8];
+            let mut w = ZStrFill {
+                at: b.as_mut_ptr(),
+                left: len,
+                _buf: PhantomData,
+            };
+            fill(&mut w);
+            return ZStr::from_bits(inline_bits(u64::from_le_bytes(b), len, 0));
+        }
+        if len > MAX_LEN {
+            too_long();
+        }
+        let flags = if valid_utf8 { F_VALID_UTF8 } else { 0 };
+        // SAFETY: the block has room for `len` bytes, which is all the
+        // filler lets through. The handle owns it from here, so it is freed
+        // if `fill` unwinds (a drop reads only the header). Bytes `fill`
+        // leaves unwritten are zeroed before anyone reads them.
+        unsafe {
+            let p = new_block_bin(len, flags);
+            let s = ZStr::from_block(p);
+            let mut w = ZStrFill {
+                at: p.add(HDR),
+                left: len,
+                _buf: PhantomData,
+            };
+            fill(&mut w);
+            if w.left != 0 {
+                w.zero_rest();
+            }
+            s
+        }
     }
 
     /// A string of `len` bytes written by `fill`, which gets them zeroed
@@ -1543,31 +1642,30 @@ impl ZStr {
     {
         // A one-byte glue or part (`,`, a letter) is stored as a byte; any
         // other short piece is copied without a `memcpy` call
-        // ([`copy_short`]).
+        // ([`copy_bytes`]).
         #[inline(always)]
-        fn put(b: &mut [u8], at: usize, p: &[u8]) {
+        fn put(w: &mut ZStrFill<'_>, p: &[u8]) {
             if let [c] = p {
-                b[at] = *c;
+                w.push_byte(*c);
             } else {
-                copy_short(&mut b[at..at + p.len()], p);
+                w.push(p);
             }
         }
-        let s = ZStr::build(total, |b| {
-            let mut at = 0;
+        // One allocation of exactly `total` bytes, nothing zeroed first
+        // (`zend_string_alloc` and a `memcpy` per piece).
+        ZStr::fill_exact(total, valid_utf8, |w| {
             for (i, p) in parts.into_iter().enumerate() {
                 if i > 0 {
-                    put(b, at, glue);
-                    at += glue.len();
+                    put(w, glue);
                 }
-                put(b, at, p);
-                at += p.len();
+                put(w, p);
             }
-            debug_assert_eq!(at, total, "join_exact: the parts are not `total` bytes");
-        });
-        if valid_utf8 {
-            s.mark_valid_utf8();
-        }
-        s
+            debug_assert_eq!(
+                w.remaining(),
+                0,
+                "join_exact: the parts are not `total` bytes"
+            );
+        })
     }
 
     /// A string of these bytes (`zend_string_init_fast`).
@@ -2409,11 +2507,13 @@ pub fn eq_ignore_ascii_case(a: &[u8], b: &[u8]) -> bool {
 /// `MAX_LENGTH_OF_LONG` without the NUL: the digits of `i64::MIN`.
 pub const LONG_MAX_LEN: usize = 20;
 
-/// The number of characters of `n` in decimal.
+/// The number of characters of `n` in decimal: its digits (`ilog10`, with
+/// 0 counted as one digit) and a sign, without formatting it.
+#[inline]
 #[must_use]
 pub fn long_str_len(n: i64) -> usize {
-    let mut buf = [0u8; LONG_MAX_LEN];
-    format_long(n, &mut buf).len()
+    let u = n.unsigned_abs();
+    (u | 1).ilog10() as usize + 1 + usize::from(n < 0)
 }
 
 static DIGIT_PAIRS: [u8; 200] = {
@@ -3264,6 +3364,97 @@ static ONE_BYTE_STATICS: [StaticStr<{ static_len(1) }>; 256] = {
 };
 
 // ---------------------------------------------------------------------------
+// Exact fill (`ZEND_ROPE_END`)
+// ---------------------------------------------------------------------------
+
+/// The writer [`ZStr::fill_exact`] hands its `fill`: the parts are copied
+/// one after another into a string whose length is known, with no growth
+/// and no capacity to keep (the `memcpy`s of `ZEND_ROPE_END`). Only
+/// [`ZStr::fill_exact`] makes one, and its closure is generic over the
+/// lifetime, so a filler never outlives or trades places with the buffer
+/// it writes.
+pub struct ZStrFill<'a> {
+    /// Where the next byte goes.
+    at: *mut u8,
+    /// The bytes still to write.
+    left: usize,
+    _buf: PhantomData<&'a mut &'a mut [u8]>,
+}
+
+#[cold]
+#[inline(never)]
+fn fill_overflow() -> ! {
+    panic!("ZStr::fill_exact: the parts are longer than the string");
+}
+
+impl ZStrFill<'_> {
+    /// Appends `b`.
+    ///
+    /// # Panics
+    /// When `b` is longer than the bytes still to write.
+    #[inline(always)]
+    pub fn push(&mut self, b: &[u8]) {
+        let n = b.len();
+        if n > self.left {
+            fill_overflow();
+        }
+        // SAFETY: `at` has `left` >= `n` writable bytes, which `b` (a
+        // borrowed slice) does not overlap.
+        unsafe {
+            copy_bytes(b.as_ptr(), self.at, n);
+            self.at = self.at.add(n);
+        }
+        self.left -= n;
+    }
+
+    /// Appends one byte.
+    ///
+    /// # Panics
+    /// When the string is full.
+    #[inline(always)]
+    pub fn push_byte(&mut self, c: u8) {
+        if self.left == 0 {
+            fill_overflow();
+        }
+        // SAFETY: `at` has at least one writable byte.
+        unsafe {
+            *self.at = c;
+            self.at = self.at.add(1);
+        }
+        self.left -= 1;
+    }
+
+    /// Appends the decimal text of `n` (`smart_str_append_long`).
+    ///
+    /// # Panics
+    /// When the text is longer than the bytes still to write.
+    #[inline]
+    pub fn push_long(&mut self, n: i64) {
+        let mut buf = [0u8; LONG_MAX_LEN];
+        self.push(format_long(n, &mut buf));
+    }
+
+    /// The bytes still to write.
+    #[inline(always)]
+    #[must_use]
+    pub fn remaining(&self) -> usize {
+        self.left
+    }
+
+    /// Zeroes the bytes nobody wrote.
+    #[cold]
+    #[inline(never)]
+    fn zero_rest(&mut self) {
+        // SAFETY: `at` has `left` writable bytes.
+        unsafe {
+            ptr::write_bytes(self.at, 0, self.left);
+            self.at = self.at.add(self.left);
+        }
+        self.left = 0;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Builder (`smart_str`)
 // ---------------------------------------------------------------------------
 
@@ -3290,12 +3481,23 @@ impl ZStrBuilder {
         }
     }
 
-    /// A builder with room for `n` bytes.
+    /// A builder with room for `n` bytes: one block of the size class that
+    /// holds them (`zend_string_safe_alloc`'s bin for up to
+    /// `ZEND_MM_MAX_SMALL_SIZE` bytes), not the 64-byte floor a first
+    /// [`push_bytes`](Self::push_bytes) takes.
     #[must_use]
     pub fn with_capacity(n: usize) -> ZStrBuilder {
         let mut b = ZStrBuilder::new();
         if n > INLINE_MAX || !INLINE_SHORT {
-            b.grow(n);
+            if n > MAX_LEN {
+                too_long();
+            }
+            // A size class, as `finish` and `grow` expect of the block.
+            let size = class_size(class_for((HDR + n + 1).max(40)));
+            // SAFETY: `size` is a size class, a non-zero multiple of 8; the
+            // header is written when the string is finished.
+            b.block = unsafe { raw_alloc(size) };
+            b.cap = size - HDR - 1;
         }
         b
     }
@@ -3987,6 +4189,209 @@ mod tests {
             ZStr::concat_all(&[b"a", b"", b"bcdefgh", b"ij"]).as_bytes(),
             b"abcdefghij"
         );
+    }
+
+    /// The bin a counted block of `len` bytes from `new_block_bin` has.
+    fn bin_of(len: usize) -> usize {
+        let exact = exact_size(len);
+        if exact <= 32 || exact > MAX_SMALL_SIZE {
+            exact
+        } else {
+            class_size(class_for(exact))
+        }
+    }
+
+    #[test]
+    fn concat_results_take_their_bin_and_grow_in_place() {
+        let mut r = Rng(0x0bad_cafe_f00d_d00d);
+        for la in LENS {
+            for lb in [0, 1, 7, 8, 9, 33, 100, 3000] {
+                let (a, b) = (r.text(la), r.text(lb));
+                let want = [&a[..], &b[..]].concat();
+                let za = ZStr::new(&a);
+                let zb = ZStr::new(&b);
+                let made = [
+                    ZStr::concat(&a, &b),
+                    ZStr::concat_utf8(&a, &b, true),
+                    ZStr::concat_str(&za, &zb),
+                    ZStr::concat3(&a, b"", &b),
+                ];
+                for s in made {
+                    check(&s);
+                    assert_eq!(s.as_bytes(), &want[..]);
+                    if s.is_inline() {
+                        continue;
+                    }
+                    let p = s.0.as_ptr();
+                    // SAFETY: a counted block.
+                    let size = unsafe { block_size(p) };
+                    assert_eq!(size, bin_of(want.len()), "{la} + {lb}");
+                    // A `.=` that fits the bin appends in place.
+                    let room = size - HDR - 1 - want.len();
+                    let mut t = s;
+                    t.append(&vec![b'q'; room]);
+                    check(&t);
+                    assert_eq!(t.0.as_ptr(), p, "{la} + {lb}: moved");
+                    assert_eq!(t.len(), want.len() + room);
+                    assert_eq!(&t.as_bytes()[..want.len()], &want[..]);
+                }
+            }
+        }
+        // The flags: valid UTF-8 kept only where both sides have it.
+        assert!(ZStr::concat_utf8(b"abcdefgh", b"ijk", true).is_valid_utf8());
+        let x = ZStr::concat_str(&ZStr::new("abcdefgh"), &ZStr::new(b"\xff\xfe"));
+        assert!(!x.is_valid_utf8());
+        let v = ZStr::concat_str(&ZStr::from_ascii(b"abcdefgh"), &ZStr::new("ijkl"));
+        assert!(v.is_valid_utf8());
+        // A copy for a shared string (`append_slow`'s `concat_utf8`) takes
+        // its bin too, and the original is untouched.
+        let base = ZStr::new("a string somebody else holds");
+        let mut other = base.clone();
+        other.append(b"!");
+        check(&other);
+        assert_eq!(base.as_bytes(), b"a string somebody else holds");
+        assert_eq!(other.as_bytes(), b"a string somebody else holds!");
+        // SAFETY: a counted block.
+        assert_eq!(unsafe { block_size(other.0.as_ptr()) }, bin_of(29));
+    }
+
+    #[test]
+    fn fill_exact_builds_what_concat_all_would() {
+        let mut r = Rng(0x5eed_1234_dead_beef);
+        for len in LENS {
+            let whole = r.text(len);
+            // Cut into up to four parts at arbitrary points.
+            let mut cuts = [0, 0, 0, len, len];
+            for c in &mut cuts[1..3] {
+                *c = if len == 0 {
+                    0
+                } else {
+                    (r.next() as usize) % (len + 1)
+                };
+            }
+            cuts.sort_unstable();
+            let parts: Vec<&[u8]> = cuts.windows(2).map(|w| &whole[w[0]..w[1]]).collect();
+            for valid in [false, true] {
+                let s = ZStr::fill_exact(len, valid, |w| {
+                    for p in &parts {
+                        w.push(p);
+                    }
+                    assert_eq!(w.remaining(), 0);
+                });
+                check(&s);
+                assert_eq!(s.as_bytes(), &whole[..]);
+                assert_eq!(s, ZStr::new(&whole));
+                assert_eq!(s.hash_value(), ZStr::new(&whole).hash_value());
+                assert_eq!(s.is_inline(), INLINE_SHORT && len <= INLINE_MAX);
+                if !s.is_inline() {
+                    assert_eq!(s.is_valid_utf8(), valid);
+                    // SAFETY: a counted block.
+                    assert_eq!(unsafe { block_size(s.0.as_ptr()) }, bin_of(len));
+                }
+            }
+            assert_eq!(ZStr::concat_all(&parts), ZStr::new(&whole));
+        }
+        // Bytes and integers, as a rope of `"id=$n,"` parts.
+        let s = ZStr::fill_exact(
+            3 + long_str_len(-1234) + 1 + long_str_len(i64::MIN),
+            false,
+            |w| {
+                w.push(b"id=");
+                w.push_long(-1234);
+                w.push_byte(b',');
+                w.push_long(i64::MIN);
+            },
+        );
+        check(&s);
+        assert_eq!(s.as_bytes(), b"id=-1234,-9223372036854775808");
+        // Short results live in the handle.
+        let s = ZStr::fill_exact(5, false, |w| {
+            w.push(b"ab");
+            w.push_long(7);
+            w.push(b"cd");
+        });
+        check(&s);
+        assert!(!INLINE_SHORT || s.is_inline());
+        assert_eq!(s, ZStr::new("ab7cd"));
+        // Parts shorter than the length leave zeros, inline or in a block.
+        for len in [5, 40] {
+            let s = ZStr::fill_exact(len, false, |w| w.push(b"xyz"));
+            check(&s);
+            let mut want = b"xyz".to_vec();
+            want.resize(len, 0);
+            assert_eq!(s.as_bytes(), &want[..]);
+        }
+        // Nothing at all: the empty string.
+        let s = ZStr::fill_exact(0, false, |_| {});
+        assert!(s.is_empty());
+        assert_eq!(s, ZStr::empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "the parts are longer than the string")]
+    fn fill_exact_refuses_too_much() {
+        let _ = ZStr::fill_exact(10, false, |w| {
+            w.push(b"0123456789");
+            w.push_byte(b'!');
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "the parts are longer than the string")]
+    fn fill_exact_refuses_too_much_inline() {
+        let _ = ZStr::fill_exact(3, false, |w| w.push(b"abcd"));
+    }
+
+    #[test]
+    fn join_exact_joins() {
+        let parts: [&[u8]; 4] = [b"a", b"", b"a longer part of the list", b"z"];
+        let total = parts.iter().map(|p| p.len()).sum::<usize>() + 3 * 2;
+        let s = ZStr::join_exact(b", ", total, true, parts.iter().copied());
+        check(&s);
+        assert_eq!(s.as_bytes(), b"a, , a longer part of the list, z");
+        assert!(s.is_valid_utf8());
+        let s = ZStr::join_exact(b",", 3, false, [&b"a"[..], b"b"]);
+        assert_eq!(s, ZStr::new("a,b"));
+        let s = ZStr::join_exact(b",", 0, false, std::iter::empty());
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn long_str_len_counts_digits() {
+        let mut ns = vec![0i64, i64::MIN, i64::MAX, i64::MIN + 1];
+        let mut p = 1i64;
+        for _ in 0..19 {
+            for d in [-1, 0, 1] {
+                ns.extend([p + d, -(p + d)]);
+            }
+            p = p.saturating_mul(10);
+        }
+        let mut r = Rng(42);
+        ns.extend((0..1000).map(|_| r.next() as i64 >> (r.next() % 64)));
+        for n in ns {
+            let mut buf = [0u8; LONG_MAX_LEN];
+            assert_eq!(long_str_len(n), format_long(n, &mut buf).len(), "{n}");
+            assert_eq!(long_str_len(n), n.to_string().len(), "{n}");
+        }
+    }
+
+    #[test]
+    fn builder_with_capacity_takes_the_class_that_holds_it() {
+        for n in [8usize, 15, 16, 40, 100, 1000, 3047, 3048, 5000] {
+            let b = ZStrBuilder::with_capacity(n);
+            let size = class_size(class_for(HDR + n + 1));
+            assert_eq!(b.cap, size - HDR - 1, "{n}");
+            assert!(b.cap >= n);
+            let mut b = b;
+            b.push_bytes(&vec![b'x'; n]);
+            assert_eq!(b.cap, size - HDR - 1, "{n}: grew");
+            let s = b.finish();
+            check(&s);
+            assert_eq!(s.len(), n);
+        }
+        assert_eq!(ZStrBuilder::with_capacity(8).cap, 40 - HDR - 1);
+        let b = ZStrBuilder::with_capacity(3);
+        assert_eq!(b.cap, if INLINE_SHORT { 0 } else { 40 - HDR - 1 });
     }
 
     #[test]
