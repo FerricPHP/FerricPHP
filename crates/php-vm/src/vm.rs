@@ -5120,12 +5120,13 @@ pub struct Vm {
     /// `global $name` slots by the address of the name literal (see
     /// `Vm::global_ref_lit`): (address, slot of the global table).
     pub(crate) global_slot_cache: [(usize, u32); crate::place::GLOBAL_SLOT_CACHE],
-    /// Beside each [`Vm::global_slot_cache`] entry: the global-scope
-    /// frame's compiled variable of the entry's name, as
-    /// [`Vm::bind_global_cached`] last found it: (the name literal's
-    /// address, as the entry's own key, that frame's op array, variable,
-    /// or [`NO_MAIN_CV`] when it has none). Saves the by-name
-    /// search (`OpArray::cv_named`) on each `global` statement. The op
+    /// The global-scope frame's compiled variable of a global slot's name,
+    /// as [`Vm::bind_global_cached`] last found it, by the slot's index
+    /// (modulo the size): (the slot's index, as the entry's own key, that
+    /// frame's op array, variable, or [`NO_MAIN_CV`] when it has none).
+    /// Keyed by the slot rather than by a statement, so every `global $x`
+    /// of one name shares the entry. Saves the by-name search
+    /// (`OpArray::cv_named`) on each `global` statement. The op
     /// array is held weakly: its allocation stays reserved, so no other
     /// op array can take its address while the entry names it.
     pub(crate) global_main_cv:
@@ -5370,39 +5371,52 @@ impl Vm {
 
     /// `ZEND_BIND_GLOBAL` of `global $name` (`lit`, the name's literal in
     /// the running code) into compiled variable `cv` of a function frame,
-    /// when its run-time cache slot is warm: the global slot the literal
-    /// found last time (`Vm::global_slot_cache`, filled by
-    /// `Vm::global_ref_lit`) still has that name and already holds a
-    /// reference, and the global table is attached to the newest frame of
-    /// the global scope ([`Vm::global_scope_top`], "the main frame" below:
-    /// the main script's, or a top-level `include`/`eval`). The reference
-    /// is bound as it is, as php-src binds `Z_REF_P` of the cached slot.
+    /// when its run-time cache slot is warm (ref: Zend/zend_vm_def.h,
+    /// `ZEND_BIND_GLOBAL`). The steps follow the handler's:
     ///
-    /// The generic bind ([`Vm::attach_globals_symbol_table`]) first copies
-    /// every compiled variable of the main frame into the global table,
-    /// one comparison and possibly one store per variable on each
-    /// `global` statement. Only this name's slot matters for the bind, and
-    /// it is up to date when the main frame's own variable of that name
-    /// is undefined (the copy skips it) or holds the same reference (the
-    /// copy would change nothing); the other names stay as stale as the
-    /// table is between any two generic accesses, each of which refreshes
-    /// it first. `false`, nothing changed, otherwise: the generic bind
-    /// runs.
+    /// 1. `idx = CACHED_PTR(...) - 1`: the global slot the literal found
+    ///    last time (`Vm::global_slot_cache`, filled by
+    ///    `Vm::global_ref_lit`, keyed by the literal's address).
+    /// 2. `p->key == varname || zend_string_equal_content(...)`: the slot
+    ///    still has that name (one word compare when the two are the same
+    ///    handle, as php-src's interned keys are).
+    /// 3. `Z_ISREF_P(value)`: the slot already holds a reference (the cold
+    ///    bind made it one, `ZVAL_MAKE_REF_EX`), bound as it is.
+    /// 4. `ZVAL_REF(variable_ptr, ref)` with the old value released
+    ///    (`Vm::cv_bind`).
+    ///
+    /// php-src's global table holds, for each variable of the main script,
+    /// an `IS_INDIRECT` slot pointing at the main frame's own CV
+    /// (`zend_attach_symbol_table`), so the handler's `check_indirect`
+    /// step reads the one store there is. Ours keeps two: the table, and
+    /// the compiled variables of the newest global-scope frame
+    /// ([`Vm::global_scope_top`], "the main frame" below), which the cold
+    /// bind (`Vm::global_slot_lazy_ref`) ties together by giving both the
+    /// same reference. The step that stands for `check_indirect` here
+    /// proves that tie still holds, in place of the generic bind's copy of
+    /// every main-frame variable into the table
+    /// ([`Vm::attach_globals_symbol_table`]): only this name's slot
+    /// matters, and it is up to date when the main frame's variable of
+    /// that name is undefined (the copy skips it) or holds the same
+    /// reference (the copy would change nothing). The proof is one cached
+    /// lookup of the main frame's variable (`Vm::global_main_cv`, keyed by
+    /// the table slot, so every `global $x` of one name shares it) and one
+    /// pointer compare of its value. `false`, nothing changed, otherwise:
+    /// the generic bind runs.
     pub(crate) fn bind_global_cached(&mut self, cv: u32, lit: u32) -> bool {
-        let mut remember = None;
         let r = {
             let Some(cur) = self.frames.last() else {
                 std::hint::cold_path();
                 return false;
             };
+            // `varname = Z_STR_P(GET_OP2_ZVAL_PTR(BP_VAR_R))`
             let Some(lit_value @ Value::Str(name)) = cur.code.literals.get(lit as usize) else {
                 std::hint::cold_path();
                 return false;
             };
-            let bytes = name.as_bytes();
+            // `idx = (uintptr_t)CACHED_PTR(opline->extended_value) - 1`
             let addr = crate::place::global_slot_key(lit_value);
-            let e = crate::place::global_slot_entry(addr);
-            let (ca, ci) = self.global_slot_cache[e];
+            let (ca, ci) = self.global_slot_cache[crate::place::global_slot_entry(addr)];
             if ca != addr {
                 std::hint::cold_path();
                 return false;
@@ -5412,10 +5426,17 @@ impl Vm {
                 std::hint::cold_path();
                 return false;
             };
-            if st.names.get(idx).is_none_or(|n| n != name) {
+            // `p->key == varname || (p->h == ZSTR_H(varname) &&
+            // zend_string_equal_content(p->key, varname))`
+            let Some(key) = st.names.get(idx) else {
+                std::hint::cold_path();
+                return false;
+            };
+            if key != name {
                 std::hint::cold_path();
                 return false;
             }
+            // `Z_ISREF_P(value)`: `ref = Z_REF_P(value)`.
             let Some(Some(Value::Reference(r))) = st.slots.get(idx) else {
                 std::hint::cold_path();
                 return false;
@@ -5431,96 +5452,52 @@ impl Vm {
             ) {
                 return true;
             }
+            // `check_indirect`: the main frame's variable of this name.
             if self.frames.len() < 2 {
                 std::hint::cold_path();
                 return false;
             }
-            let Some(top) = self.global_scope_top() else {
+            let Some(main) = self.global_scope_top().and_then(|t| self.frames.get(t)) else {
                 std::hint::cold_path();
                 return false;
             };
-            // The frame the generic bind would synchronise.
-            let Some(main) = self.frames.get(top) else {
-                std::hint::cold_path();
-                return false;
-            };
-            // A `global` statement does not attach the main frame's
-            // symbol table any more: the cold bind (`Vm::global_slot_lazy_ref`)
-            // shares one reference between the global slot and main's
-            // compiled variable, and the checks below prove that state
-            // still holds. An attached frame (include/`eval`, or one
-            // attached by an older path) keeps its own check.
-            let attached = main.symtab_attached;
-            if !Rc::ptr_eq(&main.vars_store, &self.globals)
-                || (attached
-                    && !std::ptr::eq(symtab_map(&main.cold).1, Rc::as_ptr(&main.vars_store)))
-            {
+            if !Rc::ptr_eq(&main.vars_store, &self.globals) {
                 std::hint::cold_path();
                 return false;
             }
-            // The main frame's variable of this name, if it has one: the
-            // one whose recorded slot is `idx` (none recorded: each
-            // variable has the slot of its own number).
-            //
-            // A variable at another slot is found by its name: the slot
-            // the table has under that name is `idx`, so the variable
-            // recorded at `idx` is the one of that name, if any
-            // (`OpArray::cv_named`, not a scan of the recorded slots).
-            let names = &main.code.cv_names;
-            let main_slots = symtab_map(&main.cold).0;
-            let main_cv = if !attached {
-                // The unattached main frame's variable of this name, by
-                // its name: the table's slot under it is `idx`, and the
-                // frame's recorded slot list is not live until the
-                // attach (`Frame::with_vars` pre-records it, the map is
-                // checked at the attach). Remembered per cache entry for
-                // this main code; its name is compared below.
-                let (mk, ma, mi) = &self.global_main_cv[e];
-                if *mk == addr && std::ptr::eq(ma.as_ptr(), Rc::as_ptr(&main.code)) {
-                    (*mi != NO_MAIN_CV).then_some(*mi as usize)
-                } else {
-                    let found = main.code.cv_named(bytes);
-                    remember = Some((
-                        e,
-                        addr,
-                        Rc::downgrade(&main.code),
-                        found.unwrap_or(NO_MAIN_CV),
-                    ));
-                    found.map(|i| i as usize)
+            // An attached frame (include/`eval`, or one attached by an
+            // older path) records its variables' table slots; they must
+            // be this table's.
+            let attached = main.symtab_attached;
+            let (map, map_of) = symtab_map(&main.cold);
+            if attached && !std::ptr::eq(map_of, Rc::as_ptr(&main.vars_store)) {
+                std::hint::cold_path();
+                return false;
+            }
+            let entry = &mut self.global_main_cv[idx & (crate::place::GLOBAL_SLOT_CACHE - 1)];
+            if entry.0 != idx || !std::ptr::eq(entry.1.as_ptr(), Rc::as_ptr(&main.code)) {
+                fill_global_main_cv(entry, idx, &main.code, key.as_bytes());
+            }
+            let mi = entry.2;
+            if mi != NO_MAIN_CV {
+                let i = mi as usize;
+                // The cached variable still has the slot's name (the same
+                // handle when the table shares the op array's names).
+                if main.code.cv_names.get(i).is_none_or(|n| n != key) {
+                    std::hint::cold_path();
+                    return false;
                 }
-            } else if main_slots.is_empty() {
-                (idx < names.len()).then_some(idx)
-            } else {
-                // The name's variable in this code, as found last time
-                // (`global_main_cv`), else by name.
-                let entry = &self.global_main_cv[crate::place::global_slot_entry(addr)];
-                let cached =
-                    if entry.0 == addr && std::ptr::eq(entry.1.as_ptr(), Rc::as_ptr(&main.code)) {
-                        (entry.2 != u32::MAX).then_some(entry.2)
-                    } else {
-                        let found = main.code.cv_named(bytes);
-                        self.global_main_cv[crate::place::global_slot_entry(addr)] =
-                            (addr, Rc::downgrade(&main.code), found.unwrap_or(u32::MAX));
-                        found
-                    };
-                match cached {
-                    Some(i)
-                        if main_slots
-                            .get(i as usize)
-                            .is_some_and(|&s| s as usize == idx) =>
-                    {
-                        Some(i as usize)
-                    }
-                    // Recorded elsewhere: the generic bind.
-                    Some(_) => {
-                        std::hint::cold_path();
-                        return false;
-                    }
-                    None => None,
-                }
-            };
-            if let Some(i) = main_cv {
-                if names.get(i).is_none_or(|n| n != name) {
+                // Attached: the slot the generic bind's copy
+                // (`Frame::sync_cvs_to_symtab`, its `mapped_slot`) puts
+                // the variable in is `idx`: the recorded one when there is
+                // one in range, else the slot of the name, which is `idx`.
+                // Unattached: the recorded list is not live until the
+                // attach, which looks the variable up by name.
+                if attached
+                    && map
+                        .get(i)
+                        .is_some_and(|&s| (s as usize) < st.slots.len() && s as usize != idx)
+                {
                     std::hint::cold_path();
                     return false;
                 }
@@ -5533,14 +5510,32 @@ impl Vm {
                     }
                 }
             }
+            // `GC_ADDREF(ref)`
             r.clone()
         };
-        if let Some((e, addr, code, i)) = remember {
-            self.global_main_cv[e] = (addr, code, i);
-        }
+        // `ZVAL_REF(variable_ptr, ref)`, the old value released.
         self.cv_bind(cv, Value::Reference(r));
         true
     }
+}
+
+/// Refills entry `entry` of [`Vm::global_main_cv`] for global slot `idx`
+/// (named `name`) and the main frame's op array `code`: that op array's
+/// compiled variable of the name, or [`NO_MAIN_CV`]. Out of line: a
+/// by-name search, once per name and main frame.
+#[cold]
+#[inline(never)]
+fn fill_global_main_cv(
+    entry: &mut (usize, std::rc::Weak<Code>, u32),
+    idx: usize,
+    code: &Rc<Code>,
+    name: &[u8],
+) {
+    *entry = (
+        idx,
+        Rc::downgrade(code),
+        code.cv_named(name).unwrap_or(NO_MAIN_CV),
+    );
 }
 
 #[cfg(test)]
