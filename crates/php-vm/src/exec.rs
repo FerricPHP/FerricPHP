@@ -1290,6 +1290,9 @@ impl Vm {
 
     /// Finds a handler for `exc` in the frames above `base`. Returns
     /// `Ok(())` when execution can continue, or the throw that escapes.
+    /// Out of line and cold: only a thrown exception comes here.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn handle_exception(
         &mut self,
         mut exc: php_runtime::Obj,
@@ -1583,6 +1586,8 @@ impl Vm {
 
     /// A destructor run during unwinding exited or bailed out: the frames
     /// of this execution are abandoned.
+    #[cold]
+    #[inline(never)]
     fn abandon_unwinding(&mut self, t: Throw, base: usize) -> Throw {
         self.observer_unwind(base, Some(&t));
         self.frames.truncate(base);
@@ -2043,6 +2048,72 @@ impl Vm {
                 self.frame_mut().set_ip(ip);
                 let flow = match op {
                     Op::Nop => Flow::Next,
+                    // Rare instructions, out of line (`ZEND_VM_COLD`
+                    // handlers): declarations, includes, generators,
+                    // exceptions and `finally`, `@`, references, unpacking,
+                    // partial application, by-reference returns and the
+                    // generic forms of a few specialised ops. Listed here so
+                    // that the match stays exhaustive; `None` continues
+                    // at the `ip` it set, without the safe point (as the
+                    // `continue 'ops` those arms had in line).
+                    Op::ArrayAddRef { .. }
+                    | Op::ArrayUnpack { .. }
+                    | Op::ConstArrayUnpack { .. }
+                    | Op::AssignRef { .. }
+                    | Op::MakeRef { .. }
+                    | Op::ListFetchRef { .. }
+                    | Op::InitStatic { .. }
+                    | Op::FetchThis { .. }
+                    | Op::InitParentHook { .. }
+                    | Op::SendNamed { .. }
+                    | Op::FramelessICall(..)
+                    | Op::SendUnpack { .. }
+                    | Op::SendPlaceholder { .. }
+                    | Op::CallablePartial { .. }
+                    | Op::CallableConvert { .. }
+                    | Op::ReturnByRefValue { .. }
+                    | Op::ReturnRef { .. }
+                    | Op::GeneratorCreate
+                    | Op::Yield { .. }
+                    | Op::YieldRef { .. }
+                    | Op::YieldByRefValue { .. }
+                    | Op::YieldFrom { .. }
+                    | Op::DeclareFunction(..)
+                    | Op::DeclareClass(..)
+                    | Op::DeclareAnonClass { .. }
+                    | Op::MakeClosure { .. }
+                    | Op::DeclareConst { .. }
+                    | Op::Clone { .. }
+                    | Op::FuncGetArgs { .. }
+                    | Op::GetType { .. }
+                    | Op::Exit(..)
+                    | Op::Throw(..)
+                    | Op::Catch { .. }
+                    | Op::Rethrow
+                    | Op::FastCall { .. }
+                    | Op::FastRet { .. }
+                    | Op::DiscardFinally { .. }
+                    | Op::BeginSilence { .. }
+                    | Op::EndSilence { .. }
+                    | Op::Include { .. }
+                    | Op::FeFreeOnReturn { .. }
+                    | Op::MatchError { .. }
+                    | Op::TypeAssertArray { .. }
+                    | Op::Ticks(..)
+                    | Op::Diag { .. }
+                    | Op::ConstDimCheck { .. }
+                    | Op::UserOpcode { .. }
+                    | Op::ConstPropCheck { .. }
+                    | Op::Abs { .. }
+                    | Op::AssignOpCv { .. }
+                    | Op::AssignOpDimCv { .. }
+                    | Op::AssignOpDimsCv { .. }
+                    | Op::AssertCheck { .. } => {
+                        match self.run_cold_op(op, code, &mut ip, base)? {
+                            Some(flow) => flow,
+                            None => continue 'ops,
+                        }
+                    }
                     Op::Move { src, dst } => {
                         let v = self.read(*src)?;
                         self.set_tmp(*dst, v);
@@ -2111,25 +2182,6 @@ impl Vm {
                             None => None,
                         };
                         self.array_literal_add(*arr, k, v)?;
-                        Flow::Next
-                    }
-                    Op::ArrayAddRef { arr, key, place } => {
-                        let k = match key {
-                            Some(k) => Some(self.read(*k)?),
-                            None => None,
-                        };
-                        let r = self.place_make_ref(*place)?;
-                        self.array_literal_add(*arr, k, Value::Reference(r))?;
-                        Flow::Next
-                    }
-                    Op::ArrayUnpack { arr, src } => {
-                        let v = self.read(*src)?;
-                        self.array_unpack(*arr, v)?;
-                        Flow::Next
-                    }
-                    Op::ConstArrayUnpack { arr, src } => {
-                        let v = self.read(*src)?;
-                        self.const_array_unpack(*arr, v)?;
                         Flow::Next
                     }
                     Op::Jmp(t) => {
@@ -2287,27 +2339,6 @@ impl Vm {
                         self.set_dst(*dst, r);
                         Flow::Next
                     }
-                    Op::AssignRef { place, src, dst } => {
-                        let v = self.read_raw(*src)?;
-                        let r = self.place_assign_ref(*place, v)?;
-                        if dst.is_some() {
-                            self.set_dst(*dst, r);
-                        } else {
-                            // An unused result is a duplicate handle of the
-                            // reference just bound: not a GC possible root.
-                            crate::gc::release_duplicate(r);
-                        }
-                        Flow::Next
-                    }
-                    Op::MakeRef { place, dst } => {
-                        let r = self.place_make_ref(*place)?;
-                        self.set_tmp(*dst, Value::Reference(r));
-                        Flow::Next
-                    }
-                    Op::ListFetchRef { place, dst } => {
-                        self.list_fetch_ref(*place, *dst)?;
-                        Flow::Next
-                    }
                     // Also the generic form of the specialised `FetchDimCv` /
                     // `FetchDimsCv` whose fast path did not apply (the
                     // `AssignCv` folded into them then runs as its own op).
@@ -2377,15 +2408,7 @@ impl Vm {
                     }
                     Op::Global { cv, name } => {
                         if !self.bind_global_cached(*cv, *name) {
-                            let n = self.lit_str(*name);
-                            let key = self
-                                .frame()
-                                .code()
-                                .literals
-                                .get(*name as usize)
-                                .map_or(0, crate::place::global_slot_key);
-                            let r = self.global_ref_lit(&n, key);
-                            self.cv_bind(*cv, Value::Reference(r));
+                            self.bind_global_slow(*cv, *name);
                         }
                         Flow::Next
                     }
@@ -2393,26 +2416,6 @@ impl Vm {
                         if let Some(r) = self.static_slot(*idx) {
                             self.cv_bind(*cv, Value::Reference(r));
                             ip = *skip as usize;
-                        }
-                        Flow::Next
-                    }
-                    Op::InitStatic { cv, idx, val } => {
-                        let v = self.read(*val)?;
-                        let r = self.static_init(*idx, v);
-                        self.cv_bind(*cv, Value::Reference(r));
-                        Flow::Next
-                    }
-                    Op::FetchThis { dst } => {
-                        let t = self.frame().this().cloned();
-                        match t {
-                            Some(o) => self.set_tmp(*dst, Value::Object(o)),
-                            None => {
-                                std::hint::cold_path();
-                                return Err(self.make_throw(
-                                    "Error",
-                                    "Using $this when not in object context",
-                                ));
-                            }
                         }
                         Flow::Next
                     }
@@ -2438,11 +2441,6 @@ impl Vm {
                         self.op_init_static_call(class, *name)?;
                         Flow::Next
                     }
-                    Op::InitParentHook { prop, set } => {
-                        let p = self.lit_str(*prop);
-                        self.op_init_parent_hook(p, *set)?;
-                        Flow::Next
-                    }
                     Op::New { class, dst, skip } => {
                         let has_ctor = self.op_new(class, *dst)?;
                         if !has_ctor && *skip != 0 {
@@ -2452,33 +2450,6 @@ impl Vm {
                     }
                     Op::Send { src } => {
                         self.op_send(src, None)?;
-                        Flow::Next
-                    }
-                    Op::SendNamed { name, src } => {
-                        let n = self.lit_str(*name);
-                        self.op_send(src, Some(n))?;
-                        Flow::Next
-                    }
-                    // The call ops an `Op::FramelessICall` replaced, one
-                    // after the other (the `Nop`s after it follow).
-                    Op::FramelessICall(fc) => {
-                        // A namespaced call's own `InitFCall` (its name
-                        // first, then the global fallback).
-                        match fc.ns {
-                            Some(ns) => self.op_init_fcall(ns, Some(fc.name), fc.display)?,
-                            None => self.op_init_fcall(fc.name, None, fc.display)?,
-                        }
-                        for src in &fc.args[..usize::from(fc.argc).min(3)] {
-                            self.op_send(src, None)?;
-                        }
-                        if self.op_do_call(fc.dst)? {
-                            Flow::Reload
-                        } else {
-                            Flow::Next
-                        }
-                    }
-                    Op::SendUnpack { src } => {
-                        self.op_send_unpack(*src)?;
                         Flow::Next
                     }
                     Op::DoCall { dst } => {
@@ -2502,36 +2473,6 @@ impl Vm {
                     }
                     Op::SendArray { src, len, skip } => {
                         self.op_send_array(*src, *len, *skip)?;
-                        Flow::Next
-                    }
-                    Op::SendPlaceholder { name } => {
-                        let n = name.map(|n| self.lit_str(n));
-                        self.op_send_placeholder(n)?;
-                        Flow::Next
-                    }
-                    Op::CallablePartial {
-                        dst,
-                        variadic,
-                        const_args,
-                        name,
-                    } => {
-                        let call = self.frame_mut().calls_mut().pop().expect("pending call");
-                        let n = self.lit_str(*name);
-                        let c = self.make_partial(call, *variadic, *const_args, n)?;
-                        self.set_tmp(*dst, c);
-                        Flow::Next
-                    }
-                    Op::CallableConvert { dst, const_expr } => {
-                        let call = self.frame_mut().calls_mut().pop().expect("pending call");
-                        if *const_expr && call.magic_name.is_some() {
-                            std::hint::cold_path();
-                            return Err(self.make_throw(
-                                "Error",
-                                "Creating a callable for the magic __callStatic() method is not supported in constant expressions",
-                            ));
-                        }
-                        let c = self.make_closure_from_call(call)?;
-                        self.set_tmp(*dst, c);
                         Flow::Next
                     }
                     Op::Recv { n, cv } => {
@@ -2580,108 +2521,6 @@ impl Vm {
                             };
                             self.op_return(v, base)?
                         }
-                    }
-                    Op::ReturnByRefValue { val } => {
-                        let unused = *val == Operand::Unused;
-                        let raw = if unused {
-                            Value::Null
-                        } else {
-                            self.read_raw(*val)?
-                        };
-                        let v = match raw {
-                            Value::Reference(r) => self.verify_return(Some(Value::Reference(r)))?,
-                            other => {
-                                let checked = self.verify_return((!unused).then_some(other))?;
-                                self.notice(
-                                    "Only variable references should be returned by reference",
-                                )?;
-                                Value::Reference(php_runtime::PhpRef::new(checked))
-                            }
-                        };
-                        self.op_return_raw(Some(v), base)?
-                    }
-                    Op::ReturnRef { place } => {
-                        let by_ref = self
-                            .frame()
-                            .ufunc()
-                            .is_some_and(|u| u.flags & crate::func::flags::RETURN_REF != 0);
-                        let v = if by_ref {
-                            Value::Reference(self.place_make_ref(*place)?)
-                        } else {
-                            self.place_fetch(*place, crate::opcode::FetchMode::Read)?
-                        };
-                        self.op_return(Some(v), base)?
-                    }
-                    Op::GeneratorCreate => self.op_generator_create(base)?,
-                    Op::Yield { key, val, dst } => {
-                        let k = match key {
-                            Some(k) => Some(self.read(*k)?),
-                            None => None,
-                        };
-                        let v = match val {
-                            Some(v) => Some(self.read_raw(*v)?),
-                            None => None,
-                        };
-                        self.op_yield(k, v, *dst, base)?
-                    }
-                    Op::YieldRef { key, place, dst } => {
-                        let k = match key {
-                            Some(k) => Some(self.read(*k)?),
-                            None => None,
-                        };
-                        let r = self.place_make_ref(*place)?;
-                        self.op_yield(k, Some(Value::Reference(r)), *dst, base)?
-                    }
-                    Op::YieldByRefValue {
-                        key,
-                        val,
-                        call,
-                        dst,
-                    } => {
-                        let k = match key {
-                            Some(k) => Some(self.read(*k)?),
-                            None => None,
-                        };
-                        let v = self.read_raw(*val)?;
-                        self.op_yield_by_ref_value(k, v, *call, *dst, base)?
-                    }
-                    Op::YieldFrom { src, dst } => {
-                        let v = self.read_raw(*src)?;
-                        self.op_yield_from(v, *dst, base)?
-                    }
-                    Op::DeclareFunction(idx) => {
-                        let f = code.decls.functions.borrow()[*idx as usize].clone();
-                        self.declare_function(&f)?;
-                        Flow::Next
-                    }
-                    Op::DeclareClass(idx) => {
-                        let d = code.decls.classes.borrow()[*idx as usize].clone();
-                        self.declare_class_stmt(&d)?;
-                        Flow::Next
-                    }
-                    Op::DeclareAnonClass { idx, dst } => {
-                        let d = code.decls.classes.borrow()[*idx as usize].clone();
-                        let c = self.declare_anon_class(&d)?;
-                        self.set_tmp(*dst, Value::Str(c.name.clone()));
-                        Flow::Next
-                    }
-                    Op::MakeClosure { idx, dst } => {
-                        let f = code.decls.functions.borrow()[*idx as usize].clone();
-                        let c = self.make_closure(&f)?;
-                        self.set_tmp(*dst, c);
-                        Flow::Next
-                    }
-                    Op::DeclareConst { name, val, attrs } => {
-                        let n = self.lit_str(*name);
-                        let v = self.read(*val)?;
-                        if self.declare_constant(n.clone(), v)? && *attrs != u32::MAX {
-                            if let Some(a) =
-                                code.decls.const_attributes.borrow().get(*attrs as usize)
-                            {
-                                self.const_attributes.insert(n, a.clone());
-                            }
-                        }
-                        Flow::Next
                     }
                     Op::FetchConst {
                         name,
@@ -2750,27 +2589,9 @@ impl Vm {
                         self.set_tmp(*dst, Value::Bool(r));
                         Flow::Next
                     }
-                    Op::Clone { a, dst } => {
-                        let v = self.read(*a)?;
-                        let r = self.clone_value(v)?;
-                        self.set_tmp(*dst, r);
-                        Flow::Next
-                    }
                     Op::FuncNumArgs { dst } => {
                         let n = self.frame().num_args();
                         self.set_dst(*dst, Value::Int(i64::try_from(n).unwrap_or(i64::MAX)));
-                        Flow::Next
-                    }
-                    Op::FuncGetArgs { dst, skip } => {
-                        let idx = self.frames.len() - 1;
-                        let mut args = match crate::builtins::plain_frame_args(&self.frames[idx]) {
-                            Some(a) => a,
-                            None => self.frame_args(idx),
-                        };
-                        if let Some(n) = *skip {
-                            args = Vm::frame_args_after(&args, n as usize);
-                        }
-                        self.set_dst(*dst, Value::Array(args));
                         Flow::Next
                     }
                     Op::Strlen { a, dst } => {
@@ -2853,12 +2674,6 @@ impl Vm {
                         self.set_dst(*dst, Value::Bool(r));
                         Flow::Next
                     }
-                    Op::GetType { a, dst } => {
-                        let v = self.read(*a)?;
-                        let t = v.legacy_type_name();
-                        self.set_dst(*dst, Value::Str(ZStr::from(t)));
-                        Flow::Next
-                    }
                     Op::GetClass { a, dst } => {
                         let r = self.op_get_class(*a)?;
                         self.set_dst(*dst, r);
@@ -2934,106 +2749,10 @@ impl Vm {
                         self.take_pending_throw()?;
                         Flow::Next
                     }
-                    Op::Exit(a) => {
-                        let v = self.read(*a)?;
-                        self.op_exit(v)?;
-                        return Err(Throw::Exit);
-                    }
                     Op::Free(a) => {
                         let v = self.read_raw(*a)?;
                         v.release();
                         Flow::Next
-                    }
-                    Op::Throw(a) => {
-                        let v = self.read(*a)?;
-                        return Err(self.op_throw(v));
-                    }
-                    Op::Catch { classes, cv, next } => {
-                        let exc = self.frame().pending_exc().cloned();
-                        let Some(exc) = exc else {
-                            ip = *next as usize;
-                            continue;
-                        };
-                        let cls = object::class_of(&exc).clone();
-                        let mut matched = false;
-                        for c in classes.iter() {
-                            if self.catch_class_matches(&cls, *c) {
-                                matched = true;
-                                break;
-                            }
-                        }
-                        if matched {
-                            if let Some(c) = self.frame_mut().cold_opt_mut() {
-                                c.pending_exc = None;
-                            }
-                            if let Some(cv) = cv {
-                                if let Some((r, v)) = self.cv_assign(*cv, Value::Object(exc)) {
-                                    self.assign_ref_strict(&r, v)?;
-                                }
-                            }
-                        } else {
-                            ip = *next as usize;
-                        }
-                        Flow::Next
-                    }
-                    Op::Rethrow => {
-                        let exc = self
-                            .frame_mut()
-                            .cold_opt_mut()
-                            .and_then(|c| c.pending_exc.take());
-                        match exc {
-                            Some(e) => return Err(Throw::Exception(e)),
-                            None => Flow::Next,
-                        }
-                    }
-                    Op::FastCall { fin, target } => {
-                        self.frame_mut().fins_mut()[*fin as usize] = FinState::Return(ip);
-                        ip = *target as usize;
-                        Flow::Next
-                    }
-                    Op::FastRet { fin } => {
-                        let st = std::mem::take(&mut self.frame_mut().fins_mut()[*fin as usize]);
-                        match st {
-                            FinState::Return(ret) => {
-                                ip = ret;
-                                Flow::Next
-                            }
-                            FinState::Exception(e) => return Err(Throw::Exception(e)),
-                            FinState::None => Flow::Next,
-                        }
-                    }
-                    Op::DiscardFinally { fin } => {
-                        self.frame_mut().fins_mut()[*fin as usize] = FinState::None;
-                        Flow::Next
-                    }
-                    Op::BeginSilence { dst } => {
-                        let old = self.error_reporting;
-                        self.frame_mut().cold_mut().silence_saved.push(old);
-                        self.set_tmp(*dst, Value::Int(old));
-                        // ZEND_BEGIN_SILENCE: fatal errors are never silenced,
-                        // and an already-silenced mask is left alone.
-                        if !has_only_fatal_errors(old) {
-                            self.error_reporting = old & E_FATAL_ERRORS;
-                        }
-                        Flow::Next
-                    }
-                    Op::EndSilence { saved } => {
-                        let v = self.read(*saved)?;
-                        if let Some(c) = self.frame_mut().cold_opt_mut() {
-                            c.silence_saved.pop();
-                        }
-                        if let Value::Int(old) = v {
-                            self.error_reporting = silence_restore(self.error_reporting, old);
-                        }
-                        Flow::Next
-                    }
-                    Op::Include { kind, a, dst } => {
-                        let v = self.read(*a)?;
-                        if self.op_include(*kind, v, *dst)? {
-                            Flow::Reload
-                        } else {
-                            Flow::Next
-                        }
                     }
                     Op::FeReset {
                         subject,
@@ -3064,23 +2783,6 @@ impl Vm {
                         self.op_fe_free_and_destruct(*iter)?;
                         Flow::Next
                     }
-                    Op::FeFreeOnReturn { iter, loop_at } => {
-                        if let Err(e) = self.op_fe_free_and_destruct(*iter) {
-                            if *loop_at != u32::MAX {
-                                self.frame_mut().set_ip(*loop_at as usize + 1);
-                            }
-                            return Err(e);
-                        }
-                        if object::has_pending_destructors() {
-                            if let Err(e) = self.run_pending_destructors() {
-                                if *loop_at != u32::MAX {
-                                    self.frame_mut().set_ip(*loop_at as usize + 1);
-                                }
-                                return Err(e);
-                            }
-                        }
-                        Flow::Next
-                    }
                     Op::Match { subject, table } if table.switch => {
                         // `ZEND_SWITCH_LONG` / `ZEND_SWITCH_STRING`: the
                         // subject dereferenced; an undefined CV (no
@@ -3102,51 +2804,6 @@ impl Vm {
                         ip = table.target(&v) as usize;
                         Flow::Next
                     }
-                    Op::MatchError { subject } => {
-                        // `GET_OP1_ZVAL_PTR_UNDEF`: an undefined CV is
-                        // reported as null without a warning.
-                        let v = match *subject {
-                            Operand::Cv(cv) => self.read_cv_defined(cv).unwrap_or(Value::Null),
-                            o => self.read(o)?,
-                        };
-                        return Err(self.match_error(&v));
-                    }
-                    Op::TypeAssertArray { val, msg } => {
-                        self.op_type_assert_array(*val, *msg)?;
-                        Flow::Next
-                    }
-                    Op::Ticks(n) => {
-                        self.op_ticks(*n)?;
-                        Flow::Next
-                    }
-                    Op::Diag { level, msg } => {
-                        let m = self.lit_str(*msg).to_string_lossy();
-                        self.error(i64::from(*level), &m)?;
-                        Flow::Next
-                    }
-                    Op::ConstDimCheck { obj } => {
-                        if matches!(self.read(*obj)?, Value::Object(_)) {
-                            std::hint::cold_path();
-                            return Err(self.const_dim_on_object());
-                        }
-                        Flow::Next
-                    }
-                    Op::UserOpcode { opcode } => {
-                        self.run_user_opcode_handler(*opcode);
-                        Flow::Next
-                    }
-                    Op::ConstPropCheck { obj, name, dst } => {
-                        let n = self.read(*name)?;
-                        let n = self.to_zstr(&n)?;
-                        self.set_tmp(*dst, Value::Str(n));
-                        if let Value::Object(o) = self.read(*obj)? {
-                            if !object::class_of(&o).is_enum() {
-                                std::hint::cold_path();
-                                return Err(self.non_enum_const_prop());
-                            }
-                        }
-                        Flow::Next
-                    }
                     // The specialised ops whose fast path did not apply
                     // (the hot pre-match changed nothing): the generic op
                     // each one replaced (`IncDec*` and `FetchDim*` share the
@@ -3157,47 +2814,6 @@ impl Vm {
                     | Op::BinAssignCvCmpJmp { op, a, b, dst, .. }
                     | Op::BinAssignCvJmp { op, a, b, dst, .. } => {
                         self.bin_slow(*op, *a, *b, *dst)?;
-                        Flow::Next
-                    }
-                    Op::Abs { src, dst, to } => {
-                        let v = self.op_abs_slow(*src)?;
-                        if let Some(cv) = *to {
-                            if let Some(d) = *dst {
-                                if !self.store_fetched(d, Some(cv), v.clone()) {
-                                    self.assign_cv_fast(cv, Operand::Tmp(d), None);
-                                }
-                            } else if self.cv_store_plain(cv, v.clone()).is_err() {
-                                let _ = self.cv_assign(cv, v.clone());
-                            }
-                        } else if let Some(d) = *dst {
-                            self.set_tmp(d, v);
-                        }
-                        Flow::Next
-                    }
-                    Op::AssignOpCv {
-                        cv,
-                        op,
-                        val,
-                        dst,
-                        place,
-                    } => {
-                        if *op == php_runtime::BinaryOp::Add && self.array_union_cv(*cv, *val, *dst)
-                        {
-                            continue 'ops;
-                        }
-                        let v = self.read(*val)?;
-                        let r = self.place_assign_op(*place, *op, v)?;
-                        self.set_dst(*dst, r);
-                        Flow::Next
-                    }
-                    Op::AssignOpDimCv { op, val, place, .. }
-                    | Op::AssignOpDimsCv { op, val, place, .. } => {
-                        if let Some(cv) = self.assign_op_undef_dim_cv(*place, *val) {
-                            self.place_assign_op_undef_cv(*place, *op, cv)?;
-                        } else {
-                            let v = self.read(*val)?;
-                            self.place_assign_op(*place, *op, v)?;
-                        }
                         Flow::Next
                     }
                     Op::IssetDimCv {
@@ -3232,14 +2848,6 @@ impl Vm {
                         if !self.concat_assign_cv(*place, &v, *dst) {
                             let r = self.place_assign_op(*place, BinaryOp::Concat, v)?;
                             self.set_dst(*dst, r);
-                        }
-                        Flow::Next
-                    }
-                    Op::AssertCheck { dst, skip } => {
-                        let a = crate::builtins::assert_ini(self).0;
-                        if a != 1 {
-                            self.set_tmp(*dst, Value::Bool(true));
-                            ip = *skip as usize;
                         }
                         Flow::Next
                     }
@@ -3323,6 +2931,495 @@ impl Vm {
                 }
             }
         }
+    }
+
+    /// The rare instructions of [`Vm::run`]'s generic match, out of line so
+    /// that the interpreter loop's hot code stays dense in the instruction
+    /// cache (php-src's `ZEND_VM_COLD` handlers and
+    /// `-freorder-blocks-and-partition`). Called after `SAVE_OPLINE()`,
+    /// with the loop's `ip` (a jump writes it) and the current frame's op
+    /// array `code`. `Some(flow)` goes on as the loop's own arms do;
+    /// `None` continues at `ip` without the safe point (the `continue
+    /// 'ops` of `Catch` and `AssignOpCv`).
+    #[cold]
+    #[inline(never)]
+    #[allow(clippy::too_many_lines)]
+    fn run_cold_op(
+        &mut self,
+        op: &Op,
+        code: &crate::opcode::Code,
+        ip: &mut usize,
+        base: usize,
+    ) -> VmResult<Option<Flow>> {
+        let flow = match op {
+            Op::ArrayAddRef { arr, key, place } => {
+                let k = match key {
+                    Some(k) => Some(self.read(*k)?),
+                    None => None,
+                };
+                let r = self.place_make_ref(*place)?;
+                self.array_literal_add(*arr, k, Value::Reference(r))?;
+                Flow::Next
+            }
+            Op::ArrayUnpack { arr, src } => {
+                let v = self.read(*src)?;
+                self.array_unpack(*arr, v)?;
+                Flow::Next
+            }
+            Op::ConstArrayUnpack { arr, src } => {
+                let v = self.read(*src)?;
+                self.const_array_unpack(*arr, v)?;
+                Flow::Next
+            }
+            Op::AssignRef { place, src, dst } => {
+                let v = self.read_raw(*src)?;
+                let r = self.place_assign_ref(*place, v)?;
+                if dst.is_some() {
+                    self.set_dst(*dst, r);
+                } else {
+                    // An unused result is a duplicate handle of the
+                    // reference just bound: not a GC possible root.
+                    crate::gc::release_duplicate(r);
+                }
+                Flow::Next
+            }
+            Op::MakeRef { place, dst } => {
+                let r = self.place_make_ref(*place)?;
+                self.set_tmp(*dst, Value::Reference(r));
+                Flow::Next
+            }
+            Op::ListFetchRef { place, dst } => {
+                self.list_fetch_ref(*place, *dst)?;
+                Flow::Next
+            }
+            Op::InitStatic { cv, idx, val } => {
+                let v = self.read(*val)?;
+                let r = self.static_init(*idx, v);
+                self.cv_bind(*cv, Value::Reference(r));
+                Flow::Next
+            }
+            // The pre-match took the case with a `$this`.
+            Op::FetchThis { dst } => {
+                let t = self.frame().this().cloned();
+                match t {
+                    Some(o) => self.set_tmp(*dst, Value::Object(o)),
+                    None => {
+                        return Err(
+                            self.make_throw("Error", "Using $this when not in object context")
+                        );
+                    }
+                }
+                Flow::Next
+            }
+            Op::InitParentHook { prop, set } => {
+                let p = self.lit_str(*prop);
+                self.op_init_parent_hook(p, *set)?;
+                Flow::Next
+            }
+            Op::SendNamed { name, src } => {
+                let n = self.lit_str(*name);
+                self.op_send(src, Some(n))?;
+                Flow::Next
+            }
+            // The call ops an `Op::FramelessICall` replaced, one
+            // after the other (the `Nop`s after it follow).
+            Op::FramelessICall(fc) => {
+                // A namespaced call's own `InitFCall` (its name
+                // first, then the global fallback).
+                match fc.ns {
+                    Some(ns) => self.op_init_fcall(ns, Some(fc.name), fc.display)?,
+                    None => self.op_init_fcall(fc.name, None, fc.display)?,
+                }
+                for src in &fc.args[..usize::from(fc.argc).min(3)] {
+                    self.op_send(src, None)?;
+                }
+                if self.op_do_call(fc.dst)? {
+                    Flow::Reload
+                } else {
+                    Flow::Next
+                }
+            }
+            Op::SendUnpack { src } => {
+                self.op_send_unpack(*src)?;
+                Flow::Next
+            }
+            Op::SendPlaceholder { name } => {
+                let n = name.map(|n| self.lit_str(n));
+                self.op_send_placeholder(n)?;
+                Flow::Next
+            }
+            Op::CallablePartial {
+                dst,
+                variadic,
+                const_args,
+                name,
+            } => {
+                let call = self.frame_mut().calls_mut().pop().expect("pending call");
+                let n = self.lit_str(*name);
+                let c = self.make_partial(call, *variadic, *const_args, n)?;
+                self.set_tmp(*dst, c);
+                Flow::Next
+            }
+            Op::CallableConvert { dst, const_expr } => {
+                let call = self.frame_mut().calls_mut().pop().expect("pending call");
+                if *const_expr && call.magic_name.is_some() {
+                    return Err(self.make_throw(
+                        "Error",
+                        "Creating a callable for the magic __callStatic() method is not supported in constant expressions",
+                    ));
+                }
+                let c = self.make_closure_from_call(call)?;
+                self.set_tmp(*dst, c);
+                Flow::Next
+            }
+            Op::ReturnByRefValue { val } => {
+                let unused = *val == Operand::Unused;
+                let raw = if unused {
+                    Value::Null
+                } else {
+                    self.read_raw(*val)?
+                };
+                let v = match raw {
+                    Value::Reference(r) => self.verify_return(Some(Value::Reference(r)))?,
+                    other => {
+                        let checked = self.verify_return((!unused).then_some(other))?;
+                        self.notice("Only variable references should be returned by reference")?;
+                        Value::Reference(php_runtime::PhpRef::new(checked))
+                    }
+                };
+                self.op_return_raw(Some(v), base)?
+            }
+            Op::ReturnRef { place } => {
+                let by_ref = self
+                    .frame()
+                    .ufunc()
+                    .is_some_and(|u| u.flags & crate::func::flags::RETURN_REF != 0);
+                let v = if by_ref {
+                    Value::Reference(self.place_make_ref(*place)?)
+                } else {
+                    self.place_fetch(*place, crate::opcode::FetchMode::Read)?
+                };
+                self.op_return(Some(v), base)?
+            }
+            Op::GeneratorCreate => self.op_generator_create(base)?,
+            Op::Yield { key, val, dst } => {
+                let k = match key {
+                    Some(k) => Some(self.read(*k)?),
+                    None => None,
+                };
+                let v = match val {
+                    Some(v) => Some(self.read_raw(*v)?),
+                    None => None,
+                };
+                self.op_yield(k, v, *dst, base)?
+            }
+            Op::YieldRef { key, place, dst } => {
+                let k = match key {
+                    Some(k) => Some(self.read(*k)?),
+                    None => None,
+                };
+                let r = self.place_make_ref(*place)?;
+                self.op_yield(k, Some(Value::Reference(r)), *dst, base)?
+            }
+            Op::YieldByRefValue {
+                key,
+                val,
+                call,
+                dst,
+            } => {
+                let k = match key {
+                    Some(k) => Some(self.read(*k)?),
+                    None => None,
+                };
+                let v = self.read_raw(*val)?;
+                self.op_yield_by_ref_value(k, v, *call, *dst, base)?
+            }
+            Op::YieldFrom { src, dst } => {
+                let v = self.read_raw(*src)?;
+                self.op_yield_from(v, *dst, base)?
+            }
+            Op::DeclareFunction(idx) => {
+                let f = code.decls.functions.borrow()[*idx as usize].clone();
+                self.declare_function(&f)?;
+                Flow::Next
+            }
+            Op::DeclareClass(idx) => {
+                let d = code.decls.classes.borrow()[*idx as usize].clone();
+                self.declare_class_stmt(&d)?;
+                Flow::Next
+            }
+            Op::DeclareAnonClass { idx, dst } => {
+                let d = code.decls.classes.borrow()[*idx as usize].clone();
+                let c = self.declare_anon_class(&d)?;
+                self.set_tmp(*dst, Value::Str(c.name.clone()));
+                Flow::Next
+            }
+            Op::MakeClosure { idx, dst } => {
+                let f = code.decls.functions.borrow()[*idx as usize].clone();
+                let c = self.make_closure(&f)?;
+                self.set_tmp(*dst, c);
+                Flow::Next
+            }
+            Op::DeclareConst { name, val, attrs } => {
+                let n = self.lit_str(*name);
+                let v = self.read(*val)?;
+                if self.declare_constant(n.clone(), v)? && *attrs != u32::MAX {
+                    if let Some(a) = code.decls.const_attributes.borrow().get(*attrs as usize) {
+                        self.const_attributes.insert(n, a.clone());
+                    }
+                }
+                Flow::Next
+            }
+            Op::Clone { a, dst } => {
+                let v = self.read(*a)?;
+                let r = self.clone_value(v)?;
+                self.set_tmp(*dst, r);
+                Flow::Next
+            }
+            Op::FuncGetArgs { dst, skip } => {
+                let idx = self.frames.len() - 1;
+                let mut args = match crate::builtins::plain_frame_args(&self.frames[idx]) {
+                    Some(a) => a,
+                    None => self.frame_args(idx),
+                };
+                if let Some(n) = *skip {
+                    args = Vm::frame_args_after(&args, n as usize);
+                }
+                self.set_dst(*dst, Value::Array(args));
+                Flow::Next
+            }
+            Op::GetType { a, dst } => {
+                let v = self.read(*a)?;
+                let t = v.legacy_type_name();
+                self.set_dst(*dst, Value::Str(ZStr::from(t)));
+                Flow::Next
+            }
+            Op::Exit(a) => {
+                let v = self.read(*a)?;
+                self.op_exit(v)?;
+                return Err(Throw::Exit);
+            }
+            Op::Throw(a) => {
+                let v = self.read(*a)?;
+                return Err(self.op_throw(v));
+            }
+            Op::Catch { classes, cv, next } => {
+                let exc = self.frame().pending_exc().cloned();
+                let Some(exc) = exc else {
+                    *ip = *next as usize;
+                    return Ok(None);
+                };
+                let cls = object::class_of(&exc).clone();
+                let mut matched = false;
+                for c in classes.iter() {
+                    if self.catch_class_matches(&cls, *c) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if matched {
+                    if let Some(c) = self.frame_mut().cold_opt_mut() {
+                        c.pending_exc = None;
+                    }
+                    if let Some(cv) = cv {
+                        if let Some((r, v)) = self.cv_assign(*cv, Value::Object(exc)) {
+                            self.assign_ref_strict(&r, v)?;
+                        }
+                    }
+                } else {
+                    *ip = *next as usize;
+                }
+                Flow::Next
+            }
+            Op::Rethrow => {
+                let exc = self
+                    .frame_mut()
+                    .cold_opt_mut()
+                    .and_then(|c| c.pending_exc.take());
+                match exc {
+                    Some(e) => return Err(Throw::Exception(e)),
+                    None => Flow::Next,
+                }
+            }
+            Op::FastCall { fin, target } => {
+                self.frame_mut().fins_mut()[*fin as usize] = FinState::Return(*ip);
+                *ip = *target as usize;
+                Flow::Next
+            }
+            Op::FastRet { fin } => {
+                let st = std::mem::take(&mut self.frame_mut().fins_mut()[*fin as usize]);
+                match st {
+                    FinState::Return(ret) => {
+                        *ip = ret;
+                        Flow::Next
+                    }
+                    FinState::Exception(e) => return Err(Throw::Exception(e)),
+                    FinState::None => Flow::Next,
+                }
+            }
+            Op::DiscardFinally { fin } => {
+                self.frame_mut().fins_mut()[*fin as usize] = FinState::None;
+                Flow::Next
+            }
+            Op::BeginSilence { dst } => {
+                let old = self.error_reporting;
+                self.frame_mut().cold_mut().silence_saved.push(old);
+                self.set_tmp(*dst, Value::Int(old));
+                // ZEND_BEGIN_SILENCE: fatal errors are never silenced,
+                // and an already-silenced mask is left alone.
+                if !has_only_fatal_errors(old) {
+                    self.error_reporting = old & E_FATAL_ERRORS;
+                }
+                Flow::Next
+            }
+            Op::EndSilence { saved } => {
+                let v = self.read(*saved)?;
+                if let Some(c) = self.frame_mut().cold_opt_mut() {
+                    c.silence_saved.pop();
+                }
+                if let Value::Int(old) = v {
+                    self.error_reporting = silence_restore(self.error_reporting, old);
+                }
+                Flow::Next
+            }
+            Op::Include { kind, a, dst } => {
+                let v = self.read(*a)?;
+                if self.op_include(*kind, v, *dst)? {
+                    Flow::Reload
+                } else {
+                    Flow::Next
+                }
+            }
+            Op::FeFreeOnReturn { iter, loop_at } => {
+                if let Err(e) = self.op_fe_free_and_destruct(*iter) {
+                    if *loop_at != u32::MAX {
+                        self.frame_mut().set_ip(*loop_at as usize + 1);
+                    }
+                    return Err(e);
+                }
+                if object::has_pending_destructors() {
+                    if let Err(e) = self.run_pending_destructors() {
+                        if *loop_at != u32::MAX {
+                            self.frame_mut().set_ip(*loop_at as usize + 1);
+                        }
+                        return Err(e);
+                    }
+                }
+                Flow::Next
+            }
+            Op::MatchError { subject } => {
+                // `GET_OP1_ZVAL_PTR_UNDEF`: an undefined CV is
+                // reported as null without a warning.
+                let v = match *subject {
+                    Operand::Cv(cv) => self.read_cv_defined(cv).unwrap_or(Value::Null),
+                    o => self.read(o)?,
+                };
+                return Err(self.match_error(&v));
+            }
+            Op::TypeAssertArray { val, msg } => {
+                self.op_type_assert_array(*val, *msg)?;
+                Flow::Next
+            }
+            Op::Ticks(n) => {
+                self.op_ticks(*n)?;
+                Flow::Next
+            }
+            Op::Diag { level, msg } => {
+                let m = self.lit_str(*msg).to_string_lossy();
+                self.error(i64::from(*level), &m)?;
+                Flow::Next
+            }
+            Op::ConstDimCheck { obj } => {
+                if matches!(self.read(*obj)?, Value::Object(_)) {
+                    return Err(self.const_dim_on_object());
+                }
+                Flow::Next
+            }
+            Op::UserOpcode { opcode } => {
+                self.run_user_opcode_handler(*opcode);
+                Flow::Next
+            }
+            Op::ConstPropCheck { obj, name, dst } => {
+                let n = self.read(*name)?;
+                let n = self.to_zstr(&n)?;
+                self.set_tmp(*dst, Value::Str(n));
+                if let Value::Object(o) = self.read(*obj)? {
+                    if !object::class_of(&o).is_enum() {
+                        return Err(self.non_enum_const_prop());
+                    }
+                }
+                Flow::Next
+            }
+            // The generic forms of specialised ops whose fast path did not
+            // apply (the hot pre-match changed nothing).
+            Op::Abs { src, dst, to } => {
+                let v = self.op_abs_slow(*src)?;
+                if let Some(cv) = *to {
+                    if let Some(d) = *dst {
+                        if !self.store_fetched(d, Some(cv), v.clone()) {
+                            self.assign_cv_fast(cv, Operand::Tmp(d), None);
+                        }
+                    } else if self.cv_store_plain(cv, v.clone()).is_err() {
+                        let _ = self.cv_assign(cv, v.clone());
+                    }
+                } else if let Some(d) = *dst {
+                    self.set_tmp(d, v);
+                }
+                Flow::Next
+            }
+            Op::AssignOpCv {
+                cv,
+                op,
+                val,
+                dst,
+                place,
+            } => {
+                if *op == php_runtime::BinaryOp::Add && self.array_union_cv(*cv, *val, *dst) {
+                    return Ok(None);
+                }
+                let v = self.read(*val)?;
+                let r = self.place_assign_op(*place, *op, v)?;
+                self.set_dst(*dst, r);
+                Flow::Next
+            }
+            Op::AssignOpDimCv { op, val, place, .. }
+            | Op::AssignOpDimsCv { op, val, place, .. } => {
+                if let Some(cv) = self.assign_op_undef_dim_cv(*place, *val) {
+                    self.place_assign_op_undef_cv(*place, *op, cv)?;
+                } else {
+                    let v = self.read(*val)?;
+                    self.place_assign_op(*place, *op, v)?;
+                }
+                Flow::Next
+            }
+            Op::AssertCheck { dst, skip } => {
+                let a = crate::builtins::assert_ini(self).0;
+                if a != 1 {
+                    self.set_tmp(*dst, Value::Bool(true));
+                    *ip = *skip as usize;
+                }
+                Flow::Next
+            }
+            // `Vm::run` sends only the instructions above here.
+            _ => unreachable!("run_cold_op: an instruction Vm::run handles in line"),
+        };
+        Ok(Some(flow))
+    }
+
+    /// `global $name` whose cached slot did not apply
+    /// ([`Vm::bind_global_cached`]): the symbol table's slot by name.
+    #[cold]
+    #[inline(never)]
+    fn bind_global_slow(&mut self, cv: u32, name: u32) {
+        let n = self.lit_str(name);
+        let key = self
+            .frame()
+            .code()
+            .literals
+            .get(name as usize)
+            .map_or(0, crate::place::global_slot_key);
+        let r = self.global_ref_lit(&n, key);
+        self.cv_bind(cv, Value::Reference(r));
     }
 
     /// Whether the safe point after an instruction has work to do
