@@ -168,3 +168,112 @@ fn an_ended_threads_slot_is_taken_again() {
     );
     drop(attached);
 }
+
+/// The owner's small allocations and frees through `ThreadAlloc` (the
+/// `OWNED` fast paths: `zend_mm_alloc_small` / `zend_mm_free_small`)
+/// count exactly what the general paths count: each block its size
+/// class, the peak its high-water mark. An attached thread's allocator
+/// counts that thread alone, so the figures are exact. Nothing in the
+/// measured stretches allocates but the blocks themselves.
+#[test]
+fn owner_fast_paths_count_exactly() {
+    use std::alloc::{alloc, alloc_zeroed, dealloc, Layout};
+    use std::ptr;
+
+    const SIZES: [usize; 14] = [1, 8, 9, 24, 40, 56, 64, 65, 100, 320, 321, 1000, 2048, 3072];
+    let _memlimit_guard = crate::lock();
+    thread::spawn(|| {
+        let _attached = php_memlimit::attach_thread().expect("a free slot");
+        php_memlimit::request_start(None).expect("no limit");
+        let a = php_memlimit::current();
+        assert!(a.is_bound_to_current_thread());
+        let layouts = SIZES.map(|s| Layout::from_size_align(s, 8).expect("layout"));
+        let mut held: Vec<(*mut u8, Layout)> = Vec::with_capacity(4 * SIZES.len());
+
+        // Two blocks of every class; each allocation adds its class.
+        let base = a.stats();
+        let (usage0, peak0) = (php_memlimit::usage(), php_memlimit::peak());
+        let mut charged = 0;
+        for layout in layouts.iter().chain(layouts.iter()) {
+            // SAFETY: a non-zero size.
+            let p = unsafe { alloc(*layout) };
+            assert!(!p.is_null());
+            held.push((p, *layout));
+            charged += php_memlimit::zend_size(layout.size());
+            let s = a.stats();
+            assert_eq!(s.current, base.current + charged, "{layout:?}");
+            assert_eq!(s.peak, base.peak.max(base.current + charged), "{layout:?}");
+        }
+        let top = a.stats().peak;
+        // memory_get_usage() and memory_get_peak_usage() moved by the same
+        // bytes.
+        assert_eq!(php_memlimit::usage(), usage0 + charged);
+        assert_eq!(php_memlimit::peak(), peak0.max(usage0 + charged));
+
+        // Freed in reverse: each free gives its class back, the peak stays,
+        // and none takes the general path (`Stats::frees`).
+        for (p, layout) in held.drain(..).rev() {
+            let before = a.stats().current;
+            // SAFETY: allocated above with `layout`.
+            unsafe { dealloc(p, layout) };
+            let s = a.stats();
+            assert_eq!(s.current, before - php_memlimit::zend_size(layout.size()));
+            assert_eq!(s.peak, top);
+        }
+        let s = a.stats();
+        assert_eq!((s.current, s.peak, s.frees), (base.current, top, base.frees));
+
+        // Every bin's list holds blocks now: allocating again takes the fast
+        // path only (`Stats::allocs` unchanged), zeroed blocks included.
+        let allocs = a.stats().allocs;
+        for layout in &layouts {
+            // SAFETY: a non-zero size.
+            let p = unsafe { alloc_zeroed(*layout) };
+            assert!(!p.is_null());
+            // SAFETY: the block holds `layout.size()` bytes.
+            assert!(unsafe { std::slice::from_raw_parts(p, layout.size()) }
+                .iter()
+                .all(|&b| b == 0));
+            // SAFETY: as above.
+            unsafe { ptr::write_bytes(p, 0xa5, layout.size()) };
+            held.push((p, *layout));
+        }
+        assert_eq!(a.stats().allocs, allocs, "all from the free lists");
+        for (p, layout) in held.drain(..) {
+            // SAFETY: allocated above with `layout`.
+            unsafe { dealloc(p, layout) };
+        }
+        assert_eq!(a.stats().current, base.current);
+
+        // Unbound, the thread leaves the fast paths: a free goes through
+        // the general path (and a heap block to the remote lists), still
+        // counted exactly.
+        let layout = layouts[3];
+        // SAFETY: a non-zero size.
+        let p = unsafe { alloc(layout) };
+        a.unbind_current_thread();
+        assert!(!a.is_bound_to_current_thread());
+        let s = a.stats();
+        // SAFETY: allocated above with `layout`.
+        unsafe { dealloc(p, layout) };
+        let after = a.stats();
+        assert_eq!(after.current, s.current - 24);
+        assert_eq!(after.frees, s.frees + 1, "the general path");
+
+        // Bound again, the fast paths are back.
+        assert!(a.bind_to_current_thread());
+        let frees = a.stats().frees;
+        for _ in 0..1000 {
+            // SAFETY: a non-zero size.
+            let p = unsafe { alloc(layout) };
+            assert!(!p.is_null());
+            // SAFETY: allocated just above with `layout`.
+            unsafe { dealloc(p, layout) };
+        }
+        assert_eq!(a.stats().frees, frees, "owner frees: the fast path");
+        assert_eq!(a.stats().current, base.current);
+        php_memlimit::request_end();
+    })
+    .join()
+    .expect("thread");
+}
