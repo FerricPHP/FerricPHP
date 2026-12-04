@@ -463,6 +463,10 @@ impl Vm {
                 if registered {
                     self.classes.remove(&lc);
                     self.class_order.retain(|n| *n != lc);
+                    // The class's methods go with it: no pooled frame may
+                    // keep one borrowed (`vm::borrows_func`, whose tables
+                    // otherwise let a function go only at request reset).
+                    self.frames.drop_pool(&self.empty_vars);
                 }
                 Err(error)
             }

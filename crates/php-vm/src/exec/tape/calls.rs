@@ -1464,9 +1464,9 @@ fn plan_fn(plan: &Plan) -> Option<std::mem::ManuallyDrop<Rc<UserFunction>>> {
     // class's), so `as_ptr` is the live function's `Rc` pointer, which
     // `from_raw` takes back. The `ManuallyDrop` never releases the count
     // it did not take. The function stays alive while the call is set up:
-    // no PHP code runs, and the readying clones its own counted handle
-    // (`Frame::borrow_user_code`, `Frame::set_func`) before it lets the
-    // frame's previous function go.
+    // no PHP code runs, and the readying stores its own handle (counted,
+    // or borrowed when the table holds the function to the request's end:
+    // `vm::borrows_func`) before it lets the frame's previous function go.
     Some(std::mem::ManuallyDrop::new(unsafe {
         Rc::from_raw(plan.uf.as_ptr())
     }))
