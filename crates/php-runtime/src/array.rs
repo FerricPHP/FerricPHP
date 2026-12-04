@@ -1191,16 +1191,33 @@ impl HashTable {
     /// When the next index is `PHP_INT_MAX` and that key is taken.
     #[inline(always)]
     pub fn push(&mut self, value: Value) -> Result<(), NextIndexOccupied> {
+        match self.push_packed_fast(value) {
+            Ok(()) => Ok(()),
+            Err(value) => self.push_slow(value),
+        }
+    }
+
+    /// The append of `_zend_hash_index_add_or_update_i` with
+    /// `HASH_ADD_NEXT` to a packed table with room at its end, as
+    /// `ZEND_ADD_ARRAY_ELEMENT` meets it in a literal sized by
+    /// `zend_new_array(size)` + `zend_hash_real_init_packed`: the next
+    /// index (`nNextFreeElement`, 0 while it is `ZEND_LONG_MIN`, so a
+    /// fresh table's first element is no exception) is `nNumUsed`.
+    /// `Err(value)` for every other case, nothing changed.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a few tests in each append
+    fn push_packed_fast(&mut self, value: Value) -> Result<(), Value> {
         let used = self.used;
-        if self.flags & PACKED != 0 && self.next_free == i64::from(used) && used < self.cap {
+        let k = self.next_index();
+        if self.flags & PACKED != 0 && k == i64::from(used) && used < self.cap {
             // SAFETY: slot `used` is inside the block and holds nothing.
             unsafe { self.slots().add(used as usize).write(Some(value)) };
             self.used = used + 1;
             self.count += 1;
-            self.next_free += 1;
+            self.next_free = k + 1;
             Ok(())
         } else {
-            self.push_slow(value)
+            Err(value)
         }
     }
 
@@ -3305,14 +3322,24 @@ impl HashTable {
     /// The value, when the next index is `PHP_INT_MAX` and taken.
     #[inline(always)]
     pub fn try_push(&mut self, v: Value) -> Result<(), Value> {
+        // The packed append first: its next index is `nNumUsed`, below
+        // `PHP_INT_MAX`, so the taken-index test belongs to the other side.
+        match self.push_packed_fast(v) {
+            Ok(()) => Ok(()),
+            Err(v) => self.try_push_slow(v),
+        }
+    }
+
+    /// [`try_push`](Self::try_push) of anything but a packed table's
+    /// append with room.
+    #[inline(never)]
+    fn try_push_slow(&mut self, v: Value) -> Result<(), Value> {
         let k = self.next_index();
         if k == i64::MAX && self.get_int(k).is_some() {
             return Err(v);
         }
-        match self.push(v) {
-            Ok(()) => Ok(()),
-            Err(NextIndexOccupied) => unreachable!("checked above"),
-        }
+        self.insert_int_slow(k, v);
+        Ok(())
     }
 
     /// [`try_push`](Self::try_push).
@@ -4441,9 +4468,15 @@ unsafe fn release_slot<F: FnMut(Value)>(slot: *mut u8, release: &mut F) {
     }
 }
 
-/// `zend_array_destroy` of the block `p`, whose last handle is gone: the
-/// elements released through `release` ([`ZArray::release_last_with`]),
-/// the data and the block freed.
+/// `zend_array_destroy` of the block `p`, whose last handle is gone: out
+/// of the root buffer only if it is in it (`GC_REMOVE_FROM_BUFFER`; no
+/// root bookkeeping otherwise), the elements released through `release`
+/// in one loop per storage kind with the packed / static-keys tests
+/// hoisted out of it, the data block freed in the same branch (no second
+/// test of the kind or the size), then the `ArrBox` (`FREE_HASHTABLE`).
+/// Both release paths come here: [`ZArray::release_last_with`] with the
+/// engine's root-buffering release, and `Drop` ([`free_array`]) with
+/// [`Value::release`].
 #[inline(never)]
 fn free_array_with<F: FnMut(Value)>(p: NonNull<ArrBox>, release: &mut F) {
     // SAFETY: the last handle is gone; the block came from a `Box` of an
@@ -4459,34 +4492,41 @@ fn free_array_with<F: FnMut(Value)>(p: NonNull<ArrBox>, release: &mut F) {
         if unexpected(gc != 0) {
             array_destroy_unbuffer(b, gc);
         }
-        let t = &mut (*b).table;
-        let used = t.used as usize;
-        if used != 0 {
+        let t = &(*b).table;
+        let cap = t.cap;
+        // `HASH_FLAG_UNINITIALIZED`: no data block, so nothing stored.
+        if cap != 0 {
             let data = t.data.as_ptr();
-            if t.is_packed() {
+            let used = t.used as usize;
+            if t.flags & PACKED != 0 {
+                // `arPacked`: zvals only, then `efree(HT_GET_DATA_ADDR)`.
                 let mut zv = data;
                 let end = data.add(used * 16);
-                loop {
+                while zv != end {
                     release_slot(zv, release);
                     zv = zv.add(16);
-                    if zv == end {
-                        break;
+                }
+                alloc::dealloc(data.sub(8), packed_layout(cap));
+            } else {
+                let mut bk = data;
+                let end = data.add(used * 32);
+                if t.flags & STATIC_KEYS != 0 {
+                    // `HT_HAS_STATIC_KEYS_ONLY`: no key is released.
+                    while bk != end {
+                        release_slot(bk, release);
+                        bk = bk.add(32);
+                    }
+                } else {
+                    while bk != end {
+                        release_slot(bk, release);
+                        ptr::drop_in_place(bk.add(16).cast::<ArrayKey>());
+                        bk = bk.add(32);
                     }
                 }
-            } else if t.flags & STATIC_KEYS != 0 {
-                for i in 0..used {
-                    release_slot(data.add(i * 32), release);
-                }
-            } else {
-                for i in 0..used {
-                    release_slot(data.add(i * 32), release);
-                    ptr::drop_in_place(data.add(i * 32 + 16).cast::<ArrayKey>());
-                }
+                alloc::dealloc(data.sub(cap as usize * 4), hash_layout(cap));
             }
         }
-        // `efree(HT_GET_DATA_ADDR(ht))`, unless it was never allocated
-        // (`HASH_FLAG_UNINITIALIZED`).
-        t.free_block();
+        // `zend_hash_iterators_remove`, after the walk as in C.
         if unexpected(t.flags & ITER_MASK != 0) {
             iterators_remove(t.ident());
         }
@@ -4519,21 +4559,14 @@ unsafe fn array_destroy_unbuffer(b: *mut ArrBox, gc: u32) {
     }
 }
 
-#[inline(never)]
+/// `rc_dtor_func` of an array (`zend_array_destroy`) whose last handle is
+/// dropped: [`free_array_with`] with each counted element released as
+/// `i_zval_ptr_dtor` does ([`Value::release`]). Inline: the call is the
+/// one to the out-of-line destroy itself.
+#[inline(always)]
+#[allow(clippy::inline_always)] // a direct call to the destroy
 fn free_array(p: NonNull<ArrBox>) {
-    // SAFETY: the last handle is gone; the block came from a `Box`. A
-    // buffered array leaves the buffer first (`GC_REMOVE_FROM_BUFFER`).
-    unsafe {
-        let gc = (*p.as_ptr()).gc.get();
-        if gc & WATCHED != 0 {
-            let _ = WATCHED_BLOCKS.try_with(|w| w.borrow_mut().remove(&(p.as_ptr() as usize)));
-        }
-        let mark = gc & !WATCHED;
-        if mark != 0 {
-            crate::ref_roots::array_freed(p.as_ptr(), mark);
-        }
-        drop(Box::from_raw(p.as_ptr()));
-    }
+    free_array_with(p, &mut Value::release);
 }
 
 impl Default for ZArray {
@@ -4704,6 +4737,114 @@ mod tests {
         shared.release_last_with(&mut |_v: Value| unreachable!());
         assert_eq!(other.refcount(), 1);
         assert_eq!(inner.refcount(), 2);
+    }
+
+    /// `zend_array_destroy` through `Drop` (the same destroy as
+    /// `release_last_with`): every counted element of a packed list, a
+    /// hash with string keys (static and counted), a nested array and an
+    /// empty table, allocated or not, is released once.
+    #[test]
+    fn drop_of_last_handle_releases_every_element() {
+        let s = ZStr::from(String::from("a string that needs a block"));
+        let r = crate::PhpRef::new(Value::Int(3));
+        let leaf = ZArray::from_values([Value::Str(s.clone())]);
+
+        // Packed, counted elements; a nested array whose last handle this
+        // is, holding another that stays held.
+        let nested = ZArray::from_values([Value::Array(leaf.clone()), Value::Str(s.clone())]);
+        let packed = ZArray::from_values([
+            Value::Int(1),
+            Value::Str(s.clone()),
+            Value::Array(nested),
+            Value::Reference(r.clone()),
+            Value::Array(ZArray::new()),
+        ]);
+        assert_eq!(s.refcount(), 4);
+        assert_eq!(leaf.refcount(), 2);
+        assert_eq!(r.refcount(), 2);
+        drop(packed);
+        assert_eq!(s.refcount(), 2);
+        assert_eq!(leaf.refcount(), 1);
+        assert_eq!(r.refcount(), 1);
+
+        // Hash: an interned-style short key and a counted key.
+        let key = ZStr::from(String::from("a long counted key for a hash"));
+        let mut h = ZArray::new();
+        {
+            let t = h.make_mut();
+            let _ = t.insert("k", Value::Str(s.clone()));
+            let _ = t.insert(key.clone(), Value::Array(leaf.clone()));
+            let _ = t.insert(3i64, Value::Reference(r.clone()));
+        }
+        assert!(!h.is_packed());
+        assert_eq!(key.refcount(), 2);
+        drop(h);
+        assert_eq!(s.refcount(), 2);
+        assert_eq!(leaf.refcount(), 1);
+        assert_eq!(r.refcount(), 1);
+        assert_eq!(key.refcount(), 1);
+
+        // A shared handle: nothing released.
+        let a = ZArray::from_values([Value::Str(s.clone())]);
+        let b = a.clone();
+        drop(a);
+        assert_eq!(s.refcount(), 3);
+        drop(b);
+        assert_eq!(s.refcount(), 2);
+
+        // Empty tables: never allocated, allocated and empty, and a hash
+        // whose only element was removed (a hole).
+        drop(ZArray::new());
+        drop(ZArray::packed_sized(4));
+        drop(ZArray::mixed_sized(4));
+        let mut holes = ZArray::new();
+        {
+            let t = holes.make_mut();
+            let _ = t.insert(key.clone(), Value::Str(s.clone()));
+            let _ = t.remove(&ArrayKey::Str(key.clone()));
+        }
+        assert_eq!(s.refcount(), 2);
+        drop(holes);
+        assert_eq!(key.refcount(), 1);
+        assert_eq!(s.refcount(), 2);
+    }
+
+    /// `ZEND_INIT_ARRAY` + `ZEND_ADD_ARRAY_ELEMENT`: a literal's sized
+    /// packed table takes its first element at key 0 by the append itself,
+    /// and the next ones after it; a table whose next index is not
+    /// `nNumUsed` (a negative key, a removed last element) still gets the
+    /// key `/usr/bin/php8.5` gives (`$a = [-5 => 1]; $a[] = 2;` → -4;
+    /// `$b = [1, 2]; unset($b[1]); $b[] = 3;` → 2).
+    #[test]
+    fn literal_appends_take_next_keys() {
+        let mut a = ZArray::packed_sized(2);
+        {
+            let t = a.make_mut();
+            assert!(t.lean_push(Value::Int(1)).is_ok());
+            assert!(t.try_push(Value::Int(2)).is_ok());
+            assert!(t.is_packed());
+            assert_eq!(t.used(), 2);
+            assert_eq!(t.next_free_element(), 2);
+            assert!(t.push(Value::Int(3)).is_ok());
+        }
+        assert_eq!(key_order(&a), vec![(0, 1), (1, 2), (2, 3)]);
+
+        let mut neg = HashTable::new();
+        let _ = neg.insert(-5i64, Value::Int(1));
+        assert!(neg.try_push(Value::Int(2)).is_ok());
+        assert_eq!(key_order(&neg), vec![(-5, 1), (-4, 2)]);
+
+        let mut b = HashTable::with_capacity_packed(4);
+        assert!(b.push(Value::Int(1)).is_ok());
+        assert!(b.push(Value::Int(2)).is_ok());
+        let _ = b.remove(&ArrayKey::from(1i64));
+        assert!(b.try_push(Value::Int(3)).is_ok());
+        assert_eq!(key_order(&b), vec![(0, 1), (2, 3)]);
+
+        let mut full = HashTable::new();
+        let _ = full.insert(i64::MAX, Value::Int(1));
+        assert!(full.try_push(Value::Int(2)).is_err());
+        assert!(full.push(Value::Int(2)).is_err());
     }
 
     /// The keys and integer values of `t` in order.
