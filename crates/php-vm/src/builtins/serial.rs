@@ -1010,13 +1010,15 @@ impl Unserializer<'_> {
                     self.cur.pos = start + 2;
                     return Ok(None);
                 }
-                let (bytes, end) = if tag == b'S' {
+                // (An `s:` payload is used where it lies: only `S:` needs a
+                // copy of its own, unescaped.)
+                let (bytes, end): (std::borrow::Cow<'_, [u8]>, usize) = if tag == b'S' {
                     match unescape(self.cur.data, body, len) {
-                        Some(x) => x,
+                        Some((v, end)) => (v.into(), end),
                         None => return Ok(None),
                     }
                 } else {
-                    (self.cur.data[body..body + len].to_vec(), body + len)
+                    (self.cur.data[body..body + len].into(), body + len)
                 };
                 if self.cur.at(end) != b'"' {
                     self.cur.pos = end;
@@ -1038,7 +1040,7 @@ impl Unserializer<'_> {
                         .first()
                         .map_or_else(ZStr::empty, |&c| ZStr::from_byte(c))
                 } else {
-                    ZStr::from(bytes)
+                    ZStr::from(&*bytes)
                 };
                 Ok(Some(Value::Str(s)))
             }
