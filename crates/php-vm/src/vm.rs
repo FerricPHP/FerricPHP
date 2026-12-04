@@ -2892,17 +2892,44 @@ pub(crate) fn refill_with<T>(v: &mut Vec<T>, n: usize, make: impl Fn() -> T) {
 /// (the common case: most functions have no iterator or finally state)
 /// it is one length store, as php-src's frame sizes are
 /// (`i_init_func_execute_data`); only a growth makes elements.
+///
+/// A growth within the capacity (a frame cut for a function with fewer
+/// iterators, now readied for one with more: one readying in six of a
+/// pooled frame for another function in a WordPress request) writes the
+/// new elements in place, inline: `resize_with` was a call of ~30
+/// instructions for one or two elements. Only a growth past the capacity
+/// (the frame's first use for that many) calls out.
 #[inline(always)]
 #[allow(clippy::inline_always)] // a compare and a store, twice per readying
 fn fit_released<T>(v: &mut Vec<T>, n: usize, make: impl Fn() -> T) {
-    if n <= v.len() {
+    let len = v.len();
+    if n <= len {
         // SAFETY: `n` is at most the length, and the elements cut are
         // released: they own nothing, so not dropping them forgets nothing
         // (the callers' contract, above).
         unsafe { v.set_len(n) };
+    } else if n <= v.capacity() {
+        let p = v.as_mut_ptr();
+        for i in len..n {
+            // SAFETY: `i` is below the capacity, so `p.add(i)` is in the
+            // buffer, past the length: uninitialised (or a forgotten
+            // released element, which owns nothing), written once without
+            // reading or dropping what is there.
+            unsafe { p.add(i).write(make()) };
+        }
+        // SAFETY: the elements `len..n` were just initialised, and `n` is
+        // at most the capacity.
+        unsafe { v.set_len(n) };
     } else {
-        v.resize_with(n, make);
+        grow_released(v, n, make);
     }
+}
+
+/// [`fit_released`] past the vector's capacity.
+#[cold]
+#[inline(never)]
+fn grow_released<T>(v: &mut Vec<T>, n: usize, make: impl Fn() -> T) {
+    v.resize_with(n, make);
 }
 
 /// Empties `v`, whose elements are all in their released state
@@ -3856,6 +3883,29 @@ impl Frame {
     #[inline(always)]
     #[allow(clippy::inline_always)] // once per changed callee
     pub(crate) fn borrow_user_code(&mut self, uf: &Rc<UserFunction>) {
+        // The common exchange (a declared function's frame readied for
+        // another declared function): both old handles borrowed, the new
+        // ones borrowed too. Nothing of the old is read or released, and
+        // the flags stay set: three pointer stores, as `EX(func) = fbc`.
+        // The general exchange below tested each old handle in turn and
+        // stored each flag back.
+        if self.code_borrowed & self.func_borrowed && borrows_func(uf) {
+            // SAFETY: as the general exchange's two copies below: the
+            // code's stands for the handle `uf` owns, the function's for
+            // the one its table holds (`borrows_func`); neither is ever
+            // dropped as a counted handle (`code_borrowed` and
+            // `func_borrowed` stay set with them).
+            let (code, func) =
+                unsafe { (std::ptr::read(&raw const uf.code), std::ptr::read(uf)) };
+            note_borrow(&code, true);
+            let old = std::mem::replace(&mut self.code, CodeHandle::new(code));
+            // Borrowed: forgotten, never counted (`CodeHandle` has no drop).
+            note_borrow(&old, false);
+            self.ufn = Some(NonNull::from(&**uf));
+            // The previous function's handle was never counted.
+            std::mem::forget(self.func.replace(Func::User(func)));
+            return;
+        }
         // SAFETY: a bitwise copy of the function's own code handle that is
         // never dropped (`CodeHandle` is `ManuallyDrop`, and
         // `code_borrowed` keeps the frame's drop and `set_code` from
@@ -5550,17 +5600,25 @@ impl Frame {
                 vs.slots.is_empty() && vs.names.shared.is_none()
             }));
         }
+        // The four sizes read before any store: the stores into the
+        // frame's vectors could alias the op array as far as the compiler
+        // knows, and it read the code's fields again after each one.
         let code = &uf.code;
-        self.slots.fit_tmps(code.num_tmps as usize);
-        self.slots.fit_cvs(code.cv_names.len());
-        fit_released(&mut self.iters, code.num_iters as usize, || None);
-        fit_released(&mut self.fins, code.num_finally as usize, || FinState::None);
+        let (tmps, cvs, iters, fins) = (
+            code.num_tmps as usize,
+            code.cv_names.len(),
+            code.num_iters as usize,
+            code.num_finally as usize,
+        );
+        self.slots.fit_tmps(tmps);
+        self.slots.fit_cvs(cvs);
+        fit_released(&mut self.iters, iters, || None);
+        fit_released(&mut self.fins, fins, || FinState::None);
         // The released frame holds its last function's handles
         // (`keeps_function`): replaced, the code borrowed from the new one,
         // and the function itself borrowed from its table when it is a
         // declared one (`borrows_func`): no count moves, as php-src's
         // `EX(func) = fbc` stores a pointer.
-        let _ = code;
         self.borrow_user_code(uf);
         self.released_direct = false;
         debug_assert!(self.is_released_for(uf));
@@ -8122,6 +8180,70 @@ mod tests {
         assert_eq!(Rc::strong_count(&ub), b0);
         drop(f);
         assert_eq!(Rc::strong_count(&uclosure), c0);
+    }
+
+    /// `fit_released` cuts by a length store, grows within the capacity
+    /// in place (the elements made again), and past it through
+    /// `resize_with`.
+    #[test]
+    fn fit_released_grows_in_place_within_the_capacity() {
+        let mut v: Vec<Option<u32>> = Vec::new();
+        super::fit_released(&mut v, 3, || None);
+        assert_eq!(v, [None, None, None]);
+        let cap = v.capacity();
+        super::fit_released(&mut v, 1, || None);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v.capacity(), cap);
+        super::fit_released(&mut v, 3, || Some(7));
+        assert_eq!(v, [None, Some(7), Some(7)]);
+        assert_eq!(v.capacity(), cap);
+        super::fit_released(&mut v, cap + 2, || None);
+        assert_eq!(v.len(), cap + 2);
+        super::fit_released(&mut v, 0, || None);
+        assert!(v.is_empty());
+    }
+
+    /// The exchange of a released frame's borrowed handles for another
+    /// declared function's (`borrow_user_code`'s first path) moves no
+    /// count, however often it alternates, and leaves both borrowed; a
+    /// closure's function after it is counted again, and given back.
+    #[test]
+    fn borrow_user_code_exchanges_borrowed_handles_without_counts() {
+        let empty = Code::new(OpArray::default());
+        let ca = Code::new(OpArray::default());
+        let cb = Code::new(OpArray::default());
+        let ua = user_function(ca.clone());
+        let ub = user_function(cb.clone());
+        assert!(super::borrows_func(&ua) && super::borrows_func(&ub));
+        let counts = |f: &Rc<crate::func::UserFunction>, c: &Rc<Code>| {
+            (Rc::strong_count(f), Rc::strong_count(c))
+        };
+        let (a0, b0) = (counts(&ua, &ca), counts(&ub, &cb));
+        let mut f = Frame::new_pooled(empty);
+        f.borrow_user_code(&ua);
+        for _ in 0..3 {
+            f.borrow_user_code(&ub);
+            assert!(f.code_borrowed && f.func_borrowed);
+            assert!(Rc::ptr_eq(&f.code, &cb));
+            assert_eq!(f.ufn_addr(), Rc::as_ptr(&ub) as usize);
+            assert!(matches!(&f.func, Some(crate::func::Func::User(u)) if Rc::ptr_eq(u, &ub)));
+            f.borrow_user_code(&ua);
+            assert!(Rc::ptr_eq(&f.code, &ca));
+            assert_eq!(f.ufn_addr(), Rc::as_ptr(&ua) as usize);
+            assert_eq!((counts(&ua, &ca), counts(&ub, &cb)), (a0, b0));
+        }
+        let mut uc = user_function(cb.clone());
+        Rc::get_mut(&mut uc).expect("unshared").flags = crate::func::flags::CLOSURE;
+        let b0 = counts(&ub, &cb);
+        let c0 = Rc::strong_count(&uc);
+        f.borrow_user_code(&uc);
+        assert!(!f.func_borrowed);
+        assert_eq!(Rc::strong_count(&uc), c0 + 1);
+        assert_eq!((counts(&ua, &ca), counts(&ub, &cb)), (a0, b0));
+        f.borrow_user_code(&ua);
+        assert_eq!(Rc::strong_count(&uc), c0);
+        drop(f);
+        assert_eq!((counts(&ua, &ca), counts(&ub, &cb)), (a0, b0));
     }
 
     #[test]
