@@ -725,6 +725,37 @@ fn explode(_vm: &Vm, args: &[&Value]) -> Option<Value> {
             search::split_all(sb, hay).map(|p| Value::Str(ZStr::init_fast(p))),
         )));
     }
+    // No separator in the string (a limit of 0 counts as 1): the string
+    // itself, its handle shared, as `php_explode`'s `ZVAL_STR_COPY`.
+    if pieces == 1 && limit >= 0 {
+        return Some(Value::Array(ZArray::from_list_sized(
+            1,
+            std::iter::once(Value::Str(s.clone())),
+        )));
+    }
+    // A positive limit below the number of pieces: `limit - 1` pieces and
+    // the unsplit rest, built to size.
+    if limit > 1 {
+        let count = usize::try_from(limit).ok()?;
+        let (mut pos, mut taken) = (0, 0);
+        let parts = std::iter::from_fn(move || {
+            taken += 1;
+            if taken > count {
+                return None;
+            }
+            if taken == count {
+                return Some(&hay[pos..]);
+            }
+            let at = search::memnstr(&hay[pos..], sb)?;
+            let piece = &hay[pos..pos + at];
+            pos += at + sb.len();
+            Some(piece)
+        });
+        return Some(Value::Array(ZArray::from_list_sized(
+            count,
+            parts.map(|p| Value::Str(ZStr::init_fast(p))),
+        )));
+    }
     let parts = search::explode_slices(sb, hay, limit).ok()?;
     Some(Value::Array(ZArray::from_values(parts.into_iter().map(
         |p| {
