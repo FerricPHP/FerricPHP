@@ -454,3 +454,39 @@ echo 'parent ', function_exists('preloaded_add') ? 'y' : 'n', "\n";
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// `opcache.memory_consumption`, `max_accelerated_files` and
+/// `max_wasted_percentage` are read with C `atoi()` by php-src's handlers:
+/// a quantity suffix is ignored, without a warning. `256M` once asked for
+/// a 256 TiB segment and stopped every run (the COMMUNITY CI job's ini).
+#[test]
+fn atoi_inis_ignore_a_quantity_suffix() {
+    let d = temp_dir("atoi");
+    let out = php_in(
+        &d,
+        &[
+            "-d",
+            "opcache.enable_cli=1",
+            "-d",
+            "opcache.memory_consumption=256M",
+            "-d",
+            "opcache.max_accelerated_files=4000M",
+            "-d",
+            "opcache.max_wasted_percentage=10M",
+            "-r",
+            r#"$c = opcache_get_configuration()["directives"];
+var_dump($c["opcache.memory_consumption"], $c["opcache.max_accelerated_files"],
+    $c["opcache.max_wasted_percentage"], opcache_get_status(false)["opcache_enabled"]);"#,
+        ],
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "int(268435456)\nint(4000)\nfloat(0.1)\nbool(true)\n"
+    );
+    assert!(
+        out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
