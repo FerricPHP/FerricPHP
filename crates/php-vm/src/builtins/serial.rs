@@ -1286,7 +1286,7 @@ impl Unserializer<'_> {
                 ));
             }
         };
-        call.args = vec![Value::Str(name.clone())];
+        call.args = vec![Value::Str(name.clone())].into();
         locked(|| vm.call_pending(call))?;
         if let Some(c) = locked(|| vm.lookup_class(name))? {
             Ok(Some((c, false)))

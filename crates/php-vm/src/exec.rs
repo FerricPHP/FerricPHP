@@ -1518,10 +1518,6 @@ impl Vm {
         // An abandoned `new` is not destructed (`zend_object_store_ctor_failed`).
         ctor_failed_unfinished(&calls);
         while let Some(mut call) = calls.pop() {
-            for slot in &mut call.inline_args[..call.inline_count as usize] {
-                *slot = Value::UNDEF;
-            }
-            call.inline_count = 0;
             call.args.clear();
             if let Some(e) = &mut call.extra {
                 e.named.clear();

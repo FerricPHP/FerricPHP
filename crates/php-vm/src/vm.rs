@@ -452,12 +452,8 @@ pub struct PendingCall {
     pub scope: Option<Rc<Class>>,
     /// The called scope (`static::`).
     pub called: Option<Rc<Class>>,
-    /// Arguments by position (`None` = not passed).
-    pub args: Vec<Value>,
-    /// Fast inline argument buffer avoiding temporary Vec allocation.
-    pub inline_args: [Value; 6],
-    /// Count of inline arguments stored in `inline_args`.
-    pub inline_count: u8,
+    /// The arguments sent, by position (`ZEND_CALL_ARG(call, 1..)`).
+    pub args: CallArgs,
     /// The rare parts of the call (extra named arguments, the `__call`
     /// name, a partial application), `None` for most calls. Declared
     /// where the extra named arguments were, so that a dropped call
@@ -483,7 +479,281 @@ pub struct PendingCall {
 // (spilled arguments) + 96 (inline arguments) + 8 (cold part) + 8
 // (closure) + 6 flag bytes, padded.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<PendingCall>() <= 184);
+const _: () = assert!(std::mem::size_of::<PendingCall>() <= 192);
+
+/// How many arguments a [`CallArgs`] holds without a vector.
+pub const INLINE_ARGS: usize = 6;
+
+/// `CallArgs::n` once the arguments live in the vector.
+const SPILLED: u8 = u8::MAX;
+
+/// A pending call's arguments (`ZEND_CALL_ARG(call, 1..)`): up to
+/// [`INLINE_ARGS`] in place, more in a vector, behind one slice API.
+#[derive(Debug, Clone)]
+pub struct CallArgs {
+    inline: [Value; INLINE_ARGS],
+    /// How many of `inline` are live, or [`SPILLED`].
+    n: u8,
+    heap: Vec<Value>,
+}
+
+impl Default for CallArgs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[allow(clippy::inline_always)] // the argument slots of every call
+impl CallArgs {
+    /// No arguments.
+    #[inline(always)]
+    #[must_use]
+    pub const fn new() -> Self {
+        CallArgs {
+            inline: [
+                Value::UNDEF,
+                Value::UNDEF,
+                Value::UNDEF,
+                Value::UNDEF,
+                Value::UNDEF,
+                Value::UNDEF,
+            ],
+            n: 0,
+            heap: Vec::new(),
+        }
+    }
+
+    /// Whether the arguments live in the vector.
+    #[inline(always)]
+    #[must_use]
+    pub fn spilled(&self) -> bool {
+        self.n == SPILLED
+    }
+
+    /// Moves the inline arguments into the vector, which from then on
+    /// holds them all.
+    #[inline]
+    fn spill(&mut self) {
+        if !self.spilled() {
+            let n = self.n as usize;
+            self.heap.reserve(n);
+            for slot in &mut self.inline[..n] {
+                self.heap.push(std::mem::replace(slot, Value::UNDEF));
+            }
+            self.n = SPILLED;
+        }
+    }
+
+    /// The vector, holding every argument (for the operations a slice
+    /// does not have).
+    #[inline]
+    pub fn vec_mut(&mut self) -> &mut Vec<Value> {
+        self.spill();
+        &mut self.heap
+    }
+
+    /// The arguments as a vector, leaving none.
+    #[inline]
+    pub fn take_vec(&mut self) -> Vec<Value> {
+        self.spill();
+        self.n = 0;
+        std::mem::take(&mut self.heap)
+    }
+
+    /// The arguments as a vector.
+    #[inline]
+    #[must_use]
+    pub fn into_vec(mut self) -> Vec<Value> {
+        self.take_vec()
+    }
+
+    /// Replaces the arguments with `v`'s.
+    #[inline]
+    pub fn set_vec(&mut self, v: Vec<Value>) {
+        self.clear();
+        self.heap = v;
+        self.n = SPILLED;
+    }
+
+    /// Forgets the arguments, every one of them having been moved out
+    /// (each left undefined): nothing to release.
+    #[inline(always)]
+    pub fn forget_moved(&mut self) {
+        debug_assert!(self.iter().all(Value::is_undef));
+        if self.spilled() {
+            // SAFETY: undefined values own nothing.
+            unsafe { self.heap.set_len(0) };
+        }
+        self.n = 0;
+    }
+
+    /// The vector, if it has a buffer, for the pool; the store is left
+    /// with none.
+    #[inline]
+    pub fn take_spare(&mut self) -> Option<Vec<Value>> {
+        if self.heap.capacity() == 0 {
+            return None;
+        }
+        self.spill();
+        self.n = 0;
+        Some(std::mem::take(&mut self.heap))
+    }
+
+    /// The spare vector's capacity (the argument-buffer pool's test).
+    #[inline(always)]
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.heap.capacity()
+    }
+
+    /// Sends the next argument.
+    #[inline(always)]
+    pub fn push(&mut self, v: Value) {
+        let n = self.n as usize;
+        if n < INLINE_ARGS {
+            self.inline[n] = v;
+            self.n += 1;
+        } else {
+            self.push_slow(v);
+        }
+    }
+
+    #[inline(never)]
+    fn push_slow(&mut self, v: Value) {
+        self.spill();
+        self.heap.push(v);
+    }
+
+    /// Removes and returns the last argument.
+    #[inline]
+    pub fn pop(&mut self) -> Option<Value> {
+        if self.spilled() {
+            return self.heap.pop();
+        }
+        if self.n == 0 {
+            return None;
+        }
+        self.n -= 1;
+        Some(std::mem::replace(
+            &mut self.inline[self.n as usize],
+            Value::UNDEF,
+        ))
+    }
+
+    /// Releases the arguments past the first `len`.
+    #[inline]
+    pub fn truncate(&mut self, len: usize) {
+        if self.spilled() {
+            self.heap.truncate(len);
+        } else {
+            while self.n as usize > len {
+                self.pop();
+            }
+        }
+    }
+
+    /// Releases every argument; a vector keeps its capacity.
+    #[inline]
+    pub fn clear(&mut self) {
+        if self.spilled() {
+            self.heap.clear();
+        } else {
+            for slot in &mut self.inline[..self.n as usize] {
+                drop(std::mem::replace(slot, Value::UNDEF));
+            }
+        }
+        self.n = 0;
+    }
+
+    /// Reserves room for `extra` more arguments.
+    #[inline]
+    pub fn reserve(&mut self, extra: usize) {
+        if self.len() + extra > INLINE_ARGS || self.spilled() {
+            self.vec_mut().reserve(extra);
+        }
+    }
+
+    /// Inserts `v` at position `i`.
+    pub fn insert(&mut self, i: usize, v: Value) {
+        self.vec_mut().insert(i, v);
+    }
+
+    /// Removes the argument at position `i`.
+    pub fn remove(&mut self, i: usize) -> Value {
+        self.vec_mut().remove(i)
+    }
+
+    /// Resizes to `len` arguments, padding with `v`.
+    pub fn resize(&mut self, len: usize, v: Value) {
+        self.vec_mut().resize(len, v);
+    }
+
+    /// Appends every value of `it`.
+    pub fn extend(&mut self, it: impl IntoIterator<Item = Value>) {
+        for v in it {
+            self.push(v);
+        }
+    }
+}
+
+impl FromIterator<Value> for CallArgs {
+    fn from_iter<I: IntoIterator<Item = Value>>(it: I) -> Self {
+        let mut a = CallArgs::new();
+        a.extend(it);
+        a
+    }
+}
+
+impl From<Vec<Value>> for CallArgs {
+    #[inline]
+    fn from(v: Vec<Value>) -> Self {
+        let mut a = CallArgs::new();
+        a.heap = v;
+        a.n = SPILLED;
+        a
+    }
+}
+
+#[allow(clippy::inline_always)] // every argument read
+impl std::ops::Deref for CallArgs {
+    type Target = [Value];
+    #[inline(always)]
+    fn deref(&self) -> &[Value] {
+        if self.spilled() {
+            &self.heap
+        } else {
+            &self.inline[..self.n as usize]
+        }
+    }
+}
+
+#[allow(clippy::inline_always)] // every argument write
+impl std::ops::DerefMut for CallArgs {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut [Value] {
+        if self.spilled() {
+            &mut self.heap
+        } else {
+            &mut self.inline[..self.n as usize]
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a CallArgs {
+    type Item = &'a Value;
+    type IntoIter = std::slice::Iter<'a, Value>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut CallArgs {
+    type Item = &'a mut Value;
+    type IntoIter = std::slice::IterMut<'a, Value>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
 
 /// The rare parts of a [`PendingCall`] (php-src keeps their equivalents
 /// out of the `zend_execute_data` header too: `extra_named_params`,
@@ -752,7 +1022,7 @@ impl PendingCall {
             this: None,
             scope: None,
             called: None,
-            args: Vec::new(),
+            args: CallArgs::new(),
             closure: None,
             extra: None,
             has_named: false,
@@ -760,38 +1030,41 @@ impl PendingCall {
             is_ctor: false,
             strict: false,
             dynamic: false,
-            inline_args: [
-                Value::UNDEF,
-                Value::UNDEF,
-                Value::UNDEF,
-                Value::UNDEF,
-                Value::UNDEF,
-                Value::UNDEF,
-            ],
-            inline_count: 0,
         }
     }
 
     /// Total number of arguments currently stored in this pending call.
     #[inline(always)]
     pub fn arg_count(&self) -> usize {
-        if self.inline_count > 0 {
-            self.inline_count as usize
-        } else {
-            self.args.len()
-        }
+        self.args.len()
     }
 
-    /// Move any inline arguments into `args`.
-    pub fn materialize_args(&mut self) {
-        if self.inline_count > 0 {
-            let n = self.inline_count as usize;
-            self.args.reserve(n);
-            for i in 0..n {
-                self.args.push(Value::from_opt(self.inline_args[i].take()));
-            }
-            self.inline_count = 0;
-        }
+    /// The arguments sent so far, in order (`ZEND_CALL_ARG(call, 1..)`).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // one load and a slice
+    #[must_use]
+    pub fn args(&self) -> &[Value] {
+        &self.args
+    }
+
+    /// As [`PendingCall::args`], writable.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // one load and a slice
+    pub fn args_mut(&mut self) -> &mut [Value] {
+        &mut self.args
+    }
+
+    /// Sends the next argument (`ZEND_SEND_VAL`).
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // one load and a slice
+    pub fn push_arg(&mut self, v: Value) {
+        self.args.push(v);
+    }
+
+    /// Releases every argument sent.
+    #[inline]
+    pub fn clear_args(&mut self) {
+        self.args.clear();
     }
 
     /// Whether the call has extra named arguments, a `__call` name or a
@@ -1137,6 +1410,14 @@ pub struct FrameStack {
     global_top: std::cell::Cell<usize>,
 }
 
+impl Drop for FrameStack {
+    /// The frames leave top-down, as returns take them: each frame's block
+    /// is its VM stack's top as it goes (`zend_vm_stack_free_call_frame`).
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 impl FrameStack {
     pub fn new() -> Self {
         Self {
@@ -1335,6 +1616,7 @@ impl FrameStack {
     #[allow(clippy::inline_always)] // a store
     pub(crate) fn enter_pooled(&mut self, live: usize) {
         debug_assert!(live < self.vec.len());
+        self.vec[live].slots.activate();
         self.live = live + 1;
     }
 
@@ -1344,6 +1626,7 @@ impl FrameStack {
     #[allow(clippy::inline_always)] // a store
     pub(crate) fn leave_released(&mut self) {
         self.live -= 1;
+        self.vec[self.live].slots.release_block();
     }
 
     #[inline(always)]
@@ -1402,6 +1685,7 @@ impl FrameStack {
         } else {
             self.vec.push(Box::new(frame));
         }
+        self.vec[self.live].slots.activate();
         self.live += 1;
     }
 
@@ -1411,6 +1695,7 @@ impl FrameStack {
             return None;
         }
         self.live -= 1;
+        self.vec[self.live].slots.deactivate();
         Some(*self.vec.remove(self.live))
     }
 
@@ -1426,9 +1711,11 @@ impl FrameStack {
         }
         if let Some(slot) = self.vec.get_mut(self.live) {
             std::mem::swap(slot, &mut frame);
+            slot.slots.activate();
             self.live += 1;
             return Some(frame);
         }
+        frame.slots.activate();
         self.vec.push(frame);
         self.live += 1;
         None
@@ -1441,6 +1728,7 @@ impl FrameStack {
     pub(crate) fn push_box(&mut self, frame: Box<Frame>) {
         self.forget_global_top();
         self.vec.insert(self.live, frame);
+        self.vec[self.live].slots.activate();
         self.live += 1;
     }
 
@@ -1449,6 +1737,7 @@ impl FrameStack {
     #[inline]
     pub(crate) fn pop_box(&mut self) -> Option<Box<Frame>> {
         self.live = self.live.checked_sub(1)?;
+        self.vec[self.live].slots.deactivate();
         Some(self.vec.remove(self.live))
     }
 
@@ -1466,6 +1755,7 @@ impl FrameStack {
     ) -> Option<Box<Frame>> {
         let top = self.live.checked_sub(1)?;
         self.live = top;
+        self.vec[top].slots.deactivate();
         Some(match spare {
             Some(b) => std::mem::replace(&mut self.vec[top], b),
             None if top + 1 == self.vec.len() => self.vec.pop()?,
@@ -1479,6 +1769,10 @@ impl FrameStack {
     #[inline]
     pub fn truncate(&mut self, len: usize) {
         if len < self.live {
+            // Top-down: each frame's block is its stack's top as it goes.
+            for i in (len..self.live).rev() {
+                self.vec[i].slots.deactivate();
+            }
             self.live = len;
             self.vec.truncate(len);
         }
@@ -1487,6 +1781,9 @@ impl FrameStack {
     #[inline]
     pub fn clear(&mut self) {
         self.forget_global_top();
+        for i in (0..self.live).rev() {
+            self.vec[i].slots.deactivate();
+        }
         self.live = 0;
         self.vec.clear();
     }
@@ -1540,6 +1837,7 @@ impl FrameStack {
         } else {
             self.vec.push(Box::new(Frame::new(code.clone(), kind)));
         }
+        self.vec[idx].slots.activate();
         self.live += 1;
         idx
     }
@@ -1568,6 +1866,7 @@ impl FrameStack {
             self.vec
                 .push(Box::new(Frame::empty_builtin(empty_code, empty_vars)));
         }
+        self.vec[idx].slots.activate();
         self.live = idx + 1;
         &mut self.vec[idx]
     }
@@ -1592,6 +1891,7 @@ impl FrameStack {
                 .push(Box::new(Frame::empty_builtin(empty_code, empty_vars)));
         }
         self.vec[idx].ready_builtin(empty_code, empty_vars, b, named);
+        self.vec[idx].slots.activate();
         self.live = idx + 1;
         &mut self.vec[idx]
     }
@@ -1632,6 +1932,7 @@ impl FrameStack {
     ) {
         if self.live > 0 {
             self.live -= 1;
+            self.vec[self.live].slots.release_block_all();
             self.vec[self.live].clear_builtin_for_reuse(empty_code, empty_vars);
         }
     }
@@ -1673,6 +1974,7 @@ impl FrameStack {
     pub(crate) fn pop_cleared_top(&mut self) {
         if self.live > 0 {
             self.live -= 1;
+            self.vec[self.live].slots.release_block_all();
             if self.vec.len() > self.live + 128 {
                 self.trim_pool();
             }
@@ -1688,6 +1990,7 @@ impl FrameStack {
     #[allow(clippy::inline_always)] // once per plain return
     pub(crate) fn pop_returned(&mut self, idx: usize) {
         debug_assert_eq!(self.live, idx + 1, "the returning frame is the top one");
+        self.vec[idx].slots.release_block();
         self.live = idx;
         if php_runtime::hint::unexpected(self.vec.len() > idx + 128) {
             self.trim_pool();
@@ -1757,6 +2060,7 @@ impl FrameStack {
             } else {
                 self.vec.push(f);
             }
+            self.vec[self.live].slots.activate();
             self.live += 1;
         }
     }
@@ -1766,6 +2070,27 @@ impl FrameStack {
     /// suspended fiber keeps them, and may outlive the request's tables
     /// (`borrows_func`).
     pub fn split_off(&mut self, at: usize) -> Vec<Box<Frame>> {
+        if at >= self.live {
+            return Vec::new();
+        }
+        let count = self.live - at;
+        self.forget_global_top();
+        // Top-down: each frame's block is its stack's top as it goes.
+        for i in (at..self.live).rev() {
+            self.vec[i].slots.deactivate();
+        }
+        self.live = at;
+        let mut taken: Vec<Box<Frame>> = self.vec.drain(at..(at + count)).collect();
+        for f in &mut taken {
+            f.own_handles();
+        }
+        taken
+    }
+
+    /// [`FrameStack::split_off`] of a suspending fiber's frames: their
+    /// blocks stay on the fiber's own VM stack, which nothing else pushes
+    /// on while it is suspended.
+    pub fn split_off_keeping_blocks(&mut self, at: usize) -> Vec<Box<Frame>> {
         if at >= self.live {
             return Vec::new();
         }
@@ -1803,7 +2128,10 @@ impl FrameStack {
     /// The live frames, in their boxes.
     pub fn into_vec(mut self) -> Vec<Box<Frame>> {
         self.vec.truncate(self.live);
-        self.vec
+        self.live = 0;
+        // (The frames go to the caller with their blocks, as `split_off`
+        // gives them: the emptied stack drops nothing.)
+        std::mem::take(&mut self.vec)
     }
 }
 
@@ -1944,6 +2272,16 @@ impl From<Vec<Box<Frame>>> for FrameStack {
     }
 }
 
+/// See [`Vm::main_stack_release`].
+#[derive(Debug, Default)]
+pub(crate) struct MainStackRelease;
+
+impl Drop for MainStackRelease {
+    fn drop(&mut self) {
+        crate::vm_stack::destroy_main();
+    }
+}
+
 /// What few frames carry, behind one pointer of the [`Frame`]
 /// ([`Frame::cold`]): a call with extra named arguments, a generator's
 /// frame, one that caught an exception, one with an `@` open, and a frame
@@ -2016,6 +2354,14 @@ pub struct FrameSlots {
     tmps: Vec<Value>,
     /// Compiled variables' buffer (inline values), likewise.
     cvs: Vec<CvSlot>,
+    /// The frame's block on the VM stack (`zend_execute_data` with its
+    /// compiled variables and temporaries after it), when the slots live
+    /// there ([`FrameSlots::activate`]); null while they are `tmps` and
+    /// `cvs`.
+    block: *mut crate::vm_stack::ExecuteData,
+    /// The VM stack `block` was pushed on (the main one or a fiber's);
+    /// null for a generator's heap block ([`FrameSlots::move_to_heap`]).
+    owner: *mut crate::vm_stack::VmStack,
 }
 
 impl Default for FrameSlots {
@@ -2044,9 +2390,295 @@ impl FrameSlots {
             ncv: 0,
             tmps,
             cvs,
+            block: std::ptr::null_mut(),
+            owner: std::ptr::null_mut(),
         };
         s.sync_all();
         s
+    }
+
+    /// Moves the frame's slots onto the VM stack as C lays a call out
+    /// (`zend_vm_stack_push_call_frame`): one block pushed on the current
+    /// stack, the 80-byte header, then the `ncv` compiled variables, then
+    /// the `ntmp` temporaries (`ZEND_CALL_VAR_NUM`), each holding what the
+    /// frame's own buffers held (moved, the buffers left `IS_UNDEF`). Done
+    /// when the frame goes on the frame stack's top ([`FrameStack`]'s
+    /// pushes); nothing when the slots are in a block already.
+    pub(crate) fn activate(&mut self) {
+        use crate::vm_stack::{ExecuteData, CALL_FRAME_SLOT};
+        if !self.block.is_null() {
+            return;
+        }
+        let (ncv, ntmp) = (self.ncv as usize, self.ntmp as usize);
+        let owner = crate::vm_stack::current();
+        // SAFETY: `current` is a live stack of this thread; the block has
+        // `ncv + ntmp` slots after its header. The views are the first
+        // `ncv`/`ntmp` elements of the buffers: each value is moved (its
+        // bytes copied, the source left `IS_UNDEF`, which owns nothing).
+        unsafe {
+            let ex =
+                (*owner).push_call_frame(CALL_FRAME_SLOT + ncv + ntmp, 0, std::ptr::null(), 0, 0);
+            let first = ExecuteData::var_num(ex, 0);
+            // Moved as bytes, then the sources made `IS_UNDEF` (all zero
+            // bytes, asserted below `FrameSlots`): two bulk copies instead of a
+            // read, a write and a store per slot.
+            let cv_src = self.cv_ptr.as_ptr().cast::<Value>();
+            std::ptr::copy_nonoverlapping(cv_src, first, ncv);
+            std::ptr::write_bytes(cv_src, 0, ncv);
+            let tmp_src = self.tmp_ptr.as_ptr();
+            std::ptr::copy_nonoverlapping(tmp_src, first.add(ncv), ntmp);
+            std::ptr::write_bytes(tmp_src, 0, ntmp);
+            self.cv_ptr = NonNull::new_unchecked(first.cast::<CvSlot>());
+            self.tmp_ptr = NonNull::new_unchecked(first.add(ncv));
+            self.block = ex;
+            self.owner = owner;
+        }
+    }
+
+    /// [`FrameSlots::activate`] of a frame nothing was written into since
+    /// its last block went (a readied frame whose arguments are sent after
+    /// this): the block is readied as `i_init_func_execute_data` readies a
+    /// frame (its variables undefined; its temporaries `null`, which our
+    /// handlers may read before they write) instead of taking the buffers'
+    /// values, which are all `IS_UNDEF` (the last activation moved them
+    /// out) or values that own nothing.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[allow(clippy::inline_always)] // once per call
+    pub(crate) fn activate_fresh(&mut self) {
+        use crate::vm_stack::{ExecuteData, CALL_FRAME_SLOT};
+        if !self.block.is_null() {
+            return;
+        }
+        debug_assert!(
+            self.cvs()
+                .iter()
+                .all(|c| c.get().is_none_or(|v| !v.is_refcounted()))
+                && self.tmps().iter().all(|v| !v.is_refcounted()),
+            "a frame written into before its block was pushed"
+        );
+        let (ncv, ntmp) = (self.ncv as usize, self.ntmp as usize);
+        let owner = crate::vm_stack::current();
+        // SAFETY: `current` is a live stack of this thread; the block has
+        // `ncv + ntmp` slots after its header, each written here.
+        unsafe {
+            let ex =
+                (*owner).push_call_frame(CALL_FRAME_SLOT + ncv + ntmp, 0, std::ptr::null(), 0, 0);
+            let first = ExecuteData::var_num(ex, 0);
+            for i in 0..ncv {
+                std::ptr::write(first.add(i), Value::UNDEF);
+            }
+            for i in 0..ntmp {
+                std::ptr::write(first.add(ncv + i), Value::Null);
+            }
+            self.cv_ptr = NonNull::new_unchecked(first.cast::<CvSlot>());
+            self.tmp_ptr = NonNull::new_unchecked(first.add(ncv));
+            self.block = ex;
+            self.owner = owner;
+        }
+    }
+
+    /// Moves the slots back into the frame's own buffers and pops the
+    /// block ([`FrameSlots::activate`]; `zend_vm_stack_free_call_frame`):
+    /// the frame leaves the frame stack's top (a return, a generator's
+    /// suspension, a fiber's). Nothing when the slots are not in a block.
+    pub(crate) fn deactivate(&mut self) {
+        if self.block.is_null() || self.owner.is_null() {
+            return;
+        }
+        let (ncv, ntmp) = (self.ncv as usize, self.ntmp as usize);
+        // SAFETY: the views are the block's `ncv + ntmp` slots, the buffers
+        // hold at least `ncv`/`ntmp` elements (the views were made over
+        // them), each `IS_UNDEF` since `activate`: each value is moved back.
+        // `block` is `owner`'s top frame (frames leave the top in order).
+        unsafe {
+            let first = crate::vm_stack::ExecuteData::var_num(self.block, 0);
+            let cv_dst = self.cvs.as_mut_ptr().cast::<Value>();
+            std::ptr::copy_nonoverlapping(first, cv_dst, ncv);
+            let tmp_dst = self.tmps.as_mut_ptr();
+            std::ptr::copy_nonoverlapping(first.add(ncv), tmp_dst, ntmp);
+            (*self.owner).free_call_frame(self.block);
+            self.cv_ptr = NonNull::new_unchecked(cv_dst.cast::<CvSlot>());
+            self.tmp_ptr = NonNull::new_unchecked(tmp_dst);
+        }
+        self.block = std::ptr::null_mut();
+        self.owner = std::ptr::null_mut();
+    }
+
+    /// Debug builds: a write through the slot accessors while the slots
+    /// have no block is appended, once per call site, to the file
+    /// `BUZZS_SLOT_TRACE` names (the writes that must come after the
+    /// frame's block is pushed, as C writes a frame only once it is).
+    #[cfg(debug_assertions)]
+    fn trace_unblocked_write(&self) {
+        thread_local! {
+            static SEEN: RefCell<std::collections::HashSet<String>> =
+                RefCell::new(std::collections::HashSet::new());
+        }
+        if !self.block.is_null() || self.ncv + self.ntmp == 0 {
+            return;
+        }
+        let Some(path) = std::env::var_os("BUZZS_SLOT_TRACE") else {
+            return;
+        };
+        let bt = std::backtrace::Backtrace::force_capture().to_string();
+        let site: Vec<&str> = bt
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("at "))
+            .map(|l| l.split_once(": ").map_or(l, |x| x.1).trim())
+            .filter(|l| l.starts_with("php_vm::") || l.starts_with("<php_vm::"))
+            .filter(|l| !l.contains("FrameSlots>::"))
+            .take(4)
+            .collect();
+        let key = site.join(" < ");
+        if SEEN.with(|s| s.borrow_mut().insert(key.clone())) {
+            use std::io::Write as _;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = writeln!(f, "{key}");
+            }
+        }
+    }
+
+    /// [`FrameSlots::release_block`] of a frame whose slots may still hold
+    /// counted values (a builtin's frame, one cleared for reuse): they
+    /// are released first.
+    pub(crate) fn release_block_all(&mut self) {
+        if self.block.is_null() || self.owner.is_null() {
+            return;
+        }
+        let n = self.ncv as usize + self.ntmp as usize;
+        // SAFETY: the block's `ncv + ntmp` slots, each a valid value; one
+        // released is left `IS_UNDEF`.
+        unsafe {
+            let first = crate::vm_stack::ExecuteData::var_num(self.block, 0);
+            for i in 0..n {
+                if (*first.add(i)).is_refcounted() {
+                    drop(std::ptr::replace(first.add(i), Value::UNDEF));
+                }
+            }
+        }
+        self.release_block();
+    }
+
+    /// Pops the block of a frame that returned (`zend_leave_helper`:
+    /// `i_free_compiled_variables`, then `zend_vm_stack_free_call_frame`):
+    /// what counted values the slots still hold are released, and nothing
+    /// is copied back: the buffers stay as [`FrameSlots::activate`] left
+    /// them, every slot `IS_UNDEF` (it moved their values out), which the
+    /// next activation takes as they are. Nothing
+    /// when the slots are not a VM-stack block.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[allow(clippy::inline_always)] // once per return
+    pub(crate) fn release_block(&mut self) {
+        if self.block.is_null() || self.owner.is_null() {
+            return;
+        }
+        // The return released the variables (`i_free_compiled_variables`
+        // is our `release_plain`'s), and every temporary is dead (its
+        // `FREE` ran): nothing is left to release.
+        #[cfg(debug_assertions)]
+        {
+            let n = self.ncv as usize + self.ntmp as usize;
+            // SAFETY: the block's `ncv + ntmp` slots.
+            let first = unsafe { crate::vm_stack::ExecuteData::var_num(self.block, 0) };
+            for i in 0..n {
+                // SAFETY: as above.
+                let v = unsafe { &*first.add(i) };
+                debug_assert!(
+                    !v.is_refcounted(),
+                    "slot {i} of a returned frame still holds {v:?}"
+                );
+            }
+        }
+        // SAFETY: `block` is `owner`'s top frame.
+        unsafe {
+            (*self.owner).free_call_frame(self.block);
+            self.cv_ptr = NonNull::new_unchecked(self.cvs.as_mut_ptr());
+            self.tmp_ptr = NonNull::new_unchecked(self.tmps.as_mut_ptr());
+        }
+        self.block = std::ptr::null_mut();
+        self.owner = std::ptr::null_mut();
+    }
+
+    /// Moves the slots into a heap block of their own, header included,
+    /// where they stay for the frame's life: a generator's frame
+    /// (`zend_generator_create_zval` copies the frame off the VM stack
+    /// once; every resume runs it in place, `zend_generator_resume`).
+    /// [`FrameSlots::activate`] and [`FrameSlots::deactivate`] leave such
+    /// a block alone. The frame is off the VM stack.
+    #[allow(clippy::cast_ptr_alignment, clippy::cast_sign_loss)] // 16-byte slots; a forward offset
+    pub(crate) fn move_to_heap(&mut self) {
+        use crate::vm_stack::{ExecuteData, CALL_FRAME_SLOT};
+        debug_assert!(self.block.is_null(), "a generator's frame is off the stack");
+        let (ncv, ntmp) = (self.ncv as usize, self.ntmp as usize);
+        let layout = heap_block_layout(ncv + ntmp);
+        // SAFETY: the layout has a non-zero size (the header). The header
+        // is zeroed (null pointers, `IS_UNDEF` `This`); the slots get the
+        // values, moved (each source left `IS_UNDEF`, which owns nothing).
+        unsafe {
+            let ex = std::alloc::alloc_zeroed(layout).cast::<ExecuteData>();
+            if ex.is_null() {
+                std::alloc::handle_alloc_error(layout);
+            }
+            let first = ExecuteData::var_num(ex, 0);
+            let cv_src = self.cv_ptr.as_ptr().cast::<Value>();
+            for i in 0..ncv {
+                std::ptr::write(first.add(i), std::ptr::replace(cv_src.add(i), Value::UNDEF));
+            }
+            let tmp_src = self.tmp_ptr.as_ptr();
+            for i in 0..ntmp {
+                std::ptr::write(
+                    first.add(ncv + i),
+                    std::ptr::replace(tmp_src.add(i), Value::UNDEF),
+                );
+            }
+            debug_assert_eq!(
+                first.cast::<u8>().offset_from(ex.cast::<u8>()) as usize,
+                CALL_FRAME_SLOT * size_of::<Value>()
+            );
+            self.cv_ptr = NonNull::new_unchecked(first.cast::<CvSlot>());
+            self.tmp_ptr = NonNull::new_unchecked(first.add(ncv));
+            self.block = ex;
+        }
+        self.owner = std::ptr::null_mut();
+    }
+
+    /// Puts the slots back in the frame's own buffers, whatever block
+    /// holds them (the VM stack's, popped; a generator's heap block,
+    /// freed): before the buffers change, and when the frame goes.
+    pub(crate) fn move_to_vecs(&mut self) {
+        if self.block.is_null() {
+            return;
+        }
+        if !self.owner.is_null() {
+            self.deactivate();
+            return;
+        }
+        let (ncv, ntmp) = (self.ncv as usize, self.ntmp as usize);
+        // SAFETY: the heap block `to_heap` made for `ncv + ntmp` slots,
+        // owned by this frame alone; each value is moved back into the
+        // buffers (which hold at least `ncv`/`ntmp` elements, `IS_UNDEF`
+        // since `to_heap`), then the block is freed.
+        unsafe {
+            let first = crate::vm_stack::ExecuteData::var_num(self.block, 0);
+            let cv_dst = self.cvs.as_mut_ptr().cast::<Value>();
+            for i in 0..ncv {
+                std::ptr::write(cv_dst.add(i), std::ptr::read(first.add(i)));
+            }
+            let tmp_dst = self.tmps.as_mut_ptr();
+            for i in 0..ntmp {
+                std::ptr::write(tmp_dst.add(i), std::ptr::read(first.add(ncv + i)));
+            }
+            std::alloc::dealloc(self.block.cast::<u8>(), heap_block_layout(ncv + ntmp));
+            self.cv_ptr = NonNull::new_unchecked(cv_dst.cast::<CvSlot>());
+            self.tmp_ptr = NonNull::new_unchecked(tmp_dst);
+        }
+        self.block = std::ptr::null_mut();
     }
 
     /// Points the view at the whole vectors (a frame built afresh).
@@ -2060,6 +2692,10 @@ impl FrameSlots {
     /// to it that leaves no released slot past the view).
     #[inline]
     fn sync_tmps(&mut self) {
+        debug_assert!(
+            self.block.is_null(),
+            "the buffers are resized only off the stack"
+        );
         self.tmp_ptr = NonNull::from(self.tmps.as_mut_slice()).cast();
         self.ntmp = u32::try_from(self.tmps.len()).expect("temporaries");
     }
@@ -2067,6 +2703,10 @@ impl FrameSlots {
     /// The same for the compiled variables.
     #[inline]
     fn sync_cvs(&mut self) {
+        debug_assert!(
+            self.block.is_null(),
+            "the buffers are resized only off the stack"
+        );
         self.cv_ptr = NonNull::from(self.cvs.as_mut_slice()).cast();
         self.ncv = u32::try_from(self.cvs.len()).expect("compiled variables");
     }
@@ -2086,6 +2726,8 @@ impl FrameSlots {
     #[inline(always)]
     #[allow(clippy::inline_always)] // two field reads
     pub fn cvs_mut(&mut self) -> &mut [CvSlot] {
+        #[cfg(debug_assertions)]
+        self.trace_unblocked_write();
         // SAFETY: as `cvs`, borrowed mutably with `self`.
         unsafe { std::slice::from_raw_parts_mut(self.cv_ptr.as_ptr(), self.ncv as usize) }
     }
@@ -2103,6 +2745,8 @@ impl FrameSlots {
     #[inline(always)]
     #[allow(clippy::inline_always)] // two field reads
     pub fn tmps_mut(&mut self) -> &mut [Value] {
+        #[cfg(debug_assertions)]
+        self.trace_unblocked_write();
         // SAFETY: as `cvs_mut`, for `tmps`.
         unsafe { std::slice::from_raw_parts_mut(self.tmp_ptr.as_ptr(), self.ntmp as usize) }
     }
@@ -2121,6 +2765,7 @@ impl FrameSlots {
     /// Empties the temporaries' vector for the pool (`clear_frame_buffer`).
     #[inline]
     fn clear_tmps_buffer(&mut self) {
+        self.move_to_vecs();
         clear_frame_buffer(&mut self.tmps);
         self.sync_tmps();
     }
@@ -2128,6 +2773,7 @@ impl FrameSlots {
     /// Empties the compiled variables' vector for the pool.
     #[inline]
     fn clear_cvs_buffer(&mut self) {
+        self.move_to_vecs();
         clear_frame_buffer(&mut self.cvs);
         self.sync_cvs();
     }
@@ -2136,12 +2782,14 @@ impl FrameSlots {
     /// in the vector, past the view.
     #[inline]
     fn cut_tmps(&mut self) {
+        self.move_to_vecs();
         self.ntmp = 0;
     }
 
     /// Cuts the released compiled variables to none.
     #[inline]
     fn cut_cvs(&mut self) {
+        self.move_to_vecs();
         self.ncv = 0;
     }
 
@@ -2152,6 +2800,7 @@ impl FrameSlots {
     // (`n` is at most the vector's length, which `sync_tmps` checks fits.)
     #[allow(clippy::cast_possible_truncation)]
     fn fit_tmps(&mut self, n: usize) {
+        self.move_to_vecs();
         if n <= self.tmps.len() {
             self.ntmp = n as u32;
         } else {
@@ -2172,6 +2821,7 @@ impl FrameSlots {
     // (`n` is at most the vector's length, which `sync_cvs` checks fits.)
     #[allow(clippy::cast_possible_truncation)]
     fn fit_cvs(&mut self, n: usize) {
+        self.move_to_vecs();
         if n <= self.cvs.len() {
             self.ncv = n as u32;
         } else {
@@ -2189,6 +2839,7 @@ impl FrameSlots {
     /// Gives back the temporaries' buffer when every slot is released.
     #[inline]
     fn shrink_released_tmps(&mut self) {
+        self.move_to_vecs();
         if self
             .tmps
             .iter()
@@ -2203,6 +2854,7 @@ impl FrameSlots {
     /// released.
     #[inline]
     fn shrink_released_cvs(&mut self) {
+        self.move_to_vecs();
         if self.cvs.iter().all(CvSlot::is_none) {
             self.cvs = Vec::new();
             self.sync_cvs();
@@ -2214,6 +2866,7 @@ impl FrameSlots {
     /// which sees slices only. The view becomes the whole vector.
     #[doc(hidden)]
     pub fn edit_tmps_storage<R>(&mut self, f: impl FnOnce(&mut Vec<Value>) -> R) -> R {
+        self.move_to_vecs();
         let r = f(&mut self.tmps);
         self.sync_tmps();
         r
@@ -2224,6 +2877,8 @@ impl FrameSlots {
     #[inline(always)]
     #[allow(clippy::inline_always)] // four field reads
     pub fn split_mut(&mut self) -> (&mut [CvSlot], &mut [Value]) {
+        #[cfg(debug_assertions)]
+        self.trace_unblocked_write();
         // SAFETY: as `cvs_mut` and `tmps_mut`; two vectors never overlap.
         unsafe {
             (
@@ -2231,6 +2886,33 @@ impl FrameSlots {
                 std::slice::from_raw_parts_mut(self.tmp_ptr.as_ptr(), self.ntmp as usize),
             )
         }
+    }
+}
+
+/// `IS_UNDEF` is the all-zero value (`FrameSlots::activate` zero-fills the
+/// slots it moved out of).
+const _: () = {
+    // SAFETY: `Value` is 16 plain bytes (its layout asserts).
+    let b: [u8; 16] = unsafe { std::mem::transmute(Value::UNDEF) };
+    let mut i = 0;
+    while i < 16 {
+        assert!(b[i] == 0);
+        i += 1;
+    }
+};
+
+/// The layout of a heap block of `slots` 16-byte slots after the
+/// header ([`FrameSlots::move_to_heap`]).
+fn heap_block_layout(slots: usize) -> std::alloc::Layout {
+    std::alloc::Layout::array::<Value>(crate::vm_stack::CALL_FRAME_SLOT + slots)
+        .expect("a frame's size")
+}
+
+impl Drop for FrameSlots {
+    /// A frame dropped while its slots are a block: they go back into the
+    /// buffers (which drop them) and the block is popped.
+    fn drop(&mut self) {
+        self.move_to_vecs();
     }
 }
 
@@ -6227,6 +6909,12 @@ impl<T> std::ops::DerefMut for Versioned<T> {
 pub struct Vm {
     /// Call frames.
     pub frames: FrameStack,
+    /// Frees the thread's main VM stack when the VM goes, after its frames
+    /// (whose blocks are on it): `shutdown_executor`'s
+    /// `zend_vm_stack_destroy`, at the end of the request rather than of
+    /// the thread.
+    #[allow(dead_code)] // held for its drop
+    pub(crate) main_stack_release: MainStackRelease,
     /// Functions by lower-case name (`EG(function_table)`). A [`NameMap`],
     /// like php-src's tables hashed with the unseeded
     /// `zend_inline_hash_func`; nothing depends on its iteration order
@@ -6419,9 +7107,6 @@ pub struct Vm {
     /// tape (`exec::hot::BASE_RETURNED`), until `Vm::run_base_on_tape`
     /// takes it.
     pub(crate) tape_base_value: Value,
-    /// The slots of the light frame of a leaf call (`exec::tape::calls::light_call`):
-    /// one at a time, compiled variables then temporaries.
-    pub(crate) light_slots: Box<[std::mem::MaybeUninit<Value>]>,
     /// Set by `op_do_call_nodiscard` when it already reported a native
     /// function's deprecation (`call_builtin_impl` consumes it).
     pub(crate) builtin_deprecation_reported: bool,
@@ -7267,7 +7952,9 @@ mod tests {
         stack.release_top_returning(&empty);
         assert_eq!(stack.len(), 1);
         assert_eq!(s.refcount(), 2);
-        assert!(stack.last().is_some_and(|f| f.slots.cvs[0].get().is_some()));
+        assert!(stack
+            .last()
+            .is_some_and(|f| f.slots.cvs()[0].get().is_some()));
         stack.release_top_returning(&empty);
         assert_eq!(stack.len(), 0);
         assert_eq!(s.refcount(), 1);

@@ -76,7 +76,7 @@ impl Vm {
             call_args.clear();
             call_args.reserve(pos.len());
             call_args.extend(pos);
-            call.args = call_args;
+            call.args = crate::vm::CallArgs::from(call_args);
             for (k, v) in named {
                 let Some(p) = m.func.params().iter().position(|p| p.name == k) else {
                     return Err(self.make_throw(

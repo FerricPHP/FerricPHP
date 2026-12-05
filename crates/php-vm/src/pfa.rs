@@ -105,7 +105,6 @@ impl Slot {
 impl Vm {
     /// `ZEND_SEND_PLACEHOLDER`.
     pub(crate) fn op_send_placeholder(&mut self, name: Option<ZStr>) -> VmResult<()> {
-        self.pooled_args();
         let pos = match &name {
             Some(n) => self.arg_position(n)?,
             None => Some(self.frame().calls().last().map_or(0, |c| c.args.len())),
@@ -167,7 +166,6 @@ impl Vm {
         const_args: u32,
         pfa_name: ZStr,
     ) -> VmResult<Value> {
-        call.materialize_args();
         let pfa = call.take_pfa().map(|b| *b).unwrap_or_default();
         let func = call.func.clone();
         if !func.is_user()

@@ -1201,7 +1201,7 @@ impl Vm {
         forget_unallocated(named);
         self.put_val_vec(values);
         self.put_bool_vec(passed);
-        self.put_arg_vec(sent);
+        self.put_arg_vec(sent.into_vec());
         r
     }
 }
@@ -1898,9 +1898,9 @@ impl Vm {
             std::hint::cold_path();
             return None;
         }
-        let n = usize::from(call.inline_count);
-        let sent = call.inline_args.get(..n)?;
-        if !call.args.is_empty() || !plain_call(call) || !frameless_args(class, sent) {
+        let n = call.args.len();
+        let sent: &[Value] = &call.args;
+        if call.args.spilled() || !plain_call(call) || !frameless_args(class, sent) {
             std::hint::cold_path();
             return None;
         }
@@ -1911,10 +1911,13 @@ impl Vm {
         if matches!(class, fl::IN_ARRAY | fl::STR_TEST | fl::KEY_EXISTS) && (2..=3).contains(&n) {
             let b = Rc::clone(b);
             let mut sent: [Value; 3] = [Value::UNDEF, Value::UNDEF, Value::UNDEF];
-            for (slot, arg) in sent.iter_mut().zip(call.inline_args[..n].iter_mut()) {
+            for (slot, arg) in sent.iter_mut().zip(call.args.iter_mut()) {
                 *slot = Value::from_opt(arg.take());
             }
-            let PendingCall { args: spare, .. } = frame.calls_mut().pop()?;
+            let PendingCall {
+                args: mut spare, ..
+            } = frame.calls_mut().pop()?;
+            spare.forget_moved();
             let refs = [sent[0].as_opt(), sent[1].as_opt(), sent[2].as_opt()];
             let Some(r) = self.frameless_two(b.name.as_bytes(), class, &refs[..n]) else {
                 unreachable!("frameless_two answers the arguments frameless_args accepts")
@@ -1922,8 +1925,8 @@ impl Vm {
             drop(sent);
             drop(b);
             let r = r.and_then(|v| self.check_interrupt().map(|()| v));
-            if spare.capacity() > 0 {
-                self.put_arg_vec(spare);
+            if let Some(v) = spare.take_spare() {
+                self.put_arg_vec(v);
             }
             return Some(r);
         }
@@ -1938,7 +1941,7 @@ impl Vm {
             values.reserve(nparams.max(n));
             let mut passed = self.call_bufs.passed.pop().unwrap_or_default();
             passed.reserve(nparams.max(n));
-            for arg in &mut call.inline_args[..n] {
+            for arg in &mut *call.args {
                 values.push(arg.take().unwrap_or_default());
                 passed.push(true);
             }
@@ -1949,7 +1952,7 @@ impl Vm {
         // An inline result's argument (the others moved into `values`):
         // every inline slot is empty from here on.
         let held = if quick.is_some() {
-            call.inline_args[0].take()
+            call.args[0].take()
         } else {
             None
         };
@@ -1965,9 +1968,8 @@ impl Vm {
         // fields are `None` or unallocated.
         let PendingCall {
             func,
-            args: spare,
+            args: mut spare,
             extra,
-            inline_args,
             this,
             scope,
             called,
@@ -1982,21 +1984,15 @@ impl Vm {
                 && extra.as_ref().is_none_or(|e| e.named.is_empty()
                     && e.magic_name.is_none()
                     && e.pfa.is_none())
-                && spare.is_empty()
-                && inline_args.iter().all(Value::is_undef)
         );
-        std::mem::forget((this, scope, called, closure, inline_args));
+        spare.forget_moved();
+        std::mem::forget((this, scope, called, closure));
         // An emptied cold part (`plain_call` tested it holds nothing).
         if extra.is_some() {
             std::hint::cold_path();
             drop(extra);
         }
-        let spare = if spare.capacity() > 0 {
-            Some(spare)
-        } else {
-            std::mem::forget(spare);
-            None
-        };
+        let spare = spare.take_spare();
         let b = match func {
             Func::Builtin(b) => b,
             // The pending call's function was matched as a builtin above.

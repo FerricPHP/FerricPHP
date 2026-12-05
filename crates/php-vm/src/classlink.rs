@@ -142,7 +142,7 @@ impl Vm {
             let arg = Value::Str(name.clone());
             match loader.fcc.clone() {
                 Some(mut call) => {
-                    call.args = vec![arg];
+                    call.args = vec![arg].into();
                     self.call_pending(call)?;
                 }
                 None => {

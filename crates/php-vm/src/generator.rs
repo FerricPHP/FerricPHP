@@ -295,6 +295,8 @@ impl Vm {
     pub(crate) fn op_generator_create(&mut self, base: usize) -> VmResult<Flow> {
         let fidx = self.frames.len() - 1;
         let mut frame = self.frames.pop_box().expect("generator frame");
+        // The frame leaves the VM stack for a heap block of its own.
+        frame.slots.move_to_heap();
         let ret = frame.ret();
         frame.set_ret(RetTarget::Discard);
         let func_name = match (&frame.func_ref(), frame.scope_ref()) {

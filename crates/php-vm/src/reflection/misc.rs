@@ -718,7 +718,7 @@ fn rfb_get_trace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 .min()
                 .unwrap_or(vm.frames.len())
                 .min(vm.frames.len());
-            let above = vm.frames.split_off(end);
+            let above = vm.frames.split_off_keeping_blocks(end);
             let head: Vec<Box<crate::vm::Frame>> = vm.frames.drain(..base).collect();
             let t = vm.backtrace(false, ignore_args, provide_object, 0);
             let mid = std::mem::take(&mut vm.frames);

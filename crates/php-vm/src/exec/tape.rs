@@ -1102,7 +1102,7 @@ macro_rules! tape_ops {
             clippy::cast_ptr_alignment
         )]
         unsafe fn run_core<const JIT: bool>(
-            st: St,
+            mut st: St,
             ctx: *const jit::JitCtx,
             mut ip: *const Inst,
         ) -> Out {
@@ -1129,6 +1129,15 @@ macro_rules! tape_ops {
                         }
                     }
                     TOp::Exit => {
+                        // The return of a callee entered here
+                        // (`zend_leave_helper`): back to the caller.
+                        if !JIT && inst.e != RET_NONE {
+                            if let Some((nst, next)) = light_leave(st, ip) {
+                                st = nst;
+                                ip = next;
+                                continue;
+                            }
+                        }
                         return Out { ip, at: ip, why: WHY_EXIT };
                     }
                     TOp::Step => return step_out(ip),
@@ -1147,6 +1156,17 @@ macro_rules! tape_ops {
                     }
                     TOp::Ext => {
                         return Out { ip, at: ip, why: WHY_EXT };
+                    }
+                    // A planned call of a leaf function: entered here, as
+                    // `ZEND_INIT_FCALL` .. `ZEND_DO_UCALL` enter it in
+                    // `execute_ex` ([`light_enter`]).
+                    TOp::CallInit if !JIT && inst.k == calls::CALL_PLAN => {
+                        if let Some((nst, next)) = light_enter(st, ip, inst) {
+                            st = nst;
+                            ip = next;
+                            continue;
+                        }
+                        return Out { ip, at: ip, why: WHY_CALL };
                     }
                     TOp::CallInit | TOp::CallSend => {
                         // The start or an argument of a call the tape does
@@ -2715,6 +2735,17 @@ fn lower_numeric(code: &OpArray, i: usize) -> Option<Inst> {
     })
 }
 
+/// An exit that is no `Return` with an operand [`light_leave`] takes.
+pub(super) const RET_NONE: u8 = 0;
+/// A `Return` of a compiled variable (index in `a`).
+pub(super) const RET_CV: u8 = 1;
+/// A `Return` of a temporary.
+pub(super) const RET_TMP: u8 = 2;
+/// A `Return` of a literal.
+pub(super) const RET_LIT: u8 = 3;
+/// A `Return` without a value (`null`).
+pub(super) const RET_UNUSED: u8 = 4;
+
 /// Decodes `code` into its tape: one [`Inst`] per op, at the op's index,
 /// and an [`TOp::Exit`] sentinel after the last one.
 pub(crate) fn lower(code: &OpArray) -> Box<[Inst]> {
@@ -2731,6 +2762,23 @@ pub(crate) fn lower(code: &OpArray) -> Box<[Inst]> {
         }));
     }
     tape.push(Inst::plain(TOp::Exit));
+    // A `Return`'s exit carries its operand (`RET_*` in `e`, the index in
+    // `a`): the return of a callee the core loop entered reads it there
+    // ([`light_leave`]), as php-src's `ZEND_RETURN` handler is specialised
+    // by its operand's type.
+    for (inst, op) in tape.iter_mut().zip(&code.ops) {
+        if let (TOp::Exit, Op::Return { val }) = (inst.op, op) {
+            let (e, a) = match *val {
+                Operand::Cv(c) => (RET_CV, c),
+                Operand::Tmp(t) => (RET_TMP, t),
+                Operand::Lit(l) => (RET_LIT, l),
+                Operand::Unused => (RET_UNUSED, 0),
+                Operand::TmpKeep(_) => (RET_NONE, 0),
+            };
+            inst.e = e;
+            inst.a = a;
+        }
+    }
     place_rows(code, &mut tape);
     dims::shape_literals(code, &mut tape);
     calls::number_new_sites(&mut tape);
@@ -2977,6 +3025,39 @@ pub(super) fn run_tape(vm: &mut Vm, base: usize, ip: usize) -> (usize, usize) {
                     // SAFETY: as above; no context, so no back-edge hook.
                     None => unsafe { run_core::<false>(st, std::ptr::null(), p) },
                 };
+                // The core stopped inside a callee it entered
+                // (`light_enter`): its real frame, taken up from where it
+                // stopped, as after a light call `light_run` could not
+                // finish.
+                let lex = LIGHT.with(std::cell::Cell::get);
+                if php_runtime::hint::unexpected(!lex.is_null()) {
+                    LIGHT.with(|c| c.set(std::ptr::null_mut()));
+                    // SAFETY: the light frame's block; its plan lives
+                    // until it is made real.
+                    let lplan: &calls::Plan = unsafe { &*(*lex).func.cast() };
+                    let (_, ltape, _, _, _) = lplan.leaf_parts();
+                    // SAFETY: both point into the callee's tape.
+                    #[allow(clippy::cast_sign_loss)]
+                    let lat = unsafe { out.ip.offset_from(ltape) } as usize;
+                    // SAFETY: the light frame's block and plan, as
+                    // `light_run` passes them.
+                    unsafe {
+                        calls::light_materialize(
+                            vm,
+                            lplan,
+                            crate::vm_stack::ExecuteData::var_num(lex, 0),
+                            lat,
+                            lex,
+                        );
+                    }
+                    fresh = true;
+                    switched = SWITCHED;
+                    if php_runtime::hint::unexpected(due()) {
+                        return (0, LEFT);
+                    }
+                    reload = true;
+                    continue 'frames;
+                }
                 // SAFETY: both point into the tape.
                 #[allow(clippy::cast_sign_loss)]
                 let at = unsafe { out.ip.offset_from(tbase) } as usize;
@@ -3536,6 +3617,168 @@ unsafe fn take_up<const MODE: u8>(
     Some((code, std::ptr::from_mut(f), base, p))
 }
 
+thread_local! {
+    /// The block of the leaf callee the core loop entered and has not
+    /// returned from ([`light_enter`]), null when none: set on entry,
+    /// cleared at its return; still set when the core stops inside it,
+    /// for [`run_tape`] to make its real frame (`calls::light_materialize`).
+    /// Its header holds what the return needs, where C keeps it: `func`
+    /// the call's plan, `opline` the caller's op after the call,
+    /// `prev_execute_data` the caller's block.
+    static LIGHT: std::cell::Cell<*mut crate::vm_stack::ExecuteData> =
+        const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+/// `ZEND_INIT_FCALL`, the `ZEND_SEND_*`s and `ZEND_DO_UCALL` of a planned
+/// call of a leaf function (`calls::light_settle`), in the core loop as
+/// `execute_ex` runs them: the callee's block pushed on the VM stack
+/// (`zend_vm_stack_push_call_frame`), the arguments written into it
+/// (`calls::light_call`), and the loop switched to the callee's slots and
+/// tape (`ZEND_VM_ENTER`); the caller's bases and resume point kept for
+/// the return ([`light_leave`]). `None`, nothing changed, when the call is
+/// not one for this (the plan unsettled, an interrupt due, an observer).
+///
+/// # Safety
+/// `st` is the current frame's; `ip`/`inst` its `INIT` instruction.
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
+#[allow(clippy::inline_always)] // the call's straight path
+#[allow(clippy::cast_ptr_alignment)] // the slot bases are 16-byte slots
+unsafe fn light_enter(st: St, ip: *const Inst, inst: &Inst) -> Option<(St, *const Inst)> {
+    if php_runtime::hint::unexpected(
+        due() || jit::OBSERVER_ON.load(std::sync::atomic::Ordering::Relaxed),
+    ) {
+        return None;
+    }
+    let caller = st.f;
+    let stack = crate::vm_stack::current();
+    // Only on top of the caller's own block: not while a prepared call's
+    // block is pushed above it (`run_tape` holds the call, whose pooled
+    // frame the callee's real frame would need if it stopped,
+    // `calls::light_materialize`), nor from a frame off the VM stack (a
+    // generator's).
+    // SAFETY: `caller` is the current frame; its temporaries end its
+    // block; the current stack is live.
+    if unsafe {
+        let ntmp = (*caller).slots.tmps().len();
+        st.tmps.cast::<Value>().add(ntmp) != (*stack).top()
+    } {
+        return None;
+    }
+    // SAFETY: `st.f` is the current frame; its code holds the plan.
+    let code: &crate::opcode::Code = unsafe { (*caller).code() };
+    // SAFETY: no request ends and no unit is taken up before the return.
+    let plan = unsafe { calls::site_plan(code, inst.p) }?;
+    if plan.leaf_state() != 1 {
+        // Settled by the general path (`calls::call_plain`) first.
+        return None;
+    }
+    let (_, ltape, llits, ncv, ntmp) = plan.leaf_parts();
+    // SAFETY: the current stack is live; the block has `ncv + ntmp` slots.
+    let ex = unsafe {
+        (*stack).push_call_frame(
+            crate::vm_stack::CALL_FRAME_SLOT + ncv as usize + ntmp as usize,
+            crate::vm_stack::call_info::NESTED,
+            std::ptr::null(),
+            u32::from(plan.arg_count()),
+            0,
+        )
+    };
+    // SAFETY: as above.
+    let slots: *mut Value = unsafe { crate::vm_stack::ExecuteData::var_num(ex, 0) };
+    // SAFETY: the slots are the block's; the bases are the current
+    // frame's.
+    if !unsafe {
+        calls::light_send(
+            caller,
+            st.cvs.cast(),
+            st.tmps.cast(),
+            st.lits.cast(),
+            plan,
+            slots,
+        )
+    } {
+        std::hint::cold_path();
+        // SAFETY: `ex` is the top frame, pushed above.
+        unsafe { (*stack).free_call_frame(ex) };
+        return None;
+    }
+    // The caller's resume point (`light_materialize`, backtraces).
+    // SAFETY: the current frame.
+    unsafe { (*caller).set_ip(plan.done()) };
+    // SAFETY: the header of the block pushed above.
+    unsafe {
+        (*ex).func = std::ptr::from_ref(plan).cast();
+        // The caller's op after the call (php-src keeps it in the caller's
+        // `EX(opline)`; the caller's block is `prev_execute_data`).
+        (*ex).opline = ip.add(plan.resume_offset()).cast();
+        (*ex).prev_execute_data = st.cvs.sub(size_of::<crate::vm_stack::ExecuteData>()).cast();
+    }
+    LIGHT.with(|l| l.set(ex));
+    let nst = St {
+        cvs: slots.cast(),
+        // SAFETY: within the block (`ncv + ntmp` slots).
+        tmps: unsafe { slots.add(ncv as usize) }.cast(),
+        lits: llits,
+        f: caller,
+    };
+    // SAFETY: the callee's tape, from its first op.
+    Some((nst, unsafe { ltape.add(plan.first_op()) }))
+}
+
+/// `ZEND_RETURN` of a callee [`light_enter`] entered: the result written
+/// to the caller (`calls::light_return`), the block freed
+/// (`zend_vm_stack_free_call_frame`), and the loop back on the caller's
+/// slots at its op after the call (`zend_leave_helper`). `None` when no
+/// such callee runs, or its return is not one this finishes (the core
+/// then stops, and [`run_tape`] makes the callee's real frame).
+///
+/// # Safety
+/// `ip` is the `Exit` instruction the core is at.
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
+#[allow(clippy::inline_always)] // the call's straight path
+#[allow(clippy::cast_ptr_alignment)] // the slot bases are 16-byte slots
+unsafe fn light_leave(st: St, ip: *const Inst) -> Option<(St, *const Inst)> {
+    let ex = LIGHT.with(std::cell::Cell::get);
+    if ex.is_null() {
+        return None;
+    }
+    // SAFETY: `ip` is the instruction the core is at (a `Return`'s exit,
+    // tested by the caller).
+    let inst = unsafe { &*ip };
+    // SAFETY: the callee's block; its plan lives while it runs
+    // (`light_enter`).
+    let plan: &calls::Plan = unsafe { &*(*ex).func.cast() };
+    let caller = st.f;
+    // SAFETY: the block's slots.
+    let slots = unsafe { crate::vm_stack::ExecuteData::var_num(ex, 0) };
+    // The caller's bases, as `run_tape` takes them from its frame.
+    // SAFETY: `caller` is the frame the callee was entered from.
+    let f = unsafe { &mut *caller };
+    let ctmps: *mut Value = f.slots.tmps_mut().as_mut_ptr();
+    // SAFETY: the block's slots and the caller's temporaries.
+    if !unsafe { calls::light_ret(ctmps, plan, slots, inst.e, inst.a) } {
+        return None;
+    }
+    // SAFETY: the header `light_enter` wrote.
+    let (resume, prev) = unsafe { ((*ex).opline.cast::<Inst>(), (*ex).prev_execute_data) };
+    // SAFETY: `ex` is the current stack's top frame (a leaf pushes none).
+    unsafe { (*crate::vm_stack::current()).free_call_frame(ex) };
+    LIGHT.with(|c| c.set(std::ptr::null_mut()));
+    let nst = St {
+        // SAFETY: `prev` is `st.cvs` less a header (`light_enter`).
+        cvs: unsafe {
+            prev.cast::<u8>()
+                .add(size_of::<crate::vm_stack::ExecuteData>())
+        },
+        tmps: ctmps.cast(),
+        lits: f.code().literals.as_ptr().cast(),
+        f: caller,
+    };
+    Some((nst, resume))
+}
+
 /// [`light_run`]: no light frame was made (nothing changed).
 pub(super) const LIGHT_NONE: usize = usize::MAX;
 /// [`light_run`]: the light frame became the real frame on top, which the
@@ -3582,10 +3825,31 @@ unsafe fn light_run(vm: &mut Vm, code: &OpArray, plan: &calls::Plan) -> usize {
     // until the light frame returns or is made real: the instructions a
     // leaf runs push, pop and move no frame (`leaf_safe`).
     let caller: *mut Frame = caller;
-    let slots: *mut Value = vm.light_slots.as_mut_ptr().cast();
-    // SAFETY: the slots are free; `caller` is the current frame, not
-    // otherwise borrowed.
+    if plan.leaf_state() != 1 && !calls::light_settle(plan) {
+        return LIGHT_NONE;
+    }
+    // `zend_vm_stack_push_call_frame`: the callee's block (the header, its
+    // compiled variables, its temporaries) on the VM stack, the arguments
+    // sent straight into it.
+    let (_, _, _, ncv0, ntmp0) = plan.leaf_parts();
+    let stack = crate::vm_stack::current();
+    // SAFETY: the current stack is live; the block has `ncv + ntmp` slots.
+    let ex = unsafe {
+        (*stack).push_call_frame(
+            crate::vm_stack::CALL_FRAME_SLOT + ncv0 as usize + ntmp0 as usize,
+            crate::vm_stack::call_info::NESTED,
+            std::ptr::null(),
+            u32::from(plan.arg_count()),
+            0,
+        )
+    };
+    // SAFETY: as above.
+    let slots: *mut Value = unsafe { crate::vm_stack::ExecuteData::var_num(ex, 0) };
+    // SAFETY: the slots are the block's; `caller` is the current frame,
+    // not otherwise borrowed.
     if !unsafe { calls::light_call(&mut *caller, code, plan, slots) } {
+        // SAFETY: `ex` is the top frame, pushed above.
+        unsafe { (*stack).free_call_frame(ex) };
         return LIGHT_NONE;
     }
     let (lcode, ltape, lits, ncv, _) = plan.leaf_parts();
@@ -3610,12 +3874,15 @@ unsafe fn light_run(vm: &mut Vm, code: &OpArray, plan: &calls::Plan) -> usize {
             // SAFETY: the light frame's slots; `caller` as above (the core
             // holds no reference to it any more).
             if unsafe { calls::light_return(&mut *caller, plan, slots, val) } {
+                // `zend_vm_stack_free_call_frame`.
+                // SAFETY: `ex` is the top frame, pushed above.
+                unsafe { (*stack).free_call_frame(ex) };
                 return plan.done();
             }
         }
     }
     // SAFETY: as above.
-    unsafe { calls::light_materialize(vm, plan, slots, at) };
+    unsafe { calls::light_materialize(vm, plan, slots, at, ex) };
     LIGHT_FRAME
 }
 

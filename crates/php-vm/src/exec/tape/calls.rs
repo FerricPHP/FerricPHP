@@ -726,6 +726,8 @@ pub(super) struct Plan {
     leaf_at: std::cell::Cell<(*const OpArray, *const super::Inst, *const u8, u32, u32)>,
     /// The caller's op after the `DoCall`.
     done: usize,
+    /// The site's `INIT` op (the call's start, `done` counted from it).
+    init_at: usize,
     /// A method's or a relative static call's: the address of the class
     /// the plan is for (the object's, or the one the spec resolved to)
     /// and of the calling scope.
@@ -1086,6 +1088,7 @@ fn plan_store(code: &crate::opcode::Code, at: usize, site: usize, callee: Option
         leaf: std::cell::Cell::new(0),
         leaf_at: std::cell::Cell::new((std::ptr::null(), std::ptr::null(), std::ptr::null(), 0, 0)),
         done: end + 1,
+        init_at: at,
         class_addr: 0,
         scope_addr: 0,
         more: Default::default(),
@@ -1696,6 +1699,8 @@ fn unplan_args(
         }
         drop(v);
     }
+    // The callee's block, pushed before its arguments were sent, goes.
+    frame.slots.deactivate();
     if !frame.released_direct() {
         frame.release_unentered(empty_code);
     }
@@ -1818,6 +1823,10 @@ fn call_planned<const FETCHES: bool>(vm: &mut Vm, code: &OpArray, at: usize, pla
         };
         ready_frame_slow(frame, &uf);
     }
+    // `zend_vm_stack_push_call_frame`: the callee's block goes on the VM
+    // stack before its arguments are sent, which are written straight into
+    // it (`ZEND_CALL_ARG`); a decline pops it again (`unplan_args`).
+    frame.slots.activate_fresh();
     // The callee when a parameter declares a type: each argument is then
     // tested against its parameter's. Read through the frame's function
     // (`EX(func)`), without the plan's weak handle and its two tests.
@@ -3475,6 +3484,12 @@ pub(super) fn prepare(vm: &mut Vm, name: u32) -> Option<Prepared> {
     if let Callee::User(uf) = &target {
         ready_frame(frame, uf);
     }
+    // The callee's block on the VM stack before the arguments are sent
+    // into it (`zend_vm_stack_push_call_frame`); `enter_pooled` finds it
+    // there, `materialize` frees it.
+    if matches!(target, Callee::User(_)) {
+        frame.slots.activate_fresh();
+    }
     Some(Prepared {
         callee: target,
         limit,
@@ -3532,6 +3547,10 @@ pub(super) fn prepare_ns(vm: &mut Vm, name: u32, site: usize) -> Option<Prepared
         Func::User(uf) => {
             let limit = prepares(&uf)?;
             ready_frame(frame, &uf);
+            // The callee's block on the VM stack before the arguments are sent
+            // into it (`zend_vm_stack_push_call_frame`); `enter_pooled` finds it
+            // there, `materialize` frees it.
+            frame.slots.activate_fresh();
             return Some(Prepared {
                 limit,
                 callee: Callee::User(uf),
@@ -3820,6 +3839,10 @@ pub(crate) fn push_method_from_native(
     }
     let n = args.len();
     ready_frame(frame, uf);
+    // The callee's block on the VM stack before anything is written
+    // into it (`zend_vm_stack_push_call_frame`, then the arguments);
+    // `enter_pooled` finds it there.
+    frame.slots.activate_fresh();
     fill(frame.this_mut(), Some(this.clone()));
     fill(frame.scope_mut(), Some(scope));
     fill(
@@ -3906,6 +3929,10 @@ pub(crate) fn push_callback_from_native(
     let n = args.len();
     let bound = n.min(uf.params.len());
     ready_frame(frame, uf);
+    // The callee's block on the VM stack before anything is written
+    // into it (`zend_vm_stack_push_call_frame`, then the arguments);
+    // `enter_pooled` finds it there.
+    frame.slots.activate_fresh();
     fill(frame.this_mut(), this.cloned());
     fill(frame.scope_mut(), scope.cloned());
     fill(frame.called_mut(), called.cloned());
@@ -4072,6 +4099,10 @@ pub(super) fn prepare_method(
     fill(frame.called_mut(), Some(called_class));
     let calls_len = caller.calls().len();
     drop(released);
+    // The callee's block on the VM stack before the arguments are sent
+    // into it (`zend_vm_stack_push_call_frame`); `enter_pooled` finds it
+    // there, `materialize` frees it.
+    frame.slots.activate_fresh();
     Some(Prepared {
         limit,
         callee: Callee::User(uf),
@@ -6242,6 +6273,10 @@ pub(super) fn prepare_static(vm: &mut Vm, at: usize) -> Option<Prepared> {
     ready_frame(frame, &uf);
     fill(frame.scope_mut(), scope);
     fill(frame.called_mut(), called_class);
+    // The callee's block on the VM stack before the arguments are sent
+    // into it (`zend_vm_stack_push_call_frame`); `enter_pooled` finds it
+    // there, `materialize` frees it.
+    frame.slots.activate_fresh();
     Some(Prepared {
         limit,
         callee: Callee::User(uf),
@@ -6401,6 +6436,10 @@ pub(super) fn prepare_relative_static(
     fill(frame.this_mut(), this);
     fill(frame.scope_mut(), Some(scope));
     fill(frame.called_mut(), Some(late_bound));
+    // The callee's block on the VM stack before the arguments are sent
+    // into it (`zend_vm_stack_push_call_frame`); `enter_pooled` finds it
+    // there, `materialize` frees it.
+    frame.slots.activate_fresh();
     Some(Prepared {
         limit,
         callee: Callee::User(uf),
@@ -6499,6 +6538,10 @@ pub(super) fn prepare_closure(vm: &mut Vm, cv: u32) -> Option<Prepared> {
     // bind from) spares `enter` the second look at its data.
     let binds = !d.fake && !d.vars.is_empty();
     drop(internal);
+    // The callee's block on the VM stack before the arguments are sent
+    // into it (`zend_vm_stack_push_call_frame`); `enter_pooled` finds it
+    // there, `materialize` frees it.
+    frame.slots.activate_fresh();
     Some(Prepared {
         limit,
         callee: Callee::User(uf),
@@ -6583,6 +6626,10 @@ pub(super) fn new_object(vm: &mut Vm, lit: u32, dst: u32, skip: u32) -> Option<N
     fill(frame.scope_mut(), Some(scope));
     fill(frame.called_mut(), Some(cls));
     crate::exec::spec::put_tmp(&mut caller.slots.tmps_mut()[dst as usize], Value::Object(o));
+    // The callee's block on the VM stack before the arguments are sent
+    // into it (`zend_vm_stack_push_call_frame`); `enter_pooled` finds it
+    // there, `materialize` frees it.
+    frame.slots.activate_fresh();
     Some(NewDone::Prepared(Prepared {
         limit: uf.params.len().min(MAX_ARGS),
         callee: Callee::User(uf),
@@ -7498,6 +7545,8 @@ pub(super) fn compiled(vm: &mut Vm, prep: &Prepared, dst: Option<u32>) -> bool {
             std::mem::forget(slot.as_mut().take());
         }
     }
+    // The block `prepare` pushed goes: the frame is never entered.
+    frame.slots.release_block_all();
     if !prep.fcall {
         *frame.this_mut() = None;
         *frame.scope_mut() = None;
@@ -8334,13 +8383,7 @@ pub(super) fn materialize(vm: &mut Vm, prep: Prepared) {
                 called: frame.called_mut().take(),
                 ..PendingCall::new(Func::Builtin(b))
             };
-            for (arg, sent) in call.inline_args.iter_mut().zip(frame.args_mut().drain(..)) {
-                *arg = sent;
-            }
-            #[allow(clippy::cast_possible_truncation)] // at most `MAX_ARGS`
-            {
-                call.inline_count = prep.n as u8;
-            }
+            call.args.extend(frame.args_mut().drain(..).take(prep.n));
             let at = prep.calls_len.min(caller.calls().len());
             caller.calls_mut().insert(at, call);
             return;
@@ -8357,28 +8400,19 @@ pub(super) fn materialize(vm: &mut Vm, prep: Prepared) {
         ..PendingCall::new(Func::User(uf))
     };
     let in_cvs = prep.n.min(frame.slots.cvs().len());
-    for (arg, slot) in call
-        .inline_args
-        .iter_mut()
-        .zip(&mut frame.slots.cvs_mut()[..in_cvs])
-    {
-        *arg = Value::from_opt(slot.as_mut().take());
+    for slot in &mut frame.slots.cvs_mut()[..in_cvs] {
+        call.args.push(Value::from_opt(slot.as_mut().take()));
     }
     // A variadic call's arguments past the compiled variables (`send_in`).
     if prep.n > in_cvs {
-        for (arg, sent) in call.inline_args[in_cvs..]
-            .iter_mut()
-            .zip(frame.args_mut().drain(..))
-        {
-            *arg = sent;
-        }
-    }
-    #[allow(clippy::cast_possible_truncation)] // at most `MAX_ARGS`
-    {
-        call.inline_count = prep.n as u8;
+        call.args
+            .extend(frame.args_mut().drain(..).take(prep.n - in_cvs));
     }
     let at = prep.calls_len.min(caller.calls().len());
     caller.calls_mut().insert(at, call);
+    // The block `prepare` pushed goes (its arguments moved out above),
+    // before the frame returns to the pool.
+    frame.slots.release_block_all();
     frame.release_unentered(&vm.empty_code);
 }
 
@@ -8594,7 +8628,6 @@ pub(super) fn prepare_pending(vm: &mut Vm, call: PendingCall) -> Result<Prepared
         || call.has_extra()
         || call.is_ctor
         || call.has_named
-        || call.inline_count != 0
         || !call.args.is_empty()
     {
         std::hint::cold_path();
@@ -8658,6 +8691,12 @@ pub(super) fn prepare_pending(vm: &mut Vm, call: PendingCall) -> Result<Prepared
         *frame.scope_mut() = scope;
         *frame.called_mut() = called;
         *frame.closure_mut() = closure;
+    }
+    // The callee's block on the VM stack before the arguments are sent
+    // into it (`zend_vm_stack_push_call_frame`); `enter_pooled` finds it
+    // there, `materialize` frees it.
+    if matches!(callee, Callee::User(_)) {
+        frame.slots.activate_fresh();
     }
     Ok(Prepared {
         callee,
@@ -8730,6 +8769,10 @@ fn user_call_static(
     ready_frame(frame, &uf);
     *frame.scope_mut() = scope;
     *frame.called_mut() = Some(called);
+    // The callee's block on the VM stack before the arguments are sent
+    // into it (`zend_vm_stack_push_call_frame`); `enter_pooled` finds it
+    // there, `materialize` frees it.
+    frame.slots.activate_fresh();
     Some(Prepared {
         limit,
         callee: Callee::User(uf),
@@ -8790,6 +8833,12 @@ fn user_call_function(
             (Callee::Native(b, PlainCall::Named), limit)
         }
     };
+    // The callee's block on the VM stack before the arguments are sent
+    // into it (`zend_vm_stack_push_call_frame`); `enter_pooled` finds it
+    // there, `materialize` frees it.
+    if matches!(callee, Callee::User(_)) {
+        frame.slots.activate_fresh();
+    }
     Some(Prepared {
         callee,
         limit,
@@ -8854,6 +8903,10 @@ fn user_call_method(
     *frame.this_mut() = (!is_static).then(|| o.clone());
     *frame.scope_mut() = scope;
     *frame.called_mut() = Some(Rc::clone(cls));
+    // The callee's block on the VM stack before the arguments are sent
+    // into it (`zend_vm_stack_push_call_frame`); `enter_pooled` finds it
+    // there, `materialize` frees it.
+    frame.slots.activate_fresh();
     Some(Prepared {
         limit,
         callee: Callee::User(uf),
@@ -8899,6 +8952,10 @@ fn user_call_object(
         frame.called_mut().clone_from(&d.called);
         *frame.closure_mut() = if d.fake { None } else { Some(o.clone()) };
         drop(internal);
+        // The callee's block on the VM stack before the arguments are sent
+        // into it (`zend_vm_stack_push_call_frame`); `enter_pooled` finds it
+        // there, `materialize` frees it.
+        frame.slots.activate_fresh();
         return Some(Prepared {
             limit: uf.params.len().min(MAX_ARGS),
             callee: Callee::User(uf),
@@ -8923,6 +8980,10 @@ fn user_call_object(
     *frame.this_mut() = Some(o.clone());
     *frame.scope_mut() = Some(scope);
     *frame.called_mut() = Some(Rc::clone(cls));
+    // The callee's block on the VM stack before the arguments are sent
+    // into it (`zend_vm_stack_push_call_frame`); `enter_pooled` finds it
+    // there, `materialize` frees it.
+    frame.slots.activate_fresh();
     Some(Prepared {
         limit,
         callee: Callee::User(uf),
@@ -9304,6 +9365,16 @@ impl Plan {
         self.leaf_at.get()
     }
 
+    /// The number of arguments the call passes.
+    pub(super) fn arg_count(&self) -> u8 {
+        self.n
+    }
+
+    /// The leaf state (`1`: settled for a light call).
+    pub(super) fn leaf_state(&self) -> u8 {
+        self.leaf.get()
+    }
+
     /// The callee's first op (after the `RECV`s of the passed arguments).
     pub(super) fn first_op(&self) -> usize {
         self.first_op
@@ -9313,6 +9384,26 @@ impl Plan {
     pub(super) fn done(&self) -> usize {
         self.done
     }
+
+    /// How many instructions past the site's `INIT` the caller goes on
+    /// after the call.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // a load and a subtraction
+    pub(super) fn resume_offset(&self) -> usize {
+        self.done - self.init_at
+    }
+}
+
+/// The plan of call site `site` of `code`, if it has one.
+///
+/// # Safety
+/// As [`call_plain`]'s read of it: the plan is not cleared while the
+/// reference lives (no request ends, no include takes the unit up again).
+#[inline(always)]
+#[allow(clippy::inline_always)] // two loads and a test, per planned call
+pub(super) unsafe fn site_plan(code: &crate::opcode::Code, site: usize) -> Option<&Plan> {
+    // SAFETY: the caller's.
+    unsafe { plan_slot(code, site)?.plan() }
 }
 
 /// Whether the callee of `plan` is a leaf: its tape from the first op on
@@ -9364,7 +9455,7 @@ fn leaf_of(plan: &Plan) -> bool {
 /// leaf body ([`leaf_of`]). Sets `plan.leaf` (1 yes, 2 no) and answers it.
 #[cold]
 #[inline(never)]
-fn light_settle(plan: &Plan) -> bool {
+pub(super) fn light_settle(plan: &Plan) -> bool {
     match plan.leaf.get() {
         1 => return true,
         2 => return false,
@@ -9481,6 +9572,152 @@ pub(super) unsafe fn light_call(
 ///
 /// # Safety
 /// `cvs` holds `k` values written by `light_call` for `plan`.
+/// [`light_call`] for the core loop's own entry of the call
+/// (`super::light_enter`): the arguments read through the caller's slot
+/// bases the loop holds (`ccvs`, `ctmps`, `clits`), each written once into
+/// its compiled variable as `ZEND_SEND_VAL`/`ZEND_SEND_VAR` write it (a
+/// variable's value copied, a temporary's moved, a literal copied), the
+/// variables past them undefined and the temporaries readied
+/// (`i_init_func_execute_data`). `false`, nothing changed, for an argument
+/// the general path must send (an undefined variable warns, a reference is
+/// dereferenced).
+///
+/// # Safety
+/// `plan`'s leaf state is settled (1); the bases are the current frame's
+/// (`caller`), `slots` the callee block's `ncv + ntmp` slots.
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
+#[allow(clippy::inline_always)] // the call's straight path
+pub(super) unsafe fn light_send(
+    caller: *mut crate::vm::Frame,
+    ccvs: *mut Value,
+    ctmps: *mut Value,
+    clits: *const Value,
+    plan: &Plan,
+    slots: *mut Value,
+) -> bool {
+    let (_, _, _, ncv, ntmp) = plan.leaf_at.get();
+    let (ncv, ntmp) = (ncv as usize, ntmp as usize);
+    let m = (plan.n as usize).min(ncv);
+    for i in 0..m {
+        // SAFETY: `i < n <= PLAN_ARGS`; the indices were validated for the
+        // caller's code when the plan was made, and `dst` is in the block.
+        unsafe {
+            let idx = *plan.idx.get_unchecked(i) as usize;
+            let dst = slots.add(i);
+            match *plan.kinds.get_unchecked(i) {
+                PLAN_CV => {
+                    let v = &*ccvs.add(idx);
+                    if php_runtime::hint::unexpected(
+                        v.ty_in(php_runtime::tymask::UNDEF | php_runtime::tymask::REFERENCE),
+                    ) {
+                        light_undo(&mut *caller, plan, slots, i);
+                        return false;
+                    }
+                    dst.write(v.clone());
+                }
+                PLAN_TMP => {
+                    let t = &mut *ctmps.add(idx);
+                    if php_runtime::hint::unexpected(t.ty_in(php_runtime::tymask::REFERENCE)) {
+                        light_undo(&mut *caller, plan, slots, i);
+                        return false;
+                    }
+                    dst.write(std::mem::take(t));
+                }
+                _ => dst.write((*clits.add(idx)).clone()),
+            }
+        }
+    }
+    // SAFETY: the block has `ncv + ntmp` slots.
+    unsafe {
+        for i in m..ncv {
+            std::ptr::write(slots.add(i), Value::UNDEF);
+        }
+        for i in 0..ntmp {
+            std::ptr::write(slots.add(ncv + i), Value::Null);
+        }
+    }
+    true
+}
+
+/// [`light_return`] for the core loop's own return of the call
+/// (`super::light_leave`): `ZEND_RETURN` and `zend_leave_helper`'s
+/// `i_free_compiled_variables`. The result (operand `val`) goes into the
+/// caller's result temporary (`EX(return_value)`, through the caller's
+/// temporaries base `ctmps`), and the block's counted values are
+/// released. `false`, nothing changed, when that could run user code (an
+/// object or array released: a destructor) or needs the VM (an undefined
+/// returned variable warns), or the result slot holds a counted value.
+///
+/// # Safety
+/// `slots` is the callee block's; `ctmps` the caller's temporaries.
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
+#[allow(clippy::inline_always)] // the return's straight path
+#[allow(clippy::cast_ptr_alignment)] // the literals are 16-byte values
+pub(super) unsafe fn light_ret(
+    ctmps: *mut Value,
+    plan: &Plan,
+    slots: *mut Value,
+    kind: u8,
+    idx: u32,
+) -> bool {
+    let (_, _, llits, ncv, ntmp) = plan.leaf_at.get();
+    let (ncv, ntmp) = (ncv as usize, ntmp as usize);
+    let total = ncv + ntmp;
+    let ri = match kind {
+        super::RET_CV if (idx as usize) < ncv => idx as usize,
+        super::RET_TMP if (idx as usize) < ntmp => ncv + idx as usize,
+        super::RET_LIT | super::RET_UNUSED => usize::MAX,
+        _ => {
+            std::hint::cold_path();
+            return false;
+        }
+    };
+    let dst: *mut Value = match plan.dst {
+        // SAFETY: the plan's result temporary is one of the caller's.
+        Some(t) => unsafe { ctmps.add(t as usize) },
+        None => std::ptr::null_mut(),
+    };
+    // SAFETY: the slots and `dst` are valid values.
+    unsafe {
+        if !dst.is_null() && (*dst).is_refcounted() {
+            std::hint::cold_path();
+            return false;
+        }
+        let moved = if dst.is_null() { usize::MAX } else { ri };
+        let mut counted = false;
+        for i in 0..total {
+            let v = &*slots.add(i);
+            if v.is_refcounted() {
+                if i != moved && !v.ty_in(php_runtime::tymask::STRING) {
+                    std::hint::cold_path();
+                    return false;
+                }
+                counted = true;
+            }
+        }
+        if ri < ncv && (*slots.add(ri)).is_undef() {
+            std::hint::cold_path();
+            return false;
+        }
+        if !dst.is_null() {
+            let result = if ri != usize::MAX {
+                std::ptr::replace(slots.add(ri), Value::UNDEF)
+            } else if kind == super::RET_LIT {
+                (*llits.cast::<Value>().add(idx as usize)).clone()
+            } else {
+                Value::Null
+            };
+            dst.write(result);
+        }
+        if counted {
+            light_release(slots, total, usize::MAX);
+        }
+    }
+    true
+}
+
 #[cold]
 #[inline(never)]
 unsafe fn light_undo(caller: &mut crate::vm::Frame, plan: &Plan, cvs: *mut Value, k: usize) {
@@ -9660,7 +9897,13 @@ unsafe fn light_release(block: *mut Value, total: usize, skip: usize) {
 /// `slots` holds the light frame of `l`; afterwards it holds nothing.
 #[cold]
 #[inline(never)]
-pub(super) unsafe fn light_materialize(vm: &mut Vm, plan: &Plan, slots: *mut Value, ip: usize) {
+pub(super) unsafe fn light_materialize(
+    vm: &mut Vm,
+    plan: &Plan,
+    slots: *mut Value,
+    ip: usize,
+    ex: *mut crate::vm_stack::ExecuteData,
+) {
     let (_, _, _, ncv, ntmp) = plan.leaf_at.get();
     let (ncv, ntmp) = (ncv as usize, ntmp as usize);
     let live = vm.frames.len();
@@ -9703,5 +9946,9 @@ pub(super) unsafe fn light_materialize(vm: &mut Vm, plan: &Plan, slots: *mut Val
     frame.set_ip(ip);
     frame.set_direct(true);
     frame.set_plain(true);
+    // The light call's block goes (its values are the frame's now) before
+    // the frame's own goes on the stack in its place.
+    // SAFETY: `ex` is the current stack's top frame (`light_run`'s).
+    unsafe { (*crate::vm_stack::current()).free_call_frame(ex) };
     vm.frames.enter_pooled(live);
 }

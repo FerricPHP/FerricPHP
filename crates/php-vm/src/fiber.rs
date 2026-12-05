@@ -113,6 +113,21 @@ pub struct FiberData {
     /// High-water native stack address of this fiber's coroutine stack,
     /// preserved across yields/resumes for `zend_call_stack_overflowed()`.
     native_stack_base: usize,
+    /// The fiber's VM stack (`zend_fiber`'s `vm_stack`, made with
+    /// `ZEND_FIBER_VM_STACK_SIZE` pages by `zend_fiber_execute`): its
+    /// frames' blocks, which stay there while it is suspended. Made at
+    /// the first switch into the fiber, freed when it terminates.
+    vm_stack: Option<Box<crate::vm_stack::VmStack>>,
+}
+
+impl Drop for FiberData {
+    /// The frames of a fiber that never finished go top-down (each block
+    /// its stack's top as it goes), before the stack they are on.
+    fn drop(&mut self) {
+        while let Some(f) = self.frames.pop() {
+            drop(f);
+        }
+    }
 }
 
 impl FiberData {
@@ -138,6 +153,7 @@ impl FiberData {
             target: None,
             is_target: false,
             native_stack_base: 0,
+            vm_stack: None,
         }
     }
 }
@@ -362,9 +378,15 @@ impl Vm {
             let to = context_of(fiber, Some(from.id));
             self.observer_fiber_switch(&from, &to);
         }
-        let Some((co, base, frames, depth, er, nested)) = with(fiber, |d| {
+        let Some((co, base, frames, depth, er, nested, fiber_vm_stack)) = with(fiber, |d| {
             d.state = FiberState::Running;
             d.transfer = Some(input);
+            let fiber_vm_stack: *mut crate::vm_stack::VmStack =
+                &raw mut **d.vm_stack.get_or_insert_with(|| {
+                    Box::new(crate::vm_stack::VmStack::with_page_size(
+                        crate::vm_stack::FIBER_PAGE_SIZE,
+                    ))
+                });
             (
                 d.co.clone(),
                 d.base,
@@ -372,6 +394,7 @@ impl Vm {
                 d.depth,
                 d.error_reporting,
                 std::mem::take(&mut d.nested),
+                fiber_vm_stack,
             )
         }) else {
             return Ok(Value::Null);
@@ -380,6 +403,10 @@ impl Vm {
             return Ok(Value::Null);
         };
         let prefix = self.fiber_install_prefix(base);
+        // `EG(vm_stack)` is the fiber's while it runs
+        // (`zend_fiber_switch_context` swaps it); its frames' blocks are
+        // there already.
+        let resumer_vm_stack = crate::vm_stack::set_current(fiber_vm_stack);
         self.frames.extend(frames);
         let saved_depth = std::mem::replace(&mut self.depth, depth);
         let saved_er = std::mem::replace(&mut self.error_reporting, er);
@@ -414,16 +441,19 @@ impl Vm {
         let fiber_depth = std::mem::replace(&mut self.depth, saved_depth);
         let fiber_er = std::mem::replace(&mut self.error_reporting, saved_er);
         let frames = if self.frames.len() > base {
-            self.frames.split_off(base)
+            self.frames.split_off_keeping_blocks(base)
         } else {
             Vec::new()
         };
+        crate::vm_stack::set_current(resumer_vm_stack);
         self.fiber_restore_prefix(prefix);
         let out = with(fiber, |d| {
             if finished {
                 d.state = FiberState::Dead;
                 d.co = None;
                 d.suspender = None;
+                debug_assert!(frames.is_empty());
+                d.vm_stack = None;
             } else {
                 d.frames = frames;
                 d.depth = fiber_depth;

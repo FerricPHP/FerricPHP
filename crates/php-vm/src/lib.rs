@@ -61,6 +61,7 @@ mod typed_refs;
 pub mod types;
 mod variance;
 pub mod vm;
+pub mod vm_stack;
 mod weakref;
 
 pub use auto_globals::{AutoGlobalCallback, AUTO_GLOBAL_NAMES};
@@ -247,6 +248,7 @@ impl Vm {
         let empty_code = opcode::Code::new(opcode::OpArray::default());
         Vm {
             frames: vm::FrameStack::new(),
+            main_stack_release: vm::MainStackRelease,
             functions: class::NameMap::default(),
             classes: vm::Versioned::default(),
             class_order: vm::Versioned::default(),
@@ -366,11 +368,6 @@ impl Vm {
             tape_throw: None,
             tape_base: 0,
             tape_base_value: Value::Null,
-            light_slots: php_memlimit::persistent(|| {
-                (0..exec::tape::calls::LIGHT_SLOTS)
-                    .map(|_| std::mem::MaybeUninit::uninit())
-                    .collect()
-            }),
             builtin_deprecation_reported: false,
             empty_code,
             empty_vars: Rc::new(RefCell::new(vm::VarStore::default())),

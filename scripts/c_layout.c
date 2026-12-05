@@ -11,6 +11,7 @@
 #include "php.h"
 #include "zend_types.h"
 #include "zend_compile.h"
+#include "zend_execute.h"
 #define S(t) printf("sizeof(%s) = %zu\n", #t, sizeof(t))
 #define O(t,f) printf("  offsetof(%s, %s) = %zu\n", #t, #f, offsetof(t,f))
 int main(void) {
@@ -20,6 +21,7 @@ int main(void) {
   S(zend_refcounted_h); O(zend_refcounted_h,refcount); O(zend_refcounted_h,u);
   S(zend_array); O(zend_array,gc); O(zend_array,u); O(zend_array,nTableMask); O(zend_array,arData); O(zend_array,nNumUsed); O(zend_array,nNumOfElements); O(zend_array,nTableSize); O(zend_array,nInternalPointer); O(zend_array,nNextFreeElement); O(zend_array,pDestructor);
   S(zend_reference); O(zend_reference,gc); O(zend_reference,val); O(zend_reference,sources);
+  S(struct _zend_vm_stack); O(struct _zend_vm_stack,top); O(struct _zend_vm_stack,end); O(struct _zend_vm_stack,prev);
   S(zend_execute_data); O(zend_execute_data,opline); O(zend_execute_data,call); O(zend_execute_data,return_value); O(zend_execute_data,func); O(zend_execute_data,This); O(zend_execute_data,prev_execute_data); O(zend_execute_data,symbol_table); O(zend_execute_data,run_time_cache); O(zend_execute_data,extra_named_params);
   S(zend_object); O(zend_object,gc); O(zend_object,handle); O(zend_object,ce); O(zend_object,handlers); O(zend_object,properties); O(zend_object,properties_table);
   S(zend_op); O(zend_op,handler); O(zend_op,op1); O(zend_op,op2); O(zend_op,result); O(zend_op,extended_value); O(zend_op,lineno); O(zend_op,opcode); O(zend_op,op1_type); O(zend_op,op2_type); O(zend_op,result_type);
