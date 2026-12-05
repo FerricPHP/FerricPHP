@@ -202,33 +202,53 @@ impl Sha256 {
         }
     }
 
+    /// `SHA256Transform`: the 64 rounds over one block, eight at a time
+    /// with the working variables renamed rather than shifted, the message
+    /// schedule kept as a rolling window of 16 words, and `Ch`/`Maj` in
+    /// their equivalent three-operation forms.
     fn transform(state: &mut [u32; 8], block: &[u8]) {
-        let mut w = [0u32; 64];
-        w[..16].copy_from_slice(&be_words::<16>(block));
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
+        macro_rules! round {
+            ($w:ident, $t:expr, $a:ident, $b:ident, $c:ident, $d:ident,
+             $e:ident, $f:ident, $g:ident, $h:ident) => {{
+                let t: usize = $t;
+                let wt = if t < 16 {
+                    $w[t]
+                } else {
+                    let w15 = $w[(t - 15) & 15];
+                    let w2 = $w[(t - 2) & 15];
+                    let s0 = w15.rotate_right(7) ^ w15.rotate_right(18) ^ (w15 >> 3);
+                    let s1 = w2.rotate_right(17) ^ w2.rotate_right(19) ^ (w2 >> 10);
+                    let x = $w[t & 15]
+                        .wrapping_add(s0)
+                        .wrapping_add($w[(t - 7) & 15])
+                        .wrapping_add(s1);
+                    $w[t & 15] = x;
+                    x
+                };
+                let t1 = $h
+                    .wrapping_add($e.rotate_right(6) ^ $e.rotate_right(11) ^ $e.rotate_right(25))
+                    .wrapping_add($g ^ ($e & ($f ^ $g)))
+                    .wrapping_add(K256[t])
+                    .wrapping_add(wt);
+                let t2 = ($a.rotate_right(2) ^ $a.rotate_right(13) ^ $a.rotate_right(22))
+                    .wrapping_add(($a & $b) | ($c & ($a | $b)));
+                $d = $d.wrapping_add(t1);
+                $h = t1.wrapping_add(t2);
+            }};
         }
-        let mut v = *state;
-        for i in 0..64 {
-            let [a, b, c, d, e, f, g, h] = v;
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ (!e & g);
-            let t1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K256[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-            v = [t1.wrapping_add(t2), a, b, c, d.wrapping_add(t1), e, f, g];
+        let mut w = be_words::<16>(block);
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+        for i in (0..64).step_by(8) {
+            round!(w, i, a, b, c, d, e, f, g, h);
+            round!(w, i + 1, h, a, b, c, d, e, f, g);
+            round!(w, i + 2, g, h, a, b, c, d, e, f);
+            round!(w, i + 3, f, g, h, a, b, c, d, e);
+            round!(w, i + 4, e, f, g, h, a, b, c, d);
+            round!(w, i + 5, d, e, f, g, h, a, b, c);
+            round!(w, i + 6, c, d, e, f, g, h, a, b);
+            round!(w, i + 7, b, c, d, e, f, g, h, a);
         }
-        for (s, x) in state.iter_mut().zip(v) {
+        for (s, x) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
             *s = s.wrapping_add(x);
         }
     }
