@@ -2248,7 +2248,11 @@ fn apply_options(vm: &mut Vm, d: &UnserRc, opts: &ZArray, func: &str) -> VmResul
 
 /// The deepest array nesting [`PlainParser`] takes.
 const PLAIN_MAX_DEPTH: u32 = 64;
-const PLAIN_MAX_LEN: usize = 256 * 1024;
+/// The longest text [`PlainParser`] takes. The `oom_unserialize_*`
+/// tests' payloads (megabytes) stay with `Unserializer`, whose `var_hash`
+/// memory counts as php-src's does; MediaWiki's localisation message
+/// list (~300 KB) is below it.
+const PLAIN_MAX_LEN: usize = 1024 * 1024;
 
 /// Parses data made only of `N;`, `b:`, `i:`, `d:`, `s:` and `a:` with
 /// well-formed, in-range payloads and no duplicate keys, straight into
@@ -2432,6 +2436,12 @@ impl<'a> PlainParser<'a> {
             let key = self.key()?;
             let v = self.value(depth + 1)?;
             if t.insert(key, v).is_some() {
+                return None;
+            }
+            // Over `memory_limit`: given up at once (what was built is
+            // freed), so that `Unserializer` reports the fatal error where
+            // php-src does, before the allocations reach the hard limit.
+            if php_memlimit::is_pending() {
                 return None;
             }
         }
