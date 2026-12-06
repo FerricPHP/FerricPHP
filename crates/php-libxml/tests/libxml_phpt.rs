@@ -237,16 +237,18 @@ fn disable_entity_loader() {
     assert!(!String::from_utf8_lossy(&doc.dump(false, None)).contains("SECRET_DATA"));
     let m = messages();
     // The I/O warning comes from libxml2's internal entity context and is
-    // formatted by xmlReportError; the follow-up "Failure to process
-    // entity" / "Entity 'xxe' not defined" warnings of the .phpt are only
-    // raised by newer libxml2 releases than the system's 2.9.14.
-    assert_eq!(
-        m[0],
-        format!(
-            "I/O warning : failed to load external entity \"{}/payload.txt\"",
-            dir.display()
-        )
+    // formatted by xmlReportError (2.9.14); newer releases word it
+    // differently, and add the "Failure to process entity" / "Entity 'xxe'
+    // not defined" warnings of the .phpt.
+    let old = format!(
+        "I/O warning : failed to load external entity \"{}/payload.txt\"",
+        dir.display()
     );
+    let new = format!(
+        "failed to load \"{}/payload.txt\": No such file or directory",
+        dir.display()
+    );
+    assert!(m[0] == old || m[0].starts_with(&new), "{m:?}");
     assert!(io::disable_entity_loader(false));
     std::fs::remove_dir_all(dir).unwrap();
     reset();

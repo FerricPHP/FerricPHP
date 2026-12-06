@@ -35,6 +35,15 @@ fn rows(data: &str, cols: usize) -> Vec<Vec<&str>> {
 #[test]
 fn fixtures_match_php() {
     let Some(root) = ext_root() else { return };
+    // The rows are where the system libmagic 5.45 agrees with php-src's
+    // bundled copy; another release describes some files differently.
+    if php_fileinfo::magic::version() != 545 {
+        eprintln!(
+            "skipped: system libmagic {} is not 5.45",
+            php_fileinfo::magic::version()
+        );
+        return;
+    }
     let mut finfo = Finfo::open(0, None, &mut no_warnings).expect("default database");
     let mut checked = 0;
     for row in rows(include_str!("data/oracle.tsv"), 3) {

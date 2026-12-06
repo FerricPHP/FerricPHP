@@ -318,9 +318,10 @@ fn xpath_generic_channel_warning() {
         .into_iter()
         .map(|d| String::from_utf8_lossy(&d.message).into_owned())
         .collect();
+    // libxml2 2.9.14's wording, then newer releases'.
     assert!(
-        msgs.iter()
-            .any(|m| m == "xmlXPathCompOpEval: function test not found"),
+        msgs.iter().any(|m| m == "xmlXPathCompOpEval: function test not found"
+            || m == "Unregistered function: foo:test"),
         "{msgs:?}"
     );
 }

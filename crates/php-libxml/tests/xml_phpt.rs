@@ -340,7 +340,13 @@ fn bug26614_positions() {
                 _ => None,
             })
             .collect();
-        assert_eq!(pos, vec![(2, 9), (9, 55)], "{desc}");
+        // bug26614_libxml_pre2_11.phpt / bug26614_libxml_gte2_11.phpt.
+        let expected = if php_libxml::constants::libxml_version() >= 21100 {
+            vec![(2, 50), (9, 96)]
+        } else {
+            vec![(2, 9), (9, 55)]
+        };
+        assert_eq!(pos, expected, "{desc}");
     }
 }
 
