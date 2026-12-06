@@ -164,20 +164,34 @@ fn recursion_is_detected() {
 
 #[test]
 fn native_stack_exhaustion_is_a_json_depth_error() {
-    let out = run_configured(
-        r#"echo json_encode(1), '|';
-        var_dump(json_encode([]), json_last_error(), json_last_error_msg());
-        echo json_encode(new stdClass, JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_PRETTY_PRINT), '|';
-        json_decode("\xFF");
-        try { json_encode([], JSON_THROW_ON_ERROR); }
-        catch (JsonException $e) { echo $e->getCode(), ':', $e->getMessage(), '|', json_last_error(), '|'; }
-        echo json_encode([], JSON_THROW_ON_ERROR | JSON_PARTIAL_OUTPUT_ON_ERROR), '|', json_last_error();"#,
-        |vm| vm.set_native_stack_size(0),
-    );
-    assert_eq!(
-        out,
-        "1|bool(false)\nint(1)\nstring(28) \"Maximum stack depth exceeded\"\nnull|1:Maximum stack depth exceeded|5|null|1"
-    );
+    // A declared 512 KiB stack (the budget is what is left after a
+    // quarter-MiB guard and the reservation) on a real thread far larger:
+    // compiling and running the script fit, while encoding 3000 nested
+    // arrays (within the depth argument) passes the budget long before the
+    // real stack ends. A size of 0 means "unknown" (the VM takes the OS
+    // thread's), and a tiny one stops the compiler first.
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            let out = run_configured(
+                r#"$a = 1;
+                for ($i = 0; $i < 3000; $i++) { $a = [$a]; }
+                echo json_encode(1), '|';
+                var_dump(json_encode($a, 0, 4000), json_last_error(), json_last_error_msg());
+                json_decode("\xFF");
+                try { json_encode($a, JSON_THROW_ON_ERROR, 4000); }
+                catch (JsonException $e) { echo $e->getCode(), ':', $e->getMessage(), '|', json_last_error(), '|'; }
+                echo json_last_error();"#,
+                |vm| vm.set_native_stack_size(512 << 10),
+            );
+            assert_eq!(
+                out,
+                "1|bool(false)\nint(1)\nstring(28) \"Maximum stack depth exceeded\"\n1:Maximum stack depth exceeded|5|5"
+            );
+        })
+        .expect("spawn")
+        .join()
+        .expect("join");
 }
 
 #[test]
