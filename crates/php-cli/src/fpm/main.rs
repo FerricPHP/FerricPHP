@@ -1347,11 +1347,18 @@ fn worker(cfg: &Config, m: &master::Master, pi: usize, slot: usize, id: &Ident) 
         }
     }
     if slow_fd.is_some() {
+        // The interrupt is this (the VM's) thread's: with `zts` the flags
+        // are per thread, and the watcher's own would never be looked at.
+        #[cfg(feature = "zts")]
+        let vm_thread = php_vm::interrupt::current_signal_handle();
         let _ = std::thread::Builder::new()
             .name("fpm-slowlog".into())
             .spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 if sb.trace_pending(slot) {
+                    #[cfg(feature = "zts")]
+                    vm_thread.request_interrupt();
+                    #[cfg(not(feature = "zts"))]
                     php_vm::interrupt::request_interrupt();
                 }
             });
