@@ -95,7 +95,7 @@ pub const ZIP_SOURCE_SEEK_WRITE: zip_source_cmd_t = 12;
 pub const ZIP_SOURCE_TELL_WRITE: zip_source_cmd_t = 13;
 pub const ZIP_SOURCE_SUPPORTS: zip_source_cmd_t = 14;
 pub const ZIP_SOURCE_REMOVE: zip_source_cmd_t = 15;
-pub const ZIP_SOURCE_SUPPORTS_REOPEN: zip_source_cmd_t = 21;
+pub const ZIP_SOURCE_SUPPORTS_REOPEN: zip_source_cmd_t = 20;
 
 /// `ZIP_RDONLY` for `zip_open()`.
 pub const ZIP_RDONLY: c_int = 16;
