@@ -32,7 +32,12 @@ fn run(code: &str) -> String {
     let streams = php_ext_streams::Streams;
     let zlib = php_ext_zlib::Zlib;
     let bz2 = php_ext_zlib::Bz2;
-    let exts: [&dyn Extension; 3] = [&streams, &zlib, &bz2];
+    // ext/standard's strings as every binary has them: its `str_repeat()`
+    // checks the memory limit before it allocates (memory_limit_model);
+    // the VM's core fallback does not, and an 8 MiB block past the hard
+    // ceiling then aborts the test binary.
+    let strings = php_ext_stdstr::StdStr;
+    let exts: [&dyn Extension; 4] = [&streams, &zlib, &bz2, &strings];
     let mut vm = Vm::with_extensions(&VmOptions::default(), Box::new(sink.clone()), &exts);
     vm.run_script(format!("<?php {code}").as_bytes(), "test.php");
     drop(vm);
