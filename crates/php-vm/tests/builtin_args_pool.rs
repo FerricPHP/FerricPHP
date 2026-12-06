@@ -29,6 +29,19 @@ impl Write for Sink {
 #[test]
 fn nested_builtin_calls_leave_memory_usage_where_it_was() {
     let _memlimit_guard = crate::lock();
+    // Twelve levels of `array_map()` nest native frames: more than a test
+    // thread's 2 MiB stack holds in the unoptimised test profile, where
+    // the VM's stack guard would end the script ("Maximum call stack
+    // size ... reached").
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(run_nested)
+        .expect("test thread")
+        .join()
+        .expect("nested builtin calls");
+}
+
+fn run_nested() {
     let sink = Sink::default();
     let mut vm = common::vm_with_stdlib(&VmOptions::default(), Box::new(sink.clone()));
     let status = vm.run_script(
