@@ -184,6 +184,23 @@ pub fn peer_closed(fd: RawFd) -> bool {
     r > 0 && p.revents & (libc::POLLRDHUP | libc::POLLHUP | libc::POLLERR) != 0
 }
 
+/// Whether the connection is closed both ways or failed (`POLLHUP`,
+/// `POLLERR`), without waiting. A peer that only shut down its sending
+/// side (`shutdown(SHUT_WR)` once it sent its request) still reads, so
+/// this is `false` then; on a Unix socket a peer that closed it is
+/// `true`. Over TCP the two look alike until a write fails (a reset is
+/// `true`).
+pub fn peer_hung_up(fd: RawFd) -> bool {
+    let mut p = libc::pollfd {
+        fd,
+        events: 0,
+        revents: 0,
+    };
+    // SAFETY: one valid `pollfd` that lives for the whole call.
+    let r = unsafe { libc::poll(&raw mut p, 1, 0) };
+    r > 0 && p.revents & (libc::POLLHUP | libc::POLLERR) != 0
+}
+
 /// A pipe, both ends close-on-exec (`pipe2(O_CLOEXEC)`).
 pub fn pipe() -> std::io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
     let mut fds = [0 as libc::c_int; 2];

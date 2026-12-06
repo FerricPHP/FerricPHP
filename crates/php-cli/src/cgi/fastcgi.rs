@@ -686,9 +686,12 @@ impl Connection {
     /// nothing until the script ends; there a gone client shows only when
     /// a write fails.
     ///
-    /// - `FCGI_ABORT_REQUEST` for the request, or the end of the
-    ///   connection: [`Peer::Gone`]. After an abort the connection stays
-    ///   usable: the request still ends with `END_REQUEST`.
+    /// - `FCGI_ABORT_REQUEST` for the request, or the connection closed
+    ///   both ways ([`sys::peer_hung_up`]): [`Peer::Gone`]. After an abort
+    ///   the connection stays usable: the request still ends with
+    ///   `END_REQUEST`. A web server that only stopped sending
+    ///   (`shutdown(SHUT_WR)` after its request) still reads the answer:
+    ///   the watch stops, as php-src never looks.
     /// - `BEGIN_REQUEST` for another id: refused with `FCGI_CANT_MPX_CONN`
     ///   (`FCGI_MPXS_CONNS` is 0), its later records skipped.
     /// - `GET_VALUES`: answered; another management record:
@@ -715,7 +718,7 @@ impl Connection {
             let waiting = match sys::peek(fd, &mut head) {
                 sys::Peeked::Bytes(n) => n,
                 sys::Peeked::Nothing => return Peer::Waiting,
-                sys::Peeked::Closed => return self.lost(),
+                sys::Peeked::Closed => return self.end_of_input(fd),
                 sys::Peeked::Failed(errno) => return self.failed(errno),
             };
             if waiting < HEADER_LEN {
@@ -747,7 +750,7 @@ impl Connection {
             let waiting = match sys::peek(fd, &mut rec) {
                 sys::Peeked::Bytes(n) => n,
                 sys::Peeked::Nothing => return self.partial(fd),
-                sys::Peeked::Closed => return self.lost(),
+                sys::Peeked::Closed => return self.end_of_input(fd),
                 sys::Peeked::Failed(errno) => return self.failed(errno),
             };
             if waiting < rec.len() {
@@ -826,11 +829,24 @@ impl Connection {
         Peer::Gone
     }
 
+    /// The web server sends nothing more: gone when the connection is
+    /// closed both ways, else it stopped sending but reads the answer
+    /// (its side shut down once the request was sent, as php-src's FPM
+    /// tests do), and the request runs on unwatched (the socket stays
+    /// readable at its end, so the watch would only fire again).
+    fn end_of_input(&self, fd: RawFd) -> Peer {
+        if sys::peer_hung_up(fd) {
+            self.lost()
+        } else {
+            self.stop_watching()
+        }
+    }
+
     /// Part of a record arrived: the rest is waited for unless the web
-    /// server closed its side.
+    /// server stopped sending.
     fn partial(&self, fd: RawFd) -> Peer {
         if sys::peer_closed(fd) {
-            self.lost()
+            self.end_of_input(fd)
         } else {
             Peer::Waiting
         }
