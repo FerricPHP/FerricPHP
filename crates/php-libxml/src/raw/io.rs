@@ -227,9 +227,11 @@ pub(crate) unsafe extern "C" fn output_buffer_trampoline(
     if let Ok(buf) = result {
         buf
     } else {
-        if !encoder.is_null() {
-            // SAFETY: libxml2 < 2.14.4 leaves the encoder to the factory on
-            // failure; we close it exactly once.
+        // libxml2 before 2.14.4 leaves the encoder to the factory on
+        // failure; later releases close it themselves after the callback
+        // fails, so closing it here too frees it twice (php-src GH-23678).
+        if !encoder.is_null() && crate::constants::libxml_version() < 21404 {
+            // SAFETY: the encoder libxml2 handed over; closed exactly once.
             unsafe { ffi::xmlCharEncCloseFunc(encoder) };
         }
         std::ptr::null_mut()
