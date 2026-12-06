@@ -27,7 +27,8 @@ pub const FL_NODIR: i64 = 2;
 pub const FL_COMPRESSED: i64 = 4;
 /// `ZIP_FL_UNCHANGED`.
 pub const FL_UNCHANGED: i64 = 8;
-/// `ZIP_FL_RECOMPRESS` (deprecated since PHP 8.3; removed from libzip 1.10).
+/// `ZIP_FL_RECOMPRESS` (deprecated since PHP 8.3; libzip 1.10 moved it to
+/// its deprecated block, still compiled in).
 pub const FL_RECOMPRESS: i64 = 16;
 /// `ZIP_FL_ENCRYPTED`.
 pub const FL_ENCRYPTED: i64 = 32;
@@ -86,11 +87,8 @@ pub const OPSYS_UNIX: i64 = 3;
 /// `ZIP_OPSYS_DEFAULT`.
 pub const OPSYS_DEFAULT: i64 = OPSYS_UNIX;
 
-/// `ZIP_LENGTH_TO_END`: `-1` since libzip 1.10.1, `0` before (`php_zip.h`).
-#[cfg(libzip_1_10)]
-pub const LENGTH_TO_END: i64 = -1;
-/// `ZIP_LENGTH_TO_END`: `-1` since libzip 1.10.1, `0` before (`php_zip.h`).
-#[cfg(not(libzip_1_10))]
+/// `ZIP_LENGTH_TO_END`: `0`, as libzip 1.10.1+ defines it (`zip.h`) and
+/// `php_zip.h` does for older libzip.
 pub const LENGTH_TO_END: i64 = 0;
 
 /// libzip error codes (`ZIP_ER_*`).
@@ -214,7 +212,8 @@ pub fn class_constants() -> Vec<ClassConstant> {
         int("FL_COMPRESSED", FL_COMPRESSED),
         int("FL_UNCHANGED", FL_UNCHANGED),
     ];
-    #[cfg(not(libzip_1_10))]
+    // `#ifdef ZIP_FL_RECOMPRESS`: libzip 1.10+ still defines it, in its
+    // `#ifndef ZIP_DISABLE_DEPRECATED` block, which php-src leaves enabled.
     v.push(ClassConstant {
         name: "FL_RECOMPRESS",
         value: ConstValue::Int(FL_RECOMPRESS),
