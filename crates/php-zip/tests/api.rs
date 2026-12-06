@@ -111,7 +111,13 @@ fn streams_and_wrapper() {
     let mut s = z.get_stream(b"foo").unwrap().unwrap();
     assert_eq!(s.ops_label(), "zip");
     assert_eq!(s.orig_path.as_deref(), Some(&b"foo"[..]));
-    assert!(!s.is_seekable() || s.seek(0, 0) == -1);
+    // An entry stored without compression seeks under libzip 1.9.1+
+    // (`zip_file_is_seekable`), as php8.5's stream does with it.
+    assert!(if s.is_seekable() {
+        s.seek(0, 0) == 0
+    } else {
+        s.seek(0, 0) == -1
+    });
     // The stream keeps the archive alive after the object lets go of it.
     z.destroy(&mut host).unwrap();
     assert_eq!(s.copy_to_mem(None).as_deref(), Some(&b"foo\n\n"[..]));
@@ -234,7 +240,30 @@ fn info_and_version() {
     assert!(rows
         .iter()
         .any(|(k, v)| *k == "AES-256 encryption" && v == "Yes"));
+    // Whether the linked libzip has zstd (Ubuntu 26.04's has; php8.5
+    // against it says "Yes").
     assert!(rows
         .iter()
-        .any(|(k, v)| *k == "ZSTD compression" && v == "No"));
+        .any(|(k, v)| *k == "ZSTD compression" && (v == "No" || v == "Yes")));
+}
+
+/// `ZipArchive::LENGTH_TO_END` is libzip's `ZIP_LENGTH_TO_END` (0), and
+/// `FL_RECOMPRESS` stays defined under libzip 1.10+ (its deprecated block,
+/// which php-src leaves enabled): php8.5 against libzip 1.11.4 has both.
+#[test]
+fn length_to_end_and_fl_recompress_match_php() {
+    let consts = php_zip::consts::class_constants();
+    let int = |name: &str| {
+        consts
+            .iter()
+            .find(|c| c.name == name)
+            .map(|c| match c.value {
+                php_zip::consts::ConstValue::Int(i) => i,
+                php_zip::consts::ConstValue::Str(_) => panic!("{name} is a string"),
+            })
+    };
+    assert_eq!(int("LENGTH_TO_END"), Some(0));
+    assert_eq!(int("FL_RECOMPRESS"), Some(16));
+    let recompress = consts.iter().find(|c| c.name == "FL_RECOMPRESS").unwrap();
+    assert_eq!(recompress.deprecated_since, Some("8.3"));
 }

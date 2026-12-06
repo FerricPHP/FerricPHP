@@ -121,13 +121,14 @@ fn rsa_primitives() {
     );
     assert_eq!(o.public_decrypt(&c, &pk, 1).unwrap().unwrap(), b"hello");
     assert_eq!(o.private_encrypt(&[b'x'; 200], &sk, 1).unwrap(), None);
-    assert_eq!(
-        errors(&mut o),
-        [
-            "error:0200006E:rsa routines::data too large for key size",
-            "error:1C880004:Provider routines::RSA lib"
-        ]
-    );
+    let errs = errors(&mut o);
+    // OpenSSL 3.5 queues a third error, as php8.5 linked against it shows.
+    let three = [
+        "error:0200006E:rsa routines::data too large for key size",
+        "error:1C880004:Provider routines::RSA lib",
+        "error:030000EA:digital envelope routines::provider signature failure",
+    ];
+    assert!(errs == three[..2] || errs == three, "{errs:?}");
     assert_eq!(
         o.public_encrypt(b"x", &KeyArg::Str(b"nope"), 1, None)
             .unwrap(),

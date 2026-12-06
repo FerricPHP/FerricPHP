@@ -650,7 +650,8 @@ fn sqlite3_16_17_18_19_misc() {
     assert_eq!(
         print_r(&v),
         format!(
-            "Array\n(\n    [versionString] => 3.45.1\n    [versionNumber] => {}\n)\n",
+            "Array\n(\n    [versionString] => {}\n    [versionNumber] => {}\n)\n",
+            php_sqlite::sqlite_version(),
             php_sqlite::sqlite_version_number()
         )
     );
