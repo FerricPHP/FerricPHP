@@ -63,7 +63,8 @@ foreach ($streams as $name => $open) {
         } elseif ($opt === 'CURLOPT_WRITEHEADER') {
             var_dump(strtolower(substr($got, 0, 19)));
         } else {
-            var_dump(stripos($got, 'closing connection') !== false);
+            // libcurl's wording: "Closing connection", "shutting down connection" (8.x).
+            var_dump(stripos($got, 'closing connection') !== false || stripos($got, 'shutting down connection') !== false);
         }
         unset($ch);
         fclose($h);
