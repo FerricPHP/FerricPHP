@@ -35,3 +35,10 @@ ext/pdo_mysql/tests/pdo_mysql___construct.phpt
 ext/pdo_mysql/tests/pdo_mysql_prepare_native_clear_error.phpt
 # - the 33-character MariaDB version string overflows the test's VARCHAR(25)
 ext/pdo_mysql/tests/pdo_mysql_stmt_nextrowset.phpt
+# MariaDB 11 on this host (6 Dec 2026): `/usr/bin/php8.5 -d memory_limit=1G` (8.5.12) fails these
+# identically:
+# - utf8mb4's connection collation after mysqli_change_user() is utf8mb4_general_ci, not the
+#   server's utf8mb4_uca1400_ai_ci the test expects ("[015] Expecting collation ...")
+ext/mysqli/tests/mysqli_change_user_set_names.phpt
+# - mysqli_info($link) and $mysqli->info differ right after connecting (AssertionError at line 198)
+ext/mysqli/tests/mysqli_class_mysqli_interface.phpt
