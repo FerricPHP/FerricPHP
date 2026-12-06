@@ -851,8 +851,48 @@ fn normalize(out: &str) -> String {
         .join("\n")
 }
 
+/// Runs the calling test again in a child process, alone, under the umask
+/// and time zone the fixtures were recorded with, and asserts that it
+/// passed there; `true` in that child (go on with the test). New entries
+/// get 0666 less the process umask (0002 there), and zip's DOS times are
+/// local times (`localtime_r`/`mktime`, as php-src's), recorded in
+/// Australia/Brisbane (UTC+10, no daylight saving). Both are process-wide,
+/// so neither is changed in the shared test process.
+fn under_recorded_host(name: &str) -> bool {
+    const CHILD: &str = "PHP_PHAR_UMASK_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        // SAFETY: umask has no preconditions; this process runs this test
+        // alone.
+        unsafe { libc::umask(0o002) };
+        return true;
+    }
+    let prefix = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+    let full = if prefix.is_empty() {
+        name.to_string()
+    } else {
+        format!("{prefix}::{name}")
+    };
+    let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([full.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .env("TZ", "Australia/Brisbane")
+        .output()
+        .expect("spawn child");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "{text}");
+    false
+}
+
 #[test]
 fn scenarios_match_php() {
+    if !under_recorded_host("scenarios_match_php") {
+        return;
+    }
     let mut failures = Vec::new();
     for name in scenarios() {
         let Ok(expected) = std::fs::read_to_string(scenarios_dir().join(format!("{name}.out")))

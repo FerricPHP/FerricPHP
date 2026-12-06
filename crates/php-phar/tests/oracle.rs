@@ -32,7 +32,11 @@ use php_phar::registry;
 use php_streams::wrapper::Wrapper;
 
 fn fixtures() -> PathBuf {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-phar")).join("tests/fixtures")
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-phar")).join("tests/fixtures");
+    // Resolved: phar reports archives by their real path, which the
+    // listings' `%DIR%` replaces (the `..` stays when the tests are built
+    // into php-cli's suite binary).
+    std::fs::canonicalize(&dir).unwrap_or(dir)
 }
 
 fn oracle_dir() -> PathBuf {
@@ -484,6 +488,9 @@ fn regenerate_fixtures() {
 
 #[test]
 fn reads_php_archives_like_php() {
+    if !under_recorded_host("reads_php_archives_like_php") {
+        return;
+    }
     php_phar::stub::set_flavor(php_phar::stub::Flavor::Release);
     let mut failures = Vec::new();
     for (case, lines) in recipes() {
@@ -500,8 +507,48 @@ fn reads_php_archives_like_php() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Runs the calling test again in a child process, alone, under the umask
+/// and time zone the fixtures were recorded with, and asserts that it
+/// passed there; `true` in that child (go on with the test). New entries
+/// get 0666 less the process umask (0002 there), and zip's DOS times are
+/// local times (`localtime_r`/`mktime`, as php-src's), recorded in
+/// Australia/Brisbane (UTC+10, no daylight saving). Both are process-wide,
+/// so neither is changed in the shared test process.
+fn under_recorded_host(name: &str) -> bool {
+    const CHILD: &str = "PHP_PHAR_UMASK_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        // SAFETY: umask has no preconditions; this process runs this test
+        // alone.
+        unsafe { libc::umask(0o002) };
+        return true;
+    }
+    let prefix = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+    let full = if prefix.is_empty() {
+        name.to_string()
+    } else {
+        format!("{prefix}::{name}")
+    };
+    let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([full.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .env("TZ", "Australia/Brisbane")
+        .output()
+        .expect("spawn child");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "{text}");
+    false
+}
+
 #[test]
 fn writes_archives_byte_identical_to_php() {
+    if !under_recorded_host("writes_archives_byte_identical_to_php") {
+        return;
+    }
     php_phar::stub::set_flavor(php_phar::stub::Flavor::Release);
     registry::set_ini("phar.readonly", false, true);
     let mut failures = Vec::new();
@@ -638,6 +685,9 @@ fn regenerate_php_src_listings() {
 
 #[test]
 fn reads_php_src_archives_like_php() {
+    if !under_recorded_host("reads_php_src_archives_like_php") {
+        return;
+    }
     php_phar::stub::set_flavor(php_phar::stub::Flavor::Release);
     registry::set_compression_support(true, true);
     let Ok(base) = std::fs::canonicalize(php_src_tests()) else {
@@ -887,6 +937,9 @@ fn master_differs_corrupt(name: &str) -> bool {
 
 #[test]
 fn corrupted_archives_fail_like_php() {
+    if !under_recorded_host("corrupted_archives_fail_like_php") {
+        return;
+    }
     php_phar::stub::set_flavor(php_phar::stub::Flavor::Release);
     registry::set_compression_support(true, true);
     let Ok(expected) = std::fs::read_to_string(corrupt_dir().join("expected.txt")) else {

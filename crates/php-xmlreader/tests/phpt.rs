@@ -849,7 +849,14 @@ impl std::io::Read for Broken {
                 d.drain(..n);
                 Ok(n)
             }
-            _ => Err(std::io::Error::other("closed")),
+            // As the phpt's php://memory stream: at its end it reads
+            // nothing (libxml 2.13+ reads ahead into it before the first
+            // node), and fails once the script has closed it.
+            Some(_) => {
+                self.0 = None;
+                Ok(0)
+            }
+            None => Err(std::io::Error::other("closed")),
         }
     }
 }
