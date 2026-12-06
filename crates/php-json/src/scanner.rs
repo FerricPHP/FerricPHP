@@ -19,6 +19,8 @@
 
 use crate::error::ErrorCode;
 use crate::flags::{BIGINT_AS_STRING, INVALID_UTF8_IGNORE, INVALID_UTF8_SUBSTITUTE};
+use php_runtime::string::ZStrBuilder;
+use php_runtime::ZStr;
 
 /// A token produced by the scanner.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,7 +49,7 @@ pub(crate) enum Token {
     Double(f64),
     /// A string (or a big integer with `JSON_BIGINT_AS_STRING`). Empty when
     /// the scanner runs in validation mode.
-    Str(Vec<u8>),
+    Str(ZStr),
     /// A valid string whose value is `len` bytes long, not built yet: the
     /// parser turns it into [`Token::Str`] with [`Scanner::string_value`]
     /// once the memory for it is reserved (php-src's scanner allocates the
@@ -132,6 +134,23 @@ impl StrOut for Vec<u8> {
     #[inline]
     fn code_point(&mut self, cp: u32) {
         push_utf8(self, cp);
+    }
+}
+
+impl StrOut for ZStrBuilder {
+    #[inline]
+    fn bytes(&mut self, b: &[u8]) {
+        self.push_bytes(b);
+    }
+    #[inline]
+    fn byte(&mut self, b: u8) {
+        self.push(b);
+    }
+    #[inline]
+    fn code_point(&mut self, cp: u32) {
+        let mut buf = Vec::with_capacity(4);
+        push_utf8(&mut buf, cp);
+        self.push_bytes(&buf);
     }
 }
 
@@ -367,7 +386,7 @@ impl<'a> Scanner<'a> {
         }
         if self.options & BIGINT_AS_STRING != 0 {
             if self.validate {
-                return Some(Token::Str(Vec::new()));
+                return Some(Token::Str(ZStr::empty()));
             }
             // `ZVAL_STRINGL`: a copy of the digits, reserved like a string.
             self.pending = PendingStr {
@@ -396,7 +415,7 @@ impl<'a> Scanner<'a> {
         match self.string_body(&mut len) {
             Ok(copy) => {
                 if self.validate {
-                    return Token::Str(Vec::new());
+                    return Token::Str(ZStr::empty());
                 }
                 self.pending = PendingStr {
                     start,
@@ -412,18 +431,22 @@ impl<'a> Scanner<'a> {
     /// The value of the string [`Scanner::string`] just measured as
     /// `len` bytes (`STR_P2`): a copy of the input when it holds neither
     /// escapes nor invalid UTF-8, otherwise the second pass over it.
-    pub(crate) fn string_value(&mut self, len: usize) -> Vec<u8> {
+    ///
+    /// Built in its final block, as php-src builds the `zend_string`: a
+    /// `Vec` copied into a string afterwards would hold the value twice
+    /// at its peak, which `memory_limit` counts.
+    pub(crate) fn string_value(&mut self, len: usize) -> ZStr {
         let PendingStr { start, end, copy } = self.pending;
         if !copy {
-            return self.input[start..end].to_vec();
+            return ZStr::from(&self.input[start..end]);
         }
-        let mut out = Vec::with_capacity(len);
+        let mut out = ZStrBuilder::with_capacity(len);
         let resume = self.cursor;
         self.cursor = start;
         let second = self.string_body(&mut out);
         debug_assert!(second.is_ok() && self.cursor == resume && out.len() == len);
         self.cursor = resume;
-        out
+        out.finish()
     }
 
     /// One pass over a string body, from the cursor to just after the
@@ -606,7 +629,7 @@ mod tests {
         );
         assert_eq!(
             scan_all(b"-9223372036854775809", BIGINT_AS_STRING)[0],
-            Token::Str(b"-9223372036854775809".to_vec())
+            Token::Str(ZStr::from(b"-9223372036854775809".to_vec()))
         );
         assert_eq!(
             scan_all(b"01", 0),
@@ -628,17 +651,17 @@ mod tests {
 
     #[test]
     fn strings() {
-        assert_eq!(one(br#""abc""#), Token::Str(b"abc".to_vec()));
-        assert_eq!(one(br#""""#), Token::Str(Vec::new()));
+        assert_eq!(one(br#""abc""#), Token::Str(ZStr::from(b"abc".to_vec())));
+        assert_eq!(one(br#""""#), Token::Str(ZStr::empty()));
         assert_eq!(
             one(br#""\"\\\/\b\f\n\r\t""#),
-            Token::Str(b"\"\\/\x08\x0c\n\r\t".to_vec())
+            Token::Str(ZStr::from(b"\"\\/\x08\x0c\n\r\t".to_vec()))
         );
         assert_eq!(
             one(br#""\u0041\u00e9\u20AC\ud83d\ude00""#),
-            Token::Str("Aé€😀".as_bytes().to_vec())
+            Token::Str(ZStr::from("Aé€😀".as_bytes().to_vec()))
         );
-        assert_eq!(one(br#""\u0000""#), Token::Str(vec![0]));
+        assert_eq!(one(br#""\u0000""#), Token::Str(ZStr::from(vec![0])));
         assert_eq!(one(br#""\ud83d""#), Token::Error(ErrorCode::Utf16));
         assert_eq!(one(br#""\ude00""#), Token::Error(ErrorCode::Utf16));
         assert_eq!(one(br#""\ud83d\u0041""#), Token::Error(ErrorCode::Utf16));
@@ -650,15 +673,15 @@ mod tests {
         assert_eq!(one(b"\"\xff\""), Token::Error(ErrorCode::Utf8));
         assert_eq!(
             scan_all(b"\"a\xffb\xe0\x80\"", INVALID_UTF8_IGNORE)[0],
-            Token::Str(b"ab".to_vec())
+            Token::Str(ZStr::from(b"ab".to_vec()))
         );
         assert_eq!(
             scan_all(b"\"a\xffb\xe0\x80\"", INVALID_UTF8_SUBSTITUTE)[0],
-            Token::Str("a\u{FFFD}b\u{FFFD}\u{FFFD}".as_bytes().to_vec())
+            Token::Str(ZStr::from("a\u{FFFD}b\u{FFFD}\u{FFFD}".as_bytes().to_vec()))
         );
         assert_eq!(
             scan_all(b"\"\xc3\xa9\xf0\x9f\x98\x80\"", 0)[0],
-            Token::Str("é😀".as_bytes().to_vec())
+            Token::Str(ZStr::from("é😀".as_bytes().to_vec()))
         );
     }
 
@@ -704,7 +727,6 @@ mod tests {
             };
             let value = s.string_value(len);
             assert_eq!(value.len(), len, "{input:?}");
-            assert_eq!(value.capacity(), len, "{input:?}");
             // The cursor is after the closing quote either way.
             assert_eq!(s.scan(), Token::Eoi, "{input:?}");
         }
@@ -716,7 +738,7 @@ mod tests {
         assert_eq!(s.scan(), Token::StrLen(4 + 3 + 1));
         // Validation builds nothing.
         let mut s = Scanner::new(br#""a\nb""#, 0, true);
-        assert_eq!(s.scan(), Token::Str(Vec::new()));
+        assert_eq!(s.scan(), Token::Str(ZStr::empty()));
     }
 
     #[test]

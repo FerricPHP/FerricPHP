@@ -34,8 +34,7 @@ impl Sink for DecodeSink<'_> {
             Scalar::Bool(b) => Value::Bool(b),
             Scalar::Int(i) => Value::Int(i),
             Scalar::Double(d) => Value::Float(d),
-            Scalar::Str(s) if s.is_empty() => Value::Str(ZStr::empty()),
-            Scalar::Str(s) => Value::Str(ZStr::from(s)),
+            Scalar::Str(s) => Value::Str(s),
         }
     }
 

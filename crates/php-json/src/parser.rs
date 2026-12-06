@@ -57,7 +57,7 @@ pub(crate) enum Scalar {
     Bool(bool),
     Int(i64),
     Double(f64),
-    Str(Vec<u8>),
+    Str(ZStr),
 }
 
 /// The semantic actions of the grammar (`php_json_parser_methods`).
@@ -312,7 +312,7 @@ impl<'a, S: Sink> Parser<'a, S> {
             Token::Str(key) => {
                 self.push(1)?; // shift key (reduced in place)
                 self.colon()?;
-                stack.push(Frame::Object(None, ZStr::from(key)));
+                stack.push(Frame::Object(None, key));
                 Ok(Started::Opened(self.scan()))
             }
             other => Err(self.unexpected(&other)),
@@ -412,7 +412,7 @@ impl<'a, S: Sink> Parser<'a, S> {
                 };
                 self.push(1)?;
                 self.colon()?;
-                *key = ZStr::from(k);
+                *key = k;
                 Ok(Attached::Next(self.scan()))
             }
             tok @ (Token::RBrace | Token::RBracket) => {

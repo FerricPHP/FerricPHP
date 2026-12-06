@@ -135,6 +135,9 @@ const F_CONTENT: u32 = F_VALID_UTF8 | F_LOWER;
 /// The size class of a block allocated with room to grow; 0 = exact.
 const CAP_SHIFT: u32 = 24;
 
+/// `ZEND_MM_MAX_LARGE_SIZE`: blocks above it are php-src's huge blocks.
+const HUGE_BLOCK: usize = 2 << 20;
+
 /// `ZSTR_MAX_LEN`, kept below `isize::MAX` for `Layout`.
 const MAX_LEN: usize = isize::MAX as usize - 4096;
 
@@ -2025,7 +2028,18 @@ unsafe fn grow_block(p: *mut u8, size: usize, new_len: usize) -> *mut u8 {
         too_long();
     }
     let need = HDR + new_len + 1;
-    let k = class_for(need.max(size + size / 2));
+    // Past php-src's huge-block threshold (`ZEND_MM_MAX_LARGE_SIZE`, 2 MiB)
+    // `zend_string_extend()` gets a page-rounded block of the exact size
+    // (grown in place by `zend_mm_realloc_huge`), which `memory_get_usage()`
+    // and `memory_limit` count: the class that fits, without the room for
+    // further appends that a smaller string gets. The classes are
+    // geometric (four per doubling), so repeated appends still grow the
+    // block by about a fifth at a time.
+    let k = if need > HUGE_BLOCK {
+        class_for(need)
+    } else {
+        class_for(need.max(size + size / 2))
+    };
     let new_size = class_size(k);
     // SAFETY: `p` was allocated with `size`; the new block is `new_size`.
     unsafe {
