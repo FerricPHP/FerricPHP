@@ -4,8 +4,9 @@
 //! returned by `ZipArchive::getStream*()` and the `zip://` wrapper
 //! (`zip://archive.zip#entry`).
 //!
-//! libzip 1.7.3 has no `zip_file_is_seekable()`, so — like PHP built
-//! against it — entry streams are never seekable.
+//! An entry libzip can seek in (`zip_file_is_seekable()`, libzip 1.9.1
+//! and later: a stored or decompressible-at-offset entry) gets
+//! `php_stream_zipio_seek_ops`' seek (`zip_fseek()`/`zip_ftell()`).
 
 use std::any::Any;
 use std::rc::Rc;
@@ -188,6 +189,29 @@ impl StreamOps for ZipStreamOps {
     }
 
     /// `php_zip_ops_stat()`: re-opens the archive named by the stream path.
+    /// `php_stream_zipio_seek_ops` when libzip can seek in the entry
+    /// (`zip_file_is_seekable(zf) > 0`), else `php_stream_zipio_ops`.
+    fn can_seek(&self) -> bool {
+        self.zf
+            .as_ref()
+            // SAFETY: an open entry.
+            .is_some_and(|z| unsafe { ffi::zip_file_is_seekable(z.0) } > 0)
+    }
+
+    /// `php_zip_ops_seek()`: `zip_fseek()`, the new offset `zip_ftell()`.
+    fn seek(&mut self, _st: &mut StreamState, offset: i64, whence: i32, newpos: &mut i64) -> bool {
+        let Some(z) = &self.zf else {
+            return false;
+        };
+        // SAFETY: an open entry; libzip takes the C `SEEK_*` values.
+        let (ret, pos) = unsafe { (ffi::zip_fseek(z.0, offset, whence), ffi::zip_ftell(z.0)) };
+        *newpos = pos;
+        if let Ok(p) = u64::try_from(pos) {
+            self.cursor = p;
+        }
+        ret == 0
+    }
+
     fn stat(&mut self, _st: &mut StreamState) -> Option<StatBuf> {
         let path = self.path.as_deref()?;
         stat_url(path)
