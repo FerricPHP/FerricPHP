@@ -9,6 +9,7 @@
 //! whose `object_properties(obj, PropertyPurpose::Json)` is the default
 //! property source.
 
+use php_runtime::string::ZStrBuilder;
 use php_runtime::{
     Obj, PropertyPurpose, RtResult, RuntimeContext, RuntimeError, Value, ZArray, ZStr,
 };
@@ -128,7 +129,7 @@ pub fn default_unprotect(key: GuardKey) {
 pub trait JsonHost: RuntimeContext {
     /// Reserves space for an output-buffer append. A VM may check its
     /// `memory_limit` before the allocation.
-    fn json_reserve(&mut self, buf: &mut Vec<u8>, additional: usize) -> RtResult<()> {
+    fn json_reserve(&mut self, buf: &mut ZStrBuilder, additional: usize) -> RtResult<()> {
         buf.reserve(additional);
         Ok(())
     }

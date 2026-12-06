@@ -11,6 +11,7 @@ use crate::flags::{
 use crate::host::{GuardKey, JsonHost};
 use php_runtime::float::zend_gcvt;
 use php_runtime::numeric::{is_numeric_string, Number};
+use php_runtime::string::ZStrBuilder;
 use php_runtime::{KeyRef, Kind};
 use php_runtime::{Obj, RtResult, Value, ZArray};
 
@@ -171,7 +172,7 @@ impl<'h> Encoder<'h> {
     /// the growth): what fits in the spare capacity is written at once,
     /// without a dynamic call per piece.
     #[inline]
-    fn reserve_output(&mut self, buf: &mut Vec<u8>, additional: usize) -> RtResult<()> {
+    fn reserve_output(&mut self, buf: &mut ZStrBuilder, additional: usize) -> RtResult<()> {
         if additional <= buf.capacity() - buf.len() {
             return Ok(());
         }
@@ -179,31 +180,31 @@ impl<'h> Encoder<'h> {
     }
 
     /// Appends the decimal digits of `i` (`smart_str_append_long`).
-    fn append_long(&mut self, buf: &mut Vec<u8>, i: i64) -> RtResult<()> {
+    fn append_long(&mut self, buf: &mut ZStrBuilder, i: i64) -> RtResult<()> {
         let mut digits = [0u8; php_runtime::string::LONG_MAX_LEN];
         self.append_output(buf, php_runtime::string::format_long(i, &mut digits))
     }
 
-    fn append_output(&mut self, buf: &mut Vec<u8>, bytes: &[u8]) -> RtResult<()> {
+    fn append_output(&mut self, buf: &mut ZStrBuilder, bytes: &[u8]) -> RtResult<()> {
         self.reserve_output(buf, bytes.len())?;
-        buf.extend_from_slice(bytes);
+        buf.push_bytes(bytes);
         Ok(())
     }
 
-    fn push_output(&mut self, buf: &mut Vec<u8>, byte: u8) -> RtResult<()> {
+    fn push_output(&mut self, buf: &mut ZStrBuilder, byte: u8) -> RtResult<()> {
         self.reserve_output(buf, 1)?;
         buf.push(byte);
         Ok(())
     }
 
-    fn pretty_char(&mut self, buf: &mut Vec<u8>, options: i64, c: u8) -> RtResult<()> {
+    fn pretty_char(&mut self, buf: &mut ZStrBuilder, options: i64, c: u8) -> RtResult<()> {
         if options & PRETTY_PRINT != 0 {
             self.push_output(buf, c)?;
         }
         Ok(())
     }
 
-    fn pretty_indent(&mut self, buf: &mut Vec<u8>, options: i64) -> RtResult<()> {
+    fn pretty_indent(&mut self, buf: &mut ZStrBuilder, options: i64) -> RtResult<()> {
         if options & PRETTY_PRINT != 0 {
             for _ in 0..self.depth {
                 self.append_output(buf, b"    ")?;
@@ -213,7 +214,7 @@ impl<'h> Encoder<'h> {
     }
 
     /// `php_json_encode_zval`.
-    pub(crate) fn encode_zval(&mut self, buf: &mut Vec<u8>, val: &Value, options: i64) -> Step {
+    pub(crate) fn encode_zval(&mut self, buf: &mut ZStrBuilder, val: &Value, options: i64) -> Step {
         match val.kind() {
             Kind::Undef | Kind::Null => self.append_output(buf, b"null")?,
             Kind::Bool(true) => self.append_output(buf, b"true")?,
@@ -254,7 +255,12 @@ impl<'h> Encoder<'h> {
     }
 
     /// `php_json_encode_serializable_object`.
-    fn encode_serializable_object(&mut self, buf: &mut Vec<u8>, obj: &Obj, options: i64) -> Step {
+    fn encode_serializable_object(
+        &mut self,
+        buf: &mut ZStrBuilder,
+        obj: &Obj,
+        options: i64,
+    ) -> Step {
         let guard = GuardKey::json_serialize(obj);
         if !self.host.json_protect(guard) {
             self.error = ErrorCode::Recursion;
@@ -283,7 +289,7 @@ impl<'h> Encoder<'h> {
     }
 
     /// `php_json_encode_serializable_enum`.
-    fn encode_serializable_enum(&mut self, buf: &mut Vec<u8>, obj: &Obj, options: i64) -> Step {
+    fn encode_serializable_enum(&mut self, buf: &mut ZStrBuilder, obj: &Obj, options: i64) -> Step {
         match self.host.enum_backing_value(obj) {
             None => {
                 self.error = ErrorCode::NonBackedEnum;
@@ -296,7 +302,7 @@ impl<'h> Encoder<'h> {
 
     /// `php_json_encode_array` for arrays and (non-serializable) objects.
     #[allow(clippy::too_many_lines)]
-    fn encode_array(&mut self, buf: &mut Vec<u8>, val: &Value, options: i64) -> Step {
+    fn encode_array(&mut self, buf: &mut ZStrBuilder, val: &Value, options: i64) -> Step {
         let partial = options & PARTIAL_OUTPUT_ON_ERROR != 0;
         if self.host.json_stack_limit_reached(self.nesting) {
             self.error = ErrorCode::Depth;
@@ -383,7 +389,7 @@ impl<'h> Encoder<'h> {
     /// success and `None` on a failure that aborts the encoding.
     fn encode_table(
         &mut self,
-        buf: &mut Vec<u8>,
+        buf: &mut ZStrBuilder,
         table: Option<&ZArray>,
         options: i64,
         encode_as_object: bool,
@@ -404,7 +410,7 @@ impl<'h> Encoder<'h> {
                 }
                 self.push_output(buf, b',')?;
             }
-            let empty = buf.last() != Some(&b',');
+            let empty = buf.as_bytes().last() != Some(&b',');
             if !empty {
                 // Drop the trailing comma.
                 buf.pop();
@@ -450,7 +456,7 @@ impl<'h> Encoder<'h> {
             }
             self.push_output(buf, b',')?;
         }
-        let empty = buf.last() != Some(&b',');
+        let empty = buf.as_bytes().last() != Some(&b',');
         if !empty {
             // Drop the trailing comma.
             buf.pop();
@@ -463,7 +469,7 @@ impl<'h> Encoder<'h> {
     /// is set (then `null` is).
     pub(crate) fn escape_string(
         &mut self,
-        buf: &mut Vec<u8>,
+        buf: &mut ZStrBuilder,
         s: &[u8],
         options: i64,
     ) -> RtResult<bool> {
@@ -490,7 +496,7 @@ impl<'h> Encoder<'h> {
         if first.is_none() {
             // Nothing to escape: one reservation, three appends.
             buf.push(b'"');
-            buf.extend_from_slice(s);
+            buf.push_bytes(s);
             buf.push(b'"');
             return Ok(true);
         }
@@ -606,11 +612,12 @@ pub fn encode(
     depth: i64,
     host: &mut dyn JsonHost,
 ) -> Result<Vec<u8>, EncodeError> {
-    let mut buf = Vec::new();
+    let mut out = ZStrBuilder::new();
     let mut encoder = Encoder::new(host, int_depth(depth));
-    if let Err(e) = encoder.encode_zval(&mut buf, value, flags) {
+    if let Err(e) = encoder.encode_zval(&mut out, value, flags) {
         return Err(EncodeError::Exception(e));
     }
+    let buf = out.as_bytes().to_vec();
     if encoder.error == ErrorCode::None {
         Ok(buf)
     } else {
@@ -626,12 +633,12 @@ pub fn encode(
 /// Uses the default `serialize_precision` (-1) for `JSON_NUMERIC_CHECK`.
 pub fn encode_string(s: &[u8], flags: i64) -> Option<Vec<u8>> {
     let mut host = php_runtime::CollectingContext::new();
-    let mut buf = Vec::new();
+    let mut buf = ZStrBuilder::new();
     let mut encoder = Encoder::new(&mut host, crate::flags::DEFAULT_DEPTH);
     let encoded = encoder
         .escape_string(&mut buf, s, flags & !PARTIAL_OUTPUT_ON_ERROR)
         .ok()?;
-    encoded.then_some(buf)
+    encoded.then(|| buf.as_bytes().to_vec())
 }
 
 #[cfg(test)]

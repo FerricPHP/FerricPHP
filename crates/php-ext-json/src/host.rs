@@ -6,6 +6,7 @@
 use php_json::{GuardKey, JsonHost};
 use php_runtime::serialize::SerializedObject;
 use php_runtime::Kind;
+use php_runtime::string::ZStrBuilder;
 use php_runtime::{
     BinaryOp, CastTarget, ErrorLevel, Obj, ObjectDump, PropertyPurpose, RtResult, RuntimeContext,
     RuntimeError, Value, ZArray, ZStr,
@@ -75,7 +76,7 @@ pub(crate) fn out_of_memory() -> RuntimeError {
 /// growth checked first (`zend_mm_realloc_huge` checks the growth against
 /// `memory_limit` and reports the whole new block size). Returns `false`,
 /// with the violation recorded, when it does not fit.
-pub(crate) fn reserve_output(buf: &mut Vec<u8>, additional: usize) -> bool {
+pub(crate) fn reserve_output(buf: &mut ZStrBuilder, additional: usize) -> bool {
     match php_json::memory::grow_output(
         buf.capacity(),
         buf.len(),
@@ -161,7 +162,7 @@ impl RuntimeContext for VmJsonHost<'_> {
 
 impl JsonHost for VmJsonHost<'_> {
     #[inline]
-    fn json_reserve(&mut self, buf: &mut Vec<u8>, additional: usize) -> RtResult<()> {
+    fn json_reserve(&mut self, buf: &mut ZStrBuilder, additional: usize) -> RtResult<()> {
         if additional <= buf.capacity() - buf.len() || reserve_output(buf, additional) {
             Ok(())
         } else {

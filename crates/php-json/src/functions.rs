@@ -13,6 +13,7 @@ use crate::encode::Encoder;
 use crate::error::{DecodeError, ErrorCode, JsonError};
 use crate::flags::{INVALID_UTF8_IGNORE, PARTIAL_OUTPUT_ON_ERROR, THROW_ON_ERROR};
 use crate::host::JsonHost;
+use php_runtime::string::ZStrBuilder;
 use php_runtime::Kind;
 use php_runtime::{RtResult, RuntimeError, Value, ZStr};
 
@@ -59,7 +60,7 @@ pub fn json_encode(
             "json_encode(): Argument #3 ($depth) must be between {INT_MIN} and {INT_MAX}"
         )));
     }
-    let mut buf = Vec::with_capacity(initial_capacity(value));
+    let mut buf = ZStrBuilder::with_capacity(initial_capacity(value));
     let mut encoder = Encoder::new(host, depth);
     let result = encoder.encode_zval(&mut buf, value, flags);
     let code = encoder.error;
@@ -78,7 +79,10 @@ pub fn json_encode(
     } else if code != ErrorCode::None {
         return Err(host.json_exception(code.message(), code.code()));
     }
-    Ok(Value::Str(ZStr::from(trimmed(buf))))
+    // `smart_str_extract` trims the buffer to its length
+    // (`smart_str_trim_to_size`), so the room the output grew into is not
+    // kept with the result (and counted by `memory_get_usage()`).
+    Ok(Value::Str(buf.finish_trimmed()))
 }
 
 /// A first allocation for the output that spares the doubling from one
@@ -91,21 +95,6 @@ fn initial_capacity(value: &Value) -> usize {
         _ => 32,
     }
 }
-
-/// `smart_str_extract` trims the buffer to its length
-/// (`smart_str_trim_to_size`), so the spare room the output grew into is
-/// not kept (and counted by `memory_get_usage()`) with the result.
-/// Short outputs are copied into the string's own block anyway.
-fn trimmed(mut buf: Vec<u8>) -> Vec<u8> {
-    if buf.len() > TRIM_MIN && buf.capacity() > buf.len() {
-        buf.shrink_to_fit();
-    }
-    buf
-}
-
-/// Outputs up to this length are copied into a new string's own block (see
-/// `ZStr::from`), which drops the spare capacity without a reallocation.
-const TRIM_MIN: usize = 1024;
 
 /// `json_decode(string $json, ?bool $associative = null, int $depth = 512,
 /// int $flags = 0): mixed`.
@@ -209,16 +198,19 @@ pub fn json_last_error_msg(state: &JsonState) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::trimmed;
+    use php_runtime::string::ZStrBuilder;
 
+    /// `smart_str_trim_to_size`: the result keeps no room it grew into,
+    /// whatever its length.
     #[test]
-    fn large_outputs_are_trimmed_to_size() {
-        let mut buf = Vec::with_capacity(8192);
-        buf.resize(2000, b'a');
-        assert_eq!(trimmed(buf).capacity(), 2000);
-        // Short outputs are left for the string to copy.
-        let mut buf = Vec::with_capacity(8192);
-        buf.resize(1000, b'a');
-        assert_eq!(trimmed(buf).capacity(), 8192);
+    fn outputs_are_trimmed_to_size() {
+        for n in [40, 2000, 100_000] {
+            let mut buf = ZStrBuilder::with_capacity(8192);
+            buf.reserve_exact(n);
+            buf.push_bytes(&vec![b'a'; n]);
+            let s = buf.finish_trimmed();
+            assert_eq!(s.len(), n);
+            assert_eq!(s.as_bytes(), &vec![b'a'; n][..]);
+        }
     }
 }
