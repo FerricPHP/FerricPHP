@@ -1585,7 +1585,14 @@ mod tests {
         for _ in 0..2100 {
             deep.extend_from_slice(b"</a>");
         }
-        assert_eq!(Doc::parse(&deep).unwrap_err(), ParseFailure::TooDeep);
+        // libxml2 2.13+ rejects past 2048 levels itself, despite
+        // XML_PARSE_HUGE (as php-src's GHSA-rgrp-mwpx-f6rm.phpt notes), so
+        // the document is malformed before the depth check sees it.
+        match Doc::parse(&deep).unwrap_err() {
+            ParseFailure::TooDeep => {}
+            ParseFailure::Malformed(_) if php_libxml::constants::libxml_version() >= 21300 => {}
+            ParseFailure::Malformed(m) => panic!("{m:?}"),
+        }
         let d = Doc::parse(b"<!DOCTYPE a><a/>").unwrap();
         assert!(d.has_dtd());
     }

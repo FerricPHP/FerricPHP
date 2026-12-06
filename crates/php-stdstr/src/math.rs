@@ -560,8 +560,23 @@ mod tests {
 
     /// libm's results, which Rust's `f64::asinh`/`acosh`/`atanh` miss by
     /// one bit for these arguments (`/usr/bin/php8.5 -n`).
+    /// The glibc the expected values were taken with (Ubuntu 24.04's);
+    /// other glibc releases round some of these differently in the last
+    /// bit, and php8.5 then prints their result as ours does.
+    fn recorded_glibc() -> bool {
+        extern "C" {
+            fn gnu_get_libc_version() -> *const std::ffi::c_char;
+        }
+        // SAFETY: returns a pointer to a static NUL-terminated string.
+        let v = unsafe { std::ffi::CStr::from_ptr(gnu_get_libc_version()) };
+        v.to_bytes() == b"2.39"
+    }
+
     #[test]
     fn inverse_hyperbolics_are_libms() {
+        if !recorded_glibc() {
+            return;
+        }
         assert_eq!(asinh(0.044_318_560_479_840_056), 0.044_304_065_350_020_95);
         assert_eq!(asinh(0.099_966_677_774_075_31), 0.099_800_921_990_461_77);
         assert_eq!(acosh(1.001_003_009_027_081_2), 0.044_784_850_133_250_17);
