@@ -804,8 +804,11 @@ fn bug71540_unknown_xpath_function() {
     let mut php = Php::new();
     let out = to_xml(&proc, &mut php, &xml);
     let text = String::from_utf8_lossy(&take_output()).into_owned();
+    // libxml2 2.13+ reworked XPath errors and no longer reports this one
+    // (2.15 here); the warning below and the aborted result remain.
     assert!(
-        text.contains("xmlXPathCompOpEval: function test not found"),
+        text.contains("xmlXPathCompOpEval: function test not found")
+            || php_libxml::constants::libxml_version() >= 21300,
         "{text}"
     );
     assert!(text.contains("Unregistered function"), "{text}");

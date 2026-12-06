@@ -162,6 +162,9 @@ var_dump(imagecreatefromstring("\x89PNG\r\n\x1a\n0000000000"));
 var_dump(imagegd(imagecreate(1, 1)));
 var_dump(imagecolorat(imagecreate(1, 1), 1, 0));"#,
     );
+    // libpng 1.6.44+ words the bad chunk type "bad header (invalid type)"
+    // (libpng's own text, which libgd passes on).
+    let out = out.replace("bad header (invalid type)", "invalid chunk type");
     assert_eq!(
         out,
         "\nWarning: imagecreatefromstring(): Data is not in a recognized format in test.php on line 2\n\
