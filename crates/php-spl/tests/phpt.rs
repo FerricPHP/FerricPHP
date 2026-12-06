@@ -48,8 +48,12 @@ fn rel(p: &Path) -> String {
 fn work_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let dst = std::env::temp_dir().join(format!("php-spl-phpt-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dst);
+        // One level down in a directory of its own: tests list `__DIR__/..`
+        // (dit_006.phpt counts its entries), which must not be the shared
+        // temp directory other tests create files in meanwhile.
+        let root = std::env::temp_dir().join(format!("php-spl-phpt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dst = root.join("tests");
         let src = spl_tests_dir();
         let mut stack = vec![src.clone()];
         while let Some(d) = stack.pop() {
@@ -103,7 +107,7 @@ fn phpt_passing() {
             ));
         }
     }
-    let _ = std::fs::remove_dir_all(work_dir());
+    let _ = std::fs::remove_dir_all(work_dir().parent().expect("work root"));
     assert!(
         failures.is_empty(),
         "{} regressions:\n{}",
@@ -138,7 +142,7 @@ fn phpt_survey() {
             harness::Outcome::Skip(_) => skip += 1,
         }
     }
-    let _ = std::fs::remove_dir_all(work_dir());
+    let _ = std::fs::remove_dir_all(work_dir().parent().expect("work root"));
     println!("pass {} fail {} skip {}", pass.len(), fail.len(), skip);
     for f in &fail {
         println!("FAIL {f}");

@@ -808,8 +808,42 @@ fn exc_text(e: &RuntimeError) -> String {
     }
 }
 
+/// Runs the calling test again in a child process, alone, and asserts that
+/// it passed there; `true` in that child (go on with the test). The
+/// `SORT_LOCALE_STRING` cases compare with `strcoll()` under the process
+/// locale, which other tests set (`setlocale()`) while they run beside
+/// this one in a shared test binary.
+fn in_own_process(name: &str) -> bool {
+    const CHILD: &str = "PHP_STDARR_OWN_PROCESS";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let prefix = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+    let full = if prefix.is_empty() {
+        name.to_string()
+    } else {
+        format!("{prefix}::{name}")
+    };
+    let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([full.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .output()
+        .expect("spawn child");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "{text}");
+    false
+}
+
 #[test]
 fn oracle_cases() {
+    if !in_own_process("oracle_cases") {
+        return;
+    }
     let cases = load_cases();
     assert!(cases.len() > 1000, "fixture too small: {}", cases.len());
     let mut failures = Vec::new();

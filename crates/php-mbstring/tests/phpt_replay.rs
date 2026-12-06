@@ -320,14 +320,31 @@ fn replay(st: &mut MbState, f: &str, args: &[V]) -> Option<V> {
     }
 }
 
+thread_local! {
+    /// Set on the replay's thread: its caught panics stay quiet.
+    static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Silences panic messages on the calling thread only. The hook is
+/// process-wide: replacing it outright hid every other test's failure
+/// message in a test binary shared with them.
+fn quiet_panics_here() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !QUIET.with(std::cell::Cell::get) {
+                previous(info);
+            }
+        }));
+    });
+    QUIET.with(|q| q.set(true));
+}
+
 #[test]
 fn replay_phpt_calls() {
-    std::panic::set_hook(Box::new(|_| {}));
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../php-mbstring",
-        "/tests/fixtures/phpt/calls.tsv"
-    );
+    quiet_panics_here();
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../php-mbstring", "/tests/fixtures/phpt/calls.tsv");
     let data = std::fs::read(path).expect("fixture");
     let data = String::from_utf8_lossy(&data);
     let mut st = MbState::new();
