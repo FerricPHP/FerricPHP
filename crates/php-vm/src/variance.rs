@@ -1262,7 +1262,35 @@ pub(crate) fn check_class(vm: &Vm, cls: &Rc<Class>, out: &mut ClassCheck) {
         } else {
             &others
         };
+        let by_parent = |i: &Rc<Class>| {
+            cls.parent
+                .as_ref()
+                .is_some_and(|p| p.interfaces.iter().any(|pi| Rc::ptr_eq(pi, i)))
+        };
+        // Of the parent's interfaces, a constructor is checked against the
+        // parent constructor's prototype only: the last of them declaring a
+        // constructor, as each `do_inheritance_check_on_method` of the
+        // parent's interfaces overwrote `prototype` (so a stricter earlier
+        // one goes unchecked: interface_constructor_prototype_002, an XFAIL
+        // in php-src).
+        let ctor_proto = if lc.as_bytes() == b"__construct" {
+            cls.interfaces
+                .iter()
+                .rev()
+                .find(|i| by_parent(i) && i.methods.contains_key(lc))
+        } else {
+            None
+        };
         for i in ifaces {
+            // `zend_do_inherit_interfaces`: an interface the parent already
+            // implements is not checked again (the parent's methods were).
+            // Constructors are the exception: a concrete parent constructor
+            // imposes no signature, so `do_inheritance_check_on_method`
+            // checks the child against the parent method's prototype, the
+            // interface's `__construct` (ctor_in_interface_04).
+            if by_parent(i) && !ctor_proto.is_some_and(|p| Rc::ptr_eq(p, i)) {
+                continue;
+            }
             if let Some(im) = i.methods.get(lc) {
                 if !protos.iter().any(|(_, p)| Rc::ptr_eq(p, im)) {
                     protos.push((m.clone(), im.clone()));
