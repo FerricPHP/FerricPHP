@@ -998,11 +998,15 @@ impl Connection {
 
 impl FastCgiStreams for Connection {
     fn peer_gone(&self) -> bool {
-        self.check_peer() == Peer::Gone
+        // A request the script ended itself (`fastcgi_finish_request()`)
+        // closed its side: that is no abort. php-src notices a gone client
+        // only when a write fails, and the writes after the end fail
+        // (`fcgi_write()` on a closed request) just as they do there.
+        !self.ended.get() && self.check_peer() == Peer::Gone
     }
 
     fn peer_watchable(&self) -> bool {
-        !self.watch_off.get()
+        !self.watch_off.get() && !self.ended.get()
     }
 
     fn stdout(&self, data: &[u8]) -> bool {
