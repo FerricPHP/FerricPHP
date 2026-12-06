@@ -4958,9 +4958,16 @@ mod fast_builtin_tests {
         assert_eq!(float("floor", Value::Int(7)), 7.0);
         let c = float("ceil", Value::Float(-0.5));
         assert!(c == 0.0 && c.is_sign_negative());
+        // The handler's result is the C library's (Rust's `f64::asinh`
+        // misses by a bit here; glibc releases differ in the last bit too).
+        extern "C" {
+            fn asinh(x: f64) -> f64;
+        }
+        // SAFETY: a pure C math function of a double.
+        let libm = unsafe { asinh(0.044_318_560_479_840_056) };
         assert_eq!(
             float("asinh", Value::Float(0.044_318_560_479_840_056)),
-            0.044_304_065_350_020_95
+            libm
         );
         assert_eq!(
             float("deg2rad", Value::Int(90)),
