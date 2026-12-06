@@ -138,6 +138,10 @@ const CAP_SHIFT: u32 = 24;
 /// `ZEND_MM_MAX_LARGE_SIZE`: blocks above it are php-src's huge blocks.
 const HUGE_BLOCK: usize = 2 << 20;
 
+/// From this size on, [`ZStrBuilder::reserve_exact`] gets a page-rounded
+/// block rather than a size class.
+const EXACT_RESERVE_MIN: usize = 256 << 10;
+
 /// `ZSTR_MAX_LEN`, kept below `isize::MAX` for `Layout`.
 const MAX_LEN: usize = isize::MAX as usize - 4096;
 
@@ -3584,8 +3588,17 @@ impl ZStrBuilder {
         } else {
             HDR + need + 1
         };
-        let k = class_for(want.max(64));
-        let size = class_size(k);
+        // A large exact reservation gets the page-rounded size php-src's
+        // large and huge blocks have (`zend_mm_alloc_pages`/`_huge`), not
+        // the next size class: the room for later appends would show in
+        // `memory_get_usage()` and the peak. `finish` trims such a block,
+        // which is no size class, to exact (from 256 KiB on, where that
+        // shrink is cheap beside the bytes written).
+        let size = if !amortised && want > EXACT_RESERVE_MIN {
+            want.next_multiple_of(4096)
+        } else {
+            class_size(class_for(want.max(64)))
+        };
         // SAFETY: a first block is allocated, a later one moved; the header
         // is written when the string is finished.
         unsafe {
@@ -3703,7 +3716,10 @@ impl ZStrBuilder {
                 return ZStr::from_bits(bits);
             }
             let exact = exact_size(len);
-            let (p, size) = if exact * 2 < size || (trim && exact < size) {
+            // A block that is no size class (an exact huge reservation)
+            // cannot record its capacity: it is trimmed to the exact size.
+            let classless = size > EXACT_RESERVE_MIN && class_size(class_for(size)) != size;
+            let (p, size) = if exact * 2 < size || ((trim || classless) && exact < size) {
                 let q = alloc::realloc(p, Layout::from_size_align_unchecked(size, 8), exact);
                 if q.is_null() {
                     out_of_memory(exact);

@@ -170,6 +170,10 @@ impl JsonHost for VmJsonHost<'_> {
         }
     }
 
+    fn json_would_fit(&mut self, bytes: usize) -> bool {
+        php_memlimit::would_fit(bytes)
+    }
+
     fn json_try_reserve(&mut self, bytes: usize) -> bool {
         php_vm::try_reserve_memory(bytes)
     }

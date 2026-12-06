@@ -492,6 +492,18 @@ impl<'h> Encoder<'h> {
         }
         let checkpoint = buf.len();
         self.reserve_output(buf, s.len().saturating_add(2))?;
+        // A large string with escapes: its encoded length up front, so the
+        // output grows once to its size (php-src's huge block grows in place
+        // page by page; doubling here showed in the peak usage). Skipped
+        // when it would not fit: the growth then fails as php-src's does.
+        if s.len() >= EXACT_RESERVE_MIN {
+            if let Some(exact) = escaped_len(s, options) {
+                let room = buf.capacity() - buf.len();
+                if exact > room && self.host.json_would_fit(exact - room) {
+                    buf.reserve_exact(exact);
+                }
+            }
+        }
         let first = s.iter().position(|&b| needs_escape(b));
         if first.is_none() {
             // Nothing to escape: one reservation, three appends.
@@ -587,6 +599,62 @@ impl<'h> Encoder<'h> {
     }
 }
 
+/// Strings at least this long have their encoded length worked out before
+/// they are encoded ([`escaped_len`]).
+const EXACT_RESERVE_MIN: usize = 256 << 10;
+
+/// The length [`Encoder::escape_string`] writes for `s` (quotes included),
+/// `None` when it stops at invalid UTF-8.
+fn escaped_len(s: &[u8], options: i64) -> Option<usize> {
+    let mut n = 2usize;
+    let mut pos = 0;
+    while pos < s.len() {
+        let b = s[pos];
+        if !needs_escape(b) {
+            n += 1;
+            pos += 1;
+            continue;
+        }
+        if b >= 0x80 {
+            let (cp, len) = next_utf8_char(&s[pos..]);
+            n += match cp {
+                None if options & INVALID_UTF8_IGNORE != 0 => 0,
+                None if options & INVALID_UTF8_SUBSTITUTE != 0 => {
+                    if options & UNESCAPED_UNICODE != 0 {
+                        3
+                    } else {
+                        6
+                    }
+                }
+                None => return None,
+                Some(cp)
+                    if options & UNESCAPED_UNICODE != 0
+                        && (options & UNESCAPED_LINE_TERMINATORS != 0
+                            || !(0x2028..=0x2029).contains(&cp)) =>
+                {
+                    len
+                }
+                Some(cp) if cp >= 0x10000 => 12,
+                Some(_) => 6,
+            };
+            pos += len;
+            continue;
+        }
+        pos += 1;
+        n += match b {
+            b'"' if options & HEX_QUOT != 0 => 6,
+            b'/' if options & UNESCAPED_SLASHES != 0 => 1,
+            b'"' | b'\\' | b'/' | 0x08 | 0x0C | b'\n' | b'\r' | b'\t' => 2,
+            b'<' | b'>' if options & HEX_TAG != 0 => 6,
+            b'&' if options & HEX_AMP != 0 => 6,
+            39 if options & HEX_APOS != 0 => 6,
+            b'<' | b'>' | b'&' | 39 => 1,
+            _ => 6,
+        };
+    }
+    Some(n)
+}
+
 /// Clamps a `zend_long` depth to the C `int` stored in the encoder.
 fn int_depth(depth: i64) -> i64 {
     depth.clamp(i64::from(i32::MIN), i64::from(i32::MAX))
@@ -653,5 +721,50 @@ mod precision_tests {
         assert_eq!(format_double(0.1, i64::MAX, 0), "0.1");
         assert_eq!(format_double(0.1, 4_294_967_296, 0), "0.1");
         assert_eq!(format_double(0.1, 17, 0), "0.10000000000000001");
+    }
+}
+
+#[cfg(test)]
+mod escaped_len_tests {
+    use super::*;
+
+    /// `escaped_len` is the length `escape_string` writes, for every
+    /// escaping flag and invalid-UTF-8 handling.
+    #[test]
+    fn escaped_len_matches_the_encoder() {
+        let samples: [&[u8]; 6] = [
+            b"plain ascii",
+            "\u{e9}t\u{e9} \u{2028}\u{1F600} </a> & 'q' \"x\" \\ /".as_bytes(),
+            b"ctl \x00\x01\x08\x0c\n\r\t\x1f\x7f",
+            b"bad \x80\xff\xc3 end",
+            b"",
+            "\u{FFFD}\u{10FFFF}".as_bytes(),
+        ];
+        let flag_bits = [
+            HEX_QUOT,
+            HEX_TAG,
+            HEX_AMP,
+            HEX_APOS,
+            UNESCAPED_SLASHES,
+            UNESCAPED_UNICODE,
+            UNESCAPED_LINE_TERMINATORS,
+            INVALID_UTF8_IGNORE,
+            INVALID_UTF8_SUBSTITUTE,
+        ];
+        for s in samples {
+            for mask in 0u32..(1 << flag_bits.len()) {
+                let flags = flag_bits
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| mask & (1 << i) != 0)
+                    .fold(0, |f, (_, b)| f | b);
+                let want = if s.is_empty() {
+                    Some(2)
+                } else {
+                    encode_string(s, flags).map(|v| v.len())
+                };
+                assert_eq!(escaped_len(s, flags), want, "{s:?} flags {flags:#x}");
+            }
+        }
     }
 }

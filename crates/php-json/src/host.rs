@@ -134,6 +134,13 @@ pub trait JsonHost: RuntimeContext {
         Ok(())
     }
 
+    /// Whether `bytes` more could be allocated within `memory_limit`,
+    /// without recording anything (a reservation the encoder may skip).
+    fn json_would_fit(&mut self, bytes: usize) -> bool {
+        let _ = bytes;
+        true
+    }
+
     /// A fallible allocation of `bytes` (`zend_string_falloc(..., /*
     /// fallible */ true)`): `false` when it would exceed `memory_limit`, in
     /// which case the host records the out-of-memory fatal (so that
