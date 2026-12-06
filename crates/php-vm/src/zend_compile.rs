@@ -716,8 +716,8 @@ impl ZendCompile {
                 // `ZEND_MAKE_REF` of a fetched source when the target is not
                 // a plain variable (both may change the same structure, bug
                 // #71539), the target's fetches, `ZEND_ASSIGN_REF`.
-                // (Property and static-property targets, `ZEND_ASSIGN_OBJ_REF`,
-                // and calls as sources are not ported yet.)
+                // (Static-property targets, `ZEND_ASSIGN_STATIC_PROP_REF`, are
+                // not ported yet.)
                 let simple_target = matches!(&target.kind, ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name));
                 let mut delayed = Vec::new();
                 let t = match &target.kind {
@@ -6322,6 +6322,8 @@ mod tests {
             ref_args: 0,
             arg_info: Vec::new(),
             has_type_hints: false,
+            return_type: None,
+            strict_types: false,
             return_mask: 0,
             closure_data: std::ptr::null(),
             closure_obj: 0,
@@ -6458,8 +6460,8 @@ mod tests {
 
     #[test]
     fn what_is_not_ported_is_unsupported() {
-        assert_eq!(compile("<?php $a = function () {};").err(), Some(Unsupported));
-        assert_eq!(compile("<?php $o->p->q = 1;").err(), Some(Unsupported));
+        assert_eq!(compile("<?php $a?->b;").err(), Some(Unsupported));
+        assert_eq!(compile("<?php A::$p =& $v;").err(), Some(Unsupported));
     }
 }
 

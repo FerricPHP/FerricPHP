@@ -11607,12 +11607,12 @@ impl Vm {
     }
 }
 
-/// Whether a script that compiles whole to C's ops runs on them
-/// (`BUZZS_ZEND_OPS=1`, while the families are being ported).
+/// Whether a script that compiles whole to C's ops runs on them: by
+/// default; `BUZZS_ZEND_OPS=0` keeps every script on the old executor.
 #[must_use]
 pub fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("BUZZS_ZEND_OPS").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("BUZZS_ZEND_OPS").is_none_or(|v| v != "0"))
 }
 
 /// An op array of C's ops from its compilation: `pass_two`, each op's
@@ -12072,6 +12072,7 @@ mod tests {
             arg_info: Vec::new(),
             has_type_hints: false,
             return_type: None,
+            strict_types: false,
         return_mask: 0,
         closure_data: ptr::null(),
         scope_ptr: std::cell::Cell::new(0),

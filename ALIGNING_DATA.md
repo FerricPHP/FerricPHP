@@ -207,7 +207,7 @@ its section. Step 3 no longer exists as its own step.
 ### 2a. The work completed now
 
 Each item below is done and working as of this revision (built, run on
-C's ops under `BUZZS_ZEND_OPS=1`, exercised by the PHPT directories
+C's ops (the default; `BUZZS_ZEND_OPS=0` turns them off), exercised by the PHPT directories
 named under "Verified"). Nothing outside this list belongs to 2a.
 
 - **Committed (d7e63caa9).**
@@ -292,16 +292,17 @@ named under "Verified"). Nothing outside this list belongs to 2a.
   16. Handlers for 174 of C's opcodes: `ADD`, `SUB`, `MUL`, `DIV`, `MOD`,
       `POW`, `SL`, `SR`, `BW_*`, `BOOL*`, `CONCAT`, `FAST_CONCAT`,
       `ROPE_*`, `IS_*` comparisons, `SPACESHIP`, `CASE`, `CASE_STRICT`,
-      `CAST`, `QM_ASSIGN`, `COPY_TMP`, `ASSIGN*` (all forms),
+      `CAST`, `QM_ASSIGN`, `COPY_TMP`, `ASSIGN*` (all but `ASSIGN_STATIC_PROP_REF`),
       `PRE_/POST_INC/DEC` (all forms), `FETCH_DIM_*` (R, IS, W, RW,
       UNSET, FUNC_ARG), `FETCH_OBJ_*` (same), `FETCH_LIST_R`, `FETCH_R`,
       `FETCH_IS`, `FETCH_THIS`, `FETCH_CLASS`, `FETCH_CLASS_NAME`,
       `FETCH_CLASS_CONSTANT`, `FETCH_CONSTANT`, `FETCH_STATIC_PROP_R`/`_IS`,
       `ISSET_ISEMPTY_*` (CV, DIM_OBJ, PROP_OBJ, STATIC_PROP), `UNSET_*`
-      (CV, DIM, OBJ), the `JMP*` family, `JMP_SET`, `COALESCE`, `MATCH`,
+      (CV, DIM, OBJ), the `JMP*` family (not `JMP_NULL`), `JMP_SET`, `COALESCE`, `MATCH`,
       `MATCH_ERROR`, `SWITCH_*`, `INIT_*` (FCALL, FCALL_BY_NAME,
       NS_FCALL_BY_NAME, DYNAMIC_CALL, USER_CALL, METHOD_CALL,
-      STATIC_METHOD_CALL), `NEW`, `CLONE`, the `SEND_*` family, `CHECK_*`,
+      STATIC_METHOD_CALL), `NEW`, `CLONE`, the `SEND_*` family (not
+      `SEND_VAR_NO_REF`, `SEND_PLACEHOLDER`), `CHECK_*`,
       `DO_FCALL`, `DO_FCALL_BY_NAME`, `DO_ICALL`, `DO_UCALL`,
       `FRAMELESS_ICALL_1..3`, `RECV*`, `RETURN`, `RETURN_BY_REF`,
       `VERIFY_RETURN_TYPE`, `VERIFY_NEVER_TYPE`, `GENERATOR_*`, `YIELD`,
@@ -434,13 +435,15 @@ named under "Verified"). Nothing outside this list belongs to 2a.
       (`declare(ticks)`), `FETCH_GLOBALS` (`$GLOBALS` whole), `FETCH_W`/
       `FETCH_RW`/`FETCH_UNSET`/`FETCH_FUNC_ARG`/`UNSET_VAR` (`$$name`),
       `FETCH_STATIC_PROP_W`/`_RW`/`_UNSET`/`_FUNC_ARG`,
-      `UNSET_STATIC_PROP`, `ISSET_ISEMPTY_THIS`,
+      `UNSET_STATIC_PROP`, `ASSIGN_STATIC_PROP_REF` (`A::$p =& $v`),
+      `ISSET_ISEMPTY_THIS`,
       `INIT_PARENT_PROPERTY_HOOK_CALL`, `CALL_TRAMPOLINE`, `CHECK_VAR`,
       `SEPARATE`, `TYPE_ASSERT`, `SEND_VAR_NO_REF`, `SEND_PLACEHOLDER`,
       `FRAMELESS_ICALL_0`, `EXT_STMT`/`EXT_FCALL_BEGIN`/`EXT_FCALL_END`/
       `EXT_NOP` (debuggers), `USER_OPCODE`.
 - **B. C's ops are not the only executor:**
-  15. C's ops are opt-in (`BUZZS_ZEND_OPS=1`); they become the default.
+  15. A script that does not compile whole to C's ops runs on the old
+      executor (C's ops are the default; `BUZZS_ZEND_OPS=0` turns them off).
   16. With opcache on, scripts run on the old ops (opcache caches the old
       unit): opcache caches C's op arrays.
   17. With observers on, scripts run on the old ops.
