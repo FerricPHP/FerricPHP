@@ -25,8 +25,40 @@ impl Write for Sink {
 
 /// `oom_SplFixedArray_fromArray_001.phpt`: the block is refused before it is
 /// allocated and the fatal follows the call.
+/// Runs the calling test again in a child process, alone, and asserts that
+/// it passed there; `true` in that child (go on with the test). The memory
+/// limit is process-wide: another test's request resets it.
+fn in_own_process(name: &str) -> bool {
+    const CHILD: &str = "PHP_MEMLIMIT_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let prefix = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+    let full = if prefix.is_empty() {
+        name.to_string()
+    } else {
+        format!("{prefix}::{name}")
+    };
+    let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([full.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .output()
+        .expect("spawn child");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("1 passed"), "{text}");
+    false
+}
+
 #[test]
 fn from_array_refuses_a_block_over_the_limit() {
+    if !in_own_process("from_array_refuses_a_block_over_the_limit") {
+        return;
+    }
     let sink = Sink::default();
     let options = VmOptions {
         ini: vec![

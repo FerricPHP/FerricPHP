@@ -34,6 +34,13 @@ php-ext-session = { path = "../php-ext-session" }
 php-memlimit = { path = "../php-memlimit", default-features = false }
 libc = "0.2"
 
+[features]
+default = ["global-allocator"]
+# The counting allocator as the program's global allocator (what the
+# module needs). Off for php-cli's consolidated test binary, which links
+# this crate for its tests and must keep its own allocator choice.
+global-allocator = []
+
 [build-dependencies]
 cc = "1"
 

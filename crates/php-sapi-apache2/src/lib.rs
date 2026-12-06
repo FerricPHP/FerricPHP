@@ -27,7 +27,9 @@
 // through it (Apache's own pools and libraries are not affected). Without
 // it nothing was counted, so `memory_get_usage()` stayed at its start
 // value and `memory_limit` held only where a builtin checks a size before
-// allocating.
+// allocating. (The feature is off only for test binaries linking the
+// crate: see Cargo.toml.)
+#[cfg(feature = "global-allocator")]
 php_memlimit::install_global_allocator!();
 
 pub mod backend;

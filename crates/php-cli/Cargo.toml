@@ -165,7 +165,7 @@ php-pcntl = { path = "../php-pcntl" }
 php-pcre = { path = "../php-pcre" }
 php-pdo = { path = "../php-pdo" }
 php-random = { path = "../php-random" }
-php-sapi-apache2 = { path = "../php-sapi-apache2" }
+php-sapi-apache2 = { path = "../php-sapi-apache2", default-features = false }
 php-session = { path = "../php-session" }
 php-simplexml = { path = "../php-simplexml" }
 php-soap = { path = "../php-soap" }
