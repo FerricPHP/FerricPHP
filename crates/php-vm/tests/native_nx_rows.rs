@@ -37,7 +37,8 @@ impl Write for Sink {
 fn float_assign_div_eq_rows_match_php() {
     let sink = Sink::default();
     let mut vm = common::vm_with_stdlib(&VmOptions::default(), Box::new(sink.clone()));
-    vm.run_script(include_bytes!("native_nx_rows.php"), "t.php");
+    // The name the expected output was recorded under (its warnings cite it).
+    vm.run_script(include_bytes!("native_nx_rows.php"), "/tmp/nx/t.php");
     drop(vm);
     let out = sink.0.borrow().clone();
     assert_eq!(

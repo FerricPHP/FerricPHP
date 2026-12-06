@@ -28,12 +28,28 @@ impl Write for Sink {
 
 fn run(source: &str) -> String {
     let sink = Sink::default();
-    let mut vm = common::vm_with_stdlib(&VmOptions::default(), Box::new(sink.clone()));
+    let mut vm = vm_with_date(Box::new(sink.clone()));
     let status = vm.run_script(source.as_bytes(), "t.php");
     drop(vm);
     let output = String::from_utf8(sink.0.borrow().clone()).expect("UTF-8 output");
     assert_eq!(status, 0, "{output}");
     output
+}
+
+/// [`common::vm_with_stdlib`]'s extensions and ext/date, whose `DateTime`
+/// the receiver test extends.
+fn vm_with_date(out: Box<dyn Write>) -> php_vm::Vm {
+    use php_vm::ext::Extension;
+    let (arrays, strings, json, pcre, spl, date) = (
+        php_ext_stdarr::StdArray,
+        php_ext_stdstr::StdStr,
+        php_ext_json::Json,
+        php_ext_pcre::Pcre,
+        php_ext_spl::Spl,
+        php_ext_date::Date,
+    );
+    let exts: [&dyn Extension; 6] = [&arrays, &strings, &json, &pcre, &spl, &date];
+    php_vm::Vm::with_extensions(&VmOptions::default(), out, &exts)
 }
 
 #[test]

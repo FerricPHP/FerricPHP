@@ -673,7 +673,6 @@ mod php_vm_tests {
     mod namespaced_constants;
     mod nan_array_key;
     mod nan_coercion;
-    mod native_call_protocol;
     mod native_callbacks;
     mod native_dim_write_after_throw;
     mod native_floatbool;

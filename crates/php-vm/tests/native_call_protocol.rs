@@ -31,6 +31,9 @@ impl Write for Sink {
 }
 
 fn run(source: &str) -> String {
+    // `memory_get_usage()` steady across iterations: no other test may
+    // allocate on the counter meanwhile.
+    let _memlimit_guard = crate::lock();
     let sink = Sink::default();
     let mut vm = common::vm_with_stdlib(&VmOptions::default(), Box::new(sink.clone()));
     vm.run_script(source.as_bytes(), "t.php");

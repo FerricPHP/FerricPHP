@@ -39,6 +39,7 @@ mod php_vm_tests {
     mod compile_footprint;
     mod delayed_oom;
     mod lazy_memory;
+    mod native_call_protocol;
     mod object_reuse;
     mod oom_output;
     mod serialize_memory;

@@ -2,10 +2,15 @@
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! End-to-end checks with `GLOBAL` installed as this test binary's global
 //! allocator. Everything runs in one `#[test]` because the limit is
-//! process-wide state.
+//! process-wide state, and that test runs in a child process of its own:
+//! threads of other tests free into the same counter (their thread-local
+//! state is dropped at thread exit, after they released the lock), which
+//! made the usage deltas below fail intermittently.
 
 use std::hint::black_box;
+use std::process::Command;
 const M: usize = 1024 * 1024;
+const CHILD_ENV: &str = "PHP_MEMLIMIT_GLOBAL_CHILD";
 
 /// What other threads may free meanwhile. `GLOBAL` counts every thread
 /// that is not attached: the previous test's thread, still running its
@@ -31,6 +36,30 @@ impl Drop for ReleaseOnPanic {
 
 #[test]
 fn global_allocator_lifecycle() {
+    if std::env::var_os(CHILD_ENV).is_some() {
+        lifecycle();
+        return;
+    }
+    let exe = std::env::current_exe().expect("test binary path");
+    let prefix = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+    let name = if prefix.is_empty() {
+        "global_allocator_lifecycle".to_string()
+    } else {
+        format!("{prefix}::global_allocator_lifecycle")
+    };
+    let out = Command::new(exe)
+        .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD_ENV, "1")
+        .output()
+        .expect("spawn child");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}{stderr}");
+    // The child ran the test rather than filtering it out.
+    assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+}
+
+fn lifecycle() {
     let _memlimit_guard = crate::lock();
     let _release = ReleaseOnPanic;
     assert!(php_memlimit::GLOBAL.is_active());

@@ -439,7 +439,7 @@ echo 'preload ', pf(1), "\n";
 "#;
     const REQUEST: &str = r#"<?php
 $s = new Box;
-echo pf(), ' ', pf(10), ' ', $s->name(), ' ', $s->area(), ' ', Base::$made, ' ', Shape::SIDES[1], ' ', Suit::from('S')->name, ' ', count(Suit::cases()), "\n";
+echo pf(), ' ', pf(10), ' ', $s->name(), ' ', $s->area(), ' ', Base::$made, ' ', Shape::SIDES[1], ' ', Suit::from('S')->name, ' ', Suit::cases()[1]->value, "\n";
 var_dump(function_exists('pf'), class_exists('Square', false), $s instanceof Shape);
 "#;
     let run = |through_bytes: bool| {
@@ -465,7 +465,12 @@ var_dump(function_exists('pf'), class_exists('Square', false), $s instanceof Sha
         vm.install_persistent_declarations(&image)
             .expect("install beside the prelude declarations");
         let result = vm.run_main(REQUEST.as_bytes(), &ZStr::from("request.php"));
-        assert_eq!(vm.shutdown(result), 0);
+        assert_eq!(
+            vm.shutdown(result),
+            0,
+            "{}",
+            String::from_utf8_lossy(&sink.0.borrow())
+        );
         drop(vm);
         let info = Vm::preload_info().expect("installed preload");
         let names = |v: &[ZStr]| {
@@ -485,7 +490,7 @@ var_dump(function_exists('pf'), class_exists('Square', false), $s instanceof Sha
     let decoded = run(true);
     assert_eq!(direct, decoded);
     assert!(
-        direct.0.starts_with("9 12 Square 4 1 4 S 2\n"),
+        direct.0.starts_with("9 12 Square 4 1 4 Spades S\n"),
         "{}",
         direct.0
     );
