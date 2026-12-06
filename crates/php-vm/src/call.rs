@@ -4944,6 +4944,9 @@ mod fast_builtin_tests {
     /// Expectations from `/usr/bin/php8.5 -n` (`var_dump` of each call).
     #[test]
     fn float_math_matches_the_handlers() {
+        extern "C" {
+            fn asinh(x: f64) -> f64;
+        }
         assert_eq!(float("sqrt", Value::Int(2)), 1.414_213_562_373_095_1);
         assert!(float("sqrt", Value::Int(-1)).is_nan());
         let z = float("sqrt", Value::Float(-0.0));
@@ -4960,9 +4963,6 @@ mod fast_builtin_tests {
         assert!(c == 0.0 && c.is_sign_negative());
         // The handler's result is the C library's (Rust's `f64::asinh`
         // misses by a bit here; glibc releases differ in the last bit too).
-        extern "C" {
-            fn asinh(x: f64) -> f64;
-        }
         // SAFETY: a pure C math function of a double.
         let libm = unsafe { asinh(0.044_318_560_479_840_056) };
         assert_eq!(
