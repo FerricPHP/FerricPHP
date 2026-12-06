@@ -467,6 +467,19 @@ impl<'h> Encoder<'h> {
     /// `php_json_escape_string`. Returns `false` on failure (invalid UTF-8),
     /// in which case nothing is appended unless `JSON_PARTIAL_OUTPUT_ON_ERROR`
     /// is set (then `null` is).
+    /// A large string with escapes: its encoded length up front, so the
+    /// output grows once to its size (php-src's huge block grows in place
+    /// page by page; doubling here showed in the peak usage). Skipped when
+    /// it would not fit: the growth then fails as php-src's does.
+    fn reserve_escaped(&mut self, buf: &mut ZStrBuilder, s: &[u8], options: i64) {
+        if let Some(exact) = escaped_len(s, options) {
+            let room = buf.capacity() - buf.len();
+            if exact > room && self.host.json_would_fit(exact - room) {
+                buf.reserve_exact(exact);
+            }
+        }
+    }
+
     pub(crate) fn escape_string(
         &mut self,
         buf: &mut ZStrBuilder,
@@ -492,17 +505,8 @@ impl<'h> Encoder<'h> {
         }
         let checkpoint = buf.len();
         self.reserve_output(buf, s.len().saturating_add(2))?;
-        // A large string with escapes: its encoded length up front, so the
-        // output grows once to its size (php-src's huge block grows in place
-        // page by page; doubling here showed in the peak usage). Skipped
-        // when it would not fit: the growth then fails as php-src's does.
         if s.len() >= EXACT_RESERVE_MIN {
-            if let Some(exact) = escaped_len(s, options) {
-                let room = buf.capacity() - buf.len();
-                if exact > room && self.host.json_would_fit(exact - room) {
-                    buf.reserve_exact(exact);
-                }
-            }
+            self.reserve_escaped(buf, s, options);
         }
         let first = s.iter().position(|&b| needs_escape(b));
         if first.is_none() {
