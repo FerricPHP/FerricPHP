@@ -30,6 +30,21 @@ fn root() -> PathBuf {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../php-exif")).join("tests")
 }
 
+/// A recorded message names the fixture by the path it had where the
+/// oracle ran (`.../crates/php-exif/tests/fixtures/...`): the directory
+/// before `crates/` becomes this checkout's.
+fn local_fixture_path(s: &str) -> String {
+    const TAIL: &str = "crates/php-exif/tests/fixtures";
+    let Some(end) = s.find(TAIL) else {
+        return s.to_owned();
+    };
+    let Some(start) = s[..end].rfind(' ').map(|i| i + 1) else {
+        return s.to_owned();
+    };
+    let local = root().join("fixtures");
+    format!("{}{}{}", &s[..start], local.to_string_lossy(), &s[end + TAIL.len()..])
+}
+
 fn load(name: &str) -> Vec<Case> {
     let data = std::fs::read(root().join("oracle").join(name)).expect("oracle file");
     let mut cases = Vec::new();
@@ -254,12 +269,7 @@ fn imagetype_and_getimagesize_match_oracle() {
         let want_diags: Vec<String> = c
             .diags
             .iter()
-            .map(|s| {
-                s.replace(
-                    &root().join("fixtures").to_string_lossy().to_string(),
-                    &root().join("fixtures").to_string_lossy(),
-                )
-            })
+            .map(|s| local_fixture_path(s))
             .collect();
         if got != c.result || gd != want_diags {
             mismatches.push(format!(
