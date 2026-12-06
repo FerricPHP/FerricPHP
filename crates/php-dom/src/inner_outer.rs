@@ -134,11 +134,13 @@ fn xml_fragment_parsing_algorithm(this: &Node, context: N, input: &[u8]) -> DomR
             lx::xmlDictSetLimit((*docp).dict.cast(), 10_000_000);
         }
         (*parser).dict = (*docp).dict.cast();
-        crate::parse::sanitize_ctxt_pub(parser.cast());
-        ffi::xmlCtxtUseOptions(
-            parser.cast(),
-            XML_PARSE_IGNORE_ENC | ffi::XML_PARSE_NOERROR | ffi::XML_PARSE_NOWARNING,
-        );
+        if ffi::phpdom_xml_fragment_set_options(parser.cast()) == 0 {
+            crate::parse::sanitize_ctxt_pub(parser.cast());
+            ffi::xmlCtxtUseOptions(
+                parser.cast(),
+                XML_PARSE_IGNORE_ENC | ffi::XML_PARSE_NOERROR | ffi::XML_PARSE_NOWARNING,
+            );
+        }
         let enc = ffi::xmlFindCharEncodingHandler(c"UTF-8".as_ptr());
         ffi::xmlSwitchToEncoding(parser.cast(), enc);
     }

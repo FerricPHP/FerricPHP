@@ -5,10 +5,33 @@
 
 use crate::ffi;
 
-/// `LIBXML_VERSION` (compiled-against version, 2.9.14).
-pub const LIBXML_VERSION: i64 = 20914;
-/// `LIBXML_DOTTED_VERSION`.
-pub const LIBXML_DOTTED_VERSION: &str = "2.9.14";
+/// `LIBXML_VERSION`: the version of the libxml2 headers the build found
+/// (`pkg-config`), else the one loaded (`xmlParserVersion`), as a number
+/// (`21502` for 2.15.2).
+#[must_use]
+pub fn libxml_version() -> i64 {
+    match option_env!("PHP_LIBXML_DOTTED_VERSION") {
+        Some(dotted) => version_number(dotted),
+        None => crate::raw::loaded_version().trim().parse().unwrap_or(0),
+    }
+}
+
+/// `LIBXML_DOTTED_VERSION` (`"2.15.2"`).
+#[must_use]
+pub fn libxml_dotted_version() -> String {
+    let v = libxml_version();
+    format!("{}.{}.{}", v / 10000, v / 100 % 100, v % 100)
+}
+
+/// `"2.15.2"` as `LIBXML_VERSION` writes it: `21502`.
+fn version_number(dotted: &str) -> i64 {
+    let mut parts = dotted
+        .split('.')
+        .map(|p| p.trim().parse::<i64>().unwrap_or(0));
+    let mut next = || parts.next().unwrap_or(0);
+    let (major, minor, patch) = (next(), next(), next());
+    major * 10000 + minor * 100 + patch
+}
 
 /// `LIBXML_RECOVER`.
 pub const LIBXML_RECOVER: i32 = ffi::XML_PARSE_RECOVER;
@@ -100,10 +123,10 @@ pub fn all() -> Vec<(&'static str, ConstValue)> {
         ("LIBXML_ERR_ERROR", LIBXML_ERR_ERROR),
     ];
     let mut out = vec![
-        ("LIBXML_VERSION", ConstValue::Int(LIBXML_VERSION)),
+        ("LIBXML_VERSION", ConstValue::Int(libxml_version())),
         (
             "LIBXML_DOTTED_VERSION",
-            ConstValue::Str(LIBXML_DOTTED_VERSION.to_owned()),
+            ConstValue::Str(libxml_dotted_version()),
         ),
         (
             "LIBXML_LOADED_VERSION",
@@ -137,9 +160,22 @@ mod tests {
         assert_eq!(LIBXML_NOEMPTYTAG, 4);
         let all = all();
         assert_eq!(all.len(), 28);
+        assert_eq!(all[2].0, "LIBXML_LOADED_VERSION");
+        // Built and run against the same libxml2.
         assert_eq!(
-            all[2],
-            ("LIBXML_LOADED_VERSION", ConstValue::Str("20914".to_owned()))
+            all[2].1,
+            ConstValue::Str(libxml_version().to_string()),
+            "LIBXML_VERSION and LIBXML_LOADED_VERSION disagree"
         );
+    }
+
+    #[test]
+    fn versions_are_written_as_php_writes_them() {
+        // `LIBXML_VERSION` / `LIBXML_DOTTED_VERSION` of PHP 8.5 built
+        // against libxml2 2.9.14 and 2.15.2.
+        assert_eq!(version_number("2.9.14"), 20914);
+        assert_eq!(version_number("2.15.2"), 21502);
+        let v = libxml_version();
+        assert_eq!(version_number(&libxml_dotted_version()), v);
     }
 }

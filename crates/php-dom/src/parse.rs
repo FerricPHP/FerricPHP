@@ -311,17 +311,9 @@ unsafe fn trampoline_inner(err: *mut ffi::xmlError) {
     }
     let from_parser_ctxt = is_parser_domain(e.domain) && !e.ctxt.is_null();
     if from_parser_ctxt && e.ctxt.cast() == ctxt && installed {
-        // LIBXML_NOERROR / LIBXML_NOWARNING clear the SAX channels.
+        // LIBXML_NOERROR / LIBXML_NOWARNING.
         // SAFETY: ctxt is the live context owned by the scope.
-        let silenced = unsafe {
-            let sax = (*ctxt).sax;
-            !sax.is_null()
-                && if e.level == 1 {
-                    (*sax).warning.is_none()
-                } else {
-                    (*sax).error.is_none()
-                }
-        };
+        let silenced = unsafe { silenced(ctxt, e.level) };
         if silenced {
             return;
         }
@@ -343,16 +335,7 @@ unsafe fn trampoline_inner(err: *mut ffi::xmlError) {
         // A context whose SAX error channel was cleared (LIBXML_NOERROR /
         // LIBXML_NOWARNING) reports nothing.
         // SAFETY: e.ctxt is the live parser context raising the error.
-        let silenced = !matches!(e.domain, 4 | 23)
-            && unsafe {
-                let sax = (*c).sax;
-                !sax.is_null()
-                    && if e.level == 1 {
-                        (*sax).warning.is_none()
-                    } else {
-                        (*sax).error.is_none()
-                    }
-            };
+        let silenced = !matches!(e.domain, 4 | 23) && unsafe { silenced(c, e.level) };
         if silenced {
             return;
         }
@@ -362,6 +345,34 @@ unsafe fn trampoline_inner(err: *mut ffi::xmlError) {
         return;
     }
     forward();
+}
+
+/// Whether `ctxt` was told not to report an error of `level`
+/// (`LIBXML_NOERROR`, `LIBXML_NOWARNING`): `xmlCtxtUseOptions()` clears the
+/// SAX channel, libxml2 2.13's `xmlCtxtSetOptions()` keeps the option bit.
+///
+/// # Safety
+/// `ctxt` is a live parser context.
+unsafe fn silenced(ctxt: *mut ffi::xmlParserCtxt, level: i32) -> bool {
+    let warning = level == 1;
+    // SAFETY: the caller's guarantee.
+    unsafe {
+        let flag = if warning {
+            ffi::XML_PARSE_NOWARNING
+        } else {
+            ffi::XML_PARSE_NOERROR
+        };
+        if (*ctxt).options & flag != 0 {
+            return true;
+        }
+        let sax = (*ctxt).sax;
+        !sax.is_null()
+            && if warning {
+                (*sax).warning.is_none()
+            } else {
+                (*sax).error.is_none()
+            }
+    }
 }
 
 /// Runs `f` inside an [`ErrorScope`] without an owned parser context.

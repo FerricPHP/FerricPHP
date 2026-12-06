@@ -1177,3 +1177,23 @@ int phpdom_xpath_value_push(xmlXPathParserContextPtr ctxt, xmlXPathObjectPtr val
 {
 	return valuePush(ctxt, value);
 }
+
+/* ---------------------------------------------------------------------------
+ * The XML fragment parser's options (ext/dom/inner_outer_html_mixin.c,
+ * dom_xml_fragment_parsing_algorithm()): libxml2 2.13 and later take them
+ * through `xmlCtxtSetOptions()`, which also resets what the context had
+ * (its error reporting included); returns 0 for an older release, where
+ * the caller sanitizes the context and uses `xmlCtxtUseOptions()`.
+ * ------------------------------------------------------------------------- */
+#include <libxml/parser.h>
+
+int phpdom_xml_fragment_set_options(xmlParserCtxtPtr parser)
+{
+#if LIBXML_VERSION >= 21300
+	xmlCtxtSetOptions(parser, XML_PARSE_IGNORE_ENC | XML_PARSE_NOERROR | XML_PARSE_NOWARNING | XML_PARSE_NO_XXE);
+	return 1;
+#else
+	(void) parser;
+	return 0;
+#endif
+}

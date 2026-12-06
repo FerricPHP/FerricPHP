@@ -315,6 +315,12 @@ extern "C" {
     pub fn valuePush(ctxt: *mut xmlXPathParserContext, value: *mut xmlXPathObject) -> c_int;
 }
 
+// The XML fragment parser's options, through the C glue: `xmlCtxtSetOptions`
+// on libxml2 2.13 and later (returns 1), nothing on older releases (0).
+extern "C" {
+    pub fn phpdom_xml_fragment_set_options(ctxt: *mut xmlParserCtxt) -> c_int;
+}
+
 #[link(name = "xml2")]
 extern "C" {
     pub static xmlMalloc: xmlMallocFunc;

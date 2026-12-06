@@ -61,6 +61,9 @@ fn check_minimum_version() {
         return;
     }
     let found = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    // `LIBXML_VERSION`/`LIBXML_DOTTED_VERSION` are the version of the
+    // headers php-src was compiled against (`xmlversion.h`).
+    println!("cargo:rustc-env=PHP_LIBXML_DOTTED_VERSION={found}");
     let ok = Command::new("pkg-config")
         .args(["--atleast-version", MINIMUM, "libxml-2.0"])
         .status()
