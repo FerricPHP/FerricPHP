@@ -82,7 +82,9 @@ pub fn start(socket: RawFd) -> Option<Watch> {
         }
     };
     let control = File::from(read);
-    let wake = Wake::for_this_thread();
+    // The VM thread's interrupt flags (per thread under `zts`), raised
+    // from the watch thread.
+    let wake = php_vm::interrupt::interrupt_handle();
     let spawned = std::thread::Builder::new()
         .name("fcgi-peer".into())
         .spawn(move || watch(&control, socket, &wake));
@@ -135,33 +137,8 @@ pub fn rearm() {
     }
 }
 
-/// Asks the VM thread that started the watch for an interrupt. With
-/// `zts` the interrupt flags are per thread: the watch thread must raise
-/// the VM thread's, not its own (where nothing ever looks).
-struct Wake {
-    #[cfg(feature = "zts")]
-    handle: php_vm::interrupt::ThreadSignalHandle,
-}
-
-impl Wake {
-    /// For the calling (VM) thread.
-    fn for_this_thread() -> Self {
-        Wake {
-            #[cfg(feature = "zts")]
-            handle: php_vm::interrupt::current_signal_handle(),
-        }
-    }
-
-    fn request_interrupt(&self) {
-        #[cfg(feature = "zts")]
-        self.handle.request_interrupt();
-        #[cfg(not(feature = "zts"))]
-        php_vm::interrupt::request_interrupt();
-    }
-}
-
 /// The thread: waits for the socket while armed, and for control bytes.
-fn watch(control: &File, socket: RawFd, wake: &Wake) {
+fn watch(control: &File, socket: RawFd, wake: &php_vm::interrupt::InterruptHandle) {
     let mut armed = true;
     let mut reader = control;
     loop {

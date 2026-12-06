@@ -821,6 +821,65 @@ pub fn sapi_timer_expired() -> bool {
     }
 }
 
+/// The interrupt and timeout flags of the thread that took the handle
+/// ([`interrupt_handle`]), for a helper thread (a connection watch, a
+/// watchdog) to raise. Under `zts` the flags are per thread: the
+/// module-level [`request_interrupt`] and [`sapi_timer_expired`] called
+/// on the helper would flag the helper itself, where no executor looks.
+/// Without `zts` the handle uses the process's flags.
+#[derive(Clone, Debug)]
+pub struct InterruptHandle {
+    #[cfg(feature = "zts")]
+    thread: ThreadSignalHandle,
+}
+
+/// The calling (executing) thread's [`InterruptHandle`].
+#[must_use]
+pub fn interrupt_handle() -> InterruptHandle {
+    InterruptHandle {
+        #[cfg(feature = "zts")]
+        thread: current_signal_handle(),
+    }
+}
+
+impl InterruptHandle {
+    /// [`request_interrupt`] for the handle's thread.
+    pub fn request_interrupt(&self) {
+        #[cfg(feature = "zts")]
+        self.thread.request_interrupt();
+        #[cfg(not(feature = "zts"))]
+        request_interrupt();
+    }
+
+    /// [`sapi_timer_expired`] for the handle's thread.
+    pub fn sapi_timer_expired(&self) -> bool {
+        #[cfg(feature = "zts")]
+        {
+            self.thread.sapi_timer_expired()
+        }
+        #[cfg(not(feature = "zts"))]
+        {
+            sapi_timer_expired()
+        }
+    }
+
+    /// [`timeout_pending`] for the handle's thread.
+    #[must_use]
+    pub fn timeout_pending(&self) -> bool {
+        #[cfg(feature = "zts")]
+        {
+            self.thread
+                .0
+                .upgrade()
+                .is_some_and(|s| s.timed_out.load(Ordering::Acquire))
+        }
+        #[cfg(not(feature = "zts"))]
+        {
+            timeout_pending()
+        }
+    }
+}
+
 /// Whether a flagged timeout still waits for the executor (`EG(timed_out)`).
 #[inline(never)]
 pub fn timeout_pending() -> bool {
@@ -1011,6 +1070,25 @@ pub(crate) fn set_time_limit(vm: &mut Vm, a: &mut crate::func::Args) -> VmResult
 
 #[cfg(test)]
 mod tests {
+    /// A handle taken on one thread raises that thread's flags when used
+    /// from another (under `zts` the module functions would flag the caller).
+    #[test]
+    fn interrupt_handle_flags_its_own_thread() {
+        super::clear_interrupt();
+        let h = super::interrupt_handle();
+        std::thread::spawn(move || {
+            h.request_interrupt();
+            assert!(h.sapi_timer_expired());
+            assert!(h.timeout_pending());
+            assert!(!h.sapi_timer_expired(), "still unhandled");
+        })
+        .join()
+        .unwrap();
+        assert!(super::timeout_pending());
+        super::clear_interrupt();
+        assert!(!super::timeout_pending());
+    }
+
     #[cfg(not(feature = "zts"))]
     use super::INTERRUPT;
     #[cfg(feature = "zts")]

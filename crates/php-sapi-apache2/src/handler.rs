@@ -175,11 +175,13 @@ fn run_thread(
     std::thread::scope(|scope| {
         if let (Some(target), Some(clock)) = (target, current_cpu_clock()) {
             let timer_clone = timer.clone();
+            // The request thread's flags, raised from the watchdog's.
+            let engine = php_vm::interrupt::interrupt_handle();
             let _ = std::thread::Builder::new()
                 .name("php-watchdog".into())
                 .spawn_scoped(scope, move || {
                     let (r, capture) = target.into_parts();
-                    let mut sink = EngineTimeout { r, capture };
+                    let mut sink = EngineTimeout { r, capture, engine };
                     watchdog(&timer_clone, &rx, &mut || clock_ns(clock), &mut sink);
                 });
         }
@@ -234,15 +236,17 @@ pub(crate) trait TimeoutSink {
 struct EngineTimeout<'a> {
     r: &'a dyn Backend,
     capture: Option<&'a StderrCapture>,
+    /// The request thread's interrupt flags (per thread under `zts`).
+    engine: php_vm::interrupt::InterruptHandle,
 }
 
 impl TimeoutSink for EngineTimeout<'_> {
     fn expired(&mut self) {
-        php_vm::interrupt::sapi_timer_expired();
+        self.engine.sapi_timer_expired();
     }
 
     fn pending(&self) -> bool {
-        php_vm::interrupt::timeout_pending()
+        self.engine.timeout_pending()
     }
 
     fn kill(&mut self, secs: i64, hard: i64) {
@@ -254,7 +258,7 @@ impl TimeoutSink for EngineTimeout<'_> {
     }
 
     fn abort(&mut self) {
-        php_vm::interrupt::request_interrupt();
+        self.engine.request_interrupt();
     }
 }
 
