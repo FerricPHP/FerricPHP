@@ -82,16 +82,30 @@ fn temp_file() -> Option<File> {
 /// Turns captured libmagic diagnostics into PHP warning texts: each line's
 /// `"<file>, <line>: "` prefix and `"Warning: "` tag are dropped, as PHP's
 /// `file_magwarn()` reports only the message.
+///
+/// php-src's copy never reports a duplicate entry ("For PHP BC: don't
+/// warn" in `apprentice_sort()`): that warning goes, with the dump of the
+/// two entries (`file_mdump()`, untagged lines) the system library prints
+/// after it.
 pub(crate) fn magwarn_messages(captured: &[u8]) -> Vec<String> {
     let text = String::from_utf8_lossy(captured);
-    text.lines()
-        .filter(|l| !l.is_empty())
-        .map(|line| {
-            line.find("Warning: ")
-                .map_or(line, |i| &line[i + "Warning: ".len()..])
-                .to_owned()
-        })
-        .collect()
+    let mut out = Vec::new();
+    let mut in_duplicate = false;
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        let msg = line
+            .find("Warning: ")
+            .map(|i| &line[i + "Warning: ".len()..]);
+        match msg {
+            Some(m) if m.starts_with("Duplicate magic entry `") => in_duplicate = true,
+            Some(m) => {
+                in_duplicate = false;
+                out.push(m.to_owned());
+            }
+            None if in_duplicate => {}
+            None => out.push(line.to_owned()),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -104,6 +118,15 @@ mod tests {
             b"/x/bad.magic, 1: Warning: offset `string' invalid\nWarning: plain\n\nother\n",
         );
         assert_eq!(msgs, ["offset `string' invalid", "plain", "other"]);
+    }
+
+    #[test]
+    fn drops_duplicate_entry_warnings_and_their_dumps() {
+        let msgs = magwarn_messages(
+            b"Warning: Duplicate magic entry `x'\n/m, 298: > 0 regex/1024,=a,\"\"]\n\
+              *unknown*, 5329: > 0 belong&,=1,\"x\"]\n/m, 3: Warning: kept\nplain\n",
+        );
+        assert_eq!(msgs, ["kept", "plain"]);
     }
 
     #[test]
