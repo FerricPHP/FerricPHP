@@ -88,6 +88,9 @@ pub mod ty {
     pub const RESOURCE: u8 = 9;
     /// `IS_REFERENCE`
     pub const REFERENCE: u8 = 10;
+    /// `IS_INDIRECT`: a pointer to another zval (a fetch for writing's
+    /// result, a symbol table's slot for a compiled variable).
+    pub const INDIRECT: u8 = 12;
 }
 
 /// Sets of types for [`Value::ty_in`]: one bit per type code
@@ -181,15 +184,17 @@ enum TypeCode {
     Object = ty::OBJECT,
     Resource = ty::RESOURCE,
     Reference = ty::REFERENCE,
+    Indirect = ty::INDIRECT,
 }
 
 impl TypeCode {
-    /// The code `t`, which is one of `IS_UNDEF` to `IS_REFERENCE`.
+    /// The code `t`, which is one of `IS_UNDEF` to `IS_REFERENCE`, or
+    /// `IS_INDIRECT`.
     #[cfg_attr(not(debug_assertions), inline(always))]
     #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // a byte
     const fn of(t: u8) -> TypeCode {
-        assert!(t <= ty::REFERENCE, "not a value type code");
+        assert!(t <= ty::REFERENCE || t == ty::INDIRECT, "not a value type code");
         // SAFETY: `t` is one of the discriminants (tested above).
         unsafe { std::mem::transmute::<u8, TypeCode>(t) }
     }
@@ -907,6 +912,44 @@ impl Value {
     pub const UNDEF: Value = Value::raw(ZendValue { lval: 0 }, ty::UNDEF as u32);
     /// `ZVAL_NULL`.
     pub const Null: Value = Value::raw(ZendValue { lval: 0 }, ty::NULL as u32);
+
+    /// `zval_ptr_dtor_nogc`: the release, without the
+    /// `gc_check_possible_root` a reference's release makes.
+    #[inline]
+    pub fn drop_nogc(self) {
+        let mut v = std::mem::ManuallyDrop::new(self);
+        let p = std::ptr::from_mut(&mut *v).cast::<u8>();
+        // SAFETY: `v` is a valid value not used again; its count (if
+        // counted) is the first word of what its word points to.
+        unsafe {
+            if *p.add(TYPE_FLAGS_OFFSET) & IS_TYPE_REFCOUNTED != 0 {
+                let rc = p.cast::<*mut u32>().read();
+                if *rc == 1 {
+                    drop_last(p);
+                } else {
+                    *rc -= 1;
+                }
+            }
+        }
+    }
+
+    /// `ZVAL_INDIRECT`: a pointer to the zval `p` (not counted, never
+    /// released: what it points to is owned elsewhere).
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub const fn indirect(p: *mut Value) -> Value {
+        Value::raw(ZendValue { ptr: p.cast() }, ty::INDIRECT as u32)
+    }
+
+    /// `Z_INDIRECT_P` of an `IS_INDIRECT` value; `None` for any other.
+    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[cfg_attr(debug_assertions, inline)]
+    #[must_use]
+    pub fn as_indirect(&self) -> Option<*mut Value> {
+        // SAFETY: an `IS_INDIRECT` value's word is its pointer.
+        (self.ty() == ty::INDIRECT).then(|| unsafe { self.value.ptr.cast::<Value>() })
+    }
 
     #[cfg_attr(not(debug_assertions), inline(always))]
     #[cfg_attr(debug_assertions, inline)]

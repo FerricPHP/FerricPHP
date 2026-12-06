@@ -1068,6 +1068,10 @@ impl Vm {
                 Err(t) => return self.handle_top_throw(t),
             }
         };
+        // A script the ported compiler takes whole runs on C's ops
+        // (ALIGNING_DATA.md, step 3; `BUZZS_ZEND_OPS=1` while the families
+        // are being ported).
+        let zend_src = if !is_eval && crate::zend_execute::enabled() { src.to_vec() } else { Vec::new() };
         // The CLI opens its script as a `FILE *` (`cli_seek_file_begin`);
         // the other SAPIs pass a file name, which compiling opens as a
         // stream.
@@ -1092,6 +1096,21 @@ impl Vm {
         if let Err(t) = self.declare_hoisted(&unit) {
             self.frames.truncate(base);
             return self.handle_top_throw(t);
+        }
+        // A main script the ported compiler takes whole runs on C's ops
+        // (ALIGNING_DATA.md, step 3; `BUZZS_ZEND_OPS=1` while the families
+        // are being ported), after the old unit declared what it hoists.
+        if !is_eval && crate::zend_execute::enabled() {
+            if let Some(r) = self.try_zend_main(&zend_src, path, &unit) {
+                self.frames.truncate(base);
+                return match r {
+                    Ok(v) => {
+                        self.main_return = v;
+                        Ok(())
+                    }
+                    Err(t) => self.handle_top_throw(t),
+                };
+            }
         }
         self.observer_begin_top();
         let r = self.execute(base);
@@ -1133,6 +1152,309 @@ impl Vm {
         }
         self.frames.truncate(base);
         r.map(|_| ())
+    }
+
+    /// The main script compiled to C's ops and run there, if the ported
+    /// compiler takes it whole (`None`: it runs on the old ops).
+    fn try_zend_main(&mut self, src: &[u8], path: &ZStr, unit: &CompiledUnit) -> Option<VmResult<Value>> {
+        let c = self.zend_compile_file(src, path, unit)?;
+        crate::zend_execute::run_main_with(self, c, path, Some(unit.decls.clone()))
+    }
+
+    /// A file's source compiled to C's ops (its methods attached to the old
+    /// unit's), if the ported compiler takes it whole.
+    fn zend_compile_file(&mut self, src: &[u8], path: &ZStr, unit: &CompiledUnit) -> Option<crate::zend_compile::ZendCompile> {
+        // Observers (`zend_observer_fcall_*`, the `ZEND_OBSERVER`
+        // specialisations of the call handlers) are not ported yet.
+        if self.observer.enabled {
+            return None;
+        }
+        // opcache caches (and optimizes) the old unit, not C's ops: a
+        // cached script's source may not be the one on disk.
+        if self.opcache_optimizes() {
+            return None;
+        }
+        let p = self.parse_source(src, false, true).ok()?;
+        let classes = {
+            let unit_decls: Vec<*const crate::class::ClassDecl> =
+                unit.decls.classes.borrow().iter().map(Rc::as_ptr).collect();
+            let declared: std::collections::HashMap<Vec<u8>, u8> = self
+                .classes
+                .iter()
+                .map(|(k, c)| {
+                    let kind = match &c.decl {
+                        // Bound early from this file: its statement is
+                        // nothing at run time.
+                        Some(d) if unit_decls.contains(&Rc::as_ptr(d)) => crate::zend_compile::CLASS_USER,
+                        // Another file's: known, but this file's statement
+                        // of the same name still runs (and fails).
+                        Some(_) => crate::zend_compile::CLASS_USER + 1,
+                        None => crate::zend_compile::CLASS_INTERNAL,
+                    };
+                    (k.as_bytes().to_ascii_lowercase(), kind)
+                })
+                .collect();
+            crate::zend_compile::ClassLookup(Rc::new(move |lc: &[u8]| {
+                declared.get(lc).copied().unwrap_or(crate::zend_compile::CLASS_NONE)
+            }))
+        };
+        let class_const = {
+            let table = self.classes.clone();
+            crate::zend_compile::ClassConstLookup(Rc::new(move |lc: &[u8], name: &[u8]| {
+                let c = table.get(lc)?;
+                let cc = c.find_const(name)?;
+                if cc.flags & crate::func::flags::VISIBILITY != crate::func::flags::PUBLIC
+                    || cc.is_case
+                    || !cc.attributes.is_empty()
+                {
+                    return None;
+                }
+                let v = cc.value.try_borrow().ok()?.clone()?;
+                v.ty_in(
+                    php_runtime::tymask::NULL
+                        | php_runtime::tymask::BOOL
+                        | php_runtime::tymask::LONG
+                        | php_runtime::tymask::DOUBLE
+                        | php_runtime::tymask::STRING,
+                )
+                .then(|| v.clone())
+            }))
+        };
+        let class_decl = {
+            let table: Vec<(Vec<u8>, u32)> = unit
+                .decls
+                .classes
+                .borrow()
+                .iter()
+                .map(|d| (d.name.as_bytes().to_ascii_lowercase(), d.line_start))
+                .collect();
+            crate::zend_compile::ClassDeclLookup(Rc::new(move |lc: &[u8], line: u32| {
+                table.iter().position(|(n, l)| n == lc && *l == line).and_then(|i| u32::try_from(i).ok())
+            }))
+        };
+        let closure_decl = {
+            // Each closure of the file by its start byte: its index in the
+            // file's table, its bound variables (name, by reference,
+            // implicit) in binding order.
+            #[allow(clippy::type_complexity)]
+            let table: Vec<(u32, u32, Vec<(Vec<u8>, bool, bool)>, ZStr)> = {
+                let funcs = unit.decls.functions.borrow();
+                unit.decls
+                    .closure_starts
+                    .borrow()
+                    .iter()
+                    .filter_map(|&(start, i)| {
+                        let f = funcs.get(i as usize)?;
+                        let uses = f.uses.iter().map(|u| (u.name.as_bytes().to_vec(), u.by_ref, u.implicit)).collect();
+                        Some((start, i, uses, f.name.clone()))
+                    })
+                    .collect()
+            };
+            crate::zend_compile::ClosureDeclLookup(Rc::new(move |start: u32| {
+                table.iter().find(|(s, _, _, _)| *s == start).map(|(_, i, u, n)| (*i, u.clone(), n.clone()))
+            }))
+        };
+        let env = crate::zend_compile::ZendCompile::env(
+            Some(self.zend_internal_lookup()),
+            Some(self.ct_constants()),
+            Some(path.clone()),
+            Some(classes),
+            Some(class_decl),
+            Some(class_const),
+        );
+        let mut env = env;
+        env.closure_decl = Some(closure_decl);
+        env.anon_class = {
+            let table: Vec<(u32, Vec<u8>, Option<Vec<u8>>)> = {
+                let classes = unit.decls.classes.borrow();
+                unit.decls
+                    .anon_class_starts
+                    .borrow()
+                    .iter()
+                    .filter_map(|&(start, i)| {
+                        let d = classes.get(i as usize)?;
+                        let parent = d.parent.as_ref().map(|p| p.as_bytes().to_ascii_lowercase());
+                        Some((start, d.name.as_bytes().to_vec(), parent))
+                    })
+                    .collect()
+            };
+            Some(crate::zend_compile::AnonClassLookup(Rc::new(move |start: u32| {
+                table.iter().find(|(s, _, _)| *s == start).map(|(_, n, p)| (n.clone(), p.clone()))
+            })))
+        };
+        // `declare(strict_types=1)`: the file's mode, which every op array
+        // compiled from it carries.
+        env.strict_types = unit.main.code.strict_types;
+        env.assertions = Some(self.ini.get_long("zend.assertions"));
+        // The methods of the file's classes first, on C's ops where they
+        // compile, attached to the old unit's methods (the main script then
+        // binds static calls to those).
+        let mut on_zend: Vec<(Vec<u8>, Vec<u8>, Option<Vec<bool>>)> = Vec::new();
+        // The file's classes' methods that are not public.
+        let mut not_public: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        // Each class of the file and its parent's name (lower case).
+        let mut parents: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
+        {
+            let mut fenv = env.method_env();
+            fenv.declared = crate::zend_compile::file_functions(&p.statements);
+            for (st, ns) in crate::zend_compile::file_classes(&p.statements) {
+                let php_parser::ast::StmtKind::Class(d) = &st.kind else { continue };
+                // A trait's methods are copied into the using classes under
+                // their names and scopes: not on C's ops yet.
+                if d.kind == php_parser::ast::ClassKind::Trait {
+                    continue;
+                }
+                let Some(name) = &d.name else { continue };
+                // Its name in its namespace (`zend_prefix_with_ns`).
+                let full = ns.prefix_with_ns(&name.name);
+                let lc = full.to_ascii_lowercase();
+                let Some(decl) = unit
+                    .decls
+                    .classes
+                    .borrow()
+                    .iter()
+                    .find(|cd| cd.name.as_bytes().eq_ignore_ascii_case(&lc) && cd.line_start == st.span.line)
+                    .cloned()
+                else {
+                    continue;
+                };
+                parents.push((lc.clone(), decl.parent.as_ref().map(|p| p.as_bytes().strip_prefix(b"\\").unwrap_or(p.as_bytes()).to_ascii_lowercase())));
+                let mut menv = fenv.method_env();
+                menv.ns = ns;
+                menv.class_name = Some(ZStr::from(full));
+                menv.class_bound_methods = d
+                    .members
+                    .iter()
+                    .filter_map(|m| match &m.kind {
+                        php_parser::ast::ClassMemberKind::Method(md)
+                            if md.modifiers.contains(php_parser::ast::Modifiers::PRIVATE)
+                                || md.modifiers.contains(php_parser::ast::Modifiers::FINAL) =>
+                        {
+                            Some(md.name.name.to_ascii_lowercase())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                for m in &d.members {
+                    let php_parser::ast::ClassMemberKind::Method(md) = &m.kind else { continue };
+                    on_zend.push((lc.clone(), md.name.name.to_ascii_lowercase(), None));
+                    if md.modifiers.intersects(php_parser::ast::Modifiers::PRIVATE | php_parser::ast::Modifiers::PROTECTED) {
+                        not_public.push((lc.clone(), md.name.name.to_ascii_lowercase()));
+                    }
+                    let Ok(mc) = menv.compile_method(&lc, md) else { continue };
+                    let ref_params = mc.ref_params.clone();
+                    let mut none = Vec::new();
+                    let Some(mut oa) = crate::zend_execute::build_op_array(mc, path, &mut none) else { continue };
+                    // The method's closures' bodies.
+                    for (key, f) in none {
+                        if let Some(idx) = crate::zend_compile::closure_key_index(&key) {
+                            crate::zend_execute::attach_closure_body(Some(&unit.decls), idx, f);
+                        }
+                    }
+                    if let Some(old) =
+                        decl.methods.iter().find(|om| om.name.as_bytes().eq_ignore_ascii_case(&md.name.name))
+                    {
+                        oa.decls = Some(unit.decls.clone());
+                        oa.statics_of = Rc::as_ptr(&old.func);
+                        let string_ret;
+                        let ret = match old.func.return_type.as_ref() {
+                            None if md.name.name.eq_ignore_ascii_case(b"__tostring") => {
+                                string_ret = crate::types::TypeDecl::simple(crate::types::mask::STRING);
+                                Some(&string_ret)
+                            }
+                            r => r,
+                        };
+                        crate::zend_execute::attach_arg_info(&mut oa, &old.func.params, ret);
+                        if old.func.code.zend.set(oa).is_ok() {
+                            if let Some(e) = on_zend.last_mut() {
+                                e.2 = Some(ref_params);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut env = env;
+        env.early_bound = {
+            // This file's class statements whose declaration is the class
+            // now bound under that name.
+            let bound: Vec<(Vec<u8>, u32)> = unit
+                .decls
+                .classes
+                .borrow()
+                .iter()
+                .filter(|d| {
+                    self.classes
+                        .get(d.name.to_ascii_lowercase().as_bytes())
+                        .and_then(|c| c.decl.as_ref())
+                        .is_some_and(|cd| Rc::ptr_eq(cd, d))
+                })
+                .map(|d| (d.name.as_bytes().to_ascii_lowercase(), d.line_start))
+                .collect();
+            Some(crate::zend_compile::ClassDeclLookup(Rc::new(move |lc: &[u8], line: u32| {
+                bound.iter().any(|(n, l)| n == lc && *l == line).then_some(0)
+            })))
+        };
+        env.method_on_zend = Some(crate::zend_compile::MethodLookup(Rc::new(move |c: &[u8], m: &[u8]| {
+            // A class of the file: its own public method (`Some(None)` when that
+            // is not on C's ops: refused), else its parent's in the file
+            // (`zend_get_compatible_func_or_null` over the early-bound
+            // class); a method none of them declares: not known at compile
+            // time (`None`).
+            let mut c = c.to_vec();
+            for _ in 0..=parents.len() {
+                if let Some(t) = on_zend.iter().find(|(cl, ml, _)| *cl == c && ml == m) {
+                    let t = (t.0.clone(), t.1.clone(), t.2.clone());
+                    // `is_func_accessible` from outside the class: a method
+                    // that is not public is not bound at compile time.
+                    if not_public.iter().any(|(cl, ml)| *cl == c && ml == m) {
+                        return None;
+                    }
+                    return Some(t.2);
+                }
+                match parents.iter().find(|(cl, _)| *cl == c).and_then(|(_, p)| p.clone()) {
+                    Some(p) => c = p,
+                    None => return None,
+                }
+            }
+            None
+        })));
+        let compiled = crate::zend_compile::ZendCompile::compile_script_env(&p.statements, env);
+        if let Some(log) = std::env::var_os("BUZZS_ZEND_OPS_LOG") {
+            // One line per script: whether it compiled whole to C's ops, or
+            // the line of the first statement that did not.
+            use std::io::Write as _;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+                let what = if compiled.is_ok() {
+                    "whole".to_string()
+                } else {
+                    format!(
+                        "line {}\tsite {}\t{}",
+                        crate::zend_compile::unsupported_line(),
+                        crate::zend_compile::unsupported_site(),
+                        crate::zend_compile::unsupported_what()
+                    )
+                };
+                let _ = writeln!(f, "{}\t{what}", path.to_string_lossy());
+            }
+        }
+        if compiled.is_err() && std::env::var_os("BUZZS_ZEND_OPS_WHY").is_some() {
+            eprintln!(
+                "zend ops: not compiled whole (line {}, zend_compile.rs:{})",
+                crate::zend_compile::unsupported_line(),
+                crate::zend_compile::unsupported_site()
+            );
+        }
+        let c = compiled.ok()?;
+        if std::env::var_os("BUZZS_ZEND_OPS_DUMP").is_some() {
+            for (i, o) in c.ops.iter().enumerate() {
+                eprintln!(
+                    "{i:4} op{:<3} {}:{:<5} {}:{:<5} {}:{:<5} ext={:#x} L{}",
+                    o.opcode, o.op1_type, o.op1, o.op2_type, o.op2, o.result_type, o.result, o.extended_value, o.lineno
+                );
+            }
+        }
+        Some(c)
     }
 
     /// Handles a throw escaping the top-level script.
@@ -1408,11 +1730,17 @@ impl Vm {
             Ok(v) => Rc::from(self.filter_source(&real_z, v)?),
             Err(shared) => shared,
         };
+        let zend_src = self.zend_including.then(|| src.clone());
         let unit = match self.compile_read_file(src, &real_z)? {
             CompileOutcome::Ok(u) => u,
             CompileOutcome::ParseError(e) => return Err(Throw::Exception(e)),
             CompileOutcome::Fatal => return Err(Throw::Fatal),
         };
+        // An include from code on C's ops: the source kept for compiling
+        // the file to C's ops too (`zend_include`).
+        if let Some(zs) = zend_src {
+            self.zend_include_src = Some((unit.clone(), zs, real_z.clone()));
+        }
         // File the unit into the VM's own script cache (only when nothing
         // else's script cache is in charge and no source filter rewrote
         // what was read): the next include of the file skips the read and
@@ -1567,6 +1895,91 @@ impl Vm {
         *f.builtin_name_mut() = kind_name.map(ZStr::from);
         self.frames.push(f);
         self.observer_begin_top();
+    }
+
+    /// The C-ops op array of the file the include just set up (its frame on
+    /// top): kept in its unit's code, or compiled from the source the
+    /// include read; `None` to run it on the old ops.
+    fn zend_include_op_array(&mut self) -> Option<*const crate::zend_execute::OpArray> {
+        let stash = self.zend_include_src.take();
+        let f = self.frames.last()?;
+        if f.kind() != FrameKind::Include || self.observer.enabled || self.opcache_optimizes() {
+            return None;
+        }
+        let code = f.code().clone();
+        if let Some(oa) = code.zend.get() {
+            return Some(&raw const **oa);
+        }
+        let (unit, src, path) = stash?;
+        if !Rc::ptr_eq(&unit.main.code, &code) {
+            return None;
+        }
+        let c = self.zend_compile_file(&src, &path, &unit)?;
+        let oa = crate::zend_execute::build_unit_op_array(self, c, &path, Some(unit.decls.clone()))?;
+        let _ = code.zend.set(oa);
+        code.zend.get().map(|oa| &raw const **oa)
+    }
+
+    /// `zend_include_or_eval` from the main script on C's ops: the include
+    /// (resolved, compiled, its warnings located at the C-ops op) run on
+    /// the old ops from the old main frame below the C-ops frames, the
+    /// main script's variables in the global table while it runs; its
+    /// value (`true` for an `_once` already included, `false` for a
+    /// failure).
+    pub(crate) fn zend_include(&mut self, kind: IncludeKind, v: Value) -> VmResult<Value> {
+        let Some(main) = self.frames.len().checked_sub(1).filter(|&i| {
+            self.frames[i].kind() == FrameKind::Main && !self.frames[i].slots.tmps().is_empty()
+        }) else {
+            return Err(self.fatal("include on C's ops outside the main script"));
+        };
+        let saved = std::mem::replace(&mut self.frames[main].slots.tmps_mut()[0], Value::Null);
+        // The old main frame does not run: its variables are the C-ops
+        // main frame's, so none of its own (an earlier include's, attached
+        // back) may be synced over the global table.
+        let stale: Vec<Option<Value>> =
+            self.frames[main].slots.cvs_mut().iter_mut().map(|c| c.set(None)).collect();
+        drop(stale);
+        // The main script's variables are the global table's while the
+        // include's frame binds and runs them.
+        self.zend_set_main_detached(self.zend_main_detached + 1);
+        let r = (|| {
+            let was = std::mem::replace(&mut self.zend_including, true);
+            let opened = self.op_include(kind, v, 0);
+            self.zend_including = was;
+            if !opened? {
+                // Not run (an `_once` already included, a failure): its
+                // value is in the result.
+                self.zend_include_src = None;
+                return Ok(None);
+            }
+            // The file on C's ops (`ZEND_INCLUDE_OR_EVAL`'s
+            // `zend_execute`): its op array compiled once, kept with the
+            // unit's code (as opcache keeps a file's op array), run with
+            // the global table's variables (`zend_attach_symbol_table`).
+            if let Some(oa) = self.zend_include_op_array() {
+                // The unit's code (which holds the op array) kept while it
+                // runs: a file nothing caches lives only as long.
+                let code = self.frames.pop().map(|f| f.code().clone());
+                // SAFETY: the op array lives in `code`, held until the run
+                // is over.
+                let oa: &crate::zend_execute::OpArray = unsafe { &*oa };
+                let r = crate::zend_execute::run_code(self, oa, true).map(Some);
+                drop(code);
+                return r;
+            }
+            // The included code: on the old ops, a call made from C's;
+            // its return value is the include's.
+            let ex = std::mem::replace(&mut self.current_execute_data, std::ptr::null_mut());
+            let base = self.frames.len() - 1;
+            self.zend_bridges.push((base, ex));
+            let r = self.execute(base);
+            self.zend_bridges.pop();
+            self.current_execute_data = ex;
+            r.map(Some)
+        })();
+        self.zend_set_main_detached(self.zend_main_detached.saturating_sub(1));
+        let v = std::mem::replace(&mut self.frames[main].slots.tmps_mut()[0], saved);
+        r.map(|ran| ran.unwrap_or(v))
     }
 
     /// Runs a file as `include` would from builtin code (e.g. the

@@ -435,7 +435,9 @@ pub fn array_unshift(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 pub fn array_splice(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // `USED_RET()`: read before anything else can start another call.
-    let used_ret = vm.pending_call_dst.is_some() || !called_from_code(vm);
+    let used_ret = vm
+        .zend_used_ret()
+        .unwrap_or_else(|| vm.pending_call_dst.is_some() || !called_from_code(vm));
     let arr = by_ref(a, 0);
     let len = a.opt(2).map(|_| a.int(2));
     let offset = a.int(1);

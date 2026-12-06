@@ -1633,6 +1633,10 @@ pub struct Code {
     /// master (the warmed opcache). Set only when clear, so a frame of code
     /// already marked writes nothing.
     used: Cell<bool>,
+    /// The function's op array on C's ops (ALIGNING_DATA.md, step 3), when
+    /// its body compiles to them: what a call made on C's ops, or through
+    /// [`crate::Vm::call_pending`], runs instead of these ops.
+    pub(crate) zend: std::cell::OnceCell<Box<crate::zend_execute::OpArray>>,
 }
 
 impl Code {
@@ -1655,6 +1659,7 @@ impl Code {
             global_binds: std::cell::OnceCell::new(),
             tape: crate::exec::tape::Tape::default(),
             used: Cell::new(false),
+            zend: std::cell::OnceCell::new(),
         })
     }
 
@@ -2090,6 +2095,14 @@ pub struct DeclTable {
     pub classes: RefCell<Vec<Rc<crate::class::ClassDecl>>>,
     /// Attributes of `const` statements (PHP 8.5).
     pub const_attributes: RefCell<Vec<Rc<Vec<crate::class::AttributeInfo>>>>,
+    /// The closures' source offsets: each closure's start byte and its
+    /// index in `functions` (a file's table), by which the compile to C's
+    /// ops finds the closure it declares.
+    pub closure_starts: RefCell<Vec<(u32, u32)>>,
+    /// The anonymous classes' source offsets: each one's start byte and its
+    /// index in `classes`, by which the compile to C's ops finds the class
+    /// `ZEND_DECLARE_ANON_CLASS` declares.
+    pub anon_class_starts: RefCell<Vec<(u32, u32)>>,
 }
 
 impl OpArray {

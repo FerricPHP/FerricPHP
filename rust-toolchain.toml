@@ -1,0 +1,7 @@
+# The VM's executor ports php-src's TAILCALL VM kind (each opcode handler
+# tail-calls the next with `become`, in the `preserve_none` convention):
+# nightly's `explicit_tail_calls` and `rust_preserve_none_cc` (ALIGNING_DATA.md,
+# step 3).
+[toolchain]
+channel = "nightly-2026-11-25"
+components = ["clippy", "rustfmt", "rust-src"]

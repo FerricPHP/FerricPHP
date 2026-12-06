@@ -591,6 +591,10 @@ pub(crate) fn with_scope<T>(
     scope: Option<Rc<Class>>,
     f: impl FnOnce(&mut Vm) -> VmResult<T>,
 ) -> VmResult<T> {
+    let f = match vm.with_zend_fake_scope(scope.clone(), f) {
+        Ok(r) => return r,
+        Err(f) => f,
+    };
     let idx = vm
         .frames
         .iter()

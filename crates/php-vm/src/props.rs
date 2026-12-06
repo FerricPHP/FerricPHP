@@ -250,9 +250,10 @@ impl Vm {
             || self
                 .frames
                 .iter()
-                .filter_map(|f| f.this())
+                .filter_map(|f| f.this().cloned())
+                .chain(crate::zend_execute::zend_frames_this(self))
                 .any(|this| {
-                    object::data(this)
+                    object::data(&this)
                         .lazy
                         .try_borrow()
                         .ok()
@@ -984,6 +985,18 @@ impl Vm {
     /// (`zend_get_called_scope`).
     #[cold]
     fn asym_error_scope(&self) -> String {
+        if self.zend_on_top() {
+            // The innermost user code on C's ops: its called scope.
+            let ex = self.current_execute_data;
+            // SAFETY: the chain of live frames on C's ops.
+            let called = unsafe {
+                crate::zend_execute::frame_user_this(ex)
+                    .map(|o| crate::object::class_of(&o).clone())
+                    .or_else(|| crate::zend_execute::frame_called(self, ex))
+                    .or_else(|| crate::zend_execute::frame_scope(self, ex))
+            };
+            return scope_display(called.as_ref());
+        }
         let called = self
             .frames
             .iter()

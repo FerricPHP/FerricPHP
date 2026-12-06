@@ -1130,6 +1130,7 @@ dependencies = [
  "php-ext-stdarr",
  "php-ext-stdstr",
  "php-ext-streams",
+ "php-memlimit",
  "php-pcre",
  "php-runtime",
  "php-spl",

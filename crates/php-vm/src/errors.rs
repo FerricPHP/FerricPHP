@@ -93,19 +93,70 @@ fn is_fatal(l: i64) -> bool {
 impl Vm {
     /// The file and line of the currently executing user code.
     pub fn current_location(&self) -> (ZStr, u32) {
-        for f in self.frames.iter().rev() {
-            if f.kind() == FrameKind::Builtin {
-                continue;
+        let mut ex = self.current_execute_data;
+        if !ex.is_null()
+            && self
+                .frames
+                .iter()
+                .skip(self.zend_old_base)
+                .any(|f| f.kind() != FrameKind::Builtin)
+        {
+            // Old frames run above the frames on C's ops: theirs.
+            ex = std::ptr::null_mut();
+        }
+        // `zend_get_executed_lineno`: the innermost frame of user code.
+        // SAFETY: the chain of live frames on C's ops.
+        while !ex.is_null() && unsafe { !crate::zend_execute::is_user_code((*ex).func) } {
+            ex = unsafe { (*ex).prev_execute_data };
+        }
+        if !ex.is_null() {
+            // A frame on C's ops: its op array's file, the saved op's line.
+            // SAFETY: the running frame, its `func` an op array of C's ops
+            // and its `opline` one of them.
+            unsafe {
+                let oa: &crate::zend_execute::OpArray = &*(*ex).func.cast();
+                let op: &crate::zend_op::ZendOp = &*(*ex).opline.cast();
+                return (oa.filename.clone(), op.lineno);
             }
-            return (f.code().filename.clone(), f.line());
+        }
+        if let Some(loc) = self.old_frames_location(|f| f.kind() == FrameKind::Builtin) {
+            return loc;
         }
         // `php_error_cb` with nothing executing.
         (ZStr::from("Unknown"), 0)
     }
 
+    /// The innermost user code's location from the old frames down: the
+    /// first frame `skip` does not pass over, or, where a call made from
+    /// C's ops was bridged into the old frames (its first frame, or the
+    /// frames' end when none is pushed yet), the innermost user frame on
+    /// C's ops below it.
+    pub(crate) fn old_frames_location(&self, skip: impl Fn(&crate::vm::Frame) -> bool) -> Option<(ZStr, u32)> {
+        for idx in (0..=self.frames.len()).rev() {
+            if let Some(f) = self.frames.get(idx) {
+                if !skip(f) {
+                    return Some((f.code().filename.clone(), f.line()));
+                }
+            }
+            if let Some(&(_, mut ex)) = self.zend_bridges.iter().rev().find(|b| b.0 == idx) {
+                // SAFETY: the chain of live frames on C's ops.
+                unsafe {
+                    while !ex.is_null() {
+                        if crate::zend_execute::is_user_code((*ex).func) {
+                            return Some(crate::zend_execute::frame_location(ex));
+                        }
+                        ex = (*ex).prev_execute_data;
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// Whether code is executing.
     pub fn is_executing(&self) -> bool {
-        self.frames.iter().any(|f| f.kind() != FrameKind::Builtin)
+        !self.current_execute_data.is_null()
+            || self.frames.iter().any(|f| f.kind() != FrameKind::Builtin)
     }
 
     /// Reports an error at the current location.
@@ -123,6 +174,13 @@ impl Vm {
     /// The function `php_error_docref()` names (`get_active_function_name()`):
     /// the innermost builtin frame, as `Class::method` for methods.
     pub(crate) fn docref_function_name(&self) -> Option<String> {
+        // A frameless call running bare is the active function while no
+        // frame was pushed since it began.
+        let (b, depth, _, _) = self.zend_bare_icall;
+        if !b.is_null() && depth == self.frames.len() {
+            // SAFETY: the function outlives its call.
+            return Some(unsafe { (*b).name.to_string_lossy() });
+        }
         self.frames
             .iter()
             .rev()
@@ -145,6 +203,12 @@ impl Vm {
     pub(crate) fn docref_args(&mut self) -> String {
         if !self.ini.get_bool("error_include_args") {
             return String::new();
+        }
+        let (b, depth, args, n) = self.zend_bare_icall;
+        if !b.is_null() && depth == self.frames.len() {
+            // SAFETY: the call's arguments, alive while it runs.
+            let args = php_runtime::ZArray::from_values(unsafe { std::slice::from_raw_parts(args, n) }.iter().cloned());
+            return self.trace_args_list(&args);
         }
         let Some(idx) = self
             .frames

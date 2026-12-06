@@ -35,6 +35,128 @@ pub struct ClosureData {
     pub magic_name: Option<ZStr>,
     /// Captured target closure of a partial application, rebound with its wrapper.
     pub partial_inner: Option<u32>,
+    /// `zend_closure.func` on C's ops: the closure's own copy of its
+    /// function's op array, made at its first call there.
+    pub zend: ZendClosureFunc,
+}
+
+/// [`ClosureData::zend`]: empty until the closure is first called on C's
+/// ops, and empty in a copy of the data (a new closure makes its own).
+#[derive(Default)]
+pub struct ZendClosureFunc(std::cell::OnceCell<Box<ClosureOpArray>>);
+
+impl Clone for ZendClosureFunc {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for ZendClosureFunc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.get().is_some() { "ZendClosureFunc(made)" } else { "ZendClosureFunc" })
+    }
+}
+
+/// `zend_create_closure_ex`'s `memcpy(&closure->func, func,
+/// sizeof(zend_op_array))`: a bitwise copy of the declaration's op array
+/// that borrows its arrays (the declaration outlives the closure, which
+/// holds it), with the closure's scope, its own run-time cache when that
+/// scope is not the declaration's ("Runtime cache is scope-dependent"),
+/// and the closure it belongs to (`ZEND_CLOSURE_OBJECT`).
+pub struct ClosureOpArray {
+    oa: std::mem::ManuallyDrop<crate::zend_execute::OpArray>,
+    /// The copy's `scope_lc` is its own (not the declaration's).
+    own_scope: bool,
+    /// The copy's `cache` is its own.
+    own_cache: bool,
+}
+
+impl Drop for ClosureOpArray {
+    fn drop(&mut self) {
+        // SAFETY: only the fields the copy owns are released; the others
+        // are the declaration's bits.
+        unsafe {
+            if self.own_scope {
+                std::ptr::drop_in_place(&raw mut self.oa.scope_lc);
+            }
+            if self.own_cache {
+                std::ptr::drop_in_place(&raw mut self.oa.cache);
+            }
+        }
+    }
+}
+
+/// What `zend_init_dynamic_call_object` pushes for a closure on C's ops:
+/// its op array (`&closure->func`), and `EX(This)`: its bound `$this`'s
+/// bits (not a reference: the closure holds it) or its called scope.
+pub(crate) struct ZendClosureCall {
+    pub oa: *const crate::zend_execute::OpArray,
+    pub this: Option<u64>,
+    pub called: u64,
+}
+
+/// Whether a call of closure `o` with `this` and `scope` is the closure's
+/// own (its bound object and scope), which its copy on C's ops runs
+/// (`Closure::call` gives another, its own copy in C).
+pub(crate) fn closure_call_is_own(o: &Obj, this: Option<&Obj>, scope: Option<&Rc<Class>>) -> bool {
+    object::internal::<ClosureData, _>(o, |d| {
+        d.this.as_ref().map(crate::zend_execute::obj_word) == this.map(crate::zend_execute::obj_word)
+            && d.scope.as_ref().map(Rc::as_ptr) == scope.map(Rc::as_ptr)
+    })
+    .unwrap_or(false)
+}
+
+/// The closure `o`'s call on C's ops, its op array copy made on the first:
+/// `None` for one that is not a real closure of a user function whose
+/// body is on C's ops (a fake or partial closure, a generator: the old
+/// protocol's).
+pub(crate) fn zend_closure_call(o: &Obj) -> Option<ZendClosureCall> {
+    let data = object::data(o);
+    if data.class.lc_name.as_bytes() != b"closure" {
+        return None;
+    }
+    let internal = data.internal.try_borrow().ok()?;
+    let d = internal.as_ref()?.downcast_ref::<ClosureData>()?;
+    if d.fake || d.magic_name.is_some() || d.partial_inner.is_some() {
+        return None;
+    }
+    let Func::User(u) = &d.func else { return None };
+    if u.flags & flags::GENERATOR != 0 {
+        return None;
+    }
+    let base = u.code.zend.get()?;
+    let copy = match d.zend.0.get() {
+        Some(c) => c,
+        None => {
+            // SAFETY: a bitwise copy whose borrowed fields are never
+            // released (`ManuallyDrop`); the declaration's op array lives
+            // as long as the closure's function, which the closure holds.
+            let mut oa = std::mem::ManuallyDrop::new(unsafe { std::ptr::read(&raw const **base) });
+            let scope_lc = d.scope.as_ref().map(|c| c.lc_name.as_bytes().to_vec());
+            let same_scope = scope_lc == base.scope_lc;
+            // SAFETY: the copy's fields replaced without releasing the
+            // declaration's (`ptr::write`).
+            unsafe {
+                if !same_scope {
+                    std::ptr::write(&raw mut oa.scope_lc, scope_lc);
+                    let cache: Box<[std::cell::Cell<usize>]> = base.cache.iter().map(|_| std::cell::Cell::new(0)).collect();
+                    std::ptr::write(&raw mut oa.cache, cache);
+                }
+            }
+            oa.statics_of = std::ptr::null();
+            // (Its scope found again: it may not be the declaration's.)
+            oa.scope_ptr = std::cell::Cell::new(0);
+            oa.closure_data = std::ptr::from_ref(d);
+            oa.closure_obj = crate::zend_execute::obj_word(o);
+            let made = Box::new(ClosureOpArray { oa, own_scope: !same_scope, own_cache: !same_scope });
+            let _ = d.zend.0.set(made);
+            d.zend.0.get()?
+        }
+    };
+    let oa: *const crate::zend_execute::OpArray = &raw const *copy.oa;
+    let this = d.this.as_ref().map(|t| crate::zend_execute::obj_word(t));
+    let called = d.called.as_ref().map_or(0, crate::zend_execute::called_scope_word);
+    Some(ZendClosureCall { oa, this, called })
 }
 
 /// A closure's static-variable store.
@@ -212,6 +334,7 @@ impl Vm {
             fake: false,
             magic_name: None,
             partial_inner: None,
+            zend: ZendClosureFunc::default(),
         };
         let o = self.new_closure_object(data);
         if cacheable && cached.is_none() {
@@ -224,6 +347,70 @@ impl Vm {
             }
         }
         Ok(Value::Object(o))
+    }
+
+    /// `zend_create_closure` for `ZEND_DECLARE_LAMBDA_FUNCTION` on C's ops:
+    /// the closure of declaration `f` with the declaring frame's `$this`
+    /// (unless static), scope and called scope, its bound variables to come
+    /// (`ZEND_BIND_LEXICAL`). With `cache` (a static closure with nothing
+    /// bound, in a function), the one made for the same called scope is
+    /// reused, as the cache slot pair keeps it.
+    pub(crate) fn zend_make_closure(
+        &mut self,
+        f: &Rc<UserFunction>,
+        this: Option<Obj>,
+        scope: Option<Rc<Class>>,
+        called: Option<Rc<Class>>,
+        cache: bool,
+    ) -> Obj {
+        let is_static = f.flags & flags::STATIC != 0;
+        let this = if is_static { None } else { this };
+        let cacheable = cache && f.code.num_statics == 0;
+        if cacheable {
+            let cached = f.statics.borrow().first().cloned().flatten();
+            if let Some(r) = cached {
+                if let Owned::Object(o) = r.get().into_owned() {
+                    let same = object::internal::<ClosureData, _>(&o, |d| same_class(d.called.as_ref(), called.as_ref()));
+                    if same == Some(true) {
+                        return o;
+                    }
+                }
+            }
+        }
+        let func = Func::User(f.clone());
+        let data = ClosureData {
+            statics: closure_statics(&func, false, Vec::new()),
+            func,
+            this,
+            scope,
+            called,
+            vars: Vec::new(),
+            fake: false,
+            magic_name: None,
+            partial_inner: None,
+            zend: ZendClosureFunc::default(),
+        };
+        let o = self.new_closure_object(data);
+        if cacheable {
+            f.code.mark_used();
+            let mut st = f.statics.borrow_mut();
+            if st.is_empty() {
+                st.push(Some(PhpRef::new(Value::Object(o.clone()))));
+            }
+        }
+        o
+    }
+
+    /// `zend_closure_bind_var_ex`: bound variable `idx` (its position among
+    /// the declaration's) of closure `o` set to `v`.
+    pub(crate) fn zend_closure_bind_var(o: &Obj, idx: usize, v: Value) {
+        let _ = object::internal::<ClosureData, _>(o, |d| {
+            if let Func::User(uf) = &d.func {
+                if let Some(u) = uf.uses.get(idx) {
+                    d.vars.push((u.cv, v));
+                }
+            }
+        });
     }
 
     /// First-class callable syntax (`ZEND_CALLABLE_CONVERT`): wraps a
@@ -279,6 +466,7 @@ impl Vm {
             fake: true,
             magic_name: call.extra.and_then(|e| e.magic_name),
             partial_inner: None,
+            zend: ZendClosureFunc::default(),
         };
         Value::Object(self.new_closure_object(data))
     }
@@ -664,6 +852,7 @@ impl Vm {
             fake: d.fake,
             magic_name: d.magic_name.clone(),
             partial_inner: d.partial_inner,
+            zend: ZendClosureFunc::default(),
         }
     }
 

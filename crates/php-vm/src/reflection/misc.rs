@@ -355,12 +355,44 @@ thread_local! {
     static GEN_FUNCS: RefCell<HashMap<u32, Func>> = RefCell::new(HashMap::new());
 }
 
+impl GenFrame {
+    /// The frame on C's ops of a generator (`generator->execute_data`).
+    fn of_zend(vm: &Vm, zf: &crate::zend_execute::ZendGenFrame) -> Self {
+        let oa = zf.op_array();
+        // SAFETY: `statics_of` is the old function the op array is attached
+        // to, alive while its op array is; a frame's `This` and compiled
+        // variables are live values.
+        let (func, this, args) = unsafe {
+            let func = (!oa.statics_of.is_null()).then(|| {
+                Rc::increment_strong_count(oa.statics_of);
+                Func::User(Rc::from_raw(oa.statics_of))
+            });
+            let this = crate::zend_execute::frame_this(zf.ex).cloned();
+            let n = (*zf.ex).num_args().min(oa.num_args) as usize;
+            let args = zf.cvs().iter().take(n).map(php_runtime::Value::deref).collect();
+            (func, this, args)
+        };
+        GenFrame {
+            file: oa.filename.clone(),
+            line: zf.line(),
+            func,
+            this,
+            closure: None,
+            scope: oa.scope_lc.as_ref().and_then(|lc| vm.classes.get(lc.as_slice()).cloned()),
+            args,
+        }
+    }
+}
+
 fn gen_frame(vm: &Vm, g: &Obj) -> Option<GenFrame> {
     let suspended = object::internal::<crate::generator::GenData, _>(g, |d| {
         if d.state == crate::generator::GenState::Finished {
             return Some(None);
         }
-        d.frame.as_ref().map(|f| Some(GenFrame::of(f)))
+        d.frame
+            .as_ref()
+            .map(|f| Some(GenFrame::of(f)))
+            .or_else(|| d.zf.as_ref().map(|zf| Some(GenFrame::of_zend(vm, zf))))
     })
     .flatten();
     let found = match suspended {
@@ -622,27 +654,19 @@ fn fiber_state(f: &Obj) -> Option<crate::fiber::FiberState> {
     object::internal::<crate::fiber::FiberData, _>(f, |d| d.state)
 }
 
-fn fiber_location(vm: &Vm, f: &Obj) -> Option<(ZStr, u32)> {
-    let st = fiber_state(f)?;
-    match st {
+/// `ReflectionFiber::getExecutingFile()`/`getExecutingLine()`: the
+/// innermost user code of the fiber (its saved `execute_data` when
+/// suspended, the caller's when it is the running one), on C's ops or the
+/// old ones.
+fn fiber_location(vm: &mut Vm, f: &Obj) -> Option<(ZStr, u32)> {
+    match fiber_state(f)? {
+        // (No user code in the fiber: `null`, where `current_location`
+        // names "Unknown".)
         crate::fiber::FiberState::Suspended => {
-            object::internal::<crate::fiber::FiberData, _>(f, |d| {
-                d.frames
-                    .iter()
-                    .rev()
-                    .find(|fr| fr.kind() != crate::vm::FrameKind::Builtin)
-                    .map(|fr| (fr.code().filename.clone(), fr.line()))
-            })
-            .flatten()
+            Some(crate::fiber::with_suspended_frames(vm, f, |vm| vm.current_location()))
+                .filter(|(file, line)| !(*line == 0 && file.as_bytes() == b"Unknown"))
         }
-        crate::fiber::FiberState::Running => {
-            let fr = vm
-                .frames
-                .iter()
-                .rev()
-                .find(|fr| fr.kind() != crate::vm::FrameKind::Builtin)?;
-            Some((fr.code().filename.clone(), fr.line()))
-        }
+        crate::fiber::FiberState::Running => Some(vm.current_location()),
         _ => None,
     }
 }
@@ -707,36 +731,27 @@ fn rfb_get_trace(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 .unwrap_or(0)
                 .min(vm.frames.len());
             // A fiber that resumed another one ends where that one starts.
-            let end = vm
+            let inner = vm
                 .fibers
                 .iter()
                 .filter(|x| {
                     !Obj::ptr_eq(x, &f) && fiber_state(x) == Some(crate::fiber::FiberState::Running)
                 })
-                .filter_map(|x| object::internal::<crate::fiber::FiberData, _>(x, |d| d.base))
-                .filter(|b| *b > base)
-                .min()
-                .unwrap_or(vm.frames.len())
-                .min(vm.frames.len());
-            let above = vm.frames.split_off_keeping_blocks(end);
-            let head: Vec<Box<crate::vm::Frame>> = vm.frames.drain(..base).collect();
-            let t = vm.backtrace(false, ignore_args, provide_object, 0);
-            let mid = std::mem::take(&mut vm.frames);
-            vm.frames = head.into();
-            vm.frames.extend(mid);
-            vm.frames.extend(above);
+                .filter_map(|x| {
+                    object::internal::<crate::fiber::FiberData, _>(x, |d| d.base).map(|b| (b, x.clone()))
+                })
+                .filter(|(b, _)| *b > base)
+                .min_by_key(|(b, _)| *b);
+            let end = inner.as_ref().map_or(vm.frames.len(), |(b, _)| *b).min(vm.frames.len());
+            let inner = inner.map(|(_, x)| x);
+            let t = crate::fiber::with_running_frames(vm, &f, inner.as_ref(), base, end, |vm| {
+                vm.backtrace(false, ignore_args, provide_object, 0)
+            });
             Ok(Value::Array(t))
         }
         _ => {
             // Suspended: trace the fiber's saved frames.
-            let saved = object::internal::<crate::fiber::FiberData, _>(&f, |d| {
-                std::mem::take(&mut d.frames)
-            })
-            .unwrap_or_default();
-            let outer = std::mem::replace(&mut vm.frames, saved.into());
-            let t = vm.backtrace(false, ignore_args, provide_object, 0);
-            let saved = std::mem::replace(&mut vm.frames, outer);
-            object::internal::<crate::fiber::FiberData, _>(&f, |d| d.frames = saved.into_vec());
+            let t = crate::fiber::with_suspended_frames(vm, &f, |vm| vm.backtrace(false, ignore_args, provide_object, 0));
             Ok(Value::Array(t))
         }
     }

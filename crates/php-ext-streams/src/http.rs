@@ -46,6 +46,10 @@ fn header_list(headers: &[Vec<u8>]) -> Value {
 /// nearest PHP frame — always in a scope with a symbol table (main
 /// script, include, eval), in a function only when it uses the variable.
 fn set_local_var(vm: &mut Vm, name: &[u8], value: Value) {
+    if vm.caller_is_zend() {
+        let _ = vm.zend_set_local_var(name, value);
+        return;
+    }
     let Some(idx) = vm
         .frames
         .iter()

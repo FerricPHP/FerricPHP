@@ -14,6 +14,12 @@
 //! [`Vm::run_script`]. [`Vm::new`] creates the bare VM of the engine's own
 //! tests.
 
+// The executor of C's ops tail-calls its handlers in the `preserve_none`
+// convention: php-src's TAILCALL VM kind (`zend_execute`, ALIGNING_DATA.md
+// step 3).
+#![feature(explicit_tail_calls, rust_preserve_none_cc)]
+#![allow(incomplete_features)]
+
 pub use php_parser::ast;
 
 mod attrs;
@@ -62,6 +68,10 @@ pub mod types;
 mod variance;
 pub mod vm;
 pub mod vm_stack;
+pub mod zend_op;
+pub mod zend_opcode;
+pub mod zend_execute;
+pub mod zend_compile;
 mod weakref;
 
 pub use auto_globals::{AutoGlobalCallback, AUTO_GLOBAL_NAMES};
@@ -249,6 +259,25 @@ impl Vm {
         Vm {
             frames: vm::FrameStack::new(),
             main_stack_release: vm::MainStackRelease,
+            current_execute_data: std::ptr::null_mut(),
+            eg_exception: None,
+            vm_stack: std::ptr::null_mut(),
+            zend_internal_functions: std::collections::HashMap::new(),
+            zend_bridges: Vec::new(),
+            zend_fe_iters: Vec::new(),
+            zend_old_base: 0,
+            fake_scope: None,
+            zend_main: std::ptr::null_mut(),
+            zend_main_detached: 0,
+            zend_dim_obj: None,
+            zend_gen_link: std::ptr::null_mut(),
+            zend_lent: Vec::new(),
+            gc_aliases: Vec::new(),
+            zend_including: false,
+            zend_include_src: None,
+            zend_entry_strict: false,
+            icall_mirror: (std::ptr::null_mut(), 0, std::ptr::null()),
+            zend_bare_icall: (std::ptr::null(), 0, std::ptr::null(), 0),
             functions: class::NameMap::default(),
             classes: vm::Versioned::default(),
             class_order: vm::Versioned::default(),
@@ -295,6 +324,7 @@ impl Vm {
             once_flags: HashSet::new(),
             tick_functions: Vec::new(),
             interrupt_handlers: Vec::new(),
+            release_handlers: Vec::new(),
             tick_hooks: Vec::new(),
             user_ticks: Vec::new(),
             ticks_count: 0,
@@ -428,6 +458,8 @@ impl Vm {
     /// Request startup: initializes output buffering, runs extension RINIT
     /// startup hooks, and starts memory limit accounting.
     pub fn request_startup(&mut self) {
+        // Request-scoped run-time cache entries are stale from here.
+        crate::zend_execute::next_request_epoch();
         php_support::output::request_startup(
             self,
             None,
@@ -533,6 +565,14 @@ impl Vm {
         self.frames.clear();
         // A shutdown function may raise its own OOM.
         Vm::clear_pending_oom();
+        // The destructors the main script's end queued (C runs them at the
+        // release, before `php_call_shutdown_functions`): an exception one
+        // throws is reported as uncaught; the shutdown functions run after.
+        if object::has_pending_destructors() {
+            if let Err(Throw::Exception(e)) = self.run_pending_destructors() {
+                let _ = self.uncaught_exception(e);
+            }
+        }
         // Shutdown functions.
         let mut i = 0;
         while i < self.shutdown_functions.len() {

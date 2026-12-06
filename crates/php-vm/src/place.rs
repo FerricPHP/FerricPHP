@@ -94,6 +94,12 @@ pub(crate) enum RSeg {
     Append,
     /// `->name`
     Prop(ZStr),
+    /// The end of a fetch for writing (`ZEND_FETCH_DIM_W`,
+    /// `ZEND_FETCH_OBJ_W` on C's ops): the walk stops at the container the
+    /// segment before it reached, its slot's pointer the result
+    /// (`IS_INDIRECT`), or the value itself when it is a temporary or an
+    /// object reached through a handler.
+    Here,
 }
 
 /// A write operation applied at the end of a path.
@@ -632,7 +638,8 @@ fn string_container_step(
     wop: &mut WOp,
     diags: &mut Diags,
 ) -> Step {
-    let last = i + 1 == segs.len();
+    // A by-reference fetch on C's ops ends at `Here`: its error is the reference's.
+    let last = i + 1 == segs.len() || (matches!(segs.get(i + 1), Some(RSeg::Here)) && matches!(wop, WOp::MakeRef));
     let unset = matches!(wop, WOp::Unset);
     if unset && last {
         return Step::Err(WalkErr::Error("Cannot unset string offsets".into()));
@@ -711,7 +718,9 @@ fn string_container_step(
             WOp::MakeRef | WOp::AssignRef(_) => "Cannot create references to/from string offsets",
             _ => "Cannot use assign-op operators with string offsets",
         }
-    } else if matches!(segs[i + 1], RSeg::Prop(_)) {
+    } else if matches!(segs[i + 1], RSeg::Prop(_))
+        || (matches!(segs[i + 1], RSeg::Here) && HERE_OBJ.with(std::cell::Cell::get))
+    {
         // FETCH_DIM_W/RW/UNSET feeding a property or dimension fetch.
         "Cannot use string offset as an object"
     } else {
@@ -806,6 +815,9 @@ pub(crate) fn descend(
     if i == segs.len() {
         return apply_final(v, wop);
     }
+    if matches!(segs[i], RSeg::Here) {
+        return Step::Done(Value::indirect(std::ptr::from_mut(v).cast::<Value>()));
+    }
     if let Some(r) = v.as_php_ref() {
         // Walked through the container's own handle: a temporary clone
         // released afterwards would be buffered as a GC possible root
@@ -852,6 +864,8 @@ pub(crate) fn descend(
     let last = i + 1 == segs.len();
     let is_unset = matches!(wop, WOp::Unset);
     match &segs[i] {
+        // (Stopped at above.)
+        RSeg::Here => Step::Done(Value::Null),
         RSeg::Prop(name) => {
             if let Some(o) = v.as_object() {
                 Step::Obj(o.clone(), i)
@@ -1090,7 +1104,7 @@ pub(crate) fn descend(
                         descend(slot, segs, i + 1, wop, diags, !existed)
                     }
                 }
-                RSeg::Prop(_) => Step::Done(Value::Null),
+                RSeg::Prop(_) | RSeg::Here => Step::Done(Value::Null),
             }
         }
     }
@@ -1395,6 +1409,10 @@ thread_local! {
     /// `Vm::assign_property_ref` once the walk reaches the property.
     static PENDING_NONVAR_REF: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
+    /// A `ZEND_FETCH_DIM_W`/`_RW` on C's ops marked `ZEND_FETCH_DIM_OBJ`
+    /// (its element then a property's container): a string offset there is
+    /// "used as an object".
+    static HERE_OBJ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The exception an error handler threw at the "Undefined property"
     /// warning (or the dynamic-property deprecation) of `$o->undef++`:
     /// `zend_std_get_property_ptr_ptr` has added the null property by then
@@ -1405,6 +1423,16 @@ thread_local! {
     /// `FETCH_DIM_RW` has reported the offsets): the container walks it
     /// reaches through objects drop their diagnostics too.
     static QUIET_AT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` (a walk binding a property by reference) marked as the
+/// `ZEND_RETURNS_FUNCTION` case whose value is no reference (see
+/// [`take_nonvar_ref`]): the property is fetched first, then the notice.
+pub(crate) fn with_nonvar_ref<R>(depth: usize, f: impl FnOnce() -> R) -> R {
+    let saved = PENDING_NONVAR_REF.with(|c| c.replace(Some(depth)));
+    let r = f();
+    PENDING_NONVAR_REF.with(|c| c.set(saved));
+    r
 }
 
 /// Whether the property reference assignment at frame depth `depth` is the
@@ -1686,7 +1714,7 @@ fn last_entry(v: &Value, segs: &[RSeg], i: usize, src: &PhpRef) -> Option<usize>
             let key = match &segs[i] {
                 RSeg::Append => a.last().map(|(k, _)| k.clone())?,
                 RSeg::Dim(k) => key_of(k, &mut Vec::new(), KeyCtx::Write).ok()?,
-                RSeg::Prop(_) => {
+                RSeg::Prop(_) | RSeg::Here => {
                     std::hint::cold_path();
                     return None;
                 }
@@ -1707,7 +1735,7 @@ fn store_self_reference(segs: &[RSeg], src: &PhpRef) -> Option<Value> {
         path.push(match seg {
             RSeg::Append => None,
             RSeg::Dim(k) => Some(key_of(k, &mut Vec::new(), KeyCtx::Write).ok()?),
-            RSeg::Prop(_) => return None,
+            RSeg::Prop(_) | RSeg::Here => return None,
         });
     }
     let mut b = src.try_borrow_mut()?;
@@ -1759,6 +1787,27 @@ fn finish_deferred(
                     .and_then(|b| last_entry(b, segs, 0, &d.src))
             };
             let v = entry.and_then(|e| store_self_reference(&segs[e..], &d.src));
+            Step::Done(v.unwrap_or(Value::Null))
+        }
+    }
+}
+
+/// [`finish_deferred`] of a walk from a frame slot on C's ops.
+fn finish_deferred_at(done: Value, d: &mut DeferredRead, container: &Value, segs: &[RSeg]) -> Step {
+    match std::mem::replace(&mut d.hit, DeferredHit::None) {
+        DeferredHit::None => Step::Done(done),
+        DeferredHit::Ref(r) => {
+            let v = d.src.try_borrow().map_or(Value::Null, |b| b.clone());
+            if crate::typed_refs::has_type_sources(&r) {
+                Step::TypedRefAssign(r, v)
+            } else {
+                r.set(v.clone());
+                crate::gc::release_duplicate(Value::Reference(r));
+                Step::Done(v)
+            }
+        }
+        DeferredHit::Slot => {
+            let v = last_entry(container, segs, 0, &d.src).and_then(|e| store_self_reference(&segs[e..], &d.src));
             Step::Done(v.unwrap_or(Value::Null))
         }
     }
@@ -3672,15 +3721,215 @@ impl Vm {
 
     /// Continues a write walk at segment `i` inside a reference.
     fn descend_ref(&mut self, r: &PhpRef, segs: &[RSeg], i: usize, wop: WOp) -> VmResult<Value> {
+        if matches!(segs.get(i), Some(RSeg::Here)) {
+            // A fetch for writing ending at a reference a handler returned
+            // (`&offsetGet`, `&__get`): the reference itself, as
+            // `ZVAL_COPY(result, retval)` holds it; one nothing else holds
+            // unwrapped (`zend_fetch_property_address`'s `ZVAL_UNREF`).
+            if r.refcount() == 1 {
+                return Ok(r.get());
+            }
+            return Ok(Value::Reference(r.clone()));
+        }
         self.descend_with(segs, wop, |sg, w, d| {
             let mut b = r.borrow_mut();
             descend(php_runtime::Slot::from_mut(&mut b), sg, i, w, d, false)
         })
     }
 
+    /// A write walk from a slot the caller owns: a compiled variable of a
+    /// frame on C's ops (`ZEND_ASSIGN_DIM` and its kin).
+    ///
+    /// # Safety
+    /// `slot` is valid and nothing else accesses it during the walk.
+    pub(crate) unsafe fn descend_slot(&mut self, slot: *mut Value, segs: &[RSeg], wop: WOp) -> VmResult<Value> {
+        self.descend_with(segs, wop, |sg, w, d| {
+            // SAFETY: the caller's.
+            descend(php_runtime::Slot::from_mut(unsafe { &mut *slot }), sg, 0, w, d, false)
+        })
+    }
+
+    /// A write walk on C's ops from the zval in `slot` over `segs` doing
+    /// `wop`: `pending` the undefined compiled variable an offset reads
+    /// (its segment and name: warned about when the walk reads it, as the
+    /// handler reads `op2` once it has the container), `pending_value` the
+    /// one `OP_DATA` reads.
+    ///
+    /// # Safety
+    /// `slot` is a live zval no borrow covers.
+    pub(crate) unsafe fn zend_walk_slot(
+        &mut self,
+        slot: *mut Value,
+        segs: Vec<RSeg>,
+        pending: Option<(usize, ZStr)>,
+        pending_value: Option<ZStr>,
+        wop: WOp,
+    ) -> VmResult<Value> {
+        let mut segs = Segs { v: segs, reads: false };
+        if let Some((i, n)) = pending {
+            segs.add_read(i, n);
+        }
+        if let Some(n) = pending_value {
+            segs.add_read(VALUE, n);
+        }
+        // SAFETY: the caller's.
+        unsafe { self.descend_slot(slot, &segs, wop) }
+    }
+
+    /// `zend_fetch_static_property_address` for a write on C's ops, then
+    /// `value` (read after the property is found, as `OP_DATA` is) and the
+    /// write walk of `A::$name` (`sw`: the set-visibility check's kind).
+    pub(crate) fn zend_static_prop_write(
+        &mut self,
+        cls: &Rc<crate::class::Class>,
+        name: &ZStr,
+        sw: StaticWrite,
+        value: impl FnOnce(&mut Vm) -> VmResult<WOp>,
+    ) -> VmResult<Value> {
+        let (cell, fl) = self.static_prop_cell_flags(cls, name)?;
+        let base = if fl & crate::func::flags::SET_MASK != 0 && self.check_static_set_access(cls, name, &cell, sw)? {
+            RBase::Undef(name.clone())
+        } else {
+            RBase::Cell(cell)
+        };
+        let wop = value(self)?;
+        if let (WOp::AssignOp(op, rhs), RBase::Cell(cell)) = (&wop, &base) {
+            // `zend_binary_assign_op_typed_prop` / `zend_binary_op`: the
+            // current value with the operand, then assigned.
+            let cur = cell.borrow().deref();
+            let nv = self.assign_op_value(*op, &cur, rhs)?;
+            drop(cur);
+            return self.write_place_inner(base, &[], WOp::Assign(nv), false);
+        }
+        self.write_place_inner(base, &[], wop, false)
+    }
+
+    /// `zend_pre_incdec_property_zval` of a static property on C's ops
+    /// (`ZEND_PRE_INC_STATIC_PROP` and its kin): the property found for
+    /// writing (`zend_fetch_static_property_address`), its value
+    /// incremented, written back with the typed-property overflow errors;
+    /// the old value and the new.
+    pub(crate) fn zend_static_prop_incdec(
+        &mut self,
+        cls: &Rc<crate::class::Class>,
+        name: &ZStr,
+        inc: bool,
+    ) -> VmResult<(Value, Value)> {
+        let (cell, fl) = self.static_prop_cell_flags(cls, name)?;
+        let base = if fl & crate::func::flags::SET_MASK != 0
+            && self.check_static_set_access(cls, name, &cell, StaticWrite::Indirect)?
+        {
+            RBase::Undef(name.clone())
+        } else {
+            RBase::Cell(cell.clone())
+        };
+        let old = cell.borrow().deref();
+        let mut nv = old.clone();
+        let step = if inc { ops::increment(&mut nv, self) } else { ops::decrement(&mut nv, self) };
+        step.map_err(|e| self.rt_throw(e))?;
+        let _guard = crate::typed_refs::IncDecGuard::new(inc, &old, &nv);
+        let new = self.write_place_inner(base, &[], WOp::Assign(nv), false)?;
+        Ok((old, new))
+    }
+
+    /// [`Vm::zend_walk_slot`] from object `o` (`$this->...`).
+    pub(crate) fn zend_walk_obj(&mut self, o: Obj, segs: Vec<RSeg>, wop: WOp) -> VmResult<Value> {
+        let segs = Segs { v: segs, reads: false };
+        self.obj_walk(o, &segs, 0, wop)
+    }
+
+    /// `zend_fetch_dimension_address_W`/`_RW` and
+    /// `zend_fetch_property_address` on C's ops: segment `seg` of the
+    /// container in `slot` fetched for writing (`rw`: for a
+    /// read-modify-write), the result the element's or property's slot
+    /// (`IS_INDIRECT`), or a value (an object's handler result).
+    ///
+    /// # Safety
+    /// `slot` is a live zval no borrow covers.
+    pub(crate) unsafe fn fetch_w_slot(
+        &mut self,
+        slot: *mut Value,
+        seg: RSeg,
+        pending: Option<ZStr>,
+        rw: bool,
+    ) -> VmResult<Value> {
+        let wop = if rw { WOp::FetchRw } else { WOp::Assign(Value::Null) };
+        // SAFETY: the caller's.
+        unsafe { self.zend_walk_slot(slot, vec![seg, RSeg::Here], pending.map(|n| (0, n)), None, wop) }
+    }
+
+    /// Runs `f` (a fetch's walk) with its string-offset error saying "as an
+    /// object" when `obj` (the op marked `ZEND_FETCH_DIM_OBJ`).
+    pub(crate) fn with_dim_obj<R>(obj: bool, f: impl FnOnce() -> R) -> R {
+        let saved = HERE_OBJ.with(|c| c.replace(obj));
+        let r = f();
+        HERE_OBJ.with(|c| c.set(saved));
+        r
+    }
+
+    /// [`Vm::fetch_w_slot`] of a fetch marked `ZEND_FETCH_DIM_OBJ` (`obj`).
+    pub(crate) unsafe fn fetch_w_slot_as(
+        &mut self,
+        slot: *mut Value,
+        seg: RSeg,
+        pending: Option<ZStr>,
+        rw: bool,
+        obj: bool,
+    ) -> VmResult<Value> {
+        let saved = HERE_OBJ.with(|c| c.replace(obj));
+        // SAFETY: the caller's.
+        let r = unsafe { self.fetch_w_slot(slot, seg, pending, rw) };
+        HERE_OBJ.with(|c| c.set(saved));
+        r
+    }
+
+    /// [`Vm::fetch_w_slot`] of a property of object `o` (`$this->name`).
+    pub(crate) fn fetch_w_obj(&mut self, o: Obj, name: ZStr, rw: bool) -> VmResult<Value> {
+        let wop = if rw { WOp::FetchRw } else { WOp::Assign(Value::Null) };
+        self.zend_walk_obj(o, vec![RSeg::Prop(name), RSeg::Here], wop)
+    }
+
+    /// `ZEND_ASSIGN_DIM` on C's ops of a variable holding reference `src`
+    /// (`$t = &$a; $a[] = $t;`): the walk from frame slot `slot` fetches the
+    /// container for writing before the value is read
+    /// ([`WOp::AssignDeref`]), so a container the reference holds gets
+    /// itself as the element.
+    ///
+    /// # Safety
+    /// `slot` is a live frame slot, not reached through `src`'s borrow.
+    pub(crate) unsafe fn descend_slot_deref(&mut self, slot: *mut Value, segs: &[RSeg], src: PhpRef) -> VmResult<Value> {
+        let mut wop = WOp::AssignDeref(Box::new(DeferredRead { src, hit: DeferredHit::None }));
+        let mut diags = Vec::new();
+        // SAFETY: the caller's.
+        let step = descend(php_runtime::Slot::from_mut(unsafe { &mut *slot }), segs, 0, &mut wop, &mut diags, false);
+        let step = match (step, &mut wop) {
+            // SAFETY: as above; the walk's borrows are released.
+            (Step::Done(v), WOp::AssignDeref(d)) => finish_deferred_at(v, d, unsafe { &*slot }, segs),
+            (s, _) => s,
+        };
+        let flushed = self.flush_diags(diags);
+        let wop = wop.resolve_deferred();
+        let r = match flushed {
+            Ok(()) => self.finish_step(step, segs, wop),
+            Err(e) => Err(e),
+        };
+        flush_deferred_ref_assigns();
+        r
+    }
+
     /// Continues a write walk at segment `i` inside a temporary (a
     /// handler's non-reference result: the modification is lost).
     fn descend_temp(&mut self, mut v: Value, segs: &[RSeg], i: usize, wop: WOp) -> VmResult<Value> {
+        if matches!(segs.get(i), Some(RSeg::Here)) {
+            // A fetch for writing ending at a temporary: the value (a
+            // reference nothing else holds unwrapped, `ZVAL_UNREF`).
+            if let Some(r) = v.as_php_ref() {
+                if r.refcount() == 1 {
+                    return Ok(r.get());
+                }
+            }
+            return Ok(v);
+        }
         self.descend_with(segs, wop, |sg, w, d| {
             descend(php_runtime::Slot::from_mut(&mut v), sg, i, w, d, false)
         })
@@ -3888,6 +4137,8 @@ impl Vm {
     ) -> VmResult<Value> {
         let last = i + 1 == segs.len();
         match &segs[i] {
+            // A fetch for writing ending at an object: the object.
+            RSeg::Here => Ok(Value::Object(obj)),
             RSeg::Prop(name) => {
                 if last {
                     return match wop {
@@ -4306,8 +4557,8 @@ impl Vm {
                     other => {
                         let other = Value::from(other);
                         // An increment walks twice (read, then write): the
-                        // write walk reports.
-                        if !matches!(wop, WOp::FetchRw) {
+                        // write walk reports. A fetch on C's ops walks once.
+                        if !matches!(wop, WOp::FetchRw) || matches!(segs.get(i + 1), Some(RSeg::Here)) {
                             self.notice(&format!(
                                 "Indirect modification of overloaded element of {} has no effect",
                                 object::class_of(&obj).name
@@ -5065,7 +5316,7 @@ impl Vm {
         segs: &[RSeg],
     ) -> VmResult<Option<(Value, Option<(Obj, Value)>, Option<Throw>)>> {
         match segs.last() {
-            Some(RSeg::Dim(_) | RSeg::Append) => {}
+            Some(RSeg::Dim(_) | RSeg::Append | RSeg::Here) => {}
             Some(RSeg::Prop(_)) => {
                 // Saved and restored around the walk, whose user code (an
                 // error handler) may run increments of its own.
@@ -6129,100 +6380,7 @@ impl Vm {
             // Last segment.
             let k = &raw;
             return match seg {
-                Seg::Dim(_) => match c.into_owned() {
-                    Owned::Array(a) => {
-                        // The lookup snapshot is Zend's temporary GC addref,
-                        // not an owner that survives a diagnostic callback.
-                        let guarded = k.ty_in(
-                            php_runtime::tymask::DOUBLE
-                                | php_runtime::tymask::UNDEF
-                                | php_runtime::tymask::NULL,
-                        );
-                        let had_owner = guarded && a.refcount() > 1;
-                        let mut diags = Vec::new();
-                        let key = match key_of(k, &mut diags, KeyCtx::Isset) {
-                            Ok(k) => k,
-                            Err(e) => return Err(self.walk_err(e)),
-                        };
-                        // isset() does not emit the null-offset deprecation twice.
-                        self.flush_diags(diags)?;
-                        if had_owner && a.refcount() == 1 {
-                            return Ok(empty);
-                        }
-                        match a.get(&key) {
-                            None => Ok(empty),
-                            Some(v) => {
-                                let v = v.deref();
-                                if empty {
-                                    Ok(!self.to_bool(&v)?)
-                                } else {
-                                    Ok(!v.is_null())
-                                }
-                            }
-                        }
-                    }
-                    Owned::Str(s) => {
-                        let off = match k.kind() {
-                            Kind::Int(i) => Some(*i),
-                            Kind::Str(ks) => match php_runtime::numeric::is_numeric_string_ex(
-                                ks.as_bytes(),
-                                false,
-                            ) {
-                                Some(n) => match n.value {
-                                    php_runtime::numeric::Number::Int(i) => Some(i),
-                                    php_runtime::numeric::Number::Float(_) => None,
-                                },
-                                None => None,
-                            },
-                            Kind::Float(d) => Some(self.isset_float_string_offset(*d)?),
-                            Kind::Bool(b) => Some(i64::from(*b)),
-                            Kind::Undef | Kind::Null => Some(0),
-                            _ => None,
-                        };
-                        let len = i64::try_from(s.len()).unwrap_or(0);
-                        match off {
-                            Some(o) => {
-                                let real = if o < 0 { o + len } else { o };
-                                if real < 0 || real >= len {
-                                    Ok(empty)
-                                } else if empty {
-                                    Ok(s.as_bytes()[usize::try_from(real).unwrap_or(0)] == b'0')
-                                } else {
-                                    Ok(true)
-                                }
-                            }
-                            None => Ok(empty),
-                        }
-                    }
-                    Owned::Object(o) => {
-                        if let Some(f) = crate::ext::hooks_of(&o).and_then(|h| h.has_dimension) {
-                            if let Some(r) = f(self, &o, k, empty)? {
-                                return Ok(if empty { !r } else { r });
-                            }
-                        }
-                        if !self.instance_of(&o, b"arrayaccess") {
-                            std::hint::cold_path();
-                            return Err(self.make_throw(
-                                "Error",
-                                &format!(
-                                    "Cannot use object of type {} as array",
-                                    object::display_name(&object::class_of(&o).name)
-                                ),
-                            ));
-                        }
-                        let e = self.call_method_name_n(&o, "offsetExists", [k.clone()])?;
-                        let exists = self.to_bool(&e)?;
-                        if !empty {
-                            return Ok(exists);
-                        }
-                        if !exists {
-                            return Ok(true);
-                        }
-                        let v = self.call_method_name_n(&o, "offsetGet", [k.clone()])?;
-                        Ok(!self.to_bool(&v)?)
-                    }
-                    _ => Ok(empty),
-                },
+                Seg::Dim(_) => self.isset_dim_last(c, k, empty),
                 Seg::Prop(_) => match c.into_owned() {
                     Owned::Object(o) => {
                         let name = self.to_zstr(k)?;
@@ -6234,6 +6392,106 @@ impl Vm {
             };
         }
         Ok(empty)
+    }
+
+    /// The last dimension of `isset()`/`empty()` (`zend_isset_dim_slow` and
+    /// the array path of `ZEND_ISSET_ISEMPTY_DIM_OBJ`): `container[k]`'s
+    /// answer.
+    pub(crate) fn isset_dim_last(&mut self, c: Value, k: &Value, empty: bool) -> VmResult<bool> {
+        match c.into_owned() {
+            Owned::Array(a) => {
+                // The lookup snapshot is Zend's temporary GC addref,
+                // not an owner that survives a diagnostic callback.
+                let guarded = k.ty_in(
+                    php_runtime::tymask::DOUBLE
+                        | php_runtime::tymask::UNDEF
+                        | php_runtime::tymask::NULL,
+                );
+                let had_owner = guarded && a.refcount() > 1;
+                let mut diags = Vec::new();
+                let key = match key_of(k, &mut diags, KeyCtx::Isset) {
+                    Ok(k) => k,
+                    Err(e) => return Err(self.walk_err(e)),
+                };
+                // isset() does not emit the null-offset deprecation twice.
+                self.flush_diags(diags)?;
+                if had_owner && a.refcount() == 1 {
+                    return Ok(empty);
+                }
+                match a.get(&key) {
+                    None => Ok(empty),
+                    Some(v) => {
+                        let v = v.deref();
+                        if empty {
+                            Ok(!self.to_bool(&v)?)
+                        } else {
+                            Ok(!v.is_null())
+                        }
+                    }
+                }
+            }
+            Owned::Str(s) => {
+                let off = match k.kind() {
+                    Kind::Int(i) => Some(*i),
+                    Kind::Str(ks) => match php_runtime::numeric::is_numeric_string_ex(
+                        ks.as_bytes(),
+                        false,
+                    ) {
+                        Some(n) => match n.value {
+                            php_runtime::numeric::Number::Int(i) => Some(i),
+                            php_runtime::numeric::Number::Float(_) => None,
+                        },
+                        None => None,
+                    },
+                    Kind::Float(d) => Some(self.isset_float_string_offset(*d)?),
+                    Kind::Bool(b) => Some(i64::from(*b)),
+                    Kind::Undef | Kind::Null => Some(0),
+                    _ => None,
+                };
+                let len = i64::try_from(s.len()).unwrap_or(0);
+                match off {
+                    Some(o) => {
+                        let real = if o < 0 { o + len } else { o };
+                        if real < 0 || real >= len {
+                            Ok(empty)
+                        } else if empty {
+                            Ok(s.as_bytes()[usize::try_from(real).unwrap_or(0)] == b'0')
+                        } else {
+                            Ok(true)
+                        }
+                    }
+                    None => Ok(empty),
+                }
+            }
+            Owned::Object(o) => {
+                if let Some(f) = crate::ext::hooks_of(&o).and_then(|h| h.has_dimension) {
+                    if let Some(r) = f(self, &o, k, empty)? {
+                        return Ok(if empty { !r } else { r });
+                    }
+                }
+                if !self.instance_of(&o, b"arrayaccess") {
+                    std::hint::cold_path();
+                    return Err(self.make_throw(
+                        "Error",
+                        &format!(
+                            "Cannot use object of type {} as array",
+                            object::display_name(&object::class_of(&o).name)
+                        ),
+                    ));
+                }
+                let e = self.call_method_name_n(&o, "offsetExists", [k.clone()])?;
+                let exists = self.to_bool(&e)?;
+                if !empty {
+                    return Ok(exists);
+                }
+                if !exists {
+                    return Ok(true);
+                }
+                let v = self.call_method_name_n(&o, "offsetGet", [k.clone()])?;
+                Ok(!self.to_bool(&v)?)
+            }
+            _ => Ok(empty),
+        }
     }
 
     /// `zval_get_long_ex(offset, /* is_strict */ true)` on a float offset

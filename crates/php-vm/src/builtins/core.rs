@@ -107,6 +107,32 @@ fn func_num_args(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 
 fn func_get_arg(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let n = i(a, 0);
+    // Called by `ZEND_DO_ICALL` from a frame on C's ops: that frame's
+    // arguments (`ZEND_FUNCTION(func_get_arg)`).
+    if let Some(ex) = crate::zend_execute::zend_internal_caller(vm, b"func_get_arg") {
+        if n < 0 {
+            return Err(value_error(vm, a, 1, "must be greater than or equal to 0"));
+        }
+        #[allow(clippy::cast_sign_loss)]
+        return match crate::zend_execute::zend_func_get_arg(ex, n as u64) {
+            Err(()) => Err(vm.make_throw("Error", "func_get_arg() cannot be called from the global scope")),
+            Ok(Some(v)) => Ok(v),
+            Ok(None) => Err(value_error(
+                vm,
+                a,
+                1,
+                "must be less than the number of the arguments passed to the currently executed function",
+            )),
+        };
+    }
+    // Called on C's ops other than by `ZEND_DO_ICALL` (a callback through
+    // another internal function): `zend_forbid_dynamic_call`.
+    if !vm.current_execute_data.is_null() {
+        if n < 0 {
+            return Err(value_error(vm, a, 1, "must be greater than or equal to 0"));
+        }
+        return Err(called_dynamically(vm, "func_get_arg"));
+    }
     let Some(idx) = caller_idx(vm) else {
         if n < 0 {
             return Err(value_error(vm, a, 1, "must be greater than or equal to 0"));
@@ -232,15 +258,18 @@ fn constant_class(vm: &mut Vm, name: &[u8], silent: bool) -> VmResult<Option<Rc<
         };
     }
     if name.eq_ignore_ascii_case(b"static") {
-        let called = vm
-            .frames
+        let called = if vm.caller_on_zend() {
+            vm.caller_called()
+        } else {
+            vm.frames
             .iter()
             .rev()
             .find(|f| f.kind() != FrameKind::Builtin)
             .and_then(|f| match f.this_ref() {
                 Some(t) => Some(object::class_of(t).clone()),
                 None => f.called().cloned(),
-            });
+            })
+        };
         return match called {
             Some(c) => Ok(Some(c)),
             None => Err(vm.make_throw(
@@ -343,10 +372,7 @@ fn get_class(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     match a.get(0).map(Value::into_owned) {
         Some(Owned::Object(o)) => Ok(Value::Str(object::class_of(&o).name.clone())),
         Some(_) => Ok(Value::Bool(false)),
-        None => match vm
-            .frames
-            .get(vm.frames.len().wrapping_sub(2))
-            .and_then(|f| f.scope().cloned())
+        None => match vm.caller_scope()
         {
             Some(c) => {
                 vm.deprecated("Calling get_class() without arguments is deprecated")?;
@@ -386,9 +412,7 @@ fn get_parent_class(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
         None => {
             vm.deprecated("Calling get_parent_class() without arguments is deprecated")?;
-            vm.frames
-                .get(vm.frames.len().wrapping_sub(2))
-                .and_then(|f| f.scope().cloned())
+            vm.caller_scope()
         }
     };
     Ok(match cls.and_then(|c| c.parent.clone()) {
@@ -398,10 +422,7 @@ fn get_parent_class(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn get_called_class(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
-    let c = vm
-        .frames
-        .get(vm.frames.len().wrapping_sub(2))
-        .and_then(|f| f.called().cloned());
+    let c = vm.caller_called();
     match c {
         Some(c) => Ok(Value::Str(c.name.clone())),
         None => Err(vm.make_throw(
@@ -779,10 +800,7 @@ fn get_class_vars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             ),
         ));
     };
-    let scope = vm
-        .frames
-        .get(vm.frames.len().wrapping_sub(2))
-        .and_then(|f| f.scope().cloned());
+    let scope = vm.caller_scope();
     // `zend_update_class_constants`.
     let defaults = vm.class_defaults(&cls)?;
     let mut info = Vec::with_capacity(cls.props.len() + cls.static_props.len());
@@ -861,10 +879,8 @@ fn get_class_methods(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     if cls.method_order.is_empty() && cls.lc_name.as_bytes() != b"closure" {
         return Ok(Value::Array(ZArray::new()));
     }
-    let scope = vm
-        .frames
-        .get(vm.frames.len().wrapping_sub(2))
-        .and_then(|f| f.scope());
+    let scope_rc = vm.caller_scope();
+    let scope = scope_rc.as_ref();
     let mut out = HashTable::with_capacity_packed(cls.method_order.len());
     // `Closure::__invoke` is not in the method table (GH-17126).
     if cls.lc_name.as_bytes() == b"closure" && cls.find_method(b"__invoke").is_none() {
@@ -1842,12 +1858,7 @@ fn forward_static_call(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let args: Vec<Value> = a.values.iter().skip(1).map(Value::deref).collect();
     let named = std::mem::take(&mut a.named);
     let call = fsc_resolve(vm, &cb)?;
-    let caller_has_scope = vm
-        .frames
-        .len()
-        .checked_sub(2)
-        .and_then(|i| vm.frames.get(i))
-        .is_some_and(|f| f.scope().is_some());
+    let caller_has_scope = vm.caller_scope().is_some();
     if !caller_has_scope {
         return Err(vm.make_throw(
             "Error",

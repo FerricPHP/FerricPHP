@@ -440,6 +440,10 @@ impl Vm {
     /// Strictness of the code performing the current assignment
     /// (`EX_USES_STRICT_TYPES` of the innermost user frame).
     pub(crate) fn uses_strict_types(&self) -> bool {
+        if self.zend_on_top() {
+            // SAFETY: the chain of live frames on C's ops.
+            return unsafe { crate::zend_execute::innermost_user_strict(self.current_execute_data) };
+        }
         self.frames
             .iter()
             .rev()
@@ -1149,6 +1153,11 @@ pub(crate) fn note_static_prop(sp: &StaticProp) {
             );
         }
     });
+}
+
+/// Whether static property cell `cell` is typed (its writes checked).
+pub(crate) fn static_prop_is_typed(cell: &Rc<RefCell<Value>>) -> bool {
+    static_info(cell).is_some()
 }
 
 fn static_info(cell: &Rc<RefCell<Value>>) -> Option<Rc<StaticInfo>> {

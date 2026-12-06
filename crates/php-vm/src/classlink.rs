@@ -220,12 +220,7 @@ impl Vm {
                 )),
             },
             ClassSpec::Static => {
-                let c = self
-                    .frames
-                    .iter()
-                    .rev()
-                    .find(|f| f.kind() != FrameKind::Builtin)
-                    .and_then(|f| f.called().cloned());
+                let c = self.called_scope();
                 match c {
                     Some(c) => Ok(c),
                     None => Err(self.make_throw(
@@ -342,13 +337,7 @@ impl Vm {
                         ))
                     }
                 },
-                ClassSpec::Static => self
-                    .frames
-                    .iter()
-                    .rev()
-                    .find(|f| f.kind() != FrameKind::Builtin)
-                    .and_then(|f| f.called().cloned())
-                    .unwrap_or(scope),
+                ClassSpec::Static => self.called_scope().unwrap_or(scope),
                 _ => scope,
             };
             return Ok(Value::Str(c.name.clone()));
@@ -786,6 +775,17 @@ impl Vm {
             "Error",
             &format!("Undefined constant \"{}\"", n.to_string_lossy()),
         ))
+    }
+
+    /// `zend_quick_get_constant` of a global name in no namespace (C's ops'
+    /// `ZEND_FETCH_CONSTANT`): the constant (its deprecation raised), or the
+    /// "Undefined constant" `Error`.
+    pub(crate) fn fetch_constant_named(&mut self, n: &ZStr) -> VmResult<Value> {
+        if let Some(v) = self.constants.get(n).cloned() {
+            self.constant_deprecation(n)?;
+            return Ok(v);
+        }
+        Err(self.make_throw("Error", &format!("Undefined constant \"{}\"", n.to_string_lossy())))
     }
 
     fn special_constant(&mut self, name: &[u8]) -> Option<Value> {

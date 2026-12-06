@@ -48,6 +48,20 @@ fn instance_of(a: &Rc<Class>, b: &Rc<Class>) -> bool {
 
 impl Vm {
     fn callable_frame_ctx(&self) -> FrameCtx {
+        if self.caller_on_zend() {
+            // The innermost user code is on C's ops.
+            let ex = self.current_execute_data;
+            // SAFETY: the chain of live frames on C's ops.
+            let (scope, this) = unsafe {
+                (crate::zend_execute::frame_scope(self, ex), crate::zend_execute::frame_user_this(ex))
+            };
+            let called = match &this {
+                Some(t) => Some(object::class_of(t).clone()),
+                // SAFETY: as above.
+                None => unsafe { crate::zend_execute::frame_called(self, ex) },
+            };
+            return FrameCtx { scope, this, called };
+        }
         let f = self
             .frames
             .iter()

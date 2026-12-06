@@ -572,8 +572,12 @@ fn method_handler(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let key = Rc::as_ptr(&f) as usize;
     let Some(t) = METHODS.with(|m| m.borrow().get(&key).copied()).or_else(|| {
         let t = resolve_target(vm, a, &f)?;
-        METHODS.with(|m| {
-            m.borrow_mut().insert(key, t);
+        // A per-process cache (C resolves the handler when the class is
+        // registered): not the request's memory.
+        php_memlimit::persistent(|| {
+            METHODS.with(|m| {
+                m.borrow_mut().insert(key, t);
+            });
         });
         Some(t)
     }) else {

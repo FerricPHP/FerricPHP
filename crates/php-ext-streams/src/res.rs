@@ -147,7 +147,7 @@ impl Drop for StreamCell {
             // the close runs PHP code, so it waits for the next safe point
             // (`zend_list_free` closes at once in php-src).
             let _ = DEFERRED.try_with(|d| d.borrow_mut().push(s));
-            php_vm::interrupt::request_interrupt();
+            php_vm::interrupt::request_release();
         } else {
             s.close();
             let _ = RELEASED.try_with(|r| r.borrow_mut().remove(&id));

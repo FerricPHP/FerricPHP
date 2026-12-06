@@ -241,7 +241,9 @@ fn with_snapshot<R>(t: TypeId, f: impl FnOnce(Option<&TraverseFn>) -> R) -> Opti
                 let mut snap = cell.try_borrow_mut().ok()?;
                 // (Read under the lock: a registration is not missed.)
                 snap.0 = GENERATION.load(Ordering::Acquire);
-                snap.1.clone_from(&reg);
+                // A per-thread copy of process-wide state: not a request's
+                // memory (C's handlers are set when the class is).
+                php_memlimit::persistent(|| snap.1.clone_from(&reg));
             }
             let snap = cell.try_borrow().ok()?;
             Some(f(snap.1.get(&t)))
@@ -276,11 +278,13 @@ fn insert<T: Any>(f: fn(&T, &mut GcVisitor<'_>), replace: bool) {
     let mut r = registry()
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if replace {
-        r.insert(TypeId::of::<T>(), erased);
-    } else {
-        r.entry(TypeId::of::<T>()).or_insert(erased);
-    }
+    php_memlimit::persistent(|| {
+        if replace {
+            r.insert(TypeId::of::<T>(), erased);
+        } else {
+            r.entry(TypeId::of::<T>()).or_insert(erased);
+        }
+    });
     GENERATION.fetch_add(1, Ordering::Release);
 }
 
@@ -409,6 +413,11 @@ impl GcTraverse for GenData {
     fn gc_traverse(&self, v: &mut GcVisitor<'_>) {
         if let Some(f) = &self.frame {
             frame(v, f);
+        }
+        // `zend_generator_get_gc`: the frame's compiled variables, unless
+        // it is running (a fiber suspended inside offers them then).
+        if let Some(zf) = self.zf.as_ref().filter(|_| !self.gc_running()) {
+            v.values(zf.cvs().iter());
         }
         v.values([&self.key, &self.value, &self.ret].into_iter().flatten());
         match &self.values {

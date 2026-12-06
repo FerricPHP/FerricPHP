@@ -38,6 +38,10 @@ pub(crate) enum CallTarget<'a> {
     Static(&'a Rc<Class>, &'a str),
 }
 
+/// Whether a closure called from Rust (`zend_call_function`) runs on C's
+/// ops: not yet (see [`Vm::zend_op_array_for`]).
+const CLOSURES_FROM_RUST_ON_ZEND: bool = true;
+
 impl Vm {
     /// Returns true if execution observers are active.
     #[inline(always)]
@@ -338,6 +342,30 @@ impl Vm {
             crate::rtcache::grow_slots(&mut cache, size, || None);
         }
         cache[slot] = Some(crate::opcode::CachedFunc::new_static(func, scope, called));
+    }
+
+    /// `zend_init_dynamic_call_*` for C's `ZEND_INIT_DYNAMIC_CALL`: the
+    /// call a callee value makes (a closure's from its data, a string or
+    /// array callable resolved, the errors), marked dynamic.
+    /// php-src's count of string argument `s` of a builtin call
+    /// (`zend_test_refcount()`): `debug_zval_dump()`'s, without the
+    /// caller's own copy of it (`own`) and the builtin protocol's.
+    #[must_use]
+    pub fn sent_string_refcount(&self, s: &ZStr, own: usize) -> usize {
+        crate::builtins::dump::sent_string_refcount(self, s, own + 1)
+    }
+
+    pub(crate) fn zend_init_dynamic_call(&mut self, callee: &Value) -> VmResult<PendingCall> {
+        let callee = callee.deref();
+        if let Some(o) = callee.as_object() {
+            if let Some(mut call) = self.closure_user_call(o).or_else(|| self.closure_call(o)) {
+                call.dynamic = true;
+                return Ok(call);
+            }
+        }
+        let mut call = self.resolve_dyn_callable(&callee)?;
+        call.dynamic = true;
+        Ok(call)
     }
 
     pub(crate) fn op_init_dyn_call(&mut self, callee: Value) -> VmResult<()> {
@@ -1117,18 +1145,19 @@ impl Vm {
         use_this: bool,
     ) -> VmResult<PendingCall> {
         let scope = self.scope();
-        let this = self
-            .frames
-            .iter()
-            .rev()
-            .find(|f| f.kind() != FrameKind::Builtin)
-            .and_then(|f| f.this().cloned());
-        let cur_called = self
-            .frames
-            .iter()
-            .rev()
-            .find(|f| f.kind() != FrameKind::Builtin)
-            .and_then(|f| f.called().cloned());
+        let (this, cur_called) = if self.zend_on_top() {
+            // The innermost user frame is on C's ops: its `EX(This)`.
+            // SAFETY: the chain of live frames on C's ops.
+            unsafe {
+                (
+                    crate::zend_execute::frame_user_this(self.current_execute_data),
+                    crate::zend_execute::frame_called(self, self.current_execute_data),
+                )
+            }
+        } else {
+            let f = self.frames.iter().rev().find(|f| f.kind() != FrameKind::Builtin);
+            (f.and_then(|f| f.this().cloned()), f.and_then(|f| f.called().cloned()))
+        };
         let lc = if name.as_bytes().iter().any(u8::is_ascii_uppercase) {
             name.to_ascii_lowercase()
         } else {
@@ -1416,25 +1445,34 @@ impl Vm {
         {
             self.cache_static_site(&call.func, call.scope.as_ref(), call.called.as_ref());
         }
-        if cls.is_trait() {
-            // `zend_std_get_static_method()`: the resolved method (or the
-            // `__callStatic` trampoline) is scoped to the trait itself.
-            let fname = match call.magic_name() {
-                Some(n) => n.clone(),
-                None => cls
-                    .find_method(name.as_bytes())
-                    .map_or_else(|| name.clone(), |m| m.name.clone()),
-            };
-            self.error(
-                crate::errors::level::DEPRECATED,
-                &format!(
-                    "Calling static trait method {}::{fname} is deprecated, it should only be called on a class using the trait",
-                    object::display_name(&cls.name)
-                ),
-            )?;
-        }
+        self.static_trait_method_deprecation(&cls, &name, &call)?;
         self.push_pending(call);
         Ok(())
+    }
+
+    /// `zend_std_get_static_method`'s deprecation of a static call to a
+    /// trait's method (or its `__callStatic` trampoline), which is scoped
+    /// to the trait itself.
+    pub(crate) fn static_trait_method_deprecation(
+        &mut self,
+        cls: &Rc<Class>,
+        name: &ZStr,
+        call: &PendingCall,
+    ) -> VmResult<()> {
+        if !cls.is_trait() {
+            return Ok(());
+        }
+        let fname = match call.magic_name() {
+            Some(n) => n.clone(),
+            None => cls.find_method(name.as_bytes()).map_or_else(|| name.clone(), |m| m.name.clone()),
+        };
+        self.error(
+            crate::errors::level::DEPRECATED,
+            &format!(
+                "Calling static trait method {}::{fname} is deprecated, it should only be called on a class using the trait",
+                object::display_name(&cls.name)
+            ),
+        )
     }
 
     /// `new`: creates the object, stores it and starts the constructor call.
@@ -1513,6 +1551,31 @@ impl Vm {
             ..PendingCall::new(ctor_func)
         });
         Ok(true)
+    }
+
+    /// The constructor's call `new` begins for object `o` of `cls`
+    /// (`get_constructor`: the access check of a non-public one), `None`
+    /// for a class without one (`ZEND_NEW` on C's ops).
+    pub(crate) fn constructor_call(&mut self, cls: &Rc<Class>, o: &Obj) -> VmResult<Option<PendingCall>> {
+        let Some(ctor) = cls.magic.construct.clone() else {
+            return Ok(None);
+        };
+        if ctor.visibility() != flags::PUBLIC {
+            self.check_ctor_access(&ctor, o)?;
+        }
+        let is_static = ctor.is_static() && ctor.flags & flags::STATIC_KEEPS_THIS == 0;
+        let scope = if std::rc::Weak::as_ptr(&ctor.scope) == Rc::as_ptr(cls) {
+            Some(cls.clone())
+        } else {
+            Some(ctor.scope())
+        };
+        Ok(Some(PendingCall {
+            this: if is_static { None } else { Some(o.clone()) },
+            scope,
+            called: Some(cls.clone()),
+            is_ctor: true,
+            ..PendingCall::new(ctor.func.clone())
+        }))
     }
 
     /// The scope check of a non-public constructor called by `new`.
@@ -3419,7 +3482,7 @@ impl Vm {
         Ok(())
     }
 
-    fn check_deprecated_call(&mut self, call: &PendingCall) -> VmResult<()> {
+    pub(crate) fn check_deprecated_call(&mut self, call: &PendingCall) -> VmResult<()> {
         if call.func.flags() & flags::DEPRECATED != 0 {
             // `zend_deprecated_function`.
             let (suffix, scope, code) = match &call.func {
@@ -3703,6 +3766,22 @@ impl Vm {
     }
 
     /// Calls a builtin.
+    /// The coerced arguments of the internal call on C's ops written into
+    /// its frame's slots ([`Vm::icall_mirror`]), as their bits (the
+    /// builtin's [`Args`] owns them; the frame's slots are cleared, not
+    /// released, after the call). Taken once: a call the builtin makes in
+    /// turn has its own.
+    #[cold]
+    #[inline(never)]
+    fn mirror_icall_args(&mut self, args: &Args) {
+        let (slots, n, _) = std::mem::replace(&mut self.icall_mirror, (std::ptr::null_mut(), 0, std::ptr::null()));
+        for (i, v) in args.values.iter().take(n).enumerate() {
+            // SAFETY: the C-ops call frame's `n` argument slots, holding
+            // unowned bits; a bitwise copy of the owned value replaces them.
+            unsafe { std::ptr::write(slots.add(i), std::ptr::read(v)) };
+        }
+    }
+
     pub(crate) fn call_builtin(
         &mut self,
         b: &Rc<Builtin>,
@@ -4018,6 +4097,172 @@ impl Vm {
         Some(self.run_pooled_builtin(b, args, live, dst))
     }
 
+    /// `ZEND_DO_ICALL` (ref: `Zend/zend_vm_def.h`) on C's ops of builtin
+    /// `b` with the `sent` arguments its frame holds: the handler called on
+    /// its copies of them, as C's handler reads them in the frame, without a
+    /// pending call. The arguments move to the builtin frame, the slots
+    /// keeping their bits unowned for a backtrace ([`Vm::icall_mirror`]);
+    /// the caller clears them after the call. `None`, having changed
+    /// nothing, for a call that needs
+    /// the general protocol: observers, a deprecated or `#[\NoDiscard]`
+    /// function, an argument at a by-reference position, a count outside
+    /// the signature's, or an argument its parameter does not take as it is
+    /// (coercion and its errors are the general call's).
+    #[inline(never)]
+    ///
+    /// # Safety
+    /// `slots` are the call frame's `n` argument slots.
+    pub(crate) unsafe fn zend_icall_direct(&mut self, b: &Rc<Builtin>, slots: *mut Value, n: usize) -> Option<VmResult<Value>> {
+        // SAFETY: the caller's.
+        unsafe { self.zend_icall_direct_ex(b, slots, n, false) }
+    }
+
+    /// [`Vm::zend_icall_direct`]; `bare`: a frameless call
+    /// (`ZEND_FRAMELESS_ICALL_*`), whose handler runs with no frame of its
+    /// own, as C runs it (its name and arguments, for an error's origin,
+    /// from [`Vm::zend_bare_icall`]); the arguments released after it.
+    ///
+    /// # Safety
+    /// As [`Vm::zend_icall_direct`].
+    pub(crate) unsafe fn zend_icall_direct_ex(&mut self, b: &Rc<Builtin>, slots: *mut Value, n: usize, bare: bool) -> Option<VmResult<Value>> {
+        // SAFETY: the caller's.
+        let sent = unsafe { std::slice::from_raw_parts(slots.cast_const(), n) };
+        if self.observer.enabled || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0 {
+            std::hint::cold_path();
+            return None;
+        }
+        // A function with an answer for these arguments that reports
+        // nothing, throws nothing and runs no PHP code (`fast_eval`, a
+        // direct function): evaluated without a frame, as C calls a
+        // frameless function's handler; the arguments released here. (Not
+        // when the arguments are large for the memory left: the handler
+        // reserves its result up front and raises the memory-limit fatal.)
+        let fits = !sent.iter().any(|v| v.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::ARRAY)) || {
+            let budget: usize = sent
+                .iter()
+                .map(|v| match v.kind() {
+                    Kind::Str(s) => s.len(),
+                    Kind::Array(a) => a.len().saturating_mul(64),
+                    _ => 0,
+                })
+                .sum::<usize>()
+                .saturating_mul(4)
+                .saturating_add(1 << 16);
+            php_memlimit::would_fit(budget)
+        };
+        if !fits {
+            std::hint::cold_path();
+        } else if n == 1 {
+            let id = b.fast_eval_id();
+            if id != fe::NONE && !sent[0].is_reference() {
+                if let Some(res) = fast_eval(id, &sent[0]) {
+                    // SAFETY: the caller's; the slot left undefined.
+                    unsafe { drop(std::ptr::replace(slots, Value::UNDEF)) };
+                    return Some(self.check_interrupt().map(|()| res));
+                }
+            }
+        }
+        let leaf = b.leaf_id();
+        if leaf >= crate::direct::BASE
+            && n <= DIRECT_ARGS
+            && !b.sends_ref_within(n)
+            && !sent.iter().any(Value::is_reference)
+            && fits
+        {
+            let mut args: [&Value; DIRECT_ARGS] = [Value::null_ref(); DIRECT_ARGS];
+            for (slot, a) in args.iter_mut().zip(sent.iter()) {
+                *slot = a;
+            }
+            if let Some(res) = crate::direct::eval(self, leaf, &args[..n]) {
+                for i in 0..n {
+                    // SAFETY: the caller's; each slot left undefined.
+                    unsafe { drop(std::ptr::replace(slots.add(i), Value::UNDEF)) };
+                }
+                return Some(self.check_interrupt().map(|()| res));
+            }
+        }
+        let (kind, upto) = b.plain_call_known();
+        if kind != crate::func::PlainCall::Named || n > upto {
+            std::hint::cold_path();
+            return None;
+        }
+        let sig = b.signature();
+        if n < sig.required as usize || (b.flags & flags::VARIADIC == 0 && n > sig.params.len()) {
+            std::hint::cold_path();
+            return None;
+        }
+        let table = b.accepts();
+        let last = table.last().copied().unwrap_or(u32::MAX);
+        let taken = sent.iter().enumerate().all(|(i, v)| {
+            !v.is_undef()
+                && !v.ty_in(php_runtime::tymask::REFERENCE)
+                && crate::func::accepted_param(v, table.get(i).copied().unwrap_or(last), b, i)
+        });
+        if !taken {
+            std::hint::cold_path();
+            return None;
+        }
+        if self.checked_callable.is_some() {
+            self.checked_callable = None;
+        }
+        let mut args = self.call_bufs.take_args();
+        if bare {
+            // The handler on its copies of the arguments (`ZEND_FLF_HANDLER`),
+            // no frame pushed; the declared defaults of omitted parameters.
+            crate::func::push_sent_args(&mut args, sent);
+            let sig = b.signature();
+            let upto = if b.flags & flags::VARIADIC != 0 { sig.params.len().saturating_sub(1) } else { sig.params.len() };
+            while args.values.len() < upto {
+                let i = args.values.len();
+                match self.builtin_default(b, i) {
+                    Some(d) if i >= sig.required as usize => {
+                        args.values.push(d);
+                        args.passed.push(false);
+                    }
+                    _ => break,
+                }
+            }
+            if self.magic_call_name.is_some() {
+                self.magic_call_name = None;
+            }
+            if let Some(old) = args.func.replace(Rc::clone(b)) {
+                drop(old);
+            }
+            let saved = std::mem::replace(&mut self.zend_bare_icall, (Rc::as_ptr(b), self.frames.len(), slots.cast_const(), n));
+            let mut r = (b.handler)(self, &mut args);
+            self.zend_bare_icall = saved;
+            if r.is_ok() {
+                if let Err(e) = self.check_interrupt() {
+                    r = Err(e);
+                }
+            }
+            args.release_in_place();
+            self.call_bufs.put_args(args);
+            for i in 0..n {
+                // SAFETY: the caller's; each slot left undefined.
+                unsafe { drop(std::ptr::replace(slots.add(i), Value::UNDEF)) };
+            }
+            return Some(r);
+        }
+        let live = self.frames.len();
+        {
+            let frame = self.frames.push_builtin_for(&self.empty_code, &self.empty_vars, b, true);
+            if !frame.args().is_empty() {
+                frame.args_mut().clear();
+            }
+            for i in 0..n {
+                // SAFETY: the caller's; the slot keeps the bits, unowned.
+                frame.args_mut().push(unsafe { std::ptr::read(slots.add(i)) });
+            }
+            crate::func::push_sent_args(&mut args, frame.args());
+            ready_plain_builtin_frame(frame);
+        }
+        self.icall_mirror = (slots, n, Rc::as_ptr(b));
+        let r = self.run_pooled_builtin(b, args, live, None);
+        self.icall_mirror = (std::ptr::null_mut(), 0, std::ptr::null());
+        Some(r)
+    }
+
     /// [`Vm::call_prepared`] of a builtin function (`array_map('strtoupper',
     /// $a)`, `usort($a, 'strcmp')`, `array_filter($a, 'is_int')`): the call
     /// [`Vm::call_builtin_pooled`] makes for a pending call, made from the
@@ -4196,6 +4441,10 @@ impl Vm {
         // The pooled record's `func` is empty (`Args::release_in_place`).
         if let Some(old) = args.func.replace(Rc::clone(b)) {
             drop(old);
+        }
+        if std::ptr::eq(self.icall_mirror.2, Rc::as_ptr(b)) {
+            std::hint::cold_path();
+            self.mirror_icall_args(&args);
         }
         crate::callstats::note_native(b.name.as_bytes());
         let mut r = (b.handler)(self, &mut args);
@@ -5238,6 +5487,10 @@ impl Vm {
             called: call.called,
             func: Some(b.clone()),
         };
+        if std::ptr::eq(self.icall_mirror.2, Rc::as_ptr(b)) {
+            std::hint::cold_path();
+            self.mirror_icall_args(&args);
+        }
         crate::callstats::note_native(b.name.as_bytes());
         let mut r = (b.handler)(self, &mut args);
         r = self.flush_typed_arg_writes(r);
@@ -5691,7 +5944,15 @@ impl Vm {
                 || (*f.this_ref())
                     .as_ref()
                     .is_some_and(|t| object::class_of(t).name.eq_ignore_ascii_case(b"closure")));
-        if let Some((file, line)) = self.attribute_caller_site() {
+        if is_closure_invoke {
+            // Called by the `Closure::__invoke` trampoline, an internal
+            // function: no call site.
+        } else if let Some(site) = self.zend_bridge_site() {
+            // Called from a frame on C's ops.
+            if let Some((file, line)) = site {
+                msg.push_str(&format!(", called in {file} on line {line}"));
+            }
+        } else if let Some((file, line)) = self.attribute_caller_site() {
             msg.push_str(&format!(", called in {file} on line {line}"));
         } else if (!internal || through_call_user_func)
             && !is_closure_invoke
@@ -5849,6 +6110,20 @@ impl Vm {
         Err(self.missing_arg_error(n))
     }
 
+    /// The first old frame of a call made from C's ops: the calling
+    /// frame's file and line when it is user code (`None` inside when an
+    /// internal function made it); `None` for any other frame.
+    #[cold]
+    fn zend_bridge_site(&self) -> Option<Option<(ZStr, u32)>> {
+        let top = self.frames.len().checked_sub(1)?;
+        let ex = self.zend_bridges.iter().rev().find(|b| b.0 == top)?.1;
+        // SAFETY: a live frame on C's ops.
+        Some(unsafe {
+            (!ex.is_null() && crate::zend_execute::is_user_code((*ex).func))
+                .then(|| crate::zend_execute::frame_location(ex))
+        })
+    }
+
     /// The attribute a constructor frame was called for: the dummy frame
     /// of `zend_get_attribute_object()` is user code at the attribute's
     /// file and line, so argument errors report it as the caller.
@@ -5897,7 +6172,12 @@ impl Vm {
                     matches!(name.as_bytes(), b"call_user_func" | b"call_user_func_array")
                 })
         });
-        if let Some((file, line)) = self.attribute_caller_site() {
+        if let Some(site) = self.zend_bridge_site() {
+            // Called from a frame on C's ops.
+            if let Some((file, line)) = site {
+                msg.push_str(&format!(" in {file} on line {line}"));
+            }
+        } else if let Some((file, line)) = self.attribute_caller_site() {
             msg.push_str(&format!(" in {file} on line {line}"));
         } else if !internal || through_call_user_func {
             if let Some(caller) = caller {
@@ -6152,12 +6432,153 @@ impl Vm {
     /// argument errors say "called in ... on line N".
     pub(crate) fn call_pending_ex(
         &mut self,
+        call: PendingCall,
+        from_internal: bool,
+    ) -> VmResult<Value> {
+        // `zend_call_function`: `EG(fake_scope)` is not the called code's.
+        if self.fake_scope.is_some() && matches!(call.func, Func::User(_)) {
+            std::hint::cold_path();
+            let saved = self.fake_scope.take();
+            let r = self.call_pending_ex(call, from_internal);
+            self.fake_scope = saved;
+            return r;
+        }
+        // A user function on the old ops called from a frame on C's ops:
+        // the old frames run with `EG(current_execute_data)` set aside, the
+        // boundary recorded for their errors and backtraces.
+        if !self.current_execute_data.is_null() {
+            if let Func::User(_) = &call.func {
+                if self.zend_op_array_for(&call).is_none() {
+                    // The boundary: where the old frames begin, those of user
+                    // code already running above C's (a generator a builtin
+                    // resumed) included.
+                    let at = if self.called_from_old_code() { self.zend_first_old_frame() } else { self.frames.len() };
+                    let ex = std::mem::replace(&mut self.current_execute_data, std::ptr::null_mut());
+                    self.zend_bridges.push((at, ex));
+                    // The main script's variables are the global table's
+                    // while the old ops run (`$GLOBALS`, `global`).
+                    self.zend_set_main_detached(self.zend_main_detached + 1);
+                    let r = self.call_pending_ex_old(call, from_internal);
+                    self.zend_set_main_detached(self.zend_main_detached.saturating_sub(1));
+                    self.zend_bridges.pop();
+                    self.current_execute_data = ex;
+                    return r;
+                }
+            }
+        }
+        self.call_pending_ex_old(call, from_internal)
+    }
+
+    /// Sets how many calls into the old ops are under way, handing the main
+    /// script's variables to the global table when it becomes non-zero and
+    /// taking them back when it returns to zero (a fiber switch sets the
+    /// other context's count).
+    pub(crate) fn zend_set_main_detached(&mut self, n: u32) {
+        let main = self.zend_main;
+        if !main.is_null() && (self.zend_main_detached > 0) != (n > 0) {
+            // SAFETY: the live main frame on C's ops; when attaching, its
+            // variables are undefined since the detach.
+            unsafe {
+                if n > 0 {
+                    crate::zend_execute::main_detach(self, main);
+                } else {
+                    crate::zend_execute::main_attach(self, main);
+                }
+            }
+        }
+        self.zend_main_detached = n;
+    }
+
+    /// The op array on C's ops a user call runs (a plain call of a
+    /// function compiled to them, made from code on C's ops or none);
+    /// `None` when it runs on the old ops.
+    fn zend_op_array_for(&self, call: &PendingCall) -> Option<*const crate::zend_execute::OpArray> {
+        let Func::User(uf) = &call.func else { return None };
+        let mut oa: *const crate::zend_execute::OpArray = &raw const **uf.code.zend.get()?;
+        // A closure's call runs its own copy (`&closure->func`): from C's
+        // ops only (`ZEND_INIT_DYNAMIC_CALL`) for now; one made from Rust
+        // (a fiber, a generator, a shutdown function, a builtin's
+        // callback) stays on the old ops until those run on C's.
+        if let Some(c) = &call.closure {
+            if CLOSURES_FROM_RUST_ON_ZEND
+                && crate::closure::closure_call_is_own(c, call.this.as_ref(), call.scope.as_ref())
+            {
+                oa = crate::closure::zend_closure_call(c)?.oa;
+            } else {
+                return None;
+            }
+        }
+        // SAFETY: the function's (or the closure's) op array, alive with the call.
+        let oa = unsafe { &*oa };
+        (!self.called_from_old_code()
+            && call.extra.is_none()
+            && !call.has_named
+            && call.args.len() <= oa.num_args as usize
+            // (An undefined argument, an internal caller's "not passed",
+            // is `zend_handle_undef_args`'s: the old protocol has it.)
+            && !call.args.iter().any(Value::is_undef))
+            .then_some(std::ptr::from_ref(oa))
+    }
+
+    /// Whether the innermost user code runs on the old ops (a frame of
+    /// user code above where the C-ops code began, or no C-ops code
+    /// running at all while old user frames are): a call it makes stays
+    /// on the old ops, so a backtrace reaches its callers.
+    fn called_from_old_code(&self) -> bool {
+        let base = if self.current_execute_data.is_null() { 0 } else { self.zend_old_base };
+        self.frames
+            .iter()
+            .skip(base)
+            .any(|f| !matches!(f.kind(), FrameKind::Builtin | FrameKind::ConstExpr))
+    }
+
+    /// [`Vm::call_pending_ex`]'s call itself.
+    fn call_pending_ex_old(
+        &mut self,
         mut call: PendingCall,
         from_internal: bool,
     ) -> VmResult<Value> {
         // `zend_call_function` services pending interrupts (async signals)
         // before entering user code from internal code.
         self.check_interrupt()?;
+        // A function whose body is on C's ops runs there (ALIGNING_DATA.md,
+        // step 3), when the call is a plain one it takes.
+        if let Func::User(_) = &call.func {
+            if let Some(oa) = self.zend_op_array_for(&call) {
+                // `zend_call_function`: `zend_deprecated_function`.
+                self.check_deprecated_call(&call)?;
+                // `zend_call_function`'s arguments: a parameter taken by
+                // reference gets the reference (a value warned about and
+                // wrapped in a new one), any other the value.
+                let mut args: Vec<Value> = Vec::with_capacity(call.args.len());
+                for i in 0..call.args.len() {
+                    let v = std::mem::take(&mut call.args[i]);
+                    let param = call.func.params().get(i).or_else(|| call.func.params().last().filter(|p| p.variadic));
+                    match param.filter(|p| p.by_ref) {
+                        Some(param) if !v.is_reference() => {
+                            if param.promote & crate::opcode::PREFER_REF == 0 {
+                                let pname = if param.variadic { String::new() } else { format!(" (${})", param.name) };
+                                let fname = self.func_display(&call.func, call.scope.as_ref());
+                                self.warning(&format!(
+                                    "{fname}(): Argument #{}{pname} must be passed by reference, value given",
+                                    i + 1
+                                ))?;
+                            }
+                            args.push(Value::Reference(PhpRef::new(v)));
+                        }
+                        Some(_) => args.push(v),
+                        None => args.push(v.deref()),
+                    }
+                }
+                let this = call.this.take();
+                let closure = call.closure.take();
+                // SAFETY: the op array lives as long as its code (or its
+                // closure), which the call holds.
+                return unsafe {
+                    crate::zend_execute::call_function(self, &*oa, this, call.called.as_ref(), call.strict, args, closure)
+                };
+            }
+        }
         if !call.args.is_empty() && !call.args.spilled() && takes_args_inline(&call) {
             // Every parameter by value (`fill_call_args`): the arguments
             // are dereferenced in the inline buffer, and the frame is
@@ -6359,6 +6780,12 @@ impl Vm {
             std::hint::cold_path();
             return None;
         };
+        if !self.current_execute_data.is_null() {
+            // Called from C's ops: through `call_pending_ex`, which runs a
+            // method on C's ops there or bridges into the old ones.
+            std::hint::cold_path();
+            return None;
+        }
         let n = args.len();
         // A plain declaration (`CallShape`: no generator, statics,
         // `finally`, deprecation, by-reference or variadic parameter, and
@@ -6556,7 +6983,10 @@ impl Vm {
             && !template.has_named
             && template.pfa().is_none()
             && template.magic_name().is_none();
+        // Called from C's ops: through `call_pending_ex` (a callee on C's
+        // ops runs there; one on the old ops is bridged into).
         let inline = clean
+            && self.current_execute_data.is_null()
             && match &template.func {
                 // (A plain declaration has no by-reference parameter.)
                 Func::User(uf) => {
@@ -6569,7 +6999,12 @@ impl Vm {
         // is passed a reference for (`array_walk()`'s callback): its frame
         // is set up directly too; anything else (a value for a by-reference
         // parameter warns) is the pending call's.
-        if !inline && clean && !template.is_ctor && matches!(&template.func, Func::User(_)) {
+        if !inline
+            && clean
+            && !template.is_ctor
+            && self.current_execute_data.is_null()
+            && matches!(&template.func, Func::User(_))
+        {
             if let Some(r) = self.call_prepared_direct(template, args) {
                 return r;
             }
@@ -6768,7 +7203,10 @@ impl Vm {
         // of what the other tests below look for.
         let shape = uf.call_shape();
         let plain = shape > crate::func::CallShape::NOT_PLAIN;
-        if self.has_observers()
+        // Called from C's ops: the pending call bridges into the old ops
+        // (the main script's variables handed to the global table).
+        if !self.current_execute_data.is_null()
+            || self.has_observers()
             || n < uf.required as usize
             || (n > uf.params.len() && !plain)
             || self.frames.len() > 50_000
@@ -8730,28 +9168,35 @@ impl Vm {
         } else {
             "call_user_func"
         };
-        let call = match self.zend_is_callable(cb, false) {
-            Ok(Ok(call)) => call,
+        let call = self.zend_user_call_resolve(cb, fname)?;
+        self.remember_user_call(cb, &call);
+        Ok(call)
+    }
+
+    /// `ZEND_INIT_USER_CALL`'s `zend_is_callable_ex`: the call `cb` names,
+    /// or the `TypeError` of `fname` (the op's `op1`) for a value that is
+    /// not a valid callback.
+    pub(crate) fn zend_user_call_resolve(&mut self, cb: &Value, fname: &str) -> VmResult<PendingCall> {
+        match self.zend_is_callable(cb, false) {
+            Ok(Ok(call)) => Ok(call),
             Ok(Err(reason)) => {
                 std::hint::cold_path();
-                return Err(self.make_throw(
+                Err(self.make_throw(
                     "TypeError",
                     &format!(
                         "{fname}(): Argument #1 ($callback) must be a valid callback, {reason}"
                     ),
-                ));
+                ))
             }
             // An error handler threw on the "Use of "self" in callables"
             // deprecation: `zend_is_callable_check_class` fails, and the
             // opcode's `TypeError` gets the exception as its previous one.
             Err(Throw::Exception(prev)) if names_callable_keyword(cb) => {
                 std::hint::cold_path();
-                return Err(cuf_keyword_error(self, fname, &prev));
+                Err(cuf_keyword_error(self, fname, &prev))
             }
-            Err(t) => return Err(t),
-        };
-        self.remember_user_call(cb, &call);
-        Ok(call)
+            Err(t) => Err(t),
+        }
     }
 
     /// Stores the resolution `call` of `cb` in the running

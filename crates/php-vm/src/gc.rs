@@ -205,7 +205,7 @@ fn set_rooted(d: &ObjectData, on: bool) {
 /// Whether `o` is in the current root buffer ([`oflags::GC_ROOTED`]):
 /// buffering it again would change nothing.
 #[inline]
-fn is_rooted(o: &Obj) -> bool {
+pub(crate) fn is_rooted(o: &Obj) -> bool {
     o.downcast_ref::<ObjectData>()
         .is_some_and(|d| d.flags.get() & oflags::GC_ROOTED != 0)
 }
@@ -1465,6 +1465,22 @@ pub fn num_roots() -> usize {
 #[must_use]
 pub fn wants_run() -> bool {
     WANT_RUN.try_with(Cell::get).unwrap_or(false)
+}
+
+/// Holds back a due automatic collection while the destructors already
+/// queued run (in C they ran at their objects' release, before the roots
+/// that made the collection due were buffered): whether one was due, for
+/// [`release_due_run`].
+pub(crate) fn hold_due_run() -> bool {
+    WANT_RUN.try_with(|w| w.replace(false)).unwrap_or(false)
+}
+
+/// Undoes [`hold_due_run`]: a collection that was due is due again.
+pub(crate) fn release_due_run(was_due: bool) {
+    if was_due {
+        WANT_RUN.with(|w| w.set(true));
+        crate::interrupt::raise_safe_point();
+    }
 }
 
 /// Resets the collector for a new request (`gc_reset`), with

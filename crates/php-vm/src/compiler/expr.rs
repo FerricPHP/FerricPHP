@@ -1054,7 +1054,13 @@ impl Compiler<'_> {
     }
 
     fn innermost_named_fn(&self) -> (Vec<u8>, bool) {
-        let f = self.fref();
+        // A constant expression (a parameter's default) is compiled in the
+        // op array around it (`CG(active_op_array)`).
+        let f: &super::FnCtx = if self.in_param_default {
+            self.fns.iter().rev().find(|f| f.kind != FnKind::ConstExpr).map_or_else(|| self.fref(), |b| &**b)
+        } else {
+            self.fref()
+        };
         match f.kind {
             FnKind::Main | FnKind::ConstExpr => (Vec::new(), false),
             FnKind::Closure | FnKind::Function => (f.func_name.as_bytes().to_vec(), false),
@@ -2545,6 +2551,7 @@ impl Compiler<'_> {
                     }
                     NewClass::Anonymous(decl) => {
                         let idx = self.compile_class_decl(decl, true)?;
+                        self.note_anon_class_start(decl.span.start);
                         let t = self.tmp();
                         self.f().line = line;
                         self.emit(Op::DeclareAnonClass { idx, dst: t });

@@ -1414,6 +1414,12 @@ impl Vm {
         self.interrupt_handlers.push(f);
     }
 
+    /// Registers a handler of deferred release work, run at the release
+    /// points on C's ops after [`crate::interrupt::request_release`].
+    pub fn register_release_handler(&mut self, f: crate::interrupt::InterruptFn) {
+        self.release_handlers.push(f);
+    }
+
     /// Registers a native tick handler (`php_add_tick_function`), run by
     /// `declare(ticks=N)` code with fiber switching blocked.
     pub fn register_tick_handler(&mut self, f: crate::interrupt::TickFn) {
@@ -1816,15 +1822,22 @@ impl Vm {
         v: Value,
         scope: &Rc<Class>,
     ) -> VmResult<()> {
+        // `EG(fake_scope)` while code on C's ops runs.
+        let name = ZStr::from(name);
+        let write = |vm: &mut Vm| vm.write_property(o, &name, v).map(|_| ());
+        let write = match self.with_zend_fake_scope(Some(scope.clone()), write) {
+            Ok(r) => return r,
+            Err(w) => w,
+        };
         let idx = self
             .frames
             .iter()
             .rposition(|f| f.kind() != crate::vm::FrameKind::Builtin);
         let Some(idx) = idx else {
-            return self.set_property(o, name, v);
+            return write(self);
         };
         let saved = self.frames[idx].scope_mut().replace(scope.clone());
-        let r = self.write_property(o, &ZStr::from(name), v).map(|_| ());
+        let r = write(self);
         if let Some(f) = self.frames.get_mut(idx) {
             *f.scope_mut() = saved;
         }

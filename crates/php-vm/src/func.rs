@@ -992,11 +992,16 @@ pub(crate) const ACCEPT_CLASS: u32 = 1 << 30;
 /// [`accepted`], and for a parameter with [`ACCEPT_CLASS`], an object of
 /// one of its classes (`zend_parse_arg_obj`'s `instanceof_function`, which
 /// takes it as it is). `i` is the argument's position in a call of `b`.
-#[inline]
+#[inline(always)]
+#[allow(clippy::inline_always)] // once per argument of an internal call
 pub(crate) fn accepted_param(v: &Value, bits: u32, b: &Builtin, i: usize) -> bool {
-    if accepted(v, bits) {
-        return true;
-    }
+    accepted(v, bits) || accepted_param_class(v, bits, b, i)
+}
+
+/// [`accepted_param`] of an object for a class-typed parameter.
+#[cold]
+#[inline(never)]
+fn accepted_param_class(v: &Value, bits: u32, b: &Builtin, i: usize) -> bool {
     if bits & ACCEPT_CLASS == 0 || !v.ty_in(php_runtime::tymask::OBJECT) {
         return false;
     }

@@ -196,6 +196,7 @@ impl Vm {
     /// (see [`super::root_live_value`]).
     fn root_live_temporaries(&self) {
         use crate::vm::ForeachIter;
+        crate::zend_execute::zend_gc_check_root_tmpvars(self);
         for f in &self.frames {
             for v in f.slots.tmps() {
                 super::root_live_value(v);

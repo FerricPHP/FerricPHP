@@ -371,6 +371,9 @@ pub(crate) fn stack_size_error(vm: &mut Vm) -> crate::vm::Throw {
 #[derive(Clone, Copy)]
 pub(crate) struct Zval {
     extra: usize,
+    /// The value `debug_zval_dump()` was sent (its argument slot is one
+    /// of php-src's holders).
+    sent: bool,
 }
 
 fn put_key(out: &mut Out, k: &ArrayKey, level: usize) {
@@ -460,9 +463,11 @@ fn in_word_holders(vm: &Vm) -> HashMap<(usize, usize), usize> {
         }
     }
     let mut map = HashMap::new();
-    // The innermost frame is the dumping function's: its slots are the
-    // argument slots, and `rc()` adds the one a sent argument is in.
-    for idx in 0..vm.frames.len().saturating_sub(1) {
+    // The innermost frame, when a builtin's, is the dumping function's: its
+    // slots are the argument slots, and `rc()` adds the one a sent argument
+    // is in.
+    let own = vm.frames.last().is_some_and(|f| f.kind() == crate::vm::FrameKind::Builtin);
+    for idx in 0..vm.frames.len().saturating_sub(usize::from(own)) {
         let Some(frame) = vm.frames.get(idx) else {
             continue;
         };
@@ -472,7 +477,37 @@ fn in_word_holders(vm: &Vm) -> HashMap<(usize, usize), usize> {
             }
         }
     }
+    // The compiled variables of the frames on C's ops: the running chain
+    // and those the old frames were bridged from, each frame once.
+    let mut seen = HashSet::new();
+    let starts = std::iter::once(vm.current_execute_data).chain(vm.zend_bridges.iter().map(|b| b.1));
+    for mut ex in starts {
+        // SAFETY: the chains of live frames on C's ops.
+        unsafe {
+            while !ex.is_null() && seen.insert(ex as usize) {
+                if crate::zend_execute::is_user_code((*ex).func) {
+                    let oa: &crate::zend_execute::OpArray = &*(*ex).func.cast();
+                    for i in 0..oa.last_var as usize {
+                        note(&mut map, &*crate::vm_stack::ExecuteData::var_num(ex, i));
+                    }
+                }
+                ex = (*ex).prev_execute_data;
+            }
+        }
+    }
     map
+}
+
+/// php-src's count of a string sent to a builtin, as `debug_zval_dump()`
+/// shows it: a counted string's count less `extra` handles of ours, an
+/// unshared short string's holders in the running program plus the
+/// argument slot.
+pub(crate) fn sent_string_refcount(vm: &Vm, s: &php_runtime::ZStr, extra: usize) -> usize {
+    if s.is_counted() {
+        (s.refcount() as usize).saturating_sub(extra).max(1)
+    } else {
+        in_word_holders(vm).get(&s.identity()).copied().unwrap_or(0) + 1
+    }
 }
 
 thread_local! {
@@ -513,6 +548,7 @@ fn rc_of(count: usize, z: Zval, id: usize) -> usize {
         count + missing,
         Zval {
             extra: z.extra + hidden,
+            sent: z.sent,
         },
     )
 }
@@ -707,7 +743,7 @@ pub(crate) fn var_dump(
                 let n = rc_of(r.refcount() as usize, z, r.addr());
                 out.put(format!("reference refcount({n}) {{\n").as_bytes());
                 let inner = r.get();
-                var_dump(vm, out, &inner, level + 2, Some(Zval { extra: 1 }))?;
+                var_dump(vm, out, &inner, level + 2, Some(Zval { extra: 1, sent: false }))?;
                 if level > 1 {
                     out.spaces(level - 1);
                 }
@@ -769,7 +805,7 @@ pub(crate) fn var_dump(
                                 .copied()
                                 .unwrap_or(0)
                         });
-                        if z.extra >= 2 {
+                        if z.sent {
                             holders + 1
                         } else {
                             holders.max(1)
@@ -807,7 +843,7 @@ pub(crate) fn var_dump(
                     continue;
                 };
                 put_key(out, k, level);
-                var_dump(vm, out, v, level + 2, zv.map(|_| Zval { extra: 0 }))?;
+                var_dump(vm, out, v, level + 2, zv.map(|_| Zval { extra: 0, sent: false }))?;
             }
             if level > 1 {
                 out.spaces(level - 1);
@@ -941,7 +977,7 @@ fn var_dump_object(
         put_property_key(out, k, level);
         match slot {
             PropertySlot::Value(v) => {
-                var_dump(vm, out, v, level + 2, zv.map(|_| Zval { extra: 0 }))?;
+                var_dump(vm, out, v, level + 2, zv.map(|_| Zval { extra: 0, sent: false }))?;
             }
             PropertySlot::Uninitialized(t) => {
                 out.spaces(level + 1);
@@ -979,7 +1015,7 @@ pub(crate) fn debug_zval_dump(
         };
         DZ_STATE.with(|s| *s.borrow_mut() = Some(state));
     }
-    let r = var_dump(vm, out, value, 1, Some(Zval { extra }));
+    let r = var_dump(vm, out, value, 1, Some(Zval { extra, sent: true }));
     if outermost {
         DZ_STATE.with(|s| *s.borrow_mut() = None);
     }
@@ -1222,8 +1258,8 @@ mod tests {
 
     #[test]
     fn refcounts_subtract_own_handles() {
-        assert_eq!(rc(5, Zval { extra: 2 }), 3);
-        assert_eq!(rc(1, Zval { extra: 2 }), 1);
+        assert_eq!(rc(5, Zval { extra: 2, sent: true }), 3);
+        assert_eq!(rc(1, Zval { extra: 2, sent: true }), 1);
     }
 
     #[derive(Clone, Default)]

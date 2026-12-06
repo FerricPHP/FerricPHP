@@ -3520,7 +3520,7 @@ impl Vm {
 
     /// The four checks of [`Vm::safe_point_work`]; `defers` is whether
     /// the instruction just run [defers](defers_oom) a pending OOM.
-    fn safe_point_checks(&mut self, defers: bool) -> VmResult<()> {
+    pub(crate) fn safe_point_checks(&mut self, defers: bool) -> VmResult<()> {
         if crate::interrupt::take_trace_fatal() {
             std::hint::cold_path();
             return Err(Throw::Fatal);
@@ -3875,7 +3875,7 @@ impl Vm {
     }
 
     /// `ZEND_THROW` + `zend_throw_exception_object`.
-    fn op_throw(&mut self, v: Value) -> Throw {
+    pub(crate) fn op_throw(&mut self, v: Value) -> Throw {
         match v.into_owned() {
             Owned::Object(o) if self.instance_of(&o, b"throwable") => Throw::Exception(o),
             Owned::Object(_) => self.make_throw(
@@ -4164,7 +4164,131 @@ impl Vm {
     }
 
     /// The current class scope.
+    /// Whether the code a builtin was called from is a frame on C's ops
+    /// (no old frame of user code runs above them).
+    pub(crate) fn caller_on_zend(&self) -> bool {
+        !self.current_execute_data.is_null()
+            && !self
+                .frames
+                .iter()
+                .skip(self.zend_old_base)
+                .any(|f| f.kind() != crate::vm::FrameKind::Builtin)
+    }
+
+    /// The scope of a builtin's caller (`zend_get_executed_scope` from the
+    /// builtin's own frame): the old frame below it, or the frames on C's
+    /// ops.
+    pub(crate) fn caller_scope(&self) -> Option<Rc<crate::class::Class>> {
+        if let Some(s) = &self.fake_scope {
+            return s.clone();
+        }
+        if self.caller_on_zend() {
+            // SAFETY: the chain of live frames on C's ops.
+            return unsafe { crate::zend_execute::frame_scope(self, self.current_execute_data) };
+        }
+        self.frames.get(self.frames.len().wrapping_sub(2)).and_then(|f| f.scope().cloned())
+    }
+
+    /// The called scope of a builtin's caller (`zend_get_called_scope`):
+    /// on C's ops its object's class, else its method's class.
+    pub(crate) fn caller_called(&self) -> Option<Rc<crate::class::Class>> {
+        if self.caller_on_zend() {
+            // SAFETY: the chain of live frames on C's ops.
+            return unsafe { crate::zend_execute::frame_called(self, self.current_execute_data) };
+        }
+        self.frames.get(self.frames.len().wrapping_sub(2)).and_then(|f| f.called().cloned())
+    }
+
+    /// `f` run with `EG(fake_scope)` set to `scope` when the innermost
+    /// user code is on C's ops; `None` otherwise (the caller then sets the
+    /// old frame's scope).
+    pub(crate) fn with_zend_fake_scope<T>(
+        &mut self,
+        scope: Option<Rc<crate::class::Class>>,
+        f: impl FnOnce(&mut Vm) -> VmResult<T>,
+    ) -> Result<VmResult<T>, impl FnOnce(&mut Vm) -> VmResult<T>> {
+        if !self.caller_on_zend() {
+            return Err(f);
+        }
+        let saved = self.fake_scope.replace(scope);
+        let r = f(self);
+        self.fake_scope = saved;
+        Ok(r)
+    }
+
+    /// Whether the running builtin was called from code on C's ops.
+    #[must_use]
+    pub fn caller_is_zend(&self) -> bool {
+        self.caller_on_zend()
+    }
+
+    /// `zend_get_executed_scope()`: the scope of the innermost user code
+    /// (on C's ops or the old ones), `EG(fake_scope)` while set.
+    #[must_use]
+    pub fn executed_scope(&self) -> Option<Rc<crate::class::Class>> {
+        self.scope()
+    }
+
+    /// `USED_RET()` of the internal function running when it was called
+    /// from code on C's ops: whether the call op's result is used. `None`
+    /// when the caller is not C-ops code.
+    #[must_use]
+    pub fn zend_used_ret(&self) -> Option<bool> {
+        let ex = self.current_execute_data;
+        if ex.is_null() {
+            return None;
+        }
+        // SAFETY: the chain of live frames on C's ops; a user frame's saved
+        // op is its call op.
+        unsafe {
+            if crate::zend_execute::is_user_code((*ex).func) {
+                return None;
+            }
+            let prev = (*ex).prev_execute_data;
+            if prev.is_null() || !crate::zend_execute::is_user_code((*prev).func) {
+                return None;
+            }
+            let op = (*prev).opline.cast::<crate::zend_op::ZendOp>();
+            Some((*op).result_type != crate::zend_op::IS_UNUSED)
+        }
+    }
+
+    /// Whether the innermost user code runs on C's ops (no old frame of
+    /// user code above where they began).
+    pub(crate) fn zend_on_top(&self) -> bool {
+        !self.current_execute_data.is_null()
+            && !self
+                .frames
+                .iter()
+                .skip(self.zend_old_base)
+                .any(|f| f.kind() != crate::vm::FrameKind::Builtin)
+    }
+
+    /// `zend_get_called_scope`: the innermost user frame's called scope
+    /// (its object's class, or a static call's class), on C's ops when they
+    /// run on top.
+    pub(crate) fn called_scope(&self) -> Option<Rc<crate::class::Class>> {
+        if self.zend_on_top() {
+            // SAFETY: the chain of live frames on C's ops.
+            return unsafe { crate::zend_execute::frame_called(self, self.current_execute_data) };
+        }
+        self.frames
+            .iter()
+            .rev()
+            .find(|f| f.kind() != crate::vm::FrameKind::Builtin)
+            .and_then(|f| f.called().cloned())
+    }
+
     pub(crate) fn scope(&self) -> Option<Rc<crate::class::Class>> {
+        if let Some(s) = &self.fake_scope {
+            return s.clone();
+        }
+        if self.zend_on_top() {
+            // The innermost frame of user code on C's ops: its method's
+            // class (`EG(current_execute_data)->func->common.scope`).
+            // SAFETY: the chain of live frames on C's ops.
+            return unsafe { crate::zend_execute::frame_scope(self, self.current_execute_data) };
+        }
         self.frames
             .iter()
             .rev()
@@ -4275,10 +4399,10 @@ pub(crate) enum KeyCtx {
 
 /// `E_FATAL_ERRORS` (`Zend/zend_errors.h`): `E_ERROR | E_CORE_ERROR |
 /// E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR | E_PARSE`.
-const E_FATAL_ERRORS: i64 = 1 | 16 | 64 | 256 | 4096 | 4;
+pub(crate) const E_FATAL_ERRORS: i64 = 1 | 16 | 64 | 256 | 4096 | 4;
 
 /// `E_HAS_ONLY_FATAL_ERRORS(mask)` (`Zend/zend_errors.h`).
-const fn has_only_fatal_errors(mask: i64) -> bool {
+pub(crate) const fn has_only_fatal_errors(mask: i64) -> bool {
     mask & !E_FATAL_ERRORS == 0
 }
 
@@ -4566,7 +4690,7 @@ impl Vm {
     /// native stack in the request (`Vm::stack_overflow_mark`).
     #[inline(always)]
     #[allow(clippy::inline_always)] // a test per nested execution
-    fn past_stack_overflow_mark(&self) -> bool {
+    pub(crate) fn past_stack_overflow_mark(&self) -> bool {
         self.stack_overflow_mark
             .is_some_and(|(d, b)| self.depth >= d && b == self.native_stack_base)
     }

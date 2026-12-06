@@ -6915,6 +6915,80 @@ pub struct Vm {
     /// the thread.
     #[allow(dead_code)] // held for its drop
     pub(crate) main_stack_release: MainStackRelease,
+    /// `EG(current_execute_data)` while a frame runs on C's ops
+    /// (`zend_execute::execute_ex`); null otherwise.
+    pub(crate) current_execute_data: *mut crate::vm_stack::ExecuteData,
+    /// `EG(exception)` while a frame runs on C's ops: the throw a handler
+    /// raised, taken by the loop (`zend_execute::execute_ex`).
+    pub(crate) eg_exception: Option<Throw>,
+    /// `EG(vm_stack)` while frames run on C's ops (`zend_execute`).
+    pub(crate) vm_stack: *mut crate::vm_stack::VmStack,
+    /// The old frames' count when the C-ops main script began: an old frame
+    /// above it (a constant expression, an attribute being instantiated)
+    /// is more recent than the frames on C's ops.
+    pub(crate) zend_old_base: usize,
+    /// `EG(fake_scope)`: the scope an internal function acts in while the
+    /// innermost user code is on C's ops (reflection's property access).
+    pub(crate) fake_scope: Option<Option<std::rc::Rc<crate::class::Class>>>,
+    /// The main script's frame while it runs on C's ops (null otherwise):
+    /// its compiled variables are handed to the global table while code
+    /// on the old ops runs ([`crate::zend_execute::main_detach`]).
+    pub(crate) zend_main: *mut crate::vm_stack::ExecuteData,
+    /// How many calls into the old ops have the main script's variables
+    /// handed to the global table ([`Vm::zend_set_main_detached`]).
+    pub(crate) zend_main_detached: u32,
+    /// The object and offset of the last `ZEND_FETCH_DIM_W` on C's ops that
+    /// ended at an object's dimension (its result a handler's value, not a
+    /// slot): where `ZEND_ASSIGN_REF` then binds through `write_dimension`.
+    pub(crate) zend_dim_obj: Option<(php_runtime::Obj, Value)>,
+    /// The frame a delegated generator on C's ops links to when it runs:
+    /// the innermost delegating generator's frame (`execute_fake`'s
+    /// resolution, `zend_generator_check_placeholder_frame`), null for the
+    /// resumer.
+    pub(crate) zend_gen_link: *mut crate::vm_stack::ExecuteData,
+    /// Per `gen_lend_chain` under way: the frames on C's ops of the
+    /// delegating generators it linked (unlinked by `gen_return_chain`), by
+    /// pointer: no handle on the generators (the collector sees them
+    /// through the frames).
+    pub(crate) zend_lent: Vec<Vec<*mut crate::vm_stack::ExecuteData>>,
+    /// Object handles native code holds across a call that may suspend a
+    /// fiber (a generator being resumed, a delegated iterator taken out of
+    /// its generator), as uncounted aliases of those counted handles: a
+    /// suspended fiber's traversal reports them (php-src keeps these in
+    /// frames, `zend_fiber_object_gc`).
+    pub(crate) gc_aliases: Vec<usize>,
+    /// An include from code on C's ops is being set up (`zend_include`).
+    pub(crate) zend_including: bool,
+    /// The unit, source and path of the file that include read, for its
+    /// compilation to C's ops.
+    pub(crate) zend_include_src: Option<(std::rc::Rc<crate::compiler::CompiledUnit>, std::rc::Rc<[u8]>, ZStr)>,
+    /// The caller's `strict_types` for the C-ops function `call_function`
+    /// is entering (`ZEND_ARG_USES_STRICT_TYPES()` of its `RECV`s).
+    pub(crate) zend_entry_strict: bool,
+    /// The argument slots of the internal call on C's ops being made, and
+    /// their count: the builtin protocol writes its arguments there once
+    /// coerced (C's ZPP converts them in the frame), so a backtrace reads
+    /// what the handler reads ([`Vm::mirror_icall_args`]).
+    pub(crate) icall_mirror: (*mut Value, usize, *const crate::func::Builtin),
+    /// A frameless call running bare (`ZEND_FRAMELESS_ICALL_*`: no frame of
+    /// its own, as C runs it): the function, the old frames' depth when it
+    /// began (it is the innermost while the depth is unchanged), and its
+    /// arguments, for `get_active_function_name()` and its arguments in an
+    /// error's origin.
+    pub(crate) zend_bare_icall: (*const crate::func::Builtin, usize, *const Value, usize),
+    /// The object iterations of `foreach` loops on C's ops
+    /// (`EG(ht_iterators)`): a loop's object holds its index in `u2`
+    /// (`Z_FE_ITER`).
+    pub(crate) zend_fe_iters: Vec<Option<crate::vm::ForeachIter>>,
+    /// The calls from frames on C's ops into user functions on the old ops
+    /// still running: the old frames' count when each began (the index of
+    /// its first frame) and the frame on C's ops that made it. Errors and
+    /// backtraces in the old frames go on into C's frames there.
+    pub(crate) zend_bridges: Vec<(usize, *mut crate::vm_stack::ExecuteData)>,
+    /// The internal functions called on C's ops, their `zend_function`
+    /// records by lower-case name.
+    pub(crate) zend_internal_functions:
+        std::collections::HashMap<Vec<u8>, Box<crate::zend_execute::InternalFunction>>,
     /// Functions by lower-case name (`EG(function_table)`). A [`NameMap`],
     /// like php-src's tables hashed with the unseeded
     /// `zend_inline_hash_func`; nothing depends on its iteration order
@@ -7045,6 +7119,8 @@ pub struct Vm {
     pub tick_functions: Vec<Value>,
     /// Extension interrupt handlers (run when the interrupt flag is set).
     pub interrupt_handlers: Vec<crate::interrupt::InterruptFn>,
+    /// Handlers of deferred release work ([`crate::interrupt::request_release`]).
+    pub release_handlers: Vec<crate::interrupt::InterruptFn>,
     /// Extension tick handlers (`php_add_tick_function`).
     pub tick_hooks: Vec<crate::interrupt::TickFn>,
     /// `register_tick_function()` entries.

@@ -17,7 +17,7 @@ use php_vm::func::{flags, Func};
 use php_vm::object::{
     class_of, data, prop_order, set_prop_order, PropKey, PropOrder, PropTableBuilder,
 };
-use php_vm::vm::{FrameKind, PendingCall};
+use php_vm::vm::PendingCall;
 use php_vm::{Throw, Vm};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -825,13 +825,7 @@ impl SplHost for VmHost<'_> {
     }
 
     fn std_has_property(&mut self, obj: &Obj, name: &ZStr) -> bool {
-        let scope = self
-            .vm
-            .frames
-            .iter()
-            .rev()
-            .find(|f| f.kind() != FrameKind::Builtin)
-            .and_then(|f| f.scope().cloned());
+        let scope = self.vm.executed_scope();
         has_accessible_property(obj, name, scope.as_ref())
     }
 

@@ -12,7 +12,6 @@ use php_stdmisc::query::QueryContext;
 use php_vm::class::Class;
 use php_vm::ext::acc;
 use php_vm::object::{class_of, data};
-use php_vm::vm::FrameKind;
 use php_vm::{Throw, Vm, VmResult};
 use std::rc::Rc;
 
@@ -69,11 +68,7 @@ impl<T> RtExt<T> for RtResult<T> {
 /// The class scope of the calling PHP code (the innermost non-builtin
 /// frame).
 pub(crate) fn calling_scope(vm: &Vm) -> Option<Rc<Class>> {
-    vm.frames
-        .iter()
-        .rev()
-        .find(|f| f.kind() != FrameKind::Builtin)
-        .and_then(|f| f.scope().cloned())
+    vm.executed_scope()
 }
 
 /// A global variable (`$GLOBALS[name]`), dereferenced.

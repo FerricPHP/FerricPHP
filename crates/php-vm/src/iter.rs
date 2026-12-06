@@ -212,7 +212,7 @@ impl Vm {
     /// `FE_RESET_R` / `FE_RESET_RW` on an object: `ce->get_iterator()`
     /// (`zend_fe_reset_iterator`) for a `Traversable`, its properties
     /// table otherwise.
-    fn object_iter(&mut self, o: Obj, by_ref: bool) -> VmResult<ForeachIter> {
+    pub(crate) fn object_iter(&mut self, o: Obj, by_ref: bool) -> VmResult<ForeachIter> {
         // `ce->get_iterator` is only set for `Traversable` classes; other
         // classes with extension hooks (`SplFileInfo`) iterate properties.
         let traversable = self.instance_of(&o, b"traversable");
@@ -599,6 +599,66 @@ impl Vm {
             }
         }
         res
+    }
+
+    /// `ZEND_FE_FETCH_R` of an object's iteration (frames on C's ops): the
+    /// next value and, `want_key`, its key; `None` at the end.
+    pub(crate) fn fe_fetch_iter(
+        &mut self,
+        it: &mut ForeachIter,
+        want_key: bool,
+    ) -> VmResult<Option<(Value, Option<Value>)>> {
+        match it {
+            ForeachIter::Array { arr, pos } => Ok(arr.fe_fetch(*pos).map(|(p, v)| {
+                let v = v.deref();
+                let k = if want_key { arr.key_value_at(p) } else { None };
+                *pos = p + 1;
+                (v, k)
+            })),
+            ForeachIter::Props { subject, target, keys, pos, by_ref } => {
+                let by_ref = *by_ref;
+                let obj = match subject.deref().into_owned() {
+                    // A lazy object initialized first by reference (the
+                    // proxy's instance iterated).
+                    Owned::Object(o) if by_ref => self.lazy_object_for(&o, None)?,
+                    Owned::Object(o) => o,
+                    _ => return Ok(None),
+                };
+                let current = obj.downgrade();
+                if !php_runtime::ObjWeak::ptr_eq(target, &current) {
+                    *keys = self.visible_props(&obj)?;
+                    *pos = 0;
+                    *target = current;
+                }
+                Ok(self.fetch_next_prop(&obj, keys, pos, by_ref)?.map(|(k, v)| (v, Some(k))))
+            }
+            ForeachIter::Iterator { obj, started, .. } => {
+                let obj = obj.clone();
+                if *started {
+                    self.call_iter_method(&obj, iter_funcs::NEXT)?;
+                }
+                *started = true;
+                let valid = self.call_iter_method(&obj, iter_funcs::VALID)?;
+                if !self.to_bool(&valid)? {
+                    return Ok(None);
+                }
+                let v = self.call_iter_method(&obj, iter_funcs::CURRENT)?;
+                let k = if want_key { Some(self.call_iter_method(&obj, iter_funcs::KEY)?) } else { None };
+                Ok(Some((v, k)))
+            }
+            ForeachIter::Generator { obj, started, .. } => {
+                let obj = obj.clone();
+                let advance = *started;
+                *started = true;
+                Ok(self.gen_fetch(&obj, advance)?.map(|(k, v)| (v, Some(k))))
+            }
+            ForeachIter::Native(native, started, _) => {
+                let advance = *started;
+                *started = true;
+                native.0.fetch(self, advance, want_key)
+            }
+            ForeachIter::ArrayRef { .. } | ForeachIter::Empty => Ok(None),
+        }
     }
 
     /// `zend_fe_fetch_object_helper` over the properties of `obj`: the next

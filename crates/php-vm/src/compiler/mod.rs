@@ -8,6 +8,7 @@ mod decl;
 #[cfg(test)]
 mod decl_tree_tests;
 mod expr;
+pub(crate) use expr::dirname;
 #[cfg(test)]
 mod fbc_tests;
 #[cfg(test)]
@@ -720,6 +721,9 @@ pub(crate) struct Compiler<'f> {
     /// `ReflectionParameter::isDefaultValueConstant()` still sees the
     /// constant.
     pub no_const_subst: bool,
+    /// Compiling a parameter's default: its magic constants are the
+    /// function's (`CG(active_op_array)`).
+    pub in_param_default: bool,
     /// Compile-time `zend_check_stack_limit()` state.
     pub(crate) stack: stack::StackModel,
 }
@@ -957,6 +961,7 @@ impl<'f> Compiler<'f> {
             decls: Rc::new(DeclTable::default()),
             empty_decls: Rc::new(DeclTable::default()),
             fns: Vec::new(),
+            in_param_default: false,
             classes: Vec::new(),
             hoisted_functions: Vec::new(),
             hoisted_classes: Vec::new(),
@@ -1800,6 +1805,24 @@ impl Compiler<'_> {
         fs.push(f);
         u32::try_from(fs.len() - 1).unwrap_or(u32::MAX)
     }
+
+    /// Records the class just added (the file's last) as the anonymous
+    /// class starting at byte `start` ([`DeclTable::anon_class_starts`]).
+    pub(crate) fn note_anon_class_start(&mut self, start: u32) {
+        let n = self.decls.classes.borrow().len();
+        if let Some(i) = n.checked_sub(1).and_then(|i| u32::try_from(i).ok()) {
+            self.decls.anon_class_starts.borrow_mut().push((start, i));
+        }
+    }
+
+    /// Records the closure just added (the file's last function) as the
+    /// one starting at byte `start` ([`DeclTable::closure_starts`]).
+    pub(crate) fn note_closure_start(&mut self, start: u32) {
+        let n = self.decls.functions.borrow().len();
+        if let Some(i) = n.checked_sub(1).and_then(|i| u32::try_from(i).ok()) {
+            self.decls.closure_starts.borrow_mut().push((start, i));
+        }
+    }
 }
 
 /// Gives back `v`'s spare capacity when it is at least 64 bytes.
@@ -1825,7 +1848,7 @@ fn has_uninterned_strings(a: &php_runtime::ZArray) -> bool {
 /// interned `ZSTR_EMPTY_ALLOC()` / `ZSTR_CHAR(c)` (`zend_scan_escape_string`);
 /// a compile-time array keeps those zvals (`zend_try_ct_eval_array`), so
 /// `debug_zval_dump()` shows them "interned" (longer strings are not).
-fn intern_array_strings(a: &mut php_runtime::ZArray) {
+pub(crate) fn intern_array_strings(a: &mut php_runtime::ZArray) {
     if !has_uninterned_strings(a) {
         return;
     }

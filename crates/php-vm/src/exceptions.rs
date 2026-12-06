@@ -217,11 +217,21 @@ impl Vm {
 
     /// The executing user-code location ignoring the override.
     fn executed_location_raw(&self) -> Option<(ZStr, u32)> {
-        self.frames
-            .iter()
-            .rev()
-            .find(|f| !matches!(f.kind(), FrameKind::Builtin | FrameKind::ConstExpr))
-            .map(|f| (f.code().filename.clone(), f.line()))
+        if self.zend_on_top() {
+            // No user frame of the old ops above C's: the innermost user
+            // frame on C's ops (`zend_get_executed_lineno`).
+            let mut ex = self.current_execute_data;
+            // SAFETY: the chain of live frames on C's ops.
+            unsafe {
+                while !ex.is_null() {
+                    if crate::zend_execute::is_user_code((*ex).func) {
+                        return Some(crate::zend_execute::frame_location(ex));
+                    }
+                    ex = (*ex).prev_execute_data;
+                }
+            }
+        }
+        self.old_frames_location(|f| matches!(f.kind(), FrameKind::Builtin | FrameKind::ConstExpr))
     }
 
     /// Initializes file/line/trace of a new throwable.
@@ -231,7 +241,7 @@ impl Vm {
         // code is running (e.g. `__toString()` of an uncaught exception).
         let (file, line) = if let Some(o) = self.filename_override() {
             o
-        } else if self.frames.iter().any(|f| f.kind() != FrameKind::Builtin) {
+        } else if self.is_executing() {
             self.current_location()
         } else {
             (ZStr::from("[no active file]"), 0)
@@ -244,6 +254,26 @@ impl Vm {
         Ok(())
     }
 
+    /// The first old frame above the frames on C's ops whose calls they
+    /// do not show themselves: past the old builtin frame of an internal
+    /// function called from C's ops (`ZEND_DO_ICALL`, or a frameless call,
+    /// whose entry the C-ops walk makes itself), when there is one.
+    pub(crate) fn zend_first_old_frame(&self) -> usize {
+        let ced = self.current_execute_data;
+        // SAFETY: a live frame on C's ops, its op saved.
+        let shown_by_zend = !ced.is_null()
+            && unsafe {
+                if crate::zend_execute::is_user_code((*ced).func) {
+                    let op = (*(*ced).opline.cast::<crate::zend_op::ZendOp>()).opcode;
+                    (crate::zend_op::op::FRAMELESS_ICALL_0..=crate::zend_op::op::FRAMELESS_ICALL_3).contains(&op)
+                } else {
+                    true
+                }
+            }
+            && self.frames.get(self.zend_old_base).is_some_and(|f| f.kind() == FrameKind::Builtin);
+        self.zend_old_base + usize::from(shown_by_zend)
+    }
+
     /// Builds a backtrace array (`zend_fetch_debug_backtrace`).
     #[allow(clippy::too_many_lines)]
     pub(crate) fn backtrace(
@@ -253,6 +283,33 @@ impl Vm {
         provide_object: bool,
         limit: usize,
     ) -> ZArray {
+        if !self.current_execute_data.is_null() {
+            // An internal function called from C's ops (`ZEND_DO_ICALL`, or a
+            // frameless call, whose entry the C-ops walk makes itself) has
+            // an old builtin frame from its protocol, which the walk on
+            // C's ops already shows: past that one, an old frame of user
+            // code or of an internal function (one a builtin, or the VM
+            // for C-ops code, called) is more recent than C's.
+            let first = self.zend_first_old_frame();
+            let old_on_top = (first..self.frames.len()).any(|i| {
+                let f = &self.frames[i];
+                f.kind() != FrameKind::Builtin || f.builtin_name().is_some()
+            });
+            if !old_on_top {
+                // Frames on C's ops: their `prev_execute_data` chain.
+                return crate::zend_execute::fetch_debug_backtrace(self, skip_last, ignore_args, provide_object, limit);
+            }
+            // Old frames (a magic method, a constant expression) run above
+            // the frames on C's ops: theirs first, then on into C's.
+            let ex = std::mem::replace(&mut self.current_execute_data, std::ptr::null_mut());
+            // The walk goes from the frame above the one C's walk shows into
+            // C's.
+            self.zend_bridges.push((first, ex));
+            let r = self.backtrace(skip_last, ignore_args, provide_object, limit);
+            self.zend_bridges.pop();
+            self.current_execute_data = ex;
+            return r;
+        }
         let mut out = HashTable::new();
         let n = self.frames.len();
         if n == 0 {
@@ -298,6 +355,24 @@ impl Vm {
             if f.kind() == FrameKind::ConstExpr
                 || (f.kind() == FrameKind::Builtin && f.builtin_name().is_none())
             {
+                // A constant expression a frame on C's ops evaluates (a
+                // parameter's default): on into those frames.
+                if let Some(ex) = self.zend_bridges.iter().rev().find(|b| b.0 == idx).map(|b| b.1) {
+                    if !ex.is_null() && f.kind() == FrameKind::ConstExpr {
+                        let rest = crate::zend_execute::fetch_debug_backtrace_from(
+                            self,
+                            ex,
+                            false,
+                            ignore_args,
+                            provide_object,
+                            if limit == 0 { 0 } else { limit.saturating_sub(count) },
+                        );
+                        for (_, v) in rest.iter() {
+                            let _ = out.push(v.clone());
+                        }
+                        break;
+                    }
+                }
                 if idx == 0 {
                     break;
                 }
@@ -350,7 +425,20 @@ impl Vm {
             let attr_site = idx
                 .checked_sub(1)
                 .and_then(|p| self.attribute_call_sites.iter().rev().find(|s| s.0 == p));
-            if let Some((_, file, line)) = attr_site {
+            // The first old frame of a call made from C's ops: its call site
+            // is the calling frame's op.
+            let bridge = self.zend_bridges.iter().rev().find(|b| b.0 == idx).map(|b| b.1);
+            if let Some(ex) = bridge.filter(|ex| {
+                // SAFETY: a live frame on C's ops.
+                !ex.is_null() && unsafe { crate::zend_execute::is_user_code((**ex).func) }
+            }) {
+                // SAFETY: a live frame on C's ops, its opline saved.
+                let (file, line) = unsafe { crate::zend_execute::frame_location(ex) };
+                entry.insert(ArrayKey::Str(ZStr::from("file")), Value::Str(file));
+                entry.insert(ArrayKey::Str(ZStr::from("line")), Value::Int(i64::from(line)));
+            } else if bridge.is_some() {
+                // Called by an internal function: `[internal function]`.
+            } else if let Some((_, file, line)) = attr_site {
                 entry.insert(ArrayKey::Str(ZStr::from("file")), Value::Str(file.clone()));
                 entry.insert(
                     ArrayKey::Str(ZStr::from("line")),
@@ -495,6 +583,50 @@ impl Vm {
             }
             // `include_filename = filename`.
             include_filename = frame_filename;
+            if let Some(ex) = bridge {
+                // `fake_frame`: a function the C-ops frame's include op
+                // called directly (an error handler) is followed by the
+                // include as a pseudo frame.
+                // SAFETY: a live frame on C's ops, its op saved.
+                let include = unsafe {
+                    (!ex.is_null()
+                        && crate::zend_execute::is_user_code((*ex).func)
+                        && !matches!(self.frames[idx].kind(), FrameKind::Include | FrameKind::Eval))
+                        .then(|| &*(*ex).opline.cast::<crate::zend_op::ZendOp>())
+                        .filter(|o| o.opcode == crate::zend_op::op::INCLUDE_OR_EVAL)
+                        .map(|o| o.extended_value)
+                };
+                if let Some(k) = include {
+                    let fname = match k {
+                        1 => "eval",
+                        2 => "include",
+                        4 => "include_once",
+                        8 => "require",
+                        _ => "require_once",
+                    };
+                    // SAFETY: as above.
+                    let (file, line) = unsafe { crate::zend_execute::frame_location(ex) };
+                    let mut e = HashTable::new();
+                    e.insert(ArrayKey::Str(ZStr::from("file")), Value::Str(file));
+                    e.insert(ArrayKey::Str(ZStr::from("line")), Value::Int(i64::from(line)));
+                    e.insert(ArrayKey::Str(ZStr::from("function")), Value::Str(ZStr::from(fname)));
+                    let _ = out.push(Value::Array(ZArray::from_table(e)));
+                    count += 1;
+                }
+                // On into the frames on C's ops that made the call.
+                let rest = crate::zend_execute::fetch_debug_backtrace_from(
+                    self,
+                    ex,
+                    false,
+                    ignore_args,
+                    provide_object,
+                    if limit == 0 { 0 } else { limit.saturating_sub(count) },
+                );
+                for (_, v) in rest.iter() {
+                    let _ = out.push(v.clone());
+                }
+                break;
+            }
             if idx == 0 {
                 break;
             }
@@ -527,6 +659,24 @@ impl Vm {
 
     /// The arguments of frame `idx` for a backtrace: `#[\SensitiveParameter]`
     /// values are wrapped in `SensitiveParameterValue` objects.
+    /// A `#[\SensitiveParameter]` argument as a backtrace shows it: a
+    /// `SensitiveParameterValue` holding it.
+    pub(crate) fn sensitive_parameter_value(&mut self, v: Value) -> Value {
+        let Some(cls) = self.find_class(b"SensitiveParameterValue") else {
+            return v;
+        };
+        match self.instantiate_unchecked(&cls) {
+            Ok(o) => {
+                // The private readonly `$value` (slot 0).
+                if let Some(slot) = object::data(&o).slots.borrow_mut().first_mut() {
+                    *slot = v;
+                }
+                Value::Object(o)
+            }
+            Err(_) => Value::Null,
+        }
+    }
+
     pub(crate) fn trace_frame_args(&mut self, idx: usize) -> ZArray {
         let list = self.frame_arg_list(idx);
         let sensitive_cls = if list.iter().any(|(_, _, s)| *s) {
@@ -884,6 +1034,10 @@ fn with_scope<T>(
     scope: Option<Rc<Class>>,
     f: impl FnOnce(&mut Vm) -> VmResult<T>,
 ) -> VmResult<T> {
+    let f = match vm.with_zend_fake_scope(scope.clone(), f) {
+        Ok(r) => return r,
+        Err(f) => f,
+    };
     let Some(idx) = vm
         .frames
         .iter()

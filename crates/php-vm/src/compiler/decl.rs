@@ -358,6 +358,7 @@ impl Compiler<'_> {
         self.closure_depth -= 1;
         let uf = r?;
         let idx = self.add_function(uf);
+        self.note_closure_start(c.span.start);
         let t = self.tmp();
         self.f().line = c.span.line;
         self.emit(Op::MakeClosure { idx, dst: t });
@@ -404,6 +405,7 @@ impl Compiler<'_> {
         uf.uses = uses;
         uf.flags |= flags::ARROW;
         let idx = self.add_function(uf);
+        self.note_closure_start(a.span.start);
         let t = self.tmp();
         self.f().line = a.span.line;
         self.emit(Op::MakeClosure { idx, dst: t });
@@ -751,7 +753,9 @@ impl Compiler<'_> {
                 Some(d) => {
                     self.check_const_expr(d, true)?;
                     let saved_subst = std::mem::replace(&mut self.no_const_subst, true);
+                    let saved_pd = std::mem::replace(&mut self.in_param_default, true);
                     let r = self.const_expr(d);
+                    self.in_param_default = saved_pd;
                     self.no_const_subst = saved_subst;
                     Some(r?)
                 }

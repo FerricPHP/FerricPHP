@@ -394,7 +394,26 @@ impl VmStack {
         num_args: u32,
         object_or_called_scope: u64,
     ) -> *mut ExecuteData {
-        let used = used_slots * size_of::<Value>();
+        self.push_call_frame_bytes(
+            used_slots * size_of::<Value>(),
+            info,
+            func,
+            num_args,
+            object_or_called_scope,
+        )
+    }
+
+    /// [`VmStack::push_call_frame`] of a frame `used` bytes long (C's
+    /// `used_stack`, as `ZEND_INIT_FCALL`'s `op1.num` holds it).
+    #[inline(always)]
+    pub fn push_call_frame_bytes(
+        &mut self,
+        used: usize,
+        info: u32,
+        func: *const u8,
+        num_args: u32,
+        object_or_called_scope: u64,
+    ) -> *mut ExecuteData {
         let call = self.top.cast::<ExecuteData>();
         // SAFETY: `top` and `end` bound the current page's free slots.
         let room = unsafe { self.end.cast::<u8>().offset_from(call.cast::<u8>()) } as usize;
@@ -418,6 +437,84 @@ impl VmStack {
             (*call).init_call_frame(info, func, num_args, object_or_called_scope);
         }
         call
+    }
+
+    /// [`VmStack::push_call_frame_bytes`] when [`VmStack::has_room`] said
+    /// the frame fits.
+    ///
+    /// # Safety
+    /// `used` bytes fit in the current page.
+    #[inline(always)]
+    pub unsafe fn push_call_frame_in_room(
+        &mut self,
+        used: usize,
+        info: u32,
+        func: *const u8,
+        num_args: u32,
+        object_or_called_scope: u64,
+    ) -> *mut ExecuteData {
+        let call = self.top.cast::<ExecuteData>();
+        // SAFETY: the caller's.
+        unsafe {
+            self.top = call.cast::<u8>().add(used).cast::<Value>();
+            (*call).init_call_frame(info, func, num_args, object_or_called_scope);
+        }
+        call
+    }
+
+    /// `zend_vm_stack_extend_call_frame`: the top frame `call` grown by
+    /// `additional` argument slots (a named argument past those passed);
+    /// moved to a new page (`zend_vm_stack_copy_call_frame`: its header
+    /// and `passed` arguments copied, `ZEND_CALL_ALLOCATED`, the old page
+    /// freed when that leaves it empty) when they do not fit. The frame.
+    ///
+    /// # Safety
+    /// `call` is the top frame of this stack, `passed` its arguments.
+    pub unsafe fn extend_call_frame(&mut self, call: *mut ExecuteData, passed: u32, additional: u32) -> *mut ExecuteData {
+        // SAFETY: the caller's; `top` and `end` bound the current page.
+        unsafe {
+            let free = self.end.offset_from(self.top) as usize;
+            if free > additional as usize {
+                self.top = self.top.add(additional as usize);
+                return call;
+            }
+            std::hint::cold_path();
+            let used = self.top.offset_from(call.cast::<Value>()) as usize + additional as usize;
+            let new_call = self.extend(used * size_of::<Value>()).cast::<ExecuteData>();
+            ptr::copy_nonoverlapping(call, new_call, 1);
+            (*new_call).add_call_flag(call_info::ALLOCATED);
+            if passed != 0 {
+                ptr::copy_nonoverlapping(ExecuteData::var_num(call, 0), ExecuteData::var_num(new_call, 0), passed as usize);
+            }
+            // The frame leaves the previous page.
+            let prev = (*self.page).prev;
+            (*prev).top = call.cast::<Value>();
+            if (*prev).top == prev.cast::<Value>().add(HEADER_SLOTS) && !(*prev).prev.is_null() {
+                (*self.page).prev = (*prev).prev;
+                let size = (*prev).end.cast::<u8>().offset_from(prev.cast::<u8>()) as usize;
+                alloc::dealloc(prev.cast::<u8>(), page_layout(size));
+            }
+            new_call
+        }
+    }
+
+    /// [`VmStack::free_call_frame`] of a frame not `ZEND_CALL_ALLOCATED`.
+    ///
+    /// # Safety
+    /// `call` is the topmost frame of the current page.
+    #[inline(always)]
+    pub unsafe fn set_top(&mut self, call: *mut ExecuteData) {
+        // `EG(vm_stack_top) = (zval*)execute_data`: a frame of the current
+        // page (`ZEND_CALL_ALLOCATED` clear) freed.
+        self.top = call.cast::<Value>();
+    }
+
+    /// Whether `used` bytes fit in the current page (`zend_vm_stack_push_call_frame_ex`'s test).
+    #[inline(always)]
+    #[must_use]
+    pub fn has_room(&self, used: usize) -> bool {
+        // SAFETY: `top` and `end` bound the current page's free slots.
+        used <= unsafe { self.end.cast::<u8>().offset_from(self.top.cast::<u8>()) } as usize
     }
 
     /// `zend_vm_stack_free_call_frame_ex`: the top frame `call` goes; a

@@ -181,6 +181,9 @@ pub fn arg_value_error(vm: &mut Vm, a: &php_vm::ext::Args, n: usize, msg: &str) 
 /// `USED_RET()`: whether the caller uses the return value of the running
 /// native function (`false` for a call statement such as `$db->query(...);`).
 pub fn used_ret(vm: &Vm) -> bool {
+    if let Some(u) = vm.zend_used_ret() {
+        return u;
+    }
     let Some(b) = vm
         .frames
         .iter()

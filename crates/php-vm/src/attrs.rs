@@ -194,6 +194,12 @@ impl Vm {
     /// Called on every constant fetch: a sorted list of the names' cached
     /// hashes skips both map lookups for the (common) undeprecated case.
     #[inline]
+    /// Whether fetching constant `name` may report something (a deprecated
+    /// constant, or one with attributes): such a fetch is not cached.
+    pub(crate) fn constant_is_deprecated(&self, name: &ZStr) -> bool {
+        self.deprecated_constants.contains_key(name) || self.const_attributes.contains_key(name)
+    }
+
     pub(crate) fn constant_deprecation(&mut self, name: &ZStr) -> VmResult<()> {
         let total = self.deprecated_constants.len() + self.const_attributes.len();
         if total == 0 {

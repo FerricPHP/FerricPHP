@@ -452,18 +452,24 @@ fn serialize(vm: &Vm, args: &[&Value]) -> Option<Value> {
     };
     // The result is built in a buffer kept between calls, so growing it
     // costs nothing once it has reached the size of the usual result.
+    // The kept buffer is persistent memory (it outlives the call, which C's
+    // `smart_str` does not, so `memory_get_usage()` must not count it); one
+    // that had to grow (request memory) is dropped after the call.
     let mut buf = SERIALIZE_BUF.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    if buf.capacity() == 0 {
+        buf = php_memlimit::persistent(|| Vec::with_capacity(SERIALIZE_KEEP));
+    }
     buf.clear();
     let done = serialize_value(vm, &mut buf, v, 0).is_some();
     let out = done.then(|| Value::Str(ZStr::from(&buf)));
-    if buf.capacity() <= SERIALIZE_KEEP {
+    if buf.capacity() == SERIALIZE_KEEP {
         SERIALIZE_BUF.with(|c| *c.borrow_mut() = buf);
     }
     out
 }
 
-/// The largest buffer [`serialize`] keeps for its next call.
-const SERIALIZE_KEEP: usize = 1 << 18;
+/// The size of the buffer [`serialize`] keeps for its next call.
+const SERIALIZE_KEEP: usize = 4096;
 
 thread_local! {
     static SERIALIZE_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };

@@ -407,13 +407,14 @@ fn call_with_consumed_args(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 /// `zend_test_refcount(mixed $value)`: values are not reference counted
 /// the same way here; arrays and objects report their handle count. A
 /// string counts like `debug_zval_dump()` does, without this call's own
-/// copies (the frame's argument copy and `a.at(0)`'s clone).
-fn refcount(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+/// copies.
+fn refcount(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(match a.at(0).into_owned() {
         Owned::Array(arr) => Value::Int(i64::try_from(arr.refcount()).unwrap_or(1)),
         Owned::Object(o) => Value::Int(i64::try_from(o.refcount()).unwrap_or(1)),
         Owned::Str(st) if !st.is_empty() && !st.is_interned() => {
-            Value::Int(i64::try_from(st.refcount().saturating_sub(2).max(1)).unwrap_or(1))
+            // `st` is this call's own copy.
+            Value::Int(i64::try_from(vm.sent_string_refcount(&st, 1)).unwrap_or(1))
         }
         _ => Value::Int(-1),
     })

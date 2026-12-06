@@ -333,6 +333,35 @@ impl Slots {
         NonNull::slice_from_raw_parts(self.first.get(), self.len)
     }
 
+    /// Slot `idx` for a read in place (`OBJ_PROP_NUM`), unless the slots
+    /// are mutably borrowed: what a borrow would give, without counting it.
+    ///
+    /// # Safety
+    /// The slot is read before anything can borrow the slots mutably.
+    #[inline(always)]
+    #[must_use]
+    pub unsafe fn slot_for_read(&self, idx: usize) -> Option<*const Value> {
+        if self.borrow.get() < 0 || idx >= self.len {
+            return None;
+        }
+        // SAFETY: `idx` is in bounds of the allocation `first` points into.
+        Some(unsafe { self.first.get().as_ptr().add(idx).cast_const() })
+    }
+
+    /// Slot `idx` for a write in place, when nothing borrows the slots.
+    ///
+    /// # Safety
+    /// The slot is written before anything can borrow the slots.
+    #[inline(always)]
+    #[must_use]
+    pub unsafe fn slot_for_write(&self, idx: usize) -> Option<*mut Value> {
+        if self.borrow.get() != 0 || idx >= self.len {
+            return None;
+        }
+        // SAFETY: as above.
+        Some(unsafe { self.first.get().as_ptr().add(idx) })
+    }
+
     /// Borrows the slots (`RefCell::borrow`).
     ///
     /// # Panics
@@ -1635,6 +1664,20 @@ pub fn data(o: &Obj) -> &ObjectData {
         return d;
     }
     data_slow(o)
+}
+
+/// [`data`] without the test that the object is this VM's: the executor's
+/// fast paths, where every object is (the test is [`data`]'s guard against
+/// another kind of object reaching VM code, which would panic there).
+///
+/// # Safety
+/// `o` was created by this VM.
+#[inline(always)]
+#[must_use]
+pub unsafe fn data_unchecked(o: &Obj) -> &ObjectData {
+    debug_assert!(o.downcast_ref::<ObjectData>().is_some());
+    // SAFETY: the caller's.
+    unsafe { o.downcast_ref_unchecked::<ObjectData>() }
 }
 
 /// `TypeId::of::<ObjectData>()` read from memory, for [`data`]'s test: two
