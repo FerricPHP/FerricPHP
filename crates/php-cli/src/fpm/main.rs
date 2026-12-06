@@ -1246,7 +1246,8 @@ fn worker(cfg: &Config, m: &master::Master, pi: usize, slot: usize, id: &Ident) 
     // (`PoolStart`); a worker of a pool it has none for makes them here.
     let start = POOL_START.with(|s| {
         let mut all = s.borrow_mut();
-        let mine = all.get_mut(pi).and_then(Option::take);
+        let slot = POOL_START_OF.with(|o| o.borrow().get(pi).copied());
+        let mine = slot.and_then(|i| all.get_mut(i)).and_then(Option::take);
         // The other pools' VMs stay untouched in this worker: freeing them
         // would write to the pages it shares with the master.
         std::mem::forget(std::mem::take(&mut *all));
@@ -1566,7 +1567,8 @@ fn worker_vm_setup(vm: &mut php_vm::Vm) {
 /// them (`fpm_php_init_main()` and the module startup before
 /// `fpm_run()`): the INI with the pool's values and the request VM. Each
 /// worker takes its pool's instead of making its own, so module startup
-/// runs once per pool and the workers share its pages copy-on-write.
+/// runs once per set of pool values ([`prepare_pools`]) and the workers
+/// share its pages copy-on-write.
 struct PoolStart {
     ini: WorkerIni,
     /// The pool's values that do not exist (`true` for `php_admin_value`):
@@ -1577,24 +1579,39 @@ struct PoolStart {
 }
 
 thread_local! {
-    /// The master's [`PoolStart`]s, by pool index.
+    /// The master's [`PoolStart`]s: one for each set of pool values.
     static POOL_START: std::cell::RefCell<Vec<Option<PoolStart>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// Each pool's [`PoolStart`] in `POOL_START`, by pool index.
+    static POOL_START_OF: std::cell::RefCell<Vec<usize>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Makes every pool's [`PoolStart`] (the master, before the first fork).
+/// Pools with the same `php_value`s and `php_admin_value`s (most often
+/// none) share one: what it holds follows from those alone, and a worker
+/// takes its own copy of it when forked. Module startup then runs once
+/// for a hundred pools without values, not a hundred times.
 fn prepare_pools(cfg: &Config, m: &master::Master) {
-    let starts = m
-        .pools
-        .iter()
-        .map(|p| {
-            let mut ini = WorkerIni::new(cfg);
-            let rejected = ini.apply_pool_quietly(&p.conf);
-            let vm = request::prepare_worker_vm(&ini.cfg, &[], Some(worker_vm_setup));
-            Some(PoolStart { ini, rejected, vm })
-        })
-        .collect();
+    type Values<'a> = (&'a [(String, String)], &'a [(String, String)]);
+    let mut seen: Vec<Values<'_>> = Vec::new();
+    let mut starts = Vec::new();
+    let mut start_of = Vec::with_capacity(m.pools.len());
+    for p in &m.pools {
+        let values = (&p.conf.php_values[..], &p.conf.php_admin_values[..]);
+        if let Some(i) = seen.iter().position(|v| *v == values) {
+            start_of.push(i);
+            continue;
+        }
+        let mut ini = WorkerIni::new(cfg);
+        let rejected = ini.apply_pool_quietly(&p.conf);
+        let vm = request::prepare_worker_vm(&ini.cfg, &[], Some(worker_vm_setup));
+        start_of.push(starts.len());
+        seen.push(values);
+        starts.push(Some(PoolStart { ini, rejected, vm }));
+    }
     POOL_START.with(|s| *s.borrow_mut() = starts);
+    POOL_START_OF.with(|s| *s.borrow_mut() = start_of);
 }
 
 /// `fpm_php_apply_defines()`'s errors for the values [`WorkerIni::apply_pool`]
