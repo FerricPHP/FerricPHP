@@ -1435,7 +1435,10 @@ impl Vm {
                         crate::zend_compile::unsupported_what()
                     )
                 };
-                let _ = writeln!(f, "{}\t{what}", path.to_string_lossy());
+                // One write per line: parallel processes append to one log
+                // (O_APPEND keeps each write whole).
+                let line = format!("{}\t{what}\n", path.to_string_lossy());
+                let _ = f.write_all(line.as_bytes());
             }
         }
         if compiled.is_err() && std::env::var_os("BUZZS_ZEND_OPS_WHY").is_some() {
