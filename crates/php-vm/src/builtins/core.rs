@@ -1629,6 +1629,9 @@ fn class_alias(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         vm.deprecated("Using \"is\" as a class alias is deprecated since 8.6")?;
     }
     vm.class_order.push(lc.clone());
+    if c.flags & crate::class::cflags::INTERNAL != 0 {
+        vm.internal_class_gen += 1;
+    }
     vm.classes.insert(lc, c);
     Ok(Value::Bool(true))
 }

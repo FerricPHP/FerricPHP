@@ -251,3 +251,24 @@ h();
         "#0 [internal function]: {closure:g():3}()\n#1 {main}\n"
     );
 }
+
+/// A fiber destroyed at shutdown while suspended inside a function called
+/// by name (`call_user_func` in a namespace: `ZEND_DO_FCALL_BY_NAME` of an
+/// internal function, `ReflectionFiber_notrace_2`): the unwinding
+/// exception's `HANDLE_EXCEPTION` frees the call's result, which
+/// `ZVAL_NULL(ret)` gave a value before the call ran.
+#[test]
+fn fiber_destroyed_inside_a_call_by_name_unwinds_cleanly() {
+    for _ in 0..8 {
+        let (status, output) = run(r#"<?php
+namespace t;
+function g() { return call_user_func(["Fiber", "suspend"]); }
+$f = new \Fiber(fn() => g());
+$f->start();
+$r = new \ReflectionFiber($f);
+echo count($r->getTrace()), "\n";
+echo "end\n";
+"#);
+        assert_eq!((status, output.as_str()), (0, "4\nend\n"));
+    }
+}

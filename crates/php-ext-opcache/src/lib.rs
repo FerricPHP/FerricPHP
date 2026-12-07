@@ -1932,11 +1932,13 @@ fn opcache_compile_hook(
         }
     });
     if let Some(id) = hydrate_id {
+        vm.keep_next_parse_for_cache();
         let res = vm.with_ignore_other_files(|vm| {
-            vm.compile_source_default(src, filename, false, skip_shebang)
+            vm.compile_source_default(src.clone(), filename, false, skip_shebang)
         })?;
         if let CompileOutcome::Ok(ref unit) = res {
             vm.call_registered_optimizer_passes();
+            vm.compile_zend_ops_for_cache(unit, &src, filename);
             ZCG.with(|g| {
                 g.borrow_mut().local_units.insert(id, unit.clone());
             });
@@ -1985,11 +1987,13 @@ fn opcache_compile_hook(
             }
         });
         if let Some(id) = hydrate_id {
+            vm.keep_next_parse_for_cache();
             let res = vm.with_ignore_other_files(|vm| {
-                vm.compile_source_default(src, filename, false, skip_shebang)
+                vm.compile_source_default(src.clone(), filename, false, skip_shebang)
             })?;
             if let CompileOutcome::Ok(ref unit) = res {
                 vm.call_registered_optimizer_passes();
+                vm.compile_zend_ops_for_cache(unit, &src, filename);
                 ZCG.with(|g| {
                     g.borrow_mut().local_units.insert(id, unit.clone());
                 });
@@ -2086,11 +2090,15 @@ fn opcache_compile_hook(
             0
         };
 
+    // (Its parse kept for the compile to C's ops below.)
+    vm.keep_next_parse_for_cache();
     let res = vm.with_ignore_other_files(|vm| {
         vm.compile_source_default(src.clone(), filename, false, skip_shebang)
     })?;
     if let CompileOutcome::Ok(ref unit) = res {
         vm.call_registered_optimizer_passes();
+        // C's ops of the script, kept with the unit the cache keeps.
+        vm.compile_zend_ops_for_cache(unit, &src, filename);
         if use_shm {
             if let Some(shm) = SHM.get() {
                 if let Ok(added) = shm.add_script(

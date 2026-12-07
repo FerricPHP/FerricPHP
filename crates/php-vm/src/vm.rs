@@ -38,6 +38,10 @@ pub enum Throw {
 /// Result type of VM operations.
 pub type VmResult<T> = Result<T, Throw>;
 
+/// The lower-case names of the internal classes and their aliases
+/// ([`Vm::internal_class_names`]).
+pub(crate) type InternalClassNames = Rc<rustc_hash::FxHashSet<Vec<u8>>>;
+
 /// The names of a variable table's slots (`op_array->vars`).
 ///
 /// Every frame of a function shares the compiled-variable names of its op
@@ -7103,6 +7107,12 @@ pub struct Vm {
     pub in_shutdown: bool,
     /// Nesting depth of user error handler calls.
     pub in_error_handler: u32,
+    /// An op on C's ops goes on after an error handler threw, its
+    /// exception pending as in `EG(exception)`: `zend_call_function` calls
+    /// no user error handler meanwhile, so an error the op raises reaches
+    /// none and is not displayed either, and the op's code after it sees
+    /// the exception (`if (EG(exception))`) and stops.
+    pub(crate) eg_exception_pending: Option<php_runtime::Obj>,
     /// Set just before reporting a message that `php_verror` already
     /// HTML-escaped (and may have given a docref link) under `html_errors`;
     /// consumed by the next report so the display does not escape it again.
@@ -7307,6 +7317,27 @@ pub struct Vm {
     pub(crate) script_encoding_provider: Option<crate::ext::ScriptEncodingFn>,
     /// Source ASTs retained with their original compile-time encoding semantics.
     pub(crate) parsed_sources: std::cell::RefCell<HashMap<ZStr, Rc<php_parser::Program>>>,
+    /// The next file compile keeps its parse for the script cache's compile
+    /// to C's ops ([`Vm::keep_next_parse_for_cache`]).
+    pub(crate) keep_parse_for_cache: bool,
+    /// Bumped whenever an internal function enters, leaves or changes in
+    /// the function table: the key of [`Vm::zend_internal_lookup`]'s
+    /// table.
+    pub(crate) internal_fn_gen: u64,
+    /// [`Vm::zend_internal_lookup`] as built at `internal_fn_gen`.
+    pub(crate) internal_fn_lookup:
+        std::cell::RefCell<Option<(u64, crate::zend_compile::InternalLookup)>>,
+    /// Bumped whenever an internal class, or an alias of one, enters or
+    /// leaves the class table: the key of the internal class names the
+    /// script cache's compile to C's ops sees.
+    pub(crate) internal_class_gen: u64,
+    /// The lower-case names of the internal classes and their aliases as
+    /// of `internal_class_gen`.
+    pub(crate) internal_class_names: std::cell::RefCell<Option<(u64, InternalClassNames)>>,
+    /// The parse a file compile kept for the script cache, by file name:
+    /// what [`Vm::compile_zend_ops_for_cache`] compiles instead of parsing
+    /// the source again.
+    pub(crate) cache_parse: Option<(ZStr, Rc<php_parser::Program>)>,
     /// `#[\Deprecated]` suffixes (" since X, msg") of native functions,
     /// by lowercase name.
     pub builtin_deprecations: HashMap<ZStr, Vec<u8>>,

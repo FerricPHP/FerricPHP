@@ -6134,6 +6134,22 @@ impl Vm {
 
     /// One dimension read (`zend_fetch_dimension_address_read`).
     pub(crate) fn fetch_dim(&mut self, cur: Value, k: &Value, mode: FetchMode) -> VmResult<Value> {
+        self.fetch_dim_held(cur, k, mode, &|_| false)
+    }
+
+    /// [`Vm::fetch_dim`], `gone` telling whether an error handler of the
+    /// offset's warning released a string container that is not counted
+    /// (php-src holds the string across the warning, `GC_ADDREF`, and
+    /// reads `null` once it was freed meanwhile; a counted one is told by
+    /// its count; an interned one is never freed).
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn fetch_dim_held(
+        &mut self,
+        cur: Value,
+        k: &Value,
+        mode: FetchMode,
+        gone: &dyn Fn(&ZStr) -> bool,
+    ) -> VmResult<Value> {
         match cur.into_owned() {
             Owned::Array(a) => {
                 let mut diags = Vec::new();
@@ -6176,7 +6192,10 @@ impl Vm {
                 // php-src holds a reference to the string while it warns:
                 // when an error handler released all the others, the string
                 // is freed and the result is null.
-                if warned && held > 1 && s.refcount() == 1 {
+                if warned
+                    && (held > 1 && s.refcount() == 1
+                        || !s.is_counted() && !s.is_interned() && gone(&s))
+                {
                     return Ok(Value::Null);
                 }
                 let off = match off {

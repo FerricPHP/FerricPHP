@@ -425,6 +425,13 @@ impl Vm {
         if handleable {
             if let Some(h) = self.error_handlers.last().cloned() {
                 if !h.callback.is_null() && h.mask & level != 0 {
+                    // `zend_call_function` with `EG(exception)` set: the
+                    // handler is not called and returns nothing, so the
+                    // error is not displayed either; the code that raised
+                    // it finds the exception pending.
+                    if let Some(e) = &self.eg_exception_pending {
+                        return Err(Throw::Exception(e.clone()));
+                    }
                     self.in_error_handler += 1;
                     let args = vec![
                         Value::Int(level),

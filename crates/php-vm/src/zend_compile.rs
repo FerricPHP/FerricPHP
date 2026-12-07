@@ -14,6 +14,10 @@ use php_parser::ast::{BinaryOp, Expr, ExprKind, IncDecOp, Stmt, StmtKind, VarNam
 use php_runtime::{Value, ZStr};
 
 thread_local! {
+    /// Whether the compilation running is opcache's with its DFA pass and
+    /// dead code elimination (passes 6 and 14 of `opcache.optimization_level`):
+    /// [`ZendCompile::dce_unused_statics`].
+    static DCE_STATICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The line of the innermost statement the last compilation could not
     /// compile (0: none).
     static UNSUPPORTED_LINE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -22,6 +26,25 @@ thread_local! {
     /// What that refusal was of, when it names it (a node's kind, a
     /// function's name).
     static UNSUPPORTED_WHAT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// While alive, the compilations of this thread are opcache's with
+/// dead code elimination when `on` ([`ZendCompile::dce_unused_statics`]).
+#[derive(Debug)]
+pub struct DceStatics(bool);
+
+impl DceStatics {
+    /// Sets the mode for the compilations until this is dropped.
+    #[must_use]
+    pub fn new(on: bool) -> Self {
+        DceStatics(DCE_STATICS.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for DceStatics {
+    fn drop(&mut self) {
+        DCE_STATICS.with(|c| c.set(self.0));
+    }
 }
 
 /// What the refusal of [`unsupported_site`] was of (empty: not named).
@@ -1237,7 +1260,8 @@ impl ZendCompile {
                         return Ok(Znode::Const(v));
                     }
                 }
-                self.line = e.span.line;
+                // (The op's line is the one its operands left in
+                // `CG(zend_lineno)`: the right operand's last.)
                 Ok(self.emit_op(opcode, l, r, true).1)
             }
             ExprKind::IncDec { op: incdec, var } => {
@@ -3375,6 +3399,7 @@ impl ZendCompile {
         }
         f.emit_final_return(false);
         f.resolve_brk_cont();
+        f.dce_unused_statics();
         Ok(f)
     }
 
@@ -4482,6 +4507,7 @@ impl ZendCompile {
             f.line = d.end_line;
             f.emit_final_return(false);
             f.resolve_brk_cont();
+            f.dce_unused_statics();
             Ok(())
         })();
         self.functions = std::mem::take(&mut f.functions);
@@ -4612,6 +4638,7 @@ impl ZendCompile {
         f.line = m.end_line;
         f.emit_final_return(false);
         f.resolve_brk_cont();
+        f.dce_unused_statics();
         Ok(f)
     }
 
@@ -5608,6 +5635,20 @@ impl ZendCompile {
                 _ => return Err(unsup()),
             };
             let i = arg_count.wrapping_sub(1) as usize;
+            // `$this` (`is_this_fetch`): `ZEND_FETCH_THIS` to a `VAR`, sent
+            // by `ZEND_SEND_VAR_EX`, which makes it a reference for a
+            // parameter taken by reference.
+            if self.this_ok
+                && matches!(&e.kind, ExprKind::Var(VarName::Name(n)) if &*n.name == b"this")
+            {
+                self.line = e.span.line;
+                let (at, _) = self.emit_op(op::FETCH_THIS, Znode::Unused, Znode::Unused, false);
+                let r = self.get_temporary_variable();
+                (self.ops[at].result_type, self.ops[at].result) = (crate::zend_op::IS_VAR, r);
+                let (at, _) = self.emit_op(op::SEND_VAR_EX, Znode::Var(r), Znode::Unused, false);
+                self.set_send_target(at, name.as_ref(), i, true);
+                continue;
+            }
             // An element or property, which the callee may take by
             // reference: `ZEND_CHECK_FUNC_ARG`, the fetches for
             // `BP_VAR_FUNC_ARG` (`ZEND_FETCH_*_FUNC_ARG`), `ZEND_SEND_FUNC_ARG`.
@@ -6288,6 +6329,94 @@ impl ZendCompile {
         o.op1 = cur as u32;
         o.op2 = depth as u32;
         Ok(())
+    }
+
+    /// opcache's dead code elimination (`dce.c`) of a `static` whose
+    /// variable nothing else names, in a function opcache optimizes with
+    /// its DFA pass and DCE ([`DceStatics`]): a `ZEND_BIND_STATIC` of the
+    /// folded initial value (`op2` unused, not a closure's `use`:
+    /// neither `ZEND_BIND_IMPLICIT` nor `ZEND_BIND_EXPLICIT`) has no side
+    /// effect (`may_have_side_effects`), so it goes with its dead variable
+    /// (`MAKE_NOP`). The declaration stays in `static_variables`, which
+    /// reflection reads: the variable shows its initial value, not a
+    /// reference (opcache `optimize_static_002`). As the DFA pass builds no
+    /// SSA for them (`zend_dfa_analyze_op_array`), code with try/catch or
+    /// indirect variable access keeps every bind; a variable any other op
+    /// names counts as read.
+    fn dce_unused_statics(&mut self) {
+        // `ZEND_BIND_IMPLICIT`, `ZEND_BIND_EXPLICIT`.
+        const BIND_USE: u32 = 2 | 4;
+        if !DCE_STATICS.with(std::cell::Cell::get)
+            || self.is_main
+            || self.static_variables.is_empty()
+            || !self.try_catch.is_empty()
+            || self.has_indirect_var_access()
+        {
+            return;
+        }
+        for i in 0..self.ops.len() {
+            let o = self.ops[i];
+            if o.opcode != op::BIND_STATIC
+                || o.op2_type != IS_UNUSED
+                || o.extended_value & BIND_USE != 0
+            {
+                continue;
+            }
+            let cv = o.op1;
+            let named = self.ops.iter().enumerate().any(|(j, p)| {
+                j != i
+                    && ((p.op1_type == IS_CV && p.op1 == cv)
+                        || (p.op2_type == IS_CV && p.op2 == cv)
+                        || (p.result_type == IS_CV && p.result == cv))
+            });
+            if !named {
+                // `MAKE_NOP`.
+                let n = &mut self.ops[i];
+                n.opcode = op::NOP;
+                (n.op1_type, n.op2_type, n.result_type) = (IS_UNUSED, IS_UNUSED, IS_UNUSED);
+                (n.op1, n.op2, n.result, n.extended_value) = (0, 0, 0, 0);
+            }
+        }
+    }
+
+    /// `ZEND_FUNC_INDIRECT_VAR_ACCESS` (`zend_build_cfg`): a variable
+    /// fetched by name (`ZEND_FETCH_LOCAL`), an include or `eval()`, or a
+    /// call of `extract()`, `compact()` or `get_defined_vars()`
+    /// (`zend_optimizer_classify_function`, the name as written).
+    fn has_indirect_var_access(&self) -> bool {
+        // `ZEND_FETCH_LOCAL`.
+        const FETCH_LOCAL: u32 = 1 << 2;
+        self.ops.iter().any(|o| match o.opcode {
+            op::FETCH_R
+            | op::FETCH_W
+            | op::FETCH_RW
+            | op::FETCH_FUNC_ARG
+            | op::FETCH_IS
+            | op::FETCH_UNSET
+            | op::UNSET_VAR
+            | op::ISSET_ISEMPTY_VAR => o.extended_value & FETCH_LOCAL != 0,
+            op::INCLUDE_OR_EVAL => true,
+            op::INIT_FCALL | op::INIT_FCALL_BY_NAME | op::INIT_NS_FCALL_BY_NAME => {
+                // (The lower-case unqualified name: an `INIT_FCALL`'s own
+                // literal, the last of a by-name call's.)
+                let at = o.op2 as usize
+                    + match o.opcode {
+                        op::INIT_FCALL => 0,
+                        op::INIT_FCALL_BY_NAME => 1,
+                        _ => 2,
+                    };
+                self.literals
+                    .get(at)
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| {
+                        matches!(
+                            n.as_bytes(),
+                            b"extract" | b"compact" | b"get_defined_vars" | b"db2_execute"
+                        )
+                    })
+            }
+            _ => false,
+        })
     }
 
     /// `pass_two`'s `ZEND_BRK`/`ZEND_CONT` (`zend_get_brk_cont_target`):

@@ -822,6 +822,7 @@ impl<'a> ModuleBuilder<'a> {
     /// argument parsing.
     pub fn deprecated(&mut self, since: &str, message: &str) -> &mut Self {
         if let Some(lc) = &self.last_function {
+            self.vm.internal_fn_gen += 1;
             if let Some(crate::func::Func::Builtin(b)) = self.vm.functions.get_mut(lc) {
                 if let Some(nb) = Rc::get_mut(b) {
                     nb.flags |= crate::func::flags::DEPRECATED;
@@ -846,6 +847,7 @@ impl<'a> ModuleBuilder<'a> {
     /// `zend_parse_parameters` fails.
     pub fn scrub_arg_error_trace(&mut self) -> &mut Self {
         if let Some(lc) = &self.last_function {
+            self.vm.internal_fn_gen += 1;
             if let Some(crate::func::Func::Builtin(b)) = self.vm.functions.get_mut(lc) {
                 if let Some(nb) = Rc::get_mut(b) {
                     nb.flags |= crate::func::flags::SCRUB_ARG_ERROR_TRACE;
@@ -1228,6 +1230,7 @@ impl Vm {
             if self.functions.remove(lc.as_slice()).is_some() {
                 removed.push(lc);
                 crate::func::bump_func_table_version();
+                self.internal_fn_gen += 1;
             }
         }
         crate::compiler::optimizer::set_disabled_functions(removed);

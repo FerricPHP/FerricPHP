@@ -23,13 +23,21 @@ impl Write for Sink {
 }
 
 fn run(source: &str, memory_limit: &str) -> String {
+    run_traced(source, memory_limit, false)
+}
+
+/// [`run`], with `fatal_error_backtraces` as given.
+fn run_traced(source: &str, memory_limit: &str, backtraces: bool) -> String {
     let sink = Sink::default();
     let options = VmOptions {
         ini: [
             ("display_errors".to_string(), "1".to_string()),
             ("memory_limit".to_string(), memory_limit.to_string()),
-            // As run-tests.php runs the .phpt tests these port.
-            ("fatal_error_backtraces".to_string(), "0".to_string()),
+            // As run-tests.php runs the .phpt tests these port, unless asked.
+            (
+                "fatal_error_backtraces".to_string(),
+                if backtraces { "1" } else { "0" }.to_string(),
+            ),
         ]
         .into_iter()
         .collect(),
@@ -117,4 +125,33 @@ echo "not reached\n";
         !out.contains("may not be displayed") && !out.contains("handler ran"),
         "{out}"
     );
+}
+
+/// gh18847.phpt / gh17727.phpt: a recursion that runs out of memory is
+/// stopped by the delayed fatal at a call (`ZEND_VM_ENTER_EX`'s interrupt
+/// check), and its backtrace stops after the first frame
+/// (`zend_fetch_debug_backtrace`'s `skip_frame: if (ZEND_HAS_OOM())`)
+/// instead of allocating a frame for every level.
+#[test]
+fn an_out_of_memory_recursion_has_a_one_frame_trace() {
+    let _memlimit_guard = crate::lock();
+    let out = run_traced(
+        r#"<?php
+function g($n) { $x = [$n]; return g($n + 1); }
+g(1);
+echo "not reached\n";
+"#,
+        "8M",
+        true,
+    );
+    assert!(
+        out.starts_with(
+            "\nFatal error: Allowed memory size of 8388608 bytes exhausted (tried to allocate "
+        ),
+        "{out}"
+    );
+    let trace = out.split_once("Stack trace:\n").map_or("", |(_, t)| t);
+    assert!(trace.starts_with("#0 t.php(2): g("), "{out}");
+    assert!(trace.ends_with(")\n#1 {main}\n"), "{out}");
+    assert_eq!(trace.lines().count(), 2, "{out}");
 }

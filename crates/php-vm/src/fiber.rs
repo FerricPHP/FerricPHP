@@ -1243,6 +1243,7 @@ pub(crate) fn register(vm: &mut Vm) {
         .flags(cflags::FINAL)
         .register(vm);
     vm.classes.remove(&cls.lc_name);
+    vm.internal_class_gen += 1;
     vm.class_order.retain(|n| *n != cls.lc_name);
     GRACEFUL_EXIT.with(|g| *g.borrow_mut() = Some(cls));
 }

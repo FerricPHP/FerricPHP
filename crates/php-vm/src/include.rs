@@ -454,6 +454,12 @@ impl Vm {
         skip_shebang: bool,
     ) -> VmResult<CompileOutcome> {
         compile_log(filename, "compile");
+        // The script cache compiles this file to C's ops next, from this
+        // compile's parse ([`Vm::keep_next_parse_for_cache`]).
+        let keep_for_cache = std::mem::take(&mut self.keep_parse_for_cache) && !is_eval;
+        if keep_for_cache {
+            self.cache_parse = None;
+        }
         if NUMBER_ON_COMPILE.with(|c| c.replace(false)) && !is_eval {
             let _ = php_runtime::Resource::take_number();
         }
@@ -578,7 +584,8 @@ impl Vm {
             None => &table,
         };
         let kept_src = reuse.then(|| src.clone());
-        let (compiled, kept) = if program.multibyte {
+        let multibyte = program.multibyte;
+        let (compiled, kept) = if multibyte || keep_for_cache {
             let unit = compiler::compile_with_functions(&program, src, opts, functions);
             (unit, Some(program))
         } else {
@@ -626,9 +633,15 @@ impl Vm {
                 .insert(filename.clone(), i64::try_from(off).unwrap_or(0));
         }
         if let Some(program) = kept {
-            self.parsed_sources
-                .borrow_mut()
-                .insert(filename.clone(), Rc::new(program));
+            let program = Rc::new(program);
+            if keep_for_cache {
+                self.cache_parse = Some((filename.clone(), program.clone()));
+            }
+            if multibyte {
+                self.parsed_sources
+                    .borrow_mut()
+                    .insert(filename.clone(), program);
+            }
         }
         let unit = Rc::new(unit);
         if declares_anything(&unit) {
@@ -1207,8 +1220,54 @@ impl Vm {
         path: &ZStr,
         unit: &CompiledUnit,
     ) -> Option<VmResult<Value>> {
-        let c = self.zend_compile_file(src, path, unit)?;
+        // The op array the script cache keeps with the unit (compiled when
+        // the script was cached), as opcache serves its persistent script.
+        if let Some(oa) = unit.main.code.zend.get() {
+            if self.observer.enabled {
+                return None;
+            }
+            let oa: *const crate::zend_execute::OpArray = &raw const **oa;
+            // SAFETY: the unit (the caller's) holds the op array while it runs.
+            return Some(crate::zend_execute::run_code(self, unsafe { &*oa }, false));
+        }
+        let c = self.zend_compile_file(src, path, unit, false, None)?;
         crate::zend_execute::run_main_with(self, c, path, Some(unit.decls.clone()))
+    }
+
+    /// A file the script cache is about to keep, compiled to C's ops as
+    /// opcache compiles one (`ZEND_COMPILE_IGNORE_OTHER_FILES`,
+    /// `ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION`, a class statement always
+    /// `ZEND_DECLARE_CLASS`, which does nothing for a class bound early):
+    /// what it compiles depends on the file alone, so every request that
+    /// gets the unit from the cache runs it. Its op arrays are kept with the
+    /// unit ([`crate::zend_execute::attach_unit_op_arrays`]). Nothing when
+    /// the file does not compile whole, or C's ops are off.
+    pub fn compile_zend_ops_for_cache(&mut self, unit: &CompiledUnit, src: &[u8], path: &ZStr) {
+        // The parse the compile of `unit` kept ([`Vm::keep_next_parse_for_cache`]).
+        let parsed = self
+            .cache_parse
+            .take()
+            .filter(|(f, _)| f.as_bytes() == path.as_bytes())
+            .map(|(_, p)| p);
+        if !self.compiles_zend_ops_for_cache() || unit.main.code.zend.get().is_some() {
+            return;
+        }
+        if let Some(c) = self.zend_compile_file(src, path, unit, true, parsed) {
+            let _ = crate::zend_execute::attach_unit_op_arrays(c, path, unit);
+        }
+    }
+
+    /// Whether the script cache compiles the scripts it caches to C's ops
+    /// ([`Vm::compile_zend_ops_for_cache`]).
+    fn compiles_zend_ops_for_cache(&self) -> bool {
+        crate::zend_execute::enabled() && !self.observer.enabled && !self.opcache_dumps()
+    }
+
+    /// The next file compile ([`Vm::compile_source_default`]) keeps its
+    /// parse, for [`Vm::compile_zend_ops_for_cache`] to compile the same
+    /// file to C's ops from instead of parsing it a second time.
+    pub fn keep_next_parse_for_cache(&mut self) {
+        self.keep_parse_for_cache = self.compiles_zend_ops_for_cache();
     }
 
     /// A file's source compiled to C's ops (its methods attached to the old
@@ -1218,19 +1277,42 @@ impl Vm {
         src: &[u8],
         path: &ZStr,
         unit: &CompiledUnit,
+        for_cache: bool,
+        parsed: Option<Rc<php_parser::Program>>,
     ) -> Option<crate::zend_compile::ZendCompile> {
         // Observers (`zend_observer_fcall_*`, the `ZEND_OBSERVER`
         // specialisations of the call handlers) are not ported yet.
         if self.observer.enabled {
             return None;
         }
-        // opcache caches (and optimizes) the old unit, not C's ops: a
-        // cached script's source may not be the one on disk.
-        if self.opcache_optimizes() {
+        // With opcache, the script cache compiles a file to C's ops when it
+        // caches it (`compile_zend_ops_for_cache`): a cached script's source
+        // read now may not be the one it was compiled from.
+        if !for_cache && self.opcache_optimizes() {
             return None;
         }
-        let p = self.parse_source(src, false, true).ok()?;
-        let classes = {
+        let p = match parsed {
+            Some(p) => p,
+            None => Rc::new(self.parse_source(src, false, true).ok()?),
+        };
+        // opcache's DFA pass with its dead code elimination (passes 6 and
+        // 14): what it removes that a script can see.
+        let level = self.optimization_level();
+        let _dce = crate::zend_compile::DceStatics::new(
+            for_cache && level & (1 << 5) != 0 && level & (1 << 13) != 0,
+        );
+        let classes = if for_cache {
+            // For the script cache, other files' classes are not known
+            // (`ZEND_COMPILE_IGNORE_OTHER_FILES`): the internal ones are.
+            let internal = self.internal_class_names();
+            crate::zend_compile::ClassLookup(Rc::new(move |lc: &[u8]| {
+                if internal.contains(lc) {
+                    crate::zend_compile::CLASS_INTERNAL
+                } else {
+                    crate::zend_compile::CLASS_NONE
+                }
+            }))
+        } else {
             let unit_decls: Vec<*const crate::class::ClassDecl> =
                 unit.decls.classes.borrow().iter().map(Rc::as_ptr).collect();
             let declared: std::collections::HashMap<Vec<u8>, u8> = self
@@ -1258,7 +1340,8 @@ impl Vm {
                     .unwrap_or(crate::zend_compile::CLASS_NONE)
             }))
         };
-        let class_const = {
+        // (`ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION` for the cache.)
+        let class_const = (!for_cache).then(|| {
             let table = self.classes.clone();
             crate::zend_compile::ClassConstLookup(Rc::new(move |lc: &[u8], name: &[u8]| {
                 let c = table.get(lc)?;
@@ -1279,7 +1362,7 @@ impl Vm {
                 )
                 .then(|| v.clone())
             }))
-        };
+        });
         let class_decl = {
             let table: Vec<(Vec<u8>, u32)> = unit
                 .decls
@@ -1330,7 +1413,7 @@ impl Vm {
             Some(path.clone()),
             Some(classes),
             Some(class_decl),
-            Some(class_const),
+            class_const,
         );
         let mut env = env;
         env.closure_decl = Some(closure_decl);
@@ -1477,17 +1560,21 @@ impl Vm {
         let mut env = env;
         env.early_bound = {
             // This file's class statements whose declaration is the class
-            // now bound under that name.
+            // now bound under that name (none for the script cache: each
+            // is `ZEND_DECLARE_CLASS`, which does nothing for a class a
+            // request bound early).
             let bound: Vec<(Vec<u8>, u32)> = unit
                 .decls
                 .classes
                 .borrow()
                 .iter()
                 .filter(|d| {
-                    self.classes
-                        .get(d.name.to_ascii_lowercase().as_bytes())
-                        .and_then(|c| c.decl.as_ref())
-                        .is_some_and(|cd| Rc::ptr_eq(cd, d))
+                    !for_cache
+                        && self
+                            .classes
+                            .get(d.name.to_ascii_lowercase().as_bytes())
+                            .and_then(|c| c.decl.as_ref())
+                            .is_some_and(|cd| Rc::ptr_eq(cd, d))
                 })
                 .map(|d| (d.name.as_bytes().to_ascii_lowercase(), d.line_start))
                 .collect();
@@ -1565,20 +1652,7 @@ impl Vm {
         }
         let c = compiled.ok()?;
         if std::env::var_os("BUZZS_ZEND_OPS_DUMP").is_some() {
-            for (i, o) in c.ops.iter().enumerate() {
-                eprintln!(
-                    "{i:4} op{:<3} {}:{:<5} {}:{:<5} {}:{:<5} ext={:#x} L{}",
-                    o.opcode,
-                    o.op1_type,
-                    o.op1,
-                    o.op2_type,
-                    o.op2,
-                    o.result_type,
-                    o.result,
-                    o.extended_value,
-                    o.lineno
-                );
-            }
+            dump_zend_ops(&c);
         }
         Some(c)
     }
@@ -2029,18 +2103,23 @@ impl Vm {
     fn zend_include_op_array(&mut self) -> Option<*const crate::zend_execute::OpArray> {
         let stash = self.zend_include_src.take();
         let f = self.frames.last()?;
-        if f.kind() != FrameKind::Include || self.observer.enabled || self.opcache_optimizes() {
+        if f.kind() != FrameKind::Include || self.observer.enabled {
             return None;
         }
         let code = f.code().clone();
+        // Kept with the unit: compiled when this request first ran the
+        // file, or when the script cache cached it.
         if let Some(oa) = code.zend.get() {
             return Some(&raw const **oa);
+        }
+        if self.opcache_optimizes() {
+            return None;
         }
         let (unit, src, path) = stash?;
         if !Rc::ptr_eq(&unit.main.code, &code) {
             return None;
         }
-        let c = self.zend_compile_file(&src, &path, &unit)?;
+        let c = self.zend_compile_file(&src, &path, &unit, false, None)?;
         let oa =
             crate::zend_execute::build_unit_op_array(self, c, &path, Some(unit.decls.clone()))?;
         let _ = code.zend.set(oa);
@@ -2453,6 +2532,31 @@ pub(crate) fn forget_seen_units() {
             u.clear();
         }
     });
+}
+
+/// `BUZZS_ZEND_OPS_DUMP`: the ops of a compiled script and of the
+/// functions it declares at its top level, one line per op.
+fn dump_zend_ops(c: &crate::zend_compile::ZendCompile) {
+    if !c.function_name.is_empty() {
+        eprintln!("function {}:", c.function_name.to_string_lossy());
+    }
+    for (i, o) in c.ops.iter().enumerate() {
+        eprintln!(
+            "{i:4} op{:<3} {}:{:<5} {}:{:<5} {}:{:<5} ext={:#x} L{}",
+            o.opcode,
+            o.op1_type,
+            o.op1,
+            o.op2_type,
+            o.op2,
+            o.result_type,
+            o.result,
+            o.extended_value,
+            o.lineno
+        );
+    }
+    for (_, f) in &c.functions {
+        dump_zend_ops(f);
+    }
 }
 
 #[cfg(test)]

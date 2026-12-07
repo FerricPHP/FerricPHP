@@ -71,6 +71,8 @@ TOP = 25
 # C's `php -S`, which has none (load.php's answers are cacheable, and the
 # cache would answer its repeats without PHP).
 OURS_ARGS = ('--response-cache', '0')
+# Both servers under callgrind: no execution time limit.
+UNLIMITED = ('-d', 'max_execution_time=0')
 
 # Areas, first match wins: (area, part of ours, pattern on ours' function
 # names, pattern on C's or None). A function callgrind could not name is
@@ -287,8 +289,10 @@ def profile_engine(key, binary, app, port, pages, login, work, cores, log):
     serving one app under callgrind."""
     eng = dict(ENGINES)[key]
     prefix = os.path.join(OUT, f'.raw-{eng}-{app}')
+    # (No time limit on either: under callgrind a request runs about 50
+    # times slower, and the slower engine's would end at `max_execution_time`.)
     p = ta.serve(binary, work, port, cores, log, jit=False, wrap=callgrind_wrap(prefix),
-                 wait_s=300, ours_args=OURS_ARGS)
+                 wait_s=300, ours_args=OURS_ARGS, both_args=UNLIMITED)
     files = {}
     try:
         callgrind_control(p.pid, '--instr=on')

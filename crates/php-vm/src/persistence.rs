@@ -844,6 +844,9 @@ impl Vm {
         linked?;
         for (alias, name) in &persistent.aliases {
             if let Some(class) = self.classes.get(name).cloned() {
+                if class.flags & crate::class::cflags::INTERNAL != 0 {
+                    self.internal_class_gen += 1;
+                }
                 self.classes.entry(alias.clone()).or_insert(class);
             }
         }

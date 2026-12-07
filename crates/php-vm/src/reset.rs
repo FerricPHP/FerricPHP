@@ -317,6 +317,7 @@ impl Vm {
         // "Cannot redeclare class stdClass".
         let mut dropped = false;
         if !self.classes_clean() {
+            let mut internal_alias_dropped = false;
             self.classes.retain(|key, c| {
                 if c.flags & cflags::INTERNAL != 0 {
                     // The lowercase name is usually the very key (one
@@ -325,12 +326,16 @@ impl Vm {
                     if *key == c.lc_name || key.as_bytes().eq_ignore_ascii_case(c.name.as_bytes()) {
                         return true;
                     }
+                    internal_alias_dropped = true;
                 } else {
                     clear_user_class(c);
                 }
                 dropped = true;
                 false
             });
+            if internal_alias_dropped {
+                self.internal_class_gen += 1;
+            }
             let stamp = (Rc::downgrade(&self.empty_code), self.classes.len());
             CLEAN_CLASSES.with(|c| *c.borrow_mut() = Some(stamp));
         }
@@ -382,6 +387,7 @@ impl Vm {
         self.error_handlers.clear();
         self.exception_handlers.clear();
         self.in_error_handler = 0;
+        self.eg_exception_pending = None;
         self.last_error = None;
         self.last_fatal_error_backtrace = None;
         self.error_msg_html_ready = false;

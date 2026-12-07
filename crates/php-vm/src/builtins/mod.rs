@@ -118,6 +118,7 @@ fn insert_builtin(
         .insert(lc.clone(), Func::Builtin(Rc::new(b)))
         .is_none();
     crate::func::bump_func_table_version();
+    vm.internal_fn_gen += 1;
     (lc, is_new)
 }
 
@@ -126,6 +127,7 @@ pub(crate) fn alias(vm: &mut Vm, alias: &str, target: &str) {
     if let Some(Func::Builtin(b)) = vm.functions.get(&ZStr::from(target)).cloned() {
         let nb = b.renamed(ZStr::from(alias));
         let lc = ZStr::from(alias.to_ascii_lowercase());
+        vm.internal_fn_gen += 1;
         if vm
             .functions
             .insert(lc.clone(), Func::Builtin(Rc::new(nb)))

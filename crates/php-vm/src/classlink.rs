@@ -1145,6 +1145,9 @@ impl Vm {
     pub(crate) fn register_class(&mut self, cls: Rc<Class>) {
         let lc = cls.lc_name.clone();
         self.class_order.push(lc.clone());
+        if cls.flags & crate::class::cflags::INTERNAL != 0 {
+            self.internal_class_gen += 1;
+        }
         if self.classes.insert(lc.clone(), cls).is_none() {
             crate::builtins::info::note_new_class(&lc);
         }

@@ -678,6 +678,7 @@ mod php_vm_tests {
     mod object_footprint;
     mod object_identity;
     mod observer;
+    mod opcache_jit_regressions;
     mod optimizer_parity;
     mod output_lifecycle;
     mod parser_regressions;

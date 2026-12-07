@@ -65,22 +65,15 @@ Measured 2026-12-07, at e00d60c0a, with C 8.5 in the same runs.
    allocations, call and return as `zend_leave_helper`, property caches,
    branch hints, hot/cold splitting, `Value` and `Bucket` in C's layout):
    the apps never run on the new interpreter (next item).
-2. **The new interpreter has not been tested on the apps, so it has not
-   failed on them.** Two things keep it off them:
-   - Opcache. With opcache on, as the apps run, nothing compiles to C's
-     ops (`crates/php-vm/src/include.rs`, `zend_compile_file` and
-     `zend_include_op_array`): our opcache caches only the old
-     interpreter's code.
-   - Coverage. With our opcache off (`APPS_OURS_SETTINGS='-d
-     opcache.enable=0'`) and `BUZZS_ZEND_OPS_LOG`, WordPress compiles
-     whole only its entry chain (`index.php`, `wp-blog-header.php`,
-     `wp-load.php`, `wp-config.php`, `template-loader.php`,
-     `template-canvas.php`) and the admin header, menu and footer. A
-     refused file runs on the old interpreter with everything it
-     includes, and `wp-settings.php`, which loads all of `wp-includes`,
-     is refused.
-   With our opcache off the 25 pages run on C's ops wherever their files
-   compile whole, and every one answers as C's does (Faster, item 1).
+2. **The new interpreter runs the apps where their files compile whole,
+   and every page answers as C's does,** with opcache on as the apps run
+   (Faster, items 1 and 2). Coverage keeps most of their code off it: by
+   `BUZZS_ZEND_OPS_LOG`, WordPress compiles whole only its entry chain
+   (`index.php`, `wp-blog-header.php`, `wp-load.php`, `wp-config.php`,
+   `template-loader.php`, `template-canvas.php`) and the admin header,
+   menu and footer. A refused file runs on the old interpreter with
+   everything it includes, and `wp-settings.php`, which loads all of
+   `wp-includes`, is refused (Faster, item 3).
 3. **The JIT is worth nothing to the apps.** It belongs to the old
    interpreter: the tape counts loop back-edges and hands a hot loop to
    it (`crates/php-vm/src/exec/tape.rs`), and it compiles only loops
@@ -116,8 +109,8 @@ What it costs, against that:
 - The build needs nightly Rust (`rust-toolchain.toml`, for `become`);
   7c264407e built on stable.
 - Two interpreters to keep correct, and 2a has not passed the gate.
-- Until opcache keeps C's op arrays and the apps' files compile whole,
-  the new interpreter never runs a production page.
+- Until the apps' files compile whole, the new interpreter runs little
+  of a production page (Faster, item 3).
 
 ### Faster: WordPress and MediaWiki
 
@@ -133,7 +126,7 @@ What it costs, against that:
    The new interpreter's other corners, from the full PHPT suite and the
    Rust tests on C's ops (each passes on the old interpreter):
    - PHPT: `ext/standard/tests/general_functions/is_int_aliases.phpt`,
-     `is_float_alias.phpt`, `ext/opcache/tests/jit/gh17727.phpt`,
+     `is_float_alias.phpt`,
      `ext/session/tests/user_session_module/session_set_save_handler_class_013.phpt`;
    - php-vm: `call::method_site_cache_tests::implicit_this_receivers_match_fetch_this`,
      `closure::tests::get_current_and_invoke_trampoline`,
@@ -148,15 +141,85 @@ What it costs, against that:
      `typecheck::tests::array_key_exists_namespace_shadow_and_float_fallback`,
      `typecheck::tests::array_key_exists_native_parity_and_side_effects`
      (the last four fail when run alone);
-   - the integration suite: `concat_empty_literal` (2 tests),
-     `str_repeat_one_is_a_new_string_of_the_same_size`.
+   - the integration suites: `concat_empty_literal` (2 tests),
+     `str_repeat_one_is_a_new_string_of_the_same_size`;
+     `alloc_count_suite`'s `concat_assign_place` (2 tests) and
+     `string_build::concat_assign_on_cv_extends_in_place`,
+     `interpolation_converts_parts_in_php_order` (`$s .= $x` allocates a
+     new string each time instead of extending `$s` in place);
+     `memlimit_suite`'s
+     `builtin_arg_differential::array_key_exists_literal_and_dynamic_illegal_keys`
+     (`array_key_exists(...[[], []])` panics, "phprust object"),
+     `delayed_oom::delayed_oom_is_raised_at_interrupt_points` (a delayed
+     `memory_limit` fatal raised after the script names "Unknown on line
+     0": the site where the limit was crossed is not recorded; C records
+     it then, and, as on C's ops, prints the `echo` after the call, which
+     this test's expectation, the old interpreter's, leaves out) and
+     `object_reuse` (5 tests: `new` never makes an object in a freed
+     object's block);
+     `suite`'s `php_vm_tests`, 37 tests: `builtin_call_buffers` (1),
+     `call_return_paths` (2), `compiler_notices` (1), `corpus`,
+     `fiber_traces::backtraces_show_only_string_coercions_of_internal_arguments`
+     (an `int` parameter's argument converted in place),
+     `frameless_calls` (1), `inheritance_semantics` (1),
+     `lazy_object_iteration` (1), `list_assign_lines`,
+     `multiline_member_lines` and `prefix_op_lines` (lines),
+     `nan_coercion` (2), `native_callbacks` (1),
+     `native_dim_write_after_throw` (an `ArrayObject` append after the
+     warning's handler threw), `object_as_array_errors` (1),
+     `object_creation` (1), `observer` (1), `optimizer_parity` (1),
+     `pending_builtin_calls` (1), `property_semantics` (2),
+     `ref_and_named_vars` (2: `$a[$a] = 1` reads the offset before making
+     `$a` an array), `special_ops` (1), `static_visibility` (1),
+     `string_semantics` (2), `tape_value_rows` (1), `ucalls` (1),
+     `unused_return_release` (3), `variable_access` (3).
+   The `suite` binary stops at `php_ext_zlib_tests::script::memory_limit_model`
+   (an allocation of 8 MiB fails and aborts, on both interpreters) and at a
+   test's hard execution timeout, before `php_vm_tests` runs: run that
+   module alone (`suite php_vm_tests::`).
    Of the 22,194 PHPT tests that run, 18,365 (82.7%) run on C's ops,
    1,342 (6.0%) fall back to the old interpreter at 80 distinct refusal
    sites (`BUZZS_ZEND_OPS_LOG`), and the rest compile nothing to C's ops
-   (parse errors, opcache on, `FILE_EXTERNAL`).
-2. **Opcache keeps C's op arrays** (2b, item 16): compiled from the
-   cached script's own source, kept with it, the run-time cache cleared
-   per request. Until C's optimizer is ported they run unoptimized.
+   (parse errors, `FILE_EXTERNAL`; before item 2, opcache on).
+2. **Opcache keeps C's op arrays** (2b, item 16). A script the script
+   cache takes in is compiled to C's ops as it is cached, from the parse
+   the old compiler's compile of it kept (`Vm::keep_next_parse_for_cache`),
+   the way opcache compiles one (other files' classes unknown, no
+   constant substitution, every class statement `ZEND_DECLARE_CLASS`:
+   `Vm::compile_zend_ops_for_cache`), and its op arrays are kept with the
+   cached unit, the main code's with the unit and each function's and
+   closure's on the unit's own declaration of it
+   (`zend_execute::attach_unit_op_arrays`), as opcache keeps them with the
+   persistent script. Every request that gets the unit from the cache runs
+   them; their run-time caches start empty each request (item 1). C's
+   optimizer is not ported: they run unoptimized, but for the one thing
+   its dead code elimination removes that a script can see, the bind of a
+   `static` nothing reads (`ZendCompile::dce_unused_statics`, passes 6 and
+   14, `optimize_static_002`).
+   With ext/opcache's tests on C's ops, these corners are C's now:
+   `$c[] = $undef` holds the container across the warning
+   (`assign_dim_015`); a string container an offset warning's handler
+   released reads as null, an interned one never is
+   (`fetch_dim_is_string_offset_004`,
+   `fetch_dim_is_undef_offset_frees_string`, `str_offset_005`);
+   `ZEND_FETCH_DIM_RW` goes on after its handler threw, the exception
+   pending as `EG(exception)` (`fetch_dim_rw_004`); `$this` sent by
+   reference (`send_ref_001`); a binary op is on its last operand's line
+   (`shift_right_004`); an out-of-memory fatal's backtrace stops after one
+   frame (`gh18847`, `gh17727`); a call by name of an internal function has
+   its result set to null before it runs, which the unwinding of a
+   fiber destroyed inside it frees (`ReflectionFiber_notrace_2`).
+   `timing.py --apps`, 3 rounds, against C 8.5: first requests 2.52x C
+   (5,045 ms against 2,002 ms, all 25 pages), cached ones 3.50x C (3,935
+   ms against 1,126 ms); every page answers as C's does. The compile to
+   C's ops is part of a first request's work: on MediaWiki's main page,
+   uncached, 308 M of ours' 3,825 M instructions (C 1,863 M; callgrind,
+   `profile_apps.py`), against 2,484 M for the old compiler's compile of
+   the same files (its optimizer 1,496 M). It takes the internal functions
+   and classes it knows from tables built once and rebuilt only when an
+   internal one enters or leaves (`Vm::zend_internal_lookup`,
+   `Vm::internal_class_names`), not from the whole function and class
+   tables each file.
 3. **Compile what the apps run, by the log.** `BUZZS_ZEND_OPS_LOG` names
    each refused file and line. Now: `isset($GLOBALS['table_prefix'])`
    (`wp-settings.php:143`, 2b item 4); the constructs at
@@ -797,7 +860,9 @@ right after it, cached), under callgrind, and each request is counted on
 its own: the instructions it executed (exact, all threads) and the
 functions they went to. A second pass, on servers not under callgrind,
 counts the cached requests with `perf stat`. The JIT is off on both:
-neither JIT changes these pages.
+neither JIT changes these pages. Under callgrind both servers run
+without an execution time limit (`max_execution_time=0`): a request runs
+about 50 times slower there, and the slower engine's would end at it.
 
 Before a run:
 
