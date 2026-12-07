@@ -125,7 +125,30 @@ What it costs, against that:
 
 1. **Fix the crash** of item 2: run the 25 pages with
    `APPS_OURS_SETTINGS='-d opcache.enable=0'` until every page answers as
-   C's does, twice.
+   C's does, twice. Where it is: on the second request to `/wp-admin/`,
+   a `CONCAT` of two temporaries (`zend_concat_handler<TMP, TMP>`) in a
+   file included on C's ops reads a string whose length is garbage
+   (a freed string); the first request is right. Next: the two requests
+   under valgrind's memcheck, for where the string was freed.
+   The new interpreter's other corners, from the full PHPT suite and the
+   Rust tests on C's ops (each passes on the old interpreter):
+   - PHPT: `ext/standard/tests/general_functions/is_int_aliases.phpt`,
+     `is_float_alias.phpt`, `ext/opcache/tests/jit/gh17727.phpt`,
+     `ext/session/tests/user_session_module/session_set_save_handler_class_013.phpt`;
+   - php-vm: `call::method_site_cache_tests::implicit_this_receivers_match_fetch_this`,
+     `closure::tests::get_current_and_invoke_trampoline`,
+     `exec::spec::props::tests::new_with_constructor_matches_php`,
+     `exec::tape::tests::functions_that_cannot_run_natively_are_settled_at_once`,
+     `gc::tests::closure_call_buffers_the_closure`,
+     `gc::tests::returning_this_is_buffered_once_and_again_after_a_collection`,
+     `gc::tests::this_method_call_buffers_no_root`,
+     `place::tests::missing_properties_and_keys_with_a_throwing_handler`;
+   - the integration suite: `concat_empty_literal` (2 tests),
+     `str_repeat_one_is_a_new_string_of_the_same_size`.
+   Of the 22,194 PHPT tests that run, 18,365 (82.7%) run on C's ops,
+   1,342 (6.0%) fall back to the old interpreter at 80 distinct refusal
+   sites (`BUZZS_ZEND_OPS_LOG`), and the rest compile nothing to C's ops
+   (parse errors, opcache on, `FILE_EXTERNAL`).
 2. **Opcache keeps C's op arrays** (2b, item 16): compiled from the
    cached script's own source, kept with it, the run-time cache cleared
    per request. Until C's optimizer is ported they run unoptimized.
@@ -150,7 +173,31 @@ What it costs, against that:
    and each area's share of the gap, the costliest functions with calls
    and instructions per call, and `perf stat`'s cycles, instructions per
    cycle and L1 instruction-cache misses. How to run it and read it:
-   "Measuring", "Profiling WordPress and MediaWiki".
+   "Measuring", "Profiling WordPress and MediaWiki". What it shows now:
+   - WordPress, cached requests: the VM is 87% of the gap (517 M
+     instructions per request against C's 138 M; ours: calls and returns
+     192 M, element ops 102 M, property ops 25 M, dispatch and other
+     handlers 198 M).
+   - MediaWiki, cached requests (measured at the commit of this entry):
+     536 M instructions per request against C's 158 M (3.40x C; the
+     pages' wall time 3.65x C). The VM is 80% of the gap (400 M against
+     96 M; ours: calls and returns 175 M, dispatch and other handlers
+     174 M, element ops 26 M, property ops 26 M); builtins 7%, strings
+     7%, code loading 3% (16 M against 5 M). Work C does not repeat is no
+     longer repeated:
+     - eval'd code is compiled unoptimized, as C's opcache optimizes only
+       the scripts it caches (MediaWiki `eval()`s its Mustache templates,
+       `TemplateParser.php`, on every request, as C does: 18 M on the
+       article page, 60 M more while it was optimized);
+     - class links are kept and handed back whatever the loaders did:
+       linking fetches the parent, the traits, then the interfaces first
+       (`zend_do_link_class`'s order, autoloading them), then asks for the
+       kept link, kept at any depth (`Vm::link_class` 1.2 M on the
+       article page, 78 M while a class whose dependencies were
+       autoloaded was linked and variance-checked afresh every request);
+     - the streams include opener remembers per INI generation whether
+       `include_path` names a wrapper (it searched the whole path on every
+       include; MediaWiki's holds its PEAR packages' directories).
 7. **If item 4 rules the new interpreter out:** the old interpreter's
    slow exits on WordPress (14 requests: 137 k variadic receives and 51 k
    frameless calls through `run_vm_op`, 80 k sends leaving the tape;

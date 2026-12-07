@@ -1048,9 +1048,20 @@ impl Vm {
             self.report_compile_error(&msg, &file, decl.line_start, false);
             return Err(Throw::Fatal);
         }
-        let (cls, recorded) = match self.reuse_linked_class(decl, is_anon)? {
-            Some(cls) => (cls, Vec::new()),
-            None => self.link_class_cached(decl, is_anon)?,
+        // `zend_do_link_class`: the dependencies are fetched (and
+        // autoloaded) first, the class linking meanwhile (C has it in the
+        // class table, unlinked); then the inheritance cache is asked; then
+        // the class is linked. A declaration whose dependencies are all
+        // loaded needs no guard (its clone of the declaration would write
+        // the declaration's count, a page a php-fpm worker shares).
+        let mut guard = (!self.link_dependencies_loaded(decl)).then(|| LinkingGuard::enter(decl));
+        self.fetch_link_dependencies(decl)?;
+        let (cls, recorded) = match self.reuse_linked_class(decl, is_anon, &mut guard)? {
+            Some(cls) => {
+                drop(guard);
+                (cls, Vec::new())
+            }
+            None => self.link_class_cached(decl, is_anon, guard)?,
         };
         self.bound_decls.insert(key, cls.clone());
         // (Already declared if it waited for variance dependencies.)
@@ -1583,6 +1594,80 @@ impl Vm {
         }
     }
 
+    /// Whether the parent, traits and interfaces a declaration names are
+    /// all loaded: its dependency fetch then autoloads nothing.
+    fn link_dependencies_loaded(&self, decl: &ClassDecl) -> bool {
+        let has = |n: &ZStr| self.find_class(n.as_bytes()).is_some();
+        decl.parent.as_ref().is_none_or(has)
+            && decl.traits.iter().all(has)
+            && decl.interfaces.iter().all(has)
+    }
+
+    /// The dependency fetch that opens `zend_do_link_class`
+    /// (`Zend/zend_inheritance.c`): the parent, then each trait, then each
+    /// interface, autoloaded if need be, before the inheritance cache is
+    /// asked and before anything is linked. A link then runs no loader, and
+    /// a kept link is reused for the classes these names resolve to. A
+    /// missing dependency, a trait that is not one and a deprecated trait
+    /// are reported here, where C's fetch reports them.
+    fn fetch_link_dependencies(&mut self, decl: &Rc<ClassDecl>) -> VmResult<()> {
+        if let Some(p) = &decl.parent {
+            if self.lookup_class_for_inheritance(p, decl)?.is_none() {
+                let kind = if decl.kind == ClassKind::Interface {
+                    "Interface"
+                } else {
+                    "Class"
+                };
+                return Err(self.make_throw(
+                    "Error",
+                    &format!("{kind} \"{}\" not found", p.to_string_lossy()),
+                ));
+            }
+        }
+        let display = object::display_name(&decl.name);
+        for tn in &decl.traits {
+            let Some(tc) = self.lookup_class(tn)? else {
+                return Err(self.make_throw(
+                    "Error",
+                    &format!("Trait \"{}\" not found", tn.to_string_lossy()),
+                ));
+            };
+            if !tc.is_trait() {
+                return Err(self.make_throw(
+                    "Error",
+                    &format!("{display} cannot use {} - it is not a trait", tc.name),
+                ));
+            }
+            if tc
+                .attributes
+                .iter()
+                .any(|a| a.name.eq_ignore_ascii_case(b"Deprecated"))
+            {
+                // `zend_use_of_deprecated_trait`, on every link: the
+                // inheritance cache is asked after it.
+                let suffix = self.deprecation_suffix(&tc.attributes, Some(&tc))?;
+                let code = if tc.flags & cflags::INTERNAL != 0 {
+                    crate::errors::level::DEPRECATED
+                } else {
+                    crate::errors::level::USER_DEPRECATED
+                };
+                let mut msg =
+                    format!("Trait {} used by {display} is deprecated", tc.name).into_bytes();
+                msg.extend_from_slice(&suffix);
+                self.error_bytes(code, &msg)?;
+            }
+        }
+        for iname in &decl.interfaces {
+            if self.lookup_class_for_inheritance(iname, decl)?.is_none() {
+                return Err(self.make_throw(
+                    "Error",
+                    &format!("Interface \"{}\" not found", iname.to_string_lossy()),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_lines)]
     /// Links a class; also returns the warnings recorded while linking
     /// (level, message, line), to be emitted after the class is declared.
@@ -1590,10 +1675,12 @@ impl Vm {
         &mut self,
         decl: &Rc<ClassDecl>,
         is_anon: bool,
+        guard: Option<LinkingGuard>,
     ) -> VmResult<(Rc<Class>, Recorded)> {
         // While it is linked, the class is visible (unlinked) to the
-        // variance checks of the classes its dependencies declare.
-        let guard = LinkingGuard::enter(decl);
+        // variance checks of the classes its dependencies declare (the
+        // guard of the dependency fetch, when it needed one).
+        let guard = guard.unwrap_or_else(|| LinkingGuard::enter(decl));
         // Nearly linked parent / interfaces (`add_dependency_obligation`).
         let mut deps: Vec<Rc<Class>> = Vec::new();
         let name = decl.name.clone();
@@ -1834,24 +1921,7 @@ impl Vm {
                     &format!("{display} cannot use {} - it is not a trait", tc.name),
                 ));
             }
-            if tc
-                .attributes
-                .iter()
-                .any(|a| a.name.eq_ignore_ascii_case(b"Deprecated"))
-            {
-                // `zend_use_of_deprecated_trait`.
-                LINK_IMPURE.with(|i| i.set(true));
-                let suffix = self.deprecation_suffix(&tc.attributes, Some(&tc))?;
-                let code = if tc.flags & cflags::INTERNAL != 0 {
-                    crate::errors::level::DEPRECATED
-                } else {
-                    crate::errors::level::USER_DEPRECATED
-                };
-                let mut msg =
-                    format!("Trait {} used by {display} is deprecated", tc.name).into_bytes();
-                msg.extend_from_slice(&suffix);
-                self.error_bytes(code, &msg)?;
-            }
+            // (A deprecated trait was reported by the dependency fetch.)
             // `zend_do_link_class` skips duplicated trait uses.
             if !traits.iter().any(|t: &Rc<Class>| Rc::ptr_eq(t, &tc)) {
                 traits.push(tc);
@@ -4134,8 +4204,11 @@ impl Vm {
         &mut self,
         decl: &Rc<ClassDecl>,
         is_anon: bool,
+        guard: &mut Option<LinkingGuard>,
     ) -> VmResult<Option<Rc<Class>>> {
-        if is_anon || LINK_STATE.with(|st| st.borrow().depth) != 0 {
+        // (At any depth: a class declared while another one fetches its
+        // dependencies, as C asks its inheritance cache for it then too.)
+        if is_anon {
             return Ok(None);
         }
         let key = Rc::as_ptr(decl) as usize;
@@ -4171,7 +4244,9 @@ impl Vm {
                 .is_some_and(|h| h.interface_gets_implemented.is_some())
         });
         if hooked && !cls.is_interface() {
-            let _guard = LinkingGuard::enter(decl);
+            if guard.is_none() {
+                *guard = Some(LinkingGuard::enter(decl));
+            }
             for iface in cls.interfaces.clone() {
                 if let Some(f) = iface
                     .hooks
@@ -4191,20 +4266,20 @@ impl Vm {
         &mut self,
         decl: &Rc<ClassDecl>,
         is_anon: bool,
+        guard: Option<LinkingGuard>,
     ) -> VmResult<(Rc<Class>, Recorded)> {
-        let eligible = !is_anon
-            && decl.kind != ClassKind::Enum
-            && LINK_STATE.with(|st| st.borrow().depth) == 0
-            && !LOGGING.with(Cell::get);
+        // (At any depth, unless another link is being recorded: the
+        // dependency fetch ran the loaders before the recording starts.)
+        let eligible = !is_anon && decl.kind != ClassKind::Enum && !LOGGING.with(Cell::get);
         if !eligible {
-            return self.link_class(decl, is_anon);
+            return self.link_class(decl, is_anon, guard);
         }
         LINK_IMPURE.with(|i| i.set(false));
         LOOKUP_LOG.with(|l| *l.borrow_mut() = Some(Vec::new()));
         LOGGING.with(|g| g.set(true));
-        let guard = RecordingGuard;
-        let r = self.link_class(decl, is_anon);
-        drop(guard);
+        let recording = RecordingGuard;
+        let r = self.link_class(decl, is_anon, guard);
+        drop(recording);
         let lookups = LOOKUP_LOG
             .with(|l| l.borrow_mut().take())
             .unwrap_or_default();

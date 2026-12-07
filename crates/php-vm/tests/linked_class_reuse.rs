@@ -276,3 +276,47 @@ fn a_compiled_loops_builtin_call_resolves_again_every_request() {
         vm.request_reset();
     }
 }
+
+/// A class whose parent, trait and interface are autoloaded while it is
+/// declared is kept and handed back like any other: `zend_do_link_class`
+/// fetches them first (the parent, the traits, then the interfaces), every
+/// request, and asks the inheritance cache after; the link itself runs no
+/// loader. The parent, declared while the subclass fetches it, is kept too.
+#[test]
+fn a_class_whose_dependencies_are_autoloaded_is_handed_back() {
+    Vm::set_compile_hook(compile_and_keep);
+    Vm::set_precompiled_hook(kept_unit);
+    let t = tree(
+        "autoload",
+        &[
+            (
+                "kid.php",
+                "<?php\nclass Kid extends Mom implements Face { use Helper; public function hi(): string { return 'kid ' . $this->mom() . ' ' . $this->help(); } }\n",
+            ),
+            ("Mom.php", "<?php class Mom { public function mom() { return 'mom'; } }\n"),
+            ("Face.php", "<?php interface Face { public function hi(): string; }\n"),
+            ("Helper.php", "<?php trait Helper { public function help() { return 'help'; } }\n"),
+        ],
+    );
+    let main = format!(
+        "<?php\nspl_autoload_register(function ($c) {{ echo \"load($c) \"; require '{0}/' . $c . '.php'; }});\nrequire_once '{0}/kid.php';\necho (new Kid)->hi(), \"\\n\";\n",
+        t.0.display()
+    );
+    let sink = Sink::default();
+    let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+    let mut addrs = Vec::new();
+    for _ in 0..3 {
+        sink.0.borrow_mut().clear();
+        vm.run_script(main.as_bytes(), "index.php");
+        assert_eq!(
+            String::from_utf8_lossy(&sink.0.borrow()),
+            "load(Mom) load(Helper) load(Face) kid mom help\n"
+        );
+        addrs.push((class_addr(&vm, "mom"), class_addr(&vm, "kid")));
+        vm.request_reset();
+    }
+    // Linked in the first request, handed back in the next two.
+    assert_ne!(addrs[0].1, 0);
+    assert_eq!(addrs[0], addrs[1]);
+    assert_eq!(addrs[1], addrs[2]);
+}

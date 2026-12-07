@@ -126,6 +126,27 @@ thread_local! {
     static IGNORE_OTHER_FILES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// `BUZZS_COMPILE_LOG=<file>`: one line per script parsed and compiled from
+/// source, `<name>\tcompile`, preceded by `<name>\tdirect: <why>` when the
+/// compile hook (opcache) was not asked (eval, an uncacheable stream, no
+/// hook). A diagnostic, as `BUZZS_ZEND_OPS_LOG` is.
+fn compile_log(filename: &ZStr, what: &str) {
+    use std::io::Write as _;
+    static LOG: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+    let Some(path) = LOG.get_or_init(|| std::env::var_os("BUZZS_COMPILE_LOG")) else {
+        return;
+    };
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        // One write per line: parallel processes append to one log.
+        let line = format!("{}\t{what}\n", filename.to_string_lossy());
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
 /// `is_stream_path() && !is_cacheable_stream_path()` (ZendAccelerator.c):
 /// a `scheme://` name whose wrapper is neither `file` nor `phar`.
 fn is_uncacheable_stream_path(name: &[u8]) -> bool {
@@ -401,11 +422,22 @@ impl Vm {
         is_eval: bool,
         skip_shebang: bool,
     ) -> VmResult<CompileOutcome> {
-        if !is_eval && !UNCACHEABLE_STREAM.with(|c| c.replace(false)) {
+        let uncacheable = !is_eval && UNCACHEABLE_STREAM.with(|c| c.replace(false));
+        if !is_eval && !uncacheable {
             if let Some(hook) = COMPILE_HOOK.with(|h| h.get()) {
                 return hook(self, src, filename, skip_shebang);
             }
         }
+        compile_log(
+            filename,
+            if is_eval {
+                "direct: eval"
+            } else if uncacheable {
+                "direct: uncacheable stream"
+            } else {
+                "direct: no compile hook"
+            },
+        );
         self.compile_source_default(src, filename, is_eval, skip_shebang)
     }
 
@@ -421,6 +453,7 @@ impl Vm {
         is_eval: bool,
         skip_shebang: bool,
     ) -> VmResult<CompileOutcome> {
+        compile_log(filename, "compile");
         if NUMBER_ON_COMPILE.with(|c| c.replace(false)) && !is_eval {
             let _ = php_runtime::Resource::take_number();
         }
@@ -504,7 +537,15 @@ impl Vm {
             ct_constants: Some(self.ct_constants()),
             stack_limit: self.compile_stack_limit(),
             user_opcodes: self.user_opcodes(),
-            optimization_level: self.optimization_level(),
+            // opcache optimizes the scripts it caches (`zend_optimize_script`
+            // from `persistent_compile_file`); eval'd code is compiled by
+            // `zend_compile_string`, which it does not hook, and runs as
+            // compiled.
+            optimization_level: if is_eval {
+                0
+            } else {
+                self.optimization_level()
+            },
         };
         let anon_base = self.anon_counter;
         let halt_compiler_offset = program.halt_compiler_offset;
