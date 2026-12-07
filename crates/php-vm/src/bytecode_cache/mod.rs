@@ -22,7 +22,7 @@ use codec::{DResult, DecodeError, EResult, Reader, Writer};
 /// Version of the encoding. Bump it whenever the encoding of any type
 /// changes (a field, a variant, a tag), so stale cache files are
 /// rejected instead of misread.
-pub const FORMAT_VERSION: u32 = 5;
+pub const FORMAT_VERSION: u32 = 6;
 
 /// Identifies this encoding for the cache's system id: the format
 /// version, the engine version and the build id (a hash of the engine's
@@ -194,6 +194,82 @@ mod tests {
         assert!(!check(vec![mv(Operand::Cv(0))], 1), "compiled variable");
         assert!(!check(vec![mv(Operand::Lit(0))], 1), "literal");
         assert!(!check(vec![Op::Jmp(1)], 0), "jump target");
+    }
+
+    /// An op array on C's ops whose operands, jumps or ranges point past
+    /// its literals, frame or ops is refused (a cache miss), not run.
+    #[test]
+    fn zend_op_references_past_their_tables_are_refused() {
+        use crate::zend_compile::TryCatch;
+        use crate::zend_op::{ex_num_to_var, op, ZendOp, IS_CONST, IS_CV, IS_TMP_VAR, IS_UNUSED};
+        use crate::zend_opcode::{pass_two, LiveRange, PassTwo};
+        use php_runtime::{Value, ZStr};
+        let mk = |opcode| ZendOp {
+            handler: 0,
+            op1: 0,
+            op2: 0,
+            result: 0,
+            extended_value: 0,
+            lineno: 1,
+            opcode,
+            op1_type: IS_UNUSED,
+            op2_type: IS_UNUSED,
+            result_type: IS_UNUSED,
+        };
+        // `T0 = 1 + $b; jmp 0; return "s";`: one compiled variable, one
+        // temporary.
+        let mut add = mk(op::ADD);
+        (add.op1_type, add.op1) = (IS_CONST, 0);
+        (add.op2_type, add.op2) = (IS_CV, ex_num_to_var(0));
+        (add.result_type, add.result) = (IS_TMP_VAR, 0);
+        let jmp = mk(op::JMP);
+        let mut ret = mk(op::RETURN);
+        (ret.op1_type, ret.op1) = (IS_CONST, 1);
+        let block = pass_two(
+            vec![add, jmp, ret],
+            vec![Value::Int(1), Value::Str(ZStr::from("s"))],
+            PassTwo {
+                last_var: 1,
+                generator: false,
+            },
+        );
+        let ops = block.ops().to_vec();
+        let literals = block.literals().to_vec();
+        let check = |ops: &[ZendOp], tc: &[TryCatch], lr: &[LiveRange]| {
+            graph::zend_ops_in_range(ops, &literals, 1, 1, tc, lr)
+        };
+        let ok_lr = LiveRange {
+            var: ex_num_to_var(1),
+            start: 1,
+            end: 2,
+        };
+        assert!(check(&ops, &[], &[ok_lr]));
+        let bad = |f: &dyn Fn(&mut [ZendOp])| {
+            let mut ops = ops.clone();
+            f(&mut ops);
+            check(&ops, &[], &[])
+        };
+        assert!(!bad(&|o| o[0].op1 += 32), "constant past the literals");
+        assert!(!bad(&|o| o[0].op1 += 8), "constant inside a literal");
+        assert!(!bad(&|o| o[0].op2 = ex_num_to_var(1)), "compiled variable");
+        assert!(!bad(&|o| o[0].result = ex_num_to_var(2)), "temporary");
+        assert!(!bad(&|o| o[1].op1 = 64), "jump past the ops");
+        assert!(!bad(&|o| o[1].op1 = 16), "jump inside an op");
+        let frameless = |o: &mut [ZendOp]| {
+            o[1] = mk(op::FRAMELESS_ICALL_1);
+            o[1].extended_value = 1000;
+        };
+        assert!(!bad(&frameless), "frameless function");
+        let try_past = TryCatch {
+            try_op: 3,
+            ..TryCatch::default()
+        };
+        assert!(!check(&ops, &[try_past], &[]), "try past the ops");
+        let lr_past = LiveRange {
+            var: ex_num_to_var(2),
+            ..ok_lr
+        };
+        assert!(!check(&ops, &[], &[lr_past]), "live range past the frame");
     }
 
     #[test]

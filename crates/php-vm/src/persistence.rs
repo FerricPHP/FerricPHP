@@ -242,8 +242,60 @@ impl ImageBuilder {
             hook_prop: original.hook_prop.clone(),
             call_shape: crate::func::CallShape::default(),
         });
+        // Its op array on C's ops, which opcache keeps with the preloaded
+        // function, copied with the code (once, when two functions share it).
+        if let Some(oa) = original.code.zend.get() {
+            if function.code.zend.get().is_none() {
+                let statics_of = if oa.statics_of.is_null() {
+                    std::ptr::null()
+                } else {
+                    Rc::as_ptr(&function)
+                };
+                let copy = self.zend_op_array(oa, statics_of);
+                let _ = function.code.zend.set(copy);
+            }
+        }
         self.functions.insert(key, function.clone());
         function
+    }
+
+    /// A copy of an op array on C's ops for the image: the same ops (their
+    /// handlers too) and copies of its literals, its declarations the
+    /// image's, its static variables `statics_of`'s, its run-time cache
+    /// empty.
+    fn zend_op_array(
+        &mut self,
+        oa: &crate::zend_execute::OpArray,
+        statics_of: *const UserFunction,
+    ) -> Box<crate::zend_execute::OpArray> {
+        Box::new(crate::zend_execute::OpArray {
+            ty: oa.ty,
+            block: oa.block.duplicate(),
+            vars: oa.vars.clone(),
+            last_var: oa.last_var,
+            t: oa.t,
+            filename: oa.filename.clone(),
+            function_name: oa.function_name.clone(),
+            num_args: oa.num_args,
+            required_num_args: oa.required_num_args,
+            cache: (0..oa.cache.len()).map(|_| Cell::new(0)).collect(),
+            cache_epoch: Cell::new(0),
+            try_catch: oa.try_catch.clone(),
+            live_range: oa.live_range.clone(),
+            decls: oa.decls.as_ref().map(|t| self.table(t)),
+            scope_lc: oa.scope_lc.clone(),
+            arg_info: self.params(&oa.arg_info),
+            has_type_hints: oa.has_type_hints,
+            return_type: oa.return_type.clone(),
+            scope_ptr: Cell::new(0),
+            closure_data: std::ptr::null(),
+            closure_obj: 0,
+            return_mask: oa.return_mask,
+            static_variables: oa.static_variables.clone(),
+            ref_args: oa.ref_args,
+            statics_of,
+            strict_types: oa.strict_types,
+        })
     }
 
     fn class(&mut self, original: &Rc<ClassDecl>) -> Rc<ClassDecl> {
@@ -293,6 +345,7 @@ impl ImageBuilder {
             warnings: original.warnings.clone(),
             anon_end: original.anon_end,
             meta: original.meta.clone(),
+            in_script_cache: Cell::new(original.in_script_cache.get()),
         })
     }
 

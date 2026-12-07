@@ -1680,6 +1680,14 @@ impl Code {
         self.used.get()
     }
 
+    /// Whether the code has its op array on C's ops (`ALIGNING_DATA.md`,
+    /// step 3): what a call of its function, or an include of its file,
+    /// runs.
+    #[must_use]
+    pub fn has_zend_op_array(&self) -> bool {
+        self.zend.get().is_some()
+    }
+
     /// Clears the run-time caches, this thread's and those the compiled
     /// code still holds, so the code carries no request state. Code that
     /// did not run since the last clear is left alone (only read).

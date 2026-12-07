@@ -1243,6 +1243,7 @@ impl Vm {
     /// unit ([`crate::zend_execute::attach_unit_op_arrays`]). Nothing when
     /// the file does not compile whole, or C's ops are off.
     pub fn compile_zend_ops_for_cache(&mut self, unit: &CompiledUnit, src: &[u8], path: &ZStr) {
+        unit.in_script_cache.set(true);
         // The parse the compile of `unit` kept ([`Vm::keep_next_parse_for_cache`]).
         let parsed = self
             .cache_parse
@@ -1285,10 +1286,12 @@ impl Vm {
         if self.observer.enabled {
             return None;
         }
-        // With opcache, the script cache compiles a file to C's ops when it
-        // caches it (`compile_zend_ops_for_cache`): a cached script's source
-        // read now may not be the one it was compiled from.
-        if !for_cache && self.opcache_optimizes() {
+        // A script the script cache holds was compiled to C's ops when it
+        // was cached (`compile_zend_ops_for_cache`), or not at all: the
+        // source read now may not be the one it was compiled from. One
+        // opcache did not cache (blacklisted, written just now, its segment
+        // full) is compiled as without opcache (`accelerator_orig_compile_file`).
+        if !for_cache && unit.in_script_cache.get() {
             return None;
         }
         let p = match parsed {
@@ -1303,10 +1306,17 @@ impl Vm {
         );
         let classes = if for_cache {
             // For the script cache, other files' classes are not known
-            // (`ZEND_COMPILE_IGNORE_OTHER_FILES`): the internal ones are.
-            let internal = self.internal_class_names();
+            // (`ZEND_COMPILE_IGNORE_OTHER_FILES`); the internal ones are,
+            // unless a file cache may keep the script
+            // (`ZEND_COMPILE_IGNORE_INTERNAL_CLASSES`: an extension may be
+            // gone when it is read back).
+            let internal = self
+                .ini
+                .get("opcache.file_cache")
+                .is_none_or(<[u8]>::is_empty)
+                .then(|| self.internal_class_names());
             crate::zend_compile::ClassLookup(Rc::new(move |lc: &[u8]| {
-                if internal.contains(lc) {
+                if internal.as_ref().is_some_and(|i| i.contains(lc)) {
                     crate::zend_compile::CLASS_INTERNAL
                 } else {
                     crate::zend_compile::CLASS_NONE
@@ -2108,12 +2118,10 @@ impl Vm {
         }
         let code = f.code().clone();
         // Kept with the unit: compiled when this request first ran the
-        // file, or when the script cache cached it.
+        // file, or when the script cache cached it (a unit the cache holds
+        // without them is not compiled again: `zend_compile_file`).
         if let Some(oa) = code.zend.get() {
             return Some(&raw const **oa);
-        }
-        if self.opcache_optimizes() {
-            return None;
         }
         let (unit, src, path) = stash?;
         if !Rc::ptr_eq(&unit.main.code, &code) {

@@ -697,6 +697,7 @@ mod php_vm_tests {
     mod reflection_semantics;
     mod repeated_errors;
     mod return_types;
+    mod script_cache_zend_ops;
     mod send_place_args;
     mod serialize_output;
     mod special_constants;

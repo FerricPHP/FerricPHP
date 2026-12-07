@@ -183,6 +183,11 @@ pub struct CompiledUnit {
     /// `ping_auto_globals_mask` and friends). Filled by
     /// `Vm::compile_source_default`; empty for `eval` and fresh units.
     pub meta: UnitMeta,
+    /// The script cache holds the unit (opcache cached it, or read it back
+    /// from its segment or file cache): its op arrays on C's ops are those
+    /// compiled when it was cached (`Vm::compile_zend_ops_for_cache`), or
+    /// it has none, never ones compiled later from a source read again.
+    pub(crate) in_script_cache: std::cell::Cell<bool>,
 }
 
 /// The side effects of compiling a file that a cache hit has to repeat.
@@ -1044,6 +1049,7 @@ impl<'f> Compiler<'f> {
             warnings: std::mem::take(&mut c.warnings),
             anon_end: c.anon_counter,
             meta: UnitMeta::default(),
+            in_script_cache: std::cell::Cell::new(false),
         })
     }
 }

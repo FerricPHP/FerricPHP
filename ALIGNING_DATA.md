@@ -184,18 +184,30 @@ What it costs, against that:
 2. **Opcache keeps C's op arrays** (2b, item 16). A script the script
    cache takes in is compiled to C's ops as it is cached, from the parse
    the old compiler's compile of it kept (`Vm::keep_next_parse_for_cache`),
-   the way opcache compiles one (other files' classes unknown, no
-   constant substitution, every class statement `ZEND_DECLARE_CLASS`:
+   the way opcache compiles one (other files' classes unknown, and the
+   internal ones too when `opcache.file_cache` is set; no constant
+   substitution; every class statement `ZEND_DECLARE_CLASS`:
    `Vm::compile_zend_ops_for_cache`), and its op arrays are kept with the
-   cached unit, the main code's with the unit and each function's and
-   closure's on the unit's own declaration of it
+   cached unit, the main code's with the unit and each function's,
+   method's and closure's on the unit's own declaration of it
    (`zend_execute::attach_unit_op_arrays`), as opcache keeps them with the
-   persistent script. Every request that gets the unit from the cache runs
-   them; their run-time caches start empty each request (item 1). C's
-   optimizer is not ported: they run unoptimized, but for the one thing
-   its dead code elimination removes that a script can see, the bind of a
-   `static` nothing reads (`ZendCompile::dce_unused_statics`, passes 6 and
-   14, `optimize_static_002`).
+   persistent script. They are part of the unit's image, the form the
+   shared segment and the file cache hold (`bytecode_cache`, as
+   `zend_file_cache_serialize_op_array` stores them): the ops as
+   `pass_two` left them, each given its handler again when read back,
+   every operand, jump and range checked against its op array first. So
+   every way the cache hands a script back runs them: this thread's own
+   cache, the shared segment's image (a php-server thread, or a process,
+   that did not compile the script), the file cache, `file_cache_only`;
+   and a preloaded function or method keeps its op array in the preload
+   image. A script opcache does not cache (blacklisted, written within
+   `file_update_protection`, its segment full) is compiled to C's ops as
+   without opcache (`accelerator_orig_compile_file`). Their run-time
+   caches start empty each request (item 1). C's optimizer is not ported:
+   cached op arrays run unoptimized, but for the one thing its dead code
+   elimination removes that a script can see, the bind of a `static`
+   nothing reads (`ZendCompile::dce_unused_statics`, passes 6 and 14,
+   `optimize_static_002`).
    With ext/opcache's tests on C's ops, these corners are C's now:
    `$c[] = $undef` holds the container across the warning
    (`assign_dim_015`); a string container an offset warning's handler
@@ -209,13 +221,21 @@ What it costs, against that:
    frame (`gh18847`, `gh17727`); a call by name of an internal function has
    its result set to null before it runs, which the unwinding of a
    fiber destroyed inside it frees (`ReflectionFiber_notrace_2`).
-   `timing.py --apps`, 3 rounds, against C 8.5: first requests 2.52x C
-   (5,045 ms against 2,002 ms, all 25 pages), cached ones 3.50x C (3,935
-   ms against 1,126 ms); every page answers as C's does. The compile to
-   C's ops is part of a first request's work: on MediaWiki's main page,
-   uncached, 308 M of ours' 3,825 M instructions (C 1,863 M; callgrind,
-   `profile_apps.py`), against 2,484 M for the old compiler's compile of
-   the same files (its optimizer 1,496 M). It takes the internal functions
+   `timing.py --apps`, 3 rounds, against C 8.5: first requests 2.48x C
+   (5,239 ms against 2,113 ms, all 25 pages), cached ones 3.55x C (4,134
+   ms against 1,163 ms); every page answers as C's does. Its php-server
+   runs one PHP thread, which never reads a script back; one that does
+   runs C's ops as fast as the thread that compiled it: `Zend/bench.php`
+   on php-server with two PHP threads, 0.32 s on each, and read back from
+   `opcache.file_cache` 0.33 s (C's ops without opcache 0.31 s, the old
+   ops 0.76 s; release build, the JIT off). The compile to C's ops, and
+   keeping them in the image, are part of a first request's work: on
+   MediaWiki's main page, uncached, ours 3,950 M instructions against C's
+   1,863 M (callgrind, `profile_apps.py`): the old compiler's compile of
+   its files 2,486 M (its optimizer 1,496 M, the parse 622 M), their
+   compile to C's ops 309 M, their images for the shared segment 505 M
+   (`store_shm_payload`; the encoding 454 M); its cached request 576 M
+   against C's 149 M. The compile to C's ops takes the internal functions
    and classes it knows from tables built once and rebuilt only when an
    internal one enters or leaves (`Vm::zend_internal_lookup`,
    `Vm::internal_class_names`), not from the whole function and class
@@ -713,8 +733,9 @@ named under "Verified"). Nothing outside this list belongs to 2a.
 - **B. C's ops are not the only executor:**
   15. A script that does not compile whole to C's ops runs on the old
       executor (C's ops are the default; `BUZZS_ZEND_OPS=0` turns them off).
-  16. With opcache on, scripts run on the old ops (opcache caches the old
-      unit): opcache caches C's op arrays.
+  16. Delivered: opcache keeps C's op arrays, in every form it hands a
+      script back (Faster, item 2); a script that does not compile whole
+      runs on the old ops (item 15).
   17. With observers on, scripts run on the old ops.
   18. The old executor is deleted: `Op`, the tape, `Vm::run`, `step_ext`,
       `run_vm_op`, `Frame`, `FrameStack`, the frame pool, `FrameSlots`.

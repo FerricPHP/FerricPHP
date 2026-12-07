@@ -58,6 +58,52 @@ impl OpBlock {
             )
         }
     }
+
+    /// Ops as `pass_two` left them (each constant operand its literal's
+    /// byte offset from the op) and their literals, laid out in one block
+    /// as `pass_two` lays them out, so the offsets hold: `pass_two`'s
+    /// block, and an op array read back from the file cache
+    /// (`zend_file_cache_unserialize_op_array`) or copied.
+    #[must_use]
+    pub fn from_parts(ops: &[ZendOp], literals: Vec<Value>) -> OpBlock {
+        let last = ops.len();
+        let last_literal = literals.len();
+        let layout = Self::layout(last, last_literal);
+        // SAFETY: the layout has a non-zero size; the ops are copied and
+        // the literals moved into it (the vector's copies forgotten, not
+        // dropped).
+        unsafe {
+            let base = alloc::alloc(layout);
+            let Some(base) = NonNull::new(base) else {
+                alloc::handle_alloc_error(layout);
+            };
+            #[allow(clippy::cast_ptr_alignment)] // the block is 16-byte aligned
+            let to = base.as_ptr().cast::<ZendOp>();
+            ptr::copy_nonoverlapping(ops.as_ptr(), to, last);
+            #[allow(clippy::cast_ptr_alignment)] // 16-byte aligned after the ops
+            let lits = base
+                .as_ptr()
+                .add(aligned16(size_of_val(ops)))
+                .cast::<Value>();
+            let mut literals = std::mem::ManuallyDrop::new(literals);
+            ptr::copy_nonoverlapping(literals.as_ptr(), lits, last_literal);
+            // The values moved: the vector's buffer goes without them.
+            literals.set_len(0);
+            std::mem::ManuallyDrop::drop(&mut literals);
+            OpBlock {
+                base,
+                last,
+                last_literal,
+            }
+        }
+    }
+
+    /// A copy of the block: the same ops (their handlers too), each
+    /// literal a copy of this one's.
+    #[must_use]
+    pub fn duplicate(&self) -> OpBlock {
+        Self::from_parts(self.ops(), self.literals().to_vec())
+    }
 }
 
 impl Drop for OpBlock {
@@ -211,28 +257,7 @@ pub fn pass_two(mut ops: Vec<ZendOp>, mut literals: Vec<Value>, info: PassTwo) -
             opline.result = ex_num_to_var(info.last_var + opline.result);
         }
     }
-    let layout = OpBlock::layout(last, last_literal);
-    // SAFETY: the layout has a non-zero size; the ops and the literals are
-    // moved into it (the vectors' copies forgotten, not dropped).
-    unsafe {
-        let base = alloc::alloc(layout);
-        let Some(base) = NonNull::new(base) else {
-            alloc::handle_alloc_error(layout);
-        };
-        ptr::copy_nonoverlapping(ops.as_ptr(), base.as_ptr().cast::<ZendOp>(), last);
-        #[allow(clippy::cast_ptr_alignment)] // 16-byte aligned after the ops
-        let lits = base.as_ptr().add(lit_base).cast::<Value>();
-        let mut literals = std::mem::ManuallyDrop::new(literals);
-        ptr::copy_nonoverlapping(literals.as_ptr(), lits, last_literal);
-        // The values moved: the vector's buffer goes without them.
-        literals.set_len(0);
-        std::mem::ManuallyDrop::drop(&mut literals);
-        OpBlock {
-            base,
-            last,
-            last_literal,
-        }
-    }
+    OpBlock::from_parts(&ops, literals)
 }
 
 #[cfg(test)]

@@ -2161,11 +2161,15 @@ fn compile_for_file_cache_only(
     if dirs.file_update_protection > 0 && request_time - dirs.file_update_protection < mtime {
         return vm.compile_source_default(src, filename, false, skip_shebang);
     }
+    // (Its parse kept for the compile to C's ops below.)
+    vm.keep_next_parse_for_cache();
     let res = vm.with_ignore_other_files(|vm| {
-        vm.compile_source_default(src, filename, false, skip_shebang)
+        vm.compile_source_default(src.clone(), filename, false, skip_shebang)
     })?;
     if let CompileOutcome::Ok(ref unit) = res {
         vm.call_registered_optimizer_passes();
+        // C's ops of the script, kept with the unit the file cache stores.
+        vm.compile_zend_ops_for_cache(unit, &src, filename);
         if let Some(fingerprint) = vm.compile_fingerprint() {
             let cache_dir = std::path::Path::new(&*dirs.file_cache);
             if let Err(msg) = store_in_file_cache(cache_dir, realpath, mtime, fingerprint, unit) {
