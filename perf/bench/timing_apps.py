@@ -247,12 +247,18 @@ C_JIT = ['-d', 'opcache.jit=tracing', '-d', 'opcache.jit_buffer_size=64M']
 CONFIGS = {'cj': ('c', True), 'oj': ('o', True), 'cn': ('c', False), 'on': ('o', False)}
 
 
-def serve(binary, work, port, cores, log, jit=None):
+def serve(binary, work, port, cores, log, jit=None, wrap=(), wait_s=10):
     """Start `binary` serving `work` on `port`: php-server's flags, or php -S.
     `jit`: True or False sets the JIT on or off as CONFIGS says; None leaves
-    the binary's default."""
+    the binary's default. `wrap`: a command the server runs under (as
+    `valgrind --tool=callgrind ...`); `wait_s`: how long it may take to open
+    its port."""
     is_ours = os.path.basename(binary) == 'php-server'
     extra = C_JIT if (jit and not is_ours) else []
+    # APPS_OURS_SETTINGS: extra arguments for our server only (for example
+    # `-d opcache.enable=0`, to run the pages on C's ops).
+    if is_ours:
+        extra = extra + os.environ.get('APPS_OURS_SETTINGS', '').split()
     env = dict(os.environ, BUZZS_JIT='0') if (jit is False and is_ours) else None
     if is_ours:
         flags = ['-l', f'127.0.0.1:{port}', '-t', work, '--walk-paths',
@@ -269,11 +275,12 @@ def serve(binary, work, port, cores, log, jit=None):
     else:
         raise RuntimeError(f'port {port} is already in use by another process; '
                            f'stop it before timing (ss -ltnp | grep :{port})')
-    cmd = (['taskset', '-c', cores] if cores else []) + [binary] + SETTINGS + extra + flags
+    cmd = ((['taskset', '-c', cores] if cores else []) + list(wrap) + [binary] + SETTINGS + extra
+           + flags)
     f = open(log, 'a')
     p = subprocess.Popen(cmd, cwd=work, stdout=f, stderr=subprocess.STDOUT,
                          stdin=subprocess.DEVNULL, env=env)
-    for _ in range(200):
+    for _ in range(int(wait_s / 0.05)):
         if p.poll() is not None:
             raise RuntimeError(f'the server ended at once (see {log})')
         try:
@@ -328,8 +335,12 @@ def time_app(pages, work, port, binaries, cores, rounds, log, login=None):
     return best
 
 
+# The apps: (name, port, installer, pages, login for the logged-in pages).
+APP_LIST = (('wordpress', 8795, install_wordpress, WORDPRESS, wordpress_login),
+            ('mediawiki', 8796, install_mediawiki, MEDIAWIKI, None))
+
 _RUN_LOCK = None
-# Whether this process holds `_RUN_LOCK` (`measure` took it).
+# Whether this process holds `_RUN_LOCK` (`take_run_lock` took it).
 _LOCK_HELD = False
 
 
@@ -340,27 +351,35 @@ def holds_run_lock():
     return _LOCK_HELD
 
 
+def take_run_lock():
+    """Takes the apps run lock for this process (kept until it ends); None,
+    or why it cannot be had. One apps run at a time: each reinstalls the
+    apps' directories and databases, so two at once delete files from under
+    each other and time broken pages."""
+    global _RUN_LOCK, _LOCK_HELD
+    if _LOCK_HELD:
+        return None
+    os.makedirs(WORK, exist_ok=True)
+    _RUN_LOCK = open(os.path.join(WORK, '.apps-run.lock'), 'w')
+    try:
+        fcntl.flock(_RUN_LOCK, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return (f'another apps timing run is in progress (it holds {_RUN_LOCK.name}); '
+                'run one at a time')
+    _LOCK_HELD = True
+    return None
+
+
 def measure(cand, ref, cores, rounds, filt):
     """Yields (input name, times, note) per page: `times` maps 'cj', 'oj',
     'cn', 'on' (C or ours, JIT on or off; see CONFIGS) to (uncached s,
     cached s), or is None when the app could not be timed."""
-    os.makedirs(WORK, exist_ok=True)
-    # One apps run at a time: each reinstalls the apps' directories and
-    # databases, so two at once delete files from under each other and
-    # time broken pages. The lock lives until this process ends.
-    global _RUN_LOCK, _LOCK_HELD
-    _RUN_LOCK = open(os.path.join(WORK, '.apps-run.lock'), 'w')
-    try:
-        fcntl.flock(_RUN_LOCK, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        _LOCK_HELD = True
-    except OSError:
-        yield 'apps/*', None, ('another apps timing run is in progress (it holds '
-                               f'{_RUN_LOCK.name}); run one at a time')
+    why = take_run_lock()
+    if why:
+        yield 'apps/*', None, why
         return
     binaries = {'c': ref, 'o': server_binary(cand)}
-    for app, port, install, pages, login in (
-            ('wordpress', 8795, install_wordpress, WORDPRESS, wordpress_login),
-            ('mediawiki', 8796, install_mediawiki, MEDIAWIKI, None)):
+    for app, port, install, pages, login in APP_LIST:
         pages = [p for p in pages if not filt or filt.search(f'apps/{app}/{p[0]}')]
         if not pages:
             continue

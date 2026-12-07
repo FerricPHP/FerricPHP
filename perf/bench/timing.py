@@ -38,8 +38,18 @@ loaded with ab at 1, 2, 4, ... simulated users until a stack stops coping
 and Caddy. Its verdict: php-server's peak requests per second >= the best
 other server stack's / 1.10, and it copes with as many users.
 
+Profile (profile_apps.py, --profile): where each WordPress and MediaWiki page
+spends its work, C against ours. Every page's two requests (uncached, cached)
+on servers under callgrind, each counted on its own: instructions per page,
+by area (interpreter, calls, arrays, strings, allocation, ...) with each
+area's share of the gap, and the functions with the most instructions, with
+their calls and instructions per call; then the CPU's view of the cached
+requests (perf stat: cycles, instructions per cycle, L1 instruction-cache
+and iTLB misses). It has no verdict. About 15-25 minutes for all pages.
+
 usage: python3 perf/bench/timing.py [<candidate-php>] [--ref PHP (default /usr/bin/php8.5)] [--filter RX] [--rounds N]
                                     [--no-build] [--apps | --apps-only | --no-apps] [--no-funcs | --funcs-only]
+                                    [--profile | --profile-only]
                                     [--webservers | --webservers-only] [--func-threshold F (default 1.10)]
   Without <candidate-php>, it first builds the release `php` from this checkout
   (`cargo build --release -p php-cli`, so target/release/php, or CARGO_TARGET_DIR
@@ -51,6 +61,8 @@ usage: python3 perf/bench/timing.py [<candidate-php>] [--ref PHP (default /usr/b
   pages without a login) and prints what BUZZS_CALL_STATS counts.
   --no-funcs skips dynamic internal-function discovery; --funcs-only times only
   the dynamically discovered internal functions slower than C by >= --func-threshold (1.10x).
+  --profile adds the apps profile after the apps table (it implies --apps);
+  --profile-only runs only the profile.
   --webservers adds the web-server table after the rest; --webservers-only times
   only it (see timing_webservers.py for its environment: cores, seconds per level,
   the most users, the coping limits). --rounds does not apply to it.
@@ -67,7 +79,8 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import timing_apps  # noqa: E402 (beside this script, also under python3 -I)
+import profile_apps  # noqa: E402 (beside this script, also under python3 -I)
+import timing_apps  # noqa: E402
 import timing_funcs  # noqa: E402
 import timing_webservers  # noqa: E402
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
@@ -137,6 +150,7 @@ def main():
     apps = 'no'
     funcs = 'yes'
     web = 'no'
+    profile = 'no'
     func_threshold = FLOOR
     rounds = int(os.environ.get('ROUNDS', '3'))
     while args:
@@ -163,6 +177,12 @@ def main():
         elif a == '--funcs-only':
             funcs = 'only'
             apps = 'no'
+        elif a == '--profile':
+            profile = 'yes'
+            if apps == 'no':
+                apps = 'yes'
+        elif a == '--profile-only':
+            profile = 'only'
         elif a == '--webservers':
             web = 'yes'
         elif a == '--webservers-only':
@@ -194,6 +214,8 @@ def main():
           'fastest round per input\n', flush=True)
     if web == 'only':
         return 0 if time_webservers(cand, ref, filt) else 1
+    if profile == 'only':
+        return profile_apps.run(cand, ref, cores, filt)
     slow_funcs = []
     vdir = None
     if apps != 'only' and funcs != 'no':
@@ -251,9 +273,95 @@ def main():
         # Last: what BUZZS_CALL_STATS counts on the same pages (does not
         # change the verdict).
         app_callstats(cand, filt)
+    if profile != 'no':
+        # Where the pages' work goes (does not change the verdict).
+        profile_apps.run(cand, ref, cores, filt)
     if web != 'no':
         ok = time_webservers(cand, ref, filt) and ok
     return 0 if ok else 1
+
+
+def app_callstats(cand, filt):
+    """perf/bench/callstats.sh on our server for each app the apps table
+    timed: the pages --filter selects, two requests each (uncached, then
+    cached), under the apps run lock this process holds. Pages sent with
+    POST data or a logged-in session are left out (the statistics run
+    makes plain GET requests on a server of its own)."""
+    if timing_apps.unavailable() or not timing_apps.holds_run_lock():
+        return
+    script = os.path.join(HERE, 'callstats.sh')
+    env = dict(os.environ, SERVER=timing_apps.server_binary(cand), APPS_LOCK_HELD='1',
+               REQUESTS='2')
+    for app, pages in (('wordpress', timing_apps.WORDPRESS),
+                       ('mediawiki', timing_apps.MEDIAWIKI)):
+        paths = [path for label, path, post, login in pages
+                 if post is None and not login
+                 and (not filt or filt.search(f'apps/{app}/{label}'))]
+        if not paths:
+            continue
+        print(f'\n# callstats: {app}, {len(paths)} page(s) x 2 requests '
+              f'(BUZZS_CALL_STATS=1, perf/bench/callstats.sh)', flush=True)
+        r = subprocess.run([script, app, *paths], env=env)
+        if r.returncode != 0:
+            print(f'# callstats: {app} failed (exit {r.returncode})', flush=True)
+
+
+def time_apps(cand, ref, cores, rounds, filt):
+    """The apps table and its verdict; whether it is met (or skipped)."""
+    why = timing_apps.unavailable()
+    if why:
+        print(f'\n# apps skipped: {why}')
+        return True
+    ours_server = timing_apps.server_binary(cand)
+    print(f"\n# apps: two requests per page on a fresh server each round: the first (uncached)\n"
+          f"# and the one right after it (cached); fastest of {rounds} rounds per column\n"
+          f"# servers: C {ref} -S, ours {ours_server}; withjit: C with "
+          f"{' '.join(timing_apps.C_JIT)}, ours as built (trace JIT on);\n"
+          f"# nojit: C as installed (opcache.jit=disable), ours with BUZZS_JIT=0\n")
+    cols = ['uncached-C-withjit', 'uncached-ours-withjit', 'uncached-C-nojit',
+            'uncached-ours-nojit', 'cached-C-withjit', 'cached-ours-withjit',
+            'ratio-uncached-withjit', 'ratio-cached-withjit']
+    widths = [len(c) for c in cols]
+    print(f"{'page':<36} " + ' '.join(f'{c:>{w}}' for c, w in zip(cols, widths)))
+
+    def row(name, vals, tail=''):
+        print(f'{name:<36} ' + ' '.join(f'{v:>{w}}' for v, w in zip(vals, widths)) + tail,
+              flush=True)
+
+    keys = [('cj', 0), ('oj', 0), ('cn', 0), ('on', 0), ('cj', 1), ('oj', 1)]
+    tot = {k: 0.0 for k in keys}
+    wrong = []
+    for name, times, note in timing_apps.measure(cand, ref, cores, rounds, filt):
+        if times is None or any(times[k][i] == float('inf') for k, i in keys):
+            wrong.append(name)
+            row(name, [''] * len(cols), f'  # {note}')
+            continue
+        ms = [f'{times[k][i] * 1000:.1f}' for k, i in keys]
+        if note:
+            # A page answered differently (an error, a redirect) in any of
+            # the four servers is no result: not counted, and the run fails.
+            wrong.append(name)
+            row(name, ms + ['--', '--'], f'  # {note}, not counted')
+            continue
+        for k, i in keys:
+            tot[(k, i)] += times[k][i]
+        row(name, ms + [f"{times['oj'][0] / times['cj'][0]:.2f}",
+                        f"{times['oj'][1] / times['cj'][1]:.2f}"])
+    if not tot[('cj', 0)]:
+        print('\n# apps: nothing timed')
+        return False
+    r1 = tot[('oj', 0)] / tot[('cj', 0)]
+    r2 = tot[('oj', 1)] / tot[('cj', 1)]
+    rn = tot[('on', 0)] / tot[('cn', 0)]
+    print()
+    row('APPS TOTAL', [f'{tot[k] * 1000:.1f}' for k in keys] + [f'{r1:.2f}', f'{r2:.2f}'])
+    ok = r1 <= FLOOR and r2 <= FLOOR and not wrong
+    print(f'\n# uncached with no JIT on either side: {rn:.2f} x C')
+    print(f'# criterion: apps uncached and cached totals with JIT on both sides <= {FLOOR:.2f} x C '
+          f'and every page answered as C does: {"MET" if ok else "NOT MET"} '
+          f'({r1:.3f} uncached, {r2:.3f} cached wall'
+          + (f'; {len(wrong)} page(s) answered differently' if wrong else '') + ')')
+    return ok
 
 
 def time_webservers(cand, ref, filt):
