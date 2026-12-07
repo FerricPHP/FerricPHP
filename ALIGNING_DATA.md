@@ -30,6 +30,160 @@ in the same order, with the same sizes, offsets and ownership, and the
 code over them ported from the C functions that use them. Semantics are
 already C's; this is about layout.
 
+## TODO
+
+What the user experiences is WordPress and MediaWiki: their pages, timed
+and profiled by `perf/bench/timing.py --apps` and `--profile`, are the
+measure of every item below. The micro-benchmarks (`Zend/bench.php`,
+`micro_bench.php`, the suite, the op loops) only guard against an
+accidental deterioration of ~10x somewhere; no item is decided by them.
+
+"Two interpreters" below means two complete compilers and interpreters,
+each with its own op format: the old one (our `Op`s and the tape, with
+the trace JIT on top) and the new one (C's `zend_op`s and the handlers
+ported from `zend_vm_def.h`). A script runs on exactly one of them. C has
+one interpreter, with its JIT optional on top of the same ops.
+
+### Why this work continues
+
+Measured 2026-12-07, at e00d60c0a, with C 8.5 in the same runs.
+
+1. **The pages are faster with this work than without it.** An A/B of
+   7c264407e (the commit before this work) and e00d60c0a, `timing.py
+   --apps`, 3 rounds, one pinned core, against C 8.5:
+
+   | | 7c264407e | e00d60c0a |
+   |---|---:|---:|
+   | WordPress, first request | 2.89x C | 2.63x C |
+   | WordPress, cached request | 4.00x C | 3.61x C |
+   | MediaWiki, first request | 2.60x C | 2.54x C |
+   | MediaWiki, cached request | 4.06x C | 4.02x C |
+
+   24 of the 25 pages are faster in both columns. All of it comes from
+   the 73 commits that make the old interpreter and the runtime work as
+   C's does (inline value release, `zend_array_destroy`, `zend_mm` small
+   allocations, call and return as `zend_leave_helper`, property caches,
+   branch hints, hot/cold splitting, `Value` and `Bucket` in C's layout):
+   the apps never run on the new interpreter (next item).
+2. **The new interpreter has not been tested on the apps, so it has not
+   failed on them.** Three things keep it off them:
+   - Opcache. With opcache on, as the apps run, nothing compiles to C's
+     ops (`crates/php-vm/src/include.rs`, `zend_compile_file` and
+     `zend_include_op_array`): our opcache caches only the old
+     interpreter's code.
+   - Coverage. With our opcache off (`APPS_OURS_SETTINGS='-d
+     opcache.enable=0'`) and `BUZZS_ZEND_OPS_LOG`, WordPress compiles
+     whole only its entry chain (`index.php`, `wp-blog-header.php`,
+     `wp-load.php`, `wp-config.php`, `template-loader.php`,
+     `template-canvas.php`) and the admin header, menu and footer. A
+     refused file runs on the old interpreter with everything it
+     includes, and `wp-settings.php`, which loads all of `wp-includes`,
+     is refused.
+   - A crash. On that run `php-server` aborted on the second request to
+     `/wp-admin/` (`memory allocation of 128095203752976 bytes failed`):
+     memory corruption on the new interpreter's path. The first request
+     to the page worked.
+3. **The JIT is worth nothing to the apps.** It belongs to the old
+   interpreter: the tape counts loop back-edges and hands a hot loop to
+   it (`crates/php-vm/src/exec/tape.rs`), and it compiles only loops
+   made entirely of jumps, `++`/`--`, small integer assignments and
+   integer compare-and-arithmetic. Every loop in WordPress and MediaWiki
+   holds a call, an array, a string or an object, so ours with the JIT on
+   and off take the same time (5,075 and 5,061 ms, all 25 first
+   requests). A script on C's ops runs without it, which is where the
+   micro-benchmarks lose: `Zend/bench.php` 0.315 s on C's ops, 0.695 s on
+   the old interpreter without the JIT, 0.138 s with it, C 0.295 s.
+4. **The micro-benchmark guardrail shows one ~10x deterioration, and it
+   is a fixed per-call cost.** A builtin with a by-reference argument
+   costs about 20x C per call on C's ops: 40,000 `array_push` and
+   `array_pop` calls take 10.1 ms, against 0.5 ms for C and 1.9 ms on the
+   old interpreter, the same at 10 and 10,000 elements (not a copy).
+   Plain builtin calls are not affected (1.3 ms, old interpreter 1.5 ms,
+   C 0.6 ms). Every op script at 3x C or worse calls a builtin that takes
+   its array by reference, except `key_exists`.
+5. **Where the counts were taken, C's layout gives C's counts.** On C's
+   ops: a call and its return 140 instructions (C 142), a method call 179
+   (C 186), a property read and write 126 (C 144), an element read and
+   write 139 (C 178) (2a, item 35).
+6. **The gap that matters is in what both interpreters share.** Cached
+   pages are 3.6x C (WordPress) and 4.0x C (MediaWiki) on both builds:
+   objects, internal calls and hash tables, which steps 5 and 7 and 2b's
+   items 19-21 make C's.
+
+What it costs, against that:
+
+- `php` has 7.7 MB more code (text 29.7 MB at 7c264407e, 37.4 MB at
+  e00d60c0a; `php-server` +7.9 MB). The new compiler's and interpreter's
+  own symbols are about 1.5 MB of it; the rest is not traced.
+- The build needs nightly Rust (`rust-toolchain.toml`, for `become`);
+  7c264407e built on stable.
+- Two interpreters to keep correct, and 2a has not passed the gate.
+- Until opcache keeps C's op arrays and the apps' files compile whole,
+  the new interpreter never runs a production page.
+
+### Faster: WordPress and MediaWiki
+
+1. **Fix the crash** of item 2: run the 25 pages with
+   `APPS_OURS_SETTINGS='-d opcache.enable=0'` until every page answers as
+   C's does, twice.
+2. **Opcache keeps C's op arrays** (2b, item 16): compiled from the
+   cached script's own source, kept with it, the run-time cache cleared
+   per request. Until C's optimizer is ported they run unoptimized.
+3. **Compile what the apps run, by the log.** `BUZZS_ZEND_OPS_LOG` names
+   each refused file and line. Now: `isset($GLOBALS['table_prefix'])`
+   (`wp-settings.php:143`, 2b item 4); the constructs at
+   `wp-admin/admin.php:39` and `wp-login.php:17` (not yet identified);
+   `include` inside a function (`wp-admin/includes/dashboard.php:60`,
+   WordPress's templates, MediaWiki's autoloader; 2b item 3);
+   `compact()` (51 WordPress core files; 2b item 2); functions declared
+   conditionally (`DECLARE_FUNCTION`).
+4. **Decide the new interpreter on the apps.** With 1-3 done: the 25
+   pages on C's ops against the old interpreter (`BUZZS_ZEND_OPS=1` and
+   `0`), opcache on. If C's ops are not faster on the pages, the new
+   interpreter is not worth finishing; if they are, the old one goes
+   (Smaller, item 1).
+5. **By-reference builtin calls on C's ops** (item 4 above): C's cost
+   per call.
+6. **Profile, then work the largest share of the gap first.**
+   `timing.py --profile` (`perf/bench/profile_apps.py`) counts every
+   page's two requests under callgrind, C and ours: instructions by area
+   and each area's share of the gap, the costliest functions with calls
+   and instructions per call, and `perf stat`'s cycles, instructions per
+   cycle and L1 instruction-cache misses. How to run it and read it:
+   "Measuring", "Profiling WordPress and MediaWiki".
+7. **If item 4 rules the new interpreter out:** the old interpreter's
+   slow exits on WordPress (14 requests: 137 k variadic receives and 51 k
+   frameless calls through `run_vm_op`, 80 k sends leaving the tape;
+   `perf/bench/callstats.sh`).
+8. **The JIT:** not moved onto C's ops now (2b, item 31); it is worth
+   nothing to the apps. Dropping it altogether is acceptable when the
+   apps still beat C without it.
+
+### Smaller
+
+1. **One interpreter** (2b, item 18): the old compiler, `Op`, the tape,
+   `Frame`/`FrameStack` deleted, and the JIT with them unless item 8 above
+   moves it.
+2. **Find the 7.7 MB** before adding code: symbol sizes per crate,
+   7c264407e against e00d60c0a.
+3. **Objects in C's flat layout** (step 5): no `Rc<Class>`, `RefCell` or
+   `Box<dyn Any>` in each object.
+4. **Memory per page against C:** not measured yet; the measure of
+   "smaller" that drives cache misses.
+5. **`HashTable` against `zend_array`:** ours 40 bytes, C's 56. Exact
+   C makes it bigger; decide whether it is in scope.
+
+### More like C
+
+1. **Opcache caches C's op arrays** (2b, item 16), with `zend_op_array`
+   in C's layout (2b, item 25).
+2. **Every construct the apps use compiled to C's ops** (2b, A), in the
+   order the log of Faster, item 3 gives.
+3. **Builtins as C's handlers on the call frame** (2b, items 19-21).
+4. **Objects and class entries by pointer** (step 5). On C's ops `new`
+   is 1.8x C and the property-heavy suite script 2.2x C.
+5. **The old interpreter deleted** (2b, item 18), then steps 4, 7 and 6.
+
 ## The standard: exact, or not at all
 
 **The only acceptable result for a structure in scope is C's layout,
@@ -568,14 +722,110 @@ step; they never stand in for rules 1-3.
 - Per operation: `BUZZS_JIT=0 scripts/percall.sh NAME 'SETUP' 'CALL'`,
   C against ours. The target is C's **exact** count (a ratio above 1.00
   is a defect in the port, never "close enough").
-- Per workload: `scripts/acceptance.sh` (`BUZZS_ZEND_OPS=1` for C's ops),
-  each workload's count against C's recorded count; the script's own
-  pass mark (1.10x) is not this spec's: above 1.00x is a defect.
-- Per request: callgrind of one warm WordPress request (method in
-  `perf/CACHED_PATH_FINDINGS.md`), split by function.
+- Per workload: `scripts/acceptance.sh` (C's ops by default;
+  `BUZZS_ZEND_OPS=0` for the old interpreter), each workload's count
+  against C's recorded count; the script's own pass mark (1.10x) is not
+  this spec's: above 1.00x is a defect.
+- Per page of WordPress and MediaWiki: the apps profile, C against ours,
+  function by function (below).
 - CPU front end: `perf stat -e
   instructions:u,cycles,L1-icache-load-misses,idq_uops_not_delivered.core`
   over 20 warm requests; frontend-bound share = idq / (4 x cycles).
 - Layout: `const` assertions of `size_of` and of every field's offset
   against the values `scripts/c_layout.c` measures from php-src's
   headers on x86-64, kept in the crate as tests.
+
+### Profiling WordPress and MediaWiki
+
+`perf/bench/profile_apps.py`, run by `perf/bench/timing.py`, counts where
+each page's work goes, C 8.5 against ours. Each engine serves the app as
+the apps table serves it (one fresh server, the same login, the pages in
+the same order, two requests per page: the first, uncached, and the one
+right after it, cached), under callgrind, and each request is counted on
+its own: the instructions it executed (exact, all threads) and the
+functions they went to. A second pass, on servers not under callgrind,
+counts the cached requests with `perf stat`. The JIT is off on both:
+neither JIT changes these pages.
+
+Before a run:
+
+- the apps fetched: `app-tests/run-all-app-tests.sh --fetch-only
+  wordpress mediawiki`;
+- MariaDB running (`sudo systemctl start mariadb`; the `phptest` user of
+  CLAUDE.md, "Test services");
+- `valgrind` (with `callgrind_control`) and `perf` installed, and
+  `kernel.perf_event_paranoid` at 1 or lower, so that `perf stat`
+  attaches to the servers without sudo;
+- no other apps run going: runs share `target/timing-apps` and take its
+  lock.
+
+```sh
+# The profile only, of a binary already built (its php-server serves the pages):
+python3 perf/bench/timing.py --profile-only target/release/php
+
+# Some pages only; --filter matches apps/<app>/<page>, as the tables print them:
+python3 perf/bench/timing.py --profile-only --filter 'wordpress/(home|admin-dashboard)$' target/release/php
+
+# The whole timing run (build, the inputs, the apps table), then the profile:
+python3 perf/bench/timing.py --profile
+
+# The profiler alone: --no-cpu skips perf stat; --reuse-install serves the
+# installs the last run left (quicker; their databases keep what earlier runs wrote):
+python3 perf/bench/profile_apps.py target/release/php --filter 'mediawiki/' --reuse-install
+
+# The last profile's tables again, measuring nothing:
+python3 perf/bench/profile_apps.py --report
+
+# One request, function by function: own instructions, then with callees:
+callgrind_annotate --inclusive=no target/timing-apps/profile/ours-wordpress-home-cached.callgrind | head -40
+callgrind_annotate --inclusive=yes target/timing-apps/profile/ours-wordpress-home-cached.callgrind | head -40
+```
+
+`CORES` (default 8) pins the servers, as for the rest of `timing.py`.
+Under callgrind a request runs about 50 times slower: two pages take
+about 2 minutes, all 25 pages of both apps about 25-30.
+
+What it prints:
+
+1. Per page, both requests' instructions, C and ours, and the ratios;
+   `PROFILE TOTAL`.
+2. The CPU on the cached requests: cycles, instructions per cycle, L1
+   instruction-cache and iTLB misses per request (the mean of the five
+   requests after each page's first).
+3. Per app, the cached requests' instructions by area, per request, with
+   each area's share of the gap. C's handlers do their call, element and
+   property work inside `execute_ex` and in code the distribution's
+   `php8.5` leaves without a symbol, so the VM is one area for both
+   engines, and ours is broken into its parts beneath it (calls and
+   returns, element ops, property ops, dispatch and other handlers).
+4. Per app and engine, the 25 functions with the most own instructions
+   per cached request, with their calls and instructions per call.
+
+Files, in `target/timing-apps/`:
+
+- `profile/<C|ours>-<app>-<page>-<uncached|cached>.callgrind`: one per
+  request, for `callgrind_annotate` (or `kcachegrind`);
+- `profile/index.json`: what `--report` reads;
+- `profile-<app>.log`: the servers' and installers' output.
+
+Reading it:
+
+- Code in no object file is the PCRE JIT's; it is counted under regular
+  expressions.
+- C's `(no symbol) /usr/bin/php8.5` is its VM handlers and its static
+  helpers together, so C's VM area is a little too large and its other
+  areas a little too small.
+- A server that dies loses its app from the run (the output names it),
+  not the run.
+
+The pages on the new interpreter: with opcache on, as the apps run, every
+page runs on the old one (TODO, "Why this work continues", item 2).
+`APPS_OURS_SETTINGS` gives our server extra arguments (in the apps table
+and in the profile), and `BUZZS_ZEND_OPS_LOG` makes our server write one
+line per file it compiles: `whole`, or the line and the construct it
+refused:
+
+```sh
+APPS_OURS_SETTINGS='-d opcache.enable=0' BUZZS_ZEND_OPS_LOG=target/timing-apps/zops.log \
+    python3 perf/bench/timing.py --profile-only target/release/php
+```
