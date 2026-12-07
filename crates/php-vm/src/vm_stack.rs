@@ -774,7 +774,10 @@ fn init_main() -> *mut VmStack {
 /// `init_executor` does. Nothing otherwise (another VM of the thread still
 /// has frames on it).
 pub fn destroy_main() {
-    MAIN.with(|m| {
+    // A VM another thread-local holds (php-cgi's prepared VM) is dropped
+    // while the thread exits, after this stack's own thread-local may have
+    // been: the stack went with it, and there is nothing left to free.
+    let _ = MAIN.try_with(|m| {
         // SAFETY: the cell is this thread's; nothing else holds a reference
         // into it across this call.
         let slot = unsafe { &mut *m.get() };
