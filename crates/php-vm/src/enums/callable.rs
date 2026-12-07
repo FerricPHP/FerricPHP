@@ -53,14 +53,21 @@ impl Vm {
             let ex = self.current_execute_data;
             // SAFETY: the chain of live frames on C's ops.
             let (scope, this) = unsafe {
-                (crate::zend_execute::frame_scope(self, ex), crate::zend_execute::frame_user_this(ex))
+                (
+                    crate::zend_execute::frame_scope(self, ex),
+                    crate::zend_execute::frame_user_this(ex),
+                )
             };
             let called = match &this {
                 Some(t) => Some(object::class_of(t).clone()),
                 // SAFETY: as above.
                 None => unsafe { crate::zend_execute::frame_called(self, ex) },
             };
-            return FrameCtx { scope, this, called };
+            return FrameCtx {
+                scope,
+                this,
+                called,
+            };
         }
         let f = self
             .frames

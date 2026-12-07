@@ -1057,7 +1057,11 @@ impl Compiler<'_> {
         // A constant expression (a parameter's default) is compiled in the
         // op array around it (`CG(active_op_array)`).
         let f: &super::FnCtx = if self.in_param_default {
-            self.fns.iter().rev().find(|f| f.kind != FnKind::ConstExpr).map_or_else(|| self.fref(), |b| &**b)
+            self.fns
+                .iter()
+                .rev()
+                .find(|f| f.kind != FnKind::ConstExpr)
+                .map_or_else(|| self.fref(), |b| &**b)
         } else {
             self.fref()
         };

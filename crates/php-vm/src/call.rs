@@ -1155,8 +1155,15 @@ impl Vm {
                 )
             }
         } else {
-            let f = self.frames.iter().rev().find(|f| f.kind() != FrameKind::Builtin);
-            (f.and_then(|f| f.this().cloned()), f.and_then(|f| f.called().cloned()))
+            let f = self
+                .frames
+                .iter()
+                .rev()
+                .find(|f| f.kind() != FrameKind::Builtin);
+            (
+                f.and_then(|f| f.this().cloned()),
+                f.and_then(|f| f.called().cloned()),
+            )
         };
         let lc = if name.as_bytes().iter().any(u8::is_ascii_uppercase) {
             name.to_ascii_lowercase()
@@ -1464,7 +1471,9 @@ impl Vm {
         }
         let fname = match call.magic_name() {
             Some(n) => n.clone(),
-            None => cls.find_method(name.as_bytes()).map_or_else(|| name.clone(), |m| m.name.clone()),
+            None => cls
+                .find_method(name.as_bytes())
+                .map_or_else(|| name.clone(), |m| m.name.clone()),
         };
         self.error(
             crate::errors::level::DEPRECATED,
@@ -1556,7 +1565,11 @@ impl Vm {
     /// The constructor's call `new` begins for object `o` of `cls`
     /// (`get_constructor`: the access check of a non-public one), `None`
     /// for a class without one (`ZEND_NEW` on C's ops).
-    pub(crate) fn constructor_call(&mut self, cls: &Rc<Class>, o: &Obj) -> VmResult<Option<PendingCall>> {
+    pub(crate) fn constructor_call(
+        &mut self,
+        cls: &Rc<Class>,
+        o: &Obj,
+    ) -> VmResult<Option<PendingCall>> {
         let Some(ctor) = cls.magic.construct.clone() else {
             return Ok(None);
         };
@@ -3774,7 +3787,10 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn mirror_icall_args(&mut self, args: &Args) {
-        let (slots, n, _) = std::mem::replace(&mut self.icall_mirror, (std::ptr::null_mut(), 0, std::ptr::null()));
+        let (slots, n, _) = std::mem::replace(
+            &mut self.icall_mirror,
+            (std::ptr::null_mut(), 0, std::ptr::null()),
+        );
         for (i, v) in args.values.iter().take(n).enumerate() {
             // SAFETY: the C-ops call frame's `n` argument slots, holding
             // unowned bits; a bitwise copy of the owned value replaces them.
@@ -4112,7 +4128,12 @@ impl Vm {
     ///
     /// # Safety
     /// `slots` are the call frame's `n` argument slots.
-    pub(crate) unsafe fn zend_icall_direct(&mut self, b: &Rc<Builtin>, slots: *mut Value, n: usize) -> Option<VmResult<Value>> {
+    pub(crate) unsafe fn zend_icall_direct(
+        &mut self,
+        b: &Rc<Builtin>,
+        slots: *mut Value,
+        n: usize,
+    ) -> Option<VmResult<Value>> {
         // SAFETY: the caller's.
         unsafe { self.zend_icall_direct_ex(b, slots, n, false) }
     }
@@ -4124,7 +4145,13 @@ impl Vm {
     ///
     /// # Safety
     /// As [`Vm::zend_icall_direct`].
-    pub(crate) unsafe fn zend_icall_direct_ex(&mut self, b: &Rc<Builtin>, slots: *mut Value, n: usize, bare: bool) -> Option<VmResult<Value>> {
+    pub(crate) unsafe fn zend_icall_direct_ex(
+        &mut self,
+        b: &Rc<Builtin>,
+        slots: *mut Value,
+        n: usize,
+        bare: bool,
+    ) -> Option<VmResult<Value>> {
         // SAFETY: the caller's.
         let sent = unsafe { std::slice::from_raw_parts(slots.cast_const(), n) };
         if self.observer.enabled || b.flags & (flags::DEPRECATED | flags::NODISCARD) != 0 {
@@ -4137,19 +4164,22 @@ impl Vm {
         // frameless function's handler; the arguments released here. (Not
         // when the arguments are large for the memory left: the handler
         // reserves its result up front and raises the memory-limit fatal.)
-        let fits = !sent.iter().any(|v| v.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::ARRAY)) || {
-            let budget: usize = sent
-                .iter()
-                .map(|v| match v.kind() {
-                    Kind::Str(s) => s.len(),
-                    Kind::Array(a) => a.len().saturating_mul(64),
-                    _ => 0,
-                })
-                .sum::<usize>()
-                .saturating_mul(4)
-                .saturating_add(1 << 16);
-            php_memlimit::would_fit(budget)
-        };
+        let fits = !sent
+            .iter()
+            .any(|v| v.ty_in(php_runtime::tymask::STRING | php_runtime::tymask::ARRAY))
+            || {
+                let budget: usize = sent
+                    .iter()
+                    .map(|v| match v.kind() {
+                        Kind::Str(s) => s.len(),
+                        Kind::Array(a) => a.len().saturating_mul(64),
+                        _ => 0,
+                    })
+                    .sum::<usize>()
+                    .saturating_mul(4)
+                    .saturating_add(1 << 16);
+                php_memlimit::would_fit(budget)
+            };
         if !fits {
             std::hint::cold_path();
         } else if n == 1 {
@@ -4211,7 +4241,11 @@ impl Vm {
             // no frame pushed; the declared defaults of omitted parameters.
             crate::func::push_sent_args(&mut args, sent);
             let sig = b.signature();
-            let upto = if b.flags & flags::VARIADIC != 0 { sig.params.len().saturating_sub(1) } else { sig.params.len() };
+            let upto = if b.flags & flags::VARIADIC != 0 {
+                sig.params.len().saturating_sub(1)
+            } else {
+                sig.params.len()
+            };
             while args.values.len() < upto {
                 let i = args.values.len();
                 match self.builtin_default(b, i) {
@@ -4228,7 +4262,10 @@ impl Vm {
             if let Some(old) = args.func.replace(Rc::clone(b)) {
                 drop(old);
             }
-            let saved = std::mem::replace(&mut self.zend_bare_icall, (Rc::as_ptr(b), self.frames.len(), slots.cast_const(), n));
+            let saved = std::mem::replace(
+                &mut self.zend_bare_icall,
+                (Rc::as_ptr(b), self.frames.len(), slots.cast_const(), n),
+            );
             let mut r = (b.handler)(self, &mut args);
             self.zend_bare_icall = saved;
             if r.is_ok() {
@@ -4246,13 +4283,17 @@ impl Vm {
         }
         let live = self.frames.len();
         {
-            let frame = self.frames.push_builtin_for(&self.empty_code, &self.empty_vars, b, true);
+            let frame = self
+                .frames
+                .push_builtin_for(&self.empty_code, &self.empty_vars, b, true);
             if !frame.args().is_empty() {
                 frame.args_mut().clear();
             }
             for i in 0..n {
                 // SAFETY: the caller's; the slot keeps the bits, unowned.
-                frame.args_mut().push(unsafe { std::ptr::read(slots.add(i)) });
+                frame
+                    .args_mut()
+                    .push(unsafe { std::ptr::read(slots.add(i)) });
             }
             crate::func::push_sent_args(&mut args, frame.args());
             ready_plain_builtin_frame(frame);
@@ -6452,8 +6493,13 @@ impl Vm {
                     // The boundary: where the old frames begin, those of user
                     // code already running above C's (a generator a builtin
                     // resumed) included.
-                    let at = if self.called_from_old_code() { self.zend_first_old_frame() } else { self.frames.len() };
-                    let ex = std::mem::replace(&mut self.current_execute_data, std::ptr::null_mut());
+                    let at = if self.called_from_old_code() {
+                        self.zend_first_old_frame()
+                    } else {
+                        self.frames.len()
+                    };
+                    let ex =
+                        std::mem::replace(&mut self.current_execute_data, std::ptr::null_mut());
                     self.zend_bridges.push((at, ex));
                     // The main script's variables are the global table's
                     // while the old ops run (`$GLOBALS`, `global`).
@@ -6493,7 +6539,9 @@ impl Vm {
     /// function compiled to them, made from code on C's ops or none);
     /// `None` when it runs on the old ops.
     fn zend_op_array_for(&self, call: &PendingCall) -> Option<*const crate::zend_execute::OpArray> {
-        let Func::User(uf) = &call.func else { return None };
+        let Func::User(uf) = &call.func else {
+            return None;
+        };
         let mut oa: *const crate::zend_execute::OpArray = &raw const **uf.code.zend.get()?;
         // A closure's call runs its own copy (`&closure->func`): from C's
         // ops only (`ZEND_INIT_DYNAMIC_CALL`) for now; one made from Rust
@@ -6517,7 +6565,7 @@ impl Vm {
             // (An undefined argument, an internal caller's "not passed",
             // is `zend_handle_undef_args`'s: the old protocol has it.)
             && !call.args.iter().any(Value::is_undef))
-            .then_some(std::ptr::from_ref(oa))
+        .then_some(std::ptr::from_ref(oa))
     }
 
     /// Whether the innermost user code runs on the old ops (a frame of
@@ -6525,7 +6573,11 @@ impl Vm {
     /// running at all while old user frames are): a call it makes stays
     /// on the old ops, so a backtrace reaches its callers.
     fn called_from_old_code(&self) -> bool {
-        let base = if self.current_execute_data.is_null() { 0 } else { self.zend_old_base };
+        let base = if self.current_execute_data.is_null() {
+            0
+        } else {
+            self.zend_old_base
+        };
         self.frames
             .iter()
             .skip(base)
@@ -6553,11 +6605,19 @@ impl Vm {
                 let mut args: Vec<Value> = Vec::with_capacity(call.args.len());
                 for i in 0..call.args.len() {
                     let v = std::mem::take(&mut call.args[i]);
-                    let param = call.func.params().get(i).or_else(|| call.func.params().last().filter(|p| p.variadic));
+                    let param = call
+                        .func
+                        .params()
+                        .get(i)
+                        .or_else(|| call.func.params().last().filter(|p| p.variadic));
                     match param.filter(|p| p.by_ref) {
                         Some(param) if !v.is_reference() => {
                             if param.promote & crate::opcode::PREFER_REF == 0 {
-                                let pname = if param.variadic { String::new() } else { format!(" (${})", param.name) };
+                                let pname = if param.variadic {
+                                    String::new()
+                                } else {
+                                    format!(" (${})", param.name)
+                                };
                                 let fname = self.func_display(&call.func, call.scope.as_ref());
                                 self.warning(&format!(
                                     "{fname}(): Argument #{}{pname} must be passed by reference, value given",
@@ -6575,7 +6635,15 @@ impl Vm {
                 // SAFETY: the op array lives as long as its code (or its
                 // closure), which the call holds.
                 return unsafe {
-                    crate::zend_execute::call_function(self, &*oa, this, call.called.as_ref(), call.strict, args, closure)
+                    crate::zend_execute::call_function(
+                        self,
+                        &*oa,
+                        this,
+                        call.called.as_ref(),
+                        call.strict,
+                        args,
+                        closure,
+                    )
                 };
             }
         }
@@ -9176,7 +9244,11 @@ impl Vm {
     /// `ZEND_INIT_USER_CALL`'s `zend_is_callable_ex`: the call `cb` names,
     /// or the `TypeError` of `fname` (the op's `op1`) for a value that is
     /// not a valid callback.
-    pub(crate) fn zend_user_call_resolve(&mut self, cb: &Value, fname: &str) -> VmResult<PendingCall> {
+    pub(crate) fn zend_user_call_resolve(
+        &mut self,
+        cb: &Value,
+        fname: &str,
+    ) -> VmResult<PendingCall> {
         match self.zend_is_callable(cb, false) {
             Ok(Ok(call)) => Ok(call),
             Ok(Err(reason)) => {

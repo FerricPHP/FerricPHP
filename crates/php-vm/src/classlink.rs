@@ -785,7 +785,10 @@ impl Vm {
             self.constant_deprecation(n)?;
             return Ok(v);
         }
-        Err(self.make_throw("Error", &format!("Undefined constant \"{}\"", n.to_string_lossy())))
+        Err(self.make_throw(
+            "Error",
+            &format!("Undefined constant \"{}\"", n.to_string_lossy()),
+        ))
     }
 
     fn special_constant(&mut self, name: &[u8]) -> Option<Value> {

@@ -146,7 +146,10 @@ struct ZendState {
 /// suspended in, the bridges into its old frames, rebased to them).
 pub(crate) fn with_suspended_frames<R>(vm: &mut Vm, f: &Obj, run: impl FnOnce(&mut Vm) -> R) -> R {
     let (frames, zend, base, bottom) = with(f, |d| {
-        let bottom = d.bottom.as_mut().map_or(std::ptr::null_mut(), |b| std::ptr::from_mut(&mut **b));
+        let bottom = d
+            .bottom
+            .as_mut()
+            .map_or(std::ptr::null_mut(), |b| std::ptr::from_mut(&mut **b));
         (std::mem::take(&mut d.frames), d.zend.take(), d.base, bottom)
     })
     .unwrap_or((Vec::new(), None, 0, std::ptr::null_mut()));
@@ -156,12 +159,18 @@ pub(crate) fn with_suspended_frames<R>(vm: &mut Vm, f: &Obj, run: impl FnOnce(&m
         // the walk is its old frames'.
         Some(z) if z.current_execute_data == bottom => (
             std::ptr::null_mut(),
-            z.bridges.iter().map(|&(i, ex)| (i.saturating_sub(base), ex)).collect(),
+            z.bridges
+                .iter()
+                .map(|&(i, ex)| (i.saturating_sub(base), ex))
+                .collect(),
             0,
         ),
         Some(z) => (
             z.current_execute_data,
-            z.bridges.iter().map(|&(i, ex)| (i.saturating_sub(base), ex)).collect(),
+            z.bridges
+                .iter()
+                .map(|&(i, ex)| (i.saturating_sub(base), ex))
+                .collect(),
             z.old_base.saturating_sub(base),
         ),
         None => (std::ptr::null_mut(), Vec::new(), 0),
@@ -196,8 +205,12 @@ pub(crate) fn with_running_frames<R>(
     run: impl FnOnce(&mut Vm) -> R,
 ) -> R {
     let bottom_of = |o: &Obj| {
-        with(o, |d| d.bottom.as_mut().map_or(std::ptr::null_mut(), |b| std::ptr::from_mut(&mut **b)))
-            .unwrap_or(std::ptr::null_mut())
+        with(o, |d| {
+            d.bottom
+                .as_mut()
+                .map_or(std::ptr::null_mut(), |b| std::ptr::from_mut(&mut **b))
+        })
+        .unwrap_or(std::ptr::null_mut())
     };
     let bottom = bottom_of(f);
     let inner_bottom = inner.map_or(std::ptr::null_mut(), bottom_of);
@@ -258,9 +271,17 @@ impl Drop for FiberData {
 impl FiberData {
     /// The suspended fiber's frames on C's ops (`fiber->execute_data`
     /// down to `fiber->stack_bottom`), for `zend_fiber_object_gc`.
-    pub(crate) fn zend_frames(&self) -> Option<(*mut crate::vm_stack::ExecuteData, *const crate::vm_stack::ExecuteData)> {
+    pub(crate) fn zend_frames(
+        &self,
+    ) -> Option<(
+        *mut crate::vm_stack::ExecuteData,
+        *const crate::vm_stack::ExecuteData,
+    )> {
         let z = self.zend.as_ref()?;
-        let bottom = self.bottom.as_deref().map_or(std::ptr::null(), std::ptr::from_ref);
+        let bottom = self
+            .bottom
+            .as_deref()
+            .map_or(std::ptr::null(), std::ptr::from_ref);
         Some((z.current_execute_data, bottom))
     }
 
@@ -580,7 +601,11 @@ impl Vm {
                     call: std::ptr::null_mut(),
                     return_value: std::ptr::null_mut(),
                     func: std::ptr::null(),
-                    this: crate::vm_stack::RawZval { word: 0, type_info: 0, num_args: 0 },
+                    this: crate::vm_stack::RawZval {
+                        word: 0,
+                        type_info: 0,
+                        num_args: 0,
+                    },
                     prev_execute_data: std::ptr::null_mut(),
                     symbol_table: std::ptr::null_mut(),
                     run_time_cache: std::ptr::null_mut(),
@@ -589,7 +614,11 @@ impl Vm {
             });
             // Not when resumed by its destruction (`zend_fiber_object_destroy`
             // leaves the link the suspension cleared).
-            b.prev_execute_data = if d.destroyed { std::ptr::null_mut() } else { resumer_ced };
+            b.prev_execute_data = if d.destroyed {
+                std::ptr::null_mut()
+            } else {
+                resumer_ced
+            };
             std::ptr::from_mut::<crate::vm_stack::ExecuteData>(&mut **b)
         });
         if let Some(b) = bottom {
@@ -615,8 +644,12 @@ impl Vm {
         }
         let fiber_zend = ZendState {
             current_execute_data: std::mem::replace(&mut self.current_execute_data, resumer_ced),
-            bridges: self.zend_bridges.split_off(resumer_bridges.min(self.zend_bridges.len())),
-            aliases: self.gc_aliases.split_off(resumer_aliases.min(self.gc_aliases.len())),
+            bridges: self
+                .zend_bridges
+                .split_off(resumer_bridges.min(self.zend_bridges.len())),
+            aliases: self
+                .gc_aliases
+                .split_off(resumer_aliases.min(self.gc_aliases.len())),
             old_base: std::mem::replace(&mut self.zend_old_base, resumer_old_base),
             main_detached: self.zend_main_detached,
         };
@@ -856,7 +889,9 @@ fn fiber_body(vm: &mut Vm, s: Suspender, call: PendingCall) {
     // `zend_fiber_execute`'s `zend_call_function` of an internal function
     // (the collector's destructor fiber): its frame on C's stack.
     let icall = match &call.func {
-        crate::func::Func::Builtin(b) if !vm.current_execute_data.is_null() && call.scope.is_none() => {
+        crate::func::Func::Builtin(b)
+            if !vm.current_execute_data.is_null() && call.scope.is_none() =>
+        {
             // SAFETY: the fiber's bottom frame is current.
             Some(unsafe { crate::zend_execute::push_internal_call_frame(vm, b) })
         }

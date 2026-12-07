@@ -452,8 +452,16 @@ impl Vm {
 
     /// The `Generator` of `ZEND_GENERATOR_CREATE` on C's ops, its frame
     /// `zf`.
-    pub(crate) fn zend_generator_object(&mut self, oa: &crate::zend_execute::OpArray, zf: crate::zend_execute::ZendGenFrame) -> Obj {
-        let func_name = match oa.scope_lc.as_ref().and_then(|lc| self.classes.get(lc.as_slice())) {
+    pub(crate) fn zend_generator_object(
+        &mut self,
+        oa: &crate::zend_execute::OpArray,
+        zf: crate::zend_execute::ZendGenFrame,
+    ) -> Obj {
+        let func_name = match oa
+            .scope_lc
+            .as_ref()
+            .and_then(|lc| self.classes.get(lc.as_slice()))
+        {
             Some(c) => {
                 let mut n = c.name.as_bytes().to_vec();
                 n.extend_from_slice(b"::");
@@ -691,9 +699,17 @@ impl Vm {
     /// (`dst`: the result's variable): `Some` of the result when it goes on
     /// at once (a generator that already returned), `None` once the
     /// delegation is set up and `g` suspends.
-    pub(crate) fn zend_yield_from(&mut self, g: &Obj, src: Value, dst: Option<u32>) -> VmResult<Option<Value>> {
+    pub(crate) fn zend_yield_from(
+        &mut self,
+        g: &Obj,
+        src: Value,
+        dst: Option<u32>,
+    ) -> VmResult<Option<Value>> {
         if with(g, |d| d.forced_close).unwrap_or(false) {
-            return Err(self.make_throw("Error", "Cannot use \"yield from\" in a force-closed generator"));
+            return Err(self.make_throw(
+                "Error",
+                "Cannot use \"yield from\" in a force-closed generator",
+            ));
         }
         match src.deref().into_owned() {
             Owned::Array(a) => {
@@ -713,7 +729,10 @@ impl Vm {
                 }
                 let cur = self.gen_get_current(&o)?;
                 if Obj::ptr_eq(&cur, g) {
-                    return Err(self.make_throw("Error", "Impossible to yield from the Generator being currently run"));
+                    return Err(self.make_throw(
+                        "Error",
+                        "Impossible to yield from the Generator being currently run",
+                    ));
                 }
                 // `zend_generator_yield_from`.
                 let weak = g.downgrade();
@@ -729,7 +748,10 @@ impl Vm {
                 with(g, |d| d.values = Some(Delegate::Iter(it, 0)));
             }
             _ => {
-                return Err(self.make_throw("Error", "Can use \"yield from\" only with arrays and Traversables"));
+                return Err(self.make_throw(
+                    "Error",
+                    "Can use \"yield from\" only with arrays and Traversables",
+                ));
             }
         }
         with(g, |d| {
@@ -815,7 +837,12 @@ impl Vm {
                         } else if let (Some(t), Some(zf)) = (dst, d.zf.as_ref()) {
                             // The `yield from`'s result variable on C's ops.
                             // SAFETY: the suspended frame's variable.
-                            unsafe { drop(std::ptr::replace(crate::zend_execute::frame_var(zf.ex, t), r)) };
+                            unsafe {
+                                drop(std::ptr::replace(
+                                    crate::zend_execute::frame_var(zf.ex, t),
+                                    r,
+                                ))
+                            };
                         }
                     });
                 } else {
@@ -848,7 +875,8 @@ impl Vm {
         let mark = self.gc_aliases.len();
         for o in objs {
             // SAFETY: an `Obj` is one word; the alias is never dropped.
-            self.gc_aliases.push(unsafe { std::mem::transmute_copy::<Obj, usize>(o) });
+            self.gc_aliases
+                .push(unsafe { std::mem::transmute_copy::<Obj, usize>(o) });
         }
         let r = f(self);
         self.gc_aliases.truncate(mark);
@@ -1025,7 +1053,11 @@ impl Vm {
         // its frames' caller in backtraces (`execute_fake`), as a generator
         // on C's ops is linked to them.
         let link = std::mem::replace(&mut self.zend_gen_link, std::ptr::null_mut());
-        let resumer = if link.is_null() { None } else { Some(std::mem::replace(&mut self.current_execute_data, link)) };
+        let resumer = if link.is_null() {
+            None
+        } else {
+            Some(std::mem::replace(&mut self.current_execute_data, link))
+        };
         // `zend_generator_throw_exception`: an array or iterator delegated
         // to is released with the generator's frame current, the
         // exception thrown in first (a destructor's chained to it).
@@ -1538,7 +1570,9 @@ fn gen_obj(a: &Args) -> Obj {
 /// on the native stack (a generator resumed from a fiber that suspends
 /// inside it would otherwise hold one the collector cannot see).
 fn gen_ref(a: &Args) -> &Obj {
-    a.this.as_ref().expect("instance method called without $this")
+    a.this
+        .as_ref()
+        .expect("instance method called without $this")
 }
 
 fn g_current(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

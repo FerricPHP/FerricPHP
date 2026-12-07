@@ -6961,7 +6961,11 @@ pub struct Vm {
     pub(crate) zend_including: bool,
     /// The unit, source and path of the file that include read, for its
     /// compilation to C's ops.
-    pub(crate) zend_include_src: Option<(std::rc::Rc<crate::compiler::CompiledUnit>, std::rc::Rc<[u8]>, ZStr)>,
+    pub(crate) zend_include_src: Option<(
+        std::rc::Rc<crate::compiler::CompiledUnit>,
+        std::rc::Rc<[u8]>,
+        ZStr,
+    )>,
     /// The caller's `strict_types` for the C-ops function `call_function`
     /// is entering (`ZEND_ARG_USES_STRICT_TYPES()` of its `RECV`s).
     pub(crate) zend_entry_strict: bool,

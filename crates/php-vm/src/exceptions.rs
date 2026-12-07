@@ -265,12 +265,16 @@ impl Vm {
             && unsafe {
                 if crate::zend_execute::is_user_code((*ced).func) {
                     let op = (*(*ced).opline.cast::<crate::zend_op::ZendOp>()).opcode;
-                    (crate::zend_op::op::FRAMELESS_ICALL_0..=crate::zend_op::op::FRAMELESS_ICALL_3).contains(&op)
+                    (crate::zend_op::op::FRAMELESS_ICALL_0..=crate::zend_op::op::FRAMELESS_ICALL_3)
+                        .contains(&op)
                 } else {
                     true
                 }
             }
-            && self.frames.get(self.zend_old_base).is_some_and(|f| f.kind() == FrameKind::Builtin);
+            && self
+                .frames
+                .get(self.zend_old_base)
+                .is_some_and(|f| f.kind() == FrameKind::Builtin);
         self.zend_old_base + usize::from(shown_by_zend)
     }
 
@@ -297,7 +301,13 @@ impl Vm {
             });
             if !old_on_top {
                 // Frames on C's ops: their `prev_execute_data` chain.
-                return crate::zend_execute::fetch_debug_backtrace(self, skip_last, ignore_args, provide_object, limit);
+                return crate::zend_execute::fetch_debug_backtrace(
+                    self,
+                    skip_last,
+                    ignore_args,
+                    provide_object,
+                    limit,
+                );
             }
             // Old frames (a magic method, a constant expression) run above
             // the frames on C's ops: theirs first, then on into C's.
@@ -357,7 +367,13 @@ impl Vm {
             {
                 // A constant expression a frame on C's ops evaluates (a
                 // parameter's default): on into those frames.
-                if let Some(ex) = self.zend_bridges.iter().rev().find(|b| b.0 == idx).map(|b| b.1) {
+                if let Some(ex) = self
+                    .zend_bridges
+                    .iter()
+                    .rev()
+                    .find(|b| b.0 == idx)
+                    .map(|b| b.1)
+                {
                     if !ex.is_null() && f.kind() == FrameKind::ConstExpr {
                         let rest = crate::zend_execute::fetch_debug_backtrace_from(
                             self,
@@ -365,7 +381,11 @@ impl Vm {
                             false,
                             ignore_args,
                             provide_object,
-                            if limit == 0 { 0 } else { limit.saturating_sub(count) },
+                            if limit == 0 {
+                                0
+                            } else {
+                                limit.saturating_sub(count)
+                            },
                         );
                         for (_, v) in rest.iter() {
                             let _ = out.push(v.clone());
@@ -427,7 +447,12 @@ impl Vm {
                 .and_then(|p| self.attribute_call_sites.iter().rev().find(|s| s.0 == p));
             // The first old frame of a call made from C's ops: its call site
             // is the calling frame's op.
-            let bridge = self.zend_bridges.iter().rev().find(|b| b.0 == idx).map(|b| b.1);
+            let bridge = self
+                .zend_bridges
+                .iter()
+                .rev()
+                .find(|b| b.0 == idx)
+                .map(|b| b.1);
             if let Some(ex) = bridge.filter(|ex| {
                 // SAFETY: a live frame on C's ops.
                 !ex.is_null() && unsafe { crate::zend_execute::is_user_code((**ex).func) }
@@ -435,7 +460,10 @@ impl Vm {
                 // SAFETY: a live frame on C's ops, its opline saved.
                 let (file, line) = unsafe { crate::zend_execute::frame_location(ex) };
                 entry.insert(ArrayKey::Str(ZStr::from("file")), Value::Str(file));
-                entry.insert(ArrayKey::Str(ZStr::from("line")), Value::Int(i64::from(line)));
+                entry.insert(
+                    ArrayKey::Str(ZStr::from("line")),
+                    Value::Int(i64::from(line)),
+                );
             } else if bridge.is_some() {
                 // Called by an internal function: `[internal function]`.
             } else if let Some((_, file, line)) = attr_site {
@@ -591,10 +619,13 @@ impl Vm {
                 let include = unsafe {
                     (!ex.is_null()
                         && crate::zend_execute::is_user_code((*ex).func)
-                        && !matches!(self.frames[idx].kind(), FrameKind::Include | FrameKind::Eval))
-                        .then(|| &*(*ex).opline.cast::<crate::zend_op::ZendOp>())
-                        .filter(|o| o.opcode == crate::zend_op::op::INCLUDE_OR_EVAL)
-                        .map(|o| o.extended_value)
+                        && !matches!(
+                            self.frames[idx].kind(),
+                            FrameKind::Include | FrameKind::Eval
+                        ))
+                    .then(|| &*(*ex).opline.cast::<crate::zend_op::ZendOp>())
+                    .filter(|o| o.opcode == crate::zend_op::op::INCLUDE_OR_EVAL)
+                    .map(|o| o.extended_value)
                 };
                 if let Some(k) = include {
                     let fname = match k {
@@ -608,8 +639,14 @@ impl Vm {
                     let (file, line) = unsafe { crate::zend_execute::frame_location(ex) };
                     let mut e = HashTable::new();
                     e.insert(ArrayKey::Str(ZStr::from("file")), Value::Str(file));
-                    e.insert(ArrayKey::Str(ZStr::from("line")), Value::Int(i64::from(line)));
-                    e.insert(ArrayKey::Str(ZStr::from("function")), Value::Str(ZStr::from(fname)));
+                    e.insert(
+                        ArrayKey::Str(ZStr::from("line")),
+                        Value::Int(i64::from(line)),
+                    );
+                    e.insert(
+                        ArrayKey::Str(ZStr::from("function")),
+                        Value::Str(ZStr::from(fname)),
+                    );
                     let _ = out.push(Value::Array(ZArray::from_table(e)));
                     count += 1;
                 }
@@ -620,7 +657,11 @@ impl Vm {
                     false,
                     ignore_args,
                     provide_object,
-                    if limit == 0 { 0 } else { limit.saturating_sub(count) },
+                    if limit == 0 {
+                        0
+                    } else {
+                        limit.saturating_sub(count)
+                    },
                 );
                 for (_, v) in rest.iter() {
                     let _ = out.push(v.clone());

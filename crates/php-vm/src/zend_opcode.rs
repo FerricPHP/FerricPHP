@@ -69,7 +69,10 @@ impl Drop for OpBlock {
             for i in 0..self.last_literal {
                 ptr::drop_in_place(lits.add(i));
             }
-            alloc::dealloc(self.base.as_ptr(), Self::layout(self.last, self.last_literal));
+            alloc::dealloc(
+                self.base.as_ptr(),
+                Self::layout(self.last, self.last_literal),
+            );
         }
     }
 }
@@ -173,7 +176,8 @@ pub fn pass_two(mut ops: Vec<ZendOp>, mut literals: Vec<Value>, info: PassTwo) -
                         let off = i64::from(jmp_target(at, n) as i32);
                         nt.insert(k.clone(), Value::Int(off));
                     }
-                    literals[opline.op2 as usize] = Value::Array(php_runtime::ZArray::from_table(nt));
+                    literals[opline.op2 as usize] =
+                        Value::Array(php_runtime::ZArray::from_table(nt));
                 }
                 opline.extended_value = jmp_target(at, opline.extended_value);
             }
@@ -282,10 +286,19 @@ mod tests {
         assert_eq!(ops[0].op2, 80);
         // SAFETY: ops of the block, their operands as `pass_two` made them.
         unsafe {
-            assert_eq!((*rt_constant(&raw const ops[0], ops[0].op1)).as_int(), Some(1));
+            assert_eq!(
+                (*rt_constant(&raw const ops[0], ops[0].op1)).as_int(),
+                Some(1)
+            );
             let s = &*rt_constant(&raw const ops[2], ops[2].op1);
-            assert_eq!(s.as_str().map(|z| z.as_bytes().to_vec()), Some(b"s".to_vec()));
-            assert_eq!(op_jmp_addr(&raw const ops[1], ops[1].op1), &raw const ops[0]);
+            assert_eq!(
+                s.as_str().map(|z| z.as_bytes().to_vec()),
+                Some(b"s".to_vec())
+            );
+            assert_eq!(
+                op_jmp_addr(&raw const ops[1], ops[1].op1),
+                &raw const ops[0]
+            );
         }
         // The literals start 16-byte aligned after the 96 bytes of ops.
         let gap = block.literals().as_ptr() as usize - ops.as_ptr() as usize;
@@ -305,7 +318,6 @@ mod tests {
         assert_eq!(block.ops()[0].opcode, crate::zend_op::op::GENERATOR_RETURN);
     }
 }
-
 
 /// `zend_live_range`: temporary `var` (a frame offset, its kind in the low
 /// bits) is live from op `start` up to op `end`, so an exception thrown in
@@ -336,9 +348,20 @@ pub const ZEND_LIVE_MASK: u32 = 7;
 const ZEND_FREE_ON_RETURN: u32 = 1;
 
 /// `emit_live_range_raw`.
-fn emit_live_range_raw(out: &mut Vec<LiveRange>, last_var: u32, var_num: u32, kind: u32, start: u32, end: u32) {
+fn emit_live_range_raw(
+    out: &mut Vec<LiveRange>,
+    last_var: u32,
+    var_num: u32,
+    kind: u32,
+    start: u32,
+    end: u32,
+) {
     debug_assert!(start < end);
-    out.push(LiveRange { var: ex_num_to_var(last_var + var_num) | kind, start, end });
+    out.push(LiveRange {
+        var: ex_num_to_var(last_var + var_num) | kind,
+        start,
+        end,
+    });
 }
 
 /// Whether `opcode` is a call's start (`ZEND_INIT_*`, `ZEND_NEW`).
@@ -360,13 +383,26 @@ fn is_init_call(opcode: u8) -> bool {
 /// `emit_live_range`: the range of temporary `var_num` from its definition
 /// at op `start` to its use at op `end`, by the kind of definition.
 #[allow(clippy::cast_possible_truncation)]
-fn emit_live_range(ops: &[ZendOp], out: &mut Vec<LiveRange>, last_var: u32, var_num: u32, mut start: u32, end: u32) {
+fn emit_live_range(
+    ops: &[ZendOp],
+    out: &mut Vec<LiveRange>,
+    last_var: u32,
+    var_num: u32,
+    mut start: u32,
+    end: u32,
+) {
     let def = &ops[start as usize];
     let kind = match def.opcode {
         // Never the first definition.
         op::ADD_ARRAY_ELEMENT | op::ADD_ARRAY_UNPACK | op::ROPE_ADD => return,
         // A boolean, a class, a `FAST_CALL`: nothing to destroy.
-        op::JMPZ_EX | op::JMPNZ_EX | op::BOOL | op::BOOL_NOT | op::FETCH_CLASS | op::DECLARE_ANON_CLASS | op::FAST_CALL => {
+        op::JMPZ_EX
+        | op::JMPNZ_EX
+        | op::BOOL
+        | op::BOOL_NOT
+        | op::FETCH_CLASS
+        | op::DECLARE_ANON_CLASS
+        | op::FAST_CALL => {
             return;
         }
         op::BEGIN_SILENCE => {
@@ -391,14 +427,24 @@ fn emit_live_range(ops: &[ZendOp], out: &mut Vec<LiveRange>, last_var: u32, var_
                 let o = ops[at as usize].opcode;
                 if is_init_call(o) {
                     level += 1;
-                } else if matches!(o, op::DO_FCALL | op::DO_FCALL_BY_NAME | op::DO_ICALL | op::DO_UCALL) {
+                } else if matches!(
+                    o,
+                    op::DO_FCALL | op::DO_FCALL_BY_NAME | op::DO_ICALL | op::DO_UCALL
+                ) {
                     if level == 0 {
                         break;
                     }
                     level -= 1;
                 }
             }
-            emit_live_range_raw(out, last_var, var_num, ZEND_LIVE_NEW, orig_start + 1, start + 1);
+            emit_live_range_raw(
+                out,
+                last_var,
+                var_num,
+                ZEND_LIVE_NEW,
+                orig_start + 1,
+                start + 1,
+            );
             if start + 1 == end {
                 return;
             }
@@ -419,7 +465,14 @@ fn emit_live_range(ops: &[ZendOp], out: &mut Vec<LiveRange>, last_var: u32, var_
                 block_start -= 1;
             }
             if block_start as u32 != end {
-                emit_live_range_raw(out, last_var, var_num, ZEND_LIVE_TMPVAR, block_start as u32, end);
+                emit_live_range_raw(
+                    out,
+                    last_var,
+                    var_num,
+                    ZEND_LIVE_TMPVAR,
+                    block_start as u32,
+                    end,
+                );
             }
             let mut use_at = end as usize;
             loop {
@@ -435,7 +488,14 @@ fn emit_live_range(ops: &[ZendOp], out: &mut Vec<LiveRange>, last_var: u32, var_
                     break;
                 }
             }
-            emit_live_range_raw(out, last_var, var_num, ZEND_LIVE_TMPVAR, start + 1, use_at as u32);
+            emit_live_range_raw(
+                out,
+                last_var,
+                var_num,
+                ZEND_LIVE_TMPVAR,
+                start + 1,
+                use_at as u32,
+            );
             return;
         }
         _ => {
@@ -448,7 +508,10 @@ fn emit_live_range(ops: &[ZendOp], out: &mut Vec<LiveRange>, last_var: u32, var_
 
 /// These ops only change their result, not make it.
 fn is_fake_def(o: &ZendOp) -> bool {
-    matches!(o.opcode, op::ROPE_ADD | op::ADD_ARRAY_ELEMENT | op::ADD_ARRAY_UNPACK)
+    matches!(
+        o.opcode,
+        op::ROPE_ADD | op::ADD_ARRAY_ELEMENT | op::ADD_ARRAY_UNPACK
+    )
 }
 
 /// These ops do not consume their first operand: something later frees it.
@@ -505,11 +568,14 @@ pub fn calc_live_ranges(ops: &mut [ZendOp], last_var: u32, t: u32) -> Vec<LiveRa
                     // `OP_DATA` is part of the op before it.
                     last_use[var_num as usize] = opnum - u32::from(o.opcode == op::OP_DATA);
                 }
-            } else if (o.opcode == op::FREE || o.opcode == op::FE_FREE) && o.extended_value & ZEND_FREE_ON_RETURN != 0 {
+            } else if (o.opcode == op::FREE || o.opcode == op::FE_FREE)
+                && o.extended_value & ZEND_FREE_ON_RETURN != 0
+            {
                 let mut jump_offset = 1usize;
                 while {
                     let n = &ops[opnum as usize + jump_offset];
-                    (n.opcode == op::FREE || n.opcode == op::FE_FREE) && n.extended_value & ZEND_FREE_ON_RETURN != 0
+                    (n.opcode == op::FREE || n.opcode == op::FE_FREE)
+                        && n.extended_value & ZEND_FREE_ON_RETURN != 0
                 } {
                     jump_offset += 1;
                 }
@@ -524,7 +590,11 @@ pub fn calc_live_ranges(ops: &mut [ZendOp], last_var: u32, t: u32) -> Vec<LiveRa
                         &mut out,
                         last_var,
                         var_num,
-                        if o.opcode == op::FE_FREE { ZEND_LIVE_LOOP } else { ZEND_LIVE_TMPVAR },
+                        if o.opcode == op::FE_FREE {
+                            ZEND_LIVE_LOOP
+                        } else {
+                            ZEND_LIVE_TMPVAR
+                        },
                         opnum + jump_offset as u32 + 1,
                         opnum_last_use,
                     );

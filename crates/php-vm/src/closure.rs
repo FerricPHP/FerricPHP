@@ -53,7 +53,11 @@ impl Clone for ZendClosureFunc {
 
 impl std::fmt::Debug for ZendClosureFunc {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(if self.0.get().is_some() { "ZendClosureFunc(made)" } else { "ZendClosureFunc" })
+        f.write_str(if self.0.get().is_some() {
+            "ZendClosureFunc(made)"
+        } else {
+            "ZendClosureFunc"
+        })
     }
 }
 
@@ -100,7 +104,8 @@ pub(crate) struct ZendClosureCall {
 /// (`Closure::call` gives another, its own copy in C).
 pub(crate) fn closure_call_is_own(o: &Obj, this: Option<&Obj>, scope: Option<&Rc<Class>>) -> bool {
     object::internal::<ClosureData, _>(o, |d| {
-        d.this.as_ref().map(crate::zend_execute::obj_word) == this.map(crate::zend_execute::obj_word)
+        d.this.as_ref().map(crate::zend_execute::obj_word)
+            == this.map(crate::zend_execute::obj_word)
             && d.scope.as_ref().map(Rc::as_ptr) == scope.map(Rc::as_ptr)
     })
     .unwrap_or(false)
@@ -139,7 +144,8 @@ pub(crate) fn zend_closure_call(o: &Obj) -> Option<ZendClosureCall> {
             unsafe {
                 if !same_scope {
                     std::ptr::write(&raw mut oa.scope_lc, scope_lc);
-                    let cache: Box<[std::cell::Cell<usize>]> = base.cache.iter().map(|_| std::cell::Cell::new(0)).collect();
+                    let cache: Box<[std::cell::Cell<usize>]> =
+                        base.cache.iter().map(|_| std::cell::Cell::new(0)).collect();
                     std::ptr::write(&raw mut oa.cache, cache);
                 }
             }
@@ -148,14 +154,21 @@ pub(crate) fn zend_closure_call(o: &Obj) -> Option<ZendClosureCall> {
             oa.scope_ptr = std::cell::Cell::new(0);
             oa.closure_data = std::ptr::from_ref(d);
             oa.closure_obj = crate::zend_execute::obj_word(o);
-            let made = Box::new(ClosureOpArray { oa, own_scope: !same_scope, own_cache: !same_scope });
+            let made = Box::new(ClosureOpArray {
+                oa,
+                own_scope: !same_scope,
+                own_cache: !same_scope,
+            });
             let _ = d.zend.0.set(made);
             d.zend.0.get()?
         }
     };
     let oa: *const crate::zend_execute::OpArray = &raw const *copy.oa;
     let this = d.this.as_ref().map(|t| crate::zend_execute::obj_word(t));
-    let called = d.called.as_ref().map_or(0, crate::zend_execute::called_scope_word);
+    let called = d
+        .called
+        .as_ref()
+        .map_or(0, crate::zend_execute::called_scope_word);
     Some(ZendClosureCall { oa, this, called })
 }
 
@@ -370,7 +383,9 @@ impl Vm {
             let cached = f.statics.borrow().first().cloned().flatten();
             if let Some(r) = cached {
                 if let Owned::Object(o) = r.get().into_owned() {
-                    let same = object::internal::<ClosureData, _>(&o, |d| same_class(d.called.as_ref(), called.as_ref()));
+                    let same = object::internal::<ClosureData, _>(&o, |d| {
+                        same_class(d.called.as_ref(), called.as_ref())
+                    });
                     if same == Some(true) {
                         return o;
                     }

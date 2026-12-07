@@ -442,7 +442,9 @@ impl Vm {
     pub(crate) fn uses_strict_types(&self) -> bool {
         if self.zend_on_top() {
             // SAFETY: the chain of live frames on C's ops.
-            return unsafe { crate::zend_execute::innermost_user_strict(self.current_execute_data) };
+            return unsafe {
+                crate::zend_execute::innermost_user_strict(self.current_execute_data)
+            };
         }
         self.frames
             .iter()

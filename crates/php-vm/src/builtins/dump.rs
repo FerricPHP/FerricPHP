@@ -466,7 +466,10 @@ fn in_word_holders(vm: &Vm) -> HashMap<(usize, usize), usize> {
     // The innermost frame, when a builtin's, is the dumping function's: its
     // slots are the argument slots, and `rc()` adds the one a sent argument
     // is in.
-    let own = vm.frames.last().is_some_and(|f| f.kind() == crate::vm::FrameKind::Builtin);
+    let own = vm
+        .frames
+        .last()
+        .is_some_and(|f| f.kind() == crate::vm::FrameKind::Builtin);
     for idx in 0..vm.frames.len().saturating_sub(usize::from(own)) {
         let Some(frame) = vm.frames.get(idx) else {
             continue;
@@ -480,7 +483,8 @@ fn in_word_holders(vm: &Vm) -> HashMap<(usize, usize), usize> {
     // The compiled variables of the frames on C's ops: the running chain
     // and those the old frames were bridged from, each frame once.
     let mut seen = HashSet::new();
-    let starts = std::iter::once(vm.current_execute_data).chain(vm.zend_bridges.iter().map(|b| b.1));
+    let starts =
+        std::iter::once(vm.current_execute_data).chain(vm.zend_bridges.iter().map(|b| b.1));
     for mut ex in starts {
         // SAFETY: the chains of live frames on C's ops.
         unsafe {
@@ -743,7 +747,16 @@ pub(crate) fn var_dump(
                 let n = rc_of(r.refcount() as usize, z, r.addr());
                 out.put(format!("reference refcount({n}) {{\n").as_bytes());
                 let inner = r.get();
-                var_dump(vm, out, &inner, level + 2, Some(Zval { extra: 1, sent: false }))?;
+                var_dump(
+                    vm,
+                    out,
+                    &inner,
+                    level + 2,
+                    Some(Zval {
+                        extra: 1,
+                        sent: false,
+                    }),
+                )?;
                 if level > 1 {
                     out.spaces(level - 1);
                 }
@@ -843,7 +856,16 @@ pub(crate) fn var_dump(
                     continue;
                 };
                 put_key(out, k, level);
-                var_dump(vm, out, v, level + 2, zv.map(|_| Zval { extra: 0, sent: false }))?;
+                var_dump(
+                    vm,
+                    out,
+                    v,
+                    level + 2,
+                    zv.map(|_| Zval {
+                        extra: 0,
+                        sent: false,
+                    }),
+                )?;
             }
             if level > 1 {
                 out.spaces(level - 1);
@@ -977,7 +999,16 @@ fn var_dump_object(
         put_property_key(out, k, level);
         match slot {
             PropertySlot::Value(v) => {
-                var_dump(vm, out, v, level + 2, zv.map(|_| Zval { extra: 0, sent: false }))?;
+                var_dump(
+                    vm,
+                    out,
+                    v,
+                    level + 2,
+                    zv.map(|_| Zval {
+                        extra: 0,
+                        sent: false,
+                    }),
+                )?;
             }
             PropertySlot::Uninitialized(t) => {
                 out.spaces(level + 1);
@@ -1258,8 +1289,26 @@ mod tests {
 
     #[test]
     fn refcounts_subtract_own_handles() {
-        assert_eq!(rc(5, Zval { extra: 2, sent: true }), 3);
-        assert_eq!(rc(1, Zval { extra: 2, sent: true }), 1);
+        assert_eq!(
+            rc(
+                5,
+                Zval {
+                    extra: 2,
+                    sent: true
+                }
+            ),
+            3
+        );
+        assert_eq!(
+            rc(
+                1,
+                Zval {
+                    extra: 2,
+                    sent: true
+                }
+            ),
+            1
+        );
     }
 
     #[derive(Clone, Default)]

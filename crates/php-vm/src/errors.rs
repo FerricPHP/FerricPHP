@@ -131,7 +131,10 @@ impl Vm {
     /// C's ops was bridged into the old frames (its first frame, or the
     /// frames' end when none is pushed yet), the innermost user frame on
     /// C's ops below it.
-    pub(crate) fn old_frames_location(&self, skip: impl Fn(&crate::vm::Frame) -> bool) -> Option<(ZStr, u32)> {
+    pub(crate) fn old_frames_location(
+        &self,
+        skip: impl Fn(&crate::vm::Frame) -> bool,
+    ) -> Option<(ZStr, u32)> {
         for idx in (0..=self.frames.len()).rev() {
             if let Some(f) = self.frames.get(idx) {
                 if !skip(f) {
@@ -207,7 +210,11 @@ impl Vm {
         let (b, depth, args, n) = self.zend_bare_icall;
         if !b.is_null() && depth == self.frames.len() {
             // SAFETY: the call's arguments, alive while it runs.
-            let args = php_runtime::ZArray::from_values(unsafe { std::slice::from_raw_parts(args, n) }.iter().cloned());
+            let args = php_runtime::ZArray::from_values(
+                unsafe { std::slice::from_raw_parts(args, n) }
+                    .iter()
+                    .cloned(),
+            );
             return self.trace_args_list(&args);
         }
         let Some(idx) = self

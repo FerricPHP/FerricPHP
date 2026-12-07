@@ -4186,7 +4186,9 @@ impl Vm {
             // SAFETY: the chain of live frames on C's ops.
             return unsafe { crate::zend_execute::frame_scope(self, self.current_execute_data) };
         }
-        self.frames.get(self.frames.len().wrapping_sub(2)).and_then(|f| f.scope().cloned())
+        self.frames
+            .get(self.frames.len().wrapping_sub(2))
+            .and_then(|f| f.scope().cloned())
     }
 
     /// The called scope of a builtin's caller (`zend_get_called_scope`):
@@ -4196,7 +4198,9 @@ impl Vm {
             // SAFETY: the chain of live frames on C's ops.
             return unsafe { crate::zend_execute::frame_called(self, self.current_execute_data) };
         }
-        self.frames.get(self.frames.len().wrapping_sub(2)).and_then(|f| f.called().cloned())
+        self.frames
+            .get(self.frames.len().wrapping_sub(2))
+            .and_then(|f| f.called().cloned())
     }
 
     /// `f` run with `EG(fake_scope)` set to `scope` when the innermost

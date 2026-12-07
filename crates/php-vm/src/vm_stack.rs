@@ -470,7 +470,12 @@ impl VmStack {
     ///
     /// # Safety
     /// `call` is the top frame of this stack, `passed` its arguments.
-    pub unsafe fn extend_call_frame(&mut self, call: *mut ExecuteData, passed: u32, additional: u32) -> *mut ExecuteData {
+    pub unsafe fn extend_call_frame(
+        &mut self,
+        call: *mut ExecuteData,
+        passed: u32,
+        additional: u32,
+    ) -> *mut ExecuteData {
         // SAFETY: the caller's; `top` and `end` bound the current page.
         unsafe {
             let free = self.end.offset_from(self.top) as usize;
@@ -484,7 +489,11 @@ impl VmStack {
             ptr::copy_nonoverlapping(call, new_call, 1);
             (*new_call).add_call_flag(call_info::ALLOCATED);
             if passed != 0 {
-                ptr::copy_nonoverlapping(ExecuteData::var_num(call, 0), ExecuteData::var_num(new_call, 0), passed as usize);
+                ptr::copy_nonoverlapping(
+                    ExecuteData::var_num(call, 0),
+                    ExecuteData::var_num(new_call, 0),
+                    passed as usize,
+                );
             }
             // The frame leaves the previous page.
             let prev = (*self.page).prev;

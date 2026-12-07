@@ -615,7 +615,13 @@ impl Vm {
                 *pos = p + 1;
                 (v, k)
             })),
-            ForeachIter::Props { subject, target, keys, pos, by_ref } => {
+            ForeachIter::Props {
+                subject,
+                target,
+                keys,
+                pos,
+                by_ref,
+            } => {
                 let by_ref = *by_ref;
                 let obj = match subject.deref().into_owned() {
                     // A lazy object initialized first by reference (the
@@ -630,7 +636,9 @@ impl Vm {
                     *pos = 0;
                     *target = current;
                 }
-                Ok(self.fetch_next_prop(&obj, keys, pos, by_ref)?.map(|(k, v)| (v, Some(k))))
+                Ok(self
+                    .fetch_next_prop(&obj, keys, pos, by_ref)?
+                    .map(|(k, v)| (v, Some(k))))
             }
             ForeachIter::Iterator { obj, started, .. } => {
                 let obj = obj.clone();
@@ -643,7 +651,11 @@ impl Vm {
                     return Ok(None);
                 }
                 let v = self.call_iter_method(&obj, iter_funcs::CURRENT)?;
-                let k = if want_key { Some(self.call_iter_method(&obj, iter_funcs::KEY)?) } else { None };
+                let k = if want_key {
+                    Some(self.call_iter_method(&obj, iter_funcs::KEY)?)
+                } else {
+                    None
+                };
                 Ok(Some((v, k)))
             }
             ForeachIter::Generator { obj, started, .. } => {

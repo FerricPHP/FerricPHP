@@ -262,13 +262,13 @@ fn constant_class(vm: &mut Vm, name: &[u8], silent: bool) -> VmResult<Option<Rc<
             vm.caller_called()
         } else {
             vm.frames
-            .iter()
-            .rev()
-            .find(|f| f.kind() != FrameKind::Builtin)
-            .and_then(|f| match f.this_ref() {
-                Some(t) => Some(object::class_of(t).clone()),
-                None => f.called().cloned(),
-            })
+                .iter()
+                .rev()
+                .find(|f| f.kind() != FrameKind::Builtin)
+                .and_then(|f| match f.this_ref() {
+                    Some(t) => Some(object::class_of(t).clone()),
+                    None => f.called().cloned(),
+                })
         };
         return match called {
             Some(c) => Ok(Some(c)),
@@ -372,8 +372,7 @@ fn get_class(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     match a.get(0).map(Value::into_owned) {
         Some(Owned::Object(o)) => Ok(Value::Str(object::class_of(&o).name.clone())),
         Some(_) => Ok(Value::Bool(false)),
-        None => match vm.caller_scope()
-        {
+        None => match vm.caller_scope() {
             Some(c) => {
                 vm.deprecated("Calling get_class() without arguments is deprecated")?;
                 Ok(Value::Str(c.name.clone()))

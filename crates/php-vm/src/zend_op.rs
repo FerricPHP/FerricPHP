@@ -341,7 +341,12 @@ pub unsafe fn ex_var(ex: *mut ExecuteData, var: u32) -> *mut Value {
 #[must_use]
 pub unsafe fn rt_constant(opline: *const ZendOp, node: ZnodeOp) -> *const Value {
     // SAFETY: the caller's.
-    unsafe { opline.cast::<u8>().offset(node as i32 as isize).cast::<Value>() }
+    unsafe {
+        opline
+            .cast::<u8>()
+            .offset(node as i32 as isize)
+            .cast::<Value>()
+    }
 }
 
 /// `OP_JMP_ADDR(opline, node)` (`ZEND_OFFSET_TO_OPLINE`): the op at signed
@@ -355,7 +360,12 @@ pub unsafe fn rt_constant(opline: *const ZendOp, node: ZnodeOp) -> *const Value 
 #[must_use]
 pub unsafe fn op_jmp_addr(opline: *const ZendOp, node: ZnodeOp) -> *const ZendOp {
     // SAFETY: the caller's.
-    unsafe { opline.cast::<u8>().offset(node as i32 as isize).cast::<ZendOp>() }
+    unsafe {
+        opline
+            .cast::<u8>()
+            .offset(node as i32 as isize)
+            .cast::<ZendOp>()
+    }
 }
 
 /// The value operand `node` of type `T` names, for reading

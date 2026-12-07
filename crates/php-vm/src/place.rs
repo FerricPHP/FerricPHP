@@ -639,7 +639,8 @@ fn string_container_step(
     diags: &mut Diags,
 ) -> Step {
     // A by-reference fetch on C's ops ends at `Here`: its error is the reference's.
-    let last = i + 1 == segs.len() || (matches!(segs.get(i + 1), Some(RSeg::Here)) && matches!(wop, WOp::MakeRef));
+    let last = i + 1 == segs.len()
+        || (matches!(segs.get(i + 1), Some(RSeg::Here)) && matches!(wop, WOp::MakeRef));
     let unset = matches!(wop, WOp::Unset);
     if unset && last {
         return Step::Err(WalkErr::Error("Cannot unset string offsets".into()));
@@ -1807,7 +1808,8 @@ fn finish_deferred_at(done: Value, d: &mut DeferredRead, container: &Value, segs
             }
         }
         DeferredHit::Slot => {
-            let v = last_entry(container, segs, 0, &d.src).and_then(|e| store_self_reference(&segs[e..], &d.src));
+            let v = last_entry(container, segs, 0, &d.src)
+                .and_then(|e| store_self_reference(&segs[e..], &d.src));
             Step::Done(v.unwrap_or(Value::Null))
         }
     }
@@ -3742,10 +3744,22 @@ impl Vm {
     ///
     /// # Safety
     /// `slot` is valid and nothing else accesses it during the walk.
-    pub(crate) unsafe fn descend_slot(&mut self, slot: *mut Value, segs: &[RSeg], wop: WOp) -> VmResult<Value> {
+    pub(crate) unsafe fn descend_slot(
+        &mut self,
+        slot: *mut Value,
+        segs: &[RSeg],
+        wop: WOp,
+    ) -> VmResult<Value> {
         self.descend_with(segs, wop, |sg, w, d| {
             // SAFETY: the caller's.
-            descend(php_runtime::Slot::from_mut(unsafe { &mut *slot }), sg, 0, w, d, false)
+            descend(
+                php_runtime::Slot::from_mut(unsafe { &mut *slot }),
+                sg,
+                0,
+                w,
+                d,
+                false,
+            )
         })
     }
 
@@ -3765,7 +3779,10 @@ impl Vm {
         pending_value: Option<ZStr>,
         wop: WOp,
     ) -> VmResult<Value> {
-        let mut segs = Segs { v: segs, reads: false };
+        let mut segs = Segs {
+            v: segs,
+            reads: false,
+        };
         if let Some((i, n)) = pending {
             segs.add_read(i, n);
         }
@@ -3787,7 +3804,9 @@ impl Vm {
         value: impl FnOnce(&mut Vm) -> VmResult<WOp>,
     ) -> VmResult<Value> {
         let (cell, fl) = self.static_prop_cell_flags(cls, name)?;
-        let base = if fl & crate::func::flags::SET_MASK != 0 && self.check_static_set_access(cls, name, &cell, sw)? {
+        let base = if fl & crate::func::flags::SET_MASK != 0
+            && self.check_static_set_access(cls, name, &cell, sw)?
+        {
             RBase::Undef(name.clone())
         } else {
             RBase::Cell(cell)
@@ -3825,7 +3844,11 @@ impl Vm {
         };
         let old = cell.borrow().deref();
         let mut nv = old.clone();
-        let step = if inc { ops::increment(&mut nv, self) } else { ops::decrement(&mut nv, self) };
+        let step = if inc {
+            ops::increment(&mut nv, self)
+        } else {
+            ops::decrement(&mut nv, self)
+        };
         step.map_err(|e| self.rt_throw(e))?;
         let _guard = crate::typed_refs::IncDecGuard::new(inc, &old, &nv);
         let new = self.write_place_inner(base, &[], WOp::Assign(nv), false)?;
@@ -3834,7 +3857,10 @@ impl Vm {
 
     /// [`Vm::zend_walk_slot`] from object `o` (`$this->...`).
     pub(crate) fn zend_walk_obj(&mut self, o: Obj, segs: Vec<RSeg>, wop: WOp) -> VmResult<Value> {
-        let segs = Segs { v: segs, reads: false };
+        let segs = Segs {
+            v: segs,
+            reads: false,
+        };
         self.obj_walk(o, &segs, 0, wop)
     }
 
@@ -3853,9 +3879,21 @@ impl Vm {
         pending: Option<ZStr>,
         rw: bool,
     ) -> VmResult<Value> {
-        let wop = if rw { WOp::FetchRw } else { WOp::Assign(Value::Null) };
+        let wop = if rw {
+            WOp::FetchRw
+        } else {
+            WOp::Assign(Value::Null)
+        };
         // SAFETY: the caller's.
-        unsafe { self.zend_walk_slot(slot, vec![seg, RSeg::Here], pending.map(|n| (0, n)), None, wop) }
+        unsafe {
+            self.zend_walk_slot(
+                slot,
+                vec![seg, RSeg::Here],
+                pending.map(|n| (0, n)),
+                None,
+                wop,
+            )
+        }
     }
 
     /// Runs `f` (a fetch's walk) with its string-offset error saying "as an
@@ -3885,7 +3923,11 @@ impl Vm {
 
     /// [`Vm::fetch_w_slot`] of a property of object `o` (`$this->name`).
     pub(crate) fn fetch_w_obj(&mut self, o: Obj, name: ZStr, rw: bool) -> VmResult<Value> {
-        let wop = if rw { WOp::FetchRw } else { WOp::Assign(Value::Null) };
+        let wop = if rw {
+            WOp::FetchRw
+        } else {
+            WOp::Assign(Value::Null)
+        };
         self.zend_walk_obj(o, vec![RSeg::Prop(name), RSeg::Here], wop)
     }
 
@@ -3897,14 +3939,31 @@ impl Vm {
     ///
     /// # Safety
     /// `slot` is a live frame slot, not reached through `src`'s borrow.
-    pub(crate) unsafe fn descend_slot_deref(&mut self, slot: *mut Value, segs: &[RSeg], src: PhpRef) -> VmResult<Value> {
-        let mut wop = WOp::AssignDeref(Box::new(DeferredRead { src, hit: DeferredHit::None }));
+    pub(crate) unsafe fn descend_slot_deref(
+        &mut self,
+        slot: *mut Value,
+        segs: &[RSeg],
+        src: PhpRef,
+    ) -> VmResult<Value> {
+        let mut wop = WOp::AssignDeref(Box::new(DeferredRead {
+            src,
+            hit: DeferredHit::None,
+        }));
         let mut diags = Vec::new();
         // SAFETY: the caller's.
-        let step = descend(php_runtime::Slot::from_mut(unsafe { &mut *slot }), segs, 0, &mut wop, &mut diags, false);
+        let step = descend(
+            php_runtime::Slot::from_mut(unsafe { &mut *slot }),
+            segs,
+            0,
+            &mut wop,
+            &mut diags,
+            false,
+        );
         let step = match (step, &mut wop) {
             // SAFETY: as above; the walk's borrows are released.
-            (Step::Done(v), WOp::AssignDeref(d)) => finish_deferred_at(v, d, unsafe { &*slot }, segs),
+            (Step::Done(v), WOp::AssignDeref(d)) => {
+                finish_deferred_at(v, d, unsafe { &*slot }, segs)
+            }
             (s, _) => s,
         };
         let flushed = self.flush_diags(diags);
@@ -4558,7 +4617,9 @@ impl Vm {
                         let other = Value::from(other);
                         // An increment walks twice (read, then write): the
                         // write walk reports. A fetch on C's ops walks once.
-                        if !matches!(wop, WOp::FetchRw) || matches!(segs.get(i + 1), Some(RSeg::Here)) {
+                        if !matches!(wop, WOp::FetchRw)
+                            || matches!(segs.get(i + 1), Some(RSeg::Here))
+                        {
                             self.notice(&format!(
                                 "Indirect modification of overloaded element of {} has no effect",
                                 object::class_of(&obj).name
@@ -6433,16 +6494,15 @@ impl Vm {
             Owned::Str(s) => {
                 let off = match k.kind() {
                     Kind::Int(i) => Some(*i),
-                    Kind::Str(ks) => match php_runtime::numeric::is_numeric_string_ex(
-                        ks.as_bytes(),
-                        false,
-                    ) {
-                        Some(n) => match n.value {
-                            php_runtime::numeric::Number::Int(i) => Some(i),
-                            php_runtime::numeric::Number::Float(_) => None,
-                        },
-                        None => None,
-                    },
+                    Kind::Str(ks) => {
+                        match php_runtime::numeric::is_numeric_string_ex(ks.as_bytes(), false) {
+                            Some(n) => match n.value {
+                                php_runtime::numeric::Number::Int(i) => Some(i),
+                                php_runtime::numeric::Number::Float(_) => None,
+                            },
+                            None => None,
+                        }
+                    }
                     Kind::Float(d) => Some(self.isset_float_string_offset(*d)?),
                     Kind::Bool(b) => Some(i64::from(*b)),
                     Kind::Undef | Kind::Null => Some(0),
