@@ -783,7 +783,9 @@ callgrind_annotate --inclusive=yes target/timing-apps/profile/ours-wordpress-hom
 
 `CORES` (default 8) pins the servers, as for the rest of `timing.py`.
 Under callgrind a request runs about 50 times slower: two pages take
-about 2 minutes, all 25 pages of both apps about 25-30.
+about 2 minutes, all 25 pages of both apps about 17. Our server runs with
+its response cache off (`--response-cache 0`), so every counted request
+runs PHP, as on C's `php -S`.
 
 What it prints:
 

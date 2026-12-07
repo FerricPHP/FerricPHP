@@ -29,7 +29,8 @@ target/timing-apps/profile/<engine>-<app>-<page>-<uncached|cached>.callgrind
 for callgrind_annotate.
 
 Under callgrind a request runs about 50 times slower: all 25 pages of both
-apps take about 15-25 minutes on one core. --filter limits the pages
+apps take about 17 minutes on one core. php-server's response cache is off
+(every counted request runs PHP, as on C's `php -S`). --filter limits the pages
 (apps/<app>/<page>).
 
 usage: python3 perf/bench/profile_apps.py [<candidate-php>] [--ref PHP] [--filter RX]
@@ -66,6 +67,10 @@ ENGINES = (('c', 'C'), ('o', 'ours'))
 CPU_REPEATS = 5
 CPU_EVENTS = ('instructions:u', 'cycles:u', 'L1-icache-load-misses', 'iTLB-load-misses')
 TOP = 25
+# php-server's response cache off: every counted request runs PHP, as on
+# C's `php -S`, which has none (load.php's answers are cacheable, and the
+# cache would answer its repeats without PHP).
+OURS_ARGS = ('--response-cache', '0')
 
 # Areas, first match wins: (area, part of ours, pattern on ours' function
 # names, pattern on C's or None). A function callgrind could not name is
@@ -283,7 +288,7 @@ def profile_engine(key, binary, app, port, pages, login, work, cores, log):
     eng = dict(ENGINES)[key]
     prefix = os.path.join(OUT, f'.raw-{eng}-{app}')
     p = ta.serve(binary, work, port, cores, log, jit=False, wrap=callgrind_wrap(prefix),
-                 wait_s=300)
+                 wait_s=300, ours_args=OURS_ARGS)
     files = {}
     try:
         callgrind_control(p.pid, '--instr=on')
@@ -339,7 +344,7 @@ def perf_stat(pid, work):
 def cpu_engine(key, binary, port, pages, login, work, cores, log):
     """{label: {event: count per request}} of one engine serving one app
     natively: each page's requests after its first."""
-    p = ta.serve(binary, work, port, cores, log, jit=False)
+    p = ta.serve(binary, work, port, cores, log, jit=False, ours_args=OURS_ARGS)
     out = {}
     try:
         client = ta.Client(port)

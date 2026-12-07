@@ -45,7 +45,7 @@ by area (interpreter, calls, arrays, strings, allocation, ...) with each
 area's share of the gap, and the functions with the most instructions, with
 their calls and instructions per call; then the CPU's view of the cached
 requests (perf stat: cycles, instructions per cycle, L1 instruction-cache
-and iTLB misses). It has no verdict. About 15-25 minutes for all pages.
+and iTLB misses). It has no verdict. About 17 minutes for all pages.
 
 usage: python3 perf/bench/timing.py [<candidate-php>] [--ref PHP (default /usr/bin/php8.5)] [--filter RX] [--rounds N]
                                     [--no-build] [--apps | --apps-only | --no-apps] [--no-funcs | --funcs-only]

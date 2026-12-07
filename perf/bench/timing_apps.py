@@ -247,18 +247,18 @@ C_JIT = ['-d', 'opcache.jit=tracing', '-d', 'opcache.jit_buffer_size=64M']
 CONFIGS = {'cj': ('c', True), 'oj': ('o', True), 'cn': ('c', False), 'on': ('o', False)}
 
 
-def serve(binary, work, port, cores, log, jit=None, wrap=(), wait_s=10):
+def serve(binary, work, port, cores, log, jit=None, wrap=(), wait_s=10, ours_args=()):
     """Start `binary` serving `work` on `port`: php-server's flags, or php -S.
     `jit`: True or False sets the JIT on or off as CONFIGS says; None leaves
     the binary's default. `wrap`: a command the server runs under (as
     `valgrind --tool=callgrind ...`); `wait_s`: how long it may take to open
-    its port."""
+    its port; `ours_args`: more arguments for our server only."""
     is_ours = os.path.basename(binary) == 'php-server'
     extra = C_JIT if (jit and not is_ours) else []
     # APPS_OURS_SETTINGS: extra arguments for our server only (for example
     # `-d opcache.enable=0`, to run the pages on C's ops).
     if is_ours:
-        extra = extra + os.environ.get('APPS_OURS_SETTINGS', '').split()
+        extra = extra + os.environ.get('APPS_OURS_SETTINGS', '').split() + list(ours_args)
     env = dict(os.environ, BUZZS_JIT='0') if (jit is False and is_ours) else None
     if is_ours:
         flags = ['-l', f'127.0.0.1:{port}', '-t', work, '--walk-paths',
