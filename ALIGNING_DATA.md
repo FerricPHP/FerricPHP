@@ -66,7 +66,7 @@ Measured 2026-12-07, at e00d60c0a, with C 8.5 in the same runs.
    branch hints, hot/cold splitting, `Value` and `Bucket` in C's layout):
    the apps never run on the new interpreter (next item).
 2. **The new interpreter has not been tested on the apps, so it has not
-   failed on them.** Three things keep it off them:
+   failed on them.** Two things keep it off them:
    - Opcache. With opcache on, as the apps run, nothing compiles to C's
      ops (`crates/php-vm/src/include.rs`, `zend_compile_file` and
      `zend_include_op_array`): our opcache caches only the old
@@ -79,10 +79,8 @@ Measured 2026-12-07, at e00d60c0a, with C 8.5 in the same runs.
      refused file runs on the old interpreter with everything it
      includes, and `wp-settings.php`, which loads all of `wp-includes`,
      is refused.
-   - A crash. On that run `php-server` aborted on the second request to
-     `/wp-admin/` (`memory allocation of 128095203752976 bytes failed`):
-     memory corruption on the new interpreter's path. The first request
-     to the page worked.
+   With our opcache off the 25 pages run on C's ops wherever their files
+   compile whole, and every one answers as C's does (Faster, item 1).
 3. **The JIT is worth nothing to the apps.** It belongs to the old
    interpreter: the tape counts loop back-edges and hands a hot loop to
    it (`crates/php-vm/src/exec/tape.rs`), and it compiles only loops
@@ -125,11 +123,13 @@ What it costs, against that:
 
 1. **Fix the crash** of item 2: run the 25 pages with
    `APPS_OURS_SETTINGS='-d opcache.enable=0'` until every page answers as
-   C's does, twice. Where it is: on the second request to `/wp-admin/`,
-   a `CONCAT` of two temporaries (`zend_concat_handler<TMP, TMP>`) in a
-   file included on C's ops reads a string whose length is garbage
-   (a freed string); the first request is right. Next: the two requests
-   under valgrind's memcheck, for where the string was freed.
+   C's does, twice. The run-time caches of C's ops start each request
+   empty when the request is activated (`Vm::activate`, as
+   `zend_activate` clears the `map_ptr` area); php-server's warm VM
+   activates without `request_startup`, which alone did it, so an op
+   array it handed back to the next request kept `FETCH_CONSTANT`'s
+   cached value, a string freed with the request before
+   (`WP_PLUGIN_DIR` in `wp-admin/menu-header.php`).
    The new interpreter's other corners, from the full PHPT suite and the
    Rust tests on C's ops (each passes on the old interpreter):
    - PHPT: `ext/standard/tests/general_functions/is_int_aliases.phpt`,
@@ -142,7 +142,12 @@ What it costs, against that:
      `gc::tests::closure_call_buffers_the_closure`,
      `gc::tests::returning_this_is_buffered_once_and_again_after_a_collection`,
      `gc::tests::this_method_call_buffers_no_root`,
-     `place::tests::missing_properties_and_keys_with_a_throwing_handler`;
+     `place::tests::missing_properties_and_keys_with_a_throwing_handler`,
+     `place::tests::throwing_handler_stops_the_walk_where_php_src_does`,
+     `rtcache::tests::catch_looks_classes_up_once_found`,
+     `typecheck::tests::array_key_exists_namespace_shadow_and_float_fallback`,
+     `typecheck::tests::array_key_exists_native_parity_and_side_effects`
+     (the last four fail when run alone);
    - the integration suite: `concat_empty_literal` (2 tests),
      `str_repeat_one_is_a_new_string_of_the_same_size`.
    Of the 22,194 PHPT tests that run, 18,365 (82.7%) run on C's ops,

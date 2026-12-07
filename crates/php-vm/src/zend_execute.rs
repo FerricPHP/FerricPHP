@@ -13705,6 +13705,53 @@ mod tests {
     use crate::zend_op::ex_num_to_var;
     use crate::zend_opcode::{pass_two, PassTwo};
 
+    /// Each request's activation (`zend_activate`, which php-server's warm
+    /// VM runs without `request_startup`) starts a new run-time cache
+    /// epoch: an op array kept from an earlier request (the same unit
+    /// handed back, or opcache's) has its cache cleared on entry, so a
+    /// constant cached as the earlier request's value (a string freed with
+    /// that request) is never read again.
+    #[test]
+    fn every_activation_starts_a_new_run_time_cache_epoch() {
+        let mut vm = Vm::new(&crate::VmOptions::default(), Box::new(std::io::sink()));
+        vm.activate();
+        let first = request_epoch();
+        vm.activate();
+        let second = request_epoch();
+        assert_ne!(first, second);
+        let oa = OpArray {
+            ty: ZEND_USER_FUNCTION,
+            cache_epoch: std::cell::Cell::new(first),
+            try_catch: Vec::new(),
+            live_range: Vec::new(),
+            decls: None,
+            scope_lc: None,
+            static_variables: Vec::new(),
+            statics_of: std::ptr::null(),
+            ref_args: 0,
+            arg_info: Vec::new(),
+            has_type_hints: false,
+            return_type: None,
+            strict_types: false,
+            return_mask: 0,
+            closure_data: std::ptr::null(),
+            closure_obj: 0,
+            scope_ptr: std::cell::Cell::new(0),
+            block: pass_two(Vec::new(), Vec::new(), PassTwo::default()),
+            vars: Vec::new(),
+            last_var: 0,
+            t: 0,
+            filename: ZStr::from("t.php"),
+            function_name: ZStr::empty(),
+            num_args: 0,
+            required_num_args: 0,
+            cache: vec![std::cell::Cell::new(0x1234), std::cell::Cell::new(0x5678)].into(),
+        };
+        fresh_run_time_cache(&oa);
+        assert!(oa.cache.iter().all(|c| c.get() == 0));
+        assert_eq!(oa.cache_epoch.get(), second);
+    }
+
     fn op(opcode: u8) -> ZendOp {
         ZendOp {
             handler: 0,

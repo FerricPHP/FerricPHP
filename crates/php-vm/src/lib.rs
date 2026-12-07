@@ -458,8 +458,6 @@ impl Vm {
     /// Request startup: initializes output buffering, runs extension RINIT
     /// startup hooks, and starts memory limit accounting.
     pub fn request_startup(&mut self) {
-        // Request-scoped run-time cache entries are stale from here.
-        crate::zend_execute::next_request_epoch();
         php_support::output::request_startup(
             self,
             None,
@@ -483,6 +481,11 @@ impl Vm {
     /// collector's `gc_reset()`) and the request's execution timer
     /// ([`Vm::request_timer`]).
     pub fn activate(&mut self) {
+        // Request-scoped run-time cache entries are stale from here
+        // (`zend_activate` clears the run-time cache pointers of the
+        // `map_ptr` area). Every SAPI activates each request; not every one
+        // goes through `request_startup` (php-server's warm VM does not).
+        crate::zend_execute::next_request_epoch();
         self.request_time = current_epoch_secs();
         // `PG(connection_status) = PHP_CONNECTION_NORMAL`.
         php_sapi::connection::request_startup();
