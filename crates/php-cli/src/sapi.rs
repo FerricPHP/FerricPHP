@@ -258,6 +258,19 @@ pub fn register_variables(vm: &mut Vm, req: &Request<'_>) {
     for name in [b"_GET".as_slice(), b"_POST", b"_COOKIE"] {
         set_global_bytes(vm, name, Value::Array(ZArray::new()));
     }
+    // `sapi_cli_register_variables`: only the script names go through
+    // the input filter; the imported environment does not.
+    vm.server_input_filter_keys = Some(
+        [
+            "PHP_SELF",
+            "SCRIPT_NAME",
+            "SCRIPT_FILENAME",
+            "PATH_TRANSLATED",
+            "DOCUMENT_ROOT",
+        ]
+        .map(ZStr::from)
+        .to_vec(),
+    );
     if !server_jit {
         set_global_bytes(vm, b"_SERVER", server_array(vm, req, &argv, &argc));
     }

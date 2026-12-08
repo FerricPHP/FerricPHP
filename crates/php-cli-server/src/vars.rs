@@ -931,6 +931,10 @@ pub fn populate(vm: &mut Vm, ctx: &RequestCtx, facts: &ServerFacts<'_>, auth: &A
         let self_ = Value::Str(ZStr::from(cgi.php_self.as_slice()));
         register_with(vm, &settings, b"PHP_SELF", self_, &mut server, false);
     }
+    // `sapi_cli_server_register_variable()`: the request's variables go
+    // through the input filter, the server's known ones do not; php-cgi
+    // filters everything it registers.
+    let mut filtered_keys: Vec<ZStr> = Vec::new();
     if has(b'S') {
         let entries = if ctx.cgi.is_some() {
             Vec::new()
@@ -943,7 +947,10 @@ pub fn populate(vm: &mut Vm, ctx: &RequestCtx, facts: &ServerFacts<'_>, auth: &A
                 VarKind::Known => {
                     server.make_mut().insert(ArrayKey::from_bytes(&k), v);
                 }
-                VarKind::Filtered => register_with(vm, &settings, &k, v, &mut server, false),
+                VarKind::Filtered => {
+                    filtered_keys.push(ZStr::from(k.as_slice()));
+                    register_with(vm, &settings, &k, v, &mut server, false);
+                }
             }
         }
         let t = server.make_mut();
@@ -982,6 +989,7 @@ pub fn populate(vm: &mut Vm, ctx: &RequestCtx, facts: &ServerFacts<'_>, auth: &A
         }
         check_http_proxy(&mut server);
     }
+    vm.server_input_filter_keys = ctx.cgi.is_none().then_some(filtered_keys);
 
     // $_ENV
     let mut env = ZArray::new();

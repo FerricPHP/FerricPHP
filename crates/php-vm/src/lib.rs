@@ -312,6 +312,7 @@ impl Vm {
             end_usage: 0,
             request_ending: false,
             pending_throw: None,
+            server_input_filter_keys: None,
             output_handler_threw: false,
             script_path: ZStr::empty(),
             request_info: php_sapi::RequestInfo::default(),
