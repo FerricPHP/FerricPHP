@@ -661,6 +661,8 @@ pub(crate) fn new_prepared_vm(cfg: &Config, ini: Vec<(String, String)>) -> Prepa
     let slot = Rc::new(RefCell::new(None));
     let mut vm = Vm::with_extensions(&opts, Box::new(ServerOutput(slot.clone())), &refs);
     configure(&mut vm, cfg);
+    // What `opcache.preload` declared at startup is every request's.
+    php_cli_server::sapi::install_preload(&mut vm);
     vm.register_interrupt_handler(peer_interrupt);
     // After `Vm::activate()`, which resets the connection status: an abort
     // seen before it would be lost.
