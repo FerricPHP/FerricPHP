@@ -603,7 +603,7 @@ pub(crate) fn function_string(
         }
     }
     let params = f.func.params();
-    let required = f.func.required() as usize;
+    let required = f.func.reflected_required() as usize;
     // `_function_parameter_string()` prints nothing without arginfo: user
     // code (including the `Closure::__invoke` trampoline, which borrows the
     // closure's arginfo) has none when it declares no parameters and no

@@ -376,7 +376,7 @@ fn rf_num_params(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn rf_num_required(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let f = this_fn(vm, a)?;
-    Ok(Value::Int(i64::from(f.func.required())))
+    Ok(Value::Int(i64::from(f.func.reflected_required())))
 }
 
 fn rf_get_return_type(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -971,7 +971,8 @@ fn object_or_null(vm: &mut Vm, f: &FnRef, a: &Args, method: &str) -> VmResult<Va
 
 fn rm_invoke(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let f = this_fn(vm, a)?;
-    if !a.has(0) {
+    // php-src refuses an abstract method before it parses the arguments.
+    if f.flags() & flags::ABSTRACT == 0 && !a.has(0) {
         return Err(vm.make_throw(
             "ArgumentCountError",
             "ReflectionMethod::invoke() expects at least 1 argument, 0 given",
@@ -1329,12 +1330,12 @@ pub(crate) fn register_method(vm: &mut Vm) {
             rm_get_modifiers,
         )
         .method(
-            "invoke(mixed $object = UNKNOWN, mixed ...$args): mixed",
+            "invoke(@unchecked @self-counted ?object $object, mixed ...$args): mixed",
             PUB,
             rm_invoke,
         )
         .method(
-            "invokeArgs(mixed $object = UNKNOWN, mixed $args = UNKNOWN): mixed",
+            "invokeArgs(@unchecked @self-counted ?object $object, @unchecked @self-counted array $args): mixed",
             PUB,
             rm_invoke_args,
         )

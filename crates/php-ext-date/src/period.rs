@@ -787,7 +787,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
             ps,
             create_from_iso,
         )
-        .method("__construct($start = UNKNOWN, $interval = UNKNOWN, $end = UNKNOWN, $options = UNKNOWN)", p, construct)
+        .method("__construct(@self-counted $start, $interval = UNKNOWN, $end = UNKNOWN, $options = UNKNOWN)", p, construct)
         .method("getStartDate(): DateTimeInterface", p, get_start_date)
         .method("getEndDate(): ?DateTimeInterface", p, get_end_date)
         .method("getDateInterval(): DateInterval", p, get_date_interval)

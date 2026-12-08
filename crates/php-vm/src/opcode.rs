@@ -1523,10 +1523,17 @@ pub const ZPP_NOT_NULL: u32 = 1 << 28;
 /// (`SCRUB_ARG_ERROR_TRACE`): no promoted property carries it.
 pub const ZPP_OBJECT: u32 = 1 << 25;
 
+/// `@self-counted`: required in the arginfo (Reflection shows it
+/// `<required>`), but the handler checks the argument count itself, after
+/// checks php-src's function makes first (`ReflectionMethod::invoke()` on
+/// an abstract method, `DatePeriod`'s overloads), so the VM treats it as
+/// optional.
+pub const SELF_COUNTED: u32 = 1 << 27;
+
 /// The [`ParamInfo::promote`] bits that mark native parameters rather than
 /// constructor promotion.
 pub const NATIVE_PARAM_BITS: u32 =
-    PREFER_REF | UNCHECKED_TYPE | ZPP_NUMBER | ZPP_NOT_NULL | ZPP_OBJECT;
+    PREFER_REF | UNCHECKED_TYPE | ZPP_NUMBER | ZPP_NOT_NULL | ZPP_OBJECT | SELF_COUNTED;
 
 /// Information about one declared parameter.
 #[derive(Clone, Debug)]

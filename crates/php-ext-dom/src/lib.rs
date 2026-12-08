@@ -90,8 +90,9 @@ fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
 
-/// The stub signature of a method. `untyped` drops parameter types (for
-/// methods whose C implementation checks types itself, `Z_PARAM_VARIADIC('*')`).
+/// The stub signature of a method. `untyped` keeps parameter types for
+/// Reflection only (`@unchecked`: methods whose C implementation checks
+/// types itself, `Z_PARAM_VARIADIC('*')`).
 fn signature(m: &MethodInfo, untyped: bool) -> &'static str {
     let mut s = String::from(m.name);
     s.push('(');
@@ -99,7 +100,10 @@ fn signature(m: &MethodInfo, untyped: bool) -> &'static str {
         if i > 0 {
             s.push_str(", ");
         }
-        if let Some(t) = p.ty.filter(|_| !untyped) {
+        if let Some(t) = p.ty {
+            if untyped {
+                s.push_str("@unchecked ");
+            }
             s.push_str(t);
             s.push(' ');
         }

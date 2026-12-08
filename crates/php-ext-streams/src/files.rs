@@ -1024,11 +1024,11 @@ pub fn register(m: &mut ModuleBuilder<'_>) {
     .function_static("dirname(string $path, int $levels = 1): string", dirname)
     .function_static("pathinfo(string $path, int $flags = PATHINFO_ALL): array|string", pathinfo)
     .function_static(
-        "fgetcsv($stream, ?int $length = null, string $separator = UNKNOWN, string $enclosure = UNKNOWN, string $escape = UNKNOWN): array|false",
+        "fgetcsv($stream, ?int $length = null, string $separator = \",\", string $enclosure = \"\\\"\", string $escape = \"\\\\\"): array|false",
         fgetcsv,
     )
     .function_static(
-        "fputcsv($stream, array $fields, string $separator = UNKNOWN, string $enclosure = UNKNOWN, string $escape = UNKNOWN, string $eol = UNKNOWN): int|false",
+        "fputcsv($stream, array $fields, string $separator = \",\", string $enclosure = \"\\\"\", string $escape = \"\\\\\", string $eol = \"\\n\"): int|false",
         fputcsv,
     )
     .function_static(

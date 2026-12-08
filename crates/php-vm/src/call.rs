@@ -2592,24 +2592,58 @@ impl Vm {
             }
         } else {
             for i in 0..npassed {
-                if let Some(v) = self.frames[depth - 1].args()[i].clone().into_opt() {
-                    values.push(v);
-                    passed.push(true);
-                } else {
-                    if i < b.required as usize {
-                        let pname = b
-                            .params
-                            .get(i)
-                            .map_or_else(String::new, |p| p.name.to_string_lossy());
-                        let fname = fname(self);
-                        let e = self.make_throw(
-                            "ArgumentCountError",
-                            &format!("{fname}(): Argument #{} (${pname}) not passed", i + 1),
-                        );
-                        return self.builtin_arg_error(depth, e);
+                match self.frames[depth - 1].args()[i].clone().into_opt() {
+                    Some(v) => {
+                        values.push(v);
+                        passed.push(true);
                     }
-                    values.push(self.builtin_default(b, i).unwrap_or_default());
-                    passed.push(false);
+                    None => {
+                        if i < b.required as usize {
+                            let pname = b
+                                .params
+                                .get(i)
+                                .map_or_else(String::new, |p| p.name.to_string_lossy());
+                            let fname = fname(self);
+                            let e = self.make_throw(
+                                "ArgumentCountError",
+                                &format!("{fname}(): Argument #{} (${pname}) not passed", i + 1),
+                            );
+                            return self.builtin_arg_error(depth, e);
+                        }
+                        // `zend_handle_undef_args()`: a parameter a named
+                        // argument skips gets its arginfo default and counts
+                        // as passed (`fputcsv(..., eol: ...)` has an
+                        // `$escape`); one without a known default cannot be
+                        // skipped. A default the function applies itself
+                        // (an enum case, `X::class`) stays unpassed.
+                        let d = self.builtin_default(b, i);
+                        if d.is_none() {
+                            if let Some(p) = b.params.get(i).filter(|p| {
+                                p.default_text
+                                    .as_deref()
+                                    .is_none_or(|t| t.trim() == "UNKNOWN")
+                            }) {
+                                let pname = p.name.to_string_lossy();
+                                let shown = fname(self);
+                                // A parameter declared without a default is a
+                                // required one (`zend_missing_arg_error`).
+                                let msg = if p.default_text.is_none()
+                                    || p.promote & crate::opcode::SELF_COUNTED != 0
+                                {
+                                    format!("{shown}(): Argument #{} (${pname}) not passed", i + 1)
+                                } else {
+                                    format!(
+                                        "{shown}(): Argument #{} (${pname}) must be passed explicitly, because the default value is not known",
+                                        i + 1
+                                    )
+                                };
+                                let e = self.make_throw("ArgumentCountError", &msg);
+                                return self.builtin_arg_error(depth, e);
+                            }
+                        }
+                        passed.push(d.is_some());
+                        values.push(d.unwrap_or_default());
+                    }
                 }
             }
             // Omitted trailing optional parameters get their declared defaults
