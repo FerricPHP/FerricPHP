@@ -142,9 +142,7 @@ Last updated 13 Dec 2026.
   - Types (8 Dec: 51 -> 15; arginfo types written as `@unchecked T` where the builtin checks
     its argument itself). Left on purpose: intl's `$timezone` stays `object|string|null`
     (the VM's check of it gives C's TypeError for an array), `getPartsIterator(int)` is
-    master's. Found on the way, not fixed: `(new BcMath\Number('1'))->add(1.5)` prints
-    "Implicit conversion from float 1.5 to int loses precision", C does not;
-    `session_set_save_handler()`'s `$create_sid`/`$validate_sid`/`$update_timestamp` show
+    master's. Left: `session_set_save_handler()`'s `$create_sid`/`$validate_sid`/`$update_timestamp` show
     `= <default>` where C has `?callable ... = null`; `Dom\TokenList::add/remove` lack
     `string ...$tokens`.
   - 18 with no default where C has one (`fgetcsv()`'s `string $separator = ","` is

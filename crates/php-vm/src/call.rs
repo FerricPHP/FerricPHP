@@ -2991,6 +2991,14 @@ impl Vm {
             let Some(cls) = self.find_class(&text.as_bytes()[..p]) else {
                 return DefaultResolution::Varying(None);
             };
+            // An enum case (`round()`'s `RoundingMode::HalfAwayFromZero`)
+            // is an object, made the first time it is read: the function
+            // applies such a default itself, as php-src's leaves an
+            // omitted argument unset, so that no case object (and object
+            // number) is made for a call that does not name one.
+            if cls.is_enum() {
+                return DefaultResolution::Absent;
+            }
             let v = self
                 .class_constant(&cls, &ZStr::from(&text.as_bytes()[p + 2..]))
                 .ok();

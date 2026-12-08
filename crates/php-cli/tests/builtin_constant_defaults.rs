@@ -334,3 +334,36 @@ TypeError: opcache_jit_blacklist(): Argument #1 ($closure) must be of type Closu
 "#
     );
 }
+
+/// An omitted `$mode` of `round()` (stub default
+/// `RoundingMode::HalfAwayFromZero`, an enum case) is applied by the
+/// function: no case object, and so no object number, is made for a call
+/// that does not name one; reflection still reads the case. Expected
+/// output: PHP 8.5.
+#[test]
+fn an_omitted_enum_default_makes_no_object() {
+    assert_eq!(
+        run(r#"<?php
+round(2.5, 0);
+echo spl_object_id(new stdClass), "\n";
+var_dump(round(2.5, 0), round(-2.5, 0), round(1.955, 2), round(2.5, precision: 0), round(2.5, mode: RoundingMode::HalfEven), round(2.5, 0, PHP_ROUND_HALF_EVEN));
+echo spl_object_id(new stdClass), "\n";
+$p = (new ReflectionFunction('round'))->getParameters()[2];
+var_dump($p->getDefaultValue(), $p->isDefaultValueConstant(), $p->getDefaultValueConstantName());
+echo spl_object_id(new stdClass), "\n";
+"#),
+        r#"1
+float(3)
+float(-3)
+float(1.96)
+float(3)
+float(2)
+float(2)
+2
+enum(RoundingMode::HalfAwayFromZero)
+bool(true)
+string(30) "RoundingMode::HalfAwayFromZero"
+3
+"#
+    );
+}
