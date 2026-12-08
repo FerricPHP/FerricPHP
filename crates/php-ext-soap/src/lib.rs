@@ -173,7 +173,7 @@ impl Extension for Soap {
                 methods::server_construct,
             )
             .method(
-                "fault(string $code, string $string, string $actor = UNKNOWN, mixed $details = null, string $name = UNKNOWN, string $lang = \"\"): void",
+                "fault(string $code, string $string, string $actor = \"\", mixed $details = null, string $name = \"\", string $lang = \"\"): void",
                 acc::PUBLIC,
                 methods::server_fault,
             )
