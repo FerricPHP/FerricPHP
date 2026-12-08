@@ -130,8 +130,12 @@ Last updated 13 Dec 2026.
   test doubles or proxies reads exactly this; a missing default made one declare
   `SplFileInfo::setFileClass()` incompatibly and ended a framework's test run (the
   `X::class` defaults are fixed).
-  - (SPL and Phar: done, 8 Dec, `constant_text` in `php-ext-spl/src/dispatch.rs`; 58 left,
-    mostly intl's hand-written stubs and a few of ext/standard.)
+  - (8 Dec: SPL, Phar, intl, sysv, `mkdir`, `extract`, `debug_backtrace`, `openBlob` done;
+    150 -> 80 differing parameters. Found on the way: `IDNA_DEFAULT` was 0, C has ICU's
+    `UIDNA_DEFAULT` (0x30 since ICU 76), so `idn_to_ascii("faß.de")` gave `fass.de`; fixed.
+    Left of the defaults: `SplTempFileObject`'s `2 * 1024 * 1024` (the VM's builtin default
+    evaluator takes no arithmetic), `"\""` quote styles, and `trim()`'s `\f`, which is
+    php-src master's stub, so ours is right.)
     77 defaults shown as their value where C shows the stub's text (`int $flags = 0` for
     `= SORT_REGULAR`, `= 4096` for `= FilesystemIterator::KEY_AS_PATHNAME |
     FilesystemIterator::CURRENT_AS_FILEINFO | ...`), with `isDefaultValueConstant()` false:

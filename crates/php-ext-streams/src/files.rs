@@ -1010,7 +1010,7 @@ pub fn register(m: &mut ModuleBuilder<'_>) {
         move_uploaded_file,
     )
     .function_static(
-        "mkdir(string $directory, int $permissions = 511, bool $recursive = false, $context = null): bool",
+        "mkdir(string $directory, int $permissions = 0777, bool $recursive = false, $context = null): bool",
         mkdir,
     )
     .function_static("rmdir(string $directory, $context = null): bool", rmdir)

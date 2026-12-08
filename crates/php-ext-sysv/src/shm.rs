@@ -92,7 +92,7 @@ fn shm_get_var(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
     register_class(m, CLASS);
     m.function_static(
-        "shm_attach(int $key, ?int $size = null, int $permissions = 438): SysvSharedMemory|false",
+        "shm_attach(int $key, ?int $size = null, int $permissions = 0666): SysvSharedMemory|false",
         shm_attach,
     )
     .function_static("shm_detach(SysvSharedMemory $shm): true", shm_detach)

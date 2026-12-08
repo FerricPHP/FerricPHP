@@ -54,7 +54,7 @@ fn sem_remove(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
     register_class(m, CLASS);
     m.function_static(
-        "sem_get(int $key, int $max_acquire = 1, int $permissions = 438, bool $auto_release = true): SysvSemaphore|false",
+        "sem_get(int $key, int $max_acquire = 1, int $permissions = 0666, bool $auto_release = true): SysvSemaphore|false",
         sem_get,
     )
     .function_static(

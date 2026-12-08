@@ -18,6 +18,8 @@ fn run_with(options: &[&str], source: &str) -> String {
     let mut child = Command::new(env!("CARGO_BIN_EXE_php"))
         .args(["-n", "-d", "memory_limit=1G", "-d", "display_errors=1"])
         .args(options)
+    let mut child = Command::new(env!("CARGO_BIN_EXE_php"))
+        .args(["-n", "-d", "memory_limit=1G", "-d", "display_errors=1"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
