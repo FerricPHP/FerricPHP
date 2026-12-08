@@ -795,3 +795,41 @@ fn headers_sent_reports_where_output_started() {
     let (_, body) = split(&resp);
     assert_eq!(body, "a\nbool(true)\nstring(8) \"sent.php\"\nint(2)\n");
 }
+
+/// A client that goes away mid-response: the next write fails, the
+/// connection is marked aborted and, unless `ignore_user_abort()` is on,
+/// the script is bailed out (`php_handle_aborted_connection()`); shutdown
+/// functions run either way and see `connection_aborted()`. As php8.5's
+/// and php-src master's own built-in server.
+#[test]
+#[ignore = "needs target/debug/php"]
+fn aborted_connection_bails_out_unless_ignored() {
+    let script = "<?php\nignore_user_abort(isset($_GET['ig']));\n$log = __DIR__ . '/log-' . $_GET['t'];\nregister_shutdown_function(function () use ($log) { file_put_contents($log, 'shutdown aborted=' . connection_aborted() . ' status=' . connection_status() . \"\\n\", FILE_APPEND); });\nfor ($i = 0; $i < 200; $i++) {\n    echo str_repeat('x', 8192), \"\\n\";\n    flush();\n    usleep(20000);\n}\nfile_put_contents($log, \"end\\n\", FILE_APPEND);\n";
+    let srv = start("user-abort", &[("a.php", script)], None);
+    for (t, query) in [("plain", "t=plain"), ("ignored", "t=ignored&ig=1")] {
+        let mut s = TcpStream::connect(("127.0.0.1", srv.port)).expect("connect");
+        write!(
+            s,
+            "GET /a.php?{query} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+        )
+        .expect("send");
+        let mut first = [0u8; 4096];
+        let _ = s.read(&mut first).expect("first bytes");
+        drop(s);
+        let log = srv.root.join(format!("log-{t}"));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let text = loop {
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            if text.contains("shutdown") || Instant::now() > deadline {
+                break text;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let expected = if t == "plain" {
+            "shutdown aborted=1 status=1\n"
+        } else {
+            "end\nshutdown aborted=1 status=1\n"
+        };
+        assert_eq!(text, expected, "{t}");
+    }
+}
