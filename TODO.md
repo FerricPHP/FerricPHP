@@ -232,7 +232,8 @@ Last updated 13 Dec 2026.
   (`actions/upload-artifact` with `retention-days: 90`, named by architecture and commit), so
   that a past day's build can be fetched and measured without building it again. The jobs keep
   only the PHPT reports (14 days) and the benchmark's profiles (30 days) so far.
-- [ ] CI `BENCHMARKING` counts too much for us: C's `php-cgi -T <warmup>,<runs>` switches
+- [ ] (8 Dec: `-T` now runs on one module startup, the VM reset between runs as FastCGI's
+  workers do; an empty request went from ~1.8 ms to ~0.04 ms in a release build; C ~0.005 ms.) CI `BENCHMARKING` counts too much for us: C's `php-cgi -T <warmup>,<runs>` switches
   callgrind's counting off for start-up and the warm-up runs (`CALLGRIND_STOP_INSTRUMENTATION`,
   `CALLGRIND_ZERO_STATS`, `CALLGRIND_START_INSTRUMENTATION` in `sapi/cgi/cgi_main.c`); ours
   (`crates/php-cli/src/cgi/main.rs`) does not, so start-up and the 50 warm-up runs are in the
