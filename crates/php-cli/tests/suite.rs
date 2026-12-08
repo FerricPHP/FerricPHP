@@ -56,6 +56,8 @@ mod php_cli_tests {
     mod leaf_builtins;
     mod memory_size_classes;
     mod multibyte;
+    mod object_numbers_after_destructors;
+    mod oom_builtin_trace;
     mod opcache_multiprocess;
     mod partial_application;
     mod release;

@@ -77,14 +77,6 @@ Last updated 13 Dec 2026.
   - Not ours to fix: php-src master warns that a class implementing
     `SessionHandlerInterface` lacks `create_sid()` (8.5 does not), and a Symfony 8.1
     application in debug mode turns that warning into an exception.
-- [ ] **Object numbers after a container of mixed objects is released** (27 Nov). A
-  destructor runs at the executor's next safe point, not inside the release, so an object
-  with `__destruct()` gives its number back after the objects without one that were
-  released with it: `class B { function __destruct() {} } class A {}` then, with numbers 1
-  and 2 free, `$arr = [new B, new A]; unset($arr); $x = new stdClass; $y = new stdClass;`
-  gives `$x` number 1 under C and 2 under ours. Seen through `var_dump()` and
-  `spl_object_id()`. A closure or an object holding the last reference to one such
-  object is in C's order already.
 - [ ] **curl's verbose log in a stream without a descriptor, while a handle is freed**
   (27 Nov). `CURLOPT_STDERR` given a `php://memory`, user-space or filtered stream writes
   through an `fopencookie()` FILE whose text reaches the stream by way of the running

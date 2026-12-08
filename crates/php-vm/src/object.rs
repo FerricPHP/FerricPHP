@@ -1077,15 +1077,19 @@ fn free_object(d: &mut ObjectData, slots: &mut [Value], cell: usize) {
             free_contents(d, slots, flags);
         }
     }
-    // A destructor queued meanwhile runs (and frees its object) before
-    // this handle is reusable, as it would have inside php-src's
-    // `zend_object_std_dtor`; otherwise the handle goes straight back on
-    // the free list (`zend_objects_store_del`).
-    let anchor = if PENDING_SEQ.try_with(Cell::get).unwrap_or(0) == seq {
-        None
-    } else {
-        last_pending_handle()
-    };
+    // A destructor queued meanwhile, or still waiting for the next safe
+    // point, runs (and frees its object) before this handle is reusable:
+    // php-src runs it inside the release (`zend_object_std_dtor`, or
+    // `zend_objects_store_del` of an earlier element of the same array),
+    // so that object's handle reaches the free list first and this one is
+    // the next reused. Otherwise the handle goes straight back on the
+    // free list (`zend_objects_store_del`).
+    let anchor =
+        if PENDING_SEQ.try_with(Cell::get).unwrap_or(0) == seq && !has_pending_destructors() {
+            None
+        } else {
+            last_pending_handle()
+        };
     release_store_slot(handle, anchor);
 }
 
