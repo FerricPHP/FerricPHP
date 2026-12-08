@@ -50,6 +50,10 @@ const E_DEPRECATED: i64 = 8192;
 thread_local! {
     /// The raw `INPUT_SERVER` / `INPUT_ENV` storages (snapshots).
     static INPUTS: RefCell<Option<FilterInputs>> = const { RefCell::new(None) };
+    /// `filter.default` and its flags for this request, while they filter
+    /// (not `unsafe_raw`): a JIT `$_SERVER` / `$_ENV` is filtered as it is
+    /// created ([`jit_created`]).
+    static ACTIVE: std::cell::Cell<Option<(i64, i64)>> = const { std::cell::Cell::new(None) };
 }
 
 /// A superglobal array, if set.
@@ -130,6 +134,7 @@ fn registered(vm: &Vm, name: &[u8]) -> Option<ZArray> {
 /// request variables first (php-cgi, `php -S`); under the CLI GET, POST and
 /// COOKIE are empty and their storages stay uninitialised.
 fn request_startup(vm: &mut Vm) {
+    ACTIVE.with(|a| a.set(None));
     let raw = FilterInputs {
         post: registered(vm, b"_POST"),
         get: registered(vm, b"_GET"),
@@ -162,17 +167,11 @@ fn request_startup(vm: &mut Vm) {
     // filters the arrays here, so it has them created first (an armed
     // `$_REQUEST` is merged from the filtered GET/POST/COOKIE when named).
     // Only under a filter other than `unsafe_raw` (the deprecated setting).
-    if vm.ini_bool("auto_globals_jit") {
-        for name in [b"_SERVER".as_slice(), b"_ENV"] {
-            vm.is_auto_global(name);
-        }
-        INPUTS.with(|i| {
-            if let Some(inputs) = i.borrow_mut().as_mut() {
-                inputs.env = superglobal(vm, b"_ENV");
-                inputs.server = superglobal(vm, b"_SERVER");
-            }
-        });
-    }
+    // A JIT one still armed is filtered when the script creates it, its
+    // raw copy kept for `INPUT_SERVER` / `INPUT_ENV` ([`jit_created`]): it
+    // is not created here, so `$GLOBALS` holds only what the script names.
+    ACTIVE.with(|a| a.set(Some((filter, flags))));
+    vm.set_auto_global_created_hook(Some(jit_created));
     // `$_REQUEST` is built from the filtered GET/POST/COOKIE values;
     // filtering its raw copies gives the same strings.
     for name in [
@@ -185,6 +184,33 @@ fn request_startup(vm: &mut Vm) {
     ] {
         if filter_superglobal(vm, name, filter, flags).is_err() || php_memlimit::is_pending() {
             break;
+        }
+    }
+}
+
+/// The created hook for JIT auto-globals: `php_sapi_filter` runs on each
+/// variable `php_register_server_variables()` / `php_import_environment_variables()`
+/// register, keeping the raw value in `IF_G(server_array)` / `IF_G(env_array)`.
+fn jit_created(vm: &mut Vm, name: &[u8]) {
+    let Some((filter, flags)) = ACTIVE.with(std::cell::Cell::get) else {
+        return;
+    };
+    if name != b"_SERVER" && name != b"_ENV" {
+        return;
+    }
+    let raw = superglobal(vm, name);
+    INPUTS.with(|i| {
+        if let Some(inputs) = i.borrow_mut().as_mut() {
+            if name == b"_SERVER" {
+                inputs.server = raw;
+            } else {
+                inputs.env = raw;
+            }
+        }
+    });
+    if let Err(t) = filter_superglobal(vm, name, filter, flags) {
+        if vm.pending_throw.is_none() {
+            vm.pending_throw = Some(t);
         }
     }
 }
