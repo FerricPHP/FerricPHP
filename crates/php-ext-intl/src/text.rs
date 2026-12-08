@@ -162,10 +162,16 @@ fn extract(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn idn_common(vm: &mut Vm, a: &Args, to_ascii: bool) -> VmResult<Value> {
     core::reset_global();
     let d = a.str(0);
-    let r = if to_ascii {
-        idn::to_ascii(d.as_bytes(), a.int(1), a.int(2))
+    // An omitted `$flags` is `IDNA_DEFAULT`, ICU's `UIDNA_DEFAULT`.
+    let flags = if a.has(1) {
+        a.int(1)
     } else {
-        idn::to_utf8(d.as_bytes(), a.int(1), a.int(2))
+        php_intl::common::UIDNA_DEFAULT
+    };
+    let r = if to_ascii {
+        idn::to_ascii(d.as_bytes(), flags, a.int(2))
+    } else {
+        idn::to_utf8(d.as_bytes(), flags, a.int(2))
     };
     // `zend_try_array_init($idna_info)` happens once the arguments are valid.
     if a.has(3)

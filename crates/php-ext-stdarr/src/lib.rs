@@ -124,7 +124,7 @@ const FUNCTIONS: &[(&str, NativeFn)] = &[
     ("shuffle(array &$array): true", f::shuffle),
     ("array_rand(array $array, int $num = 1): int|string|array", f::array_rand),
     ("str_shuffle(string $string): string", f::str_shuffle),
-    ("extract(@prefer-ref array &$array, int $flags = 0, string $prefix = \"\"): int", f::extract),
+    ("extract(@prefer-ref array &$array, int $flags = EXTR_OVERWRITE, string $prefix = \"\"): int", f::extract),
     ("compact($var_name, ...$var_names): array", f::compact),
 ];
 

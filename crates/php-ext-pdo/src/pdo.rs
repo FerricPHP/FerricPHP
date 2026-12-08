@@ -599,7 +599,7 @@ pub fn register(vm: &mut Vm) {
     )
     .method("loadExtension(string $name): void", pub_, load_extension)
     .method(
-        "openBlob(string $table, string $column, int $rowid, ?string $dbname = \"main\", int $flags = \\Pdo\\Sqlite::OPEN_READONLY)",
+        "openBlob(string $table, string $column, int $rowid, ?string $dbname = \"main\", int $flags = Pdo\\Sqlite::OPEN_READONLY)",
         pub_,
         open_blob,
     )

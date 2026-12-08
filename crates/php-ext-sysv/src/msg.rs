@@ -145,7 +145,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
         m.constant(name, Value::Int(value));
     }
     m.function_static(
-        "msg_get_queue(int $key, int $permissions = 438): SysvMessageQueue|false",
+        "msg_get_queue(int $key, int $permissions = 0666): SysvMessageQueue|false",
         msg_get_queue,
     )
     .function_static(

@@ -10,6 +10,26 @@ use std::cell::RefCell;
 pub const ICU_VERSION: &str = env!("PHP_INTL_ICU_VERSION");
 /// `INTL_ICU_DATA_VERSION` (the bundled data matches the library).
 pub const ICU_DATA_VERSION: &str = env!("PHP_INTL_ICU_VERSION");
+/// The major version of the ICU built against.
+pub const ICU_MAJOR: u32 = parse_major(env!("PHP_INTL_ICU_MAJOR"));
+
+const fn parse_major(s: &str) -> u32 {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let mut n = 0;
+    while i < b.len() {
+        n = n * 10 + (b[i] - b'0') as u32;
+        i += 1;
+    }
+    n
+}
+
+/// ICU's `UIDNA_DEFAULT`, the value of `IDNA_DEFAULT` and of the omitted
+/// `$flags` of `idn_to_ascii()`/`idn_to_utf8()`: `UIDNA_NONTRANSITIONAL_TO_ASCII
+/// | UIDNA_NONTRANSITIONAL_TO_UNICODE` (0x30) since ICU 76, 0 before
+/// (`unicode/uidna.h`).
+pub const UIDNA_DEFAULT: i64 = if ICU_MAJOR >= 76 { 0x30 } else { 0 };
+
 /// `ULOC_FULLNAME_CAPACITY`.
 pub const ULOC_FULLNAME_CAPACITY: usize = 157;
 /// `INTL_MAX_LOCALE_LEN`.

@@ -324,19 +324,23 @@ mod tests {
     }
 
     #[test]
-    fn class_constant_defaults_are_resolved() {
+    /// Constant defaults keep the stub's text, as reflection shows it; the
+    /// VM looks the constants up where it needs the value.
+    fn class_constant_defaults_keep_the_stub_text() {
         let create = stubs::CLASSES
             .iter()
             .find(|c| c.name == "IntlDateFormatter")
             .and_then(|c| c.methods.iter().find(|m| m.sig.starts_with("create(")))
             .map(|m| m.sig);
-        assert!(create.is_some_and(|s| s.contains("int $dateType = 0")
-            && s.contains("@zpp-object IntlTimeZone|DateTimeZone|string|null $timezone")));
+        assert!(
+            create.is_some_and(|s| s.contains("int $dateType = IntlDateFormatter::FULL")
+                && s.contains("@zpp-object IntlTimeZone|DateTimeZone|string|null $timezone"))
+        );
         let extract = stubs::FUNCTIONS
             .iter()
             .find(|f| f.sig.starts_with("grapheme_extract("))
             .map(|f| f.sig);
-        assert!(extract.is_some_and(|s| s.contains("int $type = 0")));
+        assert!(extract.is_some_and(|s| s.contains("int $type = GRAPHEME_EXTR_COUNT")));
     }
 
     #[test]

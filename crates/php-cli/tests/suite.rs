@@ -43,6 +43,7 @@ mod php_cli_tests {
     mod curl_lazy_load;
     mod curl_stream_options;
     mod curl_verbose_log;
+    mod builtin_constant_defaults;
     mod direct_calls_in_core;
     mod dom_register_node_class;
     mod fast_value_builtins;

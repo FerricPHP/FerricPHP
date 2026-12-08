@@ -174,7 +174,10 @@ pub const GLOBAL: &[(&str, ConstValue)] = &[
     ("GRAPHEME_EXTR_COUNT", ConstValue::Int(0)),
     ("GRAPHEME_EXTR_MAXBYTES", ConstValue::Int(1)),
     ("GRAPHEME_EXTR_MAXCHARS", ConstValue::Int(2)),
-    ("IDNA_DEFAULT", ConstValue::Int(0)),
+    (
+        "IDNA_DEFAULT",
+        ConstValue::Int(crate::common::UIDNA_DEFAULT),
+    ),
     ("IDNA_ALLOW_UNASSIGNED", ConstValue::Int(1)),
     ("IDNA_USE_STD3_RULES", ConstValue::Int(2)),
     ("IDNA_CHECK_BIDI", ConstValue::Int(4)),

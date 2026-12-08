@@ -3012,7 +3012,7 @@ pub(crate) fn register(vm: &mut Vm) {
     reg(vm, "get_include_path(): string|false", get_include_path);
     reg(
         vm,
-        "debug_backtrace(int $options = 1, int $limit = 0): array",
+        "debug_backtrace(int $options = DEBUG_BACKTRACE_PROVIDE_OBJECT, int $limit = 0): array",
         debug_backtrace,
     );
     reg(
@@ -3119,7 +3119,7 @@ pub(crate) fn register(vm: &mut Vm) {
     reg(vm, "compact($var_name, ...$var_names): array", compact);
     reg(
         vm,
-        "extract(@prefer-ref array &$array, int $flags = 0, string $prefix = \"\"): int",
+        "extract(@prefer-ref array &$array, int $flags = EXTR_OVERWRITE, string $prefix = \"\"): int",
         extract,
     );
     reg(vm, "spl_autoload_register(?callable $callback = null, bool $throw = true, bool $prepend = false): bool", spl_autoload_register);
