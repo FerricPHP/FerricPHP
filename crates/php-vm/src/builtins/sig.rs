@@ -12,7 +12,7 @@
 //! default texts are classified by their first bytes instead of being
 //! copied or run through the standard library's pattern machinery.
 
-use crate::opcode::{ParamInfo, PREFER_REF, UNCHECKED_TYPE, ZPP_NOT_NULL, ZPP_NUMBER};
+use crate::opcode::{ParamInfo, PREFER_REF, UNCHECKED_TYPE, ZPP_NOT_NULL, ZPP_NUMBER, ZPP_OBJECT};
 use crate::types::{mask, TypeDecl, TypeMember};
 use php_runtime::{Value, ZArray, ZStr};
 
@@ -536,6 +536,9 @@ fn split_param(p: &str) -> ParamParts<'_> {
             decl = r.trim_start();
         } else if let Some(r) = decl.strip_prefix("@zpp-number") {
             native |= ZPP_NUMBER;
+            decl = r.trim_start();
+        } else if let Some(r) = decl.strip_prefix("@zpp-object") {
+            native |= ZPP_OBJECT;
             decl = r.trim_start();
         } else if let Some(r) = decl.strip_prefix("@zpp-not-null") {
             native |= ZPP_NOT_NULL;

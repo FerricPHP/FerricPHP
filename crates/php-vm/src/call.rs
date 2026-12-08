@@ -2799,6 +2799,9 @@ impl Vm {
             &b.params[nparams - 1]
         };
         let Some(ty) = &p.ty else { return Ok(()) };
+        // `@zpp-object`: parsed as `object`, whatever classes arginfo names.
+        let widened = p.zpp_object_type();
+        let ty = widened.as_ref().unwrap_or(ty);
         let ctx = TypeCtx {
             scope: call.scope.as_ref(),
             called: call.called.as_ref(),

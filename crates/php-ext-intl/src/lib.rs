@@ -330,9 +330,8 @@ mod tests {
             .find(|c| c.name == "IntlDateFormatter")
             .and_then(|c| c.methods.iter().find(|m| m.sig.starts_with("create(")))
             .map(|m| m.sig);
-        assert!(create.is_some_and(
-            |s| s.contains("int $dateType = 0") && s.contains("object|string|null $timezone")
-        ));
+        assert!(create.is_some_and(|s| s.contains("int $dateType = 0")
+            && s.contains("@zpp-object IntlTimeZone|DateTimeZone|string|null $timezone")));
         let extract = stubs::FUNCTIONS
             .iter()
             .find(|f| f.sig.starts_with("grapheme_extract("))

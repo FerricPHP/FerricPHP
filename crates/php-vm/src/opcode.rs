@@ -1513,9 +1513,20 @@ pub const ZPP_NUMBER: u32 = 1 << 29;
 /// [`ParamInfo::arginfo_type`] gives back `?string`.
 pub const ZPP_NOT_NULL: u32 = 1 << 28;
 
+/// Bit in [`ParamInfo::promote`] of native parameters declared
+/// `@zpp-object A|B|string|null $x`: arginfo (and so Reflection) names the
+/// classes, the C function parses with `Z_PARAM_OBJ_OR_STR_OR_NULL`
+/// (intl's `$timezone`), so an object of any class passes on to the
+/// function and a `TypeError` names `object|string|null`. [`ParamInfo::ty`]
+/// keeps the arginfo type; the VM widens it on its out-of-line path only
+/// ([`ParamInfo::zpp_object_type`]). A function-only flag's bit
+/// (`SCRUB_ARG_ERROR_TRACE`): no promoted property carries it.
+pub const ZPP_OBJECT: u32 = 1 << 25;
+
 /// The [`ParamInfo::promote`] bits that mark native parameters rather than
 /// constructor promotion.
-pub const NATIVE_PARAM_BITS: u32 = PREFER_REF | UNCHECKED_TYPE | ZPP_NUMBER | ZPP_NOT_NULL;
+pub const NATIVE_PARAM_BITS: u32 =
+    PREFER_REF | UNCHECKED_TYPE | ZPP_NUMBER | ZPP_NOT_NULL | ZPP_OBJECT;
 
 /// Information about one declared parameter.
 #[derive(Clone, Debug)]
@@ -1546,6 +1557,17 @@ pub struct ParamInfo {
 }
 
 impl ParamInfo {
+    /// The type a `@zpp-object` parameter ([`ZPP_OBJECT`]) is parsed with:
+    /// its classes become `object`. `None` for other parameters.
+    #[must_use]
+    pub fn zpp_object_type(&self) -> Option<TypeDecl> {
+        let ty = self.ty.as_ref()?;
+        (self.promote & ZPP_OBJECT != 0).then(|| TypeDecl {
+            mask: ty.mask | crate::types::mask::OBJECT,
+            ..TypeDecl::default()
+        })
+    }
+
     /// The type the parameter's arginfo declares: [`ParamInfo::ty`] (the
     /// type the function parses with) unless a `@zpp-*` marker
     /// ([`ZPP_NUMBER`], [`ZPP_NOT_NULL`]) made the two differ. php-src
