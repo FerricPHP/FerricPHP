@@ -10,6 +10,56 @@ use crate::config::Config;
 use php_support::diag::{Diagnostic, ErrorLevel};
 use php_support::ini::{parse_bool, IniRegistry};
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+/// php-cgi's way of displaying startup errors ([`set_cgi_display`]).
+static CGI_DISPLAY: AtomicBool = AtomicBool::new(false);
+
+/// What startup errors displayed on standard output while
+/// [`CGI_DISPLAY`] is set, until [`flush_deferred_display`].
+static DEFERRED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+/// php-cgi: `html_errors` defaults to on (the CGI SAPI's INI default), and
+/// what startup displays on standard output reaches it when the process
+/// ends. `php_error_cb()` prints with `php_printf()` before the output
+/// layer is active, which goes to `php_output_stdout()`, C's buffered
+/// `stdout`; php-cgi writes the response to the descriptor directly
+/// (`sapi_cgi_ub_write`), so the buffered text follows it at exit.
+#[allow(dead_code)] // set by php-cgi only; the other binaries include this file too
+pub fn set_cgi_display() {
+    CGI_DISPLAY.store(true, Ordering::Relaxed);
+}
+
+/// Writes what [`set_cgi_display`] held back (at process exit).
+#[allow(dead_code)] // php-cgi only
+pub fn flush_deferred_display() {
+    let held = std::mem::take(
+        &mut *DEFERRED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    if !held.is_empty() {
+        let mut out = std::io::stdout();
+        let _ = out.write_all(&held);
+        let _ = out.flush();
+    }
+}
+
+/// Startup's display on standard output: written now, or held back for
+/// php-cgi ([`set_cgi_display`]).
+fn display_out(text: &str) {
+    if CGI_DISPLAY.load(Ordering::Relaxed) {
+        DEFERRED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(text.as_bytes());
+        return;
+    }
+    let mut out = std::io::stdout();
+    let _ = out.write_all(text.as_bytes());
+    let _ = out.flush();
+}
 
 /// Where displayed errors go (`php_get_display_errors_mode()`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +115,7 @@ impl Reporter {
         Reporter {
             display: display_mode(cfg.get("display_errors").unwrap_or("1")),
             display_startup: b("display_startup_errors", true),
-            html: b("html_errors", false),
+            html: b("html_errors", CGI_DISPLAY.load(Ordering::Relaxed)),
             log: b("log_errors", false),
             error_log: cfg.get("error_log").is_some_and(|v| !v.is_empty()),
             prepend: cfg
@@ -96,23 +146,19 @@ impl Reporter {
         if !shown {
             return;
         }
-        let mut out = std::io::stdout();
         if self.html {
-            let _ = write!(
-                out,
+            display_out(&format!(
                 "{}<br />\n<b>{kind}</b>:  {message} in <b>Unknown</b> on line <b>0</b><br />\n{}",
                 self.prepend, self.append
-            );
+            ));
         } else if self.display == Display::Stderr {
             let _ = writeln!(std::io::stderr(), "{kind}: {message} in Unknown on line 0");
         } else {
-            let _ = write!(
-                out,
+            display_out(&format!(
                 "{}\n{kind}: {message} in Unknown on line 0\n{}",
                 self.prepend, self.append
-            );
+            ));
         }
-        let _ = out.flush();
     }
 
     /// The `{main}` backtrace `fatal_error_backtraces` adds after a fatal
@@ -128,9 +174,7 @@ impl Reporter {
         if self.display == Display::Stderr {
             let _ = write!(std::io::stderr(), "Stack trace:\n#0 {{main}}\n");
         } else {
-            let mut out = std::io::stdout();
-            let _ = write!(out, "Stack trace:\n#0 {{main}}\n");
-            let _ = out.flush();
+            display_out("Stack trace:\n#0 {main}\n");
         }
     }
 

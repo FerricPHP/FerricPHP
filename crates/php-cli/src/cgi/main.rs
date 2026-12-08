@@ -298,6 +298,7 @@ fn main() {
             .as_deref()
             .map(std::os::unix::ffi::OsStrExt::as_bytes),
     ));
+    startup::set_cgi_display();
     let on_main_thread = main_stack::ensure(&argv);
     // The request heap: `memory_limit` accounting and the address-space
     // cap, as in the `php` binary.
@@ -339,6 +340,8 @@ fn main() {
 
 /// Flushes the standard streams and ends the process with `status`.
 fn finish(status: i32) -> ! {
+    // Startup errors php_printf() put into C's stdout buffer.
+    startup::flush_deferred_display();
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
     std::process::exit(status)
