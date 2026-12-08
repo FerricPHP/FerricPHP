@@ -910,10 +910,15 @@ impl Vm {
         linked?;
         for (alias, name) in &persistent.aliases {
             if let Some(class) = self.classes.get(name).cloned() {
-                if class.flags & crate::class::cflags::INTERNAL != 0 {
-                    self.internal_class_gen += 1;
+                if self.classes.get(alias).is_none() {
+                    if class.flags & crate::class::cflags::INTERNAL != 0 {
+                        self.internal_class_gen += 1;
+                    }
+                    self.classes.entry(alias.clone()).or_insert(class);
+                    // Listed by `get_declared_classes()` under its key,
+                    // after the preloaded classes (as php-src's table).
+                    self.class_order.push(alias.clone());
                 }
-                self.classes.entry(alias.clone()).or_insert(class);
             }
         }
         self.units.extend(units);

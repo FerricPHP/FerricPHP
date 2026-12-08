@@ -60,6 +60,8 @@ mod php_cli_tests {
     mod oom_builtin_trace;
     mod opcache_multiprocess;
     mod partial_application;
+    mod preload_declared_classes;
+    mod reflection_folded_defaults;
     mod release;
     mod server_client_abort;
     mod socket_peek;
