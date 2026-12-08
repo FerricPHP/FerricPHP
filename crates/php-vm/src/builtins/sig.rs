@@ -552,6 +552,9 @@ fn split_param(p: &str) -> ParamParts<'_> {
         } else if let Some(r) = decl.strip_prefix("@zpp-not-null") {
             native |= ZPP_NOT_NULL;
             decl = r.trim_start();
+        } else if let Some(r) = decl.strip_prefix("@self-counted") {
+            native |= crate::opcode::SELF_COUNTED;
+            decl = r.trim_start();
         } else {
             break;
         }
@@ -646,7 +649,11 @@ pub fn parse_sig_borrowed(sig: &str) -> Sig<&str> {
     let mut required = 0u32;
     let mut variadic = false;
     for (i, p) in pieces[..n].iter().chain(spill.iter()).enumerate() {
-        let p = split_param(p);
+        let mut p = split_param(p);
+        // Optional for the VM, without a default for Reflection.
+        if p.native & crate::opcode::SELF_COUNTED != 0 {
+            p.default = Some("UNKNOWN");
+        }
         let ty = if p.ty.is_empty() {
             None
         } else {

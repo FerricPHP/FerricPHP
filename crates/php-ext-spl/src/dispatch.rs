@@ -205,7 +205,18 @@ fn stub_text(def: &str) -> Option<String> {
         return Some(t.to_string());
     }
     let inner = t.strip_prefix('"')?.strip_suffix('"')?;
-    (!inner.contains(['"', '\\', '$', ',', ')'])).then(|| t.to_string())
+    // The VM reads the stub escapes itself (`"\""`, `"\\"`, `"\n"`); a
+    // bare quote or `$` would end or interpolate the literal.
+    let mut escaped = false;
+    for c in inner.bytes() {
+        match c {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'"' | b'$' => return None,
+            _ => {}
+        }
+    }
+    (!escaped).then(|| t.to_string())
 }
 
 /// A stub default made of constants (`SORT_REGULAR`,
@@ -972,7 +983,7 @@ mod tests {
         let (_, m) = php_spl::classes::find_method("SplFileObject", "fgetcsv").expect("method");
         assert_eq!(
             signature(m),
-            "fgetcsv(string $separator = ',', string $enclosure = '\"', string $escape = '\\\\'): array|false"
+            "fgetcsv(string $separator = \",\", string $enclosure = \"\\\"\", string $escape = \"\\\\\"): array|false"
         );
         let (_, m) =
             php_spl::classes::find_method("CallbackFilterIterator", "__construct").expect("ctor");

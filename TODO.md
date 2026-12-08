@@ -146,11 +146,14 @@ Last updated 13 Dec 2026.
   - Types (8 Dec: 51 -> 15; arginfo types written as `@unchecked T` where the builtin checks
     its argument itself). Left on purpose: intl's `$timezone` stays `object|string|null`
     (the VM's check of it gives C's TypeError for an array), `getPartsIterator(int)` is
-    master's. Left: `session_set_save_handler()`'s `$create_sid`/`$validate_sid`/`$update_timestamp` show
-    `= <default>` where C has `?callable ... = null`; `Dom\TokenList::add/remove` lack
-    `string ...$tokens`.
-  - 18 with no default where C has one (`fgetcsv()`'s `string $separator = ","` is
-    `UNKNOWN` in ours), and 6 strings in single quotes where the stub has double.
+    master's, and so are `openssl_*()`'s `?string $aad` and `pcntl_signal()`'s `?bool`.
+  - (8 Dec, later: 44 -> 30.) The CSV functions, `session_set_save_handler()`,
+    `Dom\TokenList` and SPL's quote style now match. `ReflectionMethod::invoke()`/`invokeArgs()`
+    and `DatePeriod::__construct()` show their required parameters (`@self-counted`: required
+    for Reflection, counted by the function). Found on the way: a builtin parameter skipped by
+    a named argument now gets its default *as passed* (`zend_handle_undef_args`), so
+    `fputcsv($f, $r, eol: "\r\n")` no longer warns about `$escape`; one with no known default
+    throws "must be passed explicitly" (`mt_rand(max: 5)`).
 - [ ] SAPIs (from PR #9, whose `php-sapi` crate gave every SAPI one `RequestInfo`): the
   SAPI-internal request structs (the CLI's `Request`, CGI's `RequestInfo`, the built-in
   server's `Request`, Apache's accessors) still exist; move them onto `RequestInfo` with a

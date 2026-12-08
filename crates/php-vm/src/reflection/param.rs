@@ -243,7 +243,7 @@ fn rp_construct(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 
 fn rp_to_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let (f, idx, _) = this_param(vm, a)?;
-    let req = idx < f.func.required() as usize;
+    let req = idx < f.func.reflected_required() as usize;
     Ok(Value::Str(ZStr::from(export::parameter_string(
         vm, &f, idx, req,
     ))))
@@ -263,7 +263,7 @@ fn rp_get_position(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 fn rp_is_optional(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Bool(with_param(vm, a, |f, idx, _| {
-        idx >= f.func.required() as usize
+        idx >= f.func.reflected_required() as usize
     })?))
 }
 

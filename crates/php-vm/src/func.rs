@@ -987,6 +987,20 @@ impl Func {
         }
     }
 
+    /// Number of required parameters as Reflection shows them: with a
+    /// native's `@self-counted` parameters, which the VM does not count.
+    pub fn reflected_required(&self) -> u32 {
+        match self {
+            Func::User(u) => u.required,
+            Func::Builtin(b) => b
+                .params
+                .iter()
+                .rposition(|p| p.promote & crate::opcode::SELF_COUNTED != 0)
+                .and_then(|i| u32::try_from(i + 1).ok())
+                .map_or(b.required, |n| n.max(b.required)),
+        }
+    }
+
     /// Return type.
     pub fn return_type(&self) -> Option<&TypeDecl> {
         match self {
