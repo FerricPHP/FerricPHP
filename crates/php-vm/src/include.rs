@@ -124,6 +124,9 @@ thread_local! {
     /// does not depend on what happened to be declared before (opcache sets
     /// it for every script it caches; ZendAccelerator.c).
     static IGNORE_OTHER_FILES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set while [`Vm::compile_source_unoptimized`] compiles: the file
+    /// gets no optimizer pass and no opcache dump, whatever the INI says.
+    static UNOPTIMIZED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// `BUZZS_COMPILE_LOG=<file>`: one line per script parsed and compiled from
@@ -260,6 +263,23 @@ impl Vm {
         out
     }
 
+    /// `accelerator_orig_compile_file()`: the plain compile opcache falls
+    /// back to for a file it does not cache (blacklisted, newer than
+    /// `opcache.file_update_protection`, over `opcache.max_file_size`, from
+    /// an uncacheable wrapper). The optimizer runs only on what opcache
+    /// caches, so such a file keeps every op and its own line.
+    pub fn compile_source_unoptimized(
+        &mut self,
+        src: Rc<[u8]>,
+        filename: &ZStr,
+        skip_shebang: bool,
+    ) -> VmResult<CompileOutcome> {
+        let prev = UNOPTIMIZED.with(|c| c.replace(true));
+        let out = self.compile_source_default(src, filename, false, skip_shebang);
+        UNOPTIMIZED.with(|c| c.set(prev));
+        out
+    }
+
     /// A hash of every compiler input besides the source that changes the
     /// code a file compiles to: options from INI (`zend.assertions`, the
     /// optimization level), which builtins compile to dedicated opcodes,
@@ -291,7 +311,7 @@ impl Vm {
     /// `opcache.optimization_level` when opcache optimizes (it is on for
     /// this SAPI, or only the file cache is), else none.
     fn optimization_level(&self) -> u32 {
-        if self.opcache_optimizes() {
+        if self.opcache_optimizes() && !UNOPTIMIZED.with(std::cell::Cell::get) {
             // A zend_long whose low 32 bits are the passes: `-1` is all.
             u32::try_from(self.ini.get_long("opcache.optimization_level") & 0xFFFF_FFFF)
                 .unwrap_or(0)
@@ -714,6 +734,7 @@ impl Vm {
     /// opcache optimizes (`ZEND_DUMP_AFTER_OPTIMIZER` and the DFA bits).
     pub(crate) fn opcache_dumps(&self) -> bool {
         self.opcache_optimizes()
+            && !UNOPTIMIZED.with(std::cell::Cell::get)
             && self.ini.get_long("opcache.opt_debug_level")
                 & (compiler::optimizer::dump::DUMP_AFTER_OPTIMIZER
                     | compiler::optimizer::dump::DUMP_BEFORE_DFA_PASS
