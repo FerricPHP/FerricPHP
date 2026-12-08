@@ -523,6 +523,10 @@ impl PhpThread {
             .name("php-request".to_string())
             .stack_size(256 << 20)
             .spawn(move || {
+                // A preload script that fails ends the server at startup.
+                if let Err(status) = crate::sapi::preload_startup(&config) {
+                    std::process::exit(status);
+                }
                 let mut vm = crate::sapi::prepare_vm(&config);
                 let slot = vm.slot.clone();
                 let _ = ready_tx.send(());
@@ -542,6 +546,9 @@ impl PhpThread {
                     }
                     drop(ctx);
                     used.request_reset();
+                    // The reset discards every user declaration, the
+                    // preloaded ones too (php-src keeps them persistent).
+                    crate::sapi::install_preload(&mut used);
                     vm = crate::sapi::PreparedVm {
                         vm: used,
                         slot: slot.clone(),
