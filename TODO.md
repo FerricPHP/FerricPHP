@@ -130,7 +130,9 @@ Last updated 13 Dec 2026.
   test doubles or proxies reads exactly this; a missing default made one declare
   `SplFileInfo::setFileClass()` incompatibly and ended a framework's test run (the
   `X::class` defaults are fixed).
-  - 77 defaults shown as their value where C shows the stub's text (`int $flags = 0` for
+  - (SPL and Phar: done, 8 Dec, `constant_text` in `php-ext-spl/src/dispatch.rs`; 58 left,
+    mostly intl's hand-written stubs and a few of ext/standard.)
+    77 defaults shown as their value where C shows the stub's text (`int $flags = 0` for
     `= SORT_REGULAR`, `= 4096` for `= FilesystemIterator::KEY_AS_PATHNAME |
     FilesystemIterator::CURRENT_AS_FILEINFO | ...`), with `isDefaultValueConstant()` false:
     the SPL binding (`php-ext-spl/src/dispatch.rs`, `signature()`) evaluates each stub

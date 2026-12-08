@@ -68,7 +68,9 @@ LINE = re.compile(r"^(\S+\(\)): Parameter #(\d+) \[ (.*) \] \| (.*)$")
 
 def dump(binary, extra, script):
     """The parameters `binary` reports: {(function, position): (text, flags)}."""
-    cmd = ["taskset", "-c", "12", binary, *extra, script]
+    # One fixed CPU where the box has it (steadier timings), else none.
+    pin = ["taskset", "-c", "12"] if (os.cpu_count() or 0) > 12 else []
+    cmd = [*pin, binary, *extra, script]
     run = subprocess.run(cmd, capture_output=True, timeout=120, check=False)
     found = {}
     for line in run.stdout.decode("utf-8", "replace").splitlines():
