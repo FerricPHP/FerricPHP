@@ -324,6 +324,8 @@ pub(crate) fn adopt_worker_vm(kept: KeptVm) {
 fn keep_worker_vm(ini: Vec<(String, String)>, mut prepared: PreparedVm) {
     prepared.vm.log_hook = None;
     prepared.vm.request_reset();
+    // The reset discards every user declaration, the preloaded ones too.
+    php_cli_server::sapi::install_preload(&mut prepared.vm);
     WORKER_VM.with(|w| *w.borrow_mut() = Some((ini, prepared)));
 }
 
