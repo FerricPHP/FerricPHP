@@ -830,15 +830,10 @@ impl Vm {
         &mut self,
         persistent: &PersistentDeclarations,
     ) -> VmResult<()> {
-        let mut image = ImageBuilder::default();
-        let functions: Vec<_> = persistent
-            .functions
-            .iter()
-            .map(|(name, f)| (name.clone(), image.function(f)))
-            .collect();
-        let classes: Vec<_> = persistent.classes.iter().map(|c| image.class(c)).collect();
-        let units: Vec<_> = persistent.units.iter().map(|u| image.unit(u)).collect();
-        image.finish();
+        let image = installed_image(persistent);
+        let functions = image.functions.clone();
+        let classes = image.classes.clone();
+        let units = image.units.clone();
         // The startup VM was built like this one, so the image also holds
         // what extensions compile from PHP source while the VM is
         // constructed (e.g. `enum RoundingMode`). This VM already declared
@@ -939,6 +934,64 @@ impl Vm {
         PRELOADED.with(|p| *p.borrow_mut() = Some(preloaded));
         Ok(())
     }
+}
+
+/// The declarations [`Vm::install_persistent_declarations`] installs: a
+/// copy of the startup image, made once per thread and handed to every
+/// request of it afterwards (as opcache's shared preloaded code), its run-
+/// time caches and function statics emptied first, as a cached script's
+/// are. Holding the class declarations keeps their links
+/// (`classlink`) for the next request, so the classes are not linked again.
+struct InstalledImage {
+    functions: Vec<(ZStr, Rc<UserFunction>)>,
+    classes: Vec<Rc<ClassDecl>>,
+    units: Vec<Rc<CompiledUnit>>,
+}
+
+thread_local! {
+    /// This thread's [`InstalledImage`], with the identity of the
+    /// declarations it was made from (their `info`, held so that it is not
+    /// freed and its address reused by other declarations).
+    static INSTALLED_IMAGE: RefCell<Option<(Rc<PreloadInfo>, Rc<InstalledImage>)>> =
+        const { RefCell::new(None) };
+}
+
+fn installed_image(persistent: &PersistentDeclarations) -> Rc<InstalledImage> {
+    let cached = INSTALLED_IMAGE.with(|i| {
+        i.borrow()
+            .as_ref()
+            .filter(|(info, _)| Rc::ptr_eq(info, &persistent.info))
+            .map(|(_, image)| image.clone())
+    });
+    if let Some(image) = cached {
+        for unit in &image.units {
+            unit.clear_runtime_caches();
+        }
+        for (_, f) in &image.functions {
+            crate::include::clear_function(f, false);
+        }
+        return image;
+    }
+    let mut builder = ImageBuilder::default();
+    let functions: Vec<_> = persistent
+        .functions
+        .iter()
+        .map(|(name, f)| (name.clone(), builder.function(f)))
+        .collect();
+    let classes: Vec<_> = persistent
+        .classes
+        .iter()
+        .map(|c| builder.class(c))
+        .collect();
+    let units: Vec<_> = persistent.units.iter().map(|u| builder.unit(u)).collect();
+    builder.finish();
+    let image = Rc::new(InstalledImage {
+        functions,
+        classes,
+        units,
+    });
+    INSTALLED_IMAGE.with(|i| *i.borrow_mut() = Some((persistent.info.clone(), image.clone())));
+    image
 }
 
 /// `preload_sort_classes()` (ext/opcache/ZendAccelerator.c), which
