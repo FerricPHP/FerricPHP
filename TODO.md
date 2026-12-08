@@ -173,6 +173,12 @@ Last updated 13 Dec 2026.
   header callback when output sends the headers, the "output started at" location, the
   `ignore_user_abort` bailout) dates from 3 Nov, and every run `sapi/cli` test passes;
   check each and fix or remove it.
+- [ ] Two `#[ignore]`d server tests fail on this branch before and after 8 Dec's header work
+  (run: `TEST_PHP_EXECUTABLE=<debug php> cargo test -p php-cli --test suite
+  php_cli_server_tests::server -- --ignored`): `filter_default_reaches_a_jit_server` (the
+  list of input sources now has `_ENV`) and `header_callback_exception_reaches_the_script`
+  (an exception the header callback throws at the first `echo` lets the script go on to the
+  next `echo` before the fatal error; php8.5 stops at once).
 - [ ] opcache's own JIT (`opcache.jit=tracing|function`) reports "JIT is not available",
   so 5 `ext/opcache/tests/jit` tests skip (bug80426, gh13400, gh21710,
   preload_restart_function_jit, preload_restart_hot_counters). C's CLI default has it
