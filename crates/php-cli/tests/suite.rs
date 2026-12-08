@@ -67,6 +67,7 @@ mod php_cli_tests {
     mod multibyte;
     mod object_numbers_after_destructors;
     mod oom_builtin_trace;
+    mod opcache_echo_merge;
     mod opcache_multiprocess;
     mod partial_application;
     mod preload_declared_classes;

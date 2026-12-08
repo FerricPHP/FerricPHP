@@ -130,6 +130,19 @@ fn nop_skips(ops: &[Op]) -> Vec<usize> {
 /// which since turned instructions into `Nop`s but never a `Nop` into
 /// another instruction: where it points is a `Nop` at most, and the walk
 /// goes on after it.
+/// The text `echo` prints for a literal the block pass may merge: what
+/// `convert_to_string()` gives for anything but a float (whose text depends
+/// on the locale) or an array.
+fn echo_literal_text(v: &Value) -> Option<Vec<u8>> {
+    match v.kind() {
+        Kind::Str(s) => Some(s.as_bytes().to_vec()),
+        Kind::Int(n) => Some(n.to_string().into_bytes()),
+        Kind::Bool(true) => Some(b"1".to_vec()),
+        Kind::Bool(false) | Kind::Null => Some(Vec::new()),
+        _ => None,
+    }
+}
+
 fn next_op(ops: &[Op], skip: &[usize], mut at: usize, end: usize) -> usize {
     loop {
         if at >= end {
@@ -665,38 +678,41 @@ pub(crate) fn run_block_pass(op_array: &mut OpArray, merge_echoes: bool) -> bool
         // 4c. `T1 = OP ...; T2 = QM_ASSIGN T1` -> `T2 = OP ...`
         changed |= fold_tmp_copy(op_array, b_start, b_end, &use_counts);
 
-        // 5. Consecutive string literal Echo merging
-        // A whole run in one go (`echo 'a'; echo 'b'; echo 'c';`): each
-        // merge leaves the next echo of the run after `i`.
+        // 5. Consecutive literal Echo merging. Like `zend_optimize_block()`
+        // the merged echo is the LATER one (its line is what an error, a
+        // header callback or "output started at" reports) and the earlier
+        // one becomes a NOP; floats are left alone (their text depends on
+        // the locale). A run (`echo 'a'; echo 'b'; echo 'c';`) folds as
+        // the loop reaches each merged echo in turn.
         for i in (b_start..b_end).filter(|_| merge_echoes) {
-            while let Op::Echo(Operand::Lit(l1)) = op_array.ops[i] {
-                let next_i = next_op(&op_array.ops, &skip, i + 1, b_end);
-                if next_i < b_end {
-                    if let Op::Echo(Operand::Lit(l2)) = op_array.ops[next_i] {
-                        let s1_opt = match op_array.literals.get(l1 as usize).map(Value::kind) {
-                            Some(Kind::Str(s)) => Some(s.clone()),
-                            _ => None,
-                        };
-                        let s2_opt = match op_array.literals.get(l2 as usize).map(Value::kind) {
-                            Some(Kind::Str(s)) => Some(s.clone()),
-                            _ => None,
-                        };
-                        if let (Some(s1), Some(s2)) = (s1_opt, s2_opt) {
-                            let mut merged = s1.as_bytes().to_vec();
-                            merged.extend_from_slice(s2.as_bytes());
-                            let lit = add_or_find_literal(
-                                &mut op_array.literals,
-                                Value::Str(ZStr::from(merged)),
-                            );
-                            op_array.ops[i] = Op::Echo(Operand::Lit(lit));
-                            op_array.ops[next_i] = Op::Nop;
-                            changed = true;
-                            continue;
-                        }
-                    }
-                }
-                break;
+            let Op::Echo(Operand::Lit(l1)) = op_array.ops[i] else {
+                continue;
+            };
+            let next_i = next_op(&op_array.ops, &skip, i + 1, b_end);
+            if next_i >= b_end {
+                continue;
             }
+            let Op::Echo(Operand::Lit(l2)) = op_array.ops[next_i] else {
+                continue;
+            };
+            let (Some(s1), Some(s2)) = (
+                op_array
+                    .literals
+                    .get(l1 as usize)
+                    .and_then(echo_literal_text),
+                op_array
+                    .literals
+                    .get(l2 as usize)
+                    .and_then(echo_literal_text),
+            ) else {
+                continue;
+            };
+            let mut merged = s1;
+            merged.extend_from_slice(&s2);
+            let lit = add_or_find_literal(&mut op_array.literals, Value::Str(ZStr::from(merged)));
+            op_array.ops[next_i] = Op::Echo(Operand::Lit(lit));
+            op_array.ops[i] = Op::Nop;
+            changed = true;
         }
     }
 
