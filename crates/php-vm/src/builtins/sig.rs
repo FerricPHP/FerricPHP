@@ -414,6 +414,15 @@ fn parse_default(s: &str) -> Option<Value> {
             return Some(Value::Float(f));
         }
     }
+    // A product of integers, kept as the stub writes it (`2 * 1024 *
+    // 1024`, `SplTempFileObject::__construct()`); Reflection shows the text.
+    if s.contains('*') {
+        let mut product: i64 = 1;
+        for factor in s.split('*') {
+            product = product.checked_mul(parse_int_literal(trim(factor))?)?;
+        }
+        return Some(Value::Int(product));
+    }
     None
 }
 
