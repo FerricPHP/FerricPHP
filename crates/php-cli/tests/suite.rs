@@ -726,6 +726,7 @@ mod php_vm_tests {
     mod variadics;
     mod zend_misc2_regressions;
     mod zend_misc_regressions;
+    mod zend_ops_coverage;
 }
 
 #[path = "../../php-xmlreader/tests"]

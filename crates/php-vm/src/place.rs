@@ -719,6 +719,9 @@ fn string_container_step(
             WOp::MakeRef | WOp::AssignRef(_) => "Cannot create references to/from string offsets",
             _ => "Cannot use assign-op operators with string offsets",
         }
+    } else if matches!(segs[i + 1], RSeg::Here) && HERE_REF.with(std::cell::Cell::get) {
+        // `ZEND_FETCH_LIST_W`: an element taken by reference.
+        "Cannot create references to/from string offsets"
     } else if matches!(segs[i + 1], RSeg::Prop(_))
         || (matches!(segs[i + 1], RSeg::Here) && HERE_OBJ.with(std::cell::Cell::get))
     {
@@ -1414,6 +1417,10 @@ thread_local! {
     /// (its element then a property's container): a string offset there is
     /// "used as an object".
     static HERE_OBJ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A `ZEND_FETCH_LIST_W` on C's ops (its element then made a
+    /// reference): a string offset there is "Cannot create references
+    /// to/from string offsets".
+    static HERE_REF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The exception an error handler threw at the "Undefined property"
     /// warning (or the dynamic-property deprecation) of `$o->undef++`:
     /// `zend_std_get_property_ptr_ptr` has added the null property by then
@@ -3902,6 +3909,15 @@ impl Vm {
         let saved = HERE_OBJ.with(|c| c.replace(obj));
         let r = f();
         HERE_OBJ.with(|c| c.set(saved));
+        r
+    }
+
+    /// Runs `f` (a `ZEND_FETCH_LIST_W`'s walk) with its string-offset error
+    /// about references.
+    pub(crate) fn with_dim_ref<R>(f: impl FnOnce() -> R) -> R {
+        let saved = HERE_REF.with(|c| c.replace(true));
+        let r = f();
+        HERE_REF.with(|c| c.set(saved));
         r
     }
 

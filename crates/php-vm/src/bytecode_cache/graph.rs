@@ -296,6 +296,7 @@ impl<'w> Encoder<'w> {
             ref_args,
             statics_of,
             strict_types,
+            returns_ref,
         } = oa;
         if !closure_data.is_null() || *closure_obj != 0 {
             return Err(EncodeError("a closure's op array in compiled data"));
@@ -359,6 +360,7 @@ impl<'w> Encoder<'w> {
         // is (`static_variables_ptr`), found again when that is read back.
         self.w.bool(!statics_of.is_null());
         self.w.bool(*strict_types);
+        self.w.bool(*returns_ref);
         Ok(())
     }
 
@@ -883,6 +885,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
         let ref_args = self.r.u64()?;
         let statics = self.r.bool()?;
         let strict_types = self.r.bool()?;
+        let returns_ref = self.r.bool()?;
         if ty != crate::zend_execute::ZEND_USER_FUNCTION
             || vars.len() != last_var as usize
             || !zend_ops_in_range(&ops, &literals, last_var, t, &try_catch, &live_range)
@@ -927,6 +930,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             ref_args,
             statics_of: std::ptr::null(),
             strict_types,
+            returns_ref,
         };
         Ok((Box::new(oa), statics))
     }

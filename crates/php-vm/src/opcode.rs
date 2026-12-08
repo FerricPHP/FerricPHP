@@ -1637,6 +1637,11 @@ pub struct Code {
     /// its body compiles to them: what a call made on C's ops, or through
     /// [`crate::Vm::call_pending`], runs instead of these ops.
     pub(crate) zend: std::cell::OnceCell<Box<crate::zend_execute::OpArray>>,
+    /// A trait method's copy in a class using the trait
+    /// (`zend_add_trait_method`): the code the trait declared, and the
+    /// lower-case name of the class, its op array's scope. Its op array on
+    /// C's ops is the trait's, copied with that scope when first run.
+    trait_origin: Option<(Rc<Code>, Vec<u8>)>,
 }
 
 impl Code {
@@ -1649,6 +1654,10 @@ impl Code {
     /// `data`, already shared, as this thread's code.
     #[must_use]
     pub fn shared(data: Rc<OpArray>) -> Rc<Self> {
+        Self::with_origin(data, None)
+    }
+
+    fn with_origin(data: Rc<OpArray>, trait_origin: Option<(Rc<Code>, Vec<u8>)>) -> Rc<Self> {
         Rc::new(Self {
             data,
             fcall_cache: RefCell::default(),
@@ -1660,7 +1669,47 @@ impl Code {
             tape: crate::exec::tape::Tape::default(),
             used: Cell::new(false),
             zend: std::cell::OnceCell::new(),
+            trait_origin,
         })
+    }
+
+    /// The code of a trait method copied into the class `scope_lc` names
+    /// (`zend_add_trait_method`: the same ops, a run-time cache and static
+    /// variables of its own, the class its scope).
+    #[must_use]
+    pub(crate) fn trait_copy(origin: &Rc<Code>, scope_lc: &[u8]) -> Rc<Self> {
+        // (A copy's copy, a trait using a trait: the trait's code.)
+        let root = origin
+            .trait_origin
+            .as_ref()
+            .map_or(origin, |(r, _)| r)
+            .clone();
+        Self::with_origin(origin.data.clone(), Some((root, scope_lc.to_vec())))
+    }
+
+    /// Whether two codes run the same ops (`op_array.opcodes` equal: a
+    /// trait method and its copies).
+    #[must_use]
+    pub(crate) fn same_ops(&self, other: &Code) -> bool {
+        Rc::ptr_eq(&self.data, &other.data)
+    }
+
+    /// The op array on C's ops of the function `owner` whose code this is:
+    /// its own, or a trait method copy's, made from the trait's the first
+    /// time (with the copy's class as its scope, `owner`'s static
+    /// variables).
+    pub(crate) fn zend_op_array_of(
+        &self,
+        owner: *const crate::func::UserFunction,
+    ) -> Option<&crate::zend_execute::OpArray> {
+        if let Some(oa) = self.zend.get() {
+            return Some(oa);
+        }
+        let (root, scope_lc) = self.trait_origin.as_ref()?;
+        let base = root.zend.get()?;
+        let copy = crate::zend_execute::trait_method_op_array(base, scope_lc, owner);
+        let _ = self.zend.set(copy);
+        self.zend.get().map(|b| &**b)
     }
 
     /// Marks the code as run (see `used`): a frame takes it, or its

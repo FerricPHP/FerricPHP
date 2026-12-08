@@ -490,6 +490,13 @@ impl fmt::Debug for UserFunction {
 }
 
 impl UserFunction {
+    /// Its op array on C's ops, if it has one (a trait method's copy made
+    /// from the trait's when first asked: `Code::zend_op_array_of`).
+    #[inline]
+    pub(crate) fn zend_op_array(&self) -> Option<&crate::zend_execute::OpArray> {
+        self.code.zend_op_array_of(std::ptr::from_ref(self))
+    }
+
     /// What the method does when its body is one frameless `return`
     /// ([`Accessor`]), worked out on the first call and cached: the code
     /// and the flags do not change once the function is shared.
@@ -1227,7 +1234,13 @@ impl Builtin {
     pub(crate) fn fast_eval_id(&self) -> u8 {
         match self.fast.get() {
             FAST_UNKNOWN => {
-                let id = crate::call::fast_eval_id(self.name.as_bytes());
+                // (A deprecated function, an alias such as `doubleval`, is
+                // called whole: its deprecation is raised each call.)
+                let id = if self.flags & flags::DEPRECATED == 0 {
+                    crate::call::fast_eval_id(self.name.as_bytes())
+                } else {
+                    crate::call::fe::NONE
+                };
                 self.fast.set(id + 1);
                 id
             }

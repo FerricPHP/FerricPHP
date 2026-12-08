@@ -67,13 +67,15 @@ Measured 2026-12-07, at e00d60c0a, with C 8.5 in the same runs.
    the apps never run on the new interpreter (next item).
 2. **The new interpreter runs the apps where their files compile whole,
    and every page answers as C's does,** with opcache on as the apps run
-   (Faster, items 1 and 2). Coverage keeps most of their code off it: by
-   `BUZZS_ZEND_OPS_LOG`, WordPress compiles whole only its entry chain
-   (`index.php`, `wp-blog-header.php`, `wp-load.php`, `wp-config.php`,
-   `template-loader.php`, `template-canvas.php`) and the admin header,
-   menu and footer. A refused file runs on the old interpreter with
-   everything it includes, and `wp-settings.php`, which loads all of
-   `wp-includes`, is refused (Faster, item 3).
+   (Faster, items 1-3). By `BUZZS_ZEND_OPS_LOG` over the files the 25
+   pages load, MediaWiki compiles 1,528 whole and refuses 1, WordPress 513
+   and 51; what is refused needs a function's own symbol table (an
+   `include` in a function, `compact()`, `extract()`, `$$name` in a
+   function: Faster, item 3). A refused file runs on the old interpreter
+   with everything it includes; a refused method runs there alone. Measured
+   2026-12-08, at the commit of this entry, `timing.py --apps`, 3 rounds,
+   against C 8.5: first requests 2.42x C (4,878 ms against 2,012 ms, all 25
+   pages), cached ones 3.41x C (3,759 ms against 1,103 ms).
 3. **The JIT is worth nothing to the apps.** It belongs to the old
    interpreter: the tape counts loop back-edges and hands a hot loop to
    it (`crates/php-vm/src/exec/tape.rs`), and it compiles only loops
@@ -125,13 +127,15 @@ What it costs, against that:
    (`WP_PLUGIN_DIR` in `wp-admin/menu-header.php`).
    The new interpreter's other corners, from the full PHPT suite and the
    Rust tests on C's ops (each passes on the old interpreter):
-   - PHPT: `ext/standard/tests/general_functions/is_int_aliases.phpt`,
-     `is_float_alias.phpt`,
+   - PHPT:
      `ext/session/tests/user_session_module/session_set_save_handler_class_013.phpt`;
    - php-vm: `call::method_site_cache_tests::implicit_this_receivers_match_fetch_this`,
      `closure::tests::get_current_and_invoke_trampoline`,
      `exec::spec::props::tests::new_with_constructor_matches_php`,
      `exec::tape::tests::functions_that_cannot_run_natively_are_settled_at_once`,
+     `exec::tape::tests::global_bind_cache_slot_names_the_main_op_array`
+     (the old interpreter's `global` cache, whose script now runs on C's
+     ops),
      `gc::tests::closure_call_buffers_the_closure`,
      `gc::tests::returning_this_is_buffered_once_and_again_after_a_collection`,
      `gc::tests::this_method_call_buffers_no_root`,
@@ -157,22 +161,22 @@ What it costs, against that:
      this test's expectation, the old interpreter's, leaves out) and
      `object_reuse` (5 tests: `new` never makes an object in a freed
      object's block);
-     `suite`'s `php_vm_tests`, 37 tests: `builtin_call_buffers` (1),
-     `call_return_paths` (2), `compiler_notices` (1), `corpus`,
+     `suite`'s `php_vm_tests`, 35 tests: `builtin_call_buffers` (1),
+     `compiler_notices` (1), `corpus`,
      `fiber_traces::backtraces_show_only_string_coercions_of_internal_arguments`
      (an `int` parameter's argument converted in place),
-     `frameless_calls` (1), `inheritance_semantics` (1),
-     `lazy_object_iteration` (1), `list_assign_lines`,
-     `multiline_member_lines` and `prefix_op_lines` (lines),
-     `nan_coercion` (2), `native_callbacks` (1),
+     `frameless_calls` (2), `intval_base` (1), `lazy_object_iteration` (1),
+     `list_assign_lines`, `multiline_member_lines` and `prefix_op_lines`
+     (lines), `nan_coercion` (2), `native_callbacks` (1),
+     `native_call_protocol` (1),
      `native_dim_write_after_throw` (an `ArrayObject` append after the
-     warning's handler threw), `object_as_array_errors` (1),
-     `object_creation` (1), `observer` (1), `optimizer_parity` (1),
-     `pending_builtin_calls` (1), `property_semantics` (2),
+     warning's handler threw), `native_nx_rows` (1),
+     `object_as_array_errors` (1), `object_creation` (1), `observer` (1),
+     `preload_persistence` (1), `property_semantics` (2),
      `ref_and_named_vars` (2: `$a[$a] = 1` reads the offset before making
      `$a` an array), `special_ops` (1), `static_visibility` (1),
      `string_semantics` (2), `tape_value_rows` (1), `ucalls` (1),
-     `unused_return_release` (3), `variable_access` (3).
+     `unused_return_release` (1), `variable_access` (3).
    The `suite` binary stops at `php_ext_zlib_tests::script::memory_limit_model`
    (an allocation of 8 MiB fails and aborts, on both interpreters) and at a
    test's hard execution timeout, before `php_vm_tests` runs: run that
@@ -221,10 +225,8 @@ What it costs, against that:
    frame (`gh18847`, `gh17727`); a call by name of an internal function has
    its result set to null before it runs, which the unwinding of a
    fiber destroyed inside it frees (`ReflectionFiber_notrace_2`).
-   `timing.py --apps`, 3 rounds, against C 8.5: first requests 2.48x C
-   (5,239 ms against 2,113 ms, all 25 pages), cached ones 3.55x C (4,134
-   ms against 1,163 ms); every page answers as C's does. Its php-server
-   runs one PHP thread, which never reads a script back; one that does
+   `timing.py --apps`' php-server runs one PHP thread, which never reads
+   a script back; one that does
    runs C's ops as fast as the thread that compiled it: `Zend/bench.php`
    on php-server with two PHP threads, 0.32 s on each, and read back from
    `opcache.file_cache` 0.33 s (C's ops without opcache 0.31 s, the old
@@ -241,13 +243,26 @@ What it costs, against that:
    `Vm::internal_class_names`), not from the whole function and class
    tables each file.
 3. **Compile what the apps run, by the log.** `BUZZS_ZEND_OPS_LOG` names
-   each refused file and line. Now: `isset($GLOBALS['table_prefix'])`
-   (`wp-settings.php:143`, 2b item 4); the constructs at
-   `wp-admin/admin.php:39` and `wp-login.php:17` (not yet identified);
-   `include` inside a function (`wp-admin/includes/dashboard.php:60`,
-   WordPress's templates, MediaWiki's autoloader; 2b item 3);
-   `compact()` (51 WordPress core files; 2b item 2); functions declared
-   conditionally (`DECLARE_FUNCTION`).
+   each refused file and method, with the line and the compiler's site.
+   Every construct the 25 pages use compiles to C's ops except those that
+   need a function's own symbol table. Of the files the pages load,
+   MediaWiki compiles 1,528 whole and refuses 1 (`includes/WebStart.php`,
+   an `include` in a function) and 12 methods (11 with an `include`, the
+   autoloader's; `Sanitizer::getRecognizedTagData`, `$$name`); WordPress
+   compiles 513 whole and refuses 51 (32 an `include` in a function, 18
+   `compact()`, 1 `extract()`) and 74 methods (53 `include`, 21
+   `compact()`). A refused method runs on the old interpreter while the
+   rest of its class runs on C's ops; a refused file runs there with
+   everything it includes. Trait methods compile with their scope unknown,
+   as C compiles them (`zend_is_scope_known`: `__CLASS__` and `self::class`
+   found at run time, no call bound at compile time), and each class using
+   a trait runs its own copy of the trait's op array, made at its first
+   call: the same ops, the class as its scope, a run-time cache and static
+   variables of its own (`zend_add_trait_method`; `Code::zend_op_array_of`).
+   What remains is a function's symbol table (`zend_rebuild_symbol_table`,
+   `zend_attach_symbol_table`, `zend_detach_symbol_table`): `include` inside
+   a function, `compact()`, `extract()`, `get_defined_vars()`, and `$$name`
+   in a function (2b, items 1-3).
 4. **Decide the new interpreter on the apps.** With 1-3 done: the 25
    pages on C's ops against the old interpreter (`BUZZS_ZEND_OPS=1` and
    `0`), opcache on. If C's ops are not faster on the pages, the new
@@ -700,36 +715,40 @@ named under "Verified"). Nothing outside this list belongs to 2a.
   'g(1)'`), and the full gate passes.
 - **A. Ops not yet compiled to C's ops** (a script containing any of
   these runs on the old executor):
-  1. `$$name` (variable variables).
+  1. `$$name` in a function (`ZEND_FETCH_*` with `ZEND_FETCH_LOCAL`);
+     at file scope, and `global $$name`, it is delivered.
   2. `compact()`, `extract()`, `get_defined_vars()` (the frame's symbol
      table).
   3. `include`/`require`/`eval` inside a function (only from the main
      script now).
-  4. `isset($GLOBALS['x'])` / `empty(...)`: `ZEND_ISSET_ISEMPTY_VAR`.
-  5. `goto`.
+  4. Delivered: `isset($GLOBALS['x'])` / `empty(...)`
+     (`ZEND_ISSET_ISEMPTY_VAR`), `$GLOBALS[name]` and the auto globals
+     written by name.
+  5. Delivered: `goto`.
   6. The pipe operator `|>`.
   7. A constant whose value is a constant expression.
-  8. By-reference list elements, `[&$a, &$b] = …`: `ZEND_FETCH_LIST_W`.
+  8. Delivered: by-reference list elements (`ZEND_FETCH_LIST_W`,
+     `zend_propagate_list_refs`), in `foreach` too.
   9. `=&` to a static property: `ZEND_ASSIGN_STATIC_PROP_REF`.
-  10. A by-reference function with a return type; by-reference
-      generators.
+  10. By-reference generators (a by-reference function with a return
+      type is delivered).
   11. User functions with `#[\Deprecated]` or `#[\NoDiscard]`.
   12. Partial application (`f(?, 1)`).
   13. Generator closures, and generators with `finally`.
-  14. `ZEND_JMP_FRAMELESS` (a namespaced call to a frameless function).
+  14. Delivered: `ZEND_JMP_FRAMELESS`, trait methods, `assert()` in a
+      namespace, `Cls::$name()`, static properties and `$this` as
+      containers written through, `instanceof` an expression.
   14a. The other opcodes without a handler: `JMP_NULL` (nullsafe `?->`),
       `CALLABLE_CONVERT`/`CALLABLE_CONVERT_PARTIAL` (first-class callables
-      `f(...)`), `DECLARE_FUNCTION` (a function declared at run time),
-      `DECLARE_CLASS_DELAYED`, `DECLARE_ATTRIBUTED_CONST`, `TICKS`
-      (`declare(ticks)`), `FETCH_GLOBALS` (`$GLOBALS` whole), `FETCH_W`/
-      `FETCH_RW`/`FETCH_UNSET`/`FETCH_FUNC_ARG`/`UNSET_VAR` (`$$name`),
-      `FETCH_STATIC_PROP_W`/`_RW`/`_UNSET`/`_FUNC_ARG`,
-      `UNSET_STATIC_PROP`, `ASSIGN_STATIC_PROP_REF` (`A::$p =& $v`),
-      `ISSET_ISEMPTY_THIS`,
+      `f(...)`), `DECLARE_CLASS_DELAYED`, `DECLARE_ATTRIBUTED_CONST`,
+      `TICKS` (`declare(ticks)`), `FETCH_R`/`FETCH_W` and their kin with
+      `ZEND_FETCH_LOCAL` (item 1), a static property fetch by a computed
+      name, `UNSET_STATIC_PROP`, `ASSIGN_STATIC_PROP_REF`
+      (`A::$p =& $v`), `ISSET_ISEMPTY_THIS`,
       `INIT_PARENT_PROPERTY_HOOK_CALL`, `CALL_TRAMPOLINE`, `CHECK_VAR`,
-      `SEPARATE`, `TYPE_ASSERT`, `SEND_VAR_NO_REF`, `SEND_PLACEHOLDER`,
-      `FRAMELESS_ICALL_0`, `EXT_STMT`/`EXT_FCALL_BEGIN`/`EXT_FCALL_END`/
-      `EXT_NOP` (debuggers), `USER_OPCODE`.
+      `TYPE_ASSERT`, `SEND_PLACEHOLDER`, `FRAMELESS_ICALL_0`,
+      `EXT_STMT`/`EXT_FCALL_BEGIN`/
+      `EXT_FCALL_END`/`EXT_NOP` (debuggers), `USER_OPCODE`.
 - **B. C's ops are not the only executor:**
   15. A script that does not compile whole to C's ops runs on the old
       executor (C's ops are the default; `BUZZS_ZEND_OPS=0` turns them off).

@@ -2470,7 +2470,7 @@ struct TraitAbstractCheck {
 /// A copy of a trait method for the using class, under the name it is
 /// added with: it gets its own static variables (`zend_add_trait_method`
 /// copies the op array).
-fn trait_method_copy(f: &Func, name: &ZStr) -> Func {
+fn trait_method_copy(f: &Func, name: &ZStr, scope_lc: &[u8]) -> Func {
     match f {
         Func::User(u) => Func::User(Rc::new(UserFunction {
             // `new_fn->common.function_name = name` (an alias).
@@ -2479,7 +2479,9 @@ fn trait_method_copy(f: &Func, name: &ZStr) -> Func {
             required: u.required,
             return_type: u.return_type.clone(),
             flags: u.flags,
-            code: u.code.clone(),
+            // The same ops, the class's scope (`zend_fixup_trait_method`),
+            // a run-time cache of its own (`function_add_ref`).
+            code: crate::opcode::Code::trait_copy(&u.code, scope_lc),
             line_start: u.line_start,
             line_end: u.line_end,
             doc_comment: u.doc_comment.clone(),
@@ -2498,7 +2500,7 @@ fn trait_method_copy(f: &Func, name: &ZStr) -> Func {
 /// == fn->op_array.opcodes`).
 fn same_code(a: &Func, b: &Func) -> bool {
     match (a, b) {
-        (Func::User(x), Func::User(y)) => Rc::ptr_eq(&x.code, &y.code),
+        (Func::User(x), Func::User(y)) => x.code.same_ops(&y.code),
         _ => Func::ptr_eq(a, b),
     }
 }
@@ -2649,7 +2651,7 @@ impl TraitMethodBinder<'_> {
         let proto = inherited_proto_scope(self.parent, &key, self.weak);
         let m = Rc::new(Method {
             name: name.clone(),
-            func: trait_method_copy(&tm.func, name),
+            func: trait_method_copy(&tm.func, name, &self.class.as_bytes().to_ascii_lowercase()),
             flags: fl | flags::FROM_TRAIT,
             scope: self.weak.clone(),
             proto_scope: proto,
@@ -4076,6 +4078,20 @@ impl FreshState {
         }
         cls.defaults.restore_with(|| self.defaults.clone());
         cls.enum_cases.restore_with(NameMap::default);
+        // Its trait methods' copies (`zend_add_trait_method`) are its own
+        // code: their caches and static variables start the request empty,
+        // as a unit's functions' do (`CompiledUnit::clear_runtime_caches`).
+        for m in cls.methods.values() {
+            if m.flags & flags::FROM_TRAIT == 0 || !std::ptr::eq(m.scope.as_ptr(), cls) {
+                continue;
+            }
+            if let Func::User(u) = &m.func {
+                if u.code.was_used() {
+                    u.statics.borrow_mut().clear();
+                }
+                u.code.clear_caches(false);
+            }
+        }
     }
 }
 

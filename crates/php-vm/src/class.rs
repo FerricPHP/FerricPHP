@@ -428,6 +428,19 @@ pub struct ClassConst {
     pub attributes: Vec<AttributeInfo>,
 }
 
+impl ClassConst {
+    /// `ZEND_ACC_DEPRECATED` (`#[\Deprecated]`, which sets it): each fetch
+    /// reports it, so no fetch is cached.
+    #[must_use]
+    pub fn is_deprecated(&self) -> bool {
+        self.flags & crate::func::flags::DEPRECATED != 0
+            || self
+                .attributes
+                .iter()
+                .any(|a| a.name.eq_ignore_ascii_case(b"Deprecated"))
+    }
+}
+
 /// Cached magic methods.
 #[derive(Clone, Debug, Default)]
 pub struct Magic {

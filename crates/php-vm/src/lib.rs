@@ -599,6 +599,13 @@ impl Vm {
                 }
                 Err(e) => Err(e),
             };
+            // An allocation over the limit the function left pending (C's
+            // allocator raises its fatal error at once; code on C's ops
+            // checks for it only at some ops).
+            let r = match r {
+                Ok(v) if php_memlimit::is_pending() => self.raise_pending_oom().map(|()| v),
+                r => r,
+            };
             match r {
                 Ok(_) => {}
                 Err(Throw::Exception(e)) => {

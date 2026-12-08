@@ -1,0 +1,1570 @@
+// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+//! Constructs WordPress and MediaWiki use, compiled whole to C's ops
+//! (ALIGNING_DATA.md, Faster, item 3): each script compiles whole (no
+//! refusal, no op without a handler) and prints what C 8.5 prints.
+use super::common;
+use php_vm::VmOptions;
+use std::cell::RefCell;
+use std::io::Write;
+use std::rc::Rc;
+
+#[derive(Clone, Default)]
+struct Sink(Rc<RefCell<Vec<u8>>>);
+
+impl Write for Sink {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Runs `source` as `t.php` (the array, string and preg functions
+/// registered), asserting it compiled whole to C's ops, and returns its
+/// output.
+fn run_on_zend_ops(source: &str) -> String {
+    let sink = Sink::default();
+    let mut vm = common::vm_with_stdlib(&VmOptions::default(), Box::new(sink.clone()));
+    let _ = vm.run_script(source.as_bytes(), "t.php");
+    drop(vm);
+    assert_eq!(
+        php_vm::zend_compile::unsupported_site(),
+        0,
+        "not compiled whole to C's ops: line {}, {}",
+        php_vm::zend_compile::unsupported_line(),
+        php_vm::zend_compile::unsupported_what()
+    );
+    let output = sink.0.borrow().clone();
+    String::from_utf8(output).expect("UTF-8 output")
+}
+
+/// `$GLOBALS[name]` and the auto globals written, incremented, unset, passed by
+/// reference and assigned by reference (`ZEND_FETCH_W` and its kin with
+/// `ZEND_FETCH_GLOBAL`, `ZEND_UNSET_VAR`, `ZEND_ISSET_ISEMPTY_VAR`), in the
+/// main script and in functions, and `??=` on them.
+#[test]
+fn globals_written_by_name() {
+    let out = run_on_zend_ops(
+        r#"<?php
+$a = 1;
+$GLOBALS['a'] = 2;
+echo $a, "\n";
+$GLOBALS['b'] = 3;
+echo $b, "\n";
+$GLOBALS['c']['x'] = 4;
+var_dump($c);
+$GLOBALS['a'] .= 'z';
+echo $a, "\n";
+$n = 5;
+$GLOBALS['n']++;
+++$GLOBALS['n'];
+$GLOBALS['n'] += 10;
+echo $n, "\n";
+unset($GLOBALS['n']);
+var_dump(isset($n));
+var_dump(isset($GLOBALS['a']), empty($GLOBALS['zz']), isset($GLOBALS['zz']), empty($GLOBALS['a']));
+$_SERVER['FOO'] = 'bar';
+echo $_SERVER['FOO'], "\n";
+unset($_SERVER['FOO']);
+var_dump(isset($_SERVER['FOO']));
+$_GET = ['q' => 1];
+var_dump($_GET);
+$p = &$_GET;
+$p['r'] = 2;
+var_dump($_GET);
+$_GET['q'] .= 'x';
+$_GET['cnt'] = 0;
+$_GET['cnt']++;
+var_dump($_GET);
+function f() {
+    $GLOBALS['g'] = 'in f';
+    $GLOBALS['a'] = 'a from f';
+    unset($GLOBALS['b']);
+    $_POST['k'] = 'v';
+    return isset($GLOBALS['g']);
+}
+var_dump(f());
+echo $g, "\n", $a, "\n";
+var_dump(isset($b));
+var_dump($_POST);
+function byref(&$x) { $x = 'set by ref'; }
+byref($_POST['k']);
+byref($GLOBALS['h']);
+var_dump($_POST, $h);
+$arr = ['k' => [3, 1, 2]];
+sort($arr['k']);
+var_dump($arr);
+echo reset($arr['k']), "\n";
+echo end($arr['k']), "\n";
+later($_SERVER['FOO2'] ?? 'x');
+later2($_GET['q']);
+later2($_ENV);
+function later2(&$v) { $v = 'later2'; }
+var_dump($_GET['q'], $_ENV);
+function later($v) { echo "later: $v\n"; }
+$name = 'dyn';
+$GLOBALS[$name] = 5;
+echo $dyn, "\n";
+$o = new stdClass;
+$GLOBALS['o']->p = 1;
+$GLOBALS['o']->q['z'] = 2;
+var_dump($o);
+$GLOBALS['arr2'][] = 1;
+$GLOBALS['arr2'][] = 2;
+var_dump($arr2);
+$x = 10;
+$GLOBALS['rx'] = &$x;
+$rx = 11;
+echo $x, "\n";
+$_SERVER = array_merge(['DEF' => 'd'], ['A' => 1]);
+var_dump($_SERVER);
+$GLOBALS[7] = 'seven';
+var_dump($GLOBALS['7']);
+unset($_ENV);
+var_dump(isset($_ENV));
+function g2() { $GLOBALS['zzz'] ??= 'dflt'; return $GLOBALS['zzz']; }
+echo g2(), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"2
+3
+array(1) {
+  ["x"]=>
+  int(4)
+}
+2z
+17
+bool(false)
+bool(true)
+bool(true)
+bool(false)
+bool(false)
+bar
+bool(false)
+array(1) {
+  ["q"]=>
+  int(1)
+}
+array(2) {
+  ["q"]=>
+  int(1)
+  ["r"]=>
+  int(2)
+}
+array(3) {
+  ["q"]=>
+  string(2) "1x"
+  ["r"]=>
+  int(2)
+  ["cnt"]=>
+  int(1)
+}
+bool(true)
+in f
+a from f
+bool(false)
+array(1) {
+  ["k"]=>
+  string(1) "v"
+}
+array(1) {
+  ["k"]=>
+  string(10) "set by ref"
+}
+string(10) "set by ref"
+array(1) {
+  ["k"]=>
+  array(3) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+    [2]=>
+    int(3)
+  }
+}
+1
+3
+later: x
+string(6) "later2"
+string(6) "later2"
+5
+object(stdClass)#1 (2) {
+  ["p"]=>
+  int(1)
+  ["q"]=>
+  array(1) {
+    ["z"]=>
+    int(2)
+  }
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+11
+array(2) {
+  ["DEF"]=>
+  string(1) "d"
+  ["A"]=>
+  int(1)
+}
+string(5) "seven"
+bool(false)
+dflt
+"#
+    );
+}
+
+/// Functions declared inside a block or a function (`ZEND_DECLARE_FUNCTION`),
+/// called by name once bound; `array_slice(func_get_args(), n)`
+/// (`ZEND_FUNC_GET_ARGS` from `n`).
+#[test]
+fn functions_declared_at_run_time() {
+    let out = run_on_zend_ops(
+        r#"<?php
+if (!function_exists('my_polyfill')) {
+    function my_polyfill($x) { return "poly $x"; }
+}
+echo my_polyfill(1), "\n";
+var_dump(function_exists('later_fn'));
+function outer() {
+    if (!function_exists('inner')) {
+        function inner(...$a) { return array_slice(func_get_args(), 1); }
+    }
+    return inner(1, 2, 3);
+}
+var_dump(outer());
+var_dump(outer());
+function slicer($a, $b = 2) {
+    var_dump(array_slice(func_get_args(), 0));
+    var_dump(array_slice(func_get_args(), 1));
+    var_dump(array_slice(func_get_args(), 5));
+    var_dump(array_slice(func_get_args(), 1, 1));
+    $n = 1;
+    var_dump(array_slice(func_get_args(), $n));
+}
+slicer(1);
+slicer(1, 2, 3, 4);
+if (true) {
+    function later_fn() { return __FUNCTION__; }
+}
+echo later_fn(), "\n";
+$GLOBALS['zz'] ??= 'dflt';
+echo $zz, "\n";
+$_GET['k'] ??= 'kdef';
+var_dump($_GET);
+function g2() { $GLOBALS['zzz'] ??= 'dflt2'; return $GLOBALS['zzz']; }
+echo g2(), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"poly 1
+bool(false)
+array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(3)
+}
+array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(3)
+}
+array(1) {
+  [0]=>
+  int(1)
+}
+array(0) {
+}
+array(0) {
+}
+array(0) {
+}
+array(0) {
+}
+array(4) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+  [3]=>
+  int(4)
+}
+array(3) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(3)
+  [2]=>
+  int(4)
+}
+array(0) {
+}
+array(1) {
+  [0]=>
+  int(2)
+}
+array(3) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(3)
+  [2]=>
+  int(4)
+}
+later_fn
+dflt
+array(1) {
+  ["k"]=>
+  string(4) "kdef"
+}
+dflt2
+"#
+    );
+}
+
+/// `global $$name` at file scope (`ZEND_FETCH_W` with
+/// `ZEND_FETCH_GLOBAL_LOCK`, then the local fetch and `ZEND_ASSIGN_REF`).
+#[test]
+fn global_variable_variables_at_file_scope() {
+    let out = run_on_zend_ops(
+        r#"<?php
+$wgA = 1;
+$keys = ['A', 'B', 'C'];
+function show() { global $wgA, $wgB, $wgC; var_dump($wgA, $wgB, $wgC); }
+foreach ($keys as $key) {
+    $var = "wg$key";
+    global $$var;
+}
+unset($key, $var);
+var_dump(array_key_exists('wgB', $GLOBALS), $wgA);
+$wgB = 2;
+show();
+$n = 'wgC';
+global $$n;
+$wgC = 3;
+show();
+global ${'wg' . 'D'};
+var_dump(isset($wgD), array_key_exists('wgD', $GLOBALS));
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"bool(true)
+int(1)
+int(1)
+int(2)
+NULL
+int(1)
+int(2)
+int(3)
+bool(false)
+bool(true)
+"#
+    );
+}
+
+/// `$cls::method()` (`ZEND_FETCH_CLASS`, `ZEND_INIT_STATIC_METHOD_CALL` on
+/// its `VAR`, cached per class) with its errors; `$GLOBALS` read whole
+/// (`ZEND_FETCH_GLOBALS`) in the table's order, a shared reference kept.
+#[test]
+fn static_calls_on_a_fetched_class() {
+    let out = run_on_zend_ops(
+        r#"<?php
+class A {
+    public static function make($x) { return static::class . ":$x"; }
+    public static function hello() { return "hello from " . static::class; }
+    public function inst() { return "inst " . get_class($this); }
+    public function callViaVar() { $c = 'A'; return $c::inst2(); }
+    public function inst2() { return "inst2 this=" . get_class($this); }
+}
+class B extends A {}
+foreach (['A', 'B'] as $cls) {
+    echo $cls::make(1), "\n";
+    echo $cls::hello(), "\n";
+}
+$o = new B;
+echo $o::hello(), "\n";
+$name = 'B';
+echo $name::make(2), "\n";
+echo (new A)->callViaVar(), "\n";
+try {
+    $missing = 'NoSuchClass';
+    $missing::foo();
+} catch (Error $e) {
+    echo get_class($e), ": ", $e->getMessage(), "\n";
+}
+try {
+    $n = 'A';
+    $n::nope();
+} catch (Error $e) {
+    echo get_class($e), ": ", $e->getMessage(), "\n";
+}
+try {
+    $n = 'A';
+    $n::inst();
+} catch (Error $e) {
+    echo get_class($e), ": ", $e->getMessage(), "\n";
+}
+for ($i = 0; $i < 3; $i++) {
+    $c = $i % 2 ? 'A' : 'B';
+    echo $c::make($i), "\n";
+}
+var_dump(array_key_exists('name', $GLOBALS), count($GLOBALS) > 5);
+$keys = array_keys($GLOBALS);
+echo implode(',', array_slice($keys, array_search('cls', $keys), 5)), "\n";
+function inner() { return isset($GLOBALS['o']) ? get_class($GLOBALS['o']) : 'none'; }
+echo inner(), "\n";
+$ref = 1;
+$r2 = &$ref;
+$g = $GLOBALS;
+$g['ref'] = 99;
+echo $ref, "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"A:1
+hello from A
+B:1
+hello from B
+hello from B
+B:2
+inst2 this=A
+Error: Class "NoSuchClass" not found
+Error: Call to undefined method A::nope()
+Error: Non-static method A::inst() cannot be called statically
+B:0
+A:1
+B:2
+bool(true)
+bool(true)
+cls,o,name,missing,e
+B
+99
+"#
+    );
+}
+
+/// `goto` (`ZEND_GOTO` made a jump by `zend_resolve_goto_label`): out of
+/// nested `foreach` loops and a `switch` (their frees kept), within a
+/// loop body (the loop's free dropped), backwards, at file scope.
+#[test]
+fn goto_out_of_and_within_loops() {
+    let out = run_on_zend_ops(
+        r#"<?php
+function scan($s) {
+    $i = 0;
+    $n = strlen($s);
+    $out = [];
+    while ($i < $n) {
+        $c = ord($s[$i]);
+        if ($c >= 0x80) {
+            goto invalid;
+        }
+        $out[] = $s[$i];
+        $i++;
+        continue;
+        invalid:
+        $out[] = '?';
+        $i++;
+    }
+    return implode('', $out);
+}
+echo scan("ab\xffc"), "\n";
+function nested($arr) {
+    foreach ($arr as $k => $v) {
+        foreach ($v as $w) {
+            if ($w === 'stop') {
+                goto done;
+            }
+            echo "$k:$w ";
+        }
+    }
+    done:
+    echo "\n";
+    return 'ok';
+}
+echo nested(['a' => [1, 2], 'b' => [3, 'stop', 4]]), "\n";
+function sw($x) {
+    switch ($x) {
+        case 1:
+            goto one;
+        default:
+            echo "default\n";
+    }
+    return 'none';
+    one:
+    return 'one';
+}
+echo sw(1), sw(2), "\n";
+function loopback() {
+    $i = 0;
+    again:
+    $i++;
+    if ($i < 3) goto again;
+    return $i;
+}
+echo loopback(), "\n";
+function within($a) {
+    foreach ($a as $v) {
+        if ($v > 1) goto skip;
+        echo $v;
+        skip:
+        echo ",";
+    }
+    echo "\n";
+}
+within([1, 2, 3]);
+$x = 0;
+top:
+$x++;
+if ($x < 2) goto top;
+echo "x=$x\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"ab?c
+a:1 a:2 b:3 
+ok
+onedefault
+none
+3
+1,,,
+x=2
+"#
+    );
+}
+
+/// A namespaced call to a function with a frameless form
+/// (`ZEND_JMP_FRAMELESS`): the global one's frameless call when the
+/// namespaced one does not exist, else the namespaced one; a dynamic
+/// property name on a fetched container.
+#[test]
+fn namespaced_frameless_calls() {
+    let out = run_on_zend_ops(
+        r#"<?php
+namespace WpOrg\Requests;
+if (class_exists('WpOrg\Requests\Autoload') === false) {
+    echo "no Autoload class\n";
+}
+var_dump(strlen('abc'), in_array(2, [1, 2, 3]), str_replace('a', 'b', 'aaa'), is_array([]));
+var_dump(dirname('/a/b/c'), implode(',', [1, 2]), min(3, 1, 2));
+function strlen($s) { return 'ns strlen ' . \strlen($s); }
+var_dump(strlen('xyz'));
+for ($i = 0; $i < 2; $i++) {
+    var_dump(in_array($i, [1]));
+}
+function check($x) { return is_int($x) ? 'int' : 'other'; }
+echo check(5), "\n";
+$o = new \stdClass;
+$items = [$o, new \stdClass];
+$args = ['output_key' => 'db_id'];
+$i = 7;
+foreach ($items as $k => $item) {
+    $items[$k]->{$args['output_key']} = $i++;
+}
+var_dump($items);
+$arr = [['x' => new \stdClass]];
+$arr[0]['x']->{'dyn' . 'name'} = 'v';
+var_dump($arr);
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"no Autoload class
+string(11) "ns strlen 3"
+bool(true)
+string(3) "bbb"
+bool(true)
+string(4) "/a/b"
+string(3) "1,2"
+int(1)
+string(11) "ns strlen 3"
+bool(false)
+bool(true)
+int
+array(2) {
+  [0]=>
+  object(stdClass)#1 (1) {
+    ["db_id"]=>
+    int(7)
+  }
+  [1]=>
+  object(stdClass)#2 (1) {
+    ["db_id"]=>
+    int(8)
+  }
+}
+array(1) {
+  [0]=>
+  array(1) {
+    ["x"]=>
+    object(stdClass)#3 (1) {
+      ["dynname"]=>
+      string(1) "v"
+    }
+  }
+}
+"#
+    );
+}
+
+/// Namespaced calls that fall back to builtins taking references
+/// (`preg_match`, `str_replace`, `sort`): each send asks the callee; a
+/// literal sent to one is the error.
+#[test]
+fn namespaced_calls_to_by_reference_builtins() {
+    let out = run_on_zend_ops(
+        r#"<?php
+namespace A;
+function f($s) {
+    if (preg_match("/(a)/", $s, $m)) {
+        return $m;
+    }
+    $r = str_replace("a", "b", $s, $count);
+    return [$r, $count];
+}
+var_dump(f("xa"), f("y"));
+$arr = [3, 1, 2];
+sort($arr);
+var_dump($arr, end($arr), reset($arr), key($arr));
+$s = ['k' => [5, 4]];
+rsort($s['k']);
+var_dump($s);
+function g(array $a) { return array_shift($a) . '|' . count($a); }
+echo g([1, 2, 3]), "\n";
+$q = [1, 2];
+array_push($q, 3);
+array_unshift($q, 0);
+var_dump($q, array_pop($q));
+preg_match_all('/\d/', 'a1b2', $mm);
+var_dump($mm);
+$out = []; str_replace(['a', 'b'], ['1', '2'], 'ab', $out['count']);
+var_dump($out);
+$str = 'hello';
+var_dump(settype($str, 'array'), $str);
+function sortit() { $x = [2, 1]; usort($x, fn($a, $b) => $a <=> $b); return $x; }
+var_dump(sortit());
+try { sort([3, 2]); } catch (\Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"array(2) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(1) "a"
+}
+array(2) {
+  [0]=>
+  string(1) "y"
+  [1]=>
+  int(0)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+int(3)
+int(1)
+int(0)
+array(1) {
+  ["k"]=>
+  array(2) {
+    [0]=>
+    int(5)
+    [1]=>
+    int(4)
+  }
+}
+1|2
+array(4) {
+  [0]=>
+  int(0)
+  [1]=>
+  int(1)
+  [2]=>
+  int(2)
+  [3]=>
+  int(3)
+}
+int(3)
+array(1) {
+  [0]=>
+  array(2) {
+    [0]=>
+    string(1) "1"
+    [1]=>
+    string(1) "2"
+  }
+}
+array(1) {
+  ["count"]=>
+  int(2)
+}
+bool(true)
+array(1) {
+  [0]=>
+  string(5) "hello"
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+Error: sort(): Argument #1 ($array) could not be passed by reference
+"#
+    );
+}
+
+/// A call's result sent to a parameter a known callee takes by reference
+/// (`ZEND_SEND_VAR_NO_REF`): the notice "Only variables should be passed by
+/// reference", none for a function returning by reference; `$GLOBALS` sent
+/// to one is the error.
+#[test]
+fn call_results_sent_by_reference() {
+    let out = run_on_zend_ops(
+        r#"<?php
+set_error_handler(function ($no, $str) { echo "[$no] $str\n"; return true; });
+function parts() { return ['a', 'b', 'c']; }
+function &refparts() { static $p = ['x', 'y']; return $p; }
+echo end(explode(',', 'p,q,r')), "\n";
+echo reset(parts()), "\n";
+echo array_pop(refparts()), "\n";
+var_dump(refparts());
+function takesref(&$a) { $a[] = 'added'; return count($a); }
+echo takesref(parts()), "\n";
+echo takesref(refparts()), "\n";
+var_dump(refparts());
+$o = new class { function m() { return [1, 2]; } static function s() { return [3]; } };
+echo end($o->m()), "\n";
+echo end($o::s()), "\n";
+try { echo end($GLOBALS), "\n"; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { echo end(parts()), "\n"; } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"[8] Only variables should be passed by reference
+r
+[8] Only variables should be passed by reference
+a
+y
+array(1) {
+  [0]=>
+  string(1) "x"
+}
+[8] Only variables should be passed by reference
+4
+2
+array(2) {
+  [0]=>
+  string(1) "x"
+  [1]=>
+  string(5) "added"
+}
+[8] Only variables should be passed by reference
+2
+[8] Only variables should be passed by reference
+3
+end(): Argument #1 ($array) could not be passed by reference
+[8] Only variables should be passed by reference
+c
+"#
+    );
+}
+
+/// `foreach` by reference over an auto global and `$GLOBALS[name]`.
+#[test]
+fn foreach_by_reference_over_globals() {
+    let out = run_on_zend_ops(
+        r#"<?php
+$_POST = ['a' => ' x ', 'b' => ' y '];
+foreach ($_POST as $k => &$v) {
+    $v = trim($v);
+}
+unset($v);
+var_dump($_POST);
+$GLOBALS['cfg'] = [1, 2, 3];
+foreach ($GLOBALS['cfg'] as &$n) {
+    $n *= 10;
+}
+unset($n);
+var_dump($cfg);
+function f() {
+    foreach ($GLOBALS['cfg'] as $i => &$n) {
+        $n += $i;
+    }
+    unset($n);
+    return $GLOBALS['cfg'];
+}
+var_dump(f());
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"array(2) {
+  ["a"]=>
+  string(1) "x"
+  ["b"]=>
+  string(1) "y"
+}
+array(3) {
+  [0]=>
+  int(10)
+  [1]=>
+  int(20)
+  [2]=>
+  int(30)
+}
+array(3) {
+  [0]=>
+  int(10)
+  [1]=>
+  int(21)
+  [2]=>
+  int(32)
+}
+"#
+    );
+}
+
+/// `$this->m()` of a private or final method declared so far (known: its
+/// sends and `ZEND_DO_UCALL`), `self::m()`; `self::`, `static::`,
+/// `parent::` constants (one declared before, folded; a deprecated one
+/// fetched); `parent::__construct()` (the method operand unused: "Cannot call
+/// constructor", the private one's error); enum cases through `self::`;
+/// `call_user_func_array($f, array_slice($a, n, $len))` (`ZEND_SEND_ARRAY`
+/// with the slice) and its errors.
+#[test]
+fn class_members_bound_at_compile_time() {
+    let out = run_on_zend_ops(
+        r#"<?php
+class Base {
+    const GREETING = 'hi';
+    public $log = [];
+    public function __construct($x) { $this->log[] = "Base::__construct($x)"; }
+    protected function prot() { return 'prot'; }
+}
+class Child extends Base {
+    const A = 1;
+    const B = self::A + 1;
+    const LIST = ['x', 'y'];
+    #[\Deprecated]
+    const OLD = 'old';
+    private function priv($a, &$b) { $b = $a * 2; return "priv:$a"; }
+    final public function fin() { return 'fin' . self::A; }
+    public function __construct($x) {
+        parent::__construct($x + 1);
+        $this->log[] = 'Child::__construct';
+    }
+    public function run() {
+        $out = [];
+        $out[] = $this->priv(3, $r);
+        $out[] = $r;
+        $out[] = $this->fin();
+        $out[] = $this->later();
+        $out[] = self::A . self::B . static::A . parent::GREETING;
+        $out[] = implode(',', self::LIST);
+        $out[] = self::LATE;
+        $out[] = self::stat(2);
+        $out[] = Child::stat(3);
+        $out[] = $this->prot();
+        return implode('|', $out);
+    }
+    public static function stat($n) { return "stat$n"; }
+    private function later() { return 'later'; }
+    const LATE = 'late';
+    public function old() { return self::OLD; }
+}
+class GrandChild extends Child {
+    const A = 10;
+    public function run2() { return static::A . '/' . self::A . '/' . parent::A; }
+}
+$c = new Child(1);
+echo implode(';', $c->log), "\n";
+echo $c->run(), "\n";
+set_error_handler(function ($no, $str) { echo "[$no] $str\n"; return true; });
+echo $c->old(), "\n";
+$g = new GrandChild(5);
+echo $g->run2(), "\n";
+echo $g->run(), "\n";
+class NoCtor {}
+class Sub extends NoCtor {
+    public function __construct() {
+        try { parent::__construct(); } catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+    }
+}
+new Sub;
+class PrivCtor { private function __construct() {} public static function make() { return new static; } }
+class PrivSub extends PrivCtor {
+    public function __construct() {
+        try { parent::__construct(); } catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+    }
+}
+new PrivSub;
+enum Suit: string {
+    case Hearts = 'H';
+    case Spades = 'S';
+    const Wild = self::Spades;
+    public function label() { return self::Hearts === $this ? 'red' : 'black'; }
+    public static function wild() { return self::Wild->value; }
+}
+echo Suit::Hearts->label(), Suit::Spades->label(), Suit::wild(), "\n";
+class Hooks {
+    public $cbs = [];
+    public function apply($value, ...$args) {
+        array_unshift($args, $value);
+        $out = [];
+        foreach ($this->cbs as [$f, $n]) {
+            $out[] = call_user_func_array($f, array_slice($args, 0, $n));
+        }
+        return $out;
+    }
+}
+$h = new Hooks;
+$h->cbs[] = [fn(...$a) => count($a) . ':' . implode(',', $a), 2];
+$h->cbs[] = [fn(...$a) => count($a), 0];
+$h->cbs[] = [fn(...$a) => implode(',', $a), 10];
+$h->cbs[] = [fn(...$a) => implode(',', $a), -1];
+var_dump($h->apply('v', 'a', 'b', 'c'));
+function byref(&$x) { $x = 'changed'; }
+$arr = ['orig'];
+call_user_func_array('byref', array_slice($arr, 0, 1));
+try { call_user_func_array('strlen', array_slice('notarray', 0, 1)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { call_user_func_array('strlen', array_slice(['abc'], 0, 'x')); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+var_dump(call_user_func_array('max', array_slice([1, 5, 3, 9], 1, null)));
+var_dump(call_user_func_array('max', array_slice([1, 5, 3, 9], 1, "2")));
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"Base::__construct(2);Child::__construct
+priv:3|6|fin1|later|121hi|x,y|late|stat2|stat3|prot
+[16384] Constant Child::OLD is deprecated
+old
+10/10/1
+priv:3|6|fin1|later|1210hi|x,y|late|stat2|stat3|prot
+Error: Cannot call constructor
+Error: Cannot call private PrivCtor::__construct()
+redblackS
+array(4) {
+  [0]=>
+  string(5) "2:v,a"
+  [1]=>
+  int(0)
+  [2]=>
+  string(7) "v,a,b,c"
+  [3]=>
+  string(5) "v,a,b"
+}
+[2] byref(): Argument #1 ($x) must be passed by reference, value given
+call_user_func_array(): Argument #2 ($args) must be of type array, string given
+array_slice(): Argument #3 ($length) must be of type ?int, string given
+int(9)
+int(5)
+"#
+    );
+}
+
+/// `func_num_args()`, `func_get_args()` called by name in a namespace (the
+/// caller's frame on C's ops, the errors at file scope and when called
+/// dynamically); `$obj::CONST`; a call's result as a container written
+/// through (`ZEND_SEPARATE`) or passed on; `array(&$this)`.
+#[test]
+fn namespaced_argument_functions_and_fetched_classes() {
+    let out = run_on_zend_ops(
+        r#"<?php
+namespace MW\Msg;
+class Message {
+    const KIND = 'msg';
+    public static function seq(...$keys) {
+        if (func_num_args() == 1) {
+            return 'one:' . implode(',', func_get_args());
+        }
+        return func_num_args() . ':' . implode(',', func_get_args()) . ':' . func_get_arg(1);
+    }
+    public function kind() { return $this::KIND . '/' . static::class; }
+    public $labels;
+    public function __construct() { $this->labels = new \stdClass; $this->labels->edit_item = 'Edit'; }
+}
+echo Message::seq('a'), "\n";
+echo Message::seq('a', 'b', 'c'), "\n";
+$m = new Message;
+echo $m->kind(), "\n";
+$cls = $m;
+echo $cls::KIND, "\n";
+function make() { return new Message; }
+function esc($s) { return "<$s>"; }
+echo esc(make()->labels->edit_item), "\n";
+function setit(&$x) { $x = 'set'; }
+$arr = ['k' => ['v' => 1]];
+function &getarr() { static $a = ['x' => []]; return $a; }
+getarr()['x'][] = 1;
+getarr()['x'][] = 2;
+var_dump(getarr());
+class Q {
+    public $vars = [];
+    public function run() {
+        $ret = $this->hook(array(&$this));
+        return $ret === $this ? 'same' : 'other';
+    }
+    public function hook($args) { $args[0]->vars[] = 'hooked'; return $args[0]; }
+}
+$q = new Q;
+echo $q->run(), " ", count($q->vars), "\n";
+try { echo func_num_args(); } catch (\Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+function g() { return \func_num_args(); }
+echo g(1, 2, 3), "\n";
+$f = 'func_num_args';
+function h() { global $f; try { return $f(); } catch (\Error $e) { return $e->getMessage(); } }
+echo h(), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"one:a
+3:a,b,c:b
+msg/MW\Msg\Message
+msg
+<Edit>
+array(1) {
+  ["x"]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+}
+same 1
+Error: func_num_args() must be called from a function context
+3
+Cannot call func_num_args() dynamically
+"#
+    );
+}
+
+/// `$o->$name` passed to an unknown callee, `isset($this->$name)`,
+/// `unset($this->$name)` (`__isset`, `__unset`); `instanceof` a class
+/// expression (no autoload, a missing class no instance's) and `self`,
+/// `static`; a static property passed by reference
+/// (`ZEND_FETCH_STATIC_PROP_W` taking a reference).
+#[test]
+fn computed_property_names_and_instanceof() {
+    let out = run_on_zend_ops(
+        r#"<?php
+class P { public $a = 1; public $b = ['x' => 2]; public static $sp = 'static'; }
+function show(...$v) { return implode(',', array_map(fn($x) => is_array($x) ? 'arr' : (string)$x, $v)); }
+class W {
+    public $p;
+    public $data = ['k' => 'v'];
+    public function __construct() { $this->p = new P; }
+    public function __isset($n) { return isset($this->data[$n]); }
+    public function __unset($n) { unset($this->data[$n]); }
+    public function test($name) {
+        $out = [];
+        $out[] = show($this->p->$name);
+        $f = 'b';
+        $out[] = show($this->p->$f['x']);
+        $out[] = isset($this->$name) ? 'set' : 'unset';
+        $out[] = isset($this->k) ? 'kset' : 'kunset';
+        unset($this->k);
+        $out[] = isset($this->k) ? 'kset' : 'kunset';
+        $prop = 'p';
+        unset($this->$prop->a);
+        $out[] = isset($this->p->a) ? 'aset' : 'aunset';
+        return implode('|', $out);
+    }
+    public function check($o) {
+        return [$o instanceof self, $o instanceof static, $o instanceof P];
+    }
+}
+$w = new W;
+echo $w->test('a'), "\n";
+$cls = 'P';
+$missing = 'Nope';
+$p = new P;
+var_dump($p instanceof $cls, $p instanceof $missing, $p instanceof $w, $w instanceof $p);
+var_dump($w->check($w), $w->check($p));
+function byref(&$x) { $x = 'byref'; }
+byref(P::$sp);
+echo P::$sp, "\n";
+echo show(P::$sp), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"1|2|unset|kset|kunset|aunset
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+array(3) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(true)
+  [2]=>
+  bool(false)
+}
+array(3) {
+  [0]=>
+  bool(false)
+  [1]=>
+  bool(false)
+  [2]=>
+  bool(true)
+}
+byref
+byref
+"#
+    );
+}
+
+/// A static property as the container of an element or property write
+/// (`ZEND_FETCH_STATIC_PROP_W` and its kin giving its slot, `IS_INDIRECT`):
+/// typed ones' auto-initialization check, an uninitialized one's null,
+/// `private(set)`, `??=`, `.=`, `unset`, `&`, `++`, and an unknown callee's
+/// by-reference argument.
+#[test]
+fn static_properties_as_containers() {
+    let out = run_on_zend_ops(
+        r#"<?php
+class A { public static ?A $obj; public static int $i; public static ?array $arr; public static $plain; public static array $a2 = [];
+  static function t() {
+    try { self::$obj->p = 1; } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { self::$i[] = 1; } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    self::$arr[] = 1; var_dump(self::$arr);
+    self::$plain['x']['y'] = 2; var_dump(self::$plain);
+    self::$a2['k'] ??= 5; self::$a2['k'] .= 'z'; var_dump(self::$a2);
+    unset(self::$a2['k'], self::$plain['x']['y']); var_dump(self::$a2, self::$plain);
+    $r = &self::$a2['q']; $r = 9; var_dump(self::$a2);
+    self::$a2['n'][] = 1; self::$a2['n'][0]++; var_dump(self::$a2['n']);
+    try { $x = self::$i['a']; } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+  }
+}
+A::t();
+class B { public $x; public private(set) static array $p = []; public private(set) static ?B $o = null; static function init() { self::$o = new B; } }
+B::init();
+try { B::$p[] = 1; } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+B::$o->x = 1; var_dump(B::$o);
+function takes(&$r) { $r[] = 'taken'; }
+namespace\takes(A::$a2['m']); var_dump(A::$a2['m']);
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"Error: Attempt to assign property "p" on null
+TypeError: Cannot auto-initialize an array inside property A::$i of type int
+array(1) {
+  [0]=>
+  int(1)
+}
+array(1) {
+  ["x"]=>
+  array(1) {
+    ["y"]=>
+    int(2)
+  }
+}
+array(1) {
+  ["k"]=>
+  string(2) "5z"
+}
+array(0) {
+}
+array(1) {
+  ["x"]=>
+  array(0) {
+  }
+}
+array(1) {
+  ["q"]=>
+  &int(9)
+}
+array(1) {
+  [0]=>
+  int(2)
+}
+Error: Typed static property A::$i must not be accessed before initialization
+Error: Cannot indirectly modify private(set) property B::$p from global scope
+object(B)#1 (1) {
+  ["x"]=>
+  int(1)
+}
+array(1) {
+  [0]=>
+  string(5) "taken"
+}
+"#
+    );
+}
+
+/// `$this[...]` read, tested, written, appended, unset and compound-assigned
+/// (`ZEND_FETCH_THIS` into a `VAR` for writing) on an `ArrayAccess` object.
+#[test]
+fn this_as_an_element_container() {
+    let out = run_on_zend_ops(
+        r#"<?php
+class PA implements ArrayAccess {
+  public $d = [];
+  function offsetExists($o): bool { echo "exists($o) "; return isset($this->d[$o]); }
+  function offsetGet($o): mixed { echo "get($o) "; return $this->d[$o] ?? null; }
+  function offsetSet($o, $v): void { echo "set(" . var_export($o, true) . ") "; if ($o === null) { $this->d[] = $v; } else { $this->d[$o] = $v; } }
+  function offsetUnset($o): void { echo "unset($o) "; unset($this->d[$o]); }
+  public function merge($other) {
+    foreach ($other as $name => $value) { if (!isset($this[$name])) { $this[$name] = $value; } }
+    var_dump($this['x'] ?? null, empty($this['x']), $this['y']);
+    unset($this['x']);
+    $this[] = 'appended';
+    $this['s'] = 'a'; $this['s'] .= 'b';
+    var_dump($this->d);
+  }
+}
+(new PA)->merge(['x' => 1, 'y' => 2]);
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"exists(x) set('x') exists(y) set('y') exists(x) get(x) exists(x) get(x) get(y) int(1)
+bool(false)
+int(2)
+unset(x) set(NULL) set('s') get(s) set('s') array(3) {
+  ["y"]=>
+  int(2)
+  [0]=>
+  string(8) "appended"
+  ["s"]=>
+  string(2) "ab"
+}
+"#
+    );
+}
+
+/// Functions returning by reference with a return type
+/// (`ZEND_VERIFY_RETURN_TYPE` on the variable's slot, a coercion written
+/// there), a static call's reference returned, and `&__get` returning a
+/// computed property.
+#[test]
+fn by_reference_returns_with_types() {
+    let out = run_on_zend_ops(
+        r#"<?php
+class O { public $mExternalLinks = []; public $s = "5";
+  public function &getExternalLinks(): array { return $this->mExternalLinks; }
+  public function &num(): int { return $this->s; }
+  public static function &st(): ?array { static $a = null; return $a; }
+  public function &viaStatic(): ?array { return self::st(); }
+}
+$o = new O; $l = &$o->getExternalLinks(); $l[] = 1; var_dump($o->mExternalLinks);
+$n = &$o->num(); var_dump($n, $o->s); $n = 7; var_dump($o->s);
+$s = &O::st(); $s = [1]; var_dump(O::st());
+$v = &$o->viaStatic(); var_dump($v);
+function &bad(): int { static $x = "abc"; return $x; }
+try { bad(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+class U { public function &__get($name) { if (!property_exists($this, $name)) { $this->$name = null; return $this->$name; } return $this->$name; } }
+$u = new U; var_dump($u->foo); $f = &$u->bar; $f = 3; var_dump($u->bar);
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"array(1) {
+  [0]=>
+  int(1)
+}
+int(5)
+int(5)
+int(7)
+array(1) {
+  [0]=>
+  int(1)
+}
+array(1) {
+  [0]=>
+  int(1)
+}
+bad(): Return value must be of type int, string returned
+
+Deprecated: Creation of dynamic property U::$foo is deprecated in t.php on line 14
+NULL
+
+Deprecated: Creation of dynamic property U::$bar is deprecated in t.php on line 14
+int(3)
+"#
+    );
+}
+
+/// `assert()` called in a namespace (`ZEND_ASSERT_CHECK`, then the call by
+/// name with the assertion's source as its message), named arguments too.
+#[test]
+fn assert_in_a_namespace() {
+    let out = run_on_zend_ops(
+        r#"<?php
+namespace NS;
+class Q { public $open = "\n"; function f($piece) { assert( $piece->open === "\n" ); return 1; } }
+var_dump((new Q)->f(new Q));
+try { assert(1 === 2); } catch (\AssertionError $e) { echo $e->getMessage(), "\n"; }
+try { assert(false, "custom"); } catch (\AssertionError $e) { echo $e->getMessage(), "\n"; }
+try { assert(description: "named", assertion: false); } catch (\AssertionError $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"int(1)
+assert(1 === 2)
+custom
+named
+"#
+    );
+}
+
+/// `Cls::$name()` (`ZEND_INIT_STATIC_METHOD_CALL` with the name an operand):
+/// `__callStatic`, `self::`, a fetched class, and the errors of a name that
+/// is not a string or is undefined.
+#[test]
+fn static_calls_by_a_computed_method_name() {
+    let out = run_on_zend_ops(
+        r#"<?php
+class CPF { static function foo($p, $n) { return "foo $p"; } public function inst() { return "inst"; } public static function __callStatic($n, $a) { return "magic $n"; } }
+class CM { static function expand($id) { return CPF::$id(1, null); } static function viaSelf($m) { return self::$m(); } static function bar() { return 'bar'; } }
+var_dump(CM::expand('foo'), CM::expand('nope'), CM::viaSelf('bar'));
+$cls = 'CPF'; $m = 'foo'; var_dump($cls::$m(2, 3));
+try { $m = 5; CPF::$m(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+function undef() { return CPF::$nothing(); }
+try { undef(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"string(5) "foo 1"
+string(10) "magic nope"
+string(3) "bar"
+string(5) "foo 2"
+Method name must be a string
+
+Warning: Undefined variable $nothing in t.php on line 7
+Method name must be a string
+"#
+    );
+}
+
+/// List assignments taking elements by reference
+/// (`zend_propagate_list_refs`, `ZEND_FETCH_LIST_W`, `ZEND_MAKE_REF`): in
+/// `foreach` (by reference then), nested, from a variable and from a call
+/// (the notice), and a string offset's error.
+#[test]
+fn list_elements_by_reference() {
+    let out = run_on_zend_ops(
+        r#"<?php
+function f($errors, $arr) {
+  foreach ($errors as ['type' => &$type, 'message' => $key, 'params' => [$p, &$q]]) { $type = $type . '!'; $q = $q * 10; }
+  var_dump($errors);
+  [$a, [&$b, $c]] = $arr; $b = 'B'; var_dump($arr);
+  [&$d] = $arr; $d = 'D'; var_dump($arr[0]);
+  return $errors;
+}
+f([['type' => 'a', 'message' => 'm', 'params' => [1, 2]], ['type' => 'b', 'message' => 'n', 'params' => [3, 4]]], [0, [1, 2]]);
+class E { public $errors = [['type' => 'a', 'message' => 'm']]; function g() { foreach ($this->errors as ['type' => &$t]) { $t = 'z'; } var_dump($this->errors); } }
+(new E)->g();
+function r() { return [1, 2]; }
+[&$x, $y] = r(); var_dump($x, $y);
+try { $a = [0]; $v = 'b'; $i = 0; [&$a[$i++]] = $v; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"array(2) {
+  [0]=>
+  array(3) {
+    ["type"]=>
+    string(2) "a!"
+    ["message"]=>
+    string(1) "m"
+    ["params"]=>
+    array(2) {
+      [0]=>
+      int(1)
+      [1]=>
+      int(20)
+    }
+  }
+  [1]=>
+  array(3) {
+    ["type"]=>
+    &string(2) "b!"
+    ["message"]=>
+    string(1) "n"
+    ["params"]=>
+    array(2) {
+      [0]=>
+      int(3)
+      [1]=>
+      &int(40)
+    }
+  }
+}
+array(2) {
+  [0]=>
+  int(0)
+  [1]=>
+  array(2) {
+    [0]=>
+    &string(1) "B"
+    [1]=>
+    int(2)
+  }
+}
+string(1) "D"
+array(1) {
+  [0]=>
+  array(2) {
+    ["type"]=>
+    &string(1) "z"
+    ["message"]=>
+    string(1) "m"
+  }
+}
+
+Notice: Attempting to set reference to non referenceable value in t.php on line 13
+int(1)
+int(2)
+Cannot create references to/from string offsets
+"#
+    );
+}
+
+/// An element of a class constant passed to a callee unknown at compile
+/// time (`ZEND_FETCH_DIM_FUNC_ARG` of a temporary): read for a by-value
+/// parameter, "Cannot use temporary expression in write context" for a
+/// by-reference one.
+#[test]
+fn temporary_elements_passed_to_unknown_callees() {
+    let out = run_on_zend_ops(
+        r#"<?php
+namespace NS;
+class K { const STAGES = [10, 20]; const MAP = ['a' => ['b' => 'c']]; }
+var_dump(range(K::STAGES[0], 12), strtoupper(K::MAP['a']['b']));
+function byref(&$r) { $r = 1; }
+try { byref(K::STAGES[1]); } catch (\Error $e) { echo $e->getMessage(), "\n"; }
+class W { static function show($v) { return "shown $v"; } static function g() { return static::show(K::STAGES[1]); } }
+var_dump(W::g());
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"array(3) {
+  [0]=>
+  int(10)
+  [1]=>
+  int(11)
+  [2]=>
+  int(12)
+}
+string(1) "C"
+Cannot use temporary expression in write context
+string(8) "shown 20"
+"#
+    );
+}
+
+/// Trait methods on C's ops (compiled with the scope unknown, each using
+/// class running its own copy, `zend_add_trait_method`): `__CLASS__`,
+/// `self::class`, `static::`, `__TRAIT__`, `__METHOD__`, static variables
+/// and properties per class, aliases, private methods, closures,
+/// `parent::`, a trait using a trait, and a typed static property's error.
+#[test]
+fn traits_on_c_ops() {
+    let out = run_on_zend_ops(
+        r#"<?php
+trait Counter {
+    private static $instances = 0;
+    public $tag = 'T';
+    const KIND = 'trait-const';
+    public function hello() {
+        static $calls = 0;
+        $calls++;
+        return __CLASS__ . ' ' . self::class . ' ' . static::class . ' ' . __TRAIT__ . ' ' . __METHOD__ . ' ' . __FUNCTION__ . " calls=$calls";
+    }
+    public static function make() { self::$instances++; return new static; }
+    public static function count() { return self::$instances; }
+    private function secret() { return 'secret of ' . get_class($this); }
+    public function reveal() { return $this->secret() . ' ' . self::KIND . ' ' . static::KIND; }
+    public function closure() { return function () { return __CLASS__ . '/' . get_class($this) . '/' . self::class; }; }
+    abstract public function name(): string;
+    public function viaParent() { return parent::who(); }
+}
+class Base { public function who() { return 'Base::who'; } }
+class A extends Base { use Counter; public function name(): string { return 'A'; } }
+class B extends Base { use Counter { hello as protected; hello as greet; } public function name(): string { return 'B'; } public function callHello() { return $this->hello(); } }
+trait Outer { use Counter; public function outer() { return 'outer ' . __CLASS__ . ' ' . $this->hello(); } }
+class C extends Base { use Outer; public function name(): string { return 'C'; } }
+$a = A::make(); $a2 = A::make(); $b = B::make();
+echo $a->hello(), "\n", $a->hello(), "\n", $b->greet(), "\n", $b->callHello(), "\n";
+echo A::count(), ' ', B::count(), "\n";
+echo $a->reveal(), "\n", $b->reveal(), "\n";
+echo ($a->closure())(), "\n", ($b->closure())(), "\n";
+echo $a->viaParent(), "\n";
+$c = new C; echo $c->outer(), "\n", $c->hello(), "\n";
+try { $b->hello(); } catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+trait TB { public function aliased() { return debug_backtrace()[0]['function']; } }
+class D { use TB { aliased as renamed; } }
+echo (new D)->renamed(), "\n", (new D)->aliased(), "\n";
+trait T { public static ?T2 $obj; public function f() { try { self::$obj->p = 1; } catch (Error $e) { echo $e->getMessage(), "\n"; } } }
+class T2 { use T; }
+(new T2)->f();
+trait Memo {
+    private array $cache = [];
+    public function get(string $k, callable $f) { return $this->cache[$k] ??= $f($k); }
+    public static function st() { return static::class . '|' . self::class; }
+}
+class M1 { use Memo; }
+class M2 extends M1 {}
+$m = new M2;
+echo $m->get('x', fn($k) => strtoupper($k)), $m->get('x', fn($k) => 'no'), "\n";
+echo M2::st(), ' ', M1::st(), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"A A A Counter Counter::hello hello calls=1
+A A A Counter Counter::hello hello calls=2
+B B B Counter Counter::hello hello calls=1
+B B B Counter Counter::hello hello calls=1
+2 1
+secret of A trait-const trait-const
+secret of B trait-const trait-const
+A/A/A
+B/B/B
+Base::who
+outer C C C C Counter Counter::hello hello calls=1
+C C C Counter Counter::hello hello calls=2
+Error: Call to protected method B::hello() from global scope
+renamed
+aliased
+Attempt to assign property "p" on null
+XX
+M2|M1 M1|M1
+"#
+    );
+}

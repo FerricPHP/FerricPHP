@@ -320,3 +320,41 @@ fn a_class_whose_dependencies_are_autoloaded_is_handed_back() {
     assert_eq!(addrs[0], addrs[1]);
     assert_eq!(addrs[1], addrs[2]);
 }
+
+/// A kept class's copies of its traits' methods (`zend_add_trait_method`,
+/// each with static variables of its own) start every request with their
+/// static variables unset, as the class's own methods do; the copies run
+/// the trait's code with the class as their scope.
+#[test]
+fn a_kept_classes_trait_methods_start_every_request_fresh() {
+    Vm::set_compile_hook(compile_and_keep);
+    Vm::set_precompiled_hook(kept_unit);
+    let t = tree(
+        "traits",
+        &[(
+            "uses.php",
+            "<?php\ntrait Tally { public function n() { static $c = 0; return ++$c . __CLASS__ . self::class; } }\nclass UsesTally { use Tally; public function own() { static $o = 0; return ++$o; } }\nclass AlsoTally { use Tally { n as m; } }\n",
+        )],
+    );
+    let main = format!(
+        "<?php\nrequire_once '{}/uses.php';\n$u = new UsesTally; $a = new AlsoTally;\necho $u->n(), $u->n(), ' ', $u->own(), $u->own(), ' ', $a->m(), $a->n(), \"\\n\";\n",
+        t.0.display()
+    );
+    let sink = Sink::default();
+    let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+    let mut addrs = Vec::new();
+    for _ in 0..3 {
+        sink.0.borrow_mut().clear();
+        vm.run_script(main.as_bytes(), "index.php");
+        assert_eq!(
+            String::from_utf8_lossy(&sink.0.borrow()),
+            "1UsesTallyUsesTally2UsesTallyUsesTally 12 1AlsoTallyAlsoTally1AlsoTallyAlsoTally\n"
+        );
+        addrs.push(class_addr(&vm, "usestally"));
+        vm.request_reset();
+    }
+    // Linked in the first request, handed back in the next two.
+    assert_ne!(addrs[0], 0);
+    assert_eq!(addrs[0], addrs[1]);
+    assert_eq!(addrs[1], addrs[2]);
+}

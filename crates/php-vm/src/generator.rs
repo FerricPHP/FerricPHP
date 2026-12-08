@@ -995,11 +995,15 @@ impl Vm {
     /// pending exception (if any) at the suspension point first.
     fn gen_run(&mut self, g: &Obj) -> VmResult<()> {
         // A frame on C's ops: `zend_generator_resume`'s `zend_execute_ex`.
-        if let Some((gex, exc)) = with(g, |d| {
+        if let Some((gex, exc, values)) = with(g, |d| {
             d.zf.as_ref().map(|zf| {
                 d.state = GenState::Running;
                 d.yield_from = None;
-                (zf.ex, d.pending_exc.take())
+                let exc = d.pending_exc.take();
+                // `zend_generator_throw_exception`: an array or iterator
+                // delegated to is released with the exception thrown in.
+                let values = if exc.is_some() { d.values.take() } else { None };
+                (zf.ex, exc, values)
             })
         })
         .flatten()
@@ -1014,7 +1018,7 @@ impl Vm {
             });
             // SAFETY: the suspended frame the generator owns; it stays
             // while it runs (only its return or unwinding frees it).
-            let r = unsafe { crate::zend_execute::zend_generator_execute(self, gex, exc) };
+            let r = unsafe { crate::zend_execute::zend_generator_execute(self, gex, exc, values) };
             // `zend_generator_freeze_call_stack` of a frame that suspended
             // with calls in preparation.
             let stack = self.vm_stack;

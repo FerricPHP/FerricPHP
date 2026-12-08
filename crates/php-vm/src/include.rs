@@ -1427,6 +1427,32 @@ impl Vm {
         );
         let mut env = env;
         env.closure_decl = Some(closure_decl);
+        // Each function the file declares by lower-case name and line: its
+        // index in the file's table, which `ZEND_DECLARE_FUNCTION` of one
+        // declared inside a block or a function binds. (A name and line
+        // two declarations share is not found.)
+        env.func_decl = {
+            let table: Vec<(Vec<u8>, u32)> = unit
+                .decls
+                .functions
+                .borrow()
+                .iter()
+                .map(|f| (f.name.as_bytes().to_ascii_lowercase(), f.line_start))
+                .collect();
+            Some(crate::zend_compile::ClassDeclLookup(Rc::new(
+                move |lc: &[u8], line: u32| {
+                    let mut found = table
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (n, l))| n == lc && *l == line);
+                    let (i, _) = found.next()?;
+                    if found.next().is_some() {
+                        return None;
+                    }
+                    u32::try_from(i).ok()
+                },
+            )))
+        };
         env.anon_class = {
             let table: Vec<(u32, Vec<u8>, Option<Vec<u8>>)> = {
                 let classes = unit.decls.classes.borrow();
@@ -1469,11 +1495,11 @@ impl Vm {
                 let php_parser::ast::StmtKind::Class(d) = &st.kind else {
                     continue;
                 };
-                // A trait's methods are copied into the using classes under
-                // their names and scopes: not on C's ops yet.
-                if d.kind == php_parser::ast::ClassKind::Trait {
-                    continue;
-                }
+                // A trait's methods are compiled with the scope not known
+                // (`self` is the using class): each class using the trait
+                // runs a copy of one with its own scope
+                // (`zend_add_trait_method`, `Code::zend_op_array_of`).
+                let is_trait = d.kind == php_parser::ast::ClassKind::Trait;
                 let Some(name) = &d.name else { continue };
                 // Its name in its namespace (`zend_prefix_with_ns`).
                 let full = ns.prefix_with_ns(&name.name);
@@ -1491,48 +1517,123 @@ impl Vm {
                 else {
                     continue;
                 };
-                parents.push((
-                    lc.clone(),
-                    decl.parent.as_ref().map(|p| {
-                        p.as_bytes()
-                            .strip_prefix(b"\\")
-                            .unwrap_or(p.as_bytes())
-                            .to_ascii_lowercase()
-                    }),
-                ));
+                if !is_trait {
+                    parents.push((
+                        lc.clone(),
+                        decl.parent.as_ref().map(|p| {
+                            p.as_bytes()
+                                .strip_prefix(b"\\")
+                                .unwrap_or(p.as_bytes())
+                                .to_ascii_lowercase()
+                        }),
+                    ));
+                }
                 let mut menv = fenv.method_env();
                 menv.ns = ns;
                 menv.class_name = Some(ZStr::from(full));
-                menv.class_bound_methods = d
-                    .members
-                    .iter()
-                    .filter_map(|m| match &m.kind {
-                        php_parser::ast::ClassMemberKind::Method(md)
-                            if md.modifiers.contains(php_parser::ast::Modifiers::PRIVATE)
-                                || md.modifiers.contains(php_parser::ast::Modifiers::FINAL) =>
-                        {
-                            Some(md.name.name.to_ascii_lowercase())
-                        }
-                        _ => None,
-                    })
-                    .collect();
+                menv.in_trait = is_trait;
+                // The class's methods as each is compiled: added before its
+                // body (`zend_begin_method_decl`), on C's ops once built.
+                let class_methods = crate::zend_compile::ClassMethods::default();
+                menv.class_methods = class_methods.clone();
+                // Its constants as each is declared (`constants_table`): the
+                // value a fetch of one is substituted by, when it folds.
+                let class_consts = crate::zend_compile::ClassConsts::default();
+                menv.class_consts = class_consts.clone();
                 for m in &d.members {
+                    match &m.kind {
+                        // (A trait's constants are not substituted: its
+                        // `self` is not known.)
+                        php_parser::ast::ClassMemberKind::Const(_) if is_trait => continue,
+                        php_parser::ast::ClassMemberKind::Const(g) => {
+                            let deprecated = menv.has_deprecated_attribute(&g.attributes);
+                            for c in &g.consts {
+                                let value = menv.class_const_value(&c.value);
+                                class_consts
+                                    .borrow_mut()
+                                    .push(crate::zend_compile::ClassConstCt {
+                                        name: c.name.name.to_vec(),
+                                        value,
+                                        deprecated,
+                                    });
+                            }
+                            continue;
+                        }
+                        // (An enum case's value is an object: never
+                        // substituted.)
+                        php_parser::ast::ClassMemberKind::EnumCase(ec) => {
+                            class_consts
+                                .borrow_mut()
+                                .push(crate::zend_compile::ClassConstCt {
+                                    name: ec.name.name.to_vec(),
+                                    value: None,
+                                    deprecated: false,
+                                });
+                            continue;
+                        }
+                        _ => {}
+                    }
                     let php_parser::ast::ClassMemberKind::Method(md) = &m.kind else {
                         continue;
                     };
-                    on_zend.push((lc.clone(), md.name.name.to_ascii_lowercase(), None));
-                    if md.modifiers.intersects(
-                        php_parser::ast::Modifiers::PRIVATE | php_parser::ast::Modifiers::PROTECTED,
-                    ) {
-                        not_public.push((lc.clone(), md.name.name.to_ascii_lowercase()));
+                    class_methods
+                        .borrow_mut()
+                        .push(crate::zend_compile::ClassMethod {
+                            lc: md.name.name.to_ascii_lowercase(),
+                            bound: md.modifiers.intersects(
+                                php_parser::ast::Modifiers::PRIVATE
+                                    | php_parser::ast::Modifiers::FINAL,
+                            ),
+                            ref_params: (
+                                md.params.iter().map(|p| p.by_ref).collect(),
+                                md.params.last().is_some_and(|p| p.variadic),
+                            ),
+                            // (Its own calls of itself: it is on C's ops if
+                            // it compiles.)
+                            on_zend: true,
+                        });
+                    // On the old ops unless it is attached below.
+                    let mark_old = || {
+                        if let Some(e) = class_methods.borrow_mut().last_mut() {
+                            e.on_zend = false;
+                        }
+                    };
+                    // (A trait's method is not bound by a call at compile
+                    // time.)
+                    if !is_trait {
+                        on_zend.push((lc.clone(), md.name.name.to_ascii_lowercase(), None));
+                        if md.modifiers.intersects(
+                            php_parser::ast::Modifiers::PRIVATE
+                                | php_parser::ast::Modifiers::PROTECTED,
+                        ) {
+                            not_public.push((lc.clone(), md.name.name.to_ascii_lowercase()));
+                        }
                     }
+                    crate::zend_compile::reset_unsupported();
                     let Ok(mc) = menv.compile_method(&lc, md) else {
+                        mark_old();
+                        // A method that does not compile stays on the old
+                        // ops (`BUZZS_ZEND_OPS_LOG` names it; an abstract
+                        // one has no code).
+                        if md.body.is_none() {
+                            continue;
+                        }
+                        zend_ops_log(&format!(
+                            "{}\tmethod {}::{}\tline {}\tsite {}\t{}",
+                            path.to_string_lossy(),
+                            String::from_utf8_lossy(&full_name_of(&lc, &d.name)),
+                            String::from_utf8_lossy(&md.name.name),
+                            crate::zend_compile::unsupported_line().max(md.span.line),
+                            crate::zend_compile::unsupported_site(),
+                            crate::zend_compile::unsupported_what()
+                        ));
                         continue;
                     };
                     let ref_params = mc.ref_params.clone();
                     let mut none = Vec::new();
                     let Some(mut oa) = crate::zend_execute::build_op_array(mc, path, &mut none)
                     else {
+                        mark_old();
                         continue;
                     };
                     // The method's closures' bodies.
@@ -1546,7 +1647,18 @@ impl Vm {
                         .iter()
                         .find(|om| om.name.as_bytes().eq_ignore_ascii_case(&md.name.name))
                     {
-                        oa.decls = Some(unit.decls.clone());
+                        // Its declarations: those nested in it
+                        // (`dynamic_func_defs`).
+                        if crate::zend_execute::localize_decls(
+                            &mut oa,
+                            &unit.decls,
+                            &old.func.code.decls,
+                        )
+                        .is_none()
+                        {
+                            mark_old();
+                            continue;
+                        }
                         oa.statics_of = Rc::as_ptr(&old.func);
                         let string_ret;
                         let ret = match old.func.return_type.as_ref() {
@@ -1559,11 +1671,15 @@ impl Vm {
                         };
                         crate::zend_execute::attach_arg_info(&mut oa, &old.func.params, ret);
                         if old.func.code.zend.set(oa).is_ok() {
-                            if let Some(e) = on_zend.last_mut() {
-                                e.2 = Some(ref_params);
+                            if !is_trait {
+                                if let Some(e) = on_zend.last_mut() {
+                                    e.2 = Some(ref_params);
+                                }
                             }
+                            continue;
                         }
                     }
+                    mark_old();
                 }
             }
         }
@@ -2544,6 +2660,29 @@ pub(crate) fn forget_seen_units() {
 
 /// `BUZZS_ZEND_OPS_DUMP`: the ops of a compiled script and of the
 /// functions it declares at its top level, one line per op.
+/// One line of `BUZZS_ZEND_OPS_LOG` (when it names a file), written whole
+/// (parallel processes append to one log).
+fn zend_ops_log(line: &str) {
+    use std::io::Write as _;
+    let Some(log) = std::env::var_os("BUZZS_ZEND_OPS_LOG") else {
+        return;
+    };
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+    {
+        let _ = f.write_all(format!("{line}\n").as_bytes());
+    }
+}
+
+/// A class's name as the log shows it: the declaration's own spelling,
+/// else the lower-case name.
+fn full_name_of(lc: &[u8], name: &Option<php_parser::ast::Ident>) -> Vec<u8> {
+    name.as_ref()
+        .map_or_else(|| lc.to_vec(), |n| n.name.to_vec())
+}
+
 fn dump_zend_ops(c: &crate::zend_compile::ZendCompile) {
     if !c.function_name.is_empty() {
         eprintln!("function {}:", c.function_name.to_string_lossy());

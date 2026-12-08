@@ -636,6 +636,13 @@ fn singleton_array(_vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 fn set_local_var(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let name = a.str(0);
     let value = a.at(1);
+    // A caller on C's ops: its compiled variable, the old value released
+    // (its destructor run) after the new one is in.
+    if vm.caller_is_zend() {
+        let set = vm.zend_set_local_var(name.as_bytes(), value);
+        vm.run_released_destructors()?;
+        return Ok(Value::Bool(set));
+    }
     let Some(idx) = vm
         .frames
         .iter()

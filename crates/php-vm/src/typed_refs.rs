@@ -1279,6 +1279,22 @@ impl Vm {
         }
     }
 
+    /// `zend_handle_fetch_obj_flags`' `ZEND_FETCH_DIM_WRITE` for the static
+    /// property behind `cell` fetched as an element write's container: a
+    /// typed one that would be made an array (`promotes_to_array`, or
+    /// uninitialized) must allow arrays ("Cannot auto-initialize an array
+    /// inside property").
+    pub(crate) fn static_dim_write_check(&mut self, cell: &Rc<RefCell<Value>>) -> VmResult<()> {
+        let Some(info) = static_info(cell) else {
+            return Ok(());
+        };
+        let promotes = info.is_uninit(cell) || promotes_to_array(cell.try_borrow().ok().as_deref());
+        if promotes && !type_allows_array(info.prop.ty.as_ref()) {
+            return Err(self.auto_init_in_prop_error(&info.prop));
+        }
+        Ok(())
+    }
+
     /// The type-checked part of a write walk starting at a static property
     /// cell: assignments (`zend_verify_property_type`, then the typed
     /// reference the cell may hold), `&Cls::$p` (type source),

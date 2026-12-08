@@ -29,6 +29,28 @@ fn called_dynamically(vm: &mut Vm, name: &str) -> Throw {
 }
 
 fn func_get_args(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
+    // Called from a frame on C's ops (`ZEND_FUNCTION(func_get_args)`:
+    // `EX(prev_execute_data)`'s arguments).
+    if let Some(ex) = crate::zend_execute::zend_internal_caller(vm, b"func_get_args") {
+        // SAFETY: the caller is a live frame on C's ops.
+        unsafe {
+            if (*ex).call_info() & crate::vm_stack::call_info::CODE != 0 {
+                return Err(vm.make_throw(
+                    "Error",
+                    "func_get_args() cannot be called from the global scope",
+                ));
+            }
+            if vm.zend_call_is_dynamic() == Some(true) {
+                return Err(called_dynamically(vm, "func_get_args"));
+            }
+            return Ok(crate::zend_execute::frame_args_from(ex, 0));
+        }
+    }
+    // Called on C's ops other than by a call op (a callback through another
+    // internal function): `zend_forbid_dynamic_call`.
+    if !vm.current_execute_data.is_null() {
+        return Err(called_dynamically(vm, "func_get_args"));
+    }
     let Some(idx) = caller_idx(vm) else {
         return Err(called_dynamically(vm, "func_get_args"));
     };
@@ -91,6 +113,27 @@ pub(crate) fn plain_frame_args(f: &crate::vm::Frame) -> Option<ZArray> {
 }
 
 fn func_num_args(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
+    // Called from a frame on C's ops (`ZEND_FUNCTION(func_num_args)`:
+    // `ZEND_CALL_NUM_ARGS(EX(prev_execute_data))`).
+    if let Some(ex) = crate::zend_execute::zend_internal_caller(vm, b"func_num_args") {
+        // SAFETY: the caller is a live frame on C's ops.
+        unsafe {
+            if (*ex).call_info() & crate::vm_stack::call_info::CODE != 0 {
+                return Err(vm.make_throw(
+                    "Error",
+                    "func_num_args() must be called from a function context",
+                ));
+            }
+            if vm.zend_call_is_dynamic() == Some(true) {
+                return Err(called_dynamically(vm, "func_num_args"));
+            }
+            return Ok(Value::Int(i64::from((*ex).num_args())));
+        }
+    }
+    // (A callback through another internal function on C's ops.)
+    if !vm.current_execute_data.is_null() {
+        return Err(called_dynamically(vm, "func_num_args"));
+    }
     let Some(idx) = caller_idx(vm) else {
         return Err(called_dynamically(vm, "func_num_args"));
     };
@@ -1901,7 +1944,15 @@ fn fsc_forward_called_scope(vm: &Vm, mut call: PendingCall) -> PendingCall {
         return call;
     };
     let mut called = None;
+    // A caller on C's ops: its frame's (`EX(This)`).
+    let on_zend = vm.zend_on_top();
+    if on_zend {
+        called = vm.called_scope();
+    }
     for f in vm.frames.iter().rev() {
+        if on_zend {
+            break;
+        }
         if let Some(o) = f.this_ref() {
             called = Some(object::class_of(o).clone());
             break;

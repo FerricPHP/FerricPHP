@@ -244,7 +244,8 @@ impl ImageBuilder {
         });
         // Its op array on C's ops, which opcache keeps with the preloaded
         // function, copied with the code (once, when two functions share it).
-        if let Some(oa) = original.code.zend.get() {
+        // (A trait method's copy: made from the trait's now.)
+        if let Some(oa) = original.zend_op_array() {
             if function.code.zend.get().is_none() {
                 let statics_of = if oa.statics_of.is_null() {
                     std::ptr::null()
@@ -295,6 +296,7 @@ impl ImageBuilder {
             ref_args: oa.ref_args,
             statics_of,
             strict_types: oa.strict_types,
+            returns_ref: oa.returns_ref,
         })
     }
 

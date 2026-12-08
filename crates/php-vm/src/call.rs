@@ -6542,7 +6542,7 @@ impl Vm {
         let Func::User(uf) = &call.func else {
             return None;
         };
-        let mut oa: *const crate::zend_execute::OpArray = &raw const **uf.code.zend.get()?;
+        let mut oa: *const crate::zend_execute::OpArray = &raw const *uf.zend_op_array()?;
         // A closure's call runs its own copy (`&closure->func`): from C's
         // ops only (`ZEND_INIT_DYNAMIC_CALL`) for now; one made from Rust
         // (a fiber, a generator, a shutdown function, a builtin's
