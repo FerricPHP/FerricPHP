@@ -448,42 +448,42 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
         .prop("scale", acc::PUBLIC | acc::READONLY, Some("int"), None)
         .method("__construct(string|int $num)", acc::PUBLIC, construct)
         .method(
-            "add(mixed $num, ?int $scale = null): BcMath\\Number",
+            "add(@unchecked BcMath\\Number|string|int $num, ?int $scale = null): BcMath\\Number",
             acc::PUBLIC,
             add,
         )
         .method(
-            "sub(mixed $num, ?int $scale = null): BcMath\\Number",
+            "sub(@unchecked BcMath\\Number|string|int $num, ?int $scale = null): BcMath\\Number",
             acc::PUBLIC,
             sub,
         )
         .method(
-            "mul(mixed $num, ?int $scale = null): BcMath\\Number",
+            "mul(@unchecked BcMath\\Number|string|int $num, ?int $scale = null): BcMath\\Number",
             acc::PUBLIC,
             mul,
         )
         .method(
-            "div(mixed $num, ?int $scale = null): BcMath\\Number",
+            "div(@unchecked BcMath\\Number|string|int $num, ?int $scale = null): BcMath\\Number",
             acc::PUBLIC,
             div,
         )
         .method(
-            "mod(mixed $num, ?int $scale = null): BcMath\\Number",
+            "mod(@unchecked BcMath\\Number|string|int $num, ?int $scale = null): BcMath\\Number",
             acc::PUBLIC,
             modulo,
         )
         .method(
-            "divmod(mixed $num, ?int $scale = null): array",
+            "divmod(@unchecked BcMath\\Number|string|int $num, ?int $scale = null): array",
             acc::PUBLIC,
             divmod,
         )
         .method(
-            "powmod(mixed $exponent, mixed $modulus, ?int $scale = null): BcMath\\Number",
+            "powmod(@unchecked BcMath\\Number|string|int $exponent, @unchecked BcMath\\Number|string|int $modulus, ?int $scale = null): BcMath\\Number",
             acc::PUBLIC,
             powmod,
         )
         .method(
-            "pow(mixed $exponent, ?int $scale = null): BcMath\\Number",
+            "pow(@unchecked BcMath\\Number|string|int $exponent, ?int $scale = null): BcMath\\Number",
             acc::PUBLIC,
             pow,
         )
@@ -496,7 +496,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
             round,
         )
         .method(
-            "compare(mixed $num, ?int $scale = null): int",
+            "compare(@unchecked BcMath\\Number|string|int $num, ?int $scale = null): int",
             acc::PUBLIC,
             compare,
         )

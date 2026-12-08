@@ -2875,7 +2875,7 @@ pub(crate) fn register(vm: &mut Vm) {
     reg(vm, "get_called_class(): string", get_called_class);
     reg(
         vm,
-        "get_parent_class($object_or_class = UNKNOWN): string|false",
+        "get_parent_class(@unchecked object|string $object_or_class = UNKNOWN): string|false",
         get_parent_class,
     );
     reg(
@@ -2999,7 +2999,7 @@ pub(crate) fn register(vm: &mut Vm) {
     reg(vm, "ini_get(string $option): string|false", ini_get);
     reg(
         vm,
-        "ini_set(string $option, mixed $value): string|false",
+        "ini_set(string $option, @unchecked string|int|float|bool|null $value): string|false",
         ini_set,
     );
     alias(vm, "ini_alter", "ini_set");

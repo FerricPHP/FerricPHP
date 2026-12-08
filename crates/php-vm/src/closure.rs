@@ -1174,7 +1174,7 @@ pub(crate) fn register(vm: &mut Vm) {
         // Declared `callable`, but checked by the handler (zpp `Z_PARAM_ZVAL`)
         // to report "Failed to create closure from callable".
         .method(
-            "fromCallable(mixed $callback): Closure",
+            "fromCallable(@unchecked callable $callback): Closure",
             flags::PUBLIC | flags::STATIC,
             closure_from_callable,
         )

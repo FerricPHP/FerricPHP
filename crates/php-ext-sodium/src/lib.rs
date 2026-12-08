@@ -636,7 +636,7 @@ const FUNCTIONS: &[(&str, php_vm::ext::NativeFn)] = &[
     ("sodium_compare(#[\\SensitiveParameter] string $string1, #[\\SensitiveParameter] string $string2): int", compare),
     ("sodium_increment(@unchecked string &$string): void", increment),
     ("sodium_memcmp(#[\\SensitiveParameter] string $string1, #[\\SensitiveParameter] string $string2): int", memcmp),
-    ("sodium_memzero(#[\\SensitiveParameter] &$string): void", memzero),
+    ("sodium_memzero(#[\\SensitiveParameter] @unchecked string &$string): void", memzero),
     ("sodium_pad(#[\\SensitiveParameter] string $string, int $block_size): string", pad),
     ("sodium_unpad(#[\\SensitiveParameter] string $string, int $block_size): string", unpad),
     ("sodium_bin2hex(#[\\SensitiveParameter] string $string): string", bin2hex),

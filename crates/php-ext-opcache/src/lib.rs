@@ -267,7 +267,7 @@ impl Extension for Opcache {
                 opcache_invalidate,
             )
             .function_static(
-                "opcache_jit_blacklist(object $closure): void",
+                "opcache_jit_blacklist(Closure $closure): void",
                 opcache_jit_blacklist,
             )
             .function_static(

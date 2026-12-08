@@ -242,7 +242,7 @@ pub(crate) fn register(m: &mut ModuleBuilder<'_>) {
     m.function_static("abs(int|float $num): int|float", abs)
         .function_static("ceil(int|float $num): float", ceil)
         .function_static("floor(int|float $num): float", floor)
-        .function_static("round(int|float $num, int $precision = 0, mixed $mode = PHP_ROUND_HALF_UP): float", round)
+        .function_static("round(int|float $num, int $precision = 0, @unchecked int|RoundingMode $mode = RoundingMode::HalfAwayFromZero): float", round)
         .function_static("sin(float $num): float", sin)
         .function_static("cos(float $num): float", cos)
         .function_static("tan(float $num): float", tan)

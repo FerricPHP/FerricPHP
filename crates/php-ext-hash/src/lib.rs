@@ -522,7 +522,7 @@ impl Extension for Hash {
             .function_static("hash_algos(): array", hash_algos)
             .function_static("hash_hmac_algos(): array", hash_hmac_algos)
             .function_static("hash_pbkdf2(string $algo, #[\\SensitiveParameter] string $password, string $salt, int $iterations, int $length = 0, bool $binary = false, array $options = []): string", hash_pbkdf2)
-            .function_static("hash_equals(#[\\SensitiveParameter] $known_string, #[\\SensitiveParameter] $user_string): bool", hash_equals)
+            .function_static("hash_equals(#[\\SensitiveParameter] @unchecked string $known_string, #[\\SensitiveParameter] @unchecked string $user_string): bool", hash_equals)
             .function_static("hash_hkdf(string $algo, #[\\SensitiveParameter] string $key, int $length = 0, string $info = \"\", string $salt = \"\"): string", hash_hkdf)
             .function_static("mhash_get_block_size(int $algo): int|false", mhash_get_block_size)
             .deprecated("8.1", "")
