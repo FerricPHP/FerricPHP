@@ -195,6 +195,15 @@ fn stub_text(def: &str) -> Option<String> {
                 .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'\\');
         return named.then(|| t.to_string());
     }
+    // An integer product (`2 * 1024 * 1024`): the VM evaluates it.
+    if t.contains('*')
+        && t.split('*').all(|f| {
+            let f = f.trim();
+            !f.is_empty() && f.bytes().all(|c| c.is_ascii_digit())
+        })
+    {
+        return Some(t.to_string());
+    }
     let inner = t.strip_prefix('"')?.strip_suffix('"')?;
     (!inner.contains(['"', '\\', '$', ',', ')'])).then(|| t.to_string())
 }

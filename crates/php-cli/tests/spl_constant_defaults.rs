@@ -107,3 +107,16 @@ yn
 4096
 2
 "#;
+
+/// A default the stub writes as an integer product: reflection shows the
+/// text (`2 * 1024 * 1024`), its value is the product, and it is not a
+/// constant. Expected output: PHP 8.5.
+#[test]
+fn product_default_of_spl_temp_file_object() {
+    assert_eq!(
+        run(
+            r#"<?php $p = (new ReflectionMethod("SplTempFileObject", "__construct"))->getParameters()[0]; echo $p, " ", var_export($p->getDefaultValue(), true), " ", var_export($p->isDefaultValueConstant(), true), "\n";"#
+        ),
+        "Parameter #0 [ <optional> int $maxMemory = 2 * 1024 * 1024 ] 2097152 false\n"
+    );
+}
