@@ -5709,6 +5709,13 @@ pub struct Vm {
     pub request_ending: bool,
     /// Exceptions/bailouts raised inside runtime callbacks.
     pub pending_throw: Option<Throw>,
+    /// The `$_SERVER` keys the SAPI registers through
+    /// `sapi_module.input_filter` (what `filter.default` filters): `None`
+    /// when it passes every variable it registers through the filter,
+    /// `$_ENV`'s included (php-cgi, Apache); `Some` when only these (the
+    /// CLI's script names, `php -S`'s request variables) and its imports
+    /// of the environment stay raw (`php_import_environment_variables`).
+    pub server_input_filter_keys: Option<Vec<ZStr>>,
     /// The last user output handler call threw (`retval` UNDEF), even if
     /// the user exception handler took the exception at shutdown.
     pub(crate) output_handler_threw: bool,

@@ -79,7 +79,12 @@ fn filter_superglobal(vm: &mut Vm, name: &[u8], filter: i64, flags: i64) -> VmRe
     let Some(arr) = superglobal(vm, name) else {
         return Ok(());
     };
-    let out = filter_array(vm, &arr, filter, flags)?;
+    let only = scope(vm, name);
+    if name == b"_ENV" && only.is_some() {
+        // The SAPI imports the environment without the input filter.
+        return Ok(());
+    }
+    let out = filter_array_in(vm, &arr, filter, flags, only.as_deref())?;
     set_superglobal(vm, name, out);
     Ok(())
 }
@@ -92,8 +97,67 @@ fn filter_superglobal(vm: &mut Vm, name: &[u8], filter: i64, flags: i64) -> VmRe
 /// with the "Allowed memory size" fatal before the script runs, so the
 /// remaining values are not registered.
 fn filter_array(vm: &mut Vm, arr: &ZArray, filter: i64, flags: i64) -> VmResult<ZArray> {
+    filter_array_in(vm, arr, filter, flags, None)
+}
+
+/// The keys of `$_SERVER` / `$_ENV` the SAPI passed through the input
+/// filter (`Vm::server_input_filter_keys`); `None`: all of them.
+fn scope(vm: &Vm, name: &[u8]) -> Option<Vec<ZStr>> {
+    if name == b"_SERVER" || name == b"_ENV" {
+        vm.server_input_filter_keys.clone()
+    } else {
+        None
+    }
+}
+
+/// Whether `k` is one of `only` (no list: every key).
+fn listed(k: &php_runtime::ArrayKey, only: Option<&[ZStr]>) -> bool {
+    match (only, k) {
+        (None, _) => true,
+        (Some(keys), php_runtime::ArrayKey::Str(s)) => {
+            keys.iter().any(|x| x.as_bytes() == s.as_bytes())
+        }
+        (Some(_), php_runtime::ArrayKey::Int(_)) => false,
+    }
+}
+
+/// The entries of `arr` the SAPI registered through the input filter:
+/// `IF_G(server_array)` holds only those.
+fn raw_storage(vm: &Vm, name: &[u8], arr: Option<ZArray>) -> Option<ZArray> {
+    let only = scope(vm, name);
+    match (arr, only) {
+        (Some(arr), Some(keys)) => {
+            if name == b"_ENV" {
+                // `IF_G(env_array)` stays empty; `php_filter_get_storage`
+                // falls back to `$_ENV`, which is the raw environment.
+                return Some(arr);
+            }
+            let mut out = ZArray::new();
+            for (k, v) in arr.iter() {
+                if listed(k, Some(&keys)) {
+                    out.make_mut().insert(k.clone(), v.clone());
+                }
+            }
+            Some(out)
+        }
+        (arr, _) => arr,
+    }
+}
+
+/// [`filter_array`] on the top-level keys in `only` (all when `None`).
+fn filter_array_in(
+    vm: &mut Vm,
+    arr: &ZArray,
+    filter: i64,
+    flags: i64,
+    only: Option<&[ZStr]>,
+) -> VmResult<ZArray> {
     let mut out = ZArray::new();
     for (k, v) in arr {
+        if !listed(k, only) {
+            out.make_mut().insert(k.clone(), v.clone());
+            continue;
+        }
         let v = match v.deref().into_owned() {
             Owned::Str(raw) if !default_output_fits(raw.as_bytes(), filter) => Value::from(""),
             Owned::Str(raw) => run(vm, |h| {
@@ -139,8 +203,8 @@ fn request_startup(vm: &mut Vm) {
         post: registered(vm, b"_POST"),
         get: registered(vm, b"_GET"),
         cookie: registered(vm, b"_COOKIE"),
-        env: superglobal(vm, b"_ENV"),
-        server: superglobal(vm, b"_SERVER"),
+        env: raw_storage(vm, b"_ENV", superglobal(vm, b"_ENV")),
+        server: raw_storage(vm, b"_SERVER", superglobal(vm, b"_SERVER")),
     };
     INPUTS.with(|i| *i.borrow_mut() = Some(raw));
     let default = vm.ini_string("filter.default").unwrap_or_default();
@@ -198,7 +262,7 @@ fn jit_created(vm: &mut Vm, name: &[u8]) {
     if name != b"_SERVER" && name != b"_ENV" {
         return;
     }
-    let raw = superglobal(vm, name);
+    let raw = raw_storage(vm, name, superglobal(vm, name));
     INPUTS.with(|i| {
         if let Some(inputs) = i.borrow_mut().as_mut() {
             if name == b"_SERVER" {
@@ -241,10 +305,10 @@ fn inputs(vm: &mut Vm, input_type: i64) -> FilterInputs {
             server: None,
         });
         if inputs.env.is_none() {
-            inputs.env = superglobal(vm, b"_ENV");
+            inputs.env = raw_storage(vm, b"_ENV", superglobal(vm, b"_ENV"));
         }
         if inputs.server.is_none() {
-            inputs.server = superglobal(vm, b"_SERVER");
+            inputs.server = raw_storage(vm, b"_SERVER", superglobal(vm, b"_SERVER"));
         }
         inputs.clone()
     })

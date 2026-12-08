@@ -767,7 +767,9 @@ fn header_callback_runs_after_the_default_content_type() {
     );
     let resp = request(srv.port, "GET /cb.php HTTP/1.0\r\n\r\n");
     let (head, body) = split(&resp);
-    let ct = head.find("Content-type: text/html; charset=UTF-8").expect(head);
+    let ct = head
+        .find("Content-type: text/html; charset=UTF-8")
+        .expect(head);
     let cb = head.find("X-From-Callback: 1").expect(head);
     assert!(ct < cb, "{head}");
     assert_eq!(body, "body\n");
