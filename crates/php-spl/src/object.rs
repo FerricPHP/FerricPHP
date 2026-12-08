@@ -13,9 +13,10 @@ use std::rc::Rc;
 /// The internal state of one SPL object.
 #[derive(Debug)]
 #[non_exhaustive]
-// The states live behind one `Rc` per object; boxing the larger variants
-// would only add an indirection to every access.
-#[allow(clippy::large_enum_variant)]
+// The states live behind one `Rc` per object. The file state alone is
+// boxed: inline, its ~800 bytes made every `ArrayObject`, `SplStack` and
+// iterator that size (C's `spl_array_object` is ~200 bytes); the other
+// variants are at most ~110 bytes and stay inline.
 pub enum SplState {
     /// `SplFixedArray`.
     FixedArray(crate::fixedarray::FixedArray),
@@ -32,7 +33,7 @@ pub enum SplState {
     /// `RecursiveIteratorIterator`, `RecursiveTreeIterator`.
     RecursiveIt(crate::iterators::RecursiveIt),
     /// `SplFileInfo` and its subclasses.
-    File(crate::directory::FileState),
+    File(Box<crate::directory::FileState>),
 }
 
 /// A shared, interior-mutable SPL state cell. SPL code borrows it only for
@@ -224,8 +225,18 @@ pub fn create_state(base: &str) -> Option<Rc<SplObject>> {
         | "RecursiveDirectoryIterator"
         | "GlobIterator"
         | "SplFileObject"
-        | "SplTempFileObject" => SplState::File(crate::directory::FileState::new(base)),
+        | "SplTempFileObject" => SplState::File(Box::new(crate::directory::FileState::new(base))),
         _ => SplState::DualIt(crate::iterators::DualIt::new(base)),
     };
     Some(SplObject::new(base, state))
+}
+
+#[cfg(test)]
+mod size_tests {
+    /// Every SPL object carries one `SplState`: the file state is boxed so
+    /// an `ArrayObject` or `SplStack` does not pay for it.
+    #[test]
+    fn spl_state_stays_small() {
+        assert!(std::mem::size_of::<super::SplState>() <= 128);
+    }
 }
