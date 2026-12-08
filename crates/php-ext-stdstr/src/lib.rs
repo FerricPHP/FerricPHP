@@ -205,10 +205,9 @@ pub(crate) mod mem {
     /// to allocate M bytes)` at the current line.
     pub(crate) fn check(vm: &mut Vm, alloc: usize) -> VmResult<()> {
         if let Err(over) = php_memlimit::try_reserve(alloc) {
-            // Handle the recorded violation here so the VM's post-call poll
-            // does not raise it a second time.
-            let _ = php_memlimit::take();
-            return Err(vm.fatal(&over.to_string()));
+            // Raised now, as the VM raises the recorded violation, so its
+            // post-call poll does not raise it a second time.
+            return Err(vm.raise_memory_limit(&over.to_string()));
         }
         Ok(())
     }

@@ -407,9 +407,9 @@ fn reserve_cdf(vm: &mut Vm, flags: i64, src: &(impl cdf::Source + ?Sized)) -> Vm
     }
     for bytes in cdf::allocations(src) {
         if let Err(over) = php_memlimit::try_reserve(bytes) {
-            // Raised here; keep the VM's post-call poll from repeating it.
-            let _ = php_memlimit::take();
-            return Err(vm.fatal(&over.to_string()));
+            // Raised as the VM raises a polled violation (one-frame trace),
+            // so its post-call poll does not raise it again.
+            return Err(vm.raise_memory_limit(&over.to_string()));
         }
     }
     Ok(())

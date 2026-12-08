@@ -85,9 +85,9 @@ pub(crate) fn split_spans_size(spans: &[(usize, usize)], offset_capture: bool) -
 pub(crate) fn check(vm: &mut Vm, bytes: u64) -> VmResult<()> {
     let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
     if let Err(over) = php_memlimit::try_reserve(bytes) {
-        // Handled here, so the VM's post-call poll does not raise it again.
-        let _ = php_memlimit::take();
-        return Err(vm.fatal(&over.to_string()));
+        // Raised as the VM raises a polled violation (one-frame trace),
+        // so its post-call poll does not raise it again.
+        return Err(vm.raise_memory_limit(&over.to_string()));
     }
     Ok(())
 }

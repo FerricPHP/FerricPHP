@@ -95,8 +95,9 @@ fn emalloc_check(vm: &mut Vm, bytes: usize) -> VmResult<()> {
         drop(std::hint::black_box(probe));
     }
     if let Err(over) = php_memlimit::try_reserve(bytes) {
-        let _ = php_memlimit::take();
-        return Err(vm.fatal(&over.to_string()));
+        // Raised as the VM raises a polled violation (one-frame trace),
+        // so its post-call poll does not raise it again.
+        return Err(vm.raise_memory_limit(&over.to_string()));
     }
     Ok(())
 }

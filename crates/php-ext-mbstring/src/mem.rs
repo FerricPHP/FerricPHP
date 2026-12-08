@@ -76,9 +76,9 @@ fn value_size_in(v: &Value, open: &mut Vec<usize>) -> usize {
 pub(crate) fn check(vm: &mut Vm, live: usize, alloc: usize) -> VmResult<()> {
     let _ = live;
     if let Err(over) = php_memlimit::try_reserve(alloc) {
-        // Handled here so the VM's post-call poll does not raise it twice.
-        let _ = php_memlimit::take();
-        return Err(vm.fatal(&over.to_string()));
+        // Raised as the VM raises a polled violation (one-frame trace),
+        // so its post-call poll does not raise it again.
+        return Err(vm.raise_memory_limit(&over.to_string()));
     }
     Ok(())
 }

@@ -1787,6 +1787,9 @@ impl Vm {
         }
         crate::callstats::note_native(b.name.as_bytes());
         let mut r = (b.handler)(self, &mut args);
+        if php_memlimit::is_pending() {
+            r = self.oom_after_builtin(r);
+        }
         if r.is_ok() {
             if let Err(e) = self.check_interrupt() {
                 r = Err(e);
@@ -1946,6 +1949,9 @@ impl Vm {
         hargs.func = Some(Rc::clone(b));
         crate::callstats::note_native(b.name.as_bytes());
         let mut r = (b.handler)(self, &mut hargs);
+        if php_memlimit::is_pending() {
+            r = self.oom_after_builtin(r);
+        }
         if r.is_ok() {
             if let Err(e) = self.check_interrupt() {
                 r = Err(e);
@@ -2698,6 +2704,9 @@ impl Vm {
         let mut r = (b.handler)(self, &mut args);
         r = self.flush_typed_arg_writes(r);
         self.observer_internal(depth - 1, Some(&r));
+        if php_memlimit::is_pending() {
+            r = self.oom_after_builtin(r);
+        }
         // Blocking builtins (sleep, stream reads) return to a pending
         // interrupt.
         if r.is_ok() {
@@ -2745,6 +2754,26 @@ impl Vm {
             crate::gc::released_ctor_this(t);
         }
         r
+    }
+
+    /// A `memory_limit` violation the builtin just ran into, raised while
+    /// its frame is still the current one: `ZEND_VM_FCALL_INTERRUPT_CHECK(call)`
+    /// after the handler (`zend_fcall_interrupt` ->
+    /// `zend_handle_delayed_oom`), so the fatal error's trace starts with
+    /// the builtin and its arguments (`#0 t.php(2): str_repeat('x', 100)`).
+    #[cold]
+    #[inline(never)]
+    fn oom_after_builtin(&mut self, r: VmResult<Value>) -> VmResult<Value> {
+        // Outside a script (request start-up parses the input through
+        // natives, with no frame below theirs), the violation stays
+        // pending for the VM to raise where the request fails.
+        if !self.executor_active || self.frames.len() < 2 {
+            return r;
+        }
+        match self.raise_pending_oom() {
+            Ok(()) => r,
+            Err(e) => Err(e),
+        }
     }
 
     /// The zpp of builtin argument `i` (`v`) whose value does not already

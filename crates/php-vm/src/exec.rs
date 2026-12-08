@@ -1023,6 +1023,26 @@ impl Vm {
         Ok(())
     }
 
+    /// Raises the `memory_limit` violation a builtin's reservation
+    /// (`php_memlimit::try_reserve`) just recorded, as the VM raises one it
+    /// polls (`zend_handle_delayed_oom` at the call's interrupt check): the
+    /// trace stops after the innermost frame, the builtin's. Always an
+    /// error; a plain fatal error with `message` if nothing was pending.
+    pub fn raise_memory_limit(&mut self, message: &str) -> Throw {
+        if !self.executor_active || self.frames.len() < 2 || !php_memlimit::is_pending() {
+            // Outside a script (no frame below the native's): reported
+            // here, not again.
+            let _ = php_memlimit::take();
+            return self.fatal(message);
+        }
+        // Reported; with no script running (request parsing) the error
+        // returns, and the request still ends here.
+        match self.raise_pending_oom() {
+            Err(e) => e,
+            Ok(()) => Throw::Fatal,
+        }
+    }
+
     /// Forgets a pending violation and its location (start of request
     /// shutdown: `EG(delayed_oom).state = ZEND_OOM_STATE_NONE`).
     pub(crate) fn clear_pending_oom() {

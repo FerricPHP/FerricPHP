@@ -35,6 +35,11 @@ mod php_cli_tests {
     mod concat_empty_literal;
     mod curl_stream_options;
     mod curl_verbose_log;
+    mod builtin_constant_defaults;
+    mod builtin_named_skips;
+    mod assign_op_failed_value;
+    mod oom_builtin_trace;
+    mod direct_calls_in_core;
     mod dom_register_node_class;
     mod fast_value_builtins;
     mod fastcgi;
