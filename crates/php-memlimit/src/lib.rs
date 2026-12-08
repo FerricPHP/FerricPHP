@@ -134,6 +134,11 @@ pub fn memory_get_peak_usage(real_usage: bool) -> usize {
     current().peak_usage(real_usage)
 }
 
+/// [`CountingAlloc::scratch`] on the calling thread's allocator ([`current`]).
+pub fn scratch<R>(f: impl FnOnce() -> R) -> R {
+    current().scratch(f)
+}
+
 /// `memory_reset_peak_usage()` on the calling thread's allocator ([`current`]).
 pub fn reset_peak() {
     current().reset_peak();
