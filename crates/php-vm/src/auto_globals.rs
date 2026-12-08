@@ -89,6 +89,10 @@ pub struct AutoGlobals {
     /// `zend_auto_global.armed` with its callback, per
     /// [`AUTO_GLOBAL_NAMES`] entry.
     armed: [Option<AutoGlobalCallback>; AUTO_GLOBAL_NAMES.len()],
+    /// Runs after an armed auto-global's callback created it (ext/filter
+    /// filters a JIT `$_SERVER` / `$_ENV` as php-src's
+    /// `php_register_variable_ex` does while the callback registers them).
+    created_hook: Option<AutoGlobalCallback>,
     /// Direct cached slot index in `vm.globals` per auto-global.
     pub(crate) cached_slots: [Option<u32>; AUTO_GLOBAL_NAMES.len()],
     /// Pre-initialized array for `$_GET`.
@@ -99,6 +103,7 @@ impl Default for AutoGlobals {
     fn default() -> Self {
         Self {
             armed: [None; AUTO_GLOBAL_NAMES.len()],
+            created_hook: None,
             cached_slots: [None; AUTO_GLOBAL_NAMES.len()],
             get_array: Some(Value::Array(ZArray::new())),
         }
@@ -116,7 +121,8 @@ impl std::fmt::Debug for AutoGlobals {
         f.debug_struct("AutoGlobals")
             .field("armed", &armed)
             .field("cached_slots", &self.cached_slots)
-            .finish()
+            .field("created_hook", &self.created_hook.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -133,15 +139,30 @@ impl Vm {
         true
     }
 
+    /// Sets the hook that runs each time an armed auto-global is created
+    /// (`None` removes it).
+    pub fn set_auto_global_created_hook(&mut self, hook: Option<AutoGlobalCallback>) {
+        self.ext.auto_globals.created_hook = hook;
+    }
+
+    /// Creates the auto-global at index `i` if it is still armed: its
+    /// callback, then the created hook.
+    fn create_armed_auto_global(&mut self, i: usize) {
+        if let Some(callback) = self.ext.auto_globals.armed[i].take() {
+            callback(self, AUTO_GLOBAL_NAMES[i]);
+            if let Some(hook) = self.ext.auto_globals.created_hook {
+                hook(self, AUTO_GLOBAL_NAMES[i]);
+            }
+        }
+    }
+
     /// `zend_is_auto_global()`: whether `name` is an auto-global, creating
     /// it first if it is still armed.
     pub fn is_auto_global(&mut self, name: &[u8]) -> bool {
         let Some(i) = index(name) else {
             return false;
         };
-        if let Some(callback) = self.ext.auto_globals.armed[i].take() {
-            callback(self, AUTO_GLOBAL_NAMES[i]);
-        }
+        self.create_armed_auto_global(i);
         if self.ext.auto_globals.cached_slots[i].is_none() {
             let mut g = self.globals.borrow_mut();
             if let Some(slot) = g.find(name) {
@@ -198,9 +219,7 @@ impl Vm {
             }
         }
         let name = AUTO_GLOBAL_NAMES[idx];
-        if let Some(callback) = self.ext.auto_globals.armed[idx].take() {
-            callback(self, name);
-        }
+        self.create_armed_auto_global(idx);
         let mut g = self.globals.borrow_mut();
         if let Some(slot) = g.find(name) {
             self.ext.auto_globals.cached_slots[idx] = Some(slot);
