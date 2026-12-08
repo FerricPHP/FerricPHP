@@ -16,8 +16,8 @@ const STATIC: u32 = acc::PUBLIC | acc::STATIC | acc::FINAL;
 fn instance_methods(data: bool) -> Vec<(&'static str, NativeFn)> {
     let v: Vec<(&'static str, &'static str, NativeFn)> = vec![
         (
-            "__construct(string $filename, int $flags = FilesystemIterator::SKIP_DOTS|FilesystemIterator::UNIX_PATHS, ?string $alias = null)",
-            "__construct(string $filename, int $flags = FilesystemIterator::SKIP_DOTS|FilesystemIterator::UNIX_PATHS, ?string $alias = null, int $format = 0)",
+            "__construct(string $filename, int $flags = FilesystemIterator::SKIP_DOTS | FilesystemIterator::UNIX_PATHS, ?string $alias = null)",
+            "__construct(string $filename, int $flags = FilesystemIterator::SKIP_DOTS | FilesystemIterator::UNIX_PATHS, ?string $alias = null, int $format = 0)",
             ar::construct,
         ),
         ("__destruct()", "__destruct()", ar::destruct),

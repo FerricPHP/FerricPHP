@@ -199,6 +199,34 @@ fn stub_text(def: &str) -> Option<String> {
     (!inner.contains(['"', '\\', '$', ',', ')'])).then(|| t.to_string())
 }
 
+/// A stub default made of constants (`SORT_REGULAR`,
+/// `RegexIterator::MATCH`, `A::X | A::Y`), as `gen_stub` writes it into the
+/// arginfo and reflection shows it (`|` with a space on either side); the
+/// VM looks the names up where it needs the value. `None` for anything
+/// else (a literal, `X::class`, `true`/`false`/`null`).
+fn constant_text(def: &str) -> Option<String> {
+    let parts: Vec<&str> = def.split('|').map(str::trim).collect();
+    let constant = |p: &str| {
+        let name = |n: &str| {
+            n.bytes()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+                && n.bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'\\')
+        };
+        match p.split_once("::") {
+            Some((class, c)) => name(class) && name(c) && !c.eq_ignore_ascii_case("class"),
+            None => {
+                name(p)
+                    && !["true", "false", "null"]
+                        .iter()
+                        .any(|k| p.eq_ignore_ascii_case(k))
+            }
+        }
+    };
+    parts.iter().all(|p| constant(p)).then(|| parts.join(" | "))
+}
+
 /// Whether a declared parameter type is left to `php-spl`'s own checks.
 fn loose_type(method: &str, ty: &str) -> bool {
     method.eq_ignore_ascii_case("__construct")
@@ -239,7 +267,10 @@ fn signature(d: &MethodDef) -> String {
         s.push_str(p.name);
         if let Some(def) = p.default {
             s.push_str(" = ");
-            match stub_text(def).or_else(|| eval_default(def, "").as_ref().and_then(literal)) {
+            match stub_text(def)
+                .or_else(|| constant_text(def))
+                .or_else(|| eval_default(def, "").as_ref().and_then(literal))
+            {
                 Some(l) => s.push_str(&l),
                 None => s.push_str("UNKNOWN"),
             }
