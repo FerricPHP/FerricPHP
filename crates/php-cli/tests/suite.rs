@@ -44,6 +44,7 @@ mod php_cli_tests {
     mod fpm_e2e;
     mod frameless_calls;
     mod gc_array_owners;
+    mod gc_run_memory;
     mod globals_key_exists;
     mod implode_gc_roots;
     mod include_replaced_file_wrapper;
