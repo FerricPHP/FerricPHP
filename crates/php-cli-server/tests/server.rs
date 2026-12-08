@@ -833,3 +833,61 @@ fn aborted_connection_bails_out_unless_ignored() {
         assert_eq!(text, expected, "{t}");
     }
 }
+
+/// `filter.default` under `php -S`: the request's variables (headers,
+/// `QUERY_STRING`) go through the input filter and into `INPUT_SERVER`,
+/// the server's own (`DOCUMENT_ROOT`) do not (`sapi_cli_server_register_variable`
+/// against `_known_var_char`). Expected from php8.5's own built-in server.
+#[test]
+#[ignore = "needs target/debug/php"]
+fn filter_default_scope_under_the_server() {
+    let files = [(
+        "h.php",
+        "<?php echo $_SERVER[\"HTTP_X_FOO\"], \"|\", var_export(filter_input(INPUT_SERVER, \"HTTP_X_FOO\"), true), \"|\", var_export(filter_input(INPUT_SERVER, \"DOCUMENT_ROOT\") !== null, true), \"|\", var_export(filter_input(INPUT_SERVER, \"QUERY_STRING\"), true), \"\\n\";\n",
+    )];
+    let args = [
+        "-d",
+        "filter.default=special_chars",
+        "-d",
+        "error_reporting=24575",
+    ];
+    let srv = start_with("srvscope", &files, None, &args);
+    let r = request(
+        srv.port,
+        "GET /h.php?a=%3Cq%3E HTTP/1.1\r\nHost: x\r\nX-Foo: <b>\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(split(&r).1, "&#60;b&#62;|'<b>'|false|'a=%3Cq%3E'\n");
+}
+
+/// `opcache.preload` under `php -S`: opcache runs for the `cli-server`
+/// SAPI whatever `opcache.enable_cli` says, the preload script runs once
+/// at startup and what it declared is every request's, also after the
+/// VM's reset between requests. As php-src master's own built-in server.
+#[test]
+#[ignore = "needs target/debug/php"]
+fn preloaded_declarations_reach_every_request() {
+    let dir = std::env::temp_dir().join(format!("php-cli-server-preload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("preload dir");
+    let preload = dir.join("preload.php");
+    std::fs::write(
+        &preload,
+        "<?php\nfunction preloaded_sum($a, $b) { return $a + $b; }\nclass PreA { const X = 5; }\n",
+    )
+    .expect("write the preload script");
+    let setting = format!("opcache.preload={}", preload.display());
+    let args = ["-d", "opcache.enable=1", "-d", setting.as_str()];
+    let files = [(
+        "p.php",
+        "<?php echo preloaded_sum(2, 3), ' ', PreA::X, ' ', function_exists('late') ? 'late' : '-', \"\\n\"; function late() {}\n",
+    )];
+    let srv = start_with("preload", &files, None, &args);
+    for _ in 0..3 {
+        let r = request(
+            srv.port,
+            "GET /p.php HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        );
+        // `late` is the request's own (hoisted), declared again each time.
+        assert_eq!(split(&r).1, "5 5 late\n");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
