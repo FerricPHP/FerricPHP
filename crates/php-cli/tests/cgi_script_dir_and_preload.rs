@@ -65,3 +65,30 @@ fn script_directory_preload_and_repeats() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// `-T` runs every request on the process's one module startup, and each
+/// starts afresh: statics, static properties, object ids, INI changes and
+/// superglobals are the request's. Expected: php-src master's php-cgi.
+#[test]
+fn repeated_runs_start_afresh() {
+    let dir = std::env::temp_dir().join(format!("cgi-repeat-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(
+        dir.join("st.php"),
+        r#"<?php
+class K { static $n = 0; }
+function f() { static $c = 0; return ++$c; }
+K::$n++;
+$o = new stdClass;
+echo f(), f(), " ", K::$n, " ", spl_object_id($o), " ", ini_get('precision'), " ", isset($_GET['x']) ? 'x' : '-', " ", count(get_included_files()), "\n";
+ini_set('precision', '5'); $_GET['x'] = 1;
+register_shutdown_function(function () { echo "sd\n"; });
+"#,
+    )
+    .expect("write st.php");
+    assert_eq!(
+        cgi(&dir, &["-T", "3", "st.php"]),
+        "12 1 1 14 - 1\nsd\n".repeat(3)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

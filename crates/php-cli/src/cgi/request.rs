@@ -276,7 +276,11 @@ thread_local! {
 /// The VM for a `FastCGI` request: the worker's from its earlier requests
 /// when it was made from the same INI settings (module startup runs once
 /// per process, as in php-src), else a new one, set up by `setup`.
-fn worker_vm(cfg: &Config, ini: &[(String, String)], setup: Option<fn(&mut Vm)>) -> PreparedVm {
+pub(crate) fn worker_vm(
+    cfg: &Config,
+    ini: &[(String, String)],
+    setup: Option<fn(&mut Vm)>,
+) -> PreparedVm {
     match WORKER_VM.with(|w| w.borrow_mut().take()) {
         Some((made_from, p)) if made_from.as_slice() == ini => return p,
         Some(old) => {
@@ -321,7 +325,7 @@ pub(crate) fn adopt_worker_vm(kept: KeptVm) {
 /// `php_request_shutdown()` for the worker: its VM goes back to its
 /// start-of-request state for the next request (`Vm::request_reset`, as
 /// `mod_php` and `php -S` do), without the connection's log hook.
-fn keep_worker_vm(ini: Vec<(String, String)>, mut prepared: PreparedVm) {
+pub(crate) fn keep_worker_vm(ini: Vec<(String, String)>, mut prepared: PreparedVm) {
     prepared.vm.log_hook = None;
     prepared.vm.request_reset();
     // The reset discards every user declaration, the preloaded ones too.
