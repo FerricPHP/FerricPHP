@@ -802,6 +802,20 @@ pub(crate) fn possible_root_array(a: &php_runtime::ZArray) {
     }
 }
 
+/// `GC_TRY_DTOR_NO_REF(pieces)` at the end of `php_implode()`
+/// (ext/standard/string.c): the function holds its own reference on an
+/// array of two or more elements while it joins them and drops it as a
+/// release that buffers the array as a possible root, so an array that
+/// outlives the call (a variable's, a literal's) is one more root in
+/// `gc_status()`. A temporary only the call holds is freed with it, as
+/// php-src's is (its root goes with it), so it is not buffered here.
+#[inline]
+pub fn implode_released(pieces: &php_runtime::ZArray) {
+    if pieces.len() >= 2 && pieces.refcount() >= 2 && pieces.gc_root_mark() == 0 {
+        php_runtime::ref_roots::array_released(pieces);
+    }
+}
+
 /// [`possible_root`] of a reference handle.
 pub(crate) fn possible_root_ref(r: &php_runtime::PhpRef) {
     if r.refcount() == 1 {

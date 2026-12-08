@@ -48,6 +48,7 @@ mod php_cli_tests {
     mod frameless_calls;
     mod gc_array_owners;
     mod globals_key_exists;
+    mod implode_gc_roots;
     mod include_replaced_file_wrapper;
     mod ini_options;
     mod isset_globals_free_shared;

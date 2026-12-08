@@ -323,7 +323,11 @@ fn implode(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             return Err(a.type_error(vm, 2, &msg));
         }
     };
-    Ok(Value::Str(implode_zstr(vm, &glue, pieces)?))
+    // Also when a piece's conversion threw: php_implode() goes on to its
+    // `GC_TRY_DTOR_NO_REF(pieces)`.
+    let joined = implode_zstr(vm, &glue, pieces);
+    php_vm::gc::implode_released(pieces);
+    Ok(Value::Str(joined?))
 }
 
 /// Whether `php_implode` flags its result `IS_STR_VALID_UTF8`: an empty
