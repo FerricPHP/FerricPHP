@@ -137,7 +137,7 @@ pub(crate) const CLASSES: &[ClassStub] = &[
                 deprecated: None,
             },
             MethodStub {
-                sig: "getPartsIterator(int $type = 0): IntlPartsIterator",
+                sig: "getPartsIterator(int $type = IntlPartsIterator::KEY_SEQUENTIAL): IntlPartsIterator",
                 key: "IntlBreakIterator::getPartsIterator",
                 visibility: "public",
                 is_static: false,

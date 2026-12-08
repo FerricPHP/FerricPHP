@@ -226,7 +226,7 @@ fn entries() -> Vec<Entry> {
         em("mysqli_fetch_all(mysqli_result $result, int $mode = MYSQLI_NUM): array", R, "fetch_all(int $mode = MYSQLI_NUM): array", result::fetch_all),
         em("mysqli_fetch_array(mysqli_result $result, int $mode = MYSQLI_BOTH): array|null|false", R, "fetch_array(int $mode = MYSQLI_BOTH): array|null|false", result::fetch_array),
         em("mysqli_fetch_assoc(mysqli_result $result): array|null|false", R, "fetch_assoc(): array|null|false", result::fetch_assoc),
-        em("mysqli_fetch_object(mysqli_result $result, $class = \"stdClass\", $constructor_args = []): object|null|false", R, "fetch_object($class = \"stdClass\", $constructor_args = []): object|null|false", result::fetch_object),
+        em("mysqli_fetch_object(mysqli_result $result, @unchecked string $class = \"stdClass\", @unchecked array $constructor_args = []): object|null|false", R, "fetch_object(@unchecked string $class = \"stdClass\", @unchecked array $constructor_args = []): object|null|false", result::fetch_object),
         em("mysqli_fetch_row(mysqli_result $result): array|null|false", R, "fetch_row(): array|null|false", result::fetch_row),
         em("mysqli_fetch_column(mysqli_result $result, int $column = 0): null|int|float|string|false", R, "fetch_column(int $column = 0): null|int|float|string|false", result::fetch_column),
         e("mysqli_field_count(mysqli $mysql): int", link::field_count),

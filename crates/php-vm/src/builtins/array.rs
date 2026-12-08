@@ -403,7 +403,7 @@ pub(crate) fn register_bare_array_fns(vm: &mut Vm) {
     m.function_static("max(mixed $value, mixed ...$values): mixed", max);
     m.function_static("clamp(mixed $value, mixed $min, mixed $max): mixed", clamp);
     m.function_static(
-        "array_map(?callable $callback, $array, ...$arrays): array",
+        "array_map(?callable $callback, @unchecked array $array, @unchecked array ...$arrays): array",
         array_map,
     );
     m.function_static(

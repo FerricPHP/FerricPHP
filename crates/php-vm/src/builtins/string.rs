@@ -1017,7 +1017,7 @@ pub(crate) fn register(vm: &mut Vm) {
     );
     reg(
         vm,
-        "strtr(string $string, $from, ?string $to = null): string",
+        "strtr(string $string, @unchecked string|array $from, ?string $to = null): string",
         strtr,
     );
     reg(vm, "str_replace(array|string $search, array|string $replace, string|array $subject, &$count = null): string|array", str_replace);
