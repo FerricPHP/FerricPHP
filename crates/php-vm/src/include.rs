@@ -460,6 +460,12 @@ impl Vm {
         if keep_for_cache {
             self.cache_parse = None;
         }
+        // An `eval()` from code on C's ops compiles the code to C's ops
+        // next, from this compile's parse.
+        let keep_for_eval = is_eval && self.zend_including;
+        if keep_for_eval {
+            self.zend_eval_parse = None;
+        }
         if NUMBER_ON_COMPILE.with(|c| c.replace(false)) && !is_eval {
             let _ = php_runtime::Resource::take_number();
         }
@@ -585,7 +591,7 @@ impl Vm {
         };
         let kept_src = reuse.then(|| src.clone());
         let multibyte = program.multibyte;
-        let (compiled, kept) = if multibyte || keep_for_cache {
+        let (compiled, kept) = if multibyte || keep_for_cache || keep_for_eval {
             let unit = compiler::compile_with_functions(&program, src, opts, functions);
             (unit, Some(program))
         } else {
@@ -636,6 +642,9 @@ impl Vm {
             let program = Rc::new(program);
             if keep_for_cache {
                 self.cache_parse = Some((filename.clone(), program.clone()));
+            }
+            if keep_for_eval {
+                self.zend_eval_parse = Some(program.clone());
             }
             if multibyte {
                 self.parsed_sources
@@ -1230,7 +1239,7 @@ impl Vm {
             // SAFETY: the unit (the caller's) holds the op array while it runs.
             return Some(crate::zend_execute::run_code(self, unsafe { &*oa }, false));
         }
-        let c = self.zend_compile_file(src, path, unit, false, None)?;
+        let c = self.zend_compile_file(src, path, unit, false, None, false)?;
         crate::zend_execute::run_main_with(self, c, path, Some(unit.decls.clone()))
     }
 
@@ -1253,7 +1262,7 @@ impl Vm {
         if !self.compiles_zend_ops_for_cache() || unit.main.code.zend.get().is_some() {
             return;
         }
-        if let Some(c) = self.zend_compile_file(src, path, unit, true, parsed) {
+        if let Some(c) = self.zend_compile_file(src, path, unit, true, parsed, false) {
             let _ = crate::zend_execute::attach_unit_op_arrays(c, path, unit);
         }
     }
@@ -1280,6 +1289,7 @@ impl Vm {
         unit: &CompiledUnit,
         for_cache: bool,
         parsed: Option<Rc<php_parser::Program>>,
+        is_eval: bool,
     ) -> Option<crate::zend_compile::ZendCompile> {
         // Observers (`zend_observer_fcall_*`, the `ZEND_OBSERVER`
         // specialisations of the call handlers) are not ported yet.
@@ -1296,7 +1306,7 @@ impl Vm {
         }
         let p = match parsed {
             Some(p) => p,
-            None => Rc::new(self.parse_source(src, false, true).ok()?),
+            None => Rc::new(self.parse_source(src, is_eval, !is_eval).ok()?),
         };
         // opcache's DFA pass with its dead code elimination (passes 6 and
         // 14): what it removes that a script can see.
@@ -1381,11 +1391,18 @@ impl Vm {
                 .iter()
                 .map(|d| (d.name.as_bytes().to_ascii_lowercase(), d.line_start))
                 .collect();
+            // (A name and line two declarations share is not found: their
+            // statements stay on the old ops, which tell them apart.)
             crate::zend_compile::ClassDeclLookup(Rc::new(move |lc: &[u8], line: u32| {
-                table
+                let mut found = table
                     .iter()
-                    .position(|(n, l)| n == lc && *l == line)
-                    .and_then(|i| u32::try_from(i).ok())
+                    .enumerate()
+                    .filter(|(_, (n, l))| n == lc && *l == line);
+                let (i, _) = found.next()?;
+                if found.next().is_some() {
+                    return None;
+                }
+                u32::try_from(i).ok()
             }))
         };
         let closure_decl = {
@@ -1479,6 +1496,8 @@ impl Vm {
         // `declare(strict_types=1)`: the file's mode, which every op array
         // compiled from it carries.
         env.strict_types = unit.main.code.strict_types;
+        // `eval()`'d code (`ZEND_EVAL_CODE`): its end returns null.
+        env.is_eval = is_eval;
         env.assertions = Some(self.ini.get_long("zend.assertions"));
         // The methods of the file's classes first, on C's ops where they
         // compile, attached to the old unit's methods (the main script then
@@ -1491,33 +1510,62 @@ impl Vm {
         {
             let mut fenv = env.method_env();
             fenv.declared = crate::zend_compile::file_functions(&p.statements);
-            for (st, ns) in crate::zend_compile::file_classes(&p.statements) {
-                let php_parser::ast::StmtKind::Class(d) = &st.kind else {
-                    continue;
-                };
+            // The file's class statements, then its anonymous classes
+            // (each found by its start byte, as `ZEND_DECLARE_ANON_CLASS`
+            // finds it).
+            let anon = crate::zend_compile::file_anon_classes(&p.statements);
+            let mut classes: Vec<(&php_parser::ast::ClassDecl, _, bool, Option<u32>, u32)> =
+                Vec::new();
+            for (st, ns, top) in crate::zend_compile::file_classes(&p.statements) {
+                if let php_parser::ast::StmtKind::Class(d) = &st.kind {
+                    classes.push((&**d, ns, top, None, st.span.line));
+                }
+            }
+            for (d, ns) in &anon {
+                classes.push((d, ns.clone(), false, Some(d.span.start), d.span.line));
+            }
+            for (d, ns, top, anon_start, line) in classes {
                 // A trait's methods are compiled with the scope not known
                 // (`self` is the using class): each class using the trait
                 // runs a copy of one with its own scope
                 // (`zend_add_trait_method`, `Code::zend_op_array_of`).
                 let is_trait = d.kind == php_parser::ast::ClassKind::Trait;
-                let Some(name) = &d.name else { continue };
-                // Its name in its namespace (`zend_prefix_with_ns`).
-                let full = ns.prefix_with_ns(&name.name);
-                let lc = full.to_ascii_lowercase();
-                let Some(decl) = unit
-                    .decls
-                    .classes
-                    .borrow()
-                    .iter()
-                    .find(|cd| {
-                        cd.name.as_bytes().eq_ignore_ascii_case(&lc)
-                            && cd.line_start == st.span.line
+                let found = if let Some(start) = anon_start {
+                    // An anonymous class: its generated name.
+                    let i = unit
+                        .decls
+                        .anon_class_starts
+                        .borrow()
+                        .iter()
+                        .find(|(s, _)| *s == start)
+                        .map(|(_, i)| *i);
+                    i.and_then(|i| unit.decls.classes.borrow().get(i as usize).cloned())
+                        .map(|decl| (decl.name.as_bytes().to_vec(), decl))
+                } else {
+                    // Its name in its namespace (`zend_prefix_with_ns`).
+                    d.name.as_ref().and_then(|name| {
+                        let full = ns.prefix_with_ns(&name.name);
+                        unit.decls
+                            .classes
+                            .borrow()
+                            .iter()
+                            .find(|cd| {
+                                cd.name.as_bytes().eq_ignore_ascii_case(&full)
+                                    && cd.line_start == line
+                            })
+                            .cloned()
+                            .map(|decl| (full, decl))
                     })
-                    .cloned()
-                else {
+                };
+                let Some((full, decl)) = found else {
                     continue;
                 };
-                if !is_trait {
+                let lc = full.to_ascii_lowercase();
+                // A class declared at the top level is in the class table at
+                // compile time once bound early: a call to one of its
+                // methods may be bound then (`zend_compile_static_call`);
+                // one nested in a statement never is.
+                if !is_trait && top {
                     parents.push((
                         lc.clone(),
                         decl.parent.as_ref().map(|p| {
@@ -1599,8 +1647,8 @@ impl Vm {
                         }
                     };
                     // (A trait's method is not bound by a call at compile
-                    // time.)
-                    if !is_trait {
+                    // time, nor a nested class's.)
+                    if !is_trait && top {
                         on_zend.push((lc.clone(), md.name.name.to_ascii_lowercase(), None));
                         if md.modifiers.intersects(
                             php_parser::ast::Modifiers::PRIVATE
@@ -1671,7 +1719,7 @@ impl Vm {
                         };
                         crate::zend_execute::attach_arg_info(&mut oa, &old.func.params, ret);
                         if old.func.code.zend.set(oa).is_ok() {
-                            if !is_trait {
+                            if !is_trait && top {
                                 if let Some(e) = on_zend.last_mut() {
                                     e.2 = Some(ref_params);
                                 }
@@ -1704,12 +1752,26 @@ impl Vm {
                 })
                 .map(|d| (d.name.as_bytes().to_ascii_lowercase(), d.line_start))
                 .collect();
+            // A name and line two of the file's declarations share (`class
+            // A {} class A {}`): neither statement is known as the bound one.
+            let shared: Vec<(Vec<u8>, u32)> = {
+                let all: Vec<(Vec<u8>, u32)> = unit
+                    .decls
+                    .classes
+                    .borrow()
+                    .iter()
+                    .map(|d| (d.name.as_bytes().to_ascii_lowercase(), d.line_start))
+                    .collect();
+                all.iter()
+                    .filter(|k| all.iter().filter(|o| o == k).count() > 1)
+                    .cloned()
+                    .collect()
+            };
             Some(crate::zend_compile::ClassDeclLookup(Rc::new(
                 move |lc: &[u8], line: u32| {
-                    bound
-                        .iter()
-                        .any(|(n, l)| n == lc && *l == line)
-                        .then_some(0)
+                    (bound.iter().any(|(n, l)| n == lc && *l == line)
+                        && !shared.iter().any(|(n, l)| n == lc && *l == line))
+                    .then_some(0)
                 },
             )))
         };
@@ -1869,12 +1931,18 @@ impl Vm {
                 file.to_string_lossy(),
                 line
             ));
-            let unit = match self.compile_source(Rc::from(s.as_bytes()), &fname, true, false)? {
+            let src: Rc<[u8]> = Rc::from(s.as_bytes());
+            let unit = match self.compile_source(src.clone(), &fname, true, false)? {
                 CompileOutcome::Ok(u) => u,
                 CompileOutcome::ParseError(e) => return Err(Throw::Exception(e)),
                 CompileOutcome::Fatal => return Err(Throw::Fatal),
             };
             self.declare_hoisted(&unit)?;
+            // From code on C's ops: the code kept for its compile to C's
+            // ops too (`Vm::zend_include_op_array`).
+            if self.zend_including {
+                self.zend_include_src = Some((unit.clone(), src, fname.clone()));
+            }
             self.push_include_frame(&unit, FrameKind::Eval, dst, None);
             return Ok(true);
         }
@@ -2253,8 +2321,11 @@ impl Vm {
     /// include read; `None` to run it on the old ops.
     fn zend_include_op_array(&mut self) -> Option<*const crate::zend_execute::OpArray> {
         let stash = self.zend_include_src.take();
+        let eval_parse = self.zend_eval_parse.take();
         let f = self.frames.last()?;
-        if f.kind() != FrameKind::Include || self.observer.enabled {
+        // (`eval()`'d code: `zend_compile_string`'s op array.)
+        let eval = f.kind() == FrameKind::Eval;
+        if !(eval || f.kind() == FrameKind::Include) || self.observer.enabled {
             return None;
         }
         let code = f.code().clone();
@@ -2268,7 +2339,8 @@ impl Vm {
         if !Rc::ptr_eq(&unit.main.code, &code) {
             return None;
         }
-        let c = self.zend_compile_file(&src, &path, &unit, false, None)?;
+        let parsed = if eval { eval_parse } else { None };
+        let c = self.zend_compile_file(&src, &path, &unit, false, parsed, eval)?;
         let oa =
             crate::zend_execute::build_unit_op_array(self, c, &path, Some(unit.decls.clone()))?;
         let _ = code.zend.set(oa);

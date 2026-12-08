@@ -6484,12 +6484,26 @@ impl Vm {
             self.fake_scope = saved;
             return r;
         }
+        // A `__call`/`__callStatic` trampoline to a user method on C's ops,
+        // from code on C's ops: `ZEND_CALL_TRAMPOLINE`, the call made the
+        // magic method's with the name and the arguments as sent.
+        let mut call = call;
+        if !self.current_execute_data.is_null() && call.is_magic_trampoline() {
+            if let Func::User(uf) = &call.func {
+                if uf.zend_op_array().is_some() && !uf.is_closure() && call.closure.is_none() {
+                    zend_call_trampoline(&mut call);
+                }
+            }
+        }
         // A user function on the old ops called from a frame on C's ops:
         // the old frames run with `EG(current_execute_data)` set aside, the
         // boundary recorded for their errors and backtraces.
         if !self.current_execute_data.is_null() {
             if let Func::User(_) = &call.func {
                 if self.zend_op_array_for(&call).is_none() {
+                    if crate::callstats::enabled() {
+                        self.note_old_call(&call);
+                    }
                     // The boundary: where the old frames begin, those of user
                     // code already running above C's (a generator a builtin
                     // resumed) included.
@@ -6561,11 +6575,53 @@ impl Vm {
         (!self.called_from_old_code()
             && call.extra.is_none()
             && !call.has_named
-            && call.args.len() <= oa.num_args as usize
             // (An undefined argument, an internal caller's "not passed",
             // is `zend_handle_undef_args`'s: the old protocol has it.)
             && !call.args.iter().any(Value::is_undef))
         .then_some(std::ptr::from_ref(oa))
+    }
+
+    /// `BUZZS_CALL_STATS`: why a call from code on C's ops (or a builtin
+    /// it called) runs on the old ops, with the function's name and file
+    /// line: the first of [`Vm::zend_op_array_for`]'s conditions it fails.
+    #[cold]
+    #[inline(never)]
+    fn note_old_call(&self, call: &PendingCall) {
+        let Func::User(uf) = &call.func else {
+            return;
+        };
+        let reason = match uf.zend_op_array() {
+            None => "no-op-array",
+            Some(_) => {
+                if call.closure.as_ref().is_some_and(|c| {
+                    !crate::closure::closure_call_is_own(c, call.this.as_ref(), call.scope.as_ref())
+                        || crate::closure::zend_closure_call(c).is_none()
+                }) {
+                    "closure-not-own"
+                } else if self.called_from_old_code() {
+                    "from-old-code"
+                } else if call.extra.is_some() || call.has_named {
+                    "named-or-extra"
+                } else if call.args.iter().any(Value::is_undef) {
+                    "undef-arg"
+                } else {
+                    "other"
+                }
+            }
+        };
+        let name = self.func_display(&call.func, call.scope.as_ref());
+        let line = uf.code.lines.first().copied().unwrap_or(0);
+        // (Made with no frame on C's ops current: at startup, at shutdown,
+        // or from the old ops.)
+        let cx = if self.current_execute_data.is_null() {
+            "-nocx"
+        } else {
+            ""
+        };
+        crate::callstats::note(format!(
+            "oldcall:{reason}{cx}:{name} {}:{line}",
+            uf.code.filename
+        ));
     }
 
     /// Whether the innermost user code runs on the old ops (a frame of
@@ -6596,7 +6652,11 @@ impl Vm {
         // A function whose body is on C's ops runs there (ALIGNING_DATA.md,
         // step 3), when the call is a plain one it takes.
         if let Func::User(_) = &call.func {
-            if let Some(oa) = self.zend_op_array_for(&call) {
+            let oa = self.zend_op_array_for(&call);
+            if oa.is_none() && self.current_execute_data.is_null() && crate::callstats::enabled() {
+                self.note_old_call(&call);
+            }
+            if let Some(oa) = oa {
                 // `zend_call_function`: `zend_deprecated_function`.
                 self.check_deprecated_call(&call)?;
                 // `zend_call_function`'s arguments: a parameter taken by
@@ -8854,6 +8914,33 @@ impl MethodCache {
 /// with undefined values (a fresh [`Frame::new`]); parameter `i` is CV `i`
 /// (the compiler's layout). A frame on a shared, mapped store (never a
 /// function frame) is left alone.
+/// `ZEND_CALL_TRAMPOLINE` of a `__call`/`__callStatic` trampoline call:
+/// the call made the magic method's (`call->func = scope->__call`), its
+/// two arguments the name called and the arguments as sent (references
+/// kept: bug #50394), the extra named ones added under their names
+/// (`ZEND_CALL_HAS_EXTRA_NAMED_PARAMS`).
+fn zend_call_trampoline(call: &mut PendingCall) {
+    let (named, name) = match call.extra.take() {
+        Some(e) => {
+            let e = *e;
+            (e.named, e.magic_name)
+        }
+        None => (Vec::new(), None),
+    };
+    let mut arr = HashTable::new();
+    for a in call.args.take_vec().into_iter().filter(Value::is_def) {
+        let _ = arr.push(a);
+    }
+    for (k, v) in named {
+        arr.insert(ArrayKey::Str(k), v);
+    }
+    call.has_named = false;
+    call.args = crate::vm::CallArgs::from(vec![
+        Value::Str(name.unwrap_or_else(ZStr::empty)),
+        Value::Array(ZArray::from_table(arr)),
+    ]);
+}
+
 fn init_cvs(uf: &UserFunction, f: &mut Frame) -> usize {
     let ncv = uf.code.cv_names.len();
     let ops = &uf.code.ops;

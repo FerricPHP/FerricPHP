@@ -125,7 +125,9 @@ impl Vm {
             return Ok(());
         }
         self.autoloading.insert(lc.clone());
+        self.autoload_depths.push(self.frames.len());
         let r = self.run_class_loaders(name, lc);
+        self.autoload_depths.pop();
         self.autoloading.remove(lc);
         r
     }

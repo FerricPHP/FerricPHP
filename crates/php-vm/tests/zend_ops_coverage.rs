@@ -1939,6 +1939,435 @@ array
     );
 }
 
+/// Calls a builtin makes with more arguments than the function declares
+/// (`zend_call_function`: the extra ones after its temporaries,
+/// `zend_copy_extra_args`): `func_get_args()`, a variadic, `array_walk`'s
+/// key and extra argument, an error handler's four, objects released after
+/// the call, a generator; methods of a class declared inside `if` and
+/// inside a function; a callback given one argument it does not declare.
+#[test]
+fn calls_from_builtins_with_more_arguments_than_parameters() {
+    let out = run_on_zend_ops(
+        r#"<?php
+function cb0() { return func_get_args(); }
+function cb1($a) { return [$a, func_num_args(), func_get_args()]; }
+function cbv($a, ...$rest) { return [$a, $rest]; }
+function cbr(&$v, $k) { $v = "$k:$v"; }
+var_dump(call_user_func('cb0', 1, 2, 3));
+var_dump(call_user_func_array('cb1', [1, 2, 3]));
+var_dump(call_user_func('cbv', 1, 2, 3));
+$a = ['x' => 1, 'y' => 2];
+array_walk($a, 'cbr');
+var_dump($a);
+$b = [[1, 2], [3]];
+array_walk_recursive($b, static function (&$v) { $v *= 10; });
+var_dump($b);
+array_walk($a, function (&$v) { $v .= '!'; var_dump(func_get_args()); }, 'extra');
+var_dump($a);
+set_error_handler(function ($no, $str) { echo "handler: ", func_num_args(), " $str\n"; return true; });
+echo $undefined;
+restore_error_handler();
+class D { function __destruct() { echo "D gone\n"; } }
+function one($x) { echo "one\n"; }
+call_user_func('one', 1, new D, [new D]);
+echo "after\n";
+function gen($a) { yield $a; yield func_get_args(); }
+foreach (call_user_func('gen', 1, 2, 3) as $v) { var_dump($v); }
+if (!class_exists('N', false)) {
+    class N {
+        private function p($x) { return $x * 2; }
+        function t($x) { return $this->p($x) + 1; }
+        static function s(...$a) { return count($a); }
+    }
+}
+$n = new N;
+var_dump($n->t(5), N::s(1, 2, 3), call_user_func([$n, 't'], 1, 'extra'));
+function f() { class InF { function m() { return __METHOD__; } } }
+f();
+var_dump((new InF)->m());
+function hook() { return func_num_args(); }
+var_dump(call_user_func_array('hook', ['']));
+var_dump(array_map(fn($x) => $x, [1, 2], [3, 4]));
+$o = new class { function __invoke($x) { return func_get_args(); } };
+var_dump(array_map($o, [1], [2]));
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(3)
+  [2]=>
+  array(3) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+    [2]=>
+    int(3)
+  }
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  array(2) {
+    [0]=>
+    int(2)
+    [1]=>
+    int(3)
+  }
+}
+array(2) {
+  ["x"]=>
+  string(3) "x:1"
+  ["y"]=>
+  string(3) "y:2"
+}
+array(2) {
+  [0]=>
+  array(2) {
+    [0]=>
+    int(10)
+    [1]=>
+    int(20)
+  }
+  [1]=>
+  array(1) {
+    [0]=>
+    int(30)
+  }
+}
+array(3) {
+  [0]=>
+  string(4) "x:1!"
+  [1]=>
+  string(1) "x"
+  [2]=>
+  string(5) "extra"
+}
+array(3) {
+  [0]=>
+  string(4) "y:2!"
+  [1]=>
+  string(1) "y"
+  [2]=>
+  string(5) "extra"
+}
+array(2) {
+  ["x"]=>
+  string(4) "x:1!"
+  ["y"]=>
+  string(4) "y:2!"
+}
+handler: 4 Undefined variable $undefined
+one
+D gone
+D gone
+after
+int(1)
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+int(11)
+int(3)
+int(3)
+string(6) "InF::m"
+int(1)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(1) {
+  [0]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+}
+"#
+    );
+}
+
+/// `eval()` on C's ops (`zend_compile_string`'s op array: a final return of
+/// null, the caller's symbol table, scope and `$this`): values, declarations,
+/// a closure returned (a template's shape), magic constants, a warning,
+/// an exception and a parse error inside, nested, in a function and a
+/// method; `__call`/`__callStatic` (`ZEND_CALL_TRAMPOLINE`: the name and
+/// the arguments packed, named ones by name), a stub forwarding to its
+/// object, with the backtraces.
+#[test]
+fn eval_and_call_trampolines() {
+    let out = run_on_zend_ops(
+        r#"<?php
+var_dump(eval('return 1 + 2;'));
+var_dump(eval('$x = 5;'));
+var_dump($x);
+var_dump(eval('function ef($a) { return $a * 2; } return ef(4);'), ef(5));
+eval('class EC { const K = 3; function m() { return self::K + 1; } }');
+var_dump((new EC)->m());
+$r = eval('use Foo\Bar as Baz; return function ($in = null, $options = null) use ($x) { return [$in, $x, __FUNCTION__, basename(__FILE__), __LINE__]; };');
+var_dump($r('in'));
+var_dump(basename(eval('return __FILE__;')), eval('return __LINE__;'), basename(eval('return __DIR__;')) === basename(__DIR__));
+eval('echo $undefinedInEval;');
+try { eval('throw new Exception("boom");'); } catch (Exception $e) { echo $e->getMessage(), ' ', basename($e->getFile()), ' ', $e->getLine(), "\n"; }
+try { eval('this is not php'); } catch (ParseError $e) { echo get_class($e), ': ', $e->getMessage(), ' ', $e->getLine(), "\n"; }
+var_dump(eval('return eval("return 7;");'));
+function inf($a) {
+    $local = 'L';
+    $v = eval('return [$a, $local, __FUNCTION__];');
+    eval('$made = "made in eval";');
+    var_dump($v, $made);
+    try { eval('func_get_args();'); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+    return eval('return get_defined_vars();');
+}
+var_dump(array_keys(inf(9)));
+class Host {
+    private $secret = 's';
+    const C = 'c';
+    private function priv() { return 'priv'; }
+    function go() {
+        $f = eval('return function () { return [self::C, static::class, __CLASS__]; };');
+        return [$f(), eval('return self::C;'), eval('return static::class;')];
+    }
+    static function sgo() { return eval('return [self::C, static::class];'); }
+}
+class Sub extends Host {}
+var_dump((new Sub)->go(), Sub::sgo());
+function tr() { throw new RuntimeException('in eval call'); }
+try { eval('tr();'); } catch (RuntimeException $e) {
+    foreach ($e->getTrace() as $t) { echo $t['function'], ' ', isset($t['file']) ? basename($t['file']) : '-', "\n"; }
+}
+class Magic {
+    function __call($n, $a) { return [$n, $a, debug_backtrace()[0]['function']]; }
+    static function __callStatic($n, $a) { return [$n, $a]; }
+}
+$m = new Magic;
+var_dump($m->foo(1, 2), Magic::bar(3), call_user_func([$m, 'baz'], 4), $m->named(a: 1, b: 2));
+class Stub {
+    private $real;
+    function __construct() { $this->real = new Real; }
+    function __call($n, $a) { return $this->real->$n(...$a); }
+}
+class Real {
+    function hello($who) { return "hello $who"; }
+    function boom() { throw new LogicException('boom'); }
+}
+$s = new Stub;
+var_dump($s->hello('w'));
+try { $s->boom(); } catch (LogicException $e) {
+    foreach ($e->getTrace() as $t) { echo $t['function'], ' ', $t['class'] ?? '-', "\n"; }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"int(3)
+NULL
+int(5)
+int(8)
+int(10)
+int(4)
+array(5) {
+  [0]=>
+  string(2) "in"
+  [1]=>
+  int(5)
+  [2]=>
+  string(36) "{closure:t.php(8) : eval()'d code:1}"
+  [3]=>
+  string(24) "t.php(8) : eval()'d code"
+  [4]=>
+  int(1)
+}
+string(25) "t.php(10) : eval()'d code"
+int(1)
+bool(true)
+
+Warning: Undefined variable $undefinedInEval in t.php(11) : eval()'d code on line 1
+boom t.php(12) : eval()'d code 1
+ParseError: syntax error, unexpected identifier "is" 1
+int(7)
+array(3) {
+  [0]=>
+  int(9)
+  [1]=>
+  string(1) "L"
+  [2]=>
+  string(0) ""
+}
+string(12) "made in eval"
+func_get_args() cannot be called from the global scope
+array(5) {
+  [0]=>
+  string(1) "a"
+  [1]=>
+  string(5) "local"
+  [2]=>
+  string(1) "v"
+  [3]=>
+  string(4) "made"
+  [4]=>
+  string(1) "e"
+}
+array(3) {
+  [0]=>
+  array(3) {
+    [0]=>
+    string(1) "c"
+    [1]=>
+    string(3) "Sub"
+    [2]=>
+    string(0) ""
+  }
+  [1]=>
+  string(1) "c"
+  [2]=>
+  string(3) "Sub"
+}
+array(2) {
+  [0]=>
+  string(1) "c"
+  [1]=>
+  string(3) "Sub"
+}
+tr t.php(37) : eval()'d code
+eval t.php
+array(3) {
+  [0]=>
+  string(3) "foo"
+  [1]=>
+  array(2) {
+    [0]=>
+    int(1)
+    [1]=>
+    int(2)
+  }
+  [2]=>
+  string(6) "__call"
+}
+array(2) {
+  [0]=>
+  string(3) "bar"
+  [1]=>
+  array(1) {
+    [0]=>
+    int(3)
+  }
+}
+array(3) {
+  [0]=>
+  string(3) "baz"
+  [1]=>
+  array(1) {
+    [0]=>
+    int(4)
+  }
+  [2]=>
+  string(6) "__call"
+}
+array(3) {
+  [0]=>
+  string(5) "named"
+  [1]=>
+  array(2) {
+    ["a"]=>
+    int(1)
+    ["b"]=>
+    int(2)
+  }
+  [2]=>
+  string(6) "__call"
+}
+string(7) "hello w"
+boom Real
+__call Stub
+"#
+    );
+}
+
+/// Anonymous classes' methods (`ZEND_DECLARE_ANON_CLASS`, each compiled
+/// where its expression is): extending a class, implementing an
+/// interface, private and protected calls, a static variadic, one inside a
+/// method, a closure and an arrow function, in a namespace.
+#[test]
+fn anonymous_classes() {
+    let out = run_on_zend_ops(
+        r#"<?php
+namespace App\Ns;
+use ArrayObject as AO;
+class Base {
+    protected $v = 1;
+    public function __construct(public string $s = 'base') {}
+    protected function prot() { return 'prot'; }
+}
+interface I { function m(); }
+function make() {
+    return new class('made') extends Base implements I {
+        private function p() { return 'p' . $this->v; }
+        public function m() { return [$this->p(), $this->prot(), $this->s, self::class === static::class, __NAMESPACE__]; }
+        public static function st(...$a) { return count($a) . (new AO([1, 2]))->count(); }
+        public function inner() {
+            return new class { public function who() { return str_contains(static::class, 'class@anonymous'); } };
+        }
+    };
+}
+$o = make();
+var_dump($o->m(), $o::st(1, 2), $o->inner()->who(), $o instanceof I, $o instanceof Base);
+$fn = function () { return new class { public $x = 5; function get() { return $this->x; } }; };
+var_dump($fn()->get());
+$list = array_map(fn($i) => new class($i) { function __construct(public $i) {} function dbl() { return $this->i * 2; } }, [1, 2]);
+var_dump(array_map(fn($o) => $o->dbl(), $list));
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"array(5) {
+  [0]=>
+  string(2) "p1"
+  [1]=>
+  string(4) "prot"
+  [2]=>
+  string(4) "made"
+  [3]=>
+  bool(true)
+  [4]=>
+  string(6) "App\Ns"
+}
+string(2) "22"
+bool(true)
+bool(true)
+bool(true)
+int(5)
+array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(4)
+}
+"#
+    );
+}
+
 /// `include` inside functions on C's ops (`ZEND_INCLUDE_OR_EVAL`'s frame on
 /// the function's symbol table): the included file reads and sets the
 /// function's variables, `include_once`, a missing file, an include nested

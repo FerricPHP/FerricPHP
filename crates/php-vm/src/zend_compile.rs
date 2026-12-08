@@ -145,6 +145,9 @@ pub struct ZendCompile {
     pub ns: NsCtx,
     /// Whether this is the main script's code (not a function's).
     is_main: bool,
+    /// Whether the script is `eval()`'d code (`ZEND_EVAL_CODE`, whose
+    /// final return is null, a file's 1).
+    pub is_eval: bool,
     /// `opcodes`.
     pub ops: Vec<ZendOp>,
     /// `literals`.
@@ -1405,6 +1408,26 @@ impl ZendCompile {
                         return Ok(Znode::Const(v));
                     }
                 }
+                // `ZEND_CONCAT`'s literal array operand: made a string by a
+                // `ZEND_CAST` once both operands are compiled (its "Array to
+                // string conversion" before the other's conversion).
+                let (l, r) = if opcode == op::CONCAT {
+                    let cast = |c: &mut Self, n: Znode| {
+                        if matches!(&n, Znode::Const(v) if v.ty() == php_runtime::value::ty::ARRAY)
+                        {
+                            let (at, t) = c.emit_op(op::CAST, n, Znode::Unused, true);
+                            c.ops[at].extended_value = u32::from(php_runtime::value::ty::STRING);
+                            t
+                        } else {
+                            n
+                        }
+                    };
+                    let l = cast(self, l);
+                    let r = cast(self, r);
+                    (l, r)
+                } else {
+                    (l, r)
+                };
                 // (The op's line is the one its operands left in
                 // `CG(zend_lineno)`: the right operand's last.)
                 Ok(self.emit_op(opcode, l, r, true).1)
@@ -2240,8 +2263,8 @@ impl ZendCompile {
             }
             let n = self.compile_expr(e)?;
             // `zend_compile_args` with the callee known and the argument
-            // by value: a variable or a call's result `SEND_VAR`.
-            // (A `VAR`, `new`'s object, `ZEND_SEND_VAR` as well.)
+            // by value: a variable or a call's result `SEND_VAR`, a
+            // temporary (`new`'s object too) `SEND_VAL`.
             let opcode = if matches!(n, Znode::Cv(_) | Znode::Var(_)) {
                 op::SEND_VAR
             } else {
@@ -6394,9 +6417,10 @@ impl ZendCompile {
         let slot = self.alloc_cache_slot();
         let r = self.get_temporary_variable();
         {
+            // (`zend_emit_op_tmp`: the object a `TMP`, GH-20628.)
             let o = &mut self.ops[at];
             o.op2 = slot;
-            (o.result_type, o.result) = (crate::zend_op::IS_VAR, r);
+            (o.result_type, o.result) = (IS_TMP_VAR, r);
         }
         let argc = self.compile_args_unknown(args)?;
         self.ops[at].extended_value = argc;
@@ -6406,7 +6430,7 @@ impl ZendCompile {
         let cr = self.get_temporary_variable();
         (self.ops[call].result_type, self.ops[call].result) = (crate::zend_op::IS_VAR, cr);
         self.do_free(&Znode::Var(cr))?;
-        Ok(Znode::Var(r))
+        Ok(Znode::Tmp(r))
     }
 
     /// `zend_compile_method_call` with a literal name on an object that is
@@ -8228,7 +8252,8 @@ impl ZendCompile {
         for s in stmts {
             c.compile_top_stmt(s)?;
         }
-        c.emit_final_return(true);
+        // `zend_emit_final_return(type == ZEND_USER_FUNCTION)`.
+        c.emit_final_return(!c.is_eval);
         c.resolve_brk_cont()?;
         Ok(c)
     }
@@ -8789,15 +8814,133 @@ impl NsCtx {
     }
 }
 
-/// The top-level class statements of a file with the names in effect
-/// where each is (its namespace, the imports before it): walked as
-/// `zend_compile_top_stmt` walks them.
+/// The anonymous classes of a file (`new class {...}` anywhere: at the top
+/// level, in a function, a method, a closure, another anonymous class),
+/// each with the names in effect where it is: their methods compile with
+/// the file's, as `zend_compile_class_decl` compiles one where the
+/// expression is. Copies of their declarations, by their start byte (the
+/// key `ZEND_DECLARE_ANON_CLASS` finds each by).
 #[must_use]
-pub fn file_classes(stmts: &[Stmt]) -> Vec<(&Stmt, NsCtx)> {
-    fn walk<'a>(stmts: &'a [Stmt], ns: &mut NsCtx, out: &mut Vec<(&'a Stmt, NsCtx)>) {
+pub fn file_anon_classes(stmts: &[Stmt]) -> Vec<(php_parser::ast::ClassDecl, NsCtx)> {
+    use php_parser::visit::{walk_class, Visitor};
+    struct Anon {
+        ns: NsCtx,
+        out: Vec<(php_parser::ast::ClassDecl, NsCtx)>,
+    }
+    impl Visitor for Anon {
+        fn visit_class(&mut self, c: &php_parser::ast::ClassDecl) {
+            if c.name.is_none() {
+                self.out.push((c.clone(), self.ns.clone()));
+            }
+            walk_class(self, c);
+        }
+    }
+    fn walk(stmts: &[Stmt], v: &mut Anon) {
         for s in stmts {
             match &s.kind {
-                StmtKind::Class(_) => out.push((s, ns.clone())),
+                StmtKind::Namespace { name, body } => {
+                    v.ns = NsCtx {
+                        current: name.as_ref().map(|n| n.name.clone()),
+                        ..NsCtx::default()
+                    };
+                    if let Some(b) = body {
+                        walk(b, v);
+                        v.ns = NsCtx::default();
+                    }
+                }
+                StmtKind::Use { kind, uses } => {
+                    for u in uses {
+                        v.ns.add_use(
+                            *kind,
+                            u.name.name.clone(),
+                            u.alias.as_ref().map(|a| &a.name[..]),
+                        );
+                    }
+                }
+                StmtKind::GroupUse { kind, prefix, uses } => {
+                    for u in uses {
+                        v.ns.add_use(
+                            kind.unwrap_or(u.kind),
+                            concat_names(&prefix.name, &u.name.name),
+                            u.alias.as_ref().map(|a| &a.name[..]),
+                        );
+                    }
+                }
+                _ => v.visit_stmt(s),
+            }
+        }
+    }
+    let mut v = Anon {
+        ns: NsCtx::default(),
+        out: Vec::new(),
+    };
+    walk(stmts, &mut v);
+    v.out
+}
+
+/// The class statements of a file with the names in effect where each is
+/// (its namespace, the imports before it), and whether it is at the top
+/// level (`zend_compile_top_stmt`'s, bound early when it can be) or nested
+/// in a statement (in a block, a control structure or a function, declared
+/// when that runs: never in the class table at compile time).
+#[must_use]
+pub fn file_classes(stmts: &[Stmt]) -> Vec<(&Stmt, NsCtx, bool)> {
+    /// The class statements nested in `s` (a block, a control
+    /// structure's bodies, a function's body): declared when the
+    /// statement runs (`ZEND_DECLARE_CLASS`), their methods compiled with
+    /// the file's.
+    fn nested<'a>(s: &'a Stmt, ns: &NsCtx, out: &mut Vec<(&'a Stmt, NsCtx, bool)>) {
+        let each = |list: &'a [Stmt], out: &mut Vec<(&'a Stmt, NsCtx, bool)>| {
+            for s in list {
+                nested(s, ns, out);
+            }
+        };
+        match &s.kind {
+            StmtKind::Class(_) => out.push((s, ns.clone(), false)),
+            StmtKind::Block(b) => each(b, out),
+            StmtKind::If {
+                branches,
+                else_branch,
+                ..
+            } => {
+                for b in branches {
+                    nested(&b.body, ns, out);
+                }
+                if let Some(e) = else_branch {
+                    nested(e, ns, out);
+                }
+            }
+            StmtKind::While { body, .. }
+            | StmtKind::DoWhile { body, .. }
+            | StmtKind::For { body, .. }
+            | StmtKind::Foreach { body, .. } => nested(body, ns, out),
+            StmtKind::Declare { body: Some(b), .. } => nested(b, ns, out),
+            StmtKind::Switch { cases, .. } => {
+                for c in cases {
+                    each(&c.body, out);
+                }
+            }
+            StmtKind::Try {
+                body,
+                catches,
+                finally,
+            } => {
+                each(body, out);
+                for c in catches {
+                    each(&c.body, out);
+                }
+                if let Some(f) = finally {
+                    each(f, out);
+                }
+            }
+            StmtKind::Function(d) => each(&d.body, out),
+            _ => {}
+        }
+    }
+    fn walk<'a>(stmts: &'a [Stmt], ns: &mut NsCtx, out: &mut Vec<(&'a Stmt, NsCtx, bool)>) {
+        for s in stmts {
+            match &s.kind {
+                StmtKind::Class(_) => out.push((s, ns.clone(), true)),
                 StmtKind::Namespace { name, body } => {
                     *ns = NsCtx {
                         current: name.as_ref().map(|n| n.name.clone()),
@@ -8826,7 +8969,7 @@ pub fn file_classes(stmts: &[Stmt]) -> Vec<(&Stmt, NsCtx)> {
                         );
                     }
                 }
-                _ => {}
+                _ => nested(s, ns, out),
             }
         }
     }

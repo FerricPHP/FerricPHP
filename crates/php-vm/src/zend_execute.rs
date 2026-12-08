@@ -14869,15 +14869,48 @@ pub fn fetch_debug_backtrace_from(
                     } else {
                         (usize::MAX, 0)
                     };
+                    // A function's frame with a symbol table: its declared
+                    // parameters read through the table, by name (an
+                    // `include` or `eval()` running on it holds them:
+                    // bug #73156).
+                    let ci = (*call).call_info();
+                    #[allow(clippy::cast_ptr_alignment)] // a function's table
+                    let table = (*(*call).func == ZEND_USER_FUNCTION
+                        && ci
+                            & (crate::vm_stack::call_info::HAS_SYMBOL_TABLE
+                                | crate::vm_stack::call_info::CODE)
+                            == crate::vm_stack::call_info::HAS_SYMBOL_TABLE
+                        && !(*call).symbol_table.is_null())
+                    .then(|| {
+                        &*(*call)
+                            .symbol_table
+                            .cast_const()
+                            .cast::<FunctionSymbolTable>()
+                    });
                     for (i, s) in sensitive.into_iter().enumerate() {
                         let slot = if i >= first_extra {
                             extra_at + (i - first_extra)
                         } else {
                             i
                         };
-                        // An unset one `null` (`ZEND_HASH_FILL_SET_NULL`).
-                        let p = &*ExecuteData::var_num(call, slot);
-                        let v = if p.is_undef() { Value::Null } else { p.deref() };
+                        let v = if let Some(t) = table.filter(|_| i < first_extra) {
+                            // `zend_hash_find_ex_ind`: none, or an undefined
+                            // one, is `null`.
+                            #[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`
+                            let f: &OpArray = &*(*call).func.cast::<OpArray>();
+                            match f.vars.get(i).and_then(|n| t.slot(n.as_bytes(), false)) {
+                                Some(p) if !(*p).is_undef() => (*p).deref(),
+                                _ => Value::Null,
+                            }
+                        } else {
+                            // An unset one `null` (`ZEND_HASH_FILL_SET_NULL`).
+                            let p = &*ExecuteData::var_num(call, slot);
+                            if p.is_undef() {
+                                Value::Null
+                            } else {
+                                p.deref()
+                            }
+                        };
                         let _ = args.push(if s {
                             vm.sensitive_parameter_value(v)
                         } else {
@@ -15464,13 +15497,15 @@ pub fn build_op_array(
 
 /// `zend_call_function` of a function on C's ops: its frame pushed on the
 /// VM stack (`ZEND_CALL_TOP_FUNCTION`, chained to
-/// `EG(current_execute_data)`), the arguments its first compiled
-/// variables, `i_init_func_execute_data`, `execute_ex`; the compiled
-/// variables released and the frame popped after; the return value.
+/// `EG(current_execute_data)`, sized by `zend_vm_calc_used_stack` for its
+/// arguments), the arguments its first compiled variables,
+/// `i_init_func_execute_data` (arguments past its parameters moved after
+/// its temporaries, `zend_copy_extra_args`), `execute_ex`; the compiled
+/// variables and extra arguments released and the frame popped after, as
+/// `zend_leave_helper` leaves a top function; the return value.
 ///
 /// # Safety
-/// `oa` is a function's op array with handlers set, `args` no more than
-/// its parameters.
+/// `oa` is a function's op array with handlers set.
 pub unsafe fn call_function(
     vm: &mut Vm,
     oa: &OpArray,
@@ -15493,7 +15528,10 @@ pub unsafe fn call_function(
     // SAFETY: the caller's; the frame sized for the op array.
     unsafe {
         let stack = crate::vm_stack::current();
-        let n = (oa.last_var + oa.t) as usize;
+        // `zend_vm_calc_used_stack`: the extra arguments after the
+        // compiled variables and temporaries.
+        let extra = args.len().saturating_sub(oa.num_args as usize);
+        let n = (oa.last_var + oa.t) as usize + extra;
         let ex = (*stack).push_call_frame(
             CALL_FRAME_SLOT + n,
             call_info::TOP
@@ -15549,6 +15587,9 @@ pub unsafe fn call_function(
             zval_ptr_dtor(ptr::replace(ExecuteData::var_num(ex, i), Value::UNDEF));
         }
         release_symbol_table(ex);
+        if (*ex).call_info() & call_info::FREE_EXTRA_ARGS != 0 {
+            free_extra_args(ex, oa);
+        }
         if (*ex).call_info() & call_info::CLOSURE != 0 {
             release_closure(ex);
         } else {
@@ -16854,9 +16895,25 @@ pub(crate) unsafe fn zend_unfinished_execution_gc(
             }
             let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
             let mut call = (*ex).call;
+            // `zend_unfinished_calls_gc`: each unfinished call's arguments
+            // sent so far (`ZEND_CALL_NUM_ARGS` counts the ones still to
+            // be sent too, whose slots hold nothing yet).
+            let sent = if call.is_null() || (*ex).opline.is_null() {
+                Vec::new()
+            } else {
+                #[allow(clippy::cast_ptr_alignment)] // `EX(opline)` one of its ops
+                let op_num = (*ex)
+                    .opline
+                    .cast::<ZendOp>()
+                    .offset_from(oa.block.ops().as_ptr());
+                unfinished_calls_sent(oa, op_num, call)
+            };
+            let mut nth = 0;
             while !call.is_null() {
                 let ci = (*call).call_info();
-                for i in 0..(*call).num_args() as usize {
+                let n = sent.get(nth).copied().unwrap_or(0);
+                nth += 1;
+                for i in 0..n as usize {
                     f(GcRef::Value(&*ExecuteData::var_num(call, i)));
                 }
                 if ci & call_info::RELEASE_THIS != 0
@@ -16937,6 +16994,127 @@ pub(crate) unsafe fn zend_unfinished_execution_gc(
             ex = (*ex).prev_execute_data;
         }
     }
+}
+
+/// `zend_unfinished_calls_gc`'s count of the arguments each unfinished
+/// call of a frame has been sent, from `call` (`EX(call)`) outwards: found
+/// by walking back from op `op_num` (the one running) to each call's last
+/// `ZEND_SEND_*` (its `op2.num`) or its `ZEND_INIT_*` (none sent), past the
+/// calls nested in it.
+///
+/// # Safety
+/// `call` heads the live chain of the frame's unfinished calls.
+#[allow(clippy::too_many_lines)] // `zend_unfinished_calls_gc`'s two walks back
+unsafe fn unfinished_calls_sent(
+    oa: &OpArray,
+    op_num: isize,
+    mut call: *mut ExecuteData,
+) -> Vec<u32> {
+    let ops = oa.block.ops();
+    let is_init = |o: u8| {
+        matches!(
+            o,
+            op::INIT_FCALL
+                | op::INIT_FCALL_BY_NAME
+                | op::INIT_NS_FCALL_BY_NAME
+                | op::INIT_DYNAMIC_CALL
+                | op::INIT_USER_CALL
+                | op::INIT_METHOD_CALL
+                | op::INIT_STATIC_METHOD_CALL
+                | op::NEW
+        )
+    };
+    let is_do = |o: u8| {
+        matches!(
+            o,
+            op::DO_FCALL
+                | op::DO_ICALL
+                | op::DO_UCALL
+                | op::DO_FCALL_BY_NAME
+                | op::CALLABLE_CONVERT
+        )
+    };
+    let mut out = Vec::new();
+    let Ok(mut at) = usize::try_from(op_num) else {
+        return out;
+    };
+    if at >= ops.len() {
+        return out;
+    }
+    if is_init(ops[at].opcode) && at > 0 {
+        at -= 1;
+    }
+    // SAFETY: the caller's.
+    unsafe {
+        while !call.is_null() {
+            // The number of arguments actually passed.
+            let mut level = 0i32;
+            let mut num_args = (*call).num_args();
+            loop {
+                let o = &ops[at];
+                let mut exit = false;
+                match o.opcode {
+                    x if is_do(x) => level += 1,
+                    x if is_init(x) => {
+                        if level == 0 {
+                            num_args = 0;
+                            exit = true;
+                        }
+                        level -= 1;
+                    }
+                    op::SEND_VAL
+                    | op::SEND_VAL_EX
+                    | op::SEND_VAR
+                    | op::SEND_VAR_EX
+                    | op::SEND_FUNC_ARG
+                    | op::SEND_REF
+                    | op::SEND_VAR_NO_REF
+                    | op::SEND_VAR_NO_REF_EX
+                    | op::SEND_USER => {
+                        if level == 0 {
+                            // (A named one's count is up to date.)
+                            if o.op2_type != IS_CONST {
+                                num_args = o.op2;
+                            }
+                            exit = true;
+                        }
+                    }
+                    op::SEND_ARRAY | op::SEND_UNPACK | op::CHECK_UNDEF_ARGS => {
+                        exit = level == 0;
+                    }
+                    _ => {}
+                }
+                if exit || at == 0 {
+                    break;
+                }
+                at -= 1;
+            }
+            if !(*call).prev_execute_data.is_null() {
+                // Past this call's region, to its `ZEND_INIT_*`.
+                let mut level = 0i32;
+                loop {
+                    let o = ops[at].opcode;
+                    let mut exit = false;
+                    if is_do(o) {
+                        level += 1;
+                    } else if is_init(o) {
+                        exit = level == 0;
+                        level -= 1;
+                    }
+                    if at == 0 {
+                        break;
+                    }
+                    at -= 1;
+                    if exit {
+                        break;
+                    }
+                }
+            }
+            out.push(num_args.min((*call).num_args()));
+            call = (*call).prev_execute_data;
+        }
+    }
+    out
 }
 
 /// `zend_gc_check_root_tmpvars` over the frames on C's ops: each user

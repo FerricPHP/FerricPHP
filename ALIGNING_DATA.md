@@ -65,18 +65,18 @@ Measured 2026-12-07, at e00d60c0a, with C 8.5 in the same runs.
    allocations, call and return as `zend_leave_helper`, property caches,
    branch hints, hot/cold splitting, `Value` and `Bucket` in C's layout):
    the apps never run on the new interpreter (next item).
-2. **The new interpreter runs the apps' files, and every page answers as
-   C's does,** with opcache on as the apps run (Faster, items 1-3). By
+2. **The new interpreter runs the apps, and every page answers as C's
+   does,** with opcache on as the apps run (Faster, items 1-3). By
    `BUZZS_ZEND_OPS_LOG` over the files the 25 pages load, every one
    compiles whole to C's ops, MediaWiki's 1,529 and WordPress's 564, and
-   so does every method of their classes. What still runs on the old
-   interpreter is `eval()`'d code: MediaWiki's templates, compiled by
-   `TemplateParser` each request (Faster, item 3). A file that does not
-   compile whole runs there with everything it includes, a method that
-   does not, there alone. Measured 2026-12-08, at the commit of this
-   entry, `timing.py --apps`, 3 rounds, against C 8.5: first requests
-   2.31x C (4,552 ms against 1,968 ms, all 25 pages), cached ones 3.17x C
-   (3,427 ms against 1,081 ms).
+   so does every method of their classes; at run time, by
+   `BUZZS_CALL_STATS`, the pages hand the old interpreter no user code but
+   two of MediaWiki's autoloader calls, made before a frame on C's ops is
+   current (Faster, item 3). A file that does not compile whole runs there
+   with everything it includes, a method that does not, there alone.
+   Measured 2026-12-08, at the commit of this entry, `timing.py --apps`, 3
+   rounds, against C 8.5: first requests 2.13x C (4,203 ms against 1,975
+   ms, all 25 pages), cached ones 2.87x C (3,117 ms against 1,086 ms).
 3. **The JIT is worth nothing to the apps.** It belongs to the old
    interpreter: the tape counts loop back-edges and hands a hot loop to
    it (`crates/php-vm/src/exec/tape.rs`), and it compiles only loops
@@ -160,21 +160,20 @@ What it costs, against that:
      this test's expectation, the old interpreter's, leaves out) and
      `object_reuse` (5 tests: `new` never makes an object in a freed
      object's block);
-     `suite`'s `php_vm_tests`, 34 tests: `builtin_call_buffers` (1),
+     `suite`'s `php_vm_tests`, 32 tests: `builtin_call_buffers` (1),
      `compiler_notices` (1), `corpus`,
      `fiber_traces::backtraces_show_only_string_coercions_of_internal_arguments`
      (an `int` parameter's argument converted in place),
      `frameless_calls` (2), `intval_base` (1), `lazy_object_iteration` (1),
      `list_assign_lines`, `multiline_member_lines` and `prefix_op_lines`
      (lines), `nan_coercion` (2), `native_callbacks` (1),
-     `native_call_protocol` (1),
      `native_dim_write_after_throw` (an `ArrayObject` append after the
      warning's handler threw), `native_nx_rows` (1),
      `object_as_array_errors` (1), `object_creation` (1), `observer` (1),
      `preload_persistence` (1), `property_semantics` (2),
      `ref_and_named_vars` (1: `$a[$a] = 1` reads the offset before making
      `$a` an array), `special_ops` (1), `static_visibility` (1),
-     `string_semantics` (2), `tape_value_rows` (1), `ucalls` (1),
+     `string_semantics` (1), `tape_value_rows` (1), `ucalls` (1),
      `unused_return_release` (1), `variable_access` (3).
    The `suite` binary stops at `php_ext_zlib_tests::script::memory_limit_model`
    (an allocation of 8 MiB fails and aborts, on both interpreters) and at a
@@ -258,11 +257,32 @@ What it costs, against that:
    the table, which `compact()` and `extract()` read and write in place
    and the frame releases after its compiled variables. An `include` in a
    function runs on that table (`zend_attach_symbol_table`,
-   `zend_detach_symbol_table`): the file on C's ops when it compiles whole,
-   its frame with its includer's scope and `$this` (C's
-   `new_op_array->scope = EX(func)->op_array.scope`); `eval()`, and a file
-   that does not compile whole, on the old ops, its frame's variables the
-   table, as a call made from C's.
+   `zend_detach_symbol_table`), and so does `eval()` (`zend_compile_string`'s
+   op array, compiled to C's ops from the parse its compile kept, its end
+   returning null): on C's ops when the file or code compiles whole, its
+   frame with its includer's scope and `$this` (C's
+   `new_op_array->scope = EX(func)->op_array.scope`); otherwise on the old
+   ops, its frame's variables the table, as a call made from C's. An
+   `eval()`'s top level using `$this`, `self::`, `func_get_args()` or
+   `static` does not compile whole yet.
+   At run time, `BUZZS_CALL_STATS` counts each call handed from C's ops to
+   the old interpreter, with the function and why
+   (`oldcall:<reason>:<function>`). Over the 19 pages
+   `perf/bench/callstats.sh` requests (two requests each), WordPress hands
+   it none and MediaWiki two calls of `AutoLoader::autoload` and two of
+   `ClassLoader::loadClass`, made while no frame on C's ops is current.
+   C's ops take every other call: one a builtin makes with more arguments
+   than the function declares (`zend_call_function`, the extra ones after
+   its temporaries, `zend_copy_extra_args`: WordPress's actions give every
+   callback at least one), a `__call`/`__callStatic` trampoline (made the
+   magic method's call with the name and the arguments packed, as
+   `ZEND_CALL_TRAMPOLINE` makes it: MediaWiki's `StubObject`), a method of
+   a class declared inside a statement or a function (`if
+   (!class_exists(...))`: WordPress's translations) or of an anonymous
+   class, and `eval()`'d code (MediaWiki's templates). A constant
+   expression is still evaluated in the old interpreter's frames
+   (`Vm::eval_const_expr`), where C evaluates the AST; what it calls runs
+   on C's ops.
 4. **Decide the new interpreter on the apps.** With 1-3 done: the 25
    pages on C's ops against the old interpreter (`BUZZS_ZEND_OPS=1` and
    `0`), opcache on. If C's ops are not faster on the pages, the new
@@ -719,9 +739,10 @@ named under "Verified"). Nothing outside this list belongs to 2a.
      frame's symbol table), `global $$name`.
   2. Delivered: `compact()`, `extract()`, `get_defined_vars()` (the
      frame's symbol table, `zend_rebuild_symbol_table`).
-  3. Delivered: `include`/`require` inside a function, its frame with the
-     includer's scope and `$this`. `eval()` runs on the old ops wherever it
-     is (the main script's too).
+  3. Delivered: `include`/`require` and `eval()` inside a function, the
+     frame with the includer's scope and `$this`, and `eval()` from the
+     main script. An `eval()`'s top level using `$this`, `self::`,
+     `func_get_args()` or `static` runs on the old ops.
   4. Delivered: `isset($GLOBALS['x'])` / `empty(...)`
      (`ZEND_ISSET_ISEMPTY_VAR`), `$GLOBALS[name]` and the auto globals
      written by name.
@@ -745,7 +766,9 @@ named under "Verified"). Nothing outside this list belongs to 2a.
       `TICKS` (`declare(ticks)`), a static property fetch by a computed
       name, `UNSET_STATIC_PROP`, `ASSIGN_STATIC_PROP_REF`
       (`A::$p =& $v`), `ISSET_ISEMPTY_THIS`,
-      `INIT_PARENT_PROPERTY_HOOK_CALL`, `CALL_TRAMPOLINE`, `CHECK_VAR`,
+      `INIT_PARENT_PROPERTY_HOOK_CALL`, `CALL_TRAMPOLINE` (a
+      trampoline's call runs the magic method on C's ops through
+      `Vm::call_pending_ex`, not this op), `CHECK_VAR`,
       `TYPE_ASSERT`, `SEND_PLACEHOLDER`, `FRAMELESS_ICALL_0`,
       `EXT_STMT`/`EXT_FCALL_BEGIN`/
       `EXT_FCALL_END`/`EXT_NOP` (debuggers), `USER_OPCODE`.

@@ -143,9 +143,14 @@ impl Vm {
     /// expression of a class scope is evaluated (and anything it calls),
     /// the executed location is the expression's declaration.
     pub(crate) fn filename_override(&self) -> Option<(ZStr, u32)> {
-        for f in self.frames.iter().rev() {
-            // `zend_lookup_class` clears the override while autoloading.
-            if !self.autoloading.is_empty() && self.is_autoloader_frame(f) {
+        // The innermost autoload under way began above this many frames.
+        let autoload_at = self.autoload_depths.last().copied();
+        for (i, f) in self.frames.iter().enumerate().rev() {
+            // `zend_lookup_class` clears the override while autoloading:
+            // one set before the autoload began is not in effect.
+            if autoload_at.is_some_and(|d| i < d)
+                || (!self.autoloading.is_empty() && self.is_autoloader_frame(f))
+            {
                 return None;
             }
             // A bare constant (`ZEND_AST_CONSTANT`) is resolved without
