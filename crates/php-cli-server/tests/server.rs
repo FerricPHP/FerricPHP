@@ -744,3 +744,54 @@ fn filter_default_reaches_a_jit_server() {
         "&#60;b&#62;|[\"_GET\",\"_POST\",\"_COOKIE\",\"_FILES\",\"_SERVER\"]|<b>\n"
     );
 }
+
+/// `sapi_send_headers()` adds the default Content-Type before it runs the
+/// `header_register_callback()` callable: the callable's headers follow
+/// it, and a Content-Type of its own replaces it (as PHP 8.5's `php -S`).
+#[test]
+#[ignore = "needs target/debug/php"]
+fn header_callback_runs_after_the_default_content_type() {
+    let srv = start(
+        "header-callback-order",
+        &[
+            (
+                "cb.php",
+                "<?php header_register_callback(function () { header('X-From-Callback: 1'); }); echo \"body\\n\";",
+            ),
+            (
+                "cb2.php",
+                "<?php header_register_callback(function () { header('Content-Type: text/plain'); }); echo \"body\\n\";",
+            ),
+        ],
+        None,
+    );
+    let resp = request(srv.port, "GET /cb.php HTTP/1.0\r\n\r\n");
+    let (head, body) = split(&resp);
+    let ct = head.find("Content-type: text/html; charset=UTF-8").expect(head);
+    let cb = head.find("X-From-Callback: 1").expect(head);
+    assert!(ct < cb, "{head}");
+    assert_eq!(body, "body\n");
+    let resp = request(srv.port, "GET /cb2.php HTTP/1.0\r\n\r\n");
+    let (head, _) = split(&resp);
+    // `header()` writes it `Content-type: text/plain;charset=UTF-8`.
+    assert!(head.contains("Content-type: text/plain;"), "{head}");
+    assert!(!head.contains("text/html"), "{head}");
+}
+
+/// `headers_sent($file, $line)` gives where output started once it sent
+/// the headers (`php_get_output_start_filename()`), as PHP 8.5's `php -S`.
+#[test]
+#[ignore = "needs target/debug/php"]
+fn headers_sent_reports_where_output_started() {
+    let srv = start(
+        "headers-sent-location",
+        &[(
+            "sent.php",
+            "<?php\necho \"a\\n\";\n@header('X-Late: 1');\nvar_dump(headers_sent($f, $l), basename($f), $l);\n",
+        )],
+        None,
+    );
+    let resp = request(srv.port, "GET /sent.php HTTP/1.0\r\n\r\n");
+    let (_, body) = split(&resp);
+    assert_eq!(body, "a\nbool(true)\nstring(8) \"sent.php\"\nint(2)\n");
+}

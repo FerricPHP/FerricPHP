@@ -471,6 +471,12 @@ fn php_header(vm: &mut Vm) -> bool {
 }
 
 fn call_header_callback(vm: &mut Vm, ctx: &RequestCtx) {
+    // `sapi_send_headers()` adds the default Content-Type before it runs
+    // the callable.
+    {
+        let facts = ctx.facts.borrow();
+        ctx.headers.borrow_mut().add_default_content_type(&facts);
+    }
     if ctx.headers_sent() {
         return;
     }
@@ -561,11 +567,18 @@ fn headers_sent(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         let h = c.headers.borrow();
         vm.set_response_mime_state(h.mimetype.clone(), h.send_default_content_type);
     });
+    // `php_get_output_start_filename()` / `_lineno()`: where output
+    // started once the headers went with it, else "" and 0.
+    let (file, line) = if sent {
+        vm.output_started().unwrap_or_else(|| (ZStr::empty(), 0))
+    } else {
+        (ZStr::empty(), 0)
+    };
     if a.has(0) {
-        a.set_ref(0, str_value(""));
+        a.set_ref(0, Value::Str(file));
     }
     if a.has(1) {
-        a.set_ref(1, Value::Int(0));
+        a.set_ref(1, Value::Int(i64::from(line)));
     }
     Ok(Value::Bool(sent))
 }

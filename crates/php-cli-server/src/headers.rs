@@ -223,6 +223,18 @@ impl SapiHeaders {
         if self.sent {
             return false;
         }
+        self.add_default_content_type(facts);
+        self.sent = true;
+        true
+    }
+
+    /// The default Content-Type of `sapi_send_headers()`, added (once)
+    /// before the `header_register_callback()` callable runs, so it comes
+    /// first in the list and a `header()` of the callable replaces it.
+    pub fn add_default_content_type(&mut self, facts: &HeaderFacts) {
+        if self.sent {
+            return;
+        }
         if self.send_default_content_type {
             let default = default_content_type(facts);
             if !default.is_empty() {
@@ -233,8 +245,6 @@ impl SapiHeaders {
             }
             self.send_default_content_type = false;
         }
-        self.sent = true;
-        true
     }
 
     /// `sapi_cli_server_send_headers()`: the response head.
