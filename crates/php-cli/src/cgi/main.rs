@@ -398,6 +398,20 @@ fn run(argv: &[Vec<u8>]) -> i32 {
         return status;
     }
 
+    // `opcache.preload` runs at module startup, before any request (and
+    // before FastCGI forks its children).
+    let preload_cfg = php_cli_server::sapi::ServerConfig {
+        document_root: Vec::new(),
+        host: String::new(),
+        port: 0,
+        router: None,
+        ini: sapi_ini(&cfg),
+        extensions: extensions::all,
+    };
+    if let Err(status) = php_cli_server::sapi::preload_startup(&preload_cfg) {
+        return status;
+    }
+
     // `cgi.force_redirect`: refuse to run unless the web server says it
     // redirected the request.
     if cgi && cfg_bool(&cfg, "cgi.force_redirect", true) {

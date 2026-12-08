@@ -1670,6 +1670,9 @@ fn run_request_inner(
     if !is_static {
         let path = ctx.request.path_translated.clone().unwrap_or_default();
         let p = std::path::Path::new(std::ffi::OsStr::from_bytes(&path));
+        // `php_execute_script()` goes back to the directory it left once
+        // the script is done: shutdown functions and destructors run there.
+        let old_cwd = php_support::vcwd::current_dir().ok();
         if let Some(dir) = p.parent() {
             let _ = php_support::vcwd::set_current_dir(dir);
         }
@@ -1686,6 +1689,9 @@ fn run_request_inner(
             let _ = vm.raise(64, &msg);
             Err(Throw::Fatal)
         };
+        if let Some(dir) = old_cwd {
+            let _ = php_support::vcwd::set_current_dir(&dir);
+        }
         apply_fatal_status(vm, ctx);
         let status = ctx.headers.borrow().response_code;
         log_response(&ctx.client_addr, &ctx.request, status, None, Some(vm));
@@ -1725,6 +1731,10 @@ fn run_cgi_script(vm: &mut Vm, ctx: &RequestCtx, cgi: &CgiInfo) {
         return;
     }
     let path = ctx.request.path_translated.clone().unwrap_or_default();
+    // `php_execute_script()` goes back to the directory it left once the
+    // script is done: shutdown functions and destructors run there, and
+    // `-T`'s next run finds a relative script again.
+    let old_cwd = php_support::vcwd::current_dir().ok();
     let (src, shown): (std::borrow::Cow<'_, [u8]>, Vec<u8>) = if let Some(src) = &cgi.source {
         (
             std::borrow::Cow::Borrowed(src.as_slice()),
@@ -1792,6 +1802,9 @@ fn run_cgi_script(vm: &mut Vm, ctx: &RequestCtx, cgi: &CgiInfo) {
     // php_execute_script(): max_execution_time after max_input_time.
     vm.script_timer();
     let r = execute_script(vm, &src, &shown);
+    if let Some(dir) = old_cwd {
+        let _ = php_support::vcwd::set_current_dir(&dir);
+    }
     // FPM: "if (EG(exit_status) == 255)" the `fastcgi.error_header` line
     // replaces the status while the headers are not sent.
     if cgi.fpm_log.is_some() && vm.exit_status == 255 && !ctx.headers_sent() {
