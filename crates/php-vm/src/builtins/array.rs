@@ -114,6 +114,12 @@ impl sa::ArrayContext for Vm {
     }
 
     fn this_object(&mut self) -> Option<Value> {
+        // A caller on C's ops: its frame's `$this`.
+        if self.zend_on_top() {
+            // SAFETY: the chain of live frames on C's ops.
+            return unsafe { crate::zend_execute::frame_user_this(self.current_execute_data) }
+                .map(Value::Object);
+        }
         let n = self.frames.len();
         if n < 2 {
             return None;

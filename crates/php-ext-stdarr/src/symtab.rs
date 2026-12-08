@@ -259,6 +259,72 @@ pub struct Snapshot {
     vars: Vec<(ZStr, VarSlot)>,
 }
 
+impl Snapshot {
+    /// [`CallerSymbols::snapshot`] of a caller on C's ops: the variables
+    /// `args` name, read from its symbol table (`Vm::zend_caller_var`).
+    #[must_use]
+    pub fn of_zend_caller(vm: &mut Vm, args: &[Value]) -> Self {
+        let mut names = Vec::new();
+        let mut seen = Vec::new();
+        for a in args {
+            collect_names(a, &mut names, &mut seen);
+        }
+        let vars = names
+            .into_iter()
+            .map(|n| {
+                let slot = zend_var_slot(vm.zend_caller_var(n.as_bytes()));
+                (n, slot)
+            })
+            .collect();
+        Snapshot { vars }
+    }
+}
+
+/// [`VarSlot`] of a variable of a caller on C's ops.
+fn zend_var_slot(v: Option<php_vm::zend_execute::ZendCallerVar>) -> VarSlot {
+    use php_vm::zend_execute::ZendCallerVar as Z;
+    match v {
+        Some(Z::Defined(v)) => VarSlot::Defined(v),
+        Some(Z::Undefined) => VarSlot::Undefined,
+        Some(Z::Missing) | None => VarSlot::Missing,
+    }
+}
+
+/// The symbol table of a caller on C's ops (`zend_rebuild_symbol_table`),
+/// read and written variable by variable where the variables are: a
+/// compiled variable in its slot (C's `IS_INDIRECT` entry), any other in
+/// the table. Assignments honor typed-reference sources.
+#[derive(Debug)]
+pub struct ZendSymbols<'a> {
+    pub vm: &'a mut Vm,
+}
+
+impl SymbolTable for ZendSymbols<'_> {
+    fn lookup(&mut self, name: &ZStr) -> VarSlot {
+        zend_var_slot(self.vm.zend_caller_var(name.as_bytes()))
+    }
+
+    fn assign(&mut self, name: &ZStr, value: Value) -> RtResult<()> {
+        if let Some(php_vm::zend_execute::ZendCallerVar::Defined(v)) =
+            self.vm.zend_caller_var(name.as_bytes())
+        {
+            if let Ok(r) = v.try_into_ref() {
+                return self
+                    .vm
+                    .assign_ref_ex(&r, value, Some(false))
+                    .map(|_| ())
+                    .map_err(|t| self.vm.runtime_error_from(t));
+            }
+        }
+        self.vm.zend_caller_var_set(name.as_bytes(), value, true);
+        Ok(())
+    }
+
+    fn set(&mut self, name: &ZStr, value: Value) {
+        self.vm.zend_caller_var_set(name.as_bytes(), value, false);
+    }
+}
+
 impl SymbolTable for Snapshot {
     fn lookup(&mut self, name: &ZStr) -> VarSlot {
         self.vars

@@ -65,17 +65,18 @@ Measured 2026-12-07, at e00d60c0a, with C 8.5 in the same runs.
    allocations, call and return as `zend_leave_helper`, property caches,
    branch hints, hot/cold splitting, `Value` and `Bucket` in C's layout):
    the apps never run on the new interpreter (next item).
-2. **The new interpreter runs the apps where their files compile whole,
-   and every page answers as C's does,** with opcache on as the apps run
-   (Faster, items 1-3). By `BUZZS_ZEND_OPS_LOG` over the files the 25
-   pages load, MediaWiki compiles 1,528 whole and refuses 1, WordPress 513
-   and 51; what is refused needs a function's own symbol table (an
-   `include` in a function, `compact()`, `extract()`, `$$name` in a
-   function: Faster, item 3). A refused file runs on the old interpreter
-   with everything it includes; a refused method runs there alone. Measured
-   2026-12-08, at the commit of this entry, `timing.py --apps`, 3 rounds,
-   against C 8.5: first requests 2.42x C (4,878 ms against 2,012 ms, all 25
-   pages), cached ones 3.41x C (3,759 ms against 1,103 ms).
+2. **The new interpreter runs the apps' files, and every page answers as
+   C's does,** with opcache on as the apps run (Faster, items 1-3). By
+   `BUZZS_ZEND_OPS_LOG` over the files the 25 pages load, every one
+   compiles whole to C's ops, MediaWiki's 1,529 and WordPress's 564, and
+   so does every method of their classes. What still runs on the old
+   interpreter is `eval()`'d code: MediaWiki's templates, compiled by
+   `TemplateParser` each request (Faster, item 3). A file that does not
+   compile whole runs there with everything it includes, a method that
+   does not, there alone. Measured 2026-12-08, at the commit of this
+   entry, `timing.py --apps`, 3 rounds, against C 8.5: first requests
+   2.31x C (4,552 ms against 1,968 ms, all 25 pages), cached ones 3.17x C
+   (3,427 ms against 1,081 ms).
 3. **The JIT is worth nothing to the apps.** It belongs to the old
    interpreter: the tape counts loop back-edges and hands a hot loop to
    it (`crates/php-vm/src/exec/tape.rs`), and it compiles only loops
@@ -111,8 +112,6 @@ What it costs, against that:
 - The build needs nightly Rust (`rust-toolchain.toml`, for `become`);
   7c264407e built on stable.
 - Two interpreters to keep correct, and 2a has not passed the gate.
-- Until the apps' files compile whole, the new interpreter runs little
-  of a production page (Faster, item 3).
 
 ### Faster: WordPress and MediaWiki
 
@@ -161,7 +160,7 @@ What it costs, against that:
      this test's expectation, the old interpreter's, leaves out) and
      `object_reuse` (5 tests: `new` never makes an object in a freed
      object's block);
-     `suite`'s `php_vm_tests`, 35 tests: `builtin_call_buffers` (1),
+     `suite`'s `php_vm_tests`, 34 tests: `builtin_call_buffers` (1),
      `compiler_notices` (1), `corpus`,
      `fiber_traces::backtraces_show_only_string_coercions_of_internal_arguments`
      (an `int` parameter's argument converted in place),
@@ -173,7 +172,7 @@ What it costs, against that:
      warning's handler threw), `native_nx_rows` (1),
      `object_as_array_errors` (1), `object_creation` (1), `observer` (1),
      `preload_persistence` (1), `property_semantics` (2),
-     `ref_and_named_vars` (2: `$a[$a] = 1` reads the offset before making
+     `ref_and_named_vars` (1: `$a[$a] = 1` reads the offset before making
      `$a` an array), `special_ops` (1), `static_visibility` (1),
      `string_semantics` (2), `tape_value_rows` (1), `ucalls` (1),
      `unused_return_release` (1), `variable_access` (3).
@@ -244,25 +243,26 @@ What it costs, against that:
    tables each file.
 3. **Compile what the apps run, by the log.** `BUZZS_ZEND_OPS_LOG` names
    each refused file and method, with the line and the compiler's site.
-   Every construct the 25 pages use compiles to C's ops except those that
-   need a function's own symbol table. Of the files the pages load,
-   MediaWiki compiles 1,528 whole and refuses 1 (`includes/WebStart.php`,
-   an `include` in a function) and 12 methods (11 with an `include`, the
-   autoloader's; `Sanitizer::getRecognizedTagData`, `$$name`); WordPress
-   compiles 513 whole and refuses 51 (32 an `include` in a function, 18
-   `compact()`, 1 `extract()`) and 74 methods (53 `include`, 21
-   `compact()`). A refused method runs on the old interpreter while the
-   rest of its class runs on C's ops; a refused file runs there with
-   everything it includes. Trait methods compile with their scope unknown,
-   as C compiles them (`zend_is_scope_known`: `__CLASS__` and `self::class`
-   found at run time, no call bound at compile time), and each class using
-   a trait runs its own copy of the trait's op array, made at its first
-   call: the same ops, the class as its scope, a run-time cache and static
-   variables of its own (`zend_add_trait_method`; `Code::zend_op_array_of`).
-   What remains is a function's symbol table (`zend_rebuild_symbol_table`,
-   `zend_attach_symbol_table`, `zend_detach_symbol_table`): `include` inside
-   a function, `compact()`, `extract()`, `get_defined_vars()`, and `$$name`
-   in a function (2b, items 1-3).
+   Every file and method the 25 pages load compiles whole to C's ops:
+   MediaWiki's 1,529 files, WordPress's 564, none refused. Trait methods
+   compile with their scope unknown, as C compiles them
+   (`zend_is_scope_known`: `__CLASS__` and `self::class` found at run
+   time, no call bound at compile time), and each class using a trait runs
+   its own copy of the trait's op array, made at its first call: the same
+   ops, the class as its scope, a run-time cache and static variables of
+   its own (`zend_add_trait_method`; `Code::zend_op_array_of`). A function
+   has its own symbol table once something needs one
+   (`zend_rebuild_symbol_table`: `$$name`, `compact()`, `extract()`,
+   `get_defined_vars()`, an `include`): every variable by name, a compiled
+   variable's value in the frame (C's `IS_INDIRECT` entry), any other in
+   the table, which `compact()` and `extract()` read and write in place
+   and the frame releases after its compiled variables. An `include` in a
+   function runs on that table (`zend_attach_symbol_table`,
+   `zend_detach_symbol_table`): the file on C's ops when it compiles whole,
+   its frame with its includer's scope and `$this` (C's
+   `new_op_array->scope = EX(func)->op_array.scope`); `eval()`, and a file
+   that does not compile whole, on the old ops, its frame's variables the
+   table, as a call made from C's.
 4. **Decide the new interpreter on the apps.** With 1-3 done: the 25
    pages on C's ops against the old interpreter (`BUZZS_ZEND_OPS=1` and
    `0`), opcache on. If C's ops are not faster on the pages, the new
@@ -715,12 +715,13 @@ named under "Verified"). Nothing outside this list belongs to 2a.
   'g(1)'`), and the full gate passes.
 - **A. Ops not yet compiled to C's ops** (a script containing any of
   these runs on the old executor):
-  1. `$$name` in a function (`ZEND_FETCH_*` with `ZEND_FETCH_LOCAL`);
-     at file scope, and `global $$name`, it is delivered.
-  2. `compact()`, `extract()`, `get_defined_vars()` (the frame's symbol
-     table).
-  3. `include`/`require`/`eval` inside a function (only from the main
-     script now).
+  1. Delivered: `$$name` (`ZEND_FETCH_*` with `ZEND_FETCH_LOCAL`, on the
+     frame's symbol table), `global $$name`.
+  2. Delivered: `compact()`, `extract()`, `get_defined_vars()` (the
+     frame's symbol table, `zend_rebuild_symbol_table`).
+  3. Delivered: `include`/`require` inside a function, its frame with the
+     includer's scope and `$this`. `eval()` runs on the old ops wherever it
+     is (the main script's too).
   4. Delivered: `isset($GLOBALS['x'])` / `empty(...)`
      (`ZEND_ISSET_ISEMPTY_VAR`), `$GLOBALS[name]` and the auto globals
      written by name.
@@ -741,8 +742,7 @@ named under "Verified"). Nothing outside this list belongs to 2a.
   14a. The other opcodes without a handler: `JMP_NULL` (nullsafe `?->`),
       `CALLABLE_CONVERT`/`CALLABLE_CONVERT_PARTIAL` (first-class callables
       `f(...)`), `DECLARE_CLASS_DELAYED`, `DECLARE_ATTRIBUTED_CONST`,
-      `TICKS` (`declare(ticks)`), `FETCH_R`/`FETCH_W` and their kin with
-      `ZEND_FETCH_LOCAL` (item 1), a static property fetch by a computed
+      `TICKS` (`declare(ticks)`), a static property fetch by a computed
       name, `UNSET_STATIC_PROP`, `ASSIGN_STATIC_PROP_REF`
       (`A::$p =& $v`), `ISSET_ISEMPTY_THIS`,
       `INIT_PARENT_PROPERTY_HOOK_CALL`, `CALL_TRAMPOLINE`, `CHECK_VAR`,

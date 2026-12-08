@@ -3757,7 +3757,7 @@ impl Vm {
         segs: &[RSeg],
         wop: WOp,
     ) -> VmResult<Value> {
-        self.descend_with(segs, wop, |sg, w, d| {
+        let r = self.descend_with(segs, wop, |sg, w, d| {
             // SAFETY: the caller's.
             descend(
                 php_runtime::Slot::from_mut(unsafe { &mut *slot }),
@@ -3767,7 +3767,11 @@ impl Vm {
                 d,
                 false,
             )
-        })
+        });
+        // An assignment through a reference the walk held (`$a[1] = null`
+        // where `$a[1]` is `&$a`), made once it let go.
+        flush_deferred_ref_assigns();
+        r
     }
 
     /// A write walk on C's ops from the zval in `slot` over `segs` doing

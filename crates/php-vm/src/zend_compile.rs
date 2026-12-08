@@ -827,6 +827,12 @@ impl ZendCompile {
                     false,
                     e.span.line,
                 )),
+            // `$$name` (`zend_compile_simple_var_no_cv`): `ZEND_FETCH_R` in
+            // the frame's symbol table.
+            ExprKind::Var(VarName::Expr(name)) => {
+                let (n, ext) = self.compile_var_name(name)?;
+                Ok(self.compile_var_fetch(n, ext, false, e.span.line))
+            }
             // `$GLOBALS` whole (`zend_compile_simple_var`'s
             // `is_globals_fetch`): `ZEND_FETCH_GLOBALS`, a copy of the table.
             ExprKind::Var(VarName::Name(n)) if &*n.name == b"GLOBALS" => {
@@ -894,7 +900,7 @@ impl ZendCompile {
                     php_parser::ast::ClassRef::Name(n)
                         if n.kind != php_parser::ast::NameKind::Qualified
                             && n.name.eq_ignore_ascii_case(b"static")
-                            && self.class_lc.is_some() =>
+                            && (self.class_lc.is_some() || self.in_closure) =>
                     {
                         // `static::class`: `ZEND_FETCH_CLASS_NAME` with the
                         // fetch type in `op1.num`.
@@ -905,11 +911,12 @@ impl ZendCompile {
                         Ok(r)
                     }
                     // `self::class` where the scope is not known (a
-                    // trait's): `ZEND_FETCH_CLASS_NAME` of `self`.
+                    // trait's, a closure's): `ZEND_FETCH_CLASS_NAME` of
+                    // `self`.
                     php_parser::ast::ClassRef::Name(n)
                         if n.kind != php_parser::ast::NameKind::Qualified
                             && n.name.eq_ignore_ascii_case(b"self")
-                            && self.in_trait =>
+                            && (self.in_trait || self.in_closure) =>
                     {
                         self.line = e.span.line;
                         let (at, r) =
@@ -1191,10 +1198,9 @@ impl ZendCompile {
                 }
                 None => Err(unsup()),
             },
-            ExprKind::Include { kind, expr } if self.is_main => {
-                // `zend_compile_include_or_eval` (the main script's: an
-                // include in a function needs its symbol table, not ported
-                // yet).
+            ExprKind::Include { kind, expr } => {
+                // `zend_compile_include_or_eval` (in a function, the include
+                // runs on its symbol table).
                 use php_parser::ast::IncludeKind as K;
                 let n = self.compile_expr(expr)?;
                 // `zend_ast_create_1` takes the operand's line (a
@@ -1293,7 +1299,7 @@ impl ZendCompile {
                 // `$GLOBALS[name] op= ...` (as a variable, `is_global_var_fetch`)
                 // and an auto global: the variable fetched for `BP_VAR_RW`
                 // (delayed), the value, `ZEND_ASSIGN_OP` on the fetch's `VAR`.
-                if is_global_var_fetch(target) || is_auto_global_var(target) {
+                if is_global_var_fetch(target) || is_var_by_name(target) {
                     let mut delayed = Vec::new();
                     let var = self.delayed_compile_var_w(target, &mut delayed, FETCH_RW)?;
                     let expr = self.compile_expr(value)?;
@@ -1628,6 +1634,11 @@ impl ZendCompile {
     /// (`ZEND_FETCH_IS` for `isset`/`??`) with `ZEND_FETCH_GLOBAL`, into a
     /// temporary.
     fn compile_global_fetch(&mut self, name: Znode, is: bool, line: u32) -> Znode {
+        self.compile_var_fetch(name, ZEND_FETCH_GLOBAL, is, line)
+    }
+
+    /// [`Self::compile_global_fetch`] in the table fetch type `ext` names.
+    fn compile_var_fetch(&mut self, name: Znode, ext: u32, is: bool, line: u32) -> Znode {
         self.line = line;
         let (at, r) = self.emit_op(
             if is { op::FETCH_IS } else { op::FETCH_R },
@@ -1635,7 +1646,7 @@ impl ZendCompile {
             Znode::Unused,
             true,
         );
-        self.ops[at].extended_value = ZEND_FETCH_GLOBAL;
+        self.ops[at].extended_value = ext;
         r
     }
 
@@ -1672,16 +1683,14 @@ impl ZendCompile {
                 let lc = ZStr::from(resolved.to_ascii_lowercase().as_slice());
                 return self.compile_assert(&resolved, lc, args, Some(short));
             }
-            // The global function it may fall back to: one reading its
-            // caller's frame is not ported on this path yet. (One taking
+            // The global function it may fall back to. (One taking
             // references is sent to as an unknown callee is: each send asks
             // the callee, `ARG_SHOULD_BE_SENT_BY_REF`.)
-            if [&b"compact"[..], b"extract", b"get_defined_vars"].contains(&short.as_slice())
-                || self
-                    .internal
-                    .as_ref()
-                    .and_then(|f| (f.0)(&short))
-                    .is_some_and(|i| i.refused)
+            if self
+                .internal
+                .as_ref()
+                .and_then(|f| (f.0)(&short))
+                .is_some_and(|i| i.refused)
             {
                 return Err(unsup());
             }
@@ -2302,6 +2311,14 @@ impl ZendCompile {
             }
             return Ok(Znode::Tmp(r));
         }
+        // `$$name`: `ZEND_FETCH_IS` made `ZEND_ISSET_ISEMPTY_VAR`.
+        if let ExprKind::Var(VarName::Expr(name)) = &var.kind {
+            let (n, ext) = self.compile_var_name(name)?;
+            self.line = line;
+            let (at, r) = self.emit_op(op::ISSET_ISEMPTY_VAR, n, Znode::Unused, true);
+            self.ops[at].extended_value = ext | if empty { ZEND_ISEMPTY } else { 0 };
+            return Ok(r);
+        }
         let ExprKind::Var(VarName::Name(n)) = &var.kind else {
             if empty && !matches!(var.kind, ExprKind::Var(_)) && is_not_variable(var) {
                 let n = self.compile_expr(var)?;
@@ -2413,7 +2430,7 @@ impl ZendCompile {
                             (crate::zend_op::IS_VAR, r);
                         Znode::Var(r)
                     }
-                    ExprKind::Var(VarName::Name(n)) if is_auto_global(&n.name) => {
+                    ExprKind::Var(v) if var_by_name(v) => {
                         let mut delayed = Vec::new();
                         let var = self.delayed_compile_var_w(&item.value, &mut delayed, FETCH_W)?;
                         self.emit_delayed_w(delayed);
@@ -2717,6 +2734,12 @@ impl ZendCompile {
                 let name = Znode::Const(Value::Str(ZStr::from(&n.name[..])));
                 Ok(self.delay_global_fetch(name, delayed, mode, e.span.line))
             }
+            // `$$name` (delayed): the name compiled now, fetched in the
+            // frame's symbol table.
+            ExprKind::Var(VarName::Expr(name)) => {
+                let (n, ext) = self.compile_var_name(name)?;
+                Ok(self.delay_var_fetch(n, ext, delayed, mode, e.span.line))
+            }
             // `$GLOBALS[name]` (`zend_delayed_compile_dim`'s
             // `is_globals_fetch`): the global variable fetched by its name.
             ExprKind::Dim { base, index } if is_globals_fetch(base) => {
@@ -2911,6 +2934,19 @@ impl ZendCompile {
         mode: u8,
         line: u32,
     ) -> Znode {
+        self.delay_var_fetch(name, ZEND_FETCH_GLOBAL, delayed, mode, line)
+    }
+
+    /// [`Self::delay_global_fetch`] in the table fetch type `ext` names
+    /// (`ZEND_FETCH_LOCAL`: the frame's symbol table, `$$name`).
+    fn delay_var_fetch(
+        &mut self,
+        name: Znode,
+        ext: u32,
+        delayed: &mut Vec<DelayedW>,
+        mode: u8,
+        line: u32,
+    ) -> Znode {
         let result = self.get_temporary_variable();
         delayed.push(DelayedW {
             opcode: VAR_FETCH_W_OPS[mode as usize],
@@ -2919,10 +2955,25 @@ impl ZendCompile {
             orig: None,
             result,
             line,
-            ext: ZEND_FETCH_GLOBAL,
+            ext,
             sprop: None,
         });
         Znode::Var(result)
+    }
+
+    /// `zend_compile_simple_var_no_cv`'s name and fetch type of `$$name`:
+    /// the name expression compiled (a literal made a string), and
+    /// `ZEND_FETCH_GLOBAL` when it is an auto global's literal name, else
+    /// `ZEND_FETCH_LOCAL` (the frame's symbol table).
+    fn compile_var_name(&mut self, name: &Expr) -> R<(Znode, u32)> {
+        let n = self.compile_global_name(name)?;
+        let ext = match &n {
+            Znode::Const(v) if v.as_str().is_some_and(|s| is_auto_global(s.as_bytes())) => {
+                ZEND_FETCH_GLOBAL
+            }
+            _ => ZEND_FETCH_LOCAL,
+        };
+        Ok((n, ext))
     }
 
     /// The name of `$GLOBALS[index]` (`zend_compile_expr`, a literal one
@@ -3113,7 +3164,7 @@ impl ZendCompile {
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
                 Znode::Cv(self.lookup_cv(&n.name))
             }
-            ExprKind::Var(VarName::Name(n)) if is_auto_global(&n.name) => {
+            ExprKind::Var(v) if var_by_name(v) => {
                 self.delayed_compile_var_w(base, &mut delayed, FETCH_RW)?
             }
             ExprKind::Var(_) => return Err(unsup()),
@@ -3230,7 +3281,7 @@ impl ZendCompile {
         // (`$GLOBALS[name]` and an auto global are assigned as variables
         // are, `is_global_var_fetch`: fetched by name for writing, then
         // `ZEND_ASSIGN`.)
-        let global = is_global_var_fetch(target) || is_auto_global_var(target);
+        let global = is_global_var_fetch(target) || is_var_by_name(target);
         let simple = match &target.kind {
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => true,
             ExprKind::Var(VarName::Name(_)) if global => false,
@@ -3627,7 +3678,7 @@ impl ZendCompile {
         // global: the variable fetched for writing by name (delayed), the
         // value, then `ZEND_ASSIGN` to the fetch's `VAR` on the variable's
         // line.
-        if is_global_var_fetch(target) || is_auto_global_var(target) {
+        if is_global_var_fetch(target) || is_var_by_name(target) {
             let mut delayed = Vec::new();
             let var = self.delayed_compile_var_w(target, &mut delayed, FETCH_W)?;
             let expr = match value {
@@ -4226,6 +4277,11 @@ impl ZendCompile {
                     is,
                     cur.span.line,
                 ),
+            // `$$name[...]`: fetched by name in the frame's symbol table.
+            ExprKind::Var(VarName::Expr(name)) => {
+                let (n, ext) = self.compile_var_name(name)?;
+                self.compile_var_fetch(n, ext, is, cur.span.line)
+            }
             // `$GLOBALS[name]...` (`is_globals_fetch`): the global variable
             // fetched by name, the rest of the chain from it.
             // (`isset`/`empty` of `$GLOBALS[name]` itself is
@@ -4247,7 +4303,6 @@ impl ZendCompile {
                     String::from_utf8_lossy(&n.name)
                 )))
             }
-            ExprKind::Var(_) => return Err(unsup_what("base_dynamic")),
             // Not a variable: the value of the expression.
             _ => self.compile_expr(cur)?,
         };
@@ -5687,9 +5742,6 @@ impl ZendCompile {
                 // function (its symbol table) not ported yet.
                 for v in vars {
                     if let ExprKind::Var(VarName::Expr(name)) = &v.kind {
-                        if !self.is_main {
-                            return Err(unsup());
-                        }
                         self.compile_global_var_var(name, v.span.line)?;
                         continue;
                     }
@@ -5760,6 +5812,15 @@ impl ZendCompile {
                         self.line = v.span.line;
                         let (at, _) = self.emit_op(op::UNSET_VAR, name, Znode::Unused, false);
                         self.ops[at].extended_value = ZEND_FETCH_GLOBAL;
+                        continue;
+                    }
+                    // `unset($$name)`: `ZEND_UNSET_VAR` in the frame's symbol
+                    // table.
+                    if let ExprKind::Var(VarName::Expr(name)) = &v.kind {
+                        let (n, ext) = self.compile_var_name(name)?;
+                        self.line = v.span.line;
+                        let (at, _) = self.emit_op(op::UNSET_VAR, n, Znode::Unused, false);
+                        self.ops[at].extended_value = ext;
                         continue;
                     }
                     match &v.kind {
@@ -6102,7 +6163,7 @@ impl ZendCompile {
             }
             // An auto global, `$GLOBALS[name]`: fetched for writing
             // by name.
-            ExprKind::Var(VarName::Name(n)) if is_auto_global(&n.name) => {
+            ExprKind::Var(v) if var_by_name(v) => {
                 self.delayed_compile_var_w(target, &mut delayed, FETCH_W)?
             }
             ExprKind::Dim { .. } => {
@@ -6135,7 +6196,7 @@ impl ZendCompile {
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
                 Znode::Cv(self.lookup_cv(&n.name))
             }
-            ExprKind::Var(VarName::Name(n)) if is_auto_global(&n.name) => {
+            ExprKind::Var(v) if var_by_name(v) => {
                 // `zend_compile_simple_var_no_cv` for `BP_VAR_W`.
                 let mut sd = Vec::new();
                 let v = self.delayed_compile_var_w(value, &mut sd, FETCH_W)?;
@@ -6643,13 +6704,15 @@ impl ZendCompile {
                 .as_ref()
                 .map_or(CLASS_NONE, |f| (f.0)(&lc));
             if known.is_none() && !own && !ctor {
+                // (Another file's class, which C binds when the method is
+                // accessible: called by name here, as when opcache compiles
+                // the file, `ZEND_COMPILE_IGNORE_OTHER_FILES`.)
                 known = match kind {
                     CLASS_USER => match self.method_on_zend.as_ref().map(|f| (f.0)(&lc, &mlc)) {
                         Some(Some(Some(r))) => Some(r),
                         _ => None,
                     },
-                    CLASS_NONE | CLASS_INTERNAL => None,
-                    _ => return Err(unsup()),
+                    _ => None,
                 };
             }
         }
@@ -6852,7 +6915,7 @@ impl ZendCompile {
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
                 Ok(Some(Znode::Cv(self.lookup_cv(&n.name))))
             }
-            ExprKind::Var(VarName::Name(n)) if is_auto_global(&n.name) => {
+            ExprKind::Var(v) if var_by_name(v) => {
                 let mut d = Vec::new();
                 let v = self.delayed_compile_var_w(e, &mut d, FETCH_W)?;
                 self.emit_delayed_w(d);
@@ -6967,7 +7030,7 @@ impl ZendCompile {
                         nullsafe: false,
                         ..
                     }
-            ) || is_auto_global_var(e)
+            ) || is_var_by_name(e)
             {
                 self.line = e.span.line;
                 let (at, _) = self.emit_op(op::CHECK_FUNC_ARG, Znode::Unused, Znode::Unused, false);
@@ -7898,7 +7961,7 @@ impl ZendCompile {
                     Znode::Cv(self.lookup_cv(&n.name))
                 }
                 // An auto global: fetched for writing by name.
-                ExprKind::Var(VarName::Name(n)) if is_auto_global(&n.name) => {
+                ExprKind::Var(v) if var_by_name(v) => {
                     let mut delayed = Vec::new();
                     let var = self.delayed_compile_var_w(subject, &mut delayed, FETCH_W)?;
                     self.emit_delayed_w(delayed);
@@ -9090,9 +9153,19 @@ fn is_global_var_fetch(e: &Expr) -> bool {
     matches!(&e.kind, ExprKind::Dim { base, .. } if is_globals_fetch(base))
 }
 
-/// An auto global named as a plain variable (`$_SERVER`, ...).
-fn is_auto_global_var(e: &Expr) -> bool {
-    matches!(&e.kind, ExprKind::Var(VarName::Name(n)) if is_auto_global(&n.name))
+/// A variable fetched by name (`zend_compile_simple_var_no_cv`): an auto
+/// global named as a plain variable (`$_SERVER`, ...), or a variable
+/// variable (`$$name`).
+fn is_var_by_name(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Var(v) if var_by_name(v))
+}
+
+/// [`is_var_by_name`] of a variable's name.
+fn var_by_name(v: &VarName) -> bool {
+    match v {
+        VarName::Name(n) => is_auto_global(&n.name),
+        VarName::Expr(_) => true,
+    }
 }
 
 /// The fetch of a variable by name for each of

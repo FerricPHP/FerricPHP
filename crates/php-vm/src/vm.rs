@@ -6993,6 +6993,13 @@ pub struct Vm {
     /// its first frame) and the frame on C's ops that made it. Errors and
     /// backtraces in the old frames go on into C's frames there.
     pub(crate) zend_bridges: Vec<(usize, *mut crate::vm_stack::ExecuteData)>,
+    /// The context of an include a function on C's ops makes and the old
+    /// ops run: the function's symbol table, `$this`, scope and called
+    /// scope, which the next include frame takes
+    /// (`Vm::push_include_frame`) instead of the frame below's.
+    pub(crate) zend_include_ctx: Option<crate::zend_execute::ZendIncludeCtx>,
+    /// The value of such an include that ran nothing.
+    pub(crate) zend_include_value: Option<Value>,
     /// The internal functions called on C's ops, their `zend_function`
     /// records by lower-case name.
     pub(crate) zend_internal_functions:

@@ -264,6 +264,8 @@ impl Vm {
             vm_stack: std::ptr::null_mut(),
             zend_internal_functions: std::collections::HashMap::new(),
             zend_bridges: Vec::new(),
+            zend_include_ctx: None,
+            zend_include_value: None,
             zend_fe_iters: Vec::new(),
             zend_old_base: 0,
             fake_scope: None,

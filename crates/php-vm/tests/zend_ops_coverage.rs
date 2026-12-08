@@ -41,6 +41,17 @@ fn run_on_zend_ops(source: &str) -> String {
     String::from_utf8(output).expect("UTF-8 output")
 }
 
+/// Runs `source` as `t.php` and returns its output (the files it includes
+/// may run on the old ops: one using `$this` at file scope does).
+fn run_script(source: &str) -> String {
+    let sink = Sink::default();
+    let mut vm = common::vm_with_stdlib(&VmOptions::default(), Box::new(sink.clone()));
+    let _ = vm.run_script(source.as_bytes(), "t.php");
+    drop(vm);
+    let output = sink.0.borrow().clone();
+    String::from_utf8(output).expect("UTF-8 output")
+}
+
 /// `$GLOBALS[name]` and the auto globals written, incremented, unset, passed by
 /// reference and assigned by reference (`ZEND_FETCH_W` and its kin with
 /// `ZEND_FETCH_GLOBAL`, `ZEND_UNSET_VAR`, `ZEND_ISSET_ISEMPTY_VAR`), in the
@@ -1565,6 +1576,568 @@ aliased
 Attempt to assign property "p" on null
 XX
 M2|M1 M1|M1
+"#
+    );
+}
+
+/// `$$name` in functions (`ZEND_FETCH_*` with `ZEND_FETCH_LOCAL` on the
+/// function's symbol table, made by `zend_rebuild_symbol_table`): read,
+/// written, compound-assigned, incremented, as a container, by reference,
+/// `isset`/`unset`, `global $$name`, `$$name` naming `this`, a `foreach`
+/// target; `get_defined_vars()` after.
+#[test]
+fn variable_variables_in_functions() {
+    let out = run_on_zend_ops(
+        r#"<?php
+function f($a) {
+    $n = 'a'; $m = 'dyn';
+    echo $$n, "\n";
+    $$m = 'made';
+    echo $dyn ?? 'unset', " ", $$m, "\n";
+    $$m .= '+'; $$n++;
+    var_dump($a, $$m, isset($$m), empty($$m), isset($$x));
+    $k = 'arr'; $$k['x'] = 1; $$k['y'][] = 2; var_dump($arr);
+    $r = &$$m; $r = 'via ref'; var_dump($dyn);
+    unset($$m); var_dump(isset($dyn));
+    $u = 'undefined_one'; var_dump($$u);
+    $t = 'this'; var_dump(isset($$t));
+    try { $$t = 1; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+    $g = 'gv'; global $$g; var_dump($gv); $gv = 'changed in f';
+    foreach ([1, 2] as $$k) {} var_dump($arr);
+    return get_defined_vars();
+}
+$gv = 'global value';
+var_dump(f(5));
+var_dump($gv);
+class C { public $p = 1; function m() { $n = 'this'; return $$n->p; } }
+var_dump((new C)->m());
+$fn = function () { $v = 'w'; $$v = 3; return $w; }; var_dump($fn());
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"5
+made made
+int(6)
+string(5) "made+"
+bool(true)
+bool(false)
+bool(false)
+array(2) {
+  ["x"]=>
+  int(1)
+  ["y"]=>
+  array(1) {
+    [0]=>
+    int(2)
+  }
+}
+string(7) "via ref"
+bool(false)
+
+Warning: Undefined variable $undefined_one in t.php on line 12
+NULL
+bool(false)
+Cannot re-assign $this
+string(12) "global value"
+int(2)
+array(11) {
+  ["a"]=>
+  int(6)
+  ["n"]=>
+  string(1) "a"
+  ["m"]=>
+  string(3) "dyn"
+  ["k"]=>
+  string(3) "arr"
+  ["arr"]=>
+  int(2)
+  ["r"]=>
+  string(7) "via ref"
+  ["u"]=>
+  string(13) "undefined_one"
+  ["t"]=>
+  string(4) "this"
+  ["e"]=>
+  object(Error)#1 (7) {
+    ["message":protected]=>
+    string(22) "Cannot re-assign $this"
+    ["string":"Error":private]=>
+    string(0) ""
+    ["code":protected]=>
+    int(0)
+    ["file":protected]=>
+    string(5) "t.php"
+    ["line":protected]=>
+    int(14)
+    ["trace":"Error":private]=>
+    array(1) {
+      [0]=>
+      array(4) {
+        ["file"]=>
+        string(5) "t.php"
+        ["line"]=>
+        int(20)
+        ["function"]=>
+        string(1) "f"
+        ["args"]=>
+        array(1) {
+          [0]=>
+          int(6)
+        }
+      }
+    }
+    ["previous":"Error":private]=>
+    NULL
+  }
+  ["g"]=>
+  string(2) "gv"
+  ["gv"]=>
+  &string(12) "changed in f"
+}
+string(12) "changed in f"
+int(1)
+int(3)
+"#
+    );
+}
+
+/// `compact()`, `extract()` and `get_defined_vars()` called from C's ops:
+/// the caller's symbol table, its compiled variables read and written in
+/// place (a backtrace shows the arguments as changed), `compact('this')`,
+/// the dynamic call's error, at file scope too.
+#[test]
+fn compact_and_extract_on_c_ops() {
+    let out = run_on_zend_ops(
+        r#"<?php
+function g($x, $y = 2) {
+    $z = [1];
+    var_dump(compact('x', ['y', ['z', 'nope']]));
+    $n = extract(['x' => 10, 'new1' => 'n1', 'bad name' => 3, 'this' => 4, 'GLOBALS' => 5]);
+    var_dump($n, $x, $new1);
+    $a = ['p' => 1, 'q' => 2];
+    extract($a, EXTR_PREFIX_ALL, 'pre'); var_dump($pre_p, $pre_q);
+    extract(['x' => 99], EXTR_SKIP); var_dump($x);
+    extract(['x' => 77, 'w' => 1], EXTR_IF_EXISTS); var_dump($x, isset($w));
+    $src = ['ref' => 1]; extract($src, EXTR_REFS); $ref = 2; var_dump($src);
+    var_dump(array_keys(get_defined_vars()));
+    return compact('n');
+}
+var_dump(g(1));
+class K { function m() { return compact('this'); } }
+var_dump(array_keys((new K)->m()));
+$top = 't'; var_dump(compact('top'));
+extract(['topx' => 'tx']); var_dump($topx);
+function dyn() { $f = 'compact'; try { $f('a'); } catch (Error $e) { echo $e->getMessage(), "\n"; } }
+dyn();
+function h() { $vv = 1; return array_keys(get_defined_vars()); } var_dump(h());
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"
+Warning: compact(): Undefined variable $nope in t.php on line 4
+array(3) {
+  ["x"]=>
+  int(1)
+  ["y"]=>
+  int(2)
+  ["z"]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+
+Fatal error: Uncaught Error: Cannot re-assign $this in t.php:5
+Stack trace:
+#0 t.php(5): extract(Array)
+#1 t.php(15): g(10)
+#2 {main}
+  thrown in t.php on line 5
+"#
+    );
+}
+
+/// A function's symbol table with references (`get_defined_vars()` unwraps a
+/// reference only it holds), `extract(EXTR_REFS)`, `eval()` in a method and
+/// a function, a closure's and a generator's own table.
+#[test]
+fn symbol_tables_of_functions_methods_and_generators() {
+    let out = run_on_zend_ops(
+        r#"<?php
+function params($a, $b = 2) { $n = 'a'; $$n = 'changed'; return [func_get_args(), $a, compact('a', 'b')]; }
+var_dump(params(1));
+function refs() {
+    $arr = ['k' => 1]; $r = &$arr; $x = 5; $y = &$x;
+    $vars = get_defined_vars(); $vars['x'] = 99; var_dump($x);
+    unset($y);
+    var_dump(array_keys(get_defined_vars()));
+    extract(['x' => 7], EXTR_REFS); var_dump($x);
+    $src = ['s' => 1]; extract($src, EXTR_REFS); $s = 2; var_dump($src['s']);
+}
+refs();
+class P { public $p = 'pp'; function viaEval() { return eval('return $this->p . " eval";'); } static function st() { $q = 'qq'; return eval('return $q;'); } }
+$o = new P; var_dump($o->viaEval(), P::st());
+function evals() { $e = 'E'; $code = '$made = $e . "!"; return $e;'; $r = eval($code); return [$r, $made]; }
+var_dump(evals());
+$c = function ($u) { $w = 'v'; $$w = $u; return compact('v', 'u'); }; var_dump($c(3));
+$top1 = 1; $vn = 'top1'; $$vn++; var_dump($top1, compact('top1'));
+var_dump(array_values(array_intersect(array_keys(get_defined_vars()), ["o", "c", "top1", "vn"])));
+function gen() { $g = 'gg'; $n = 'g'; yield $$n; $$n = 'changed'; yield $g; extract(['h' => 'hh']); yield $h; }
+foreach (gen() as $v) { var_dump($v); }
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"array(3) {
+  [0]=>
+  array(1) {
+    [0]=>
+    string(7) "changed"
+  }
+  [1]=>
+  string(7) "changed"
+  [2]=>
+  array(2) {
+    ["a"]=>
+    string(7) "changed"
+    ["b"]=>
+    int(2)
+  }
+}
+int(99)
+array(4) {
+  [0]=>
+  string(3) "arr"
+  [1]=>
+  string(1) "r"
+  [2]=>
+  string(1) "x"
+  [3]=>
+  string(4) "vars"
+}
+int(7)
+int(2)
+string(7) "pp eval"
+string(2) "qq"
+array(2) {
+  [0]=>
+  string(1) "E"
+  [1]=>
+  string(2) "E!"
+}
+array(2) {
+  ["v"]=>
+  int(3)
+  ["u"]=>
+  int(3)
+}
+int(2)
+array(1) {
+  ["top1"]=>
+  int(2)
+}
+array(4) {
+  [0]=>
+  string(1) "o"
+  [1]=>
+  string(1) "c"
+  [2]=>
+  string(4) "top1"
+  [3]=>
+  string(2) "vn"
+}
+string(2) "gg"
+string(7) "changed"
+string(2) "hh"
+"#
+    );
+}
+
+/// A reference as an assignment's value (`$a = ($b = &$c)`: `ZEND_ASSIGN` of a
+/// `VAR` holding one copies its value), into an element, a property, an
+/// array literal; a by-reference function's result assigned; writes through
+/// an element that references its own container (`$a[] = &$a; $a[1] = null`),
+/// nested, compound, in a method on `$this->p`, at file scope.
+#[test]
+fn assignments_through_references_to_the_container() {
+    let out = run_on_zend_ops(
+        r#"<?php
+class A {
+    public $p = ['x'];
+    function m() {
+        $this->p[] = &$this->p;
+        $this->p[1] = null;
+        var_dump($this->p);
+    }
+}
+(new A)->m();
+function &r() { static $x = 5; return $x; }
+function f() {
+    $chain = 9; $a = [0]; $o = new stdClass;
+    $res = ($z = &$chain); $res = 0;
+    $a[0] = ($y = &$chain); $a[0] = 1;
+    $o->p = ($w = &$chain); $o->p = 2;
+    $s = [($v = &$chain)]; $s[0] = 3;
+    var_dump($chain, $a, $o, $s);
+    $q = r(); $q = 6; var_dump(r());
+    $b = ['x', 'y'];
+    $b[] = &$b;
+    $b[2] = 'z';
+    var_dump($b);
+    $c = ['k' => ['x']];
+    $c['k'][] = &$c;
+    $c['k'][1] = 4;
+    var_dump($c);
+    $d = ['x'];
+    $d[] = &$d;
+    $d[1] .= 'q';
+    var_dump($d);
+    $e = ['x'];
+    $e[] = &$e;
+    $e[1][0] = 'y';
+    echo $e[0], "\n";
+}
+f();
+$a = ['k1' => 'v1', 'k2' => 'v2'];
+$a[] = &$a['k1']; $a[] = &$a;
+$mapped = array_map(fn($v) => [$v], $a);
+$same = array_map(null, $a);
+$a[0] = null;
+echo gettype($a), "\n";
+$a[1] = null;
+echo count($mapped), ',', count($same), '|', (int) is_null($a), "|done\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"NULL
+int(9)
+array(1) {
+  [0]=>
+  int(1)
+}
+object(stdClass)#1 (1) {
+  ["p"]=>
+  int(2)
+}
+array(1) {
+  [0]=>
+  int(3)
+}
+int(5)
+string(1) "z"
+int(4)
+
+Warning: Array to string conversion in t.php on line 30
+string(6) "Arrayq"
+y
+array
+4,4|1|done
+"#
+    );
+}
+
+/// `include` inside functions on C's ops (`ZEND_INCLUDE_OR_EVAL`'s frame on
+/// the function's symbol table): the included file reads and sets the
+/// function's variables, `include_once`, a missing file, an include nested
+/// in an included file, `eval()`, an exception from the included file, a
+/// method's include (its `$this` and scope), a closure's and a generator's.
+#[test]
+fn includes_in_functions_share_the_function_symbol_table() {
+    let dir = std::env::temp_dir().join(format!("php-vm-zend-includes-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("inc")).expect("temp dir");
+    for (name, body) in [
+        (
+            "a.php",
+            r#"<?php
+$seen = $inner ?? 'no inner';
+$inner = 'set by include';
+$counter = ($counter ?? 0) + 1;
+return "ret:$seen";
+"#,
+        ),
+        (
+            "b.php",
+            r#"<?php
+$nested = 'nested ' . ($inner ?? '?');
+$vn = 'byname'; $$vn = 'dynamic in include';
+include __DIR__ . '/a.php';
+return get_defined_vars();
+"#,
+        ),
+        (
+            "c.php",
+            r#"<?php
+echo "in c: ", isset($this) ? get_class($this) : 'no this', " ", self::class ?? '', "\n";
+$fromC = $this->prop ?? null;
+"#,
+        ),
+        (
+            "d.php",
+            r#"<?php
+throw new RuntimeException("from d with $local");
+"#,
+        ),
+    ] {
+        std::fs::write(dir.join("inc").join(name), body).expect("write");
+    }
+    let main = r#"<?php
+function inc1() {
+    $inner = 'outer value';
+    $r = include 'DIR/inc/a.php';
+    var_dump($r, $inner, $seen, $counter);
+    $r2 = include 'DIR/inc/a.php';
+    var_dump($r2, $counter);
+    var_dump(include_once 'DIR/inc/a.php', include_once 'DIR/inc/a.php');
+    $vars = include 'DIR/inc/b.php';
+    var_dump(array_keys($vars), $byname, $nested);
+    var_dump(@include 'DIR/inc/missing.php');
+    $code = 'return $inner . " via eval";';
+    var_dump(eval($code));
+    $local = 'L';
+    try { include 'DIR/inc/d.php'; } catch (RuntimeException $e) { echo $e->getMessage(), "\n"; }
+    var_dump(array_keys(get_defined_vars()));
+}
+inc1();
+class M { public $prop = 'P'; function m() { include 'DIR/inc/c.php'; return $fromC; } }
+var_dump((new M)->m());
+$cl = function () { $inner = 'cl'; return include 'DIR/inc/a.php'; }; var_dump($cl());
+function gen() { $inner = 'gen'; $x = include 'DIR/inc/a.php'; yield $x; yield $counter; }
+foreach (gen() as $v) var_dump($v);
+"#
+    .replace("DIR", &dir.display().to_string());
+    let out = run_script(&main);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        out,
+        r#"string(15) "ret:outer value"
+string(14) "set by include"
+string(11) "outer value"
+int(1)
+string(18) "ret:set by include"
+int(2)
+bool(true)
+bool(true)
+array(8) {
+  [0]=>
+  string(5) "inner"
+  [1]=>
+  string(1) "r"
+  [2]=>
+  string(4) "seen"
+  [3]=>
+  string(7) "counter"
+  [4]=>
+  string(2) "r2"
+  [5]=>
+  string(6) "byname"
+  [6]=>
+  string(6) "nested"
+  [7]=>
+  string(2) "vn"
+}
+string(18) "dynamic in include"
+string(21) "nested set by include"
+bool(false)
+string(23) "set by include via eval"
+from d with L
+array(12) {
+  [0]=>
+  string(5) "inner"
+  [1]=>
+  string(1) "r"
+  [2]=>
+  string(4) "seen"
+  [3]=>
+  string(7) "counter"
+  [4]=>
+  string(2) "r2"
+  [5]=>
+  string(4) "vars"
+  [6]=>
+  string(6) "byname"
+  [7]=>
+  string(6) "nested"
+  [8]=>
+  string(4) "code"
+  [9]=>
+  string(5) "local"
+  [10]=>
+  string(1) "e"
+  [11]=>
+  string(2) "vn"
+}
+in c: M M
+string(1) "P"
+string(6) "ret:cl"
+string(7) "ret:gen"
+int(1)
+"#
+    );
+}
+
+/// An include from a method on C's ops: the included file's frame has its
+/// includer's scope (`new_op_array->scope = EX(func)->op_array.scope`: a
+/// private static method of the class reached, `static::` in a closure)
+/// and `$this` or called scope; from file scope, the private method's
+/// error.
+#[test]
+fn includes_from_methods_have_the_includers_scope() {
+    let dir = std::env::temp_dir().join(format!(
+        "php-vm-zend-scoped-includes-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(dir.join("inc")).expect("temp dir");
+    std::fs::write(
+        dir.join("inc").join("k.php"),
+        r#"<?php
+$got = Q2::hidden();
+$cl = function () { return static::class . '/' . get_called_class(); };
+return [$got, $cl(), $mine ?? 'no mine'];
+"#,
+    )
+    .expect("write");
+    let main = r#"<?php
+class Q2 {
+    private static function hidden() { return 'private reached'; }
+    public static function viaStatic() { $mine = 'static m'; return include 'DIR/inc/k.php'; }
+    public function viaObject() { $mine = 'obj m'; return include 'DIR/inc/k.php'; }
+}
+class Q3 extends Q2 {}
+try { var_dump(include 'DIR/inc/k.php'); } catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+var_dump(Q2::viaStatic(), Q3::viaStatic(), (new Q3)->viaObject());
+"#.replace("DIR", &dir.display().to_string());
+    let out = run_script(&main);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        out,
+        r#"Error: Call to private method Q2::hidden() from global scope
+array(3) {
+  [0]=>
+  string(15) "private reached"
+  [1]=>
+  string(5) "Q2/Q2"
+  [2]=>
+  string(8) "static m"
+}
+array(3) {
+  [0]=>
+  string(15) "private reached"
+  [1]=>
+  string(5) "Q3/Q3"
+  [2]=>
+  string(8) "static m"
+}
+array(3) {
+  [0]=>
+  string(15) "private reached"
+  [1]=>
+  string(5) "Q3/Q3"
+  [2]=>
+  string(5) "obj m"
+}
 "#
     );
 }

@@ -178,8 +178,18 @@ pub unsafe fn frame_scope(
                         .and_then(|lc| vm.classes.get(lc.as_slice()).cloned());
                     if let Some(c) = &c {
                         oa.scope_ptr.set(std::rc::Rc::as_ptr(c) as usize);
+                        return c.clone().into();
                     }
-                    return c;
+                    // An included file's or `eval()`'d code (`ZEND_CALL_CODE`)
+                    // has its includer's scope (`new_op_array->scope =
+                    // EX(func)->op_array.scope`).
+                    if (*ex).call_info() & crate::vm_stack::call_info::CODE != 0
+                        && !(*ex).prev_execute_data.is_null()
+                    {
+                        ex = (*ex).prev_execute_data;
+                        continue;
+                    }
+                    return None;
                 }
                 PREPARED_CALL => {
                     if let Some(c) = &(&*(*ex).func.cast::<PreparedCall>()).call {
@@ -5977,20 +5987,26 @@ unsafe fn zend_isset_isempty_prop_handler<
         } else {
             (*cp).deref()
         };
-        let name = if T2 == IS_CV && (*np).is_undef() {
+        // `GET_OP2_ZVAL_PTR(BP_VAR_R)`: an undefined name warned about
+        // first; then a container that is no object answers without the
+        // name read as a string (`isset_object_finish`).
+        let undef_name = T2 == IS_CV && (*np).is_undef();
+        if undef_name {
             zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
-            ZStr::empty()
-        } else {
-            match (*np).kind() {
-                php_runtime::Kind::Str(s) => s.clone(),
-                _ => vm.to_zstr(&(*np).deref())?,
-            }
-        };
+        }
         let r = match c.as_object() {
             Some(o) => {
                 let o = o.clone();
+                let name = if undef_name {
+                    Ok(ZStr::empty())
+                } else {
+                    match (*np).kind() {
+                        php_runtime::Kind::Str(s) => Ok(s.clone()),
+                        _ => vm.to_zstr(&(*np).deref()),
+                    }
+                };
                 // Its answer is `isset()`'s or `empty()`'s.
-                vm.has_property(&o, &name, EMPTY)
+                name.and_then(|name| vm.has_property(&o, &name, EMPTY))
             }
             None => Ok(EMPTY),
         };
@@ -6705,7 +6721,15 @@ unsafe fn zend_include_or_eval_handler<const T1: u8>(
             8 => K::Require,
             _ => K::RequireOnce,
         };
-        let r = vm.zend_include(kind, v)?;
+        // (In a function, or an include run in one: its symbol table.)
+        let ci = (*ex).call_info();
+        let r = if ci & crate::vm_stack::call_info::CODE == 0
+            || ci & crate::vm_stack::call_info::HAS_SYMBOL_TABLE != 0
+        {
+            vm.zend_include_in_function(kind, v, ex)?
+        } else {
+            vm.zend_include(kind, v)?
+        };
         if (*opline).result_type != IS_UNUSED {
             ptr::write(ex_var(ex, (*opline).result), r);
         }
@@ -8651,7 +8675,13 @@ unsafe fn zend_assign_handler<const T1: u8, const T2: u8>(
     // SAFETY: the op's operands and result slot.
     unsafe {
         let src = operand::<T2>(ex, opline, (*opline).op2);
-        if T2 == IS_TMP_VAR {
+        // A `VAR` holding a reference (`$a = ($b = &$c)`): its value
+        // (`zend_assign_to_variable`'s `ZVAL_DEREF`, the reference
+        // released), then as a temporary.
+        if T2 == IS_VAR && (*src).is_reference() {
+            (*src).unwrap_reference();
+        }
+        if T2 & (IS_TMP_VAR | IS_VAR) != 0 {
             // `zend_assign_to_variable` of a temporary to a variable holding
             // nothing counted (no reference, nothing to release):
             // `ZVAL_COPY_VALUE`, the temporary consumed as it is.
@@ -9302,6 +9332,20 @@ unsafe fn zend_init_fcall_by_name_handler<const NS: bool>(
             .add((*opline).result as usize)
             .cast::<usize>();
         let mut fbc = *slot as *const OpArray;
+        // An internal function found before (`CACHED_PTR`): its record.
+        if !fbc.is_null() && *fbc.cast::<u8>() == ZEND_INTERNAL_FUNCTION {
+            let num_args = (*opline).extended_value;
+            let call = (*vm.vm_stack).push_call_frame(
+                CALL_FRAME_SLOT + num_args as usize,
+                call_info::NESTED,
+                fbc.cast(),
+                num_args,
+                0,
+            );
+            (*call).prev_execute_data = (*ex).call;
+            (*ex).call = call;
+            return next(opline);
+        }
         if fbc.is_null() {
             std::hint::cold_path();
             let mut lc = rt_constant(opline, (*opline).op2).add(1);
@@ -9325,7 +9369,13 @@ unsafe fn zend_init_fcall_by_name_handler<const NS: bool>(
                     (*ex).opline = opline.cast();
                     let num_args = (*opline).extended_value;
                     let rec: *const u8 = match vm.functions.get(name.as_bytes()).cloned() {
-                        Some(crate::func::Func::Builtin(_)) => internal_function(vm, name).cast(),
+                        // (Cached: `CACHE_PTR(opline->result.num, fbc)`, the
+                        // record lives as long as the function.)
+                        Some(crate::func::Func::Builtin(_)) => {
+                            let f = internal_function(vm, name);
+                            *slot = f as usize;
+                            f.cast()
+                        }
                         Some(f @ crate::func::Func::User(_)) => {
                             let display = f.name().clone();
                             let pending = crate::vm::PendingCall::new(f);
@@ -10040,16 +10090,27 @@ unsafe fn zend_fetch_var_handler<const IS: bool>(
                 return Err(t);
             }
         };
-        let found = global_var_value(vm, &name);
+        let ext = (*opline).extended_value;
+        let found = var_value(vm, ex, ext, &name);
         let v = match found {
             Some(v) => v,
+            // `zend_fetch_this_var`: `$$name` naming `this`.
+            None if name.as_bytes() == b"this" => {
+                let this = frame_this(ex).cloned();
+                ptr::write(
+                    ex_var(ex, (*opline).result),
+                    this.as_ref()
+                        .map_or(Value::Null, |o| Value::Object(o.clone())),
+                );
+                if this.is_none() && !IS {
+                    vm.warning("Undefined variable $this")?;
+                }
+                return next(opline);
+            }
             None => {
                 ptr::write(ex_var(ex, (*opline).result), Value::Null);
                 if !IS {
-                    vm.warning(&format!(
-                        "Undefined global variable ${}",
-                        name.to_string_lossy()
-                    ))?;
+                    vm.warning(&undefined_var_message(ext, &name))?;
                 }
                 return next(opline);
             }
@@ -10145,7 +10206,22 @@ unsafe fn zend_fetch_var_w_handler<const TYPE: u8>(
                 return Err(t);
             }
         };
-        let slot = global_var_slot(vm, &name, TYPE != VAR_UNSET);
+        let ext = (*opline).extended_value;
+        let slot = var_slot(vm, ex, ext, &name, TYPE != VAR_UNSET);
+        // `zend_fetch_this_var`: `$$name` naming `this`, which is not
+        // written.
+        if name.as_bytes() == b"this"
+            && slot.is_none_or(|s| (*s).is_undef())
+            && ext & ZEND_FETCH_LOCAL != 0
+        {
+            ptr::write(result, Value::UNDEF);
+            let msg = if TYPE == VAR_UNSET {
+                "Cannot unset $this"
+            } else {
+                "Cannot re-assign $this"
+            };
+            return Err(vm.throw_error("Error", msg));
+        }
         let slot = match slot {
             Some(s) if !(*s).is_undef() => s,
             _ if TYPE == VAR_UNSET => {
@@ -10154,17 +10230,14 @@ unsafe fn zend_fetch_var_w_handler<const TYPE: u8>(
             }
             s => {
                 let s = if TYPE == VAR_RW {
-                    let w = vm.warning(&format!(
-                        "Undefined global variable ${}",
-                        name.to_string_lossy()
-                    ));
+                    let w = vm.warning(&undefined_var_message(ext, &name));
                     if let Err(t) = w {
                         ptr::write(result, Value::Null);
                         return Err(t);
                     }
                     // (Found again: the handler may have added to the
                     // table, or set the variable.)
-                    global_var_slot(vm, &name, true)
+                    var_slot(vm, ex, ext, &name, true)
                 } else {
                     s
                 };
@@ -10199,6 +10272,352 @@ unsafe fn zend_fetch_var_func_arg_handler(
             zend_fetch_var_handler::<false>(vm, ex, opline)
         }
     }
+}
+
+/// A function's own symbol table on C's ops (`EX(symbol_table)`, which
+/// `zend_rebuild_symbol_table` makes on first need: `$$name`, `compact()`,
+/// `extract()`, `get_defined_vars()`, an include in the function): every
+/// variable by name, in C's order (the compiled variables first). A
+/// compiled variable of the frame attached to the table holds its own
+/// value, the table's slot of it staying undefined (C's `IS_INDIRECT`
+/// entry); any other variable's value is the table's. An include run in
+/// the function attaches its own frame while it runs
+/// (`zend_attach_symbol_table`, `zend_detach_symbol_table`).
+pub(crate) struct FunctionSymbolTable {
+    /// The variables by name.
+    pub(crate) vars: std::rc::Rc<std::cell::RefCell<crate::vm::VarStore>>,
+    /// The frame whose compiled variables hold their values.
+    attached: std::cell::Cell<*mut ExecuteData>,
+}
+
+impl FunctionSymbolTable {
+    /// The slot of variable `name`: the attached frame's compiled variable
+    /// of that name, else the table's own (added, undefined, when `add`).
+    ///
+    /// # Safety
+    /// The attached frame is live; the pointer is used before anything
+    /// adds to the table.
+    #[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`, `EX(symbol_table)` a table
+    pub(crate) unsafe fn slot(&self, name: &[u8], add: bool) -> Option<*mut Value> {
+        // SAFETY: the caller's.
+        unsafe {
+            let att = self.attached.get();
+            if !att.is_null() {
+                let oa: &OpArray = &*(*att).func.cast::<OpArray>();
+                if let Some(i) = oa.vars.iter().position(|v| v.as_bytes() == name) {
+                    return Some(ExecuteData::var_num(att, i));
+                }
+            }
+            let mut s = self.vars.borrow_mut();
+            let at = if add {
+                s.find_or_add(name)
+            } else {
+                s.find(name)?
+            };
+            s.slots.get_mut(at as usize).map(std::ptr::from_mut)
+        }
+    }
+}
+
+/// `zend_rebuild_symbol_table` of frame `ex`: the function's own table
+/// (made the first time, an entry for each compiled variable, attached to
+/// the frame); null for file-scope code (the main script, or an include
+/// run from it), whose table is the global one.
+///
+/// # Safety
+/// `ex` is a live frame on C's ops.
+#[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`, `EX(symbol_table)` a table
+pub(crate) unsafe fn function_symbol_table(ex: *mut ExecuteData) -> *const FunctionSymbolTable {
+    use crate::vm_stack::call_info;
+    // SAFETY: the caller's.
+    unsafe {
+        let ci = (*ex).call_info();
+        if ci & call_info::HAS_SYMBOL_TABLE != 0 {
+            return (*ex).symbol_table.cast_const().cast();
+        }
+        if ci & call_info::CODE != 0 {
+            return ptr::null();
+        }
+        let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
+        let t = Box::new(FunctionSymbolTable {
+            vars: std::rc::Rc::new(std::cell::RefCell::new(crate::vm::VarStore::with_names(
+                &oa.vars,
+            ))),
+            attached: std::cell::Cell::new(ex),
+        });
+        let p = Box::into_raw(t);
+        (*ex).symbol_table = p.cast();
+        (*ex).add_call_flag(call_info::HAS_SYMBOL_TABLE);
+        p
+    }
+}
+
+/// `zend_clean_and_cache_symbol_table` of a function frame `ex` that has
+/// its own table (`ZEND_CALL_HAS_SYMBOL_TABLE`, not an include's, which
+/// shares its function's): its variables released, after the compiled
+/// ones.
+///
+/// # Safety
+/// `ex` is a frame being left; its compiled variables are released.
+#[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`, `EX(symbol_table)` a table
+pub(crate) unsafe fn release_symbol_table(ex: *mut ExecuteData) {
+    use crate::vm_stack::call_info;
+    // SAFETY: the caller's; the table was made by `function_symbol_table`.
+    unsafe {
+        let ci = (*ex).call_info();
+        if ci & (call_info::HAS_SYMBOL_TABLE | call_info::CODE) == call_info::HAS_SYMBOL_TABLE {
+            (*ex).del_call_flag(call_info::HAS_SYMBOL_TABLE);
+            drop(Box::from_raw(
+                (*ex).symbol_table.cast::<FunctionSymbolTable>(),
+            ));
+        }
+    }
+}
+
+/// `zend_detach_symbol_table` of the frame attached to function table `t`:
+/// each of its compiled variables' values moved into the table (the frame's
+/// slot left undefined), the table attached to no frame until
+/// [`table_attach`].
+///
+/// # Safety
+/// The attached frame is live.
+#[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`, `EX(symbol_table)` a table
+pub(crate) unsafe fn table_detach(t: &FunctionSymbolTable) -> *mut ExecuteData {
+    // SAFETY: the caller's.
+    unsafe {
+        let att = t.attached.replace(ptr::null_mut());
+        if att.is_null() {
+            return att;
+        }
+        let oa: &OpArray = &*(*att).func.cast::<OpArray>();
+        for (i, name) in oa.vars.iter().enumerate() {
+            let v = ptr::replace(ExecuteData::var_num(att, i), Value::UNDEF);
+            let old = {
+                let mut s = t.vars.borrow_mut();
+                let at = s.find_or_add(name.as_bytes()) as usize;
+                s.slots.get_mut(at).map(|slot| std::mem::replace(slot, v))
+            };
+            drop(old);
+        }
+        att
+    }
+}
+
+/// `zend_attach_symbol_table` of frame `ex` to function table `t`: each of
+/// its compiled variables takes its value out of the table (an entry added,
+/// undefined, for one the table lacks).
+///
+/// # Safety
+/// `ex` is live; its compiled variables are undefined (detached).
+#[allow(clippy::cast_ptr_alignment)] // `EX(func)` an `OpArray`, `EX(symbol_table)` a table
+pub(crate) unsafe fn table_attach(t: &FunctionSymbolTable, ex: *mut ExecuteData) {
+    // SAFETY: the caller's.
+    unsafe {
+        let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
+        let mut s = t.vars.borrow_mut();
+        for (i, name) in oa.vars.iter().enumerate() {
+            let at = s.find_or_add(name.as_bytes()) as usize;
+            let v = s
+                .slots
+                .get_mut(at)
+                .map_or(Value::UNDEF, |slot| std::mem::replace(slot, Value::UNDEF));
+            ptr::write(ExecuteData::var_num(ex, i), v);
+        }
+        drop(s);
+        t.attached.set(ex);
+    }
+}
+
+/// A variable of the symbol table of the user code on C's ops that called
+/// the builtin running now (`zend_hash_find` in its table, through an
+/// `IS_INDIRECT` entry to a compiled variable).
+#[derive(Debug, Clone)]
+pub enum ZendCallerVar {
+    /// No such variable.
+    Missing,
+    /// A compiled variable that is not set.
+    Undefined,
+    /// A variable's value (a reference as it is).
+    Defined(Value),
+}
+
+impl Vm {
+    /// The innermost user frame on C's ops below the builtin running now,
+    /// when its caller is code on C's ops.
+    fn zend_caller_user_frame(&self) -> Option<*mut ExecuteData> {
+        if !self.caller_on_zend() {
+            return None;
+        }
+        // SAFETY: the chain of live frames on C's ops.
+        unsafe {
+            let mut ex = self.current_execute_data;
+            while !ex.is_null() && !is_user_code((*ex).func) {
+                ex = (*ex).prev_execute_data;
+            }
+            (!ex.is_null()).then_some(ex)
+        }
+    }
+
+    /// The slot of variable `name` in the symbol table of frame `ex`
+    /// (`zend_rebuild_symbol_table`): a function's own, or the global
+    /// table for file-scope code; its compiled variable's slot, else the
+    /// table's (added, undefined, when `add`).
+    ///
+    /// # Safety
+    /// `ex` is a live frame on C's ops; the pointer is used before
+    /// anything adds to the table.
+    unsafe fn zend_frame_var_slot(
+        &mut self,
+        ex: *mut ExecuteData,
+        name: &[u8],
+        add: bool,
+    ) -> Option<*mut Value> {
+        // SAFETY: the caller's.
+        unsafe {
+            let t = function_symbol_table(ex);
+            if t.is_null() {
+                global_var_slot(self, &ZStr::from(name), add)
+            } else {
+                (*t).slot(name, add)
+            }
+        }
+    }
+
+    /// Variable `name` of the symbol table of the code on C's ops that
+    /// called the builtin running now (`compact()`, `extract()`); `None`
+    /// when the caller is not on C's ops.
+    pub fn zend_caller_var(&mut self, name: &[u8]) -> Option<ZendCallerVar> {
+        let ex = self.zend_caller_user_frame()?;
+        // SAFETY: the caller's live frame; the slot read at once.
+        unsafe {
+            Some(match self.zend_frame_var_slot(ex, name, false) {
+                None => ZendCallerVar::Missing,
+                Some(p) if (*p).is_undef() => ZendCallerVar::Undefined,
+                Some(p) => ZendCallerVar::Defined((*p).clone()),
+            })
+        }
+    }
+
+    /// Writes `value` to variable `name` of that table (made when
+    /// missing): into the reference it holds when `through_ref` (`$name =
+    /// $value`), else replacing what it holds (an `EXTR_REFS` binding, a
+    /// new variable). The old value is released at once (a possible cycle
+    /// root; its destructor runs when it was the last handle). `false` when
+    /// the caller is not on C's ops.
+    pub fn zend_caller_var_set(&mut self, name: &[u8], value: Value, through_ref: bool) -> bool {
+        let Some(ex) = self.zend_caller_user_frame() else {
+            return false;
+        };
+        // SAFETY: the caller's live frame; the slot written at once.
+        unsafe {
+            let Some(p) = self.zend_frame_var_slot(ex, name, true) else {
+                return false;
+            };
+            let old = match (*p).as_php_ref() {
+                Some(r) if through_ref => {
+                    let r = r.clone();
+                    r.replace(value)
+                }
+                _ => ptr::replace(p, value),
+            };
+            crate::gc::possible_root(&old);
+            drop(old);
+        }
+        true
+    }
+
+    /// Every variable that is set in that table, in its order, with its
+    /// value (`zend_array_dup` of it: `get_defined_vars()`); `None` when
+    /// the caller is not on C's ops.
+    pub fn zend_caller_defined_vars(&mut self) -> Option<Vec<(ZStr, Value)>> {
+        let ex = self.zend_caller_user_frame()?;
+        // SAFETY: the caller's live frame; each slot read at once.
+        unsafe {
+            let t = function_symbol_table(ex);
+            let names: Vec<ZStr> = if t.is_null() {
+                // The compiled variables of the frame holding the global
+                // table's are among its names (`zend_attach_symbol_table`).
+                self.globals.borrow().names.iter().cloned().collect()
+            } else {
+                (*t).vars.borrow().names.iter().cloned().collect()
+            };
+            let mut out = Vec::with_capacity(names.len());
+            for name in names {
+                if let Some(p) = self.zend_frame_var_slot(ex, name.as_bytes(), false) {
+                    if !(*p).is_undef() {
+                        out.push((name, (*p).clone()));
+                    }
+                }
+            }
+            Some(out)
+        }
+    }
+}
+
+/// `zend_get_target_symbol_table` of a by-name fetch (its fetch type
+/// `ext`): the global table (null) for `ZEND_FETCH_GLOBAL`/`_LOCK` and in
+/// file-scope code, else the frame's own (`ZEND_FETCH_LOCAL` in a
+/// function).
+///
+/// # Safety
+/// `ex` is a live frame on C's ops.
+unsafe fn target_symbol_table(ex: *mut ExecuteData, ext: u32) -> *const FunctionSymbolTable {
+    if ext & (ZEND_FETCH_GLOBAL | ZEND_FETCH_GLOBAL_LOCK) != 0 {
+        return ptr::null();
+    }
+    // SAFETY: the caller's.
+    unsafe { function_symbol_table(ex) }
+}
+
+/// The slot of variable `name` in the table a by-name fetch targets
+/// ([`target_symbol_table`]).
+///
+/// # Safety
+/// As [`global_var_slot`].
+unsafe fn var_slot(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    ext: u32,
+    name: &ZStr,
+    add: bool,
+) -> Option<*mut Value> {
+    // SAFETY: the caller's.
+    unsafe {
+        let t = target_symbol_table(ex, ext);
+        if t.is_null() {
+            global_var_slot(vm, name, add)
+        } else {
+            (*t).slot(name.as_bytes(), add)
+        }
+    }
+}
+
+/// The value of variable `name` in the table a by-name fetch targets, if
+/// it is set.
+///
+/// # Safety
+/// As [`global_var_value`].
+unsafe fn var_value(vm: &mut Vm, ex: *mut ExecuteData, ext: u32, name: &ZStr) -> Option<Value> {
+    // SAFETY: the caller's.
+    unsafe {
+        let t = target_symbol_table(ex, ext);
+        if t.is_null() {
+            return global_var_value(vm, name);
+        }
+        let p = (*t).slot(name.as_bytes(), false)?;
+        (!(*p).is_undef()).then(|| (*p).deref())
+    }
+}
+
+/// "Undefined variable $x" of a by-name fetch, "Undefined global variable
+/// $x" for `ZEND_FETCH_GLOBAL` (`zend_fetch_var_address_helper`).
+fn undefined_var_message(ext: u32, name: &ZStr) -> String {
+    let global = if ext & ZEND_FETCH_GLOBAL != 0 {
+        "global "
+    } else {
+        ""
+    };
+    format!("Undefined {global}variable ${}", name.to_string_lossy())
 }
 
 /// The slot of global variable `name` (`EG(symbol_table)`'s, through its
@@ -10375,7 +10794,7 @@ unsafe fn zend_unset_var_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *con
             drop(ptr::replace(p, Value::UNDEF));
         }
         let name = name?;
-        if let Some(slot) = global_var_slot(vm, &name, false) {
+        if let Some(slot) = var_slot(vm, ex, (*opline).extended_value, &name, false) {
             let old = ptr::replace(slot, Value::UNDEF);
             if old.is_refcounted() {
                 zval_ptr_dtor(old);
@@ -10417,7 +10836,15 @@ unsafe fn zend_isset_isempty_var_handler<const SB: u8>(
             drop(ptr::replace(p, Value::UNDEF));
         }
         let name = name?;
-        let result = match global_var_value(vm, &name) {
+        let ext = (*opline).extended_value & !ZEND_ISEMPTY;
+        let found = match var_value(vm, ex, ext, &name) {
+            // (`$$name` naming `this`: the frame's object.)
+            None if name.as_bytes() == b"this" && ext & ZEND_FETCH_LOCAL != 0 => {
+                frame_this(ex).map(|o| Value::Object(o.clone()))
+            }
+            v => v,
+        };
+        let result = match found {
             None => empty,
             Some(v) if empty => !v.to_bool(vm).map_err(|e| vm.rt_throw(e))?,
             Some(v) => v.ty() > ty::NULL,
@@ -10766,6 +11193,8 @@ unsafe fn zend_leave_full(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bool) ->
                 zval_ptr_dtor(ptr::replace(cv, Value::UNDEF));
             }
         }
+        // `zend_clean_and_cache_symbol_table`.
+        release_symbol_table(ex);
         if ci & call_info::HAS_EXTRA_NAMED_PARAMS != 0 {
             free_extra_named_params(ex);
         }
@@ -10819,6 +11248,7 @@ unsafe fn zend_leave_extra_args(vm: &mut Vm, ex: *mut ExecuteData, unwinding: bo
                 zval_ptr_dtor(ptr::replace(cv, Value::UNDEF));
             }
         }
+        release_symbol_table(ex);
         free_extra_args(ex, f);
         free_extra_named_params(ex);
         if (*ex).call_info() & crate::vm_stack::call_info::RELEASE_THIS != 0 {
@@ -13930,14 +14360,22 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
         {
             Some(h!(FetchVarW<VAR_W>))
         }
-        op::FETCH_RW if opline.extended_value == ZEND_FETCH_GLOBAL => Some(h!(FetchVarW<VAR_RW>)),
-        op::FETCH_UNSET if opline.extended_value == ZEND_FETCH_GLOBAL => {
+        op::FETCH_RW if matches!(opline.extended_value, ZEND_FETCH_GLOBAL | ZEND_FETCH_LOCAL) => {
+            Some(h!(FetchVarW<VAR_RW>))
+        }
+        op::FETCH_UNSET
+            if matches!(opline.extended_value, ZEND_FETCH_GLOBAL | ZEND_FETCH_LOCAL) =>
+        {
             Some(h!(FetchVarW<VAR_UNSET>))
         }
-        op::FETCH_FUNC_ARG if opline.extended_value == ZEND_FETCH_GLOBAL => {
+        op::FETCH_FUNC_ARG
+            if matches!(opline.extended_value, ZEND_FETCH_GLOBAL | ZEND_FETCH_LOCAL) =>
+        {
             Some(h!(FetchVarFuncArg))
         }
-        op::UNSET_VAR if opline.extended_value == ZEND_FETCH_GLOBAL => Some(h!(UnsetVar)),
+        op::UNSET_VAR if matches!(opline.extended_value, ZEND_FETCH_GLOBAL | ZEND_FETCH_LOCAL) => {
+            Some(h!(UnsetVar))
+        }
         op::FETCH_GLOBALS => Some(h!(FetchGlobals)),
         op::JMP_FRAMELESS if opline.op1_type == IS_CONST => Some(h!(JmpFrameless)),
         op::SEPARATE if opline.op1_type == IS_VAR => Some(h!(Separate)),
@@ -13965,7 +14403,9 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
         op::FETCH_STATIC_PROP_FUNC_ARG if opline.op1_type == IS_CONST => {
             Some(h!(FetchStaticPropAddr<SP_FUNC_ARG>))
         }
-        op::ISSET_ISEMPTY_VAR if opline.extended_value & ZEND_FETCH_GLOBAL != 0 => {
+        op::ISSET_ISEMPTY_VAR
+            if opline.extended_value & (ZEND_FETCH_GLOBAL | ZEND_FETCH_LOCAL) != 0 =>
+        {
             match opline.result_type & (IS_SMART_BRANCH_JMPZ | IS_SMART_BRANCH_JMPNZ) {
                 IS_SMART_BRANCH_JMPZ => Some(h!(IssetIsemptyVar<1>)),
                 IS_SMART_BRANCH_JMPNZ => Some(h!(IssetIsemptyVar<2>)),
@@ -14049,8 +14489,12 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
         // `ZEND_DO_FCALL` does.)
         op::DO_FCALL_BY_NAME => Some(h!(DoFcall)),
         op::RECV => Some(h!(Recv)),
-        op::FETCH_R if opline.extended_value == ZEND_FETCH_GLOBAL => Some(h!(FetchVar<false>)),
-        op::FETCH_IS if opline.extended_value == ZEND_FETCH_GLOBAL => Some(h!(FetchVar<true>)),
+        op::FETCH_R if matches!(opline.extended_value, ZEND_FETCH_GLOBAL | ZEND_FETCH_LOCAL) => {
+            Some(h!(FetchVar<false>))
+        }
+        op::FETCH_IS if matches!(opline.extended_value, ZEND_FETCH_GLOBAL | ZEND_FETCH_LOCAL) => {
+            Some(h!(FetchVar<true>))
+        }
         op::RECV_INIT if opline.op2_type == IS_CONST => Some(h!(RecvInit)),
         op::RECV_INIT if opline.op2_type == IS_UNUSED => Some(h!(RecvInitAst)),
         op::ECHO => match opline.op1_type {
@@ -14117,13 +14561,15 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
         }),
         op::ASSIGN if opline.op1_type == IS_CV => match opline.op2_type {
             IS_CONST => Some(h!(Assign<IS_CV, IS_CONST>)),
-            IS_TMP_VAR | IS_VAR => Some(h!(Assign<IS_CV, IS_TMP_VAR>)),
+            IS_TMP_VAR => Some(h!(Assign<IS_CV, IS_TMP_VAR>)),
+            IS_VAR => Some(h!(Assign<IS_CV, IS_VAR>)),
             IS_CV => Some(h!(Assign<IS_CV, IS_CV>)),
             _ => None,
         },
         op::ASSIGN if opline.op1_type == IS_VAR => match opline.op2_type {
             IS_CONST => Some(h!(Assign<IS_VAR, IS_CONST>)),
-            IS_TMP_VAR | IS_VAR => Some(h!(Assign<IS_VAR, IS_TMP_VAR>)),
+            IS_TMP_VAR => Some(h!(Assign<IS_VAR, IS_TMP_VAR>)),
+            IS_VAR => Some(h!(Assign<IS_VAR, IS_VAR>)),
             IS_CV => Some(h!(Assign<IS_VAR, IS_CV>)),
             _ => None,
         },
@@ -14869,10 +15315,7 @@ impl Vm {
             .collect();
         let lookup = crate::zend_compile::InternalLookup(std::rc::Rc::new(move |lc: &[u8]| {
             let b = functions.get(lc)?;
-            let refused = matches!(
-                lc,
-                b"compact" | b"extract" | b"get_defined_vars" | b"assert"
-            ) || b.flags & flags::RETURN_REF != 0;
+            let refused = lc == b"assert" || b.flags & flags::RETURN_REF != 0;
             let params = &b.signature().params;
             Some(crate::zend_compile::Internal {
                 refused,
@@ -15105,6 +15548,7 @@ pub unsafe fn call_function(
         for i in 0..oa.last_var as usize {
             zval_ptr_dtor(ptr::replace(ExecuteData::var_num(ex, i), Value::UNDEF));
         }
+        release_symbol_table(ex);
         if (*ex).call_info() & call_info::CLOSURE != 0 {
             release_closure(ex);
         } else {
@@ -15194,6 +15638,22 @@ impl Vm {
             }
             Some((*ex).call_info() & crate::vm_stack::call_info::DYNAMIC != 0)
         }
+    }
+
+    /// `zend_forbid_dynamic_call()` of the builtin running now for code on
+    /// C's ops: its call is dynamic (`$f()`, `ZEND_CALL_DYNAMIC`), or a
+    /// callback another builtin made (`array_map('extract', ...)`, which
+    /// `zend_call_function` marks dynamic): the frame below the builtin's
+    /// is that builtin's, both made since C's ops were entered.
+    #[must_use]
+    pub fn zend_builtin_call_is_dynamic(&self) -> bool {
+        if self.zend_call_is_dynamic() == Some(true) {
+            return true;
+        }
+        let n = self.frames.len();
+        n >= 2
+            && n - 2 >= self.zend_old_base
+            && self.frames[n - 2].kind() == crate::vm::FrameKind::Builtin
     }
 
     /// `zend_set_local_var_str()` for a builtin whose caller is code on
@@ -15499,6 +15959,73 @@ pub(crate) fn run_code(vm: &mut Vm, oa: &OpArray, include: bool) -> VmResult<Val
         if include {
             vm.zend_main_detached = saved_detached;
         }
+        (*stack).free_call_frame(ex);
+        r
+    };
+    r.map(|()| ret)
+}
+
+/// What an include a function on C's ops makes runs with on the old ops
+/// (`Vm::zend_include_in_function`): the function's symbol table, `$this`,
+/// scope and called scope.
+pub(crate) struct ZendIncludeCtx {
+    pub(crate) vars: std::rc::Rc<std::cell::RefCell<crate::vm::VarStore>>,
+    pub(crate) this: Option<php_runtime::Obj>,
+    pub(crate) scope: Option<std::rc::Rc<crate::class::Class>>,
+    pub(crate) called: Option<std::rc::Rc<crate::class::Class>>,
+}
+
+/// An included file's code run on C's ops inside a function
+/// (`ZEND_INCLUDE_OR_EVAL`'s `ZEND_CALL_NESTED_CODE |
+/// ZEND_CALL_HAS_SYMBOL_TABLE` frame): its frame attached to the function's
+/// symbol table `t` (`zend_attach_symbol_table`), run, detached
+/// (`zend_detach_symbol_table`: its variables' values back in the table).
+/// Its return value.
+///
+/// # Safety
+/// `t` is the live table of a function frame suspended in the include.
+pub(crate) unsafe fn run_code_in_table(
+    vm: &mut Vm,
+    oa: &OpArray,
+    t: *const FunctionSymbolTable,
+) -> VmResult<Value> {
+    use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    let n = (oa.last_var + oa.t) as usize;
+    let stack = crate::vm_stack::current();
+    let mut ret = Value::Null;
+    // SAFETY: the caller's; the frame's slots are initialised before any
+    // op reads them.
+    let r = unsafe {
+        let ex = (*stack).push_call_frame(
+            CALL_FRAME_SLOT + n,
+            call_info::TOP | call_info::CODE | call_info::HAS_SYMBOL_TABLE,
+            std::ptr::from_ref::<OpArray>(oa).cast(),
+            0,
+            0,
+        );
+        (*ex).prev_execute_data = vm.current_execute_data;
+        (*ex).call = ptr::null_mut();
+        (*ex).symbol_table = t.cast_mut().cast();
+        // Its includer's `$this` or called scope (`Z_PTR(EX(This))`, its
+        // type), held by the includer.
+        let caller = vm.current_execute_data;
+        if !caller.is_null() {
+            (*ex).this.word = (*caller).this.word;
+            (*ex).this.type_info =
+                ((*ex).this.type_info & !0xffff) | ((*caller).this.type_info & 0xffff);
+        }
+        for i in 0..n {
+            ptr::write(ExecuteData::var_num(ex, i), Value::UNDEF);
+        }
+        table_attach(&*t, ex);
+        (*ex).opline = oa.block.ops().as_ptr().cast();
+        (*ex).return_value = &raw mut ret;
+        fresh_run_time_cache(oa);
+        (*ex).run_time_cache = oa.cache.as_ptr().cast_mut().cast();
+        let saved_base = std::mem::replace(&mut vm.zend_old_base, vm.frames.len());
+        let r = execute_ex(vm, ex);
+        vm.zend_old_base = saved_base;
+        table_detach(&*t);
         (*stack).free_call_frame(ex);
         r
     };
@@ -15869,6 +16396,7 @@ impl ZendGenFrame {
             for i in 0..oa.last_var as usize {
                 zval_ptr_dtor(ptr::replace(ExecuteData::var_num(ex, i), Value::UNDEF));
             }
+            release_symbol_table(ex);
             if (*ex).call_info() & crate::vm_stack::call_info::RELEASE_THIS != 0 {
                 release_this(ex);
             }
@@ -16348,6 +16876,19 @@ pub(crate) unsafe fn zend_unfinished_execution_gc(
             let ci = (*ex).call_info();
             for i in 0..oa.last_var as usize {
                 f(GcRef::Value(&*ExecuteData::var_num(ex, i)));
+            }
+            // Its own symbol table's variables.
+            if ci & (call_info::HAS_SYMBOL_TABLE | call_info::CODE) == call_info::HAS_SYMBOL_TABLE {
+                #[allow(clippy::cast_ptr_alignment)] // a function's table
+                let t = &*(*ex)
+                    .symbol_table
+                    .cast_const()
+                    .cast::<FunctionSymbolTable>();
+                if let Ok(vars) = t.vars.try_borrow() {
+                    for v in &vars.slots {
+                        f(GcRef::Value(v));
+                    }
+                }
             }
             if ci & call_info::FREE_EXTRA_ARGS != 0 {
                 let first = (oa.last_var + oa.t) as usize;

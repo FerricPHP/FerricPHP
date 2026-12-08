@@ -1848,6 +1848,18 @@ impl Vm {
 
     /// `include`/`require`/`eval`. Returns `true` if a frame was pushed.
     #[allow(clippy::too_many_lines)]
+    /// The value of an include that runs nothing (an `_once` already
+    /// included, a failure): the including frame's temporary `dst`, or, for
+    /// an include a function on C's ops makes, the value it returns
+    /// (`Vm::zend_include_in_function`).
+    fn include_result(&mut self, dst: u32, v: Value) {
+        if self.zend_include_ctx.is_some() {
+            self.zend_include_value = Some(v);
+        } else {
+            self.set_tmp(dst, v);
+        }
+    }
+
     pub(crate) fn op_include(&mut self, kind: IncludeKind, v: Value, dst: u32) -> VmResult<bool> {
         let s = self.to_zstr(&v)?;
         if kind == IncludeKind::Eval {
@@ -1921,7 +1933,7 @@ impl Vm {
                     if matches!(kind, IncludeKind::IncludeOnce | IncludeKind::RequireOnce)
                         && self.included_set.contains(&cached_path)
                     {
-                        self.set_tmp(dst, Value::Bool(true));
+                        self.include_result(dst, Value::Bool(true));
                         return Ok(false);
                     }
                     if !self.source_filter_may_rewrite(&cached_path) {
@@ -1940,7 +1952,7 @@ impl Vm {
                 if matches!(kind, IncludeKind::IncludeOnce | IncludeKind::RequireOnce)
                     && self.included_set.contains(&s)
                 {
-                    self.set_tmp(dst, Value::Bool(true));
+                    self.include_result(dst, Value::Bool(true));
                     return Ok(false);
                 }
                 if !self.source_filter_may_rewrite(&s) {
@@ -1979,7 +1991,7 @@ impl Vm {
         if matches!(kind, IncludeKind::IncludeOnce | IncludeKind::RequireOnce)
             && self.included_set.contains(&real_z)
         {
-            self.set_tmp(dst, Value::Bool(true));
+            self.include_result(dst, Value::Bool(true));
             return Ok(false);
         }
         // A script cache serves the include without the file being read,
@@ -2118,7 +2130,7 @@ impl Vm {
         if matches!(kind, IncludeKind::IncludeOnce | IncludeKind::RequireOnce)
             && self.included_set.contains(&path)
         {
-            self.set_tmp(dst, Value::Bool(true));
+            self.include_result(dst, Value::Bool(true));
             return Ok(false);
         }
         if self.included_set.insert(path.clone()) {
@@ -2142,7 +2154,7 @@ impl Vm {
         if matches!(kind, IncludeKind::IncludeOnce | IncludeKind::RequireOnce)
             && self.included_set.contains(&path)
         {
-            self.set_tmp(dst, Value::Bool(true));
+            self.include_result(dst, Value::Bool(true));
             return Ok(false);
         }
         if self.included_set.insert(path.clone()) {
@@ -2190,7 +2202,7 @@ impl Vm {
             s.as_bytes(),
             &format!("Failed opening '{n}' for inclusion (include_path='{ip}')"),
         )?;
-        self.set_tmp(dst, Value::Bool(false));
+        self.include_result(dst, Value::Bool(false));
         Ok(false)
     }
 
@@ -2209,6 +2221,19 @@ impl Vm {
         dst: u32,
         kind_name: Option<&str>,
     ) {
+        // An include a function on C's ops makes: its symbol table, `$this`
+        // and scopes; its value is the run's (`Vm::execute`).
+        if let Some(ctx) = self.zend_include_ctx.take() {
+            let mut f = Frame::with_vars(unit.main_code_to_run(), kind, ctx.vars, None);
+            *f.this_mut() = ctx.this;
+            *f.scope_mut() = ctx.scope;
+            *f.called_mut() = ctx.called;
+            f.set_ret(RetTarget::Discard);
+            *f.builtin_name_mut() = kind_name.map(ZStr::from);
+            self.frames.push(f);
+            self.observer_begin_top();
+            return;
+        }
         self.frame_mut().attach_symbol_table();
         self.frame_mut().sync_cvs_to_symtab();
         let vars = self.frame().vars().clone();
@@ -2314,6 +2339,80 @@ impl Vm {
         self.zend_set_main_detached(self.zend_main_detached.saturating_sub(1));
         let v = std::mem::replace(&mut self.frames[main].slots.tmps_mut()[0], saved);
         r.map(|ran| ran.unwrap_or(v))
+    }
+
+    /// `zend_include_or_eval` from a function on C's ops (frame `ex`, or an
+    /// include run in one): the include runs on the function's symbol
+    /// table (`zend_rebuild_symbol_table`; its variables all in the table
+    /// while the include runs, back in the frame after), with its `$this`
+    /// and scope. The file on C's ops when it compiles whole (a frame
+    /// attached to the table, its includer's `$this` and scope); otherwise,
+    /// and for `eval()`, on the old ops (its frame's variables the table),
+    /// as a call made from C's. Its value (`true` for an `_once` already
+    /// included, `false` for a failure).
+    ///
+    /// # Safety
+    /// `ex` is the live frame on C's ops running the include.
+    pub(crate) unsafe fn zend_include_in_function(
+        &mut self,
+        kind: IncludeKind,
+        v: Value,
+        ex: *mut crate::vm_stack::ExecuteData,
+    ) -> VmResult<Value> {
+        // SAFETY: the caller's; the table lives as long as its function's
+        // frame, suspended in this op.
+        unsafe {
+            let t = crate::zend_execute::function_symbol_table(ex);
+            let this = crate::zend_execute::frame_this(ex).cloned();
+            let scope = crate::zend_execute::frame_scope(self, ex);
+            let called = crate::zend_execute::frame_called(self, ex);
+            let att = crate::zend_execute::table_detach(&*t);
+            self.zend_include_ctx = Some(crate::zend_execute::ZendIncludeCtx {
+                vars: (*t).vars.clone(),
+                this,
+                scope,
+                called,
+            });
+            let r = (|| {
+                let was = std::mem::replace(&mut self.zend_including, true);
+                let opened = self.op_include(kind, v, 0);
+                self.zend_including = was;
+                self.zend_include_ctx = None;
+                // (Not run: an `_once` already included, a failure: its
+                // value set aside by `Vm::include_result`.)
+                if !opened? {
+                    self.zend_include_src = None;
+                    return Ok(None);
+                }
+                if let Some(oa) = self.zend_include_op_array() {
+                    // (The unit's code, which holds the op array, kept while
+                    // it runs.)
+                    let code = self.frames.pop().map(|f| f.code().clone());
+                    let oa: &crate::zend_execute::OpArray = &*oa;
+                    let r = crate::zend_execute::run_code_in_table(self, oa, t).map(Some);
+                    drop(code);
+                    return r;
+                }
+                // On the old ops: a call made from C's, the main script's
+                // variables the global table's while it runs (`$GLOBALS`,
+                // `global`).
+                let ex0 = std::mem::replace(&mut self.current_execute_data, std::ptr::null_mut());
+                let base = self.frames.len() - 1;
+                self.zend_bridges.push((base, ex0));
+                self.zend_set_main_detached(self.zend_main_detached + 1);
+                let r = self.execute(base);
+                self.zend_set_main_detached(self.zend_main_detached.saturating_sub(1));
+                self.zend_bridges.pop();
+                self.current_execute_data = ex0;
+                r.map(Some)
+            })();
+            if !att.is_null() {
+                crate::zend_execute::table_attach(&*t, att);
+            }
+            r.map(|ran| {
+                ran.unwrap_or_else(|| self.zend_include_value.take().unwrap_or(Value::Bool(true)))
+            })
+        }
     }
 
     /// Runs a file as `include` would from builtin code (e.g. the

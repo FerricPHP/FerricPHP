@@ -40,7 +40,7 @@ fn func_get_args(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
                     "func_get_args() cannot be called from the global scope",
                 ));
             }
-            if vm.zend_call_is_dynamic() == Some(true) {
+            if vm.zend_builtin_call_is_dynamic() {
                 return Err(called_dynamically(vm, "func_get_args"));
             }
             return Ok(crate::zend_execute::frame_args_from(ex, 0));
@@ -124,7 +124,7 @@ fn func_num_args(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
                     "func_num_args() must be called from a function context",
                 ));
             }
-            if vm.zend_call_is_dynamic() == Some(true) {
+            if vm.zend_builtin_call_is_dynamic() {
                 return Err(called_dynamically(vm, "func_num_args"));
             }
             return Ok(Value::Int(i64::from((*ex).num_args())));
@@ -2059,6 +2059,24 @@ fn register_shutdown_function(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn get_defined_vars(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
+    // Called from C's ops: the caller's symbol table
+    // (`zend_rebuild_symbol_table`), each variable that is set, a reference
+    // only the table holds unwrapped (`zend_array_dup`).
+    if vm.zend_builtin_call_is_dynamic() {
+        return Err(called_dynamically(vm, "get_defined_vars"));
+    }
+    if let Some(vars) = vm.zend_caller_defined_vars() {
+        let mut out = HashTable::new();
+        for (name, v) in vars {
+            // (The clone read holds the reference once more.)
+            let v = match v.kind() {
+                Kind::Reference(r) if r.refcount() <= 2 => r.get(),
+                _ => v,
+            };
+            out.insert(php_runtime::ArrayKey::Str(name), v);
+        }
+        return Ok(Value::Array(ZArray::from_table(out)));
+    }
     let Some(idx) = caller_idx(vm) else {
         return Ok(Value::Array(ZArray::new()));
     };
@@ -2097,15 +2115,64 @@ fn get_defined_vars(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
 }
 
 fn compact(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
+    // Called from C's ops: the caller's symbol table
+    // (`zend_rebuild_symbol_table`) and `$this`.
+    if vm.zend_builtin_call_is_dynamic() {
+        return Err(called_dynamically(vm, "compact"));
+    }
+    let args: Vec<Value> = a.values.iter().map(Value::deref).collect();
+    // Called from C's ops: the variables the arguments name, read from the
+    // caller's symbol table (`zend_rebuild_symbol_table`), and its `$this`.
+    if vm.caller_is_zend() {
+        fn names(v: &Value, out: &mut Vec<ZStr>, depth: u32) {
+            match v.kind() {
+                Kind::Str(s) => out.push(s.clone()),
+                Kind::Array(a) if depth < 64 => {
+                    for (_, x) in a {
+                        names(&x.deref(), out, depth + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut wanted = Vec::new();
+        for v in &args {
+            names(v, &mut wanted, 0);
+        }
+        let mut store = crate::vm::VarStore::with_names(&[]);
+        for n in &wanted {
+            if let Some(crate::zend_execute::ZendCallerVar::Defined(v)) =
+                vm.zend_caller_var(n.as_bytes())
+            {
+                let i = store.find_or_add(n.as_bytes()) as usize;
+                store.slots[i] = v;
+            }
+        }
+        let vars = std::rc::Rc::new(std::cell::RefCell::new(store));
+        // SAFETY: the chain of live frames on C's ops.
+        let this = unsafe { crate::zend_execute::frame_user_this(vm.current_execute_data) };
+        let mut out = HashTable::new();
+        for v in args {
+            add(vm, &vars, this.as_ref(), &v, &mut out, 0)?;
+        }
+        return Ok(Value::Array(ZArray::from_table(out)));
+    }
     let Some(idx) = caller_idx(vm) else {
         return Ok(Value::Array(ZArray::new()));
     };
     vm.frames[idx].attach_symbol_table();
     let mut out = HashTable::new();
     let vars = vm.frames[idx].vars().clone();
+    let this = vm
+        .frames
+        .iter()
+        .rev()
+        .nth(1)
+        .and_then(|f| f.this().cloned());
     fn add(
         vm: &mut Vm,
         vars: &std::rc::Rc<std::cell::RefCell<crate::vm::VarStore>>,
+        this: Option<&php_runtime::Obj>,
         v: &Value,
         out: &mut HashTable,
         depth: u32,
@@ -2121,14 +2188,8 @@ fn compact(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                     out.insert(ArrayKey::from_zstr(n), val.deref());
                 } else {
                     if n.as_bytes() == b"this" {
-                        if let Some(t) = vm
-                            .frames
-                            .iter()
-                            .rev()
-                            .nth(1)
-                            .and_then(|f| f.this().cloned())
-                        {
-                            out.insert(ArrayKey::Str(n.clone()), Value::Object(t));
+                        if let Some(t) = this {
+                            out.insert(ArrayKey::Str(n.clone()), Value::Object(t.clone()));
                             return Ok(());
                         }
                     }
@@ -2143,10 +2204,10 @@ fn compact(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                     return Err(vm.make_throw("Error", "Recursion detected"));
                 }
                 for (_, x) in arr {
-                    add(vm, vars, &x.deref(), out, depth + 1)?;
+                    add(vm, vars, this, &x.deref(), out, depth + 1)?;
                 }
             }
-            Kind::Reference(r) => add(vm, vars, &r.get(), out, depth)?,
+            Kind::Reference(r) => add(vm, vars, this, &r.get(), out, depth)?,
             _ => {
                 vm.warning(&format!(
                     "compact(): Argument #1 must be string or array of strings, {} given",
@@ -2156,17 +2217,16 @@ fn compact(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         }
         Ok(())
     }
-    let vals: Vec<Value> = a.values.iter().map(Value::deref).collect();
-    for v in vals {
-        add(vm, &vars, &v, &mut out, 0)?;
+    for v in args {
+        add(vm, &vars, this.as_ref(), &v, &mut out, 0)?;
     }
     Ok(Value::Array(ZArray::from_table(out)))
 }
 
 fn extract(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let Some(idx) = caller_idx(vm) else {
-        return Ok(Value::Int(0));
-    };
+    if vm.zend_builtin_call_is_dynamic() {
+        return Err(called_dynamically(vm, "extract"));
+    }
     let src = match a.values.first().map(|v| (v, v.kind())) {
         Some((_, Kind::Reference(r))) => r.get(),
         Some((v, _)) => v.clone(),
@@ -2177,12 +2237,74 @@ fn extract(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     };
     let flags_v = if a.has(1) { i(a, 1) } else { 0 };
     let prefix = if a.has(2) { s(a, 2) } else { ZStr::empty() };
+    // Called from C's ops: the caller's symbol table
+    // (`zend_rebuild_symbol_table`), its variables written in place.
+    if vm.caller_is_zend() {
+        let n = extract_into(&mut ZendExtract(vm), &arr, flags_v, &prefix);
+        return Ok(Value::Int(n));
+    }
+    let Some(idx) = caller_idx(vm) else {
+        return Ok(Value::Int(0));
+    };
+    vm.frames[idx].attach_symbol_table();
+    let mut vars = vm.frames[idx].vars().clone();
+    let n = extract_into(&mut vars, &arr, flags_v, &prefix);
+    vm.frames[idx].sync_from_symbol_table();
+    Ok(Value::Int(n))
+}
+
+/// Where `extract()` writes: a frame's variable table on the old ops, or
+/// the symbol table of a caller on C's ops.
+trait ExtractTarget {
+    /// Whether variable `name` is set.
+    fn exists(&mut self, name: &[u8]) -> bool;
+    /// Writes `v` to variable `name` (made when missing): into the
+    /// reference it holds when `through_ref`, else replacing it.
+    fn write(&mut self, name: &[u8], v: Value, through_ref: bool);
+}
+
+impl ExtractTarget for std::rc::Rc<std::cell::RefCell<crate::vm::VarStore>> {
+    fn exists(&mut self, name: &[u8]) -> bool {
+        // One borrow: `find` needs it mutably (it may build the name
+        // index), and the slot test reads through the same guard.
+        let mut st = self.borrow_mut();
+        st.find(name).is_some_and(|i| st.slots[i as usize].is_def())
+    }
+
+    fn write(&mut self, name: &[u8], v: Value, through_ref: bool) {
+        let mut st = self.borrow_mut();
+        let i = st.find_or_add(name) as usize;
+        let slot = &mut st.slots[i];
+        match slot.kind() {
+            Kind::Reference(r) if through_ref => r.set(v),
+            _ => slot.set(v),
+        }
+    }
+}
+
+/// The symbol table of a caller on C's ops (`Vm::zend_caller_var`).
+struct ZendExtract<'a>(&'a mut Vm);
+
+impl ExtractTarget for ZendExtract<'_> {
+    fn exists(&mut self, name: &[u8]) -> bool {
+        matches!(
+            self.0.zend_caller_var(name),
+            Some(crate::zend_execute::ZendCallerVar::Defined(_))
+        )
+    }
+
+    fn write(&mut self, name: &[u8], v: Value, through_ref: bool) {
+        self.0.zend_caller_var_set(name, v, through_ref);
+    }
+}
+
+/// `extract()`'s work on symbol table `vars`: each element of `arr` made a
+/// variable by `flags_v`'s rule (`EXTR_*`, `prefix`); the count made.
+fn extract_into(vars: &mut impl ExtractTarget, arr: &ZArray, flags_v: i64, prefix: &ZStr) -> i64 {
     let refs = flags_v & 256 != 0;
     let mode = flags_v & 0xff;
-    vm.frames[idx].attach_symbol_table();
-    let vars = vm.frames[idx].vars().clone();
     let mut n = 0;
-    for (k, v) in &arr {
+    for (k, v) in arr {
         let KeyRef::Str(name) = k.kind() else {
             if mode == 2 || mode == 3 {
                 // EXTR_PREFIX_ALL/INVALID with numeric keys.
@@ -2194,9 +2316,7 @@ fn extract(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                         _ => String::new(),
                     }
                 );
-                let mut st = vars.borrow_mut();
-                let i = st.find_or_add(nm.as_bytes());
-                st.slots[i as usize] = v.deref();
+                vars.write(nm.as_bytes(), v.deref(), false);
                 n += 1;
             }
             continue;
@@ -2209,13 +2329,7 @@ fn extract(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
                 .as_bytes()
                 .iter()
                 .all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80);
-        // One borrow: `find` needs it mutably (it may build the name
-        // index), and the slot test reads through the same guard.
-        let exists = {
-            let mut st = vars.borrow_mut();
-            st.find(name.as_bytes())
-                .is_some_and(|i| st.slots[i as usize].is_def())
-        };
+        let exists = vars.exists(name.as_bytes());
         let target = match mode {
             1 => {
                 if exists {
@@ -2248,20 +2362,10 @@ fn extract(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         if target.as_bytes() == b"GLOBALS" {
             continue;
         }
-        let mut st = vars.borrow_mut();
-        let i = st.find_or_add(target.as_bytes()) as usize;
-        if refs {
-            let _ = v;
-        }
-        let slot = &mut st.slots[i];
-        match slot.kind() {
-            Kind::Reference(r) if !refs => r.set(v.deref()),
-            _ => slot.set(v.deref()),
-        }
+        vars.write(target.as_bytes(), v.deref(), !refs);
         n += 1;
     }
-    vm.frames[idx].sync_from_symbol_table();
-    Ok(Value::Int(n))
+    n
 }
 
 /// Internal classes php-src does not have (engine helpers).
