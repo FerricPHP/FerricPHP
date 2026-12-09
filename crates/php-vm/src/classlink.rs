@@ -4131,6 +4131,12 @@ fn note_lookup(lc: &[u8], found: Option<&Rc<Class>>) {
     }
 }
 
+/// Whether class-lookup logging runs: a fast path that answers a lookup
+/// without [`note_lookup`] keeps out of it while the log is on.
+pub(crate) fn logging_enabled() -> bool {
+    LOGGING.with(Cell::get)
+}
+
 #[cold]
 fn note_lookup_slow(lc: &[u8], found: Option<&Rc<Class>>) {
     let addr = found.map_or(0, |c| Rc::as_ptr(c) as usize);

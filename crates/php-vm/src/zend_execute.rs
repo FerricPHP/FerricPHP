@@ -10129,6 +10129,70 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
                     }
                 }
             }
+            // `function_exists(string)`: the function table answers a
+            // string name — hit or miss — without a frame or the builtin
+            // protocol, as C's frameless handler answers it.
+            if n == 1
+                && !vm.observer.enabled
+                && fbc.builtin.name.as_bytes() == b"function_exists"
+            {
+                let arg = ExecuteData::var_num(call, 0);
+                if let php_runtime::Kind::Str(s) = (*arg).kind() {
+                    if !(*arg).is_reference() {
+                        let bytes = s.as_bytes();
+                        let bytes = bytes.strip_prefix(b"\\").unwrap_or(bytes);
+                        let found =
+                            crate::classlink::with_lc(bytes, |lc| vm.functions.contains_key(lc));
+                        vm.current_execute_data = ex;
+                        ptr::drop_in_place(arg);
+                        (*vm.vm_stack).free_call_frame(call);
+                        vm.check_interrupt()?;
+                        if (*opline).result_type != IS_UNUSED {
+                            ptr::write(ex_var(ex, (*opline).result), Value::Bool(found));
+                        }
+                        return next(opline);
+                    }
+                }
+            }
+            // `class_exists(string[, bool])`: a class the class table
+            // answers — the predicate `class_exists` gives — without a
+            // frame or the builtin protocol; the autoload flag says
+            // nothing when the class is there. A miss keeps the general
+            // call, which autoloads. (Not while class-lookup logging
+            // runs: its log would miss the fast path's lookups.)
+            if (n == 1 || n == 2)
+                && !vm.observer.enabled
+                && fbc.builtin.name.as_bytes() == b"class_exists"
+            {
+                let arg = ExecuteData::var_num(call, 0);
+                let second_plain =
+                    n == 1 || !(*ExecuteData::var_num(call, 1)).is_reference();
+                if !(*arg).is_reference() && second_plain {
+                    if let php_runtime::Kind::Str(s) = (*arg).kind() {
+                        let bytes = s.as_bytes();
+                        let bytes = bytes.strip_prefix(b"\\").unwrap_or(bytes);
+                        if !crate::classlink::logging_enabled() {
+                            let hit = crate::classlink::with_lc(bytes, |lc| {
+                                vm.classes
+                                    .get(lc)
+                                    .map(|c| !c.is_interface() && !c.is_trait())
+                            });
+                            if let Some(found) = hit {
+                                vm.current_execute_data = ex;
+                                for i in 0..n {
+                                    ptr::drop_in_place(ExecuteData::var_num(call, i));
+                                }
+                                (*vm.vm_stack).free_call_frame(call);
+                                vm.check_interrupt()?;
+                                if (*opline).result_type != IS_UNUSED {
+                                    ptr::write(ex_var(ex, (*opline).result), Value::Bool(found));
+                                }
+                                return next(opline);
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(r) = vm.zend_icall_direct(&fbc.builtin, ExecuteData::var_num(call, 0), n) {
                 vm.current_execute_data = ex;
                 // The arguments were the builtin frame's: the slots' bits
@@ -13304,12 +13368,12 @@ impl<const SB: u8> OpBody for Defined<SB> {
         // SAFETY: the op's literal.
         unsafe {
             // `ZEND_DEFINED`: whether the constant exists
-            // (`zend_quick_check_constant`).
-            let name = (*rt_constant(opline, (*opline).op1))
+            // (`zend_quick_check_constant`). The literal is read in
+            // place: the lookup takes it by reference, so no copy of the
+            // name is made per call.
+            let found = (*rt_constant(opline, (*opline).op1))
                 .as_str()
-                .cloned()
-                .unwrap_or_else(ZStr::empty);
-            let found = vm.find_global_constant(name.as_bytes()).is_some();
+                .is_some_and(|name| vm.find_global_constant(name.as_bytes()).is_some());
             smart_branch::<SB>(ex, opline, found)
         }
     }
@@ -15586,12 +15650,37 @@ unsafe fn zend_frameless_icall_handler<const N: u8>(
         }
         if r.is_ok() {
             let b = flf_func(vm, (*opline).extended_value);
+            // `class_exists(string[, bool])`: a class the class table
+            // answers — the predicate `class_exists` gives — without a
+            // frame or the builtin protocol, as C's frameless handler
+            // answers it (the compiler emits this op for a literal name;
+            // a dynamic name's `ZEND_DO_ICALL` has its own fast path).
+            // The autoload flag says nothing when the class is there. A
+            // miss keeps the calls below, which autoload. (Not while
+            // class-lookup logging runs: its log would miss the fast
+            // path's lookup.)
+            let mut answered = None;
+            if !vm.observer.enabled && (&*b).name.as_bytes() == b"class_exists" {
+                if !args[0].is_reference() {
+                    if let php_runtime::Kind::Str(s) = args[0].kind() {
+                        let bytes = s.as_bytes();
+                        let bytes = bytes.strip_prefix(b"\\").unwrap_or(bytes);
+                        if !crate::classlink::logging_enabled() {
+                            answered = crate::classlink::with_lc(bytes, |lc| {
+                                vm.classes
+                                    .get(lc)
+                                    .map(|c| !c.is_interface() && !c.is_trait())
+                            });
+                        }
+                    }
+                }
+            }
             // `ZEND_FLF_HANDLER(opline)(result, args...)`: the handler on the
             // arguments as they are; the general call when one needs
             // coercion (its errors are that call's). Two or three arguments
             // with an answer that reports nothing (`quick_eval_n`) first.
             let n = N as usize;
-            let quick = if N >= 2 && !vm.observer.enabled {
+            let quick = if answered.is_none() && N >= 2 && !vm.observer.enabled {
                 flf_quick((*opline).extended_value, n)
             } else {
                 None
@@ -15606,7 +15695,12 @@ unsafe fn zend_frameless_icall_handler<const N: u8>(
                 }
                 _ => None,
             };
-            if let Some(res) = quick_res {
+            if let Some(found) = answered {
+                for a in &mut args[..n] {
+                    drop(std::mem::take(a));
+                }
+                r = vm.check_interrupt().map(|()| Value::Bool(found));
+            } else if let Some(res) = quick_res {
                 for a in &mut args[..n] {
                     drop(std::mem::take(a));
                 }
