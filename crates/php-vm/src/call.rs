@@ -6628,7 +6628,7 @@ impl Vm {
     /// user code above where the C-ops code began, or no C-ops code
     /// running at all while old user frames are): a call it makes stays
     /// on the old ops, so a backtrace reaches its callers.
-    fn called_from_old_code(&self) -> bool {
+    pub(crate) fn called_from_old_code(&self) -> bool {
         let base = if self.current_execute_data.is_null() {
             0
         } else {

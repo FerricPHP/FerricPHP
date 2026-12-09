@@ -5191,10 +5191,76 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
     }
 }
 
-/// `ZEND_INIT_DYNAMIC_CALL`: the callee value (an undefined variable
-/// warned about) resolved (`zend_init_dynamic_call_object` / `_string` /
-/// `_array`, their errors), the call begun through the old protocol.
+/// A resolved dynamic or string-named call of a plain user function on
+/// C's ops, pushed the way the static call's fast path pushes it: the
+/// final frame with its op array and a room sized by
+/// `zend_vm_calc_used_stack`, so [`zend_send_user_handler`] writes the
+/// arguments into it and `ZEND_DO_FCALL` enters it — the boxing of a
+/// [`PendingCall`] and the second frame the general protocol builds are
+/// both gone. `None` when the call is not of this shape (an internal
+/// function, a trampoline, named arguments, a closure, or user code on
+/// the old ops), and the caller falls back to the protocol.
+///
+/// # Safety
+/// `ex` is a live frame on C's ops.
 #[inline(always)]
+unsafe fn push_fast_user_call(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    pending: &crate::vm::PendingCall,
+    argc: u32,
+) -> Option<()> {
+    use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    // SAFETY: the caller's; the pending call's fields.
+    unsafe {
+        let (crate::func::Func::User(func), Some(oa)) = (
+            &pending.func,
+            match &pending.func {
+                crate::func::Func::User(u) => u.zend_op_array(),
+                crate::func::Func::Builtin(_) => None,
+            },
+        ) else {
+            return None;
+        };
+        if pending.extra.is_some()
+            || pending.has_named
+            || pending.closure.is_some()
+            || vm.called_from_old_code()
+        {
+            return None;
+        }
+        let room = (argc as usize)
+            .saturating_add(oa.t as usize)
+            .saturating_add(oa.last_var as usize)
+            .saturating_sub(oa.num_args as usize);
+        let info;
+        let ocs;
+        if let Some(o) = &pending.this {
+            // `ZEND_CALL_RELEASE_THIS`: the frame holds the object; its
+            // own reference (the pending call's) is released with it.
+            info = call_info::NESTED | call_info::DYNAMIC | call_info::RELEASE_THIS;
+            ocs = 0;
+        } else {
+            info = call_info::NESTED | call_info::DYNAMIC;
+            ocs = pending.called.as_ref().map_or(0, called_scope_word);
+        }
+        let used = CALL_FRAME_SLOT + room.min(usize::MAX >> 4);
+        let call = (*vm.vm_stack).push_call_frame(
+            used,
+            info,
+            std::ptr::from_ref(oa).cast(),
+            argc,
+            ocs,
+        );
+        if let Some(o) = &pending.this {
+            set_frame_this(call, o.clone());
+        }
+        (*call).prev_execute_data = (*ex).call;
+        (*ex).call = call;
+        Some(())
+    }
+}
+
 unsafe fn zend_init_dynamic_call_handler<const T2: u8>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
@@ -5245,6 +5311,11 @@ unsafe fn zend_init_dynamic_call_handler<const T2: u8>(
         free_op::<T2>(p);
         drop(v);
         let pending = pending?;
+        let argc = (*opline).extended_value;
+        // A plain user function on C's ops: the final frame now.
+        if push_fast_user_call(vm, ex, &pending, argc).is_some() {
+            return next(opline);
+        }
         let trampoline = pending.magic_name().is_some();
         let display = pending
             .magic_name()
@@ -5257,7 +5328,6 @@ unsafe fn zend_init_dynamic_call_handler<const T2: u8>(
         };
         let class = pending.scope.as_ref().map(|c| c.name.clone());
         let has_this = pending.this.is_some();
-        let argc = (*opline).extended_value;
         let rec = Box::new(PreparedCall {
             ty: PREPARED_CALL,
             params,
@@ -5303,6 +5373,36 @@ unsafe fn zend_init_user_call_handler<const T2: u8>(
         } else {
             (*p).deref()
         };
+        // `zend_init_dynamic_call_object` of a closure on C's ops: its own
+        // function (`&closure->func`), the closure held until the call
+        // returns (`GC_ADDREF`, `ZEND_CALL_CLOSURE`), `EX(This)` its bound
+        // object (`ZEND_CALL_HAS_THIS`) or its called scope.
+        if let Some(o) = v.as_object() {
+            if let Some(c) = crate::closure::zend_closure_call(o) {
+                let oa = &*c.oa;
+                let argc = (*opline).extended_value;
+                let used =
+                    CALL_FRAME_SLOT + (argc + oa.t + oa.last_var - oa.num_args.min(argc)) as usize;
+                std::mem::forget(o.clone());
+                let info = call_info::NESTED | call_info::DYNAMIC | call_info::CLOSURE;
+                let frame = (*vm.vm_stack).push_call_frame(
+                    used,
+                    info,
+                    c.oa.cast(),
+                    argc,
+                    c.this.unwrap_or(c.called),
+                );
+                if c.this.is_some() {
+                    (*frame).this.type_info =
+                        ((*frame).this.type_info & 0xffff_0000) | u32::from(ty::OBJECT);
+                }
+                (*frame).prev_execute_data = (*ex).call;
+                (*ex).call = frame;
+                free_op::<T2>(p);
+                drop(v);
+                return next(opline);
+            }
+        }
         let fname = (*rt_constant(opline, (*opline).op1))
             .as_str()
             .map(ZStr::to_string_lossy)
@@ -5314,6 +5414,11 @@ unsafe fn zend_init_user_call_handler<const T2: u8>(
         free_op::<T2>(p);
         drop(v);
         let pending = pending?;
+        let argc = (*opline).extended_value;
+        // A plain user function on C's ops: the final frame now.
+        if push_fast_user_call(vm, ex, &pending, argc).is_some() {
+            return next(opline);
+        }
         let trampoline = pending.magic_name().is_some();
         let display = pending
             .magic_name()
@@ -5326,7 +5431,6 @@ unsafe fn zend_init_user_call_handler<const T2: u8>(
         };
         let class = pending.scope.as_ref().map(|c| c.name.clone());
         let has_this = pending.this.is_some();
-        let argc = (*opline).extended_value;
         let rec = Box::new(PreparedCall {
             ty: PREPARED_CALL,
             params,
