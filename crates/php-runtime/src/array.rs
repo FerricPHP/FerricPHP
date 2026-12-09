@@ -3111,10 +3111,19 @@ impl HashTable {
         self.next_free = n;
     }
 
-    /// The values, renumbered from 0 (`array_values`).
+    /// The values, renumbered from 0 (`array_values`; ref:
+    /// `zend_array_to_list`). A reference only this table holds is copied
+    /// as its value: copied as the reference, a write to the list wrote
+    /// into this table's element.
     #[must_use]
     pub fn to_list(&self) -> HashTable {
-        fill_packed(self.len(), self.values().cloned())
+        fill_packed(
+            self.len(),
+            self.values().map(|v| match v.kind() {
+                Kind::Reference(r) if r.refcount() == 1 => r.get(),
+                _ => v.clone(),
+            }),
+        )
     }
 
     /// The slots of a non-empty list without holes (keys 0, 1, ... in
