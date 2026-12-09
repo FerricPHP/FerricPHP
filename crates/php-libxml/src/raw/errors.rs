@@ -287,15 +287,30 @@ pub(crate) unsafe extern "C" fn structured_trampoline(_user: *mut c_void, err: *
         let error = copy_error(e);
         let origin = if is_parser_domain(e.domain) && !e.ctxt.is_null() {
             let addr = e.ctxt as usize;
-            match registered(addr) {
-                Some(channels) => ErrorOrigin::Parser {
+            if let Some(channels) = registered(addr) {
+                ErrorOrigin::Parser {
                     channels,
                     position: parser_position(e.ctxt.cast()),
-                },
+                }
+            } else {
                 // A context libxml2 created internally (e.g. for an
                 // external entity) with its default SAX handlers: PHP sees
                 // xmlReportError's output through the generic handler.
-                None => ErrorOrigin::Report(report_segments(e, e.ctxt.cast())),
+                // Its options `XML_PARSE_NOERROR` / `XML_PARSE_NOWARNING`
+                // keep the report off that channel (the internal-errors
+                // list still gets the error): the SVG probe of
+                // `getimagesize()` reads a `<?php` file silently.
+                let ctxt: *const ffi::xmlParserCtxt = e.ctxt.cast();
+                let quiet = if e.level == ffi::XML_ERR_WARNING {
+                    ffi::XML_PARSE_NOWARNING
+                } else {
+                    ffi::XML_PARSE_NOERROR
+                };
+                if (*ctxt).options & quiet != 0 {
+                    ErrorOrigin::Report(Vec::new())
+                } else {
+                    ErrorOrigin::Report(report_segments(e, e.ctxt.cast()))
+                }
             }
         } else {
             ErrorOrigin::Other
