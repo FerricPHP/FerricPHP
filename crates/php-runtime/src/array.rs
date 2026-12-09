@@ -1343,6 +1343,52 @@ impl HashTable {
         }
     }
 
+    /// [`get_str`](Self::get_str) with the bucket's position, in one
+    /// lookup: for caching where a dynamic property lives (a property
+    /// table is never a list; `zend_std_read_property`'s
+    /// `CACHE_PTR_EX(cache + 1, ZEND_ENCODE_DYN_PROP_OFFSET(idx))`).
+    #[inline(always)]
+    #[must_use]
+    pub fn get_str_pos(&self, s: &ZStr) -> Option<(u32, &Value)> {
+        if self.is_packed() {
+            return None;
+        }
+        let b = self.find_str(s, str_h(s));
+        if b.is_null() {
+            None
+        } else {
+            // SAFETY: a found bucket is live and one of this table's.
+            unsafe {
+                Some((
+                    b.offset_from(self.bucket(0)) as u32,
+                    chained_val(b),
+                ))
+            }
+        }
+    }
+
+    /// The element at position `pos` of a table that is not a list, when
+    /// its value is live and its key is exactly the string `s`: the
+    /// cached dynamic property's position revalidated by key, as
+    /// `ZEND_FETCH_OBJ_R`'s `IS_DYNAMIC_PROPERTY_OFFSET` bucket test
+    /// (`p->key == name`, else equal hash and content).
+    #[inline(always)]
+    #[must_use]
+    pub fn entry_at_str_mut(&mut self, pos: u32, s: &ZStr) -> Option<&mut Value> {
+        if pos >= self.used || self.is_packed() {
+            return None;
+        }
+        // SAFETY: below `used`; `self` is borrowed mutably.
+        unsafe {
+            let b = self.bucket(pos);
+            if (*b).val.as_opt().is_none() {
+                return None;
+            }
+            let matches = matches!((&(*b).key).kind(), KeyRef::Str(k) if k == s);
+            matches.then(|| &mut (*b).val)
+        }
+    }
+
     /// The element with key `key`.
     #[inline(always)]
     #[must_use]

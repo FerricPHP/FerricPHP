@@ -5213,13 +5213,11 @@ unsafe fn push_fast_user_call(
     use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
     // SAFETY: the caller's; the pending call's fields.
     unsafe {
-        let (crate::func::Func::User(func), Some(oa)) = (
-            &pending.func,
-            match &pending.func {
-                crate::func::Func::User(u) => u.zend_op_array(),
-                crate::func::Func::Builtin(_) => None,
-            },
-        ) else {
+        let oa = match &pending.func {
+            crate::func::Func::User(u) => u.zend_op_array(),
+            crate::func::Func::Builtin(_) => None,
+        };
+        let Some(oa) = oa else {
             return None;
         };
         if pending.extra.is_some()
@@ -5235,7 +5233,7 @@ unsafe fn push_fast_user_call(
             .saturating_sub(oa.num_args as usize);
         let info;
         let ocs;
-        if let Some(o) = &pending.this {
+        if pending.this.is_some() {
             // `ZEND_CALL_RELEASE_THIS`: the frame holds the object; its
             // own reference (the pending call's) is released with it.
             info = call_info::NESTED | call_info::DYNAMIC | call_info::RELEASE_THIS;
@@ -6061,20 +6059,26 @@ unsafe fn zend_isset_isempty_prop_handler<
                 } else {
                     prop_cache_fill(vm, ex, opline, o, false).map(|(s, _)| s)
                 };
-                if let Some(p) = slot.and_then(|s| data.slots.slot_for_read(s)) {
-                    let t = (*p).ty();
-                    if t != ty::UNDEF && t != ty::REFERENCE {
-                        let r = if EMPTY {
-                            match t {
-                                ty::NULL | ty::FALSE => true,
-                                ty::TRUE | ty::OBJECT | ty::RESOURCE => false,
-                                ty::LONG => ptr::read(p.cast::<i64>()) == 0,
-                                _ => !(*p).to_bool(vm).unwrap_or(true),
-                            }
-                        } else {
-                            t != ty::NULL
-                        };
-                        return smart_branch::<SB>(ex, opline, r);
+                if let Some(s) = slot {
+                    if is_dyn_word(s) {
+                        if let Some(r) = prop_cache_isset_dyn(vm, opline, o, pair, s, EMPTY) {
+                            return smart_branch::<SB>(ex, opline, r);
+                        }
+                    } else if let Some(p) = data.slots.slot_for_read(s) {
+                        let t = (*p).ty();
+                        if t != ty::UNDEF && t != ty::REFERENCE {
+                            let r = if EMPTY {
+                                match t {
+                                    ty::NULL | ty::FALSE => true,
+                                    ty::TRUE | ty::OBJECT | ty::RESOURCE => false,
+                                    ty::LONG => ptr::read(p.cast::<i64>()) == 0,
+                                    _ => !(*p).to_bool(vm).unwrap_or(true),
+                                }
+                            } else {
+                                t != ty::NULL
+                            };
+                            return smart_branch::<SB>(ex, opline, r);
+                        }
                     }
                 }
             }
@@ -6269,6 +6273,58 @@ unsafe fn prop_cache_pair(ex: *mut ExecuteData, opline: *const ZendOp) -> *mut u
     }
 }
 
+/// A dynamic-property cache word (`ZEND_ENCODE_DYN_PROP_OFFSET`, ref:
+/// `Zend/zend_object_handlers.h`): php-src encodes a dynamic property's
+/// bucket offset as a negative word, `-1` for "not found there"; a
+/// declared slot is a small non-negative number. Ours mirrors that with
+/// the position's complement, so [`is_dyn_word`] is a sign test and
+/// [`DYN_UNKNOWN`] decodes out of range (a failed `u32` conversion).
+const DYN_UNKNOWN: usize = usize::MAX;
+
+/// [`DYN_UNKNOWN`]'s inverse: the position a dynamic word encodes.
+#[inline(always)]
+const fn dyn_encode(pos: u32) -> usize {
+    usize::MAX.wrapping_sub(pos as usize).wrapping_sub(1)
+}
+
+/// Whether a cache word is a dynamic-property word (negative, as in C).
+#[inline(always)]
+const fn is_dyn_word(word: usize) -> bool {
+    (word as isize) < 0
+}
+
+/// [`dyn_encode`]'s inverse: `DYN_UNKNOWN` decodes to `usize::MAX`,
+/// which fails a `u32` conversion and so takes the slow path.
+#[inline(always)]
+const fn dyn_decode(word: usize) -> usize {
+    (!word).wrapping_sub(1)
+}
+
+/// The value of the dynamic property `name` behind a dynamic cache word:
+/// the bucket at the remembered position when its key is `name` (the
+/// `IS_DYNAMIC_PROPERTY_OFFSET` bucket test, `Zend/zend_vm_def.h`), else
+/// the hash lookup, re-remembering the position in the pair's slot (as
+/// `zend_std_read_property`'s `CACHE_PTR_EX(cache + 1, ...)`).
+#[inline]
+unsafe fn dyn_entry_at<'t>(
+    table: &'t php_runtime::HashTable,
+    pair: *mut usize,
+    word: usize,
+    name: &ZStr,
+) -> Option<&'t Value> {
+    if let Ok(pos) = u32::try_from(dyn_decode(word)) {
+        if let Some((v, Some(key))) = table.entry_at(pos) {
+            if matches!(key.kind(), php_runtime::KeyRef::Str(k) if k == name) {
+                return Some(v);
+            }
+        }
+    }
+    let (pos, v) = table.get_str_pos(name)?;
+    // SAFETY: the caller's run-time cache slot.
+    unsafe { *pair.add(1) = dyn_encode(pos) };
+    Some(v)
+}
+
 /// `zend_get_property_offset` filling the pair for `o`'s class: a declared,
 /// accessible property without hooks of a class without native property
 /// handlers (and, for a write, not readonly, without a set visibility,
@@ -6312,25 +6368,64 @@ unsafe fn prop_cache_fill_at(
             return None;
         }
         let scope = frame_scope(vm, ex);
-        let crate::props::PropLookup::Found(info) = vm.lookup_prop(&cls, &name, scope.as_ref())
-        else {
-            return None;
-        };
-        if info.hooks.is_some() || info.is_virtual() {
-            return None;
+        match vm.lookup_prop(&cls, &name, scope.as_ref()) {
+            crate::props::PropLookup::Found(info) => {
+                if info.hooks.is_some() || info.is_virtual() {
+                    return None;
+                }
+                if write
+                    && (info.flags
+                        & (crate::func::flags::READONLY | crate::func::flags::SET_MASK)
+                        != 0
+                        || cls.magic.set.is_some())
+                {
+                    return None;
+                }
+                // The class word (`obj->ce` as the object holds it) and the slot.
+                *pair = std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(&cls);
+                *pair.add(1) = info.slot as usize;
+                let accept = info.ty.as_ref().map_or(u32::MAX, |t| t.mask);
+                *pair.add(2) = accept as usize;
+                Some((info.slot as usize, accept))
+            }
+            crate::props::PropLookup::Inaccessible(_) => None,
+            // A dynamic property (`zend_get_property_offset`'s `dynamic:`
+            // label): the bucket's position, or the not-found word while
+            // the object lacks it. A write through `__set` stays generic.
+            crate::props::PropLookup::NotFound => {
+                if write && cls.magic.set.is_some() {
+                    return None;
+                }
+                dyn_cache_fill(pair, o, &cls, &name)
+            }
         }
-        if write
-            && (info.flags & (crate::func::flags::READONLY | crate::func::flags::SET_MASK) != 0
-                || cls.magic.set.is_some())
-        {
-            return None;
-        }
-        // The class word (`obj->ce` as the object holds it) and the slot.
-        *pair = std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(&cls);
-        *pair.add(1) = info.slot as usize;
-        let accept = info.ty.as_ref().map_or(u32::MAX, |t| t.mask);
-        *pair.add(2) = accept as usize;
-        Some((info.slot as usize, accept))
+    }
+}
+
+/// The dynamic branch of [`prop_cache_fill_at`]: the pair takes the class
+/// word, the dynamic word for `name`'s bucket position ([`DYN_UNKNOWN`]
+/// while the object lacks it) and no type mask; `None` when the object's
+/// property table is being borrowed (the slow path then fills it).
+#[cold]
+#[inline(never)]
+unsafe fn dyn_cache_fill(
+    pair: *mut usize,
+    o: &php_runtime::Obj,
+    cls: &std::rc::Rc<crate::class::Class>,
+    name: &ZStr,
+) -> Option<(usize, u32)> {
+    // SAFETY: the caller's; the table is only borrowed here.
+    unsafe {
+        let data = crate::object::data_unchecked(o);
+        let table = data.dynamic.try_borrow().ok()?;
+        let word = table
+            .as_ref()
+            .and_then(|t| t.get_str_pos(name))
+            .map_or(DYN_UNKNOWN, |(pos, _)| dyn_encode(pos));
+        *pair = std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(cls);
+        *pair.add(1) = word;
+        *pair.add(2) = u32::MAX as usize;
+        Some((word, u32::MAX))
     }
 }
 
@@ -6353,8 +6448,37 @@ unsafe fn prop_cache_read(
         } else {
             prop_cache_fill(vm, ex, opline, o, false)?.0
         };
+        if is_dyn_word(slot) {
+            return prop_cache_read_dyn(opline, o, pair, slot);
+        }
         let v = &*data.slots.slot_for_read(slot)?;
         if v.is_undef() {
+            return None;
+        }
+        Some(v.deref())
+    }
+}
+
+/// `ZEND_FETCH_OBJ_R`'s hit on a dynamic-property cache word
+/// (`ZEND_DYNAMIC_PROPERTY_OFFSET`, ref: `Zend/zend_vm_def.h`): the
+/// bucket's value when it is live and holds no reference (a reference or
+/// an absent property is the slow path's, `__get` included).
+#[cold]
+#[inline(never)]
+unsafe fn prop_cache_read_dyn(
+    opline: *const ZendOp,
+    o: &php_runtime::Obj,
+    pair: *mut usize,
+    word: usize,
+) -> Option<Value> {
+    // SAFETY: the caller's; the bucket is read at once.
+    unsafe {
+        let name = (*rt_constant(opline, (*opline).op2)).as_str()?.clone();
+        let data = crate::object::data_unchecked(o);
+        let guard = data.dynamic.try_borrow().ok()?;
+        let v = dyn_entry_at(guard.as_ref()?, pair, word, &name)?;
+        let t = v.ty();
+        if t == ty::UNDEF || t == ty::REFERENCE {
             return None;
         }
         Some(v.deref())
@@ -6387,6 +6511,9 @@ unsafe fn prop_cache_write(
                 None => return Err(value),
             }
         };
+        if is_dyn_word(slot) {
+            return prop_cache_write_dyn(opline, o, pair, slot, value, used);
+        }
         if accept != u32::MAX && !crate::place::propcache::accepts(accept, &value) {
             return Err(value);
         }
@@ -6400,6 +6527,103 @@ unsafe fn prop_cache_write(
         let old = ptr::replace(cur, value);
         zval_ptr_dtor(old);
         Ok(r)
+    }
+}
+
+/// `ZEND_ASSIGN_OBJ`'s hit on a dynamic-property cache word
+/// (`zend_std_write_property`'s dynamic branch): the value stored in the
+/// bucket the word names (its position revalidated by key, else the hash
+/// lookup re-remembering it) when the bucket is live and holds no
+/// reference; the value back otherwise. The old value is released after
+/// the table's borrow ends: a destructor may write to this very object.
+#[cold]
+#[inline(never)]
+unsafe fn prop_cache_write_dyn(
+    opline: *const ZendOp,
+    o: &php_runtime::Obj,
+    pair: *mut usize,
+    word: usize,
+    value: Value,
+    used: bool,
+) -> Result<Option<Value>, Value> {
+    // SAFETY: the caller's; the bucket is written at once.
+    unsafe {
+        let Some(name) = (*rt_constant(opline, (*opline).op2)).as_str() else {
+            return Err(value);
+        };
+        let name = name.clone();
+        let data = crate::object::data_unchecked(o);
+        let old = {
+            let Ok(mut table) = data.dynamic.try_borrow_mut() else {
+                return Err(value);
+            };
+            let Some(table) = table.as_mut() else {
+                return Err(value);
+            };
+            let found = match u32::try_from(dyn_decode(word)) {
+                Ok(pos) => table.entry_at_str_mut(pos, &name),
+                Err(_) => None,
+            };
+            let v = match found {
+                Some(v) => v,
+                None => {
+                    let Some((pos, _)) = table.get_str_pos(&name) else {
+                        return Err(value);
+                    };
+                    *pair.add(1) = dyn_encode(pos);
+                    let Some(v) = table.entry_at_str_mut(pos, &name) else {
+                        return Err(value);
+                    };
+                    v
+                }
+            };
+            let t = v.ty();
+            if t == ty::UNDEF || t == ty::REFERENCE {
+                return Err(value);
+            }
+            Some(ptr::replace(v, value.clone()))
+        };
+        if let Some(old) = old {
+            zval_ptr_dtor(old);
+        }
+        Ok(if used { Some(value) } else { None })
+    }
+}
+
+/// `ZEND_ISSET_ISEMPTY_PROP`'s hit on a dynamic-property cache word:
+/// `isset` its value not `null`, `empty` it not true, answered from the
+/// bucket when it is live and holds no reference (a reference or an
+/// absent property is the slow path's, `__isset` included).
+#[cold]
+#[inline(never)]
+unsafe fn prop_cache_isset_dyn(
+    vm: &mut Vm,
+    opline: *const ZendOp,
+    o: &php_runtime::Obj,
+    pair: *mut usize,
+    word: usize,
+    empty: bool,
+) -> Option<bool> {
+    // SAFETY: the caller's; the bucket is read at once.
+    unsafe {
+        let name = (*rt_constant(opline, (*opline).op2)).as_str()?.clone();
+        let data = crate::object::data_unchecked(o);
+        let guard = data.dynamic.try_borrow().ok()?;
+        let v = dyn_entry_at(guard.as_ref()?, pair, word, &name)?;
+        let t = v.ty();
+        if t == ty::UNDEF || t == ty::REFERENCE {
+            return None;
+        }
+        Some(if empty {
+            match t {
+                ty::NULL | ty::FALSE => true,
+                ty::TRUE | ty::OBJECT | ty::RESOURCE => false,
+                ty::LONG => v.as_int() == Some(0),
+                _ => !v.to_bool(vm).unwrap_or(true),
+            }
+        } else {
+            t != ty::NULL
+        })
     }
 }
 
