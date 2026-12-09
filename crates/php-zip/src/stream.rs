@@ -188,9 +188,11 @@ impl StreamOps for ZipStreamOps {
         libc::EOF
     }
 
-    /// `php_zip_ops_stat()`: re-opens the archive named by the stream path.
     /// `php_stream_zipio_seek_ops` when libzip can seek in the entry
     /// (`zip_file_is_seekable(zf) > 0`), else `php_stream_zipio_ops`.
+    /// Below libzip 1.9.1 php-src builds no seek ops at all
+    /// (`#if LIBZIP_ATLEAST(1,9,1)`), so the stream is never seekable.
+    #[cfg(libzip_1_9_1)]
     fn can_seek(&self) -> bool {
         self.zf
             .as_ref()
@@ -199,6 +201,7 @@ impl StreamOps for ZipStreamOps {
     }
 
     /// `php_zip_ops_seek()`: `zip_fseek()`, the new offset `zip_ftell()`.
+    #[cfg(libzip_1_9_1)]
     fn seek(&mut self, _st: &mut StreamState, offset: i64, whence: i32, newpos: &mut i64) -> bool {
         let Some(z) = &self.zf else {
             return false;
@@ -212,6 +215,7 @@ impl StreamOps for ZipStreamOps {
         ret == 0
     }
 
+    /// `php_zip_ops_stat()`: re-opens the archive named by the stream path.
     fn stat(&mut self, _st: &mut StreamState) -> Option<StatBuf> {
         let path = self.path.as_deref()?;
         stat_url(path)
