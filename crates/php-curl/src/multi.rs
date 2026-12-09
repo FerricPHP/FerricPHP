@@ -67,6 +67,20 @@ impl Multi {
         unsafe { ffi::curl_multi_remove_handle(self.raw, e.raw()) }
     }
 
+    /// [`Multi::remove`] with callbacks reaching `h`: libcurl ends a
+    /// transfer that is still running there and may make its last progress
+    /// call (`curl_multi_remove_handle()` of php-src runs the PHP callbacks
+    /// it makes).
+    pub fn remove_with(&self, e: &Easy, h: &mut dyn Handler) -> i32 {
+        if e.raw().is_null() {
+            return CURLM_BAD_HANDLE + 1;
+        }
+        let (raw, easy) = (self.raw, e.raw());
+        // SAFETY: both handles are live; callbacks reach `h` through the
+        // handler slot.
+        handler::with_handler(h, || unsafe { ffi::curl_multi_remove_handle(raw, easy) })
+    }
+
     /// `curl_multi_perform()`: returns the code and the running count.
     pub fn perform(&self, h: &mut dyn Handler, running: i32) -> (i32, i32) {
         let mut r: c_int = running;

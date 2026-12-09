@@ -87,15 +87,25 @@ fn curl_multi_add_handle(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn curl_multi_remove_handle(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
-    let (_, m) = multi_arg(vm, a, 0)?;
+    let (mo, m) = multi_arg(vm, a, 0)?;
     let (o, c) = handle_arg(vm, a, 1)?;
-    let rc = m.multi.remove(&c.easy);
+    // libcurl's last progress call for a transfer still running is made
+    // inside the removal: the handle's PHP callbacks run, as in php-src.
+    let (rc, pending) = {
+        let handles = [o.clone()];
+        let mut d = Dispatch::new(vm, &handles).with_multi(mo, Rc::clone(&m));
+        let rc = m.multi.remove_with(&c.easy, &mut d);
+        (rc, d.pending.take())
+    };
     m.err_no.set(rc);
     if rc == 0 {
         let mut l = m.easyh.borrow_mut();
         if let Some(p) = l.iter().position(|x| Obj::ptr_eq(x, &o)) {
             l.remove(p);
         }
+    }
+    if let Some(t) = pending {
+        return Err(t);
     }
     Ok(Value::Int(i64::from(rc)))
 }

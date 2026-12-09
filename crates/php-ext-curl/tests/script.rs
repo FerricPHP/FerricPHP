@@ -139,3 +139,39 @@ fn constants_of_php_8_5_are_defined_with_their_values() {
     assert!(missing.is_empty(), "missing or different: {missing:?}");
     assert!(ours.contains("CURL_HTTP_VERSION_3=30") && ours.contains("CURL_HTTP_VERSION_3ONLY=31"));
 }
+
+/// `curl_multi_remove_handle()` of a transfer still running: libcurl makes
+/// its last progress call inside the removal and the PHP callback runs
+/// (php-src lends its callbacks there too; Guzzle's `CurlMultiHandler`
+/// cancels through it). Expected output: PHP 8.5 against a server that
+/// holds its response back.
+#[test]
+fn removing_a_running_transfer_runs_its_progress_callback() {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let server = std::thread::spawn(move || {
+        if let Ok((mut s, _)) = listener.accept() {
+            let mut buf = [0u8; 1024];
+            let _ = s.read(&mut buf);
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+    });
+    let out = run(&format!(
+        r#"$mh = curl_multi_init();
+$ch = curl_init('http://127.0.0.1:{port}/');
+$removing = false; $during = 0;
+curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_NOPROGRESS => false,
+  CURLOPT_PROGRESSFUNCTION => function ($h, $dt, $d, $ut, $u) use (&$removing, &$during) {{ if ($removing) $during++; return 0; }}]);
+curl_multi_add_handle($mh, $ch);
+for ($i = 0; $i < 20; $i++) {{ curl_multi_exec($mh, $running); curl_multi_select($mh, 0.02); }}
+$removing = true;
+var_dump(curl_multi_remove_handle($mh, $ch), curl_multi_get_handles($mh));
+$removing = false;
+echo "progress calls during removal: $during\n";
+"#
+    ));
+    let _ = server.join();
+    assert_eq!(out, "int(0)\narray(0) {\n}\nprogress calls during removal: 1\n");
+}
