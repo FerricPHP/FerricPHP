@@ -512,7 +512,7 @@ $ref = &$plain->p; $plain->p = 21; echo $ref, "\n";
 unset($ref); $plain->extra = 4; $plain->p = 22; echo $plain->p, "\n";
 foreach ([new Typed, new Hooked, new Child] as $o) { $o->p = 3; echo $o->p, "\n"; }
 try { $plain->hidden; } catch (Error $e) { echo "private\n"; }
-try { (new ReadonlySlot)->p = 2; } catch (Error $e) { echo "readonly\n"; }
+try { $ro = new ReadonlySlot; $ro->p = 2; } catch (Error $e) { echo "readonly\n"; }
 $typed = new Typed; $typedRef = &$typed->p;
 try { $typed->p = []; } catch (TypeError $e) { echo "typed-ref\n"; }
 echo $typedRef, "\n";

@@ -1485,7 +1485,10 @@ impl Parser<'_> {
                 return Err(self.unexpected(&[]));
             }
             self.advance();
-            let (e, _) = self.parse_postfix(first, Cat::Paren)?;
+            // `T_CLONE expr`: a variable the parentheses start may be
+            // assigned to (`clone($o)->p = $v` clones what is assigned).
+            let (e, cat) = self.parse_postfix(first, Cat::Paren)?;
+            let e = self.finish_variable_if_any(e, cat)?;
             let span = e.span;
             let args = ArgList {
                 args: vec![Arg {

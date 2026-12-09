@@ -215,6 +215,7 @@ impl Compiler<'_> {
             if let ExprKind::Prop { nullsafe: true, .. } = &v.kind {
                 return self.err("Can't use nullsafe operator in write context", v.span.line);
             }
+            self.check_write_container(v)?;
             let p = self.compile_place(v, true)?;
             let pid = self.place(p);
             self.emit(Op::Unset { place: pid });
@@ -1121,6 +1122,9 @@ impl Compiler<'_> {
         });
         // Assign value.
         self.f().line = value.span.line;
+        if !matches!(value.kind, ExprKind::Array { .. }) {
+            self.check_write_container(value)?;
+        }
         if by_ref {
             if let ExprKind::Array { items, .. } = &value.kind {
                 if list_refs {
