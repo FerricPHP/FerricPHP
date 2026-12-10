@@ -2641,6 +2641,32 @@ unsafe fn zend_fetch_obj_w_handler<const T1: u8, const T2: u8, const RW: bool>(
                 return Err(t);
             }
         };
+        // `zend_fetch_property_address`'s fast path: a literal name on
+        // the cached class's declared slot, set, the slot's pointer the
+        // result (`IS_INDIRECT`); anything else the walk's.
+        if T2 == IS_CONST && !RW && (*opline).extended_value & 1 == 0 {
+            let cobj = if T1 == IS_UNUSED {
+                frame_this(ex).cloned()
+            } else {
+                let c = if T1 == IS_VAR { var_ptr(op1) } else { op1 };
+                if (*c).ty() == ty::OBJECT {
+                    (*c).as_object().cloned()
+                } else if (*c).ty() == ty::REFERENCE {
+                    (*c).deref().as_object().cloned()
+                } else {
+                    None
+                }
+            };
+            if let Some(o) = cobj {
+                if let Some(v) = prop_fetch_w_hit(vm, ex, opline, &o, &name) {
+                    ptr::write(result, v);
+                    if T1 == IS_VAR {
+                        free_var_ptr_extract(op1, result);
+                    }
+                    return Ok(Flow::Next(opline.add(1)));
+                }
+            }
+        }
         // `ZEND_FETCH_REF`: the property made a reference by the fetch
         // (`zend_handle_fetch_obj_flags`: a typed one's gets its type).
         let make_ref = !RW && (*opline).extended_value & 3 == 1;
@@ -6721,6 +6747,65 @@ unsafe fn prop_cache_read(
             return None;
         }
         Some(v.deref())
+    }
+}
+
+/// `ZEND_FETCH_OBJ_W`'s fast path, `zend_fetch_property_address`'s ce-hit
+/// branch (ref: `Zend/zend_execute.c`): the cached class's declared slot,
+/// set, the result's `IS_INDIRECT`. A class miss fills the pair (C's
+/// `zend_get_property_offset`, a write's fill declining hooks, magic,
+/// readonly and set visibility); a dynamic word, an unset slot, a lazy
+/// object, or a typed-property dim-write the walk would reject is the
+/// slow path's (`None`).
+#[inline]
+unsafe fn prop_fetch_w_hit(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    o: &php_runtime::Obj,
+    name: &ZStr,
+) -> Option<Value> {
+    // SAFETY: the caller's; the pair and the slot are touched at once.
+    unsafe {
+        let data = crate::object::data_unchecked(o);
+        if data.lazy.borrow().is_some() {
+            return None;
+        }
+        let pair = prop_cache_pair(ex, opline);
+        let w = if *pair
+            == std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(&data.class)
+        {
+            *pair.add(1)
+        } else {
+            prop_cache_fill(vm, ex, opline, o, true)?.0
+        };
+        if is_dyn_word(w) {
+            return None;
+        }
+        let slot = data.slots.slot_for_write(w)?;
+        if (*slot).is_undef() {
+            return None;
+        }
+        // The pair's accept word is `u32::MAX` exactly for an untyped
+        // property (`prop_cache_fill_at`), whose dim-write check is a
+        // no-op (`typed_prop_dim_write_check` returns at `pi.ty.is_none()`);
+        // a typed one runs the check, its error the slow path's to raise.
+        if (*opline).extended_value & 2 != 0 && *pair.add(2) as u32 != u32::MAX {
+            // `ZEND_FETCH_DIM_WRITE`: the walk's typed-property check
+            // before the container (`typed_prop_dim_write_check`).
+            if vm
+                .typed_prop_dim_write_check(
+                    o,
+                    name,
+                    &crate::place::RSeg::Here,
+                    &crate::place::WOp::Assign(Value::Null),
+                )
+                .is_err()
+            {
+                return None;
+            }
+        }
+        Some(Value::indirect(slot))
     }
 }
 
