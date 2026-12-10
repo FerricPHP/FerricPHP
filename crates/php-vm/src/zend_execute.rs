@@ -13711,6 +13711,23 @@ impl<const T1: u8, const T2: u8, const SB: u8> OpBody for ArrayKeyExists<T1, T2,
             (*ex).opline = opline.cast();
             let kp = operand::<T1>(ex, opline, (*opline).op1);
             let sp = operand::<T2>(ex, opline, (*opline).op2);
+            // The fast function's two `EXPECTED` arms — a string or long key
+            // read by pointer, never cloned — in an array the subject slot
+            // holds directly; `get_sym` folds `ZEND_HANDLE_NUMERIC` as C does.
+            if (*sp).ty() == ty::ARRAY {
+                if let Some(a) = (*sp).as_array() {
+                    let fast = match (*kp).kind() {
+                        php_runtime::Kind::Str(s) => Some(a.get_sym(s).is_some()),
+                        php_runtime::Kind::Int(i) => Some(a.get_int(*i).is_some()),
+                        _ => None,
+                    };
+                    if let Some(r) = fast {
+                        free_op::<T2>(sp);
+                        free_op::<T1>(kp);
+                        return smart_branch::<SB>(ex, opline, r);
+                    }
+                }
+            }
             let subject = (*sp).deref();
             let r = if let php_runtime::Kind::Array(a) = subject.kind() {
                 // An undefined key: its warning, then the empty string's
