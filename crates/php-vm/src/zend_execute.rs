@@ -7915,6 +7915,16 @@ unsafe fn zend_make_ref_handler<const T1: u8>(
 /// name, made a reference (an undefined one `null`): the main script's
 /// variable in its frame on C's ops while it holds them (the table's
 /// `IS_INDIRECT` slot), the global table's otherwise.
+///
+/// The resolution is cached in the op's run-time cache slot
+/// (`extended_value`; php-src's `CACHED_PTR(opline->extended_value)`): the
+/// main frame's compiled variable index of the name, plus one (0: empty).
+/// A hit is validated as C's handler validates its bucket
+/// (`ZEND_BIND_GLOBAL`, `zend_vm_def.h`): the index in range, the name at
+/// it the op's name — the compiled variable names of an op array are
+/// unique (`lookup_cv`), so that is the position a scan finds — the main
+/// frame still attached. A name the main frame has none of is not cached:
+/// it binds through the global table (`Vm::global_ref`), whose slots move.
 #[inline(always)]
 unsafe fn zend_bind_global_handler(
     vm: &mut Vm,
@@ -7924,34 +7934,57 @@ unsafe fn zend_bind_global_handler(
     // SAFETY: the op's operands; the main frame on C's ops while attached.
     unsafe {
         (*ex).opline = opline.cast();
-        let name = (*rt_constant(opline, (*opline).op2))
-            .as_str()
-            .cloned()
-            .unwrap_or_else(ZStr::empty);
+        // The name, borrowed from the literal (the op array's block
+        // outlives the op): no per-execution clone.
+        let name = (*rt_constant(opline, (*opline).op2)).as_str();
+        // `CACHED_PTR(opline->extended_value)`: the compiled variable of
+        // the name in the main frame's op array, plus one.
+        let cache = (*ex)
+            .run_time_cache
+            .cast::<u8>()
+            .add((*opline).extended_value as usize)
+            .cast::<usize>();
         let main = vm.zend_main;
-        let in_main = if !main.is_null() && vm.zend_main_detached == 0 {
+        let mut slot = None;
+        if !main.is_null() && vm.zend_main_detached == 0 {
             let oa: &OpArray = &*(*main).func.cast::<OpArray>();
-            oa.vars
-                .iter()
-                .position(|v| v.as_bytes() == name.as_bytes())
-                .map(|i| ExecuteData::var_num(main, i))
-        } else {
-            None
-        };
-        let r = match in_main {
-            Some(slot) => {
+            if *cache != 0 {
+                let i = *cache - 1;
+                if let (Some(n), Some(v)) = (name, oa.vars.get(i as usize)) {
+                    if v == n {
+                        slot = Some(ExecuteData::var_num(main, i as usize));
+                    }
+                }
+            }
+            if slot.is_none() {
+                if let Some(n) = name {
+                    if let Some(j) = oa.vars.iter().position(|v| v == n) {
+                        *cache = j + 1;
+                        slot = Some(ExecuteData::var_num(main, j));
+                    }
+                }
+            }
+        }
+        let r = match slot {
+            Some(s) => {
                 // `ZVAL_MAKE_REF_EX`.
-                if let php_runtime::Kind::Reference(r) = (*slot).kind() {
+                if let php_runtime::Kind::Reference(r) = (*s).kind() {
                     r.clone()
                 } else {
-                    let old = ptr::replace(slot, Value::UNDEF);
+                    let old = ptr::replace(s, Value::UNDEF);
                     let r =
                         php_runtime::PhpRef::new(if old.is_undef() { Value::Null } else { old });
-                    ptr::write(slot, Value::Reference(r.clone()));
+                    ptr::write(s, Value::Reference(r.clone()));
                     r
                 }
             }
-            None => vm.global_ref(name.as_bytes()),
+            None => {
+                let bytes: &[u8] = match name {
+                    Some(n) => n.as_bytes(),
+                    None => &[],
+                };
+                vm.global_ref(bytes)
+            }
         };
         let var = ex_var(ex, (*opline).op1);
         let old = ptr::replace(var, Value::Reference(r));
