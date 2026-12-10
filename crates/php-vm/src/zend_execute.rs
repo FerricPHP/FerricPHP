@@ -12424,6 +12424,43 @@ impl<const T2: u8, const T3: u8> OpBody for AssignDim<T2, T3> {
                     }
                 }
             }
+            // `$a[] = $v`: `ZEND_ASSIGN_DIM`'s append (`OP2_TYPE ==
+            // IS_UNUSED`): the container's own array (`SEPARATE_ARRAY`
+            // copies nothing), a value that is neither undefined nor a
+            // reference. A temporary is moved in, a literal or a CV is
+            // copied with one increment (`Z_ADDREF_P` of the inserted
+            // element); the inserted element is the whole of it. (A taken
+            // next index, a reference or an undefined CV the full handler:
+            // it dereferences, defines, and throws what
+            // `zend_hash_next_index_insert` cannot.)
+            if T2 == IS_UNUSED && T3 != IS_VAR && (*opline).result_type == IS_UNUSED {
+                let c = zval_deref(ex_var(ex, (*opline).op1));
+                let data_op = opline.add(1);
+                let vp = operand::<T3>(ex, data_op, (*data_op).op1);
+                if (*c).ty() == ty::ARRAY
+                    && (*vp).ty() > ty::UNDEF
+                    && (*vp).ty() != ty::REFERENCE
+                    && (*c).as_array().is_some_and(|a| a.refcount() == 1)
+                {
+                    if let Some(t) = (*c).as_array_mut() {
+                        let v = if T3 == IS_TMP_VAR {
+                            ptr::replace(vp, Value::UNDEF)
+                        } else {
+                            (*vp).clone()
+                        };
+                        if let Err(v) = t.try_push(v) {
+                            // The next index is taken: the value is given
+                            // back, a moved temporary restored, and the
+                            // full handler throws as C does.
+                            if T3 == IS_TMP_VAR {
+                                ptr::write(vp, v);
+                            }
+                        } else {
+                            return Ok(Flow::Next(opline.add(2)));
+                        }
+                    }
+                }
+            }
             Ok(Flow::Tail(tc_cold::<AssignDimFull<T2, T3>> as Handler))
         }
     }
