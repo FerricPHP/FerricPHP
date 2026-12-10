@@ -6240,14 +6240,24 @@ unsafe fn zend_fetch_obj_handler<const T1: u8, const T2: u8, const IS: bool>(
                     _ => None,
                 }
             };
-            if let Some(v) = obj.and_then(|o| prop_cache_read(vm, ex, opline, o)) {
-                ptr::write(ex_var(ex, (*opline).result), v);
-                if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
-                    free_op::<T1>(cp);
-                    // `FREE_OP1()`: a released object's destructor runs here.
-                    poll_destructors(vm)?;
+            if let Some(o) = obj {
+                if let Some(v) = match prop_cache_read(vm, ex, opline, o, IS) {
+                    Ok(Some(v)) => Some(v),
+                    // A `__get` that throws: the operands are freed when the
+                    // frame unwinds (`ZEND_HANDLE_EXCEPTION` releases the
+                    // live vars/temporaries of the op that threw), matching
+                    // the slow path's `r?` after its cleanup.
+                    Err(t) => return Err(t),
+                    Ok(None) => None,
+                } {
+                    ptr::write(ex_var(ex, (*opline).result), v);
+                    if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
+                        free_op::<T1>(cp);
+                        // `FREE_OP1()`: a released object's destructor runs here.
+                        poll_destructors(vm)?;
+                    }
+                    return next(opline);
                 }
-                return next(opline);
             }
         }
         let c = if T1 == IS_UNUSED {
@@ -6581,6 +6591,22 @@ const DYN_UNKNOWN: usize = usize::MAX;
 /// `slot_for_read` reject it wherever a slot is expected.
 const MAGIC_WRITE_WORD: usize = 1 << 62;
 
+/// The magic-read cache word: a name the lookup did not find on a class
+/// with `__get`. C's `zend_get_property_offset` caches
+/// `ZEND_DYNAMIC_PROPERTY_OFFSET` (-1) there and its VM fast path
+/// (zend_vm_def.h's `FETCH_OBJ_R`) re-probes the dynamic bucket every
+/// read, so a later read dispatches `__get` without a rejected fill. The
+/// bucket probe on a hit mirrors C's: a bucket that materialized the name
+/// is read directly (C upgrades the cache word to its position there; we
+/// re-probe instead), while a still-missing name goes to `__get`.
+/// Positive like a declared slot but far above any slot count, so
+/// `slot_for_write` and `slot_for_read` reject it wherever a slot is
+/// expected — the isset and write consumers fall back to their slow paths
+/// (`__isset`/write semantics) untouched. Separate from
+/// [`MAGIC_WRITE_WORD`] because read and write ops hold distinct cache
+/// slots (one `alloc_cache_slot` per op).
+const MAGIC_READ_WORD: usize = 1 << 61;
+
 /// [`DYN_UNKNOWN`]'s inverse: the position a dynamic word encodes.
 #[inline(always)]
 const fn dyn_encode(pos: u32) -> usize {
@@ -6696,10 +6722,25 @@ unsafe fn prop_cache_fill_at(
             // dispatch `__set` without a rejected fill.
             crate::props::PropLookup::NotFound => {
                 if write && cls.magic.set.is_some() {
-                    *pair = std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(&cls);
+                    *pair =
+                        std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(&cls);
                     *pair.add(1) = MAGIC_WRITE_WORD;
                     *pair.add(2) = u32::MAX as usize;
                     return Some((MAGIC_WRITE_WORD, u32::MAX));
+                }
+                // A read on a class with `__get` caches the magic word
+                // instead of the dynamic word: C's `zend_get_property_offset`
+                // caches `ZEND_DYNAMIC_PROPERTY_OFFSET` (-1) on a
+                // properties_info miss without probing the bucket, and the
+                // VM fast path re-probes per read (see `MAGIC_READ_WORD`).
+                // The bucket re-check lives in the hit path
+                // (`prop_cache_read_magic`), not here.
+                if !write && cls.magic.get.is_some() {
+                    *pair =
+                        std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(&cls);
+                    *pair.add(1) = MAGIC_READ_WORD;
+                    *pair.add(2) = u32::MAX as usize;
+                    return Some((MAGIC_READ_WORD, u32::MAX));
                 }
                 dyn_cache_fill(pair, o, &cls, &name)
             }
@@ -6734,14 +6775,22 @@ unsafe fn dyn_cache_fill(
     }
 }
 
-/// `ZEND_FETCH_OBJ_R`'s hit: the cached declared slot's value when set.
+/// `ZEND_FETCH_OBJ_R`'s hit: the cached declared slot's value when set, or
+/// the `__get` dispatch when the cached word is [`MAGIC_READ_WORD`].
+/// `Ok(None)` is the slow path's (a class miss that declined the fill, an
+/// unset slot, a dynamic word, the magic word under [`FETCH_OBJ_IS`]'s
+/// `__isset` semantics, or a magic dispatch C would not make — a mangled
+/// name, a static of the class or the calling scope, a lazy object, a gone
+/// `__get`); an `Err` is a throw from `__get`, which the caller propagates
+/// after releasing the op's operands.
 #[inline(always)]
 unsafe fn prop_cache_read(
-    vm: &Vm,
+    vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
     o: &php_runtime::Obj,
-) -> Option<Value> {
+    is_mode: bool,
+) -> VmResult<Option<Value>> {
     // SAFETY: the caller's; the slot is read at once.
     unsafe {
         let pair = prop_cache_pair(ex, opline);
@@ -6751,16 +6800,106 @@ unsafe fn prop_cache_read(
         {
             *pair.add(1)
         } else {
-            prop_cache_fill(vm, ex, opline, o, false)?.0
+            match prop_cache_fill(vm, ex, opline, o, false) {
+                Some(x) => x.0,
+                None => return Ok(None),
+            }
         };
+        if slot == MAGIC_READ_WORD {
+            // `FETCH_OBJ_IS` keeps its `__isset` semantics on the slow
+            // path; the marker is a read-slot's and Is-mode never claims it.
+            return if is_mode {
+                Ok(None)
+            } else {
+                prop_cache_read_magic(vm, ex, opline, o)
+            };
+        }
         if is_dyn_word(slot) {
-            return prop_cache_read_dyn(opline, o, pair, slot);
+            return Ok(prop_cache_read_dyn(opline, o, pair, slot));
         }
-        let v = &*data.slots.slot_for_read(slot)?;
+        let Some(v) = data.slots.slot_for_read(slot) else {
+            return Ok(None);
+        };
+        let v = &*v;
         if v.is_undef() {
-            return None;
+            return Ok(None);
         }
-        Some(v.deref())
+        Ok(Some(v.deref()))
+    }
+}
+
+/// `ZEND_FETCH_OBJ_R`'s hit on [`MAGIC_READ_WORD`]: the `__get` dispatch,
+/// C's VM fast path (zend_vm_def.h's `FETCH_OBJ_R` over
+/// `zend_std_read_property`'s magic-get branch). The dynamic bucket is
+/// re-probed first — a name materialized since the fill is read directly
+/// (C upgrades its cache word to the bucket's position there) — and a name
+/// C would not hand to `__get` (a mangled name, a static of the class or
+/// the calling scope's declaration, a lazy object, a gone or already
+/// guarding `__get`, a non-literal name) is the slow path's. A throw from
+/// `__get` propagates; the caller releases the operands.
+#[inline(never)]
+unsafe fn prop_cache_read_magic(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    o: &php_runtime::Obj,
+) -> VmResult<Option<Value>> {
+    // SAFETY: the caller's; the object is only read here.
+    unsafe {
+        let Some(name) = (*rt_constant(opline, (*opline).op2)).as_str() else {
+            return Ok(None);
+        };
+        let name = name.clone();
+        let data = crate::object::data_unchecked(o);
+        if data.lazy.borrow().is_some() {
+            return Ok(None);
+        }
+        // C's bucket re-probe (`IS_DYNAMIC_PROPERTY_OFFSET`): the word was
+        // cached without looking at the bucket, so a `__get` that wrote the
+        // name (or any materializer) is picked up here instead of being
+        // called again.
+        let live = match data.dynamic.try_borrow() {
+            Ok(t) => match t.as_ref() {
+                Some(t) => t.get_str_pos(&name).map(|(_, v)| {
+                    let t = v.ty();
+                    (t, v.deref())
+                }),
+                None => None,
+            },
+            Err(_) => return Ok(None),
+        };
+        if let Some((t, v)) = live {
+            if t == ty::UNDEF || t == ty::REFERENCE {
+                return Ok(None);
+            }
+            return Ok(Some(v));
+        }
+        let cls = crate::object::class_of(o);
+        let b = name.as_bytes();
+        // `reads_through_magic`'s gates, which the slow path re-checks:
+        // native handlers (`hooks`) run before `__get`, a mangled name
+        // (`undeclared_prop_check` throws), a static of the class, or a
+        // declaration of the calling scope (the lookup found nothing but
+        // the name is declared where the code runs) all skip `__get` and
+        // warn instead.
+        if cls.hooks.is_some()
+            || b.first().is_none_or(|&c| c == 0)
+            || cls.find_static(b).is_some()
+            || cls.prop_map.contains_key(&name)
+        {
+            return Ok(None);
+        }
+        if let Some(s) = frame_scope(vm, ex) {
+            if !std::rc::Rc::ptr_eq(&s, cls)
+                && (s.prop_map.contains_key(&name) || s.find_static(b).is_some())
+            {
+                return Ok(None);
+            }
+        }
+        if !vm.has_magic(o, &name, crate::props::G_GET) {
+            return Ok(None);
+        }
+        Ok(Some(vm.call_magic_get(o, &name)?.deref()))
     }
 }
 
