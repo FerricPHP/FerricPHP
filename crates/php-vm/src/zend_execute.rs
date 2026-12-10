@@ -3598,6 +3598,61 @@ unsafe fn zend_isset_isempty_dim_handler<
                 }
             }
         }
+        // A CONST string dim is no integer-like key: the compiler made
+        // numeric literals `Int` (`numeric_dim`, C's `zend_handle_numeric_dim`)
+        // and C skips `ZEND_HANDLE_NUMERIC` for `IS_CONST` offsets, looking
+        // the key up directly (zend_vm_def.h:7641-7646). A known-hash find
+        // (`zend_hash_find_ex`) answers it; a block string not hashed yet or
+        // an out-of-line content compare falls to the general path.
+        if T2 == IS_CONST && (*zval_deref(cp)).ty() == ty::ARRAY && (*dp).ty() == ty::STRING {
+            if let (Some(a), Some(s)) = ((*zval_deref(cp)).as_array(), (*dp).as_str()) {
+                let found = php_runtime::array::ArrayKey::known_hash(s)
+                    .and_then(|h| a.quick_find(s, h));
+                if let Some(v) = found {
+                    let r = match v.map(Value::kind) {
+                        None => Some(EMPTY),
+                        Some(php_runtime::Kind::Null) => Some(EMPTY),
+                        Some(php_runtime::Kind::Bool(b)) => Some(if EMPTY { !*b } else { true }),
+                        Some(php_runtime::Kind::Int(i)) => Some(if EMPTY { *i == 0 } else { true }),
+                        Some(php_runtime::Kind::Str(s)) => Some(if EMPTY {
+                            s.is_empty() || s.as_bytes() == b"0"
+                        } else {
+                            true
+                        }),
+                        Some(_) if !EMPTY => v
+                            .map(|v| v.ty() > ty::NULL && !v.is_reference())
+                            .filter(|&set| set),
+                        Some(_) => None,
+                    };
+                    if let Some(r) = r {
+                        free_op::<T1>(cp);
+                        return smart_branch::<SB>(ex, opline, r);
+                    }
+                }
+            }
+        }
+        // A string's offset (`zend_isset_dim_slow`/`zend_isempty_dim_slow`,
+        // zend_execute.c:3326-3336 and 3365-3375): a negative offset counts
+        // from the end; `isset` is in bounds, `empty` the byte there — one
+        // raw byte compared to `0`, as C does.
+        if (*zval_deref(cp)).ty() == ty::STRING && (*dp).ty() == ty::LONG {
+            if let Some(s) = (*zval_deref(cp)).as_str() {
+                let len = i64::try_from(s.len()).unwrap_or(0);
+                let off = ptr::read(dp.cast::<i64>());
+                let at = if off < 0 { off + len } else { off };
+                let r = if at < 0 || at >= len {
+                    EMPTY
+                } else if EMPTY {
+                    s.as_bytes()[at as usize] == b'0'
+                } else {
+                    true
+                };
+                // `FREE_OP2()` then `FREE_OP1()`, C's order (zend_vm_def.h:7693-7694).
+                free_op::<T2>(dp);
+                free_op::<T1>(cp);
+                return smart_branch::<SB>(ex, opline, r);
+            }
+        }
         (*ex).opline = opline.cast();
         let container = (*cp).deref();
         let dim = if T2 == IS_CV && (*dp).is_undef() {
