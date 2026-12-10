@@ -274,6 +274,17 @@ impl PhpRef {
         unsafe { (*self.inner().sources.get()).as_deref().cloned() }
     }
 
+    /// Whether the reference has no typed-property sources bound
+    /// (`ZEND_REF_HAS_TYPE_SOURCES` false): its value is read and written
+    /// with nothing checked, as php-src does.
+    #[inline]
+    #[must_use]
+    pub fn is_untyped(&self) -> bool {
+        // SAFETY: the slot is only replaced by `set_meta`, which no borrow
+        // of it outlives.
+        unsafe { (*self.inner().sources.get()).is_none() }
+    }
+
     /// Sets (or clears) [`meta`](Self::meta).
     pub fn set_meta(&self, meta: Option<PropRefSource>) {
         // SAFETY: as in `meta`; the old one is dropped after the new one is

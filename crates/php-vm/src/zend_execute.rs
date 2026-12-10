@@ -963,14 +963,40 @@ unsafe fn zend_assign_op_handler<const T1: u8, const T2: u8>(
         let var = if T1 == IS_VAR { var_ptr(slot) } else { slot };
         let opc = (*opline).extended_value as u8;
         if matches!(opc, op::ADD | op::SUB | op::MUL) {
-            let (ta, tb) = ((*var).ty(), (*value).ty());
+            // C derefs an `IS_REFERENCE` op1 inline
+            // (`zend_vm_def.h:1268`): the variable's value is operated on
+            // through the reference. A typed reference, and an `IS_VAR`
+            // operand (whose `FREE_OP1_VAR_PTR` this fast path skips), keep
+            // the generic path (`zend_binary_assign_op_typed_ref`).
+            let var = if T1 == IS_CV && (*var).ty() == ty::REFERENCE {
+                match (*var).as_php_ref() {
+                    Some(r) if r.is_untyped() => r.as_ptr(),
+                    _ => var,
+                }
+            } else {
+                var
+            };
+            // An op2 that is a reference: `add_function_slow` derefs this
+            // one too (`zend_operators.c`), the scalar copied out. A
+            // `TMP`/`VAR` operand keeps the generic path, which frees it
+            // (`FREE_OP2`); only `CV`/`CONST` operands need no free.
+            let mut bv;
+            let b: *mut Value = if T2 & (IS_TMP_VAR | IS_VAR) == 0
+                && (*value).ty() == ty::REFERENCE
+            {
+                bv = (*value).deref();
+                &mut bv
+            } else {
+                value
+            };
+            let (ta, tb) = ((*var).ty(), (*b).ty());
             let r = if ta == ty::LONG && tb == ty::LONG {
-                let (a, b) = (ptr::read(var.cast::<i64>()), ptr::read(value.cast::<i64>()));
-                let (x, y) = (a as f64, b as f64);
+                let (a, c) = (ptr::read(var.cast::<i64>()), ptr::read(b.cast::<i64>()));
+                let (x, y) = (a as f64, c as f64);
                 Some(match opc {
-                    op::ADD => a.checked_add(b).map_or(Value::Float(x + y), Value::Int),
-                    op::SUB => a.checked_sub(b).map_or(Value::Float(x - y), Value::Int),
-                    _ => a.checked_mul(b).map_or(Value::Float(x * y), Value::Int),
+                    op::ADD => a.checked_add(c).map_or(Value::Float(x + y), Value::Int),
+                    op::SUB => a.checked_sub(c).map_or(Value::Float(x - y), Value::Int),
+                    _ => a.checked_mul(c).map_or(Value::Float(x * y), Value::Int),
                 })
             } else if (ta == ty::DOUBLE || ta == ty::LONG) && (tb == ty::DOUBLE || tb == ty::LONG) {
                 let f = |t: u8, p: *mut Value| {
@@ -980,7 +1006,7 @@ unsafe fn zend_assign_op_handler<const T1: u8, const T2: u8>(
                         ptr::read(p.cast::<f64>())
                     }
                 };
-                let (x, y) = (f(ta, var), f(tb, value));
+                let (x, y) = (f(ta, var), f(tb, b));
                 Some(Value::Float(match opc {
                     op::ADD => x + y,
                     op::SUB => x - y,
@@ -9150,6 +9176,22 @@ unsafe fn zend_pre_inc_handler<const T1: u8, const RV: bool>(
                 }
                 return next(opline);
             }
+        } else if let Some(r) = (*var_ptr).as_php_ref() {
+            // The helper derefs an `IS_REFERENCE` before
+            // `increment_function` (`zend_pre_inc_helper`): an untyped
+            // reference's int is incremented in place here. A typed one,
+            // a value that is not an int, and an overflow the helper's.
+            if r.is_untyped() {
+                if let Some(l) = (*r.as_ptr()).as_int_mut() {
+                    if let Some(n) = l.checked_add(1) {
+                        *l = n;
+                        if RV {
+                            ptr::write(ex_var(ex, (*opline).result), Value::Int(n));
+                        }
+                        return next(opline);
+                    }
+                }
+            }
         }
         Ok(Flow::Tail(tc_cold::<PreIncHelper<T1, RV>> as Handler))
     }
@@ -9203,6 +9245,22 @@ unsafe fn zend_pre_dec_handler<const T1: u8, const RV: bool>(
                 }
                 return next(opline);
             }
+        } else if let Some(r) = (*var_ptr).as_php_ref() {
+            // The helper derefs an `IS_REFERENCE` before
+            // `decrement_function` (`zend_pre_dec_helper`): an untyped
+            // reference's int is decremented in place here. A typed one,
+            // a value that is not an int, and an underflow the helper's.
+            if r.is_untyped() {
+                if let Some(l) = (*r.as_ptr()).as_int_mut() {
+                    if let Some(n) = l.checked_sub(1) {
+                        *l = n;
+                        if RV {
+                            ptr::write(ex_var(ex, (*opline).result), Value::Int(n));
+                        }
+                        return next(opline);
+                    }
+                }
+            }
         }
         Ok(Flow::Tail(
             tc_cold::<IncDecHelper<T1, false, false, RV>> as Handler,
@@ -9231,6 +9289,27 @@ unsafe fn zend_post_incdec_handler<const T1: u8, const INC: bool>(
                 ptr::write(ex_var(ex, (*opline).result), Value::Int(old));
                 *l = n;
                 return next(opline);
+            }
+        } else if let Some(r) = (*var_ptr).as_php_ref() {
+            // The helper derefs an `IS_REFERENCE` before
+            // `increment_function`/`decrement_function`
+            // (`zend_post_inc_helper`): an untyped reference's int is
+            // changed in place here, the result the old value. A typed
+            // one, a value that is not an int, and an overflow the
+            // helper's.
+            if r.is_untyped() {
+                if let Some(l) = (*r.as_ptr()).as_int_mut() {
+                    let old = *l;
+                    if let Some(n) = if INC {
+                        old.checked_add(1)
+                    } else {
+                        old.checked_sub(1)
+                    } {
+                        ptr::write(ex_var(ex, (*opline).result), Value::Int(old));
+                        *l = n;
+                        return next(opline);
+                    }
+                }
             }
         }
         Ok(Flow::Tail(
