@@ -6479,7 +6479,7 @@ unsafe fn zend_assign_obj_to<const T1: u8, const T2: u8, const T3: u8>(
         };
         let used = (*opline).result_type != IS_UNUSED;
         let value = match target {
-            Some(o) if T2 == IS_CONST => match prop_cache_write(vm, ex, opline, o, value, used) {
+            Some(o) if T2 == IS_CONST => match prop_cache_write(vm, ex, opline, o, value, used)? {
                 Ok(r) => {
                     if let Some(r) = r {
                         ptr::write(ex_var(ex, (*opline).result), r);
@@ -6572,6 +6572,14 @@ unsafe fn prop_cache_pair(ex: *mut ExecuteData, opline: *const ZendOp) -> *mut u
 /// the position's complement, so [`is_dyn_word`] is a sign test and
 /// [`DYN_UNKNOWN`] decodes out of range (a failed `u32` conversion).
 const DYN_UNKNOWN: usize = usize::MAX;
+
+/// The magic-write cache word: a name the lookup did not find on a class
+/// with `__set`. C's `zend_get_property_offset` caches
+/// `ZEND_DYNAMIC_PROPERTY_OFFSET` there and re-checks every write, so a
+/// later write dispatches `__set` without a rejected fill. Positive like
+/// a declared slot but far above any slot count, so `slot_for_write` and
+/// `slot_for_read` reject it wherever a slot is expected.
+const MAGIC_WRITE_WORD: usize = 1 << 62;
 
 /// [`DYN_UNKNOWN`]'s inverse: the position a dynamic word encodes.
 #[inline(always)]
@@ -6682,10 +6690,16 @@ unsafe fn prop_cache_fill_at(
             crate::props::PropLookup::Inaccessible(_) => None,
             // A dynamic property (`zend_get_property_offset`'s `dynamic:`
             // label): the bucket's position, or the not-found word while
-            // the object lacks it. A write through `__set` stays generic.
+            // the object lacks it. A write through `__set` caches the
+            // magic word instead (C's `ZEND_DYNAMIC_PROPERTY_OFFSET`,
+            // re-checked every write): this write and every later one
+            // dispatch `__set` without a rejected fill.
             crate::props::PropLookup::NotFound => {
                 if write && cls.magic.set.is_some() {
-                    return None;
+                    *pair = std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(&cls);
+                    *pair.add(1) = MAGIC_WRITE_WORD;
+                    *pair.add(2) = u32::MAX as usize;
+                    return Some((MAGIC_WRITE_WORD, u32::MAX));
                 }
                 dyn_cache_fill(pair, o, &cls, &name)
             }
@@ -6837,16 +6851,18 @@ unsafe fn prop_cache_read_dyn(
 
 /// `ZEND_ASSIGN_OBJ`'s hit: the value stored in the cached declared slot
 /// when the slot is set, holds no reference, and the type takes the value
-/// as it is (the result, if used, a copy); the value back otherwise.
+/// as it is (the result, if used, a copy); the value back otherwise. A
+/// throw from `__set` (the magic word's dispatch) propagates: the write
+/// already ran.
 #[inline(always)]
 unsafe fn prop_cache_write(
-    vm: &Vm,
+    vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
     o: &php_runtime::Obj,
     value: Value,
     used: bool,
-) -> Result<Option<Value>, Value> {
+) -> VmResult<Result<Option<Value>, Value>> {
     // SAFETY: the caller's; the slot is written at once.
     unsafe {
         let pair = prop_cache_pair(ex, opline);
@@ -6858,25 +6874,72 @@ unsafe fn prop_cache_write(
         } else {
             match prop_cache_fill(vm, ex, opline, o, true) {
                 Some(x) => x,
-                None => return Err(value),
+                None => return Ok(Err(value)),
             }
         };
+        if slot == MAGIC_WRITE_WORD {
+            return prop_cache_write_magic(vm, opline, o, value, used);
+        }
         if is_dyn_word(slot) {
-            return prop_cache_write_dyn(opline, o, pair, slot, value, used);
+            return Ok(prop_cache_write_dyn(opline, o, pair, slot, value, used));
         }
         if accept != u32::MAX && !crate::place::propcache::accepts(accept, &value) {
-            return Err(value);
+            return Ok(Err(value));
         }
         let Some(cur) = data.slots.slot_for_write(slot) else {
-            return Err(value);
+            return Ok(Err(value));
         };
         if (*cur).is_undef() || (*cur).is_reference() {
-            return Err(value);
+            return Ok(Err(value));
         }
         let r = if used { Some(value.clone()) } else { None };
         let old = ptr::replace(cur, value);
         zval_ptr_dtor(old);
-        Ok(r)
+        Ok(Ok(r))
+    }
+}
+
+/// `ZEND_ASSIGN_OBJ`'s hit on the magic-write cache word: `__set` called
+/// for the name (C's magic-set branch, `zend_std_call_setter`), the value
+/// the result. A lazy object, an existing dynamic bucket of the name
+/// (C writes it directly, `goto found`), a gone or already-guarding
+/// `__set` (a recursive write of the very name goes to the dynamic
+/// property, as the generic path does), or a non-literal name is the slow
+/// path's (the value back); a throw from `__set` propagates.
+#[inline(never)]
+unsafe fn prop_cache_write_magic(
+    vm: &mut Vm,
+    opline: *const ZendOp,
+    o: &php_runtime::Obj,
+    value: Value,
+    used: bool,
+) -> VmResult<Result<Option<Value>, Value>> {
+    // SAFETY: the caller's; the object is only read here.
+    unsafe {
+        let Some(name) = (*rt_constant(opline, (*opline).op2)).as_str() else {
+            return Ok(Err(value));
+        };
+        let name = name.clone();
+        let data = crate::object::data_unchecked(o);
+        if data.lazy.borrow().is_some() {
+            return Ok(Err(value));
+        }
+        // C's `IS_DYNAMIC_PROPERTY_OFFSET` branch (`zend_std_write_property`):
+        // an existing bucket of the name is written directly (`goto found`),
+        // only a missing name dispatches `__set`. The slow path redoes the
+        // check (a typed reference in the bucket, the deprecation notice).
+        let exists = match data.dynamic.try_borrow() {
+            Ok(t) => t.as_ref().is_some_and(|t| t.get_str_pos(&name).is_some()),
+            Err(_) => return Ok(Err(value)),
+        };
+        if exists {
+            return Ok(Err(value));
+        }
+        if !vm.has_magic(o, &name, crate::props::G_SET) {
+            return Ok(Err(value));
+        }
+        let v = vm.magic_write(o, &name, value)?;
+        Ok(Ok(if used { Some(v) } else { None }))
     }
 }
 
