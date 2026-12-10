@@ -1358,12 +1358,7 @@ impl HashTable {
             None
         } else {
             // SAFETY: a found bucket is live and one of this table's.
-            unsafe {
-                Some((
-                    b.offset_from(self.bucket(0)) as u32,
-                    chained_val(b),
-                ))
-            }
+            unsafe { Some((b.offset_from(self.bucket(0)) as u32, chained_val(b))) }
         }
     }
 

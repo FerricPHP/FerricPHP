@@ -194,7 +194,10 @@ impl TypeCode {
     #[cfg_attr(debug_assertions, inline)]
     #[allow(clippy::inline_always)] // a byte
     const fn of(t: u8) -> TypeCode {
-        assert!(t <= ty::REFERENCE || t == ty::INDIRECT, "not a value type code");
+        assert!(
+            t <= ty::REFERENCE || t == ty::INDIRECT,
+            "not a value type code"
+        );
         // SAFETY: `t` is one of the discriminants (tested above).
         unsafe { std::mem::transmute::<u8, TypeCode>(t) }
     }

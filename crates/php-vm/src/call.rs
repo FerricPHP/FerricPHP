@@ -6701,7 +6701,7 @@ impl Vm {
                         this,
                         call.called.as_ref(),
                         call.strict,
-                        args,
+                        &mut args,
                         closure,
                     )
                 };
@@ -6878,6 +6878,9 @@ impl Vm {
         if let Some(r) = self.enter_method_direct(o, m, args) {
             return r;
         }
+        if let Some(r) = self.enter_method_direct_zend(o, m, args) {
+            return r;
+        }
         let mut call = self.pending_for_method(m, Some(o.clone()), object::class_of(o).clone());
         self.fill_call_args_slice(&mut call, args);
         self.call_pending(call)
@@ -6955,6 +6958,74 @@ impl Vm {
         Some(match self.execute(base) {
             Err(Throw::Exception(old)) => self.interrupt_after_throw(old),
             r => r,
+        })
+    }
+
+    /// [`Vm::enter_method_direct`] for a call made from C's ops
+    /// (`EG(current_execute_data)` a live frame): the method runs through
+    /// `zend_call_function` on C's ops without building a `PendingCall`
+    /// (`call_pending_ex`'s plain user entry, without its argument
+    /// vector). The same plain-method gates as [`Vm::enter_method_direct`]
+    /// — nothing static, no observer, no `EG(fake_scope)`, plain C-ops
+    /// user code, every argument in range and accepted as it is — and
+    /// `None` for any other call, which takes the `PendingCall` path.
+    fn enter_method_direct_zend(
+        &mut self,
+        o: &Obj,
+        m: &Rc<Method>,
+        args: &mut [Value],
+    ) -> Option<VmResult<Value>> {
+        let Func::User(uf) = &m.func else {
+            std::hint::cold_path();
+            return None;
+        };
+        if self.current_execute_data.is_null() {
+            // Not called from C's ops: [`Vm::enter_method_direct`]'s path.
+            std::hint::cold_path();
+            return None;
+        }
+        let Some(oa) = uf.zend_op_array() else {
+            std::hint::cold_path();
+            return None;
+        };
+        let n = args.len();
+        let shape = uf.call_shape();
+        if shape == crate::func::CallShape::NOT_PLAIN
+            || m.is_static()
+            || self.has_observers()
+            || self.fake_scope.is_some()
+            || self.called_from_old_code()
+            || n < uf.required as usize
+            || n > uf.params.len()
+            || args.iter().any(Value::is_undef)
+        {
+            std::hint::cold_path();
+            return None;
+        }
+        // By-value arguments are passed dereferenced (`call_pending`).
+        for a in args.iter_mut() {
+            if let Some(r) = a.as_php_ref() {
+                let v = r.get();
+                *a = v;
+            }
+        }
+        if shape == crate::func::CallShape::TYPED
+            && !uf.params[..n]
+                .iter()
+                .zip(args.iter())
+                .all(|(p, v)| p.ty.as_ref().is_none_or(|ty| param_accepts(ty, v)))
+        {
+            std::hint::cold_path();
+            return None;
+        }
+        // `zend_call_function` services pending interrupts before entering
+        // user code from internal code.
+        if let Err(t) = self.check_interrupt() {
+            return Some(Err(t));
+        }
+        // SAFETY: the op array lives as long as its code, which `m` holds.
+        Some(unsafe {
+            crate::zend_execute::call_function(self, oa, Some(o.clone()), None, false, args, None)
         })
     }
 
