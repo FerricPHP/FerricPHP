@@ -6961,6 +6961,11 @@ pub struct Vm {
     /// suspended fiber's traversal reports them (php-src keeps these in
     /// frames, `zend_fiber_object_gc`).
     pub(crate) gc_aliases: Vec<usize>,
+    /// Freed [`crate::zend_execute::MagicCallRec`]s awaiting reuse (a
+    /// `__call` trampoline's record): a magic call's record is recycled here
+    /// instead of freed, so a steady run of magic calls allocates it once.
+    /// Capped (the records are small); beyond the cap they are freed.
+    pub(crate) magic_rec_pool: Vec<Box<crate::zend_execute::MagicCallRec>>,
     /// An include from code on C's ops is being set up (`zend_include`).
     pub(crate) zend_including: bool,
     /// The unit, source and path of the file that include read, for its

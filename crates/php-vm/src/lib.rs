@@ -275,6 +275,7 @@ impl Vm {
             zend_gen_link: std::ptr::null_mut(),
             zend_lent: Vec::new(),
             gc_aliases: Vec::new(),
+            magic_rec_pool: Vec::new(),
             zend_including: false,
             zend_include_src: None,
             zend_entry_strict: false,
