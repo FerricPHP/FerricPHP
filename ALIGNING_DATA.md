@@ -623,6 +623,45 @@ What it costs, against that:
         assigns, hooked properties) and the readonly phpt. The
         remaining 841-vs-173 is our dim-assign machinery, a separate
         known area.
+      - the by-ref array builtins are answered without a frame
+        (2026-12-12): `array_pop`/`array_shift`/`array_push`/
+        `array_unshift` on a reference to an array ran the full call
+        protocol — frame, argument block, parameter parsing — for one
+        in-place mutation. C runs these four through a call frame
+        too: they are not among its frameless functions
+        (`Zend/zend_frameless_function.h` covers only min/max/clamp/
+        in_array/trim-family/implode/strtoupper/strtolower), so the
+        frameless fast path is ours to take when the answer cannot
+        differ. `byref_leaf` answers them where the frame would have
+        been made — the array mutated in place through the reference
+        (the same `php_stdarr::stack` mutators the framed call runs),
+        the frame made the caller's again, the arguments released and
+        the block popped, the result in the op's result slot if used
+        (released if not). The declines keep the general call, which
+        runs the same function and raises the same error: a target
+        that is no reference or no array, a pushed value that could
+        alias the target (a reference or an array —
+        `array_unshift($a, $a)`), another arity, a deprecated or
+        observed call, a mutation that failed on memory.
+        Cross-checked against `/usr/bin/php8.5` (8.5.13),
+        byte-identical on the 55-case probe (pop/shift/push/unshift
+        through refs, properties, elements, foreach, params, globals,
+        statics; chained aliases and separation copies; one-arg push
+        and wrong arities; self-referencing and aliased push values;
+        every value type incl. INF/NAN; dynamic calls; named args;
+        spread; mutation visibility). Measured on the push/pop bench
+        (2 M and 200 K iterations, the difference method, startup
+        subtracted): `array_push` in a loop 2757 down to 462
+        instructions an iteration against C 8.5's 308 — a 6.0x cut,
+        1.50x of C; `array_pop` plus an append 2624 down to 491
+        against 394 — a 5.3x cut, 1.25x of C; the plain `strlen`
+        control is unchanged at 90 against 74, the call-protocol
+        baseline, as expected — only the by-ref array leaf moves. The
+        remaining 1.50x is the shared array machinery (the separation
+        check, growth and the epilogue), the same area as the
+        dim-assign residual above. No acceptance workload uses these
+        four builtins; the win is app-tests (laravel/doctrine push,
+        pop and unshift in loops) and alignment.
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
    C's ops would be a port of `ext/opcache/jit`.

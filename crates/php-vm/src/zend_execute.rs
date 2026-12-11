@@ -11743,6 +11743,126 @@ pub(crate) fn zend_fiber_function(vm: &mut Vm) -> *const InternalFunction {
     })
 }
 
+/// `array_pop`/`array_shift`/`array_push`/`array_unshift` on a reference
+/// to an array, answered without a frame: the array is mutated in place
+/// through the reference, the frame made the caller's again, the arguments
+/// released and the block popped here, the result in the op's result slot
+/// if used (released if not). C runs these through a call frame (they are
+/// not among its frameless functions, `Zend/zend_frameless_function.h`);
+/// the frame is ours to skip when the answer cannot differ. `None` —
+/// nothing changed — for anything else: a target that is no reference or
+/// no array, a pushed value that could alias the target, another arity, a
+/// deprecated or observed call, or a mutation that failed without
+/// changing the array (memory) — the general call runs the same function,
+/// which raises the same error.
+///
+/// # Safety
+/// As [`zend_do_icall_handler`]'s: `ex` the frame the call was made on,
+/// `call` the builtin frame whose `n` arguments are at `var_num`, `b` the
+/// function, `leaf` its leaf id.
+#[inline(never)]
+unsafe fn byref_leaf(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    call: *mut ExecuteData,
+    opline: *const ZendOp,
+    b: &crate::func::Builtin,
+    n: usize,
+    leaf: u16,
+) -> VmResult<Option<Flow>> {
+    let is_push = leaf == crate::special::leaf::ARR_PUSH;
+    if n != if is_push { 2 } else { 1 } {
+        return Ok(None);
+    }
+    if vm.observer.enabled
+        || b.flags & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD) != 0
+    {
+        return Ok(None);
+    }
+    // SAFETY: the frame's argument slots, as the handler's.
+    let arg0 = unsafe { ExecuteData::var_num(call, 0) };
+    // The target: a reference, whose referent an array. No reference, or a
+    // reference to anything else, keeps the general call, whose handler
+    // raises the same `TypeError`.
+    let k0 = unsafe { (*arg0).kind() };
+    let php_runtime::Kind::Reference(r0) = k0 else {
+        return Ok(None);
+    };
+    // The referent's type is read before any mutation: the mutators borrow
+    // the reference writable, which a live read borrow would conflict with
+    // in a debug build.
+    if !r0.borrow().ty_in(php_runtime::tymask::ARRAY) {
+        return Ok(None);
+    }
+    // The operation, by name: the leaf map gives these four names for the
+    // two leaves, and nothing else answers them.
+    let name = b.name.as_bytes();
+    let v = if is_push {
+        let arg1 = unsafe { ExecuteData::var_num(call, 1) };
+        // The pushed value: no reference or array, which could alias the
+        // target — the value may be the target's own array
+        // (`array_unshift($a, $a)`), whose separation would differ from
+        // C's in-place self-reference.
+        let k1 = unsafe { (*arg1).kind() };
+        if matches!(k1, php_runtime::Kind::Reference(_) | php_runtime::Kind::Array(_)) {
+            return Ok(None);
+        }
+        let r = if name == b"array_push" {
+            // The value is cloned: the slot stays for the release below,
+            // and a fall-through's general call would read it again.
+            php_stdarr::stack::array_push_one(r0, unsafe { (*arg1).clone() }).map(Value::Int)
+        } else if name == b"array_unshift" {
+            // The slice borrows the slot: `array_unshift_plain` copies the
+            // value in, and the slot is no reference or array (checked
+            // above), so it cannot alias the target.
+            php_stdarr::stack::array_unshift_plain(r0, unsafe { std::slice::from_ref(&*arg1) })
+                .map(Value::Int)
+        } else {
+            return Ok(None);
+        };
+        match r {
+            Ok(v) => v,
+            // The mutation failed without changing the array (memory): the
+            // general call runs the same function, which raises the same
+            // error.
+            Err(_) => return Ok(None),
+        }
+    } else {
+        let r = if name == b"array_pop" {
+            php_stdarr::stack::array_pop(r0)
+        } else if name == b"array_shift" {
+            php_stdarr::stack::array_shift(r0)
+        } else {
+            return Ok(None);
+        };
+        match r {
+            Ok(v) => v,
+            Err(_) => return Ok(None),
+        }
+    };
+    // The success epilogue, as the frameless answers above: the frame made
+    // the caller's again, the arguments released (their values stay the
+    // caller's), the block popped, the result written or released.
+    // SAFETY: the frame's arguments and the op's result slot, as the
+    // handler's: the slots hold the arguments' values (nothing took them),
+    // `ex` the caller's frame, `call` the builtin frame.
+    unsafe {
+        vm.current_execute_data = ex;
+        for i in 0..n {
+            ptr::drop_in_place(ExecuteData::var_num(call, i));
+        }
+        (*vm.vm_stack).free_call_frame(call);
+        vm.check_interrupt()?;
+        if (*opline).result_type == IS_UNUSED {
+            drop(v);
+        } else {
+            ptr::write(ex_var(ex, (*opline).result), v);
+        }
+        poll_oom(vm)?;
+        next(opline).map(Some)
+    }
+}
+
 /// `ZEND_DO_ICALL`: the pending call made `EG(current_execute_data)`, the
 /// internal function run with the arguments in its frame, the frame made
 /// the caller's again, the arguments freed and the block popped, the result
@@ -11843,6 +11963,15 @@ unsafe fn zend_do_icall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
                             }
                         }
                     }
+                }
+            }
+            // `array_pop`/`array_shift`/`array_push`/`array_unshift` on a
+            // reference to an array: answered without a frame (the leaf
+            // check first, so the other builtins pay two compares).
+            let leaf = fbc.builtin.leaf_id();
+            if leaf == crate::special::leaf::ARR_POP || leaf == crate::special::leaf::ARR_PUSH {
+                if let Some(flow) = byref_leaf(vm, ex, call, opline, &fbc.builtin, n, leaf)? {
+                    return Ok(flow);
                 }
             }
             if let Some(r) = vm.zend_icall_direct(&fbc.builtin, ExecuteData::var_num(call, 0), n) {
