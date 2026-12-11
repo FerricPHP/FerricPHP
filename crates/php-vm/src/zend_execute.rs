@@ -7339,8 +7339,12 @@ unsafe fn dyn_entry_at<'t>(
 
 /// `zend_get_property_offset` filling the pair for `o`'s class: a declared,
 /// accessible property without hooks of a class without native property
-/// handlers (and, for a write, not readonly, without a set visibility,
-/// the class without `__set`); its type mask for writes.
+/// handlers (and, for a write, not readonly, without a set visibility); its
+/// type mask for writes. `__get`/`__set` do not block the cache: C fills it
+/// for declared properties regardless (the `silent` flag only suppresses the
+/// bad-name/bad-access notices; the magic is consulted only by the caller —
+/// dynamic offsets go through `read_property`, and an UNDEF slot or a
+/// readonly/set-visibility write re-checks `__get` before declining).
 #[cold]
 #[inline(never)]
 unsafe fn prop_cache_fill(
@@ -7387,8 +7391,7 @@ unsafe fn prop_cache_fill_at(
                 }
                 if write
                     && (info.flags & (crate::func::flags::READONLY | crate::func::flags::SET_MASK)
-                        != 0
-                        || cls.magic.set.is_some())
+                        != 0)
                 {
                     return None;
                 }
@@ -7599,9 +7602,9 @@ unsafe fn prop_cache_read_magic(
 /// `ZEND_FETCH_OBJ_W`'s fast path, `zend_fetch_property_address`'s ce-hit
 /// branch (ref: `Zend/zend_execute.c`): the cached class's declared slot,
 /// set, the result's `IS_INDIRECT`. A class miss fills the pair (C's
-/// `zend_get_property_offset`, a write's fill declining hooks, magic,
-/// readonly and set visibility); a dynamic word, an unset slot, a lazy
-/// object, or a typed-property dim-write the walk would reject is the
+/// `zend_get_property_offset`, a write's fill declining hooks, readonly
+/// and set visibility — never `__set`); a dynamic word, an unset slot, a
+/// lazy object, or a typed-property dim-write the walk would reject is the
 /// slow path's (`None`).
 #[inline]
 unsafe fn prop_fetch_w_hit(

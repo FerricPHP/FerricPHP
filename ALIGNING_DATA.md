@@ -589,6 +589,40 @@ What it costs, against that:
         1182 against 1196 (0.988x), the whole 50-instruction cut in
         the write path, as the read/write localization predicted. The
         error is closed: the bench is under C 8.5 on both variants.
+      - a magic class's declared-property writes fill the offset cache
+        (2026-12-12): `prop_cache_fill_at`'s Found-write branch declined
+        the fill when the class had `__set`, so every `$this->d[$k] = $v`
+        inside a `__set` body — a `FETCH_OBJ_W` on the declared `d` —
+        re-walked the slow property-address path on every access. C
+        fills regardless: `zend_fetch_property_address`'s miss goes to
+        `zend_std_get_property_ptr_ptr`
+        (`Zend/zend_object_handlers.c`), which calls
+        `zend_get_property_offset` and returns the declared slot without
+        consulting `__set` — the magic is only the `read_property`
+        fallback for dynamic offsets and the UNDEF-slot / readonly /
+        asymmetric edges (the `silent` argument only suppresses the
+        bad-name/bad-access notices). The decline is gone (the hooks,
+        readonly and set-visibility declines stay; the NotFound branch's
+        `MAGIC_WRITE_WORD` caching stays). Measured on the split bench
+        (2 M iterations, the difference method, startup subtracted): the
+        `__set`-body mode — the body writes the declared `$this->d` —
+        4415 down to 3024 instructions an iteration against C 8.5's
+        1483, 2.98x down to 2.04x; the trivial-body dispatch mode
+        (1976 against 1150, 1.72x) and the direct-call mode (1340
+        against 600, 2.23x) are unchanged, as only the declared-property
+        write access moves. A paired probe (an empty `__set` body vs one
+        writing `$this->d[$k]`; the per-iteration delta) puts the
+        `FETCH_OBJ_W` + dim-assign cost at 2232 down to 841 against C
+        8.5's 173 — the 1391 cut matches the body mode's exactly, and
+        the empty-body mode is identical before and after (the fix only
+        touches property writes). Cross-checked against
+        `/usr/bin/php8.5` (8.5.13), byte-identical on the 27-case,
+        12-class, 45-assertion magic probe (declared/undeclared/
+        rematerialized writes, readonly, uninit typed, refs,
+        polymorphic, throwing magic, a dim-write in the body, compound
+        assigns, hooked properties) and the readonly phpt. The
+        remaining 841-vs-173 is our dim-assign machinery, a separate
+        known area.
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
    C's ops would be a port of `ext/opcache/jit`.
