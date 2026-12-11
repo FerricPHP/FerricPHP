@@ -78,15 +78,6 @@ pub(crate) fn class_of(lc: &[u8]) -> Option<u16> {
     None
 }
 
-/// The direct function of leaf class `id`: what [`eval`] looks up on every
-/// call, for a call site that resolves it once.
-#[inline]
-pub(crate) fn lookup(id: u16) -> Option<DirectFn> {
-    let k = id.checked_sub(BASE)?;
-    let entries = GROUPS.get(usize::from(k / GROUP_SIZE))?;
-    entries.get(usize::from(k % GROUP_SIZE)).map(|&(_, f)| f)
-}
-
 /// The result of the direct function of leaf class `id` on `args`, `None`
 /// when the shape is not one it answers.
 #[inline]
@@ -95,22 +86,4 @@ pub(crate) fn eval(vm: &Vm, id: u16, args: &[&Value]) -> Option<Value> {
     let entries = GROUPS.get(usize::from(k / GROUP_SIZE))?;
     let (_, f) = entries.get(usize::from(k % GROUP_SIZE))?;
     f(vm, args)
-}
-
-/// Whether `args` have a shape the direct function of leaf class `id`
-/// answers (it has no effect to evaluate it: the callers that run the
-/// handler instead only need the gate). A function that changes its
-/// arguments when it answers (`date_add()`) is no gate: it never says yes,
-/// and its call is the framed one's.
-pub(crate) fn shape_ok(vm: &Vm, id: u16, args: &[&Value]) -> bool {
-    let Some(k) = id.checked_sub(BASE) else {
-        return false;
-    };
-    let Some(entries) = GROUPS.get(usize::from(k / GROUP_SIZE)) else {
-        return false;
-    };
-    let Some((name, f)) = entries.get(usize::from(k % GROUP_SIZE)) else {
-        return false;
-    };
-    !date::stateful(name) && f(vm, args).is_some()
 }

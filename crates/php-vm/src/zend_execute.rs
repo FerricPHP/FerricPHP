@@ -16876,25 +16876,6 @@ impl Vm {
     }
 }
 
-/// Whether a script that compiles whole to C's ops runs on them: by
-/// default; `BUZZS_ZEND_OPS=0` keeps every script on the old executor.
-#[must_use]
-pub fn enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("BUZZS_ZEND_OPS").is_none_or(|v| v != "0"))
-}
-
-/// Whether user code may still run on the old interpreter. It is off:
-/// code that does not compile to C's ops is a fatal error naming it
-/// (`Vm::execute`), not a run on the old ops. `BUZZS_OLD_OPS=1` turns the
-/// old interpreter back on, and so does `BUZZS_ZEND_OPS=0` (C's ops off:
-/// everything on the old ones).
-#[must_use]
-pub fn old_ops_allowed() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !enabled() || std::env::var_os("BUZZS_OLD_OPS").is_some_and(|v| v == "1"))
-}
-
 /// An op array that compiled whole but holds an op with no handler yet (it
 /// runs on the old ops): noted as the compilation's refusal, and
 /// `BUZZS_ZEND_OPS_LOG`'s line for it (the op's opcode number, its operand

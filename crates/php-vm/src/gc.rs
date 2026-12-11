@@ -66,7 +66,6 @@ pub use traverse::{register_traverse, register_traverse_with, GcTraverse, GcVisi
 
 use crate::object::{oflags, ObjectData};
 use crate::vm::{Vm, VmResult};
-use php_runtime::array::ElementRelease;
 use php_runtime::Kind;
 use php_runtime::{Obj, Value};
 use std::cell::{Cell, RefCell};
@@ -113,10 +112,6 @@ impl std::fmt::Debug for RootProvider {
         f.write_str("RootProvider")
     }
 }
-
-/// No slot (`GC_INVALID`).
-#[allow(dead_code)]
-const NO_SLOT: usize = usize::MAX;
 
 /// The object root buffer (`GC_G(buf)`), laid out like php-src's: slot `i`
 /// is php-src's `GC_FIRST_ROOT + i`.
@@ -864,104 +859,6 @@ fn released_array(a: &php_runtime::ZArray) {
     }
 }
 
-/// Releases `v` (an old value at one of the engine's release sites:
-/// [`possible_root`], then its drop) with an array whose last handle this
-/// is destroyed in one pass (`zend_array_destroy`): each element released
-/// in order (`i_zval_ptr_dtor`), a scalar or a string in the destroy loop
-/// itself, a counted array, object or reference by [`ReleaseElement`],
-/// which buffers it as a possible root if it stays held.
-///
-/// One dispatch on the tag, as `i_zval_ptr_dtor` with
-/// `gc_check_possible_root` is: each arm is [`possible_root`]'s test for
-/// that type, then the handle's own inline release, never
-/// `drop_in_place::<Value>` (a call and a jump table); strings, resources
-/// and scalars are [`Value::release`].
-#[inline]
-pub(crate) fn release_rooted_value(v: Value) {
-    // One switch on the type byte (`i_zval_ptr_dtor`'s), the handle taken
-    // out by its known type.
-    match v.ty() {
-        php_runtime::ty::ARRAY => {
-            let Ok(a) = v.try_into_array() else { return };
-            if a.refcount() == 1 && !a.is_empty() && !is_protected() {
-                a.release_last_with::<ReleaseElement>();
-                return;
-            }
-            // `possible_root` of an array that is empty, protected or held
-            // elsewhere.
-            if a.refcount() == 1 {
-                if !a.is_empty() {
-                    released_array(&a);
-                }
-            } else if a.gc_root_mark() == 0 {
-                php_runtime::ref_roots::array_released(&a);
-            }
-            drop(a);
-        }
-        php_runtime::ty::OBJECT => {
-            let Ok(o) = v.try_into_obj() else { return };
-            root_obj(&o);
-            drop(o);
-        }
-        php_runtime::ty::REFERENCE => {
-            let Ok(r) = v.try_into_ref() else { return };
-            // Releasing the last handle of a reference releases its value.
-            if r.refcount() == 1 {
-                released_ref(&r);
-            }
-            drop(r);
-        }
-        // A string (its decrement) or a value that owns nothing.
-        _ => drop(v),
-    }
-}
-
-/// `i_zval_ptr_dtor` of a counted array, object or reference element of an
-/// array being destroyed ([`release_rooted_value`]; the destroy loop does
-/// the `Z_REFCOUNTED` test and releases strings and resources itself). An
-/// array whose last handle this is goes through `rc_dtor_func`, that is
-/// `zend_array_destroy` again (out of line: the recursion is a call per
-/// nested array); anything that stays held is `gc_check_possible_root`'d
-/// before its count goes down.
-///
-/// A zero-sized hook whose methods are inlined into the destroy loop
-/// (`php_runtime::array::free_array_with` is monomorphised on it), as
-/// `i_zval_ptr_dtor` is `zend_always_inline` there: no call per element,
-/// and the element's handle is read out of its slot, not moved as a value.
-struct ReleaseElement;
-
-impl ElementRelease for ReleaseElement {
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // the body of the destroy loop
-    fn release_array(a: php_runtime::ZArray) {
-        if a.refcount() == 1 {
-            a.release_last_with::<ReleaseElement>();
-        } else {
-            if a.gc_root_mark() == 0 {
-                php_runtime::ref_roots::array_released(&a);
-            }
-            drop(a);
-        }
-    }
-
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // the body of the destroy loop
-    fn release_object(o: Obj) {
-        root_obj(&o);
-        drop(o);
-    }
-
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // the body of the destroy loop
-    fn release_reference(r: php_runtime::PhpRef) {
-        // Releasing the last handle of a reference releases its value.
-        if r.refcount() == 1 {
-            released_ref(&r);
-        }
-        drop(r);
-    }
-}
-
 /// Drops `v`, an extra handle of a reference that stays bound elsewhere
 /// (e.g. the unused result of `$a = &$b`), without buffering the
 /// reference as a possible root: php-src never counted that handle, so
@@ -1127,98 +1024,7 @@ pub(crate) fn released_ctor_this(o: &Obj) {
     root_obj(o);
 }
 
-/// [`released_ctor_this`] for a constructor that ran without a call
-/// (`exec/tape/calls.rs`, a constructor run as stores): the new object,
-/// which the result of `new` holds, becomes a possible root as the call's
-/// return makes it one. The call would hold a second handle while it is
-/// recorded; here there is none, so the count is not asked.
-pub(crate) fn root_ctor_result(o: &Obj) {
-    if !is_rooted(o) {
-        root_shared_obj(o);
-    }
-}
-
-impl RootBuffer {
-    /// [`RootBuffer::insert_new`] of the object at `addr` under the handle
-    /// `new`, then [`RootBuffer::remove`] of its entry under `old`, when
-    /// both are of one block (`new` made an object in the block of the
-    /// one it replaces): the entry moves to the slot the next root takes,
-    /// and the slot it leaves is the next one reused. `false`, nothing
-    /// changed, when the entry is not in this buffer or no freed slot
-    /// waits (the two steps are then made one by one).
-    fn rehome(&mut self, addr: usize, old: u32, new: u32) -> bool {
-        let Some(from) = self.slot_of(old, addr) else {
-            return false;
-        };
-        // The slot the next root takes: the last one freed, when it is
-        // still empty (`fetch` would pass over one that is not).
-        let Some(top) = self.unused.last_mut() else {
-            return false;
-        };
-        let to = *top;
-        if !matches!(self.slots.get(to), Some(None)) {
-            return false;
-        }
-        let moved = self.slots.get_mut(from).and_then(Option::take);
-        if let Some(slot) = self.slots.get_mut(to) {
-            *slot = moved.map(|root| Root {
-                handle: new,
-                ..root
-            });
-        }
-        // The slot it leaves is the next one reused.
-        *top = from;
-        self.clear_index(old, from);
-        self.set_index(new, to);
-        true
-    }
-}
-
-/// `new` made an object in the block of the one that had the handle `old`
-/// (`object::reuse_for_new`; `o`, whose data is `d`, has its new handle):
-/// what php-src's order
-/// of events leaves in the root buffer. The new object becomes a possible
-/// root when a constructor ran for it (`ctor`: `ZEND_CALL_RELEASE_THIS` at
-/// the constructor's return), in the slot the next root takes; then the
-/// old object's entry goes (`GC_REMOVE_FROM_BUFFER` of its free), its slot
-/// the next one reused. The two entries are of one block: the handle
-/// tells them apart.
-pub(crate) fn reused(o: &Obj, d: &ObjectData, old: u32, was_buffered: bool, ctor: bool) {
-    let mark = oflags::GC_BUFFERED;
-    let done = with_state(|s| {
-        let addr = o.addr();
-        let rooted = ctor && !s.protected;
-        if rooted && was_buffered && s.roots.rehome(addr, old, d.handle.get()) {
-            // Both steps in one: the entry moved (the marks stay).
-            return;
-        }
-        if rooted {
-            if !s.roots.has_unused() {
-                // May set the buffered roots aside (the new root then
-                // starts an empty buffer).
-                note_new_slot(s);
-            }
-            s.roots.insert_new(o, d.handle.get());
-        }
-        if was_buffered {
-            s.roots.remove(addr, old);
-            if let Some(f) = &mut s.frozen {
-                f.objs.remove(addr, old);
-            }
-        }
-        if rooted {
-            // (`insert_new` marked it in the current buffer.)
-            d.flags.set(d.flags.get() | mark);
-        } else {
-            d.flags.set(d.flags.get() & !mark);
-            set_rooted(d, false);
-        }
-    });
-    if done.is_none() {
-        // Nothing was buffered for the new object.
-        set_rooted(d, false);
-    }
-}
+impl RootBuffer {}
 
 /// The buffered object (`oflags::GC_BUFFERED`) with `handle` at `addr` is
 /// being freed: its root buffer entry goes (`GC_REMOVE_FROM_BUFFER`), and

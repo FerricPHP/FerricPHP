@@ -69,28 +69,6 @@ use crate::vm::{Vm, VmResult};
 /// [`request_interrupt`]), so the executor reads it with one RIP-relative
 /// load instead of going through the GOT.
 static INTERRUPT: AtomicBool = AtomicBool::new(false);
-/// `EG(vm_interrupt)`: whether some safe-point work may be due (see the
-/// module docs), and how many threads execute PHP code. Like
-/// [`INTERRUPT`], only touched by the executor's poll and by this crate's
-/// non-inlinable code ("Linkage of the flags" in the module docs), so the
-/// per-instruction poll is a single direct load.
-static SAFE_POINT: SafePoint = SafePoint::new();
-
-/// The address of the safe point's `due` flag, for the trace JIT's
-/// machine code to poll per loop iteration (the poll is `cmp byte
-/// [addr], 0`: `AtomicBool` is one byte, and the flag is process-wide in
-/// NTS or this thread's [`DUE`] in ZTS, so the address is stable for the
-/// thread's lifetime).
-pub(crate) fn jit_poll_addr() -> *const u8 {
-    #[cfg(not(feature = "zts"))]
-    {
-        &SAFE_POINT.due as *const AtomicBool as *const u8
-    }
-    #[cfg(feature = "zts")]
-    {
-        DUE.with(|d| std::ptr::from_ref(d).cast::<u8>())
-    }
-}
 
 #[cfg(feature = "zts")]
 thread_local! {
@@ -239,14 +217,6 @@ thread_local! {
     static TRACE_FATAL: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Records that a call run by a JIT trace raised a fatal error, which the
-/// interpreter reports at its next safe point or call instead of running
-/// the call again.
-pub(crate) fn defer_trace_fatal() {
-    TRACE_FATAL.with(|c| c.set(true));
-    raise_safe_point();
-}
-
 /// Takes the fatal error [`defer_trace_fatal`] recorded.
 #[inline]
 pub(crate) fn take_trace_fatal() -> bool {
@@ -264,13 +234,6 @@ struct SafePoint {
 }
 
 impl SafePoint {
-    const fn new() -> Self {
-        Self {
-            due: AtomicBool::new(false),
-            executing: AtomicUsize::new(0),
-        }
-    }
-
     #[cfg_attr(feature = "zts", allow(dead_code))]
     #[inline]
     fn is_due(&self) -> bool {
@@ -301,14 +264,6 @@ impl SafePoint {
         if sources_set() || self.executing.load(Ordering::Acquire) > 1 {
             self.raise();
         }
-    }
-
-    fn thread_entered(&self) {
-        self.executing.fetch_add(1, Ordering::AcqRel);
-    }
-
-    fn thread_left(&self) {
-        self.executing.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -402,69 +357,6 @@ pub(crate) fn resync_safe_point() {
     }
 }
 
-/// Counts this thread as executing PHP code while alive (created by
-/// [`Vm::execute`]): [`resync_safe_point`] only clears the flag while a
-/// single thread executes. A guard leaked by an abandoned native stack only
-/// overcounts, which keeps the flag set (slower, never wrong).
-pub(crate) struct ExecutionGuard {
-    _not_send: std::marker::PhantomData<*const ()>,
-}
-
-impl ExecutionGuard {
-    /// Enters an execution on this thread.
-    #[inline]
-    #[must_use]
-    pub(crate) fn enter() -> Self {
-        let outer = EXECUTION_DEPTH.with(|d| {
-            let n = d.get();
-            d.set(n.saturating_add(1));
-            n == 0
-        });
-        if outer {
-            first_execution_on_thread();
-        }
-        Self {
-            _not_send: std::marker::PhantomData,
-        }
-    }
-}
-
-impl Drop for ExecutionGuard {
-    #[inline]
-    fn drop(&mut self) {
-        let last = EXECUTION_DEPTH.with(|d| {
-            let n = d.get();
-            d.set(n.saturating_sub(1));
-            n == 1
-        });
-        if last {
-            last_execution_on_thread();
-        }
-    }
-}
-
-/// This thread starts executing PHP code: it is counted, and work it queued
-/// while not executing (when another thread may have cleared the flag) is
-/// flagged again.
-#[cold]
-#[inline(never)]
-fn first_execution_on_thread() {
-    SAFE_POINT.thread_entered();
-    if crate::object::has_pending_destructors() || crate::gc::wants_run() {
-        raise_safe_point();
-    }
-}
-
-/// This thread's outermost execution ended: it is no longer counted. Out
-/// of line, like [`first_execution_on_thread`], so that the guard's
-/// inlinable `drop` never names `SAFE_POINT` (module docs, "Linkage of the
-/// flags").
-#[cold]
-#[inline(never)]
-fn last_execution_on_thread() {
-    SAFE_POINT.thread_left();
-}
-
 /// Set by the timer thread when `max_execution_time` elapsed
 /// (`EG(timed_out)`).
 #[cfg(not(feature = "zts"))]
@@ -532,6 +424,9 @@ pub type TickFn = fn(&mut Vm, i64) -> VmResult<()>;
 #[derive(Clone, Debug)]
 pub struct UserTick {
     pub(crate) callable: Value,
+    /// (Not read while `declare(ticks)` is not run on C's ops: the
+    /// arguments `register_tick_function()` was given.)
+    #[allow(dead_code)]
     pub(crate) args: Vec<Value>,
     pub(crate) calling: bool,
 }
@@ -859,48 +754,6 @@ impl Vm {
         Ok(())
     }
 
-    /// `ZEND_TICKS`.
-    pub(crate) fn op_ticks(&mut self, n: u32) -> VmResult<()> {
-        self.ticks_count += 1;
-        if self.ticks_count < n {
-            return Ok(());
-        }
-        self.ticks_count = 0;
-        if self.tick_hooks.is_empty() && self.user_ticks.is_empty() {
-            return Ok(());
-        }
-        self.fiber_switch_block += 1;
-        let r = self.run_ticks(i64::from(n));
-        self.fiber_switch_block -= 1;
-        r
-    }
-
-    fn run_ticks(&mut self, n: i64) -> VmResult<()> {
-        for h in self.tick_hooks.clone() {
-            h(self, n)?;
-        }
-        // `run_user_tick_functions`: no re-entrant call of the same entry.
-        let mut i = 0;
-        while i < self.user_ticks.len() {
-            if self.user_ticks[i].calling {
-                i += 1;
-                continue;
-            }
-            self.user_ticks[i].calling = true;
-            let (cb, args) = (
-                self.user_ticks[i].callable.clone(),
-                self.user_ticks[i].args.clone(),
-            );
-            let r = self.call_value(&cb, args);
-            if let Some(t) = self.user_ticks.get_mut(i) {
-                t.calling = false;
-            }
-            r?;
-            i += 1;
-        }
-        Ok(())
-    }
-
     /// `php_request_startup()`'s `zend_set_timeout()`: `max_input_time`
     /// limits the request startup (reading the input) unless it is -1, in
     /// which case `max_execution_time` covers it; [`Vm::script_timer`]
@@ -1124,79 +977,9 @@ mod tests {
     #[cfg(not(feature = "zts"))]
     use super::INTERRUPT;
     #[cfg(feature = "zts")]
-    use super::{
-        current_signal_handle, jit_poll_addr, raise_safe_point, resync_safe_point, safe_point_due,
-        DUE, THREAD_SIGNALS,
-    };
-    use super::{
-        process_cpu_ns, request_interrupt, timer_tick, ExecutionGuard, SafePoint, Tick, TimerCells,
-        EXECUTION_DEPTH, NS,
-    };
+    use super::{current_signal_handle, safe_point_due, DUE, THREAD_SIGNALS};
+    use super::{process_cpu_ns, request_interrupt, timer_tick, Tick, TimerCells, NS};
     use std::sync::atomic::{AtomicBool, Ordering};
-
-    #[test]
-    fn safe_point_flag_is_cleared_only_without_sources() {
-        let sp = SafePoint::new();
-        assert!(!sp.is_due());
-        sp.raise();
-        assert!(sp.is_due());
-        // Work still waiting keeps the flag.
-        sp.resync(|| true);
-        assert!(sp.is_due());
-        // Nothing left: cleared.
-        sp.resync(|| false);
-        assert!(!sp.is_due());
-        // A stale resync never sets it without a source.
-        sp.resync(|| false);
-        assert!(!sp.is_due());
-    }
-
-    #[test]
-    fn safe_point_sources_are_read_after_the_clear() {
-        let sp = SafePoint::new();
-        sp.raise();
-        // A source raised while the check runs (here: inside the closure,
-        // i.e. after the swap) leaves the flag set.
-        sp.resync(|| {
-            assert!(!sp.is_due());
-            sp.raise();
-            false
-        });
-        assert!(sp.is_due());
-    }
-
-    #[test]
-    fn safe_point_flag_stays_while_another_thread_executes() {
-        let sp = SafePoint::new();
-        sp.thread_entered();
-        sp.thread_entered();
-        sp.raise();
-        sp.resync(|| false);
-        assert!(sp.is_due(), "the other thread may still need it");
-        sp.thread_left();
-        sp.resync(|| false);
-        assert!(!sp.is_due());
-        sp.thread_left();
-    }
-
-    #[test]
-    fn execution_guard_counts_nesting_per_thread() {
-        // Run on a fresh thread so no other test's executions interfere.
-        std::thread::spawn(|| {
-            let depth = || EXECUTION_DEPTH.with(std::cell::Cell::get);
-            assert_eq!(depth(), 0);
-            let outer = ExecutionGuard::enter();
-            assert_eq!(depth(), 1);
-            let inner = ExecutionGuard::enter();
-            assert_eq!(depth(), 2);
-            drop(inner);
-            assert_eq!(depth(), 1);
-            drop(outer);
-            assert_eq!(depth(), 0);
-        })
-        .join()
-        .expect("guard thread");
-    }
 
     #[test]
     fn flag_round_trip() {
@@ -1236,28 +1019,6 @@ mod tests {
         h.request_interrupt();
         assert!(!h.sapi_timer_expired());
         assert!(!safe_point_due());
-    }
-
-    /// `raise_safe_point` and `resync_safe_point` work on this thread's
-    /// flag, which is the address the JIT's machine code polls. (ZTS: the
-    /// process-wide NTS flag is not cleared while other test threads run.)
-    #[cfg(feature = "zts")]
-    #[test]
-    fn the_polled_flag_is_the_raised_one() {
-        std::thread::spawn(|| {
-            resync_safe_point();
-            assert!(!safe_point_due());
-            raise_safe_point();
-            assert!(safe_point_due());
-            // SAFETY: the address of this thread's live flag (one byte).
-            assert_eq!(unsafe { *jit_poll_addr() }, 1);
-            resync_safe_point();
-            assert!(!safe_point_due());
-            // SAFETY: as above.
-            assert_eq!(unsafe { *jit_poll_addr() }, 0);
-        })
-        .join()
-        .expect("flag thread");
     }
 
     #[cfg(feature = "zts")]

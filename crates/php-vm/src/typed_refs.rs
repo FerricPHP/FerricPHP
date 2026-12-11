@@ -585,13 +585,6 @@ impl Vm {
         Ok(set_ref_value(r, v))
     }
 
-    /// `zend_assign_to_variable(..., strict = 1)`: like [`Vm::assign_ref`]
-    /// with strict typing whatever the calling code declares (`catch`
-    /// variables).
-    pub(crate) fn assign_ref_strict(&mut self, r: &PhpRef, v: Value) -> VmResult<Value> {
-        self.assign_ref_ex(r, v, Some(true))
-    }
-
     /// `zend_binary_assign_op_typed_ref()` (`Zend/zend_execute.c`) when the
     /// operation of `$ref op= v` threw `err`: the operation's temporary
     /// result is UNDEF, and `zend_verify_ref_assignable_zval()` checks that
@@ -1170,33 +1163,6 @@ fn static_info(cell: &Rc<RefCell<Value>>) -> Option<Rc<StaticInfo>> {
             .filter(|i| i.cell.upgrade().is_some_and(|c| Rc::ptr_eq(&c, cell)))
             .cloned()
     })
-}
-
-/// The builtin type bits a value may have to be stored as it is in the
-/// typed static property behind `cell` (`place::propcache::accepts`), and
-/// the lower-case name of the one class its type names, an instance of
-/// which is stored as it is too: its declared type's, when a plain store
-/// is all `zend_verify_property_type` would do for such a value (no
-/// coercion). `(0, None)` for a property with a set visibility of its own
-/// or `readonly`, and for a cell that is no noted typed property. A null
-/// is taken only once the property is initialized (it is what an
-/// uninitialized one holds, and the full write marks it initialized).
-pub(crate) fn static_accept(cell: &Rc<RefCell<Value>>) -> (u32, Option<ZStr>) {
-    let Some(info) = static_info(cell) else {
-        return (0, None);
-    };
-    if info.prop.flags & (crate::func::flags::READONLY | crate::func::flags::SET_MASK) != 0 {
-        return (0, None);
-    }
-    let Some(ty) = info.prop.ty.as_ref() else {
-        return (0, None);
-    };
-    let bits = if info.init.get() {
-        ty.mask
-    } else {
-        ty.mask & !mask::NULL
-    };
-    (bits, crate::place::propcache::single_class_name(ty))
 }
 
 impl StaticInfo {

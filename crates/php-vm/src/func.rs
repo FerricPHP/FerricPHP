@@ -31,33 +31,6 @@ thread_local! {
     static THREAD_FUNC_TABLE_VERSION: Box<AtomicU64> = Box::new(AtomicU64::new(1));
 }
 
-/// Current function table version for the executing thread.
-#[inline]
-pub(crate) fn func_table_version() -> u64 {
-    #[cfg(not(feature = "zts"))]
-    {
-        FUNC_TABLE_VERSION.load(Ordering::Relaxed)
-    }
-    #[cfg(feature = "zts")]
-    {
-        THREAD_FUNC_TABLE_VERSION.with(|v| v.load(Ordering::Relaxed))
-    }
-}
-
-/// Pointer to the current thread's function table version counter, for JIT
-/// trace entry guards.
-#[inline]
-pub(crate) fn func_table_version_ptr() -> *const u64 {
-    #[cfg(not(feature = "zts"))]
-    {
-        FUNC_TABLE_VERSION.as_ptr()
-    }
-    #[cfg(feature = "zts")]
-    {
-        THREAD_FUNC_TABLE_VERSION.with(|v| v.as_ptr())
-    }
-}
-
 /// Records a change to the function table.
 #[inline]
 pub(crate) fn bump_func_table_version() {
@@ -207,184 +180,6 @@ pub struct UserFunction {
     pub call_shape: CallShape,
 }
 
-/// What a user method does when its whole body is one statement that
-/// needs no frame to run ([`accessor_shape`]). The shapes that take
-/// arguments start with one `RECV` per declared parameter, in order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Accessor {
-    /// `return $this->name;`: the place of the read in the method's code.
-    Prop(u32),
-    /// `return <literal>;`: the literal's index in the method's code.
-    Lit(u32),
-    /// An empty body: null.
-    Null,
-    /// `return $this;`.
-    This,
-    /// `return $param;`: the parameter's index.
-    Arg(u32),
-    /// `return isset($this->name[$param]);`: the place, the parameter.
-    IssetDim(u32, u32),
-    /// `return array_key_exists($param, $this->name);`: the place of the
-    /// property read, the parameter.
-    KeyExists(u32, u32),
-    /// `$this->name = $param;`, then nothing or `return $this;` (the
-    /// flag): the place, the parameter.
-    SetProp(u32, u32, bool),
-}
-
-/// The [`Accessor`] of `uf` ([`UserFunction::accessor`] caches it), when its
-/// code is exactly one of the shapes and nothing about its declaration
-/// needs a call to happen: not static, abstract, a generator or returning
-/// by reference, neither `#[\Deprecated]` nor `#[\NoDiscard]` (both report
-/// at the call), and every parameter required, by value, not variadic and
-/// not promoted. The ops after the body are the implicit `return;` the
-/// compiler appends.
-#[allow(clippy::too_many_lines)] // one pattern per shape, side by side
-fn accessor_shape(uf: &UserFunction) -> Option<Accessor> {
-    use crate::opcode::{FetchMode, Op, Operand, PlaceBase, Seg};
-    const REFUSED: u32 = flags::STATIC
-        | flags::ABSTRACT
-        | flags::GENERATOR
-        | flags::RETURN_REF
-        | flags::DEPRECATED
-        | flags::NODISCARD
-        | flags::NO_BODY
-        | flags::CTOR;
-    let n = uf.params.len();
-    if uf.flags & REFUSED != 0
-        || uf.required as usize != n
-        || uf
-            .params
-            .iter()
-            .any(|p| p.by_ref || p.variadic || p.promote != 0 || p.has_default)
-    {
-        return None;
-    }
-    let ops = &uf.code.ops;
-    // One `RECV` per parameter, into the variable of the same index.
-    for i in 0..n {
-        let i32 = u32::try_from(i).ok()?;
-        if !matches!(ops.get(i), Some(&Op::Recv { n, cv }) if n == i32 && cv == i32) {
-            return None;
-        }
-    }
-    let body = ops.get(n..)?;
-    let tail_is_return = |from: usize| {
-        body.get(from..).is_some_and(|rest| {
-            rest.iter().all(|op| {
-                matches!(
-                    op,
-                    Op::Nop
-                        | Op::Return {
-                            val: Operand::Unused
-                        }
-                )
-            })
-        })
-    };
-    // `$this->name` alone, or with one dimension.
-    let this_prop = |place: u32, dims: usize| {
-        uf.code.places.get(place as usize).is_some_and(|p| {
-            matches!(p.base, PlaceBase::This)
-                && p.segs.len() == 1 + dims
-                && matches!(p.segs.first(), Some(Seg::Prop(Operand::Lit(_))))
-        })
-    };
-    let param = |cv: u32| ((cv as usize) < n).then_some(cv);
-    match body {
-        [] => Some(Accessor::Null),
-        [Op::Return {
-            val: Operand::Unused,
-        }, ..]
-            if tail_is_return(0) =>
-        {
-            Some(Accessor::Null)
-        }
-        [Op::Return {
-            val: Operand::Lit(l),
-        }, ..]
-            if n == 0 && tail_is_return(1) =>
-        {
-            Some(Accessor::Lit(*l))
-        }
-        [Op::Return {
-            val: Operand::Cv(cv),
-        }, ..]
-            if tail_is_return(1) =>
-        {
-            param(*cv).map(Accessor::Arg)
-        }
-        [Op::FetchThis { dst }, Op::Return {
-            val: Operand::Tmp(t),
-        }, ..]
-            if t == dst && tail_is_return(2) =>
-        {
-            Some(Accessor::This)
-        }
-        [Op::FetchObjProp {
-            place,
-            dst,
-            to: None,
-            mode: FetchMode::Read,
-        }, Op::Return {
-            val: Operand::Tmp(t),
-        }, ..]
-            if n == 0 && t == dst && tail_is_return(2) && this_prop(*place, 0) =>
-        {
-            Some(Accessor::Prop(*place))
-        }
-        [Op::IssetObjPropDim {
-            place,
-            dim: Operand::Cv(cv),
-            dst,
-            empty: false,
-        }, Op::Return {
-            val: Operand::Tmp(t),
-        }, ..]
-            if t == dst && tail_is_return(2) && this_prop(*place, 1) =>
-        {
-            param(*cv).map(|cv| Accessor::IssetDim(*place, cv))
-        }
-        [Op::FetchObjProp {
-            place,
-            dst,
-            to: None,
-            mode: FetchMode::Read,
-        }, Op::KeyExists {
-            key: Operand::Cv(cv),
-            array: Operand::Tmp(a),
-            dst: Some(r),
-        }, Op::Return {
-            val: Operand::Tmp(t),
-        }, ..]
-            if a == dst && t == r && tail_is_return(3) && this_prop(*place, 0) =>
-        {
-            param(*cv).map(|cv| Accessor::KeyExists(*place, cv))
-        }
-        [Op::AssignObjProp {
-            place,
-            val: Operand::Cv(cv),
-            dst: None,
-        }, rest @ ..]
-            if this_prop(*place, 0) =>
-        {
-            let this = match rest {
-                [Op::FetchThis { dst }, Op::Return {
-                    val: Operand::Tmp(t),
-                }, ..]
-                    if t == dst && tail_is_return(3) =>
-                {
-                    true
-                }
-                _ if tail_is_return(1) => false,
-                _ => return None,
-            };
-            param(*cv).map(|cv| Accessor::SetProp(*place, cv, this))
-        }
-        _ => None,
-    }
-}
-
 /// [`UserFunction::call_shape`]'s answer, cached in the function: whether
 /// the declaration rules out the plain call path of `Vm::push_simple_ucall`
 /// whatever the arguments, and whether the arguments' types must be checked
@@ -397,50 +192,15 @@ fn accessor_shape(uf: &UserFunction) -> Option<Accessor> {
 /// of once per call.
 #[derive(Debug, Default)]
 pub struct CallShape {
-    /// [`UserFunction::accessor`]'s answer: 0 not worked out yet, 1 no
-    /// accessor, else the [`Accessor`] variant with its operands in
-    /// `accessor_arg` and `accessor_arg2`.
-    accessor: Cell<u8>,
-    accessor_arg: Cell<u32>,
-    accessor_arg2: Cell<u32>,
     kind: Cell<u8>,
     /// [`first_op_after_recv`] of the code for `n` arguments, at index `n`
     /// (`0..=6`, the pending call's inline buffer); filled with `kind`.
     first_ops: [Cell<u32>; FIRST_OPS],
-    /// The machine code of a function compiled whole (`exec/tape/jit.rs`,
-    /// "whole functions": a pure int function, its recursion included): 0
-    /// while its plain calls are being counted, 1 once it was refused,
-    /// else the address of its entry.
-    pub(crate) native: Cell<usize>,
-    /// With `native`: the address of the body, which the native code of
-    /// other functions calls.
-    pub(crate) native_body: Cell<usize>,
-    /// The plain calls counted toward compiling it; afterwards, how many
-    /// times in a row its native code declined a call.
-    pub(crate) native_count: Cell<u32>,
-    /// With `native`: which parameters its native code takes as floats
-    /// (bit `k` set: parameter `k`), and the kind of its result
-    /// (`jit::nx::NK_*`).
-    pub(crate) native_sig: Cell<u8>,
-    pub(crate) native_ret: Cell<u8>,
     /// The body as a list of `$this->property = $parameter` steps when it
     /// is nothing else ([`UserFunction::ctor_fold`]), worked out on first
     /// use.
     fold: std::cell::OnceCell<Option<Box<[FoldStep]>>>,
-    /// [`UserFunction::near_plain_limit`]'s answer for a declaration of
-    /// shape [`CallShape::NOT_PLAIN`]: 0 while unknown, [`NEAR_NO`] when
-    /// its calls stay generic, else one more than the most arguments a
-    /// plain call of it passes.
-    near: Cell<u8>,
-    /// With `near`: whether a parameter other than a trailing variadic one
-    /// has a type other than `mixed`, which a near-plain call then checks
-    /// itself ([`UserFunction::near_typed`]): the `RECV`s it skips are
-    /// where the generic call checks them.
-    near_typed: Cell<bool>,
 }
-
-/// [`CallShape::near`] of a declaration whose calls all stay generic.
-const NEAR_NO: u8 = u8::MAX;
 
 impl Drop for CallShape {
     fn drop(&mut self) {
@@ -461,9 +221,6 @@ pub(crate) struct FoldStep {
     /// The parameter stored (its index, which is its compiled variable).
     pub(crate) param: u32,
 }
-
-/// The most steps [`UserFunction::ctor_fold`] gives.
-pub(crate) const FOLD_STEPS: usize = 8;
 
 /// Passed-argument counts with a precomputed first op ([`CallShape`]):
 /// `0..=6`, as many as the pending call's inline argument buffer holds
@@ -497,50 +254,6 @@ impl UserFunction {
         self.code.zend_op_array_of(std::ptr::from_ref(self))
     }
 
-    /// What the method does when its body is one frameless `return`
-    /// ([`Accessor`]), worked out on the first call and cached: the code
-    /// and the flags do not change once the function is shared.
-    #[inline]
-    pub(crate) fn accessor(&self) -> Option<Accessor> {
-        let a = self.call_shape.accessor_arg.get();
-        let b = self.call_shape.accessor_arg2.get();
-        match self.call_shape.accessor.get() {
-            1 => None,
-            2 => Some(Accessor::Prop(a)),
-            3 => Some(Accessor::Lit(a)),
-            4 => Some(Accessor::Null),
-            5 => Some(Accessor::This),
-            6 => Some(Accessor::Arg(a)),
-            7 => Some(Accessor::IssetDim(a, b)),
-            8 => Some(Accessor::KeyExists(a, b)),
-            9 => Some(Accessor::SetProp(a, b, false)),
-            10 => Some(Accessor::SetProp(a, b, true)),
-            _ => self.find_accessor(),
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn find_accessor(&self) -> Option<Accessor> {
-        let found = accessor_shape(self);
-        let (state, a, b) = match found {
-            None => (1, 0, 0),
-            Some(Accessor::Prop(place)) => (2, place, 0),
-            Some(Accessor::Lit(l)) => (3, l, 0),
-            Some(Accessor::Null) => (4, 0, 0),
-            Some(Accessor::This) => (5, 0, 0),
-            Some(Accessor::Arg(i)) => (6, i, 0),
-            Some(Accessor::IssetDim(place, i)) => (7, place, i),
-            Some(Accessor::KeyExists(place, i)) => (8, place, i),
-            Some(Accessor::SetProp(place, i, false)) => (9, place, i),
-            Some(Accessor::SetProp(place, i, true)) => (10, place, i),
-        };
-        self.call_shape.accessor_arg.set(a);
-        self.call_shape.accessor_arg2.set(b);
-        self.call_shape.accessor.set(state);
-        found
-    }
-
     /// The plain-call shape of the declaration ([`CallShape`]): computed
     /// from the flags, the op array's slot counts and the parameters on the
     /// first call and cached, as none of them changes once the function is
@@ -555,160 +268,6 @@ impl UserFunction {
         let s = self.compute_call_shape();
         self.call_shape.kind.set(s);
         s
-    }
-
-    /// Where a plain call (`Vm::push_simple_ucall`) of this function with
-    /// `n` passed arguments starts: `first_op_after_recv` of its code,
-    /// read from the table [`UserFunction::call_shape`] filled for a plain
-    /// declaration (call that first), worked out for a count beyond it.
-    #[inline]
-    pub(crate) fn plain_first_op(&self, n: usize) -> usize {
-        match self.call_shape.first_ops.get(n) {
-            Some(c) if self.call_shape.kind.get() > CallShape::NOT_PLAIN => c.get() as usize,
-            _ => first_op_after_recv(&self.code, n) as usize,
-        }
-    }
-
-    /// For a declaration of shape [`CallShape::NOT_PLAIN`] that differs
-    /// from a plain one only by its static variables, a trailing variadic
-    /// parameter or by-reference parameters, the most arguments a call of
-    /// it may pass and still take the plain call paths (the tape's
-    /// prepared call, `Vm::push_simple_ucall`); `None` for any other.
-    ///
-    /// php-src makes no difference between such calls and others at the
-    /// call: the static variables live with the function and
-    /// `ZEND_BIND_STATIC` binds them as the body runs; the arguments past
-    /// the declared ones wait in the call frame for `ZEND_RECV_VARIADIC`
-    /// (here: in the frame's argument buffer, after a `None` for each
-    /// declared parameter bound into its compiled variable, as the generic
-    /// call leaves them); a by-reference parameter that the call does not
-    /// reach (fewer arguments than its position, the limit) is bound from
-    /// its default by its `RECV_INIT` like any other. The declared
-    /// parameters' types are checked by the plain paths themselves when
-    /// any is typed ([`UserFunction::near_typed`]), as the `RECV`s they
-    /// skip would; a typed variadic parameter by its own
-    /// `RECV_VARIADIC`. A closure with static variables is left out (its
-    /// variables are its object's, `Frame::statics`).
-    ///
-    /// The JIT and the tape's whole-function paths read only
-    /// [`UserFunction::call_shape`] and keep away from these.
-    #[inline]
-    pub(crate) fn near_plain_limit(&self) -> Option<usize> {
-        let mut s = self.call_shape.near.get();
-        if s == 0 {
-            s = self.compute_near();
-            self.call_shape.near.set(s);
-        }
-        if s == NEAR_NO {
-            None
-        } else {
-            Some(usize::from(s - 1))
-        }
-    }
-
-    /// Whether a near-plain call ([`UserFunction::near_plain_limit`], asked
-    /// first) must check its arguments against declared types: a parameter
-    /// other than a trailing variadic one has a type other than `mixed`.
-    #[inline]
-    pub(crate) fn near_typed(&self) -> bool {
-        self.call_shape.near_typed.get()
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn compute_near(&self) -> u8 {
-        let nparams = self.params.len();
-        let plain_rest = self.flags
-            & (flags::DEPRECATED | flags::NODISCARD | flags::NO_BODY | flags::GENERATOR)
-            == 0
-            && (self.flags & flags::CLOSURE == 0 || self.code.num_statics == 0)
-            && self.code.num_finally == 0
-            && nparams <= self.code.cv_names.len()
-            && self
-                .params
-                .iter()
-                .enumerate()
-                .all(|(i, p)| !p.variadic || i + 1 == nparams);
-        if !plain_rest {
-            return NEAR_NO;
-        }
-        // Typed declared parameters are checked by the call
-        // (`call::near_args_accepted`, the tape's `enter`); a typed variadic
-        // one by its own `RECV_VARIADIC`, which runs in the callee.
-        self.call_shape.near_typed.set(
-            self.params
-                .iter()
-                .any(|p| !p.variadic && p.ty.as_ref().is_some_and(|t| !t.is_mixed())),
-        );
-        let variadic = self.params.last().is_some_and(|p| p.variadic);
-        let most = if variadic { usize::MAX } else { nparams };
-        let first_ref = self
-            .params
-            .iter()
-            .position(|p| p.by_ref)
-            .unwrap_or(usize::MAX);
-        // (At most 253: the count is kept in a byte, next to `NEAR_NO`.)
-        let limit = most.min(first_ref).min(usize::from(NEAR_NO) - 2);
-        u8::try_from(limit + 1).unwrap_or(NEAR_NO)
-    }
-
-    /// The steps of this function's body when the whole of it, called
-    /// with every declared parameter passed, stores parameters in
-    /// properties of `$this` and returns: `$this->a = $a; ...` and nothing
-    /// else (a promoted constructor parameter compiles to the same op).
-    /// Such a call needs no frame (`exec/tape/calls.rs`, `new_plain`): the
-    /// values go from the caller's operands into the object's slots.
-    /// `None` for any other body, for a declaration that makes no plain
-    /// call, and for more than [`FOLD_STEPS`] steps.
-    #[inline]
-    pub(crate) fn ctor_fold(&self) -> Option<&[FoldStep]> {
-        self.call_shape
-            .fold
-            // A run-time cache, outside the request's memory accounting
-            // (`memory_get_usage()` must not move on a first `new`).
-            .get_or_init(|| php_memlimit::persistent(|| self.compute_fold()))
-            .as_deref()
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn compute_fold(&self) -> Option<Box<[FoldStep]>> {
-        use crate::opcode::{Op, Operand, PlaceBase, Seg};
-        if self.call_shape() == CallShape::NOT_PLAIN
-            || !self.uses.is_empty()
-            || self.return_type.is_some()
-        {
-            return None;
-        }
-        let n = self.params.len();
-        let mut steps = Vec::new();
-        for op in self.code.ops.get(self.plain_first_op(n)..)? {
-            match op {
-                Op::Nop => {}
-                Op::AssignObjProp {
-                    place,
-                    val: Operand::Cv(cv),
-                    dst: None,
-                } if (*cv as usize) < n && steps.len() < FOLD_STEPS => {
-                    let p = self.code.places.get(*place as usize)?;
-                    if !matches!(
-                        (&p.base, p.segs.as_slice()),
-                        (PlaceBase::This, [Seg::Prop(Operand::Lit(_))])
-                    ) {
-                        return None;
-                    }
-                    steps.push(FoldStep {
-                        place: *place,
-                        param: *cv,
-                    });
-                }
-                Op::Return {
-                    val: Operand::Unused,
-                } => return Some(steps.into_boxed_slice()),
-                _ => return None,
-            }
-        }
-        None
     }
 
     #[cold]
@@ -851,12 +410,6 @@ pub struct Builtin {
     fast: Cell<u8>,
     /// [`Builtin::leaf_id`] plus one, once worked out (0 before).
     leaf: Cell<u16>,
-    /// [`Builtin::in_place_kind`], once worked out ([`in_place::UNKNOWN`]
-    /// before).
-    in_place: Cell<u8>,
-    /// [`Builtin::has_quick`]'s answers for two and three arguments, once
-    /// worked out: bit 0 set, bit 1 two arguments, bit 2 three.
-    quick23: Cell<u8>,
     /// The position of the first by-reference parameter
     /// ([`Builtin::plain_call_upto`]), [`NO_REF_PARAM`] when there is none;
     /// worked out with `plain`.
@@ -889,47 +442,7 @@ pub(crate) enum NamedDefault {
 /// The array functions the tape does in place on a variable's array
 /// (`calls::arr_mut_plain`, `calls::by_ref0_plain`), by name
 /// ([`Builtin::in_place_kind`]).
-pub(crate) mod in_place {
-    /// Not worked out yet.
-    pub(crate) const UNKNOWN: u8 = 0;
-    /// Not one of them.
-    pub(crate) const NONE: u8 = 1;
-    pub(crate) const POP: u8 = 2;
-    pub(crate) const SHIFT: u8 = 3;
-    pub(crate) const PUSH: u8 = 4;
-    pub(crate) const UNSHIFT: u8 = 5;
-    pub(crate) const SORT: u8 = 6;
-    pub(crate) const RSORT: u8 = 7;
-    pub(crate) const ASORT: u8 = 8;
-    pub(crate) const ARSORT: u8 = 9;
-    pub(crate) const KSORT: u8 = 10;
-    pub(crate) const KRSORT: u8 = 11;
-    pub(crate) const NATSORT: u8 = 12;
-    pub(crate) const NATCASESORT: u8 = 13;
-    pub(crate) const MULTISORT: u8 = 14;
-    pub(crate) const SPLICE: u8 = 15;
-
-    /// The kind of the function called `name`.
-    pub(super) fn of_name(name: &[u8]) -> u8 {
-        match name {
-            b"array_pop" => POP,
-            b"array_shift" => SHIFT,
-            b"array_push" => PUSH,
-            b"array_unshift" => UNSHIFT,
-            b"sort" => SORT,
-            b"rsort" => RSORT,
-            b"asort" => ASORT,
-            b"arsort" => ARSORT,
-            b"ksort" => KSORT,
-            b"krsort" => KRSORT,
-            b"natsort" => NATSORT,
-            b"natcasesort" => NATCASESORT,
-            b"array_multisort" => MULTISORT,
-            b"array_splice" => SPLICE,
-            _ => NONE,
-        }
-    }
-}
+pub(crate) mod in_place {}
 
 /// [`Builtin::plain_call`] not worked out yet.
 const PLAIN_UNKNOWN: u8 = 0;
@@ -1080,20 +593,12 @@ impl Builtin {
             plain: Cell::new(PLAIN_UNKNOWN),
             fast: Cell::new(FAST_UNKNOWN),
             leaf: Cell::new(0),
-            in_place: Cell::new(in_place::UNKNOWN),
-            quick23: Cell::new(0),
             first_ref: Cell::new(NO_REF_PARAM),
             accepts: OnceCell::new(),
             name_str: OnceCell::new(),
             named_defaults: RefCell::new(Vec::new()),
             getter: Cell::new(None),
         }
-    }
-
-    /// The method's [`GetterFn`], if it has one.
-    #[inline]
-    pub(crate) fn getter(&self) -> Option<GetterFn> {
-        self.getter.get()
     }
 
     /// Gives the method the [`GetterFn`] `g`, which must answer as its
@@ -1119,8 +624,6 @@ impl Builtin {
             plain: Cell::new(PLAIN_UNKNOWN),
             fast: Cell::new(FAST_UNKNOWN),
             leaf: Cell::new(0),
-            in_place: Cell::new(in_place::UNKNOWN),
-            quick23: Cell::new(0),
             first_ref: Cell::new(NO_REF_PARAM),
             accepts: OnceCell::new(),
             name_str: OnceCell::new(),
@@ -1140,8 +643,6 @@ impl Builtin {
             plain: Cell::new(PLAIN_UNKNOWN),
             fast: Cell::new(FAST_UNKNOWN),
             leaf: Cell::new(0),
-            in_place: Cell::new(in_place::UNKNOWN),
-            quick23: Cell::new(0),
             first_ref: Cell::new(NO_REF_PARAM),
             accepts: OnceCell::new(),
             name_str: OnceCell::new(),
@@ -1158,8 +659,6 @@ impl Builtin {
             plain: Cell::new(PLAIN_UNKNOWN),
             fast: Cell::new(FAST_UNKNOWN),
             leaf: Cell::new(0),
-            in_place: Cell::new(in_place::UNKNOWN),
-            quick23: Cell::new(0),
             ..self.clone()
         }
     }
@@ -1210,23 +709,6 @@ impl Builtin {
         self.sig.get_or_init(|| self.parse_stub())
     }
 
-    /// Whether a call by name of this function, all of whose arguments are
-    /// passed by value and have the declared types, can run as the tape's
-    /// direct internal call (`exec/tape/calls.rs`): no parameter is passed
-    /// by reference and the function is neither deprecated nor
-    /// `#[\NoDiscard]` (diagnostics before the call). A function with a
-    /// frameless class is called without its frame there when its
-    /// arguments allow it (`Vm::frameless_icall_prepared`). Worked out
-    /// once.
-    #[inline]
-    pub(crate) fn plain_call(&self) -> PlainCall {
-        match self.plain_code() {
-            PLAIN_NAMED => PlainCall::Named,
-            PLAIN_UNNAMED => PlainCall::Unnamed,
-            _ => PlainCall::No,
-        }
-    }
-
     /// The id under which a one-argument call of this function may be
     /// evaluated without its handler (`crate::call::fe`; `fe::NONE`
     /// otherwise). Worked out once, from the name.
@@ -1268,41 +750,6 @@ impl Builtin {
         let id = crate::special::leaf_id(self.name.as_bytes());
         self.leaf.set(id.wrapping_add(1));
         id
-    }
-
-    /// Which array function done in place at the call site
-    /// ([`in_place`]) this is, [`in_place::NONE`] for any other. Worked
-    /// out once, from the name.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a load and a test, per in-place call
-    pub(crate) fn in_place_kind(&self) -> u8 {
-        match self.in_place.get() {
-            in_place::UNKNOWN => self.in_place_kind_slow(),
-            k => k,
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn in_place_kind_slow(&self) -> u8 {
-        let k = in_place::of_name(self.name.as_bytes());
-        self.in_place.set(k);
-        k
-    }
-
-    /// Whether a call with `n` (2 or 3) arguments has a quick row
-    /// (`crate::special::quick_id_n`). Worked out once, from the name.
-    #[inline]
-    pub(crate) fn has_quick(&self, n: usize) -> bool {
-        let mut m = self.quick23.get();
-        if m == 0 {
-            let lc = self.name.as_bytes();
-            m = 1
-                | u8::from(crate::special::quick_id_n(lc, 2).is_some()) << 1
-                | u8::from(crate::special::quick_id_n(lc, 3).is_some()) << 2;
-            self.quick23.set(m);
-        }
-        m & (1 << (n - 1)) != 0
     }
 
     /// The worked-out [`Builtin::plain`] code. Not recursive (the slow path
@@ -1949,39 +1396,6 @@ mod plain_call_tests {
     }
 
     #[test]
-    fn by_value_functions_are_plain_whole() {
-        let b = builtin("strlen(string $string): int", 0);
-        assert_eq!(b.plain_call(), PlainCall::Named);
-        assert_eq!(b.plain_call_upto(), (PlainCall::Named, usize::MAX));
-        let b = builtin(
-            "call_user_func(callable $callback, mixed ...$args): mixed",
-            flags::VARIADIC,
-        );
-        assert_eq!(b.plain_call_upto(), (PlainCall::Unnamed, usize::MAX));
-    }
-
-    #[test]
-    fn by_reference_functions_are_plain_up_to_the_first_reference() {
-        let b = builtin(
-            "preg_match(string $pattern, string $subject, &$matches = null, int $flags = 0, int $offset = 0): int|false",
-            0,
-        );
-        // Asked first through the per-call answer, then the per-function one.
-        assert_eq!(b.plain_call_upto(), (PlainCall::Named, 2));
-        assert_eq!(b.plain_call(), PlainCall::No);
-        assert_eq!(b.param_ref_at(1), (false, false));
-        assert_eq!(b.param_ref_at(2), (true, false));
-        assert_eq!(b.param_ref_at(3), (false, false));
-        let b = builtin("array_pop(array &$array): mixed", 0);
-        assert_eq!(b.plain_call(), PlainCall::No);
-        assert_eq!(b.plain_call_upto(), (PlainCall::Named, 0));
-        let b = builtin("f(array|object $array): mixed", 0);
-        assert_eq!(b.param_ref_at(0), (false, false));
-        let b = builtin("g(@prefer-ref array|object &$array): mixed", 0);
-        assert_eq!(b.param_ref_at(0), (true, true));
-    }
-
-    #[test]
     fn a_variadic_by_reference_parameter_covers_every_later_position() {
         let b = builtin(
             "sscanf(string $string, string $format, mixed &...$vars): array|int|null",
@@ -2033,12 +1447,5 @@ mod plain_call_tests {
         let r = Value::Reference(php_runtime::PhpRef::new(Value::Int(1)));
         assert_eq!(accept_bit(&r) & t[0], 0);
         assert_ne!(accept_bit(&r) & t[2], 0);
-    }
-
-    #[test]
-    fn deprecated_functions_are_never_plain() {
-        let b = builtin("f(array &$a): void", flags::DEPRECATED);
-        assert_eq!(b.plain_call_upto(), (PlainCall::No, usize::MAX));
-        assert_eq!(b.plain_call(), PlainCall::No);
     }
 }

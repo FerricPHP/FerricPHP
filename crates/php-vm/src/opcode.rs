@@ -1599,10 +1599,6 @@ pub struct Code {
     /// are never unregistered once declared). Weak: a method's op array
     /// naming its own class would otherwise form an `Rc` cycle.
     pub class_cache: RefCell<Vec<std::rc::Weak<crate::class::Class>>>,
-    /// Run-time cache of constant, class constant, static property and
-    /// static method lookups (php-src's `run_time_cache`; see
-    /// [`crate::rtcache`]).
-    pub rt_cache: crate::rtcache::RuntimeCache,
     /// Per-place cache of property lookups (php-src's `CACHE_ADDR` slot of
     /// `FETCH_OBJ_*`/`ASSIGN_OBJ` & co., filled by
     /// `zend_fetch_property_address`), sized on first use: entry `pid`
@@ -1622,9 +1618,6 @@ pub struct Code {
     /// `OnceCell`, so the warm bind (`Vm::bind_global_cached`) reads it
     /// with one load and no borrow flag.
     pub(crate) global_binds: std::cell::OnceCell<Box<[GlobalBindSlot]>>,
-    /// This thread's state for the instructions the op array's tape holds:
-    /// call plans, `new` sites, the trace JIT's tables.
-    pub(crate) tape: crate::exec::tape::Tape,
     /// Whether a frame ran this code (or its function's static variables
     /// were set) since its caches were last cleared. Clearing reads it and
     /// leaves code that did not run untouched: a `RefCell` borrow, even to
@@ -1662,11 +1655,9 @@ impl Code {
             data,
             fcall_cache: RefCell::default(),
             class_cache: RefCell::default(),
-            rt_cache: crate::rtcache::RuntimeCache::default(),
             prop_cache: RefCell::default(),
             method_cache: RefCell::default(),
             global_binds: std::cell::OnceCell::new(),
-            tape: crate::exec::tape::Tape::default(),
             used: Cell::new(false),
             zend: std::cell::OnceCell::new(),
             trait_origin,
@@ -1758,7 +1749,6 @@ impl Code {
         }
         clear_if_used(&self.fcall_cache);
         clear_if_used(&self.class_cache);
-        self.rt_cache.clear();
         clear_if_used(&self.prop_cache);
         clear_if_used(&self.method_cache);
         // The `global` binds' slots name a global-scope op array by
@@ -1770,7 +1760,6 @@ impl Code {
         }
         // The call plans name classes and functions by address, as the
         // method cache does.
-        self.tape.clear_plans();
     }
 
     /// The compiled code to change, while nothing else holds it (the
@@ -1847,16 +1836,6 @@ impl std::fmt::Debug for GlobalBindSlot {
 }
 
 impl GlobalBindSlot {
-    /// Remembers table slot `idx` and `code`'s compiled variable `cv`
-    /// (or [`NO_MAIN_CV`]) of the statement's name.
-    pub(crate) fn set(&self, idx: u32, code: &Rc<Code>, cv: u32) {
-        self.idx.set(idx);
-        self.cv.set(cv);
-        self.code.set(Rc::as_ptr(code));
-        // The old reservation is released after the new one is taken.
-        drop(self.keep.replace(Rc::downgrade(code)));
-    }
-
     /// Empties the slot (the request's end): no op array's allocation is
     /// kept past it.
     pub(crate) fn clear(&self) {
@@ -1909,11 +1888,6 @@ pub struct OpArray {
     /// which also lists every declaration nested deeper
     /// ([`crate::compiler::CompiledUnit::decls`]).
     pub decls: Rc<DeclTable>,
-    /// The instructions pre-decoded for the frame-local loop, built when
-    /// the op array first runs there (`exec/tape.rs`). `ops` must not
-    /// change once it exists. What a thread keeps beside them is
-    /// [`Code::tape`].
-    pub(crate) lowered: crate::exec::tape::Lowered,
     /// The instructions an optimizer pass dropped while their result
     /// temporary keeps its number in php-src (a `BOOL_NOT` the block pass
     /// folds into a jump): without pass 9 the dump counts them where they

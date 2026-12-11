@@ -230,7 +230,6 @@ impl<'w> Encoder<'w> {
             strict_types,
             decls,
             dropped_tmps,
-            lowered: _,
             cv_index: _,
         } = data;
         ops.encode(self.w)?;
@@ -766,7 +765,6 @@ impl<'r, 'a> Decoder<'r, 'a> {
             strict_types: self.r.bool()?,
             decls: self.table()?,
             dropped_tmps: Vec::decode(self.r)?,
-            lowered: crate::exec::tape::Lowered::default(),
             cv_index: std::cell::OnceCell::new(),
         };
         let zend = match self.r.u8()? {

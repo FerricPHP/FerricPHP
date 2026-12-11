@@ -470,7 +470,6 @@ impl Vm {
         self.bailouts = 0;
         self.including = None;
         self.trampoline_entry = None;
-        self.cv_root = None;
         self.checked_callable = None;
         // Last: an aborted shutdown (a fatal error in a shutdown function)
         // leaves the request's objects to the drops above, which put their

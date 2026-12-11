@@ -1354,7 +1354,6 @@ impl Compiler<'_> {
             filename: self.filename.clone(),
             strict_types: self.strict_types,
             decls: f.decls.unwrap_or_else(|| self.empty_decls.clone()),
-            lowered: crate::exec::tape::Lowered::default(),
             cv_index: std::cell::OnceCell::new(),
         };
         // Optimizer passes run when opcache.optimization_level is nonzero

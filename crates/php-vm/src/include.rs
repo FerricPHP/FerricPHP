@@ -552,14 +552,10 @@ impl Vm {
             // opcache optimizes the scripts it caches (`zend_optimize_script`
             // from `persistent_compile_file`); eval'd code is compiled by
             // `zend_compile_string`, which it does not hook, and runs as
-            // compiled. With the old interpreter off, the ops this compile
-            // makes are never run (C's ops are, compiled next): optimizing
-            // them is work nothing uses, so it is not done.
-            optimization_level: if is_eval || !crate::zend_execute::old_ops_allowed() {
-                0
-            } else {
-                self.optimization_level()
-            },
+            // compiled. The ops this compile makes are never run (C's ops
+            // are, compiled next): optimizing them is work nothing uses, so
+            // it is not done.
+            optimization_level: 0,
         };
         let anon_base = self.anon_counter;
         let halt_compiler_offset = program.halt_compiler_offset;
@@ -1133,15 +1129,9 @@ impl Vm {
                 Err(t) => return self.handle_top_throw(t),
             }
         };
-        // A script the ported compiler takes whole runs on C's ops
-        // (ALIGNING_DATA.md, step 3; `BUZZS_ZEND_OPS=1` while the families
-        // are being ported).
-        // (`php -r` code too, `is_eval`: compiled as `eval()`'d code is.)
-        let zend_src = if crate::zend_execute::enabled() {
-            src.to_vec()
-        } else {
-            Vec::new()
-        };
+        // A script runs on C's ops (ALIGNING_DATA.md, step 3), `php -r`
+        // code too (`is_eval`: compiled as `eval()`'d code is).
+        let zend_src = src.to_vec();
         // The CLI opens its script as a `FILE *` (`cli_seek_file_begin`);
         // the other SAPIs pass a file name, which compiling opens as a
         // stream.
@@ -1168,9 +1158,9 @@ impl Vm {
             return self.handle_top_throw(t);
         }
         // A main script the ported compiler takes whole runs on C's ops
-        // (ALIGNING_DATA.md, step 3; `BUZZS_ZEND_OPS=1` while the families
-        // are being ported), after the old unit declared what it hoists.
-        if crate::zend_execute::enabled() {
+        // (ALIGNING_DATA.md, step 3), after the old unit declared what it
+        // hoists.
+        {
             if let Some(r) = self.try_zend_main(&zend_src, path, &unit, is_eval) {
                 self.frames.truncate(base);
                 return match r {
@@ -1236,9 +1226,6 @@ impl Vm {
         // The op array the script cache keeps with the unit (compiled when
         // the script was cached), as opcache serves its persistent script.
         if let Some(oa) = unit.main.code.zend.get() {
-            if self.observer.enabled {
-                return None;
-            }
             let oa: *const crate::zend_execute::OpArray = &raw const **oa;
             // SAFETY: the unit (the caller's) holds the op array while it runs.
             return Some(crate::zend_execute::run_code(self, unsafe { &*oa }, false));
@@ -1263,7 +1250,7 @@ impl Vm {
             .take()
             .filter(|(f, _)| f.as_bytes() == path.as_bytes())
             .map(|(_, p)| p);
-        if !self.compiles_zend_ops_for_cache() || unit.main.code.zend.get().is_some() {
+        if unit.main.code.zend.get().is_some() {
             return;
         }
         if let Some(c) = self.zend_compile_file(src, path, unit, true, parsed, false) {
@@ -1271,17 +1258,11 @@ impl Vm {
         }
     }
 
-    /// Whether the script cache compiles the scripts it caches to C's ops
-    /// ([`Vm::compile_zend_ops_for_cache`]).
-    fn compiles_zend_ops_for_cache(&self) -> bool {
-        crate::zend_execute::enabled() && !self.observer.enabled && !self.opcache_dumps()
-    }
-
     /// The next file compile ([`Vm::compile_source_default`]) keeps its
     /// parse, for [`Vm::compile_zend_ops_for_cache`] to compile the same
     /// file to C's ops from instead of parsing it a second time.
     pub fn keep_next_parse_for_cache(&mut self) {
-        self.keep_parse_for_cache = self.compiles_zend_ops_for_cache();
+        self.keep_parse_for_cache = true;
     }
 
     /// A file's source compiled to C's ops (its methods attached to the old
@@ -1295,11 +1276,9 @@ impl Vm {
         parsed: Option<Rc<php_parser::Program>>,
         is_eval: bool,
     ) -> Option<crate::zend_compile::ZendCompile> {
-        // Observers (`zend_observer_fcall_*`, the `ZEND_OBSERVER`
-        // specialisations of the call handlers) are not ported yet.
-        if self.observer.enabled {
-            return None;
-        }
+        // (Observers, `zend_observer_fcall_*` and the `ZEND_OBSERVER`
+        // specialisations of the call handlers, are not ported yet: code
+        // on C's ops does not call them.)
         // A script the script cache holds was compiled to C's ops when it
         // was cached (`compile_zend_ops_for_cache`), or not at all: the
         // source read now may not be the one it was compiled from. One
@@ -2589,11 +2568,7 @@ impl Vm {
                 .as_os_str()
                 .as_bytes(),
         );
-        let zend_src = if crate::zend_execute::enabled() {
-            src.clone()
-        } else {
-            Vec::new()
-        };
+        let zend_src = src.clone();
         let unit = match self.compile_read_file(Rc::from(src), &p)? {
             CompileOutcome::Ok(u) => u,
             CompileOutcome::ParseError(e) => return self.handle_top_throw(Throw::Exception(e)),
@@ -2605,7 +2580,7 @@ impl Vm {
         self.frames.push(f);
         let base = self.frames.len() - 1;
         // On C's ops when the file compiles whole, as the main script.
-        if crate::zend_execute::enabled() {
+        {
             if let Some(r) = self.try_zend_main(&zend_src, &p, &unit, false) {
                 self.frames.truncate(base);
                 return match r {

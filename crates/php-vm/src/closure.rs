@@ -267,100 +267,6 @@ impl Vm {
         o
     }
 
-    /// Creates a closure for a declared function in the current frame.
-    pub(crate) fn make_closure(&mut self, f: &Rc<UserFunction>) -> VmResult<Value> {
-        let mut vars = Vec::with_capacity(f.uses.len());
-        for u in &f.uses {
-            if u.by_ref {
-                let fr = self.frame_mut();
-                let idx = u.parent_cv as usize;
-                let r = if let Some(v) = fr
-                    .slots
-                    .cvs_mut()
-                    .get_mut(idx)
-                    .and_then(|c| c.as_mut().as_opt_mut())
-                {
-                    v.make_ref()
-                } else {
-                    let r = PhpRef::new(Value::Null);
-                    fr.slots.cvs_mut()[idx].set(Some(Value::Reference(r.clone())));
-                    r
-                };
-                // The parent CV now points at a reference (created by
-                // `make_ref` or the `None` arm above). If the frame has an
-                // attached symbol table (globals/include frames) that store
-                // still holds the pre-reference value; keep it in sync so a
-                // later `sync_from_symbol_table` does not clobber the shared
-                // reference back to the stale value.
-                let cv_value = Value::Reference(r.clone());
-                fr.sync_cv_to_symtab(u.parent_cv, &cv_value);
-                vars.push((u.cv, cv_value));
-            } else if u.implicit {
-                if let Some(v) = self.cv_get(u.parent_cv) {
-                    vars.push((u.cv, v.deref()));
-                }
-            } else {
-                let v = self.read_cv(u.parent_cv)?;
-                vars.push((u.cv, v));
-            }
-        }
-        let fr = self.frame();
-        let is_static = f.flags & flags::STATIC != 0;
-        let this = if is_static { None } else { fr.this().cloned() };
-        let called = match fr.this_ref() {
-            Some(t) => Some(object::class_of(t).clone()),
-            None => fr.called().cloned(),
-        };
-        // Static closures without bound variables declared inside a function
-        // are cached per declaration for the first called scope
-        // (`ZEND_DECLARE_LAMBDA_FUNCTION` cache slot). A closure without
-        // static variables never uses its function's static slots, so slot 0
-        // holds the cached object.
-        let cacheable = is_static
-            && f.uses.is_empty()
-            && f.code.num_statics == 0
-            && fr.kind() == FrameKind::Function;
-        let cached = if cacheable {
-            f.statics.borrow().first().cloned().flatten()
-        } else {
-            None
-        };
-        if let Some(r) = &cached {
-            if let Owned::Object(o) = r.get().into_owned() {
-                let same = object::internal::<ClosureData, _>(&o, |d| {
-                    same_class(d.called.as_ref(), called.as_ref())
-                });
-                if same == Some(true) {
-                    return Ok(Value::Object(o));
-                }
-            }
-        }
-        let func = Func::User(f.clone());
-        let data = ClosureData {
-            statics: closure_statics(&func, false, Vec::new()),
-            func,
-            this,
-            scope: fr.scope().cloned(),
-            called,
-            vars,
-            fake: false,
-            magic_name: None,
-            partial_inner: None,
-            zend: ZendClosureFunc::default(),
-        };
-        let o = self.new_closure_object(data);
-        if cacheable && cached.is_none() {
-            // Static variables set without a run: cleared with the code's
-            // caches only when marked (`Code::was_used`).
-            f.code.mark_used();
-            let mut st = f.statics.borrow_mut();
-            if st.is_empty() {
-                st.push(Some(PhpRef::new(Value::Object(o.clone()))));
-            }
-        }
-        Ok(Value::Object(o))
-    }
-
     /// `zend_create_closure` for `ZEND_DECLARE_LAMBDA_FUNCTION` on C's ops:
     /// the closure of declaration `f` with the declaring frame's `$this`
     /// (unless static), scope and called scope, its bound variables to come
@@ -712,49 +618,6 @@ impl Vm {
         }
     }
 
-    fn statics_store(&mut self) -> Rc<RefCell<Vec<Option<PhpRef>>>> {
-        if let Some(s) = &self.frame().statics() {
-            return s.clone();
-        }
-        let s = Rc::new(RefCell::new(Vec::new()));
-        *self.frame_mut().statics_mut() = Some(s.clone());
-        s
-    }
-
-    /// Static variable slot `idx`, if initialized.
-    pub(crate) fn static_slot(&mut self, idx: u32) -> Option<PhpRef> {
-        if self.frame().statics().is_none() {
-            if let Some(uf) = self.frame().ufunc().cloned() {
-                return uf.statics.borrow().get(idx as usize).cloned().flatten();
-            }
-        }
-        let s = self.statics_store();
-        let b = s.borrow();
-        b.get(idx as usize).cloned().flatten()
-    }
-
-    /// Initializes static variable slot `idx`. A slot that a recursive call
-    /// made from the initializer already set wins: `ZEND_BIND_STATIC` binds
-    /// the existing reference and drops the computed value
-    /// (`Zend/tests/static_variables/static_variables_recursive.phpt`).
-    pub(crate) fn static_init(&mut self, idx: u32, v: Value) -> PhpRef {
-        fn put(b: &mut Vec<Option<PhpRef>>, idx: usize, v: Value) -> PhpRef {
-            if b.len() <= idx {
-                b.resize(idx + 1, None);
-            }
-            b[idx].get_or_insert_with(|| PhpRef::new(v)).clone()
-        }
-        if self.frame().statics().is_none() {
-            if let Some(uf) = self.frame().ufunc().cloned() {
-                uf.code.mark_used();
-                return put(&mut uf.statics.borrow_mut(), idx as usize, v);
-            }
-        }
-        let s = self.statics_store();
-        let r = put(&mut s.borrow_mut(), idx as usize, v);
-        r
-    }
-
     /// `zend_valid_closure_binding`: whether `d` may be rebound to
     /// `new_this`/`scope`; emits the warning and returns `false` otherwise.
     fn valid_closure_binding(
@@ -1002,22 +865,8 @@ fn closure_call_method(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         return Ok(Value::Null);
     }
     let args: Vec<Value> = a.values.iter().skip(1).cloned().collect();
-    // `zend_closure_call_magic`'s on-stack fake closure: a plain call
-    // allocates no object (so no object handle); it runs the closure's
-    // function with the new `$this` and scope, its bound variables and
-    // static variables. Only a generator gets a real closure object.
-    // (With the old interpreter off the call is the bound object's below:
-    // C's ops run a closure's own binding.)
-    if d.func.flags() & flags::GENERATOR == 0 && crate::zend_execute::old_ops_allowed() {
-        if let Some(mut call) = vm.closure_user_call(&c) {
-            call.this = Some(this);
-            call.scope = Some(cls.clone());
-            call.called = Some(cls);
-            let named = std::mem::take(&mut a.named);
-            let r = vm.call_resolved_named(call, args, named)?;
-            return Ok(r.deref());
-        }
-    }
+    // (`zend_closure_call_magic`'s on-stack fake closure is a closure
+    // object bound to `$this` here: C's ops run a closure's own binding.)
     // The call shares the static variables of the closure.
     let tmp = ClosureData {
         scope: Some(cls.clone()),

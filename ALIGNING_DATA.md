@@ -38,11 +38,13 @@ measure of every item below. The micro-benchmarks (`Zend/bench.php`,
 `micro_bench.php`, the suite, the op loops) only guard against an
 accidental deterioration of ~10x somewhere; no item is decided by them.
 
-"Two interpreters" below means two complete compilers and interpreters,
-each with its own op format: the old one (our `Op`s and the tape, with
-the trace JIT on top) and the new one (C's `zend_op`s and the handlers
-ported from `zend_vm_def.h`). A script runs on exactly one of them. C has
-one interpreter, with its JIT optional on top of the same ops.
+There is one interpreter: C's `zend_op`s and the handlers ported from
+`zend_vm_def.h` (`zend_compile.rs`, `zend_execute.rs`), without a JIT.
+The old one (our `Op`s, the tape and the trace JIT on top of it) was
+deleted on 2026-12-11 (2b, item 18); "the old interpreter" below is what
+a measurement was taken against, not something that still runs. The old
+compiler still compiles every file first (declarations, compile-time
+errors, constant expressions); nothing runs the ops it makes.
 
 ### Why this work continues
 
@@ -72,23 +74,22 @@ Measured 2026-12-07, at e00d60c0a, with C 8.5 in the same runs.
    so does every method of their classes; at run time, by
    `BUZZS_CALL_STATS`, the pages hand the old interpreter no user code but
    two of MediaWiki's autoloader calls, made before a frame on C's ops is
-   current (Faster, item 3). The old interpreter is now off for user code
-   (2b, item 15): a file or method that does not compile to C's ops stops
-   with a fatal error naming it; `BUZZS_OLD_OPS=1` turns the old
-   interpreter back on.
+   current (Faster, item 3). The old interpreter is deleted (2b, item
+   18): a file, method or constant expression that does not compile to
+   C's ops stops with a fatal error naming it. Nothing below was measured
+   again after that.
    Measured 2026-12-08, at the commit of this entry, `timing.py --apps`, 3
    rounds, against C 8.5: first requests 2.13x C (4,203 ms against 1,975
    ms, all 25 pages), cached ones 2.87x C (3,117 ms against 1,086 ms).
-3. **The JIT is worth nothing to the apps.** It belongs to the old
-   interpreter: the tape counts loop back-edges and hands a hot loop to
-   it (`crates/php-vm/src/exec/tape.rs`), and it compiles only loops
+3. **There is no JIT, and the apps lose nothing by it.** The trace JIT
+   ran on the old ops and was deleted with them. It compiled only loops
    made entirely of jumps, `++`/`--`, small integer assignments and
-   integer compare-and-arithmetic. Every loop in WordPress and MediaWiki
-   holds a call, an array, a string or an object, so ours with the JIT on
-   and off take the same time (5,075 and 5,061 ms, all 25 first
-   requests). A script on C's ops runs without it, which is where the
-   micro-benchmarks lose: `Zend/bench.php` 0.315 s on C's ops, 0.695 s on
-   the old interpreter without the JIT, 0.138 s with it, C 0.295 s.
+   integer compare-and-arithmetic; every loop in WordPress and MediaWiki
+   holds a call, an array, a string or an object, so the pages took the
+   same time with it on and off (5,075 and 5,061 ms, all 25 first
+   requests). The micro-benchmarks are where it counted: `Zend/bench.php`
+   0.315 s on C's ops, 0.138 s on the old interpreter with the JIT, C
+   0.295 s.
 4. **The micro-benchmark guardrail shows one ~10x deterioration, and it
    is a fixed per-call cost.** A builtin with a by-reference argument
    costs about 20x C per call on C's ops: 40,000 `array_push` and
@@ -113,7 +114,9 @@ What it costs, against that:
   own symbols are about 1.5 MB of it; the rest is not traced.
 - The build needs nightly Rust (`rust-toolchain.toml`, for `become`);
   7c264407e built on stable.
-- Two interpreters to keep correct, and 2a has not passed the gate.
+- 2a has not passed the gate, and nothing was tested or measured after
+  the old interpreter was deleted: the owner's instruction for that work
+  was to skip the tests (2b, F).
 
 ### Faster: WordPress and MediaWiki
 
@@ -282,14 +285,12 @@ What it costs, against that:
    a class declared inside a statement or a function (`if
    (!class_exists(...))`: WordPress's translations) or of an anonymous
    class, and `eval()`'d code (MediaWiki's templates). A constant
-   expression is still evaluated in the old interpreter's frames
-   (`Vm::eval_const_expr`), where C evaluates the AST; what it calls runs
-   on C's ops.
-4. **Decide the new interpreter on the apps.** With 1-3 done: the 25
-   pages on C's ops against the old interpreter (`BUZZS_ZEND_OPS=1` and
-   `0`), opcache on. If C's ops are not faster on the pages, the new
-   interpreter is not worth finishing; if they are, the old one goes
-   (Smaller, item 1).
+   expression is compiled to an op array of C's ops when the old compiler
+   creates it, and called in its class's scope (`Vm::eval_const_expr`),
+   where C evaluates the AST.
+4. **Decided by the owner on 2026-12-11:** the old interpreter goes
+   (2b, item 18), without an A/B of the pages on the two. The 25 pages on
+   C's ops alone are still to be timed against C (`timing.py --apps`).
 5. **By-reference builtin calls on C's ops** (item 4 above): C's cost
    per call.
 6. **Profile, then work the largest share of the gap first.**
@@ -323,19 +324,16 @@ What it costs, against that:
      - the streams include opener remembers per INI generation whether
        `include_path` names a wrapper (it searched the whole path on every
        include; MediaWiki's holds its PEAR packages' directories).
-7. **If item 4 rules the new interpreter out:** the old interpreter's
-   slow exits on WordPress (14 requests: 137 k variadic receives and 51 k
-   frameless calls through `run_vm_op`, 80 k sends leaving the tape;
-   `perf/bench/callstats.sh`).
-8. **The JIT:** not moved onto C's ops now (2b, item 31); it is worth
-   nothing to the apps. Dropping it altogether is acceptable when the
-   apps still beat C without it.
+7. (Void: the old interpreter is deleted.)
+8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
+   C's ops would be a port of `ext/opcache/jit`.
 
 ### Smaller
 
-1. **One interpreter** (2b, item 18): the old compiler, `Op`, the tape,
-   `Frame`/`FrameStack` deleted, and the JIT with them unless item 8 above
-   moves it.
+1. **One interpreter** (2b, item 18): the executor, the tape and the JIT
+   are deleted (85,143 lines of `php-vm`; the debug `php` 199.6 MB before,
+   184.0 MB after). The old compiler, `Op` and `Frame`/`FrameStack` are
+   still to go.
 2. **Find the 7.7 MB** before adding code: symbol sizes per crate,
    7c264407e against e00d60c0a.
 3. **Objects in C's flat layout** (step 5): no `Rc<Class>`, `RefCell` or
@@ -354,7 +352,8 @@ What it costs, against that:
 3. **Builtins as C's handlers on the call frame** (2b, items 19-21).
 4. **Objects and class entries by pointer** (step 5). On C's ops `new`
    is 1.8x C and the property-heavy suite script 2.2x C.
-5. **The old interpreter deleted** (2b, item 18), then steps 4, 7 and 6.
+5. **The old compiler, `Op` and the old frames deleted** (2b, item 18),
+   then steps 4, 7 and 6.
 
 ## The standard: exact, or not at all
 
@@ -413,7 +412,7 @@ For each structure in scope, all five, every time:
    other. A fast path of our own design (a cache of our shape, a shortcut
    C does not take) does not count toward a step.
 4. **Measured against C, exactly.** Every per-operation count the step
-   covers equals C's exact count (`BUZZS_JIT=0 scripts/percall.sh`; a
+   covers equals C's exact count (`scripts/percall.sh`; a
    count below C's counts as exact). `scripts/acceptance.sh` reports
    each workload against C's count; any workload above 1.00x is a
    defect, whatever the script's own 1.10x mark says.
@@ -533,7 +532,7 @@ its section. Step 3 no longer exists as its own step.
 ### 2a. The work completed now
 
 Each item below is done and working as of this revision (built, run on
-C's ops (the default; `BUZZS_ZEND_OPS=0` turns them off), exercised by the PHPT directories
+C's ops, exercised by the PHPT directories
 named under "Verified"). Nothing outside this list belongs to 2a.
 
 - **Committed (d7e63caa9).**
@@ -733,22 +732,25 @@ named under "Verified"). Nothing outside this list belongs to 2a.
   ours with C's specialisations, internal functions as C's
   `zend_internal_function` handlers on their call frame, every
   per-operation count C's exact count (a user call plus its return:
-  `BUZZS_JIT=0 scripts/percall.sh ucall 'function g($x) { return $x; }'
+  `scripts/percall.sh ucall 'function g($x) { return $x; }'
   'g(1)'`), and the full gate passes.
-- **A. Ops not yet compiled to C's ops** (a script containing any of
-  these stops with a fatal error; with `BUZZS_OLD_OPS=1` it runs on the
-  old executor). By the compile log over the full PHPT suite on
-  2026-12-11, before the six constructs of that day (`isset($this)`,
-  `${var}` in strings, `$this` where it is not guaranteed, `unset(A::$p)`,
-  `@$var`, `__halt_compiler()`): 20,064 of the 22,193 tests that run
-  (90.4%) ran whole on C's ops, 937 fell back at the compiler (57 sites),
-  89 in a method or an `eval()`, 10 on an op without a handler; the
-  largest sites were `__halt_compiler()` (151 tests), a call with `...` or
-  `?` (first-class callables and partial application, 131 + 46), a
-  constant whose value is an expression (111), `@$var` (81), nullsafe
-  `?->` (56), `#[\Deprecated]`/`#[\NoDiscard]` functions and
-  by-reference generators (50), `=&` to a static property (32), a
-  generator with `finally` (31).
+- **A. Ops not yet compiled to C's ops** (a script, function or
+  constant expression containing any of these stops with a fatal error
+  naming it and where the compiler refused). The last compile log over
+  the full PHPT suite (2026-12-11, before the work of that day) had
+  20,064 of the 22,193 tests that run (90.4%) whole on C's ops and 894
+  scripts that fell back. Those 894 run one by one on 2026-12-11 after
+  that work (a smoke run for the refusal, not the suite): 710 run on C's
+  ops and 184 stop, about 113 of them on partial application, 17 on a
+  compound assignment, `++`, `??=` or `=&` of a property named by an
+  expression (`$o->$p += 1`), 9 on a call's result written through
+  (`assert($x)[$k] ??= $v`), 7 on a property of a constant's object
+  written (`C::O->p = 1`), 6 on a class constant named by an expression
+  (`A::{$n}`), and one or two each on a dozen more. Of 46 one-construct
+  scripts, 45 print what C 8.5 prints; the one left is partial
+  application. What that work compiled is compiled the smallest way that
+  runs, where noted not as C compiles it, and none of it has been run
+  against the suite (items 6, 7, 9-11, 13, 14b).
   1. Delivered: `$$name` (`ZEND_FETCH_*` with `ZEND_FETCH_LOCAL`, on the
      frame's symbol table), `global $$name`.
   2. Delivered: `compact()`, `extract()`, `get_defined_vars()` (the
@@ -761,49 +763,78 @@ named under "Verified"). Nothing outside this list belongs to 2a.
      (`ZEND_ISSET_ISEMPTY_VAR`), `$GLOBALS[name]` and the auto globals
      written by name.
   5. Delivered: `goto`.
-  6. The pipe operator `|>`.
-  7. A constant whose value is a constant expression.
+  6. The pipe operator `|>`: compiled as the call it is
+     (`zend_compile_pipe`); the callable is evaluated before the value,
+     where C evaluates the value first.
+  7. A constant whose value is a constant expression: compiled as
+     `define()` of it, where C emits `ZEND_DECLARE_CONST`
+     (`ZEND_DECLARE_ATTRIBUTED_CONST` with attributes, which are ignored).
   8. Delivered: by-reference list elements (`ZEND_FETCH_LIST_W`,
      `zend_propagate_list_refs`), in `foreach` too.
-  9. `=&` to a static property: `ZEND_ASSIGN_STATIC_PROP_REF`.
-  10. By-reference generators (a by-reference function with a return
-      type is delivered).
-  11. User functions with `#[\Deprecated]` or `#[\NoDiscard]`.
-  12. Partial application (`f(?, 1)`).
-  13. Generator closures, and generators with `finally`.
+  9. `=&` to a static property: the slot fetched for writing and
+     `ZEND_ASSIGN_REF` on it, where C emits
+     `ZEND_ASSIGN_STATIC_PROP_REF`.
+  10. By-reference generators compile and run; they yield by value.
+  11. User functions and closures with `#[\Deprecated]` or
+      `#[\NoDiscard]` compile and run; a call's deprecation or no-discard
+      notice is not raised.
+  12. Partial application (`f(?, 1)`, `f(1, ...)`): not compiled
+      (`ZEND_SEND_PLACEHOLDER`, `ZEND_CALLABLE_CONVERT_PARTIAL`). Its run
+      time ran on the old ops and went with them.
+  13. Generator closures run on C's ops. A generator with `finally`
+      compiles and runs; the `finally` of one destroyed before it ends is
+      not run.
   14. Delivered: `ZEND_JMP_FRAMELESS`, trait methods, `assert()` in a
       namespace, `Cls::$name()`, static properties and `$this` as
       containers written through, `instanceof` an expression.
-  14a. The other opcodes without a handler: `JMP_NULL` (nullsafe `?->`),
-      `CALLABLE_CONVERT`/`CALLABLE_CONVERT_PARTIAL` (first-class callables
-      `f(...)`), `DECLARE_CLASS_DELAYED`, `DECLARE_ATTRIBUTED_CONST`,
-      `TICKS` (`declare(ticks)`), a static property fetch by a computed
-      name, `UNSET_STATIC_PROP`, `ASSIGN_STATIC_PROP_REF`
-      (`A::$p =& $v`), `ISSET_ISEMPTY_THIS`,
-      `INIT_PARENT_PROPERTY_HOOK_CALL`, `CALL_TRAMPOLINE` (a
-      trampoline's call runs the magic method on C's ops through
-      `Vm::call_pending_ex`, not this op), `CHECK_VAR`,
-      `TYPE_ASSERT`, `SEND_PLACEHOLDER`, `FRAMELESS_ICALL_0`,
-      `EXT_STMT`/`EXT_FCALL_BEGIN`/
-      `EXT_FCALL_END`/`EXT_NOP` (debuggers), `USER_OPCODE`.
+  14a. The other opcodes without a handler: `CALLABLE_CONVERT` (a
+      first-class callable `f(...)` is compiled as
+      `Closure::fromCallable()` of the callee), `CALLABLE_CONVERT_PARTIAL`
+      and `SEND_PLACEHOLDER` (item 12), `DECLARE_CLASS_DELAYED`,
+      `DECLARE_ATTRIBUTED_CONST` (item 7), `TICKS` (`declare(ticks)`
+      compiles and its ticks are not run), `ASSIGN_STATIC_PROP_REF`
+      (item 9), `CALL_TRAMPOLINE` (a trampoline's call runs the magic
+      method on C's ops through `Vm::call_pending_ex`, not this op),
+      `CHECK_VAR`, `TYPE_ASSERT`, `FRAMELESS_ICALL_0`,
+      `EXT_STMT`/`EXT_FCALL_BEGIN`/`EXT_FCALL_END`/`EXT_NOP` (debuggers),
+      `USER_OPCODE`; and `ASSIGN_OBJ_OP`, the `*_INC_OBJ`/`*_DEC_OBJ` ops
+      and `ASSIGN_OBJ_REF` with a property name that is not a literal,
+      `FETCH_CLASS_CONSTANT` with a constant name that is not one.
+  14b. Delivered on 2026-12-11, each with a script against C 8.5 and
+      none against the suite: nullsafe `?->` (`ZEND_JMP_NULL`,
+      `zend_short_circuiting_commit`); property hooks (each hook's body
+      the method it is, `ZEND_INIT_PARENT_PROPERTY_HOOK_CALL`; a hook
+      declared in a trait still sees the trait as `self`); `isset($this)`;
+      `unset(A::$p)`; `A::${expr}`; `@$var`; `__halt_compiler()` and
+      `__COMPILER_HALT_OFFSET__`; `${var}` in strings; `$this` where it
+      is not guaranteed; named arguments in a call a builtin makes; a
+      static variable at file scope; a literal callee (`'f'()`); `&A::$p`
+      as a reference's source; return types that are intersections, DNF
+      types or `static`; `goto` and `return` by reference with a
+      `finally`; a value that is no variable to a parameter taken by
+      reference; a method call on a literal; `f($a[])`; `self::class`,
+      `parent::class` and `static::class` where the scope is not known
+      at compile time.
 - **B. C's ops are not the only executor:**
-  15. The old executor is off for user code (`Vm::execute` refuses it):
-      a script, method, included file or `eval()`'d code that does not
-      compile whole to C's ops is a fatal error naming it and the
-      compiler's refusal, and a call made with named arguments by a
-      builtin, a rebound closure's and a generator closure's are too.
-      `BUZZS_OLD_OPS=1` turns the old executor back on, and
-      `BUZZS_ZEND_OPS=0` runs everything on it. A constant expression
-      still runs in an old frame (`Vm::eval_const_expr`). The old
-      compiler still compiles every file first (declarations,
-      compile-time errors, constant expressions), without its optimizer
-      while the old executor is off.
+  15. Delivered: there is no old executor. `Vm::execute` is the fatal
+      error for what did not compile to C's ops: a script, method,
+      included file, `eval()`'d code or constant expression, named with
+      the compiler's refusal; `BUZZS_OLD_OPS` and `BUZZS_ZEND_OPS` are
+      gone. The old compiler still compiles every file first
+      (declarations, compile-time errors, constant expressions), without
+      its optimizer.
   16. Delivered: opcache keeps C's op arrays, in every form it hands a
       script back (Faster, item 2); a script that does not compile whole
-      runs on the old ops (item 15).
-  17. With observers on, scripts run on the old ops.
-  18. The old executor is deleted: `Op`, the tape, `Vm::run`, `step_ext`,
-      `run_vm_op`, `Frame`, `FrameStack`, the frame pool, `FrameSlots`.
+      is a fatal error (item 15).
+  17. With observers on, scripts run on C's ops, which do not call the
+      observers (`zend_observer_fcall_*` is not ported).
+  18. Delivered in part (2026-12-11): `Vm::run`, the tape, the trace JIT,
+      the frame-local fast paths, the old ops' run-time cache, partial
+      application's run time and what only they used are deleted, with
+      their unit tests: 85,143 lines of `php-vm`. Still to go: the old
+      compiler and `Op` (the front end; its ops are compiled and never
+      run), `Frame`, `FrameStack`, the frame pool and `FrameSlots`
+      (builtins' frames, items 19-20).
 - **C. Internal functions are not C's:**
   19. Builtins take our `Args` protocol, not C's handler on the call frame
       (`zend_internal_function` with ZPP reading `ZEND_CALL_ARG`): every
@@ -831,16 +862,22 @@ named under "Verified"). Nothing outside this list belongs to 2a.
   26. Internal calls answered by `fast_eval`, the quick evaluations and
       the direct functions, and frameless functions run bare through
       `Args` (`Vm::zend_bare_icall`), instead of C's frameless handlers.
-- **F. Counts and the gate:**
-  27. Every workload at or below C's count (17 of 82 over 1.10x now; the
-      count above 1.00x not yet measured).
-  28. The full PHPT suite with C's ops as the default: no new failure.
+- **F. Counts and the gate** (none of 27-30 was run after items 15 and
+  18: the suite, the Rust tests, `acceptance.sh` and the apps are all to
+  be run on the one interpreter; the last full PHPT run, before the old
+  executor was turned off, had 5 failures from 2026-12-10's commits:
+  `Zend/tests/bug30820`, `Zend/tests/function_arguments/gh20435_2`,
+  `ext/soap/tests/gh15711`, and timeouts in
+  `Zend/tests/dynamic_properties/dynamic_prop_deprecation` and
+  `tests/classes/clone_006`):
+  27. Every workload at or below C's count (the workloads that had the
+      trace JIT run without it now; not measured).
+  28. The full PHPT suite on C's ops: no new failure.
   29. `scripts/acceptance.sh`: no new failure.
   30. The warm WordPress A/B against the previous master and C 8.5: no
       slower than the previous master.
 - **G. The owner's decision:**
-  31. Whether 2b moves the trace JIT onto C's ops. It runs only on the
-      old executor, so deleting that executor (18) removes it otherwise.
+  31. Decided: the trace JIT is deleted with the old executor (18).
 - **H. Carried from step 1 (landed, reopened):**
   32. Strings of up to 7 bytes have no reference count:
       `debug_zval_dump` differs from C and
@@ -908,9 +945,6 @@ These are out of scope by measurement, not exceptions to the standard:
 - **Strings' inline short form and the interned table:** measured
   cheaper than C's on our workloads (the inline form's missing reference
   count is step 1's open defect).
-- **The trace JIT** (`exec/tape/jit.rs`): not part of C's interpreter; it
-  reads the layouts this spec sets. Whether it moves onto C's ops in step
-  2b is the open question there (item 31).
 - **The allocator** (`php-memlimit`): ported from `zend_alloc.c`
   separately.
 - **Behaviour:** nothing here changes what a PHP program sees.
@@ -920,11 +954,10 @@ These are out of scope by measurement, not exceptions to the standard:
 Measurements are reported for every step. They show the effect of a
 step; they never stand in for rules 1-3.
 
-- Per operation: `BUZZS_JIT=0 scripts/percall.sh NAME 'SETUP' 'CALL'`,
+- Per operation: `scripts/percall.sh NAME 'SETUP' 'CALL'`,
   C against ours. The target is C's **exact** count (a ratio above 1.00
   is a defect in the port, never "close enough").
-- Per workload: `scripts/acceptance.sh` (C's ops by default;
-  `BUZZS_ZEND_OPS=0` for the old interpreter), each workload's count
+- Per workload: `scripts/acceptance.sh`, each workload's count
   against C's recorded count; the script's own pass mark (1.10x) is not
   this spec's: above 1.00x is a defect.
 - Per page of WordPress and MediaWiki: the apps profile, C against ours,
@@ -945,8 +978,8 @@ the same order, two requests per page: the first, uncached, and the one
 right after it, cached), under callgrind, and each request is counted on
 its own: the instructions it executed (exact, all threads) and the
 functions they went to. A second pass, on servers not under callgrind,
-counts the cached requests with `perf stat`. The JIT is off on both:
-neither JIT changes these pages. Under callgrind both servers run
+counts the cached requests with `perf stat`. C's JIT is off (it does
+not change these pages; ours has none). Under callgrind both servers run
 without an execution time limit (`max_execution_time=0`): a request runs
 about 50 times slower there, and the slower engine's would end at it.
 

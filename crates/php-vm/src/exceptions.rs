@@ -133,7 +133,6 @@ impl Vm {
     }
 
     /// Throws an exception of the given class.
-    #[allow(dead_code)]
     #[cold]
     pub(crate) fn throw_error(&mut self, class: &str, msg: &str) -> Throw {
         self.make_throw(class, msg)
@@ -679,18 +678,6 @@ impl Vm {
             idx -= 1;
         }
         ZArray::from_table(out)
-    }
-
-    /// The arguments of frame `idx` (current values for user functions),
-    /// as `func_get_args()` sees them.
-    /// The arguments of `args` (a [`Vm::frame_args`] list) after the
-    /// first `skip` (`ZEND_FUNC_GET_ARGS` with a constant `op1`).
-    pub(crate) fn frame_args_after(args: &ZArray, skip: usize) -> ZArray {
-        let mut t = HashTable::new();
-        for (_, v) in args.iter().skip(skip) {
-            let _ = t.push(v.clone());
-        }
-        ZArray::from_table(t)
     }
 
     pub(crate) fn frame_args(&self, idx: usize) -> ZArray {

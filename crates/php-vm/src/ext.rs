@@ -329,16 +329,6 @@ pub fn set_preg_leaf_hook(f: PregLeafFn) {
     PREG_LEAF_HOOK.with(|h| h.set(Some(f)));
 }
 
-/// The installed [`PregLeafFn`]'s answer for `pattern`; `false` without
-/// one.
-pub(crate) fn preg_leaf(pattern: &ZStr) -> bool {
-    PREG_LEAF_HOOK
-        .try_with(std::cell::Cell::get)
-        .ok()
-        .flatten()
-        .is_some_and(|f| f(pattern))
-}
-
 /// `json_encode($value[, $flags[, $depth]])` of a plain value (scalars,
 /// strings and arrays of these) under flags that cannot make it fail,
 /// installed by the JSON extension: given the sent values and
@@ -414,21 +404,6 @@ thread_local! {
 /// Installs the PCRE extension's [`PregMatchInPlaceFn`].
 pub fn set_preg_match_hook(f: PregMatchInPlaceFn) {
     PREG_MATCH_HOOK.with(|h| h.set(Some(f)));
-}
-
-/// The installed [`PregMatchInPlaceFn`]'s answer; `None` without one.
-#[inline]
-pub(crate) fn preg_match_in_place(
-    pattern: &ZStr,
-    subject: &ZStr,
-    global: bool,
-    slot: &mut Value,
-) -> Option<Value> {
-    let f = PREG_MATCH_HOOK
-        .try_with(std::cell::Cell::get)
-        .ok()
-        .flatten()?;
-    f(pattern, subject, global, slot)
 }
 
 /// `preg_replace($pattern, $replacement, $subject, $limit)` of three

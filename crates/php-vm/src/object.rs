@@ -300,9 +300,6 @@ pub struct Slots {
 // Byte offsets of the `Slots` fields, mirroring what `RefCell::try_borrow`
 // and slicing read: pinned by the `jit` layout tests so a renamed or
 // reordered field breaks them, not a trace.
-pub(crate) const SLOTS_BORROW_OFF: usize = std::mem::offset_of!(Slots, borrow);
-pub(crate) const SLOTS_FIRST_OFF: usize = std::mem::offset_of!(Slots, first);
-pub(crate) const SLOTS_LEN_OFF: usize = std::mem::offset_of!(Slots, len);
 
 impl Slots {
     /// `len` slots at `first`.
@@ -1033,15 +1030,6 @@ fn owns_nothing(v: &Value) -> bool {
     )
 }
 
-/// Whether releasing a slot value runs nothing and frees nothing but the
-/// value itself: [`owns_nothing`], or a string (no destructor, no
-/// possible root, no handle of anything else).
-#[inline(always)]
-#[allow(clippy::inline_always)] // a tag test in the per-slot loop
-fn releases_quietly(v: &Value) -> bool {
-    owns_nothing(v) || matches!(v.as_opt().map(Value::kind), Some(Kind::Str(_)))
-}
-
 /// The free: `zend_object_std_dtor` and the tail of
 /// `zend_objects_store_del`, once the last handle is gone for good (no
 /// destructor left to run), from the payload's `Drop`. `slots` are the
@@ -1196,149 +1184,6 @@ pub fn reuse_count() -> u64 {
     {
         0
     }
-}
-
-/// What [`reuse_for_new`] leaves to its caller: the handle the block
-/// had, and whether that object was buffered as a possible root
-/// (`gc::reused` then records what php-src's order of events leaves in
-/// the root buffer).
-pub(crate) struct Reused {
-    pub(crate) old: u32,
-    pub(crate) buffered: bool,
-}
-
-/// The bytes of an object's block before its slots: the block's header
-/// (counts, vtable, type) and the fixed part.
-const BLOCK_BASE: usize =
-    php_runtime::value::obj_payload_offset::<ObjectData>() + std::mem::size_of::<ObjectData>();
-
-/// The most slots of an object [`reuse_for_new`] takes: up to here a
-/// block has room for exactly its slots (`create`'s exact size classes),
-/// so its size follows from their number.
-const REUSE_SLOTS: usize = 8;
-
-/// The block of an object with `n` slots, as the allocator was asked for
-/// it and will be told when the block is freed (the test
-/// `block_layout_is_the_allocation` compares it with a live object's).
-/// `None` past [`REUSE_SLOTS`].
-#[inline]
-fn block_layout(n: usize) -> Option<std::alloc::Layout> {
-    if n > REUSE_SLOTS {
-        return None;
-    }
-    std::alloc::Layout::from_size_align(
-        BLOCK_BASE + n * std::mem::size_of::<Value>(),
-        std::mem::align_of::<usize>(),
-    )
-    .ok()
-}
-
-/// `$v = new C(...)` where `o` (its data `d`), what `$v` holds, is the
-/// last handle of an object of `C` itself with nothing beside its
-/// declared slots: the new object is made in that block, which `$v` goes
-/// on holding, instead of making an object and freeing this one. Nothing
-/// a script can see differs:
-///
-/// - `o` is the last handle of an object of `C` (the caller's test: the
-///   class is the object's own, `d.class`), with nothing
-///   beside its declared slots (no dynamic properties, native state or
-///   lazy state), no slot unset or holding anything to release but a
-///   string ([`releases_quietly`]: it is released then), no mark of
-///   a side table kept by its handle (`oflags`) other than a possible
-///   root's, and no weak handle but the store's and that root's (a
-///   `WeakReference` or a `WeakMap` key would see it die).
-/// - Its class has no destructor.
-/// - The store hands out and takes back handles the plain way (none
-///   waiting behind a queued destructor, reuse not suspended). In
-///   php-src's order, `zend_objects_store_put` of the new object then
-///   `zend_objects_store_del` of the old one: the block takes the next
-///   handle and the old one goes back on the free list after it.
-/// - A block of this size taken and freed would be an ordinary small
-///   allocation under the limit (`php_memlimit::transient`, which leaves
-///   the peak where that allocation would have put it).
-/// - When a root entry is involved (the new object becomes a possible
-///   root at its constructor's return, or the old one is buffered), the
-///   caller calls `gc::reused` with what is returned.
-///
-/// The slots are then the class's `defaults` and what `fill` stores (a
-/// constructor's stores). `None`, nothing changed, otherwise.
-#[inline(never)]
-pub(crate) fn reuse_for_new(
-    o: &Obj,
-    d: &ObjectData,
-    defaults: &[Value],
-    fill: impl FnOnce(&mut [Value]),
-) -> Option<Reused> {
-    let cls = &d.class;
-    let flags = d.flags.get();
-    let buffered = flags & oflags::GC_BUFFERED != 0;
-    let n = d.slots.len();
-    if flags & !(oflags::GC_BUFFERED | oflags::GC_ROOTED) != 0
-        || d.unset_bits.get() != 0
-        || n != defaults.len()
-        || o.refcount() != 1
-        || (o.weak_count() as usize) != 1 + usize::from(buffered)
-        || cls.has_destructor()
-        || d.dynamic.try_borrow().map_or(true, |t| t.is_some())
-        || d.internal.try_borrow().map_or(true, |t| t.is_some())
-        || d.lazy.try_borrow().map_or(true, |t| t.is_some())
-    {
-        return None;
-    }
-    let mut slots = d.slots.try_borrow_mut().ok()?;
-    if !slots.iter().all(releases_quietly) {
-        return None;
-    }
-    let layout = block_layout(n)?;
-    let old = d.handle.get();
-    let new = STORE
-        .try_with(|s| {
-            let mut s = s.try_borrow_mut().ok()?;
-            let s = &mut *s;
-            let at = (old as usize).checked_sub(1)?;
-            if s.no_reuse
-                || !s.followers.is_empty()
-                || !matches!(s.objects.get(at), Some(Some(_)))
-                // (Asked last: it leaves the peak where the allocation
-                // of a new block would have.)
-                || !php_memlimit::transient(layout)
-            {
-                return None;
-            }
-            let new = s.take_handle();
-            // The weak handle moves with the block: the slot of a handle
-            // just taken holds nothing.
-            s.objects.swap(at, (new as usize).checked_sub(1)?);
-            // (`ObjectStore::grow` keeps room for every handle.)
-            s.free.push(old);
-            Some(new)
-        })
-        .ok()
-        .flatten()?;
-    d.handle.set(new);
-    for (slot, default) in slots.iter_mut().zip(defaults) {
-        if !owns_nothing(slot) {
-            // A string (`releases_quietly`): released here rather than when
-            // the old object would have been freed, after the new one was
-            // made. Nothing runs in between, and the peak is where the
-            // allocation of the new block would have put it (above).
-            drop(std::mem::replace(slot, default.clone()));
-        } else if owns_nothing(default) {
-            // SAFETY: both are valid, aligned and distinct (the class's
-            // table and the object's slot). A value that owns nothing is
-            // its 16 bytes, so they are its copy; what the slot held owns
-            // nothing either (checked above), so no drop is skipped. (The
-            // safe form, `default.clone()`, was measured first: a jump on
-            // the tag for every slot, 22 instructions for an int.)
-            unsafe { ptr::copy_nonoverlapping(default, slot, 1) };
-        } else {
-            std::mem::forget(std::mem::replace(slot, default.clone()));
-        }
-    }
-    fill(&mut slots);
-    #[cfg(debug_assertions)]
-    REUSES.with(|c| c.set(c.get() + 1));
-    Some(Reused { old, buffered })
 }
 
 /// `object_properties_init`: the slots of a new object, copied from its
@@ -2295,26 +2140,6 @@ mod tests {
         assert_eq!(read(d), Some(7));
         drop(o);
         drop(vm);
-    }
-
-    #[test]
-    fn block_layout_is_the_allocation() {
-        let vm = crate::Vm::new(&crate::VmOptions::default(), Box::new(std::io::sink()));
-        let cls = vm.find_class(b"stdClass").expect("stdClass");
-        for n in 0..=REUSE_SLOTS {
-            let defaults = vec![Value::Int(1); n];
-            for o in [
-                new_object(cls.clone(), defaults.clone()),
-                new_object_from_defaults(cls.clone(), &defaults),
-            ] {
-                let cell = std::alloc::Layout::for_value::<dyn PhpObject>(&*o);
-                let (block, _) = std::alloc::Layout::new::<[usize; 4]>()
-                    .extend(cell)
-                    .expect("a layout");
-                assert_eq!(block_layout(n), Some(block.pad_to_align()), "{n} slots");
-            }
-        }
-        assert_eq!(block_layout(REUSE_SLOTS + 1), None);
     }
 
     fn key(s: &str) -> ArrayKey {

@@ -12,7 +12,7 @@ use crate::func::{flags, Func, Method, UserFunction};
 use crate::object;
 use crate::opcode::ClassSpec;
 use crate::vm::{Frame, FrameKind, Throw, Vm, VmResult};
-use php_runtime::{Kind, Owned};
+use php_runtime::Owned;
 use php_runtime::{Value, ZStr};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -245,199 +245,6 @@ impl Vm {
         }
     }
 
-    /// `A::class` and friends. `const_expr` marks a fetch compiled inline
-    /// in an evaluated constant expression (see [`Op::FetchClassName`]).
-    ///
-    /// [`Op::FetchClassName`]: crate::opcode::Op::FetchClassName
-    /// `self::class`, `static::class` and `parent::class` of the running
-    /// user frame, and `$obj::class` of a variable holding an object, as
-    /// [`Vm::op_fetch_class_name`] gives them: its scope's name, its called
-    /// class's (else the scope's), its scope's parent's, the object's
-    /// class's.
-    /// `None` without a scope or a parent (the generic op's errors), for a
-    /// builtin frame and for any other spec.
-    pub(crate) fn class_name_fast(&self, spec: &ClassSpec) -> Option<Value> {
-        let f = self.frames.last()?;
-        if f.kind() == FrameKind::Builtin {
-            return None;
-        }
-        // `$obj::class` of a variable holding an object (Doctrine's
-        // `static fn (Type $type): string => $type::class`): its class's
-        // name. Anything else (a string, null, an undefined variable: the
-        // generic op's TypeError or warning) is declined.
-        if let ClassSpec::Dyn(crate::opcode::Operand::Cv(cv)) = spec {
-            if f.symtab_attached() {
-                return None;
-            }
-            return match f
-                .slots
-                .cvs()
-                .get(*cv as usize)
-                .and_then(crate::vm::CvSlot::get)?
-                .kind()
-            {
-                Kind::Object(o) => Some(Value::Str(object::class_of(o).name.clone())),
-                _ => None,
-            };
-        }
-        let scope = f.scope()?;
-        let name = match spec {
-            ClassSpec::SelfClass => &scope.name,
-            ClassSpec::Static => &f.called().unwrap_or(scope).name,
-            ClassSpec::Parent => &scope.parent.as_ref()?.name,
-            _ => return None,
-        };
-        Some(Value::Str(name.clone()))
-    }
-
-    pub(crate) fn op_fetch_class_name(
-        &mut self,
-        spec: &ClassSpec,
-        const_expr: bool,
-    ) -> VmResult<Value> {
-        if let ClassSpec::Dyn(op) = spec {
-            let v = self.read(*op)?;
-            return match v.into_owned() {
-                Owned::Object(o) => Ok(Value::Str(object::class_of(&o).name.clone())),
-                other => {
-                    let other = Value::from(other);
-                    Err(self.make_throw(
-                        "TypeError",
-                        &format!(
-                            "Cannot use \"::class\" on {}",
-                            crate::typecheck::given_type(&other)
-                        ),
-                    ))
-                }
-            };
-        }
-        // `ZEND_FETCH_CLASS_NAME` (and `ZEND_AST_CLASS_NAME` in constant
-        // expressions) word their errors "Cannot use", unlike the class
-        // fetches of `resolve_class_spec` ("Cannot access").
-        let kw = match spec {
-            ClassSpec::SelfClass => "self",
-            ClassSpec::Parent => "parent",
-            ClassSpec::Static => "static",
-            _ => "",
-        };
-        if !kw.is_empty() {
-            let Some(scope) = self.scope() else {
-                let msg = if const_expr || self.frame().kind() == FrameKind::ConstExpr {
-                    "Cannot use \"self\" when no class scope is active".to_string()
-                } else {
-                    format!("Cannot use \"{kw}\" in the global scope")
-                };
-                return Err(self.make_throw("Error", &msg));
-            };
-            let c = match spec {
-                ClassSpec::Parent => match &scope.parent {
-                    Some(p) => p.clone(),
-                    None => {
-                        return Err(self.make_throw(
-                            "Error",
-                            "Cannot use \"parent\" when current class scope has no parent",
-                        ))
-                    }
-                },
-                ClassSpec::Static => self.called_scope().unwrap_or(scope),
-                _ => scope,
-            };
-            return Ok(Value::Str(c.name.clone()));
-        }
-        let c = self.resolve_class_spec(spec)?;
-        Ok(Value::Str(c.name.clone()))
-    }
-
-    /// `$a instanceof B`.
-    /// `$a instanceof $b` of two compiled variables of the running frame,
-    /// as [`Vm::op_instanceof`] answers it: `$b` an object (its class) or a
-    /// class name (the object's class or an ancestor by name, else the class
-    /// table without autoloading: an alias, another class or none); `$a`
-    /// not an object is false. `None`, nothing changed, for an undefined
-    /// variable, a reference or another type of `$b` (the generic op, with
-    /// its warning and errors).
-    pub(crate) fn instanceof_cv_fast(&self, a: u32, b: u32) -> Option<bool> {
-        let f = self.frames.last()?;
-        if f.symtab_attached() {
-            return None;
-        }
-        let v = f.slots.cvs().get(a as usize)?.get()?;
-        let c = f.slots.cvs().get(b as usize)?.get()?;
-        if v.ty_in(php_runtime::tymask::REFERENCE) {
-            return None;
-        }
-        match c.kind() {
-            Kind::Object(co) => Some(match v.kind() {
-                Kind::Object(o) => object::class_of(o).is_subclass_of(object::class_of(co)),
-                _ => false,
-            }),
-            // By name first; else the class table (no autoloading, as
-            // `ZEND_INSTANCEOF`): an alias or another class, or none.
-            Kind::Str(s) => Some(match v.kind() {
-                Kind::Object(o) => {
-                    let cls = object::class_of(o);
-                    cls.instance_of_name_ci(s.as_bytes())
-                        || self
-                            .find_class(s.as_bytes())
-                            .is_some_and(|c| cls.is_subclass_of(&c))
-                }
-                _ => false,
-            }),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn op_instanceof(&mut self, v: &Value, spec: &ClassSpec) -> VmResult<bool> {
-        let cls = match spec {
-            // `ZEND_INSTANCEOF` caches the class once found (it never
-            // autoloads, so a miss is looked up again next time).
-            ClassSpec::Named(l) => {
-                if let Some(c) = self.peek_named_class(*l) {
-                    c
-                } else {
-                    let n = self.lit_str(*l);
-                    match self.find_class(n.as_bytes()) {
-                        Some(c) => {
-                            self.remember_named_class(*l, &c);
-                            c
-                        }
-                        None => return Ok(false),
-                    }
-                }
-            }
-            ClassSpec::Dyn(op) => {
-                let c = self.read(*op)?;
-                match c.into_owned() {
-                    Owned::Object(o) => object::class_of(&o).clone(),
-                    // An object of the named class, a subclass or an
-                    // implementation answers by name, without the class
-                    // table lookup; anything else (an alias, another
-                    // class, no object) is looked up.
-                    Owned::Str(s) => {
-                        if let Some(o) = v.as_object() {
-                            if object::class_of(o).instance_of_name_ci(s.as_bytes()) {
-                                return Ok(true);
-                            }
-                        }
-                        match self.find_class(s.as_bytes()) {
-                            Some(c) => c,
-                            None => return Ok(false),
-                        }
-                    }
-                    _ => {
-                        return Err(self
-                            .make_throw("Error", "Class name must be a valid object or a string"))
-                    }
-                }
-            }
-            other => self.resolve_class_spec(other)?,
-        };
-        Ok(match v.kind() {
-            Kind::Object(o) => object::class_of(o).is_subclass_of(&cls),
-            _ => false,
-        })
-    }
-
     // ------------------------------------------------------------------
     // Constants
     // ------------------------------------------------------------------
@@ -488,69 +295,6 @@ impl Vm {
                 self.execute(base)
             }
         }
-    }
-
-    /// `A::NAME`.
-    pub(crate) fn op_fetch_class_const(
-        &mut self,
-        spec: &ClassSpec,
-        name: Value,
-    ) -> VmResult<Value> {
-        // `ZEND_FETCH_CLASS_CONSTANT` fetches the class before checking the
-        // name's type.
-        let cls = self.resolve_class_spec(spec)?;
-        let name = match name.into_owned() {
-            Owned::Str(s) => s,
-            other => {
-                let other = Value::from(other);
-                return Err(self.make_throw(
-                    "TypeError",
-                    &format!(
-                        "Cannot use value of type {} as class constant name",
-                        crate::typecheck::given_type(&other)
-                    ),
-                ));
-            }
-        };
-        // Trait constants are only reachable through a using class.
-        if cls.is_trait()
-            && cls
-                .find_const(name.as_bytes())
-                .is_some_and(|c| c.flags & flags::VISIBILITY == flags::PUBLIC)
-        {
-            return Err(self.make_throw(
-                "Error",
-                &format!(
-                    "Cannot access trait constant {}::{} directly",
-                    cls.name,
-                    name.to_string_lossy()
-                ),
-            ));
-        }
-        // Inside a constant expression php-src goes through
-        // `zend_get_class_constant_ex`, whose errors name the class as
-        // written (`self::X`) and which marks the constant while evaluating
-        // it; the `FETCH_CLASS_CONSTANT` opcode does neither.
-        let in_const_expr = self
-            .frames
-            .last()
-            .is_some_and(|f| f.kind() == FrameKind::ConstExpr);
-        if in_const_expr {
-            let shown = match spec {
-                ClassSpec::SelfClass => ZStr::from("self"),
-                ClassSpec::Parent => ZStr::from("parent"),
-                ClassSpec::Static => ZStr::from("static"),
-                ClassSpec::Named(l) => self.lit_str(*l),
-                ClassSpec::Dyn(_) => cls.name.clone(),
-            };
-            self.class_constant_ex(&cls, &name, Some(&shown), true)?;
-        } else if cls
-            .find_const(name.as_bytes())
-            .is_some_and(|c| !c.is_case && c.value.borrow().is_none())
-        {
-            self.class_constant_ex(&cls, &name, None, false)?;
-        }
-        self.fetch_class_constant(&cls, &name)
     }
 
     /// Reads a class constant (evaluating it lazily).
@@ -758,56 +502,6 @@ impl Vm {
         })
     }
 
-    /// Reads a global constant (`ZEND_FETCH_CONSTANT`,
-    /// `zend_quick_get_constant()`, `Zend/zend_execute.c)`: the name, its
-    /// namespace part case-insensitive (php-src looks up the literal with
-    /// the namespace lowercased that `zend_add_const_name_literal()` adds),
-    /// then the unqualified fallback of a name compiled inside a namespace.
-    pub(crate) fn fetch_constant(&mut self, name: u32, fallback: Option<u32>) -> VmResult<Value> {
-        let n = self.lit_str(name);
-        if let Some(v) = self.constants.get(&n).cloned() {
-            self.constant_deprecation(&n)?;
-            return Ok(v);
-        }
-        if let std::borrow::Cow::Owned(k) = constant_key(n.as_bytes()) {
-            if let Some((key, v)) = self.constants.get_key_value(k.as_slice()) {
-                let (key, v) = (key.clone(), v.clone());
-                self.constant_deprecation(&key)?;
-                return Ok(v);
-            }
-        }
-        if let Some(v) = self.special_constant(n.as_bytes()) {
-            return Ok(v);
-        }
-        if let Some(fb) = fallback {
-            let f = self.lit_str(fb);
-            if let Some(v) = self.constants.get(&f).cloned() {
-                self.constant_deprecation(&f)?;
-                return Ok(v);
-            }
-            if let Some(v) = self.special_constant(f.as_bytes()) {
-                return Ok(v);
-            }
-        }
-        // A key that differs in the case of its namespace part (a `const`
-        // declared as `NS\\X`, read as `ns\\X`). The scan comes last so that
-        // an unqualified name inside a namespace, whose global fallback is
-        // the common case, never pays for it; only a namespace spelled
-        // differently from its declaration with a global constant of the
-        // same short name would see the order differ from php-src's.
-        if let Some(p) = n.as_bytes().iter().rposition(|&c| c == b'\\') {
-            if let Some((key, v)) = self.find_constant_ns_ci(n.as_bytes(), p) {
-                let (key, v) = (key.clone(), v.clone());
-                self.constant_deprecation(&key)?;
-                return Ok(v);
-            }
-        }
-        Err(self.make_throw(
-            "Error",
-            &format!("Undefined constant \"{}\"", n.to_string_lossy()),
-        ))
-    }
-
     /// `zend_quick_get_constant` of a global name in no namespace (C's ops'
     /// `ZEND_FETCH_CONSTANT`): the constant (its deprecation raised), or the
     /// "Undefined constant" `Error`.
@@ -820,16 +514,6 @@ impl Vm {
             "Error",
             &format!("Undefined constant \"{}\"", n.to_string_lossy()),
         ))
-    }
-
-    fn special_constant(&mut self, name: &[u8]) -> Option<Value> {
-        match name {
-            b"__COMPILER_HALT_OFFSET__" => {
-                let file = self.frame().code().filename.clone();
-                self.ext.halt_offsets.get(&file).map(|o| Value::Int(*o))
-            }
-            _ => None,
-        }
     }
 
     // ------------------------------------------------------------------

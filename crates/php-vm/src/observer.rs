@@ -208,21 +208,6 @@ impl Vm {
         self.user_opcode_handlers.iter().map(|(n, _)| *n).collect()
     }
 
-    /// `Op::UserOpcode`: the hook of the opcode named by literal `opcode`.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn run_user_opcode_handler(&mut self, opcode: u32) {
-        let name = self.lit_str(opcode);
-        let hook = self
-            .user_opcode_handlers
-            .iter()
-            .find(|(n, _)| n.as_bytes() == name.as_bytes())
-            .copied();
-        if let Some((n, handler)) = hook {
-            handler(self, n);
-        }
-    }
-
     /// Installs the process's observer hooks before request execution.
     pub fn set_observer(&mut self, hooks: ObserverHooks) {
         self.observer = ObserverState {
@@ -236,7 +221,6 @@ impl Vm {
         // bump. (Traces already *running* when the observer arrives
         // finish their current compiled stretch: accepted, the observer
         // is installed before request execution in every real path.)
-        crate::exec::tape::jit::OBSERVER_ON.store(true, std::sync::atomic::Ordering::Relaxed);
         crate::func::bump_func_table_version();
     }
 

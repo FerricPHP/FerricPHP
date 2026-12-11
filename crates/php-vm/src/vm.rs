@@ -10,7 +10,7 @@
 use crate::class::{Class, NameMap};
 use crate::compiler::CompiledUnit;
 use crate::func::{Func, UserFunction};
-use crate::opcode::{Code, OpArray, NO_MAIN_CV};
+use crate::opcode::Code;
 use php_runtime::{HashTable, Obj, PhpRef, Value, ZStr};
 use php_runtime::{Kind, Owned};
 use php_support::ini::IniRegistry;
@@ -97,25 +97,6 @@ impl VarNames {
             self.owned.extend_from_slice(&code.cv_names);
         }
         &mut self.owned
-    }
-
-    /// Makes the interned string `name` the table's own name of slot
-    /// `idx` when that slot has the same name in another string: the
-    /// global table's names, made from bytes when a variable is added,
-    /// become the instance the compiled code's literals share, so that
-    /// the warm `global $x` bind ([`Vm::bind_global_cached`]) proves the
-    /// slot's name with one pointer compare (`p->key == varname`, php-src's
-    /// interned keys). Nothing changes while the names are shared with an
-    /// op array, or when `name` is not interned.
-    fn adopt_interned(&mut self, idx: usize, name: &ZStr) {
-        if self.shared.is_some() || !name.is_interned() {
-            return;
-        }
-        if let Some(n) = self.owned.get_mut(idx) {
-            if !ZStr::ptr_eq(n, name) && *n == *name {
-                *n = name.clone();
-            }
-        }
     }
 
     /// The capacity of the owned list (0 while the names are shared and
@@ -238,16 +219,6 @@ impl VarStore {
             names: VarNames::shared(code),
             index: None,
         }
-    }
-
-    /// Empties the table and gives it the compiled-variable names of
-    /// `code` (a private table reused for the next walk, see
-    /// `Vm::with_cv_symtab`).
-    pub(crate) fn reset_for(&mut self, code: &Rc<Code>) {
-        self.names.share(code);
-        self.index = None;
-        self.slots.clear();
-        self.slots.resize(code.cv_names.len(), Value::UNDEF);
     }
 
     fn build_index(&mut self) {
@@ -1501,106 +1472,11 @@ impl FrameStack {
     // it. A later stage that moves the frames' headers onto a VM stack
     // replaces them here.
 
-    /// Frames `i - 1` and `i` (the latter may be the released frame above
-    /// the live ones): a call's caller and callee, or a return's.
-    ///
-    /// # Panics
-    /// When `i` is past the frames kept (live and released).
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // part of every call and return
-    pub(crate) fn pair_mut(&mut self, i: usize) -> (Option<&mut Frame>, Option<&mut Frame>) {
-        let (a, b) = self.vec.split_at_mut(i);
-        (
-            a.last_mut().map(|f| &mut **f),
-            b.first_mut().map(|f| &mut **f),
-        )
-    }
-
-    /// Frames `i - 1` and `i` (see [`FrameStack::pair_mut`]), when both
-    /// exist.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // part of every call and return
-    pub(crate) fn both_mut(&mut self, i: usize) -> Option<(&mut Frame, &mut Frame)> {
-        if i == 0 || i >= self.vec.len() {
-            return None;
-        }
-        let (a, b) = self.vec.split_at_mut(i);
-        Some((&mut a[i - 1], &mut b[0]))
-    }
-
-    /// [`FrameStack::both_mut`], to read.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // part of builtin calls
-    pub(crate) fn both(&self, i: usize) -> Option<(&Frame, &Frame)> {
-        if i == 0 || i >= self.vec.len() {
-            return None;
-        }
-        Some((&self.vec[i - 1], &self.vec[i]))
-    }
-
-    /// The caller (`live - 1`, the top frame) and the released frame
-    /// above it (`live`) a planned call is readied in, for
-    /// `exec::tape::calls::call_planned`: `EX(prev_execute_data)` and the
-    /// call's frame, read as two loads, without the bounds tests of
-    /// `split_at_mut` and of the two slices' ends (five compares a call).
-    ///
-    /// # Safety
-    ///
-    /// `1 <= live < self.vec.len()`: the caller is live and a released
-    /// frame sits above it (`FrameStack::ensure_pooled`).
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // two loads per planned call
-    pub(crate) unsafe fn calling_pair_mut(&mut self, live: usize) -> (&mut Frame, &mut Frame) {
-        debug_assert!(live >= 1 && live < self.vec.len());
-        let p = self.vec.as_mut_ptr();
-        // SAFETY: `live - 1` and `live` are distinct indices below
-        // `vec.len()` (the caller's contract), so both boxes exist; each
-        // frame is its own heap block, borrowed mutably with `self`.
-        unsafe { (&mut **p.add(live - 1), &mut **p.add(live)) }
-    }
-
-    /// The caller (`idx - 1`) and the returning top frame (`idx`), for
-    /// `Vm::return_plain`: `EX(prev_execute_data)` and `execute_data`,
-    /// read as two loads, without the bounds tests of `split_at_mut` and
-    /// of the two slices' ends (five compares a return).
-    ///
-    /// # Safety
-    ///
-    /// `1 <= idx < self.len()`: the frame and its caller are live (and so
-    /// in `vec`, whose first `live` elements are the live frames).
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // two loads per plain return
-    pub(crate) unsafe fn returning_pair_mut(&mut self, idx: usize) -> (&mut Frame, &mut Frame) {
-        debug_assert!((1..self.live).contains(&idx) && self.live <= self.vec.len());
-        let p = self.vec.as_mut_ptr();
-        // SAFETY: `idx - 1` and `idx` are distinct indices below
-        // `live <= vec.len()` (the caller's contract), so both boxes exist;
-        // each frame is its own heap block, borrowed mutably with `self`.
-        unsafe { (&mut **p.add(idx - 1), &mut **p.add(idx)) }
-    }
-
-    /// Frame `i`, live or the released one a call is readied in.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a bounds test
-    pub(crate) fn pooled(&self, i: usize) -> Option<&Frame> {
-        self.vec.get(i).map(|f| &**f)
-    }
-
     /// Frame `i`, live or released, to change.
     #[inline(always)]
     #[allow(clippy::inline_always)] // a bounds test
     pub(crate) fn pooled_mut(&mut self, i: usize) -> Option<&mut Frame> {
         self.vec.get_mut(i).map(|f| &mut **f)
-    }
-
-    /// Frame `i`, live or released.
-    ///
-    /// # Panics
-    /// When there is no frame `i`.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a bounds test
-    pub(crate) fn pooled_at(&self, i: usize) -> &Frame {
-        &self.vec[i]
     }
 
     /// Frame `i`, live or released, to change.
@@ -1611,17 +1487,6 @@ impl FrameStack {
     #[allow(clippy::inline_always)] // a bounds test
     pub(crate) fn pooled_at_mut(&mut self, i: usize) -> &mut Frame {
         &mut self.vec[i]
-    }
-
-    /// Makes the released frame readied at index `live` (the number of
-    /// live frames when the call started) the top frame: the call enters
-    /// it.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a store
-    pub(crate) fn enter_pooled(&mut self, live: usize) {
-        debug_assert!(live < self.vec.len());
-        self.vec[live].slots.activate();
-        self.live = live + 1;
     }
 
     /// Takes the top frame, already released in place, off the live ones
@@ -1743,31 +1608,6 @@ impl FrameStack {
         self.live = self.live.checked_sub(1)?;
         self.vec[self.live].slots.deactivate();
         Some(self.vec.remove(self.live))
-    }
-
-    /// Pops the top frame in its box, putting `spare` (the released frame
-    /// [`FrameStack::push_boxed`] gave back) in its place; with none, the
-    /// place is given up when it is the last one kept, and otherwise takes
-    /// an empty frame, for the frames kept above to stay where they are.
-    /// `None` when the stack is empty.
-    #[inline]
-    pub(crate) fn pop_boxed(
-        &mut self,
-        spare: Option<Box<Frame>>,
-        empty_code: &Rc<Code>,
-        empty_vars: &Rc<RefCell<VarStore>>,
-    ) -> Option<Box<Frame>> {
-        let top = self.live.checked_sub(1)?;
-        self.live = top;
-        self.vec[top].slots.deactivate();
-        Some(match spare {
-            Some(b) => std::mem::replace(&mut self.vec[top], b),
-            None if top + 1 == self.vec.len() => self.vec.pop()?,
-            None => std::mem::replace(
-                &mut self.vec[top],
-                Box::new(Frame::empty_builtin(empty_code, empty_vars)),
-            ),
-        })
     }
 
     #[inline]
@@ -1900,32 +1740,6 @@ impl FrameStack {
         &mut self.vec[idx]
     }
 
-    /// Makes sure a released frame sits right above the live ones: the
-    /// frame a call made at this depth is readied in (`exec/tape/calls.rs`
-    /// prepares its calls in place). The first call at a depth normally
-    /// leaves one there; when none did (only calls that push no frame ran
-    /// so far: frameless builtins), an empty one is appended, as
-    /// [`FrameStack::push_builtin`] appends it.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // one length test per prepared call
-    pub(crate) fn ensure_pooled(
-        &mut self,
-        empty_code: &Rc<Code>,
-        empty_vars: &Rc<RefCell<VarStore>>,
-    ) {
-        if self.vec.len() <= self.live {
-            self.grow_pool(empty_code, empty_vars);
-        }
-    }
-
-    /// [`FrameStack::ensure_pooled`]'s append, out of line.
-    #[cold]
-    #[inline(never)]
-    fn grow_pool(&mut self, empty_code: &Rc<Code>, empty_vars: &Rc<RefCell<VarStore>>) {
-        self.vec
-            .push(Box::new(Frame::empty_builtin(empty_code, empty_vars)));
-    }
-
     /// Releases the builtin frame on top of the stack in place
     /// ([`Frame::clear_builtin_for_reuse`]), keeping it in the pool.
     #[inline]
@@ -1951,21 +1765,6 @@ impl FrameStack {
         }
     }
 
-    /// [`FrameStack::release_top`] of a returning frame, with what
-    /// [`crate::gc::frame_released`] records first, the calling frame's
-    /// `$this` taken from the frame below ([`Frame::release_returning`]).
-    #[inline]
-    pub(crate) fn release_top_returning(&mut self, empty_code: &Rc<Code>) {
-        if self.live > 0 {
-            let (callers, rest) = self.vec.split_at_mut(self.live - 1);
-            if let Some(frame) = rest.first_mut() {
-                let caller_this = callers.last().and_then(|c| c.this.as_ref());
-                frame.release_returning(caller_this, empty_code);
-            }
-            self.pop_cleared_top();
-        }
-    }
-
     /// The rest of [`FrameStack::release_top`] once the top frame has been
     /// released in place ([`Frame::clear_for_reuse`]) by a caller that
     /// already holds it (`Vm::return_simple`): the frame leaves the live
@@ -1982,22 +1781,6 @@ impl FrameStack {
             if self.vec.len() > self.live + 128 {
                 self.trim_pool();
             }
-        }
-    }
-
-    /// [`FrameStack::pop_cleared_top`] of the frame at `idx`, the top one,
-    /// which its caller has just released in place and whose index it
-    /// knows (`Vm::return_plain`): `EG(vm_stack_top) = (zval*)execute_data`
-    /// of `zend_leave_helper`, the top lowered to the frame, without the
-    /// count read and tested again. The pool is cut as there.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // once per plain return
-    pub(crate) fn pop_returned(&mut self, idx: usize) {
-        debug_assert_eq!(self.live, idx + 1, "the returning frame is the top one");
-        self.vec[idx].slots.release_block();
-        self.live = idx;
-        if php_runtime::hint::unexpected(self.vec.len() > idx + 128) {
-            self.trim_pool();
         }
     }
 
@@ -2439,49 +2222,6 @@ impl FrameSlots {
         }
     }
 
-    /// [`FrameSlots::activate`] of a frame nothing was written into since
-    /// its last block went (a readied frame whose arguments are sent after
-    /// this): the block is readied as `i_init_func_execute_data` readies a
-    /// frame (its variables undefined; its temporaries `null`, which our
-    /// handlers may read before they write) instead of taking the buffers'
-    /// values, which are all `IS_UNDEF` (the last activation moved them
-    /// out) or values that own nothing.
-    #[cfg_attr(not(debug_assertions), inline(always))]
-    #[cfg_attr(debug_assertions, inline)]
-    #[allow(clippy::inline_always)] // once per call
-    pub(crate) fn activate_fresh(&mut self) {
-        use crate::vm_stack::{ExecuteData, CALL_FRAME_SLOT};
-        if !self.block.is_null() {
-            return;
-        }
-        debug_assert!(
-            self.cvs()
-                .iter()
-                .all(|c| c.get().is_none_or(|v| !v.is_refcounted()))
-                && self.tmps().iter().all(|v| !v.is_refcounted()),
-            "a frame written into before its block was pushed"
-        );
-        let (ncv, ntmp) = (self.ncv as usize, self.ntmp as usize);
-        let owner = crate::vm_stack::current();
-        // SAFETY: `current` is a live stack of this thread; the block has
-        // `ncv + ntmp` slots after its header, each written here.
-        unsafe {
-            let ex =
-                (*owner).push_call_frame(CALL_FRAME_SLOT + ncv + ntmp, 0, std::ptr::null(), 0, 0);
-            let first = ExecuteData::var_num(ex, 0);
-            for i in 0..ncv {
-                std::ptr::write(first.add(i), Value::UNDEF);
-            }
-            for i in 0..ntmp {
-                std::ptr::write(first.add(ncv + i), Value::Null);
-            }
-            self.cv_ptr = NonNull::new_unchecked(first.cast::<CvSlot>());
-            self.tmp_ptr = NonNull::new_unchecked(first.add(ncv));
-            self.block = ex;
-            self.owner = owner;
-        }
-    }
-
     /// Moves the slots back into the frame's own buffers and pops the
     /// block ([`FrameSlots::activate`]; `zend_vm_stack_free_call_frame`):
     /// the frame leaves the frame stack's top (a return, a generator's
@@ -2606,49 +2346,6 @@ impl FrameSlots {
             self.tmp_ptr = NonNull::new_unchecked(self.tmps.as_mut_ptr());
         }
         self.block = std::ptr::null_mut();
-        self.owner = std::ptr::null_mut();
-    }
-
-    /// Moves the slots into a heap block of their own, header included,
-    /// where they stay for the frame's life: a generator's frame
-    /// (`zend_generator_create_zval` copies the frame off the VM stack
-    /// once; every resume runs it in place, `zend_generator_resume`).
-    /// [`FrameSlots::activate`] and [`FrameSlots::deactivate`] leave such
-    /// a block alone. The frame is off the VM stack.
-    #[allow(clippy::cast_ptr_alignment, clippy::cast_sign_loss)] // 16-byte slots; a forward offset
-    pub(crate) fn move_to_heap(&mut self) {
-        use crate::vm_stack::{ExecuteData, CALL_FRAME_SLOT};
-        debug_assert!(self.block.is_null(), "a generator's frame is off the stack");
-        let (ncv, ntmp) = (self.ncv as usize, self.ntmp as usize);
-        let layout = heap_block_layout(ncv + ntmp);
-        // SAFETY: the layout has a non-zero size (the header). The header
-        // is zeroed (null pointers, `IS_UNDEF` `This`); the slots get the
-        // values, moved (each source left `IS_UNDEF`, which owns nothing).
-        unsafe {
-            let ex = std::alloc::alloc_zeroed(layout).cast::<ExecuteData>();
-            if ex.is_null() {
-                std::alloc::handle_alloc_error(layout);
-            }
-            let first = ExecuteData::var_num(ex, 0);
-            let cv_src = self.cv_ptr.as_ptr().cast::<Value>();
-            for i in 0..ncv {
-                std::ptr::write(first.add(i), std::ptr::replace(cv_src.add(i), Value::UNDEF));
-            }
-            let tmp_src = self.tmp_ptr.as_ptr();
-            for i in 0..ntmp {
-                std::ptr::write(
-                    first.add(ncv + i),
-                    std::ptr::replace(tmp_src.add(i), Value::UNDEF),
-                );
-            }
-            debug_assert_eq!(
-                first.cast::<u8>().offset_from(ex.cast::<u8>()) as usize,
-                CALL_FRAME_SLOT * size_of::<Value>()
-            );
-            self.cv_ptr = NonNull::new_unchecked(first.cast::<CvSlot>());
-            self.tmp_ptr = NonNull::new_unchecked(first.add(ncv));
-            self.block = ex;
-        }
         self.owner = std::ptr::null_mut();
     }
 
@@ -3150,11 +2847,6 @@ pub(crate) mod call_info {
     pub(crate) const BUILTIN_RELEASE_MASK: u32 = HELD | VARS_USED | COLD | HAS_SYMBOL_TABLE;
     /// `ZEND_CALL_HAS_SYMBOL_TABLE`: a symbol table has been attached.
     pub(crate) const HAS_SYMBOL_TABLE: u32 = 1 << 20;
-    /// What `Vm::return_plain` tests at once (`zend_leave_helper`'s
-    /// `call_info & (ZEND_CALL_CODE | ZEND_CALL_TOP |
-    /// ZEND_CALL_HAS_SYMBOL_TABLE | ...)`): the frame is plain when its
-    /// word, masked, is `PLAIN` alone.
-    pub(crate) const RETURN_MASK: u32 = PLAIN | VARS_USED | RET_UNPLACED | COLD | HAS_SYMBOL_TABLE;
 }
 
 /// The user function a frame's `func` holds ([`Frame::ufunc`]), from the
@@ -3167,59 +2859,6 @@ pub fn user_fn(func: Option<&Func>) -> Option<&Rc<UserFunction>> {
         Some(Func::User(u)) => Some(u),
         _ => None,
     }
-}
-
-/// The user function of a frame from its `func` and `ufn` fields alone
-/// ([`Frame::ufunc`] without the variant test), borrowed as long as
-/// `func`: for code that borrows the frame's other fields meanwhile.
-#[inline(always)]
-#[allow(clippy::inline_always)] // a load
-#[must_use]
-pub(crate) fn ufn_of(
-    func: Option<&Func>,
-    ufn: Option<NonNull<UserFunction>>,
-) -> Option<&UserFunction> {
-    debug_assert_eq!(
-        ufn.map_or(0, |p| p.as_ptr() as usize),
-        user_fn(func).map_or(0, |u| Rc::as_ptr(u) as usize)
-    );
-    // SAFETY: `ufn` is the address of the function `func` holds (every
-    // write of `func` sets it: `Frame::set_func`, `Frame::take_func`,
-    // `Frame::release_func`, `Frame::borrow_user_code`), and `func` is
-    // borrowed for the result's lifetime, so the function lives at least
-    // that long: a counted `func` keeps it alive, a borrowed one stands for
-    // the table's handle, which outlives the frame's (`borrows_func`).
-    ufn.map(|p| unsafe { &*p.as_ptr() })
-}
-
-/// Whether a frame readied for `uf` may hold its function borrowed
-/// (`Frame::func_borrowed`, uncounted, as php-src's `EX(func)`): `uf` is a
-/// declared function or method, which the function table or its class's
-/// method table holds from its declaration to the request's end, and
-/// whose frame never leaves the call stack before its return.
-///
-/// The tables let a user function go only in `Vm::request_reset` (the
-/// functions' and classes' passes, after the request's shutdown, when no
-/// PHP code runs again in the request: destructors are off, and every
-/// frame left over is only dropped, `FrameStack::clear`, which forgets a
-/// borrowed handle without reading it), and when the process discards
-/// the tables. The frames that would outlive their call, or whose
-/// function the tables do not hold, keep counted handles:
-///
-/// - a closure's function (`CLOSURE`, `FAKE_CLOSURE`): its closure object
-///   holds it, and the object can die while a pooled frame still keeps the
-///   function for the next call (`Frame::keeps_function`); a closure's
-///   template is held by its declaring unit, which an include can drop;
-/// - a generator function's (`GENERATOR`): its frame moves into the
-///   generator object, which may run its `finally` blocks after the call;
-/// - a frame that a suspended fiber takes off the stack
-///   (`FrameStack::split_off` counts its handles, `Frame::own_handles`).
-#[inline(always)]
-#[allow(clippy::inline_always)] // a mask test
-#[must_use]
-pub(crate) fn borrows_func(uf: &UserFunction) -> bool {
-    use crate::func::flags;
-    uf.flags & (flags::CLOSURE | flags::FAKE_CLOSURE | flags::GENERATOR) == 0
 }
 
 /// What the shared compiled-variable names of a frame's variable store
@@ -3417,106 +3056,6 @@ fn is_counted(v: &Value) -> bool {
     )
 }
 
-/// Releases a compiled variable of a returning frame in place
-/// (`i_free_compiled_variables`, with its `gc_check_possible_root`).
-///
-/// C's loop tests each variable once, `Z_REFCOUNTED_P(cv)` (the
-/// `type_flags` byte), and does nothing more for one that owns nothing.
-/// So does this: an undefined variable, a scalar, an interned string or
-/// the shared empty array costs the test and the store of the undefined
-/// state; a string an inline count decrement; an array or a reference held
-/// elsewhere too a count decrement and the possible-root test inline; a
-/// last array or reference handle, an object or a resource one call
-/// ([`release_rooted_cv`]).
-#[inline(always)]
-#[allow(clippy::inline_always)] // once per compiled variable of a return
-fn release_cv_in_place(slot: &mut Value) {
-    if slot.is_refcounted() {
-        // Each handle is read out of the slot where it is, the slot left
-        // undefined, then the count decremented (`GC_DELREF`).
-        //
-        // php-src's loop does `if (!GC_DELREF(ref)) rc_dtor_func(ref);
-        // else gc_check_possible_root(ref);` inline for every kind. So
-        // does this for the handles a return releases most (a WordPress
-        // request: 4 in 10 counted variables an array still held
-        // elsewhere, 3 in 10 a reference still held elsewhere: `global`
-        // binds, by-reference parameters): no call, ~10 instructions,
-        // where the out-of-line release ([`release_rooted_cv`]) cost ~45.
-        // The rest (a last handle, an object, a resource) goes out of
-        // line by the slot's address, which takes it out there.
-        // One switch on the type byte, as C's: the handle is read out
-        // of the slot (left undefined) only for the cases released here.
-        // SAFETY (each `take_handle_unchecked`): the arm's type is the
-        // slot's.
-        match slot.ty() {
-            php_runtime::ty::STRING => drop(unsafe { slot.take_handle_unchecked::<ZStr>() }),
-            php_runtime::ty::ARRAY if slot.as_array().is_some_and(|a| a.refcount() > 1) => {
-                release_shared_array(unsafe { slot.take_handle_unchecked() });
-            }
-            // `GC_DELREF`; the handle's own release does the reference's
-            // `gc_check_possible_root` (as `release_rooted_cv` drops it).
-            php_runtime::ty::REFERENCE if slot.as_php_ref().is_some_and(|r| r.refcount() > 1) => {
-                drop(unsafe { slot.take_handle_unchecked::<PhpRef>() });
-            }
-            _ => release_rooted_cv(slot),
-        }
-    } else {
-        // Nothing counted: the undefined state stored, the old bytes
-        // forgotten (`ZVAL_UNDEF`).
-        std::mem::forget(slot.take_keep_u2());
-    }
-}
-
-/// The release of a compiled variable's array handle that is not the
-/// last one (`refcount() > 1`), already out of its slot:
-/// `gc_check_possible_root` (the array buffered as a possible root
-/// unless it has a mark: one flag test inline, the buffering out of line)
-/// then `GC_DELREF`, in [`release_rooted_cv`]'s order ([`crate::gc::possible_root`]
-/// of the handle before its drop). An empty array's shared handle
-/// (count 2, an immutable mark) is neither buffered nor counted.
-#[inline(always)]
-#[allow(clippy::inline_always)] // once per shared array of a return
-fn release_shared_array(a: php_runtime::ZArray) {
-    debug_assert!(a.refcount() > 1);
-    if a.gc_root_mark() == 0 {
-        php_runtime::ref_roots::array_released(&a);
-    }
-    drop(a);
-}
-
-/// [`release_cv_in_place`] of an array's last handle, an object, a
-/// resource or a reference's last handle: taken out of its slot (left undefined first, as `take`
-/// leaves it), then what `crate::gc::cvs_released` records for it
-/// ([`crate::gc::possible_root`]: a handle released to a non-zero count,
-/// or the elements of an array whose last handle goes), then its release.
-/// Out of line: the call is that of `possible_root` it replaces. Given
-/// the slot, not the value: a value argument was copied to the caller's
-/// stack first, in the loop over the variables.
-#[inline(never)]
-fn release_rooted_cv(slot: &mut Value) {
-    let Some(v) = slot.take() else {
-        return;
-    };
-    match v.into_owned() {
-        // A reference held elsewhere too (`global $x`, a by-reference
-        // parameter): `GC_DELREF` and `gc_check_possible_root`, which the
-        // handle's own release makes inline (a reference to an array or
-        // an object is recorded there). [`crate::gc::possible_root`] of
-        // such a handle records nothing, so it is not called for it.
-        Owned::Reference(r) if r.refcount() > 1 => drop(r),
-        // The last handle of an array: destroyed in one pass, its
-        // elements' roots buffered as they go.
-        Owned::Array(a) if a.refcount() == 1 => {
-            crate::gc::release_rooted_value(Value::Array(a));
-        }
-        v => {
-            let v = Value::from(v);
-            crate::gc::possible_root(&v);
-            release_cv(v);
-        }
-    }
-}
-
 /// Empties `v` and fills it with `n` values made by `make` (the
 /// temporaries, iterators, finally slots and compiled variables of one
 /// function, in a pooled frame buffer that usually has the capacity
@@ -3603,38 +3142,6 @@ pub(crate) fn forget_released<T>(v: &mut Vec<T>, n: usize) {
         // (the callers' contract, above).
         unsafe { v.set_len(n) };
     }
-}
-
-/// Moves the last frame of `from` onto the end of `to` with one copy.
-///
-/// php-src reuses the VM stack memory in place
-/// (`zend_vm_stack_push_call_frame` / `zend_vm_stack_free_call_frame`); the
-/// frame pool stands in for that, and a `Frame` is a few hundred bytes, so
-/// how it travels matters: `Vec::pop` + `Vec::push` and `extend(drain(..))`
-/// both copy it twice, through a temporary (measured at 227 instructions
-/// per transfer). Returns `false`, moving nothing, when `from` is empty.
-#[inline]
-#[allow(dead_code)]
-pub(crate) fn move_last_frame(from: &mut Vec<Frame>, to: &mut Vec<Frame>) -> bool {
-    let Some(last) = from.len().checked_sub(1) else {
-        return false;
-    };
-    to.reserve(1);
-    let len = to.len();
-    // SAFETY: `from[last]` is an initialised element, and `to` has room
-    // for one more element after `reserve`. The frame's bytes are copied
-    // once into that spare slot; `from` then stops owning the frame (its
-    // length is cut below `last`) and `to` starts owning the copy (its
-    // length is raised over it). Nothing between the copy and the two
-    // length stores can panic, so the frame is owned by exactly one of the
-    // two vectors at every point: this is `Vec::pop` followed by
-    // `Vec::push` without the intermediate value.
-    unsafe {
-        std::ptr::copy_nonoverlapping(from.as_ptr().add(last), to.as_mut_ptr().add(len), 1);
-        from.set_len(last);
-        to.set_len(len + 1);
-    }
-    true
 }
 
 /// A frame's code handle ([`Frame::code`]): an `Rc` that the frame may
@@ -3725,23 +3232,6 @@ impl std::fmt::Debug for CodeHandle {
     }
 }
 
-/// A frame's parts a return reads apart ([`Frame::return_parts_mut`]).
-pub(crate) struct ReturnParts<'a> {
-    pub(crate) func: Option<&'a Func>,
-    pub(crate) ufn: Option<NonNull<UserFunction>>,
-    /// (The fields themselves: read only when a declared type is tested.)
-    pub(crate) scope: &'a Option<Rc<Class>>,
-    pub(crate) called: &'a Option<Rc<Class>>,
-    pub(crate) slots: &'a mut FrameSlots,
-    pub(crate) code: &'a OpArray,
-}
-
-/// Byte offsets of the header fields compiled traces read
-/// (`exec::tape::jit`): the header's layout, kept with the fields.
-pub(crate) const FRAME_THIS_OFFSET: usize = std::mem::offset_of!(Frame, this);
-pub(crate) const FRAME_SCOPE_OFFSET: usize = std::mem::offset_of!(Frame, scope);
-pub(crate) const FRAME_CALLED_OFFSET: usize = std::mem::offset_of!(Frame, called);
-
 // ---- The header view (stage 3.4, `perf/REDESIGN-FRAMES.md`) ----
 //
 // Outside this module the frame's header fields are reached only through
@@ -3754,29 +3244,6 @@ impl Frame {
     #[allow(clippy::inline_always)] // a field access
     pub(crate) fn vars_store(&self) -> &Rc<RefCell<VarStore>> {
         &self.vars_store
-    }
-
-    /// The user function of a user frame, as the raw handle
-    /// (`perf/REDESIGN-FRAMES.md`, stage 3.1).
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a field access
-    pub(crate) fn ufn_ptr(&self) -> Option<NonNull<UserFunction>> {
-        self.ufn
-    }
-
-    /// `released_direct` (a frame flag; see `perf/REDESIGN-FRAMES.md`,
-    /// header view).
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a field access
-    pub(crate) fn released_direct(&self) -> bool {
-        self.released_direct
-    }
-
-    /// Sets `released_direct`.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a field access
-    pub(crate) fn set_released_direct(&mut self, v: bool) {
-        self.released_direct = v;
     }
 
     /// The slots and the argument buffer at once (arguments are moved
@@ -3968,40 +3435,6 @@ impl Frame {
         self.direct
     }
 
-    /// Sets `direct`.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a field write
-    pub(crate) fn set_direct(&mut self, v: bool) {
-        self.direct = v;
-    }
-
-    /// `plain` (a frame flag; see `perf/REDESIGN-FRAMES.md`, header view).
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a field read
-    #[must_use]
-    pub(crate) fn plain(&self) -> bool {
-        self.has_info(call_info::PLAIN)
-    }
-
-    /// Sets `plain`.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a field write
-    pub(crate) fn set_plain(&mut self, v: bool) {
-        // (A call other than a planned one: its caller's tape is not
-        // known, `call_info::CALLER_TAPED`.)
-        let w = self.call_info.get() & !(call_info::PLAIN | call_info::CALLER_TAPED);
-        self.call_info.set(if v { w | call_info::PLAIN } else { w });
-    }
-
-    /// Whether the frame's call was made from its caller's tape
-    /// ([`call_info::CALLER_TAPED`]).
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a load and a test
-    #[must_use]
-    pub(crate) fn caller_taped(&self) -> bool {
-        self.has_info(call_info::CALLER_TAPED)
-    }
-
     /// Whether the flags word has `bit` ([`call_info`]'s).
     #[inline(always)]
     #[allow(clippy::inline_always)] // a load and a test
@@ -4055,22 +3488,6 @@ impl Frame {
         &mut self.fins
     }
 
-    /// The function, the scopes, the slots and the code apart: for code that
-    /// changes a slot while it tests a value against the scopes (a
-    /// declared return type).
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // field reads
-    pub(crate) fn return_parts_mut(&mut self) -> ReturnParts<'_> {
-        ReturnParts {
-            func: self.func.as_ref(),
-            ufn: self.ufn,
-            scope: &self.scope,
-            called: &self.called,
-            slots: &mut self.slots,
-            code: &self.code,
-        }
-    }
-
     /// The `ip` field.
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field read
@@ -4103,78 +3520,6 @@ impl Frame {
         // return declines it), a discarded result is placed as it is.
         self.return_value = None;
         self.set_info(call_info::RET_UNPLACED, matches!(v, RetTarget::Tmp(_)));
-    }
-
-    /// Sets the `ret` field with the result slot's address
-    /// (`EX(return_value) = EX_VAR(opline->result.var)` of `ZEND_DO_UCALL`,
-    /// `i_init_func_execute_data`'s `return_value`): `addr` is the
-    /// caller's temporary that `v` names ([`FrameSlots::tmp_addr`]),
-    /// `None` for a discarded result; a temporary without its address is
-    /// left unplaced, as [`Frame::set_ret`] leaves it.
-    ///
-    /// The address stays valid while this frame is live: see the
-    /// `return_value` field.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // part of every planned call
-    pub(crate) fn set_return(&mut self, v: RetTarget, addr: Option<NonNull<Value>>) {
-        debug_assert!(addr.is_none() || matches!(v, RetTarget::Tmp(_)));
-        self.ret = v;
-        self.return_value = addr;
-        self.set_info(
-            call_info::RET_UNPLACED,
-            matches!(v, RetTarget::Tmp(_)) && addr.is_none(),
-        );
-    }
-
-    /// The header of a planned call's frame, written at once as
-    /// `i_init_func_execute_data` and `ZEND_DO_UCALL` write it: the
-    /// result target `dst` (a caller's temporary, `None` for a discarded
-    /// result) with its slot's address `addr` (`EX(return_value)`, see
-    /// [`Frame::set_return`]), the caller's strictness, the passed
-    /// argument count (`ZEND_CALL_NUM_ARGS`), the first op (`EX(opline)`),
-    /// and the call's flags (`ZEND_CALL_INFO`: `PLAIN`, and
-    /// `RET_UNPLACED` for a temporary without its address) in one write
-    /// of the word. The frame is a readied one: the release left the
-    /// other fields as the call wants them.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // part of every planned call
-    pub(crate) fn init_planned(
-        &mut self,
-        dst: Option<u32>,
-        addr: Option<NonNull<Value>>,
-        strict: bool,
-        argc: u32,
-        ip: usize,
-    ) {
-        debug_assert!(addr.is_none() || dst.is_some());
-        self.ret = dst.map_or(RetTarget::Discard, RetTarget::Tmp);
-        self.return_value = addr;
-        let unplaced = if dst.is_some() && addr.is_none() {
-            call_info::RET_UNPLACED
-        } else {
-            0
-        };
-        // (`CALLER_TAPED`: only `run_tape`'s call instruction makes a
-        // planned call, from the caller's tape.)
-        self.call_info.set(
-            (self.call_info.get() & !call_info::RET_UNPLACED)
-                | call_info::PLAIN
-                | call_info::CALLER_TAPED
-                | unplaced,
-        );
-        self.caller_strict = strict;
-        self.direct_argc = argc;
-        self.ip = ip;
-        self.direct = true;
-    }
-
-    /// The caller's result slot ([`Frame::set_return`]): meaningful only
-    /// while `call_info::RET_UNPLACED` is clear.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a field read
-    #[must_use]
-    pub(crate) fn return_value(&self) -> Option<NonNull<Value>> {
-        self.return_value
     }
 
     /// The released state of the return target: the result discarded.
@@ -4246,13 +3591,6 @@ impl Frame {
     pub fn magic_name_mut(&mut self) -> &mut Option<ZStr> {
         self.set_info(call_info::HELD, true);
         &mut self.magic_name
-    }
-
-    /// Sets the `direct_argc` field.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a field write
-    pub(crate) fn set_direct_argc(&mut self, v: u32) {
-        self.direct_argc = v;
     }
 
     /// The `this` field.
@@ -4340,32 +3678,6 @@ impl Frame {
         }
     }
 
-    /// Sets the `$this` of a readied frame holding none to the calling
-    /// frame's own `$this`, uncounted ([`call_info::THIS_BORROWED`]):
-    /// php-src's `ZEND_INIT_METHOD_CALL` with an `UNUSED` object operand
-    /// (`$this->m()`), which adds no reference and leaves
-    /// `ZEND_CALL_RELEASE_THIS` unset.
-    ///
-    /// # Safety
-    /// `this` is the `$this` of the frame that calls this one, which holds
-    /// it, unchanged, until this frame has returned (a frame's `$this`
-    /// changes only through [`Frame::this_mut`], which nothing calls on a
-    /// caller while its callee runs), and this frame is entered right
-    /// after as that frame's callee.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // once per planned `$this->m()` call
-    pub(crate) unsafe fn set_borrowed_this(&mut self, this: &Obj) {
-        debug_assert!(self.this.is_none() && !self.has_info(call_info::THIS_BORROWED));
-        // SAFETY: a bitwise copy of the caller's handle, never dropped as a
-        // counted one (`THIS_BORROWED` is set with it: the releases and the
-        // frame's drop forget it, `own_this` counts it before it is handed
-        // out); the caller's handle keeps the object alive meanwhile (the
-        // contract above).
-        self.this = Some(unsafe { std::ptr::read(this) });
-        self.call_info
-            .set(self.call_info.get() | call_info::THIS_BORROWED | call_info::HELD);
-    }
-
     /// The `scope` field.
     #[inline(always)]
     #[allow(clippy::inline_always)] // a field read
@@ -4449,34 +3761,6 @@ impl Frame {
             clear_opt(&mut self.called);
         }
     }
-
-    /// Sets `scope` and `called` of a frame holding neither, uncounted
-    /// (php-src's plain pointers), for a call whose classes outlive it: a
-    /// method call whose `$this` (already in the frame, or set right after
-    /// with no access in between) is an object of `called`, and whose
-    /// method's scope `scope` is `called` or an ancestor, alive as long as
-    /// `$this` is; or a static call (`ZEND_INIT_STATIC_METHOD_CALL`) of
-    /// declared classes, which the class table holds to the request's end
-    /// (`Vm::request_reset`, after every frame of the request has
-    /// returned; `Vm::preload_link`'s failure path lets go only of a class
-    /// it registered itself, with no frame of its methods live).
-    ///
-    /// # Safety
-    /// `scope` and `called` point at live classes that stay alive while
-    /// the frame is live, as above.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // once per planned method call
-    pub(crate) unsafe fn set_borrowed_scopes(&mut self, scope: *const Class, called: *const Class) {
-        debug_assert!(self.scope.is_none() && self.called.is_none() && !self.scopes_borrowed);
-        // SAFETY: the caller's contract; these handles are never released
-        // as counted ones (`clear_scopes`, the frame's drop).
-        unsafe {
-            self.scope = Some(Rc::from_raw(scope));
-            self.called = Some(Rc::from_raw(called));
-        }
-        self.scopes_borrowed = true;
-        self.set_info(call_info::HELD, true);
-    }
 }
 
 impl Drop for Frame {
@@ -4519,79 +3803,6 @@ impl Frame {
             note_borrow(&old, false);
         } else {
             drop(ManuallyDrop::into_inner(old.0));
-        }
-    }
-
-    /// Makes `uf` the frame's function and its code the frame's code,
-    /// borrowed: no reference count changes for the code, nor for the
-    /// function when [`borrows_func`] accepts it (the readying of a
-    /// released frame for another function: `EX(func) = fbc`, two pointers
-    /// stored, the previous function's handle forgotten when it was
-    /// borrowed too).
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // once per changed callee
-    pub(crate) fn borrow_user_code(&mut self, uf: &Rc<UserFunction>) {
-        // The common exchange (a declared function's frame readied for
-        // another declared function): both old handles borrowed, the new
-        // ones borrowed too. Nothing of the old is read or released, and
-        // the flags stay set: three pointer stores, as `EX(func) = fbc`.
-        // The general exchange below tested each old handle in turn and
-        // stored each flag back.
-        if self.code_borrowed && self.func_borrowed && borrows_func(uf) {
-            // SAFETY: as the general exchange's two copies below: the
-            // code's stands for the handle `uf` owns, the function's for
-            // the one its table holds (`borrows_func`); neither is ever
-            // dropped as a counted handle (`code_borrowed` and
-            // `func_borrowed` stay set with them).
-            let (code, func) = unsafe { (std::ptr::read(&raw const uf.code), std::ptr::read(uf)) };
-            note_borrow(&code, true);
-            let old = std::mem::replace(&mut self.code, CodeHandle::new(code));
-            // Borrowed: forgotten, never counted (`CodeHandle` has no drop).
-            note_borrow(&old, false);
-            self.ufn = Some(NonNull::from(&**uf));
-            // The previous function's handle was never counted.
-            std::mem::forget(self.func.replace(Func::User(func)));
-            return;
-        }
-        // SAFETY: a bitwise copy of the function's own code handle that is
-        // never dropped (`CodeHandle` is `ManuallyDrop`, and
-        // `code_borrowed` keeps the frame's drop and `set_code` from
-        // releasing it): it stands for the handle the function owns. The
-        // invariant of a borrowed code (`CodeHandle`): the function, which
-        // owns the counted handle, outlives the borrow. `func` holds the
-        // function from right below on (counted, or borrowed from the
-        // table that holds it to the request's end: `borrows_func`), and
-        // `set_func`/`take_func`/`release_func` make the code owned before
-        // `func` lets the function go.
-        let borrowed = unsafe { std::ptr::read(&raw const uf.code) };
-        note_borrow(&borrowed, true);
-        let old = std::mem::replace(&mut self.code, CodeHandle::new(borrowed));
-        if std::mem::replace(&mut self.code_borrowed, true) {
-            note_borrow(&old, false);
-        } else {
-            drop(ManuallyDrop::into_inner(old.0));
-        }
-        let lends = borrows_func(uf);
-        let new = if lends {
-            // SAFETY: a bitwise copy of the caller's handle of `uf`, never
-            // dropped as a counted one (`func_borrowed` is set with it:
-            // `release_func` and the frame's drop forget it, `own_func`
-            // counts it before it is handed out). It stands for the handle
-            // the function table or the class's method table holds:
-            // `borrows_func` accepted `uf`, a declared function or method
-            // that the table keeps from its declaration to the request's
-            // end, past every use of this frame (see there).
-            Func::User(unsafe { std::ptr::read(uf) })
-        } else {
-            Func::User(Rc::clone(uf))
-        };
-        self.ufn = Some(NonNull::from(&**uf));
-        let old = self.func.replace(new);
-        if std::mem::replace(&mut self.func_borrowed, lends) {
-            // The previous function's handle was never counted.
-            std::mem::forget(old);
-        } else if let Some(old) = old {
-            drop(old);
         }
     }
 
@@ -4705,16 +3916,6 @@ impl Frame {
     fn cold_opt(&self) -> Option<&FrameCold> {
         if self.has_info(call_info::COLD) {
             self.cold.as_deref()
-        } else {
-            None
-        }
-    }
-
-    /// The rare state to change, when the frame has it.
-    #[inline]
-    pub(crate) fn cold_opt_mut(&mut self) -> Option<&mut FrameCold> {
-        if self.has_info(call_info::COLD) {
-            self.cold.as_deref_mut()
         } else {
             None
         }
@@ -4934,46 +4135,6 @@ impl Frame {
             SharedNames::None
         };
         self.clear_rest_for_reuse(empty_code, shared);
-    }
-
-    /// [`Frame::clear_for_reuse`] of a frame a prepared call readied and
-    /// never entered (`exec::tape::calls::materialize`, the call turned
-    /// back into a pending one, which took the arguments sent into its
-    /// compiled variables and the `$this`, scopes and closure readied
-    /// with it): such a frame holds nothing, and when it still holds the
-    /// function as a released frame keeps it (`keeps_function`), it is in
-    /// exactly the state [`Frame::release_returning`] leaves, so it is marked
-    /// so ([`Frame::released_direct`]) and the next call of that function
-    /// in this slot readies nothing. The fields readying and sending could
-    /// have set are tested; anything else (a frame that was entered, a
-    /// function not kept) takes the full release. The full release of
-    /// such an empty frame walked every slot and field again (~100
-    /// instructions for each call whose argument started another call:
-    /// `f(g($x))`).
-    #[inline]
-    pub(crate) fn release_unentered(&mut self, empty_code: &Rc<Code>) {
-        if self.kind == FrameKind::Function
-            && !self.direct
-            && self.ip == 0
-            && !self.has_info(call_info::HAS_SYMBOL_TABLE)
-            && self.this.is_none()
-            && self.closure.is_none()
-            && self.scope.is_none()
-            && self.called.is_none()
-            && self.args.is_empty()
-            && self.named().is_empty()
-            && self.calls.is_empty()
-            && self.silence_saved().is_empty()
-            && matches!(self.ret, RetTarget::Discard)
-            && !self.is_ctor
-            && self.keeps_function()
-        {
-            debug_assert!(self.slots_released());
-            debug_assert!(self.ufunc().is_some_and(|uf| self.is_released_for(uf)));
-            self.released_direct = true;
-            return;
-        }
-        self.clear_for_reuse(empty_code);
     }
 
     /// [`Frame::clear_for_reuse`] of a builtin frame (the one
@@ -5449,401 +4610,6 @@ impl Frame {
         self.released_direct = false;
     }
 
-    /// Whether a [`Frame::plain`] frame still is as its call left it but
-    /// for its slots: no symbol table attached or looked at, no rare
-    /// state, no pending call, its result slot's address at hand
-    /// ([`Frame::set_return`]). (What [`Frame::direct_releasable`] tests,
-    /// less what the mark already says: the frame is a direct one of a
-    /// function that is kept and has no static variables.)
-    ///
-    /// The return's own test is [`Frame::plain_return_ready`]; this is
-    /// what it falls back to for a closure's frame.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn plain_releasable(&self) -> bool {
-        self.call_info.get() & call_info::RETURN_MASK == call_info::PLAIN
-            && self.calls.is_empty()
-            // A closure's function is kept in the pooled frame only when
-            // something else holds it too (`keeps_function`, as the direct
-            // release requires): a named function's table always does.
-            && (self.closure.is_none() || self.keeps_function())
-    }
-
-    /// [`Frame::plain_releasable`] of a frame without a closure, in one
-    /// test: `zend_leave_helper`'s `call_info & (ZEND_CALL_CODE |
-    /// ZEND_CALL_TOP | ZEND_CALL_HAS_SYMBOL_TABLE | ...)`, the flags word
-    /// masked ([`call_info::RETURN_MASK`]) being `PLAIN` alone, with the
-    /// pending calls' count and the closure handle or'ed in without a
-    /// branch of their own (C keeps no pending call in the frame, and
-    /// tests `ZEND_CALL_CLOSURE` in the same word). `false` for a frame
-    /// the full test may still take (a closure's).
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // part of every plain return
-    #[must_use]
-    pub(crate) fn plain_return_ready(&self) -> bool {
-        let info = self.call_info.get() & call_info::RETURN_MASK;
-        ((info ^ call_info::PLAIN) as usize
-            | self.calls.len()
-            | usize::from(self.closure.is_some()))
-            == 0
-    }
-
-    /// The release of a [`Frame::plain_releasable`] frame at its return:
-    /// the compiled variables (with their possible roots, in variable
-    /// order; no temporary: the ops and the compiler freed them,
-    /// [`Frame::debug_assert_tmps_released`]), then a method's `$this` (its possible
-    /// root first) and scopes, as [`Frame::release_returning`] releases
-    /// them, then the call's fields. A plan's frame has no closure and no
-    /// argument buffer to release. `caller` is the calling frame, whose
-    /// `$this` is read only for a frame that holds a handle (it decides
-    /// the possible root of this frame's `$this`).
-    ///
-    /// ref: `Zend/zend_vm_def.h` (`zend_leave_helper`'s first branch),
-    /// `Zend/zend_execute.c` (`i_free_compiled_variables`).
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // part of every planned return
-    pub(crate) fn release_plain(&mut self, caller: &Frame) {
-        // C frees no temporary here (`zend_leave_helper` has no loop over
-        // them): every `TMP` is consumed by the op that reads it
-        // (`FREE_OP1`/`FREE_OP2`), or freed by `ZEND_FREE`/`FE_FREE` before
-        // the `RETURN` (`zend_handle_loops_and_finally`). Ours are too: what
-        // a handler may leave is a scalar (a number it read in place), which
-        // owns nothing, and every later use of the slot writes it first.
-        self.debug_assert_tmps_released();
-        // `i_free_compiled_variables`: `i_zval_ptr_dtor` of each variable,
-        // in order.
-        for slot in self.slots.cvs_mut() {
-            release_cv_in_place(slot.as_mut());
-        }
-        // `call_info & (ZEND_CALL_FREE_EXTRA_ARGS | ZEND_CALL_RELEASE_THIS
-        // | ZEND_CALL_CLOSURE)`: one test for everything a plain
-        // function's call does not hold. `$this`, a closure, a method's
-        // scopes (counted or borrowed) are what `call_info::HELD` stands
-        // for (every accessor that can store one sets it), so the flags
-        // word read once replaces the five fields' loads; a variadic
-        // call's extra arguments are or'ed in. `HELD` may be set while the
-        // fields are empty (a frame a method used before, until a release
-        // clears it): `release_plain_held` tests them itself.
-        if self.has_info(call_info::HELD) | !self.args.is_empty() {
-            self.release_plain_held(caller.this());
-        }
-        debug_assert!(
-            self.this.is_none()
-                && self.closure.is_none()
-                && self.scope.is_none()
-                && self.called.is_none()
-                && !self.scopes_borrowed
-                && self.args.is_empty(),
-            "a frame holding a handle without `HELD`"
-        );
-        // The released state of the call's fields. C writes nothing here:
-        // its next call initialises the frame header
-        // (`i_init_func_execute_data`, `ZEND_DO_UCALL`). Ours is a pooled
-        // frame that every protocol finds in this state: a builtin call
-        // made in it reads the fields it does not set
-        // (`FrameStack::push_builtin`), a planned call sets all but
-        // `is_ctor` and `called_from_internal` (`calls::call_planned`), and
-        // a readied frame that is never entered is recognised by them
-        // (`Frame::release_unentered`). Adjacent flags, stored together by
-        // the compiler (seven stores for the ten fields).
-        self.ip = 0;
-        self.ret = RetTarget::Discard;
-        self.return_value = None;
-        self.is_ctor = false;
-        self.caller_strict = false;
-        // (Set by a call from native code, `calls::push_method_from_native`.)
-        self.called_from_internal = false;
-        self.direct = false;
-        // `PLAIN` and `RET_UNPLACED` cleared in one read-modify-write (a
-        // bit the release itself set, `VARS_USED`, is kept; so is `HELD`,
-        // which a builtin readied in the frame next settles:
-        // `Frame::ready_builtin_bare`).
-        self.call_info.set(
-            self.call_info.get()
-                & !(call_info::PLAIN | call_info::CALLER_TAPED | call_info::RET_UNPLACED),
-        );
-        self.direct_argc = 0;
-        self.released_direct = true;
-    }
-
-    /// [`Frame::release_plain`] of what a method's, a closure's or a
-    /// variadic call's frame holds besides its variables, in
-    /// `zend_leave_helper`'s order: the extra arguments
-    /// (`zend_vm_stack_free_extra_args_ex`), then the call's own handle
-    /// (`$this` or the closure's object, its possible root first:
-    /// `OBJ_RELEASE`), then the scopes.
-    ///
-    /// Then `call_info::HELD` is cleared when nothing it stands for is
-    /// left (no static variables, `__call` name or pending call either),
-    /// as C's next call writes a `call_info` without
-    /// `ZEND_CALL_RELEASE_THIS`: the next plain return in this pooled frame
-    /// then passes over this release with the one test of the flags word.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // part of every method's planned return
-    fn release_plain_held(&mut self, caller_this: Option<&Obj>) {
-        // A variadic call's extra arguments, after the compiled variables
-        // (`zend_leave_helper`'s `zend_vm_stack_free_extra_args_ex`).
-        if !self.args.is_empty() {
-            self.release_extra_args();
-        }
-        // A `$this` borrowed from the caller (`$this->m()`): no
-        // `ZEND_CALL_RELEASE_THIS`, so nothing to release, and no possible
-        // root (it is the caller's `$this`, which `call_handle_released`
-        // passes over).
-        if self.has_info(call_info::THIS_BORROWED) {
-            self.forget_borrowed_this();
-        }
-        // The call's own handle: `$this`, or a closure's object (its
-        // possible root first), as `release_direct_rest` releases them.
-        if self.this.is_some() || self.closure.is_some() {
-            crate::gc::call_handle_released(self, caller_this);
-            release_obj_field(&mut self.this);
-            release_obj_field(&mut self.closure);
-        }
-        self.clear_scopes();
-        // (No pending call is left: the plain return takes only a frame
-        // without one, `plain_return_ready`/`plain_releasable`, and the
-        // release of its variables pushes none on it: a destructor runs in
-        // a frame of its own. Its count was the third load here.)
-        debug_assert!(self.calls.is_empty(), "a plain release with a pending call");
-        if self.statics.is_none() & self.magic_name.is_none() {
-            self.set_info(call_info::HELD, false);
-        }
-    }
-
-    /// The extra arguments of a variadic call ([`Frame::release_plain`]),
-    /// released in order as the compiled variables are.
-    #[inline(never)]
-    fn release_extra_args(&mut self) {
-        for arg in &mut self.args {
-            release_cv_in_place(arg);
-        }
-        // SAFETY: every element is `IS_UNDEF` now, which owns nothing, so
-        // cutting the length to zero forgets no value (no second pass).
-        unsafe { self.args.set_len(0) };
-    }
-
-    /// [`Frame::clear_for_reuse`] of a frame the tape's call protocol made
-    /// current ([`Frame::direct`]): every other field is as that release
-    /// leaves it, and the function's code can only have changed a few of
-    /// them since, which are tested; then the slots and the passed
-    /// arguments are released (`zend_leave_helper`'s one test of
-    /// `call_info`, then its loop over the compiled variables). `false`,
-    /// having released nothing, for any other frame, or when the code left
-    /// more behind (a symbol table attached or used, a caught exception
-    /// held, an `@` still open, a pending call, a function nothing else
-    /// holds): the full `clear_for_reuse` then runs.
-    ///
-    /// For the tests of the released mark: a return goes through
-    /// [`Frame::release_returning`], which also records the possible roots.
-    #[cfg(test)]
-    pub(crate) fn release_direct(&mut self) -> bool {
-        if !self.direct_releasable() {
-            return false;
-        }
-        // In `release_returning`'s order: the compiled variables, the
-        // passed arguments (the temporaries are released already).
-        self.debug_assert_tmps_released();
-        for slot in self.slots.cvs_mut() {
-            if let Some(old) = slot.as_mut().take() {
-                release_cv(old);
-            }
-        }
-        self.release_direct_args();
-        self.release_direct_rest();
-        true
-    }
-
-    /// The tests of [`Frame::release_returning`]: whether the frame is a
-    /// directly entered one whose code left nothing behind but its slots,
-    /// passed arguments and call handles. Changes nothing.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // part of every direct return
-    fn direct_releasable(&mut self) -> bool {
-        if !self.direct
-            || self.has_info(call_info::HAS_SYMBOL_TABLE)
-            || (self.has_info(call_info::COLD) && !self.drop_empty_cold())
-            || !self.calls.is_empty()
-            || !self.keeps_function()
-        {
-            return false;
-        }
-        // The variable store: untouched since the frame was readied
-        // (`vars_used`), it is as a release leaves it.
-        if !self.has_info(call_info::VARS_USED) {
-            debug_assert!(self.vars_store_is_clean());
-            return true;
-        }
-        if !self.vars_store_is_clean() {
-            return false;
-        }
-        // Left as a readying for another function wants it, so that one
-        // tests nothing there (`ready_released_for`): no slots (they ran
-        // parallel to the names of this code) and no shared names.
-        if let Some(rc_mut) = Rc::get_mut(&mut self.vars_store) {
-            let vs = rc_mut.get_mut();
-            forget_released(&mut vs.slots, 0);
-            clear_opt(&mut vs.names.shared);
-        }
-        self.set_info(call_info::VARS_USED, false);
-        true
-    }
-
-    /// Whether the variable store is this frame's alone and holds no
-    /// value, no names of its own and no name index: what `vars_used`
-    /// unset stands for.
-    #[inline]
-    fn vars_store_is_clean(&mut self) -> bool {
-        let Some(rc_mut) = Rc::get_mut(&mut self.vars_store) else {
-            return false;
-        };
-        let vs = rc_mut.get_mut();
-        vs.names.owned.is_empty() && vs.index.is_none() && !vs.slots.iter().any(Value::is_def)
-    }
-
-    /// The temporaries of a returning frame ([`Frame::release_plain`],
-    /// [`Frame::release_returning`]), which a return does not release:
-    /// `zend_leave_helper` has no loop over them, because every handler
-    /// frees the temporary operands it reads (`FREE_OP1`/`FREE_OP2`) and the
-    /// compiler frees the ones live across a `return`
-    /// (`zend_handle_loops_and_finally`: `FE_FREE` of a `foreach`, `FREE`
-    /// of a `switch` subject). A temporary may still hold a scalar an op
-    /// read in place (it owns nothing, and the slot's next use writes it
-    /// first), never a counted value: that one would be released late,
-    /// with its destructor, when the slot is next written. Debug builds
-    /// check it and panic naming the function, the line and the
-    /// temporary; release builds test nothing.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // nothing in a release build
-    fn debug_assert_tmps_released(&self) {
-        if cfg!(debug_assertions) {
-            if let Some(t) = self.slots.tmps().iter().position(is_counted) {
-                self.leaked_tmp(t);
-            }
-        }
-    }
-
-    /// [`Frame::debug_assert_tmps_released`]'s failure.
-    #[cold]
-    #[inline(never)]
-    fn leaked_tmp(&self, t: usize) -> ! {
-        let name = self
-            .ufunc()
-            .map_or_else(|| "{main}".to_owned(), |u| u.name.to_string_lossy());
-        let code = self.code();
-        let line = code
-            .lines
-            .get(self.ip.min(code.lines.len().saturating_sub(1)))
-            .copied()
-            .unwrap_or(0);
-        let kind = self.slots.tmps().get(t).map(Value::type_name);
-        panic!(
-            "T{t} ({kind:?}) left in a temporary at the return of {name}() ({}:{line}): \
-             the op reading it must free it (FREE_OP), or the compiler must free it \
-             before the return (zend_handle_loops_and_finally)",
-            code.filename.to_string_lossy(),
-        );
-    }
-
-    /// [`Frame::release_returning`]'s release of the passed arguments.
-    ///
-    /// A direct frame's passed arguments are in its compiled variables
-    /// and the buffer is empty (`calls::enter` keeps the count in
-    /// `direct_argc`), except for a variadic call's extra arguments
-    /// (`calls::variadic_extras`): it is emptied here, as
-    /// `clear_arg_buffer` would, without the call (the drop of any value
-    /// it held runs as there). Tested first: `clear` of the empty buffer
-    /// still called the out-of-line slice drop glue (~12 instructions a
-    /// return).
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // part of every direct return
-    fn release_direct_args(&mut self) {
-        if self.args.capacity() > 256 {
-            self.args = Vec::new();
-        } else if !self.args.is_empty() {
-            self.args.clear();
-        }
-    }
-
-    /// The rest of [`Frame::release_returning`] once the slots and the passed
-    /// arguments are released: a method's `$this` and scopes, a closure,
-    /// in `clear_rest_for_reuse`'s order, and the call's fields.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // part of every direct return
-    fn release_direct_rest(&mut self) {
-        self.release_this();
-        release_obj_field(&mut self.closure);
-        self.ip = 0;
-        self.clear_scopes();
-        self.reset_ret();
-        self.is_ctor = false;
-        self.caller_strict = false;
-        self.direct = false;
-        // (`HELD` is left: a closure's frame may keep a `__call` name. A
-        // builtin readied in the frame next settles it:
-        // `Frame::ready_builtin_bare`.)
-        self.set_info(call_info::PLAIN | call_info::CALLER_TAPED, false);
-        self.direct_argc = 0;
-        self.called_from_internal = false;
-        // Every field is in its released state now, and the function's
-        // handles and slot sizes are kept: the next call of the same
-        // function in this slot readies nothing (`calls::ready_frame`).
-        self.released_direct = true;
-    }
-
-    /// `zend_leave_helper` of a returning user frame in one step: what
-    /// [`crate::gc::frame_released`] records, then the release
-    /// ([`Frame::release_returning`], else [`Frame::clear_for_reuse`]).
-    /// `caller_this` is the calling frame's `$this`.
-    ///
-    /// A directly entered frame ([`Frame::direct_releasable`]) is released
-    /// in one pass over its compiled variables, as
-    /// `i_free_compiled_variables` releases them: a scalar is a tag test
-    /// and a store, a string or an array or reference held elsewhere too
-    /// an inline count decrement (with the array's possible-root test),
-    /// and a last array or reference handle or an object calls out once
-    /// ([`release_rooted_cv`]: its possible root, then its release), in
-    /// variable order; then the
-    /// passed arguments, then the call's own handle (`$this`, a closure:
-    /// [`crate::gc::call_handle_released`], then its release), as
-    /// `zend_leave_helper` releases them after the variables. The roots
-    /// are buffered in php-src's order: variable order, then the call's
-    /// handle (a shared reference's root, which its release buffers, came
-    /// after the call's handle when every other root was buffered by a
-    /// walk before the release). That walk was a second pass over the
-    /// variables (~8 instructions a variable), and the
-    /// release moved each value to the stack and dispatched on its tag
-    /// again (~15). Destructors are queued by the release (no user code
-    /// runs in it), so nothing can observe the roots of the later
-    /// variables not being buffered yet.
-    ///
-    /// Any other frame takes the two steps: the roots of every variable
-    /// and of the call's handle (and of an attached symbol table's
-    /// values), then the release.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // part of every return
-    pub(crate) fn release_returning(&mut self, caller_this: Option<&Obj>, empty_code: &Rc<Code>) {
-        if self.direct_releasable() {
-            // No loop over the temporaries, as `zend_leave_helper` has none
-            // (see `release_plain`).
-            self.debug_assert_tmps_released();
-            for slot in self.slots.cvs_mut() {
-                release_cv_in_place(slot.as_mut());
-            }
-            self.release_direct_args();
-            crate::gc::call_handle_released(self, caller_this);
-            self.release_direct_rest();
-            return;
-        }
-        if self.has_info(call_info::HAS_SYMBOL_TABLE) {
-            crate::gc::frame_released(self, caller_this);
-        } else {
-            crate::gc::cvs_released(self.slots.cvs());
-            crate::gc::call_handle_released(self, caller_this);
-        }
-        self.clear_for_reuse(empty_code);
-    }
-
     /// Whether the frame's variable store is its own and holds nothing:
     /// the store the last user call made in this pooled frame left (a
     /// released frame keeps its store for the next one,
@@ -6130,61 +4896,12 @@ impl Frame {
         self.func.take()
     }
 
-    /// The address of the user function (0 when the frame has none): the
-    /// planned call's test of the function a released frame holds.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // a load
-    #[must_use]
-    pub(crate) fn ufn_addr(&self) -> usize {
-        debug_assert_eq!(
-            self.ufn.map_or(0, |p| p.as_ptr() as usize),
-            self.ufunc().map_or(0, |u| Rc::as_ptr(u) as usize)
-        );
-        self.ufn.map_or(0, |p| p.as_ptr() as usize)
-    }
-
     /// The number of arguments passed to the call (`ZEND_CALL_NUM_ARGS`):
     /// the argument buffer's length, or the count a directly entered frame
     /// keeps instead ([`Frame::direct_argc`]).
     #[inline]
     pub(crate) fn num_args(&self) -> usize {
         self.args.len().max(self.direct_argc as usize)
-    }
-
-    /// Whether the frame is in the state [`Frame::release_returning`] leaves
-    /// for a later call of `uf` ([`Frame::released_direct`]): what
-    /// `calls::ready_frame` would otherwise set up for that call
-    /// (`reinit_same_call` of its code, the function handles) is already
-    /// so. For the debug assertion of that path.
-    pub(crate) fn is_released_for(&self, uf: &Rc<UserFunction>) -> bool {
-        let code = &uf.code;
-        let store_empty = self.vars_store.try_borrow().is_ok_and(|vs| {
-            vs.slots.iter().all(Value::is_undef) && vs.index.is_none() && vs.names.owned.is_empty()
-        });
-        self.kind == FrameKind::Function
-            && self.ip == 0
-            && !self.direct
-            && self.direct_argc == 0
-            && !self.has_info(call_info::HAS_SYMBOL_TABLE)
-            && self.calls.is_empty()
-            && !self.has_info(call_info::COLD)
-            && self.args.is_empty()
-            && self.this.is_none()
-            && self.closure.is_none()
-            && self.scope.is_none()
-            && self.called.is_none()
-            && self.statics.is_none()
-            && !self.is_ctor
-            && matches!(self.ret, RetTarget::Discard)
-            && Rc::ptr_eq(&self.code, code)
-            && self.ufunc().is_some_and(|f| Rc::ptr_eq(f, uf))
-            && matches!(&self.func, Some(Func::User(f)) if Rc::ptr_eq(f, uf))
-            && self.slots.cvs().len() == code.cv_names.len()
-            && self.slots.cvs().iter().all(CvSlot::is_none)
-            && self.slots.tmps().len() == code.num_tmps as usize
-            && self.iters.len() == code.num_iters as usize
-            && self.fins.len() == code.num_finally as usize
-            && store_empty
     }
 
     /// Whether a frame being recycled keeps its function handles (`func`,
@@ -6216,62 +4933,6 @@ impl Frame {
             }
             _ => false,
         }
-    }
-
-    /// Readies a [`Frame::released_direct`] frame, which the last call of
-    /// another function left, for a call of `uf`: what
-    /// [`Frame::reinit_for_call`] and the function handles' exchange do,
-    /// less what that release already guarantees (the kind, `ip`, no
-    /// pending call, rare state or symbol table, a variable store without
-    /// values, own names or index). The slot vectors are fitted to the
-    /// code, the store forgets the shared names and slots of the previous
-    /// code, and the code and both function handles are replaced.
-    /// `false`, nothing changed, when the store is shared.
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // once per call of a changed callee
-    pub(crate) fn ready_released_for(&mut self, uf: &Rc<UserFunction>) -> bool {
-        debug_assert!(self.released_direct);
-        // The variable store: untouched since the release that left it
-        // without slots and shared names (`direct_releasable`), it is
-        // ready as it is; else it is emptied the same way here.
-        if self.has_info(call_info::VARS_USED) {
-            let Some(rc_mut) = Rc::get_mut(&mut self.vars_store) else {
-                std::hint::cold_path();
-                return false;
-            };
-            let vs = rc_mut.get_mut();
-            // Every slot is undefined (the release left the store clean).
-            forget_released(&mut vs.slots, 0);
-            clear_opt(&mut vs.names.shared);
-        } else {
-            debug_assert!(Rc::get_mut(&mut self.vars_store).is_some_and(|vs| {
-                let vs = vs.get_mut();
-                vs.slots.is_empty() && vs.names.shared.is_none()
-            }));
-        }
-        // The four sizes read before any store: the stores into the
-        // frame's vectors could alias the op array as far as the compiler
-        // knows, and it read the code's fields again after each one.
-        let code = &uf.code;
-        let (tmps, cvs, iters, fins) = (
-            code.num_tmps as usize,
-            code.cv_names.len(),
-            code.num_iters as usize,
-            code.num_finally as usize,
-        );
-        self.slots.fit_tmps(tmps);
-        self.slots.fit_cvs(cvs);
-        fit_released(&mut self.iters, iters, || None);
-        fit_released(&mut self.fins, fins, || FinState::None);
-        // The released frame holds its last function's handles
-        // (`keeps_function`): replaced, the code borrowed from the new one,
-        // and the function itself borrowed from its table when it is a
-        // declared one (`borrows_func`): no count moves, as php-src's
-        // `EX(func) = fbc` stores a pointer.
-        self.borrow_user_code(uf);
-        self.released_direct = false;
-        debug_assert!(self.is_released_for(uf));
-        true
     }
 
     /// Re-initializes an existing frame when `cvs` and `tmps` already have the right lengths.
@@ -6730,32 +5391,6 @@ impl Frame {
         }
     }
 
-    /// Binds compiled variable `cv` to `v` (a reference): `Vm::cv_bind`'s
-    /// store, for a caller that holds the frame already (the warm
-    /// `global` bind, [`Vm::bind_global_cached`]), inline. `v` moves into
-    /// the slot after an attached symbol table got its copy, and the old
-    /// value is released last, as `Vm::cv_bind` releases it (a possible
-    /// GC root out of line, anything else inline).
-    #[inline(always)]
-    #[allow(clippy::inline_always)] // the store of the warm `global` bind
-    pub(crate) fn bind_cv(&mut self, cv: u32, v: Value) {
-        let idx = cv as usize;
-        if idx < self.slots.cvs().len() {
-            self.sync_cv_to_symtab(cv, &v);
-            if let Some(slot) = self.slots.cvs_mut().get_mut(idx) {
-                let old = slot.set(Some(v));
-                if matches!(
-                    old.as_ref().map(|v| v.kind()),
-                    Some(Kind::Array(_) | Kind::Object(_) | Kind::Reference(_))
-                ) {
-                    crate::exec::release_rooted(old);
-                } else {
-                    Value::release_opt(old);
-                }
-            }
-        }
-    }
-
     #[cold]
     #[inline(never)]
     fn sync_cv_to_symtab_slow(&self, cv: u32, v: &Value) {
@@ -6808,42 +5443,10 @@ impl Frame {
         read(self.slots.cvs().get(idx).and_then(CvSlot::get))
     }
 
-    /// `$cv[i]` looked up for a 64-bit integer index on a packed array:
-    /// zero-overhead fast path avoiding `ArrayKey` conversion or hashing.
-    #[inline(always)]
-    pub(crate) fn peek_cv_dim_int(&self, cv: u32, i: i64) -> Option<Value> {
-        let idx = cv as usize;
-        let slot = self.slots.cvs().get(idx).and_then(CvSlot::get)?;
-        let guard;
-        let arr = match slot.kind() {
-            Kind::Array(a) => a,
-            Kind::Reference(r) => {
-                guard = r.try_borrow()?;
-                match guard.kind() {
-                    Kind::Array(a) => a,
-                    _ => return None,
-                }
-            }
-            _ => return None,
-        };
-        let val = arr.get_packed(i)?;
-        Some(val.deref())
-    }
-
     /// The current line.
     pub fn line(&self) -> u32 {
         self.code.line(self.ip.saturating_sub(1))
     }
-}
-
-/// [`Frame::peek_cv`] on a mutably borrowed store: the panic
-/// `RefCell::borrow` raises.
-#[cold]
-#[inline(never)]
-#[track_caller]
-#[allow(dead_code)]
-fn store_mutably_borrowed() -> ! {
-    panic!("already mutably borrowed: BorrowError")
 }
 
 /// An entry of the error handler stack.
@@ -7204,15 +5807,6 @@ pub struct Vm {
     /// What a builtin the tape loop called threw (`exec::hot::THREW`),
     /// until `Vm::run` takes it.
     pub(crate) tape_throw: Option<Throw>,
-    /// One more than the base of the nested execution whose base frame the
-    /// tape is running from `Vm::run_base_on_tape` (0: none): that frame's
-    /// plain return may end the execution on the tape
-    /// ([`Vm::return_plain`], `exec::hot::BASE_RETURNED`).
-    pub(crate) tape_base: usize,
-    /// The value the base frame of a nested execution returned on the
-    /// tape (`exec::hot::BASE_RETURNED`), until `Vm::run_base_on_tape`
-    /// takes it.
-    pub(crate) tape_base_value: Value,
     /// Set by `op_do_call_nodiscard` when it already reported a native
     /// function's deprecation (`call_builtin_impl` consumes it).
     pub(crate) builtin_deprecation_reported: bool,
@@ -7316,12 +5910,6 @@ pub struct Vm {
     /// The `__call`/`__callStatic` frame entered with a `memory_limit`
     /// violation pending: backtraces show it as the trampoline it still is.
     pub(crate) trampoline_entry: Option<usize>,
-    /// The compiled variable of the running function whose generic write
-    /// walk works on a private one-slot table instead of the function's
-    /// symbol table (see `Vm::with_cv_symtab`).
-    pub(crate) cv_root: Option<crate::place::CvRoot>,
-    /// The private table kept for the next [`Vm::cv_root`].
-    pub(crate) cv_scratch: Option<Rc<RefCell<VarStore>>>,
     /// The resolution of the running builtin's callable argument, made by
     /// its parameter check, for `call_user_func[_array]()` to take.
     pub(crate) checked_callable: Option<(Value, PendingCall)>,
@@ -7479,26 +6067,6 @@ impl Vm {
         }
     }
 
-    /// Whether the main script's frame is the newest frame of the global
-    /// scope: no top-level `include` or `eval` runs above it (those frames
-    /// share the global table and sit right above it, see
-    /// [`Vm::sync_global_frames`]). Only then are the main frame's compiled
-    /// variables the global variables' current values. php-src's symbol
-    /// table points at the slots of the global-scope frame that is running
-    /// (`zend_attach_symbol_table()` on entering an included file or an
-    /// `eval`, `zend_detach_symbol_table()` on leaving it): while one runs,
-    /// its variables are the current ones, mirrored into the table, and the
-    /// main frame's are older until it resumes.
-    #[inline]
-    pub(crate) fn main_is_global_top(&self) -> bool {
-        match self.frames.pooled(1) {
-            Some(f) if self.frames.len() > 1 => {
-                !std::ptr::eq(Rc::as_ptr(&f.vars_store), Rc::as_ptr(&self.globals))
-            }
-            _ => true,
-        }
-    }
-
     /// The index of the newest frame of the global scope: the main
     /// script's, or a top-level `include`/`eval` above it sharing the
     /// global table. Those frames form the bottom of the stack (see
@@ -7570,301 +6138,6 @@ impl Vm {
             }
             f.sync_cvs_to_symtab();
         }
-    }
-
-    /// `ZEND_BIND_STATIC` of static variable `idx` into variable `cv` of
-    /// the current frame once the variable was initialised (the op's
-    /// branch that binds the stored reference and jumps over the
-    /// initialiser: `Op::BindStatic`'s `skip`), without the generic arm's
-    /// handle copies: the reference from the function's store
-    /// (`UserFunction::statics`, or a closure's own, `Frame::statics`),
-    /// bound as `Vm::cv_bind` binds it. The tape runs it in place
-    /// (`exec/tape.rs`, `run_vm_op`). `false`, having changed nothing,
-    /// when the slot is not initialised yet (or its store is in use): the
-    /// generic op runs.
-    #[inline(never)]
-    pub(crate) fn bind_static_cached(&mut self, cv: u32, idx: u32) -> bool {
-        let r = {
-            let Some(f) = self.frames.last() else {
-                std::hint::cold_path();
-                return false;
-            };
-            let found = match (&f.statics, f.ufunc()) {
-                (Some(s), _) => s
-                    .try_borrow()
-                    .ok()
-                    .and_then(|b| b.get(idx as usize).cloned().flatten()),
-                (None, Some(uf)) => uf
-                    .statics
-                    .try_borrow()
-                    .ok()
-                    .and_then(|b| b.get(idx as usize).cloned().flatten()),
-                (None, None) => None,
-            };
-            let Some(r) = found else {
-                std::hint::cold_path();
-                return false;
-            };
-            r
-        };
-        self.cv_bind(cv, Value::Reference(r));
-        true
-    }
-
-    /// `ZEND_BIND_GLOBAL` of `global $name` (`lit`, the name's literal in
-    /// the running code) into compiled variable `cv` of a function frame,
-    /// when its run-time cache slot is warm (ref: `Zend/zend_vm_def.h`,
-    /// `ZEND_BIND_GLOBAL`). The steps follow the handler's:
-    ///
-    /// 1. `CACHED_PTR(opline->extended_value)`: the statement's own
-    ///    run-time cache slot (`Code::global_binds`, by the name literal,
-    ///    filled by [`Vm::fill_global_bind`] after a slow bind), valid for
-    ///    the global-scope op array it names.
-    /// 2. `p->key == varname || zend_string_equal_content(...)`: for a
-    ///    direct entry, the table slot still has that name (one word
-    ///    compare when the two are the same handle, as php-src's interned
-    ///    keys are: the fill makes the table's name the literal's interned
-    ///    string).
-    /// 3. `Z_ISREF_P(value)`: the slot already holds a reference (the cold
-    ///    bind made it one, `ZVAL_MAKE_REF_EX`), bound as it is.
-    /// 4. `ZVAL_REF(variable_ptr, ref)` with the old value released
-    ///    (`Frame::bind_cv`, inline).
-    ///
-    /// php-src's global table holds, for each compiled variable of the
-    /// attached global-scope frame (the main script's, or a top-level
-    /// `include`/`eval` above it), an `IS_INDIRECT` slot pointing at that
-    /// frame's own CV (`zend_attach_symbol_table`): the handler's
-    /// `check_indirect` step (`Z_TYPE_P(value) == IS_INDIRECT` ->
-    /// `value = Z_INDIRECT_P(value)`) makes the CV the value, so there is
-    /// one store. Here the same holds of the newest global-scope frame
-    /// ([`Vm::global_scope_top`], "the main frame"): its compiled variables
-    /// are the current values of their names, the table's entries for them
-    /// being, in effect, indirect. The generic bind
-    /// ([`Vm::global_ref_lit`]) shows it: whatever the table's slot holds,
-    /// a main-frame variable that is a reference is copied over it
-    /// (`Frame::sync_cvs_to_symtab` when attached, the lazy tie of
-    /// `Vm::global_slot_lazy_ref` otherwise) and is the reference bound. So
-    /// for a name the main frame has as a compiled variable, step 3 reads
-    /// that variable, through the cached indirection (the statement's
-    /// slot: the main frame's op array's compiled variable of the name),
-    /// and binds its reference without looking at the table's copy, the
-    /// two stores never compared. Only a name the main frame has no
-    /// variable of is read from the table's own slot (a direct entry, as
-    /// php-src's dynamic globals). `false`, nothing changed, when the
-    /// value is not a reference yet (the cold bind's `ZVAL_MAKE_REF_EX`) or
-    /// any cached step misses: the generic bind runs.
-    pub(crate) fn bind_global_cached(&mut self, cv: u32, lit: u32) -> bool {
-        let r = {
-            let Some(cur) = self.frames.last() else {
-                std::hint::cold_path();
-                return false;
-            };
-            // `CACHED_PTR(opline->extended_value)`: the statement's slot.
-            let Some(slot) = cur
-                .code
-                .global_binds
-                .get()
-                .and_then(|s| s.get(lit as usize))
-            else {
-                std::hint::cold_path();
-                return false;
-            };
-            // The newest global-scope frame, below the running one (a
-            // `global` statement of the global scope itself, or one run
-            // on a fiber's own stack, takes the generic bind): php-src's
-            // attached frame, at hand as the stack remembers it
-            // (`FrameStack::hinted_global_top`: one load and the two
-            // frames' tests, no walk), its store the global table.
-            let main = if let Some((top, main)) =
-                self.frames.hinted_global_top(Rc::as_ptr(&self.globals))
-            {
-                if top + 1 >= self.frames.len() {
-                    std::hint::cold_path();
-                    return false;
-                }
-                main
-            } else {
-                std::hint::cold_path();
-                let Some(top) = self.global_scope_top_walk() else {
-                    return false;
-                };
-                if top + 1 >= self.frames.len() {
-                    return false;
-                }
-                let Some(main) = self.frames.get(top) else {
-                    return false;
-                };
-                if !Rc::ptr_eq(&main.vars_store, &self.globals) {
-                    return false;
-                }
-                main
-            };
-            // The slot answers for one global-scope op array: the main
-            // frame's must be it.
-            if !std::ptr::eq(slot.code.get(), Rc::as_ptr(&main.code)) {
-                std::hint::cold_path();
-                return false;
-            }
-            // The table slot's indirection: the main frame's compiled
-            // variable of the name (`NO_MAIN_CV`: a direct entry).
-            let mi = slot.cv.get();
-            if mi == NO_MAIN_CV {
-                // A direct entry: the table's own slot.
-                // `varname = Z_STR_P(GET_OP2_ZVAL_PTR(BP_VAR_R))`
-                let Some(name) = cur.code.literals.get(lit as usize).and_then(Value::as_str) else {
-                    std::hint::cold_path();
-                    return false;
-                };
-                let idx = slot.idx.get() as usize;
-                // `p->key == varname || (p->h == ZSTR_H(varname) &&
-                // zend_string_equal_content(p->key, varname))`
-                //
-                // A read of the table without counting a borrow, as
-                // php-src reads `EG(symbol_table)`: `Err` while it is
-                // borrowed mutably.
-                // SAFETY: `st` lives to the end of this block only, and
-                // nothing in it can borrow the table mutably: it compares
-                // the slot's name, reads its value and the running
-                // frame's CV, and clones a reference handle (a count
-                // increment); no value is released and no PHP code runs.
-                // The bind that may release the CV's old value
-                // (`Frame::bind_cv`) runs after the block.
-                let Ok(st) = (unsafe { self.globals.try_borrow_unguarded() }) else {
-                    std::hint::cold_path();
-                    return false;
-                };
-                if st.names.get(idx).is_none_or(|key| key != name) {
-                    std::hint::cold_path();
-                    return false;
-                }
-                // `Z_ISREF_P(value)`: `ref = Z_REF_P(value)`.
-                let Some(Kind::Reference(r)) =
-                    st.slots.get(idx).and_then(Value::as_opt).map(Value::kind)
-                else {
-                    std::hint::cold_path();
-                    return false;
-                };
-                if matches!(
-                    cur.slots.cvs().get(cv as usize).and_then(CvSlot::get).map(Value::kind),
-                    Some(Kind::Reference(m)) if PhpRef::ptr_eq(m, r)
-                ) {
-                    return true;
-                }
-                r.clone()
-            } else {
-                // `check_indirect`: `value = Z_INDIRECT_P(value)`, the
-                // main frame's variable. The slot's op array is the main
-                // frame's, whose variable of the name `mi` is: no other
-                // proof, and no look at the table.
-                let i = mi as usize;
-                // `Z_ISREF_P(value)`: `ref = Z_REF_P(value)`.
-                let Some(Kind::Reference(r)) = main
-                    .slots
-                    .cvs()
-                    .get(i)
-                    .and_then(CvSlot::get)
-                    .map(Value::kind)
-                else {
-                    std::hint::cold_path();
-                    return false;
-                };
-                // Re-`global` of a variable already bound in this frame
-                // (a `global` statement inside a loop): the cv's slot
-                // holds this very reference, so there is nothing to
-                // re-bind. Without this, every iteration released its own
-                // reference and bound a fresh handle of the same slot.
-                if matches!(
-                    cur.slots.cvs().get(cv as usize).and_then(CvSlot::get).map(Value::kind),
-                    Some(Kind::Reference(m)) if PhpRef::ptr_eq(m, r)
-                ) {
-                    return true;
-                }
-                // `GC_ADDREF(ref)`
-                r.clone()
-            }
-        };
-        // `ZVAL_REF(variable_ptr, ref)`, the old value released: the
-        // store inline, where `Vm::cv_bind` was a call.
-        let Some(f) = self.frames.last_mut() else {
-            // (Unreachable: the running frame was read above.)
-            std::hint::cold_path();
-            return false;
-        };
-        f.bind_cv(cv, Value::Reference(r));
-        true
-    }
-
-    /// The hint [`Vm::global_ref_lit`] takes for `global $name` (`lit`,
-    /// the name's literal in the running code): the global table's slot
-    /// the statement's cache slot remembers, or `u32::MAX`.
-    #[inline]
-    pub(crate) fn global_bind_hint(&self, lit: u32) -> u32 {
-        self.frames
-            .last()
-            .and_then(|f| f.code.global_binds.get())
-            .and_then(|s| s.get(lit as usize))
-            .map_or(u32::MAX, |s| s.idx.get())
-    }
-
-    /// Fills the run-time cache slot of `global $name` (`lit`, the name's
-    /// literal in the running code) after the slow bind found the name in
-    /// slot `idx` of the global table (php-src's `CACHE_PTR(...,
-    /// (void*)(uintptr_t)(idx + 1))` in `ZEND_BIND_GLOBAL`): the newest
-    /// global-scope frame's op array and its compiled variable of the
-    /// name, or [`NO_MAIN_CV`] (the table slot is a direct entry), as
-    /// `zend_attach_symbol_table` decides which entries become
-    /// `IS_INDIRECT`. Nothing is filled when that frame is not below the
-    /// running one (a `global` statement of the global scope itself, or
-    /// on a fiber's own stack), or the slot is not named `name`: the next
-    /// bind takes the slow path again. Out of line: a by-name search,
-    /// once per statement and global-scope op array.
-    ///
-    /// The table slot's name becomes the literal's interned string when
-    /// it is the same name in another string (`VarNames::adopt_interned`):
-    /// the warm bind's test of a direct entry's name is then one pointer
-    /// compare. Not when the table is borrowed.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn fill_global_bind(&self, lit: u32, idx: u32) {
-        let Some(top) = self.global_scope_top() else {
-            return;
-        };
-        if top + 1 >= self.frames.len() {
-            return;
-        }
-        let Some(main) = self.frames.get(top) else {
-            return;
-        };
-        if !Rc::ptr_eq(&main.vars_store, &self.globals) {
-            return;
-        }
-        let main_code = main.code.clone();
-        let Some(cur) = self.frames.last() else {
-            return;
-        };
-        let code = cur.code.clone();
-        let Some(name) = code.literals.get(lit as usize).and_then(Value::as_str) else {
-            return;
-        };
-        {
-            let Ok(mut st) = self.globals.try_borrow_mut() else {
-                return;
-            };
-            if st.names.get(idx as usize).is_none_or(|key| key != name) {
-                return;
-            }
-            st.names.adopt_interned(idx as usize, name);
-        }
-        let slots = code.global_binds.get_or_init(|| {
-            (0..code.literals.len())
-                .map(|_| crate::opcode::GlobalBindSlot::default())
-                .collect()
-        });
-        let Some(slot) = slots.get(lit as usize) else {
-            return;
-        };
-        let mi = main_code.cv_named(name.as_bytes()).unwrap_or(NO_MAIN_CV);
-        slot.set(idx, &main_code, mi);
     }
 }
 
@@ -8049,51 +6322,6 @@ mod tests {
         assert!(Rc::ptr_eq(&f.code, &empty));
     }
 
-    /// `release_returning` releases what `clear_for_reuse` does (it adds
-    /// only the possible-root walk, which records nothing while the root
-    /// buffer is protected, as in a fresh thread), and so does
-    /// `release_top_returning` for the top frame, leaving the one below.
-    #[test]
-    fn release_returning_releases_like_clear_for_reuse() {
-        let empty = Code::new(OpArray::default());
-        let s = ZStr::from("a string held by the frame");
-        let arr = php_runtime::ZArray::from_values(vec![Value::Int(1), Value::Str(s.clone())]);
-        let mut f = frame_with(&["a", "b", "c"]);
-        f.slots.cvs[0].set(Some(Value::Str(s.clone())));
-        f.slots.cvs[1].set(Some(Value::Array(arr)));
-        f.slots.cvs[2].set(Some(Value::Reference(PhpRef::new(Value::Int(2)))));
-        f.slots
-            .edit_tmps_storage(|t| *t = vec![Value::Str(s.clone())]);
-        assert_eq!(s.refcount(), 4);
-        f.release_returning(None, &empty);
-        assert_eq!(s.refcount(), 1);
-        assert_eq!(f.slots.cvs().len(), 3);
-        assert!(f.slots.cvs().iter().all(super::CvSlot::is_none));
-        assert!(f.slots.tmps().iter().all(php_runtime::Value::is_null));
-        assert!(Rc::ptr_eq(&f.code, &empty));
-
-        let mut stack = super::FrameStack::new();
-        let mut below = frame_with(&["x"]);
-        below.slots.cvs[0].set(Some(Value::Str(s.clone())));
-        stack.push(below);
-        let mut top = frame_with(&["y"]);
-        top.slots.cvs[0].set(Some(Value::Str(s.clone())));
-        stack.push(top);
-        assert_eq!(s.refcount(), 3);
-        stack.release_top_returning(&empty);
-        assert_eq!(stack.len(), 1);
-        assert_eq!(s.refcount(), 2);
-        assert!(stack
-            .last()
-            .is_some_and(|f| f.slots.cvs()[0].get().is_some()));
-        stack.release_top_returning(&empty);
-        assert_eq!(stack.len(), 0);
-        assert_eq!(s.refcount(), 1);
-        // Nothing live: nothing to release.
-        stack.release_top_returning(&empty);
-        assert_eq!(stack.len(), 0);
-    }
-
     /// `release_cv` releases one handle of each kind: the shared ones keep
     /// their value with one count less, the last ones free it.
     #[test]
@@ -8144,297 +6372,6 @@ mod tests {
             hook_prop: None,
             call_shape: crate::func::CallShape::default(),
         })
-    }
-
-    /// `release_direct` marks the frame ready for the next call of the same
-    /// function (`calls::ready_frame` then sets nothing up), in exactly
-    /// the state `is_released_for` describes; any other readying or
-    /// release clears the mark.
-    #[test]
-    fn release_direct_marks_the_frame_ready_for_the_same_function() {
-        let empty = Code::new(OpArray::default());
-        let code = Code::new(OpArray::default());
-        let uf = user_function(code.clone());
-        let other = user_function(Code::new(OpArray::default()));
-        let mut f = Frame::new_pooled(empty.clone());
-        f.reinit_for_call(&code, FrameKind::Function);
-        drop(f.set_func(Some(crate::func::Func::User(uf.clone()))));
-        assert!(!f.released_direct);
-        // Only a frame the tape's protocol entered is released directly.
-        assert!(!f.release_direct());
-        assert!(!f.released_direct);
-        f.direct = true;
-        f.direct_argc = 1;
-        f.set_ret(super::RetTarget::Tmp(0));
-        f.ip = 3;
-        assert!(f.release_direct());
-        assert!(f.released_direct);
-        assert!(f.is_released_for(&uf));
-        assert!(!f.is_released_for(&other));
-        f.reinit_same_call(&code, FrameKind::Function);
-        assert!(!f.released_direct);
-        f.direct = true;
-        assert!(f.release_direct());
-        assert!(f.released_direct);
-        f.reinit_for_call(&code, FrameKind::Function);
-        assert!(!f.released_direct);
-        f.direct = true;
-        assert!(f.release_direct());
-        f.clear_for_reuse(&empty);
-        assert!(!f.released_direct);
-        f.reinit_for_call(&code, FrameKind::Function);
-        drop(f.set_func(Some(crate::func::Func::User(uf.clone()))));
-        f.direct = true;
-        assert!(f.release_direct());
-        f.reinit_for_builtin(&empty);
-        assert!(!f.released_direct);
-    }
-
-    /// `release_returning` of a directly entered frame releases every
-    /// variable in one pass (scalars, a string, a shared array, a shared
-    /// reference, each released to its other holders' count) and the
-    /// extra arguments (no temporary: see `release_plain`), and leaves the frame in the
-    /// state `release_direct` leaves (`is_released_for`).
-    #[test]
-    fn release_returning_releases_a_direct_frame_in_one_pass() {
-        let empty = Code::new(OpArray::default());
-        let code = crate::opcode::Code::new(OpArray {
-            cv_names: ["i", "f", "s", "a", "r", "u"]
-                .iter()
-                .map(|n| ZStr::from(*n))
-                .collect(),
-            num_tmps: 1,
-            ..OpArray::default()
-        });
-        let uf = user_function(code.clone());
-        let mut f = Frame::new_pooled(empty.clone());
-        f.reinit_for_call(&code, FrameKind::Function);
-        drop(f.set_func(Some(crate::func::Func::User(uf.clone()))));
-        f.direct = true;
-        f.direct_argc = 3;
-        f.set_ret(super::RetTarget::Tmp(0));
-        f.ip = 4;
-        let s = ZStr::from("a string held by the frame");
-        let arr = php_runtime::ZArray::from_values(vec![Value::Int(1), Value::Str(s.clone())]);
-        let held = Value::Array(arr);
-        let r = PhpRef::new(Value::Int(2));
-        f.slots.cvs[0].set(Some(Value::Int(7)));
-        f.slots.cvs[1].set(Some(Value::Float(1.5)));
-        f.slots.cvs[2].set(Some(Value::Str(s.clone())));
-        f.slots.cvs[3].set(Some(held.clone()));
-        f.slots.cvs[4].set(Some(Value::Reference(r.clone())));
-        // A scalar an op read in place: a return does not release
-        // temporaries (`zend_leave_helper`), and it owns nothing.
-        f.slots.tmps[0] = Value::Int(9);
-        f.args.push(Value::Str(s.clone()));
-        assert_eq!(s.refcount(), 4);
-        assert_eq!(r.refcount(), 2);
-        f.release_returning(None, &empty);
-        assert_eq!(s.refcount(), 2, "the array keeps its element");
-        assert_eq!(r.refcount(), 1);
-        assert!(matches!(held.kind(), Kind::Array(a) if a.refcount() == 1));
-        assert!(f.slots.cvs().iter().all(super::CvSlot::is_none));
-        assert_eq!(f.slots.tmps()[0].as_int(), Some(9));
-        assert!(f.args.is_empty());
-        assert!(f.released_direct);
-        assert!(f.is_released_for(&uf));
-        drop(held);
-        assert_eq!(s.refcount(), 1);
-    }
-
-    /// `release_cv_in_place` reads the tag byte of an `Option<Value>`: the
-    /// undefined state and every scalar are not counted, the five handle
-    /// variants are, and each is released to its other holders' count.
-    #[test]
-    fn release_cv_in_place_tests_the_tag_byte() {
-        let s = ZStr::from("a counted string held by the test");
-        let arr = php_runtime::ZArray::from_values(vec![Value::Int(1)]);
-        let r = PhpRef::new(Value::Int(2));
-        let mut slots: Vec<Value> = vec![
-            Value::UNDEF,
-            Value::Null,
-            Value::Bool(true),
-            Value::Bool(false),
-            Value::Int(-1),
-            Value::Float(0.5),
-            Value::Str(s.clone()),
-            Value::Array(arr.clone()),
-            Value::Reference(r.clone()),
-        ];
-        let counted: Vec<bool> = slots.iter().map(Value::is_refcounted).collect();
-        assert_eq!(
-            counted,
-            [false, false, false, false, false, false, true, true, true]
-        );
-        assert_eq!(s.refcount(), 2);
-        assert_eq!(arr.refcount(), 2);
-        assert_eq!(r.refcount(), 2);
-        for slot in &mut slots {
-            super::release_cv_in_place(slot);
-        }
-        assert!(slots.iter().all(Value::is_undef));
-        assert_eq!(s.refcount(), 1);
-        assert_eq!(arr.refcount(), 1);
-        assert_eq!(r.refcount(), 1);
-    }
-
-    /// `release_cv_in_place` of handles that stay held elsewhere, released
-    /// inline: a shared array is buffered as a possible root
-    /// (`gc_check_possible_root`) exactly as the out-of-line release
-    /// buffers it (`gc::possible_root` before the drop), once; the empty
-    /// array's shared handle is neither buffered nor counted; a shared
-    /// reference loses one count.
-    #[test]
-    fn release_cv_in_place_roots_shared_handles_inline() {
-        let was = php_runtime::ref_roots::set_recording(true);
-        let arr = php_runtime::ZArray::from_values(vec![Value::Int(1)]);
-        let other = php_runtime::ZArray::from_values(vec![Value::Int(2)]);
-        let empty = php_runtime::ZArray::new();
-        let r = PhpRef::new(Value::Int(3));
-        assert_eq!(arr.gc_root_mark(), 0);
-        let mut slots: Vec<Value> = vec![
-            Value::Array(arr.clone()),
-            Value::Array(arr.clone()),
-            Value::Array(empty.clone()),
-            Value::Reference(r.clone()),
-        ];
-        for slot in &mut slots {
-            super::release_cv_in_place(slot);
-        }
-        assert!(slots.iter().all(Value::is_undef));
-        assert_eq!(arr.refcount(), 1);
-        assert_ne!(arr.gc_root_mark(), 0, "buffered as a possible root");
-        assert_eq!(r.refcount(), 1);
-        // The out-of-line path's record of the same release.
-        let held = Value::Array(other.clone());
-        crate::gc::possible_root(&held);
-        drop(held);
-        assert_eq!(other.refcount(), 1);
-        assert_ne!(other.gc_root_mark(), 0);
-        assert_eq!(empty.gc_root_mark(), php_runtime::ZArray::GC_IMMUTABLE);
-        drop((arr, other, empty));
-        php_runtime::ref_roots::set_recording(was);
-    }
-
-    /// `release_cv_in_place` of a last handle: a string is freed where it
-    /// is, an array (out of line, by the slot's address) releases its
-    /// elements with it; the slot is left undefined either way.
-    #[test]
-    fn release_cv_in_place_releases_last_handles() {
-        let held = ZStr::from("an element held by the test");
-        let arr = php_runtime::ZArray::from_values(vec![Value::Str(held.clone())]);
-        assert_eq!(held.refcount(), 2);
-        let mut slots: Vec<Value> = vec![
-            Value::Str(ZStr::from("the last handle of a string")),
-            Value::Array(arr),
-            Value::Int(7),
-        ];
-        for slot in &mut slots {
-            super::release_cv_in_place(slot);
-        }
-        assert!(slots.iter().all(Value::is_undef));
-        assert_eq!(held.refcount(), 1);
-    }
-
-    /// A return releases no temporary (`zend_leave_helper` has no loop
-    /// over them): the plain release leaves the scalars an op read in
-    /// place where they are, and passes the check of
-    /// `debug_assert_tmps_released`.
-    #[test]
-    fn release_plain_leaves_scalar_temporaries() {
-        let empty = Code::new(OpArray::default());
-        let caller = Frame::new_pooled(empty.clone());
-        let mut f = Frame::new_pooled(empty);
-        f.slots.edit_tmps_storage(|v| {
-            *v = vec![
-                Value::Null,
-                Value::Bool(true),
-                Value::Int(3),
-                Value::Float(0.5),
-            ];
-        });
-        f.release_plain(&caller);
-        assert_eq!(f.slots.tmps()[2].as_int(), Some(3));
-    }
-
-    /// A counted value left in a temporary at a return is a missing
-    /// `FREE_OP`/`FREE`: debug builds panic naming it.
-    #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "T1 (Some(\"string\")) left in a temporary at the return")]
-    fn release_plain_panics_on_a_counted_temporary() {
-        let empty = Code::new(OpArray::default());
-        let caller = Frame::new_pooled(empty.clone());
-        let mut f = Frame::new_pooled(empty);
-        f.slots.edit_tmps_storage(|v| {
-            *v = vec![
-                Value::Int(1),
-                Value::Str(ZStr::from("a counted string left in a temporary")),
-            ];
-        });
-        f.release_plain(&caller);
-    }
-
-    /// The plain release clears `call_info::HELD` once nothing it stands
-    /// for is left, so the next plain return in the pooled frame tests the
-    /// flags word alone; what the release does not empty (a `__call` name,
-    /// static variables) keeps it set.
-    #[test]
-    fn release_plain_clears_held_when_nothing_is_left() {
-        let empty = Code::new(OpArray::default());
-        let caller = Frame::new_pooled(empty.clone());
-        let mut f = Frame::new_pooled(empty.clone());
-        *f.magic_name_mut() = Some(ZStr::from("missing"));
-        assert!(f.has_info(super::call_info::HELD));
-        f.release_plain(&caller);
-        assert!(f.has_info(super::call_info::HELD), "the name is left");
-        *f.magic_name_mut() = None;
-        f.release_plain(&caller);
-        assert!(!f.has_info(super::call_info::HELD));
-        *f.statics_mut() = Some(Rc::new(RefCell::new(Vec::new())));
-        f.release_plain(&caller);
-        assert!(f.has_info(super::call_info::HELD), "the statics are left");
-    }
-
-    /// A frame a prepared call readied and never entered (the call turned
-    /// back into a pending one) is marked released for that function when
-    /// it keeps the function; with anything the readying left behind, or a
-    /// function nothing else holds, it is released in full.
-    #[test]
-    fn release_unentered_marks_a_readied_frame_released_for_its_function() {
-        let empty = Code::new(OpArray::default());
-        let code = crate::opcode::Code::new(OpArray {
-            cv_names: vec![ZStr::from("a"), ZStr::from("b")],
-            num_tmps: 2,
-            ..OpArray::default()
-        });
-        let uf = user_function(code.clone());
-        let mut f = Frame::new_pooled(empty.clone());
-        f.reinit_for_call(&code, FrameKind::Function);
-        drop(f.set_func(Some(crate::func::Func::User(uf.clone()))));
-        // An argument sent, then taken back by the turned-back call.
-        f.slots.cvs[0].set(Some(Value::Int(1)));
-        drop(f.slots.cvs[0].as_mut().take());
-        f.release_unentered(&empty);
-        assert!(f.released_direct);
-        assert!(f.is_released_for(&uf));
-        // A frame that went further than readying (a result target set):
-        // the full release.
-        f.reinit_same_call(&code, FrameKind::Function);
-        f.set_ret(super::RetTarget::Tmp(1));
-        let s = ZStr::from("held");
-        f.slots.tmps[1] = Value::Str(s.clone());
-        f.release_unentered(&empty);
-        assert!(!f.released_direct);
-        assert_eq!(f.ret, super::RetTarget::Discard);
-        assert_eq!(s.refcount(), 1);
-        // A function only the frame holds is let go.
-        f.reinit_same_call(&code, FrameKind::Function);
-        drop(uf);
-        f.release_unentered(&empty);
-        assert!(!f.released_direct);
-        assert!(f.ufunc().is_none() && f.func.is_none());
-        assert!(Rc::ptr_eq(&f.code, &empty));
     }
 
     #[test]
@@ -8784,43 +6721,6 @@ mod tests {
     }
 
     #[test]
-    fn move_last_frame_transfers_ownership_once() {
-        let code = Code::new(OpArray::default());
-        let mut pool = vec![
-            Frame::new_pooled(code.clone()),
-            Frame::new_pooled(code.clone()),
-        ];
-        let mut stack: Vec<Frame> = Vec::new();
-        let held = ZStr::from("held by the moved frame");
-        pool[1]
-            .slots
-            .edit_tmps_storage(|t| t.push(Value::Str(held.clone())));
-        pool[1].ip = 7;
-        // The op array: this handle plus one per frame.
-        assert_eq!(Rc::strong_count(&code), 3);
-        assert!(super::move_last_frame(&mut pool, &mut stack));
-        assert_eq!((pool.len(), stack.len()), (1, 1));
-        assert_eq!(stack[0].ip, 7);
-        assert!(
-            matches!(stack[0].slots.tmps(), [v] if v.as_str().is_some_and(|s| s.as_bytes() == held.as_bytes()))
-        );
-        // Moved, not copied: one frame holds the string and the code.
-        assert_eq!(held.refcount(), 2);
-        assert_eq!(Rc::strong_count(&code), 3);
-        // And back.
-        assert!(super::move_last_frame(&mut stack, &mut pool));
-        assert_eq!((pool.len(), stack.len()), (2, 0));
-        assert_eq!(pool[1].ip, 7);
-        assert_eq!(held.refcount(), 2);
-        // An empty source moves nothing.
-        assert!(!super::move_last_frame(&mut stack, &mut pool));
-        assert_eq!((pool.len(), stack.len()), (2, 0));
-        drop(pool);
-        assert_eq!(held.refcount(), 1);
-        assert_eq!(Rc::strong_count(&code), 1);
-    }
-
-    #[test]
     fn refill_with_reuses_the_buffer_and_fills_exactly_n() {
         let mut v: Vec<Value> = Vec::with_capacity(8);
         v.push(Value::Int(1));
@@ -8916,179 +6816,6 @@ mod tests {
         }
     }
 
-    /// `ready_released_for` readies a frame the direct release of one
-    /// function's call left for another function: the slot vectors fitted,
-    /// the store without the previous code's names and slots, the code and
-    /// both handles exchanged, the other function's handles released; the
-    /// frame is then as that function's own release leaves it.
-    /// A changed callee's readying borrows its code from the function
-    /// (stage 3.2): the code's count does not move, a change of `func`
-    /// makes the code owned again before the function can go, and a frame
-    /// dropped with a borrowed code releases nothing of it.
-    #[test]
-    fn borrowed_code_follows_the_function() {
-        let empty = Code::new(OpArray::default());
-        let code_a = Code::new(OpArray::default());
-        let code_b = Code::new(OpArray::default());
-        let ua = user_function(code_a.clone());
-        let ub = user_function(code_b.clone());
-        let mut f = Frame::new_pooled(empty.clone());
-        f.reinit_for_call(&code_a, FrameKind::Function);
-        drop(f.set_func(Some(crate::func::Func::User(ua.clone()))));
-        f.direct = true;
-        assert!(f.release_direct());
-        let (a0, b0) = (Rc::strong_count(&code_a), Rc::strong_count(&code_b));
-        assert!(f.ready_released_for(&ub));
-        assert!(Rc::ptr_eq(&f.code, &code_b));
-        // The code is borrowed: only the frame's old code was released.
-        assert_eq!(Rc::strong_count(&code_b), b0);
-        assert_eq!(Rc::strong_count(&code_a), a0 - 1);
-        // `func` changes otherwise: the code becomes the frame's own.
-        drop(f.set_func(None));
-        assert_eq!(Rc::strong_count(&code_b), b0 + 1);
-        drop(ub);
-        assert!(Rc::ptr_eq(&f.code, &code_b));
-        // Borrowed again from a function that outlives the frame (as the
-        // function table outlives every frame: `borrows_func`), the
-        // function borrowed too: its count does not move, and the frame's
-        // drop releases neither handle.
-        let uc = user_function(code_b.clone());
-        f.direct = false;
-        f.released_direct = true;
-        let before = Rc::strong_count(&code_b);
-        let uc0 = Rc::strong_count(&uc);
-        assert!(f.ready_released_for(&uc));
-        assert!(f.func_borrowed && f.code_borrowed);
-        assert_eq!(Rc::strong_count(&uc), uc0);
-        assert_eq!(Rc::strong_count(&code_b), before - 1);
-        drop(f);
-        assert_eq!(Rc::strong_count(&uc), uc0);
-        assert_eq!(Rc::strong_count(&code_b), before - 1);
-        drop(uc);
-        assert_eq!(Rc::strong_count(&code_b), before - 2);
-        drop(ua);
-        assert_eq!(Rc::strong_count(&code_a), 1);
-    }
-
-    /// A declared function's handle is borrowed by the readying of a
-    /// released frame (`borrows_func`): exchanging two declared functions
-    /// moves no count; `set_func`, `take_func` and `own_handles` count it
-    /// before it is handed out or the frame leaves the stack, and
-    /// `release_func` forgets it. A closure's function stays counted.
-    #[test]
-    fn borrowed_function_is_counted_only_when_handed_out() {
-        let empty = Code::new(OpArray::default());
-        let code_a = Code::new(OpArray::default());
-        let code_b = Code::new(OpArray::default());
-        let ua = user_function(code_a.clone());
-        let ub = user_function(code_b.clone());
-        let mut f = Frame::new_pooled(empty.clone());
-        f.reinit_for_call(&code_a, FrameKind::Function);
-        drop(f.set_func(Some(crate::func::Func::User(ua.clone()))));
-        f.direct = true;
-        assert!(f.release_direct());
-        let (a0, b0) = (Rc::strong_count(&ua), Rc::strong_count(&ub));
-        // Owned `ua` let go, `ub` borrowed.
-        assert!(f.ready_released_for(&ub));
-        assert!(f.func_borrowed);
-        assert_eq!(Rc::strong_count(&ua), a0 - 1);
-        assert_eq!(Rc::strong_count(&ub), b0);
-        // Released and readied again for `ua`: the borrowed `ub` is
-        // forgotten, `ua` borrowed; no count moves.
-        f.direct = true;
-        assert!(f.release_direct());
-        assert!(f.ready_released_for(&ua));
-        assert!(f.func_borrowed && f.is_released_for(&ua));
-        assert_eq!(Rc::strong_count(&ua), a0 - 1);
-        assert_eq!(Rc::strong_count(&ub), b0);
-        // Handed out: counted first.
-        let taken = f.take_func();
-        assert!(!f.func_borrowed && f.ufunc().is_none());
-        assert_eq!(Rc::strong_count(&ua), a0);
-        drop(taken);
-        assert_eq!(Rc::strong_count(&ua), a0 - 1);
-        // Borrowed again, then the frame leaves the stack (a fiber's).
-        drop(f.set_func(Some(crate::func::Func::User(ua.clone()))));
-        f.set_code(code_a.clone());
-        f.direct = true;
-        assert!(f.release_direct());
-        assert!(f.ready_released_for(&ub));
-        f.own_handles();
-        assert!(!f.func_borrowed && !f.code_borrowed);
-        assert_eq!(Rc::strong_count(&ub), b0 + 1);
-        f.release_func();
-        assert_eq!(Rc::strong_count(&ub), b0);
-        // A closure's function is counted.
-        let mut uclosure = user_function(code_b.clone());
-        Rc::get_mut(&mut uclosure).expect("unshared").flags = crate::func::flags::CLOSURE;
-        drop(f.set_func(Some(crate::func::Func::User(ub.clone()))));
-        f.set_code(code_b.clone());
-        f.direct = true;
-        assert!(f.release_direct());
-        let c0 = Rc::strong_count(&uclosure);
-        assert!(f.ready_released_for(&uclosure));
-        assert!(!f.func_borrowed);
-        assert_eq!(Rc::strong_count(&uclosure), c0 + 1);
-        assert_eq!(Rc::strong_count(&ub), b0);
-        drop(f);
-        assert_eq!(Rc::strong_count(&uclosure), c0);
-    }
-
-    /// A table's own name made from bytes becomes the literal's interned
-    /// string of the same name, so the warm `global` bind's name test is
-    /// a pointer compare; another name, a string not interned, or names
-    /// shared with an op array are left as they are.
-    #[test]
-    fn adopt_interned_takes_the_interned_string_of_the_same_name() {
-        let mut st = super::VarStore::default();
-        let i = st.find_or_add(b"a_long_global_name") as usize;
-        let j = st.find_or_add(b"another_long_name") as usize;
-        let lit = ZStr::intern("a_long_global_name");
-        assert!(lit.is_interned());
-        assert!(!ZStr::ptr_eq(&st.names[i], &lit));
-        st.names.adopt_interned(i, &lit);
-        assert!(ZStr::ptr_eq(&st.names[i], &lit));
-        // The lookup by name still finds it.
-        assert_eq!(st.find(b"a_long_global_name"), Some(i as u32));
-        // Another slot's name, or a counted string: nothing changes.
-        st.names.adopt_interned(j, &lit);
-        assert_eq!(st.names[j].as_bytes(), b"another_long_name");
-        let counted = ZStr::from("another_long_name");
-        let before = st.names[j].clone();
-        st.names.adopt_interned(j, &counted);
-        assert!(ZStr::ptr_eq(&st.names[j], &before));
-        // Names shared with an op array are the op array's.
-        let code = Code::new(OpArray {
-            cv_names: vec![ZStr::from("a_long_global_name")],
-            ..OpArray::default()
-        });
-        let mut shared = super::VarStore::for_code(&code);
-        shared.names.adopt_interned(0, &lit);
-        assert!(ZStr::ptr_eq(&shared.names[0], &code.cv_names[0]));
-    }
-
-    /// `Frame::bind_cv` stores the reference in the variable and releases
-    /// the old value: a reference bound before loses its handle.
-    #[test]
-    fn bind_cv_stores_the_reference_and_releases_the_old_value() {
-        let mut f = frame_with(&["x", "y"]);
-        let a = PhpRef::new(Value::Int(1));
-        let b = PhpRef::new(Value::Int(2));
-        f.bind_cv(1, Value::Reference(a.clone()));
-        assert_eq!(a.refcount(), 2);
-        f.bind_cv(1, Value::Reference(b.clone()));
-        assert_eq!(a.refcount(), 1);
-        assert_eq!(b.refcount(), 2);
-        assert!(matches!(
-            f.slots.cvs()[1].get().map(Value::kind),
-            Some(Kind::Reference(r)) if PhpRef::ptr_eq(r, &b)
-        ));
-        assert!(f.slots.cvs()[0].get().is_none());
-        // Past the variables: nothing stored, the handle released.
-        f.bind_cv(2, Value::Reference(a.clone()));
-        assert_eq!(a.refcount(), 1);
-    }
-
     /// `fit_released` cuts by a length store, grows within the capacity
     /// in place (the elements made again), and past it through
     /// `resize_with`.
@@ -9108,122 +6835,6 @@ mod tests {
         assert_eq!(v.len(), cap + 2);
         super::fit_released(&mut v, 0, || None);
         assert!(v.is_empty());
-    }
-
-    /// The exchange of a released frame's borrowed handles for another
-    /// declared function's (`borrow_user_code`'s first path) moves no
-    /// count, however often it alternates, and leaves both borrowed; a
-    /// closure's function after it is counted again, and given back.
-    #[test]
-    fn borrow_user_code_exchanges_borrowed_handles_without_counts() {
-        let empty = Code::new(OpArray::default());
-        let ca = Code::new(OpArray::default());
-        let cb = Code::new(OpArray::default());
-        let ua = user_function(ca.clone());
-        let ub = user_function(cb.clone());
-        assert!(super::borrows_func(&ua) && super::borrows_func(&ub));
-        let counts = |f: &Rc<crate::func::UserFunction>, c: &Rc<Code>| {
-            (Rc::strong_count(f), Rc::strong_count(c))
-        };
-        let (a0, b0) = (counts(&ua, &ca), counts(&ub, &cb));
-        let mut f = Frame::new_pooled(empty);
-        f.borrow_user_code(&ua);
-        for _ in 0..3 {
-            f.borrow_user_code(&ub);
-            assert!(f.code_borrowed && f.func_borrowed);
-            assert!(Rc::ptr_eq(&f.code, &cb));
-            assert_eq!(f.ufn_addr(), Rc::as_ptr(&ub) as usize);
-            assert!(matches!(&f.func, Some(crate::func::Func::User(u)) if Rc::ptr_eq(u, &ub)));
-            f.borrow_user_code(&ua);
-            assert!(Rc::ptr_eq(&f.code, &ca));
-            assert_eq!(f.ufn_addr(), Rc::as_ptr(&ua) as usize);
-            assert_eq!((counts(&ua, &ca), counts(&ub, &cb)), (a0, b0));
-        }
-        let mut uc = user_function(cb.clone());
-        Rc::get_mut(&mut uc).expect("unshared").flags = crate::func::flags::CLOSURE;
-        let b0 = counts(&ub, &cb);
-        let c0 = Rc::strong_count(&uc);
-        f.borrow_user_code(&uc);
-        assert!(!f.func_borrowed);
-        assert_eq!(Rc::strong_count(&uc), c0 + 1);
-        assert_eq!((counts(&ua, &ca), counts(&ub, &cb)), (a0, b0));
-        f.borrow_user_code(&ua);
-        assert_eq!(Rc::strong_count(&uc), c0);
-        drop(f);
-        assert_eq!((counts(&ua, &ca), counts(&ub, &cb)), (a0, b0));
-    }
-
-    #[test]
-    fn ready_released_for_readies_a_frame_for_another_function() {
-        let empty = Code::new(OpArray::default());
-        let big = crate::opcode::Code::new(OpArray {
-            cv_names: ["a", "b", "c"].map(ZStr::from).to_vec(),
-            num_tmps: 5,
-            num_iters: 1,
-            num_finally: 1,
-            ..OpArray::default()
-        });
-        let small = crate::opcode::Code::new(OpArray {
-            cv_names: vec![ZStr::from("x")],
-            num_tmps: 2,
-            ..OpArray::default()
-        });
-        let ubig = user_function(big.clone());
-        let usmall = user_function(small.clone());
-        let mut f = Frame::new_pooled(empty.clone());
-        // A symbol table attached by an earlier call leaves the store
-        // sharing the code's names.
-        f.reinit_for_call(&big, FrameKind::Function);
-        f.slots.cvs[0].set(Some(Value::Int(1)));
-        f.attach_symbol_table();
-        f.clear_for_reuse(&empty);
-        f.reinit_for_call(&big, FrameKind::Function);
-        drop(f.set_func(Some(crate::func::Func::User(ubig.clone()))));
-        f.direct = true;
-        assert!(f.release_direct());
-        assert!(f.released_direct && f.is_released_for(&ubig));
-        let big_count = Rc::strong_count(&ubig);
-        for _ in 0..2 {
-            assert!(f.ready_released_for(&usmall));
-            assert!(!f.released_direct);
-            assert!(f.is_released_for(&usmall));
-            assert_eq!(
-                (
-                    f.slots.cvs().len(),
-                    f.slots.tmps().len(),
-                    f.iters.len(),
-                    f.fins.len()
-                ),
-                (1, 2, 0, 0)
-            );
-            assert_eq!(Rc::strong_count(&ubig), big_count - 1);
-            {
-                let vars = f.vars().borrow();
-                assert!(vars.slots.is_empty() && vars.names.is_empty());
-            }
-            f.slots.cvs[0].set(Some(Value::Int(2)));
-            f.direct = true;
-            assert!(f.release_direct());
-            assert!(f.ready_released_for(&ubig));
-            assert!(f.is_released_for(&ubig));
-            assert_eq!(
-                (
-                    f.slots.cvs().len(),
-                    f.slots.tmps().len(),
-                    f.iters.len(),
-                    f.fins.len()
-                ),
-                (3, 5, 1, 1)
-            );
-            f.direct = true;
-            assert!(f.release_direct());
-        }
-        // A shared store is left to the general readying. (Shared as the
-        // VM shares one: through `vars()`, which marks it used.)
-        let shared = f.vars().clone();
-        assert!(!f.ready_released_for(&usmall));
-        assert!(f.released_direct && f.is_released_for(&ubig));
-        drop(shared);
     }
 
     #[test]
@@ -9291,145 +6902,6 @@ mod tests {
         assert!(!f.caller_strict);
         assert!(f.slots.tmps().is_empty() && f.args.is_empty() && f.named().is_empty());
         assert!(f.vars().borrow().slots.is_empty());
-    }
-
-    /// A `$this` borrowed from the caller (`$this->m()`,
-    /// `call_info::THIS_BORROWED`) takes no count, as php-src's callee
-    /// `This` without `ZEND_CALL_RELEASE_THIS`, and every release forgets
-    /// it: the plain return's, the full one, the pool's and the drop.
-    #[test]
-    fn a_borrowed_this_is_never_counted_nor_released() {
-        use super::call_info::THIS_BORROWED;
-        let empty = Code::new(OpArray::default());
-        let o = Obj::dummy("C");
-        let mut caller = Frame::new_pooled(empty.clone());
-        *caller.this_mut() = Some(o.clone());
-        assert_eq!(o.refcount(), 2);
-        let mut f = Frame::new_pooled(empty.clone());
-        // SAFETY: `caller` holds `o` past every use of `f` below.
-        unsafe { f.set_borrowed_this(&o) };
-        assert_eq!(o.refcount(), 2);
-        assert!(f.this().is_some_and(|t| Obj::ptr_eq(t, &o)));
-        f.release_plain(&caller);
-        assert!(f.this().is_none() && !f.has_info(THIS_BORROWED));
-        assert!(!f.has_info(super::call_info::HELD));
-        assert_eq!(o.refcount(), 2);
-        // SAFETY: as above.
-        unsafe { f.set_borrowed_this(&o) };
-        f.clear_for_reuse(&empty);
-        assert!(f.this().is_none() && !f.has_info(THIS_BORROWED));
-        assert_eq!(o.refcount(), 2);
-        // SAFETY: as above.
-        unsafe { f.set_borrowed_this(&o) };
-        f.clear_for_pool(&empty);
-        assert!(f.this().is_none() && !f.has_info(THIS_BORROWED));
-        assert_eq!(o.refcount(), 2);
-        // SAFETY: as above.
-        unsafe { f.set_borrowed_this(&o) };
-        drop(f);
-        assert_eq!(o.refcount(), 2);
-        drop(caller);
-        assert_eq!(o.refcount(), 1);
-    }
-
-    /// A borrowed `$this` handed out to change (`this_mut`: a closure's
-    /// binding, a `__call` frame's) is counted first, so the handle taken
-    /// is one of its own.
-    #[test]
-    fn this_mut_counts_a_borrowed_this() {
-        let empty = Code::new(OpArray::default());
-        let o = Obj::dummy("C");
-        let mut f = Frame::new_pooled(empty);
-        // SAFETY: `o` outlives `f`.
-        unsafe { f.set_borrowed_this(&o) };
-        assert_eq!(o.refcount(), 1);
-        let taken = f.this_mut().take();
-        assert!(!f.has_info(super::call_info::THIS_BORROWED));
-        assert_eq!(o.refcount(), 2);
-        drop(taken);
-        assert_eq!(o.refcount(), 1);
-        drop(f);
-        assert_eq!(o.refcount(), 1);
-    }
-
-    /// A frame a suspended fiber takes off the stack (`split_off`) counts
-    /// its borrowed `$this`: it may outlive its caller's hold (the fiber
-    /// kept after the caller returned), and is then released as any other.
-    #[test]
-    fn split_off_counts_a_borrowed_this() {
-        let empty = Code::new(OpArray::default());
-        let o = Obj::dummy("C");
-        let mut stack = super::FrameStack::new();
-        let mut caller = Frame::new_pooled(empty.clone());
-        *caller.this_mut() = Some(o.clone());
-        let mut callee = Frame::new_pooled(empty);
-        // SAFETY: the caller holds `o` until the callee is split off and
-        // counts it.
-        unsafe { callee.set_borrowed_this(&o) };
-        stack.push(caller);
-        stack.push(callee);
-        assert_eq!(o.refcount(), 2);
-        let taken = stack.split_off(1);
-        assert_eq!(o.refcount(), 3);
-        assert!(!taken[0].has_info(super::call_info::THIS_BORROWED));
-        // The caller goes first: the fiber's frame still holds the object.
-        stack.clear();
-        assert_eq!(o.refcount(), 2);
-        drop(taken);
-        assert_eq!(o.refcount(), 1);
-    }
-
-    /// A static call's scopes held uncounted (`Name::m()`, as php-src's
-    /// `ce` pointers): the releases forget them, and a fiber taking the
-    /// frame off the stack counts them (it may outlive the class table),
-    /// releasing them as counted handles after.
-    #[test]
-    fn borrowed_static_scopes_are_forgotten_or_counted_off_the_stack() {
-        let vm = crate::Vm::new(&crate::VmOptions::default(), Box::new(std::io::sink()));
-        let cls = vm.find_class(b"stdclass").expect("stdClass is declared");
-        let base = Rc::strong_count(&cls);
-        let empty = Code::new(OpArray::default());
-        let caller = Frame::new_pooled(empty.clone());
-        let mut f = Frame::new_pooled(empty.clone());
-        // SAFETY: `cls` (and the table) outlive `f`'s uses below.
-        unsafe { f.set_borrowed_scopes(Rc::as_ptr(&cls), Rc::as_ptr(&cls)) };
-        assert_eq!(Rc::strong_count(&cls), base);
-        f.release_plain(&caller);
-        assert!(f.scope().is_none() && f.called().is_none() && !f.scopes_borrowed);
-        assert_eq!(Rc::strong_count(&cls), base);
-        // SAFETY: as above.
-        unsafe { f.set_borrowed_scopes(Rc::as_ptr(&cls), Rc::as_ptr(&cls)) };
-        let mut stack = super::FrameStack::new();
-        stack.push(caller);
-        stack.push(f);
-        let taken = stack.split_off(1);
-        assert!(!taken[0].scopes_borrowed);
-        assert_eq!(Rc::strong_count(&cls), base + 2);
-        drop(stack);
-        drop(taken);
-        assert_eq!(Rc::strong_count(&cls), base);
-        drop(vm);
-    }
-
-    /// `call_info::CALLER_TAPED` belongs to the call that set it: a
-    /// planned call sets it with `PLAIN`, any other call that marks its
-    /// frame plain clears it, and so does every release, so the return of
-    /// a later call in the same frame never takes it for its own.
-    #[test]
-    fn caller_taped_is_set_by_a_planned_call_and_cleared_by_any_other() {
-        let empty = Code::new(OpArray::default());
-        let caller = Frame::new_pooled(empty.clone());
-        let mut f = Frame::new_pooled(empty.clone());
-        f.init_planned(None, None, false, 0, 0);
-        assert!(f.plain() && f.caller_taped());
-        f.release_plain(&caller);
-        assert!(!f.plain() && !f.caller_taped());
-        f.init_planned(None, None, false, 0, 0);
-        f.set_plain(true);
-        assert!(f.plain() && !f.caller_taped());
-        f.init_planned(None, None, false, 0, 0);
-        f.clear_for_reuse(&empty);
-        assert!(!f.plain() && !f.caller_taped());
     }
 }
 

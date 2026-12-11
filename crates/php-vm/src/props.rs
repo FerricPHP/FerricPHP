@@ -39,120 +39,6 @@ const G_UNSET: u8 = 3;
 /// cloned that was already re-initialized (`IS_PROP_REINITABLE` cleared).
 const G_REINIT: u8 = 4;
 
-/// Whether `ZEND_NEW` of `cls` needs nothing from the VM once its default
-/// properties are evaluated ([`new_plain`]'s test of the class).
-#[inline]
-pub(crate) fn plain_new_class(cls: &Class) -> bool {
-    !(cls.flags & NOT_INSTANTIABLE != 0
-        || cls.magic.construct.is_some()
-        || cls.hooks.is_some()
-        || cls.internal == InternalKind::Throwable
-        || (cls.lc_name.len() == 9 && cls.lc_name.as_bytes() == b"generator"))
-}
-
-/// `ZEND_NEW` of `cls` when it needs nothing from the VM: an
-/// instantiable class (not `Generator`) with no constructor, no internal
-/// hooks (`create_object`, `get_constructor`), not a `Throwable` (whose
-/// file and line are recorded) and whose default properties are already
-/// evaluated (`ZEND_ACC_CONSTANTS_UPDATED`): the new object, its slots
-/// copied from `default_properties_table` (`object_properties_init`).
-/// `None`, having done nothing, otherwise ([`Vm::instantiate`] and the
-/// constructor call then run).
-#[inline]
-pub(crate) fn new_plain(cls: &Rc<Class>) -> Option<Obj> {
-    if !plain_new_class(cls) {
-        return None;
-    }
-    let defaults = cls.defaults.try_borrow().ok()?;
-    let o = object::new_object_from_defaults(cls.clone(), defaults.as_deref()?);
-    Some(o)
-}
-
-/// `ZEND_NEW` of `cls` with a constructor, when the object needs nothing
-/// from the VM (as for [`new_plain`]) and the constructor is public (no
-/// scope check) and not static: the new object, its slots copied from
-/// `default_properties_table`, with the constructor call on it pushed onto
-/// `calls` (`zend_vm_stack_push_call_frame` with `ZEND_CALL_RELEASE_THIS`),
-/// built in place. That is the pending call `Vm::op_new` pushes for such a
-/// class, with nothing else done in between that could be observed (the
-/// class has no `get_constructor` hook to run on the object first).
-/// `None`, having done nothing, otherwise (the generic op then runs).
-#[inline]
-pub(crate) fn new_with_ctor(
-    cls: Rc<Class>,
-    calls: &mut Vec<crate::vm::PendingCall>,
-) -> Option<Obj> {
-    let (func, scope) = ctor_call(&cls)?;
-    let o = new_for_ctor(&cls)?;
-    let this = o.clone();
-    calls.extend(std::iter::once_with(move || crate::vm::PendingCall {
-        this: Some(this),
-        scope: Some(scope),
-        called: Some(cls),
-        is_ctor: true,
-        ..crate::vm::PendingCall::new(func)
-    }));
-    Some(o)
-}
-
-/// The constructor of `cls` and its declaring class (`Vm::op_new`'s
-/// `scope`: a constructor inherited from a parent is scoped to it) when
-/// [`new_with_ctor`] applies to the class: an instantiable class (not
-/// `Generator`) without internal hooks, not a `Throwable`, whose
-/// constructor is public and not static. Nothing is created.
-#[inline]
-pub(crate) fn ctor_call(cls: &Rc<Class>) -> Option<(crate::func::Func, Rc<Class>)> {
-    if cls.flags & NOT_INSTANTIABLE != 0
-        || cls.hooks.is_some()
-        || cls.internal == InternalKind::Throwable
-        || (cls.lc_name.len() == 9 && cls.lc_name.as_bytes() == b"generator")
-    {
-        return None;
-    }
-    let ctor = cls.magic.construct.as_ref()?;
-    if ctor.visibility() != flags::PUBLIC || ctor.is_static() {
-        return None;
-    }
-    let scope = if std::rc::Weak::as_ptr(&ctor.scope) == Rc::as_ptr(cls) {
-        cls.clone()
-    } else {
-        ctor.scope.upgrade()?
-    };
-    Some((ctor.func.clone(), scope))
-}
-
-/// [`ctor_call`] without the handles, for a caller that makes no call (a
-/// constructor run as stores, `exec/tape/calls.rs`): the constructor's
-/// function and the address of its declaring class (the scope its frame
-/// would have), under the same conditions.
-#[inline]
-pub(crate) fn ctor_ref(cls: &Rc<Class>) -> Option<(&crate::func::Func, usize)> {
-    if cls.flags & NOT_INSTANTIABLE != 0
-        || cls.hooks.is_some()
-        || cls.internal == InternalKind::Throwable
-        || (cls.lc_name.len() == 9 && cls.lc_name.as_bytes() == b"generator")
-    {
-        return None;
-    }
-    let ctor = cls.magic.construct.as_ref()?;
-    if ctor.visibility() != flags::PUBLIC || ctor.is_static() || ctor.scope.strong_count() == 0 {
-        return None;
-    }
-    Some((&ctor.func, std::rc::Weak::as_ptr(&ctor.scope) as usize))
-}
-
-/// The object [`new_with_ctor`] creates for a class [`ctor_call`]
-/// accepted: its slots copied from `default_properties_table`. `None`,
-/// having created nothing, when the defaults are not evaluated yet.
-#[inline]
-pub(crate) fn new_for_ctor(cls: &Rc<Class>) -> Option<Obj> {
-    let defaults = cls.defaults.try_borrow().ok()?;
-    Some(object::new_object_from_defaults(
-        cls.clone(),
-        defaults.as_deref()?,
-    ))
-}
-
 impl Vm {
     /// Whether an object is an instance of the (lower-case) class name.
     pub(crate) fn instance_of(&self, o: &Obj, lc: &[u8]) -> bool {
@@ -516,163 +402,6 @@ impl Vm {
             Some(Kind::Reference(_)) | None => None,
             Some(_) => Some(slot),
         }
-    }
-
-    /// The slot of the declared property `name` of `o` that `$o->$name`
-    /// (a name held by a variable) reads (`write` false) or assigns
-    /// without any further dispatch, as the frame's scope `scope` sees it:
-    /// `zend_get_property_offset`'s answer (`Zend/zend_object_handlers.c`)
-    /// for a declared, non-static, non-hooked property accessible from
-    /// `scope` — public, or any declared by `scope` itself when that is
-    /// the object's class — holding a value that is not a reference; for a
-    /// write also untyped, not readonly and without asymmetric
-    /// visibility, or unset in a class without `__set`. Mirrors
-    /// [`Vm::lookup_prop`]: when the scope is another class that declares
-    /// a private property of that name, `None` (the scope's own property
-    /// may be the one meant). `None` sends the access to the generic path.
-    pub(crate) fn dyn_prop_slot(
-        o: &Obj,
-        name: &ZStr,
-        write: bool,
-        scope: Option<&Rc<Class>>,
-    ) -> Option<usize> {
-        let data = object::data(o);
-        let cls = &data.class;
-        if cls.hooks.is_some() || data.lazy.borrow().is_some() {
-            std::hint::cold_path();
-            return None;
-        }
-        let pi = cls.prop_map.get(name)?;
-        let own_scope = scope.is_some_and(|s| Rc::ptr_eq(s, cls));
-        if !own_scope {
-            if scope.is_some_and(|s| {
-                s.prop_map
-                    .get(name)
-                    .is_some_and(|sp| sp.visibility() == flags::PRIVATE)
-            }) {
-                std::hint::cold_path();
-                return None;
-            }
-            if pi.visibility() != flags::PUBLIC {
-                std::hint::cold_path();
-                return None;
-            }
-        } else if pi.visibility() == flags::PRIVATE
-            && !pi.class.eq_ignore_ascii_case(cls.name.as_bytes())
-        {
-            std::hint::cold_path();
-            return None;
-        }
-        let blocked = flags::STATIC
-            | flags::VIRTUAL
-            | if write {
-                flags::READONLY | flags::SET_MASK
-            } else {
-                0
-            };
-        if pi.flags & blocked != 0 || pi.hooks.is_some() || (write && pi.ty.is_some()) {
-            std::hint::cold_path();
-            return None;
-        }
-        let slot = pi.slot as usize;
-        match data.slots.borrow().get(slot).map(Value::kind) {
-            Some(Kind::Undef) => (write && cls.magic.set.is_none()).then_some(slot),
-            Some(Kind::Reference(_)) | None => None,
-            Some(_) => Some(slot),
-        }
-    }
-
-    /// The object and property name of a `$this->$name` / `$cv->$name`
-    /// place of the running frame (`pid`): the name a variable holds as a
-    /// string, the object the frame's `$this` or a variable holds
-    /// directly.
-    fn dyn_prop_target(&self, pid: crate::opcode::PlaceId) -> Option<(Obj, ZStr)> {
-        use crate::opcode::{Operand, PlaceBase, Seg};
-        let f = self.frame();
-        let p = f.code().places.get(pid as usize)?;
-        let [Seg::Prop(Operand::Cv(n))] = p.segs.as_slice() else {
-            return None;
-        };
-        let Some(Kind::Str(name)) = f
-            .slots
-            .cvs()
-            .get(*n as usize)
-            .and_then(crate::vm::CvSlot::get)
-            .map(Value::kind)
-        else {
-            return None;
-        };
-        let obj = match p.base {
-            PlaceBase::This => f.this().cloned()?,
-            PlaceBase::Cv(c) => match f
-                .slots
-                .cvs()
-                .get(c as usize)
-                .and_then(crate::vm::CvSlot::get)
-                .map(Value::kind)
-            {
-                Some(Kind::Object(o)) => o.clone(),
-                _ => return None,
-            },
-            _ => return None,
-        };
-        Some((obj, name.clone()))
-    }
-
-    /// `$this->$name` / `$cv->$name` read (`Fetch` of the place `pid` in
-    /// `Read` or `Is` mode) of a declared property ([`Vm::dyn_prop_slot`]),
-    /// without the generic place walk. `None`: nothing done.
-    pub(crate) fn fetch_dyn_prop_fast(
-        &mut self,
-        pid: crate::opcode::PlaceId,
-        mode: FetchMode,
-    ) -> Option<Value> {
-        if mode == FetchMode::List {
-            return None;
-        }
-        let (o, name) = self.dyn_prop_target(pid)?;
-        let slot = Self::dyn_prop_slot(&o, &name, false, self.frame().scope())?;
-        let slots = object::data(&o).slots.borrow();
-        slots.get(slot).cloned().and_then(Value::into_opt)
-    }
-
-    /// `$this->$name = v` / `$cv->$name = v` (`Assign` to the place `pid`)
-    /// of a declared property ([`Vm::dyn_prop_slot`]), as
-    /// `write_property_ex` stores into a plain slot. `Err(v)`: nothing
-    /// done, the value handed back.
-    pub(crate) fn assign_dyn_prop_fast(
-        &mut self,
-        pid: crate::opcode::PlaceId,
-        v: Value,
-    ) -> Result<Value, Value> {
-        if v.ty_in(php_runtime::tymask::REFERENCE) {
-            std::hint::cold_path();
-            return Err(v);
-        }
-        let Some((o, name)) = self.dyn_prop_target(pid) else {
-            std::hint::cold_path();
-            return Err(v);
-        };
-        let Some(slot) = Self::dyn_prop_slot(&o, &name, true, self.frame().scope()) else {
-            std::hint::cold_path();
-            return Err(v);
-        };
-        let data = object::data(&o);
-        let mut slots = data.slots.borrow_mut();
-        let Some(cell) = slots.get_mut(slot) else {
-            std::hint::cold_path();
-            return Err(v);
-        };
-        let old = cell.replace(v.clone());
-        drop(slots);
-        data.set_slot_unset(slot, false);
-        if let Some(old) = &old {
-            if !old.is_plain() {
-                crate::gc::possible_root(old);
-            }
-        }
-        drop(old);
-        Ok(v)
     }
 
     /// Reads `$o->name`.
@@ -2942,16 +2671,6 @@ impl Vm {
         Ok(Value::Object(n))
     }
 
-    /// `clone $cv` of a variable holding an object [`Vm::clone_plain`]
-    /// handles; `None` (nothing changed) otherwise.
-    pub(crate) fn clone_cv_plain(&mut self, cv: u32) -> Option<Value> {
-        let o = self.frame().peek_cv(cv, |s| match s.map(Value::kind) {
-            Some(Kind::Object(o)) => Some(o.clone()),
-            _ => None,
-        })?;
-        self.clone_plain(&o).map(Value::Object)
-    }
-
     /// `clone` of an object that needs none of [`Vm::clone_value`]'s
     /// special cases: a class without `__clone`, clone hook or enum/uncloneable
     /// flag, an instance with no lazy or internal state, no reordered
@@ -3023,12 +2742,6 @@ pub(crate) fn clone_plain_raw(o: &Obj) -> Option<Obj> {
     }
     drop(src);
     Some(n)
-}
-
-/// Whether a class declares a readonly property (what
-/// `Vm::clear_reinit` looks for).
-pub(crate) fn has_readonly_prop(cls: &crate::class::Class) -> bool {
-    cls.props.iter().any(|p| p.is_readonly())
 }
 
 /// The mangled property-table key of a declared property.
@@ -3120,16 +2833,6 @@ fn parent_backing_set(vm: &mut Vm, a: &mut crate::func::Args) -> VmResult<Value>
 }
 
 impl Vm {
-    /// `parent::$prop::get()` / `::set()`.
-    #[allow(clippy::needless_pass_by_value)]
-    pub(crate) fn op_init_parent_hook(&mut self, prop: ZStr, set: bool) -> VmResult<()> {
-        let this = self.frame().this().cloned();
-        let called = self.frame().called().cloned();
-        let call = self.parent_hook_call(prop, set, this, called)?;
-        self.frame_mut().calls_mut().push(call);
-        Ok(())
-    }
-
     /// `ZEND_INIT_PARENT_PROPERTY_HOOK_CALL`: the call `parent::$prop::get()`
     /// or `::set()` makes in a hook running on `this`: the parent class's
     /// hook, or its backing value's read or write when it has none

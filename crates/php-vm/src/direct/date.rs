@@ -85,20 +85,3 @@ pub(super) fn timezone_name_get(vm: &Vm, args: &[&Value]) -> Option<Value> {
 pub(super) fn date_get_last_errors(vm: &Vm, args: &[&Value]) -> Option<Value> {
     date_in_place(vm, date_fn::GET_LAST_ERRORS, args)
 }
-
-/// Whether the direct function named `name` changes its object when it
-/// answers. Evaluating one to see whether its arguments have the shape,
-/// and then running the framed handler, would apply the change twice.
-pub(super) fn stateful(name: &[u8]) -> bool {
-    matches!(
-        name,
-        b"date_modify"
-            | b"date_add"
-            | b"date_sub"
-            | b"date_timezone_set"
-            | b"date_time_set"
-            | b"date_date_set"
-            | b"date_isodate_set"
-            | b"date_timestamp_set"
-    )
-}

@@ -213,7 +213,6 @@ impl ImageBuilder {
             filename: original.filename.clone(),
             strict_types: original.strict_types,
             decls: self.table(&original.decls),
-            lowered: crate::exec::tape::Lowered::default(),
             cv_index: std::cell::OnceCell::new(),
         });
         self.code.insert(key, code.clone());
