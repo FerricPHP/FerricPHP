@@ -9408,7 +9408,13 @@ impl ZendCompile {
         }
         let line = self.line;
         let span = callback.span;
-        Some((|| {
+        // `zend_partial_apply` declines it (`assert()`, more than one
+        // placeholder, a variadic placeholder after named arguments): the
+        // ordinary call.
+        pipe_partial_apply(callback, &Expr::new(ExprKind::Int(0), span))?;
+        let ops_before = self.ops.len();
+        let t_before = self.t;
+        let r = (|| -> R<Option<Znode>> {
             // The class (`self`/`parent`/`static` and a name: in the loop as
             // written; an expression: evaluated now, a temporary).
             let class_node = match &callback.kind {
@@ -9450,6 +9456,12 @@ impl ZendCompile {
             let arr = self.compile_expr(array)?;
             if let Znode::Const(v) = &arr {
                 if v.ty() != php_runtime::ty::ARRAY {
+                    // `goto fail` (`T--`): the ordinary call, when nothing
+                    // was emitted for it yet.
+                    if self.ops.len() == ops_before {
+                        self.t = t_before;
+                        return Ok(None);
+                    }
                     return Err(unsup());
                 }
             }
@@ -9528,8 +9540,13 @@ impl ZendCompile {
             if let Some(c @ (Znode::Tmp(_) | Znode::Var(_))) = class_node {
                 self.emit_op(op::FREE, c, Znode::Unused, false);
             }
-            Ok(result)
-        })())
+            Ok(Some(result))
+        })();
+        match r {
+            Ok(Some(z)) => Some(Ok(z)),
+            Ok(None) => None,
+            Err(e) => Some(Err(e)),
+        }
     }
 
     /// `zend_compile_static_var`: a function's `static $x = init;`: the

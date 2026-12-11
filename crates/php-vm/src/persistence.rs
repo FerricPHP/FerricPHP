@@ -157,7 +157,18 @@ impl ImageBuilder {
     fn expr(&mut self, expr: &ConstExpr) -> ConstExpr {
         match expr {
             ConstExpr::Value(v) => ConstExpr::Value(v.clone()),
-            ConstExpr::Code(code) => ConstExpr::Code(self.code(code)),
+            ConstExpr::Code(code) => {
+                let copy = self.code(code);
+                // Its op array on C's ops (`Vm::eval_const_expr` runs it),
+                // copied with the code, as a function's is.
+                if let Some(oa) = code.zend.get() {
+                    if copy.zend.get().is_none() {
+                        let c = self.zend_op_array(oa, std::ptr::null());
+                        let _ = copy.zend.set(c);
+                    }
+                }
+                ConstExpr::Code(copy)
+            }
         }
     }
 
