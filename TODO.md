@@ -277,8 +277,11 @@ optimization log these came from, with its landed-change tables, is git history:
   clone, the dynamic-table name clones, `lazy_object_for`'s handle clone — the
   latter skipped entirely when the LAZY flag says the object cannot be lazy). The
   remaining 12 measured instructions are below the profiler's resolution, so the
-  next cut starts by localizing them (read-only vs write-only microbench variants
-  diffed against C). Also pending: `FetchObjFull`'s cold placement (8.98% of the
+  next cut starts by localizing them: read-only vs write-only microbench variants
+  diffed against C 8.5 (12 Dec) put the read path at parity (1235 vs 1253, we are
+  9 instructions an iteration under C) and the write path over (1232 vs 1196, 18
+  over) — the remaining error is in the write path, not the read path. Also
+  pending: `FetchObjFull`'s cold placement (8.98% of the
   12 Dec profile's samples; a separate measured experiment, checked against
   `perf/bench/prop_read.php` since it affects all non-const-name reads), and
   hoisting one `data(o)` reference over the whole dyn read/write path
