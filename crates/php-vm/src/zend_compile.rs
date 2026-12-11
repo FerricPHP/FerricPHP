@@ -209,6 +209,15 @@ pub struct ZendCompile {
     /// Compiling a closure's body: its scope is not known at compile time
     /// (`zend_is_scope_known`), as the closure may be rebound.
     in_closure: bool,
+    /// `CG(context).active_property_info_name`: the property whose hook
+    /// (or default value, or attributes) is being compiled, for
+    /// `__PROPERTY__`. A closure in a hook has none
+    /// (`zend_oparray_context_begin`).
+    prop_name: Option<ZStr>,
+    /// The next expression memoized is a call compiled as a variable
+    /// (`zend_compile_var_inner` under `CG(memoize_mode)`:
+    /// `zend_compile_memoized_expr(result, ast, BP_VAR_W)`).
+    memoize_w: bool,
     /// Compiling a trait's method (or a closure in one): `self` is the
     /// class using the trait, not known at compile time
     /// (`zend_is_scope_known`); `__CLASS__` is found at run time.
@@ -3370,10 +3379,13 @@ impl ZendCompile {
             | ExprKind::MethodCall {
                 nullsafe: false, ..
             }
-            | ExprKind::StaticCall { .. } => {
+            | ExprKind::StaticCall { .. }
+            | ExprKind::Pipe { .. } => {
                 self.func_arg = true;
+                self.memoize_w = self.memoize_mode != 0;
                 let n = self.compile_expr(e);
                 self.func_arg = false;
+                self.memoize_w = false;
                 let Znode::Var(v) = n? else {
                     return Err(unsup());
                 };
@@ -3756,6 +3768,9 @@ impl ZendCompile {
     /// the remembered node.
     fn compile_memoized_expr(&mut self, e: &Expr) -> R<Znode> {
         let key = std::ptr::from_ref(e);
+        // (`zend_compile_var_inner`: a call or a pipe compiled as a
+        // variable is memoized for `BP_VAR_W`, its result a `VAR`.)
+        let var = std::mem::take(&mut self.memoize_w);
         if self.memoize_mode == MEMOIZE_FETCH {
             return self
                 .memoized
@@ -3765,12 +3780,23 @@ impl ZendCompile {
                 .ok_or_else(|| unsup());
         }
         let mode = std::mem::replace(&mut self.memoize_mode, 0);
+        let fa = std::mem::replace(&mut self.func_arg, var);
         let r = self.compile_expr(e);
+        self.func_arg = fa;
         self.memoize_mode = mode;
         let r = r?;
         let memo = match &r {
             Znode::Tmp(_) => self.emit_op(op::COPY_TMP, r.clone(), Znode::Unused, true).1,
-            Znode::Var(_) => return Err(unsup()),
+            // `zend_emit_op(&memoized_result, ZEND_COPY_TMP, result, NULL)`:
+            // a `VAR`'s copy is a `VAR`.
+            Znode::Var(_) => {
+                let (at, n) = self.emit_op(op::COPY_TMP, r.clone(), Znode::Unused, true);
+                let Znode::Tmp(t) = n else {
+                    return Err(unsup());
+                };
+                self.ops[at].result_type = crate::zend_op::IS_VAR;
+                Znode::Var(t)
+            }
             n => n.clone(),
         };
         self.memoized.push((key, memo));
@@ -4141,7 +4167,10 @@ impl ZendCompile {
                     .as_deref()
                     .map_or_else(ZStr::empty, ZStr::from),
             ),
-            MagicConst::Trait | MagicConst::Property => Value::Str(ZStr::empty()),
+            // `CG(context).active_property_info_name`: the property whose
+            // hook, default value or attributes are being compiled.
+            MagicConst::Property => Value::Str(self.prop_name.clone().unwrap_or_else(ZStr::empty)),
+            MagicConst::Trait => Value::Str(ZStr::empty()),
         })
     }
 
@@ -4851,7 +4880,19 @@ impl ZendCompile {
             // part of this chain, `zend_short_circuiting_mark_inner`).
             _ => {
                 self.sc_inner = is_short_circuited_kind(cur);
-                self.compile_expr(cur)?
+                // `zend_compile_var_inner` under memoization (`??=`'s
+                // target): a call or a pipe is memoized for `BP_VAR_W`.
+                self.memoize_w = self.memoize_mode != 0
+                    && matches!(
+                        &cur.kind,
+                        ExprKind::Call { .. }
+                            | ExprKind::MethodCall { .. }
+                            | ExprKind::StaticCall { .. }
+                            | ExprKind::Pipe { .. }
+                    );
+                let n = self.compile_expr(cur);
+                self.memoize_w = false;
+                n?
             }
         };
         let mut delayed = Vec::with_capacity(chain.len());
@@ -5947,6 +5988,7 @@ impl ZendCompile {
     ///
     /// # Errors
     /// [`Unsupported`] for what is not ported yet.
+    #[allow(clippy::too_many_arguments)] // the compile context of a constant expression
     pub fn compile_const_expr(
         e: &Expr,
         ns: NsCtx,
@@ -5954,11 +5996,15 @@ impl ZendCompile {
         class: Option<(ZStr, bool)>,
         strict_types: bool,
         closure_decl: Option<ClosureDeclLookup>,
+        in_closure: bool,
+        prop_name: Option<ZStr>,
     ) -> R<ZendCompile> {
         let mut f = ZendCompile {
             ns,
             strict_types,
             closure_decl,
+            in_closure,
+            prop_name,
             const_expr: true,
             filename: Some(filename),
             class_lc: class
@@ -6062,6 +6108,13 @@ impl ZendCompile {
             class_name: self.class_name.clone(),
             class_methods: self.class_methods.clone(),
             class_consts: self.class_consts.clone(),
+            // A hook's method is `$prop::get` or `$prop::set`
+            // (`zend_compile_property_hooks`: `active_property_info_name`).
+            prop_name: m.name.name.strip_prefix(b"$").and_then(|n| {
+                n.iter()
+                    .position(|&b| b == b':')
+                    .map(|i| ZStr::from(&n[..i]))
+            }),
             ..ZendCompile::default()
         };
         f.is_generator = m.is_generator;

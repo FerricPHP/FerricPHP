@@ -613,8 +613,10 @@ impl Vm {
                 })
             });
             // Not when resumed by its destruction (`zend_fiber_object_destroy`
-            // leaves the link the suspension cleared).
-            b.prev_execute_data = if d.destroyed {
+            // leaves the link the suspension cleared), and never for a
+            // `_ZendTestFiber` (`zend_test_fiber_execute` zeroes its bottom
+            // frame: a backtrace ends inside the fiber).
+            b.prev_execute_data = if d.destroyed || d.kind == FiberKind::Test {
                 std::ptr::null_mut()
             } else {
                 resumer_ced

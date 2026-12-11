@@ -1343,7 +1343,15 @@ impl Compiler<'_> {
             literals: f.literals,
             places: f.places,
             cv_names: f.cv_names,
-            num_tmps: f.num_tmps,
+            // A file's code keeps one temporary: where an include made by
+            // code on C's ops leaves its value in the old main frame
+            // (`Vm::zend_include`), whether or not the file itself
+            // includes anything (`zend_test_compile_string`'s code may).
+            num_tmps: if is_main {
+                f.num_tmps.max(1)
+            } else {
+                f.num_tmps
+            },
             num_iters: f.num_iters,
             num_finally: f.num_finally,
             num_statics: f.num_statics,
@@ -1827,6 +1835,11 @@ impl Compiler<'_> {
             class,
             self.strict_types,
             Some(closure_decl),
+            // `zend_is_scope_known`: not in a closure, which can be bound
+            // to another scope (its attributes' `self` is the bound one).
+            self.closure_depth > 0,
+            // `CG(context).active_property_info_name` (`__PROPERTY__`).
+            self.hook_prop.as_deref().map(ZStr::from),
         ) else {
             refused(&crate::zend_compile::unsupported_what());
             return None;

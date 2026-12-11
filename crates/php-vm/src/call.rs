@@ -1233,7 +1233,27 @@ impl Vm {
         for (i, v) in args.values.iter().take(n).enumerate() {
             // SAFETY: the C-ops call frame's `n` argument slots, holding
             // unowned bits; a bitwise copy of the owned value replaces them.
-            unsafe { std::ptr::write(slots.add(i), std::ptr::read(v)) };
+            unsafe {
+                let slot = slots.add(i);
+                // `zend_parse_arg_long_weak`, `_double_weak`, `_bool_weak`:
+                // a null, a bool or a number coerced to another scalar goes
+                // to the handler's own variable; the argument stays as it
+                // was passed (a backtrace shows `NULL`). (A string's
+                // conversion is made in place, `convert_to_string`.)
+                if !(*slot).is_refcounted()
+                    && (*slot).ty() != v.ty()
+                    && matches!(
+                        v.ty(),
+                        php_runtime::ty::LONG
+                            | php_runtime::ty::DOUBLE
+                            | php_runtime::ty::TRUE
+                            | php_runtime::ty::FALSE
+                    )
+                {
+                    continue;
+                }
+                std::ptr::write(slot, std::ptr::read(v));
+            }
         }
     }
 

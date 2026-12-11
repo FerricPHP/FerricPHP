@@ -461,6 +461,7 @@ impl Vm {
         self.observer.release_table();
         self.observer = crate::observer::ObserverState::default();
         self.user_opcode_handlers.clear();
+        crate::observer::clear_user_opcodes();
         self.ext = crate::builtins::ExtState::default();
         // What a request in progress holds, as a fresh VM starts it: a
         // throw the tape left for its caller (an out-of-memory error in a

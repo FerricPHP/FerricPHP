@@ -714,3 +714,14 @@ pub const OPCODE_NAMES: [Option<&str>; 214] = [
 pub fn zend_get_opcode_name(opcode: u8) -> Option<&'static str> {
     OPCODE_NAMES.get(usize::from(opcode)).copied().flatten()
 }
+
+/// `zend_get_opcode_id`: the first opcode whose name starts with `name`
+/// (`strncmp` over the given length); `None` for C's
+/// `ZEND_VM_LAST_OPCODE + 1`.
+#[must_use]
+pub fn zend_get_opcode_id(name: &[u8]) -> Option<u8> {
+    OPCODE_NAMES[..OPCODE_NAMES.len() - 1]
+        .iter()
+        .position(|n| n.is_some_and(|n| n.as_bytes().starts_with(name)))
+        .and_then(|i| u8::try_from(i).ok())
+}

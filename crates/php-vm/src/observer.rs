@@ -76,10 +76,22 @@ fn zend_opcode_name(op: &Op) -> Option<&'static str> {
 /// (`ZEND_USER_OPCODE_DISPATCH`).
 pub type UserOpcodeHandler = fn(&mut Vm, &str);
 
-/// The Zend opcodes the compiler can hook (each is one instruction kind
-/// here): `ZEND_ADD` is a non-constant `+`; the silence pair brackets
-/// an `@` expression.
-const HOOKABLE_OPCODES: &[&str] = &["ZEND_ADD", "ZEND_BEGIN_SILENCE", "ZEND_END_SILENCE"];
+thread_local! {
+    /// `zend_user_opcodes[]`: the opcodes with a user handler (C's table
+    /// holds `ZEND_USER_OPCODE` for them), a bit each.
+    static USER_OPCODES: std::cell::Cell<[u64; 4]> = const { std::cell::Cell::new([0; 4]) };
+}
+
+/// Whether `opcode` has a user handler (`zend_user_opcodes[opcode] ==
+/// ZEND_USER_OPCODE`), as `zend_vm_set_opcode_handler` asks it.
+pub(crate) fn has_user_opcode_handler(opcode: u8) -> bool {
+    USER_OPCODES.with(|u| u.get()[usize::from(opcode >> 6)] >> (opcode & 63) & 1 != 0)
+}
+
+/// No opcode has a user handler any more (a request's end).
+pub(crate) fn clear_user_opcodes() {
+    USER_OPCODES.with(|u| u.set([0; 4]));
+}
 
 /// A fiber context as the fiber observers see it (`zend_fiber_context`,
 /// `Zend/zend_fibers.h`).
@@ -234,11 +246,22 @@ impl Vm {
     /// such as `ZEND_ADD`). Returns false, installing nothing, for opcodes
     /// the compiler cannot hook.
     pub fn set_user_opcode_handler(&mut self, opcode: &str, handler: UserOpcodeHandler) -> bool {
-        let Some(&name) = HOOKABLE_OPCODES.iter().find(|n| **n == opcode) else {
+        // `zend_get_opcode_id`, as `observer_set_user_opcode_handler`
+        // finds the opcode of a name.
+        let Some(id) = crate::zend_op::zend_get_opcode_id(opcode.as_bytes()) else {
+            return false;
+        };
+        let Some(name) = crate::zend_op::zend_get_opcode_name(id) else {
             return false;
         };
         self.user_opcode_handlers.retain(|(n, _)| *n != name);
         self.user_opcode_handlers.push((name, handler));
+        // `zend_user_opcodes[opcode] = ZEND_USER_OPCODE`.
+        USER_OPCODES.with(|u| {
+            let mut bits = u.get();
+            bits[usize::from(id >> 6)] |= 1 << (id & 63);
+            u.set(bits);
+        });
         true
     }
 

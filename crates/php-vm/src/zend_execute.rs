@@ -6316,6 +6316,29 @@ unsafe fn zend_do_fcall_handler<const OBS: bool>(
                 {
                     vm.check_nodiscard_call(&pending)?;
                 }
+                // `$closure->__invoke()` (`zend_get_closure_invoke_method`):
+                // `Closure::__invoke` is an internal function whose frame
+                // calls the closure (`ZEND_METHOD(Closure, __invoke)`'s
+                // `call_user_function_named`): the closure's caller is that
+                // frame, named as itself with the closure its object, and
+                // its arguments are an internal caller's (no
+                // `strict_types`, no "called in" in their errors).
+                if matches!(&pending.func, crate::func::Func::User(_))
+                    && pending
+                        .magic_name()
+                        .is_some_and(|m| m.eq_ignore_ascii_case(b"__invoke"))
+                    && !pending.is_magic_trampoline()
+                {
+                    rec.name = ZStr::from("__invoke");
+                    rec.class = Some(ZStr::from("Closure"));
+                    rec.has_this = true;
+                    pending.strict = false;
+                    vm.current_execute_data = call;
+                    if let Some(c) = &pending.closure {
+                        set_frame_this(call, c.clone());
+                        (*call).add_call_flag(crate::vm_stack::call_info::RELEASE_THIS);
+                    }
+                }
                 // A user method on the old ops runs from the calling frame
                 // (the old frames are its frame); anything else from the
                 // call's.
@@ -9538,9 +9561,16 @@ unsafe fn zend_verify_return_type_handler<const T1: u8>(
             .scope_lc
             .as_ref()
             .and_then(|lc| vm.classes.get(lc.as_slice()).cloned());
+        // `zend_value_instanceof_static`: `static` is the called scope
+        // (`zend_get_called_scope(EG(current_execute_data))`).
+        let called = if ty.mask & crate::types::mask::STATIC != 0 {
+            frame_called(vm, ex)
+        } else {
+            None
+        };
         let ctx = crate::typecheck::TypeCtx {
             scope: scope.as_ref(),
-            called: None,
+            called: called.as_ref(),
             strict: oa.strict_types,
             internal_arg: None,
         };
@@ -15492,10 +15522,53 @@ impl<const NS: bool> OpBody for InitFcallByName<NS> {
     }
 }
 
-/// `zend_vm_set_opcode_handler`: the handler specialised for the op's
-/// opcode and operand types, or `None` for an op not ported yet.
+/// `ZEND_USER_OPCODE`: the user handler of the op's opcode
+/// (`zend_user_opcode_handlers[opline->opcode]`), then the opcode's own
+/// handler on the same op (`ZEND_USER_OPCODE_DISPATCH`, all a handler
+/// answers here: `ZEND_VM_DISPATCH(opline->opcode, opline)`).
+struct UserOpcode;
+impl OpBody for UserOpcode {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe {
+            // `SAVE_OPLINE()`.
+            (*ex).opline = opline.cast();
+            if let Some(name) = crate::zend_op::zend_get_opcode_name((*opline).opcode) {
+                let handler = vm
+                    .user_opcode_handlers
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, h)| *h);
+                if let Some(handler) = handler {
+                    handler(vm, name);
+                }
+            }
+            match zend_vm_get_opcode_handler_func(&*opline) {
+                Some(h) => Ok(Flow::Tail(h)),
+                None => Err(vm.fatal("an opcode with a user handler has no handler")),
+            }
+        }
+    }
+}
+
+/// `zend_vm_set_opcode_handler`: the handler of the op, `ZEND_USER_OPCODE`'s
+/// for an opcode with a user handler (`zend_user_opcodes[op->opcode]`), or
+/// `None` for an op not ported yet.
 #[must_use]
 pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
+    let h = zend_vm_get_opcode_handler_func(opline)?;
+    if crate::observer::has_user_opcode_handler(opline.opcode) {
+        std::hint::cold_path();
+        return Some(tc::<UserOpcode> as Handler);
+    }
+    Some(h)
+}
+
+/// `zend_vm_get_opcode_handler_func`: the handler specialised for the op's
+/// opcode and operand types, or `None` for an op not ported yet.
+#[must_use]
+pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
     // `ZEND_OBSERVER_ENABLED`: the `SPEC(OBSERVER)` forms of the call and
     // return ops.
     let obs = crate::observer::spec_observer();
@@ -19482,6 +19555,20 @@ pub(crate) unsafe fn zend_unfinished_execution_gc(
                     f(GcRef::Obj(
                         &*ptr::addr_of!((*call).this.word).cast::<php_runtime::Obj>(),
                     ));
+                }
+                // A call prepared by the protocol holds its object
+                // (`ZEND_CALL_RELEASE_THIS`) and its closure
+                // (`ZEND_CALL_CLOSURE`) in its record.
+                if *(*call).func == PREPARED_CALL {
+                    let rec = &*(*call).func.cast::<PreparedCall>();
+                    if let Some(p) = &rec.call {
+                        if let Some(t) = &p.this {
+                            f(GcRef::Obj(t));
+                        }
+                        if let Some(c) = &p.closure {
+                            f(GcRef::Obj(c));
+                        }
+                    }
                 }
                 if ci & call_info::HAS_EXTRA_NAMED_PARAMS != 0 {
                     f(GcRef::Array(
