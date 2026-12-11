@@ -342,6 +342,16 @@ What it costs, against that:
        the ops table is unchanged (median +0.000 over the 264 ops both runs
        share). Namespace matching stays case-insensitive, the constant-name
        part case-sensitive, as C's.
+      - `isset`/`empty` on an absent dynamic property answers inline
+        (2026-12-11): C's `zend_std_has_property` miss tail, past the
+        lazy-proxy guard, has a class without `__isset` answer the miss
+        `result = false`, and the VM's `ISEMPTY ^ has_property` turns that
+        into `isset` false / `empty` true with no property-table walk.
+        `prop_cache_isset_dyn` answers that inline for a plain class (a lazy
+        object, `__isset`, property hooks or a mangled name still take the
+        slow path, and a `NULL` property table skips the lookup as C's
+        does); on the standalone bench `isset-prop` drops from the design's
+        99.5 ms to 40.8 ms, 1.14x C 8.5's 35.7 ms.
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
    C's ops would be a port of `ext/opcache/jit`.

@@ -7819,8 +7819,9 @@ unsafe fn prop_cache_write_dyn(
 
 /// `ZEND_ISSET_ISEMPTY_PROP`'s hit on a dynamic-property cache word:
 /// `isset` its value not `null`, `empty` it not true, answered from the
-/// bucket when it is live and holds no reference (a reference or an
-/// absent property is the slow path's, `__isset` included).
+/// bucket when it is live and holds no reference. An absent property is
+/// C's miss tail's, answered inline for a plain class (a reference is
+/// the slow path's, `__isset` included).
 #[cold]
 #[inline(never)]
 unsafe fn prop_cache_isset_dyn(
@@ -7836,7 +7837,29 @@ unsafe fn prop_cache_isset_dyn(
         let name = (*rt_constant(opline, (*opline).op2)).as_str()?.clone();
         let data = crate::object::data_unchecked(o);
         let guard = data.dynamic.try_borrow().ok()?;
-        let v = dyn_entry_at(guard.as_ref()?, pair, word, &name)?;
+        let v = match guard.as_ref() {
+            Some(table) => dyn_entry_at(table, pair, word, &name),
+            // C's `properties == NULL` skip (zend_object_handlers.c's
+            // `zend_std_has_property`): the lookup is not made and the
+            // miss tail answers.
+            None => None,
+        };
+        let Some(v) = v else {
+            // C's miss tail: past the lazy-proxy guard, a class without
+            // `__isset` answers the miss `result = false` — `isset`
+            // false, `empty` true. A lazy object (the guard's own),
+            // `__isset`, property hooks or a mangled name is the slow
+            // path's.
+            let cls = crate::object::class_of(o);
+            if data.lazy.borrow().is_some()
+                || cls.magic.isset.is_some()
+                || cls.hooks.is_some()
+                || name.as_bytes().first() == Some(&0)
+            {
+                return None;
+            }
+            return Some(empty);
+        };
         let t = v.ty();
         if t == ty::UNDEF || t == ty::REFERENCE {
             return None;
