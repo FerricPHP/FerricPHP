@@ -5959,6 +5959,11 @@ pub struct Vm {
     pub builtin_doc_comments: HashMap<ZStr, ZStr>,
     /// Class constants whose `#[\Deprecated]` notice is being built.
     pub(crate) const_deprecation_guard: HashSet<usize>,
+    /// `EG(filename_override)` and `EG(lineno_override)`: the file and
+    /// line of the constant expression of a class being evaluated on C's
+    /// ops (`zend_ast_evaluate_ex` with a scope), which is the executed
+    /// location meanwhile; none while a class is autoloaded.
+    pub(crate) zend_filename_override: Option<(ZStr, u32)>,
     /// A `__call`/`__callStatic` trampoline's deprecation was raised, named
     /// as called (`ZEND_DO_FCALL`'s `zend_deprecated_function` of the
     /// trampoline): the call of the magic method it became raises none.

@@ -1214,6 +1214,78 @@ impl Vm {
         r.map(|_| ())
     }
 
+    /// `zend_execute` of a script an extension compiled from a string
+    /// (`compile_string()`, as `zend_test_compile_string()` does): its
+    /// hoisted declarations made, its code run on C's ops in the symbol
+    /// table of the code that called (`zend_rebuild_symbol_table`): the
+    /// global table from a file's code, a function's own from a function.
+    ///
+    /// # Errors
+    /// What the code throws; a fatal error when the compiler to C's ops
+    /// does not take it.
+    pub fn zend_execute_unit(
+        &mut self,
+        src: &[u8],
+        path: &ZStr,
+        unit: &CompiledUnit,
+        parsed: Rc<php_parser::Program>,
+    ) -> VmResult<Value> {
+        use crate::vm_stack::call_info;
+        self.declare_hoisted(unit)?;
+        let oa = self
+            .zend_compile_file(src, path, unit, false, Some(parsed), false)
+            .and_then(|c| {
+                crate::zend_execute::build_unit_op_array(self, c, path, Some(unit.decls.clone()))
+            });
+        let Some(oa) = oa else {
+            let msg = format!(
+                "the code of {} does not run on C's ops yet",
+                path.to_string_lossy()
+            );
+            return Err(self.fatal(&msg));
+        };
+        // The calling user code: `EG(current_execute_data)` out past the
+        // internal function that compiled the string.
+        let mut ex = self.current_execute_data;
+        // SAFETY: the chain of live frames on C's ops; a function's table
+        // lives as long as its frame, suspended in the call.
+        unsafe {
+            while !ex.is_null() && !crate::zend_execute::is_user_code((*ex).func) {
+                ex = (*ex).prev_execute_data;
+            }
+            let in_function = !ex.is_null()
+                && (*ex).call_info() & (call_info::CODE | call_info::HAS_SYMBOL_TABLE)
+                    != call_info::CODE;
+            if in_function {
+                let t = crate::zend_execute::function_symbol_table(ex);
+                let att = crate::zend_execute::table_detach(&*t);
+                let r = crate::zend_execute::run_code_in_table(self, &oa, t);
+                if !att.is_null() {
+                    crate::zend_execute::table_attach(&*t, att);
+                }
+                r
+            } else {
+                // The calling file's variables are the global table's
+                // while the code runs. (The internal function's own old
+                // frame is put aside: an include the code makes is the
+                // calling file's.)
+                let own = self
+                    .frames
+                    .last()
+                    .is_some_and(|f| f.kind() == FrameKind::Builtin)
+                    .then(|| self.frames.pop_box())
+                    .flatten();
+                self.zend_set_main_detached(self.zend_main_detached + 1);
+                let r = crate::zend_execute::run_code(self, &oa, true);
+                self.zend_set_main_detached(self.zend_main_detached.saturating_sub(1));
+                if let Some(f) = own {
+                    self.frames.push_box(f);
+                }
+                r
+            }
+        }
+    }
+
     /// The main script compiled to C's ops and run there, if the ported
     /// compiler takes it whole (`None`: it runs on the old ops).
     fn try_zend_main(

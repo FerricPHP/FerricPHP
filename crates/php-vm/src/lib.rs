@@ -398,6 +398,7 @@ impl Vm {
             builtin_doc_comments: std::collections::HashMap::new(),
             const_deprecation_guard: std::collections::HashSet::new(),
             trampoline_deprecation_raised: false,
+            zend_filename_override: None,
             const_attributes: std::collections::HashMap::new(),
             const_files: std::collections::HashMap::new(),
             const_names: std::collections::HashMap::new(),

@@ -363,10 +363,16 @@ impl GenFrame {
         // to, alive while its op array is; a frame's `This` and compiled
         // variables are live values.
         let (func, this, args) = unsafe {
-            let func = (!oa.statics_of.is_null()).then(|| {
+            // (A closure's copy of the op array names its function through
+            // the closure, `&closure->func`.)
+            let func = if !oa.statics_of.is_null() {
                 Rc::increment_strong_count(oa.statics_of);
-                Func::User(Rc::from_raw(oa.statics_of))
-            });
+                Some(Func::User(Rc::from_raw(oa.statics_of)))
+            } else if !oa.closure_data.is_null() {
+                Some((*oa.closure_data).func.clone())
+            } else {
+                None
+            };
             let this = crate::zend_execute::frame_this(zf.ex).cloned();
             let n = (*zf.ex).num_args().min(oa.num_args) as usize;
             let args = zf

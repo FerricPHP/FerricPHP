@@ -8860,6 +8860,25 @@ unsafe fn class_constant_of(
                 }
             }
         }
+        // In a constant expression the fetch is
+        // `zend_get_class_constant_ex` (`ZEND_AST_CLASS_CONST`): the
+        // constant marked while it is evaluated, the class named in its
+        // errors as the expression writes it (`self`, `parent`, `static`,
+        // or the name).
+        if is_const_expr_frame(ex) {
+            let opline = (*ex).opline.cast::<ZendOp>();
+            let shown = match (*opline).op1_type {
+                IS_UNUSED => Some(ZStr::from(match (*opline).op1 & 0x0f {
+                    ZEND_FETCH_CLASS_SELF_RT => "self",
+                    2 => "parent",
+                    _ => "static",
+                })),
+                IS_CONST => (*rt_constant(opline, (*opline).op1)).as_str().cloned(),
+                _ => None,
+            };
+            vm.class_constant_in_const_expr(cls, name, shown.as_ref())?;
+            return vm.fetch_class_constant(cls, name);
+        }
         // `zend_update_class_constant`: an unevaluated constant evaluated
         // without marking it visited (a nested read names the inner one).
         if cls
@@ -8927,6 +8946,60 @@ unsafe fn zend_fetch_class_constant_scope_handler<const T1: u8>(
             }
         }
         ptr::write(ex_var(ex, (*opline).result), v);
+        next(opline)
+    }
+}
+
+/// `ZEND_INIT_STATIC_METHOD_CALL` of the first-class callable of a static
+/// method written in a constant expression (`A::m(...)`, marked
+/// [`crate::zend_compile::CONST_EXPR_FCC`]): the class
+/// (`zend_ast_fetch_class`: a name looked up, or `self`/`parent`/`static`
+/// of the scope the expression is evaluated in), the method as
+/// `zend_ast_evaluate` resolves it ([`Vm::const_expr_static_fcc`]), its
+/// call left pending for `ZEND_CALLABLE_CONVERT`. Nothing is cached: the
+/// expression may be evaluated in another scope (a trait's).
+#[inline(never)]
+unsafe fn zend_init_static_method_call_const_expr_handler(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    // SAFETY: the op's literals.
+    unsafe {
+        (*ex).opline = opline.cast();
+        let cls = if (*opline).op1_type == IS_CONST {
+            let cname = (*rt_constant(opline, (*opline).op1))
+                .as_str()
+                .cloned()
+                .unwrap_or_else(ZStr::empty);
+            vm.lookup_class_or_error(&cname)?
+        } else {
+            vm.resolve_class_spec(&fetch_type_spec((*opline).op1))?
+        };
+        let mname = (*rt_constant(opline, (*opline).op2))
+            .as_str()
+            .cloned()
+            .unwrap_or_else(ZStr::empty);
+        let pending = vm.const_expr_static_fcc(&cls, &mname)?;
+        let rec = Box::new(PreparedCall {
+            ty: PREPARED_CALL,
+            params: pending.func.params().to_vec(),
+            name: pending.func.name().clone(),
+            class: pending.scope.as_ref().map(|c| c.name.clone()),
+            has_this: false,
+            call: Some(pending),
+            trampoline: false,
+        });
+        let frame = (*vm.vm_stack).push_call_frame(
+            CALL_FRAME_SLOT,
+            call_info::FUNCTION,
+            Box::into_raw(rec).cast_const().cast(),
+            0,
+            0,
+        );
+        (*frame).prev_execute_data = (*ex).call;
+        (*ex).call = frame;
         next(opline)
     }
 }
@@ -12726,18 +12799,11 @@ unsafe fn zend_recv_init_ast_handler(
                     .scope_lc
                     .as_ref()
                     .and_then(|lc| vm.classes.get(lc.as_slice()).cloned());
+                // `zval_update_constant_ex(param, EX(func)->op_array.scope)`:
+                // evaluated from the function's frame, which a trace of an
+                // error in it shows.
                 let v = match e {
-                    Some(e) => {
-                        // The expression's code runs on the old ops: the
-                        // boundary recorded, as for a call into them.
-                        let saved =
-                            std::mem::replace(&mut vm.current_execute_data, ptr::null_mut());
-                        vm.zend_bridges.push((vm.frames.len(), ex));
-                        let r = vm.eval_const_expr(&e, scope.as_ref());
-                        vm.zend_bridges.pop();
-                        vm.current_execute_data = saved;
-                        r?
-                    }
+                    Some(e) => vm.eval_const_expr(&e, scope.as_ref())?,
                     None => Value::Null,
                 };
                 if !v.is_refcounted() && (*opline).op2 == 0 {
@@ -15285,6 +15351,14 @@ impl OpBody for FetchClassConstant {
         unsafe { zend_fetch_class_constant_handler(vm, ex, opline) }
     }
 }
+struct InitStaticMethodCallConstExpr;
+impl OpBody for InitStaticMethodCallConstExpr {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_init_static_method_call_const_expr_handler(vm, ex, opline) }
+    }
+}
 struct InitStaticMethodCall<const T1: u8>;
 impl<const T1: u8> OpBody for InitStaticMethodCall<T1> {
     #[inline(always)]
@@ -15831,6 +15905,11 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
                 IS_SMART_BRANCH_JMPNZ => case!(2),
                 _ => case!(0),
             }
+        }
+        op::INIT_STATIC_METHOD_CALL
+            if opline.extended_value == crate::zend_compile::CONST_EXPR_FCC =>
+        {
+            Some(h!(InitStaticMethodCallConstExpr))
         }
         op::INIT_STATIC_METHOD_CALL
             if opline.op1_type == IS_CONST && opline.op2_type == IS_CONST =>
@@ -16667,6 +16746,43 @@ pub unsafe fn frame_location(ex: *mut ExecuteData) -> (ZStr, u32) {
     }
 }
 
+/// Whether `ex` is the frame a constant expression's op array runs in (a
+/// call of a function without a name): C evaluates the expression without
+/// a frame, so traces and the executed location pass over it.
+///
+/// # Safety
+/// `ex` is a live frame.
+pub(crate) unsafe fn is_const_expr_frame(ex: *mut ExecuteData) -> bool {
+    // SAFETY: the caller's.
+    unsafe {
+        *(*ex).func == ZEND_USER_FUNCTION
+            && (*ex).call_info() & crate::vm_stack::call_info::CODE == 0
+            && (*(*ex).func.cast::<OpArray>()).function_name.is_empty()
+    }
+}
+
+/// `ex->prev_execute_data`, past the frames of constant expressions.
+///
+/// # Safety
+/// `ex` is a live frame whose chain is live.
+unsafe fn prev_frame(ex: *mut ExecuteData) -> *mut ExecuteData {
+    // SAFETY: the caller's.
+    unsafe {
+        let mut p = (*ex).prev_execute_data;
+        while !p.is_null() && is_const_expr_frame(p) {
+            p = (*p).prev_execute_data;
+        }
+        p
+    }
+}
+
+/// The line `EG(lineno_override)` takes for the constant expression `oa`
+/// is (`zend_ast_get_lineno` of the expression): its `ZEND_RETURN`'s, the
+/// op before the op array's closing return.
+pub(crate) fn const_expr_line(oa: &OpArray) -> u32 {
+    oa.block.ops().iter().rev().nth(1).map_or(0, |o| o.lineno)
+}
+
 /// [`fetch_debug_backtrace`] from frame `start`.
 #[must_use]
 pub fn fetch_debug_backtrace_from(
@@ -16684,11 +16800,58 @@ pub fn fetch_debug_backtrace_from(
     let mut out: Vec<HashTable> = Vec::new();
     let mut call = start;
     let mut last_call: *mut ExecuteData = ptr::null_mut();
-    if skip_last && !call.is_null() {
-        // Skip `debug_backtrace()`.
-        last_call = call;
-        // SAFETY: a frame of the chain.
-        call = unsafe { (*call).prev_execute_data };
+    // "Add the current execution point to the frame so we don't lose it":
+    // with `EG(filename_override)` set (a constant expression is being
+    // evaluated), the executed location without it, as the frame
+    // `[constant expression]`, unless it is the override's.
+    if start == vm.current_execute_data && !start.is_null() {
+        if let Some((over_file, over_line)) = vm.zend_filename_override.clone() {
+            let mut ex = start;
+            // SAFETY: the chain of live frames.
+            let at = unsafe {
+                loop {
+                    if ex.is_null() {
+                        break None;
+                    }
+                    if is_user_code((*ex).func) {
+                        if !is_const_expr_frame(ex) {
+                            break Some(frame_location(ex));
+                        }
+                    } else if let Some(a) = attribute_site(vm) {
+                        // An attribute's argument, evaluated for
+                        // `ReflectionAttribute::newInstance()`: the frame
+                        // below the expression is
+                        // `zend_get_attribute_object`'s dummy one, at the
+                        // attribute.
+                        break Some((a.1.clone(), a.2));
+                    }
+                    ex = (*ex).prev_execute_data;
+                }
+            };
+            if let Some((file, line)) = at {
+                if file != over_file || line != over_line {
+                    let mut entry = HashTable::new();
+                    entry.insert(key("file"), Value::Str(file));
+                    entry.insert(key("line"), Value::Int(i64::from(line)));
+                    entry.insert(
+                        key("function"),
+                        Value::Str(ZStr::from("[constant expression]")),
+                    );
+                    out.push(entry);
+                }
+            }
+        }
+    }
+    // SAFETY: frames of the chain.
+    unsafe {
+        if !call.is_null() && is_const_expr_frame(call) {
+            call = prev_frame(call);
+        }
+        if skip_last && !call.is_null() {
+            // Skip `debug_backtrace()`.
+            last_call = call;
+            call = prev_frame(call);
+        }
     }
     let mut frameno = 0;
     // `fake_frame`: a function an include op called directly (an error
@@ -16708,7 +16871,7 @@ pub fn fetch_debug_backtrace_from(
                 std::hint::cold_path();
                 break;
             }
-            let prev = (*call).prev_execute_data;
+            let prev = prev_frame(call);
             if prev.is_null() && (*call).call_info() & crate::vm_stack::call_info::TOP == 0 {
                 break;
             }
@@ -16746,7 +16909,7 @@ pub fn fetch_debug_backtrace_from(
                     if !is_user_code((*prev_call).func) {
                         break;
                     }
-                    let p = (*prev_call).prev_execute_data;
+                    let p = prev_frame(prev_call);
                     if !p.is_null() && is_user_code((*p).func) {
                         let pf: &OpArray = &*(*p).func.cast::<OpArray>();
                         entry.insert(key("file"), Value::Str(pf.filename.clone()));
@@ -17011,7 +17174,7 @@ unsafe fn frame_class(vm: &Vm, call: *mut ExecuteData) -> (Option<ZStr>, bool) {
 unsafe fn skip_frame(call: *mut ExecuteData, last_call: &mut *mut ExecuteData) -> *mut ExecuteData {
     *last_call = call;
     // SAFETY: the caller's.
-    unsafe { (*call).prev_execute_data }
+    unsafe { prev_frame(call) }
 }
 
 /// The entry `zend_fetch_debug_backtrace` adds for a frame stopped at a

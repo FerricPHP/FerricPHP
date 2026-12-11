@@ -142,6 +142,10 @@ impl Vm {
     /// expression of a class scope is evaluated (and anything it calls),
     /// the executed location is the expression's declaration.
     pub(crate) fn filename_override(&self) -> Option<(ZStr, u32)> {
+        // A constant expression on C's ops sets it itself.
+        if let Some(o) = &self.zend_filename_override {
+            return Some(o.clone());
+        }
         // The innermost autoload under way began above this many frames.
         let autoload_at = self.autoload_depths.last().copied();
         for (i, f) in self.frames.iter().enumerate().rev() {
@@ -228,7 +232,10 @@ impl Vm {
             // SAFETY: the chain of live frames on C's ops.
             unsafe {
                 while !ex.is_null() {
-                    if crate::zend_execute::is_user_code((*ex).func) {
+                    // (A constant expression has no frame in C.)
+                    if crate::zend_execute::is_user_code((*ex).func)
+                        && !crate::zend_execute::is_const_expr_frame(ex)
+                    {
                         return Some(crate::zend_execute::frame_location(ex));
                     }
                     ex = (*ex).prev_execute_data;

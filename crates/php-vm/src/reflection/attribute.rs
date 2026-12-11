@@ -523,7 +523,19 @@ fn ra_new_instance(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             &format!("Attribute \"{}\" must not be repeated", r.info.name),
         ));
     }
-    let (pos, named) = attr_args(vm, &r.info, r.scope.as_ref())?;
+    // `zend_get_attribute_object()` evaluates the arguments, as it calls
+    // the constructor below, from a dummy frame at the attribute.
+    let site = r
+        .file
+        .clone()
+        .map(|f| (vm.frames.len().saturating_sub(1), f, r.info.line));
+    let pushed = site.is_some();
+    vm.attribute_call_sites.extend(site);
+    let args = attr_args(vm, &r.info, r.scope.as_ref());
+    if pushed {
+        vm.attribute_call_sites.pop();
+    }
+    let (pos, named) = args?;
     let o = vm.instantiate(&c)?;
     match c.magic.construct.clone() {
         Some(m) => {

@@ -3,10 +3,10 @@
 //! `zend_test_compile_string()`: `compile_string()` + `zend_execute()`
 //! of a source string under a given file name, in the global scope.
 
-use php_runtime::{Value, ZStr};
+use php_runtime::Value;
 use php_vm::compiler::{compile, CompileOptions};
 use php_vm::ext::{Args, VmResult};
-use php_vm::vm::{Frame, FrameKind, Throw};
+use php_vm::vm::Throw;
 use php_vm::Vm;
 use std::rc::Rc;
 
@@ -61,23 +61,9 @@ pub(crate) fn compile_string(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
             return Err(Throw::Fatal);
         }
     };
-    let globals = vm.globals.clone();
-    let map: Rc<[u32]> = {
-        let mut st = globals.borrow_mut();
-        unit.main
-            .code
-            .cv_names
-            .iter()
-            .map(|n: &ZStr| st.find_or_add(n.as_bytes()))
-            .collect::<Vec<_>>()
-            .into()
-    };
-    let f = Frame::with_vars(unit.main.code.clone(), FrameKind::Eval, globals, Some(map));
-    vm.frames.push(f);
-    let base = vm.frames.len() - 1;
-    let r = vm.execute(base);
-    vm.frames.truncate(base);
-    r.map(|_| Value::Null)
+    // `zend_execute(op_array, &retval)`.
+    vm.zend_execute_unit(&code, &filename, &unit, Rc::new(program))
+        .map(|_| Value::Null)
 }
 
 #[cfg(test)]

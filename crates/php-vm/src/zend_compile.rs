@@ -222,6 +222,11 @@ pub struct ZendCompile {
     /// The compiled operands standing in expressions
     /// ([`Self::znode_expr`]), each taken once.
     znodes: Vec<Option<Znode>>,
+    /// A constant expression is being compiled
+    /// ([`Self::compile_const_expr`]): what C evaluates from the AST
+    /// (`zend_ast_evaluate`) with rules of its own is marked for the
+    /// executor ([`CONST_EXPR_FCC`]).
+    const_expr: bool,
     /// [`Self::compile_assert`]'s call of `assert()` under way.
     in_assert: bool,
     /// The call about to be compiled is a first-class callable's
@@ -937,6 +942,16 @@ impl ZendCompile {
         } else {
             u32::MAX
         };
+        // In a constant expression a static method's callable is
+        // `zend_ast_evaluate`'s (`ZEND_AST_STATIC_CALL`), which resolves
+        // the method by rules of its own.
+        if self.const_expr
+            && init == op::INIT_STATIC_METHOD_CALL
+            && self.ops[n - 2].op2_type == IS_CONST
+            && self.ops[n - 2].op1_type != crate::zend_op::IS_VAR
+        {
+            self.ops[n - 2].extended_value = CONST_EXPR_FCC;
+        }
         let o = &mut self.ops[n - 1];
         o.opcode = op::CALLABLE_CONVERT;
         o.extended_value = slot;
@@ -2252,8 +2267,11 @@ impl ZendCompile {
         // `__COMPILER_HALT_OFFSET__` in a file that ends in
         // `__halt_compiler();`: the offset, a literal (`zend_compile_const`).
         // (In any other file it is an ordinary constant, fetched below.)
+        // (`name_ast->attr != ZEND_NAME_RELATIVE`: `namespace\X` in a
+        // namespace is the namespace's own constant.)
         if resolved == b"__COMPILER_HALT_OFFSET__"
-            || name.name.as_slice() == b"__COMPILER_HALT_OFFSET__"
+            || (name.kind != php_parser::ast::NameKind::Relative
+                && name.name.as_slice() == b"__COMPILER_HALT_OFFSET__")
         {
             if let Some(off) = self.halt_offset {
                 return Ok(Znode::Const(Value::Int(off)));
@@ -4522,8 +4540,16 @@ impl ZendCompile {
         const BIND_REF: u32 = 1;
         const BIND_IMPLICIT: u32 = 2;
         const BIND_EXPLICIT: u32 = 4;
-        let (attributes, is_static, by_ref, params, return_type, is_generator, end_line) = match ast
-        {
+        let (
+            attributes,
+            is_static,
+            by_ref,
+            params,
+            return_type,
+            is_generator,
+            end_line,
+            start_line,
+        ) = match ast {
             LambdaAst::Closure(c) => (
                 &c.attributes,
                 c.is_static,
@@ -4532,6 +4558,7 @@ impl ZendCompile {
                 &c.return_type,
                 c.is_generator,
                 c.end_line,
+                c.span.line,
             ),
             LambdaAst::Arrow(a) => (
                 &a.attributes,
@@ -4541,6 +4568,7 @@ impl ZendCompile {
                 &a.return_type,
                 a.is_generator,
                 a.body.span.line,
+                a.span.line,
             ),
         };
         // (As a function's: a call's deprecation or no-discard notice is
@@ -4581,6 +4609,9 @@ impl ZendCompile {
         };
         f.is_generator = is_generator;
         f.returns_ref = by_ref;
+        // `CG(zend_lineno) = decl->start_lineno`: the parameters' ops and
+        // `ZEND_GENERATOR_CREATE` are on the declaration's first line.
+        f.line = start_line;
         f.compile_params(params)?;
         if is_generator {
             f.emit_op(op::GENERATOR_CREATE, Znode::Unused, Znode::Unused, false);
@@ -5928,6 +5959,7 @@ impl ZendCompile {
             ns,
             strict_types,
             closure_decl,
+            const_expr: true,
             filename: Some(filename),
             class_lc: class
                 .as_ref()
@@ -6677,7 +6709,12 @@ impl ZendCompile {
                         // of the evaluation (`EG(lineno_override)`), and
                         // the declaration on the name's.
                         let first = self.ops.len();
-                        let n = self.compile_expr(&c.value)?;
+                        // (`zend_const_expr_to_zval`: the value is a
+                        // constant expression, with its rules.)
+                        let was = std::mem::replace(&mut self.const_expr, true);
+                        let n = self.compile_expr(&c.value);
+                        self.const_expr = was;
+                        let n = n?;
                         self.line = c.name.span.line;
                         // (A constructor the value calls: its frame's line
                         // is the declaration's, as C's is.)
@@ -9884,6 +9921,13 @@ pub fn file_functions(stmts: &[Stmt]) -> Vec<(ZStr, u32)> {
     walk(stmts, &mut NsCtx::default(), &mut out);
     out
 }
+
+/// `ZEND_INIT_STATIC_METHOD_CALL`'s `extended_value` (its argument count,
+/// none here) for the first-class callable of a static method written in
+/// a constant expression: the executor then resolves the method as
+/// `zend_ast_evaluate` does (`Vm::const_expr_static_fcc`). C has no such
+/// op: it evaluates the expression's AST.
+pub(crate) const CONST_EXPR_FCC: u32 = 1 << 31;
 
 /// Whether the callable string `s` names a static method
 /// (`zend_compile_dynamic_call`: its last `:` follows another, not at the

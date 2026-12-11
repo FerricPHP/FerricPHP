@@ -126,7 +126,10 @@ impl Vm {
         }
         self.autoloading.insert(lc.clone());
         self.autoload_depths.push(self.frames.len());
+        // `zend_lookup_class_ex`: no override while the loaders run.
+        let previous = self.zend_filename_override.take();
         let r = self.run_class_loaders(name, lc);
+        self.zend_filename_override = previous;
         self.autoload_depths.pop();
         self.autoloading.remove(lc);
         r
@@ -268,6 +271,20 @@ impl Vm {
                     // (`EG(fake_scope)` is not the expression's: a constant
                     // evaluated for another class's update has its own.)
                     let fake = self.fake_scope.take();
+                    // `zend_ast_evaluate_ex`: with a scope, the executed
+                    // location is the expression's while it is evaluated.
+                    let over = scope.is_some().then(|| {
+                        // SAFETY: as below.
+                        let oa = unsafe { &*oa };
+                        (
+                            oa.filename.clone(),
+                            crate::zend_execute::const_expr_line(oa),
+                        )
+                    });
+                    let previous = match over {
+                        Some(o) => Some(self.zend_filename_override.replace(o)),
+                        None => None,
+                    };
                     let r = unsafe {
                         // (The cache's first use in a request clears the
                         // scope with it: made this request's first.)
@@ -287,6 +304,9 @@ impl Vm {
                         (*oa).scope_ptr.set(was);
                         r
                     };
+                    if let Some(previous) = previous {
+                        self.zend_filename_override = previous;
+                    }
                     self.fake_scope = fake;
                     return r;
                 }
@@ -298,6 +318,20 @@ impl Vm {
                 self.execute(base)
             }
         }
+    }
+
+    /// `zend_get_class_constant_ex`, a constant expression's fetch of a
+    /// class constant (`ZEND_AST_CLASS_CONST`): the constant marked while
+    /// it is evaluated (a fetch of it from inside is "Cannot declare
+    /// self-referencing constant"), the class named `shown`, as written,
+    /// in its errors.
+    pub(crate) fn class_constant_in_const_expr(
+        &mut self,
+        cls: &Rc<Class>,
+        name: &ZStr,
+        shown: Option<&ZStr>,
+    ) -> VmResult<Value> {
+        self.class_constant_ex(cls, name, shown, true)
     }
 
     /// Reads a class constant (evaluating it lazily).

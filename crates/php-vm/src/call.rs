@@ -665,6 +665,82 @@ impl Vm {
         ))
     }
 
+    /// A first-class callable of a static method written in a constant
+    /// expression (`zend_ast_evaluate`'s `ZEND_AST_STATIC_CALL`): the
+    /// method of class `cls` named `name`, found in the class's own table
+    /// and accessible from the scope the expression is evaluated in (never
+    /// the `__callStatic` trampoline: "Creating a callable for the magic
+    /// __callStatic() method is not supported in constant expressions"),
+    /// static and not abstract. The call its closure is made of
+    /// (`zend_create_fake_closure(result, fptr, fptr->common.scope,
+    /// called_scope, NULL)`).
+    pub(crate) fn const_expr_static_fcc(
+        &mut self,
+        cls: &Rc<Class>,
+        name: &ZStr,
+    ) -> VmResult<PendingCall> {
+        const MAGIC: &str = "Creating a callable for the magic __callStatic() method is not \
+                             supported in constant expressions";
+        let scope = self.scope();
+        let lc = name.to_ascii_lowercase();
+        let m = match cls.methods.get(&lc).cloned() {
+            Some(m) if self.can_access_method(&m, scope.as_ref()) => m,
+            Some(_) | None if cls.magic.call_static.is_some() => {
+                return Err(self.make_throw("Error", MAGIC));
+            }
+            // `zend_bad_method_call`.
+            Some(m) => {
+                let vis = if m.visibility() == flags::PRIVATE {
+                    "private"
+                } else {
+                    "protected"
+                };
+                return Err(self.make_throw(
+                    "Error",
+                    &format!(
+                        "Call to {vis} method {}::{}() from {}",
+                        m.scope().name.to_string_lossy(),
+                        name.to_string_lossy(),
+                        scope_display(scope.as_ref())
+                    ),
+                ));
+            }
+            // `zend_undefined_method`.
+            None => {
+                return Err(self.make_throw(
+                    "Error",
+                    &format!(
+                        "Call to undefined method {}::{}()",
+                        object::display_name(&cls.name),
+                        name.to_string_lossy()
+                    ),
+                ));
+            }
+        };
+        // `zend_non_static_method_call`.
+        if m.func.flags() & flags::STATIC == 0 {
+            return Err(self.make_throw(
+                "Error",
+                &format!(
+                    "Non-static method {}::{}() cannot be called statically",
+                    object::display_name(&m.scope().name),
+                    m.name
+                ),
+            ));
+        }
+        if m.is_abstract() {
+            return Err(self.abstract_method_error(&m.scope(), name));
+        }
+        let call = PendingCall {
+            scope: Some(m.scope()),
+            called: Some(cls.clone()),
+            ..PendingCall::new(m.func.clone())
+        };
+        // "Calling static trait method T::m is deprecated".
+        self.static_trait_method_deprecation(cls, name, &call)?;
+        Ok(call)
+    }
+
     /// `zend_abstract_method_call`.
     #[cold]
     fn abstract_method_error(&mut self, scope: &Class, name: &ZStr) -> Throw {

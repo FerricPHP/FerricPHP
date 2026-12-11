@@ -765,9 +765,9 @@ named under "Verified"). Nothing outside this list belongs to 2a.
      (`ZEND_ISSET_ISEMPTY_VAR`), `$GLOBALS[name]` and the auto globals
      written by name.
   5. Delivered: `goto`.
-  6. The pipe operator `|>`: compiled as the call it is
-     (`zend_compile_pipe`); the callable is evaluated before the value,
-     where C evaluates the value first.
+  6. Delivered: the pipe operator `|>` as `zend_compile_pipe` compiles
+     it: the operand first, copied to a temporary, then the call with it
+     (item 13a).
   7. Delivered: `const X = expr` is `ZEND_DECLARE_CONST`. A value that
      does not fold is compiled to ops and the op takes their result,
      where C keeps the constant AST as the op's literal and evaluates it
@@ -804,6 +804,22 @@ named under "Verified"). Nothing outside this list belongs to 2a.
   14. Delivered: `ZEND_JMP_FRAMELESS`, trait methods, `assert()` in a
       namespace, `Cls::$name()`, static properties and `$this` as
       containers written through, `instanceof` an expression.
+  13a. Delivered (2026-12-11), each ported from C after its tests were
+      found failing: a closure in a constant expression
+      (`zend_compile_const_expr_closure`, `ZEND_AST_OP_ARRAY`); a class
+      constant named by an expression (`A::{$n}`:
+      `ZEND_FETCH_CLASS_CONSTANT` with a name that is no literal); the
+      pipe operator as `zend_compile_pipe` compiles it (the operand
+      first, as a compiled node; item 6 is closed by it); a constant
+      expression's rules where they differ from the op's: the executed
+      location is the expression's (`EG(filename_override)`), a trace
+      shows `[constant expression]()` instead of a frame, a class
+      constant fetched from one is marked while it is evaluated and named
+      as written (`zend_get_class_constant_ex`), and a first-class
+      callable of a static method is resolved without `__callStatic`
+      and checked against the evaluating class
+      (`zend_ast_evaluate`'s `ZEND_AST_STATIC_CALL`; the op carries a mark
+      of ours for it, `CONST_EXPR_FCC`).
   14a. Delivered: `ZEND_CALLABLE_CONVERT` (a first-class callable
       `f(...)`: the call's `INIT` op, then the conversion of its frame,
       `zend_closure_from_frame`; a function called by name has one closure
@@ -914,39 +930,34 @@ named under "Verified"). Nothing outside this list belongs to 2a.
   30a. Run on the one interpreter (2026-12-11), on their own: the ten
       PHPT directories nearest that day's work,
       `Zend/tests/{attributes,closures,constants,declare,fibers,first_class_callable,generators,pipe_operator,try}`
-      and `ext/zend_test/tests`, 1,151 tests. 1,061 passed when first
-      run; 1,107 pass now, 44 of the 90 that failed still fail, and
-      php-src's 63 observer tests all pass. The 44, by cause:
-      - 10: a closure in a constant expression does not compile
-        (`Zend/tests/closures/closure_const_expr`).
-      - 7: a class constant named by an expression (`A::{$n}`) does not
-        compile.
-      - 6: the pipe operator (item 6: the callable evaluated before the
-        operand, the operand passed as a variable where C passes a
-        temporary).
-      - 5: an error in a constant expression: its trace's frame is
-        `unknown()` where C's is `[constant expression]()` at the top,
-        and `self::X` is named by its class where C names it as
-        written (`bug41633_2`, `bug74657`, `gh10709_3`,
-        `attributes/013_class_scope`, and the first-class callable
-        `property_initializer_scope_002`).
-      - 3: `zend_test_compile_string()` hands its code to the executor
-        that is gone.
-      - 2: a first-class callable in a constant expression: no error for
-        `__callStatic`, no scope check in a trait
-        (`first_class_callable/constexpr`).
-      - 1 each: a self-referencing class constant recurses until the
-        stack limit (`bug41633_3`); `__COMPILER_HALT_OFFSET__` in a
-        namespace is found where C has none (`bug70164`); a call's
-        result written through (`gh16908`, `$o->m()->x ??= 1`); a
-        closure's `__invoke` has no `Closure->__invoke()` frame, so an
-        argument's `TypeError` says where it was called
-        (`closure_059`); `static` as a closure's return type after a
-        rebind (`gh23911`); a generator's cycle through an argument of a
-        call it was preparing by reference (`gh9750-010`); an attribute's
-        arguments in a closure's scope (`017_closure_scope`); a frame
-        missing from a trace (`class_constants_002`); `gh17222`,
-        `gh16230`, and a user opcode handler (`gh24081`).
+      and `ext/zend_test/tests`, 1,151 tests. All of them passed in the
+      full runs of 26 November and 4 December and on the build of 10
+      December, which still had the old interpreter; 1,061 passed when
+      first run on the one interpreter, and 1,140 pass now. php-src's 63
+      observer tests all pass. The 11 that still fail:
+      - a call's result, or a pipe's, as the target of `??=`
+        (`$o->m()->x ??= 1`, `(1 |> f(...))->p ??= 9`:
+        `ext/zend_test/tests/gh16908`, `pipe_operator/gh22490`);
+      - `zend_test_compile_string()` of code that includes a file: the
+        include is refused under the internal function (`gh17797`,
+        `gh17899`);
+      - a closure's `__invoke` has no `Closure->__invoke()` frame, so an
+        argument's `TypeError` says where it was called (`closure_059`);
+      - `static` as the return type of a closure cached and called for
+        another class (`gh23911`);
+      - a generator's cycle through an argument sent by reference to a
+        call it was preparing is collected only at shutdown
+        (`gh9750-010`);
+      - an attribute's arguments in a closure's scope
+        (`attributes/017_closure_scope`); `__PROPERTY__` in a constant
+        expression (`constants/gh17222`); and in `ext/zend_test`,
+        `gh16230` (a trace with one frame too many) and `gh24081` (a
+        user opcode handler for `ZEND_ADD` is not called).
+      `ext/reflection/tests`, run with them later (582 tests), has two
+      failures, both passing on 4 December: a typed static property
+      written through a reference no longer refuses a value of the wrong
+      type (`ReflectionProperty_typed_static`,
+      `ReflectionClass_setStaticPropertyValue_003`).
 - **G. The owner's decision:**
   31. Decided: the trace JIT is deleted with the old executor (18).
 - **H. Carried from step 1 (landed, reopened):**
