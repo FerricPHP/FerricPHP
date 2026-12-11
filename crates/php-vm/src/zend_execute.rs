@@ -3277,11 +3277,10 @@ unsafe fn zend_assign_dim_to<const T1: u8, const T2: u8, const T3: u8>(
         } else {
             drop(r);
         }
-        poll_oom(vm)?;
         // A value the write released (an old element, or one an
         // `offsetSet()` did not keep): its destructor runs now, as C's
-        // release runs it.
-        poll_destructors(vm)?;
+        // release runs it (`poll_oom` ends with the destructor poll).
+        poll_oom(vm)?;
         Ok(Flow::Next(opline.add(2)))
     }
 }
@@ -9604,6 +9603,16 @@ fn zval_ptr_dtor(v: Value) {
     drop(v);
 }
 
+/// Runs the destructors queued so far, a collection due meanwhile held
+/// off until after them (`hold_due_run`).
+#[inline(always)]
+fn run_due_destructors(vm: &mut Vm) -> VmResult<()> {
+    let held = crate::gc::hold_due_run();
+    let r = vm.run_pending_destructors();
+    crate::gc::release_due_run(held);
+    r
+}
+
 /// The destructors of the objects a release queued, run now (C runs one
 /// when the object's count drops to zero, inside the op that released
 /// it); a destructor's throw is the op's.
@@ -9611,11 +9620,7 @@ fn zval_ptr_dtor(v: Value) {
 fn poll_destructors(vm: &mut Vm) -> VmResult<()> {
     if crate::object::has_pending_destructors() {
         std::hint::cold_path();
-        // (A collection due meanwhile runs after them: see `hold_due_run`.)
-        let held = crate::gc::hold_due_run();
-        let r = vm.run_pending_destructors();
-        crate::gc::release_due_run(held);
-        r?;
+        run_due_destructors(vm)?;
     }
     // A released resource's deferred close (a stream's user filter), which
     // php-src's release runs at once.
@@ -9623,6 +9628,15 @@ fn poll_destructors(vm: &mut Vm) -> VmResult<()> {
         std::hint::cold_path();
         for h in vm.release_handlers.clone() {
             h(vm)?;
+        }
+        // A close that let an object's last handle go queued its
+        // destructor: run it here, where C's synchronous release would
+        // have. (A close that released another stream does not defer
+        // again: each close runs under `bridge::run`, so a nested drop
+        // closes at once; `close_deferred` loops to a fixed point too.)
+        if crate::object::has_pending_destructors() {
+            std::hint::cold_path();
+            run_due_destructors(vm)?;
         }
     }
     // The root buffer reached the threshold (`gc_possible_root_when_full`
@@ -18151,10 +18165,10 @@ unsafe fn flf_quick<const N: u8>(
         if let Err(e) = vm.check_interrupt() {
             return Some(Err(e));
         }
+        // `poll_oom` ends with the destructor poll: the result write and
+        // the free loop's releases (and any close a release queued) run
+        // their destructors here, as C's release runs them.
         if let Err(e) = poll_oom(vm) {
-            return Some(Err(e));
-        }
-        if let Err(e) = poll_destructors(vm) {
             return Some(Err(e));
         }
         if N == 3 {
@@ -18290,8 +18304,8 @@ unsafe fn flf_copy_path<const N: u8>(
             }
         }
         *result = r?;
+        // `poll_oom` ends with the destructor poll.
         poll_oom(vm)?;
-        poll_destructors(vm)?;
         if N == 3 {
             // Past the `OP_DATA`.
             return Ok(Flow::Next(opline.add(2)));

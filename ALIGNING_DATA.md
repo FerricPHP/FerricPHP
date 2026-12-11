@@ -741,6 +741,33 @@ What it costs, against that:
         unchanged, as they are not frameless. The remaining +66–108
         per quick call is the shell's own body and the destructor
         poll — the next gap.
+      - the destructor poll re-checks after the release handlers
+        (2026-12-12): a stream close that let an object's last handle
+        go queued that object's destructor, but `poll_destructors` ran
+        its destructor pass before the close's release handlers, so the
+        re-queued destructor waited for the next safe point. (The
+        executor's safe-point drain — Jump/EnterEx, loop entry,
+        fast-ret — already ran it before the next observable output, so
+        this is hygiene, not a behavior change: the re-queue probe
+        matches C 8.5 and 8.3 before and after.) The three sites that
+        followed a release — the frameless quick path's two tails and
+        `zend_assign_dim_to` — each carried a second `poll_destructors`
+        to catch it. The check now lives in `poll_destructors` itself,
+        after the handlers: a close that queued a destructor runs it
+        there, where C's synchronous release would have, and every poll
+        site is covered by the one check. (A close that released
+        another stream does not defer again: each close runs under
+        `bridge::run`, so a nested drop closes at once, and
+        `close_deferred` loops to a fixed point.) The three redundant
+        second polls are dropped — `poll_oom` ends with the destructor
+        poll. Measured on the per-builtin probe against C 8.5:
+        `strpos` 327 down to 320 (C 231), `max` 276 to 269 (C 188),
+        `substr` 366 to 359 (C 300), `in_array` 375 to 368 (C 305),
+        `ord` over `substr` 483 to 476 (C 375) — the ~7 instructions
+        of the dropped second poll on every quick call. `strlen`,
+        `count`, `abs` and `is_int` unchanged, as they are not
+        frameless. The remaining +59–101 per quick call is the shell's
+        own body — the next gap.
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
    C's ops would be a port of `ext/opcache/jit`.
