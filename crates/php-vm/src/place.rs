@@ -2796,7 +2796,7 @@ impl Vm {
             std::hint::cold_path();
             return None;
         }
-        let idx = Self::plain_property_slot(o, name, true)?;
+        let idx = Self::plain_property_slot(o, name, true, None)?;
         let data = object::data(o);
         let mut slots = data.slots.borrow_mut();
         let r = match (slots.get_mut(idx).map(Value::kind_mut), rhs.kind()) {

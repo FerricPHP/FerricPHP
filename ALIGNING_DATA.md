@@ -397,6 +397,37 @@ What it costs, against that:
         runs its loop twice per invocation while the difference method
         counts one run, so both figures are likely twice the true
         per-iteration cost; the ratio stands.
+      - an empty class skips the property-info ladder (2026-12-12): C's
+        `zend_get_property_offset` tests `num_elements == 0`
+        (`Zend/zend_object_handlers.c`) — a class without declared
+        properties answers a guaranteed miss without probing any
+        property-info map. Ours hashed the empty `prop_map` twice an
+        access (read and write) and probed the static maps in the
+        undeclared-name check. `read_property` and `write_property_ex`
+        now skip `lookup_prop` when the class's own map is empty, and
+        `undeclared_prop_check` answers false without probing when the
+        instance and static maps are both empty; the skip is scoped —
+        it fires only when the executing scope cannot reach
+        parent-private instance or static properties (no scope, the
+        class itself, or a scope whose map is empty), because
+        `lookup_prop` also probes the scope's map for those. The
+        plain-slot test takes the caller's own dynamic-table test
+        (`plain_property_slot`'s `dyn_exists`, read through
+        `dynamic_peek` without marking the cell's borrow counter): C
+        answers the same question with one pointer test. Cross-checked
+        against `/usr/bin/php` (8.3.6) and `/usr/bin/php8.5` (8.5.13),
+        byte-identical on: private and static property reads from a
+        parent scope (the scope-map probe the guard must not skip),
+        dynamic writes and reads on a plain class, and `isset`/`empty`
+        and `__get`/`__set` misses. Measured on the dynamic read+write
+        bench (2 M iterations, the difference method, startup
+        subtracted): 8051 M down to 7774 M instructions over the
+        difference run — 3875 against 2389 an iteration (C 8.5), 1.68x
+        down to 1.62x. The remaining 1486 instructions an iteration are
+        still an open error, not a result (TODO.md, section B); the
+        traced candidates are the direct-write path's place machinery,
+        `scope()`'s frame walk (twice an access) and the read path's Rc
+        clone traffic.
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
    C's ops would be a port of `ext/opcache/jit`.

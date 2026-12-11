@@ -39,6 +39,16 @@ const G_UNSET: u8 = 3;
 /// cloned that was already re-initialized (`IS_PROP_REINITABLE` cleared).
 const G_REINIT: u8 = 4;
 
+/// Whether the executing scope's `prop_map` is empty (or is the object's
+/// class): the only case where a `lookup_prop` skip on an empty class map
+/// is sound — the scope probe of a non-empty scope map can still hit a
+/// parent-private instance property that a child's map excludes.
+fn scope_scope_empty(scope: &Option<Rc<Class>>, cls: &Rc<Class>) -> bool {
+    scope
+        .as_ref()
+        .is_none_or(|s| Rc::ptr_eq(s, cls) || s.prop_map.is_empty())
+}
+
 impl Vm {
     /// Whether an object is an instance of the (lower-case) class name.
     pub(crate) fn instance_of(&self, o: &Obj, lc: &[u8]) -> bool {
@@ -374,8 +384,17 @@ impl Vm {
         })
     }
 
-    /// Initialized plain public slots need no lazy, native or visibility dispatch.
-    pub(crate) fn plain_property_slot(o: &Obj, name: &ZStr, write: bool) -> Option<usize> {
+    /// Initialized plain public slots need no lazy, native or visibility
+    /// dispatch. `dyn_exists` is the caller's own test of whether the
+    /// object carries a dynamic table (C's `num_elements == 0` side of
+    /// `zend_get_property_offset`, read without the cell's borrow
+    /// counter); `None` re-reads it through the borrow.
+    pub(crate) fn plain_property_slot(
+        o: &Obj,
+        name: &ZStr,
+        write: bool,
+        dyn_exists: Option<bool>,
+    ) -> Option<usize> {
         let data = object::data(o);
         let cls = &data.class;
         // The class and object tests first: they decide every object of
@@ -388,7 +407,7 @@ impl Vm {
             || cls.magic.isset.is_some()
             || cls.magic.unset.is_some()
             || data.lazy.borrow().is_some()
-            || data.dynamic.borrow().is_some()
+            || dyn_exists.unwrap_or_else(|| data.dynamic.borrow().is_some())
         {
             return None;
         }
@@ -412,7 +431,12 @@ impl Vm {
         name: &ZStr,
         mode: FetchMode,
     ) -> VmResult<Value> {
-        if let Some(slot) = Self::plain_property_slot(o, name, false) {
+        // Whether the object carries a dynamic table, read without
+        // marking the cell's borrow counter: the plain-slot test below
+        // needs it, and C answers the same question with one pointer
+        // test (`num_elements == 0`).
+        let dyn_exists = unsafe { object::data(o).dynamic_peek().is_some() };
+        if let Some(slot) = Self::plain_property_slot(o, name, false, Some(dyn_exists)) {
             return Ok(object::data(o).slots.borrow()[slot].clone());
         }
         if self.reads_through_magic(o, name, mode) {
@@ -441,7 +465,19 @@ impl Vm {
             return Ok(v);
         }
         let scope = self.scope();
-        match self.lookup_prop(&cls, name, scope.as_ref()) {
+        // C's `zend_get_property_offset` short-circuits on an empty
+        // `properties_info` (the `num_elements == 0` test,
+        // `Zend/zend_object_handlers.c`): with no declared properties the
+        // lookup is a guaranteed miss. The child's own map being empty is
+        // not enough: `lookup_prop` also probes the *scope's* map for the
+        // scope's parent-private instance properties (excluded from a
+        // child's map), so skip only when the scope cannot hit either.
+        let found = if cls.prop_map.is_empty() && scope_scope_empty(&scope, &cls) {
+            PropLookup::NotFound
+        } else {
+            self.lookup_prop(&cls, name, scope.as_ref())
+        };
+        match found {
             PropLookup::Found(pi) => {
                 if let Some(h) = pi.hooks.clone() {
                     if !self.in_hook(&pi, o) {
@@ -608,6 +644,20 @@ impl Vm {
             return Err(self.make_throw("Error", "Cannot access property starting with \"\\0\""));
         }
         let scope = self.scope();
+        // C's `zend_get_property_offset` short-circuits on
+        // `num_elements == 0`: a class with neither declared nor static
+        // properties probes no map, a miss is a miss, straight to the
+        // dynamic table. The NUL-name error above is the one check that
+        // side still owes. The scope condition mirrors the two guards in
+        // `read_property`/`write_property_ex`: the parent-private static
+        // probe below reads the *scope's* map, so an empty scope map (or
+        // no scope) is required for the skip to be sound.
+        if cls.prop_map.is_empty()
+            && cls.static_map.is_empty()
+            && scope.as_ref().is_none_or(|s| Rc::ptr_eq(s, cls) || s.static_map.is_empty())
+        {
+            return Ok(false);
+        }
         // `zend_get_parent_private_property`: the scope's own private
         // static wins over what the object's class sees.
         let parent_private = scope.as_ref().and_then(|s| {
@@ -1129,7 +1179,8 @@ impl Vm {
         caller_temps: usize,
     ) -> VmResult<Value> {
         if !v.ty_in(php_runtime::tymask::REFERENCE) {
-            if let Some(slot) = Self::plain_property_slot(o, name, true) {
+            let dyn_exists = unsafe { object::data(o).dynamic_peek().is_some() };
+            if let Some(slot) = Self::plain_property_slot(o, name, true, Some(dyn_exists)) {
                 let data = object::data(o);
                 let mut slots = data.slots.borrow_mut();
                 if let Some(cell) = slots.get_mut(slot) {
@@ -1163,7 +1214,17 @@ impl Vm {
             }
         }
         let scope = self.scope();
-        match self.lookup_prop(&cls, name, scope.as_ref()) {
+        // The empty-`properties_info` short-circuit of
+        // `zend_get_property_offset`, as in `read_property`: no declared
+        // properties means the lookup is a guaranteed miss, and the
+        // scope's parent-private probe cannot hit either (the scope's own
+        // map is empty).
+        let found = if cls.prop_map.is_empty() && scope_scope_empty(&scope, &cls) {
+            PropLookup::NotFound
+        } else {
+            self.lookup_prop(&cls, name, scope.as_ref())
+        };
+        match found {
             PropLookup::Found(pi) => {
                 if let Some(h) = pi.hooks.clone() {
                     if !self.in_hook(&pi, o) {
@@ -2123,7 +2184,7 @@ impl Vm {
 
     /// `isset($o->name)` / `empty($o->name)`.
     pub(crate) fn has_property(&mut self, o: &Obj, name: &ZStr, empty: bool) -> VmResult<bool> {
-        if let Some(slot) = Self::plain_property_slot(o, name, false) {
+        if let Some(slot) = Self::plain_property_slot(o, name, false, None) {
             let data = object::data(o);
             let slots = data.slots.borrow();
             if let Some(v) = slots.get(slot).and_then(Value::as_opt) {
