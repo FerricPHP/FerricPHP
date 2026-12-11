@@ -1195,11 +1195,16 @@ fn gc_traverse(d: &FiberData, v: &mut crate::gc::GcVisitor<'_>) {
         // SAFETY: the suspended fiber's frames, alive on its VM stack until
         // it resumes or is destroyed.
         unsafe {
-            crate::zend_execute::zend_unfinished_execution_gc(top, bottom, &mut |r| match r {
-                crate::zend_execute::GcRef::Value(x) => v.value(x),
-                crate::zend_execute::GcRef::Obj(o) => v.obj(o),
-                crate::zend_execute::GcRef::Array(a) => v.array(a),
-            });
+            crate::zend_execute::zend_unfinished_execution_gc(
+                top,
+                bottom,
+                std::ptr::null(),
+                &mut |r| match r {
+                    crate::zend_execute::GcRef::Value(x) => v.value(x),
+                    crate::zend_execute::GcRef::Obj(o) => v.obj(o),
+                    crate::zend_execute::GcRef::Array(a) => v.array(a),
+                },
+            );
         }
     }
     if let Some(z) = &d.zend {

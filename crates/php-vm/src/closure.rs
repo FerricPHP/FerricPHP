@@ -907,6 +907,12 @@ fn closure_from_callable(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 }
 
 fn closure_get_current(vm: &mut Vm, _a: &mut Args) -> VmResult<Value> {
+    // `EX(prev_execute_data)` on C's ops: the calling frame, a closure's
+    // when it runs the closure's own copy of its op array
+    // (`ZEND_ACC_CLOSURE` without `ZEND_ACC_FAKE_CLOSURE`).
+    if let Some(c) = crate::zend_execute::zend_calling_closure(vm, b"getCurrent") {
+        return Ok(Value::Object(c));
+    }
     // The frame below this builtin's own frame.
     let n = vm.frames.len();
     let cur = n

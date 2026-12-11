@@ -251,6 +251,10 @@ pub struct ZendCompile {
     /// `FC(declarables).ticks`: N of the `declare(ticks=N)` in effect (0:
     /// none); a `ZEND_TICKS` follows each statement compiled under it.
     pub ticks: u32,
+    /// How many `const` statements with attributes were compiled: the
+    /// next one's attributes are that entry of the unit's table
+    /// (`DeclTable::const_attributes`).
+    pub const_attrs: u32,
     /// `CG(short_circuiting_opnums)`: the `ZEND_JMP_NULL`s of the nullsafe
     /// chain being compiled, their target and result set when its
     /// outermost node is done (`zend_short_circuiting_commit`).
@@ -2001,11 +2005,13 @@ impl ZendCompile {
             // The global function it may fall back to. (One taking
             // references is sent to as an unknown callee is: each send asks
             // the callee, `ARG_SHOULD_BE_SENT_BY_REF`.)
+            // (`assert(...)`, a first-class callable, is the function
+            // itself, called as any other.)
             if self
                 .internal
                 .as_ref()
                 .and_then(|f| (f.0)(&short))
-                .is_some_and(|i| i.refused)
+                .is_some_and(|i| i.refused && !(fcc && short == b"assert"))
             {
                 return Err(unsup());
             }
@@ -6486,9 +6492,23 @@ impl ZendCompile {
                 // constant, its name a literal and its value a literal or
                 // the result of its expression's ops. (The special
                 // constants' compile error is the old compiler's.)
-                // (Attributes on a constant, `ZEND_DECLARE_ATTRIBUTED_CONST`,
-                // are not applied yet.)
-                let _ = attributes;
+                // With attributes it is `ZEND_DECLARE_ATTRIBUTED_CONST`,
+                // followed by a `ZEND_OP_DATA` naming them: their number
+                // in the unit's table, which the old compiler fills, one
+                // entry a statement with attributes, in the file's order.
+                // (Their compile errors are the old compiler's.)
+                let attrs = if attributes.is_empty() {
+                    None
+                } else {
+                    let at = self.const_attrs;
+                    self.const_attrs += 1;
+                    Some(at)
+                };
+                let declare = if attrs.is_some() {
+                    op::DECLARE_ATTRIBUTED_CONST
+                } else {
+                    op::DECLARE_CONST
+                };
                 if self.class_lc.is_some() {
                     return Err(unsup());
                 }
@@ -6523,11 +6543,16 @@ impl ZendCompile {
                         }
                         let full = self.ns.prefix_with_ns(name);
                         self.emit_op(
-                            op::DECLARE_CONST,
+                            declare,
                             Znode::Const(Value::Str(ZStr::from(full))),
                             n,
                             false,
                         );
+                        if let Some(at) = attrs {
+                            let (data, _) =
+                                self.emit_op(op::OP_DATA, Znode::Unused, Znode::Unused, false);
+                            self.ops[data].op1 = at;
+                        }
                         continue;
                     };
                     // (The const element's line: its name's.)
@@ -6535,11 +6560,16 @@ impl ZendCompile {
                     // `zend_prefix_with_ns`.
                     let name = self.ns.prefix_with_ns(name);
                     self.emit_op(
-                        op::DECLARE_CONST,
+                        declare,
                         Znode::Const(Value::Str(ZStr::from(name))),
                         Znode::Const(v),
                         false,
                     );
+                    if let Some(at) = attrs {
+                        let (data, _) =
+                            self.emit_op(op::OP_DATA, Znode::Unused, Znode::Unused, false);
+                        self.ops[data].op1 = at;
+                    }
                 }
                 Ok(())
             }
@@ -6752,6 +6782,16 @@ impl ZendCompile {
         let v = match &value.kind {
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
                 Znode::Cv(self.lookup_cv(&n.name))
+            }
+            // `&$this` (`zend_compile_simple_var` for `BP_VAR_W`:
+            // `ZEND_FETCH_THIS` into a `VAR`): the reference is to the
+            // fetched value.
+            ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" && self.this_ok => {
+                self.line = value.span.line;
+                let (at, _) = self.emit_op(op::FETCH_THIS, Znode::Unused, Znode::Unused, false);
+                let r = self.get_temporary_variable();
+                (self.ops[at].result_type, self.ops[at].result) = (crate::zend_op::IS_VAR, r);
+                Znode::Var(r)
             }
             ExprKind::Var(v) if var_by_name(v) => {
                 // `zend_compile_simple_var_no_cv` for `BP_VAR_W`.
@@ -7795,8 +7835,17 @@ impl ZendCompile {
         if catches.is_empty() && finally.is_none() {
             return Err(unsup());
         }
-        // (A generator's `finally` is not yet run when the generator is
-        // destroyed suspended inside it, `zend_generator_dtor_storage`.)
+        // "label: try { } must not be equal to try { label: }": a label at
+        // the op the `try` would start at is before it (a `ZEND_NOP`), so
+        // a `goto` to it from inside leaves the `try` and runs its
+        // `finally`.
+        if self
+            .labels
+            .last()
+            .is_some_and(|(_, _, at)| *at as usize == self.ops.len())
+        {
+            self.emit_op(op::NOP, Znode::Unused, Znode::Unused, false);
+        }
         let try_catch_offset = self.try_catch.len();
         // `zend_add_try_element`.
         self.try_catch.push(TryCatch {

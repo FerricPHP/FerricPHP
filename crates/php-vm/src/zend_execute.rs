@@ -4180,6 +4180,17 @@ unsafe fn zend_fast_ret_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
         let base = oa.block.ops().as_ptr();
         let num = (*fast_call).u2();
         if num != u32::MAX {
+            // "Handle interrupts before jumping: fast_ret + 1 is inside the
+            // try block, so an exception thrown there would run the finally
+            // block again. An exception thrown at FAST_RET belongs to the
+            // finally block."
+            if crate::interrupt::safe_point_due() {
+                std::hint::cold_path();
+                (*ex).opline = opline.cast();
+                let r = vm.safe_point_checks(false);
+                crate::interrupt::resync_safe_point();
+                r?;
+            }
             return Ok(Flow::Next(base.add(num as usize + 1)));
         }
         // The exception the `finally` ran for (`EG(exception) =
@@ -8593,9 +8604,12 @@ unsafe fn zend_ticks_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const Z
 /// (`zend_register_constant`: "Constant %s already defined" when it is).
 /// Its value is a literal, or what the ops of a constant expression left
 /// in a temporary (C keeps the expression as a literal and evaluates it
-/// here, `zval_update_constant_ex`).
+/// here, `zval_update_constant_ex`). `ATTR`:
+/// `ZEND_DECLARE_ATTRIBUTED_CONST`, which gives a constant it registered
+/// its attributes (`zend_constant_add_attributes`: the unit's, by the
+/// number in the `ZEND_OP_DATA` after it) and uses both ops.
 #[inline(always)]
-unsafe fn zend_declare_const_handler<const T2: u8>(
+unsafe fn zend_declare_const_handler<const T2: u8, const ATTR: bool>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
@@ -8622,6 +8636,20 @@ unsafe fn zend_declare_const_handler<const T2: u8>(
                 }
             }
         };
+        if ATTR {
+            if vm.declare_constant(name.clone(), v)? {
+                let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
+                let at = (*opline.add(1)).op1 as usize;
+                let attrs = oa
+                    .decls
+                    .as_ref()
+                    .and_then(|d| d.const_attributes.borrow().get(at).cloned());
+                if let Some(attrs) = attrs {
+                    vm.const_attributes.insert(name, attrs);
+                }
+            }
+            return Ok(Flow::Next(opline.add(2)));
+        }
         vm.declare_constant(name, v)?;
         next(opline)
     }
@@ -13018,6 +13046,18 @@ extern "rust-preserve-none" fn zend_interrupt_helper(
                 become h(vm, ex, opline)
             }
             Err(t) => {
+                // The op did not run. A `ZEND_ROPE_ADD`'s slot holds nothing
+                // yet, and the unwinding releases the rope up to it
+                // (`cleanup_live_vars` takes the op at the throw as done):
+                // an empty string there.
+                if (*opline).opcode == op::ROPE_ADD {
+                    ptr::write(
+                        ex_var(ex, (*opline).result)
+                            .cast::<ZStr>()
+                            .add((*opline).extended_value as usize),
+                        ZStr::empty(),
+                    );
+                }
                 (*vm).eg_exception = Some(t);
                 become zend_handle_exception(vm, ex, opline)
             }
@@ -15125,12 +15165,12 @@ impl OpBody for Ticks {
         unsafe { zend_ticks_handler(vm, ex, opline) }
     }
 }
-struct DeclareConst<const T2: u8>;
-impl<const T2: u8> OpBody for DeclareConst<T2> {
+struct DeclareConst<const T2: u8, const ATTR: bool>;
+impl<const T2: u8, const ATTR: bool> OpBody for DeclareConst<T2, ATTR> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_declare_const_handler::<T2>(vm, ex, opline) }
+        unsafe { zend_declare_const_handler::<T2, ATTR>(vm, ex, opline) }
     }
 }
 struct GetType<const T1: u8>;
@@ -15502,9 +15542,15 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
         op::TICKS => Some(h!(Ticks)),
         op::CALLABLE_CONVERT => Some(h!(CallableConvert)),
         op::DECLARE_CONST => match opline.op2_type {
-            IS_CONST => Some(h!(DeclareConst<IS_CONST>)),
-            IS_TMP_VAR | IS_VAR => Some(h!(DeclareConst<IS_TMP_VAR>)),
-            IS_CV => Some(h!(DeclareConst<IS_CV>)),
+            IS_CONST => Some(h!(DeclareConst<IS_CONST, false>)),
+            IS_TMP_VAR | IS_VAR => Some(h!(DeclareConst<IS_TMP_VAR, false>)),
+            IS_CV => Some(h!(DeclareConst<IS_CV, false>)),
+            _ => None,
+        },
+        op::DECLARE_ATTRIBUTED_CONST => match opline.op2_type {
+            IS_CONST => Some(h!(DeclareConst<IS_CONST, true>)),
+            IS_TMP_VAR | IS_VAR => Some(h!(DeclareConst<IS_TMP_VAR, true>)),
+            IS_CV => Some(h!(DeclareConst<IS_CV, true>)),
             _ => None,
         },
         op::DECLARE_LAMBDA_FUNCTION => Some(h!(DeclareLambdaFunction)),
@@ -18394,6 +18440,33 @@ impl ZendGenFrame {
                 call = prev;
             }
             (*self.ex).call = ptr::null_mut();
+            // The copies chained as the calls were (`prev_execute_data`),
+            // for the collector, which walks them as `EX(call)`'s chain.
+            for i in 0..self.frozen.len() {
+                let outer = self.frozen.get(i + 1).map_or(ptr::null_mut(), |b| {
+                    b.as_ptr().cast_mut().cast::<ExecuteData>()
+                });
+                (*self.frozen[i].as_mut_ptr().cast::<ExecuteData>()).prev_execute_data = outer;
+            }
+        }
+    }
+
+    /// `zend_generator_frame_gc`: what the suspended frame holds, offered
+    /// to the collector (`zend_unfinished_execution_gc_ex`): its compiled
+    /// variables, extra arguments, held `$this`, the temporaries live at
+    /// the op it is suspended at, and the arguments sent so far to the
+    /// calls it was preparing (the frozen call stack).
+    pub(crate) fn gc_refs(&self, f: &mut dyn FnMut(GcRef<'_>)) {
+        // SAFETY: the generator is not running: its frame is suspended, and
+        // its frozen calls are the chain `EX(call)` was.
+        unsafe {
+            let ex = self.ex;
+            let saved = (*ex).call;
+            if let Some(first) = self.frozen.first() {
+                (*ex).call = first.as_ptr().cast_mut().cast();
+            }
+            zend_unfinished_execution_gc(ex, (*ex).prev_execute_data, ex, f);
+            (*ex).call = saved;
         }
     }
 
@@ -18993,6 +19066,41 @@ pub(crate) fn zend_internal_caller(vm: &Vm, name: &[u8]) -> Option<*mut ExecuteD
     }
 }
 
+/// `ZEND_CLOSURE_OBJECT(EX(prev_execute_data)->func)` for the internal
+/// method `name` running on C's frames (its call's frame current): the
+/// closure whose code called it, `None` when the caller is not a real
+/// closure's frame or the method was not called from C's ops.
+pub(crate) fn zend_calling_closure(vm: &Vm, name: &[u8]) -> Option<php_runtime::Obj> {
+    let cur = vm.current_execute_data;
+    if cur.is_null() {
+        return None;
+    }
+    // SAFETY: `EG(current_execute_data)` is a live frame whose chain is
+    // live; a closure's op array copy names its object, which its call
+    // holds.
+    unsafe {
+        if *(*cur).func.cast::<u8>() != PREPARED_CALL {
+            return None;
+        }
+        let rec: &PreparedCall = &*(*cur).func.cast::<PreparedCall>();
+        if !rec.name.as_bytes().eq_ignore_ascii_case(name) {
+            return None;
+        }
+        let prev = (*cur).prev_execute_data;
+        if prev.is_null() || !is_user_code((*prev).func) {
+            return None;
+        }
+        let oa: &OpArray = &*(*prev).func.cast::<OpArray>();
+        if oa.closure_obj == 0 {
+            return None;
+        }
+        let o = std::mem::ManuallyDrop::new(std::mem::transmute::<u64, php_runtime::Obj>(
+            oa.closure_obj,
+        ));
+        Some((*o).clone())
+    }
+}
+
 /// `func_get_arg()` called from a frame on C's ops (`ex`, its caller):
 /// `Err(())` for the global scope's error, `Ok(None)` for an offset past
 /// the arguments, else the argument (`RETURN_COPY_DEREF`; an
@@ -19034,11 +19142,15 @@ pub(crate) enum GcRef<'a> {
 /// variables, extra arguments, held `$this` or closure, extra named
 /// arguments, and the temporaries live at its op.
 ///
+/// `own`: the frame of the generator offering it (null: none), walked
+/// though it is not running.
+///
 /// # Safety
 /// The frames are live and suspended (none runs meanwhile).
 pub(crate) unsafe fn zend_unfinished_execution_gc(
     mut ex: *mut ExecuteData,
     bottom: *const ExecuteData,
+    own: *const ExecuteData,
     f: &mut dyn FnMut(GcRef<'_>),
 ) {
     use crate::vm_stack::call_info;
@@ -19066,7 +19178,7 @@ pub(crate) unsafe fn zend_unfinished_execution_gc(
             // generator offers it unless it is running
             // (`ZEND_GENERATOR_CURRENTLY_RUNNING`, `zend_generator_get_gc`
             // then skipping it), as `zend_fiber_object_gc` decides.
-            if (*ex).call_info() & call_info::GENERATOR != 0 {
+            if (*ex).call_info() & call_info::GENERATOR != 0 && ex.cast_const() != own {
                 let g = &*ptr::addr_of!((*ex).return_value).cast::<php_runtime::Obj>();
                 let running =
                     crate::object::internal::<crate::generator::GenData, _>(g, |d| d.gc_running())

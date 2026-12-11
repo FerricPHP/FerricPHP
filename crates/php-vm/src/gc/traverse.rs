@@ -414,10 +414,15 @@ impl GcTraverse for GenData {
         if let Some(f) = &self.frame {
             frame(v, f);
         }
-        // `zend_generator_get_gc`: the frame's compiled variables, unless
-        // it is running (a fiber suspended inside offers them then).
+        // `zend_generator_get_gc`: what the suspended frame holds
+        // (`zend_generator_frame_gc`), unless it is running (a fiber
+        // suspended inside offers it then).
         if let Some(zf) = self.zf.as_ref().filter(|_| !self.gc_running()) {
-            v.values(zf.cvs().iter());
+            zf.gc_refs(&mut |r| match r {
+                crate::zend_execute::GcRef::Value(x) => v.value(x),
+                crate::zend_execute::GcRef::Obj(o) => v.obj(o),
+                crate::zend_execute::GcRef::Array(a) => v.array(a),
+            });
         }
         v.values([&self.key, &self.value, &self.ret].into_iter().flatten());
         match &self.values {

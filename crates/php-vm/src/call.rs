@@ -3108,7 +3108,20 @@ impl Vm {
         }
         // SAFETY: the function's (or the closure's) op array, alive with the call.
         let oa = unsafe { &*oa };
-        (call.extra.is_none()
+        // (`$closure->__invoke()` is the closure's own call: the name it
+        // carries is only for its messages.)
+        let plain = match &call.extra {
+            None => true,
+            Some(e) => {
+                e.named.is_empty()
+                    && e.pfa.is_none()
+                    && call.closure.is_some()
+                    && e.magic_name
+                        .as_ref()
+                        .is_some_and(|m| m.eq_ignore_ascii_case(b"__invoke"))
+            }
+        };
+        (plain
             && !call.has_named
             // (An undefined argument, an internal caller's "not passed",
             // is `zend_handle_undef_args`'s: the old protocol has it.)
@@ -3277,6 +3290,10 @@ impl Vm {
                 // `zend_call_function`'s arguments: a parameter taken by
                 // reference gets the reference (a value warned about and
                 // wrapped in a new one), any other the value.
+                let closure_invoke = call
+                    .magic_name()
+                    .is_some_and(|m| m.eq_ignore_ascii_case(b"__invoke"))
+                    && call.func.is_closure();
                 let mut args: Vec<Value> = Vec::with_capacity(call.args.len());
                 for i in 0..call.args.len() {
                     let v = std::mem::take(&mut call.args[i]);
@@ -3293,7 +3310,11 @@ impl Vm {
                                 } else {
                                     format!(" (${})", param.name)
                                 };
-                                let fname = self.func_display(&call.func, call.scope.as_ref());
+                                let fname = if closure_invoke {
+                                    "Closure::__invoke".to_string()
+                                } else {
+                                    self.func_display(&call.func, call.scope.as_ref())
+                                };
                                 self.warning(&format!(
                                     "{fname}(): Argument #{}{pname} must be passed by reference, value given",
                                     i + 1
