@@ -323,7 +323,25 @@ What it costs, against that:
        autoloaded was linked and variance-checked afresh every request);
      - the streams include opener remembers per INI generation whether
        `include_path` names a wrapper (it searched the whole path on every
-       include; MediaWiki's holds its PEAR packages' directories).
+       include; MediaWiki's holds its PEAR packages' directories);
+     - constant lookups are C's two probes, not a scan (2026-12-11):
+       `zend_register_constant` keys the constant table by the name with
+       its namespace lowercased, for every constant internal ones included,
+       while `c->name` keeps the declared spelling and a redeclare warning
+       names the lowercased form; ours canonicalizes the same way at
+       `Vm::declare_constant` (`constant_table_key`), and every
+       registration site does too (`Ext::constant`/`constant_deprecated`,
+       `builtins::constant`, the ATTR path's `const_attributes`).
+       `find_global_constant` is C's `zend_get_constant_ex` — the direct
+       probe, then the canonical one — and the name-comparing scan
+       (`find_constant_ns_ci`) is deleted: on the MediaWiki main page it
+       was 11.8 M of 469 M instructions per cached request (208 calls at
+       56,898 each). After the change the page profiles at 479.5 M against
+       C's 152.8 M (3.14x, against the 3.16x before, both sides carrying
+       the same machine load) with the function gone from the profile, and
+       the ops table is unchanged (median +0.000 over the 264 ops both runs
+       share). Namespace matching stays case-insensitive, the constant-name
+       part case-sensitive, as C's.
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
    C's ops would be a port of `ext/opcache/jit`.

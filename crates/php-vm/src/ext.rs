@@ -845,8 +845,15 @@ impl<'a> ModuleBuilder<'a> {
     /// Defines a global constant.
     pub fn constant(&mut self, name: &str, value: Value) -> &mut Self {
         let n = ZStr::from(name);
-        let is_new = self.vm.constants.insert(n.clone(), value).is_none();
-        crate::builtins::info::note_constant(&n, self.name, is_new);
+        // `zend_register_constant()` keys the table by the canonical name
+        // (namespace lowercased) and keeps the declared spelling for
+        // display.
+        let key = crate::classlink::constant_table_key(&n);
+        let is_new = self.vm.constants.insert(key.clone(), value).is_none();
+        if is_new && key != n {
+            self.vm.const_names.insert(key.clone(), n.clone());
+        }
+        crate::builtins::info::note_constant(&key, self.name, is_new);
         self
     }
 
@@ -861,11 +868,17 @@ impl<'a> ModuleBuilder<'a> {
         message: &str,
     ) -> &mut Self {
         let n = ZStr::from(name);
-        let is_new = self.vm.constants.insert(n.clone(), value).is_none();
-        crate::builtins::info::note_constant(&n, self.name, is_new);
+        let key = crate::classlink::constant_table_key(&n);
+        let is_new = self.vm.constants.insert(key.clone(), value).is_none();
+        if is_new && key != n {
+            self.vm.const_names.insert(key.clone(), n.clone());
+        }
+        crate::builtins::info::note_constant(&key, self.name, is_new);
         let suffix =
             crate::attrs::format_suffix(Some(&ZStr::from(since)), Some(&ZStr::from(message)));
-        self.vm.deprecated_constants.insert(n, suffix);
+        // The deprecation is raised under the table key; the message names
+        // the declared spelling (`const_names`).
+        self.vm.deprecated_constants.insert(key, suffix);
         self
     }
 

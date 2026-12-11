@@ -453,13 +453,12 @@ impl Vm {
     }
 
     /// Defines a global constant (`const X = ...;` / `define`), as
-    /// `zend_register_constant()` (`Zend/zend_constants.c`) does. php-src
-    /// keys the table by the name with its namespace part lowercased; here
-    /// the key keeps the spelling the caller gives (`define()` passes the
-    /// lowercased form, `const` the declared one), and a constant whose
-    /// name differs only in the case of its namespace counts as the same
-    /// one ([`Vm::find_global_constant`]). The "already defined" warning
-    /// names the lowercased form, as php-src's key.
+    /// `zend_register_constant()` (`Zend/zend_constants.c`) does: the table
+    /// is keyed by the canonical name (the namespace part lowercased), the
+    /// declared spelling is kept for display in [`Vm::const_names`], and a
+    /// constant whose name differs only in the case of its namespace counts
+    /// as the same one ([`Vm::find_global_constant`]). The "already
+    /// defined" warning names the lowercased form, as php-src's key.
     pub(crate) fn declare_constant(&mut self, name: ZStr, v: Value) -> VmResult<bool> {
         let short = name
             .as_bytes()
@@ -473,42 +472,48 @@ impl Vm {
         } else if short.eq_ignore_ascii_case(b"is") {
             self.deprecated("Calling a constant \"is\" is deprecated since 8.6")?;
         }
-        if self.find_global_constant(name.as_bytes()).is_some() {
+        let key = constant_table_key(&name);
+        if self.find_global_constant(key.as_bytes()).is_some() {
             self.warning(&format!(
                 "Constant {} already defined, this will be an error in PHP 9",
                 String::from_utf8_lossy(&constant_key(name.as_bytes()))
             ))?;
             return Ok(false);
         }
-        self.user_constants.push(name.clone());
+        if key != name {
+            self.const_names.insert(key.clone(), name.clone());
+        }
+        self.user_constants.push(key.clone());
         // The name joins persistent VM state: if it is an interned script
         // literal (as `define()`'s argument is), it must outlive the
         // request scope the script ran in.
         php_runtime::ZStr::permanentize(&name);
+        php_runtime::ZStr::permanentize(&key);
         let (file, _) = self.current_location();
-        self.const_files.insert(name.clone(), file);
-        self.constants.insert(name, v);
+        self.const_files.insert(key.clone(), file);
+        self.constants.insert(key, v);
         Ok(true)
     }
 
     /// Finds a global constant by name the way `zend_get_constant_ex()`
     /// (`Zend/zend_constants.c`) does for a non-class name: the namespace
     /// part of a namespaced name is case-insensitive, the constant's own
-    /// name is not (`defined('NS\\nc')` does not find `NS\\NC`). Returns
-    /// the table's key and the value.
+    /// name is not (`defined('NS\\nc')` does not find `NS\\NC`). Every key
+    /// in the table is canonical (its namespace lowercased, as
+    /// `zend_register_constant()` keys it), so a direct probe and one
+    /// lowercased probe decide the name. Returns the table's key and the
+    /// value.
     pub(crate) fn find_global_constant(&self, name: &[u8]) -> Option<(&ZStr, &Value)> {
         if let Some(kv) = self.constants.get_key_value(name) {
             return Some(kv);
         }
-        let Some(p) = name.iter().rposition(|&c| c == b'\\') else {
-            return self.find_special_constant(name);
-        };
-        if let std::borrow::Cow::Owned(k) = constant_key(name) {
-            if let Some(kv) = self.constants.get_key_value(k.as_slice()) {
-                return Some(kv);
+        match constant_key(name) {
+            std::borrow::Cow::Owned(k) => self.constants.get_key_value(k.as_slice()),
+            std::borrow::Cow::Borrowed(_) if !name.contains(&b'\\') => {
+                self.find_special_constant(name)
             }
+            std::borrow::Cow::Borrowed(_) => None,
         }
-        self.find_constant_ns_ci(name, p)
     }
 
     /// `zend_get_special_const()`: `true`, `false` and `null` name the
@@ -526,21 +531,6 @@ impl Vm {
             return None;
         };
         self.constants.get_key_value(key)
-    }
-
-    /// The slow end of [`Vm::find_global_constant`]: a constant declared
-    /// with `const` keeps its namespace's spelling in the key, so the keys
-    /// are compared with the namespace part (`name[..p]`) ignoring case.
-    /// Only a namespaced name found neither as written nor lowercased gets
-    /// here.
-    #[cold]
-    #[inline(never)]
-    fn find_constant_ns_ci(&self, name: &[u8], p: usize) -> Option<(&ZStr, &Value)> {
-        let (ns, c) = name.split_at(p);
-        self.constants.iter().find(|(k, _)| {
-            let k = k.as_bytes();
-            k.len() == name.len() && k[p..] == *c && k[..p].eq_ignore_ascii_case(ns)
-        })
     }
 
     /// `zend_quick_get_constant` of a global name in no namespace (C's ops'
@@ -4098,5 +4088,14 @@ pub(crate) fn constant_key(name: &[u8]) -> std::borrow::Cow<'_, [u8]> {
             std::borrow::Cow::Owned(k)
         }
         _ => std::borrow::Cow::Borrowed(name),
+    }
+}
+
+/// The constant table's key for `name` as an owned [`ZStr`]:
+/// [`constant_key`], cloned when `name` is already its own key.
+pub(crate) fn constant_table_key(name: &ZStr) -> ZStr {
+    match constant_key(name.as_bytes()) {
+        std::borrow::Cow::Owned(k) => ZStr::from(k),
+        std::borrow::Cow::Borrowed(_) => name.clone(),
     }
 }

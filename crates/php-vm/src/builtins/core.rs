@@ -247,13 +247,6 @@ fn define(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         },
         other => Value::from(other),
     };
-    // `zend_register_constant()`: the namespace part is case-insensitive
-    // in the key; the constant keeps the name as given.
-    let given = name.clone();
-    let name = match crate::classlink::constant_key(given.as_bytes()) {
-        std::borrow::Cow::Owned(k) => ZStr::from(k),
-        std::borrow::Cow::Borrowed(_) => name,
-    };
     let special = name.as_bytes() == b"__COMPILER_HALT_OFFSET__"
         || [&b"true"[..], b"false", b"null"]
             .iter()
@@ -265,10 +258,9 @@ fn define(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         ))?;
         return Ok(Value::Bool(false));
     }
-    let ok = vm.declare_constant(name.clone(), v)?;
-    if ok && name != given {
-        vm.const_names.insert(name, given);
-    }
+    // `zend_register_constant()` keys the table by the canonical name and
+    // keeps the given spelling for display; `declare_constant()` does both.
+    let ok = vm.declare_constant(name, v)?;
     Ok(Value::Bool(ok))
 }
 

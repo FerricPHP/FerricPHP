@@ -8879,7 +8879,10 @@ unsafe fn zend_declare_const_handler<const T2: u8, const ATTR: bool>(
                     .as_ref()
                     .and_then(|d| d.const_attributes.borrow().get(at).cloned());
                 if let Some(attrs) = attrs {
-                    vm.const_attributes.insert(name, attrs);
+                    // Keyed by the table's canonical name: the deprecation
+                    // check runs on the key `find_global_constant` returns.
+                    vm.const_attributes
+                        .insert(crate::classlink::constant_table_key(&name), attrs);
                 }
             }
             return Ok(Flow::Next(opline.add(2)));

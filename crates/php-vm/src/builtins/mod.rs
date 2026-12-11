@@ -170,8 +170,14 @@ pub(crate) fn register_bare(vm: &mut Vm) {
 /// Defines a constant.
 pub(crate) fn constant(vm: &mut Vm, name: &str, v: Value) {
     let n = ZStr::from(name);
-    if vm.constants.insert(n.clone(), v).is_none() {
-        info::note_new_constant(&n);
+    // Keyed by the canonical name, as `zend_register_constant()` keys it;
+    // the declared spelling is kept for display.
+    let key = crate::classlink::constant_table_key(&n);
+    if vm.constants.insert(key.clone(), v).is_none() {
+        if key != n {
+            vm.const_names.insert(key.clone(), n.clone());
+        }
+        info::note_new_constant(&key);
     }
 }
 
