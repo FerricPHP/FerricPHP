@@ -214,6 +214,10 @@ pub struct ZendCompile {
     /// `__PROPERTY__`. A closure in a hook has none
     /// (`zend_oparray_context_begin`).
     prop_name: Option<ZStr>,
+    /// The class expression compiled next is that of a static property or
+    /// a static call: an inner part of a short-circuiting chain
+    /// (`zend_short_circuiting_mark_inner(class_ast)`).
+    class_ref_inner: bool,
     /// `ZEND_CONST_OBJECT_FETCH` (`zend_mark_const_object_fetch`): the
     /// address of the constant or class constant that is the object of the
     /// property fetch being compiled for writing (`OBJ->p = v`), 0 for
@@ -4154,6 +4158,23 @@ impl ZendCompile {
         self.compile_class_ref_flags(class, line, ZEND_FETCH_CLASS_EXCEPTION)
     }
 
+    /// [`Self::compile_class_ref`] of the class of a static property or a
+    /// static call (`zend_compile_static_prop`, `zend_compile_static_call`:
+    /// `zend_short_circuiting_mark_inner(class_ast)`): a nullsafe chain in
+    /// it short-circuits the whole access (`$a?->b()::$c` is null).
+    fn compile_class_ref_chain(
+        &mut self,
+        class: &php_parser::ast::ClassRef,
+        line: u32,
+    ) -> R<ClassNode> {
+        if let php_parser::ast::ClassRef::Expr(e) = class {
+            self.class_ref_inner = is_short_circuited_kind(e);
+        }
+        let r = self.compile_class_ref(class, line);
+        self.class_ref_inner = false;
+        r
+    }
+
     /// [`Self::compile_class_ref`] with `fetch_flags` (a class expression's
     /// `ZEND_FETCH_CLASS` op1).
     fn compile_class_ref_flags(
@@ -4193,6 +4214,7 @@ impl ZendCompile {
                 Ok(ClassNode::Fetch(fetch_type))
             }
             php_parser::ast::ClassRef::Expr(e) => {
+                self.sc_inner = std::mem::take(&mut self.class_ref_inner);
                 let node = self.compile_expr(e)?;
                 // `zend_compile_class_ref` of a constant expression
                 // (`(self::class)::m()`, `'A'::$p`): the class it names,
@@ -4256,7 +4278,7 @@ impl ZendCompile {
         name: &VarName,
         line: u32,
     ) -> R<DelayedStaticProp> {
-        let class = self.compile_class_ref(class, line)?;
+        let class = self.compile_class_ref_chain(class, line)?;
         // (`A::$$name`: the name compiled after the class; read by
         // `ZEND_FETCH_STATIC_PROP_R`/`_IS` only for now.)
         let (id_name, name_node) = match name {
@@ -7088,7 +7110,14 @@ impl ZendCompile {
                     n = Znode::Var(r);
                 }
                 self.emit_return_type_check(&mut n, e.is_some(), s.span.line)?;
+                let before_finally = self.ops.len();
                 self.handle_loops_and_finally_ex(self.loop_vars.len() + 1, Some(&n));
+                // "Content of reference might have changed in finally,
+                // repeat type check" (when ops were emitted since the
+                // last one).
+                if before_finally != self.ops.len() && !self.is_generator {
+                    self.emit_return_type_check(&mut n, e.is_some(), s.span.line)?;
+                }
                 self.line = s.span.line;
                 let (at, _) = self.emit_op(op::RETURN_BY_REF, n, Znode::Unused, false);
                 self.ops[at].extended_value = ext;
@@ -7640,7 +7669,7 @@ impl ZendCompile {
         if args.is_partial() {
             return Err(unsup());
         }
-        let v = match self.compile_class_ref(class, line)? {
+        let v = match self.compile_class_ref_chain(class, line)? {
             ClassNode::Var(v) => v,
             // A constant expression named the class (`(self::class)::m()`,
             // no op emitted): the call of a named class.
@@ -7724,7 +7753,7 @@ impl ZendCompile {
                 _ => self.compile_dynamic_class_static_call(class, s, args, line),
             };
         }
-        let class_node = self.compile_class_ref(class, line)?;
+        let class_node = self.compile_class_ref_chain(class, line)?;
         let m = self.compile_expr(method)?;
         let op2 = match m {
             Znode::Cv(v) => (IS_CV, v),
@@ -9570,7 +9599,8 @@ fn ct_eval_binary_op(opcode: u8, a: &Value, b: &Value) -> Option<Value> {
         )]
         match opcode {
             op::DIV if y != 0 => {
-                return Some(if x % y == 0 && !(x == i64::MIN && y == -1) {
+                // (`ZEND_LONG_MIN / -1` overflows: a float, tested first.)
+                return Some(if !(x == i64::MIN && y == -1) && x % y == 0 {
                     Value::Int(x / y)
                 } else {
                     Value::Float(x as f64 / y as f64)
@@ -10034,6 +10064,73 @@ pub fn file_anon_classes(stmts: &[Stmt]) -> Vec<(php_parser::ast::ClassDecl, NsC
     }
     let mut v = Anon {
         ns: NsCtx::default(),
+        out: Vec::new(),
+    };
+    walk(stmts, &mut v);
+    v.out
+}
+
+/// The named classes of a file that [`file_classes`] does not reach
+/// (`known`: the addresses of those it found): declared in the body of a
+/// closure, an arrow function or a method, when that runs. With the names
+/// in effect where each is.
+#[must_use]
+pub fn file_inner_classes(
+    stmts: &[Stmt],
+    known: &[usize],
+) -> Vec<(php_parser::ast::ClassDecl, NsCtx)> {
+    use php_parser::visit::{walk_class, Visitor};
+    struct Inner<'k> {
+        ns: NsCtx,
+        known: &'k [usize],
+        out: Vec<(php_parser::ast::ClassDecl, NsCtx)>,
+    }
+    impl Visitor for Inner<'_> {
+        fn visit_class(&mut self, c: &php_parser::ast::ClassDecl) {
+            if c.name.is_some() && !self.known.contains(&(std::ptr::from_ref(c) as usize)) {
+                self.out.push((c.clone(), self.ns.clone()));
+            }
+            walk_class(self, c);
+        }
+    }
+    fn walk(stmts: &[Stmt], v: &mut Inner<'_>) {
+        for s in stmts {
+            match &s.kind {
+                StmtKind::Namespace { name, body } => {
+                    v.ns = NsCtx {
+                        current: name.as_ref().map(|n| n.name.clone()),
+                        ..NsCtx::default()
+                    };
+                    if let Some(b) = body {
+                        walk(b, v);
+                        v.ns = NsCtx::default();
+                    }
+                }
+                StmtKind::Use { kind, uses } => {
+                    for u in uses {
+                        v.ns.add_use(
+                            *kind,
+                            u.name.name.clone(),
+                            u.alias.as_ref().map(|a| &a.name[..]),
+                        );
+                    }
+                }
+                StmtKind::GroupUse { kind, prefix, uses } => {
+                    for u in uses {
+                        v.ns.add_use(
+                            kind.unwrap_or(u.kind),
+                            concat_names(&prefix.name, &u.name.name),
+                            u.alias.as_ref().map(|a| &a.name[..]),
+                        );
+                    }
+                }
+                _ => v.visit_stmt(s),
+            }
+        }
+    }
+    let mut v = Inner {
+        ns: NsCtx::default(),
+        known,
         out: Vec::new(),
     };
     walk(stmts, &mut v);

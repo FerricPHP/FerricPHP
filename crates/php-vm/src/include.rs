@@ -1614,6 +1614,17 @@ impl Vm {
                     classes.push((&**d, ns, top, None, st.span.line));
                 }
             }
+            // The named classes declared in a closure's or a method's body
+            // (found as the anonymous ones are, by a walk of the whole
+            // file).
+            let known: Vec<usize> = classes
+                .iter()
+                .map(|(d, ..)| std::ptr::from_ref::<php_parser::ast::ClassDecl>(*d) as usize)
+                .collect();
+            let inner = crate::zend_compile::file_inner_classes(&p.statements, &known);
+            for (d, ns) in &inner {
+                classes.push((d, ns.clone(), false, None, d.span.line));
+            }
             for (d, ns) in &anon {
                 classes.push((d, ns.clone(), false, Some(d.span.start), d.span.line));
             }

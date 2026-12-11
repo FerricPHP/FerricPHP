@@ -8925,6 +8925,14 @@ unsafe fn zend_fetch_class_name_handler<const T1: u8>(
         let fetch_type = (*opline).op1 & 0x0f;
         if fetch_type != ZEND_FETCH_CLASS_STATIC_RT {
             let Some(scope) = frame_scope(vm, ex) else {
+                // In a constant expression (`zend_ast_evaluate`'s
+                // `ZEND_AST_CLASS_NAME`): one message for both.
+                if is_const_expr_frame(ex) {
+                    return Err(vm.throw_error(
+                        "Error",
+                        "Cannot use \"self\" when no class scope is active",
+                    ));
+                }
                 let kw = if fetch_type == ZEND_FETCH_CLASS_SELF_RT {
                     "self"
                 } else {
@@ -9427,7 +9435,16 @@ unsafe fn zend_init_static_method_call_handler<const T1: u8>(
         if !by_name && !dynamic && cls.magic.construct.is_none() {
             return Err(vm.throw_error("Error", "Cannot call constructor"));
         }
-        let pending = vm.static_method_call(&cls, &mname, true)?;
+        // The called scope is forwarded only by `self::` and `parent::`
+        // ("previous opcode is ZEND_FETCH_CLASS": `OP1_TYPE == IS_UNUSED`
+        // with `ZEND_FETCH_CLASS_SELF`/`_PARENT`); a class that is named,
+        // or computed, is the called scope itself.
+        let forward = T1 == IS_UNUSED
+            && matches!(
+                (*opline).op1 & 0x0f,
+                ZEND_FETCH_CLASS_SELF_RT | ZEND_FETCH_CLASS_PARENT_RT
+            );
+        let pending = vm.static_method_call(&cls, &mname, forward)?;
         vm.static_trait_method_deprecation(&cls, &mname, &pending)?;
         if let crate::func::Func::User(u) = &pending.func {
             if let Some(oa) = u.zend_op_array() {
