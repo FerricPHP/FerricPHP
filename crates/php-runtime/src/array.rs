@@ -1366,10 +1366,13 @@ impl HashTable {
     /// its value is live and its key is exactly the string `s`: the
     /// cached dynamic property's position revalidated by key, as
     /// `ZEND_FETCH_OBJ_R`'s `IS_DYNAMIC_PROPERTY_OFFSET` bucket test
-    /// (`p->key == name`, else equal hash and content).
+    /// (`p->key == name`, else equal hash and content). A [`Slot`]: the
+    /// bucket's `u2` is its collision chain's link (`Z_NEXT`), which a
+    /// write of the whole `Value` would overwrite, losing every key after
+    /// it in the chain.
     #[inline(always)]
     #[must_use]
-    pub fn entry_at_str_mut(&mut self, pos: u32, s: &ZStr) -> Option<&mut Value> {
+    pub fn entry_at_str_mut(&mut self, pos: u32, s: &ZStr) -> Option<&mut Slot> {
         if pos >= self.used || self.is_packed() {
             return None;
         }
@@ -1380,7 +1383,7 @@ impl HashTable {
                 return None;
             }
             let matches = matches!((&(*b).key).kind(), KeyRef::Str(k) if k == s);
-            matches.then(|| &mut (*b).val)
+            matches.then(|| Slot::from_mut(&mut (*b).val))
         }
     }
 

@@ -3323,6 +3323,11 @@ impl Vm {
                 // SAFETY: the op array lives as long as its code (or its
                 // closure), which the call holds.
                 return unsafe {
+                    // (The cache's first use in a request clears the scope
+                    // with it: made this request's before the scope is set.)
+                    if hook_scope.is_some() {
+                        crate::zend_execute::fresh_run_time_cache(&*oa);
+                    }
                     let was = hook_scope.map(|s| (*oa).scope_ptr.replace(s));
                     let r = crate::zend_execute::call_function(
                         self,

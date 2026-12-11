@@ -2570,3 +2570,127 @@ array(3) {
 "#
     );
 }
+
+/// A cached write of a dynamic property (the ZEND_ASSIGN_OBJ hit on a
+/// dynamic-property cache word) stores the value and keeps the bucket
+/// collision chain link, so every other property stays readable: what
+/// WordPress register_post_status() does to its (object) array.
+#[test]
+fn dynamic_property_writes_keep_the_hash_chain() {
+    let out = run_on_zend_ops(
+        r#"<?php
+// A cached write of a dynamic property keeps the bucket's chain link:
+// every other property stays readable (WordPress's register_post_status).
+$o = (object) ['exclude_from_search' => null, 'public' => true, 'internal' => null, 'show_in_admin_status_list' => null, 'label' => 'x'];
+$o->show_in_admin_status_list = false;
+var_dump($o->public, $o->label, $o->internal, $o->exclude_from_search, $o->show_in_admin_status_list);
+$p = (object) ['exclude_from_search' => null, 'public' => true, 'internal' => null, 'show_in_admin_status_list' => null, 'label' => 'x'];
+$p->label = false;
+var_dump($p->public, $p->show_in_admin_status_list, isset($p->public), property_exists($p, 'public'));
+function reg($s, $args) {
+    $d = ['label' => false, 'label_count' => false, 'exclude_from_search' => null, '_builtin' => false, 'public' => null, 'internal' => null, 'protected' => null, 'private' => null, 'publicly_queryable' => null, 'show_in_admin_status_list' => null, 'show_in_admin_all_list' => null, 'date_floating' => null];
+    $args = (object) array_merge($d, $args);
+    $args->name = $s;
+    if (null === $args->public && null === $args->internal && null === $args->protected && null === $args->private) { $args->internal = true; }
+    if (null === $args->public) { $args->public = false; }
+    if (null === $args->private) { $args->private = false; }
+    if (null === $args->protected) { $args->protected = false; }
+    if (null === $args->internal) { $args->internal = false; }
+    if (null === $args->publicly_queryable) { $args->publicly_queryable = $args->public; }
+    if (null === $args->exclude_from_search) { $args->exclude_from_search = $args->internal; }
+    if (null === $args->show_in_admin_all_list) { $args->show_in_admin_all_list = !$args->internal; }
+    if (null === $args->show_in_admin_status_list) { $args->show_in_admin_status_list = !$args->internal; }
+    if (null === $args->date_floating) { $args->date_floating = false; }
+    if (false === $args->label) { $args->label = $s; }
+    if (false === $args->label_count) { $args->label_count = [$args->label]; }
+    return $args;
+}
+foreach ([reg('publish', ['label' => 'Published', 'public' => true, '_builtin' => true, 'label_count' => ['P']]), reg('inherit', ['label' => 'inherit', 'internal' => true, 'exclude_from_search' => false]), reg('draft', [])] as $s) {
+    echo $s->name, ": ", implode(",", array_keys(get_object_vars($s))), "\n";
+    var_dump($s->public, $s->label_count, $s->date_floating);
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"bool(true)
+string(1) "x"
+NULL
+NULL
+bool(false)
+bool(true)
+NULL
+bool(true)
+bool(true)
+publish: label,label_count,exclude_from_search,_builtin,public,internal,protected,private,publicly_queryable,show_in_admin_status_list,show_in_admin_all_list,date_floating,name
+bool(true)
+array(1) {
+  [0]=>
+  string(1) "P"
+}
+bool(false)
+inherit: label,label_count,exclude_from_search,_builtin,public,internal,protected,private,publicly_queryable,show_in_admin_status_list,show_in_admin_all_list,date_floating,name
+bool(false)
+array(1) {
+  [0]=>
+  string(7) "inherit"
+}
+bool(false)
+draft: label,label_count,exclude_from_search,_builtin,public,internal,protected,private,publicly_queryable,show_in_admin_status_list,show_in_admin_all_list,date_floating,name
+bool(false)
+array(1) {
+  [0]=>
+  string(5) "draft"
+}
+bool(false)
+"#
+    );
+}
+
+/// A function called by name ($f(), call_user_func()) with fewer arguments
+/// than it declares gets a frame with every parameter variable
+/// (zend_vm_calc_used_stack subtracts MIN(num_args, passed)): the result of
+/// a call it makes is not written over the next frame. WordPress calls its
+/// conditional tags (is_tax and its kin) this way.
+#[test]
+fn dynamic_calls_with_fewer_arguments_than_declared() {
+    let out = run_on_zend_ops(
+        r#"<?php
+// A function called by name with fewer arguments than it declares has a
+// frame with every parameter's variable (zend_vm_calc_used_stack): the
+// result of a call it makes is not written over the callee's frame.
+class Q { function is_tax($a = '', $b = '') { return false; } function is_x($a = 1, $b = 2, $c = 3) { return "$a$b$c"; } }
+function is_tax($taxonomy = '', $term = '') { global $q; if (!isset($q)) { return null; } return $q->is_tax($taxonomy, $term); }
+function is_x($a = 1, $b = 2, $c = 3) { global $q; $r = $q->is_x($a, $b, $c); return $r . strlen($r); }
+function none() { global $q; return $q->is_x(); }
+$q = new Q;
+$f = 'is_tax';
+var_dump($f(), call_user_func('is_tax'), call_user_func($f, 'x'), $f('x', 'y'));
+foreach (['is_tax' => 0, 'is_x' => 1, 'none' => 0] as $tag => $n) { var_dump(call_user_func($tag), $tag(), call_user_func_array($tag, array_fill(0, $n, 7))); }
+$g = 'is_x'; var_dump($g(9), $g(9, 8), $g(9, 8, 7), $g(9, 8, 7, 6));
+echo "done\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+string(4) "1233"
+string(4) "1233"
+string(4) "7233"
+string(3) "123"
+string(3) "123"
+string(3) "123"
+string(4) "9233"
+string(4) "9833"
+string(4) "9873"
+string(4) "9873"
+done
+"#
+    );
+}

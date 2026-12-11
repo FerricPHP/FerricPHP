@@ -269,6 +269,9 @@ impl Vm {
                     // evaluated for another class's update has its own.)
                     let fake = self.fake_scope.take();
                     let r = unsafe {
+                        // (The cache's first use in a request clears the
+                        // scope with it: made this request's first.)
+                        crate::zend_execute::fresh_run_time_cache(&*oa);
                         let was = (*oa)
                             .scope_ptr
                             .replace(scope.map_or(0, |c| Rc::as_ptr(c) as usize));

@@ -5536,10 +5536,14 @@ unsafe fn push_fast_user_call(
         {
             return None;
         }
+        // `zend_vm_calc_used_stack`: the temporaries and the compiled
+        // variables past the arguments passed (`MIN(num_args, argc)`: a
+        // call with fewer arguments than the function declares still has
+        // every parameter's variable).
         let room = (argc as usize)
             .saturating_add(oa.t as usize)
             .saturating_add(oa.last_var as usize)
-            .saturating_sub(oa.num_args as usize);
+            .saturating_sub(oa.num_args.min(argc) as usize);
         let info;
         let ocs;
         if pending.this.is_some() {
@@ -7297,7 +7301,8 @@ unsafe fn prop_cache_write_dyn(
             if t == ty::UNDEF || t == ty::REFERENCE {
                 return Err(value);
             }
-            Some(ptr::replace(v, value.clone()))
+            // (`ZVAL_COPY_VALUE`: the bucket's chain link stays.)
+            Some(v.replace(value.clone()))
         };
         if let Some(old) = old {
             zval_ptr_dtor(old);
@@ -16876,6 +16881,34 @@ impl Vm {
     }
 }
 
+/// Debug builds: every temporary, variable and compiled variable an op
+/// names lies in the frame's slots (`ZEND_CALL_FRAME_SLOT + last_var + T`).
+/// An op naming anything else would read or write the frame's header (a
+/// call's result written over the caller's `func`); it is reported with
+/// its place, on the standard error stream.
+#[cfg(debug_assertions)]
+fn verify_operands(ops: &[ZendOp], last_var: u32, t: u32, filename: &ZStr, function: &ZStr) {
+    let lo = (crate::vm_stack::CALL_FRAME_SLOT * size_of::<Value>()) as u32;
+    let hi = lo + (last_var + t) * size_of::<Value>() as u32;
+    for (i, o) in ops.iter().enumerate() {
+        for (what, ty, v) in [
+            ("op1", o.op1_type, o.op1),
+            ("op2", o.op2_type, o.op2),
+            ("result", o.result_type, o.result),
+        ] {
+            if ty & (IS_TMP_VAR | IS_VAR | IS_CV) != 0 && (v < lo || v >= hi || v % 16 != 0) {
+                eprintln!(
+                    "zend ops: op {i} (opcode {}) of {}() in {} line {}: {what} names slot offset {v}, outside the frame ({lo}..{hi})",
+                    o.opcode,
+                    function.to_string_lossy(),
+                    filename.to_string_lossy(),
+                    o.lineno
+                );
+            }
+        }
+    }
+}
+
 /// An op array that compiled whole but holds an op with no handler yet (it
 /// runs on the old ops): noted as the compilation's refusal, and
 /// `BUZZS_ZEND_OPS_LOG`'s line for it (the op's opcode number, its operand
@@ -16940,6 +16973,8 @@ pub fn build_op_array(
         log_unhandled_op(ops, filename);
         return None;
     }
+    #[cfg(debug_assertions)]
+    verify_operands(ops, last_var, c.t, filename, &c.function_name);
     let live_range = crate::zend_opcode::calc_live_ranges(ops, last_var, c.t);
     Some(Box::new(OpArray {
         ty: ZEND_USER_FUNCTION,
@@ -19766,7 +19801,7 @@ const ZEND_FETCH_CLASS_PARENT_RT: u32 = 2;
 /// an earlier request (its pointers to that request's classes and cells)
 /// cleared first.
 #[inline(always)]
-fn fresh_run_time_cache(oa: &OpArray) {
+pub(crate) fn fresh_run_time_cache(oa: &OpArray) {
     let e = request_epoch();
     if oa.cache_epoch.get() != e {
         std::hint::cold_path();
