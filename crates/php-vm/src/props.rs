@@ -448,14 +448,15 @@ impl Vm {
                 .dynamic
                 .borrow()
                 .as_ref()
-                .is_some_and(|table| table.contains_key(&ArrayKey::Str(name.clone())))
+                .is_some_and(|table| table.get_str(name).is_some())
             && self.has_read_magic(o, name, mode)
         {
             return self.magic_read(o, name, mode);
         }
         let lazy_target = self.lazy_object_for(o, Some(name))?;
         let o = &lazy_target;
-        let cls = object::class_of(o).clone();
+        // Borrowed, not cloned: nothing below moves `cls`.
+        let cls = object::class_of(o);
         let ctx = if mode == FetchMode::Is {
             crate::ext::PropCtx::Isset
         } else {
@@ -464,7 +465,23 @@ impl Vm {
         if let Some(v) = self.native_read_property(o, name, ctx)? {
             return Ok(v);
         }
-        let scope = self.scope();
+        // The scope is computed only where a value for it can change the
+        // outcome. C computes it only on a `properties_info` hit with
+        // CHANGED|PRIVATE|PROTECTED flags, never on a miss. The two probes
+        // that consult a scope — `lookup_prop`'s parent-private instance
+        // probe and `undeclared_prop_check`'s parent-private static probe —
+        // both require the scope to be a strict ancestor of `cls`
+        // (`cls.is_subclass_of(s)`): with no parent the ancestry walk is
+        // empty, and the one other way `is_subclass_of` can hold (the
+        // scope an interface `cls` implements) can carry no property at
+        // all — PHP rejects properties and hook bodies in interfaces. A
+        // parentless class with an empty map therefore makes both probes
+        // miss for every possible scope, and computing one is waste.
+        let scope = if cls.prop_map.is_empty() && cls.parent.is_none() {
+            None
+        } else {
+            self.scope()
+        };
         // C's `zend_get_property_offset` short-circuits on an empty
         // `properties_info` (the `num_elements == 0` test,
         // `Zend/zend_object_handlers.c`): with no declared properties the
@@ -472,10 +489,10 @@ impl Vm {
         // not enough: `lookup_prop` also probes the *scope's* map for the
         // scope's parent-private instance properties (excluded from a
         // child's map), so skip only when the scope cannot hit either.
-        let found = if cls.prop_map.is_empty() && scope_scope_empty(&scope, &cls) {
+        let found = if cls.prop_map.is_empty() && scope_scope_empty(&scope, cls) {
             PropLookup::NotFound
         } else {
-            self.lookup_prop(&cls, name, scope.as_ref())
+            self.lookup_prop(cls, name, scope.as_ref())
         };
         match found {
             PropLookup::Found(pi) => {
@@ -544,25 +561,25 @@ impl Vm {
                 if mode == FetchMode::Is {
                     return Ok(Value::Null);
                 }
-                Err(self.inaccessible_error(&cls, &pi, "access"))
+                Err(self.inaccessible_error(cls, &pi, "access"))
             }
             PropLookup::NotFound => {
                 let silent = mode == FetchMode::Is || cls.magic.get.is_some();
-                if self.undeclared_prop_check(&cls, name, silent, scope.as_ref())? {
+                if self.undeclared_prop_check(cls, name, silent, scope.as_ref())? {
                     if self.has_read_magic(o, name, mode) {
                         return self.magic_read(o, name, mode);
                     }
                     if mode == FetchMode::Is {
                         return Ok(Value::Null);
                     }
-                    self.undeclared_prop_check(&cls, name, false, scope.as_ref())?;
+                    self.undeclared_prop_check(cls, name, false, scope.as_ref())?;
                     return Ok(Value::Null);
                 }
                 let v = object::data(o)
                     .dynamic
                     .borrow()
                     .as_ref()
-                    .and_then(|t| t.get(&ArrayKey::Str(name.clone())).cloned());
+                    .and_then(|t| t.get_str(name).cloned());
                 if let Some(v) = v {
                     return Ok(v.deref());
                 }
@@ -610,7 +627,7 @@ impl Vm {
             .dynamic
             .borrow()
             .as_ref()
-            .is_some_and(|table| table.contains_key(&ArrayKey::Str(name.clone())))
+            .is_some_and(|table| table.get_str(name).is_some())
         {
             return false;
         }
@@ -738,7 +755,7 @@ impl Vm {
                 .dynamic
                 .borrow()
                 .as_ref()
-                .and_then(|t| t.get(&ArrayKey::Str(name.clone())).map(Value::deref)),
+                .and_then(|t| t.get_str(name).map(Value::deref)),
             _ => None,
         }
     }
@@ -1207,22 +1224,31 @@ impl Vm {
         let lazy_target = self.lazy_object_for_write(o, name)?;
         let caller = o;
         let o = &lazy_target;
-        let cls = object::class_of(o).clone();
+        // Borrowed, not cloned: nothing below moves `cls`.
+        let cls = object::class_of(o);
         if let Some(f) = cls.hooks.as_ref().and_then(|h| h.write_property) {
             if f(self, o, name, &v)? {
                 return Ok(v);
             }
         }
-        let scope = self.scope();
+        // The scope is computed only where a value for it can change the
+        // outcome, as in `read_property`: both scope probes require the
+        // scope to be a strict ancestor of `cls`, impossible for a
+        // parentless class.
+        let scope = if cls.prop_map.is_empty() && cls.parent.is_none() {
+            None
+        } else {
+            self.scope()
+        };
         // The empty-`properties_info` short-circuit of
         // `zend_get_property_offset`, as in `read_property`: no declared
         // properties means the lookup is a guaranteed miss, and the
         // scope's parent-private probe cannot hit either (the scope's own
         // map is empty).
-        let found = if cls.prop_map.is_empty() && scope_scope_empty(&scope, &cls) {
+        let found = if cls.prop_map.is_empty() && scope_scope_empty(&scope, cls) {
             PropLookup::NotFound
         } else {
-            self.lookup_prop(&cls, name, scope.as_ref())
+            self.lookup_prop(cls, name, scope.as_ref())
         };
         match found {
             PropLookup::Found(pi) => {
@@ -1316,14 +1342,14 @@ impl Vm {
                         ),
                     ));
                 }
-                Err(self.inaccessible_error(&cls, &pi, "access"))
+                Err(self.inaccessible_error(cls, &pi, "access"))
             }
             PropLookup::NotFound => {
-                if self.undeclared_prop_check(&cls, name, cls.magic.set.is_some(), scope.as_ref())? {
+                if self.undeclared_prop_check(cls, name, cls.magic.set.is_some(), scope.as_ref())? {
                     if self.has_magic(o, name, G_SET) {
                         return self.magic_write(o, name, v);
                     }
-                    self.undeclared_prop_check(&cls, name, false, scope.as_ref())?;
+                    self.undeclared_prop_check(cls, name, false, scope.as_ref())?;
                     return Ok(v);
                 }
                 // The existing-name hot path in one table walk (C does
@@ -1546,7 +1572,7 @@ impl Vm {
                 .dynamic
                 .borrow()
                 .as_ref()
-                .is_some_and(|table| table.contains_key(&ArrayKey::Str(name.clone())))
+                .is_some_and(|table| table.get_str(name).is_some())
         {
             return self
                 .read_property(&lazy_target, name, FetchMode::Read)

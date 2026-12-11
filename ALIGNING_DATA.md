@@ -466,6 +466,46 @@ What it costs, against that:
         `class_of`'s Rc clone, and the dynamic-table lookup cloning the
         name into an `ArrayKey` where the write path probes the same
         table by borrow).
+      - the property paths compute the scope only where a value for it
+        can change the outcome, and borrow the class and name
+        (2026-12-12): C computes the calling scope inside
+        `zend_get_property_offset` only when the name is found in
+        `properties_info` with CHANGED|PRIVATE|PROTECTED flags, never
+        on a miss (`Zend/zend_object_handlers.c`). Ours computed it on
+        every property read and write — twice an iteration on the
+        dynamic bench, each a frame walk — cloned the class's `Rc`,
+        and cloned the name into an `ArrayKey` for the read side's
+        dynamic-table probes where the write side probed the same
+        table by borrow. `read_property` and `write_property_ex` now
+        compute the scope only when the object's class has a
+        non-empty property map or a parent. Both probes that consult
+        a scope — `lookup_prop`'s parent-private instance probe and
+        `undeclared_prop_check`'s parent-private static probe —
+        require the scope to be a strict ancestor of the object's
+        class (`is_subclass_of`): with no parent the ancestry walk is
+        empty, and the one other way the test can hold, a scope that
+        is an interface the class implements, can carry no property —
+        PHP rejects properties and property-hook bodies in interfaces,
+        on both engines (verified). A parentless class with an empty
+        map therefore misses both probes for every possible scope,
+        and the walk is waste. The class is borrowed rather than
+        cloned (`class_of` already returns a reference), and five
+        read-side dynamic-table probes and fetches borrow the name
+        via `get_str` instead of cloning it into an `ArrayKey`,
+        matching the write path. Cross-checked against `/usr/bin/php`
+        (8.3.6) and `/usr/bin/php8.5` (8.5.13), byte-identical on:
+        parent-scope private and static property reads and writes,
+        dynamic writes and reads on a plain class, `isset`/`empty`
+        and `__get`/`__set`/`__isset` misses, mangled names, reference
+        values, deprecations and readonly shapes. Measured on the
+        dynamic read+write bench (2 M iterations, the difference
+        method, startup subtracted): 3042 down to 2798 instructions an
+        iteration against C 8.5's 2389 — 1.27x down to 1.17x. The
+        remaining 409 instructions an iteration are still an open
+        error, not a result (TODO.md, section B); the traced
+        candidates are the last read-path clone pair
+        (`lazy_object_for`'s handle clone) and `FetchObjFull`'s cold
+        placement (8.98% of the 12 Dec profile's samples).
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
    C's ops would be a port of `ext/opcache/jit`.
