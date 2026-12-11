@@ -1734,6 +1734,89 @@ impl Vm {
                     }
                     mark_old();
                 }
+                // The class's property hooks (`zend_compile_property_hooks`),
+                // a promoted constructor parameter's among them: each the
+                // method `$prop::get` / `$prop::set`, on C's ops where it
+                // compiles, attached to the old unit's hook.
+                let mut hooked: Vec<(
+                    &[u8],
+                    Option<&php_parser::ast::Type>,
+                    &[php_parser::ast::PropertyHook],
+                )> = Vec::new();
+                for m in &d.members {
+                    match &m.kind {
+                        php_parser::ast::ClassMemberKind::Property(pg) => {
+                            for p in &pg.props {
+                                if let Some(h) = &p.hooks {
+                                    hooked.push((&p.name.name[..], pg.ty.as_ref(), h));
+                                }
+                            }
+                        }
+                        php_parser::ast::ClassMemberKind::Method(md) => {
+                            for p in &md.params {
+                                if let Some(h) = &p.hooks {
+                                    hooked.push((&p.name.name[..], p.ty.as_ref(), h));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                for (pname, ty, hooks) in hooked {
+                    let Some(old) = decl
+                        .props
+                        .iter()
+                        .find(|op| op.name.as_bytes() == pname)
+                        .and_then(|op| op.hooks.clone())
+                    else {
+                        continue;
+                    };
+                    for h in hooks {
+                        let Some(md) = crate::zend_compile::hook_as_method(pname, ty, h) else {
+                            continue;
+                        };
+                        let set = h.name.name.eq_ignore_ascii_case(b"set");
+                        let Some(uf) = (if set { &old.set } else { &old.get }).as_ref() else {
+                            continue;
+                        };
+                        crate::zend_compile::reset_unsupported();
+                        let Ok(mc) = menv.compile_method(&lc, &md) else {
+                            zend_ops_log(&format!(
+                                "{}\tmethod {}::{}\tline {}\tsite {}\t{}",
+                                path.to_string_lossy(),
+                                String::from_utf8_lossy(&full_name_of(&lc, &d.name)),
+                                String::from_utf8_lossy(&md.name.name),
+                                crate::zend_compile::unsupported_line().max(md.span.line),
+                                crate::zend_compile::unsupported_site(),
+                                crate::zend_compile::unsupported_what()
+                            ));
+                            continue;
+                        };
+                        let mut none = Vec::new();
+                        let Some(mut oa) = crate::zend_execute::build_op_array(mc, path, &mut none)
+                        else {
+                            continue;
+                        };
+                        // The hook's closures' bodies.
+                        for (key, f) in none {
+                            if let Some(idx) = crate::zend_compile::closure_key_index(&key) {
+                                crate::zend_execute::attach_closure_body(Some(&unit.decls), idx, f);
+                            }
+                        }
+                        if crate::zend_execute::localize_decls(&mut oa, &unit.decls, &uf.code.decls)
+                            .is_none()
+                        {
+                            continue;
+                        }
+                        oa.statics_of = Rc::as_ptr(uf);
+                        crate::zend_execute::attach_arg_info(
+                            &mut oa,
+                            &uf.params,
+                            uf.return_type.as_ref(),
+                        );
+                        let _ = uf.code.zend.set(oa);
+                    }
+                }
             }
         }
         let mut env = env;
@@ -2853,7 +2936,7 @@ pub(crate) fn forget_seen_units() {
 /// functions it declares at its top level, one line per op.
 /// One line of `BUZZS_ZEND_OPS_LOG` (when it names a file), written whole
 /// (parallel processes append to one log).
-fn zend_ops_log(line: &str) {
+pub(crate) fn zend_ops_log(line: &str) {
     use std::io::Write as _;
     let Some(log) = std::env::var_os("BUZZS_ZEND_OPS_LOG") else {
         return;

@@ -585,6 +585,35 @@ impl std::fmt::Debug for PreparedCall {
     }
 }
 
+/// The property whose hook the innermost frame of user code on C's ops
+/// runs (`EX(func)->common.prop_info`), with that frame's `$this`; `None`
+/// when it is not a hook.
+///
+/// # Safety
+/// `ex` is a live frame on C's ops, or null.
+pub(crate) unsafe fn frame_hook<'a>(
+    mut ex: *mut ExecuteData,
+) -> Option<(&'a ZStr, Option<&'a php_runtime::Obj>)> {
+    // SAFETY: the caller's; a method's op array names the function it was
+    // compiled for, which lives as long as its class.
+    unsafe {
+        while !ex.is_null() {
+            if is_user_code((*ex).func) {
+                let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
+                if oa.statics_of.is_null() {
+                    return None;
+                }
+                return (*oa.statics_of)
+                    .hook_prop
+                    .as_ref()
+                    .map(|n| (n, frame_this(ex)));
+            }
+            ex = (*ex).prev_execute_data;
+        }
+        None
+    }
+}
+
 /// `ZEND_USER_CODE(func->type)` of a frame's `EX(func)`.
 ///
 /// # Safety
@@ -5865,6 +5894,49 @@ unsafe fn zend_send_user_handler<const T1: u8>(
             v
         };
         ptr::write(ex_var(call, (*opline).result), v);
+        next(opline)
+    }
+}
+
+/// `ZEND_INIT_PARENT_PROPERTY_HOOK_CALL`: `parent::$prop::get()` or
+/// `::set()` in a hook: the parent class's hook of the property (the
+/// literal `op1`; `op2` the hook's kind, 1 `set`) called on `$this`,
+/// through the old frames' protocol.
+unsafe fn zend_init_parent_property_hook_call_handler(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
+    // SAFETY: the op's literal; the frame's `This`.
+    unsafe {
+        (*ex).opline = opline.cast();
+        let name = (*rt_constant(opline, (*opline).op1))
+            .as_str()
+            .cloned()
+            .unwrap_or_else(ZStr::empty);
+        let this = frame_this(ex).cloned();
+        let called = frame_called(vm, ex);
+        let pending = vm.parent_hook_call(name, (*opline).op2 == 1, this, called)?;
+        let argc = (*opline).extended_value;
+        let rec = Box::new(PreparedCall {
+            ty: PREPARED_CALL,
+            params: pending.func.params().to_vec(),
+            name: pending.func.name().clone(),
+            class: pending.scope.as_ref().map(|c| c.name.clone()),
+            has_this: pending.this.is_some(),
+            call: Some(pending),
+            trampoline: false,
+        });
+        let frame = (*vm.vm_stack).push_call_frame(
+            CALL_FRAME_SLOT + argc as usize,
+            call_info::FUNCTION,
+            Box::into_raw(rec).cast_const().cast(),
+            argc,
+            0,
+        );
+        (*frame).prev_execute_data = (*ex).call;
+        (*ex).call = frame;
         next(opline)
     }
 }
@@ -13480,6 +13552,14 @@ impl OpBody for DoFcallOther {
         unsafe { zend_do_fcall_handler(vm, ex, opline) }
     }
 }
+struct InitParentPropertyHookCall;
+impl OpBody for InitParentPropertyHookCall {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_init_parent_property_hook_call_handler(vm, ex, opline) }
+    }
+}
 struct InitUserCall<const T2: u8>;
 impl<const T2: u8> OpBody for InitUserCall<T2> {
     #[inline(always)]
@@ -14020,6 +14100,29 @@ impl<const T1: u8, const T2: u8> OpBody for FetchDimFuncArg<T1, T2> {
             } else {
                 Ok(Flow::Tail(tc::<FetchDim<IS_TMP_VAR, T2, DIM_R>> as Handler))
             }
+        }
+    }
+}
+/// `ZEND_FETCH_DIM_FUNC_ARG` of `$a[]`: `ZEND_FETCH_DIM_W` for an argument
+/// by reference (of a temporary, an error), else
+/// `zend_use_undef_in_read_context_helper`: "Cannot use [] for reading".
+struct FetchDimFuncArgAppend<const T1: u8>;
+impl<const T1: u8> OpBody for FetchDimFuncArgAppend<T1> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the frame's pending call; the op's operand and result.
+        unsafe {
+            if func_arg_by_ref(ex) {
+                if T1 == IS_CONST || T1 == IS_TMP_VAR {
+                    return zend_use_tmp_in_write_context::<T1, IS_UNUSED>(vm, ex, opline);
+                }
+                return Ok(Flow::Tail(tc::<FetchDimW<T1, IS_UNUSED, false>> as Handler));
+            }
+            (*ex).opline = opline.cast();
+            let t = vm.throw_error("Error", "Cannot use [] for reading");
+            free_op::<T1>(operand::<T1>(ex, opline, (*opline).op1));
+            ptr::write(ex_var(ex, (*opline).result), Value::UNDEF);
+            Err(t)
         }
     }
 }
@@ -14908,6 +15011,7 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
         op::JMPNZ_EX => by_t1!(JmpzEx, false),
         op::COALESCE => by_t1!(Coalesce),
         op::JMP_NULL => by_t1!(JmpNull),
+        op::INIT_PARENT_PROPERTY_HOOK_CALL => Some(h!(InitParentPropertyHookCall)),
         op::ROPE_INIT | op::ROPE_ADD | op::ROPE_END => {
             macro_rules! rope {
                 ($k:tt) => {
@@ -15603,6 +15707,7 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
                         IS_CONST => Some(h!(FetchDimFuncArg<$t1, IS_CONST>)),
                         IS_TMP_VAR | IS_VAR => Some(h!(FetchDimFuncArg<$t1, IS_TMP_VAR>)),
                         IS_CV => Some(h!(FetchDimFuncArg<$t1, IS_CV>)),
+                        IS_UNUSED => Some(h!(FetchDimFuncArgAppend<$t1>)),
                         _ => None,
                     }
                 };
@@ -15792,6 +15897,7 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
         op::OP_DATA => Some(h!(Nop)),
         op::INIT_FCALL_BY_NAME => Some(h!(InitFcallByName<false>)),
         op::INIT_DYNAMIC_CALL => match opline.op2_type {
+            IS_CONST => Some(h!(InitDynamicCall<IS_CONST>)),
             IS_CV => Some(h!(InitDynamicCall<IS_CV>)),
             IS_TMP_VAR => Some(h!(InitDynamicCall<IS_TMP_VAR>)),
             IS_VAR => Some(h!(InitDynamicCall<IS_VAR>)),

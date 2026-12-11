@@ -1790,18 +1790,36 @@ impl Compiler<'_> {
             imports_const: pairs(&self.const_uses),
         };
         let class = self.classes.last().map(|c| (c.name.clone(), c.is_trait));
-        let c = crate::zend_compile::ZendCompile::compile_const_expr(
+        crate::zend_compile::reset_unsupported();
+        let refused = |what: &str| {
+            crate::include::zend_ops_log(&format!(
+                "{}\tconstexpr\tline {}\tsite {}\t{what}",
+                self.filename.to_string_lossy(),
+                crate::zend_compile::unsupported_line().max(e.span.line),
+                crate::zend_compile::unsupported_site(),
+            ));
+        };
+        let Ok(c) = crate::zend_compile::ZendCompile::compile_const_expr(
             e,
             ns,
             self.filename.clone(),
             class,
             self.strict_types,
-        )
-        .ok()?;
+        ) else {
+            refused(&crate::zend_compile::unsupported_what());
+            return None;
+        };
         let mut nested = Vec::new();
-        let oa = crate::zend_execute::build_op_array(c, &self.filename, &mut nested)?;
+        let Some(oa) = crate::zend_execute::build_op_array(c, &self.filename, &mut nested) else {
+            refused("no handler");
+            return None;
+        };
         // (A closure in a constant expression: not attached here yet.)
-        nested.is_empty().then_some(oa)
+        if !nested.is_empty() {
+            refused("closure");
+            return None;
+        }
+        Some(oa)
     }
 
     /// The declaration table of the op array being compiled, created on

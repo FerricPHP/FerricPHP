@@ -337,6 +337,25 @@ impl Vm {
 
     /// Whether the current code is a hook of property `pi` on `o`.
     fn in_hook(&self, pi: &PropInfo, o: &Obj) -> bool {
+        if self.zend_on_top() {
+            // The innermost user frame on C's ops
+            // (`EX(func)->common.prop_info`): a hook of this property,
+            // its `$this` the object (`zend_should_call_hook`: or the
+            // real instance of an initialized lazy proxy).
+            // SAFETY: the chain of live frames on C's ops.
+            return unsafe { crate::zend_execute::frame_hook(self.current_execute_data) }
+                .is_some_and(|(n, this)| {
+                    *n == pi.name
+                        && this.is_some_and(|t| {
+                            Obj::ptr_eq(t, o)
+                                || object::data(t).lazy.borrow().as_ref().is_some_and(|i| {
+                                    i.proxy
+                                        && i.initialized
+                                        && i.instance.as_ref().is_some_and(|x| Obj::ptr_eq(x, o))
+                                })
+                        })
+                });
+        }
         let Some(f) = self
             .frames
             .iter()
@@ -396,6 +415,24 @@ impl Vm {
             .filter(|c| !c.is_trait())
             .or_else(|| self.class_by_name(&pi.class))
             .unwrap_or_else(|| object::class_of(o).clone());
+        // (A trait's own record of the property: the using class is the
+        // topmost of the object's classes that holds it.)
+        let decl = if decl.is_trait() {
+            let mut c = object::class_of(o).clone();
+            while let Some(p) = c.parent.clone() {
+                if p.prop_map
+                    .get(&pi.name)
+                    .is_some_and(|x| std::ptr::eq(&raw const **x, pi))
+                {
+                    c = p;
+                } else {
+                    break;
+                }
+            }
+            c
+        } else {
+            decl
+        };
         let mut call = crate::vm::PendingCall {
             this: Some(o.clone()),
             scope: Some(decl),
@@ -3086,8 +3123,25 @@ impl Vm {
     /// `parent::$prop::get()` / `::set()`.
     #[allow(clippy::needless_pass_by_value)]
     pub(crate) fn op_init_parent_hook(&mut self, prop: ZStr, set: bool) -> VmResult<()> {
-        let scope = self.scope();
         let this = self.frame().this().cloned();
+        let called = self.frame().called().cloned();
+        let call = self.parent_hook_call(prop, set, this, called)?;
+        self.frame_mut().calls_mut().push(call);
+        Ok(())
+    }
+
+    /// `ZEND_INIT_PARENT_PROPERTY_HOOK_CALL`: the call `parent::$prop::get()`
+    /// or `::set()` makes in a hook running on `this`: the parent class's
+    /// hook, or its backing value's read or write when it has none
+    /// (`zend_get_property_hook_trampoline`).
+    pub(crate) fn parent_hook_call(
+        &mut self,
+        prop: ZStr,
+        set: bool,
+        this: Option<Obj>,
+        called: Option<Rc<crate::class::Class>>,
+    ) -> VmResult<crate::vm::PendingCall> {
+        let scope = self.scope();
         let Some(parent) = scope.as_ref().and_then(|s| s.parent.clone()) else {
             std::hint::cold_path();
             return Err(self.make_throw(
@@ -3126,7 +3180,7 @@ impl Vm {
             crate::vm::PendingCall {
                 this,
                 scope: decl,
-                called: self.frame().called().cloned(),
+                called,
                 ..crate::vm::PendingCall::new(crate::func::Func::User(f))
             }
         } else {
@@ -3160,7 +3214,6 @@ impl Vm {
                 ..crate::vm::PendingCall::new(crate::func::Func::Builtin(Rc::new(b)))
             }
         };
-        self.frame_mut().calls_mut().push(call);
-        Ok(())
+        Ok(call)
     }
 }

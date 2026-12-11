@@ -378,7 +378,9 @@ fn ret_type_of(t: &php_parser::ast::Type) -> Option<RetType> {
                     add(x, r)?;
                 }
             }
-            TypeKind::Static | TypeKind::Intersection(_) => return None,
+            // `static` and an intersection (a DNF type's part): class
+            // types, no bit here; the run-time check has the whole type.
+            TypeKind::Static | TypeKind::Intersection(_) => {}
             TypeKind::Named(n) => {
                 let lc = n.name.to_ascii_lowercase();
                 if n.kind != php_parser::ast::NameKind::Unqualified {
@@ -1077,6 +1079,28 @@ impl ZendCompile {
                         self.ops[at].op1 = ZEND_FETCH_CLASS_SELF;
                         Ok(r)
                     }
+                    // `self::class`, `parent::class`, `static::class`
+                    // anywhere else (no class here, or its parent's name):
+                    // `ZEND_FETCH_CLASS_NAME` of the fetch type, resolved
+                    // (or an `Error`) at run time.
+                    php_parser::ast::ClassRef::Name(n)
+                        if n.kind == php_parser::ast::NameKind::Unqualified
+                            && [&b"self"[..], b"parent", b"static"]
+                                .iter()
+                                .any(|k| n.name.eq_ignore_ascii_case(k)) =>
+                    {
+                        self.line = e.span.line;
+                        let (at, r) =
+                            self.emit_op(op::FETCH_CLASS_NAME, Znode::Unused, Znode::Unused, true);
+                        self.ops[at].op1 = if n.name.eq_ignore_ascii_case(b"self") {
+                            ZEND_FETCH_CLASS_SELF
+                        } else if n.name.eq_ignore_ascii_case(b"parent") {
+                            ZEND_FETCH_CLASS_PARENT
+                        } else {
+                            ZEND_FETCH_CLASS_STATIC
+                        };
+                        Ok(r)
+                    }
                     php_parser::ast::ClassRef::Name(n) => {
                         // A named class: its name, resolved at compile time.
                         Ok(Znode::Const(Value::Str(ZStr::from(
@@ -1319,6 +1343,11 @@ impl ZendCompile {
             } => {
                 let fa = std::mem::take(&mut self.func_arg);
                 let php_parser::ast::ClassRef::Name(n) = &**class else {
+                    // `parent::$prop::get()` in a hook.
+                    if let Some((prop, set)) = parent_hook_call_of(class, &m.name) {
+                        let r = self.compile_parent_hook_call(prop, set, args, m.span.line)?;
+                        return Ok(self.call_result_for(r, fa));
+                    }
                     let r =
                         self.compile_dynamic_class_static_call(class, &m.name, args, m.span.line)?;
                     return Ok(self.call_result_for(r, fa));
@@ -2435,7 +2464,12 @@ impl ZendCompile {
                     continue;
                 }
                 if !prefer || !is_not_variable(e) {
-                    return Err(unsup());
+                    let (opcode, n) = self.compile_other_arg_to_ref(e, !prefer)?;
+                    let (at, _) = self.emit_op(opcode, n, Znode::Unused, false);
+                    let o = &mut self.ops[at];
+                    o.op2 = i as u32 + 1;
+                    o.result = ex_num_to_var(i as u32);
+                    continue;
                 }
             }
             let n = self.compile_expr(e)?;
@@ -4265,9 +4299,9 @@ impl ZendCompile {
                 a.body.span.line,
             ),
         };
-        if self.has_call_attribute(attributes) || (by_ref && is_generator) {
-            return Err(unsup());
-        }
+        // (As a function's: a call's deprecation or no-discard notice is
+        // not made yet, and a by-reference generator yields by value.)
+        let _ = attributes;
         let return_type = match return_type {
             Some(_) if is_generator => None,
             Some(t) => Some(ret_type_of(t).ok_or_else(|| unsup())?),
@@ -5437,10 +5471,10 @@ impl ZendCompile {
     /// `ZEND_DO_FCALL`. A literal callee (a name, or `"C::m"`) has its own
     /// compile, not ported yet.
     fn compile_dynamic_call(&mut self, callee: &Expr, args: &php_parser::ast::ArgList) -> R<Znode> {
+        // (A literal callee, `'f'()` or `['C', 'm']()`: resolved by
+        // `ZEND_INIT_DYNAMIC_CALL` at run time too for now, not bound by
+        // name here as `zend_compile_dynamic_call` does a string.)
         let node = self.compile_expr(callee)?;
-        if matches!(node, Znode::Const(_)) {
-            return Err(unsup());
-        }
         let line = self.line;
         let (init, _) = self.emit_op(op::INIT_DYNAMIC_CALL, Znode::Unused, node, false);
         self.ops[init].lineno = line;
@@ -6362,10 +6396,7 @@ impl ZendCompile {
                 // a variable or a call compiled for writing (`BP_VAR_W`, by
                 // reference), `ZEND_RETURN_BY_REF` marked for a call
                 // (`ZEND_RETURNS_FUNCTION`) or a value (`ZEND_RETURNS_VALUE`).
-                // (With a `finally` to run: not ported yet.)
-                if self.loop_vars.iter().any(|l| l.opcode == op::FAST_CALL) {
-                    return Err(unsup());
-                }
+                let has_finally = self.loop_vars.iter().any(|l| l.opcode == op::FAST_CALL);
                 // (A nullsafe chain is a compile error: "Cannot take
                 // reference of a nullsafe chain".)
                 if e.as_ref()
@@ -6413,6 +6444,15 @@ impl ZendCompile {
                     },
                 };
                 let mut n = n;
+                // `zend_has_finally`: the reference made now
+                // (`ZEND_MAKE_REF` into a `VAR`), so the `finally` code
+                // cannot change what is returned.
+                if has_finally && matches!(n, Znode::Cv(_) | Znode::Var(_)) {
+                    let (at, _) = self.emit_op(op::MAKE_REF, n, Znode::Unused, false);
+                    let r = self.get_temporary_variable();
+                    (self.ops[at].result_type, self.ops[at].result) = (crate::zend_op::IS_VAR, r);
+                    n = Znode::Var(r);
+                }
                 self.emit_return_type_check(&mut n, e.is_some(), s.span.line)?;
                 self.handle_loops_and_finally_ex(self.loop_vars.len() + 1, Some(&n));
                 self.line = s.span.line;
@@ -6546,6 +6586,7 @@ impl ZendCompile {
                 v
             }
             ExprKind::Dim { .. }
+            | ExprKind::StaticProp { .. }
             | ExprKind::Prop {
                 nullsafe: false, ..
             } => {
@@ -6783,7 +6824,13 @@ impl ZendCompile {
             // `zend_emit_jmp_null` (not for `$this`, which throws when
             // there is none).
             self.sc_inner = !is_this && is_short_circuited_kind(object);
-            let obj = self.compile_expr(object)?;
+            let obj = match self.compile_expr(object)? {
+                // (`"str"->m()`: a literal object operand copied to a
+                // temporary, which `ZEND_INIT_METHOD_CALL` reports as C
+                // does the literal.)
+                n @ Znode::Const(_) => self.emit_op(op::QM_ASSIGN, n, Znode::Unused, true).1,
+                n => n,
+            };
             if nullsafe && !is_this {
                 self.emit_jmp_null(obj.clone(), false);
             }
@@ -6878,6 +6925,36 @@ impl ZendCompile {
             }
             _ => r,
         }
+    }
+
+    /// `zend_compile_parent_property_hook_call`: `parent::$prop::get()` or
+    /// `::set()`: `ZEND_INIT_PARENT_PROPERTY_HOOK_CALL` (the property's
+    /// name a literal, `op2` the hook's kind), the arguments,
+    /// `ZEND_DO_FCALL`. (Its compile errors are the old compiler's.)
+    fn compile_parent_hook_call(
+        &mut self,
+        prop: ZStr,
+        set: bool,
+        args: &php_parser::ast::ArgList,
+        line: u32,
+    ) -> R<Znode> {
+        if args.is_partial() {
+            return Err(unsup());
+        }
+        let (at, _) = self.emit_op(
+            op::INIT_PARENT_PROPERTY_HOOK_CALL,
+            Znode::Const(Value::Str(prop)),
+            Znode::Unused,
+            false,
+        );
+        self.ops[at].op2 = u32::from(set);
+        let argc = self.compile_args_unknown(args)?;
+        self.ops[at].extended_value = argc;
+        self.line = line;
+        let call = self.get_next_op(op::DO_FCALL);
+        let r = self.get_temporary_variable();
+        (self.ops[call].result_type, self.ops[call].result) = (IS_TMP_VAR, r);
+        Ok(Znode::Tmp(r))
     }
 
     /// `zend_compile_static_call` of `$cls::method(...)`: the class fetched
@@ -7151,10 +7228,11 @@ impl ZendCompile {
                     o.result = ex_num_to_var(i as u32);
                     continue;
                 }
-                let Some(n) = self.compile_send_ref_var(e)? else {
-                    return Err(unsup());
+                let (opcode, n) = match self.compile_send_ref_var(e)? {
+                    Some(n) => (op::SEND_REF, n),
+                    None => self.compile_other_arg_to_ref(e, true)?,
                 };
-                let (at, _) = self.emit_op(op::SEND_REF, n, Znode::Unused, false);
+                let (at, _) = self.emit_op(opcode, n, Znode::Unused, false);
                 let o = &mut self.ops[at];
                 o.op2 = i as u32 + 1;
                 o.result = ex_num_to_var(i as u32);
@@ -7254,6 +7332,32 @@ impl ZendCompile {
             (_, false) => op::SEND_VAL,
         };
         Ok(Some((opcode, n)))
+    }
+
+    /// `zend_compile_args` of an argument to a parameter a callee known at
+    /// compile time takes by reference, that is neither a variable
+    /// [`Self::compile_send_ref_var`] fetches nor a call: a static property
+    /// fetched for writing (`ZEND_SEND_REF`); any other expression its
+    /// value, a `VAR` by `ZEND_SEND_VAR_NO_REF` (the notice), a temporary
+    /// by `ZEND_SEND_VAL_EX` (the `Error` at run time: it "could not be
+    /// passed by reference"), `ZEND_SEND_VAL` to a `PREFER_REF` parameter
+    /// (`must` false) and for `$this`.
+    fn compile_other_arg_to_ref(&mut self, e: &Expr, must: bool) -> R<(u8, Znode)> {
+        if let ExprKind::StaticProp { .. } = &e.kind {
+            let mut d = Vec::new();
+            let v = self.delayed_compile_var_w(e, &mut d, FETCH_W)?;
+            self.emit_delayed_w(d);
+            return Ok((op::SEND_REF, v));
+        }
+        let this = matches!(&e.kind, ExprKind::Var(VarName::Name(n)) if &*n.name == b"this");
+        let n = self.compile_expr(e)?;
+        let opcode = match (&n, must && !this) {
+            (Znode::Var(_), true) => op::SEND_VAR_NO_REF,
+            (Znode::Cv(_), _) => return Err(unsup()),
+            (_, true) => op::SEND_VAL_EX,
+            (_, false) => op::SEND_VAL,
+        };
+        Ok((opcode, n))
     }
 
     /// `zend_compile_var(.., BP_VAR_W, by_ref = 1)` of an argument a callee
@@ -7466,18 +7570,6 @@ impl ZendCompile {
                 }
             }
         }
-    }
-
-    /// A class name resolved (`zend_resolve_class_name`: the namespace,
-    /// the imports); `self`, `parent` and `static` are not ported here.
-    /// Whether `attrs` hold `#[\Deprecated]` or `#[\NoDiscard]`
-    /// (`ZEND_ACC_DEPRECATED`, `ZEND_ACC_NODISCARD`).
-    fn has_call_attribute(&self, attrs: &php_parser::ast::Attributes) -> bool {
-        attrs.iter().flat_map(|g| &g.attributes).any(|a| {
-            let n = self.ns.resolve_class_name(&a.name);
-            let n = n.strip_prefix(b"\\").unwrap_or(&n);
-            n.eq_ignore_ascii_case(b"deprecated") || n.eq_ignore_ascii_case(b"nodiscard")
-        })
     }
 
     /// Whether `attrs` hold `#[\Deprecated]` (`ZEND_ACC_DEPRECATED` of a
@@ -8223,14 +8315,10 @@ impl ZendCompile {
     /// (an undefined label, or one inside a loop the `goto` is not in, is
     /// the old compiler's error), the frees of the loops it does not leave
     /// made `ZEND_NOP`s (the last of the ops before it: those of the
-    /// outermost loops), the op a `ZEND_JMP` there. (A `goto` in an op
-    /// array with `finally`, whose calls it may keep or drop, is not ported
-    /// yet.)
+    /// outermost loops), the op a `ZEND_JMP` there; the call of a
+    /// `finally` it does not leave dropped too.
     #[allow(clippy::cast_possible_truncation)]
     fn resolve_goto_label(&mut self, at: usize) -> R<()> {
-        if self.try_catch.iter().any(|tc| tc.finally_op != 0) {
-            return Err(unsup());
-        }
         let o = self.ops[at];
         let label = self
             .literals
@@ -8258,6 +8346,19 @@ impl ZendCompile {
                 remove -= 1;
             }
             current = self.brk_cont[c].parent;
+        }
+        // A `try` with `finally` the `goto` is in and its label too: its
+        // `ZEND_FAST_CALL` is not made.
+        for tc in &self.try_catch {
+            if tc.try_op as usize > at {
+                break;
+            }
+            if tc.finally_op != 0
+                && (at as u32) < tc.finally_op - 1
+                && (dest_op > tc.finally_end || dest_op < tc.try_op)
+            {
+                remove = remove.saturating_sub(1);
+            }
         }
         let j = &mut self.ops[at];
         j.opcode = op::JMP;
@@ -9758,6 +9859,126 @@ const VAR_FETCH_W_OPS: [u8; 4] = [
     op::FETCH_FUNC_ARG,
     op::FETCH_UNSET,
 ];
+
+/// `parent::$prop::get()` / `parent::$prop::set()` recognized
+/// (`zend_compile_parent_property_hook_call`'s pattern): the property's
+/// name and whether the hook is `set`.
+fn parent_hook_call_of(class: &php_parser::ast::ClassRef, method: &[u8]) -> Option<(ZStr, bool)> {
+    let php_parser::ast::ClassRef::Expr(e) = class else {
+        return None;
+    };
+    let ExprKind::StaticProp {
+        class,
+        name: VarName::Name(prop),
+        parenthesized: false,
+    } = &e.kind
+    else {
+        return None;
+    };
+    let set = method.eq_ignore_ascii_case(b"set");
+    if !matches!(&**class, php_parser::ast::ClassRef::Name(n) if n.is_special("parent"))
+        || !(set || method.eq_ignore_ascii_case(b"get"))
+    {
+        return None;
+    }
+    Some((ZStr::from(&prop.name[..]), set))
+}
+
+/// A property hook as the method it compiles to
+/// (`zend_compile_property_hooks`): `$prop::get` or `$prop::set`; `set`'s
+/// parameter `$value` of the property's type when it declares none; a
+/// `=> expr` body `return expr;` (`get`) or `$this->prop = expr;` (`set`);
+/// the return type the property's (`get`) or `void` (`set`). `None` for a
+/// hook with no body.
+#[must_use]
+pub fn hook_as_method(
+    prop: &[u8],
+    ty: Option<&php_parser::ast::Type>,
+    h: &php_parser::ast::PropertyHook,
+) -> Option<php_parser::ast::MethodDecl> {
+    use php_parser::ast;
+    let is_get = h.name.name.eq_ignore_ascii_case(b"get");
+    if !is_get && !h.name.name.eq_ignore_ascii_case(b"set") {
+        return None;
+    }
+    let body = match &h.body {
+        ast::HookBody::None => return None,
+        ast::HookBody::Block(b) => b.clone(),
+        ast::HookBody::Expr(e) if is_get => vec![Stmt {
+            kind: StmtKind::Return(Some((**e).clone())),
+            span: e.span,
+        }],
+        ast::HookBody::Expr(e) => {
+            let sp = e.span;
+            let this = Expr::new(
+                ExprKind::Var(VarName::Name(ast::Ident::new(b"this".to_vec(), sp))),
+                sp,
+            );
+            let target = Expr::new(
+                ExprKind::Prop {
+                    object: Box::new(this),
+                    name: ast::MemberName::Ident(ast::Ident::new(prop.to_vec(), sp)),
+                    nullsafe: false,
+                },
+                sp,
+            );
+            vec![Stmt {
+                kind: StmtKind::Expr(Expr::new(
+                    ExprKind::Assign {
+                        target: Box::new(target),
+                        value: e.clone(),
+                    },
+                    sp,
+                )),
+                span: sp,
+            }]
+        }
+    };
+    let params = match (&h.params, is_get) {
+        (_, true) => Vec::new(),
+        (Some(ps), false) => ps.clone(),
+        (None, false) => vec![ast::Param {
+            attributes: Vec::new(),
+            modifiers: ast::Modifiers::NONE,
+            ty: ty.cloned(),
+            by_ref: false,
+            variadic: false,
+            name: ast::Ident::new(b"value".to_vec(), h.span),
+            default: None,
+            doc_comment: None,
+            hooks: None,
+            span: h.span,
+        }],
+    };
+    let return_type = if is_get {
+        ty.cloned()
+    } else {
+        Some(ast::Type {
+            kind: ast::TypeKind::Named(ast::Name {
+                kind: ast::NameKind::Unqualified,
+                name: b"void".to_vec(),
+                span: h.span,
+            }),
+            span: h.span,
+        })
+    };
+    let mut name = b"$".to_vec();
+    name.extend_from_slice(prop);
+    name.extend_from_slice(if is_get { b"::get" } else { b"::set" });
+    Some(ast::MethodDecl {
+        attributes: Vec::new(),
+        modifiers: ast::Modifiers::NONE,
+        by_ref: h.by_ref,
+        name: ast::Ident::new(name, h.span),
+        params,
+        return_type,
+        body: Some(body),
+        doc_comment: None,
+        is_generator: h.is_generator,
+        span: h.span,
+        end_line: h.end_line,
+    })
+}
 
 /// A delayed fetch of a read chain: its opcode, container, key, whether
 /// it gets cache slots, its result, line and a numeric string key's

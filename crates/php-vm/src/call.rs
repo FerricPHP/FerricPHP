@@ -6779,10 +6779,21 @@ impl Vm {
                 }
                 let this = call.this.take();
                 let closure = call.closure.take();
+                // A property hook imported from a trait runs in the using
+                // class's scope (C copies it with that scope,
+                // `zend_do_traits_property_binding`): the trait's op array
+                // takes the call's scope for the run.
+                let hook_scope = match (&call.func, &call.scope) {
+                    (Func::User(u), Some(s)) if u.hook_prop.is_some() => {
+                        Some(Rc::as_ptr(s) as usize)
+                    }
+                    _ => None,
+                };
                 // SAFETY: the op array lives as long as its code (or its
                 // closure), which the call holds.
                 return unsafe {
-                    crate::zend_execute::call_function(
+                    let was = hook_scope.map(|s| (*oa).scope_ptr.replace(s));
+                    let r = crate::zend_execute::call_function(
                         self,
                         &*oa,
                         this,
@@ -6790,7 +6801,11 @@ impl Vm {
                         call.strict,
                         &mut args,
                         closure,
-                    )
+                    );
+                    if let Some(was) = was {
+                        (*oa).scope_ptr.set(was);
+                    }
+                    r
                 };
             }
         }
