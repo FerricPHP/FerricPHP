@@ -428,6 +428,44 @@ What it costs, against that:
         traced candidates are the direct-write path's place machinery,
         `scope()`'s frame walk (twice an access) and the read path's Rc
         clone traffic.
+      - a direct write to an object the op holds skips the place
+        machinery, and the scope walk leaves the undeclared-name check
+        (2026-12-12): C's `ZEND_ASSIGN_OBJ` handler, with one property
+        segment and no error handler set, clones the object handle and
+        calls `zend_std_write_property` — C has no place walk. Ours ran
+        `$o->dyn = v` through the generic walk (`descend_slot` →
+        `descend` → `finish_step` → `obj_walk`), building the segment,
+        the diagnostics vector and the walk state for one handle clone
+        and one write. `zend_assign_obj_to` now answers that case
+        directly: with no error handler set and the op's variable
+        holding an object, it clones the handle, calls
+        `write_property_walk` — the write the walk's final step performs,
+        with the caller-temps count `check_dynamic_creation`'s
+        released-while-assigning check expects — and flushes deferred
+        reference assignments as `descend_slot` does. The slot is re-read
+        at the fast path rather than reusing the handle read from before
+        the name was computed: the name's conversion (`__toString`) could
+        have replaced the op's variable since. Every other case keeps the
+        generic walk (an error handler set, a const name's cached-slot
+        path, a non-object container, a mangled name). The undeclared-name
+        check also takes the scope as an argument now: its four callers
+        each already compute the scope for their own lookup, and the
+        check ran the frame walk a second time an access. Cross-checked
+        against `/usr/bin/php` (8.3.6) and `/usr/bin/php8.5` (8.5.13),
+        byte-identical on: private and static property reads from a
+        parent scope, dynamic writes and reads on a plain class,
+        `isset`/`empty` and `__get`/`__set` misses, and the write probe's
+        `__toString`, reference, deprecation and readonly shapes.
+        Measured on the dynamic read+write bench (2 M iterations, the
+        difference method, startup subtracted): 3875 down to 3042
+        instructions an iteration against C 8.5's 2389 — 1.62x down to
+        1.27x. The remaining 653 instructions an iteration are still an
+        open error, not a result (TODO.md, section B); the traced
+        candidate is the read path's Rc clone traffic (three pairs an
+        read against C's zero — `lazy_object_for`'s handle clone,
+        `class_of`'s Rc clone, and the dynamic-table lookup cloning the
+        name into an `ArrayKey` where the write path probes the same
+        table by borrow).
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
    C's ops would be a port of `ext/opcache/jit`.

@@ -548,14 +548,14 @@ impl Vm {
             }
             PropLookup::NotFound => {
                 let silent = mode == FetchMode::Is || cls.magic.get.is_some();
-                if self.undeclared_prop_check(&cls, name, silent)? {
+                if self.undeclared_prop_check(&cls, name, silent, scope.as_ref())? {
                     if self.has_read_magic(o, name, mode) {
                         return self.magic_read(o, name, mode);
                     }
                     if mode == FetchMode::Is {
                         return Ok(Value::Null);
                     }
-                    self.undeclared_prop_check(&cls, name, false)?;
+                    self.undeclared_prop_check(&cls, name, false, scope.as_ref())?;
                     return Ok(Value::Null);
                 }
                 let v = object::data(o)
@@ -636,6 +636,7 @@ impl Vm {
         cls: &Rc<Class>,
         name: &ZStr,
         silent: bool,
+        scope: Option<&Rc<Class>>,
     ) -> VmResult<bool> {
         if name.as_bytes().first() == Some(&0) {
             if silent {
@@ -643,7 +644,6 @@ impl Vm {
             }
             return Err(self.make_throw("Error", "Cannot access property starting with \"\\0\""));
         }
-        let scope = self.scope();
         // C's `zend_get_property_offset` short-circuits on
         // `num_elements == 0`: a class with neither declared nor static
         // properties probes no map, a miss is a miss, straight to the
@@ -1319,11 +1319,11 @@ impl Vm {
                 Err(self.inaccessible_error(&cls, &pi, "access"))
             }
             PropLookup::NotFound => {
-                if self.undeclared_prop_check(&cls, name, cls.magic.set.is_some())? {
+                if self.undeclared_prop_check(&cls, name, cls.magic.set.is_some(), scope.as_ref())? {
                     if self.has_magic(o, name, G_SET) {
                         return self.magic_write(o, name, v);
                     }
-                    self.undeclared_prop_check(&cls, name, false)?;
+                    self.undeclared_prop_check(&cls, name, false, scope.as_ref())?;
                     return Ok(v);
                 }
                 // The existing-name hot path in one table walk (C does
@@ -1669,11 +1669,11 @@ impl Vm {
                 Err(self.inaccessible_error(&cls, &pi, "access"))
             }
             PropLookup::NotFound => {
-                if self.undeclared_prop_check(&cls, name, cls.magic.get.is_some())? {
+                if self.undeclared_prop_check(&cls, name, cls.magic.get.is_some(), scope.as_ref())? {
                     if self.has_magic(o, name, G_GET) {
                         return self.magic_container(o, name);
                     }
-                    self.undeclared_prop_check(&cls, name, false)?;
+                    self.undeclared_prop_check(&cls, name, false, scope.as_ref())?;
                 }
                 let key = ArrayKey::Str(name.clone());
                 let exists = object::data(o)
@@ -2046,11 +2046,11 @@ impl Vm {
                 Err(self.inaccessible_error(&cls, &pi, "access"))
             }
             PropLookup::NotFound => {
-                if self.undeclared_prop_check(&cls, name, cls.magic.unset.is_some())? {
+                if self.undeclared_prop_check(&cls, name, cls.magic.unset.is_some(), scope.as_ref())? {
                     if self.has_magic(o, name, G_UNSET) {
                         return self.magic_unset(o, name);
                     }
-                    self.undeclared_prop_check(&cls, name, false)?;
+                    self.undeclared_prop_check(&cls, name, false, scope.as_ref())?;
                     return Ok(());
                 }
                 let key = ArrayKey::Str(name.clone());

@@ -7200,6 +7200,25 @@ unsafe fn zend_assign_obj_to<const T1: u8, const T2: u8, const T3: u8>(
             poll_destructors(vm)?;
             return Ok(Flow::Next(opline.add(2)));
         }
+        // A direct write to an object the op holds (`$o->dyn = v`): with
+        // one property segment, an assignment and no error handler set,
+        // the generic walk reduces to this — the handle clone, the write,
+        // the deferred-reference flush. The slot is re-read here rather
+        // than the `target` above: the name's conversion (`__toString`)
+        // could have run since, replacing the op's variable.
+        if vm.error_handlers.is_empty() && T2 != IS_CONST {
+            if let php_runtime::Kind::Object(o) = (*c).kind() {
+                let o = o.clone();
+                let walked = vm.write_property_walk(&o, &name, value);
+                crate::place::flush_deferred_ref_assigns();
+                let r = walked?;
+                if used {
+                    ptr::write(ex_var(ex, (*opline).result), r);
+                }
+                poll_destructors(vm)?;
+                return Ok(Flow::Next(opline.add(2)));
+            }
+        }
         let mut null = Value::Null;
         // An undefined variable: no warning (the error says "on null"), the
         // variable left undefined.
