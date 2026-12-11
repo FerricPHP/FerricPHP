@@ -572,6 +572,9 @@ impl Vm {
         if !fatal && php_memlimit::is_pending() {
             let _ = self.raise_pending_oom();
         }
+        // "Call any open observer end handlers that are still open after a
+        // zend_bailout" (`php_request_shutdown`).
+        self.zend_observer_fcall_end_all(r.as_ref().err());
         self.observer_unwind(0, r.as_ref().err());
         self.frames.clear();
         // A shutdown function may raise its own OOM.

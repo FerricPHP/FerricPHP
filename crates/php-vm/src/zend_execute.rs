@@ -4062,6 +4062,10 @@ extern "rust-preserve-none" fn zend_handle_exception(
                 None => {}
             }
             // Uncaught here.
+            if vm.observer.enabled {
+                std::hint::cold_path();
+                vm.zend_observer_fcall_end(ex, ptr::null());
+            }
             cleanup_live_vars(vm, oa, ex, throw_op_num, 0);
             if (*ex).call_info() & crate::vm_stack::call_info::GENERATOR != 0 {
                 zend_generator_unwound(vm, ex);
@@ -4216,6 +4220,10 @@ extern "rust-preserve-none" fn zend_leave_uncaught(
         let vm = &mut *vm;
         let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
         let op_num = opline.offset_from(oa.block.ops().as_ptr()) as u32;
+        if vm.observer.enabled {
+            std::hint::cold_path();
+            vm.zend_observer_fcall_end(ex, ptr::null());
+        }
         cleanup_live_vars(vm, oa, ex, op_num, 0);
         if (*ex).call_info() & crate::vm_stack::call_info::GENERATOR != 0 {
             zend_generator_unwound(vm, ex);
@@ -6221,7 +6229,11 @@ unsafe fn zend_callable_convert_handler(
 /// `EG(current_execute_data)` meanwhile), an internal function as
 /// `ZEND_DO_ICALL`, a function on C's ops as `ZEND_DO_UCALL`.
 #[inline(always)]
-unsafe fn zend_do_fcall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+unsafe fn zend_do_fcall_handler<const OBS: bool>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
     // SAFETY: the pending call; its `func` one of the records.
     unsafe {
         let call = (*ex).call;
@@ -6232,7 +6244,7 @@ unsafe fn zend_do_fcall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
                 std::hint::cold_path();
                 zend_call_notices(vm, ex, opline, flags)?;
             }
-            return zend_do_ucall_handler(vm, ex, opline);
+            return zend_do_ucall_handler::<OBS>(vm, ex, opline);
         }
         // `ZVAL_NULL(ret)` before a function that is not user code runs: a
         // throw from it leaves the result for `HANDLE_EXCEPTION` to free.
@@ -6243,7 +6255,7 @@ unsafe fn zend_do_fcall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
             return zend_do_icall_handler(vm, ex, opline);
         }
         if *(*call).func == MAGIC_CALL {
-            return zend_do_magic_call_handler(vm, ex, opline);
+            return zend_do_magic_call_handler::<OBS>(vm, ex, opline);
         }
         let mut rec = Box::from_raw((*call).func.cast_mut().cast::<PreparedCall>());
         (*ex).opline = opline.cast();
@@ -9932,9 +9944,12 @@ unsafe fn zend_cast_handler<const T1: u8>(
 }
 
 /// `ZEND_RETURN`: the result into `EX(return_value)` (released when the
-/// caller takes none), and the frame returns.
+/// caller takes none), and the frame returns. `OBS`: the `SPEC(OBSERVER)`
+/// form: the value is made even when the caller takes none
+/// (`ZEND_OBSERVER_SET_RETVAL`), the observers are told of the return
+/// (`ZEND_OBSERVER_FCALL_END`), and a value only they saw is released.
 #[inline(always)]
-unsafe fn zend_return_handler<const T1: u8>(
+unsafe fn zend_return_handler<const T1: u8, const OBS: bool>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
@@ -9942,7 +9957,12 @@ unsafe fn zend_return_handler<const T1: u8>(
     // SAFETY: the op's operand and the frame's header.
     unsafe {
         let retval_ptr = operand::<T1>(ex, opline, (*opline).op1);
-        let return_value = (*ex).return_value;
+        let mut observer_retval = Value::UNDEF;
+        let return_value = if OBS && (*ex).return_value.is_null() {
+            &raw mut observer_retval
+        } else {
+            (*ex).return_value
+        };
         if T1 == IS_CV && (*retval_ptr).is_undef() {
             zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
             if !return_value.is_null() {
@@ -9978,6 +9998,12 @@ unsafe fn zend_return_handler<const T1: u8>(
             // A compiled variable: copied, dereferenced.
             ptr::write(return_value, (*retval_ptr).deref());
         }
+        if OBS {
+            (*ex).opline = opline.cast();
+            vm.zend_observer_fcall_end(ex, return_value);
+            // `ZEND_OBSERVER_FREE_RETVAL`.
+            drop(observer_retval);
+        }
         Ok(zend_leave_helper(vm, ex, false))
     }
 }
@@ -10011,7 +10037,7 @@ unsafe fn zend_leave_rethrow(vm: &mut Vm, ex: *mut ExecuteData, t: Throw) -> Flo
 /// `zend_return_unwrap_ref` (a caller reading the result into a temporary
 /// gets the value) and the frame left.
 #[inline(never)]
-unsafe fn zend_return_by_ref_handler(
+unsafe fn zend_return_by_ref_handler<const OBS: bool>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
@@ -10021,7 +10047,14 @@ unsafe fn zend_return_by_ref_handler(
     unsafe {
         (*ex).opline = opline.cast();
         let t1 = (*opline).op1_type;
-        let return_value = (*ex).return_value;
+        // (`ZEND_OBSERVER_SET_RETVAL`: the observers' own value when the
+        // caller takes none.)
+        let mut observer_retval = Value::UNDEF;
+        let return_value = if OBS && (*ex).return_value.is_null() {
+            &raw mut observer_retval
+        } else {
+            (*ex).return_value
+        };
         let p = if t1 == IS_CONST {
             rt_constant(opline, (*opline).op1).cast_mut()
         } else {
@@ -10077,9 +10110,13 @@ unsafe fn zend_return_by_ref_handler(
                 }
             }
         }
+        if OBS {
+            vm.zend_observer_fcall_end(ex, return_value);
+            drop(std::mem::replace(&mut observer_retval, Value::UNDEF));
+        }
         // `zend_return_unwrap_ref`: the caller's call op stores into a
         // temporary (`ZEND_DO_*CALL` read by value).
-        if !return_value.is_null() {
+        if !(*ex).return_value.is_null() {
             let prev = (*ex).prev_execute_data;
             if !prev.is_null() && is_user_code((*prev).func) && !(*prev).opline.is_null() {
                 let d: &ZendOp = &*(*prev).opline.cast::<ZendOp>();
@@ -11451,9 +11488,15 @@ unsafe fn forget_internal_args(vm: &mut Vm, call: *mut ExecuteData, n: usize) {
 
 /// `ZEND_DO_UCALL`: the pending call made the running frame
 /// (`i_init_func_execute_data`), its result going to the op's result slot
-/// if used, and entered in place (`ZEND_VM_ENTER_EX`).
+/// if used, and entered in place (`ZEND_VM_ENTER_EX`). `OBS`: the
+/// `SPEC(OBSERVER)` form, which tells the observers of the call entered
+/// (`ZEND_OBSERVER_FCALL_BEGIN`).
 #[inline(always)]
-unsafe fn zend_do_ucall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+unsafe fn zend_do_ucall_handler<const OBS: bool>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
     // SAFETY: the pending call `ZEND_INIT_FCALL` pushed; its `func` an op
     // array of C's ops.
     unsafe {
@@ -11463,12 +11506,12 @@ unsafe fn zend_do_ucall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
         // call.)
         if *(*call).func != ZEND_USER_FUNCTION {
             std::hint::cold_path();
-            return Ok(Flow::Tail(tc::<DoFcall> as Handler));
+            return Ok(Flow::Tail(tc::<DoFcall<OBS>> as Handler));
         }
         let fbc: &OpArray = &*(*call).func.cast::<OpArray>();
         if (*call).num_args() > fbc.num_args {
             // `zend_copy_extra_args`, out of the common path.
-            return Ok(Flow::Tail(tc_cold::<DoUcallExtra> as Handler));
+            return Ok(Flow::Tail(tc_cold::<DoUcallExtra<OBS>> as Handler));
         }
         (*ex).opline = opline.cast();
         (*ex).call = (*call).prev_execute_data;
@@ -11479,6 +11522,9 @@ unsafe fn zend_do_ucall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
         };
         (*call).prev_execute_data = ex;
         let first = i_init_func_execute_data::<false>(vm, call, fbc, ret);
+        if OBS {
+            vm.zend_observer_fcall_begin(call);
+        }
         Ok(Flow::EnterEx(first))
     }
 }
@@ -11491,7 +11537,7 @@ unsafe fn zend_do_ucall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
 /// `ex` is a live frame whose `EX(func)` is a [`MagicCallRec`] with the
 /// call's arguments staged in its slots.
 #[inline(never)]
-unsafe fn zend_do_magic_call_handler(
+unsafe fn zend_do_magic_call_handler<const OBS: bool>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
@@ -11544,6 +11590,9 @@ unsafe fn zend_do_magic_call_handler(
         ptr::write(ExecuteData::var_num(call, 0), Value::Str(name));
         ptr::write(ExecuteData::var_num(call, 1), Value::Array(list));
         let first = i_init_func_execute_data::<false>(vm, call, &*magic_oa, ret);
+        if OBS {
+            vm.zend_observer_fcall_begin(call);
+        }
         Ok(Flow::EnterEx(first))
     }
 }
@@ -13032,12 +13081,12 @@ impl<const T1: u8, const RV: bool> OpBody for PreInc<T1, RV> {
         unsafe { zend_pre_inc_handler::<T1, RV>(vm, ex, opline) }
     }
 }
-struct Return<const T1: u8>;
-impl<const T1: u8> OpBody for Return<T1> {
+struct Return<const T1: u8, const OBS: bool>;
+impl<const T1: u8, const OBS: bool> OpBody for Return<T1, OBS> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_return_handler::<T1>(vm, ex, opline) }
+        unsafe { zend_return_handler::<T1, OBS>(vm, ex, opline) }
     }
 }
 struct Assign<const T1: u8, const T2: u8>;
@@ -13072,8 +13121,8 @@ impl<const T1: u8, const T2: u8, const OPC: u8, const SB: u8> OpBody for Compare
         unsafe { zend_compare_handler::<T1, T2, OPC, SB>(vm, ex, opline) }
     }
 }
-struct DoUcallExtra;
-impl OpBody for DoUcallExtra {
+struct DoUcallExtra<const OBS: bool>;
+impl<const OBS: bool> OpBody for DoUcallExtra<OBS> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the pending call `DO_UCALL` makes, with more arguments
@@ -13090,6 +13139,9 @@ impl OpBody for DoUcallExtra {
             };
             (*call).prev_execute_data = ex;
             let first = i_init_func_execute_data::<true>(vm, call, fbc, ret);
+            if OBS {
+                vm.zend_observer_fcall_begin(call);
+            }
             Ok(Flow::EnterEx(first))
         }
     }
@@ -13208,12 +13260,12 @@ impl<const T1: u8> OpBody for SendVar<T1> {
         unsafe { zend_send_var_handler::<T1>(vm, ex, opline) }
     }
 }
-struct DoUcall;
-impl OpBody for DoUcall {
+struct DoUcall<const OBS: bool>;
+impl<const OBS: bool> OpBody for DoUcall<OBS> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_do_ucall_handler(vm, ex, opline) }
+        unsafe { zend_do_ucall_handler::<OBS>(vm, ex, opline) }
     }
 }
 struct DoIcall;
@@ -13813,8 +13865,8 @@ impl<const T1: u8> OpBody for InitMethodCallFull<T1> {
         unsafe { zend_init_method_call_handler::<T1>(vm, ex, opline) }
     }
 }
-struct DoFcall;
-impl OpBody for DoFcall {
+struct DoFcall<const OBS: bool>;
+impl<const OBS: bool> OpBody for DoFcall<OBS> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
@@ -13826,19 +13878,19 @@ impl OpBody for DoFcall {
                 // first, out of line.)
                 let flags = (*(*(*ex).call).func.cast::<OpArray>()).fn_flags;
                 if flags & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD) == 0 {
-                    return zend_do_ucall_handler(vm, ex, opline);
+                    return zend_do_ucall_handler::<OBS>(vm, ex, opline);
                 }
             }
-            Ok(Flow::Tail(tc_cold::<DoFcallOther> as Handler))
+            Ok(Flow::Tail(tc_cold::<DoFcallOther<OBS>> as Handler))
         }
     }
 }
-struct DoFcallOther;
-impl OpBody for DoFcallOther {
+struct DoFcallOther<const OBS: bool>;
+impl<const OBS: bool> OpBody for DoFcallOther<OBS> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_do_fcall_handler(vm, ex, opline) }
+        unsafe { zend_do_fcall_handler::<OBS>(vm, ex, opline) }
     }
 }
 struct InitParentPropertyHookCall;
@@ -14207,12 +14259,12 @@ impl<const T1: u8> OpBody for AssignObjRef<T1> {
         unsafe { zend_assign_obj_ref_handler::<T1>(vm, ex, opline) }
     }
 }
-struct ReturnByRef;
-impl OpBody for ReturnByRef {
+struct ReturnByRef<const OBS: bool>;
+impl<const OBS: bool> OpBody for ReturnByRef<OBS> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_return_by_ref_handler(vm, ex, opline) }
+        unsafe { zend_return_by_ref_handler::<OBS>(vm, ex, opline) }
     }
 }
 struct IncDecObj<const T1: u8>;
@@ -14804,12 +14856,12 @@ impl<const T1: u8> OpBody for YieldFromOp<T1> {
         unsafe { zend_yield_from_handler::<T1>(vm, ex, opline) }
     }
 }
-struct GeneratorReturn<const T1: u8>;
-impl<const T1: u8> OpBody for GeneratorReturn<T1> {
+struct GeneratorReturn<const T1: u8, const OBS: bool>;
+impl<const T1: u8, const OBS: bool> OpBody for GeneratorReturn<T1, OBS> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_generator_return_handler::<T1>(vm, ex, opline) }
+        unsafe { zend_generator_return_handler::<T1, OBS>(vm, ex, opline) }
     }
 }
 struct FetchClass<const T2: u8>;
@@ -15228,6 +15280,9 @@ impl<const NS: bool> OpBody for InitFcallByName<NS> {
 /// opcode and operand types, or `None` for an op not ported yet.
 #[must_use]
 pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
+    // `ZEND_OBSERVER_ENABLED`: the `SPEC(OBSERVER)` forms of the call and
+    // return ops.
+    let obs = crate::observer::spec_observer();
     // A body's handler (`tc`).
     macro_rules! h {
         ($t:ty) => {
@@ -15378,10 +15433,16 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
             IS_CV => Some(h!(YieldFromOp<IS_CV>)),
             _ => None,
         },
+        op::GENERATOR_RETURN if obs => match opline.op1_type {
+            IS_CONST => Some(h!(GeneratorReturn<IS_CONST, true>)),
+            IS_TMP_VAR | IS_VAR => Some(h!(GeneratorReturn<IS_TMP_VAR, true>)),
+            IS_CV => Some(h!(GeneratorReturn<IS_CV, true>)),
+            _ => None,
+        },
         op::GENERATOR_RETURN => match opline.op1_type {
-            IS_CONST => Some(h!(GeneratorReturn<IS_CONST>)),
-            IS_TMP_VAR | IS_VAR => Some(h!(GeneratorReturn<IS_TMP_VAR>)),
-            IS_CV => Some(h!(GeneratorReturn<IS_CV>)),
+            IS_CONST => Some(h!(GeneratorReturn<IS_CONST, false>)),
+            IS_TMP_VAR | IS_VAR => Some(h!(GeneratorReturn<IS_TMP_VAR, false>)),
+            IS_CV => Some(h!(GeneratorReturn<IS_CV, false>)),
             _ => None,
         },
         op::YIELD => {
@@ -15425,7 +15486,8 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
         op::FETCH_THIS => Some(h!(FetchThis)),
         op::ISSET_ISEMPTY_THIS => Some(h!(IssetIsemptyThis)),
         op::UNSET_STATIC_PROP if opline.op1_type == IS_CONST => Some(h!(UnsetStaticProp)),
-        op::DO_FCALL => Some(h!(DoFcall)),
+        op::DO_FCALL if obs => Some(h!(DoFcall<true>)),
+        op::DO_FCALL => Some(h!(DoFcall<false>)),
         op::JMP_SET => by_t1!(JmpSet),
         op::FAST_CALL => Some(h!(FastCall)),
         op::FAST_RET => Some(h!(FastRet)),
@@ -16193,7 +16255,8 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
             IS_VAR => Some(h!(SendVar<IS_VAR>)),
             _ => None,
         },
-        op::DO_UCALL => Some(h!(DoUcall)),
+        op::DO_UCALL if obs => Some(h!(DoUcall<true>)),
+        op::DO_UCALL => Some(h!(DoUcall<false>)),
         op::DO_ICALL => Some(h!(DoIcall)),
         op::STRLEN => by_t1!(Strlen),
         op::TYPE_CHECK => match opline.result_type & (IS_SMART_BRANCH_JMPZ | IS_SMART_BRANCH_JMPNZ)
@@ -16243,7 +16306,8 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
         }
         // (`ZEND_DO_FCALL_BY_NAME` tests the callee's type, as
         // `ZEND_DO_FCALL` does.)
-        op::DO_FCALL_BY_NAME => Some(h!(DoFcall)),
+        op::DO_FCALL_BY_NAME if obs => Some(h!(DoFcall<true>)),
+        op::DO_FCALL_BY_NAME => Some(h!(DoFcall<false>)),
         op::RECV => Some(h!(Recv)),
         op::FETCH_R if matches!(opline.extended_value, ZEND_FETCH_GLOBAL | ZEND_FETCH_LOCAL) => {
             Some(h!(FetchVar<false>))
@@ -16329,7 +16393,8 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
             IS_CV => Some(h!(Assign<IS_VAR, IS_CV>)),
             _ => None,
         },
-        op::RETURN_BY_REF => Some(h!(ReturnByRef)),
+        op::RETURN_BY_REF if obs => Some(h!(ReturnByRef<true>)),
+        op::RETURN_BY_REF => Some(h!(ReturnByRef<false>)),
         op::PRE_INC_STATIC_PROP
         | op::PRE_DEC_STATIC_PROP
         | op::POST_INC_STATIC_PROP
@@ -16348,10 +16413,16 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
                 _ => None,
             }
         }
+        op::RETURN if obs => match opline.op1_type {
+            IS_CONST => Some(h!(Return<IS_CONST, true>)),
+            IS_TMP_VAR | IS_VAR => Some(h!(Return<IS_TMP_VAR, true>)),
+            IS_CV => Some(h!(Return<IS_CV, true>)),
+            _ => None,
+        },
         op::RETURN => match opline.op1_type {
-            IS_CONST => Some(h!(Return<IS_CONST>)),
-            IS_TMP_VAR | IS_VAR => Some(h!(Return<IS_TMP_VAR>)),
-            IS_CV => Some(h!(Return<IS_CV>)),
+            IS_CONST => Some(h!(Return<IS_CONST, false>)),
+            IS_TMP_VAR | IS_VAR => Some(h!(Return<IS_TMP_VAR, false>)),
+            IS_CV => Some(h!(Return<IS_CV, false>)),
             _ => None,
         },
         _ => None,
@@ -17400,6 +17471,11 @@ pub unsafe fn call_function(
         let mut ret = Value::Null;
         let prev = vm.current_execute_data;
         i_init_func_execute_data::<true>(vm, ex, oa, &raw mut ret);
+        // `ZEND_OBSERVER_FCALL_BEGIN(call)`.
+        if vm.observer.enabled {
+            std::hint::cold_path();
+            vm.zend_observer_fcall_begin(ex);
+        }
         vm.current_execute_data = prev;
         let saved_base = std::mem::replace(&mut vm.zend_old_base, vm.frames.len());
         let saved_strict = std::mem::replace(&mut vm.zend_entry_strict, strict);
@@ -17484,6 +17560,83 @@ pub(crate) unsafe fn main_detach(vm: &mut Vm, ex: *mut ExecuteData) {
             drop(g);
             drop(old);
         }
+    }
+}
+
+/// A frame as `observer_show_init_backtrace` (ext/zend_test) names it: a
+/// function with its scope, or a file's code.
+#[derive(Debug, Clone)]
+pub enum FrameName {
+    /// `scope::name()` / `name()`.
+    Function {
+        /// `func->common.scope->name`.
+        scope: Option<ZStr>,
+        /// `func->common.function_name`.
+        name: ZStr,
+    },
+    /// `{main} filename`.
+    Code {
+        /// `func->op_array.filename`.
+        filename: ZStr,
+    },
+}
+
+impl Vm {
+    /// The frames from `EG(current_execute_data)` out
+    /// (`ex->prev_execute_data`), each as [`FrameName`]: what an
+    /// extension walking the call chain sees.
+    #[must_use]
+    pub fn zend_frame_chain(&self) -> Vec<FrameName> {
+        let mut out = Vec::new();
+        let mut ex = self.current_execute_data;
+        // SAFETY: the chain of live frames; each `func` one of the records.
+        unsafe {
+            while !ex.is_null() {
+                match *(*ex).func {
+                    ZEND_USER_FUNCTION => {
+                        let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
+                        if (*ex).call_info() & crate::vm_stack::call_info::CODE != 0 {
+                            out.push(FrameName::Code {
+                                filename: oa.filename.clone(),
+                            });
+                        } else {
+                            let scope = if oa.scope_lc.is_some() {
+                                frame_scope(self, ex).map(|c| c.name.clone())
+                            } else {
+                                None
+                            };
+                            out.push(FrameName::Function {
+                                scope,
+                                name: oa.function_name.clone(),
+                            });
+                        }
+                    }
+                    ZEND_INTERNAL_FUNCTION => {
+                        let f: &InternalFunction = &*(*ex).func.cast::<InternalFunction>();
+                        out.push(FrameName::Function {
+                            scope: None,
+                            name: f.builtin.name.clone(),
+                        });
+                    }
+                    MAGIC_CALL => {
+                        let rec = &*(*ex).func.cast::<MagicCallRec>();
+                        out.push(FrameName::Function {
+                            scope: frame_scope(self, ex).map(|c| c.name.clone()),
+                            name: rec.name.clone(),
+                        });
+                    }
+                    _ => {
+                        let rec: &PreparedCall = &*(*ex).func.cast::<PreparedCall>();
+                        out.push(FrameName::Function {
+                            scope: rec.class.clone(),
+                            name: rec.name.clone(),
+                        });
+                    }
+                }
+                ex = (*ex).prev_execute_data;
+            }
+        }
+        out
     }
 }
 
@@ -17817,6 +17970,12 @@ pub(crate) fn run_code(vm: &mut Vm, oa: &OpArray, include: bool) -> VmResult<Val
         (*ex).run_time_cache = oa.cache.as_ptr().cast_mut().cast();
         let saved_base = std::mem::replace(&mut vm.zend_old_base, vm.frames.len());
         let saved_main = std::mem::replace(&mut vm.zend_main, ex);
+        // `zend_execute`: `ZEND_OBSERVER_FCALL_BEGIN(execute_data)`.
+        if vm.observer.enabled {
+            let cur = std::mem::replace(&mut vm.current_execute_data, ex);
+            vm.zend_observer_fcall_begin(ex);
+            vm.current_execute_data = cur;
+        }
         let r = execute_ex(vm, ex);
         vm.zend_main = saved_main;
         vm.zend_old_base = saved_base;
@@ -17892,6 +18051,11 @@ pub(crate) unsafe fn run_code_in_table(
         fresh_run_time_cache(oa);
         (*ex).run_time_cache = oa.cache.as_ptr().cast_mut().cast();
         let saved_base = std::mem::replace(&mut vm.zend_old_base, vm.frames.len());
+        if vm.observer.enabled {
+            let cur = std::mem::replace(&mut vm.current_execute_data, ex);
+            vm.zend_observer_fcall_begin(ex);
+            vm.current_execute_data = cur;
+        }
         let r = execute_ex(vm, ex);
         vm.zend_old_base = saved_base;
         table_detach(&*t);
@@ -18633,7 +18797,7 @@ unsafe fn zend_yield_handler<const T1: u8, const T2: u8>(
 /// value, the frame closed (`zend_generator_close(generator, 1)`), and
 /// `execute_ex` returned from.
 #[inline(never)]
-unsafe fn zend_generator_return_handler<const T1: u8>(
+unsafe fn zend_generator_return_handler<const T1: u8, const OBS: bool>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
@@ -18651,6 +18815,11 @@ unsafe fn zend_generator_return_handler<const T1: u8>(
         } else {
             (*p).deref()
         };
+        // `ZEND_OBSERVER_FCALL_END(generator->execute_data,
+        // &generator->retval)`.
+        if OBS {
+            vm.zend_observer_fcall_end(ex, &raw const v);
+        }
         vm.current_execute_data = (*ex).prev_execute_data;
         // The frame is closed with it (`ex` is not used again).
         vm.zend_generator_finish(&g, v);
@@ -18699,8 +18868,13 @@ pub(crate) unsafe fn zend_generator_execute(
         (*gex).prev_execute_data = if link.is_null() { orig } else { link };
         vm.current_execute_data = gex;
         let saved_base = std::mem::replace(&mut vm.zend_old_base, vm.frames.len());
+        let observed = vm.observer.enabled;
         let r = if let Some(e) = exc {
-            // The yield it stopped at throws.
+            // `zend_observer_generator_resume`, then the yield it stopped
+            // at throws.
+            if observed {
+                vm.zend_observer_generator_resume(gex);
+            }
             vm.eg_exception = Some(Throw::Exception(e));
             if let Some(v) = values {
                 drop(v);
@@ -18717,6 +18891,9 @@ pub(crate) unsafe fn zend_generator_execute(
             // `generator->execute_data->opline++`: past the
             // `ZEND_GENERATOR_CREATE` or yield it stopped at.
             (*gex).opline = (*gex).opline.cast::<ZendOp>().add(1).cast();
+            if observed {
+                vm.zend_observer_generator_resume(gex);
+            }
             execute_ex(vm, gex)
         };
         vm.zend_old_base = saved_base;

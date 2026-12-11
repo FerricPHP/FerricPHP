@@ -755,6 +755,16 @@ impl Vm {
             // SAFETY: the suspended frame the generator owns; it stays
             // while it runs (only its return or unwinding frees it).
             let r = unsafe { crate::zend_execute::zend_generator_execute(self, gex, exc, values) };
+            // `zend_observer_fcall_end(generator->execute_data,
+            // &generator->value)` of a generator that still has its frame
+            // (it yielded; its return's is `ZEND_GENERATOR_RETURN`'s).
+            if self.observer.enabled {
+                if let Some(v) = with(g, |d| d.zf.as_ref().map(|_| d.value.clone())).flatten() {
+                    let v = v.unwrap_or_default();
+                    // SAFETY: the generator's frame, live while it has one.
+                    unsafe { self.zend_observer_fcall_end(gex, &raw const v) };
+                }
+            }
             // `zend_generator_freeze_call_stack` of a frame that suspended
             // with calls in preparation.
             let stack = self.vm_stack;

@@ -14,7 +14,6 @@ use php_runtime::{Value, ZStr};
 use php_vm::ext::{
     FiberContext, FiberState, ModuleBuilder, ObservedFrame, ObserverHooks, VmResult,
 };
-use php_vm::vm::FrameKind;
 use php_vm::Vm;
 use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
@@ -89,34 +88,23 @@ fn wants(vm: &Vm, f: &ObservedFrame) -> bool {
     }
 }
 
-/// `observer_show_init_backtrace`.
+/// `observer_show_init_backtrace`: the frames from the one being
+/// initialised out (`ex->prev_execute_data`).
 fn show_init_backtrace(vm: &mut Vm) {
+    use php_vm::zend_execute::FrameName;
     let mut s = format!("{}<!--\n", indent(0));
     let pad = indent(4);
-    let fiber_bases = vm.running_fiber_bases();
-    for (i, fr) in vm.frames.iter().enumerate().rev() {
-        match (fr.kind(), &fr.func_ref()) {
-            (FrameKind::Function | FrameKind::Builtin, Some(func)) => {
-                let name = func.name().to_string_lossy();
-                match fr.scope_ref() {
-                    Some(c) => {
-                        let _ = writeln!(s, "{pad}{}::{name}()", c.name.to_string_lossy());
-                    }
-                    _ => {
-                        let _ = writeln!(s, "{pad}{name}()");
-                    }
-                }
+    for f in vm.zend_frame_chain() {
+        let _ = match f {
+            FrameName::Function {
+                scope: Some(c),
+                name,
+            } => writeln!(s, "{pad}{}::{}()", c_str(&c), c_str(&name)),
+            FrameName::Function { scope: None, name } => writeln!(s, "{pad}{}()", c_str(&name)),
+            FrameName::Code { filename } => {
+                writeln!(s, "{pad}{{main}} {}", filename.to_string_lossy())
             }
-            (FrameKind::ConstExpr, _) => {}
-            _ => {
-                let _ = writeln!(s, "{pad}{{main}} {}", fr.code().filename.to_string_lossy());
-            }
-        }
-        if fiber_bases.contains(&i) {
-            // The bottom frame of a fiber's VM stack (`zend_fiber_execute`):
-            // a function-less frame without an op array.
-            let _ = writeln!(s, "{pad}{{main}} [no active file]");
-        }
+        };
     }
     let _ = writeln!(s, "{}-->", indent(0));
     out(vm, &s);

@@ -845,8 +845,20 @@ named under "Verified"). Nothing outside this list belongs to 2a.
   16. Delivered: opcache keeps C's op arrays, in every form it hands a
       script back (Faster, item 2); a script that does not compile whole
       is a fatal error (item 15).
-  17. With observers on, scripts run on C's ops, which do not call the
-      observers (`zend_observer_fcall_*` is not ported).
+  17. Observers are called from code on C's ops as C calls them
+      (`Zend/zend_observer.c`): with observers registered, an op array's
+      call and return ops get their `SPEC(OBSERVER)` handlers
+      (`ZEND_DO_UCALL`, `ZEND_DO_FCALL`, `ZEND_DO_FCALL_BY_NAME`,
+      `ZEND_RETURN`, `ZEND_RETURN_BY_REF`, `ZEND_GENERATOR_RETURN`), so
+      code without observers pays nothing; `zend_observer_fcall_begin` is
+      also `zend_execute`'s and `zend_call_function`'s, a generator's
+      resume and yield are `zend_observer_generator_resume` and
+      `zend_observer_fcall_end`, an exception leaving a frame ends it
+      without a value, and what a bailout leaves open is ended at request
+      shutdown (`zend_observer_fcall_end_all`). The chain of open observed
+      calls is a list (`EG(current_observed_frame)` and each frame's
+      `prev_observed_frame` in C), one per fiber context; internal
+      functions are still observed through their old frames.
   18. Delivered in part (2026-12-11): `Vm::run`, the tape, the trace JIT,
       the frame-local fast paths, the old ops' run-time cache, partial
       application's run time and what only they used are deleted, with

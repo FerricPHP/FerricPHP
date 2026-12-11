@@ -1,7 +1,18 @@
-// buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
-// Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
+// Derived from php-src Zend/zend_observer.c, Zend/zend_observer.h. Similarity metric to original: 11%
+//   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
+//   Authors: Levi Morrison <levim@php.net>, Sammy Kaye Powers <sammyk@php.net>, Bob Weinand <bobwei9@hotmail.com>
+// Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
 //! Function observers. Notifications run with observation disabled so that
 //! callbacks may use the engine without recursively observing themselves.
+//!
+//! Code on C's ops is observed as C observes it (ref: Zend/zend_observer.c):
+//! [`Vm::zend_observer_fcall_begin`] when a function's or a file's frame
+//! is entered (the call handlers' `SPEC(OBSERVER)` forms, `zend_execute`,
+//! `zend_call_function`), [`Vm::zend_observer_generator_resume`] each time
+//! a generator is resumed, [`Vm::zend_observer_fcall_end`] at its return,
+//! its yield or when an exception leaves it, and
+//! [`Vm::zend_observer_fcall_end_all`] after a bailout.
 
 use crate::fiber::FiberState;
 use crate::func::Func;
@@ -133,6 +144,28 @@ impl Identity {
     }
 }
 
+/// An observed call that has not ended (one link of
+/// `EG(current_observed_frame)`'s chain).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ObservedCall {
+    /// A frame on C's ops.
+    Zend(*mut crate::vm_stack::ExecuteData),
+    /// A builtin's frame, by its index in the old frames.
+    Old(usize),
+}
+
+thread_local! {
+    /// `ZEND_OBSERVER_ENABLED` for the handlers' choice: an op array built
+    /// while it is set gets the `SPEC(OBSERVER)` forms of its call and
+    /// return ops.
+    static SPEC_OBSERVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `ZEND_OBSERVER_ENABLED`, as `zend_vm_get_opcode_handler` asks it.
+pub(crate) fn spec_observer() -> bool {
+    SPEC_OBSERVER.with(std::cell::Cell::get)
+}
+
 #[derive(Default)]
 #[allow(clippy::struct_excessive_bools)] // independent re-entrancy flags
 pub(crate) struct ObserverState {
@@ -147,6 +180,13 @@ pub(crate) struct ObserverState {
     /// class with no parent, interface or trait, `zend_compile_class_decl`).
     pub(crate) quiet_link: bool,
     initialized: HashMap<(u8, usize), (Identity, bool)>,
+    /// `EG(current_observed_frame)` and its chain
+    /// (`prev_observed_frame`): the observed calls not ended yet, the
+    /// innermost last.
+    open: Vec<ObservedCall>,
+    /// `zend_fiber_context.top_observed_frame`: the chain of each fiber
+    /// context that is not running, by its identity.
+    fiber_open: HashMap<usize, Vec<ObservedCall>>,
     exception: Option<Obj>,
     /// `exit()` is unwinding: `EG(exception)` is the `UnwindExit` object.
     unwind_exit: bool,
@@ -215,6 +255,7 @@ impl Vm {
             hooks: Some(hooks),
             ..ObserverState::default()
         };
+        SPEC_OBSERVER.with(|s| s.set(true));
         // The JIT refuses to inline calls from now on (an observed call
         // must run the enter/leave hooks, which an inlined call cannot);
         // traces armed with inlined calls disarm through the version
@@ -287,11 +328,204 @@ impl Vm {
         };
         if selected {
             self.frame_mut().set_observed(true);
+            let index = self.frames.len() - 1;
+            self.observer.open.push(ObservedCall::Old(index));
             if let Some(begin) = hooks.begin {
                 begin(self, &info);
             }
         }
         self.observer.in_hook = false;
+    }
+
+    /// The identity [`ObserverState::initialized`] knows the function of
+    /// frame `ex` by, and what the hooks are told of the frame. A file's
+    /// code has no identity: its op array is initialised each time it
+    /// runs (a new run-time cache each time in C).
+    ///
+    /// # Safety
+    /// `ex` is a live frame of user code on C's ops.
+    unsafe fn zend_observed_frame(
+        &self,
+        ex: *mut crate::vm_stack::ExecuteData,
+    ) -> (Option<Identity>, ObservedFrame) {
+        use crate::zend_execute::OpArray;
+        // SAFETY: the caller's; a user frame's `func` is its op array, which
+        // names the function it was compiled for.
+        unsafe {
+            let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
+            let is_code = (*ex).call_info() & crate::vm_stack::call_info::CODE != 0;
+            let identity = if is_code {
+                None
+            } else if !oa.statics_of.is_null() {
+                Rc::increment_strong_count(oa.statics_of);
+                Some(Identity::Function(Func::User(Rc::from_raw(oa.statics_of))))
+            } else if !oa.closure_data.is_null() {
+                Some(Identity::Function((*oa.closure_data).func.clone()))
+            } else {
+                None
+            };
+            let opline = (*ex).opline.cast::<crate::zend_op::ZendOp>();
+            let info = ObservedFrame {
+                function: (!is_code).then(|| oa.function_name.clone()),
+                scope: if !is_code && oa.scope_lc.is_some() {
+                    crate::zend_execute::frame_scope(self, ex).map(|c| c.name.clone())
+                } else {
+                    None
+                },
+                filename: Some(oa.filename.clone()),
+                opcode: if opline.is_null() {
+                    None
+                } else {
+                    crate::zend_op::zend_get_opcode_name((*opline).opcode)
+                },
+            };
+            (identity, info)
+        }
+    }
+
+    /// `zend_observer_fcall_begin`: the frame `ex` of a function or a
+    /// file on C's ops was entered. Its function is initialised on its
+    /// first call (`zend_observer_fcall_install`: the hooks' `init`); an
+    /// observed one joins the chain of open calls and has its `begin`
+    /// called. A generator's first call is not observed (its resumes are).
+    ///
+    /// # Safety
+    /// `ex` is a live frame of user code on C's ops, `EX(opline)` its
+    /// first op.
+    #[cold]
+    #[inline(never)]
+    pub(crate) unsafe fn zend_observer_fcall_begin(&mut self, ex: *mut crate::vm_stack::ExecuteData) {
+        // SAFETY: the caller's.
+        unsafe {
+            let oa = &*(*ex).func.cast::<crate::zend_execute::OpArray>();
+            if oa.fn_flags & crate::func::flags::GENERATOR != 0 {
+                return;
+            }
+            self.zend_observer_begin(ex);
+        }
+    }
+
+    /// `zend_observer_generator_resume`: [`Self::zend_observer_fcall_begin`]
+    /// of a generator's frame about to run again.
+    ///
+    /// # Safety
+    /// `ex` is a generator's frame on C's ops, about to be resumed.
+    #[cold]
+    #[inline(never)]
+    pub(crate) unsafe fn zend_observer_generator_resume(
+        &mut self,
+        ex: *mut crate::vm_stack::ExecuteData,
+    ) {
+        // SAFETY: the caller's.
+        unsafe { self.zend_observer_begin(ex) }
+    }
+
+    /// `zend_observer_fcall_begin_prechecked`.
+    unsafe fn zend_observer_begin(&mut self, ex: *mut crate::vm_stack::ExecuteData) {
+        let Some(hooks) = self.observer.hooks else {
+            return;
+        };
+        if self.observer.in_hook {
+            return;
+        }
+        // SAFETY: the caller's.
+        let (identity, info) = unsafe { self.zend_observed_frame(ex) };
+        self.observer.in_hook = true;
+        let key = identity.as_ref().map(Identity::key);
+        let selected = match key.and_then(|k| self.observer.initialized.get(&k)) {
+            Some((_, selected)) => *selected,
+            None => {
+                let selected = hooks.init.is_some_and(|init| init(self, &info));
+                if let (Some(key), Some(identity)) = (key, identity) {
+                    // (Kept out of the request's memory count, as the
+                    // run-time cache that holds C's handlers is.)
+                    php_memlimit::persistent(|| {
+                        self.observer.initialized.insert(key, (identity, selected));
+                    });
+                }
+                selected
+            }
+        };
+        if selected {
+            self.observer.open.push(ObservedCall::Zend(ex));
+            if let Some(begin) = hooks.begin {
+                begin(self, &info);
+            }
+        }
+        self.observer.in_hook = false;
+    }
+
+    /// `zend_observer_fcall_end`: the frame `ex` returns `retval` (null:
+    /// an exception leaves it), if it is the innermost observed call
+    /// (`execute_data == EG(current_observed_frame)`): its `end` called,
+    /// the chain back at the call before it.
+    ///
+    /// # Safety
+    /// `ex` is a live frame of user code on C's ops; `retval` is null or
+    /// points to a live value.
+    #[cold]
+    #[inline(never)]
+    pub(crate) unsafe fn zend_observer_fcall_end(
+        &mut self,
+        ex: *mut crate::vm_stack::ExecuteData,
+        retval: *const Value,
+    ) {
+        if self.observer.open.last() != Some(&ObservedCall::Zend(ex)) {
+            return;
+        }
+        self.observer.open.pop();
+        // SAFETY: the caller's.
+        unsafe { self.zend_observer_call_end(ex, retval.as_ref()) };
+    }
+
+    /// `call_end_observers` of a frame on C's ops, with `EG(exception)` as
+    /// the hooks see it.
+    unsafe fn zend_observer_call_end(
+        &mut self,
+        ex: *mut crate::vm_stack::ExecuteData,
+        retval: Option<&Value>,
+    ) {
+        let Some(end) = self.observer.hooks.and_then(|h| h.end) else {
+            return;
+        };
+        // SAFETY: the caller's.
+        let (_, info) = unsafe { self.zend_observed_frame(ex) };
+        let saved = self.observer.exception.take();
+        self.observer.exception = match &self.eg_exception {
+            Some(Throw::Exception(e)) => Some(e.clone()),
+            _ => None,
+        };
+        let saved_exit = std::mem::replace(
+            &mut self.observer.unwind_exit,
+            matches!(self.eg_exception, Some(Throw::Exit)),
+        );
+        let in_hook = std::mem::replace(&mut self.observer.in_hook, true);
+        end(self, &info, retval);
+        self.observer.in_hook = in_hook;
+        self.observer.exception = saved;
+        self.observer.unwind_exit = saved_exit;
+    }
+
+    /// `zend_observer_fcall_end_all`: every observed call still open
+    /// (after a bailout) ended without a value, the innermost first, each
+    /// with its frame current.
+    pub(crate) fn zend_observer_fcall_end_all(&mut self, thrown: Option<&Throw>) {
+        if !self.observer.enabled {
+            return;
+        }
+        let original = self.current_execute_data;
+        while let Some(call) = self.observer.open.pop() {
+            match call {
+                ObservedCall::Zend(ex) => {
+                    self.current_execute_data = ex;
+                    // SAFETY: an open observed call's frame is live: a
+                    // bailout frees no frame.
+                    unsafe { self.zend_observer_call_end(ex, None) };
+                }
+                ObservedCall::Old(index) => self.observer_end_frame_slow(index, None, thrown),
+            }
+        }
+        self.current_execute_data = original;
     }
 
     /// End notification for frame `index`. Free without observers.
@@ -324,6 +558,14 @@ impl Vm {
             return;
         }
         let info = ObservedFrame::from_frame(frame, true);
+        if let Some(at) = self
+            .observer
+            .open
+            .iter()
+            .rposition(|c| *c == ObservedCall::Old(index))
+        {
+            self.observer.open.truncate(at);
+        }
         let Some(end) = self.observer.hooks.and_then(|h| h.end) else {
             return;
         };
@@ -468,10 +710,22 @@ impl Vm {
     /// enabled.
     #[cold]
     pub(crate) fn observer_fiber_switch(&mut self, from: &FiberContext, to: &FiberContext) {
+        // "fiber is either finished (call will do nothing) or has bailed
+        // out".
+        if from.status == FiberState::Dead {
+            self.zend_observer_fcall_end_all(None);
+        }
         if let Some(hook) = self.observer.hooks.and_then(|h| h.fiber_switch) {
             let in_hook = std::mem::replace(&mut self.observer.in_hook, true);
             hook(self, from, to);
             self.observer.in_hook = in_hook;
+        }
+        // `from->top_observed_frame = EG(current_observed_frame);
+        // EG(current_observed_frame) = to->top_observed_frame`.
+        let resumed = self.observer.fiber_open.remove(&to.id).unwrap_or_default();
+        let suspended = std::mem::replace(&mut self.observer.open, resumed);
+        if !suspended.is_empty() {
+            self.observer.fiber_open.insert(from.id, suspended);
         }
     }
 }
