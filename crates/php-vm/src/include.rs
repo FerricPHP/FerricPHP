@@ -2373,7 +2373,6 @@ impl Vm {
             f.set_ret(RetTarget::Discard);
             *f.builtin_name_mut() = kind_name.map(ZStr::from);
             self.frames.push(f);
-            self.observer_begin_top();
             return;
         }
         self.frame_mut().attach_symbol_table();
@@ -2387,7 +2386,6 @@ impl Vm {
         f.set_ret(RetTarget::Tmp(dst));
         *f.builtin_name_mut() = kind_name.map(ZStr::from);
         self.frames.push(f);
-        self.observer_begin_top();
     }
 
     /// The C-ops op array of the file the include just set up (its frame on
@@ -2399,7 +2397,7 @@ impl Vm {
         let f = self.frames.last()?;
         // (`eval()`'d code: `zend_compile_string`'s op array.)
         let eval = f.kind() == FrameKind::Eval;
-        if !(eval || f.kind() == FrameKind::Include) || self.observer.enabled {
+        if !(eval || f.kind() == FrameKind::Include) {
             return None;
         }
         let code = f.code().clone();

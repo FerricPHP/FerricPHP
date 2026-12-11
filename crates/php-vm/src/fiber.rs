@@ -898,6 +898,31 @@ fn fiber_body(vm: &mut Vm, s: Suspender, call: PendingCall) {
         _ => None,
     };
     let r = vm.call_pending(call);
+    // The function's frame was left and its variables released
+    // (`zend_call_function`): the destructors that queued run now, on the
+    // fiber, before it ends (a fiber it held is destroyed first); one's
+    // throw is the call's.
+    let r = match r {
+        Ok(v) if crate::object::has_pending_destructors() => {
+            vm.run_pending_destructors().map(|()| v)
+        }
+        // (An exception left the function, the graceful exit of a fiber
+        // being destroyed too: `zend_objects_destroy_object` with it
+        // pending; a destructor's throw has it as its previous.)
+        Err(Throw::Exception(e)) if crate::object::has_pending_destructors() => {
+            match vm.run_pending_destructors() {
+                Ok(()) => Err(Throw::Exception(e)),
+                Err(Throw::Exception(n)) => {
+                    if !is_graceful_exit(&e) {
+                        crate::exceptions::chain_previous(&n, &e);
+                    }
+                    Err(Throw::Exception(n))
+                }
+                Err(t) => Err(t),
+            }
+        }
+        r => r,
+    };
     if let Some(c) = icall {
         // SAFETY: pushed above; the frames its callees pushed are gone.
         unsafe { crate::zend_execute::pop_internal_call_frame(vm, c) };

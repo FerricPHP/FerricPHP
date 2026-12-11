@@ -101,9 +101,11 @@ fn show_init_backtrace(vm: &mut Vm) {
                 name,
             } => writeln!(s, "{pad}{}::{}()", c_str(&c), c_str(&name)),
             FrameName::Function { scope: None, name } => writeln!(s, "{pad}{}()", c_str(&name)),
-            FrameName::Code { filename } => {
-                writeln!(s, "{pad}{{main}} {}", filename.to_string_lossy())
-            }
+            FrameName::Code { filename } => writeln!(
+                s,
+                "{pad}{{main}} {}",
+                filename.map_or_else(|| "[no active file]".to_string(), |f| f.to_string_lossy())
+            ),
         };
     }
     let _ = writeln!(s, "{}-->", indent(0));

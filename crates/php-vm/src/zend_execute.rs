@@ -9957,9 +9957,10 @@ unsafe fn zend_return_handler<const T1: u8, const OBS: bool>(
     // SAFETY: the op's operand and the frame's header.
     unsafe {
         let retval_ptr = operand::<T1>(ex, opline, (*opline).op1);
-        let mut observer_retval = Value::UNDEF;
+        // (`ZEND_OBSERVER_USE_RETVAL`: written below before it is read.)
+        let mut observer_retval = std::mem::MaybeUninit::<Value>::uninit();
         let return_value = if OBS && (*ex).return_value.is_null() {
-            &raw mut observer_retval
+            observer_retval.as_mut_ptr()
         } else {
             (*ex).return_value
         };
@@ -10002,7 +10003,9 @@ unsafe fn zend_return_handler<const T1: u8, const OBS: bool>(
             (*ex).opline = opline.cast();
             vm.zend_observer_fcall_end(ex, return_value);
             // `ZEND_OBSERVER_FREE_RETVAL`.
-            drop(observer_retval);
+            if return_value == observer_retval.as_mut_ptr() {
+                ptr::drop_in_place(return_value);
+            }
         }
         Ok(zend_leave_helper(vm, ex, false))
     }
@@ -10048,10 +10051,10 @@ unsafe fn zend_return_by_ref_handler<const OBS: bool>(
         (*ex).opline = opline.cast();
         let t1 = (*opline).op1_type;
         // (`ZEND_OBSERVER_SET_RETVAL`: the observers' own value when the
-        // caller takes none.)
-        let mut observer_retval = Value::UNDEF;
+        // caller takes none, written below before it is read.)
+        let mut observer_retval = std::mem::MaybeUninit::<Value>::uninit();
         let return_value = if OBS && (*ex).return_value.is_null() {
-            &raw mut observer_retval
+            observer_retval.as_mut_ptr()
         } else {
             (*ex).return_value
         };
@@ -10112,7 +10115,10 @@ unsafe fn zend_return_by_ref_handler<const OBS: bool>(
         }
         if OBS {
             vm.zend_observer_fcall_end(ex, return_value);
-            drop(std::mem::replace(&mut observer_retval, Value::UNDEF));
+            // `ZEND_OBSERVER_FREE_RETVAL`.
+            if return_value == observer_retval.as_mut_ptr() {
+                ptr::drop_in_place(return_value);
+            }
         }
         // `zend_return_unwrap_ref`: the caller's call op stores into a
         // temporary (`ZEND_DO_*CALL` read by value).
@@ -17576,8 +17582,9 @@ pub enum FrameName {
     },
     /// `{main} filename`.
     Code {
-        /// `func->op_array.filename`.
-        filename: ZStr,
+        /// `func->op_array.filename`: none for a fiber's bottom frame
+        /// (`zend_fiber_function`, a function without a name or a file).
+        filename: Option<ZStr>,
     },
 }
 
@@ -17597,7 +17604,7 @@ impl Vm {
                         let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
                         if (*ex).call_info() & crate::vm_stack::call_info::CODE != 0 {
                             out.push(FrameName::Code {
-                                filename: oa.filename.clone(),
+                                filename: Some(oa.filename.clone()),
                             });
                         } else {
                             let scope = if oa.scope_lc.is_some() {
@@ -17613,10 +17620,14 @@ impl Vm {
                     }
                     ZEND_INTERNAL_FUNCTION => {
                         let f: &InternalFunction = &*(*ex).func.cast::<InternalFunction>();
-                        out.push(FrameName::Function {
-                            scope: None,
-                            name: f.builtin.name.clone(),
-                        });
+                        if f.builtin.name.is_empty() {
+                            out.push(FrameName::Code { filename: None });
+                        } else {
+                            out.push(FrameName::Function {
+                                scope: None,
+                                name: f.builtin.name.clone(),
+                            });
+                        }
                     }
                     MAGIC_CALL => {
                         let rec = &*(*ex).func.cast::<MagicCallRec>();

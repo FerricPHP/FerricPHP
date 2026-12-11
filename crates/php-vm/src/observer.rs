@@ -394,7 +394,10 @@ impl Vm {
     /// first op.
     #[cold]
     #[inline(never)]
-    pub(crate) unsafe fn zend_observer_fcall_begin(&mut self, ex: *mut crate::vm_stack::ExecuteData) {
+    pub(crate) unsafe fn zend_observer_fcall_begin(
+        &mut self,
+        ex: *mut crate::vm_stack::ExecuteData,
+    ) {
         // SAFETY: the caller's.
         unsafe {
             let oa = &*(*ex).func.cast::<crate::zend_execute::OpArray>();
