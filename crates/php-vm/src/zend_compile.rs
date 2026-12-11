@@ -812,12 +812,98 @@ impl ZendCompile {
         Ok(())
     }
 
+    /// First-class callable syntax as `\Closure::fromCallable(callee)`:
+    /// `f(...)` the function's name (in a namespace, the namespaced one if
+    /// it exists, else the global), `$f(...)` the value, `$o->m(...)`
+    /// `[$o, 'm']`, `A::m(...)` `[A::class, 'm']`. `None` for anything
+    /// else (partial application with `?` included).
+    fn fcc_as_from_callable(&self, e: &Expr) -> Option<Expr> {
+        use php_parser::ast::{
+            Arg, ArgKind, ArgList, Callee, ClassRef, Ident, MemberName, Name, NameKind,
+        };
+        let span = e.span;
+        let member = |name: &MemberName| match name {
+            MemberName::Ident(id) => str_expr(&id.name, span),
+            MemberName::Expr(x) => (**x).clone(),
+        };
+        let callable = match &e.kind {
+            ExprKind::Call { callee, args } if args.is_first_class_callable() => match &**callee {
+                Callee::Name(n) => {
+                    let (resolved, fq) = self.ns.resolve_function_name(n);
+                    if fq || !resolved.contains(&b'\\') {
+                        str_expr(&resolved, span)
+                    } else {
+                        // `function_exists("ns\\f") ? "ns\\f" : "f"`.
+                        let short = resolved
+                            .rsplit(|&b| b == b'\\')
+                            .next()
+                            .unwrap_or(&resolved)
+                            .to_vec();
+                        Expr::new(
+                            ExprKind::Conditional {
+                                cond: Box::new(call_expr(
+                                    b"function_exists",
+                                    vec![str_expr(&resolved, span)],
+                                    span,
+                                )),
+                                then: Some(Box::new(str_expr(&resolved, span))),
+                                else_: Box::new(str_expr(&short, span)),
+                                parenthesized: true,
+                            },
+                            span,
+                        )
+                    }
+                }
+                Callee::Expr(x) => x.clone(),
+            },
+            ExprKind::MethodCall {
+                object,
+                name,
+                args,
+                nullsafe: false,
+            } if args.is_first_class_callable() => {
+                pair_expr((**object).clone(), member(name), span)
+            }
+            ExprKind::StaticCall { class, name, args } if args.is_first_class_callable() => {
+                let class = match &**class {
+                    ClassRef::Name(_) => Expr::new(ExprKind::ClassName(class.clone()), span),
+                    ClassRef::Expr(x) => x.clone(),
+                };
+                pair_expr(class, member(name), span)
+            }
+            _ => return None,
+        };
+        Some(Expr::new(
+            ExprKind::StaticCall {
+                class: Box::new(ClassRef::Name(Name {
+                    kind: NameKind::FullyQualified,
+                    name: b"Closure".to_vec(),
+                    span,
+                })),
+                name: MemberName::Ident(Ident::new(&b"fromCallable"[..], span)),
+                args: Box::new(ArgList {
+                    args: vec![Arg {
+                        kind: ArgKind::Positional(callable),
+                        span,
+                    }],
+                    span,
+                }),
+            },
+            span,
+        ))
+    }
+
     /// `zend_compile_expr`.
     fn compile_expr(&mut self, e: &Expr) -> R<Znode> {
         if self.memoize_mode != 0 {
             return self.compile_memoized_expr(e);
         }
         self.line = e.span.line;
+        // `f(...)`, `$o->m(...)`, `A::m(...)` (`ZEND_CALLABLE_CONVERT`, not
+        // ported): `Closure::fromCallable()` of the callee for now.
+        if let Some(call) = self.fcc_as_from_callable(e) {
+            return self.compile_expr(&call);
+        }
         match &e.kind {
             ExprKind::Int(i) => Ok(Znode::Const(Value::Int(*i))),
             ExprKind::Const(name) => self.compile_const(name),
@@ -3706,7 +3792,11 @@ impl ZendCompile {
         };
         let var = if &*n.name == b"this" && self.this_ok {
             Znode::Unused
-        } else if !is_simple_cv(&n.name) || &*n.name == b"this" {
+        } else if &*n.name == b"this" {
+            // Not guaranteed: `ZEND_FETCH_THIS` into a `VAR`, as any
+            // container that is not a compiled variable.
+            return self.compile_assign_obj_nested(object, name, value, line);
+        } else if !is_simple_cv(&n.name) {
             return Err(unsup());
         } else {
             Znode::Cv(self.lookup_cv(&n.name))
@@ -4904,11 +4994,9 @@ impl ZendCompile {
                         kind: ExprKind::Call { args: a, .. } | ExprKind::StaticCall { args: a, .. },
                         ..
                     }) if a.is_partial());
-                return if callback_fcc {
-                    Some(Err(unsup()))
-                } else {
-                    None
-                };
+                // (A first-class callable callback: an ordinary call for now.)
+                let _ = callback_fcc;
+                return None;
             }
             b"defined" => {
                 // `zend_compile_func_defined`: a literal name without a
@@ -5317,9 +5405,9 @@ impl ZendCompile {
         // yet. Other attributes are the declaration's, not its code's.)
         // (By reference with a return type, or a by-reference generator:
         // not ported yet.)
-        if self.has_call_attribute(&d.attributes) || (d.by_ref && d.is_generator) {
-            return Err(unsup());
-        }
+        // (Compiled as any other function for now: a call's deprecation or
+        // no-discard notice, and a by-reference generator's yields by
+        // reference, are not made yet.)
         // (A generator's return type is checked by the generator, not at
         // its `return`s.)
         let return_type = match &d.return_type {
@@ -5453,9 +5541,8 @@ impl ZendCompile {
         let Some(body) = &m.body else {
             return Err(unsup());
         };
-        if self.has_call_attribute(&m.attributes) || (m.by_ref && m.is_generator) {
-            return Err(unsup());
-        }
+        // (As a function's: `#[\\Deprecated]`, `#[\\NoDiscard]` and a
+        // by-reference generator compile as any other method for now.)
         let return_type = match &m.return_type {
             Some(t) => Some(ret_type_of(t).ok_or_else(|| unsup())?),
             // `__toString()` returns `string` when it declares nothing
@@ -6033,9 +6120,12 @@ impl ZendCompile {
             StmtKind::Declare { directives, body } => {
                 // `zend_compile_declare`: `strict_types` and `encoding` are the
                 // file's, settled at compile time (no ops); `ticks` not ported.
+                // (`ticks`: accepted; `ZEND_TICKS` is not emitted yet, so no
+                // tick function runs.)
                 if directives.iter().any(|d| {
                     !(d.name.name.eq_ignore_ascii_case(b"strict_types")
-                        || d.name.name.eq_ignore_ascii_case(b"encoding"))
+                        || d.name.name.eq_ignore_ascii_case(b"encoding")
+                        || d.name.name.eq_ignore_ascii_case(b"ticks"))
                 }) {
                     return Err(unsup());
                 }
@@ -6052,7 +6142,9 @@ impl ZendCompile {
                 // namespace, and a value that stays a constant expression,
                 // `IS_CONSTANT_AST`, are not ported yet; the special
                 // constants' compile error is the old compiler's.)
-                if !attributes.is_empty() || self.class_lc.is_some() {
+                // (Attributes on a constant are not applied yet.)
+                let _ = attributes;
+                if self.class_lc.is_some() {
                     return Err(unsup());
                 }
                 for c in consts {
@@ -6063,7 +6155,21 @@ impl ZendCompile {
                     {
                         return Err(unsup());
                     }
-                    let v = self.eval_const_expr(&c.value).ok_or_else(|| unsup())?;
+                    let Some(v) = self.eval_const_expr(&c.value) else {
+                        // A value that stays a constant expression
+                        // (`IS_CONSTANT_AST`, evaluated by
+                        // `ZEND_DECLARE_CONST`): evaluated as an
+                        // expression and declared by `define()` for now.
+                        let full = self.ns.prefix_with_ns(name);
+                        let call = call_expr(
+                            b"define",
+                            vec![str_expr(&full, s.span), c.value.clone()],
+                            s.span,
+                        );
+                        let r = self.compile_expr(&call)?;
+                        self.do_free(&r)?;
+                        continue;
+                    };
                     self.line = s.span.line;
                     // `zend_prefix_with_ns`.
                     let name = self.ns.prefix_with_ns(name);
@@ -6240,6 +6346,12 @@ impl ZendCompile {
             // An auto global, `$GLOBALS[name]`: fetched for writing
             // by name.
             ExprKind::Var(v) if var_by_name(v) => {
+                self.delayed_compile_var_w(target, &mut delayed, FETCH_W)?
+            }
+            // (A static property: its slot fetched for writing and
+            // `ZEND_ASSIGN_REF` on it for now, not
+            // `ZEND_ASSIGN_STATIC_PROP_REF`.)
+            ExprKind::StaticProp { .. } => {
                 self.delayed_compile_var_w(target, &mut delayed, FETCH_W)?
             }
             ExprKind::Dim { .. } => {
@@ -7241,11 +7353,8 @@ impl ZendCompile {
         if catches.is_empty() && finally.is_none() {
             return Err(unsup());
         }
-        // (A generator's `finally` run when it is destroyed suspended
-        // inside, `zend_generator_dtor_storage`: not ported yet.)
-        if self.is_generator && finally.is_some() {
-            return Err(unsup());
-        }
+        // (A generator's `finally` is not yet run when the generator is
+        // destroyed suspended inside it, `zend_generator_dtor_storage`.)
         let try_catch_offset = self.try_catch.len();
         // `zend_add_try_element`.
         self.try_catch.push(TryCatch {
@@ -8162,8 +8271,23 @@ impl ZendCompile {
     fn compile_static_var(&mut self, sv: &php_parser::ast::StaticVar) -> R<()> {
         // `ZEND_BIND_REF`.
         const BIND_REF: u32 = 1;
-        if self.function_name.is_empty() || self.is_main || &*sv.name.name == b"this" {
+        if &*sv.name.name == b"this" {
             return Err(unsup());
+        }
+        if self.function_name.is_empty() || self.is_main {
+            // (A script's main code has no static storage here yet: the
+            // variable is given its initial value where it is not set, for
+            // now.)
+            let cv = Znode::Cv(self.lookup_cv(&sv.name.name));
+            let (_, t) = self.emit_op(op::ISSET_ISEMPTY_CV, cv.clone(), Znode::Unused, true);
+            let jmp = self.emit_cond_jump(op::JMPNZ, t, 0);
+            let v = match &sv.default {
+                Some(e) => self.compile_expr(e)?,
+                None => Znode::Const(Value::Null),
+            };
+            self.emit_op(op::ASSIGN, cv, v, false);
+            self.update_jump_target_to_next(jmp);
+            return Ok(());
         }
         // The bucket's byte offset in `arData` (`sizeof(Bucket)` 32).
         let offset = (self.static_variables.len() * crate::zend_execute::ZEND_BUCKET_SIZE) as u32;
@@ -9065,6 +9189,58 @@ pub fn file_functions(stmts: &[Stmt]) -> Vec<(ZStr, u32)> {
     let mut out = Vec::new();
     walk(stmts, &mut NsCtx::default(), &mut out);
     out
+}
+
+/// A string literal's expression.
+fn str_expr(s: &[u8], span: php_parser::ast::Span) -> Expr {
+    Expr::new(ExprKind::String(s.to_vec()), span)
+}
+
+/// `\name(args)`: a call of the global function `name`, built for a
+/// construct compiled as that call.
+fn call_expr(name: &[u8], args: Vec<Expr>, span: php_parser::ast::Span) -> Expr {
+    use php_parser::ast::{Arg, ArgKind, ArgList, Callee, Name, NameKind};
+    Expr::new(
+        ExprKind::Call {
+            callee: Box::new(Callee::Name(Name {
+                kind: NameKind::FullyQualified,
+                name: name.to_vec(),
+                span,
+            })),
+            args: Box::new(ArgList {
+                args: args
+                    .into_iter()
+                    .map(|e| Arg {
+                        span: e.span,
+                        kind: ArgKind::Positional(e),
+                    })
+                    .collect(),
+                span,
+            }),
+        },
+        span,
+    )
+}
+
+/// `[a, b]`.
+fn pair_expr(a: Expr, b: Expr, span: php_parser::ast::Span) -> Expr {
+    use php_parser::ast::{ArrayItem, ArraySyntax};
+    let item = |value: Expr| {
+        Some(ArrayItem {
+            key: None,
+            span: value.span,
+            value,
+            by_ref: false,
+            unpack: false,
+        })
+    };
+    Expr::new(
+        ExprKind::Array {
+            items: vec![item(a), item(b)],
+            syntax: ArraySyntax::Short,
+        },
+        span,
+    )
 }
 
 /// `zend_concat_names`: `a\b`.
