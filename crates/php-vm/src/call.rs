@@ -2919,17 +2919,14 @@ impl Vm {
     }
 
     /// `zend_forbid_dynamic_call()` of the scope-introspection functions,
-    /// after their parameter parsing.
+    /// after their parameter parsing. (`func_get_args()`, `func_get_arg()`
+    /// and `func_num_args()` raise it themselves, after their error for
+    /// the global scope, as in C.)
     #[cold]
     fn forbidden_dynamic_call(&mut self, b: &Builtin) -> Option<Throw> {
         matches!(
             b.name.as_bytes(),
-            b"extract"
-                | b"compact"
-                | b"get_defined_vars"
-                | b"func_get_args"
-                | b"func_get_arg"
-                | b"func_num_args"
+            b"extract" | b"compact" | b"get_defined_vars"
         )
         .then(|| {
             self.make_throw(

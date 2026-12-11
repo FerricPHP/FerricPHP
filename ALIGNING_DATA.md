@@ -791,15 +791,20 @@ named under "Verified"). Nothing outside this list belongs to 2a.
   12. Partial application (`f(?, 1)`, `f(1, ...)`): not compiled
       (`ZEND_SEND_PLACEHOLDER`, `ZEND_CALLABLE_CONVERT_PARTIAL`). Its run
       time ran on the old ops and went with them.
-  13. Generator closures run on C's ops. A generator with `finally`
-      compiles and runs; the `finally` of one destroyed before it ends is
-      not run.
+  13. Delivered: generator closures run on C's ops, and a generator
+      destroyed before it ends runs the `finally` around the yield it is
+      suspended at, then the enclosing ones, and nothing else
+      (`zend_generator_dtor_storage`: the frame resumed at the `finally`
+      with `ZEND_GENERATOR_FORCED_CLOSE`, `ZEND_FAST_RET` going on to the
+      enclosing ones with no exception and leaving the frame).
   14. Delivered: `ZEND_JMP_FRAMELESS`, trait methods, `assert()` in a
       namespace, `Cls::$name()`, static properties and `$this` as
       containers written through, `instanceof` an expression.
-  14a. The other opcodes without a handler: `CALLABLE_CONVERT` (a
-      first-class callable `f(...)` is compiled as
-      `Closure::fromCallable()` of the callee), `CALLABLE_CONVERT_PARTIAL`
+  14a. Delivered: `ZEND_CALLABLE_CONVERT` (a first-class callable
+      `f(...)`: the call's `INIT` op, then the conversion of its frame,
+      `zend_closure_from_frame`; a function called by name has one closure
+      a request, `EG(callable_convert_cache)`, remembered at the site).
+      The other opcodes without a handler: `CALLABLE_CONVERT_PARTIAL`
       and `SEND_PLACEHOLDER` (item 12), `DECLARE_CLASS_DELAYED`,
       `DECLARE_ATTRIBUTED_CONST` (item 7), `ASSIGN_STATIC_PROP_REF`
       (item 9), `CALL_TRAMPOLINE` (a trampoline's call runs the magic
@@ -820,8 +825,10 @@ named under "Verified"). Nothing outside this list belongs to 2a.
       `unset(A::$p)`; `A::${expr}`; `@$var`; `__halt_compiler()` and
       `__COMPILER_HALT_OFFSET__`; `${var}` in strings; `$this` where it
       is not guaranteed; named arguments in a call a builtin makes; a
-      static variable at file scope; a literal callee (`'f'()`); `&A::$p`
-      as a reference's source; return types that are intersections, DNF
+      static variable at file scope; a literal callee (`'f'()`: the
+      function by name, as C compiles it; `'C::m'()` is resolved by
+      `ZEND_INIT_DYNAMIC_CALL` where C emits
+      `ZEND_INIT_STATIC_METHOD_CALL`); `&A::$p` as a reference's source; return types that are intersections, DNF
       types or `static`; `goto` and `return` by reference with a
       `finally`; a value that is no variable to a parameter taken by
       reference; a method call on a literal; `f($a[])`; `self::class`,

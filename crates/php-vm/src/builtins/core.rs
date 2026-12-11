@@ -159,6 +159,8 @@ fn func_get_arg(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         #[allow(clippy::cast_sign_loss)]
         return match crate::zend_execute::zend_func_get_arg(ex, n as u64) {
             Err(()) => Err(vm.make_throw("Error", "func_get_arg() cannot be called from the global scope")),
+            // `zend_forbid_dynamic_call`, after the global scope's error.
+            _ if vm.zend_builtin_call_is_dynamic() => Err(called_dynamically(vm, "func_get_arg")),
             Ok(Some(v)) => Ok(v),
             Ok(None) => Err(value_error(
                 vm,

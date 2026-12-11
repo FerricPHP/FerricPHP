@@ -221,6 +221,10 @@ pub struct ZendCompile {
     pub assertions: Option<i64>,
     /// [`Self::compile_assert`]'s call of `assert()` under way.
     in_assert: bool,
+    /// The call about to be compiled is a first-class callable's
+    /// (`f(...)`, `ZEND_AST_CALLABLE_CONVERT`): the function itself, with
+    /// no special compile ([`Self::compile_callable_convert`]).
+    fcc: bool,
     /// The call about to be compiled is compiled for `BP_VAR_FUNC_ARG`, not
     /// read: it has no frameless form (`find_frameless_function_info`).
     call_fa: bool,
@@ -829,85 +833,107 @@ impl ZendCompile {
         Ok(())
     }
 
-    /// First-class callable syntax as `\Closure::fromCallable(callee)`:
-    /// `f(...)` the function's name (in a namespace, the namespaced one if
-    /// it exists, else the global), `$f(...)` the value, `$o->m(...)`
-    /// `[$o, 'm']`, `A::m(...)` `[A::class, 'm']`. `None` for anything
-    /// else (partial application with `?` included).
-    fn fcc_as_from_callable(&self, e: &Expr) -> Option<Expr> {
-        use php_parser::ast::{
-            Arg, ArgKind, ArgList, Callee, ClassRef, Ident, MemberName, Name, NameKind,
+    /// `zend_compile_call_common` of a first-class callable (`f(...)`,
+    /// `$f(...)`, `$o->m(...)`, `A::m(...)`): the call's `INIT` op with no
+    /// argument, then `ZEND_CALLABLE_CONVERT` where the call's op would be,
+    /// its `extended_value` a cache slot for a function called by name
+    /// (`ZEND_INIT_FCALL`, `ZEND_INIT_FCALL_BY_NAME`,
+    /// `ZEND_INIT_NS_FCALL_BY_NAME`: its closure is made once a request)
+    /// and `-1` for any other callee. The callee is compiled as a call's,
+    /// without the special functions' own ops, a frameless call or
+    /// `assert()`'s compile (`zend_compile_call`'s `is_callable_convert`).
+    /// `None` when `e` is not one. (Partial application, `f(?, 1)`, is not
+    /// compiled; `$o?->m(...)` and `new A(...)` are the old compiler's
+    /// compile errors.)
+    fn compile_callable_convert(&mut self, e: &Expr) -> R<Option<Znode>> {
+        use php_parser::ast::{ArgList, ClassRef, MemberName};
+        let args = match &e.kind {
+            ExprKind::Call { args, .. }
+            | ExprKind::MethodCall { args, .. }
+            | ExprKind::StaticCall { args, .. }
+                if args.is_first_class_callable() =>
+            {
+                args
+            }
+            _ => return Ok(None),
         };
-        let span = e.span;
-        let member = |name: &MemberName| match name {
-            MemberName::Ident(id) => str_expr(&id.name, span),
-            MemberName::Expr(x) => (**x).clone(),
+        let none = ArgList {
+            args: Vec::new(),
+            span: args.span,
         };
-        let callable = match &e.kind {
-            ExprKind::Call { callee, args } if args.is_first_class_callable() => match &**callee {
-                Callee::Name(n) => {
-                    let (resolved, fq) = self.ns.resolve_function_name(n);
-                    if fq || !resolved.contains(&b'\\') {
-                        str_expr(&resolved, span)
-                    } else {
-                        // `function_exists("ns\\f") ? "ns\\f" : "f"`.
-                        let short = resolved
-                            .rsplit(|&b| b == b'\\')
-                            .next()
-                            .unwrap_or(&resolved)
-                            .to_vec();
-                        Expr::new(
-                            ExprKind::Conditional {
-                                cond: Box::new(call_expr(
-                                    b"function_exists",
-                                    vec![str_expr(&resolved, span)],
-                                    span,
-                                )),
-                                then: Some(Box::new(str_expr(&resolved, span))),
-                                else_: Box::new(str_expr(&short, span)),
-                                parenthesized: true,
-                            },
-                            span,
-                        )
-                    }
-                }
-                Callee::Expr(x) => x.clone(),
-            },
+        self.func_arg = false;
+        let r = match &e.kind {
+            ExprKind::Call { callee, .. } => {
+                self.call_fa = false;
+                self.fcc = true;
+                let r = self.compile_call(callee, &none);
+                self.fcc = false;
+                r?
+            }
             ExprKind::MethodCall {
                 object,
                 name,
-                args,
                 nullsafe: false,
-            } if args.is_first_class_callable() => {
-                pair_expr((**object).clone(), member(name), span)
-            }
-            ExprKind::StaticCall { class, name, args } if args.is_first_class_callable() => {
-                let class = match &**class {
-                    ClassRef::Name(_) => Expr::new(ExprKind::ClassName(class.clone()), span),
-                    ClassRef::Expr(x) => x.clone(),
-                };
-                pair_expr(class, member(name), span)
-            }
-            _ => return None,
-        };
-        Some(Expr::new(
-            ExprKind::StaticCall {
-                class: Box::new(ClassRef::Name(Name {
-                    kind: NameKind::FullyQualified,
-                    name: b"Closure".to_vec(),
-                    span,
-                })),
-                name: MemberName::Ident(Ident::new(&b"fromCallable"[..], span)),
-                args: Box::new(ArgList {
-                    args: vec![Arg {
-                        kind: ArgKind::Positional(callable),
-                        span,
-                    }],
-                    span,
-                }),
+                ..
+            } => self.compile_method_call(object, name, &none, false)?,
+            ExprKind::StaticCall { class, name, .. } => match (&**class, name) {
+                (ClassRef::Name(n), MemberName::Ident(m)) => {
+                    self.compile_static_call(n, &m.name, &none, m.span.line)?
+                }
+                // (`parent::$prop::get(...)`: "Cannot create Closure for
+                // parent property hook call", the old compiler's error.)
+                (_, MemberName::Ident(m)) if parent_hook_call_of(class, &m.name).is_some() => {
+                    return Err(unsup());
+                }
+                (_, MemberName::Ident(m)) => {
+                    self.compile_dynamic_class_static_call(class, &m.name, &none, m.span.line)?
+                }
+                (_, MemberName::Expr(m)) => {
+                    self.compile_static_call_dynamic_name(class, m, &none, e.span.line)?
+                }
             },
-            span,
-        ))
+            _ => return Err(unsup()),
+        };
+        let Znode::Tmp(t) = r else {
+            return Err(unsup());
+        };
+        // The call's op, emitted last after its `INIT` op (nothing is
+        // sent), is the conversion.
+        let n = self.ops.len();
+        if n < 2 {
+            return Err(unsup());
+        }
+        let init = self.ops[n - 2].opcode;
+        let by_name = matches!(
+            init,
+            op::INIT_FCALL | op::INIT_FCALL_BY_NAME | op::INIT_NS_FCALL_BY_NAME
+        );
+        if !by_name
+            && !matches!(
+                init,
+                op::INIT_DYNAMIC_CALL | op::INIT_METHOD_CALL | op::INIT_STATIC_METHOD_CALL
+            )
+        {
+            return Err(unsup());
+        }
+        let call = &self.ops[n - 1];
+        if !matches!(
+            call.opcode,
+            op::DO_UCALL | op::DO_ICALL | op::DO_FCALL | op::DO_FCALL_BY_NAME
+        ) || call.result_type != IS_TMP_VAR
+            || call.result != t
+        {
+            return Err(unsup());
+        }
+        let slot = if by_name {
+            self.alloc_cache_slot()
+        } else {
+            u32::MAX
+        };
+        let o = &mut self.ops[n - 1];
+        o.opcode = op::CALLABLE_CONVERT;
+        o.extended_value = slot;
+        Ok(Some(Znode::Tmp(t)))
     }
 
     /// `zend_compile_expr`: the expression compiled, then the
@@ -968,10 +994,9 @@ impl ZendCompile {
             let call = pipe_as_call(left, right, e.span);
             return self.compile_expr(&call);
         }
-        // `f(...)`, `$o->m(...)`, `A::m(...)` (`ZEND_CALLABLE_CONVERT`, not
-        // ported): `Closure::fromCallable()` of the callee for now.
-        if let Some(call) = self.fcc_as_from_callable(e) {
-            return self.compile_expr(&call);
+        // `f(...)`, `$o->m(...)`, `A::m(...)`: `ZEND_CALLABLE_CONVERT`.
+        if let Some(r) = self.compile_callable_convert(e)? {
+            return Ok(r);
         }
         match &e.kind {
             ExprKind::Int(i) => Ok(Znode::Const(Value::Int(*i))),
@@ -1941,9 +1966,26 @@ impl ZendCompile {
     ) -> R<Znode> {
         use php_parser::ast::Callee;
         let fa = std::mem::take(&mut self.call_fa);
+        // A first-class callable's callee (`is_callable_convert`).
+        let fcc = std::mem::take(&mut self.fcc);
+        // A literal string callee (`'f'()`) is the function's name, fully
+        // qualified (`zend_compile_call`: a string `ZEND_AST_ZVAL`, its
+        // leading backslash dropped by `zend_resolve_function_name`);
+        // `'C::m'()` is `zend_compile_dynamic_call`'s.
+        let literal;
         let name = match callee {
             Callee::Name(name) => name,
-            Callee::Expr(e) => return self.compile_dynamic_call(e, args),
+            Callee::Expr(e) => match &e.kind {
+                ExprKind::String(s) if !names_static_method(s) => {
+                    literal = php_parser::ast::Name {
+                        kind: php_parser::ast::NameKind::FullyQualified,
+                        name: s.strip_prefix(b"\\").unwrap_or(s).to_vec(),
+                        span: e.span,
+                    };
+                    &literal
+                }
+                _ => return self.compile_dynamic_call(e, args),
+            },
         };
         // `zend_compile_function_name`: an unqualified name in a namespace
         // is resolved at run time (`zend_compile_ns_call`).
@@ -1952,7 +1994,7 @@ impl ZendCompile {
             let short = name.name.to_ascii_lowercase();
             // `zend_compile_assert` of a call resolved at run time
             // (`ZEND_INIT_NS_FCALL_BY_NAME`).
-            if short == b"assert" {
+            if short == b"assert" && !fcc {
                 let lc = ZStr::from(resolved.to_ascii_lowercase().as_slice());
                 return self.compile_assert(&resolved, lc, args, Some(short));
             }
@@ -1968,7 +2010,8 @@ impl ZendCompile {
                 return Err(unsup());
             }
             let lc = ZStr::from(resolved.to_ascii_lowercase().as_slice());
-            return self.compile_ns_call(&resolved, lc, short, args, fa);
+            // (No frameless branch for a first-class callable.)
+            return self.compile_ns_call(&resolved, lc, short, args, fa || fcc);
         }
         let lc = ZStr::from(resolved.to_ascii_lowercase().as_slice());
         let num_args = args.args.len() as u32;
@@ -1995,6 +2038,7 @@ impl ZendCompile {
                 .any(|(n, _)| n.as_bytes() == lc.as_bytes())
             {
                 self.call_fa = fa;
+                self.fcc = fcc;
                 return self.compile_internal_call(&resolved, lc, args);
             }
             return self.compile_call_by_name(&resolved, lc, None, args);
@@ -2368,6 +2412,9 @@ impl ZendCompile {
     ) -> R<Znode> {
         use php_parser::ast::ArgKind;
         let fa = std::mem::take(&mut self.call_fa);
+        // A first-class callable's callee: the function itself, never its
+        // special compile (`!is_callable_convert`).
+        let fcc = std::mem::take(&mut self.fcc);
         let Some(info) = self.internal.as_ref().and_then(|f| (f.0)(lc.as_bytes())) else {
             // Not known at compile time (declared at run time, by an
             // included file or `declare` of another unit): by name
@@ -2376,7 +2423,7 @@ impl ZendCompile {
         };
         // `zend_compile_func_num_args` / `zend_compile_func_get_args`: in a
         // function, without arguments, their own ops.
-        if args.args.is_empty() && !self.function_name.is_empty() {
+        if args.args.is_empty() && !self.function_name.is_empty() && !fcc {
             let opcode = match lc.as_bytes() {
                 b"func_num_args" => Some(op::FUNC_NUM_ARGS),
                 b"func_get_args" => Some(op::FUNC_GET_ARGS),
@@ -2386,7 +2433,7 @@ impl ZendCompile {
                 return Ok(self.emit_op(opcode, Znode::Unused, Znode::Unused, true).1);
             }
         }
-        if lc.as_bytes() == b"assert" && !std::mem::take(&mut self.in_assert) {
+        if lc.as_bytes() == b"assert" && !std::mem::take(&mut self.in_assert) && !fcc {
             return self.compile_assert(name, lc, args, None);
         }
         if info.refused && lc.as_bytes() != b"assert" {
@@ -2452,14 +2499,14 @@ impl ZendCompile {
             return Err(unsup());
         }
         // `zend_try_compile_special_func_ex`.
-        if !named {
+        if !named && !fcc {
             if let Some(r) = self.try_compile_special_func(lc.as_bytes(), args) {
                 return r;
             }
         }
         // `find_frameless_function_info`: the first arity that takes the
         // arguments, for a call whose result is read.
-        if let Some(offset) = (!named && !fa)
+        if let Some(offset) = (!named && !fa && !fcc)
             .then_some(())
             .and_then(|()| frameless_offset(lc.as_bytes(), &info, num_args))
         {
@@ -5524,10 +5571,19 @@ impl ZendCompile {
     /// `ZEND_DO_FCALL`. A literal callee (a name, or `"C::m"`) has its own
     /// compile, not ported yet.
     fn compile_dynamic_call(&mut self, callee: &Expr, args: &php_parser::ast::ArgList) -> R<Znode> {
-        // (A literal callee, `'f'()` or `['C', 'm']()`: resolved by
-        // `ZEND_INIT_DYNAMIC_CALL` at run time too for now, not bound by
-        // name here as `zend_compile_dynamic_call` does a string.)
         let node = self.compile_expr(callee)?;
+        // A constant string that names no static method: the function by
+        // name (`ZEND_INIT_FCALL_BY_NAME`, not a dynamic call). (`'C::m'`,
+        // which C makes `ZEND_INIT_STATIC_METHOD_CALL`, is resolved by
+        // `ZEND_INIT_DYNAMIC_CALL` at run time here, as an array callee
+        // is.)
+        if let Znode::Const(v) = &node {
+            if let Some(s) = v.as_str().filter(|s| !names_static_method(s.as_bytes())) {
+                let lc = ZStr::from(s.as_bytes().to_ascii_lowercase());
+                let name = s.as_bytes().to_vec();
+                return self.compile_call_by_name(&name, lc, None, args);
+            }
+        }
         let line = self.line;
         let (init, _) = self.emit_op(op::INIT_DYNAMIC_CALL, Znode::Unused, node, false);
         self.ops[init].lineno = line;
@@ -5603,14 +5659,9 @@ impl ZendCompile {
         d: &php_parser::ast::FunctionDecl,
         key: Option<ZStr>,
     ) -> R<()> {
-        // (`#[\Deprecated]` and `#[\NoDiscard]` change how calls are
-        // compiled, `ZEND_DO_FCALL_BY_NAME`: not ported for user functions
-        // yet. Other attributes are the declaration's, not its code's.)
-        // (By reference with a return type, or a by-reference generator:
-        // not ported yet.)
-        // (Compiled as any other function for now: a call's deprecation or
-        // no-discard notice, and a by-reference generator's yields by
-        // reference, are not made yet.)
+        // (`#[\Deprecated]` and `#[\NoDiscard]` change how calls of it are
+        // compiled, `ZEND_DO_FCALL_BY_NAME`: [`Self::call_notice`]. Other
+        // attributes are the declaration's, not its code's.)
         // (A generator's return type is checked by the generator, not at
         // its `return`s.)
         let return_type = match &d.return_type {
@@ -9627,35 +9678,13 @@ pub fn file_functions(stmts: &[Stmt]) -> Vec<(ZStr, u32)> {
     out
 }
 
-/// A string literal's expression.
-fn str_expr(s: &[u8], span: php_parser::ast::Span) -> Expr {
-    Expr::new(ExprKind::String(s.to_vec()), span)
-}
-
-/// `\name(args)`: a call of the global function `name`, built for a
-/// construct compiled as that call.
-fn call_expr(name: &[u8], args: Vec<Expr>, span: php_parser::ast::Span) -> Expr {
-    use php_parser::ast::{Arg, ArgKind, ArgList, Callee, Name, NameKind};
-    Expr::new(
-        ExprKind::Call {
-            callee: Box::new(Callee::Name(Name {
-                kind: NameKind::FullyQualified,
-                name: name.to_vec(),
-                span,
-            })),
-            args: Box::new(ArgList {
-                args: args
-                    .into_iter()
-                    .map(|e| Arg {
-                        span: e.span,
-                        kind: ArgKind::Positional(e),
-                    })
-                    .collect(),
-                span,
-            }),
-        },
-        span,
-    )
+/// Whether the callable string `s` names a static method
+/// (`zend_compile_dynamic_call`: its last `:` follows another, not at the
+/// start).
+fn names_static_method(s: &[u8]) -> bool {
+    s.iter()
+        .rposition(|&b| b == b':')
+        .is_some_and(|i| i > 0 && s[i - 1] == b':')
 }
 
 /// `left |> right` as a call: `f(left)` for `f(...)` on the right (a
@@ -9700,27 +9729,6 @@ fn pipe_as_call(left: &Expr, right: &Expr, span: php_parser::ast::Span) -> Expr 
         },
     };
     Expr::new(kind, span)
-}
-
-/// `[a, b]`.
-fn pair_expr(a: Expr, b: Expr, span: php_parser::ast::Span) -> Expr {
-    use php_parser::ast::{ArrayItem, ArraySyntax};
-    let item = |value: Expr| {
-        Some(ArrayItem {
-            key: None,
-            span: value.span,
-            value,
-            by_ref: false,
-            unpack: false,
-        })
-    };
-    Expr::new(
-        ExprKind::Array {
-            items: vec![item(a), item(b)],
-            syntax: ArraySyntax::Short,
-        },
-        span,
-    )
 }
 
 /// `zend_concat_names`: `a\b`.

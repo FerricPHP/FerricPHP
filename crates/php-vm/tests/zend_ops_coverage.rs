@@ -3056,3 +3056,565 @@ got hi, x=1
 "#
     );
 }
+
+/// First-class callable syntax (ZEND_CALLABLE_CONVERT): a function by name
+/// (in a namespace, its global fallback, fully qualified, internal; the
+/// functions with a special compile keep their meaning), a dynamic callee
+/// (a name, an array, "C::m", a closure: itself), instance and static
+/// methods (private and protected from inside, parent::, self::, static::,
+/// a trait method, __call and __callStatic trampolines), what reflection
+/// says of the closure, the errors, the object released with the closure,
+/// statics shared with the function, by-reference parameters.
+#[test]
+fn first_class_callables() {
+    let out = run_on_zend_ops(
+        r#"<?php
+namespace N {
+    function nsf($a, $b = 2) { return "nsf($a,$b)"; }
+    function strrev($s) { return "N\\strrev($s)"; }
+    class K {
+        public $v = 5;
+        private function priv($x) { return "priv $x {$this->v}"; }
+        protected static function prot($x) { return "prot $x " . static::class; }
+        public function m($x) { return "m $x {$this->v}"; }
+        public static function sm($x) { return "sm $x " . static::class; }
+        public function __call($n, $a) { return "__call $n(" . implode(',', $a) . ") {$this->v}"; }
+        public static function __callStatic($n, $a) { return "__callStatic $n(" . implode(',', $a) . ") " . static::class; }
+        public function getPriv() { return $this->priv(...); }
+        public function getProt() { return static::prot(...); }
+        public function getSelf() { return self::sm(...); }
+        public function getThisM() { return $this->m(...); }
+        public function __invoke($x) { return "invoke $x"; }
+    }
+    class L extends K {
+        public function par() { return parent::m(...); }
+    }
+    trait T { public function tm() { return 'tm ' . self::class . ' ' . static::class; } public static function ts() { return 'ts ' . static::class; } }
+    class U { use T; }
+
+    // functions by name: namespaced, global fallback, fully qualified, internal
+    $f = nsf(...);
+    var_dump($f instanceof \Closure, $f(1), $f(1, 3));
+    $g = strlen(...);
+    var_dump($g('abcd'));
+    $g = strrev(...);
+    var_dump($g('abc'));
+    $g = \strrev(...);
+    var_dump($g('abc'));
+    $g = \N\nsf(...);
+    var_dump($g(7));
+    // special functions keep their meaning as callables
+    $c = count(...); var_dump($c([1, 2, 3]));
+    $c = \is_int(...); var_dump($c(3), $c('3'));
+    $c = \in_array(...); var_dump($c(2, [1, 2]));
+    $c = \call_user_func(...); var_dump($c('strtoupper', 'x'));
+    $c = \func_get_args(...);
+    try { var_dump($c()); } catch (\Throwable $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+    $c = \array_map(...); var_dump($c(fn($x) => $x * 2, [1, 2]));
+    $c = \assert(...); var_dump($c(true));
+    // dynamic callees
+    $name = 'strtoupper';
+    $d = $name(...); var_dump($d('dyn'));
+    $d = 'N\nsf'(...); var_dump($d(9));
+    $arr = [new K, 'm'];
+    $d = $arr(...); var_dump($d('arr'));
+    $d = 'N\K::sm'(...); var_dump($d('str'));
+    $cl = function ($x) { return "closure $x"; };
+    $d = $cl(...); var_dump($d === $cl, $d('c'));
+    $fake = $f(...); var_dump($fake === $f, $fake(4));
+    $inv = new K;
+    $d = $inv(...); var_dump($d('i'));
+    // methods
+    $o = new K;
+    $m = $o->m(...); var_dump($m('a'));
+    $o->v = 6; var_dump($m('b'));
+    $m = $o->getPriv(); var_dump($m('p'));
+    $m = $o->getProt(); var_dump($m('q'));
+    $m = (new L)->getProt(); var_dump($m('q'));
+    $m = $o->getSelf(); var_dump($m('s'));
+    $m = (new L)->getSelf(); var_dump($m('s'));
+    $m = $o->getThisM(); var_dump($m('t'));
+    $m = (new L)->par(); var_dump($m('par'));
+    $m = $o->undefined(...); var_dump($m(1, 2));
+    $m = K::sm(...); var_dump($m('k'));
+    $m = L::sm(...); var_dump($m('l'));
+    $m = K::undefinedStatic(...); var_dump($m(3));
+    $cls = 'N\L'; $m = $cls::sm(...); var_dump($m('dyncls'));
+    $meth = 'sm'; $m = K::$meth(...); var_dump($m('dynname'));
+    $meth = 'm'; $m = $o->$meth(...); var_dump($m('dynm'));
+    $m = (new U)->tm(...); var_dump($m());
+    $m = U::ts(...); var_dump($m());
+    // reflection of the closures
+    $r = new \ReflectionFunction($o->m(...));
+    var_dump($r->getName(), $r->getClosureThis() === $o, $r->getClosureScopeClass()->name);
+    $r = new \ReflectionFunction(K::sm(...));
+    var_dump($r->getName(), $r->getClosureThis(), $r->getClosureScopeClass()->name, $r->getClosureCalledClass()->name);
+    $r = new \ReflectionFunction(strlen(...));
+    var_dump($r->getName(), $r->isInternal(), $r->getClosureScopeClass());
+    $r = new \ReflectionFunction($o->undefined(...));
+    var_dump($r->getName());
+    var_dump((new \ReflectionFunction(nsf(...)))->getName());
+    // errors
+    try { $x = undefined_function(...); } catch (\Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+    try { $x = \undefined_function(...); } catch (\Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+    try { $x = Nope::m(...); } catch (\Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+    try { $x = $o->priv(...); var_dump($x('via __call')); } catch (\Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+    try { $n = null; $x = $n->m(...); } catch (\Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+    try { $x = K::m(...); var_dump($x); } catch (\Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+    try { $s = 'nope'; $x = $s(...); } catch (\Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; }
+    // refcounts: the object is released with the closure
+    class D { function __destruct() { echo "destruct\n"; } function m() { return 1; } }
+    $c = (new D)->m(...);
+    echo "before\n"; $c = null; echo "after\n";
+    // in a function, in a loop, nested calls as callee
+    function pick($w) { return $w ? strtoupper(...) : strtolower(...); }
+    foreach ([true, false, true] as $w) { echo pick($w)('MiXed'), "\n"; }
+    function gen() { yield from array_map(strrev(...), ['ab', 'cd']); }
+    foreach (gen() as $v) echo $v, "\n";
+    echo implode(',', array_map(\strrev(...), ['ab', 'cd'])), "\n";
+    echo implode(',', array_filter([1, 0, 2, null], \boolval(...))), "\n";
+    $arr2 = ['b', 'c', 'a']; usort($arr2, \strcmp(...)); echo implode($arr2), "\n";
+    // statics shared with the function
+    function counter() { static $n = 0; return ++$n; }
+    $c1 = counter(...); $c1(); $c1(); var_dump(counter());
+    // by-reference parameters
+    function inc(&$x) { $x++; }
+    $i = 1; $incr = inc(...); $incr($i); var_dump($i);
+    $srt = \sort(...); $a3 = [3, 1, 2]; $srt($a3); echo implode($a3), "\n";
+    // func_get_args()/func_num_args() through a closure, in a function
+    function viaClosure() { $c = \func_get_args(...); try { return $c(); } catch (\Error $e) { return $e->getMessage(); } }
+    var_dump(viaClosure(1, 2));
+    function viaClosure2() { $c = \func_num_args(...); try { return $c(); } catch (\Error $e) { return $e->getMessage(); } }
+    var_dump(viaClosure2(1, 2));
+    function viaClosure3() { $c = \func_get_arg(...); try { return $c(0); } catch (\Error $e) { return $e->getMessage(); } }
+    var_dump(viaClosure3(1, 2));
+    $c = \func_num_args(...); try { var_dump($c()); } catch (\Error $e) { echo $e->getMessage(), "\n"; }
+    $c = \func_get_arg(...); try { var_dump($c(0)); } catch (\Error $e) { echo $e->getMessage(), "\n"; }
+    // a closure of a closure of a method, bound and rebound
+    $m = $o->m(...);
+    $m2 = $m(...);
+    var_dump($m2 === $m, $m2('again'));
+    $b = \Closure::bind($m, new K, K::class);
+    var_dump($b('bound'));
+    // the callable strings and arrays of a closure
+    var_dump(is_callable($m), (new \ReflectionFunction($m))->isStatic(), (new \ReflectionFunction(K::sm(...)))->isStatic());
+    // an exception while a first-class callable's call is pending
+    function thrower() { throw new \Exception('thrown'); }
+    try { $x = $o->m(...)(thrower()); } catch (\Exception $e) { echo $e->getMessage(), "\n"; }
+    try { $x = [thrower(), strlen(...)]; } catch (\Exception $e) { echo $e->getMessage(), "\n"; }
+    try { $x = strlen(...)(thrower()); } catch (\Exception $e) { echo $e->getMessage(), "\n"; }
+    echo "done\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"bool(true)
+string(8) "nsf(1,2)"
+string(8) "nsf(1,3)"
+int(4)
+string(13) "N\strrev(abc)"
+string(3) "cba"
+string(8) "nsf(7,2)"
+int(3)
+bool(true)
+bool(false)
+bool(true)
+string(1) "X"
+Error: func_get_args() cannot be called from the global scope
+array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  int(4)
+}
+bool(true)
+string(3) "DYN"
+string(8) "nsf(9,2)"
+string(7) "m arr 5"
+string(10) "sm str N\K"
+bool(true)
+string(9) "closure c"
+bool(true)
+string(8) "nsf(4,2)"
+string(8) "invoke i"
+string(5) "m a 5"
+string(5) "m b 6"
+string(8) "priv p 6"
+string(10) "prot q N\K"
+string(10) "prot q N\L"
+string(8) "sm s N\K"
+string(8) "sm s N\L"
+string(5) "m t 6"
+string(7) "m par 5"
+string(23) "__call undefined(1,2) 6"
+string(8) "sm k N\K"
+string(8) "sm l N\L"
+string(35) "__callStatic undefinedStatic(3) N\K"
+string(13) "sm dyncls N\L"
+string(14) "sm dynname N\K"
+string(8) "m dynm 6"
+string(10) "tm N\U N\U"
+string(6) "ts N\U"
+string(1) "m"
+bool(true)
+string(3) "N\K"
+string(2) "sm"
+NULL
+string(3) "N\K"
+string(3) "N\K"
+string(6) "strlen"
+bool(true)
+NULL
+string(9) "undefined"
+string(5) "N\nsf"
+Error: Call to undefined function N\undefined_function()
+Error: Call to undefined function undefined_function()
+Error: Class "N\Nope" not found
+string(25) "__call priv(via __call) 6"
+Error: Call to a member function m() on null
+Error: Non-static method N\K::m() cannot be called statically
+Error: Call to undefined function nope()
+before
+destruct
+after
+MIXED
+mixed
+MIXED
+N\strrev(ab)
+N\strrev(cd)
+ba,dc
+1,2
+abc
+int(3)
+int(2)
+123
+string(39) "Cannot call func_get_args() dynamically"
+string(39) "Cannot call func_num_args() dynamically"
+string(38) "Cannot call func_get_arg() dynamically"
+func_num_args() must be called from a function context
+func_get_arg() cannot be called from the global scope
+bool(true)
+string(9) "m again 6"
+string(9) "m bound 5"
+bool(true)
+bool(false)
+bool(true)
+thrown
+thrown
+thrown
+done
+"#
+    );
+}
+
+/// A generator destroyed before it ends runs the finally around the yield
+/// it is suspended at, then the enclosing ones, and nothing else
+/// (zend_generator_dtor_storage): nested, in a catch, in the finally
+/// itself, with a call being prepared, through yield from, at shutdown; a
+/// yield in the finally throws, an exception of the finally is the
+/// destroy's (chained to one in flight).
+#[test]
+fn generators_destroyed_early_run_their_finally() {
+    let out = run_on_zend_ops(
+        r#"<?php
+function g1() { try { echo "start\n"; yield 1; yield 2; } finally { echo "finally g1\n"; } echo "after finally (not reached on destroy)\n"; }
+$g = g1(); $g->current(); unset($g); echo "after unset\n";
+
+// nested: the inner finally, then the outer, nothing between
+function g2() { try { try { yield 1; } finally { echo "inner\n"; } echo "between (not reached)\n"; } finally { echo "outer\n"; } }
+$g = g2(); $g->current(); $g = null; echo "after g2\n";
+
+// destroyed before it started: no finally
+function g3() { try { yield 1; } finally { echo "g3 finally\n"; } }
+$g = g3(); unset($g); echo "after g3\n";
+
+// destroyed after it finished: the finally ran once
+$g = g3(); foreach ($g as $v) {} unset($g); echo "after g3b\n";
+
+// a yield inside the finally of a force-closed generator
+function g4() { try { yield 1; } finally { echo "f4\n"; try { yield 2; } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; } echo "f4 end\n"; } }
+$g = g4(); $g->current(); unset($g); echo "after g4\n";
+
+// an exception thrown from the finally during the destroy
+function g6() { try { yield 1; } finally { echo "f6\n"; throw new Exception("from finally"); } }
+try { $g = g6(); $g->current(); unset($g); echo "not reached\n"; } catch (Exception $e) { echo "caught: ", $e->getMessage(), "\n"; }
+
+// suspended inside the finally block itself
+function g7() { try { echo "t7\n"; } finally { echo "f7 a\n"; yield 1; echo "f7 b (not reached)\n"; } }
+$g = g7(); $g->current(); unset($g); echo "after g7\n";
+
+// with a catch
+function g8() { try { yield 1; } catch (Exception $e) { echo "catch (no)\n"; } finally { echo "f8\n"; } }
+$g = g8(); $g->current(); unset($g); echo "after g8\n";
+
+// suspended inside a catch block
+function g8b() { try { throw new Exception('e'); } catch (Exception $e) { echo "in catch\n"; yield 1; echo "rest of catch (no)\n"; } finally { echo "f8b\n"; } }
+$g = g8b(); $g->current(); unset($g); echo "after g8b\n";
+
+// a loop variable and a call being prepared live at the yield
+function g9() { foreach ([1, 2, 3] as $x) { try { echo strlen(str_repeat('a', yield $x)), "\n"; } finally { echo "f9 $x\n"; } } }
+$g = g9(); $g->current(); unset($g); echo "after g9\n";
+
+// yield from inside a try with a finally
+function inner() { try { yield 1; yield 2; } finally { echo "inner fin\n"; } }
+function outer() { try { yield from inner(); } finally { echo "outer fin\n"; } }
+$g = outer(); $g->current(); unset($g); echo "after yield from\n";
+
+// an object of the frame is destructed after the finally ran
+class D { public $n; function __construct($n) { $this->n = $n; } function __destruct() { echo "D{$this->n} destruct\n"; } }
+function g11() { $d = new D(11); try { yield 1; } finally { echo "f11\n"; } }
+$g = g11(); $g->current(); unset($g); echo "after g11\n";
+
+// a generator going out of scope with its function
+function scope() { $g = g1(); $g->current(); echo "leaving scope\n"; }
+scope(); echo "after scope\n";
+
+// destroyed while an exception is in flight
+function g12() { try { yield 1; } finally { echo "f12\n"; } }
+function thrower() { $g = g12(); $g->current(); throw new Exception("x"); }
+try { thrower(); } catch (Exception $e) { echo "caught ", $e->getMessage(), "\n"; }
+
+// the finally throws while another exception is in flight: chained
+function g13() { try { yield 1; } finally { throw new Exception("fin13"); } }
+function thrower13() { $g = g13(); $g->current(); throw new Exception("orig13"); }
+try { thrower13(); } catch (Exception $e) { echo "caught ", $e->getMessage(), " previous: ", $e->getPrevious()?->getMessage(), "\n"; }
+
+// a method generator and a closure generator
+class G { function gen() { try { yield $this; } finally { echo "method fin\n"; } } }
+$g = (new G)->gen(); $g->current(); unset($g); echo "after method\n";
+$c = function () { try { yield 1; } finally { echo "closure fin\n"; } };
+$g = $c(); $g->current(); unset($g); echo "after closure\n";
+
+// a finally whose try was left: not run again
+function g14() { try { yield 1; } finally { echo "f14\n"; } yield 2; echo "tail (no)\n"; }
+$g = g14(); $g->current(); $g->next(); unset($g); echo "after g14\n";
+
+// send() and the return value untouched by a forced close
+function g15() { try { $x = yield 1; echo "got $x\n"; yield 2; } finally { echo "f15\n"; } }
+$g = g15(); $g->current(); $g->send('s'); unset($g); echo "after g15\n";
+
+// destroyed at the end of the script
+function g10() { try { yield 1; } finally { echo "f10 at shutdown\n"; } }
+$keep = g10(); $keep->current();
+echo "end of script\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"start
+finally g1
+after unset
+inner
+outer
+after g2
+after g3
+g3 finally
+after g3b
+f4
+Error: Cannot yield from finally in a force-closed generator
+f4 end
+after g4
+f6
+caught: from finally
+t7
+f7 a
+after g7
+f8
+after g8
+in catch
+f8b
+after g8b
+f9 1
+after g9
+inner fin
+outer fin
+after yield from
+f11
+D11 destruct
+after g11
+start
+leaving scope
+finally g1
+after scope
+f12
+caught x
+caught fin13 previous: orig13
+method fin
+after method
+closure fin
+after closure
+f14
+after g14
+got s
+f15
+after g15
+end of script
+f10 at shutdown
+"#
+    );
+}
+
+/// func_get_args(), func_get_arg() and func_num_args() called dynamically:
+/// from the global scope the error for the global scope (checked first, as
+/// in C), in a function "Cannot call ... dynamically".
+#[test]
+fn func_get_args_called_dynamically() {
+    let out = run_on_zend_ops(
+        r#"<?php
+$c = func_get_args(...);
+try { var_dump($c()); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+$n = 'func_get_args';
+try { var_dump($n()); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { var_dump(call_user_func('func_get_args')); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { var_dump(array_map('func_get_args', [1])); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+function f() {
+    $c = func_get_args(...);
+    try { var_dump($c()); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+    $n = 'func_get_args';
+    try { var_dump($n()); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+    try { var_dump(call_user_func('func_get_args')); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+    try { var_dump(array_map('func_get_args', [1])); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+    $n = 'func_num_args';
+    try { var_dump($n()); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+    $n = 'func_get_arg';
+    try { var_dump($n(0)); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+}
+f(1, 2);
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"func_get_args() cannot be called from the global scope
+func_get_args() cannot be called from the global scope
+func_get_args() cannot be called from the global scope
+func_get_args() expects exactly 0 arguments, 1 given
+Cannot call func_get_args() dynamically
+Cannot call func_get_args() dynamically
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+func_get_args() expects exactly 0 arguments, 1 given
+Cannot call func_num_args() dynamically
+Cannot call func_get_arg() dynamically
+"#
+    );
+}
+
+/// A literal string callee is the function by name, fully qualified
+/// (zend_compile_call), not a dynamic call: compact() and func_get_args()
+/// may be called this way, a leading backslash is dropped, and "C::m" is
+/// the static method.
+#[test]
+fn literal_string_callees() {
+    let out = run_on_zend_ops(
+        r#"<?php
+namespace N;
+function f($x) { return "N\\f($x)"; }
+class K { static function s($x) { return "K::s($x)"; } function m($x) { return "m($x)"; } }
+var_dump('strlen'('abc'));
+var_dump('N\f'(1));
+var_dump('n\F'(2));
+try { var_dump('\strlen'('abc')); } catch (\Error $e) { echo \get_class($e), ': ', $e->getMessage(), "\n"; }
+try { var_dump('\N\f'(3)); } catch (\Error $e) { echo \get_class($e), ': ', $e->getMessage(), "\n"; }
+var_dump('N\K::s'(4));
+try { var_dump('\N\K::s'(5)); } catch (\Error $e) { echo \get_class($e), ': ', $e->getMessage(), "\n"; }
+try { var_dump('nope'(5)); } catch (\Error $e) { echo \get_class($e), ': ', $e->getMessage(), "\n"; }
+try { var_dump('Nope::x'(5)); } catch (\Error $e) { echo \get_class($e), ': ', $e->getMessage(), "\n"; }
+try { var_dump('N\K::nope'(5)); } catch (\Error $e) { echo \get_class($e), ': ', $e->getMessage(), "\n"; }
+try { var_dump('N\K::m'(6)); } catch (\Error $e) { echo \get_class($e), ': ', $e->getMessage(), "\n"; }
+try { var_dump('f'(7)); } catch (\Error $e) { echo \get_class($e), ': ', $e->getMessage(), "\n"; }
+try { var_dump(''(7)); } catch (\Error $e) { echo \get_class($e), ': ', $e->getMessage(), "\n"; }
+try { var_dump('::'(7)); } catch (\Error $e) { echo \get_class($e), ': ', $e->getMessage(), "\n"; }
+try { var_dump('a::'(7)); } catch (\Error $e) { echo \get_class($e), ': ', $e->getMessage(), "\n"; }
+try { var_dump('::b'(7)); } catch (\Error $e) { echo \get_class($e), ': ', $e->getMessage(), "\n"; }
+try { var_dump('compact'('x')); } catch (\Error $e) { echo \get_class($e), ': ', $e->getMessage(), "\n"; }
+function g() { try { var_dump('func_get_args'()); } catch (\Error $e) { echo \get_class($e), ': ', $e->getMessage(), "\n"; } }
+g(1, 2);
+var_dump(['N\K', 's'](8), [new K, 'm'](9));
+function byref(&$a) { $a++; }
+$v = 1; 'N\byref'($v); var_dump($v);
+var_dump('strtoupper'(...)('x'), 'N\K::s'(...)(10));
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"int(3)
+string(6) "N\f(1)"
+string(6) "N\f(2)"
+int(3)
+string(6) "N\f(3)"
+string(7) "K::s(4)"
+string(7) "K::s(5)"
+Error: Call to undefined function nope()
+Error: Class "Nope" not found
+Error: Call to undefined method N\K::nope()
+Error: Non-static method N\K::m() cannot be called statically
+Error: Call to undefined function f()
+Error: Call to undefined function ()
+Error: Class "" not found
+Error: Class "a" not found
+Error: Class "" not found
+
+Warning: compact(): Undefined variable $x in t.php on line 21
+array(0) {
+}
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+string(7) "K::s(8)"
+string(4) "m(9)"
+int(2)
+string(1) "X"
+string(8) "K::s(10)"
+"#
+    );
+}
+
+/// php-src master (`EG(callable_convert_cache)`, which C 8.5 does not have):
+/// `f(...)` of a function called by name (`ZEND_CALLABLE_CONVERT` with a
+/// cache slot) is one closure a request; a dynamic callee, a method and
+/// `ReflectionFunction::getClosure()` make a new one each time. The
+/// expected values are read from `Zend/zend_vm_def.h` and
+/// `ext/reflection/php_reflection.c`, not printed by C 8.5.
+#[test]
+fn first_class_callables_of_a_named_function_are_one_closure() {
+    let out = run_on_zend_ops(
+        r#"<?php
+// php-src master only (EG(callable_convert_cache)): a function called by
+// name has one closure a request; any other callee a new one each time.
+function f() {}
+$a = strlen(...); $b = strlen(...);
+var_dump($a === $b);
+var_dump(f(...) === f(...));
+for ($i = 0, $seen = []; $i < 3; $i++) { $seen[] = f(...); }
+var_dump($seen[0] === $seen[2]);
+$n = 'strlen';
+var_dump($n(...) === $n(...));
+class A { static function s() {} function m() {} }
+var_dump(A::s(...) === A::s(...));
+$o = new A;
+var_dump($o->m(...) === $o->m(...));
+var_dump((new ReflectionFunction('f'))->getClosure() === (new ReflectionFunction('f'))->getClosure());
+var_dump((new ReflectionFunction('f'))->getClosure() === f(...));
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"bool(true)
+bool(true)
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+"#
+    );
+}

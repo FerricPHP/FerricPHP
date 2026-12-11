@@ -333,45 +333,61 @@ impl Vm {
         });
     }
 
-    /// First-class callable syntax (`ZEND_CALLABLE_CONVERT`): wraps a
-    /// pending call in a closure. Closures of plain functions are cached and
-    /// shared (`EG(callable_convert_cache)`).
-    #[allow(clippy::unnecessary_wraps)] // fallible signature expected by the executor
-    pub(crate) fn make_closure_from_call(&mut self, call: PendingCall) -> VmResult<Value> {
+    /// `zend_closure_from_frame`: the closure of a pending call. A
+    /// closure's call is the closure itself (`ZEND_CALL_CLOSURE`), as is
+    /// `Closure::__invoke`'s trampoline its object; any other call a new
+    /// fake closure of its function, bound to the call's `$this`, scope
+    /// and called scope.
+    pub(crate) fn closure_from_call(&mut self, call: PendingCall) -> Value {
         if let Some(c) = &call.closure {
-            return Ok(Value::Object(c.clone()));
+            return Value::Object(c.clone());
         }
         if let Some(t) = &call.this {
             if is_invoke_trampoline(&call) && object::has_internal::<ClosureData>(t) {
-                return Ok(Value::Object(t.clone()));
+                return Value::Object(t.clone());
             }
         }
+        self.fake_closure(call)
+    }
+
+    /// [`Self::closure_from_call`] for callers that return a `VmResult`.
+    #[allow(clippy::unnecessary_wraps)] // fallible signature expected by its callers
+    pub(crate) fn make_closure_from_call(&mut self, call: PendingCall) -> VmResult<Value> {
+        Ok(self.closure_from_call(call))
+    }
+
+    /// `ZEND_CALLABLE_CONVERT` of a function called by name (its op has a
+    /// cache slot): the function's closure, made once a request and shared
+    /// (`EG(callable_convert_cache)`, keyed by the function). The second
+    /// value says whether the request's cache holds the closure, which a
+    /// call site may then remember without a reference of its own.
+    pub(crate) fn callable_convert_cached(&mut self, call: PendingCall) -> (Value, bool) {
         let cacheable = call.this.is_none()
             && call.scope.is_none()
             && call.called.is_none()
+            && call.closure.is_none()
             && call.magic_name().is_none()
             && !matches!(&call.func, Func::User(u) if u.is_closure());
-        let key = ZStr::from(format!(
-            "\0fcc\0{}",
-            call.func.name().to_string_lossy().to_ascii_lowercase()
-        ));
         let cls = if cacheable {
             self.closure_class()
         } else {
             None
         };
-        if let Some(cls) = &cls {
-            if let Some(v) = cls.enum_cases.borrow().get(&key) {
-                return Ok(v.clone());
-            }
+        let Some(cls) = cls else {
+            return (self.closure_from_call(call), false);
+        };
+        let key = ZStr::from(format!(
+            "\0fcc\0{}",
+            call.func.name().to_string_lossy().to_ascii_lowercase()
+        ));
+        if let Some(v) = cls.enum_cases.borrow().get(&key) {
+            return (v.clone(), true);
         }
         let v = self.fake_closure(call);
-        if let Some(cls) = &cls {
-            // The `Closure` class is never an enum: its case map serves as the
-            // per-request FCC cache.
-            cls.enum_cases.borrow_mut().insert(key, v.clone());
-        }
-        Ok(v)
+        // The `Closure` class is never an enum: its case map serves as the
+        // per-request cache.
+        cls.enum_cases.borrow_mut().insert(key, v.clone());
+        (v, true)
     }
 
     /// `zend_create_fake_closure` from a resolved call.

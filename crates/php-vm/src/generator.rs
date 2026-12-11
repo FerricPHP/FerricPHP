@@ -1239,6 +1239,31 @@ impl Vm {
                 self.gen_destroy(&p)?;
             }
         }
+        // A frame on C's ops: the `finally` around the op it is suspended
+        // at is run by resuming the frame there, with no exception
+        // (`ZEND_GENERATOR_FORCED_CLOSE`: a `yield` in it throws); its
+        // `ZEND_FAST_RET` goes on to the enclosing ones and leaves the
+        // frame. An exception the `finally` throws is the destroy's.
+        if with(g, |d| d.zf.is_some()).unwrap_or(false) {
+            let mut zf = with(g, |d| d.zf.take()).flatten();
+            let enter = match zf.as_mut() {
+                // SAFETY: the generator is not running: its frame is
+                // suspended.
+                Some(zf) => unsafe { zf.enter_finally_for_close(self) },
+                None => false,
+            };
+            with(g, |d| {
+                d.zf = zf;
+                if enter {
+                    d.forced_close = true;
+                    d.pending_exc = None;
+                }
+            });
+            let r = if enter { self.gen_run(g) } else { Ok(()) };
+            close(g);
+            self.free_closed_gen_frames();
+            return r;
+        }
         // `zend_generator_cleanup_unfinished_execution`
         // (`cleanup_unfinished_calls`): a `new` suspended during its
         // argument evaluation is never destructed (gh9750-008).

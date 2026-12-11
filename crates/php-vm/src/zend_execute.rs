@@ -4178,13 +4178,15 @@ unsafe fn zend_fast_ret_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
         if num != u32::MAX {
             return Ok(Flow::Next(base.add(num as usize + 1)));
         }
-        // The exception the `finally` ran for.
+        // The exception the `finally` ran for (`EG(exception) =
+        // Z_OBJ_P(fast_call)`): none while a generator is being closed,
+        // when only its `finally` blocks run (the enclosing ones next,
+        // then the frame is left).
         let v = ptr::replace(fast_call, Value::UNDEF);
-        let Some(o) = v.as_object().cloned() else {
-            return next(opline);
-        };
+        if let Some(o) = v.as_object().cloned() {
+            vm.eg_exception = Some(Throw::Exception(o));
+        }
         drop(v);
-        vm.eg_exception = Some(Throw::Exception(o));
         (*ex).opline = opline.cast();
         let offset = if (*opline).op2 == u32::MAX {
             None
@@ -4217,7 +4219,13 @@ extern "rust-preserve-none" fn zend_leave_uncaught(
         cleanup_live_vars(vm, oa, ex, op_num, 0);
         if (*ex).call_info() & crate::vm_stack::call_info::GENERATOR != 0 {
             zend_generator_unwound(vm, ex);
-            return EXCEPTION;
+            // (No exception: a generator being closed ran its last
+            // `finally`, `ZEND_VM_RETURN()`.)
+            return if vm.eg_exception.is_some() {
+                EXCEPTION
+            } else {
+                0
+            };
         }
         if !(*ex).return_value.is_null() {
             ptr::write((*ex).return_value, Value::UNDEF);
@@ -5704,10 +5712,24 @@ unsafe fn zend_init_dynamic_call_handler<const T2: u8>(
                 return next(opline);
             }
         }
+        // `$f(...)` (`ZEND_CALLABLE_CONVERT` is the next op) of a closure
+        // the old protocol calls (a fake one): the conversion gives the
+        // closure itself (`ZEND_CALL_CLOSURE` in `zend_closure_from_frame`),
+        // which the prepared call then names.
+        let converted = if (*opline.add(1)).opcode == op::CALLABLE_CONVERT {
+            v.as_object()
+                .filter(|o| crate::object::has_internal::<crate::closure::ClosureData>(o))
+                .cloned()
+        } else {
+            None
+        };
         let pending = vm.zend_init_dynamic_call(&v);
         free_op::<T2>(p);
         drop(v);
-        let pending = pending?;
+        let mut pending = pending?;
+        if converted.is_some() {
+            pending.closure = converted;
+        }
         let argc = (*opline).extended_value;
         // A plain user function on C's ops: the final frame now.
         if push_fast_user_call(vm, ex, &pending, argc).is_some() {
@@ -6030,6 +6052,167 @@ unsafe fn zend_call_notices(
             vm.check_nodiscard_call(&pending)?;
         }
         Ok(())
+    }
+}
+
+/// `zend_closure_from_frame`: the closure of the pending call `call`. A
+/// closure's call (`ZEND_CALL_CLOSURE`) is the closure itself, the
+/// reference the call held on it now the result's; any other call a fake
+/// closure of the frame's function, bound to its object
+/// (`ZEND_CALL_HAS_THIS`) or called scope (`Z_CE(call->This)`) and to the
+/// function's scope. A trampoline's (`ZEND_ACC_CALL_VIA_TRAMPOLINE`) is the
+/// magic method's with the called name. `by_name`: the function was called
+/// by name, and its closure is the request's one
+/// (`EG(callable_convert_cache)`); the second value says the request's
+/// cache holds it.
+///
+/// What the frame's record holds of the call is taken; the frame and its
+/// record are left for [`zend_callable_convert_handler`] to free.
+#[cold]
+#[inline(never)]
+unsafe fn zend_closure_from_frame(
+    vm: &mut Vm,
+    call: *mut ExecuteData,
+    by_name: bool,
+) -> (Value, bool) {
+    use crate::func::Func;
+    use crate::vm::PendingCall;
+    // SAFETY: the pending call's frame; its `func` one of the records. A
+    // function's op array names the function it was compiled for
+    // (`statics_of`), which its class or the function table keeps.
+    unsafe {
+        let user = |oa: &OpArray| {
+            if oa.statics_of.is_null() {
+                return None;
+            }
+            std::rc::Rc::increment_strong_count(oa.statics_of);
+            Some(Func::User(std::rc::Rc::from_raw(oa.statics_of)))
+        };
+        let pending = match *(*call).func {
+            ZEND_USER_FUNCTION => {
+                let oa: &OpArray = &*(*call).func.cast::<OpArray>();
+                if (*call).call_info() & crate::vm_stack::call_info::CLOSURE != 0 {
+                    // `RETURN_OBJ(ZEND_CLOSURE_OBJECT(mptr))`.
+                    let o = std::mem::transmute::<u64, php_runtime::Obj>(oa.closure_obj);
+                    return (Value::Object(o), false);
+                }
+                let Some(func) = user(oa) else {
+                    return (Value::Null, false);
+                };
+                // `mptr->common.scope`: a method's class.
+                let scope = if oa.scope_lc.is_some() {
+                    frame_scope(vm, call)
+                } else {
+                    None
+                };
+                let object = frame_this(call);
+                let called = match object {
+                    Some(o) => Some(crate::object::class_of(o).clone()),
+                    None => frame_called_ce(call),
+                };
+                // (`zend_create_closure_ex`: a static function binds no
+                // object.)
+                let this = if oa.fn_flags & crate::func::flags::STATIC == 0 {
+                    object.cloned()
+                } else {
+                    None
+                };
+                PendingCall {
+                    this,
+                    scope,
+                    called,
+                    ..PendingCall::new(func)
+                }
+            }
+            ZEND_INTERNAL_FUNCTION => PendingCall::new(Func::Builtin(
+                (&(*(*call).func.cast::<InternalFunction>()))
+                    .builtin
+                    .clone(),
+            )),
+            MAGIC_CALL => {
+                let rec = &*(*call).func.cast::<MagicCallRec>();
+                let Some(func) = user(&*rec.magic_oa) else {
+                    return (Value::Null, false);
+                };
+                let this = frame_this(call).cloned();
+                PendingCall {
+                    scope: frame_scope(vm, call),
+                    called: this.as_ref().map(|o| crate::object::class_of(o).clone()),
+                    this,
+                    extra: crate::vm::PendingCallExtra::magic(rec.name.clone()),
+                    ..PendingCall::new(func)
+                }
+            }
+            _ => {
+                let rec = &mut *(*call).func.cast_mut().cast::<PreparedCall>();
+                match rec.call.take() {
+                    Some(pending) => pending,
+                    None => return (Value::Null, false),
+                }
+            }
+        };
+        if by_name {
+            vm.callable_convert_cached(pending)
+        } else {
+            (vm.closure_from_call(pending), false)
+        }
+    }
+}
+
+/// `ZEND_CALLABLE_CONVERT` (`f(...)`): the pending call made a closure
+/// instead of being called. With a cache slot (`extended_value`; a
+/// function called by name) the closure is the function's one of the
+/// request, remembered at the site (`CACHED_PTR`: the request's cache
+/// holds it, the slot no reference); without (`-1`) a new one of the
+/// frame. Then the frame's object released (`ZEND_CALL_RELEASE_THIS`) and
+/// the frame freed.
+#[inline(always)]
+unsafe fn zend_callable_convert_handler(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: the pending call; the op's result slot; the frame's run-time
+    // cache has the slot.
+    unsafe {
+        let call = (*ex).call;
+        let slot = (*opline).extended_value;
+        let v = if slot == u32::MAX {
+            zend_closure_from_frame(vm, call, false).0
+        } else {
+            let cache = (*ex)
+                .run_time_cache
+                .cast::<u8>()
+                .add(slot as usize)
+                .cast::<usize>();
+            if *cache == 0 {
+                let (v, held) = zend_closure_from_frame(vm, call, true);
+                if let (true, Some(o)) = (held, v.as_object()) {
+                    *cache = obj_word(o) as usize;
+                }
+                v
+            } else {
+                // `ZVAL_OBJ_COPY(EX_VAR(opline->result.var), closure)`.
+                Value::Object((&*cache.cast::<php_runtime::Obj>()).clone())
+            }
+        };
+        ptr::write(ex_var(ex, (*opline).result), v);
+        match *(*call).func {
+            PREPARED_CALL => drop(Box::from_raw(
+                (*call).func.cast_mut().cast::<PreparedCall>(),
+            )),
+            MAGIC_CALL => recycle_magic_rec(
+                vm,
+                Box::from_raw((*call).func.cast_mut().cast::<MagicCallRec>()),
+            ),
+            _ => {}
+        }
+        if (*call).call_info() & crate::vm_stack::call_info::RELEASE_THIS != 0 {
+            release_this(call);
+        }
+        (*ex).call = (*call).prev_execute_data;
+        (*vm.vm_stack).free_call_frame(call);
+        next(opline)
     }
 }
 
@@ -14868,6 +15051,14 @@ impl OpBody for BindLexical {
         unsafe { zend_bind_lexical_handler(vm, ex, opline) }
     }
 }
+struct CallableConvert;
+impl OpBody for CallableConvert {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_callable_convert_handler(vm, ex, opline) }
+    }
+}
 struct Ticks;
 impl OpBody for Ticks {
     #[inline(always)]
@@ -15241,6 +15432,7 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
         op::DISCARD_EXCEPTION => Some(h!(DiscardException)),
         op::GET_TYPE => by_t1!(GetType),
         op::TICKS => Some(h!(Ticks)),
+        op::CALLABLE_CONVERT => Some(h!(CallableConvert)),
         op::DECLARE_CONST => match opline.op2_type {
             IS_CONST => Some(h!(DeclareConst<IS_CONST>)),
             IS_TMP_VAR | IS_VAR => Some(h!(DeclareConst<IS_TMP_VAR>)),
@@ -18072,6 +18264,79 @@ impl ZendGenFrame {
         }
     }
 
+    /// `zend_generator_dtor_storage`'s walk of the try/catch/finally
+    /// structures around the op the frame is suspended at, from the
+    /// innermost out. Inside a `try` or `catch` whose `finally` is ahead:
+    /// the unfinished calls and live temporaries up to the `finally` are
+    /// released (`zend_generator_cleanup_unfinished_execution`), its
+    /// `ZEND_FAST_CALL` temporary is given no exception and no return
+    /// address, `EX(opline)` is set to the op before the `finally` (the
+    /// resume steps past it), and `true` is returned: the generator is then
+    /// resumed to run it. Inside a `finally`: the value of the `return` it
+    /// interrupted and the exception it ran for are released, and the walk
+    /// goes on outwards. `false` when no `finally` is left to run.
+    ///
+    /// # Safety
+    /// The frame is suspended (its generator not running).
+    pub(crate) unsafe fn enter_finally_for_close(&mut self, vm: &mut Vm) -> bool {
+        // SAFETY: the caller's; the frame's op array and variables.
+        unsafe {
+            let ex = self.ex;
+            let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
+            let ops = oa.block.ops();
+            let base = ops.as_ptr();
+            let op_num = (*ex).opline.cast::<ZendOp>().offset_from(base) as u32;
+            // "Find the innermost try/catch that we are inside of."
+            let mut offset = None;
+            for (i, tc) in oa.try_catch.iter().enumerate() {
+                if op_num < tc.try_op {
+                    break;
+                }
+                if op_num < tc.catch_op || op_num < tc.finally_end {
+                    offset = Some(i);
+                }
+            }
+            while let Some(i) = offset {
+                let tc = oa.try_catch[i];
+                if op_num < tc.finally_op {
+                    let fast_call = ex_var(ex, ops[tc.finally_end as usize].op1);
+                    if op_num != 0 {
+                        if !self.frozen.is_empty() {
+                            self.restore_calls(crate::vm_stack::current());
+                        }
+                        if !(*ex).call.is_null() {
+                            cleanup_unfinished_calls(vm, ex, op_num);
+                        }
+                        cleanup_live_vars(vm, oa, ex, op_num, tc.finally_op);
+                    }
+                    let mut v = Value::UNDEF;
+                    v.set_u2(u32::MAX);
+                    ptr::write(fast_call, v);
+                    (*ex).opline = base.add(tc.finally_op as usize).sub(1).cast();
+                    return true;
+                } else if op_num < tc.finally_end {
+                    let fast_call = ex_var(ex, ops[tc.finally_end as usize].op1);
+                    // "Clean up incomplete return statement".
+                    let num = (*fast_call).u2();
+                    if num != u32::MAX {
+                        let ret_op = &ops[num as usize];
+                        if ret_op.op2_type & (IS_TMP_VAR | IS_VAR) != 0 {
+                            drop(ptr::replace(ex_var(ex, ret_op.op2), Value::UNDEF));
+                        }
+                    }
+                    // "Clean up backed-up exception".
+                    if (*fast_call).as_object().is_some() {
+                        let mut v = Value::UNDEF;
+                        v.set_u2(num);
+                        drop(ptr::replace(fast_call, v));
+                    }
+                }
+                offset = i.checked_sub(1);
+            }
+            false
+        }
+    }
+
     /// `zend_generator_close`: the compiled variables, `This` and the
     /// extra arguments released, then for a generator stopped before its
     /// end (`!finished`) the unfinished calls and live temporaries
@@ -18503,9 +18768,11 @@ unsafe fn zend_yield_from_handler<const T1: u8>(
 }
 
 /// `EX(prev_execute_data)` of the internal function `name` running on
-/// C's frames (`ZEND_DO_ICALL` made its frame `EG(current_execute_data)`):
-/// the frame that called it, or `None` when it was not called from C's
-/// ops (an old frame, or a callback through another internal function).
+/// C's frames (`ZEND_DO_ICALL` made its frame `EG(current_execute_data)`,
+/// or `ZEND_DO_FCALL` the frame of a call of it the old protocol makes: a
+/// closure's of it, a callable's): the frame that called it, or `None`
+/// when it was not called from C's ops (an old frame, or a callback
+/// through another internal function).
 pub(crate) fn zend_internal_caller(vm: &Vm, name: &[u8]) -> Option<*mut ExecuteData> {
     let cur = vm.current_execute_data;
     if cur.is_null() {
@@ -18514,14 +18781,26 @@ pub(crate) fn zend_internal_caller(vm: &Vm, name: &[u8]) -> Option<*mut ExecuteD
     // SAFETY: `EG(current_execute_data)` is a live frame; its `func` a
     // `zend_function` whose first byte is its `type`.
     unsafe {
-        if *(*cur).func.cast::<u8>() != ZEND_INTERNAL_FUNCTION {
-            return None;
-        }
-        let f: &InternalFunction = &*(*cur).func.cast::<InternalFunction>();
-        if !f.builtin.name.as_bytes().eq_ignore_ascii_case(name) {
-            return None;
-        }
         let prev = (*cur).prev_execute_data;
+        match *(*cur).func.cast::<u8>() {
+            ZEND_INTERNAL_FUNCTION => {
+                let f: &InternalFunction = &*(*cur).func.cast::<InternalFunction>();
+                if !f.builtin.name.as_bytes().eq_ignore_ascii_case(name) {
+                    return None;
+                }
+            }
+            PREPARED_CALL => {
+                let rec: &PreparedCall = &*(*cur).func.cast::<PreparedCall>();
+                if rec.class.is_some()
+                    || !rec.name.as_bytes().eq_ignore_ascii_case(name)
+                    || prev.is_null()
+                    || !is_user_code((*prev).func)
+                {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
         (!prev.is_null()).then_some(prev)
     }
 }
