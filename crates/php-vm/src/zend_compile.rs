@@ -219,6 +219,9 @@ pub struct ZendCompile {
     /// `assert()` compiles to `true`). (`None`: not known, `assert()` left
     /// to the old ops.)
     pub assertions: Option<i64>,
+    /// The compiled operands standing in expressions
+    /// ([`Self::znode_expr`]), each taken once.
+    znodes: Vec<Option<Znode>>,
     /// [`Self::compile_assert`]'s call of `assert()` under way.
     in_assert: bool,
     /// The call about to be compiled is a first-class callable's
@@ -985,18 +988,93 @@ impl ZendCompile {
         self.sc_jumps.push(at);
     }
 
+    /// `zend_ast_create_znode`: an expression standing for the compiled
+    /// operand `node`, on the line being compiled: a constant fetch under
+    /// a name no source can spell, which [`Self::compile_expr_inner`]
+    /// answers with the node. As C's `ZEND_AST_ZNODE` it is no variable
+    /// and no call: an argument made of it is sent by value.
+    fn znode_expr(&mut self, node: Znode, mut span: php_parser::ast::Span) -> Expr {
+        let mut name = b"\0znode:".to_vec();
+        name.extend_from_slice(self.znodes.len().to_string().as_bytes());
+        self.znodes.push(Some(node));
+        span.line = self.line;
+        Expr::new(
+            ExprKind::Const(php_parser::ast::Name {
+                kind: php_parser::ast::NameKind::FullyQualified,
+                name,
+                span,
+            }),
+            span,
+        )
+    }
+
+    /// The operand a [`Self::znode_expr`] name stands for.
+    fn znode_of(&mut self, name: &[u8]) -> Option<Znode> {
+        let i: usize = std::str::from_utf8(name.strip_prefix(b"\0znode:")?)
+            .ok()?
+            .parse()
+            .ok()?;
+        self.znodes.get_mut(i)?.take()
+    }
+
+    /// `zend_compile_pipe` (`operand |> callable`): the operand compiled
+    /// down to a value first (a variable's copied to a temporary,
+    /// `ZEND_QM_ASSIGN`, so that it is never passed by reference), then the
+    /// call of the callable with it: `f(operand)` for `f(...)` or a partial
+    /// application with one placeholder on the right
+    /// (`zend_partial_apply`), else the callable's value, compiled after
+    /// the operand, called with it. The call is compiled for the context
+    /// the pipe is in.
+    fn compile_pipe(&mut self, left: &Expr, right: &Expr, span: php_parser::ast::Span) -> R<Znode> {
+        use php_parser::ast::{Arg, ArgKind, ArgList, Callee};
+        let fa = std::mem::take(&mut self.func_arg);
+        let operand = match self.compile_expr(left)? {
+            n @ (Znode::Cv(_) | Znode::Var(_)) => {
+                self.emit_op(op::QM_ASSIGN, n, Znode::Unused, true).1
+            }
+            n => n,
+        };
+        let arg = self.znode_expr(operand, left.span);
+        let call = match pipe_partial_apply(right, &arg) {
+            Some(call) => call,
+            None => {
+                let callable = self.compile_expr(right)?;
+                let callee = self.znode_expr(callable, right.span);
+                Expr::new(
+                    ExprKind::Call {
+                        callee: Box::new(Callee::Expr(callee)),
+                        args: Box::new(ArgList {
+                            args: vec![Arg {
+                                kind: ArgKind::Positional(arg),
+                                span: left.span,
+                            }],
+                            span,
+                        }),
+                    },
+                    span,
+                )
+            }
+        };
+        self.func_arg = fa;
+        self.compile_expr(&call)
+    }
+
     /// `zend_compile_expr_inner`.
     fn compile_expr_inner(&mut self, e: &Expr) -> R<Znode> {
+        // `ZEND_AST_ZNODE`: an operand compiled before, standing in the
+        // expression ([`Self::znode_expr`]).
+        if let ExprKind::Const(n) = &e.kind {
+            if let Some(node) = self.znode_of(&n.name) {
+                self.line = e.span.line;
+                return Ok(node);
+            }
+        }
         if self.memoize_mode != 0 {
             return self.compile_memoized_expr(e);
         }
         self.line = e.span.line;
-        // `value |> callable` (`zend_compile_pipe`): the call of the
-        // callable with the value; `f(...)` on the right is the call of
-        // `f`. (The callable is evaluated before the value here.)
         if let ExprKind::Pipe { left, right } = &e.kind {
-            let call = pipe_as_call(left, right, e.span);
-            return self.compile_expr(&call);
+            return self.compile_pipe(left, right, e.span);
         }
         // `f(...)`, `$o->m(...)`, `A::m(...)`: `ZEND_CALLABLE_CONVERT`.
         if let Some(r) = self.compile_callable_convert(e)? {
@@ -1242,6 +1320,61 @@ impl ZendCompile {
                 (o.result_type, o.result) = (IS_TMP_VAR, r);
                 o.extended_value = slot;
                 Ok(Znode::Tmp(r))
+            }
+            ExprKind::ClassConst {
+                class,
+                name: php_parser::ast::MemberName::Expr(x),
+            } => {
+                // `zend_compile_class_const` with the name an expression
+                // (`A::{$n}`). A constant string is the name as written
+                // (`zend_eval_const_expr` of the name).
+                if let Some(s) = self
+                    .eval_const_expr(x)
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .cloned()
+                {
+                    let named = Expr::new(
+                        ExprKind::ClassConst {
+                            class: class.clone(),
+                            name: php_parser::ast::MemberName::Ident(php_parser::ast::Ident::new(
+                                s.as_bytes(),
+                                x.span,
+                            )),
+                        },
+                        e.span,
+                    );
+                    return self.compile_expr_inner(&named);
+                }
+                // The class reference (`zend_compile_class_ref`), the name's
+                // value, then `ZEND_FETCH_CLASS_CONSTANT` with the name as
+                // `op2`, which the handler requires to be a string. (A
+                // constant that is no string goes there in a temporary, for
+                // the same error.)
+                let class_node = self.compile_class_ref(class, e.span.line)?;
+                let name = match self.compile_expr(x)? {
+                    n @ Znode::Const(_) => self.emit_op(op::QM_ASSIGN, n, Znode::Unused, true).1,
+                    n => n,
+                };
+                self.line = e.span.line;
+                let (at, r) = self.emit_op(op::FETCH_CLASS_CONSTANT, Znode::Unused, name, true);
+                // `zend_set_class_name_op1`; two cache slots with a named
+                // class.
+                let (op1, slot) = match class_node {
+                    ClassNode::Name(n) => {
+                        let lit = self.add_literal(Value::Str(ZStr::from(&n[..])));
+                        self.add_literal(Value::Str(ZStr::from(n.to_ascii_lowercase())));
+                        let slot = self.alloc_cache_slot();
+                        self.alloc_cache_slot();
+                        ((IS_CONST, lit), slot)
+                    }
+                    ClassNode::Fetch(t) => ((IS_UNUSED, t | ZEND_FETCH_CLASS_EXCEPTION), 0),
+                    ClassNode::Var(v) => ((crate::zend_op::IS_VAR, v), 0),
+                };
+                let o = &mut self.ops[at];
+                (o.op1_type, o.op1) = op1;
+                o.extended_value = slot;
+                Ok(r)
             }
             ExprKind::Instanceof { expr, class } => {
                 // `zend_compile_instanceof` with a named class (the name and
@@ -3859,7 +3992,13 @@ impl ZendCompile {
                 if fetch_type == 0 {
                     return Ok(ClassNode::Name(self.plain_class_name(n)?));
                 }
-                if self.class_lc.is_none() && fetch_type != ZEND_FETCH_CLASS_STATIC {
+                // (`zend_ensure_valid_class_fetch_type`: an error only where
+                // the scope is known, which a closure's is not: it may be
+                // bound to a class.)
+                if self.class_lc.is_none()
+                    && fetch_type != ZEND_FETCH_CLASS_STATIC
+                    && !self.in_closure
+                {
                     return Err(unsup());
                 }
                 Ok(ClassNode::Fetch(fetch_type))
@@ -6624,6 +6763,7 @@ impl ZendCompile {
                         ExprKind::Call { .. }
                             | ExprKind::MethodCall { .. }
                             | ExprKind::StaticCall { .. }
+                            | ExprKind::Pipe { .. }
                     )
                 };
                 let (n, ext) = match e {
@@ -6821,13 +6961,15 @@ impl ZendCompile {
                 self.emit_delayed_w(sd);
                 v
             }
-            // A call: its result a `VAR` (`BP_VAR_W`), the op marked
-            // `ZEND_RETURNS_FUNCTION`. (A nullsafe chain is a compile error.)
+            // A call (a pipe is one, `zend_is_call`): its result a `VAR`
+            // (`BP_VAR_W`), the op marked `ZEND_RETURNS_FUNCTION`. (A
+            // nullsafe chain is a compile error.)
             ExprKind::Call { .. }
             | ExprKind::MethodCall {
                 nullsafe: false, ..
             }
-            | ExprKind::StaticCall { .. } => {
+            | ExprKind::StaticCall { .. }
+            | ExprKind::Pipe { .. } => {
                 self.func_arg = true;
                 let r = self.compile_expr(value);
                 self.func_arg = false;
@@ -6842,7 +6984,10 @@ impl ZendCompile {
         };
         let returns_function = matches!(
             value.kind,
-            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::StaticCall { .. }
+            ExprKind::Call { .. }
+                | ExprKind::MethodCall { .. }
+                | ExprKind::StaticCall { .. }
+                | ExprKind::Pipe { .. }
         );
         self.finish_assign_ref(
             target,
@@ -7535,6 +7680,7 @@ impl ZendCompile {
         let call = matches!(
             e.kind,
             ExprKind::Call { .. }
+                | ExprKind::Pipe { .. }
                 | ExprKind::MethodCall {
                     nullsafe: false,
                     ..
@@ -7753,7 +7899,10 @@ impl ZendCompile {
                 return Err(unsup());
             }
             // A call compiled for `BP_VAR_FUNC_ARG`.
-            self.func_arg = matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. });
+            self.func_arg = matches!(
+                e.kind,
+                ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Pipe { .. }
+            );
             let n = self.compile_expr(e)?;
             self.func_arg = false;
             let opcode = match n {
@@ -9745,48 +9894,102 @@ fn names_static_method(s: &[u8]) -> bool {
         .is_some_and(|i| i > 0 && s[i - 1] == b':')
 }
 
-/// `left |> right` as a call: `f(left)` for `f(...)` on the right (a
-/// function, a static or an instance method), else `(right)(left)`.
-fn pipe_as_call(left: &Expr, right: &Expr, span: php_parser::ast::Span) -> Expr {
+/// `zend_partial_apply` with the call it gives: `callable` is a call of a
+/// function, a static or an instance method written as a first-class
+/// callable or a partial application with exactly one placeholder (`f(...)`,
+/// `f(?, 1)`, `f(x: ?)`): the same call with `pipe_arg` in the
+/// placeholder's place. `None` for anything else: more than one
+/// placeholder, a variadic placeholder after a named argument, and a call
+/// of `assert` by name (whose compile adds a message operand).
+fn pipe_partial_apply(callable: &Expr, pipe_arg: &Expr) -> Option<Expr> {
     use php_parser::ast::{Arg, ArgKind, ArgList, Callee};
-    let args = Box::new(ArgList {
-        args: vec![Arg {
-            kind: ArgKind::Positional(left.clone()),
-            span: left.span,
-        }],
-        span,
-    });
-    let kind = match &right.kind {
-        ExprKind::Call { callee, args: a } if a.is_first_class_callable() => ExprKind::Call {
-            callee: callee.clone(),
+    let args = match &callable.kind {
+        ExprKind::Call { args, .. } | ExprKind::StaticCall { args, .. } => args,
+        ExprKind::MethodCall {
             args,
+            nullsafe: false,
+            ..
+        } => args,
+        _ => return None,
+    };
+    if !args.is_partial() {
+        return None;
+    }
+    // `zend_is_pipe_optimizable_callable_name`.
+    if let ExprKind::Call { callee, .. } = &callable.kind {
+        let named_assert = match &**callee {
+            Callee::Name(n) => n.name.eq_ignore_ascii_case(b"assert"),
+            Callee::Expr(x) => {
+                matches!(&x.kind, ExprKind::String(s) if s.eq_ignore_ascii_case(b"assert"))
+            }
+        };
+        if named_assert {
+            return None;
+        }
+    }
+    let is_placeholder = |k: &ArgKind| {
+        matches!(
+            k,
+            ArgKind::Placeholder | ArgKind::VariadicPlaceholder | ArgKind::NamedPlaceholder(_)
+        )
+    };
+    let mut first = None;
+    let mut uses_named_args = false;
+    for (i, a) in args.args.iter().enumerate() {
+        if matches!(a.kind, ArgKind::Named { .. } | ArgKind::NamedPlaceholder(_)) {
+            uses_named_args = true;
+        }
+        if is_placeholder(&a.kind) {
+            if first.is_some() {
+                return None;
+            }
+            first = Some(i);
+            if a.kind == ArgKind::VariadicPlaceholder && uses_named_args {
+                return None;
+            }
+        }
+    }
+    let first = first?;
+    let new_args = Box::new(ArgList {
+        args: args
+            .args
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                if i != first {
+                    return a.clone();
+                }
+                let kind = match &a.kind {
+                    ArgKind::NamedPlaceholder(name) => ArgKind::Named {
+                        name: Box::new(name.clone()),
+                        value: pipe_arg.clone(),
+                    },
+                    _ => ArgKind::Positional(pipe_arg.clone()),
+                };
+                Arg { kind, span: a.span }
+            })
+            .collect(),
+        span: args.span,
+    });
+    let kind = match &callable.kind {
+        ExprKind::Call { callee, .. } => ExprKind::Call {
+            callee: callee.clone(),
+            args: new_args,
         },
-        ExprKind::StaticCall {
-            class,
-            name,
-            args: a,
-        } if a.is_first_class_callable() => ExprKind::StaticCall {
+        ExprKind::StaticCall { class, name, .. } => ExprKind::StaticCall {
             class: class.clone(),
             name: name.clone(),
-            args,
+            args: new_args,
         },
-        ExprKind::MethodCall {
-            object,
-            name,
-            args: a,
-            nullsafe: false,
-        } if a.is_first_class_callable() => ExprKind::MethodCall {
+        ExprKind::MethodCall { object, name, .. } => ExprKind::MethodCall {
             object: object.clone(),
             name: name.clone(),
-            args,
+            args: new_args,
             nullsafe: false,
         },
-        _ => ExprKind::Call {
-            callee: Box::new(Callee::Expr(right.clone())),
-            args,
-        },
+        _ => return None,
     };
-    Expr::new(kind, span)
+    Some(Expr::new(kind, callable.span))
 }
 
 /// `zend_concat_names`: `a\b`.

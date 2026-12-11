@@ -8931,6 +8931,67 @@ unsafe fn zend_fetch_class_constant_scope_handler<const T1: u8>(
     }
 }
 
+/// `ZEND_FETCH_CLASS_CONSTANT` with a name that is not a literal
+/// (`A::{$n}`): the class as for a literal name (a named one looked up, a
+/// fetch type resolved, or a fetched class), the name's value a string (a
+/// reference's), else the `TypeError` "Cannot use value of type T as class
+/// constant name"; `class` in any case is the class's name; any other name
+/// the constant, found each time (nothing is cached without a literal
+/// name).
+#[inline(never)]
+unsafe fn zend_fetch_class_constant_dyn_handler<const T1: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: the op's operands and result slot.
+    unsafe {
+        (*ex).opline = opline.cast();
+        let cls = if T1 == IS_CONST {
+            let cname = (*rt_constant(opline, (*opline).op1))
+                .as_str()
+                .cloned()
+                .unwrap_or_else(ZStr::empty);
+            vm.lookup_class_or_error(&cname)
+        } else if T1 == IS_VAR {
+            Ok(class_of_var(ex_var(ex, (*opline).op1)))
+        } else {
+            vm.resolve_class_spec(&fetch_type_spec((*opline).op1))
+        };
+        // `GET_OP2_ZVAL_PTR_DEREF(BP_VAR_R)`, then `FREE_OP2()` (on the
+        // class's error too).
+        let t2 = (*opline).op2_type;
+        let p = get_zval_ptr(ex, opline, t2, (*opline).op2);
+        let undef = t2 == IS_CV && (*p).is_undef();
+        let name = if undef { Value::Null } else { (*p).deref() };
+        if t2 & (IS_TMP_VAR | IS_VAR) != 0 {
+            drop(ptr::replace(p, Value::UNDEF));
+        }
+        let cls = cls?;
+        if undef {
+            zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
+        }
+        let Some(name) = name.as_str().cloned() else {
+            // `zend_invalid_class_constant_type_error`.
+            return Err(vm.throw_error(
+                "TypeError",
+                &format!(
+                    "Cannot use value of type {} as class constant name",
+                    name.kind_name()
+                ),
+            ));
+        };
+        // "Magic 'class' for constant OP2 is caught at compile-time".
+        if name.as_bytes().eq_ignore_ascii_case(b"class") {
+            ptr::write(ex_var(ex, (*opline).result), Value::Str(cls.name.clone()));
+            return next(opline);
+        }
+        let v = class_constant_of(vm, ex, &cls, &name)?;
+        ptr::write(ex_var(ex, (*opline).result), v);
+        next(opline)
+    }
+}
+
 /// `ZEND_INIT_STATIC_METHOD_CALL` of a named class and method: the class
 /// looked up (autoloaded), the method resolved (`zend_std_get_static_method`:
 /// visibility, `__callStatic`, the errors), the call begun: a method on
@@ -15144,6 +15205,14 @@ impl<const T1: u8, const T2: u8, const SB: u8> OpBody for ArrayKeyExists<T1, T2,
         }
     }
 }
+struct FetchClassConstantDyn<const T1: u8>;
+impl<const T1: u8> OpBody for FetchClassConstantDyn<T1> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_fetch_class_constant_dyn_handler::<T1>(vm, ex, opline) }
+    }
+}
 struct FetchClassConstantScope<const T1: u8>;
 impl<const T1: u8> OpBody for FetchClassConstantScope<T1> {
     #[inline(always)]
@@ -15789,6 +15858,12 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
                 _ => None,
             }
         }
+        op::FETCH_CLASS_CONSTANT if opline.op2_type != IS_CONST => match opline.op1_type {
+            IS_CONST => Some(h!(FetchClassConstantDyn<IS_CONST>)),
+            IS_UNUSED => Some(h!(FetchClassConstantDyn<IS_UNUSED>)),
+            IS_VAR => Some(h!(FetchClassConstantDyn<IS_VAR>)),
+            _ => None,
+        },
         op::FETCH_CLASS_CONSTANT if opline.op1_type == IS_CONST && opline.op2_type == IS_CONST => {
             Some(h!(FetchClassConstant))
         }
