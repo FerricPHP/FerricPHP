@@ -537,6 +537,32 @@ What it costs, against that:
         an open error, not a result (TODO.md, section B); the traced
         candidate is the last read-path clone pair (`lazy_object_for`'s
         handle clone), then `FetchObjFull`'s cold placement.
+      - the lazy-object init is gated on the LAZY flag, and a non-lazy
+        object keeps no handle (2026-12-12): C's VM tests one flag
+        before the lazy-object init — `zend_lazy_object_must_init` is
+        `zend_object_is_lazy` (`Zend/zend_lazy_objects.h`), and
+        `zend_lazy_object_init` asserts the flag is set — and the
+        property handlers take a raw `zend_object *`, never a handle.
+        Ours ran `lazy_object_for`/`lazy_object_for_write` on every
+        access; with the LAZY flag clear the lazy state is stably
+        `None` (every writer brackets its change with the flag:
+        `set_info` sets it before storing the state and clears it only
+        after the old state drops), so the calls could only clone the
+        handle and return it. `read_property` and `write_property_ex`
+        now take the magic ladder and the init only when the flag is
+        set, and the two `temps` counts drop `lazy_target` when it does
+        not exist. Cross-checked against `/usr/bin/php` (8.3.6) and
+        `/usr/bin/php8.5` (8.5.13), byte-identical on the three
+        property probes and the lazy ghost/proxy probe; the 7
+        lazy-object property tests pass in a debug build, which
+        exercises the flag/state invariant assert. Measured on the
+        dynamic read+write bench (2 M iterations, the difference
+        method, startup subtracted): 2526 down to 2401 instructions an
+        iteration against C 8.5's 2389 — 1.06x down to 1.005x. The
+        remaining 12 instructions an iteration are still an open error,
+        not a result (TODO.md, section B); they are below the
+        profiler's resolution, so the next cut starts by localizing
+        where they live.
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
    C's ops would be a port of `ext/opcache/jit`.

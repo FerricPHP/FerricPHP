@@ -448,19 +448,29 @@ impl Vm {
         if self.reads_through_magic(o, name, mode) {
             return self.magic_read(o, name, mode);
         }
-        if object::data(o).lazy.borrow().is_some()
-            && !object::class_of(o).prop_map.contains_key(name)
-            && !object::data(o)
-                .dynamic
-                .borrow()
-                .as_ref()
-                .is_some_and(|table| table.get_str(name).is_some())
-            && self.has_read_magic(o, name, mode)
-        {
-            return self.magic_read(o, name, mode);
-        }
-        let lazy_target = self.lazy_object_for(o, Some(name))?;
-        let o = &lazy_target;
+        // The lazy-object init runs only for objects that can be lazy:
+        // with the LAZY flag clear the state is stably `None` (every
+        // writer brackets its change with the flag), so
+        // `lazy_object_for` would only clone the handle and return it —
+        // skipping the call is equivalent minus the clone pair.
+        let lazy_target;
+        let o: &Obj = if object::data(o).not_lazy() {
+            o
+        } else {
+            if object::data(o).lazy.borrow().is_some()
+                && !object::class_of(o).prop_map.contains_key(name)
+                && !object::data(o)
+                    .dynamic
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|table| table.get_str(name).is_some())
+                && self.has_read_magic(o, name, mode)
+            {
+                return self.magic_read(o, name, mode);
+            }
+            lazy_target = self.lazy_object_for(o, Some(name))?;
+            &lazy_target
+        };
         // Borrowed, not cloned: nothing below moves `cls`.
         let cls = object::class_of(o);
         let ctx = if mode == FetchMode::Is {
@@ -1233,9 +1243,22 @@ impl Vm {
                 }
             }
         }
-        let lazy_target = self.lazy_object_for_write(o, name)?;
+        // The lazy-object init runs only for objects that can be lazy:
+        // with the LAZY flag clear the state is stably `None` (every
+        // writer brackets its change with the flag), so
+        // `lazy_object_for_write` would only clone the handle and
+        // return it — skipping the call is equivalent minus the clone
+        // pair. `fast` also says `lazy_target` does not exist below,
+        // which the two `temps` counts reflect.
         let caller = o;
-        let o = &lazy_target;
+        let fast = object::data(caller).not_lazy();
+        let lazy_target;
+        let o: &Obj = if fast {
+            caller
+        } else {
+            lazy_target = self.lazy_object_for_write(caller, name)?;
+            &lazy_target
+        };
         // Borrowed, not cloned: nothing below moves `cls`.
         let cls = object::class_of(o);
         if let Some(f) = cls.hooks.as_ref().and_then(|h| h.write_property) {
@@ -1306,12 +1329,13 @@ impl Vm {
                 }
                 self.check_write_access(o, &pi, cur_defined, "modify")?;
                 // Handles held only by this call chain: the caller's
-                // temporaries, `lazy_target` and the hooked `backing`.
+                // temporaries, the hooked `backing`, and `lazy_target`
+                // when the object could be lazy.
                 let release_check = caller_temps > 0
                     && pi.ty.is_some()
                     && v.ty_in(php_runtime::tymask::OBJECT)
                     && Obj::ptr_eq(caller, o);
-                let temps = caller_temps + 1 + usize::from(pi.hooks.is_some());
+                let temps = caller_temps + usize::from(!fast) + usize::from(pi.hooks.is_some());
                 let rc_before = o.refcount();
                 let (typed_ref, v) = self.typed_prop_write(o, &pi, v)?;
                 if release_check {
@@ -1414,8 +1438,9 @@ impl Vm {
                     if self.has_magic(o, name, G_SET) {
                         return self.magic_write(o, name, v);
                     }
-                    // The caller's temporaries and `lazy_target`.
-                    let temps = caller_temps + usize::from(caller_temps > 0);
+                    // The caller's temporaries and, when the object
+                    // could be lazy, `lazy_target`.
+                    let temps = caller_temps + usize::from(caller_temps > 0 && !fast);
                     self.check_dynamic_creation(o, name, temps)?;
                 }
                 if let Some(r) = crate::typed_refs::dynamic_typed_ref(o, &key) {

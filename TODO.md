@@ -259,24 +259,31 @@ optimization log these came from, with its landed-change tables, is git history:
 - [ ] Arrays: `['id' => $i, 'name' => 'x', 'n' => $i]` 1,858 / 559, `[$i, $i]`
   1,029 / 404, a `foreach` over an array of arrays 370 / 158, over a list of strings
   181 / 140, with keys over a hash 174 / 141 (the general steps of `fe_fetch_into`).
-- [ ] Dynamic property read+write is 1.06x C 8.5, against the 1.10x goal — inside
+- [ ] Dynamic property read+write is 1.005x C 8.5, against the 1.10x goal — inside
   it, but the remaining difference is an open error (measured
   12 Dec: 2 M iterations of `$o->{name . ($i & 3)} = $i; $s += ...` on a plain class,
-  `perf stat -e instructions`, startup subtracted: 2526 against 2390 instructions an
+  `perf stat -e instructions`, startup subtracted: 2401 against 2389 instructions an
   iteration; the four-walks-to-one write merge cut it from 1.81x, the empty-class
   lookup-ladder short-circuit and the plain-slot dynamic-table test from 1.68x, the
   direct-write fast path and the `scope()` hoist from 1.62x, the deferred scope
   computation and the read path's clone cuts from 1.27x, the plain-slot skip and the
-  deferred-flush emptiness test from 1.17x, the rest is unfixed).
+  deferred-flush emptiness test from 1.17x, the lazy-object fast path from 1.06x,
+  the rest is unfixed).
   The figures are likely twice the true per-iteration cost — the bench script runs
   its loop twice while the difference method counts one run — but the doubling
-  cancels in the ratio, and the true gap is about 68 instructions an iteration
-  (1.06x). Neither side caches dynamic names, so it is constant-factor work, not a
-  missing cache. Two of the three read-path Rc clone pairs are gone (`class_of`'s
-  Rc clone, the dynamic-table name clones); the last is `lazy_object_for`'s handle
-  clone. Next candidates: that clone (the `not_lazy()` fast path), and `FetchObjFull`'s cold placement (8.98%
-  of the 12 Dec profile's samples; a separate measured experiment, checked against
-  `perf/bench/prop_read.php` since it affects all non-const-name reads).
+  cancels in the ratio, and the true gap is about 6 instructions an iteration
+  (1.005x). Neither side caches dynamic names, so it is constant-factor work, not a
+  missing cache. All three read-path Rc clone pairs are gone (`class_of`'s Rc
+  clone, the dynamic-table name clones, `lazy_object_for`'s handle clone — the
+  latter skipped entirely when the LAZY flag says the object cannot be lazy). The
+  remaining 12 measured instructions are below the profiler's resolution, so the
+  next cut starts by localizing them (read-only vs write-only microbench variants
+  diffed against C). Also pending: `FetchObjFull`'s cold placement (8.98% of the
+  12 Dec profile's samples; a separate measured experiment, checked against
+  `perf/bench/prop_read.php` since it affects all non-const-name reads), and
+  hoisting one `data(o)` reference over the whole dyn read/write path
+  (`data_unchecked`, as the 17 executor sites already do) after any
+  user-code-capable point.
 - [ ] Strings: `strtoupper()`/`strpos()`/`str_contains()` 3,251 / 1,717
   (`strs::frameless_quick_n` costs about 165 around a two- or three-argument builtin;
   `strtoupper()` & co. are handler calls); `strrpos` 1,803 / 294 and `mb_strrpos`
