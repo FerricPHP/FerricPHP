@@ -74,12 +74,11 @@ fn find_self(argv0: &[u8]) -> Option<PathBuf> {
 
 /// The application appended to the running executable, if any.
 pub fn detect(argv0: Option<&[u8]>) -> Option<App> {
-    let (f, path) = match File::open("/proc/self/exe") {
-        Ok(f) => (f, std::env::current_exe().ok()?),
-        Err(_) => {
-            let path = find_self(argv0?)?;
-            (File::open(&path).ok()?, path)
-        }
+    let (f, path) = if let Ok(f) = File::open("/proc/self/exe") {
+        (f, std::env::current_exe().ok()?)
+    } else {
+        let path = find_self(argv0?)?;
+        (File::open(&path).ok()?, path)
     };
     let len = f.metadata().ok()?.len();
     let (start, size) = payload_span(&f, len)?;
