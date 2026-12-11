@@ -47,6 +47,7 @@ mod php_cli_tests {
     mod opcache_multiprocess;
     mod release;
     mod server_client_abort;
+    mod single_file_app;
     mod socket_peek;
     mod static_property_writes;
     mod std_stream_descriptors;

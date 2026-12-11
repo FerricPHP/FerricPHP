@@ -10,6 +10,7 @@
 //! The `php` command line interface (`sapi/cli/php_cli.c`).
 
 mod config;
+mod embedded;
 mod extensions;
 mod getopt;
 mod main_stack;
@@ -239,6 +240,14 @@ fn err(bytes: &[u8]) {
 /// `do_php_cli()`: the options that matter before startup (`-c`, `-n`,
 /// `-d`, `-h`), the configuration, then [`do_cli`].
 fn do_php_cli(argv: &[Vec<u8>]) -> i32 {
+    // An executable that carries an application runs it, whatever its
+    // arguments; `--build` writes such an executable.
+    if let Some(app) = embedded::detect() {
+        return embedded::run(argv, app);
+    }
+    if argv.get(1).is_some_and(|a| a == b"--build") {
+        return embedded::build(argv.get(2..).unwrap_or_default());
+    }
     // `-S <addr>:<port> [-t docroot] [router]`: the built-in web server.
     if let Some(status) =
         php_cli_server::maybe_run(argv.get(1..).unwrap_or_default(), extensions::all)

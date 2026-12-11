@@ -90,6 +90,7 @@ php-ext-zlib = { path = "../php-ext-zlib" }
 php-ext-zip = { path = "../php-ext-zip" }
 php-ext-ctype = { path = "../php-ext-ctype" }
 php-ext-phar = { path = "../php-ext-phar" }
+php-phar = { path = "../php-phar" }
 php-ext-gettext = { path = "../php-ext-gettext" }
 php-ext-sysv = { path = "../php-ext-sysv" }
 php-ext-pcntl = { path = "../php-ext-pcntl" }
@@ -146,7 +147,6 @@ php-openssl = { path = "../php-openssl" }
 php-pcntl = { path = "../php-pcntl" }
 php-pcre = { path = "../php-pcre" }
 php-pdo = { path = "../php-pdo" }
-php-phar = { path = "../php-phar" }
 php-random = { path = "../php-random" }
 php-sapi-apache2 = { path = "../php-sapi-apache2" }
 php-session = { path = "../php-session" }
