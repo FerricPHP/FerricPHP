@@ -874,6 +874,46 @@ unsafe fn zend_jmpz_ex_handler<const T1: u8, const Z: bool>(
     }
 }
 
+/// `ZEND_JMP_NULL`: a nullsafe access's object that is `null` (through a
+/// reference) ends its chain: the chain's result `null` (`false` under
+/// `isset()`, `true` under `empty()`: `ZEND_SHORT_CIRCUITING_CHAIN_*`)
+/// and the jump taken. An undefined variable warns unless read quietly
+/// (`ZEND_JMP_NULL_BP_VAR_IS`).
+#[inline(always)]
+unsafe fn zend_jmp_null_handler<const T1: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: the op's operands, as `pass_two` made them; the result slot.
+    unsafe {
+        let val = operand::<T1>(ex, opline, (*opline).op1);
+        if (*val).ty() > ty::NULL {
+            if !(*val).is_reference() || (*val).deref().ty() > ty::NULL {
+                return next(opline);
+            }
+            // A reference to `null` in a temporary: released (`FREE_OP1`).
+            if T1 & (IS_TMP_VAR | IS_VAR) != 0 {
+                drop(ptr::replace(val, Value::UNDEF));
+            }
+        }
+        let target = op_jmp_addr(opline, (*opline).op2);
+        let result = ex_var(ex, (*opline).result);
+        match (*opline).extended_value & 3 {
+            0 => {
+                ptr::write(result, Value::Null);
+                if T1 == IS_CV && (*opline).extended_value & 4 == 0 && (*val).ty() == ty::UNDEF {
+                    (*ex).opline = opline.cast();
+                    zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
+                }
+            }
+            1 => ptr::write(result, Value::Bool(false)),
+            _ => ptr::write(result, Value::Bool(true)),
+        }
+        Ok(Flow::Jump(target))
+    }
+}
+
 /// `ZEND_COALESCE`: an operand set and not `null` (dereferenced) copied
 /// to the result and the jump taken; else on to the default.
 #[inline(always)]
@@ -13652,6 +13692,14 @@ impl<const T1: u8, const T2: u8, const T3: u8> OpBody for AssignObjDyn<T1, T2, T
         unsafe { zend_assign_obj_handler::<T1, T2, T3>(vm, ex, opline) }
     }
 }
+struct JmpNull<const T1: u8>;
+impl<const T1: u8> OpBody for JmpNull<T1> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_jmp_null_handler::<T1>(vm, ex, opline) }
+    }
+}
 struct JmpSet<const T1: u8>;
 impl<const T1: u8> OpBody for JmpSet<T1> {
     #[inline(always)]
@@ -14859,6 +14907,7 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
         op::JMPZ_EX => by_t1!(JmpzEx, true),
         op::JMPNZ_EX => by_t1!(JmpzEx, false),
         op::COALESCE => by_t1!(Coalesce),
+        op::JMP_NULL => by_t1!(JmpNull),
         op::ROPE_INIT | op::ROPE_ADD | op::ROPE_END => {
             macro_rules! rope {
                 ($k:tt) => {

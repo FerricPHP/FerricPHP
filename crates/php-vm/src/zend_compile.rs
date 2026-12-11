@@ -239,6 +239,13 @@ pub struct ZendCompile {
     /// `CG(memoize_mode)`: 0 none, [`MEMOIZE_COMPILE`] or
     /// [`MEMOIZE_FETCH`] (`??=` compiles its target twice).
     memoize_mode: u8,
+    /// `CG(short_circuiting_opnums)`: the `ZEND_JMP_NULL`s of the nullsafe
+    /// chain being compiled, their target and result set when its
+    /// outermost node is done (`zend_short_circuiting_commit`).
+    sc_jumps: Vec<usize>,
+    /// `ZEND_SHORT_CIRCUITING_INNER` for the expression compiled next: an
+    /// inner part of a chain, which its outermost node commits.
+    sc_inner: bool,
     /// `CG(memoized_exprs)`: each expression compiled under
     /// [`MEMOIZE_COMPILE`] and its node (a copy of a temporary).
     memoized: Vec<(*const Expr, Znode)>,
@@ -893,8 +900,53 @@ impl ZendCompile {
         ))
     }
 
-    /// `zend_compile_expr`.
+    /// `zend_compile_expr`: the expression compiled, then the
+    /// `ZEND_JMP_NULL`s of a nullsafe chain it is the outermost node of
+    /// given their target (the op after it) and its result
+    /// (`zend_short_circuiting_commit`).
     fn compile_expr(&mut self, e: &Expr) -> R<Znode> {
+        let inner = std::mem::take(&mut self.sc_inner);
+        let checkpoint = self.sc_jumps.len();
+        let r = self.compile_expr_inner(e)?;
+        if !inner {
+            self.short_circuiting_commit(checkpoint, &r, 0);
+        }
+        Ok(r)
+    }
+
+    /// `zend_short_circuiting_commit`: every `ZEND_JMP_NULL` since
+    /// `checkpoint` jumps to the next op, its result the chain's
+    /// (`kind`: `ZEND_SHORT_CIRCUITING_CHAIN_EXPR` 0, `_ISSET` 1,
+    /// `_EMPTY` 2).
+    #[allow(clippy::cast_possible_truncation)]
+    fn short_circuiting_commit(&mut self, checkpoint: usize, result: &Znode, kind: u32) {
+        while self.sc_jumps.len() > checkpoint {
+            let Some(at) = self.sc_jumps.pop() else { break };
+            let next = self.ops.len() as u32;
+            let o = &mut self.ops[at];
+            o.op2 = next;
+            match result {
+                Znode::Tmp(r) => (o.result_type, o.result) = (IS_TMP_VAR, *r),
+                Znode::Var(r) => (o.result_type, o.result) = (crate::zend_op::IS_VAR, *r),
+                _ => {}
+            }
+            o.extended_value |= kind;
+        }
+    }
+
+    /// `zend_emit_jmp_null`: `ZEND_JMP_NULL` of a nullsafe access's
+    /// object, left for the chain's outermost node to commit (`is`:
+    /// `ZEND_JMP_NULL_BP_VAR_IS`, an undefined variable read quietly).
+    fn emit_jmp_null(&mut self, obj: Znode, is: bool) {
+        let (at, _) = self.emit_op(op::JMP_NULL, obj, Znode::Unused, false);
+        if is {
+            self.ops[at].extended_value |= 4;
+        }
+        self.sc_jumps.push(at);
+    }
+
+    /// `zend_compile_expr_inner`.
+    fn compile_expr_inner(&mut self, e: &Expr) -> R<Znode> {
         if self.memoize_mode != 0 {
             return self.compile_memoized_expr(e);
         }
@@ -1278,10 +1330,10 @@ impl ZendCompile {
                 object,
                 name,
                 args,
-                nullsafe: false,
+                nullsafe,
             } => {
                 let fa = std::mem::take(&mut self.func_arg);
-                let r = self.compile_method_call(object, name, args)?;
+                let r = self.compile_method_call(object, name, args, *nullsafe)?;
                 Ok(self.call_result_for(r, fa))
             }
             ExprKind::StaticCall {
@@ -1487,7 +1539,12 @@ impl ZendCompile {
                 // `zend_compile_coalesce` (the left side read for
                 // `BP_VAR_IS`: an undefined variable is not warned about).
                 let expr = if matches!(left.kind, ExprKind::Dim { .. } | ExprKind::Prop { .. }) {
-                    self.compile_dim(left, op::FETCH_DIM_IS)?
+                    // (`zend_compile_var`: a nullsafe chain's
+                    // `ZEND_JMP_NULL`s land on the `ZEND_COALESCE`.)
+                    let checkpoint = self.sc_jumps.len();
+                    let n = self.compile_dim(left, op::FETCH_DIM_IS)?;
+                    self.short_circuiting_commit(checkpoint, &n, 0);
+                    n
                 } else {
                     self.compile_expr(left)?
                 };
@@ -4393,30 +4450,37 @@ impl ZendCompile {
                     chain.push((
                         Seg::Dim(index.as_deref().ok_or_else(|| unsup())?),
                         cur.span.line,
+                        false,
                     ));
                     cur = base;
                 }
                 ExprKind::Prop {
                     object,
                     name: php_parser::ast::MemberName::Ident(id),
-                    nullsafe: false,
+                    nullsafe,
                 } => {
-                    chain.push((Seg::Prop(&id.name), cur.span.line));
+                    chain.push((Seg::Prop(&id.name), cur.span.line, *nullsafe));
                     cur = object;
                 }
                 ExprKind::Prop {
                     object,
                     name: php_parser::ast::MemberName::Expr(name),
-                    nullsafe: false,
+                    nullsafe,
                 } => {
-                    chain.push((Seg::PropExpr(name), cur.span.line));
+                    chain.push((Seg::PropExpr(name), cur.span.line, *nullsafe));
                     cur = object;
                 }
-                ExprKind::Prop { .. } => return Err(unsup()),
                 _ => break,
             }
         }
-        let first_is_prop = matches!(chain.last(), Some((Seg::Prop(_) | Seg::PropExpr(_), _)));
+        let first_is_prop = matches!(chain.last(), Some((Seg::Prop(_) | Seg::PropExpr(_), _, _)));
+        // `$this?->p`: no `ZEND_JMP_NULL` (it throws when there is no
+        // `$this`).
+        let base_is_this =
+            matches!(&cur.kind, ExprKind::Var(VarName::Name(n)) if &*n.name == b"this");
+        // The `ZEND_JMP_NULL`s this chain emits, committed here for
+        // `isset()`/`empty()` (`zend_compile_expr` of their node in C).
+        let checkpoint = self.sc_jumps.len();
         let mut static_base = None;
         let mut node = match &cur.kind {
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) && &*n.name != b"this" => {
@@ -4458,10 +4522,10 @@ impl ZendCompile {
             // `ZEND_ISSET_ISEMPTY_VAR`: not ported yet.)
             ExprKind::Var(VarName::Name(n))
                 if &*n.name == b"GLOBALS"
-                    && matches!(chain.last(), Some((Seg::Dim(_), _)))
+                    && matches!(chain.last(), Some((Seg::Dim(_), _, _)))
                     && (chain.len() > 1 || isset.is_none()) =>
             {
-                let Some((Seg::Dim(index), line)) = chain.pop() else {
+                let Some((Seg::Dim(index), line, _)) = chain.pop() else {
                     return Err(unsup());
                 };
                 let name = self.compile_expr(index)?;
@@ -4473,11 +4537,36 @@ impl ZendCompile {
                     String::from_utf8_lossy(&n.name)
                 )))
             }
-            // Not a variable: the value of the expression.
-            _ => self.compile_expr(cur)?,
+            // Not a variable: the value of the expression (a call an inner
+            // part of this chain, `zend_short_circuiting_mark_inner`).
+            _ => {
+                self.sc_inner = is_short_circuited_kind(cur);
+                self.compile_expr(cur)?
+            }
         };
         let mut delayed = Vec::with_capacity(chain.len());
-        for (seg, line) in chain.into_iter().rev() {
+        let mut first = true;
+        for (seg, line, nullsafe) in chain.into_iter().rev() {
+            // `$a?->b` (`zend_delayed_compile_prop`): the delayed fetches
+            // of its object emitted, then `ZEND_JMP_NULL` of it.
+            if nullsafe && !(first && base_is_this) {
+                if let Some((d, r, line)) = static_base.take() {
+                    let at = self.emit_delayed_static_prop(
+                        d,
+                        if is {
+                            op::FETCH_STATIC_PROP_IS
+                        } else {
+                            op::FETCH_STATIC_PROP_R
+                        },
+                        line,
+                    );
+                    (self.ops[at].result_type, self.ops[at].result) = (IS_TMP_VAR, r);
+                }
+                self.emit_chain_fetches(std::mem::take(&mut delayed), None);
+                self.line = line;
+                self.emit_jmp_null(node.clone(), is);
+            }
+            first = false;
             let (opcode, key, slots, orig) = match seg {
                 Seg::Dim(index) => {
                     // `zend_handle_numeric_dim`.
@@ -4541,6 +4630,17 @@ impl ZendCompile {
             );
             (self.ops[at].result_type, self.ops[at].result) = (IS_TMP_VAR, r);
         }
+        let last = self.emit_chain_fetches(delayed, isset);
+        if let Some(empty) = isset {
+            self.short_circuiting_commit(checkpoint, &node, if empty { 2 } else { 1 });
+        }
+        Ok((node, last))
+    }
+
+    /// `zend_delayed_compile_end` of a read chain: its delayed fetches
+    /// emitted in order, the last one made `isset()`'s or `empty()`'s op
+    /// when `isset` says so (`Some(true)`: `empty()`). The last op's number.
+    fn emit_chain_fetches(&mut self, delayed: Vec<ChainFetch>, isset: Option<bool>) -> usize {
         let n = delayed.len();
         let mut last = 0;
         for (i, (mut opcode, var, key, slots, r, line, orig)) in delayed.into_iter().enumerate() {
@@ -4568,7 +4668,7 @@ impl ZendCompile {
             }
             last = at;
         }
-        Ok((node, last))
+        last
     }
 
     /// `zend_compile_encaps_list`: the parts in a rope (`ZEND_ROPE_INIT`,
@@ -6662,6 +6762,7 @@ impl ZendCompile {
         object: &Expr,
         name: &php_parser::ast::MemberName,
         args: &php_parser::ast::ArgList,
+        nullsafe: bool,
     ) -> R<Znode> {
         let this = matches!(&object.kind, ExprKind::Var(VarName::Name(n)) if &*n.name == b"this");
         let id = match name {
@@ -6673,11 +6774,20 @@ impl ZendCompile {
         };
         // (`$this` where it exists, `this_guaranteed_exists`: an unused
         // operand; elsewhere `ZEND_FETCH_THIS`, as any object.)
+        let is_this = this;
         let this = this && self.this_ok;
         let obj = if this {
             Znode::Unused
         } else {
-            self.compile_expr(object)?
+            // `zend_short_circuiting_mark_inner(obj_ast)`; `$o?->m()`:
+            // `zend_emit_jmp_null` (not for `$this`, which throws when
+            // there is none).
+            self.sc_inner = !is_this && is_short_circuited_kind(object);
+            let obj = self.compile_expr(object)?;
+            if nullsafe && !is_this {
+                self.emit_jmp_null(obj.clone(), false);
+            }
+            obj
         };
         let name_line = match (id, name) {
             (Some(id), _) => id.span.line,
@@ -9648,6 +9758,24 @@ const VAR_FETCH_W_OPS: [u8; 4] = [
     op::FETCH_FUNC_ARG,
     op::FETCH_UNSET,
 ];
+
+/// A delayed fetch of a read chain: its opcode, container, key, whether
+/// it gets cache slots, its result, line and a numeric string key's
+/// original.
+type ChainFetch = (u8, Znode, Znode, bool, u32, u32, Option<Value>);
+
+/// `zend_ast_kind_is_short_circuited`: the kinds a nullsafe chain is made
+/// of.
+fn is_short_circuited_kind(e: &Expr) -> bool {
+    matches!(
+        e.kind,
+        ExprKind::Dim { .. }
+            | ExprKind::Prop { .. }
+            | ExprKind::StaticProp { .. }
+            | ExprKind::MethodCall { .. }
+            | ExprKind::StaticCall { .. }
+    )
+}
 
 fn is_simple_cv(name: &[u8]) -> bool {
     !matches!(
