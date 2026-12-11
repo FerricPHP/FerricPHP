@@ -580,6 +580,11 @@ pub struct PreparedCall {
     /// named as called, with the arguments as sent, until the call
     /// (`ZEND_CALL_TRAMPOLINE`) makes it the magic method's.
     pub trampoline: bool,
+    /// `ZEND_ACC_CALL_VIA_HANDLER` (`ZEND_ACC_CALL_VIA_TRAMPOLINE`'s bit)
+    /// on the running function: `Closure::__invoke`
+    /// (`zend_get_closure_invoke_method`). A backtrace gives the call made
+    /// from it the file and line of the user code before it.
+    pub via_handler: bool,
 }
 
 impl std::fmt::Debug for PreparedCall {
@@ -4726,6 +4731,7 @@ unsafe fn zend_new_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const Zen
             .and_then(|c| c.scope.as_ref())
             .map(|c| c.name.clone());
         let rec = Box::new(PreparedCall {
+            via_handler: false,
             ty: PREPARED_CALL,
             params: call
                 .as_ref()
@@ -5516,6 +5522,7 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
         let has_this = pending.this.is_some();
         let argc = (*opline).extended_value;
         let rec = Box::new(PreparedCall {
+            via_handler: false,
             ty: PREPARED_CALL,
             params,
             call: Some(pending),
@@ -5780,6 +5787,7 @@ unsafe fn zend_init_dynamic_call_handler<const T2: u8>(
         let class = pending.scope.as_ref().map(|c| c.name.clone());
         let has_this = pending.this.is_some();
         let rec = Box::new(PreparedCall {
+            via_handler: false,
             ty: PREPARED_CALL,
             params,
             call: Some(pending),
@@ -5886,6 +5894,7 @@ unsafe fn zend_init_user_call_handler<const T2: u8>(
         let class = pending.scope.as_ref().map(|c| c.name.clone());
         let has_this = pending.this.is_some();
         let rec = Box::new(PreparedCall {
+            via_handler: false,
             ty: PREPARED_CALL,
             params,
             call: Some(pending),
@@ -5983,6 +5992,7 @@ unsafe fn zend_init_parent_property_hook_call_handler(
         let pending = vm.parent_hook_call(name, (*opline).op2 == 1, this, called)?;
         let argc = (*opline).extended_value;
         let rec = Box::new(PreparedCall {
+            via_handler: false,
             ty: PREPARED_CALL,
             params: pending.func.params().to_vec(),
             name: pending.func.name().clone(),
@@ -6332,6 +6342,7 @@ unsafe fn zend_do_fcall_handler<const OBS: bool>(
                     rec.name = ZStr::from("__invoke");
                     rec.class = Some(ZStr::from("Closure"));
                     rec.has_this = true;
+                    rec.via_handler = true;
                     pending.strict = false;
                     vm.current_execute_data = call;
                     if let Some(c) = &pending.closure {
@@ -9006,6 +9017,7 @@ unsafe fn zend_init_static_method_call_const_expr_handler(
             .unwrap_or_else(ZStr::empty);
         let pending = vm.const_expr_static_fcc(&cls, &mname)?;
         let rec = Box::new(PreparedCall {
+            via_handler: false,
             ty: PREPARED_CALL,
             params: pending.func.params().to_vec(),
             name: pending.func.name().clone(),
@@ -9296,6 +9308,7 @@ unsafe fn zend_init_static_method_call_handler<const T1: u8>(
         let class = pending.scope.as_ref().map(|c| c.name.clone());
         let has_this = pending.this.is_some();
         let rec = Box::new(PreparedCall {
+            via_handler: false,
             ty: PREPARED_CALL,
             params,
             call: Some(pending),
@@ -9617,10 +9630,22 @@ fn return_type_error(vm: &mut Vm, oa: &OpArray, ty: &crate::types::TypeDecl, giv
         .scope_lc
         .as_ref()
         .and_then(|lc| vm.classes.get(lc.as_slice()).cloned());
+    // `zend_type_to_string_resolved`: `static` is named as the called
+    // scope (`zend_get_called_scope(EG(current_execute_data))`) when the
+    // function has a scope.
+    let called = if scope.is_some()
+        && ty.mask & crate::types::mask::STATIC != 0
+        && !vm.current_execute_data.is_null()
+    {
+        // SAFETY: the running frame, whose return is being verified.
+        unsafe { frame_called(vm, vm.current_execute_data) }
+    } else {
+        None
+    };
     let tyname = ty.display(
         scope.as_ref().map(|s| &s.name),
         scope.as_ref().and_then(|s| s.parent_name()),
-        None,
+        called.as_ref().map(|c| &c.name),
     );
     let fname = match &scope {
         Some(c) => format!("{}::{}", c.name, oa.function_name),
@@ -11086,6 +11111,7 @@ unsafe fn zend_init_fcall_by_name_handler<const NS: bool>(
                             let display = f.name().clone();
                             let pending = crate::vm::PendingCall::new(f);
                             Box::into_raw(Box::new(PreparedCall {
+                                via_handler: false,
                                 ty: PREPARED_CALL,
                                 trampoline: false,
                                 params: pending.func.params().to_vec(),
@@ -16976,10 +17002,16 @@ pub fn fetch_debug_backtrace_from(
                 entry.insert(key("line"), Value::Int(i64::from(a.2)));
                 Some(a.1.clone())
             } else {
-                // The innermost user frame further out.
+                // The innermost user frame further out, past a function
+                // called through a handler (`ZEND_ACC_CALL_VIA_TRAMPOLINE`:
+                // `Closure::__invoke`); any other internal caller leaves
+                // `[internal function]`.
                 let mut prev_call = prev;
                 while !prev_call.is_null() {
-                    if !is_user_code((*prev_call).func) {
+                    if !is_user_code((*prev_call).func)
+                        && !(*(*prev_call).func == PREPARED_CALL
+                            && (&*(*prev_call).func.cast::<PreparedCall>()).via_handler)
+                    {
                         break;
                     }
                     let p = prev_frame(prev_call);

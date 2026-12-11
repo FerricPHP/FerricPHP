@@ -3217,17 +3217,18 @@ impl Vm {
         }
         // SAFETY: the function's (or the closure's) op array, alive with the call.
         let oa = unsafe { &*oa };
-        // (`$closure->__invoke()` is the closure's own call: the name it
-        // carries is only for its messages.)
+        // (`$closure->__invoke()` is the closure's own call, a fake
+        // closure's function too: the name it carries is only for its
+        // messages. A `__call` standing in for `__invoke` is not.)
         let plain = match &call.extra {
             None => true,
             Some(e) => {
                 e.named.is_empty()
                     && e.pfa.is_none()
-                    && call.closure.is_some()
                     && e.magic_name
                         .as_ref()
                         .is_some_and(|m| m.eq_ignore_ascii_case(b"__invoke"))
+                    && !call.is_magic_trampoline()
             }
         };
         (plain

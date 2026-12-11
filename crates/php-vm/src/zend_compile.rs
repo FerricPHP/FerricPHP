@@ -3900,7 +3900,42 @@ impl ZendCompile {
                     name: php_parser::ast::MemberName::Ident(id),
                     ..
                 } => self.compile_assign_obj_value(object, &id.name, default_node, line)?,
-                ExprKind::Prop { .. } => return Err(unsup()),
+                // `$o->{expr} ??= ...`: the name is the memoized one
+                // (`zend_delayed_compile_prop` under `ZEND_MEMOIZE_FETCH`),
+                // a literal with its three cache slots.
+                ExprKind::Prop {
+                    object,
+                    name: php_parser::ast::MemberName::Expr(name),
+                    ..
+                } => {
+                    let mut delayed = Vec::new();
+                    let var = match &object.kind {
+                        ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
+                            Znode::Cv(self.lookup_cv(&n.name))
+                        }
+                        _ => self.delayed_prop_container(object, &mut delayed, FETCH_W)?,
+                    };
+                    let key = match self.compile_expr(name)? {
+                        Znode::Const(v) => {
+                            Znode::Const(Value::Str(const_to_zstr(&v).ok_or_else(|| unsup())?))
+                        }
+                        k => k,
+                    };
+                    let r = self.get_temporary_variable();
+                    self.emit_delayed_w(delayed);
+                    self.line = line;
+                    let slots = matches!(key, Znode::Const(_));
+                    let (at, _) = self.emit_op(op::ASSIGN_OBJ, var, key, false);
+                    (self.ops[at].result_type, self.ops[at].result) = (IS_TMP_VAR, r);
+                    if slots {
+                        let slot = self.alloc_cache_slot();
+                        self.alloc_cache_slot();
+                        self.alloc_cache_slot();
+                        self.ops[at].extended_value = slot;
+                    }
+                    self.emit_op(op::OP_DATA, default_node, Znode::Unused, false);
+                    Znode::Tmp(r)
+                }
                 _ => {
                     let cv = self.compile_expr_var_cv(target)?;
                     self.line = line;

@@ -1154,13 +1154,19 @@ impl PendingCall {
         let Some(magic) = self.magic_name() else {
             return false;
         };
+        // (`$closure->__invoke()` is the closure's own function, a fake
+        // closure's too (`zend_get_closure_invoke_method`): only a
+        // `__call`/`__callStatic` standing in for a missing `__invoke` is
+        // the trampoline.)
         !self.func.is_closure()
             && !(magic.eq_ignore_ascii_case(b"__invoke")
                 && (self.closure.is_some()
                     || self
                         .scope
                         .as_ref()
-                        .is_some_and(|s| s.lc_name.as_bytes() == b"closure")))
+                        .is_some_and(|s| s.lc_name.as_bytes() == b"closure")
+                    || !(self.func.name().eq_ignore_ascii_case(b"__call")
+                        || self.func.name().eq_ignore_ascii_case(b"__callstatic"))))
     }
 }
 
