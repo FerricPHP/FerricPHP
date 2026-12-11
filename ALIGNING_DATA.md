@@ -751,7 +751,8 @@ named under "Verified"). Nothing outside this list belongs to 2a.
   application. What that work compiled is compiled the smallest way that
   runs, where noted not as C compiles it, and none of it has been run
   against the suite (items 6, 7, 9-11, 13, 14a, 14b: what is marked
-  delivered there was checked with a script against C 8.5 only).
+  delivered there was checked with a script against C 8.5, and by the
+  ten PHPT directories of item 30a).
   1. Delivered: `$$name` (`ZEND_FETCH_*` with `ZEND_FETCH_LOCAL`, on the
      frame's symbol table), `global $$name`.
   2. Delivered: `compact()`, `extract()`, `get_defined_vars()` (the
@@ -772,8 +773,11 @@ named under "Verified"). Nothing outside this list belongs to 2a.
      where C keeps the constant AST as the op's literal and evaluates it
      in the handler; the lines are C's (the declaration on the name's
      line, an error of the evaluation on its node's).
-     `ZEND_DECLARE_ATTRIBUTED_CONST` is not emitted: a constant's
-     attributes are ignored.
+     With attributes it is `ZEND_DECLARE_ATTRIBUTED_CONST` and a
+     `ZEND_OP_DATA` naming them (their number in the unit's table, which
+     the old compiler fills; C's literal is the attributes' table), and
+     a constant the op registers has them
+     (`zend_constant_add_attributes`).
   8. Delivered: by-reference list elements (`ZEND_FETCH_LIST_W`,
      `zend_propagate_list_refs`), in `foreach` too.
   9. `=&` to a static property: the slot fetched for writing and
@@ -806,7 +810,7 @@ named under "Verified"). Nothing outside this list belongs to 2a.
       a request, `EG(callable_convert_cache)`, remembered at the site).
       The other opcodes without a handler: `CALLABLE_CONVERT_PARTIAL`
       and `SEND_PLACEHOLDER` (item 12), `DECLARE_CLASS_DELAYED`,
-      `DECLARE_ATTRIBUTED_CONST` (item 7), `ASSIGN_STATIC_PROP_REF`
+      `ASSIGN_STATIC_PROP_REF`
       (item 9), `CALL_TRAMPOLINE` (a trampoline's call runs the magic
       method on C's ops through `Vm::call_pending_ex`, not this op),
       `CHECK_VAR`, `TYPE_ASSERT`, `FRAMELESS_ICALL_0`,
@@ -907,6 +911,42 @@ named under "Verified"). Nothing outside this list belongs to 2a.
   29. `scripts/acceptance.sh`: no new failure.
   30. The warm WordPress A/B against the previous master and C 8.5: no
       slower than the previous master.
+  30a. Run on the one interpreter (2026-12-11), on their own: the ten
+      PHPT directories nearest that day's work,
+      `Zend/tests/{attributes,closures,constants,declare,fibers,first_class_callable,generators,pipe_operator,try}`
+      and `ext/zend_test/tests`, 1,151 tests. 1,061 passed when first
+      run; 1,107 pass now, 44 of the 90 that failed still fail, and
+      php-src's 63 observer tests all pass. The 44, by cause:
+      - 10: a closure in a constant expression does not compile
+        (`Zend/tests/closures/closure_const_expr`).
+      - 7: a class constant named by an expression (`A::{$n}`) does not
+        compile.
+      - 6: the pipe operator (item 6: the callable evaluated before the
+        operand, the operand passed as a variable where C passes a
+        temporary).
+      - 5: an error in a constant expression: its trace's frame is
+        `unknown()` where C's is `[constant expression]()` at the top,
+        and `self::X` is named by its class where C names it as
+        written (`bug41633_2`, `bug74657`, `gh10709_3`,
+        `attributes/013_class_scope`, and the first-class callable
+        `property_initializer_scope_002`).
+      - 3: `zend_test_compile_string()` hands its code to the executor
+        that is gone.
+      - 2: a first-class callable in a constant expression: no error for
+        `__callStatic`, no scope check in a trait
+        (`first_class_callable/constexpr`).
+      - 1 each: a self-referencing class constant recurses until the
+        stack limit (`bug41633_3`); `__COMPILER_HALT_OFFSET__` in a
+        namespace is found where C has none (`bug70164`); a call's
+        result written through (`gh16908`, `$o->m()->x ??= 1`); a
+        closure's `__invoke` has no `Closure->__invoke()` frame, so an
+        argument's `TypeError` says where it was called
+        (`closure_059`); `static` as a closure's return type after a
+        rebind (`gh23911`); a generator's cycle through an argument of a
+        call it was preparing by reference (`gh9750-010`); an attribute's
+        arguments in a closure's scope (`017_closure_scope`); a frame
+        missing from a trace (`class_constants_002`); `gh17222`,
+        `gh16230`, and a user opcode handler (`gh24081`).
 - **G. The owner's decision:**
   31. Decided: the trace JIT is deleted with the old executor (18).
 - **H. Carried from step 1 (landed, reopened):**

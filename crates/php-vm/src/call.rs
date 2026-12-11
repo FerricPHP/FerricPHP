@@ -856,6 +856,10 @@ impl Vm {
 
     pub(crate) fn check_deprecated_call(&mut self, call: &PendingCall) -> VmResult<()> {
         if call.func.flags() & flags::DEPRECATED != 0 {
+            // (Raised for the trampoline this call was, named as called.)
+            if std::mem::take(&mut self.trampoline_deprecation_raised) {
+                return Ok(());
+            }
             // `zend_deprecated_function`.
             let (suffix, scope, code) = match &call.func {
                 Func::User(uf) => {
@@ -3027,7 +3031,16 @@ impl Vm {
         if !self.current_execute_data.is_null() && call.is_magic_trampoline() {
             if let Func::User(uf) = &call.func {
                 if uf.zend_op_array().is_some() && !uf.is_closure() && call.closure.is_none() {
+                    // `ZEND_DO_FCALL`'s `zend_deprecated_function` of the
+                    // trampoline, which has the called name ("Method
+                    // C::name() is deprecated"), before the call is made
+                    // the magic method's.
+                    let deprecated = uf.flags & flags::DEPRECATED != 0;
+                    if deprecated {
+                        self.check_deprecated_call(&call)?;
+                    }
                     zend_call_trampoline(&mut call);
+                    self.trampoline_deprecation_raised = deprecated;
                 }
             }
         }

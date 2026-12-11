@@ -5959,6 +5959,10 @@ pub struct Vm {
     pub builtin_doc_comments: HashMap<ZStr, ZStr>,
     /// Class constants whose `#[\Deprecated]` notice is being built.
     pub(crate) const_deprecation_guard: HashSet<usize>,
+    /// A `__call`/`__callStatic` trampoline's deprecation was raised, named
+    /// as called (`ZEND_DO_FCALL`'s `zend_deprecated_function` of the
+    /// trampoline): the call of the magic method it became raises none.
+    pub(crate) trampoline_deprecation_raised: bool,
     /// Attributes of user constants declared with `const` (by name).
     pub const_attributes: HashMap<ZStr, Rc<Vec<crate::class::AttributeInfo>>>,
     /// File that defined each user constant (`ReflectionConstant::getFileName`).

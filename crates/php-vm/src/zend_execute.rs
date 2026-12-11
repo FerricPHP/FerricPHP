@@ -4056,6 +4056,12 @@ extern "rust-preserve-none" fn zend_handle_exception(
             }
             match dispatch_try_catch_finally(vm, ex, oa, current, throw_op_num) {
                 Some(t) => {
+                    // `ZEND_VM_JMP_EX` to the catch or finally block:
+                    // `ZEND_VM_SET_OPCODE`'s interrupt check.
+                    if crate::interrupt::safe_point_due() {
+                        std::hint::cold_path();
+                        become zend_interrupt_helper(vm, ex, t)
+                    }
                     let h = std::mem::transmute::<usize, Handler>((*t).handler);
                     become h(vm, ex, t);
                 }
@@ -5626,7 +5632,14 @@ unsafe fn push_magic_call_frame(
         let Some(oa) = u.zend_op_array() else {
             return None;
         };
-        if u.flags & (crate::func::flags::STATIC | crate::func::flags::NODISCARD) != 0 {
+        // (A deprecated `__call` too: its notice is the trampoline's,
+        // raised where the prepared call is made.)
+        if u.flags
+            & (crate::func::flags::STATIC
+                | crate::func::flags::NODISCARD
+                | crate::func::flags::DEPRECATED)
+            != 0
+        {
             return None;
         }
         let Some(o) = pending.this.as_ref() else {
@@ -13038,14 +13051,28 @@ extern "rust-preserve-none" fn zend_interrupt_helper(
     // SAFETY: the chain's contract.
     unsafe {
         (*ex).opline = opline.cast();
+        // An exception on its way to the `catch` this op is (the jump
+        // there is where the interrupt is checked): put aside while the
+        // work runs.
+        let pending = (*vm).eg_exception.take();
         let r = (*vm).safe_point_checks(false);
         crate::interrupt::resync_safe_point();
-        match r {
-            Ok(()) => {
+        match (r, pending) {
+            (Ok(()), pending) => {
+                (*vm).eg_exception = pending;
                 let h = std::mem::transmute::<usize, Handler>((*opline).handler);
                 become h(vm, ex, opline)
             }
-            Err(t) => {
+            // `zend_throw_exception_internal` with an exception pending:
+            // the new one has it as its previous and takes its place, and
+            // the op goes on (the `catch` takes the new one).
+            (Err(Throw::Exception(new)), Some(Throw::Exception(old))) => {
+                crate::exceptions::chain_previous(&new, &old);
+                (*vm).eg_exception = Some(Throw::Exception(new));
+                let h = std::mem::transmute::<usize, Handler>((*opline).handler);
+                become h(vm, ex, opline)
+            }
+            (Err(t), _) => {
                 // The op did not run. A `ZEND_ROPE_ADD`'s slot holds nothing
                 // yet, and the unwinding releases the rope up to it
                 // (`cleanup_live_vars` takes the op at the throw as done):

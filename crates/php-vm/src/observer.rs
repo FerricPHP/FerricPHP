@@ -404,6 +404,13 @@ impl Vm {
             if oa.fn_flags & crate::func::flags::GENERATOR != 0 {
                 return;
             }
+            // (A constant expression's op array, run as a call here, is no
+            // function: C evaluates it without a frame, unobserved.)
+            if oa.function_name.is_empty()
+                && (*ex).call_info() & crate::vm_stack::call_info::CODE == 0
+            {
+                return;
+            }
             self.zend_observer_begin(ex);
         }
     }

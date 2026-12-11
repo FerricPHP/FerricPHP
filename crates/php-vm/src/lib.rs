@@ -397,6 +397,7 @@ impl Vm {
             builtin_attributes: std::collections::HashMap::new(),
             builtin_doc_comments: std::collections::HashMap::new(),
             const_deprecation_guard: std::collections::HashSet::new(),
+            trampoline_deprecation_raised: false,
             const_attributes: std::collections::HashMap::new(),
             const_files: std::collections::HashMap::new(),
             const_names: std::collections::HashMap::new(),
