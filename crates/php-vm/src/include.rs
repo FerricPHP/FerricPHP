@@ -1564,6 +1564,8 @@ impl Vm {
                 menv.ns = ns;
                 menv.class_name = Some(ZStr::from(full));
                 menv.in_trait = is_trait;
+                // `FC(declarables).ticks` where the class is declared.
+                menv.ticks = crate::zend_compile::file_ticks_at(&p.statements, d.span.start);
                 // The class's methods as each is compiled: added before its
                 // body (`zend_begin_method_decl`), on C's ops once built.
                 let class_methods = crate::zend_compile::ClassMethods::default();
@@ -1608,6 +1610,7 @@ impl Vm {
                     let php_parser::ast::ClassMemberKind::Method(md) = &m.kind else {
                         continue;
                     };
+                    let call_notice = menv.has_call_attribute(&md.attributes);
                     class_methods
                         .borrow_mut()
                         .push(crate::zend_compile::ClassMethod {
@@ -1621,8 +1624,10 @@ impl Vm {
                                 md.params.last().is_some_and(|p| p.variadic),
                             ),
                             // (Its own calls of itself: it is on C's ops if
-                            // it compiles.)
-                            on_zend: true,
+                            // it compiles. One with `#[\Deprecated]` or
+                            // `#[\NoDiscard]` is called by `ZEND_DO_FCALL`,
+                            // which raises its notice: not bound.)
+                            on_zend: !call_notice,
                         });
                     // On the old ops unless it is attached below.
                     let mark_old = || {
@@ -1692,6 +1697,7 @@ impl Vm {
                             continue;
                         }
                         oa.statics_of = Rc::as_ptr(&old.func);
+                        oa.fn_flags = old.func.flags;
                         let string_ret;
                         let ret = match old.func.return_type.as_ref() {
                             None if md.name.name.eq_ignore_ascii_case(b"__tostring") => {
@@ -1703,7 +1709,7 @@ impl Vm {
                         };
                         crate::zend_execute::attach_arg_info(&mut oa, &old.func.params, ret);
                         if old.func.code.zend.set(oa).is_ok() {
-                            if !is_trait && top {
+                            if !is_trait && top && !call_notice {
                                 if let Some(e) = on_zend.last_mut() {
                                     e.2 = Some(ref_params);
                                 }
@@ -1788,6 +1794,7 @@ impl Vm {
                             continue;
                         }
                         oa.statics_of = Rc::as_ptr(uf);
+                        oa.fn_flags = uf.flags;
                         crate::zend_execute::attach_arg_info(
                             &mut oa,
                             &uf.params,

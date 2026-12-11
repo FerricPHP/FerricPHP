@@ -294,6 +294,7 @@ impl<'w> Encoder<'w> {
             static_variables,
             ref_args,
             statics_of,
+            fn_flags,
             strict_types,
             returns_ref,
         } = oa;
@@ -355,6 +356,7 @@ impl<'w> Encoder<'w> {
         self.w.u32(*return_mask);
         static_variables.encode(self.w)?;
         self.w.u64(*ref_args);
+        self.w.u32(*fn_flags);
         // Its static variables are those of the function whose code this
         // is (`static_variables_ptr`), found again when that is read back.
         self.w.bool(!statics_of.is_null());
@@ -881,6 +883,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
         let return_mask = self.r.u32()?;
         let static_variables = Vec::decode(self.r)?;
         let ref_args = self.r.u64()?;
+        let fn_flags = self.r.u32()?;
         let statics = self.r.bool()?;
         let strict_types = self.r.bool()?;
         let returns_ref = self.r.bool()?;
@@ -927,6 +930,7 @@ impl<'r, 'a> Decoder<'r, 'a> {
             static_variables,
             ref_args,
             statics_of: std::ptr::null(),
+            fn_flags,
             strict_types,
             returns_ref,
         };

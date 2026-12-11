@@ -5,7 +5,7 @@
 //! path, the part of `zend_system_id` that `ZEND_BIN_ID` fills in php-src.
 //! A cache entry written by a build whose compiler, optimizer or op
 //! semantics differ lands under another system id and is never read, even
-//! when `FORMAT_VERSION` and the package version stay the same.
+//! when the package version stays the same.
 //!
 //! The sources, not the binary: two builds from the same sources (CLI,
 //! CGI, FPM; debug and release) share their entries, as php-src's SAPIs do.

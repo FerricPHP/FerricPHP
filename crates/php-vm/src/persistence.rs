@@ -294,6 +294,7 @@ impl ImageBuilder {
             static_variables: oa.static_variables.clone(),
             ref_args: oa.ref_args,
             statics_of,
+            fn_flags: oa.fn_flags,
             strict_types: oa.strict_types,
             returns_ref: oa.returns_ref,
         })

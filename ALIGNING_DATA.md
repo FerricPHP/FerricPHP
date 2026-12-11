@@ -750,7 +750,8 @@ named under "Verified"). Nothing outside this list belongs to 2a.
   scripts, 45 print what C 8.5 prints; the one left is partial
   application. What that work compiled is compiled the smallest way that
   runs, where noted not as C compiles it, and none of it has been run
-  against the suite (items 6, 7, 9-11, 13, 14b).
+  against the suite (items 6, 7, 9-11, 13, 14a, 14b: what is marked
+  delivered there was checked with a script against C 8.5 only).
   1. Delivered: `$$name` (`ZEND_FETCH_*` with `ZEND_FETCH_LOCAL`, on the
      frame's symbol table), `global $$name`.
   2. Delivered: `compact()`, `extract()`, `get_defined_vars()` (the
@@ -766,18 +767,27 @@ named under "Verified"). Nothing outside this list belongs to 2a.
   6. The pipe operator `|>`: compiled as the call it is
      (`zend_compile_pipe`); the callable is evaluated before the value,
      where C evaluates the value first.
-  7. A constant whose value is a constant expression: compiled as
-     `define()` of it, where C emits `ZEND_DECLARE_CONST`
-     (`ZEND_DECLARE_ATTRIBUTED_CONST` with attributes, which are ignored).
+  7. Delivered: `const X = expr` is `ZEND_DECLARE_CONST`. A value that
+     does not fold is compiled to ops and the op takes their result,
+     where C keeps the constant AST as the op's literal and evaluates it
+     in the handler; the lines are C's (the declaration on the name's
+     line, an error of the evaluation on its node's).
+     `ZEND_DECLARE_ATTRIBUTED_CONST` is not emitted: a constant's
+     attributes are ignored.
   8. Delivered: by-reference list elements (`ZEND_FETCH_LIST_W`,
      `zend_propagate_list_refs`), in `foreach` too.
   9. `=&` to a static property: the slot fetched for writing and
      `ZEND_ASSIGN_REF` on it, where C emits
      `ZEND_ASSIGN_STATIC_PROP_REF`.
-  10. By-reference generators compile and run; they yield by value.
-  11. User functions and closures with `#[\Deprecated]` or
-      `#[\NoDiscard]` compile and run; a call's deprecation or no-discard
-      notice is not raised.
+  10. Delivered: a generator declared by reference yields references
+      (`ZEND_YIELD` of a function with `ZEND_ACC_RETURN_REFERENCE`); what
+      is no variable is yielded by value with C's notice.
+  11. Delivered: a call of a user function, method or closure with
+      `#[\Deprecated]` or `#[\NoDiscard]` raises its notice before the
+      call (`zend_deprecated_function`, `zend_nodiscard_function`); such a
+      callee is called by `ZEND_DO_FCALL` or `ZEND_DO_FCALL_BY_NAME`,
+      never `ZEND_DO_UCALL` (`zend_get_call_op`), and its flags are on
+      the op array (`fn_flags`).
   12. Partial application (`f(?, 1)`, `f(1, ...)`): not compiled
       (`ZEND_SEND_PLACEHOLDER`, `ZEND_CALLABLE_CONVERT_PARTIAL`). Its run
       time ran on the old ops and went with them.
@@ -791,8 +801,7 @@ named under "Verified"). Nothing outside this list belongs to 2a.
       first-class callable `f(...)` is compiled as
       `Closure::fromCallable()` of the callee), `CALLABLE_CONVERT_PARTIAL`
       and `SEND_PLACEHOLDER` (item 12), `DECLARE_CLASS_DELAYED`,
-      `DECLARE_ATTRIBUTED_CONST` (item 7), `TICKS` (`declare(ticks)`
-      compiles and its ticks are not run), `ASSIGN_STATIC_PROP_REF`
+      `DECLARE_ATTRIBUTED_CONST` (item 7), `ASSIGN_STATIC_PROP_REF`
       (item 9), `CALL_TRAMPOLINE` (a trampoline's call runs the magic
       method on C's ops through `Vm::call_pending_ex`, not this op),
       `CHECK_VAR`, `TYPE_ASSERT`, `FRAMELESS_ICALL_0`,
@@ -804,7 +813,10 @@ named under "Verified"). Nothing outside this list belongs to 2a.
       none against the suite: nullsafe `?->` (`ZEND_JMP_NULL`,
       `zend_short_circuiting_commit`); property hooks (each hook's body
       the method it is, `ZEND_INIT_PARENT_PROPERTY_HOOK_CALL`; a hook
-      declared in a trait still sees the trait as `self`); `isset($this)`;
+      declared in a trait runs in the scope of the class using it);
+      `declare(ticks=N)` (`ZEND_TICKS` after each statement and each item
+      of an `echo`, `global`, `static` or `unset` list, the tick functions
+      run by `php_run_ticks`); `isset($this)`;
       `unset(A::$p)`; `A::${expr}`; `@$var`; `__halt_compiler()` and
       `__COMPILER_HALT_OFFSET__`; `${var}` in strings; `$this` where it
       is not guaranteed; named arguments in a call a builtin makes; a

@@ -95,6 +95,10 @@ pub struct OpArray {
     /// `static_variables_ptr`: the function whose static variables these
     /// are (the store the old ops share), null before it is attached.
     pub statics_of: *const crate::func::UserFunction,
+    /// `fn_flags`: the owning function's [`crate::func::flags`], of which
+    /// `ZEND_DO_FCALL` tests `ZEND_ACC_DEPRECATED` and `ZEND_ACC_NODISCARD`
+    /// before the call; 0 before the function is attached.
+    pub fn_flags: u32,
     /// `ZEND_ACC_STRICT_TYPES`: the file declared `strict_types=1`.
     pub strict_types: bool,
     /// `ZEND_ACC_RETURN_REFERENCE`: the function returns by reference (a
@@ -145,6 +149,7 @@ pub(crate) fn trait_method_op_array(
         } else {
             owner
         },
+        fn_flags: base.fn_flags,
         strict_types: base.strict_types,
         returns_ref: base.returns_ref,
     })
@@ -5976,6 +5981,58 @@ unsafe fn init_method_frame(
     }
 }
 
+/// `zend_deprecated_function` and `zend_nodiscard_function` for the user
+/// function `ZEND_DO_FCALL` is about to call: "Function f() is
+/// deprecated", and, with the call's result unused, "The return value of
+/// function f() should either be used or intentionally ignored by casting
+/// it as (void)". A throw (an error handler's) leaves the call unfinished,
+/// for the unwinding to release.
+#[cold]
+#[inline(never)]
+unsafe fn zend_call_notices(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    flags: u32,
+) -> VmResult<()> {
+    // SAFETY: the pending call's frame; its function's op array names the
+    // function it was compiled for, which its class or the function table
+    // keeps.
+    unsafe {
+        let call = (*ex).call;
+        let oa: &OpArray = &*(*call).func.cast::<OpArray>();
+        // The function: the op array's, or a closure's own copy's
+        // (`&closure->func`).
+        let func = if !oa.statics_of.is_null() {
+            std::rc::Rc::increment_strong_count(oa.statics_of);
+            crate::func::Func::User(std::rc::Rc::from_raw(oa.statics_of))
+        } else if !oa.closure_data.is_null() {
+            (*oa.closure_data).func.clone()
+        } else {
+            return Ok(());
+        };
+        (*ex).opline = opline.cast();
+        // The method's class (`fbc->common.scope`); none for a function
+        // or a closure ("Function {closure:...}() is deprecated").
+        let scope = if oa.scope_lc.is_some() && oa.closure_data.is_null() {
+            frame_scope(vm, call)
+        } else {
+            None
+        };
+        let pending = crate::vm::PendingCall {
+            scope,
+            ..crate::vm::PendingCall::new(func)
+        };
+        if flags & crate::func::flags::DEPRECATED != 0 {
+            vm.check_deprecated_call(&pending)?;
+        }
+        if flags & crate::func::flags::NODISCARD != 0 && (*opline).result_type == IS_UNUSED {
+            vm.check_nodiscard_call(&pending)?;
+        }
+        Ok(())
+    }
+}
+
 /// `ZEND_DO_FCALL`: the pending call made: a prepared one through the old
 /// frames' protocol with the sent arguments (the call frame
 /// `EG(current_execute_data)` meanwhile), an internal function as
@@ -5986,6 +6043,12 @@ unsafe fn zend_do_fcall_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *cons
     unsafe {
         let call = (*ex).call;
         if *(*call).func == ZEND_USER_FUNCTION {
+            // `fbc->common.fn_flags & (ZEND_ACC_DEPRECATED | no_discard)`.
+            let flags = (*(*call).func.cast::<OpArray>()).fn_flags;
+            if flags & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD) != 0 {
+                std::hint::cold_path();
+                zend_call_notices(vm, ex, opline, flags)?;
+            }
             return zend_do_ucall_handler(vm, ex, opline);
         }
         // `ZVAL_NULL(ret)` before a function that is not user code runs: a
@@ -8315,22 +8378,55 @@ unsafe fn zend_bind_lexical_handler(
     }
 }
 
+/// `ZEND_TICKS`: every N-th one (`extended_value`) runs the tick functions
+/// (`zend_ticks_function`, `php_run_ticks`), fibers not switched meanwhile.
+#[inline(always)]
+unsafe fn zend_ticks_handler(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+    // SAFETY: the op's `extended_value`.
+    unsafe {
+        vm.ticks_count = vm.ticks_count.wrapping_add(1);
+        if vm.ticks_count >= (*opline).extended_value {
+            vm.ticks_count = 0;
+            (*ex).opline = opline.cast();
+            vm.run_ticks((*opline).extended_value)?;
+        }
+        next(opline)
+    }
+}
+
 /// `ZEND_DECLARE_CONST`: the constant registered
 /// (`zend_register_constant`: "Constant %s already defined" when it is).
+/// Its value is a literal, or what the ops of a constant expression left
+/// in a temporary (C keeps the expression as a literal and evaluates it
+/// here, `zval_update_constant_ex`).
 #[inline(always)]
-unsafe fn zend_declare_const_handler(
+unsafe fn zend_declare_const_handler<const T2: u8>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
 ) -> Body {
-    // SAFETY: the op's literals.
+    // SAFETY: the op's literals and its temporary.
     unsafe {
         (*ex).opline = opline.cast();
         let name = (*rt_constant(opline, (*opline).op1))
             .as_str()
             .cloned()
             .unwrap_or_else(ZStr::empty);
-        let v = (*rt_constant(opline, (*opline).op2)).clone();
+        let v = if T2 == IS_CONST {
+            (*rt_constant(opline, (*opline).op2)).clone()
+        } else {
+            let p = ex_var(ex, (*opline).op2);
+            if T2 == IS_CV {
+                (*p).deref()
+            } else {
+                let v = ptr::replace(p, Value::UNDEF);
+                if v.is_reference() {
+                    v.deref()
+                } else {
+                    v
+                }
+            }
+        };
         vm.declare_constant(name, v)?;
         next(opline)
     }
@@ -13543,7 +13639,12 @@ impl OpBody for DoFcall {
             // A function on C's ops entered here; an internal one, or a call
             // the old protocol prepared, by its own handler.
             if *(*(*ex).call).func == ZEND_USER_FUNCTION {
-                return zend_do_ucall_handler(vm, ex, opline);
+                // (`ZEND_ACC_DEPRECATED`, `ZEND_ACC_NODISCARD`: its notice
+                // first, out of line.)
+                let flags = (*(*(*ex).call).func.cast::<OpArray>()).fn_flags;
+                if flags & (crate::func::flags::DEPRECATED | crate::func::flags::NODISCARD) == 0 {
+                    return zend_do_ucall_handler(vm, ex, opline);
+                }
             }
             Ok(Flow::Tail(tc_cold::<DoFcallOther> as Handler))
         }
@@ -14767,12 +14868,20 @@ impl OpBody for BindLexical {
         unsafe { zend_bind_lexical_handler(vm, ex, opline) }
     }
 }
-struct DeclareConst;
-impl OpBody for DeclareConst {
+struct Ticks;
+impl OpBody for Ticks {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_declare_const_handler(vm, ex, opline) }
+        unsafe { zend_ticks_handler(vm, ex, opline) }
+    }
+}
+struct DeclareConst<const T2: u8>;
+impl<const T2: u8> OpBody for DeclareConst<T2> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_declare_const_handler::<T2>(vm, ex, opline) }
     }
 }
 struct GetType<const T1: u8>;
@@ -15131,7 +15240,13 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
         op::FAST_RET => Some(h!(FastRet)),
         op::DISCARD_EXCEPTION => Some(h!(DiscardException)),
         op::GET_TYPE => by_t1!(GetType),
-        op::DECLARE_CONST => Some(h!(DeclareConst)),
+        op::TICKS => Some(h!(Ticks)),
+        op::DECLARE_CONST => match opline.op2_type {
+            IS_CONST => Some(h!(DeclareConst<IS_CONST>)),
+            IS_TMP_VAR | IS_VAR => Some(h!(DeclareConst<IS_TMP_VAR>)),
+            IS_CV => Some(h!(DeclareConst<IS_CV>)),
+            _ => None,
+        },
         op::DECLARE_LAMBDA_FUNCTION => Some(h!(DeclareLambdaFunction)),
         op::DECLARE_FUNCTION if opline.op1_type == IS_CONST => Some(h!(DeclareFunction)),
         op::DEFINED if opline.op1_type == IS_CONST => {
@@ -17001,6 +17116,7 @@ pub fn build_op_array(
         static_variables: c.static_variables,
         ref_args: 0,
         statics_of: ptr::null(),
+        fn_flags: 0,
         strict_types: c.strict_types,
         returns_ref: c.returns_ref,
         cache: (0..c.cache_size / 8)
@@ -17309,6 +17425,7 @@ pub(crate) fn attach_unit_op_arrays(
                 continue;
             }
             f.statics_of = std::rc::Rc::as_ptr(&u);
+            f.fn_flags = u.flags;
             attach_arg_info(&mut f, &u.params, u.return_type.as_ref());
             let _ = u.code.zend.set(f);
         }
@@ -17375,6 +17492,7 @@ pub(crate) fn build_unit_op_array(
                 None => {}
             }
             f.statics_of = std::rc::Rc::as_ptr(&u);
+            f.fn_flags = u.flags;
             attach_arg_info(&mut f, &u.params, u.return_type.as_ref());
             let _ = u.code.zend.set(f);
         }
@@ -17460,6 +17578,7 @@ pub(crate) fn attach_closure_body(
     }
     f.function_name = u.name.clone();
     f.statics_of = std::rc::Rc::as_ptr(&u);
+    f.fn_flags = u.flags;
     attach_arg_info(&mut f, &u.params, u.return_type.as_ref());
     let _ = u.code.zend.set(f);
 }
@@ -17620,6 +17739,7 @@ mod tests {
             scope_lc: None,
             static_variables: Vec::new(),
             statics_of: std::ptr::null(),
+            fn_flags: 0,
             ref_args: 0,
             arg_info: Vec::new(),
             has_type_hints: false,
@@ -17725,6 +17845,7 @@ mod tests {
             static_variables: Vec::new(),
             ref_args: 0,
             statics_of: std::ptr::null(),
+            fn_flags: 0,
             arg_info: Vec::new(),
             has_type_hints: false,
             return_type: None,
@@ -18128,10 +18249,62 @@ unsafe fn zend_generator_create_handler(
     }
 }
 
-/// `ZEND_YIELD` (a by-value generator): the previous value and key
-/// released, the new value (`null` when none) and key (or the next integer
-/// key) stored, the send target set to `null` when the result is used,
-/// `EX(opline)` stepped past the yield, and `execute_ex` returned from.
+/// `ZEND_YIELD`'s value in a generator declared by reference
+/// (`ZEND_ACC_RETURN_REFERENCE`): the variable's reference (the variable
+/// made one, `ZVAL_MAKE_REF_EX`). A literal or a temporary, and a call's
+/// result that is no reference (`ZEND_RETURNS_FUNCTION`), is yielded by
+/// value after the notice "Only variable references should be yielded by
+/// reference".
+#[cold]
+#[inline(never)]
+unsafe fn zend_yield_by_ref_value(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> VmResult<Value> {
+    use crate::zend_op::IS_VAR;
+    // SAFETY: the op's operand, as `pass_two` made it.
+    unsafe {
+        let t1 = (*opline).op1_type;
+        let notice = |vm: &mut Vm| {
+            vm.error(
+                crate::errors::level::NOTICE,
+                "Only variable references should be yielded by reference",
+            )
+        };
+        if t1 & (IS_CONST | IS_TMP_VAR) != 0 {
+            notice(vm)?;
+            return Ok(if t1 == IS_CONST {
+                (*rt_constant(opline, (*opline).op1)).clone()
+            } else {
+                ptr::replace(ex_var(ex, (*opline).op1), Value::UNDEF)
+            });
+        }
+        let p = ex_var(ex, (*opline).op1);
+        let value_ptr = if t1 == IS_VAR { var_ptr(p) } else { p };
+        if t1 == IS_VAR && (*opline).extended_value == 1 && !(*value_ptr).is_reference() {
+            notice(vm)?;
+            let v = (*value_ptr).clone();
+            free_var_ptr(p);
+            return Ok(v);
+        }
+        // (`BP_VAR_W`: an undefined variable is `null`.)
+        if (*value_ptr).is_undef() {
+            php_runtime::Slot::from_mut(&mut *value_ptr).set(Value::Null);
+        }
+        let r = php_runtime::Slot::from_mut(&mut *value_ptr).make_ref();
+        if t1 == IS_VAR {
+            free_var_ptr(p);
+        }
+        Ok(Value::Reference(r))
+    }
+}
+
+/// `ZEND_YIELD`: the previous value and key released, the new value
+/// (`null` when none; in a generator declared by reference
+/// [`zend_yield_by_ref_value`]) and key (or the next integer key) stored,
+/// the send target set to `null` when the result is used, `EX(opline)`
+/// stepped past the yield, and `execute_ex` returned from.
 #[inline(never)]
 unsafe fn zend_yield_handler<const T1: u8, const T2: u8>(
     vm: &mut Vm,
@@ -18150,6 +18323,9 @@ unsafe fn zend_yield_handler<const T1: u8, const T2: u8>(
         }
         let value = if T1 == IS_UNUSED {
             Value::Null
+        } else if (*(*ex).func.cast::<OpArray>()).returns_ref {
+            std::hint::cold_path();
+            zend_yield_by_ref_value(vm, ex, opline)?
         } else {
             let p = operand::<T1>(ex, opline, (*opline).op1);
             if T1 == IS_TMP_VAR {

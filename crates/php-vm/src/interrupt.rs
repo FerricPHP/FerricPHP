@@ -424,9 +424,6 @@ pub type TickFn = fn(&mut Vm, i64) -> VmResult<()>;
 #[derive(Clone, Debug)]
 pub struct UserTick {
     pub(crate) callable: Value,
-    /// (Not read while `declare(ticks)` is not run on C's ops: the
-    /// arguments `register_tick_function()` was given.)
-    #[allow(dead_code)]
     pub(crate) args: Vec<Value>,
     pub(crate) calling: bool,
 }
@@ -850,6 +847,46 @@ pub fn clear_interrupt() {
             s.timed_out.store(false, Ordering::Release);
             s.interrupt.store(false, Ordering::Release);
         });
+    }
+}
+
+impl Vm {
+    /// `php_run_ticks(count)`, what `ZEND_TICKS` calls every N-th time
+    /// (`zend_ticks_function`): each extension tick handler
+    /// (`php_add_tick_function`) with N, then
+    /// `run_user_tick_functions`: each `register_tick_function()` entry
+    /// that is not running already (`user_tick_function_call`'s guard
+    /// against re-entry), with the arguments it was registered with. A
+    /// throw from one ends the tick; fibers are not switched meanwhile
+    /// (`zend_fiber_switch_block`).
+    pub(crate) fn run_ticks(&mut self, n: u32) -> VmResult<()> {
+        self.fiber_switch_block += 1;
+        let r = self.run_ticks_blocked(n);
+        self.fiber_switch_block -= 1;
+        r
+    }
+
+    fn run_ticks_blocked(&mut self, n: u32) -> VmResult<()> {
+        for f in self.tick_hooks.clone() {
+            f(self, i64::from(n))?;
+        }
+        // (`zend_llist_apply`: an entry registered by a tick function is
+        // reached in this same pass.)
+        let mut i = 0;
+        while i < self.user_ticks.len() {
+            if !self.user_ticks[i].calling {
+                self.user_ticks[i].calling = true;
+                let callable = self.user_ticks[i].callable.clone();
+                let args = self.user_ticks[i].args.clone();
+                let r = self.call_value(&callable, args);
+                if let Some(e) = self.user_ticks.get_mut(i) {
+                    e.calling = false;
+                }
+                r?;
+            }
+            i += 1;
+        }
+        Ok(())
     }
 }
 

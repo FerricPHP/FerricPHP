@@ -4,10 +4,13 @@
 //! `opcache.file_cache` stores bytecode (as `zend_file_cache.c` does)
 //! rather than source that has to be compiled again.
 //!
-//! An image is `FORMAT_VERSION`, the string table, then the body
-//! ([`graph`]). The file header around it (magic, system id, timestamp,
-//! checksum) belongs to `php-opcache`'s file cache; [`format_id`] is the
-//! part of the system id that names this encoding.
+//! An image is the string table, then the body ([`graph`]). The file
+//! header around it (magic, system id, timestamp, checksum) belongs to
+//! `php-opcache`'s file cache; [`format_id`] is the part of the system id
+//! that names this encoding. As in php-src, the system id alone says
+//! whether an entry is this build's (`zend_file_cache_script_load`
+//! compares `info.system_id` with `zend_system_id`): an image carries no
+//! version of its own.
 //!
 //! ref: `ext/opcache/zend_file_cache.c`
 
@@ -19,30 +22,25 @@ use crate::compiler::CompiledUnit;
 use crate::persistence::PersistentDeclarations;
 use codec::{DResult, DecodeError, EResult, Reader, Writer};
 
-/// Version of the encoding. Bump it whenever the encoding of any type
-/// changes (a field, a variant, a tag), so stale cache files are
-/// rejected instead of misread.
-pub const FORMAT_VERSION: u32 = 7;
-
-/// Identifies this encoding for the cache's system id: the format
-/// version, the engine version and the build id (a hash of the engine's
-/// sources, `build.rs`; php-src's `ZEND_BIN_ID`). A cache directory shared
-/// by two builds keeps their entries apart, also when only the compiler,
-/// the optimizer or the meaning of an op changed.
+/// Identifies this encoding for the cache's system id: the engine version
+/// (php-src's `PHP_VERSION`) and the build id (a hash of the engine's
+/// sources, `build.rs`; php-src's `ZEND_EXTENSION_BUILD_ID` and
+/// `ZEND_BIN_ID`). A cache directory shared by two builds keeps their
+/// entries apart whenever the encoding of a type, the compiler, the
+/// optimizer or the meaning of an op changed.
 #[must_use]
 pub fn format_id() -> String {
     format!(
-        "phprust-bytecode-{FORMAT_VERSION}-{}-{}",
+        "phprust-bytecode-{}-{}",
         env!("CARGO_PKG_VERSION"),
         env!("PHPRUST_BUILD_ID")
     )
 }
 
-/// Frames an encoded graph: the version, the string table, the body.
+/// Frames an encoded graph: the string table, the body.
 fn frame(w: Writer) -> Vec<u8> {
     let (table, body) = w.finish();
-    let mut out = Vec::with_capacity(4 + 8 + table.len() + body.len());
-    out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    let mut out = Vec::with_capacity(8 + table.len() + body.len());
     out.extend_from_slice(&(table.len() as u64).to_le_bytes());
     out.extend_from_slice(&table);
     out.extend_from_slice(&body);
@@ -51,13 +49,7 @@ fn frame(w: Writer) -> Vec<u8> {
 
 /// Splits an image made by [`frame`] into its string table and body.
 fn unframe(image: &[u8]) -> DResult<(&[u8], &[u8])> {
-    let (version, rest) = image
-        .split_first_chunk::<4>()
-        .ok_or(DecodeError("truncated header"))?;
-    if u32::from_le_bytes(*version) != FORMAT_VERSION {
-        return Err(DecodeError("format version mismatch"));
-    }
-    let (table_len, rest) = rest
+    let (table_len, rest) = image
         .split_first_chunk::<8>()
         .ok_or(DecodeError("truncated header"))?;
     let table_len =
@@ -83,7 +75,7 @@ pub fn encode(unit: &CompiledUnit) -> EResult<Vec<u8>> {
 /// any other unit and has empty runtime caches.
 ///
 /// # Errors
-/// When the image is from another format version, truncated or malformed.
+/// When the image is truncated or malformed.
 pub fn decode(image: &[u8]) -> DResult<CompiledUnit> {
     let (table, body) = unframe(image)?;
     let mut r = Reader::new(table, body)?;
@@ -109,7 +101,7 @@ pub fn encode_declarations(declarations: &PersistentDeclarations) -> EResult<Vec
 /// shares nothing with the process that wrote it.
 ///
 /// # Errors
-/// When the image is from another format version, truncated or malformed.
+/// When the image is truncated or malformed.
 pub fn decode_declarations(image: &[u8]) -> DResult<PersistentDeclarations> {
     let (table, body) = unframe(image)?;
     let mut r = Reader::new(table, body)?;
@@ -314,16 +306,17 @@ mod tests {
     }
 
     #[test]
-    fn foreign_versions_and_garbage_are_rejected() {
+    fn truncated_images_and_garbage_are_rejected() {
         let unit = compile_src("<?php echo 1 + 2;", 0);
         let mut image = encode(&unit).expect("encode");
         assert!(decode(&image).is_ok());
         assert!(decode(&image[..image.len() - 1]).is_err());
         assert!(decode(&[]).is_err());
-        image[0] ^= 0xff;
+        // A string table said to be longer than the image.
+        image[7] ^= 0xff;
         assert_eq!(
             decode(&image).err(),
-            Some(DecodeError("format version mismatch"))
+            Some(DecodeError("string table exceeds image"))
         );
     }
 }

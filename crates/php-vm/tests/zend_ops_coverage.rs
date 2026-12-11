@@ -2694,3 +2694,365 @@ done
 "#
     );
 }
+
+/// const X = expr (ZEND_DECLARE_CONST of a value that is a constant
+/// expression): arithmetic, other constants, arrays, enum cases, new, in a
+/// namespace; a redeclaration warns on the name line, and an error of the
+/// evaluation is reported on the line of the node that raised it.
+#[test]
+fn const_declarations_with_expression_values() {
+    let out = run_on_zend_ops(
+        r#"<?php
+namespace App;
+enum E: string { case A = 'a'; }
+class K { const X = 2; function __construct(public int $n = 0) {} }
+const A = 1 + 2;
+const B = A * 2, C = B . 'x';
+const ARR = [A, B, 'k' => K::X];
+const EN = E::A;
+const OBJ = new K(7);
+const NEG = -A;
+const S = 'v=' . K::X;
+const T = A > 2 ? 'big' : 'small';
+const U = ARR['k'] ?? 9;
+var_dump(A, B, C, ARR, EN, OBJ->n, NEG, S, T, U, \App\A, \defined('App\A'), \constant('App\B'));
+const A = 99;
+var_dump(A);
+try { echo UNDEF_CONST; } catch (\Error $e) { echo \get_class($e), ': ', $e->getMessage(), ' line ', $e->getLine(), "\n"; }
+const
+   LATE =
+   K::X +
+   MISSING;
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"int(3)
+int(6)
+string(2) "6x"
+array(3) {
+  [0]=>
+  int(3)
+  [1]=>
+  int(6)
+  ["k"]=>
+  int(2)
+}
+enum(App\E::A)
+int(7)
+int(-3)
+string(3) "v=2"
+string(3) "big"
+int(2)
+int(3)
+bool(true)
+int(6)
+
+Warning: Constant app\A already defined, this will be an error in PHP 9 in t.php on line 15
+int(3)
+Error: Undefined constant "App\UNDEF_CONST" line 17
+
+Fatal error: Uncaught Error: Undefined constant "App\MISSING" in t.php:21
+Stack trace:
+#0 {main}
+  thrown in t.php on line 21
+"#
+    );
+}
+
+/// declare(ticks=N): ZEND_TICKS after each statement (each item of an echo
+/// list too), in functions, methods and closures declared under it;
+/// register_tick_function with arguments, unregister, the block form
+/// restoring the outer N.
+#[test]
+fn declare_ticks_runs_tick_functions() {
+    let out = run_on_zend_ops(
+        r#"<?php
+declare(ticks=1);
+function tk($tag = 'tick') { echo "$tag\n"; }
+register_tick_function('tk');
+$a = 1;
+$b = 2;
+function f() { $x = 1; $y = 2; return $x + $y; }
+echo f(), "\n";
+if ($a) { echo "in if\n"; }
+for ($i = 0; $i < 2; $i++) { echo "loop $i\n"; }
+class K { function m() { echo "m\n"; return 1; } static function s() { $z = 1; } }
+(new K)->m(); K::s();
+$c = function() { echo "closure\n"; }; $c();
+unregister_tick_function('tk');
+echo "no more\n";
+register_tick_function('tk', 'with-arg');
+echo "again\n";
+unregister_tick_function('tk');
+declare(ticks=2) { echo "t2a\n"; echo "t2b\n"; echo "t2c\n"; }
+echo "end\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"tick
+tick
+tick
+tick
+tick
+3tick
+
+tick
+in if
+tick
+loop 0
+tick
+loop 1
+tick
+tick
+m
+tick
+tick
+tick
+tick
+tick
+closure
+tick
+tick
+no more
+with-arg
+again
+with-arg
+t2a
+t2b
+t2c
+end
+"#
+    );
+}
+
+/// A tick function registered by a tick function runs in the same pass; one
+/// that throws ends the tick and the exception is caught where the
+/// statement is.
+#[test]
+fn tick_functions_registered_from_a_tick_and_throwing() {
+    let out = run_on_zend_ops(
+        r#"<?php
+function t() { static $n = 0; $n++; echo "[t$n]"; if ($n == 3) { register_tick_function(function() { echo "[u]"; }); } }
+register_tick_function('t');
+echo "before\n";
+declare(ticks=3);
+$a = 1; $b = 2; $c = 3; $d = 4; $e = 5; $f = 6; $g = 7; $h = 8; $i = 9;
+echo "\n";
+namespace_like();
+function namespace_like() { echo "fn\n"; }
+try { declare(ticks=1) { register_tick_function(function() { throw new Exception("from tick"); }); $x = 1; echo "not reached\n"; } } catch (Exception $e) { echo "\ncaught ", $e->getMessage(), " line ", $e->getLine(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"before
+[t1][t2][t3][u]
+fn
+[t4][u][t5][u]
+caught from tick line [t6][u]
+Fatal error: Uncaught Exception: from tick in t.php:10
+Stack trace:
+#0 t.php(10): {closure:t.php:10}()
+#1 {main}
+  thrown in t.php on line 10
+"#
+    );
+}
+
+/// A call of a user function, method or closure with #[Deprecated] or
+/// #[NoDiscard] raises its notice (zend_deprecated_function,
+/// zend_nodiscard_function) before the call, by ZEND_DO_FCALL and
+/// ZEND_DO_FCALL_BY_NAME and from builtins; a (void) cast or a used result
+/// quiets NoDiscard; an error handler that throws stops the call.
+#[test]
+fn deprecated_and_nodiscard_notices() {
+    let out = run_on_zend_ops(
+        r#"<?php
+#[\Deprecated]
+function old1() { return 1; }
+#[\Deprecated("use new2()", since: "2.0")]
+function old2($a) { return $a; }
+#[\NoDiscard]
+function keep() { return 5; }
+#[\NoDiscard("it matters")]
+function keep2() { return 6; }
+class K {
+    #[\Deprecated(message: "gone")]
+    function m() { return 'm'; }
+    #[\Deprecated]
+    static function s() { return 's'; }
+    #[\NoDiscard]
+    function nd() { return 'nd'; }
+    function plain() { return $this->m() . self::s(); }
+    #[\Deprecated]
+    private function p() { return 'p'; }
+    function callp() { return $this->p(); }
+}
+echo old1(), "\n";
+echo old2(3), "\n";
+keep();
+$x = keep();
+keep2();
+(void) keep2();
+$k = new K;
+echo $k->m(), K::s(), $k->plain(), $k->callp(), "\n";
+$k->nd();
+$v = $k->nd();
+$f = 'old1'; echo $f(), "\n";
+echo call_user_func('old2', 4), "\n";
+echo array_sum(array_map('old2', [1, 2])), "\n";
+$c = #[\Deprecated] function() { return 'c'; };
+echo $c(), "\n";
+set_error_handler(function($no, $msg, $file, $line) { throw new ErrorException($msg, 0, $no, $file, $line); });
+try { old2(old1()); } catch (ErrorException $e) { echo "thrown: ", $e->getMessage(), " @", $e->getLine(), "\n"; }
+try { keep(); } catch (ErrorException $e) { echo "thrown: ", $e->getMessage(), "\n"; }
+restore_error_handler();
+function gen() { yield 1; }
+echo "done\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"
+Deprecated: Function old1() is deprecated in t.php on line 22
+1
+
+Deprecated: Function old2() is deprecated since 2.0, use new2() in t.php on line 23
+3
+
+Warning: The return value of function keep() should either be used or intentionally ignored by casting it as (void) in t.php on line 24
+
+Warning: The return value of function keep2() should either be used or intentionally ignored by casting it as (void), it matters in t.php on line 26
+
+Deprecated: Method K::m() is deprecated, gone in t.php on line 29
+m
+Deprecated: Method K::s() is deprecated in t.php on line 29
+s
+Deprecated: Method K::m() is deprecated, gone in t.php on line 17
+
+Deprecated: Method K::s() is deprecated in t.php on line 17
+ms
+Deprecated: Method K::p() is deprecated in t.php on line 20
+p
+
+Warning: The return value of method K::nd() should either be used or intentionally ignored by casting it as (void) in t.php on line 30
+
+Deprecated: Function old1() is deprecated in t.php on line 32
+1
+
+Deprecated: Function old2() is deprecated since 2.0, use new2() in t.php on line 33
+4
+
+Deprecated: Function old2() is deprecated since 2.0, use new2() in t.php on line 34
+
+Deprecated: Function old2() is deprecated since 2.0, use new2() in t.php on line 34
+3
+
+Deprecated: Function {closure:t.php:35}() is deprecated in t.php on line 36
+c
+thrown: Function old1() is deprecated @38
+thrown: The return value of function keep() should either be used or intentionally ignored by casting it as (void)
+done
+"#
+    );
+}
+
+/// A generator declared by reference yields its variables by reference
+/// (ZEND_YIELD with ZEND_ACC_RETURN_REFERENCE): foreach by reference writes
+/// through, a literal, temporary or by-value call result is yielded by
+/// value with a notice, its return is by value.
+#[test]
+fn generators_declared_by_reference_yield_references() {
+    let out = run_on_zend_ops(
+        r#"<?php
+function &gen(array &$a) { foreach ($a as $k => &$v) { yield $k => $v; } }
+$arr = [1, 2, 3];
+foreach (gen($arr) as $k => &$v) { $v *= 10; }
+unset($v);
+var_dump($arr);
+function &counter() { $n = 0; while ($n < 3) { yield $n; } return 'done'; }
+foreach (counter() as &$c) { $c++; echo $c, " "; }
+echo "\n";
+class Box { public $items = ['a' => 1, 'b' => 2]; public static $s = 5;
+  function &each() { foreach ($this->items as $k => $_) { yield $k => $this->items[$k]; } }
+  function &stat() { yield self::$s; } }
+$b = new Box;
+foreach ($b->each() as $k => &$it) { $it = "$k!"; }
+unset($it);
+var_dump($b->items);
+foreach ($b->stat() as &$sv) { $sv = 50; }
+unset($sv);
+var_dump(Box::$s);
+function val() { return 7; }
+function &refret() { static $x = 1; return $x; }
+function &mixed() { yield 5; yield val(); yield refret(); $l = 1; yield $l + 1; yield; }
+foreach (mixed() as $m) { var_dump($m); }
+$g = mixed(); var_dump($g->current()); $g->next(); var_dump($g->current());
+function &byval_iter() { $x = 1; yield $x; var_dump($x); }
+foreach (byval_iter() as $q) { $q = 99; }
+function plain() { yield 1; }
+try { foreach (plain() as &$p) {} } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+function &withret() { $x = 3; yield $x; return $x; }
+$w = withret(); foreach ($w as &$r) { $r = 9; } var_dump($w->getReturn());
+$cl = function &() use (&$arr) { foreach ($arr as &$e) { yield $e; } };
+foreach ($cl() as &$e2) { $e2 += 1; }
+unset($e2);
+var_dump($arr);
+function &sender() { $x = 1; $got = yield $x; echo "got $got, x=$x\n"; }
+$s = sender(); $cur = &$s->current(); $s->send('hi');
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"array(3) {
+  [0]=>
+  int(10)
+  [1]=>
+  int(20)
+  [2]=>
+  int(30)
+}
+1 2 3 
+array(2) {
+  ["a"]=>
+  string(2) "a!"
+  ["b"]=>
+  string(2) "b!"
+}
+int(50)
+
+Notice: Only variable references should be yielded by reference in t.php on line 22
+int(5)
+
+Notice: Only variable references should be yielded by reference in t.php on line 22
+int(7)
+int(1)
+
+Notice: Only variable references should be yielded by reference in t.php on line 22
+int(2)
+NULL
+
+Notice: Only variable references should be yielded by reference in t.php on line 22
+int(5)
+
+Notice: Only variable references should be yielded by reference in t.php on line 22
+int(7)
+int(1)
+Exception: You can only iterate a generator by-reference if it declared that it yields by-reference
+int(9)
+array(3) {
+  [0]=>
+  int(11)
+  [1]=>
+  int(21)
+  [2]=>
+  int(31)
+}
+
+Notice: Only variables should be assigned by reference in t.php on line 36
+got hi, x=1
+"#
+    );
+}

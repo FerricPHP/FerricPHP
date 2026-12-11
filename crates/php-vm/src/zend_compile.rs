@@ -239,6 +239,14 @@ pub struct ZendCompile {
     /// `CG(memoize_mode)`: 0 none, [`MEMOIZE_COMPILE`] or
     /// [`MEMOIZE_FETCH`] (`??=` compiles its target twice).
     memoize_mode: u8,
+    /// `ZEND_ACC_DEPRECATED` or `ZEND_ACC_NODISCARD`: the function has
+    /// `#[\Deprecated]` or `#[\NoDiscard]`, so a call of it is made by
+    /// `ZEND_DO_FCALL_BY_NAME`, which raises the notice
+    /// (`zend_get_call_op`).
+    pub call_notice: bool,
+    /// `FC(declarables).ticks`: N of the `declare(ticks=N)` in effect (0:
+    /// none); a `ZEND_TICKS` follows each statement compiled under it.
+    pub ticks: u32,
     /// `CG(short_circuiting_opnums)`: the `ZEND_JMP_NULL`s of the nullsafe
     /// chain being compiled, their target and result set when its
     /// outermost node is done (`zend_short_circuiting_commit`).
@@ -1806,8 +1814,10 @@ impl ZendCompile {
                 Ok(r)
             }
             ExprKind::Yield { key, value } => {
-                // `zend_compile_yield` (a by-reference generator's: not
-                // ported yet).
+                // `zend_compile_yield`: in a generator declared by
+                // reference a variable is fetched for writing
+                // (`zend_compile_var(BP_VAR_W, by_ref)`), and a call's
+                // result is marked (`ZEND_RETURNS_FUNCTION`).
                 if !self.is_generator {
                     return Err(unsup());
                 }
@@ -1815,12 +1825,44 @@ impl ZendCompile {
                     Some(k) => self.compile_expr(k)?,
                     None => Znode::Unused,
                 };
+                let mut returns_function = false;
                 let v = match value {
+                    Some(v) if self.returns_ref => match &v.kind {
+                        ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
+                            Znode::Cv(self.lookup_cv(&n.name))
+                        }
+                        // (A nullsafe chain is a compile error: the old
+                        // compiler's.)
+                        ExprKind::Dim { .. }
+                        | ExprKind::Var(_)
+                        | ExprKind::StaticProp { .. }
+                        | ExprKind::Prop {
+                            nullsafe: false, ..
+                        } => match self.compile_send_ref_var(v)? {
+                            Some(n) => n,
+                            None => self.compile_expr(v)?,
+                        },
+                        ExprKind::Call { .. }
+                        | ExprKind::MethodCall { .. }
+                        | ExprKind::StaticCall { .. } => {
+                            // The call's result a `VAR` (`BP_VAR_W`).
+                            self.func_arg = true;
+                            let r = self.compile_expr(v);
+                            self.func_arg = false;
+                            returns_function = true;
+                            r?
+                        }
+                        _ => self.compile_expr(v)?,
+                    },
                     Some(v) => self.compile_expr(v)?,
                     None => Znode::Unused,
                 };
                 self.line = e.span.line;
-                Ok(self.emit_op(op::YIELD, v, k, true).1)
+                let (at, r) = self.emit_op(op::YIELD, v, k, true);
+                if returns_function {
+                    self.ops[at].extended_value = ZEND_RETURNS_FUNCTION;
+                }
+                Ok(r)
             }
             ExprKind::YieldFrom(inner) => {
                 // `zend_compile_yield_from`.
@@ -1941,7 +1983,7 @@ impl ZendCompile {
                 if f.variadic && r.last() == Some(&true) {
                     r.resize(r.len().max(num_args as usize), true);
                 }
-                (f.num_args, f.vars.len() as u32, f.t, r)
+                (f.num_args, f.vars.len() as u32, f.t, r, f.call_notice)
             })
         else {
             // Declared in the file but not compiled yet (a recursive or
@@ -1957,7 +1999,7 @@ impl ZendCompile {
             }
             return self.compile_call_by_name(&resolved, lc, None, args);
         };
-        let (fn_num_args, fn_last_var, fn_t, ref_params) = finalized;
+        let (fn_num_args, fn_last_var, fn_t, ref_params, call_notice) = finalized;
         let line = self.line;
         let (init, _) = self.emit_op(
             op::INIT_FCALL,
@@ -1979,8 +2021,14 @@ impl ZendCompile {
             * size_of::<Value>() as u32;
         (self.ops[init].op1, self.ops[init].extended_value) = (used, num_args);
         self.line = line;
-        // `zend_compile_call_common`: the call's result a `VAR`.
-        let at = self.get_next_op(op::DO_UCALL);
+        // `zend_compile_call_common`: the call's result a `VAR`
+        // (`zend_get_call_op`: `ZEND_DO_FCALL_BY_NAME` for a deprecated or
+        // no-discard function, which raises its notice).
+        let at = self.get_next_op(if call_notice {
+            op::DO_FCALL_BY_NAME
+        } else {
+            op::DO_UCALL
+        });
         let r = self.get_temporary_variable();
         let o = &mut self.ops[at];
         // Read (`BP_VAR_R`): the result a temporary (`zend_compile_call_common`).
@@ -4314,6 +4362,7 @@ impl ZendCompile {
         let mut f = ZendCompile {
             ns: self.ns.clone(),
             strict_types: self.strict_types,
+            ticks: self.ticks,
             assertions: self.assertions,
             halt_offset: self.halt_offset,
             return_type,
@@ -5585,6 +5634,7 @@ impl ZendCompile {
         let mut f = ZendCompile {
             ns: self.ns.clone(),
             strict_types: self.strict_types,
+            ticks: self.ticks,
             assertions: self.assertions,
             halt_offset: self.halt_offset,
             return_type,
@@ -5605,6 +5655,7 @@ impl ZendCompile {
         // The functions declared before it are known in its body too.
         f.functions = std::mem::take(&mut self.functions);
         f.is_generator = d.is_generator;
+        f.call_notice = self.has_call_attribute(&d.attributes);
         f.returns_ref = d.by_ref;
         let r = (|| {
             f.compile_params(&d.params)?;
@@ -5708,6 +5759,7 @@ impl ZendCompile {
             anon_class: self.anon_class.clone(),
             declared: self.declared.clone(),
             strict_types: self.strict_types,
+            ticks: self.ticks,
             assertions: self.assertions,
             halt_offset: self.halt_offset,
             ..ZendCompile::default()
@@ -5751,6 +5803,7 @@ impl ZendCompile {
         let mut f = ZendCompile {
             ns: self.ns.clone(),
             strict_types: self.strict_types,
+            ticks: self.ticks,
             assertions: self.assertions,
             halt_offset: self.halt_offset,
             return_type,
@@ -5919,7 +5972,33 @@ impl ZendCompile {
                 }
             });
         }
+        // `FC(declarables).ticks && !zend_is_unticked_stmt(ast)`.
+        if r.is_ok()
+            && self.ticks != 0
+            && !matches!(s.kind, StmtKind::Block(_) | StmtKind::Label(_))
+        {
+            self.emit_tick();
+        }
         r
+    }
+
+    /// The tick between two statements C's parser makes of one of ours
+    /// (`echo a, b;`, `global $a, $b;`, `static $a, $b;`, `unset($a, $b);`:
+    /// a statement list each): before every element but the first.
+    fn tick_between(&mut self, i: usize) {
+        if i > 0 && self.ticks != 0 {
+            self.emit_tick();
+        }
+    }
+
+    /// `zend_emit_tick`: `ZEND_TICKS` with N in `extended_value`, unless
+    /// the op before it is one (the statement `declare()` is of).
+    fn emit_tick(&mut self) {
+        if self.ops.last().is_some_and(|o| o.opcode == op::TICKS) {
+            return;
+        }
+        let at = self.get_next_op(op::TICKS);
+        self.ops[at].extended_value = self.ticks;
     }
 
     /// [`ZendCompile::compile_stmt`]'s body.
@@ -6081,7 +6160,8 @@ impl ZendCompile {
                 // `IS_INDIRECT` slot), made a reference. A variable variable
                 // at file scope: [`Self::compile_global_var_var`]; in a
                 // function (its symbol table) not ported yet.
-                for v in vars {
+                for (i, v) in vars.iter().enumerate() {
+                    self.tick_between(i);
                     if let ExprKind::Var(VarName::Expr(name)) = &v.kind {
                         self.compile_global_var_var(name, v.span.line)?;
                         continue;
@@ -6106,7 +6186,8 @@ impl ZendCompile {
                 Ok(())
             }
             StmtKind::Static(vars) => {
-                for sv in vars {
+                for (i, sv) in vars.iter().enumerate() {
+                    self.tick_between(i);
                     self.compile_static_var(sv)?;
                 }
                 Ok(())
@@ -6114,7 +6195,8 @@ impl ZendCompile {
             StmtKind::Echo(exprs) => {
                 // `zend_compile_echo`, one per expression (C's parser makes
                 // `echo a, b;` two statements).
-                for e in exprs {
+                for (i, e) in exprs.iter().enumerate() {
+                    self.tick_between(i);
                     let n = self.compile_expr(e)?;
                     self.line = e.span.line;
                     self.emit_op(op::ECHO, n, Znode::Unused, false);
@@ -6134,7 +6216,8 @@ impl ZendCompile {
             }
             StmtKind::Unset(vars) => {
                 // `zend_compile_unset`, one per variable.
-                for v in vars {
+                for (i, v) in vars.iter().enumerate() {
+                    self.tick_between(i);
                     self.line = v.span.line;
                     // `unset($GLOBALS[name])` (`is_global_var_fetch`) and of an
                     // auto global: `ZEND_UNSET_VAR` of the name with
@@ -6311,9 +6394,9 @@ impl ZendCompile {
             }
             StmtKind::Declare { directives, body } => {
                 // `zend_compile_declare`: `strict_types` and `encoding` are the
-                // file's, settled at compile time (no ops); `ticks` not ported.
-                // (`ticks`: accepted; `ZEND_TICKS` is not emitted yet, so no
-                // tick function runs.)
+                // file's, settled at compile time (no ops); `ticks` sets
+                // `FC(declarables).ticks` for the statement, or for the
+                // rest of the file.
                 if directives.iter().any(|d| {
                     !(d.name.name.eq_ignore_ascii_case(b"strict_types")
                         || d.name.name.eq_ignore_ascii_case(b"encoding")
@@ -6321,8 +6404,27 @@ impl ZendCompile {
                 }) {
                     return Err(unsup());
                 }
+                let orig = self.ticks;
+                for d in directives {
+                    if d.name.name.eq_ignore_ascii_case(b"ticks") {
+                        // (`zval_get_long` of the literal; anything else
+                        // is the old compiler's error.)
+                        let n = match &d.value.kind {
+                            ExprKind::Int(i) => *i,
+                            _ => return Err(unsup()),
+                        };
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        {
+                            self.ticks = n as u32;
+                        }
+                    }
+                }
                 match body {
-                    Some(b) => self.compile_stmt(b),
+                    Some(b) => {
+                        let r = self.compile_stmt(b);
+                        self.ticks = orig;
+                        r
+                    }
                     None => Ok(()),
                 }
             }
@@ -6330,11 +6432,11 @@ impl ZendCompile {
             StmtKind::Nop => Ok(()),
             StmtKind::Const { consts, attributes } => {
                 // `zend_compile_const_decl`: a `ZEND_DECLARE_CONST` per
-                // constant, its name and value literals. (Attributes, a
-                // namespace, and a value that stays a constant expression,
-                // `IS_CONSTANT_AST`, are not ported yet; the special
+                // constant, its name a literal and its value a literal or
+                // the result of its expression's ops. (The special
                 // constants' compile error is the old compiler's.)
-                // (Attributes on a constant are not applied yet.)
+                // (Attributes on a constant, `ZEND_DECLARE_ATTRIBUTED_CONST`,
+                // are not applied yet.)
                 let _ = attributes;
                 if self.class_lc.is_some() {
                     return Err(unsup());
@@ -6348,21 +6450,37 @@ impl ZendCompile {
                         return Err(unsup());
                     }
                     let Some(v) = self.eval_const_expr(&c.value) else {
-                        // A value that stays a constant expression
-                        // (`IS_CONSTANT_AST`, evaluated by
-                        // `ZEND_DECLARE_CONST`): evaluated as an
-                        // expression and declared by `define()` for now.
+                        // A value that stays a constant expression (C: an
+                        // `IS_CONSTANT_AST` literal, which
+                        // `ZEND_DECLARE_CONST` evaluates): its ops, then
+                        // `ZEND_DECLARE_CONST` of their result. Each op is
+                        // on its own node's line, where C reports an error
+                        // of the evaluation (`EG(lineno_override)`), and
+                        // the declaration on the name's.
+                        let first = self.ops.len();
+                        let n = self.compile_expr(&c.value)?;
+                        self.line = c.name.span.line;
+                        // (A constructor the value calls: its frame's line
+                        // is the declaration's, as C's is.)
+                        for o in &mut self.ops[first..] {
+                            if matches!(
+                                o.opcode,
+                                op::DO_FCALL | op::DO_FCALL_BY_NAME | op::DO_UCALL | op::DO_ICALL
+                            ) {
+                                o.lineno = c.name.span.line;
+                            }
+                        }
                         let full = self.ns.prefix_with_ns(name);
-                        let call = call_expr(
-                            b"define",
-                            vec![str_expr(&full, s.span), c.value.clone()],
-                            s.span,
+                        self.emit_op(
+                            op::DECLARE_CONST,
+                            Znode::Const(Value::Str(ZStr::from(full))),
+                            n,
+                            false,
                         );
-                        let r = self.compile_expr(&call)?;
-                        self.do_free(&r)?;
                         continue;
                     };
-                    self.line = s.span.line;
+                    // (The const element's line: its name's.)
+                    self.line = c.name.span.line;
                     // `zend_prefix_with_ns`.
                     let name = self.ns.prefix_with_ns(name);
                     self.emit_op(
@@ -6395,7 +6513,9 @@ impl ZendCompile {
                 by_ref,
                 body,
             } => self.compile_foreach(subject, key.as_deref(), value, *by_ref, body, s.span.line),
-            StmtKind::Return(e) if self.returns_ref => {
+            // (`zend_compile_return`: in a generator the by-reference flag
+            // is its yields', not its return's.)
+            StmtKind::Return(e) if self.returns_ref && !self.is_generator => {
                 // `zend_compile_return` of a function returning by reference:
                 // a variable or a call compiled for writing (`BP_VAR_W`, by
                 // reference), `ZEND_RETURN_BY_REF` marked for a call
@@ -7576,6 +7696,17 @@ impl ZendCompile {
         }
     }
 
+    /// Whether `attrs` hold `#[\Deprecated]` or `#[\NoDiscard]`
+    /// (`ZEND_ACC_DEPRECATED`, `ZEND_ACC_NODISCARD`).
+    #[must_use]
+    pub fn has_call_attribute(&self, attrs: &php_parser::ast::Attributes) -> bool {
+        attrs.iter().flat_map(|g| &g.attributes).any(|a| {
+            let n = self.ns.resolve_class_name(&a.name);
+            let n = n.strip_prefix(b"\\").unwrap_or(&n);
+            n.eq_ignore_ascii_case(b"deprecated") || n.eq_ignore_ascii_case(b"nodiscard")
+        })
+    }
+
     /// Whether `attrs` hold `#[\Deprecated]` (`ZEND_ACC_DEPRECATED` of a
     /// class constant).
     #[must_use]
@@ -8707,6 +8838,23 @@ impl ZendCompile {
     /// `ZEND_DECLARE_FUNCTION`, not ported yet); `namespace` and `use`
     /// set the file's names.
     fn compile_top_stmt(&mut self, s: &Stmt) -> R<()> {
+        self.compile_top_stmt_inner(s)?;
+        // `namespace` and `use` are statements `zend_compile_stmt`
+        // compiles: a tick follows them. (A function's or a class's
+        // declaration at the top level is not: no tick.)
+        if self.ticks != 0
+            && matches!(
+                s.kind,
+                StmtKind::Namespace { .. } | StmtKind::Use { .. } | StmtKind::GroupUse { .. }
+            )
+        {
+            self.emit_tick();
+        }
+        Ok(())
+    }
+
+    /// [`ZendCompile::compile_top_stmt`]'s body.
+    fn compile_top_stmt_inner(&mut self, s: &Stmt) -> R<()> {
         match &s.kind {
             StmtKind::Function(d) => {
                 if let Err(e) = self.compile_func_decl(d) {
@@ -8770,6 +8918,14 @@ impl ZendCompile {
                 }) =>
             {
                 Ok(())
+            }
+            // (`zend_compile_class_decl` straight from
+            // `zend_compile_top_stmt`: no tick after it.)
+            StmtKind::Class(_) => {
+                let ticks = std::mem::take(&mut self.ticks);
+                let r = self.compile_stmt(s);
+                self.ticks = ticks;
+                r
             }
             _ => self.compile_stmt(s),
         }
@@ -9380,6 +9536,57 @@ pub fn file_classes(stmts: &[Stmt]) -> Vec<(&Stmt, NsCtx, bool)> {
     let mut out = Vec::new();
     walk(stmts, &mut NsCtx::default(), &mut out);
     out
+}
+
+/// `FC(declarables).ticks` where the statement starting at byte `start`
+/// is compiled: N of the last `declare(ticks=N);` before it at the top
+/// level of the file or of a namespace block (a `declare(ticks=N) { }`
+/// applies inside its block only), 0 when there is none. What the methods
+/// of a class declared there are compiled with.
+#[must_use]
+pub fn file_ticks_at(stmts: &[Stmt], start: u32) -> u32 {
+    fn walk(stmts: &[Stmt], start: u32, ticks: &mut u32) -> bool {
+        for s in stmts {
+            if s.span.start >= start {
+                return true;
+            }
+            match &s.kind {
+                StmtKind::Declare { directives, body } => {
+                    let mut n = *ticks;
+                    for d in directives {
+                        if d.name.name.eq_ignore_ascii_case(b"ticks") {
+                            if let ExprKind::Int(i) = &d.value.kind {
+                                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                                {
+                                    n = *i as u32;
+                                }
+                            }
+                        }
+                    }
+                    match body {
+                        None => *ticks = n,
+                        Some(b) => {
+                            // Inside the block: its N.
+                            if b.span.start <= start && start < b.span.end {
+                                *ticks = n;
+                                return true;
+                            }
+                        }
+                    }
+                }
+                StmtKind::Namespace { body: Some(b), .. } => {
+                    if walk(b, start, ticks) {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+    let mut ticks = 0;
+    walk(stmts, start, &mut ticks);
+    ticks
 }
 
 /// The functions a file declares at the top level (of the file or of a
@@ -10019,6 +10226,7 @@ mod tests {
             scope_lc: None,
             static_variables: Vec::new(),
             statics_of: std::ptr::null(),
+            fn_flags: 0,
             ref_args: 0,
             arg_info: Vec::new(),
             has_type_hints: false,
