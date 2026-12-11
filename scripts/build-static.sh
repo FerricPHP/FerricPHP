@@ -18,6 +18,15 @@
 #
 #   STATIC_FEATURES=zts,ext-sodium   which php-cli features to build
 #   STATIC_PROFILE=dev               a debug build (default: release)
+#   STATIC_PGO=1                     a profile-guided build, as scripts/pgo-build.sh makes
+#                                    for the ordinary one: an instrumented static build
+#                                    (target/static-pgo), the same training, then the
+#                                    release build from the profile
+#   STATIC_TRAIN=<command>           with STATIC_PGO: one more training step, run by
+#                                    `sh -c` with PGO_PHP set to the instrumented php. Run
+#                                    your own application with it, and the runtime is laid
+#                                    out for the paths that application takes.
+#   PGO_JOBS=<n>                     PHPT workers during training (default 3)
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -58,7 +67,64 @@ for lib in $EXTRA_LIBS; do
     link_args="$link_args -C link-arg=$lib"
 done
 
-# shellcheck disable=SC2086
-ONIG_LIB_DIR=$DEPS/lib RUSTFLAGS="-C target-feature=+crt-static$link_args ${RUSTFLAGS:-}" \
-    cargo build $profile -p php-cli --bin php --no-default-features --features "$FEATURES" \
-    --target "$TARGET" --target-dir target/static
+# build <target dir> <extra RUSTFLAGS>
+build() {
+    # shellcheck disable=SC2086
+    ONIG_LIB_DIR=$DEPS/lib RUSTFLAGS="-C target-feature=+crt-static$link_args $2 ${RUSTFLAGS:-}" \
+        cargo build $profile -p php-cli --bin php --no-default-features --features "$FEATURES" \
+        --target "$TARGET" --target-dir "$1"
+}
+
+if [ -z "${STATIC_PGO:-}" ]; then
+    build target/static ""
+    exit
+fi
+
+host=$(rustc -vV | sed -n 's/^host: //p')
+profdata=$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-profdata
+[ -x "$profdata" ] || {
+    echo "build-static: no llvm-profdata: run 'rustup component add llvm-tools'" >&2
+    exit 2
+}
+[ -f modules/php-src/Zend/bench.php ] || {
+    echo "build-static: no php-src tests: run scripts/fetch-phpt-tests.sh" >&2
+    exit 2
+}
+work=$PWD/target/static-pgo
+raw=$work/raw
+rm -rf "$raw" "$work/php.profdata"
+mkdir -p "$raw"
+
+echo "build-static: 1/3 instrumented build"
+profile=--release
+build "$work/gen" "-Cprofile-generate=$raw -Cllvm-args=-vp-counters-per-site=8"
+cargo build --release -p phpt-runner
+gen=$work/gen/$TARGET/release
+
+echo "build-static: 2/3 training"
+export LLVM_PROFILE_FILE="$raw/%m.profraw"
+for jit in 1 0; do
+    for script in modules/php-src/Zend/bench.php modules/php-src/Zend/micro_bench.php perf/bench/suite/*.php; do
+        BUZZS_JIT=$jit "$gen/php" -d memory_limit=1G "$script" >/dev/null 2>&1 || true
+    done
+done
+env -u LANGUAGE target/release/phpt-runner --php "$gen/php" -j "${PGO_JOBS:-3}" -q --no-artifacts \
+    --env "LLVM_PROFILE_FILE=$raw/%m.profraw" \
+    modules/php-src/Zend/tests modules/php-src/tests modules/php-src/ext/standard/tests \
+    modules/php-src/ext/spl/tests modules/php-src/ext/pcre/tests modules/php-src/ext/json/tests \
+    modules/php-src/ext/date/tests modules/php-src/ext/mbstring/tests >"$work/train-phpt.log" 2>&1 || true
+if [ -n "${STATIC_TRAIN:-}" ]; then
+    echo "build-static: STATIC_TRAIN"
+    PGO_PHP=$gen/php sh -c "$STATIC_TRAIN"
+fi
+unset LLVM_PROFILE_FILE
+[ -n "$(ls "$raw")" ] || {
+    echo "build-static: the training wrote no profile" >&2
+    exit 2
+}
+"$profdata" merge -o "$work/php.profdata" "$raw"
+
+echo "build-static: 3/3 optimised build"
+build target/static "-Cprofile-use=$work/php.profdata"
+[ -n "${PGO_KEEP:-}" ] || rm -rf "$work/gen" "$raw"
+echo "build-static: done: target/static/$TARGET/release/php is profile-guided"

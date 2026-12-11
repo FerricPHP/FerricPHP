@@ -21,6 +21,7 @@ use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use php_phar::phar_format::Detected;
 use php_runtime::ZStr;
@@ -127,6 +128,23 @@ fn stub_of<'a>(image: &'a [u8], name: &[u8]) -> Result<&'a [u8], String> {
     }
 }
 
+/// Checks that `image` is a native-format phar that parses, signature
+/// included: what [`run`] later trusts.
+fn validate(image: &Rc<Vec<u8>>, name: &[u8]) -> Result<(), String> {
+    stub_of(image, name)?;
+    match php_phar::phar_format::detect(image, name, true)? {
+        Detected::Phar(halt) => {
+            php_phar::phar_format::parse(Rc::clone(image), name, None, halt, 0, false).map(|_| ())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether the file `name` with the content `image` is a phar.
+fn is_phar(image: &[u8], name: &[u8]) -> bool {
+    validate(&Rc::new(image.to_vec()), name).is_ok()
+}
+
 /// Runs the embedded application: the whole of `do_php_cli()` for an
 /// executable that carries one.
 pub fn run(argv: &[Vec<u8>], app: App) -> i32 {
@@ -175,7 +193,10 @@ pub fn run(argv: &[Vec<u8>], app: App) -> i32 {
     let loaded = stub_of(&app.image, &app.exe)
         .map(<[u8]>::to_vec)
         .and_then(|stub| {
-            let archive = php_phar::registry::open_from_bytes(app.image, &app.exe, None)?;
+            // Its signature was checked when the executable was built.
+            let archive = php_phar::signature::trusted(|| {
+                php_phar::registry::open_from_bytes(app.image, &app.exe, None)
+            })?;
             php_phar::registry::addref(&archive);
             Ok(stub)
         });
@@ -344,12 +365,24 @@ pub fn build(args: &[Vec<u8>]) -> i32 {
         Ok(r) => r,
         Err(e) => return fail(&format!("cannot read \"{}\": {e}", runtime.display())),
     };
-    let is_phar = meta.is_file() && b.source.extension().is_some_and(|e| e == "phar");
-    let image = if is_phar {
+    // A phar by its name, or by its content (`composer`, installed
+    // without the extension).
+    let phar = if meta.is_file() {
         match std::fs::read(&b.source) {
-            Ok(i) => i,
+            Ok(i)
+                if b.source.extension().is_some_and(|e| e == "phar")
+                    || is_phar(&i, b.source.as_os_str().as_bytes()) =>
+            {
+                Some(i)
+            }
+            Ok(_) => None,
             Err(e) => return fail(&format!("cannot read \"{}\": {e}", b.source.display())),
         }
+    } else {
+        None
+    };
+    let image = if let Some(image) = phar {
+        image
     } else {
         let entry = match (&b.entry, meta.is_dir()) {
             (Some(e), _) => e.clone(),
@@ -366,7 +399,8 @@ pub fn build(args: &[Vec<u8>]) -> i32 {
             Err(status) => return status,
         }
     };
-    if let Err(e) = stub_of(&image, b.source.as_os_str().as_bytes()) {
+    let image = Rc::new(image);
+    if let Err(e) = validate(&image, b.source.as_os_str().as_bytes()) {
         return fail(&e);
     }
     let bytes = assemble(runtime, &image);
@@ -450,5 +484,8 @@ mod tests {
             b"<?php echo 1; __HALT_COMPILER();"
         );
         assert!(stub_of(b"PK\x03\x04 a zip archive, long enough to scan", b"x").is_err());
+        // A script that merely halts the compiler is not an archive.
+        assert!(!is_phar(image, b"x"));
+        assert!(!is_phar(b"<?php echo 'an ordinary script';\n", b"x"));
     }
 }

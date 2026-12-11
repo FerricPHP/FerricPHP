@@ -98,10 +98,41 @@ fn read_pubkey(fname: &[u8]) -> Option<Vec<u8>> {
     (!key.is_empty()).then_some(key)
 }
 
+thread_local! {
+    /// Set while [`trusted`] runs.
+    static TRUSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with signatures taken as they are stored, not recomputed: for
+/// an archive whose bytes the caller vouches for (the application inside
+/// a single-file executable, checked when the executable was built).
+/// Hashing it again on every start costs more than running a small
+/// program (SHA-512 over a 4 MB archive: 172 M instructions).
+pub fn trusted<R>(f: impl FnOnce() -> R) -> R {
+    let old = TRUSTED.with(|t| t.replace(true));
+    let r = f();
+    TRUSTED.with(|t| t.set(old));
+    r
+}
+
 /// `phar_verify_signature()`: checks `sig` over `data` (everything before
 /// the signature). Returns the upper-case hex signature on success, or the
 /// error text.
 pub fn verify(sig_type: u32, data: &[u8], sig: &[u8], fname: &[u8]) -> Result<Vec<u8>, String> {
+    if TRUSTED.with(std::cell::Cell::get) {
+        let len = match sig_type {
+            SIG_OPENSSL | SIG_OPENSSL_SHA256 | SIG_OPENSSL_SHA512 => sig.len(),
+            SIG_SHA512 => 64,
+            SIG_SHA256 => 32,
+            SIG_SHA1 => 20,
+            SIG_MD5 => 16,
+            _ => return Err("broken or unsupported signature".into()),
+        };
+        return sig
+            .get(..len)
+            .map(hex_upper)
+            .ok_or_else(|| "broken signature".to_string());
+    }
     let check = |algo: &[u8], len: usize, short: &str, mismatch: &str| {
         if sig.len() < len {
             return Err(short.to_string());
@@ -188,6 +219,23 @@ pub fn create(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trusted_takes_the_stored_signature() {
+        let mut t = SIG_SHA256;
+        let sig = create(&mut t, b"abc", b"", b"/nonexistent/t.phar").unwrap();
+        let checked = verify(SIG_SHA256, b"abc", &sig, b"/nonexistent/t.phar").unwrap();
+        // Other data: refused when checked, taken as stored when trusted,
+        // with the same signature text either way.
+        assert!(verify(SIG_SHA256, b"abd", &sig, b"/nonexistent/t.phar").is_err());
+        let taken = trusted(|| verify(SIG_SHA256, b"abd", &sig, b"/nonexistent/t.phar"));
+        assert_eq!(taken.unwrap(), checked);
+        // Too short for its type, or of no known type: still an error.
+        assert!(trusted(|| verify(SIG_SHA512, b"abc", &sig, b"x")).is_err());
+        assert!(trusted(|| verify(0x99, b"abc", &sig, b"x")).is_err());
+        // The flag ends with the call.
+        assert!(verify(SIG_SHA256, b"abd", &sig, b"/nonexistent/t.phar").is_err());
+    }
 
     #[test]
     fn keyless_signature_refused_next_to_a_public_key() {

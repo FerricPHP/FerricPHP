@@ -99,7 +99,32 @@ fn existing_phar() {
     let exe = dir.join("tool");
     let b = build(&[phar.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
     assert!(b.status.success(), "{}", text(&b.stderr));
-    std::fs::remove_file(&phar).unwrap();
+    // Installed without its extension (as `composer` is), it is still
+    // taken as the archive it is, not packed as a script.
+    let bare = dir.join("bare-tool");
+    std::fs::rename(&phar, &bare).unwrap();
+    let exe2 = dir.join("tool2");
+    let b = build(&[bare.to_str().unwrap(), "-o", exe2.to_str().unwrap()]);
+    assert!(b.status.success(), "{}", text(&b.stderr));
+    let bare_copy = dir.join("copy");
+    std::fs::rename(&bare, &bare_copy).unwrap();
+    let o = run(&exe2, &["a"]);
+    assert_eq!(text(&o.stdout), "from phar 2\n");
+    // An archive whose signature does not match is refused at build
+    // time (the executable does not check it again when it starts).
+    let mut bytes = std::fs::read(&bare_copy).unwrap();
+    let at = bytes.len() - 20;
+    bytes[at] ^= 0xff;
+    let broken = dir.join("broken.phar");
+    std::fs::write(&broken, &bytes).unwrap();
+    let b = build(&[
+        broken.to_str().unwrap(),
+        "-o",
+        dir.join("no").to_str().unwrap(),
+    ]);
+    assert_eq!(b.status.code(), Some(1));
+    assert!(text(&b.stderr).contains("signature"), "{}", text(&b.stderr));
+    assert!(!dir.join("no").exists());
     let o = run(&exe, &["a", "b"]);
     assert_eq!(text(&o.stdout), "from phar 3\n");
     assert_eq!(o.status.code(), Some(0));

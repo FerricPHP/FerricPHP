@@ -197,7 +197,14 @@ impl PharStream {
             FpType::Fp => ar
                 .borrow_mut()
                 .open_archive_fp()
-                .map(|img| img.get(zero..).map(<[u8]>::to_vec).unwrap_or_default())
+                .map(|img| {
+                    // The entry's bytes only: the image goes on to the
+                    // archive's end, megabytes that every read would copy.
+                    let end = zero
+                        .saturating_add(src.uncompressed_filesize as usize)
+                        .min(img.len());
+                    img.get(zero..end).map(<[u8]>::to_vec).unwrap_or_default()
+                })
                 .unwrap_or_default(),
         };
         (bytes, src.uncompressed_filesize, false)
