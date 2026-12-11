@@ -3121,10 +3121,12 @@ impl Vm {
         if call.has_named || call.extra.as_ref().is_some_and(|e| !e.named.is_empty()) {
             self.zend_place_named_args(&mut call)?;
         }
-        // A `__call`/`__callStatic` trampoline to a user method on C's ops,
-        // from code on C's ops: `ZEND_CALL_TRAMPOLINE`, the call made the
-        // magic method's with the name and the arguments as sent.
-        if !self.current_execute_data.is_null() && call.is_magic_trampoline() {
+        // A `__call`/`__callStatic` trampoline to a user method on C's ops
+        // (from code on C's ops, or with no frame running: a shutdown
+        // function, a stream closed at the request's end):
+        // `ZEND_CALL_TRAMPOLINE`, the call made the magic method's with the
+        // name and the arguments as sent.
+        if call.is_magic_trampoline() {
             if let Func::User(uf) = &call.func {
                 if uf.zend_op_array().is_some() && !uf.is_closure() && call.closure.is_none() {
                     // `ZEND_DO_FCALL`'s `zend_deprecated_function` of the

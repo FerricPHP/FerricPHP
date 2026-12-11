@@ -7387,6 +7387,13 @@ unsafe fn prop_cache_fill_at(
             // re-checked every write): this write and every later one
             // dispatch `__set` without a rejected fill.
             crate::props::PropLookup::NotFound => {
+                // A static property of that name (`zend_get_property_offset`:
+                // "Accessing static property %s::$%s as non static", then
+                // `ZEND_DYNAMIC_PROPERTY_OFFSET` without the cache): every
+                // access is the slow path's, which gives the notice.
+                if cls.find_static(name.as_bytes()).is_some() {
+                    return None;
+                }
                 if write && cls.magic.set.is_some() {
                     *pair =
                         std::mem::transmute_copy::<std::rc::Rc<crate::class::Class>, usize>(&cls);

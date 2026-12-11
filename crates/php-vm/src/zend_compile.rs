@@ -2085,6 +2085,30 @@ impl ZendCompile {
                 let r = self.compile_call(callee, args)?;
                 Ok(self.call_result_for(r, fa))
             }
+            // `zend_compile_shell_exec`: `\shell_exec("...")` (the
+            // operator's deprecation is the old compiler's).
+            ExprKind::ShellExec(parts) => {
+                use php_parser::ast::{Arg, ArgKind, ArgList, Callee, Name, NameKind};
+                let cmd = Expr::new(ExprKind::Interpolated(parts.clone()), e.span);
+                let call = Expr::new(
+                    ExprKind::Call {
+                        callee: Box::new(Callee::Name(Name {
+                            kind: NameKind::FullyQualified,
+                            name: b"shell_exec".to_vec(),
+                            span: e.span,
+                        })),
+                        args: Box::new(ArgList {
+                            args: vec![Arg {
+                                kind: ArgKind::Positional(cmd),
+                                span: e.span,
+                            }],
+                            span: e.span,
+                        }),
+                    },
+                    e.span,
+                );
+                self.compile_expr(&call)
+            }
             _ => Err(unsup_what(&format!("{:?}", e.kind))),
         }
     }
@@ -2665,8 +2689,9 @@ impl ZendCompile {
         {
             return Err(unsup());
         }
-        // `zend_try_compile_special_func_ex`.
-        if !named && !fcc {
+        // `zend_try_compile_special_func_ex` (`chr()` and `ord()` only
+        // for `BP_VAR_R`).
+        if !named && !fcc && !(fa && matches!(lc.as_bytes(), b"chr" | b"ord")) {
             if let Some(r) = self.try_compile_special_func(lc.as_bytes(), args) {
                 return r;
             }
@@ -3390,8 +3415,16 @@ impl ZendCompile {
                 let n = self.compile_expr(e);
                 self.func_arg = false;
                 self.memoize_w = false;
-                let Znode::Var(v) = n? else {
-                    return Err(unsup());
+                let v = match n? {
+                    Znode::Var(v) => v,
+                    // A special function's temporary as the container of
+                    // an argument's fetch (`f(func_get_args()[0])`):
+                    // `ZEND_FETCH_DIM_FUNC_ARG` reads it, or throws for a
+                    // parameter taken by reference.
+                    n @ (Znode::Tmp(_) | Znode::Const(_)) if mode == FETCH_FUNC_ARG => {
+                        return Ok(n)
+                    }
+                    _ => return Err(unsup()),
                 };
                 if mode != FETCH_FUNC_ARG {
                     self.line = e.span.line;
@@ -3409,7 +3442,11 @@ impl ZendCompile {
             ExprKind::Const(_) | ExprKind::ClassConst { .. }
                 if std::ptr::from_ref(e) as usize == self.const_object =>
             {
-                match self.compile_expr(e)? {
+                // (Not through `zend_compile_expr`: never memoized.)
+                let memo = std::mem::replace(&mut self.memoize_mode, 0);
+                let n = self.compile_expr(e);
+                self.memoize_mode = memo;
+                match n? {
                     Znode::Tmp(t) => {
                         let Some(last) = self.ops.last_mut().filter(|o| {
                             o.result_type == IS_TMP_VAR
@@ -5022,7 +5059,23 @@ impl ZendCompile {
                             | ExprKind::StaticCall { .. }
                             | ExprKind::Pipe { .. }
                     );
+                // `zend_mark_const_object_fetch`: a constant that is the
+                // object of a property fetch (through any `[dim]`s) is
+                // compiled by `zend_delayed_compile_var` itself, so not
+                // memoized either.
+                let const_object = self.memoize_mode != 0
+                    && matches!(cur.kind, ExprKind::Const(_) | ExprKind::ClassConst { .. })
+                    && chain
+                        .iter()
+                        .rev()
+                        .find(|(seg, _, _)| !matches!(seg, Seg::Dim(_)))
+                        .is_some();
+                let memo = self.memoize_mode;
+                if const_object {
+                    self.memoize_mode = 0;
+                }
                 let n = self.compile_expr(cur);
+                self.memoize_mode = memo;
                 self.memoize_w = false;
                 n?
             }
@@ -5445,13 +5498,21 @@ impl ZendCompile {
         line: u32,
     ) -> R<Znode> {
         if let Znode::Const(v) = &l {
-            let t = const_is_true(v).ok_or_else(|| unsup())?;
+            // `zend_is_true` at compile time: a NAN is true (the warning of
+            // its coercion is the old compiler's).
+            let is_true = |v: &Value| {
+                const_is_true(v).or(match v.kind() {
+                    php_runtime::Kind::Float(f) if f.is_nan() => Some(true),
+                    _ => None,
+                })
+            };
+            let t = is_true(v).ok_or_else(|| unsup())?;
             if (and && !t) || (!and && t) {
                 return Ok(Znode::Const(Value::Bool(t)));
             }
             let r = right(self)?;
             if let Znode::Const(v) = &r {
-                return const_is_true(v)
+                return is_true(v)
                     .map(|t| Znode::Const(Value::Bool(t)))
                     .ok_or_else(|| unsup());
             }
@@ -6288,10 +6349,7 @@ impl ZendCompile {
             .rposition(|p| p.default.is_none() && !p.variadic);
         for (i, p) in params.iter().enumerate() {
             let promoted = !p.modifiers.is_empty() || p.hooks.is_some();
-            // A promoted parameter by reference binds its property by
-            // reference (`ZEND_ASSIGN_OBJ_REF`): not ported yet.
-            if (promoted && p.by_ref)
-                || (p.variadic && (promoted || p.default.is_some()))
+            if (p.variadic && (promoted || p.default.is_some()))
                 || !is_simple_cv(&p.name.name)
                 || (promoted && !self.this_ok)
             {
@@ -6360,7 +6418,8 @@ impl ZendCompile {
         self.num_args = params.len() as u32 - u32::from(self.variadic);
         self.ref_params = params.iter().map(|p| p.by_ref).collect();
         // `$this->prop = $prop` for each promoted property, on its line
-        // (`ZEND_ASSIGN_OBJ`, three cache slots, the variable as its
+        // (`ZEND_ASSIGN_OBJ`, or `ZEND_ASSIGN_OBJ_REF` for a parameter
+        // taken by reference; three cache slots, the variable as its
         // `OP_DATA`).
         for p in params
             .iter()
@@ -6369,7 +6428,11 @@ impl ZendCompile {
             self.line = p.span.line;
             let cv = Znode::Cv(self.lookup_cv(&p.name.name));
             let (at, _) = self.emit_op(
-                op::ASSIGN_OBJ,
+                if p.by_ref {
+                    op::ASSIGN_OBJ_REF
+                } else {
+                    op::ASSIGN_OBJ
+                },
                 Znode::Unused,
                 Znode::Const(Value::Str(ZStr::from(&p.name.name[..]))),
                 false,
@@ -7306,9 +7369,14 @@ impl ZendCompile {
                     let name = self.plain_class_name(n)?;
                     (Some(name), n.span.line)
                 } else {
-                    if self.class_lc.is_none() && fetch_type != ZEND_FETCH_CLASS_STATIC {
-                        // (Outside a class: the compile error is the old
-                        // compiler's.)
+                    // (In a function outside a class the compile error is
+                    // the old compiler's; a file's own code and a constant
+                    // expression (`function f($x = new self)`) fetch the
+                    // class at run time, `zend_compile_const_expr_new`.)
+                    if self.class_lc.is_none()
+                        && fetch_type != ZEND_FETCH_CLASS_STATIC
+                        && !self.function_name.is_empty()
+                    {
                         return Err(unsup());
                     }
                     self.new_fetch_type = fetch_type;
@@ -7572,8 +7640,37 @@ impl ZendCompile {
         if args.is_partial() {
             return Err(unsup());
         }
-        let ClassNode::Var(v) = self.compile_class_ref(class, line)? else {
-            return Err(unsup());
+        let v = match self.compile_class_ref(class, line)? {
+            ClassNode::Var(v) => v,
+            // A constant expression named the class (`(self::class)::m()`,
+            // no op emitted): the call of a named class.
+            ClassNode::Name(n) => {
+                let name = php_parser::ast::Name {
+                    kind: php_parser::ast::NameKind::FullyQualified,
+                    name: n,
+                    span: php_parser::ast::Span {
+                        line,
+                        ..Default::default()
+                    },
+                };
+                return self.compile_static_call(&name, method, args, line);
+            }
+            ClassNode::Fetch(t) => {
+                let word: &[u8] = match t & 0xf {
+                    ZEND_FETCH_CLASS_SELF => b"self",
+                    ZEND_FETCH_CLASS_PARENT => b"parent",
+                    _ => b"static",
+                };
+                let name = php_parser::ast::Name {
+                    kind: php_parser::ast::NameKind::Unqualified,
+                    name: word.to_vec(),
+                    span: php_parser::ast::Span {
+                        line,
+                        ..Default::default()
+                    },
+                };
+                return self.compile_static_call(&name, method, args, line);
+            }
         };
         self.line = line;
         let at = self.get_next_op(op::INIT_STATIC_METHOD_CALL);

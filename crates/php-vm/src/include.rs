@@ -1194,23 +1194,41 @@ impl Vm {
     /// calling builtin instead of being reported here. Backtraces skip the
     /// frame and show the builtin's own (`zend_fetch_debug_backtrace`).
     pub fn run_nested_script(&mut self, src: &[u8], path: &ZStr) -> Result<(), Throw> {
-        let src = self.filter_source(path, src.to_vec())?;
-        let unit = match self.compile_source(Rc::from(src), path, false, true)? {
+        let src: Rc<[u8]> = Rc::from(self.filter_source(path, src.to_vec())?);
+        let unit = match self.compile_source(src.clone(), path, false, true)? {
             CompileOutcome::Ok(u) => u,
             CompileOutcome::ParseError(e) => return Err(Throw::Exception(e)),
             CompileOutcome::Fatal => return Err(Throw::Fatal),
         };
         self.declare_hoisted(&unit)?;
-        let globals = self.globals.clone();
-        let f = Frame::with_vars(unit.main_code_to_run(), FrameKind::Include, globals, None);
-        self.frames.push(f);
-        self.observer_begin_top();
-        let base = self.frames.len() - 1;
-        let r = self.execute(base);
-        if let Some(f) = self.frames.get_mut(base) {
-            f.attach_symbol_table();
+        // `zend_execute` of the file's op array, in the global symbol table.
+        let oa = self
+            .zend_compile_file(&src, path, &unit, false, None, false)
+            .and_then(|c| {
+                crate::zend_execute::build_unit_op_array(self, c, path, Some(unit.decls.clone()))
+            });
+        let Some(oa) = oa else {
+            let msg = format!(
+                "the code of {} does not run on C's ops yet",
+                path.to_string_lossy()
+            );
+            return Err(self.fatal(&msg));
+        };
+        // The calling file's variables are the global table's while the
+        // code runs. (The internal function's own old frame is put aside:
+        // an include the code makes is the calling file's.)
+        let own = self
+            .frames
+            .last()
+            .is_some_and(|f| f.kind() == FrameKind::Builtin)
+            .then(|| self.frames.pop_box())
+            .flatten();
+        self.zend_set_main_detached(self.zend_main_detached + 1);
+        let r = crate::zend_execute::run_code(self, &oa, true);
+        self.zend_set_main_detached(self.zend_main_detached.saturating_sub(1));
+        if let Some(f) = own {
+            self.frames.push_box(f);
         }
-        self.frames.truncate(base);
         r.map(|_| ())
     }
 
@@ -1446,17 +1464,36 @@ impl Vm {
                 .iter()
                 .map(|d| (d.name.as_bytes().to_ascii_lowercase(), d.line_start))
                 .collect();
-            // (A name and line two declarations share is not found: their
-            // statements stay on the old ops, which tell them apart.)
+            // (A name and line two declarations share
+            // (`class A {}; class A {}`): told apart by their order, the
+            // statements being compiled in the order they were declared.)
+            let asked: std::cell::RefCell<Vec<(Vec<u8>, u32, usize)>> =
+                std::cell::RefCell::new(Vec::new());
             crate::zend_compile::ClassDeclLookup(Rc::new(move |lc: &[u8], line: u32| {
-                let mut found = table
+                let found: Vec<usize> = table
                     .iter()
                     .enumerate()
-                    .filter(|(_, (n, l))| n == lc && *l == line);
-                let (i, _) = found.next()?;
-                if found.next().is_some() {
-                    return None;
-                }
+                    .filter(|(_, (n, l))| n == lc && *l == line)
+                    .map(|(i, _)| i)
+                    .collect();
+                let i = match found.as_slice() {
+                    [] => return None,
+                    [i] => *i,
+                    many => {
+                        let mut asked = asked.borrow_mut();
+                        let nth = match asked.iter_mut().find(|(n, l, _)| n == lc && *l == line) {
+                            Some(e) => {
+                                e.2 += 1;
+                                e.2
+                            }
+                            None => {
+                                asked.push((lc.to_vec(), line, 0));
+                                0
+                            }
+                        };
+                        many[nth % many.len()]
+                    }
+                };
                 u32::try_from(i).ok()
             }))
         };
