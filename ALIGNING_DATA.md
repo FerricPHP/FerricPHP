@@ -563,6 +563,32 @@ What it costs, against that:
         not a result (TODO.md, section B); they are below the
         profiler's resolution, so the next cut starts by localizing
         where they live.
+      - the existing-name dynamic write is one table lookup
+        (2026-12-12): the write fast path in `write_property_ex`'s
+        NotFound branch walked the property table twice —
+        `get_str_pos` (a hash walk) to find the value, then
+        `entry_at_str_mut` (a second hash walk plus position and key
+        rechecks) to replace it — against C's one `zend_hash_find`
+        and in-place assignment (`Zend/zend_object_handlers.c`'s
+        dynamic-property write). The lookup already compares the key
+        by identity or content (`find_str`), under the same borrow
+        with no user code between, so the found slot is the property
+        and the rechecks were redundant; the branch now does one
+        `get_str_mut`, keeps the `ty != UNDEF/REFERENCE` gate (which
+        subsumes the old liveness check — `as_opt` is `None` only for
+        `IS_UNDEF`) and replaces in place with `Slot::replace`, which
+        keeps the collision chain link in `u2`. Cross-checked against
+        `/usr/bin/php8.5` (8.5.13), byte-identical on the three
+        property probes plus a new reference/UNDEF/repeat-write probe
+        (assign-through a reference, repeated plain writes, an
+        object-value replace with the old drop, a rewrite after
+        unset). Measured on the dynamic read+write bench (2 M
+        iterations, the difference method, startup subtracted): 2401
+        down to 2351 instructions an iteration against C 8.5's 2390 —
+        1.005x down to 0.984x; the write-only variant 1232 down to
+        1182 against 1196 (0.988x), the whole 50-instruction cut in
+        the write path, as the read/write localization predicted. The
+        error is closed: the bench is under C 8.5 on both variants.
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
    C's ops would be a port of `ext/opcache/jit`.

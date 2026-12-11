@@ -1402,22 +1402,19 @@ impl Vm {
                     let mut old = None;
                     let d = object::data(o);
                     let mut dynp = d.dynamic.borrow_mut();
-                    let found = dynp
-                        .as_mut()
-                        .and_then(|t| t.get_str_pos(name))
-                        .map(|(pos, cur)| (pos, cur.ty()));
                     let mut done = false;
-                    if let Some((pos, cur_ty)) = found {
+                    // The lookup compares the key by identity or content
+                    // (`find_str`), under this same borrow with no user code
+                    // between, so the slot it finds is the property: no
+                    // revalidation of the position or the key (C's dynamic
+                    // write does one `zend_hash_find`, then assigns in place).
+                    if let Some(slot) = dynp.as_mut().and_then(|t| t.get_str_mut(name)) {
+                        let cur_ty = slot.ty();
                         if cur_ty != php_runtime::ty::UNDEF
                             && cur_ty != php_runtime::ty::REFERENCE
                         {
-                            if let Some(slot) = dynp
-                                .as_mut()
-                                .and_then(|t| t.entry_at_str_mut(pos, name))
-                            {
-                                old = Some(slot.replace(v.clone()));
-                                done = true;
-                            }
+                            old = Some(slot.replace(v.clone()));
+                            done = true;
                         }
                     }
                     (done, old)
