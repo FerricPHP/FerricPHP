@@ -662,6 +662,43 @@ What it costs, against that:
         dim-assign residual above. No acceptance workload uses these
         four builtins; the win is app-tests (laravel/doctrine push,
         pop and unshift in loops) and alignment.
+      - the frameless quick call is answered on the operands where
+        they stand (2026-12-12): a `ZEND_FRAMELESS_ICALL_2/3` copied
+        every operand onto the stack, resolved the function by name
+        through the frameless table's thread-local, and only then
+        asked `quick_eval_n` — for every call, quick or not. C's
+        frameless handlers run on the operands themselves. Now every
+        frameless function has one entry in a process-wide table
+        (`FLF_ENTRIES`, filled once from the names of
+        `zend_flf_functions`: the quick ids and the `class_exists`
+        flag are properties of the name, not of the function table);
+        the handler reads the entry, takes the operands' addresses
+        with `get_zval_ptr` and — when no operand is an undefined
+        variable or a reference — calls `quick_eval_n` on `&*ps[i]`
+        directly: nothing copied, nothing released, no name compare,
+        no `flf_func` thread-local read. The copy path (warn about an
+        undefined variable, deref a reference, copy the rest) stays
+        verbatim below for everything the quick path declines: a
+        shape `quick_eval_n` does not answer, a reference operand, an
+        observed call, `class_exists`'s table answer. The per-thread
+        `flf_quick` cache is gone with the copy path's name compare.
+        Cross-checked against `/usr/bin/php8.5` (8.5.13) and
+        `/usr/bin/php` (8.3.6), byte-identical on the quick-shape
+        probe (strpos/substr/max/min/in_array both arities, the trim
+        family, the coercion fallbacks, `class_exists`
+        hit/miss/interface/trait/variable, reference operands,
+        undefined variables, non-quick frameless calls, `strstr`'s
+        general path). Measured on the per-builtin probe (2 M and
+        200 K iterations, the difference method, startup subtracted),
+        the per-call cost against C 8.5: `in_array` 504 down to 398
+        (C 305), `substr` 481 to 389 (C 300), `ord` over `substr`
+        598 to 506 (C 375), `max` 363 to 312 (C 188), `strpos` 412
+        to 363 (C 231); `strlen`, `count`, `abs` and `is_int`
+        unchanged, as they are not frameless or carry no quick id.
+        `suite:builtins` 680.9 M down to 591.5 M instructions. The
+        remaining +89–132 per quick call is the handler's shell —
+        the operand pre-pass, the interrupt check and the free loop —
+        not the lookup or the copy; that is the next gap.
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
    C's ops would be a port of `ext/opcache/jit`.

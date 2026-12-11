@@ -17976,26 +17976,55 @@ pub const FLF_FUNCTIONS: [(&str, u8); 37] = [
     ("dl_test_frameless", 1),
 ];
 
-/// `ZEND_FLF_FUNC` of `extended_value` `i`.
-fn flf_quick(i: u32, n: usize) -> Option<u8> {
-    // [`crate::special::quick_id_n`] of `zend_flf_functions[i]` with `n`
-    // arguments, worked out once (0 unknown, 1 none, else the id + 2).
-    thread_local! {
-        static Q: std::cell::RefCell<Vec<[u16; 4]>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-    Q.with(|t| {
-        let mut t = t.borrow_mut();
-        if t.is_empty() {
-            php_memlimit::persistent(|| t.resize(FLF_FUNCTIONS.len(), [0; 4]));
-        }
-        let e = &mut t[i as usize][n.min(3)];
-        if *e == 0 {
-            let (name, _) = FLF_FUNCTIONS[i as usize];
-            *e = crate::special::quick_id_n(name.as_bytes(), n)
-                .map_or(1, |(id, _)| u16::from(id) + 2);
-        }
-        (*e >= 2).then(|| (*e - 2) as u8)
+/// One frameless function's quick-entry data, indexed by `extended_value`
+/// (`zend_flf_functions[i]`).
+struct FlfEntry {
+    /// [`crate::special::quick_id_n`] of the name with two arguments: `0`
+    /// for none (every real id is `0x50` and up, so never `0`).
+    quick2: u8,
+    /// The same with three arguments.
+    quick3: u8,
+    /// `class_exists`: the name's, for the frameless fast path below.
+    class_exists: bool,
+}
+
+/// `zend_flf_functions[i]`'s [`FlfEntry`], filled once from the names alone
+/// (no [`Vm`], no reference to the function table — the quick ids and the
+/// `class_exists` flag are properties of the name).
+///
+/// A `OnceLock`, read with `get` and filled cold, as in [`crate::object`]'s
+/// [`data`]: inlining the fill path into every frameless call cost `suite:
+/// props` +8% when it was the table's own read there.
+static FLF_ENTRIES: std::sync::OnceLock<Vec<FlfEntry>> = std::sync::OnceLock::new();
+
+/// The entry of `zend_flf_functions[i]`, filled on first use.
+#[cold]
+#[inline(never)]
+fn flf_entries_fill() -> &'static [FlfEntry] {
+    FLF_ENTRIES.get_or_init(|| {
+        FLF_FUNCTIONS
+            .iter()
+            .map(|&(name, _)| FlfEntry {
+                quick2: crate::special::quick_id_n(name.as_bytes(), 2).map_or(0, |(id, _)| id),
+                quick3: crate::special::quick_id_n(name.as_bytes(), 3).map_or(0, |(id, _)| id),
+                class_exists: name == "class_exists",
+            })
+            .collect()
     })
+}
+
+/// [`FlfEntry`] of `extended_value` `i`.
+#[inline(always)]
+fn flf_entry(i: u32) -> &'static FlfEntry {
+    // SAFETY: the table's length is `FLF_FUNCTIONS`'s, the one index the
+    // compiler ever puts in an op's `extended_value`.
+    unsafe {
+        let e = FLF_ENTRIES
+            .get()
+            .map_or(flf_entries_fill(), |t| t)
+            .get_unchecked(i as usize);
+        &*e
+    }
 }
 
 fn flf_func(vm: &Vm, i: u32) -> *const std::rc::Rc<crate::func::Builtin> {
@@ -18037,103 +18066,153 @@ unsafe fn zend_frameless_icall_handler<const N: u8>(
     // SAFETY: the op's operands (the third in its `OP_DATA`) and result.
     unsafe {
         (*ex).opline = opline.cast();
-        let result = ex_var(ex, (*opline).result);
-        ptr::write(result, Value::Null);
         let data = opline.add(1);
         let ops: [(*const ZendOp, u8, u32); 3] = [
             (opline, (*opline).op1_type, (*opline).op1),
             (opline, (*opline).op2_type, (*opline).op2),
             (data, (*data).op1_type, (*data).op1),
         ];
-        // The operands' values (`GET_OPn_ZVAL_PTR_DEREF(BP_VAR_R)`), on the
-        // stack: copied (`ZVAL_COPY_DEREF`), an undefined variable warned
-        // about and `null`.
-        let mut args = std::mem::ManuallyDrop::new([Value::UNDEF, Value::UNDEF, Value::UNDEF]);
-        let mut r = Ok(Value::Null);
-        for (i, &(o, ty, node)) in ops[..N as usize].iter().enumerate() {
-            let p = get_zval_ptr(ex, o, ty, node);
-            if ty == IS_CV && (*p).is_undef() {
-                if let Err(e) = zval_undefined_cv(vm, ex, o, node) {
-                    r = Err(e);
+        // The operands' addresses (`GET_OPn_ZVAL_PTR(BP_VAR_R)`) and the
+        // function's quick id from `zend_flf_functions[extended_value]`
+        // (`flf_entry`): both work out once before either path.
+        let mut ps: [*mut Value; 3] = [ptr::null_mut(); 3];
+        let mut qid = 0;
+        if N >= 2 && !vm.observer.enabled {
+            let e = flf_entry((*opline).extended_value);
+            qid = if N == 2 { e.quick2 } else { e.quick3 };
+            if qid != 0 {
+                // C's `zend_frameless_function.h` macros on the raw
+                // pointers.
+                for i in 0..N as usize {
+                    let (o, ty, node) = ops[i];
+                    ps[i] = get_zval_ptr(ex, o, ty, node);
                 }
-                args[i] = Value::Null;
-            } else if (*p).ty() == ty::REFERENCE {
-                args[i] = (*p).deref();
-            } else {
-                zval_copy(&raw mut args[i], p);
             }
         }
-        if r.is_ok() {
-            let b = flf_func(vm, (*opline).extended_value);
-            // `class_exists(string[, bool])`: a class the class table
-            // answers — the predicate `class_exists` gives — without a
-            // frame or the builtin protocol, as C's frameless handler
-            // answers it (the compiler emits this op for a literal name;
-            // a dynamic name's `ZEND_DO_ICALL` has its own fast path).
-            // The autoload flag says nothing when the class is there. A
-            // miss keeps the calls below, which autoload. (Not while
-            // class-lookup logging runs: its log would miss the fast
-            // path's lookup.)
-            let mut answered = None;
-            if !vm.observer.enabled && (&*b).name.as_bytes() == b"class_exists" {
-                if !args[0].is_reference() {
-                    if let php_runtime::Kind::Str(s) = args[0].kind() {
-                        let bytes = s.as_bytes();
-                        let bytes = bytes.strip_prefix(b"\\").unwrap_or(bytes);
-                        if !crate::classlink::logging_enabled() {
-                            answered = crate::classlink::with_lc(bytes, |lc| {
-                                vm.classes
-                                    .get(lc)
-                                    .map(|c| !c.is_interface() && !c.is_trait())
-                            });
+        let result = ex_var(ex, (*opline).result);
+        ptr::write(result, Value::Null);
+        if qid != 0 {
+            // The operands are plain (no undefined variable to warn about,
+            // no reference to deref): `quick_eval_n` answers them where
+            // they are, nothing copied (`ZEND_FLF_HANDLER` on raw pointers,
+            // as in C's frameless handlers). Any operand that is not falls
+            // back to the copy path below, which warns and derefs exactly
+            // as today.
+            if (0..N as usize).any(|i| {
+                ops[i].1 == IS_CV && (*ps[i]).is_undef() || (*ps[i]).ty() == ty::REFERENCE
+            }) {
+                qid = 0;
+            }
+        }
+        let mut r = Ok(Value::Null);
+        if qid != 0 {
+            // `quick_eval_n` reads the operands, never writes or calls
+            // back, so their pointers stay valid through it.
+            let res = if N == 2 {
+                crate::special::quick_eval_2(qid, &*ps[0], &*ps[1])
+            } else {
+                crate::special::quick_eval_3(qid, &*ps[0], &*ps[1], &*ps[2])
+            };
+            match res {
+                Some(res) => r = vm.check_interrupt().map(|()| res),
+                // `None` (a shape `quick_eval_n` does not answer) keeps the
+                // copy path: its errors are that call's.
+                None => qid = 0,
+            }
+        }
+        if qid == 0 {
+            // The operands' values (`GET_OPn_ZVAL_PTR_DEREF(BP_VAR_R)`), on
+            // the stack: copied (`ZVAL_COPY_DEREF`), an undefined variable
+            // warned about and `null`.
+            let mut args = std::mem::ManuallyDrop::new([Value::UNDEF; 3]);
+            for (i, &(o, ty, node)) in ops[..N as usize].iter().enumerate() {
+                let p = get_zval_ptr(ex, o, ty, node);
+                if ty == IS_CV && (*p).is_undef() {
+                    if let Err(e) = zval_undefined_cv(vm, ex, o, node) {
+                        r = Err(e);
+                    }
+                    args[i] = Value::Null;
+                } else if (*p).ty() == ty::REFERENCE {
+                    args[i] = (*p).deref();
+                } else {
+                    zval_copy(&raw mut args[i], p);
+                }
+            }
+            if r.is_ok() {
+                let b = flf_func(vm, (*opline).extended_value);
+                // `class_exists(string[, bool])`: a class the class table
+                // answers — the predicate `class_exists` gives — without a
+                // frame or the builtin protocol, as C's frameless handler
+                // answers it (the compiler emits this op for a literal name;
+                // a dynamic name's `ZEND_DO_ICALL` has its own fast path).
+                // The autoload flag says nothing when the class is there. A
+                // miss keeps the calls below, which autoload. (Not while
+                // class-lookup logging runs: its log would miss the fast
+                // path's lookup.)
+                let mut answered = None;
+                if !vm.observer.enabled && flf_entry((*opline).extended_value).class_exists {
+                    if !args[0].is_reference() {
+                        if let php_runtime::Kind::Str(s) = args[0].kind() {
+                            let bytes = s.as_bytes();
+                            let bytes = bytes.strip_prefix(b"\\").unwrap_or(bytes);
+                            if !crate::classlink::logging_enabled() {
+                                answered = crate::classlink::with_lc(bytes, |lc| {
+                                    vm.classes
+                                        .get(lc)
+                                        .map(|c| !c.is_interface() && !c.is_trait())
+                                });
+                            }
                         }
                     }
                 }
-            }
-            // `ZEND_FLF_HANDLER(opline)(result, args...)`: the handler on the
-            // arguments as they are; the general call when one needs
-            // coercion (its errors are that call's). Two or three arguments
-            // with an answer that reports nothing (`quick_eval_n`) first.
-            let n = N as usize;
-            let quick = if answered.is_none() && N >= 2 && !vm.observer.enabled {
-                flf_quick((*opline).extended_value, n)
-            } else {
-                None
-            };
-            let quick_res = match quick {
-                Some(id) if !args[..n].iter().any(Value::is_reference) => {
-                    if N == 2 {
-                        crate::special::quick_eval_2(id, &args[0], &args[1])
-                    } else {
-                        crate::special::quick_eval_3(id, &args[0], &args[1], &args[2])
+                // `ZEND_FLF_HANDLER(opline)(result, args...)`: the handler
+                // on the arguments as they are; the general call when one
+                // needs coercion (its errors are that call's). Two or three
+                // arguments with an answer that reports nothing
+                // (`quick_eval_n`) first.
+                let n = N as usize;
+                let quick = if answered.is_none() && N >= 2 && !vm.observer.enabled {
+                    let e = flf_entry((*opline).extended_value);
+                    let q = if N == 2 { e.quick2 } else { e.quick3 };
+                    (q != 0).then_some(q)
+                } else {
+                    None
+                };
+                let quick_res = match quick {
+                    Some(id) if !args[..n].iter().any(Value::is_reference) => {
+                        if N == 2 {
+                            crate::special::quick_eval_2(id, &args[0], &args[1])
+                        } else {
+                            crate::special::quick_eval_3(id, &args[0], &args[1], &args[2])
+                        }
                     }
+                    _ => None,
+                };
+                if let Some(found) = answered {
+                    for a in &mut args[..n] {
+                        drop(std::mem::take(a));
+                    }
+                    r = vm.check_interrupt().map(|()| Value::Bool(found));
+                } else if let Some(res) = quick_res {
+                    for a in &mut args[..n] {
+                        drop(std::mem::take(a));
+                    }
+                    r = vm.check_interrupt().map(|()| res);
+                } else if let Some(d) = vm.zend_icall_direct_ex(&*b, args.as_mut_ptr(), n, true) {
+                    // The arguments moved into the call (or released by it).
+                    r = d;
+                } else {
+                    let vals: Vec<Value> = args[..n].iter_mut().map(std::mem::take).collect();
+                    let mut pending =
+                        crate::vm::PendingCall::new(crate::func::Func::Builtin((*b).clone()));
+                    pending.strict = frame_strict(ex);
+                    vm.fill_call_args(&mut pending, vals);
+                    r = vm.call_pending(pending);
                 }
-                _ => None,
-            };
-            if let Some(found) = answered {
-                for a in &mut args[..n] {
-                    drop(std::mem::take(a));
-                }
-                r = vm.check_interrupt().map(|()| Value::Bool(found));
-            } else if let Some(res) = quick_res {
-                for a in &mut args[..n] {
-                    drop(std::mem::take(a));
-                }
-                r = vm.check_interrupt().map(|()| res);
-            } else if let Some(d) = vm.zend_icall_direct_ex(&*b, args.as_mut_ptr(), n, true) {
-                // The arguments moved into the call (or released by it).
-                r = d;
             } else {
-                let vals: Vec<Value> = args[..n].iter_mut().map(std::mem::take).collect();
-                let mut pending =
-                    crate::vm::PendingCall::new(crate::func::Func::Builtin((*b).clone()));
-                pending.strict = frame_strict(ex);
-                vm.fill_call_args(&mut pending, vals);
-                r = vm.call_pending(pending);
-            }
-        } else {
-            for a in &mut args[..N as usize] {
-                drop(std::mem::take(a));
+                for a in &mut args[..N as usize] {
+                    drop(std::mem::take(a));
+                }
             }
         }
         // `FREE_OPn`.
