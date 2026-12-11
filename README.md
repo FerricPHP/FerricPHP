@@ -149,6 +149,15 @@ scripts/build-static.sh              # target/static/x86_64-unknown-linux-gnu/re
 target/static/x86_64-unknown-linux-gnu/release/php --build app/ -o myapp
 ```
 
+`STATIC_PGO=1 scripts/build-static.sh` makes the static runtime profile-guided, with
+the training `scripts/pgo-build.sh` uses (measured against the plain static build:
+start-up -18%, `perf/bench/suite` page_render -12%, objects -14%, arrays -14%,
+`Zend/bench.php` -3%); `STATIC_TRAIN=<command>` adds a run of your own application
+(`$PGO_PHP` is the instrumented php) to the training. An embedded archive's
+signature is checked when the executable is built, not at every start:
+`composer --version` takes 87 M instructions as a single-file application, 260 M as
+`php composer`.
+
 The static build links the system's static archives (`lib*.a`), so it holds the
 extensions whose libraries have one on Ubuntu: 41 of the 53, among them openssl,
 pdo_sqlite, pcre, mbstring, zlib, bz2, intl, sodium, gmp, fileinfo and mysqli. Left
