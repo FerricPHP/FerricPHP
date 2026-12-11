@@ -930,34 +930,38 @@ named under "Verified"). Nothing outside this list belongs to 2a.
   30a. Run on the one interpreter (2026-12-11), on their own: the ten
       PHPT directories nearest that day's work,
       `Zend/tests/{attributes,closures,constants,declare,fibers,first_class_callable,generators,pipe_operator,try}`
-      and `ext/zend_test/tests`, 1,151 tests. All of them passed in the
-      full runs of 26 November and 4 December and on the build of 10
-      December, which still had the old interpreter; 1,061 passed when
-      first run on the one interpreter, and 1,140 pass now. php-src's 63
-      observer tests all pass. The 11 that still fail:
-      - a call's result, or a pipe's, as the target of `??=`
-        (`$o->m()->x ??= 1`, `(1 |> f(...))->p ??= 9`:
-        `ext/zend_test/tests/gh16908`, `pipe_operator/gh22490`);
-      - `zend_test_compile_string()` of code that includes a file: the
-        include is refused under the internal function (`gh17797`,
-        `gh17899`);
-      - a closure's `__invoke` has no `Closure->__invoke()` frame, so an
-        argument's `TypeError` says where it was called (`closure_059`);
-      - `static` as the return type of a closure cached and called for
-        another class (`gh23911`);
-      - a generator's cycle through an argument sent by reference to a
-        call it was preparing is collected only at shutdown
-        (`gh9750-010`);
-      - an attribute's arguments in a closure's scope
-        (`attributes/017_closure_scope`); `__PROPERTY__` in a constant
-        expression (`constants/gh17222`); and in `ext/zend_test`,
-        `gh16230` (a trace with one frame too many) and `gh24081` (a
-        user opcode handler for `ZEND_ADD` is not called).
-      `ext/reflection/tests`, run with them later (582 tests), has two
-      failures, both passing on 4 December: a typed static property
-      written through a reference no longer refuses a value of the wrong
-      type (`ReflectionProperty_typed_static`,
-      `ReflectionClass_setStaticPropertyValue_003`).
+      and `ext/zend_test/tests`: all 1,151 tests that run pass (two more
+      are out of scope, one skips). php-src's 63 observer tests all pass.
+      Nine more directories run with them, 1,831 tests:
+      `Zend/tests/{property_hooks,return_types,traits}` pass whole; in
+      `Zend/tests/{coalesce,functions,lsb,magic_methods,type_declarations}`
+      and `ext/reflection/tests` 16 fail, every one of them passing on
+      4 December:
+      - references to typed static properties accept a value of the
+        wrong type: `Foo::$i = &expr` (`ZEND_ASSIGN_STATIC_PROP_REF`) is
+        not ported, and `$x =& Foo::$i` does not give the reference the
+        property's type (`ZEND_FETCH_REF` in
+        `zend_fetch_static_property_address`)
+        (`type_declarations/typed_properties_068`, `_069`, `_079`,
+        `_082`, `_102`; `ext/reflection/tests/ReflectionProperty_typed_static`,
+        `ReflectionClass_setStaticPropertyValue_003`);
+      - a property named by an expression is refused as the target of a
+        reference assignment (`$o->{$k} = &$v`: `typed_properties_076`,
+        `_093`, `magic_methods/bug80037`), of a compound assignment
+        (`$this->$v /= 0`: `magic_methods/bug76667`) and of `++`/`--`
+        (`$t->$x--`: `typed_properties_086`);
+      - `foreach ($this as $k => &$v)` is refused
+        (`typed_properties_045`); so is a static call on a class given
+        by a constant expression (`(self::class)::test()`:
+        `lsb/lsb_021`);
+      - a static property named by a variable has no handler as the
+        target of `??=` (`Test::$$name ??= v`:
+        `coalesce/assign_coalesce_001`);
+      - `array_map()` of a first-class callable is not compiled to a
+        loop (`zend_compile_func_array_map`), so a trace still has
+        `array_map()`'s frame
+        (`functions/zend_call_function_deprecated_frame`).
+      The rest of the suite has not been run on the one interpreter.
 - **G. The owner's decision:**
   31. Decided: the trace JIT is deleted with the old executor (18).
 - **H. Carried from step 1 (landed, reopened):**
