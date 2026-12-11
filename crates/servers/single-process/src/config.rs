@@ -26,7 +26,7 @@ usage: php-server [options]
                             up to the nearest file or directory (its index.php or
                             index.html) with the rest as PATH_INFO; no front
                             controller
-      --php-threads N       PHP threads, one VM each (default: the available CPUs)
+      --php-threads N       PHP threads, one VM each (default 8)
       --worker FILE         worker mode: FILE (under the document root, or
                             absolute) boots the application once per PHP
                             thread and handles requests with
@@ -34,7 +34,7 @@ usage: php-server [options]
       --max-requests N      requests a worker handles before its VM is
                             replaced (default 0: no limit)
       --network-threads N   network threads (default: available CPUs / 8, at least 1)
-      --queue N             requests waiting for a PHP thread before 503 (default 64)
+      --queue N             requests waiting for a PHP thread before 503 (default 8)
       --max-body BYTES      largest request body (default 64 MiB; 413 above it)
       --header-timeout SEC  seconds a client has to send a request's head
                             (default 30)
@@ -158,13 +158,15 @@ fn cpus() -> usize {
     std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
 }
 
-/// The PHP threads without `--php-threads`: one per available CPU. Measured
-/// on WordPress's front page with the server pinned to 5 cores (4 Dec 2026,
-/// `ab -c 16`): 4 threads 19.0 / 18.3 req/s, 5 threads 21.3 / 21.5, 8 threads
-/// 20.9 / 20.1, 10 threads 20.9 / 20.3. Leaving a core to the network side
-/// cost 12 %, and threads beyond the CPUs gained nothing.
+/// The PHP threads without `--php-threads` (11 Dec 2026, David's call:
+/// "default to something appropriate, eg 8"). Measured on WordPress's front
+/// page with the server pinned to 5 cores (4 Dec 2026, `ab -c 16`): 4 threads
+/// 19.0 / 18.3 req/s, 5 threads 21.3 / 21.5, 8 threads 20.9 / 20.1, 10 threads
+/// 20.9 / 20.3 — 8 is within noise of the best anywhere from 5 cores up, and
+/// a fixed count keeps the per-thread VM and heap memory predictable on a
+/// big box. `--php-threads N` still sets any count.
 fn default_php_threads() -> usize {
-    cpus()
+    8
 }
 
 impl Default for Config {
@@ -184,7 +186,7 @@ impl Default for Config {
             tuning: crate::tuning::Tuning::default(),
             cache: crate::cache::CacheConfig::default(),
             tls: crate::tls::TlsConfig::default(),
-            queue: 64,
+            queue: 8,
             max_body: 64 << 20,
             header_timeout: 30,
             body_timeout: 30,
