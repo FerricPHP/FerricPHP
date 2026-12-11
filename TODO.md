@@ -259,6 +259,21 @@ optimization log these came from, with its landed-change tables, is git history:
 - [ ] Arrays: `['id' => $i, 'name' => 'x', 'n' => $i]` 1,858 / 559, `[$i, $i]`
   1,029 / 404, a `foreach` over an array of arrays 370 / 158, over a list of strings
   181 / 140, with keys over a hash 174 / 141 (the general steps of `fe_fetch_into`).
+- [ ] Dynamic property read+write is 1.68x C 8.5, against the 1.10x goal (measured
+  12 Dec: 2 M iterations of `$o->{name . ($i & 3)} = $i; $s += ...` on a plain class,
+  `perf stat -e instructions`, startup subtracted: 4026 against 2393 instructions an
+  iteration; the four-walks-to-one write merge cut it from 1.81x, the rest is unfixed).
+  The figures are likely twice the true per-iteration cost — the bench script runs its
+  loop twice while the difference method counts one run — but the doubling cancels in
+  the ratio, and the true gap is about 816 instructions an iteration. Decomposed
+  12 Dec: the dynamic write and read paths are about 90% of it (each roughly 2x C),
+  the two concats 6-8%, loop, integer and assign-op work at parity; neither side
+  caches dynamic names, so it is constant-factor work, not a missing cache. The
+  largest candidates, in order: an empty-class short-circuit of the lookup ladder (C
+  tests `num_elements == 0`, `Zend/zend_object_handlers.c`; ours hashes into empty
+  maps twice per access), the dead `plain_property_slot` work once a dynamic table
+  exists, and the read path's Rc clone traffic (three pairs an read against C's
+  zero).
 - [ ] Strings: `strtoupper()`/`strpos()`/`str_contains()` 3,251 / 1,717
   (`strs::frameless_quick_n` costs about 165 around a two- or three-argument builtin;
   `strtoupper()` & co. are handler calls); `strrpos` 1,803 / 294 and `mb_strrpos`
