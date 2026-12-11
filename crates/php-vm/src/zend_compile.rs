@@ -899,6 +899,13 @@ impl ZendCompile {
             return self.compile_memoized_expr(e);
         }
         self.line = e.span.line;
+        // `value |> callable` (`zend_compile_pipe`): the call of the
+        // callable with the value; `f(...)` on the right is the call of
+        // `f`. (The callable is evaluated before the value here.)
+        if let ExprKind::Pipe { left, right } = &e.kind {
+            let call = pipe_as_call(left, right, e.span);
+            return self.compile_expr(&call);
+        }
         // `f(...)`, `$o->m(...)`, `A::m(...)` (`ZEND_CALLABLE_CONVERT`, not
         // ported): `Closure::fromCallable()` of the callee for now.
         if let Some(call) = self.fcc_as_from_callable(e) {
@@ -3179,6 +3186,7 @@ impl ZendCompile {
                 let sp = DelayedStaticProp {
                     class,
                     name: name.as_str().cloned().unwrap_or_else(ZStr::empty),
+                    name_node: None,
                 };
                 let at = self.emit_delayed_static_prop(sp, d.opcode, d.line);
                 (self.ops[at].result_type, self.ops[at].result) =
@@ -3700,13 +3708,20 @@ impl ZendCompile {
         name: &VarName,
         line: u32,
     ) -> R<DelayedStaticProp> {
-        let VarName::Name(id) = name else {
-            return Err(unsup());
-        };
         let class = self.compile_class_ref(class, line)?;
+        // (`A::$$name`: the name compiled after the class; read by
+        // `ZEND_FETCH_STATIC_PROP_R`/`_IS` only for now.)
+        let (id_name, name_node) = match name {
+            VarName::Name(id) => (ZStr::from(&id.name[..]), None),
+            VarName::Expr(e) => match self.compile_expr(e)? {
+                Znode::Const(v) => (const_to_zstr(&v).ok_or_else(|| unsup())?, None),
+                n => (ZStr::empty(), Some(n)),
+            },
+        };
         Ok(DelayedStaticProp {
+            name_node,
             class,
-            name: ZStr::from(&id.name[..]),
+            name: id_name,
         })
     }
 
@@ -3715,7 +3730,8 @@ impl ZendCompile {
         self.line = line;
         let (at, _) = self.emit_op(
             opcode,
-            Znode::Const(Value::Str(d.name)),
+            d.name_node
+                .unwrap_or_else(|| Znode::Const(Value::Str(d.name))),
             Znode::Unused,
             false,
         );
@@ -5496,6 +5512,44 @@ impl ZendCompile {
             class_const,
             ..ZendCompile::default()
         }
+    }
+
+    /// A constant expression (a class constant's, a property's or
+    /// parameter's default, an enum case's value, an attribute's argument)
+    /// compiled as the body of a nameless function returning it, with the
+    /// names `ns` holds and, for a class member's, the class (`self::`,
+    /// `__CLASS__`). C evaluates the AST (`zend_ast_evaluate`); here the
+    /// expression runs on C's ops in the class's scope
+    /// (`Vm::eval_const_expr`).
+    ///
+    /// # Errors
+    /// [`Unsupported`] for what is not ported yet.
+    pub fn compile_const_expr(
+        e: &Expr,
+        ns: NsCtx,
+        filename: ZStr,
+        class: Option<(ZStr, bool)>,
+        strict_types: bool,
+    ) -> R<ZendCompile> {
+        let mut f = ZendCompile {
+            ns,
+            strict_types,
+            filename: Some(filename),
+            class_lc: class
+                .as_ref()
+                .map(|(n, _)| n.as_bytes().to_ascii_lowercase()),
+            in_trait: class.as_ref().is_some_and(|(_, t)| *t),
+            class_name: class.map(|(n, _)| n),
+            this_ok: false,
+            ..ZendCompile::default()
+        };
+        f.line = e.span.line;
+        let n = f.compile_expr(e)?;
+        f.line = e.span.line;
+        f.emit_op(op::RETURN, n, Znode::Unused, false);
+        f.emit_final_return(false);
+        f.resolve_brk_cont()?;
+        Ok(f)
     }
 
     /// A compiler for the methods of a file whose main script compiled: the
@@ -9222,6 +9276,50 @@ fn call_expr(name: &[u8], args: Vec<Expr>, span: php_parser::ast::Span) -> Expr 
     )
 }
 
+/// `left |> right` as a call: `f(left)` for `f(...)` on the right (a
+/// function, a static or an instance method), else `(right)(left)`.
+fn pipe_as_call(left: &Expr, right: &Expr, span: php_parser::ast::Span) -> Expr {
+    use php_parser::ast::{Arg, ArgKind, ArgList, Callee};
+    let args = Box::new(ArgList {
+        args: vec![Arg {
+            kind: ArgKind::Positional(left.clone()),
+            span: left.span,
+        }],
+        span,
+    });
+    let kind = match &right.kind {
+        ExprKind::Call { callee, args: a } if a.is_first_class_callable() => ExprKind::Call {
+            callee: callee.clone(),
+            args,
+        },
+        ExprKind::StaticCall {
+            class,
+            name,
+            args: a,
+        } if a.is_first_class_callable() => ExprKind::StaticCall {
+            class: class.clone(),
+            name: name.clone(),
+            args,
+        },
+        ExprKind::MethodCall {
+            object,
+            name,
+            args: a,
+            nullsafe: false,
+        } if a.is_first_class_callable() => ExprKind::MethodCall {
+            object: object.clone(),
+            name: name.clone(),
+            args,
+            nullsafe: false,
+        },
+        _ => ExprKind::Call {
+            callee: Box::new(Callee::Expr(right.clone())),
+            args,
+        },
+    };
+    Expr::new(kind, span)
+}
+
 /// `[a, b]`.
 fn pair_expr(a: Expr, b: Expr, span: php_parser::ast::Span) -> Expr {
     use php_parser::ast::{ArrayItem, ArraySyntax};
@@ -9426,6 +9524,8 @@ enum ClassNode {
 struct DelayedStaticProp {
     class: ClassNode,
     name: ZStr,
+    /// The name's operand when it is not a literal (`A::$$name`).
+    name_node: Option<Znode>,
 }
 
 /// A fetch for writing delayed by `zend_delayed_emit_op`.

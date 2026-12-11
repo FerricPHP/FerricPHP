@@ -6484,10 +6484,15 @@ impl Vm {
             self.fake_scope = saved;
             return r;
         }
+        let mut call = call;
+        // Named arguments of a call a builtin makes: put in their
+        // parameters' places, so that the call is one C's ops take.
+        if call.has_named || call.extra.as_ref().is_some_and(|e| !e.named.is_empty()) {
+            self.zend_place_named_args(&mut call)?;
+        }
         // A `__call`/`__callStatic` trampoline to a user method on C's ops,
         // from code on C's ops: `ZEND_CALL_TRAMPOLINE`, the call made the
         // magic method's with the name and the arguments as sent.
-        let mut call = call;
         if !self.current_execute_data.is_null() && call.is_magic_trampoline() {
             if let Func::User(uf) = &call.func {
                 if uf.zend_op_array().is_some() && !uf.is_closure() && call.closure.is_none() {
@@ -6581,6 +6586,86 @@ impl Vm {
             // is `zend_handle_undef_args`'s: the old protocol has it.)
             && !call.args.iter().any(Value::is_undef))
         .then_some(std::ptr::from_ref(oa))
+    }
+
+    /// The named arguments of a call a builtin makes, of a user function
+    /// on C's ops: each put in its parameter's place, the parameters
+    /// skipped given their default values (`zend_handle_named_arg`,
+    /// `zend_handle_undef_args`). Left as it is when a name is no declared
+    /// parameter's or names one already passed (a variadic's extra named
+    /// arguments, and those errors, are not made here yet).
+    fn zend_place_named_args(&mut self, call: &mut PendingCall) -> VmResult<()> {
+        let Func::User(uf) = &call.func else {
+            return Ok(());
+        };
+        if uf.zend_op_array().is_none() || call.magic_name().is_some() || call.pfa().is_some() {
+            return Ok(());
+        }
+        let uf = uf.clone();
+        // The named ones not placed yet: each a declared parameter's, past
+        // the positional ones.
+        let npos = call.args.len();
+        let mut places = Vec::new();
+        for (k, _) in call.named() {
+            let at = uf
+                .params
+                .iter()
+                .position(|p| !p.variadic && p.name.as_bytes() == k.as_bytes());
+            match at {
+                Some(i) if i >= npos && !places.contains(&i) => places.push(i),
+                _ => return Ok(()),
+            }
+        }
+        let named = match call.extra.as_mut() {
+            Some(e) => std::mem::take(&mut e.named),
+            None => Vec::new(),
+        };
+        let mut args: Vec<Value> = call.args.take_vec();
+        if let Some(top) = places.iter().copied().max() {
+            while args.len() <= top {
+                args.push(Value::UNDEF);
+            }
+        }
+        for ((_, v), i) in named.into_iter().zip(places) {
+            args[i] = v;
+        }
+        // The parameters skipped (by this, or by a caller that placed the
+        // named ones itself): their defaults.
+        let mut failed = None;
+        for (i, a) in args.iter_mut().enumerate() {
+            if !a.is_undef() {
+                continue;
+            }
+            let Some(p) = uf.params.get(i) else { break };
+            match &p.default_expr {
+                Some(e) => match self.eval_const_expr(e, call.scope.as_ref()) {
+                    Ok(v) => *a = v,
+                    Err(t) => {
+                        failed = Some(t);
+                        break;
+                    }
+                },
+                None => {
+                    let fname = self.func_display(&call.func, call.scope.as_ref());
+                    failed = Some(self.make_throw(
+                        "ArgumentCountError",
+                        &format!(
+                            "{fname}(): Argument #{} (${}) not passed",
+                            i + 1,
+                            p.name.to_string_lossy()
+                        ),
+                    ));
+                    break;
+                }
+            }
+        }
+        call.args = crate::vm::CallArgs::from(args);
+        if let Some(t) = failed {
+            return Err(t);
+        }
+        call.has_named = false;
+        call.extra = None;
+        Ok(())
     }
 
     /// `BUZZS_CALL_STATS`: why a call from code on C's ops (or a builtin

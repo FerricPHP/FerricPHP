@@ -1767,8 +1767,41 @@ impl Compiler<'_> {
         };
         let f = self.fns.pop().expect("const expr ctx");
         r?;
-        let code = self.finish_fn(f)?;
-        Ok(ConstExpr::Code(Code::shared(code)))
+        let code = Code::shared(self.finish_fn(f)?);
+        // Its form on C's ops, which evaluates it (`Vm::eval_const_expr`:
+        // the old interpreter is off).
+        if let Some(oa) = self.zend_const_expr(e) {
+            let _ = code.zend.set(oa);
+        }
+        Ok(ConstExpr::Code(code))
+    }
+
+    /// A constant expression compiled to C's ops
+    /// ([`crate::zend_compile::ZendCompile::compile_const_expr`]) with the
+    /// names in effect here; `None` when it uses what is not ported yet.
+    fn zend_const_expr(&self, e: &ast::Expr) -> Option<Box<crate::zend_execute::OpArray>> {
+        let pairs = |m: &FxMap<Vec<u8>, Vec<u8>>| -> Vec<(Vec<u8>, Vec<u8>)> {
+            m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+        };
+        let ns = crate::zend_compile::NsCtx {
+            current: (!self.namespace.is_empty()).then(|| self.namespace.clone()),
+            imports: pairs(&self.class_uses),
+            imports_function: pairs(&self.fn_uses),
+            imports_const: pairs(&self.const_uses),
+        };
+        let class = self.classes.last().map(|c| (c.name.clone(), c.is_trait));
+        let c = crate::zend_compile::ZendCompile::compile_const_expr(
+            e,
+            ns,
+            self.filename.clone(),
+            class,
+            self.strict_types,
+        )
+        .ok()?;
+        let mut nested = Vec::new();
+        let oa = crate::zend_execute::build_op_array(c, &self.filename, &mut nested)?;
+        // (A closure in a constant expression: not attached here yet.)
+        nested.is_empty().then_some(oa)
     }
 
     /// The declaration table of the op array being compiled, created on

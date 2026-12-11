@@ -4824,10 +4824,20 @@ unsafe fn zend_fetch_static_prop_slow<const IS: bool>(
             }
         }
         (*ex).opline = opline.cast();
-        let name = (*rt_constant(opline, (*opline).op1))
-            .as_str()
-            .cloned()
-            .unwrap_or_else(ZStr::empty);
+        // The name: a literal, or the operand's string (`A::$$name`).
+        let name = if (*opline).op1_type == IS_CONST {
+            (*rt_constant(opline, (*opline).op1))
+                .as_str()
+                .cloned()
+                .unwrap_or_else(ZStr::empty)
+        } else {
+            let p = ex_var(ex, (*opline).op1);
+            let v = (*p).deref();
+            if (*opline).op1_type & (IS_TMP_VAR | IS_VAR) != 0 {
+                drop(ptr::replace(p, Value::UNDEF));
+            }
+            vm.to_zstr(&v)?
+        };
         let result = ex_var(ex, (*opline).result);
         let r = (|| {
             let Some(cls) = static_prop_class(vm, ex, opline, IS)? else {
@@ -14003,6 +14013,27 @@ impl<const T1: u8, const T2: u8> OpBody for FetchObjFuncArg<T1, T2> {
         }
     }
 }
+struct FetchObjFuncArgTmp<const T1: u8, const T2: u8>;
+impl<const T1: u8, const T2: u8> OpBody for FetchObjFuncArgTmp<T1, T2> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the frame's pending call.
+        unsafe {
+            // `ZEND_FETCH_OBJ_FUNC_ARG` of a literal or a temporary: an
+            // error for an argument by reference
+            // (`zend_use_tmp_in_write_context_helper`), else
+            // `ZEND_FETCH_OBJ_R`.
+            if func_arg_by_ref(ex) {
+                return zend_use_tmp_in_write_context::<T1, T2>(vm, ex, opline);
+            }
+            if T1 == IS_CONST {
+                Ok(Flow::Tail(tc::<FetchObj<IS_CONST, T2, false>> as Handler))
+            } else {
+                Ok(Flow::Tail(tc::<FetchObj<IS_TMP_VAR, T2, false>> as Handler))
+            }
+        }
+    }
+}
 struct SendFuncArg;
 impl OpBody for SendFuncArg {
     #[inline(always)]
@@ -14859,8 +14890,8 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
         op::FE_FETCH_R if matches!(opline.op2_type, IS_CV | IS_VAR) => Some(h!(FeFetchR)),
         op::FE_FREE => Some(h!(FeFree)),
         op::NEW if matches!(opline.op1_type, IS_CONST | IS_UNUSED | IS_VAR) => Some(h!(New)),
-        op::FETCH_STATIC_PROP_R if opline.op1_type == IS_CONST => Some(h!(FetchStaticProp<false>)),
-        op::FETCH_STATIC_PROP_IS if opline.op1_type == IS_CONST => Some(h!(FetchStaticProp<true>)),
+        op::FETCH_STATIC_PROP_R => Some(h!(FetchStaticProp<false>)),
+        op::FETCH_STATIC_PROP_IS => Some(h!(FetchStaticProp<true>)),
         op::ISSET_ISEMPTY_STATIC_PROP if opline.op1_type == IS_CONST => Some(
             match opline.result_type & (IS_SMART_BRANCH_JMPZ | IS_SMART_BRANCH_JMPNZ) {
                 IS_SMART_BRANCH_JMPZ => h!(IssetIsemptyStaticProp<1>),
@@ -15541,6 +15572,8 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
                         IS_CV => Some(h!(FetchObjFuncArg<IS_CV, $t2>)),
                         IS_VAR => Some(h!(FetchObjFuncArg<IS_VAR, $t2>)),
                         IS_UNUSED => Some(h!(FetchObjFuncArg<IS_UNUSED, $t2>)),
+                        IS_CONST => Some(h!(FetchObjFuncArgTmp<IS_CONST, $t2>)),
+                        IS_TMP_VAR => Some(h!(FetchObjFuncArgTmp<IS_TMP_VAR, $t2>)),
                         _ => None,
                     }
                 };
@@ -17640,6 +17673,15 @@ pub(crate) struct ZendGenFrame {
     frozen: Vec<Box<[std::mem::MaybeUninit<Value>]>>,
 }
 
+impl ZendGenFrame {
+    /// Whether the generator's function is declared `function &` (it
+    /// yields by reference).
+    pub(crate) fn returns_ref(&self) -> bool {
+        // SAFETY: the block holds the frame, whose function is its op array.
+        unsafe { (*(*self.ex).func.cast::<OpArray>()).returns_ref }
+    }
+}
+
 impl std::fmt::Debug for ZendGenFrame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ZendGenFrame")
@@ -17871,6 +17913,20 @@ unsafe fn zend_generator_create_handler(
         );
         let info = (*ex).call_info();
         let mut ginfo = info;
+        if info & call_info::CLOSURE != 0 {
+            // A closure's generator: the generator holds the closure whose
+            // copy of the op array it runs (`generator->func`), its frame
+            // does not; the call's own reference is released as the call
+            // is left (a top call's by `call_function`).
+            let c = std::mem::ManuallyDrop::new(std::mem::transmute::<u64, php_runtime::Obj>(
+                oa.closure_obj,
+            ));
+            crate::generator::set_closure(&g, (*c).clone());
+            ginfo &= !call_info::CLOSURE;
+            if info & call_info::TOP == 0 {
+                release_closure(ex);
+            }
+        }
         if (*ex).this.type_info & 0xff == u32::from(ty::OBJECT)
             && info & (call_info::CLOSURE | call_info::RELEASE_THIS) == 0
         {

@@ -253,10 +253,7 @@ impl Vm {
         }
         if by_ref
             && !object::internal::<crate::generator::GenData, _>(&gen, |d| {
-                d.frame
-                    .as_ref()
-                    .and_then(|f| f.ufunc())
-                    .is_some_and(|u| u.flags & flags::RETURN_REF != 0)
+                crate::generator::yields_by_ref(d)
             })
             .unwrap_or(false)
         {

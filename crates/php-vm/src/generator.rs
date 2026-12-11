@@ -154,6 +154,25 @@ fn with<R>(g: &Obj, f: impl FnOnce(&mut GenData) -> R) -> Option<R> {
     object::internal::<GenData, R>(g, f)
 }
 
+/// The closure a closure's generator on C's ops runs: held by the
+/// generator object.
+pub(crate) fn set_closure(g: &Obj, c: Obj) {
+    let _ = with(g, |d| d.closure = Some(c));
+}
+
+/// Whether the generator's function yields by reference (declared
+/// `function &`): the old frame's function, or the op array of a frame on
+/// C's ops.
+pub(crate) fn yields_by_ref(d: &GenData) -> bool {
+    if let Some(zf) = &d.zf {
+        return zf.returns_ref();
+    }
+    d.frame
+        .as_ref()
+        .and_then(|f| f.ufunc())
+        .is_some_and(|u| u.flags & flags::RETURN_REF != 0)
+}
+
 fn state(g: &Obj) -> GenState {
     with(g, |d| d.state).unwrap_or(GenState::Finished)
 }
@@ -1732,15 +1751,7 @@ fn gen_get_iterator(
     if vm.gen_finished(o) {
         return Err(vm.make_throw("Exception", "Cannot traverse an already closed generator"));
     }
-    if by_ref
-        && !with(o, |d| {
-            d.frame
-                .as_ref()
-                .and_then(|f| f.ufunc())
-                .is_some_and(|u| u.flags & flags::RETURN_REF != 0)
-        })
-        .unwrap_or(false)
-    {
+    if by_ref && !with(o, |d| yields_by_ref(d)).unwrap_or(false) {
         return Err(vm.make_throw(
             "Exception",
             "You can only iterate a generator by-reference if it declared that it yields by-reference",

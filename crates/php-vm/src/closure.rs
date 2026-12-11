@@ -126,9 +126,8 @@ pub(crate) fn zend_closure_call(o: &Obj) -> Option<ZendClosureCall> {
         return None;
     }
     let Func::User(u) = &d.func else { return None };
-    if u.flags & flags::GENERATOR != 0 {
-        return None;
-    }
+    // (A generator's closure too: its generator holds the closure,
+    // `ZEND_GENERATOR_CREATE`.)
     let base = u.code.zend.get()?;
     let copy = match d.zend.0.get() {
         Some(c) => c,
@@ -1007,7 +1006,9 @@ fn closure_call_method(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     // allocates no object (so no object handle); it runs the closure's
     // function with the new `$this` and scope, its bound variables and
     // static variables. Only a generator gets a real closure object.
-    if d.func.flags() & flags::GENERATOR == 0 {
+    // (With the old interpreter off the call is the bound object's below:
+    // C's ops run a closure's own binding.)
+    if d.func.flags() & flags::GENERATOR == 0 && crate::zend_execute::old_ops_allowed() {
         if let Some(mut call) = vm.closure_user_call(&c) {
             call.this = Some(this);
             call.scope = Some(cls.clone());
