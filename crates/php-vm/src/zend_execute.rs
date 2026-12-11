@@ -5713,11 +5713,14 @@ unsafe fn zend_init_user_call_handler<const T2: u8>(
                 return next(opline);
             }
         }
+        // C reads the op1 literal only inside the not-callable error path
+        // (`zend_vm_def.h:4036`); the name is borrowed from the literal
+        // here, no String built per execution.
         let fname = (*rt_constant(opline, (*opline).op1))
             .as_str()
-            .map(ZStr::to_string_lossy)
+            .and_then(ZStr::to_str)
             .unwrap_or_default();
-        let pending = vm.zend_user_call_resolve(&v, &fname).map(|mut c| {
+        let pending = vm.zend_user_call_resolve(&v, fname).map(|mut c| {
             c.dynamic = true;
             c
         });
@@ -6023,6 +6026,21 @@ unsafe fn arg_sent_by_ref(vm: &Vm, call: *mut ExecuteData, arg_num: u32) -> (boo
             let oa: &OpArray = &*(*call).func.cast::<OpArray>();
             let n = arg_num - 1;
             if n >= 64 || oa.ref_args >> n & 1 == 0 {
+                return (false, None);
+            }
+        } else if *(*call).func == ZEND_INTERNAL_FUNCTION {
+            // `zend_check_arg_send_type` of an internal function
+            // (`zend_compile.h:1152`): one bit of its argument info, an
+            // always-inline test in C — the fast path's clone of the
+            // function and the parameter list's build stay for the
+            // reference actually taken (its error text).
+            let b: &crate::func::Builtin =
+                &(&(*(*call).func.cast::<InternalFunction>())).builtin;
+            let ps = &b.params;
+            let n = arg_num as usize - 1;
+            if !ps.get(n).is_some_and(|p| p.by_ref)
+                && !ps.last().is_some_and(|p| p.variadic && p.by_ref)
+            {
                 return (false, None);
             }
         }
