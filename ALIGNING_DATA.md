@@ -352,6 +352,51 @@ What it costs, against that:
         slow path, and a `NULL` property table skips the lookup as C's
         does); on the standalone bench `isset-prop` drops from the design's
         99.5 ms to 40.8 ms, 1.14x C 8.5's 35.7 ms.
+      - writing an existing dynamic property is one table walk
+        (2026-12-12): C's dynamic branch of `zend_std_write_property` does
+        one `zend_hash_find` for an existing name and assigns in place —
+        no `__set` dispatch, no creation check; ours walked the table four
+        times (`contains_key` for existence, then `dynamic_typed_ref`,
+        then `get_mut`, then `insert`). `write_property_ex` now looks the
+        name up once (`get_str_pos`) and an existing non-reference value
+        is replaced in its bucket (`Slot::replace`, which keeps the
+        collision chain link in `u2`), the old value's destructor running
+        after the table's borrow guard drops, as a `__destruct` may write
+        this object's table. Absent, reference and undefined values fall
+        into the unchanged cold path, so `check_dynamic_creation` still
+        fires only on a nonexistent-to-exists transition and reference
+        writes still go through the typed-reference path. Cross-checked
+        against `/usr/bin/php` (8.3.6) and `/usr/bin/php8.5` (8.5.13) on:
+        - repeated writes and reads of a handful of dynamic names
+          returning the written values (the bench shape);
+        - exactly one "Creation of dynamic property" deprecation per
+          distinct new name on a plain class under `E_ALL`, and none on
+          rewriting an existing name;
+        - a replaced value's `__destruct` writing the same object's
+          dynamic table, the write landing;
+        - a write to a dynamic property holding a reference writing
+          through the reference, a later write to the referent visible
+          through the property;
+        - a `__set` class dispatching `__set` for a write of a name it
+          never stores, the write not kept as a dynamic property;
+        - a mangled (`\0`-prefixed) name write behaving as C;
+        - a readonly class and an enum throwing on a dynamic write, with
+          C's messages;
+        - a replaced value's `__destruct` reading the object being written
+          reentrantly, the read seeing the current value;
+        - a write over an untyped dynamic reference keeping the
+          reference's write-through semantics.
+        Measured on the bench's dynamic-write shape (2 M write+read
+        iterations on four names, `perf stat -e instructions`, startup
+        subtracted, three runs each, counts stable to ±0.04%): the merge
+        cut the loop from 8680 M to 8051 M instructions — 314 fewer per
+        iteration, the four walks' worth. C 8.5 does the same loop in
+        4786 M; ours is still 1.68x C against the 1.10x goal, so the
+        remaining 1633 instructions per iteration are an open error,
+        not a result (tracked in TODO.md, section B). The bench script
+        runs its loop twice per invocation while the difference method
+        counts one run, so both figures are likely twice the true
+        per-iteration cost; the ratio stands.
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
    C's ops would be a port of `ext/opcache/jit`.

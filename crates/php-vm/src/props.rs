@@ -1265,6 +1265,46 @@ impl Vm {
                     self.undeclared_prop_check(&cls, name, false)?;
                     return Ok(v);
                 }
+                // The existing-name hot path in one table walk (C does
+                // one `zend_hash_find` then assigns in place,
+                // `Zend/zend_object_handlers.c`'s dynamic-property write):
+                // look the name up once; an existing non-reference value is
+                // replaced in the bucket (`Slot::replace`, which keeps the
+                // collision chain link in `u2`); the old value's
+                // destructor runs after the borrow guard drops, as a
+                // `__destruct` may write this object's table. Anything else
+                // (absent, a reference, no table yet) falls into the cold
+                // path below, unchanged.
+                let replaced = {
+                    let mut old = None;
+                    let d = object::data(o);
+                    let mut dynp = d.dynamic.borrow_mut();
+                    let found = dynp
+                        .as_mut()
+                        .and_then(|t| t.get_str_pos(name))
+                        .map(|(pos, cur)| (pos, cur.ty()));
+                    let mut done = false;
+                    if let Some((pos, cur_ty)) = found {
+                        if cur_ty != php_runtime::ty::UNDEF
+                            && cur_ty != php_runtime::ty::REFERENCE
+                        {
+                            if let Some(slot) = dynp
+                                .as_mut()
+                                .and_then(|t| t.entry_at_str_mut(pos, name))
+                            {
+                                old = Some(slot.replace(v.clone()));
+                                done = true;
+                            }
+                        }
+                    }
+                    (done, old)
+                };
+                // The old value's destructor runs after the borrow guard
+                // drops (a `__destruct` may write this object's table).
+                drop(replaced.1);
+                if replaced.0 {
+                    return Ok(v);
+                }
                 let key = ArrayKey::Str(name.clone());
                 let exists = object::data(o)
                     .dynamic
