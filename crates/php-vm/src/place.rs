@@ -1429,9 +1429,24 @@ fn rw_container_changed(wop: &WOp) -> bool {
 }
 
 /// Performs deferred reference assignments; called once a write walk has
-/// dropped its borrows.
+/// dropped its borrows. Called unconditionally after every write, but
+/// plain dynamic writes never defer: testing the vec for emptiness first
+/// keeps the TLS access, the take and the iterator off the hot path. The
+/// take still happens outside the borrow, so a destructor run by the
+/// writes below can defer again.
 pub(crate) fn flush_deferred_ref_assigns() {
-    let pending = DEFERRED_REF_ASSIGNS.with(|d| std::mem::take(&mut *d.borrow_mut()));
+    let pending = DEFERRED_REF_ASSIGNS.with(|d| {
+        let mut b = d.borrow_mut();
+        if b.is_empty() {
+            return None;
+        }
+        let p = std::mem::take(&mut *b);
+        drop(b);
+        Some(p)
+    });
+    let Some(pending) = pending else {
+        return;
+    };
     for (r, v) in pending {
         r.set(v);
     }

@@ -434,10 +434,16 @@ impl Vm {
         // Whether the object carries a dynamic table, read without
         // marking the cell's borrow counter: the plain-slot test below
         // needs it, and C answers the same question with one pointer
-        // test (`num_elements == 0`).
+        // test (`num_elements == 0`). A dynamic table also decides the
+        // plain-slot test itself — its `dyn_exists` clause is the last
+        // of the ladder's tests and ends it with a miss — so the call
+        // is skipped when the table exists, as C's `num_elements == 0`
+        // test skips the declared-property lookup.
         let dyn_exists = unsafe { object::data(o).dynamic_peek().is_some() };
-        if let Some(slot) = Self::plain_property_slot(o, name, false, Some(dyn_exists)) {
-            return Ok(object::data(o).slots.borrow()[slot].clone());
+        if !dyn_exists {
+            if let Some(slot) = Self::plain_property_slot(o, name, false, Some(dyn_exists)) {
+                return Ok(object::data(o).slots.borrow()[slot].clone());
+            }
         }
         if self.reads_through_magic(o, name, mode) {
             return self.magic_read(o, name, mode);
@@ -1196,28 +1202,34 @@ impl Vm {
         caller_temps: usize,
     ) -> VmResult<Value> {
         if !v.ty_in(php_runtime::tymask::REFERENCE) {
+            // As in `read_property`: the plain-slot test's `dyn_exists`
+            // clause ends its ladder with a miss when the table exists,
+            // so the call is skipped entirely — a dynamic table decides
+            // the outcome on its own.
             let dyn_exists = unsafe { object::data(o).dynamic_peek().is_some() };
-            if let Some(slot) = Self::plain_property_slot(o, name, true, Some(dyn_exists)) {
-                let data = object::data(o);
-                let mut slots = data.slots.borrow_mut();
-                if let Some(cell) = slots.get_mut(slot) {
-                    let mut old = None;
-                    match cell.as_opt_mut() {
-                        Some(cur) => {
-                            if cur.is_plain() && v.is_plain() {
-                                *cur = v.clone();
-                            } else {
-                                old = Some(std::mem::replace(cur, v.clone()));
+            if !dyn_exists {
+                if let Some(slot) = Self::plain_property_slot(o, name, true, Some(dyn_exists)) {
+                    let data = object::data(o);
+                    let mut slots = data.slots.borrow_mut();
+                    if let Some(cell) = slots.get_mut(slot) {
+                        let mut old = None;
+                        match cell.as_opt_mut() {
+                            Some(cur) => {
+                                if cur.is_plain() && v.is_plain() {
+                                    *cur = v.clone();
+                                } else {
+                                    old = Some(std::mem::replace(cur, v.clone()));
+                                }
+                            }
+                            None => {
+                                *cell = v.clone();
                             }
                         }
-                        None => {
-                            *cell = v.clone();
-                        }
+                        drop(slots);
+                        drop(old);
+                        data.set_slot_unset(slot, false);
+                        return Ok(v);
                     }
-                    drop(slots);
-                    drop(old);
-                    data.set_slot_unset(slot, false);
-                    return Ok(v);
                 }
             }
         }

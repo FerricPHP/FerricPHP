@@ -506,6 +506,37 @@ What it costs, against that:
         candidates are the last read-path clone pair
         (`lazy_object_for`'s handle clone) and `FetchObjFull`'s cold
         placement (8.98% of the 12 Dec profile's samples).
+      - a dynamic property skips the plain-slot ladder, and the
+        deferred-flush emptiness test skips its TLS traffic (2026-12-12):
+        C's `zend_get_property_offset` runs the property-info lookup only
+        when the instance's dynamic table is empty (`num_elements == 0`,
+        `Zend/zend_object_handlers.c`) — once a dynamic property exists
+        the declared maps cannot change the outcome, and the table alone
+        answers. Ours probed the declared map on every access with a
+        dynamic name, even when the caller had already found a dynamic
+        table: `read_property` and `write_property_ex` now wrap the
+        `plain_property_slot` ladder in `dyn_exists` — when the instance
+        has a dynamic table, that ladder's own `dyn_exists` clause ends
+        with a miss and no side effects, so skipping the call is exactly
+        equivalent — mirroring C's `num_elements == 0` test. The
+        deferred reference-assigns flush, which every write calls, now
+        tests its vec for emptiness before the TLS access and take: plain
+        dynamic writes never defer (only `apply_final`'s walk-borrowed
+        reference pushes), and the take stays outside the borrow so a
+        destructor run by the writes can still defer again.
+        Cross-checked against `/usr/bin/php` (8.3.6) and
+        `/usr/bin/php8.5` (8.5.13), byte-identical on: private and static
+        property reads from a parent scope, dynamic writes and reads on a
+        plain class, `isset`/`empty` and `__get`/`__set`/`__isset`
+        misses, reference, deprecation and readonly shapes, and lazy
+        ghost and proxy objects (a new probe against C 8.5). Measured on
+        the dynamic read+write bench (2 M iterations, the difference
+        method, startup subtracted): 2798 down to 2526 instructions an
+        iteration against C 8.5's 2390 — 1.17x down to 1.06x, inside the
+        1.10x goal. The remaining 136 instructions an iteration are still
+        an open error, not a result (TODO.md, section B); the traced
+        candidate is the last read-path clone pair (`lazy_object_for`'s
+        handle clone), then `FetchObjFull`'s cold placement.
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
    C's ops would be a port of `ext/opcache/jit`.
