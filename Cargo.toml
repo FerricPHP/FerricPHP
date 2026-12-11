@@ -126,7 +126,7 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 
 [profile.release]
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 
 # Test binaries are never optimised: whatever compiles and links fastest.
