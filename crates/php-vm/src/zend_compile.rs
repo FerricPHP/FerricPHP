@@ -5768,6 +5768,13 @@ impl ZendCompile {
     /// expression runs on C's ops in the class's scope
     /// (`Vm::eval_const_expr`).
     ///
+    /// A closure in it (`zend_compile_const_expr_closure`: static, without
+    /// `use`, which the old compiler checks) is compiled with it and found
+    /// through `closure_decl`; the expression's
+    /// `ZEND_DECLARE_LAMBDA_FUNCTION` makes it in the scope the expression
+    /// is evaluated in (`ZEND_AST_OP_ARRAY`: `zend_create_closure(result,
+    /// func, scope, scope, NULL)`).
+    ///
     /// # Errors
     /// [`Unsupported`] for what is not ported yet.
     pub fn compile_const_expr(
@@ -5776,10 +5783,12 @@ impl ZendCompile {
         filename: ZStr,
         class: Option<(ZStr, bool)>,
         strict_types: bool,
+        closure_decl: Option<ClosureDeclLookup>,
     ) -> R<ZendCompile> {
         let mut f = ZendCompile {
             ns,
             strict_types,
+            closure_decl,
             filename: Some(filename),
             class_lc: class
                 .as_ref()

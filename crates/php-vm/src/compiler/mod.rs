@@ -1798,25 +1798,57 @@ impl Compiler<'_> {
                 crate::zend_compile::unsupported_site(),
             ));
         };
+        // A closure in the expression (`zend_compile_const_expr_closure`):
+        // its declaration is in the file's table by now, found by the byte
+        // it starts at.
+        let closure_decl = {
+            let decls = self.decls.clone();
+            crate::zend_compile::ClosureDeclLookup(Rc::new(move |start: u32| {
+                let i = decls
+                    .closure_starts
+                    .borrow()
+                    .iter()
+                    .find(|(s, _)| *s == start)
+                    .map(|&(_, i)| i)?;
+                let funcs = decls.functions.borrow();
+                let f = funcs.get(i as usize)?;
+                let uses = f
+                    .uses
+                    .iter()
+                    .map(|u| (u.name.as_bytes().to_vec(), u.by_ref, u.implicit))
+                    .collect();
+                Some((i, uses, f.name.clone()))
+            }))
+        };
         let Ok(c) = crate::zend_compile::ZendCompile::compile_const_expr(
             e,
             ns,
             self.filename.clone(),
             class,
             self.strict_types,
+            Some(closure_decl),
         ) else {
             refused(&crate::zend_compile::unsupported_what());
             return None;
         };
         let mut nested = Vec::new();
-        let Some(oa) = crate::zend_execute::build_op_array(c, &self.filename, &mut nested) else {
+        let Some(mut oa) = crate::zend_execute::build_op_array(c, &self.filename, &mut nested)
+        else {
             refused("no handler");
             return None;
         };
-        // (A closure in a constant expression: not attached here yet.)
+        // The closures' op arrays, compiled with the expression, are their
+        // declarations' (the file's table, which the expression's
+        // `ZEND_DECLARE_LAMBDA_FUNCTION` reads).
         if !nested.is_empty() {
-            refused("closure");
-            return None;
+            for (key, f) in nested {
+                let Some(idx) = crate::zend_compile::closure_key_index(&key) else {
+                    refused("a function in a constant expression");
+                    return None;
+                };
+                crate::zend_execute::attach_closure_body(Some(&self.decls), idx, f);
+            }
+            oa.decls = Some(self.decls.clone());
         }
         Some(oa)
     }
