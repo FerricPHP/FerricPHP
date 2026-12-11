@@ -2297,7 +2297,7 @@ unsafe fn zend_assign_dim_op_handler<const T1: u8, const T2: u8, const T3: u8>(
 /// `ZEND_ASSIGN_OBJ_OP`: `OP_DATA`'s value read, then the property's
 /// read-modify-write (`zend_assign_op_overloaded_property` or its slot).
 #[inline(always)]
-unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8>(
+unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
@@ -2313,6 +2313,21 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8>(
         let r = (|| {
             let data = opline.add(1);
             let vp = operand::<T3>(ex, data, (*data).op1);
+            // A property named by an expression (`DYN`): its name
+            // (`GET_OP2_ZVAL_PTR`) before the value's.
+            let dyn_name = if DYN {
+                match prop_name_any(vm, ex, opline) {
+                    Ok(n) => Some(n),
+                    Err(t) => {
+                        if T3 == IS_TMP_VAR {
+                            drop(take_tmp(vp));
+                        }
+                        return Err(t);
+                    }
+                }
+            } else {
+                None
+            };
             let rhs = if T3 == IS_TMP_VAR {
                 take_tmp(vp)
             } else if T3 == IS_CV && (*vp).is_undef() {
@@ -2325,7 +2340,7 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8>(
             // cached declared slot: a long with a long added or subtracted
             // in place (anything else the slow path).
             let opc = (*opline).extended_value as u8;
-            if matches!(opc, op::ADD | op::SUB) && rhs.ty() == ty::LONG {
+            if !DYN && matches!(opc, op::ADD | op::SUB) && rhs.ty() == ty::LONG {
                 let obj = if T1 == IS_UNUSED {
                     frame_this(ex)
                 } else {
@@ -2364,10 +2379,13 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8>(
                     }
                 }
             }
-            let name = (*rt_constant(opline, (*opline).op2))
-                .as_str()
-                .cloned()
-                .unwrap_or_else(ZStr::empty);
+            let name = match dyn_name {
+                Some(n) => n,
+                None => (*rt_constant(opline, (*opline).op2))
+                    .as_str()
+                    .cloned()
+                    .unwrap_or_else(ZStr::empty),
+            };
             let bop = binary_op_of((*opline).extended_value as u8);
             let wop = crate::place::WOp::AssignOp(bop, rhs);
             if T1 == IS_UNUSED {
@@ -2409,7 +2427,7 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8>(
 /// bound to it (`zend_assign_to_property_reference`: the walk's
 /// typed-property checks and errors); the property's value the result.
 #[inline(never)]
-unsafe fn zend_assign_obj_ref_handler<const T1: u8>(
+unsafe fn zend_assign_obj_ref_handler<const T1: u8, const DYN: bool>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
@@ -2442,14 +2460,31 @@ unsafe fn zend_assign_obj_ref_handler<const T1: u8>(
             let rf = php_runtime::Slot::from_mut(&mut *value_ptr).make_ref();
             crate::place::WOp::AssignRef(Value::Reference(rf))
         };
-        let name = (*rt_constant(opline, (*opline).op2))
-            .as_str()
-            .cloned()
-            .unwrap_or_else(ZStr::empty);
         let op1 = if T1 == IS_UNUSED {
             ptr::null_mut()
         } else {
             ex_var(ex, (*opline).op1)
+        };
+        // (`DYN`: the property is named by an expression.)
+        let name = if DYN {
+            match prop_name_any(vm, ex, opline) {
+                Ok(n) => n,
+                Err(t) => {
+                    drop(wop);
+                    if (*data).op1_type == crate::zend_op::IS_VAR {
+                        free_var_ptr(src);
+                    }
+                    if T1 == IS_VAR {
+                        free_var_ptr(op1);
+                    }
+                    return Err(t);
+                }
+            }
+        } else {
+            (*rt_constant(opline, (*opline).op2))
+                .as_str()
+                .cloned()
+                .unwrap_or_else(ZStr::empty)
         };
         let depth = vm.frames.len();
         let run = move |vm: &mut Vm| -> VmResult<Value> {
@@ -2494,6 +2529,71 @@ unsafe fn zend_assign_obj_ref_handler<const T1: u8>(
     }
 }
 
+/// `ZEND_ASSIGN_STATIC_PROP_REF`: the static property found for writing
+/// (`zend_fetch_static_property_address`, its errors first), the `OP_DATA`
+/// source made a reference (`ZVAL_MAKE_REF`), and the property bound to
+/// it: a typed one's `zend_assign_to_typed_property_reference`
+/// (`zend_verify_prop_assignable_by_ref`, the reference given the
+/// property's type), else `zend_assign_to_variable_reference`. A call's
+/// result that is no reference (`ZEND_RETURNS_FUNCTION`): the notice, and
+/// the value assigned (`zend_wrong_assign_to_variable_reference`). The
+/// property's value is the result.
+#[inline(never)]
+unsafe fn zend_assign_static_prop_ref_handler(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: the op's operands, its `OP_DATA`'s, and result slot.
+    unsafe {
+        (*ex).opline = opline.cast();
+        let data = opline.add(1);
+        let src = ex_var(ex, (*data).op1);
+        let is_var = (*data).op1_type == crate::zend_op::IS_VAR;
+        let value_ptr = if is_var { var_ptr(src) } else { src };
+        let r = (|| {
+            let name = static_prop_name(vm, ex, opline)?;
+            let Some(cls) = static_prop_class(vm, ex, opline, false)? else {
+                return Ok(Value::Null);
+            };
+            if is_var && (*opline).extended_value & 1 != 0 && !(*value_ptr).is_reference() {
+                let (cell, _) = vm.static_prop_cell_flags(&cls, &name)?;
+                vm.error(
+                    crate::errors::level::NOTICE,
+                    "Only variables should be assigned by reference",
+                )?;
+                // `zend_assign_to_variable_ex(prop, value, IS_TMP_VAR, ...)`.
+                let v = ptr::replace(value_ptr, Value::UNDEF);
+                let held = cell.borrow().as_php_ref().cloned();
+                return match held {
+                    Some(rf) => vm.assign_ref(&rf, v),
+                    None => {
+                        let old = std::mem::replace(&mut *cell.borrow_mut(), v.clone());
+                        drop(old);
+                        Ok(v)
+                    }
+                };
+            }
+            if (*value_ptr).is_undef() {
+                php_runtime::Slot::from_mut(&mut *value_ptr).set(Value::Null);
+            }
+            let rf = php_runtime::Slot::from_mut(&mut *value_ptr).make_ref();
+            vm.zend_static_prop_write(&cls, &name, crate::place::StaticWrite::Indirect, |_| {
+                Ok(crate::place::WOp::AssignRef(Value::Reference(rf)))
+            })
+        })();
+        if is_var {
+            free_var_ptr(src);
+        }
+        let v = r?;
+        if (*opline).result_type != IS_UNUSED {
+            ptr::write(ex_var(ex, (*opline).result), v);
+        }
+        poll_destructors(vm)?;
+        Ok(Flow::Next(opline.add(2)))
+    }
+}
+
 /// `ZEND_PRE_INC_OBJ`, `ZEND_PRE_DEC_OBJ`, `ZEND_POST_INC_OBJ`,
 /// `ZEND_POST_DEC_OBJ`: the property read for read-modify-write (the walk's
 /// `FetchRw`: `__get`, the undefined property's warning and creation, the
@@ -2502,7 +2602,7 @@ unsafe fn zend_assign_obj_ref_handler<const T1: u8>(
 /// typed-property overflow errors of `zend_incdec_typed_prop`; the result
 /// the new value, or for the post forms the old.
 #[inline(never)]
-unsafe fn zend_incdec_obj_handler<const T1: u8>(
+unsafe fn zend_incdec_obj_handler<const T1: u8, const DYN: bool>(
     vm: &mut Vm,
     ex: *mut ExecuteData,
     opline: *const ZendOp,
@@ -2521,7 +2621,10 @@ unsafe fn zend_incdec_obj_handler<const T1: u8>(
         // (`CACHED_PTR(cache_slot) == zobj->ce`) holding a long:
         // `zend_pre_incdec_property_zval` in place (an overflow, a
         // reference, anything else the slow path).
-        let obj = if T1 == IS_UNUSED {
+        // (`DYN`: the property is named by an expression: no cache.)
+        let obj = if DYN {
+            None
+        } else if T1 == IS_UNUSED {
             frame_this(ex)
         } else {
             match (*op1).kind() {
@@ -2558,10 +2661,22 @@ unsafe fn zend_incdec_obj_handler<const T1: u8>(
         }
         std::hint::cold_path();
         (*ex).opline = opline.cast();
-        let name = (*rt_constant(opline, (*opline).op2))
-            .as_str()
-            .cloned()
-            .unwrap_or_else(ZStr::empty);
+        let name = if DYN {
+            match prop_name_any(vm, ex, opline) {
+                Ok(n) => n,
+                Err(t) => {
+                    if T1 == IS_VAR {
+                        free_var_ptr(op1);
+                    }
+                    return Err(t);
+                }
+            }
+        } else {
+            (*rt_constant(opline, (*opline).op2))
+                .as_str()
+                .cloned()
+                .unwrap_or_else(ZStr::empty)
+        };
         let walk = |vm: &mut Vm, wop: crate::place::WOp| -> VmResult<Value> {
             let seg = vec![crate::place::RSeg::Prop(name.clone())];
             if T1 == IS_UNUSED {
@@ -2671,10 +2786,7 @@ unsafe fn zend_incdec_static_prop_handler(
             }
         }
         (*ex).opline = opline.cast();
-        let name = (*rt_constant(opline, (*opline).op1))
-            .as_str()
-            .cloned()
-            .unwrap_or_else(ZStr::empty);
+        let name = static_prop_name(vm, ex, opline)?;
         let Some(cls) = static_prop_class(vm, ex, opline, false)? else {
             if (*opline).result_type != IS_UNUSED {
                 ptr::write(ex_var(ex, (*opline).result), Value::Null);
@@ -4877,6 +4989,80 @@ unsafe fn static_prop_class(
     }
 }
 
+/// The name of a static property op
+/// (`zend_fetch_static_property_address_ex`): `op1`'s literal, else the
+/// operand's string (`A::$$name`: an undefined variable warned about,
+/// `zval_get_tmp_string`), a temporary freed.
+///
+/// # Safety
+/// `opline` is a static property op of frame `ex`.
+#[inline(always)]
+unsafe fn static_prop_name(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> VmResult<ZStr> {
+    // SAFETY: the caller's.
+    unsafe {
+        if (*opline).op1_type == IS_CONST {
+            return Ok((*rt_constant(opline, (*opline).op1))
+                .as_str()
+                .cloned()
+                .unwrap_or_else(ZStr::empty));
+        }
+        static_prop_name_slow(vm, ex, opline)
+    }
+}
+
+/// [`static_prop_name`] of a computed name.
+#[cold]
+#[inline(never)]
+unsafe fn static_prop_name_slow(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> VmResult<ZStr> {
+    // SAFETY: the caller's.
+    unsafe {
+        let p = ex_var(ex, (*opline).op1);
+        if (*opline).op1_type == IS_CV && (*p).is_undef() {
+            zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
+            return Ok(ZStr::empty());
+        }
+        let v = (*p).deref();
+        if (*opline).op1_type & (IS_TMP_VAR | IS_VAR) != 0 {
+            drop(ptr::replace(p, Value::UNDEF));
+        }
+        match v.kind() {
+            php_runtime::Kind::Str(s) => Ok(s.clone()),
+            _ => vm.to_zstr(&v),
+        }
+    }
+}
+
+/// [`prop_name_operand`] of an op whose forms are not specialised by the
+/// type of `op2` (a property named by an expression).
+///
+/// # Safety
+/// `opline` is a property op of frame `ex`.
+#[cold]
+#[inline(never)]
+unsafe fn prop_name_any(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> VmResult<ZStr> {
+    // SAFETY: the caller's.
+    unsafe {
+        match (*opline).op2_type {
+            IS_CONST => prop_name_operand::<IS_CONST>(vm, ex, opline),
+            IS_CV => prop_name_operand::<IS_CV>(vm, ex, opline),
+            IS_VAR => prop_name_operand::<IS_VAR>(vm, ex, opline),
+            _ => prop_name_operand::<IS_TMP_VAR>(vm, ex, opline),
+        }
+    }
+}
+
 /// `ZEND_FETCH_STATIC_PROP_R` / `_IS`: the property's value (an
 /// uninitialized typed one an error for a read; a missing class or
 /// property `null` for `IS`).
@@ -5008,10 +5194,7 @@ unsafe fn zend_fetch_static_prop_w_handler<const FUNC_ARG: bool>(
     unsafe {
         (*ex).opline = opline.cast();
         let by_ref = !FUNC_ARG || func_arg_by_ref(ex);
-        let name = (*rt_constant(opline, (*opline).op1))
-            .as_str()
-            .cloned()
-            .unwrap_or_else(ZStr::empty);
+        let name = static_prop_name(vm, ex, opline)?;
         let result = ex_var(ex, (*opline).result);
         let r = (|| {
             let Some(cls) = static_prop_class(vm, ex, opline, false)? else {
@@ -5072,10 +5255,7 @@ unsafe fn zend_fetch_static_prop_addr_handler<const TYPE: u8>(
     unsafe {
         (*ex).opline = opline.cast();
         let by_ref = TYPE != SP_FUNC_ARG || func_arg_by_ref(ex);
-        let name = (*rt_constant(opline, (*opline).op1))
-            .as_str()
-            .cloned()
-            .unwrap_or_else(ZStr::empty);
+        let name = static_prop_name(vm, ex, opline)?;
         let result = ex_var(ex, (*opline).result);
         let r = (|| {
             let Some(cls) = static_prop_class(vm, ex, opline, false)? else {
@@ -5183,10 +5363,7 @@ unsafe fn zend_isset_isempty_static_prop_slow<const SB: u8>(
             Some(cell.borrow().deref())
         } else {
             (*ex).opline = opline.cast();
-            let name = (*rt_constant(opline, (*opline).op1))
-                .as_str()
-                .cloned()
-                .unwrap_or_else(ZStr::empty);
+            let name = static_prop_name(vm, ex, opline)?;
             match static_prop_class(vm, ex, opline, true)? {
                 Some(cls) => match vm.static_prop_cell_is(&cls, &name)? {
                     Some(c) => {
@@ -5310,10 +5487,15 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
             }
         }
         (*ex).opline = opline.cast();
-        let name = (*rt_constant(opline, (*opline).op1))
-            .as_str()
-            .cloned()
-            .unwrap_or_else(ZStr::empty);
+        let name = match static_prop_name(vm, ex, opline) {
+            Ok(n) => n,
+            Err(t) => {
+                if T3 == IS_TMP_VAR {
+                    drop(ptr::replace(vp, Value::UNDEF));
+                }
+                return Err(t);
+            }
+        };
         let r = (|| {
             let Some(cls) = static_prop_class(vm, ex, opline, false)? else {
                 return Ok(Value::Null);
@@ -8051,10 +8233,7 @@ unsafe fn zend_unset_static_prop_handler(
     unsafe {
         (*ex).opline = opline.cast();
         let cls = static_prop_class(vm, ex, opline, false)?;
-        let name = (*rt_constant(opline, (*opline).op1))
-            .as_str()
-            .map(ZStr::to_string_lossy)
-            .unwrap_or_default();
+        let name = static_prop_name(vm, ex, opline)?.to_string_lossy();
         let class = cls.map_or_else(String::new, |c| {
             crate::object::display_name(&c.name).to_string()
         });
@@ -13933,12 +14112,12 @@ impl<const T1: u8, const T2: u8, const T3: u8> OpBody for AssignDimOp<T1, T2, T3
         unsafe { zend_assign_dim_op_handler::<T1, T2, T3>(vm, ex, opline) }
     }
 }
-struct AssignObjOp<const T1: u8, const T3: u8>;
-impl<const T1: u8, const T3: u8> OpBody for AssignObjOp<T1, T3> {
+struct AssignObjOp<const T1: u8, const T3: u8, const DYN: bool>;
+impl<const T1: u8, const T3: u8, const DYN: bool> OpBody for AssignObjOp<T1, T3, DYN> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_assign_obj_op_handler::<T1, T3>(vm, ex, opline) }
+        unsafe { zend_assign_obj_op_handler::<T1, T3, DYN>(vm, ex, opline) }
     }
 }
 struct AssignDimVar<const T2: u8, const T3: u8>;
@@ -14507,12 +14686,20 @@ impl OpBody for CheckFuncArgNamed {
         unsafe { zend_check_func_arg_named_handler(vm, ex, opline) }
     }
 }
-struct AssignObjRef<const T1: u8>;
-impl<const T1: u8> OpBody for AssignObjRef<T1> {
+struct AssignObjRef<const T1: u8, const DYN: bool>;
+impl<const T1: u8, const DYN: bool> OpBody for AssignObjRef<T1, DYN> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_assign_obj_ref_handler::<T1>(vm, ex, opline) }
+        unsafe { zend_assign_obj_ref_handler::<T1, DYN>(vm, ex, opline) }
+    }
+}
+struct AssignStaticPropRef;
+impl OpBody for AssignStaticPropRef {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_assign_static_prop_ref_handler(vm, ex, opline) }
     }
 }
 struct ReturnByRef<const OBS: bool>;
@@ -14523,12 +14710,12 @@ impl<const OBS: bool> OpBody for ReturnByRef<OBS> {
         unsafe { zend_return_by_ref_handler::<OBS>(vm, ex, opline) }
     }
 }
-struct IncDecObj<const T1: u8>;
-impl<const T1: u8> OpBody for IncDecObj<T1> {
+struct IncDecObj<const T1: u8, const DYN: bool>;
+impl<const T1: u8, const DYN: bool> OpBody for IncDecObj<T1, DYN> {
     #[inline(always)]
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
-        unsafe { zend_incdec_obj_handler::<T1>(vm, ex, opline) }
+        unsafe { zend_incdec_obj_handler::<T1, DYN>(vm, ex, opline) }
     }
 }
 struct IncDecStaticProp;
@@ -15720,14 +15907,15 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         op::NEW if matches!(opline.op1_type, IS_CONST | IS_UNUSED | IS_VAR) => Some(h!(New)),
         op::FETCH_STATIC_PROP_R => Some(h!(FetchStaticProp<false>)),
         op::FETCH_STATIC_PROP_IS => Some(h!(FetchStaticProp<true>)),
-        op::ISSET_ISEMPTY_STATIC_PROP if opline.op1_type == IS_CONST => Some(
+        op::ISSET_ISEMPTY_STATIC_PROP => Some(
             match opline.result_type & (IS_SMART_BRANCH_JMPZ | IS_SMART_BRANCH_JMPNZ) {
                 IS_SMART_BRANCH_JMPZ => h!(IssetIsemptyStaticProp<1>),
                 IS_SMART_BRANCH_JMPNZ => h!(IssetIsemptyStaticProp<2>),
                 _ => h!(IssetIsemptyStaticProp<0>),
             },
         ),
-        op::ASSIGN_STATIC_PROP | op::ASSIGN_STATIC_PROP_OP if opline.op1_type == IS_CONST => {
+        op::ASSIGN_STATIC_PROP_REF => Some(h!(AssignStaticPropRef)),
+        op::ASSIGN_STATIC_PROP | op::ASSIGN_STATIC_PROP_OP => {
             // SAFETY: the op is followed by its `OP_DATA`.
             let data = unsafe { &*std::ptr::from_ref(opline).add(1) };
             let is_op = opline.opcode == op::ASSIGN_STATIC_PROP_OP;
@@ -15800,7 +15988,7 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         },
         op::FETCH_THIS => Some(h!(FetchThis)),
         op::ISSET_ISEMPTY_THIS => Some(h!(IssetIsemptyThis)),
-        op::UNSET_STATIC_PROP if opline.op1_type == IS_CONST => Some(h!(UnsetStaticProp)),
+        op::UNSET_STATIC_PROP => Some(h!(UnsetStaticProp)),
         op::DO_FCALL if obs => Some(h!(DoFcall<true>)),
         op::DO_FCALL => Some(h!(DoFcall<false>)),
         op::JMP_SET => by_t1!(JmpSet),
@@ -16201,23 +16389,27 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
                 ado2!(IS_VAR)
             }
         }
-        op::ASSIGN_OBJ_OP if opline.op2_type == IS_CONST => {
+        op::ASSIGN_OBJ_OP => {
             // SAFETY: an `ASSIGN_OBJ_OP` is followed by its `OP_DATA`.
             let data = unsafe { &*std::ptr::from_ref(opline).add(1) };
+            // (`$dyn`: the property is named by an expression.)
             macro_rules! aoo {
-                ($t1:tt) => {
+                ($t1:tt, $dyn:tt) => {
                     match data.op1_type {
-                        IS_CONST => Some(h!(AssignObjOp<$t1, IS_CONST>)),
-                        IS_TMP_VAR | IS_VAR => Some(h!(AssignObjOp<$t1, IS_TMP_VAR>)),
-                        IS_CV => Some(h!(AssignObjOp<$t1, IS_CV>)),
+                        IS_CONST => Some(h!(AssignObjOp<$t1, IS_CONST, $dyn>)),
+                        IS_TMP_VAR | IS_VAR => Some(h!(AssignObjOp<$t1, IS_TMP_VAR, $dyn>)),
+                        IS_CV => Some(h!(AssignObjOp<$t1, IS_CV, $dyn>)),
                         _ => None,
                     }
                 };
             }
-            match opline.op1_type {
-                IS_CV => aoo!(IS_CV),
-                IS_VAR => aoo!(IS_VAR),
-                IS_UNUSED => aoo!(IS_UNUSED),
+            match (opline.op1_type, opline.op2_type == IS_CONST) {
+                (IS_CV, true) => aoo!(IS_CV, false),
+                (IS_VAR, true) => aoo!(IS_VAR, false),
+                (IS_UNUSED, true) => aoo!(IS_UNUSED, false),
+                (IS_CV, false) => aoo!(IS_CV, true),
+                (IS_VAR, false) => aoo!(IS_VAR, true),
+                (IS_UNUSED, false) => aoo!(IS_UNUSED, true),
                 _ => None,
             }
         }
@@ -16448,10 +16640,13 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         op::FETCH_DIM_R => by_t1_t2_a!(FetchDim, DIM_R),
         op::FETCH_DIM_IS => by_t1_t2_a!(FetchDim, DIM_IS),
         op::FETCH_LIST_R => by_t1_t2_a!(FetchDim, DIM_LIST),
-        op::ASSIGN_OBJ_REF if opline.op2_type == IS_CONST => match opline.op1_type {
-            IS_CV => Some(h!(AssignObjRef<IS_CV>)),
-            IS_VAR => Some(h!(AssignObjRef<IS_VAR>)),
-            IS_UNUSED => Some(h!(AssignObjRef<IS_UNUSED>)),
+        op::ASSIGN_OBJ_REF => match (opline.op1_type, opline.op2_type == IS_CONST) {
+            (IS_CV, true) => Some(h!(AssignObjRef<IS_CV, false>)),
+            (IS_VAR, true) => Some(h!(AssignObjRef<IS_VAR, false>)),
+            (IS_UNUSED, true) => Some(h!(AssignObjRef<IS_UNUSED, false>)),
+            (IS_CV, false) => Some(h!(AssignObjRef<IS_CV, true>)),
+            (IS_VAR, false) => Some(h!(AssignObjRef<IS_VAR, true>)),
+            (IS_UNUSED, false) => Some(h!(AssignObjRef<IS_UNUSED, true>)),
             _ => None,
         },
         op::INIT_ARRAY if opline.op1_type == IS_UNUSED => Some(h!(InitArrayEmpty)),
@@ -16529,29 +16724,17 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         op::JMP_FRAMELESS if opline.op1_type == IS_CONST => Some(h!(JmpFrameless)),
         op::SEPARATE if opline.op1_type == IS_VAR => Some(h!(Separate)),
         // (Taking a reference: `ZEND_FETCH_REF`.)
-        op::FETCH_STATIC_PROP_W
-            if opline.op1_type == IS_CONST && opline.extended_value & 3 == 1 =>
-        {
+        op::FETCH_STATIC_PROP_W if opline.extended_value & 3 == 1 => {
             Some(h!(FetchStaticPropW<false>))
         }
-        op::FETCH_STATIC_PROP_FUNC_ARG
-            if opline.op1_type == IS_CONST && opline.extended_value & 1 != 0 =>
-        {
+        op::FETCH_STATIC_PROP_FUNC_ARG if opline.extended_value & 1 != 0 => {
             Some(h!(FetchStaticPropW<true>))
         }
         // A container's (`IS_INDIRECT`).
-        op::FETCH_STATIC_PROP_W if opline.op1_type == IS_CONST => {
-            Some(h!(FetchStaticPropAddr<SP_W>))
-        }
-        op::FETCH_STATIC_PROP_RW if opline.op1_type == IS_CONST => {
-            Some(h!(FetchStaticPropAddr<SP_RW>))
-        }
-        op::FETCH_STATIC_PROP_UNSET if opline.op1_type == IS_CONST => {
-            Some(h!(FetchStaticPropAddr<SP_UNSET>))
-        }
-        op::FETCH_STATIC_PROP_FUNC_ARG if opline.op1_type == IS_CONST => {
-            Some(h!(FetchStaticPropAddr<SP_FUNC_ARG>))
-        }
+        op::FETCH_STATIC_PROP_W => Some(h!(FetchStaticPropAddr<SP_W>)),
+        op::FETCH_STATIC_PROP_RW => Some(h!(FetchStaticPropAddr<SP_RW>)),
+        op::FETCH_STATIC_PROP_UNSET => Some(h!(FetchStaticPropAddr<SP_UNSET>)),
+        op::FETCH_STATIC_PROP_FUNC_ARG => Some(h!(FetchStaticPropAddr<SP_FUNC_ARG>)),
         op::ISSET_ISEMPTY_VAR
             if opline.extended_value & (ZEND_FETCH_GLOBAL | ZEND_FETCH_LOCAL) != 0 =>
         {
@@ -16730,18 +16913,15 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         op::PRE_INC_STATIC_PROP
         | op::PRE_DEC_STATIC_PROP
         | op::POST_INC_STATIC_PROP
-        | op::POST_DEC_STATIC_PROP
-            if opline.op1_type == IS_CONST =>
-        {
-            Some(h!(IncDecStaticProp))
-        }
-        op::PRE_INC_OBJ | op::PRE_DEC_OBJ | op::POST_INC_OBJ | op::POST_DEC_OBJ
-            if opline.op2_type == IS_CONST =>
-        {
-            match opline.op1_type {
-                IS_CV => Some(h!(IncDecObj<IS_CV>)),
-                IS_VAR => Some(h!(IncDecObj<IS_VAR>)),
-                IS_UNUSED => Some(h!(IncDecObj<IS_UNUSED>)),
+        | op::POST_DEC_STATIC_PROP => Some(h!(IncDecStaticProp)),
+        op::PRE_INC_OBJ | op::PRE_DEC_OBJ | op::POST_INC_OBJ | op::POST_DEC_OBJ => {
+            match (opline.op1_type, opline.op2_type == IS_CONST) {
+                (IS_CV, true) => Some(h!(IncDecObj<IS_CV, false>)),
+                (IS_VAR, true) => Some(h!(IncDecObj<IS_VAR, false>)),
+                (IS_UNUSED, true) => Some(h!(IncDecObj<IS_UNUSED, false>)),
+                (IS_CV, false) => Some(h!(IncDecObj<IS_CV, true>)),
+                (IS_VAR, false) => Some(h!(IncDecObj<IS_VAR, true>)),
+                (IS_UNUSED, false) => Some(h!(IncDecObj<IS_UNUSED, true>)),
                 _ => None,
             }
         }

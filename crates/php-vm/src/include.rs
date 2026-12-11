@@ -2374,16 +2374,22 @@ impl Vm {
         if self.included_set.insert(path.clone()) {
             self.included.push(path.clone());
         }
-        let src = self.filter_source(&path, src)?;
+        let src: Rc<[u8]> = Rc::from(self.filter_source(&path, src)?);
         // The flag is read once, when `compile_source` chooses the hook.
         let saved = UNCACHEABLE_STREAM.with(|c| c.replace(uncacheable));
-        let compiled = self.compile_source(Rc::from(src), &path, false, true);
+        let compiled = self.compile_source(src.clone(), &path, false, true);
         UNCACHEABLE_STREAM.with(|c| c.set(saved));
         let unit = match compiled? {
             CompileOutcome::Ok(u) => u,
             CompileOutcome::ParseError(e) => return Err(Throw::Exception(e)),
             CompileOutcome::Fatal => return Err(Throw::Fatal),
         };
+        // An include from code on C's ops (a stream wrapper's file:
+        // `phar://`, a user wrapper, `php://filter`): the source kept for
+        // compiling it to C's ops too (`Vm::zend_include_op_array`).
+        if self.zend_including {
+            self.zend_include_src = Some((unit.clone(), src, path.clone()));
+        }
         self.declare_hoisted(&unit)?;
         self.push_include_frame(&unit, FrameKind::Include, dst, Some(kind_name));
         Ok(true)

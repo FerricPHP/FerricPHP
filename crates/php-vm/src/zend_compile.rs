@@ -214,6 +214,11 @@ pub struct ZendCompile {
     /// `__PROPERTY__`. A closure in a hook has none
     /// (`zend_oparray_context_begin`).
     prop_name: Option<ZStr>,
+    /// `ZEND_CONST_OBJECT_FETCH` (`zend_mark_const_object_fetch`): the
+    /// address of the constant or class constant that is the object of the
+    /// property fetch being compiled for writing (`OBJ->p = v`), 0 for
+    /// none.
+    const_object: usize,
     /// The next expression memoized is a call compiled as a variable
     /// (`zend_compile_var_inner` under `CG(memoize_mode)`:
     /// `zend_compile_memoized_expr(result, ast, BP_VAR_W)`).
@@ -359,7 +364,6 @@ struct BrkCont {
     cont: u32,
     brk: u32,
     parent: Option<usize>,
-    is_switch: bool,
 }
 
 /// `zend_loop_var`: what leaving a loop early frees (`ZEND_FE_FREE` of a
@@ -1482,10 +1486,9 @@ impl ZendCompile {
                 else_,
                 ..
             } => {
-                // `zend_compile_shorthand_conditional` (`?:`).
-                if matches!(cond.kind, ExprKind::Conditional { .. }) {
-                    return Err(unsup());
-                }
+                // `zend_compile_shorthand_conditional` (`?:`). (A nested
+                // `a ?: b ?: c` is harmless; the unparenthesized mixes that
+                // are compile errors are the old compiler's.)
                 let c = self.compile_expr(cond)?;
                 let opnum = self.ops.len();
                 self.line = e.span.line;
@@ -1728,12 +1731,12 @@ impl ZendCompile {
                     }
                     ExprKind::Prop {
                         object,
-                        name: php_parser::ast::MemberName::Ident(id),
+                        name,
                         nullsafe: false,
                     } => {
                         return self.compile_compound_assign_obj(
                             object,
-                            &id.name,
+                            name,
                             value,
                             opcode,
                             e.span.line,
@@ -1861,13 +1864,11 @@ impl ZendCompile {
                         (self.ops[at].result_type, self.ops[at].result) = (IS_TMP_VAR, r);
                         return Ok(Znode::Tmp(r));
                     }
-                    // `$o->p++`: `zend_compile_prop(BP_VAR_RW)`, its
-                    // `ZEND_FETCH_OBJ_RW` made `ZEND_PRE_INC_OBJ` and its kin,
-                    // the result a temporary.
+                    // `$o->p++`, `$o->$name++`: `zend_compile_prop(BP_VAR_RW)`,
+                    // its `ZEND_FETCH_OBJ_RW` made `ZEND_PRE_INC_OBJ` and its
+                    // kin, the result a temporary.
                     ExprKind::Prop {
-                        nullsafe: false,
-                        name: php_parser::ast::MemberName::Ident(_),
-                        ..
+                        nullsafe: false, ..
                     } => {
                         let mut delayed = Vec::new();
                         self.delayed_compile_var_w(var, &mut delayed, FETCH_RW)?;
@@ -3359,7 +3360,10 @@ impl ZendCompile {
                         op::FETCH_STATIC_PROP_FUNC_ARG,
                         op::FETCH_STATIC_PROP_UNSET,
                     ][mode as usize],
-                    op1: Znode::Const(Value::Str(sp.name)),
+                    // (`A::$$name`: the name's operand.)
+                    op1: sp
+                        .name_node
+                        .unwrap_or_else(|| Znode::Const(Value::Str(sp.name))),
                     op2: Znode::Unused,
                     orig: None,
                     result,
@@ -3395,6 +3399,38 @@ impl ZendCompile {
                     (self.ops[at].result_type, self.ops[at].result) = (crate::zend_op::IS_VAR, v);
                 }
                 Ok(Znode::Var(v))
+            }
+            // `zend_delayed_compile_var` of a constant marked
+            // `ZEND_CONST_OBJECT_FETCH` (`OBJ->p = v`, `A::C->p++`,
+            // `unset(E::Case->value)`): fetched now, its result a `VAR`
+            // (`zend_compile_const` / `zend_compile_class_const` for a
+            // type that is not `BP_VAR_R`), a literal's value copied
+            // (`ZEND_QM_ASSIGN`, intentionally into a `VAR`).
+            ExprKind::Const(_) | ExprKind::ClassConst { .. }
+                if std::ptr::from_ref(e) as usize == self.const_object =>
+            {
+                match self.compile_expr(e)? {
+                    Znode::Tmp(t) => {
+                        let Some(last) = self.ops.last_mut().filter(|o| {
+                            o.result_type == IS_TMP_VAR
+                                && o.result == t
+                                && matches!(o.opcode, op::FETCH_CONSTANT | op::FETCH_CLASS_CONSTANT)
+                        }) else {
+                            return Err(unsup());
+                        };
+                        last.result_type = crate::zend_op::IS_VAR;
+                        Ok(Znode::Var(t))
+                    }
+                    n @ Znode::Const(_) => {
+                        self.line = e.span.line;
+                        let (at, _) = self.emit_op(op::QM_ASSIGN, n, Znode::Unused, false);
+                        let r = self.get_temporary_variable();
+                        (self.ops[at].result_type, self.ops[at].result) =
+                            (crate::zend_op::IS_VAR, r);
+                        Ok(Znode::Var(r))
+                    }
+                    n => Ok(n),
+                }
             }
             // `zend_compile_var_inner`'s default: an expression that is no
             // variable (a class constant's element passed to an unknown
@@ -3519,7 +3555,19 @@ impl ZendCompile {
                 return Ok(Znode::Var(r));
             }
         }
-        let var = self.delayed_compile_var_w(object, delayed, mode)?;
+        // `zend_mark_const_object_fetch`: a constant (through any
+        // `[dim]`s) as the object.
+        let mut root = object;
+        while let ExprKind::Dim { base, .. } = &root.kind {
+            root = base;
+        }
+        let saved = self.const_object;
+        if matches!(root.kind, ExprKind::Const(_) | ExprKind::ClassConst { .. }) {
+            self.const_object = std::ptr::from_ref(root) as usize;
+        }
+        let var = self.delayed_compile_var_w(object, delayed, mode);
+        self.const_object = saved;
+        let var = var?;
         if let (Some(d), Znode::Var(v)) = (delayed.last_mut(), &var) {
             if d.result == *v
                 && matches!(
@@ -3539,13 +3587,20 @@ impl ZendCompile {
     /// `zend_delayed_compile_end`: the delayed fetches emitted in order.
     fn emit_delayed_w(&mut self, delayed: Vec<DelayedW>) {
         for d in delayed {
-            if let (Some(class), Znode::Const(name)) = (d.sprop, &d.op1) {
+            if let Some(class) = d.sprop {
                 // `zend_compile_static_prop`'s op: its cache slots, the
                 // fetch flags in their low bits.
-                let sp = DelayedStaticProp {
-                    class,
-                    name: name.as_str().cloned().unwrap_or_else(ZStr::empty),
-                    name_node: None,
+                let sp = match d.op1 {
+                    Znode::Const(name) => DelayedStaticProp {
+                        class,
+                        name: name.as_str().cloned().unwrap_or_else(ZStr::empty),
+                        name_node: None,
+                    },
+                    node => DelayedStaticProp {
+                        class,
+                        name: ZStr::empty(),
+                        name_node: Some(node),
+                    },
                 };
                 let at = self.emit_delayed_static_prop(sp, d.opcode, d.line);
                 (self.ops[at].result_type, self.ops[at].result) =
@@ -3728,7 +3783,7 @@ impl ZendCompile {
     fn compile_compound_assign_obj(
         &mut self,
         object: &Expr,
-        name: &[u8],
+        name: &php_parser::ast::MemberName,
         value: &Expr,
         opcode: u8,
         line: u32,
@@ -3742,21 +3797,35 @@ impl ZendCompile {
             ExprKind::Var(_) => return Err(unsup()),
             _ => self.delayed_prop_container(object, &mut delayed, FETCH_RW)?,
         };
+        // `zend_delayed_compile_prop`: the name compiled after the object
+        // (a literal one made a string, with its three cache slots).
+        let key = match name {
+            php_parser::ast::MemberName::Ident(id) => {
+                Znode::Const(Value::Str(ZStr::from(&id.name[..])))
+            }
+            php_parser::ast::MemberName::Expr(n) => match self.compile_expr(n)? {
+                Znode::Const(v) => {
+                    Znode::Const(Value::Str(const_to_zstr(&v).ok_or_else(|| unsup())?))
+                }
+                k => k,
+            },
+        };
         let r = self.get_temporary_variable();
         let expr = self.compile_expr(value)?;
         self.emit_delayed_w(delayed);
         self.line = line;
-        let (at, _) = self.emit_op(
-            op::ASSIGN_OBJ_OP,
-            var,
-            Znode::Const(Value::Str(ZStr::from(name))),
-            false,
-        );
+        let slots = matches!(key, Znode::Const(_));
+        let (at, _) = self.emit_op(op::ASSIGN_OBJ_OP, var, key, false);
         (self.ops[at].result_type, self.ops[at].result) = (IS_TMP_VAR, r);
         self.ops[at].extended_value = u32::from(opcode);
-        let slot = self.alloc_cache_slot();
-        self.alloc_cache_slot();
-        self.alloc_cache_slot();
+        let slot = if slots {
+            let slot = self.alloc_cache_slot();
+            self.alloc_cache_slot();
+            self.alloc_cache_slot();
+            slot
+        } else {
+            0
+        };
         let (data, _) = self.emit_op(op::OP_DATA, expr, Znode::Unused, false);
         self.ops[data].extended_value = slot;
         Ok(Znode::Tmp(r))
@@ -4074,9 +4143,13 @@ impl ZendCompile {
                 // (`zend_ensure_valid_class_fetch_type`: an error only where
                 // the scope is known, which a closure's is not: it may be
                 // bound to a class.)
+                // (Nor is it known in a file's own code, which runs in
+                // the scope of what includes or evaluates it: the error is
+                // the fetch's, at run time.)
                 if self.class_lc.is_none()
                     && fetch_type != ZEND_FETCH_CLASS_STATIC
                     && !self.in_closure
+                    && !self.function_name.is_empty()
                 {
                     return Err(unsup());
                 }
@@ -4084,8 +4157,32 @@ impl ZendCompile {
             }
             php_parser::ast::ClassRef::Expr(e) => {
                 let node = self.compile_expr(e)?;
-                if matches!(node, Znode::Const(_)) {
-                    return Err(unsup());
+                // `zend_compile_class_ref` of a constant expression
+                // (`(self::class)::m()`, `'A'::$p`): the class it names,
+                // fully qualified (`ZEND_NAME_FQ`), or `self`, `parent`,
+                // `static` (`zend_get_class_fetch_type`). ("Illegal class
+                // name" for a constant that is no string: the old
+                // compiler's error.)
+                if let Znode::Const(v) = &node {
+                    let Some(name) = v.as_str() else {
+                        return Err(unsup());
+                    };
+                    let bytes = name.as_bytes();
+                    let lc = bytes.to_ascii_lowercase();
+                    let (kind, name) = if matches!(lc.as_slice(), b"self" | b"parent" | b"static") {
+                        (php_parser::ast::NameKind::Unqualified, bytes.to_vec())
+                    } else {
+                        (
+                            php_parser::ast::NameKind::FullyQualified,
+                            bytes.strip_prefix(b"\\").unwrap_or(bytes).to_vec(),
+                        )
+                    };
+                    let named = php_parser::ast::ClassRef::Name(php_parser::ast::Name {
+                        kind,
+                        name,
+                        span: e.span,
+                    });
+                    return self.compile_class_ref_flags(&named, line, fetch_flags);
                 }
                 self.line = line;
                 let (at, _) = self.emit_op(op::FETCH_CLASS, Znode::Unused, node, false);
@@ -6418,7 +6515,7 @@ impl ZendCompile {
             StmtKind::While { cond, body } => {
                 // `zend_compile_while`.
                 let opnum_jmp = self.emit_jump(0);
-                self.begin_loop(op::NOP, None, false);
+                self.begin_loop(op::NOP, None);
                 let opnum_start = self.ops.len();
                 self.compile_stmt(body)?;
                 let opnum_cond = self.ops.len();
@@ -6466,7 +6563,7 @@ impl ZendCompile {
                 let r = self.compile_for_expr_list(init)?;
                 self.do_free(&r)?;
                 let opnum_jmp = self.emit_jump(0);
-                self.begin_loop(op::NOP, None, false);
+                self.begin_loop(op::NOP, None);
                 let opnum_start = self.ops.len();
                 self.compile_stmt(body)?;
                 let opnum_loop = self.ops.len();
@@ -6530,7 +6627,7 @@ impl ZendCompile {
             }
             StmtKind::DoWhile { body, cond } => {
                 // `zend_compile_do_while`.
-                self.begin_loop(op::NOP, None, false);
+                self.begin_loop(op::NOP, None);
                 let opnum_start = self.ops.len();
                 self.compile_stmt(body)?;
                 let opnum_cond = self.ops.len();
@@ -6722,13 +6819,8 @@ impl ZendCompile {
                 // file's, settled at compile time (no ops); `ticks` sets
                 // `FC(declarables).ticks` for the statement, or for the
                 // rest of the file.
-                if directives.iter().any(|d| {
-                    !(d.name.name.eq_ignore_ascii_case(b"strict_types")
-                        || d.name.name.eq_ignore_ascii_case(b"encoding")
-                        || d.name.name.eq_ignore_ascii_case(b"ticks"))
-                }) {
-                    return Err(unsup());
-                }
+                // (Any other directive: "Unsupported declare", the old
+                // compiler's warning, and no effect.)
                 let orig = self.ticks;
                 for d in directives {
                     if d.name.name.eq_ignore_ascii_case(b"ticks") {
@@ -7021,9 +7113,8 @@ impl ZendCompile {
             ExprKind::Var(v) if var_by_name(v) => {
                 self.delayed_compile_var_w(target, &mut delayed, FETCH_W)?
             }
-            // (A static property: its slot fetched for writing and
-            // `ZEND_ASSIGN_REF` on it for now, not
-            // `ZEND_ASSIGN_STATIC_PROP_REF`.)
+            // A static property: its `ZEND_FETCH_STATIC_PROP_W` made the
+            // `ZEND_ASSIGN_STATIC_PROP_REF` below.
             ExprKind::StaticProp { .. } => {
                 self.delayed_compile_var_w(target, &mut delayed, FETCH_W)?
             }
@@ -7036,12 +7127,10 @@ impl ZendCompile {
                 }
                 t
             }
-            // A property: its `ZEND_FETCH_OBJ_W` made the
-            // `ZEND_ASSIGN_OBJ_REF` below.
+            // A property (named by an identifier or an expression): its
+            // `ZEND_FETCH_OBJ_W` made the `ZEND_ASSIGN_OBJ_REF` below.
             ExprKind::Prop {
-                nullsafe: false,
-                name: php_parser::ast::MemberName::Ident(_),
-                ..
+                nullsafe: false, ..
             } => self.delayed_compile_var_w(target, &mut delayed, FETCH_W)?,
             _ => return Err(unsup()),
         };
@@ -7155,6 +7244,22 @@ impl ZendCompile {
             let last = self.ops.len() - 1;
             let o = &mut self.ops[last];
             o.opcode = op::ASSIGN_OBJ_REF;
+            o.extended_value &= !ZEND_FETCH_REF;
+            if returns_function {
+                o.extended_value |= ZEND_RETURNS_FUNCTION;
+            }
+            self.emit_op(op::OP_DATA, v, Znode::Unused, false);
+            return Ok(t);
+        }
+        if matches!(target.kind, ExprKind::StaticProp { .. }) {
+            // `opline->opcode = ZEND_ASSIGN_STATIC_PROP_REF` (its result
+            // the fetch's), `zend_emit_op_data(&source_node)`.
+            let last = self.ops.len() - 1;
+            let o = &mut self.ops[last];
+            if o.opcode != op::FETCH_STATIC_PROP_W {
+                return Err(unsup());
+            }
+            o.opcode = op::ASSIGN_STATIC_PROP_REF;
             o.extended_value &= !ZEND_FETCH_REF;
             if returns_function {
                 o.extended_value |= ZEND_RETURNS_FUNCTION;
@@ -7514,6 +7619,14 @@ impl ZendCompile {
         if args.is_partial() {
             return Err(unsup());
         }
+        // `zend_compile_static_call`: a constant name (`A::{'m'}()`) is the
+        // method's name, as an identifier is.
+        if let ExprKind::String(s) = &method.kind {
+            return match class {
+                php_parser::ast::ClassRef::Name(n) => self.compile_static_call(n, s, args, line),
+                _ => self.compile_dynamic_class_static_call(class, s, args, line),
+            };
+        }
         let class_node = self.compile_class_ref(class, line)?;
         let m = self.compile_expr(method)?;
         let op2 = match m {
@@ -7587,7 +7700,12 @@ impl ZendCompile {
         } else {
             None
         };
-        if ft.is_some() && self.class_lc.is_none() && !self.in_closure {
+        // (`zend_is_scope_known`: not in a file's own code.)
+        if ft.is_some()
+            && self.class_lc.is_none()
+            && !self.in_closure
+            && !self.function_name.is_empty()
+        {
             return Err(unsup());
         }
         // "Check if we already know which method we're calling": a method of
@@ -8020,9 +8138,9 @@ impl ZendCompile {
                 self.set_send_target(at, name.as_ref(), i, true);
                 continue;
             }
-            if matches!(e.kind, ExprKind::Prop { .. }) {
-                return Err(unsup());
-            }
+            // (A nullsafe property is short-circuited
+            // (`zend_ast_is_short_circuited`): compiled as an expression,
+            // below.)
             // A call compiled for `BP_VAR_FUNC_ARG`.
             self.func_arg = matches!(
                 e.kind,
@@ -8255,13 +8373,13 @@ impl ZendCompile {
     /// bodies.
     #[allow(clippy::cast_possible_truncation)]
     fn compile_switch(&mut self, subject: &Expr, cases: &[php_parser::ast::SwitchCase]) -> R<()> {
-        if cases.iter().any(|c| c.semicolon)
-            || cases.iter().filter(|c| c.cond.is_none()).count() > 1
-        {
+        // (`case x;` is deprecated, the old compiler's notice; more than
+        // one `default` is its compile error.)
+        if cases.iter().filter(|c| c.cond.is_none()).count() > 1 {
             return Err(unsup());
         }
         let expr = self.compile_expr(subject)?;
-        self.begin_loop(op::FREE, Some(&expr), true);
+        self.begin_loop(op::FREE, Some(&expr));
         let case_node = self.get_temporary_variable();
         // `determine_switch_jumptable_type`, `should_use_jumptable`.
         let mut jt_type = None;
@@ -8556,7 +8674,7 @@ impl ZendCompile {
     /// `zend_begin_loop`: a loop (or `switch`) entered, with what leaving it
     /// early frees (`var`, by `free_opcode`).
     #[allow(clippy::cast_possible_truncation)]
-    fn begin_loop(&mut self, free_opcode: u8, var: Option<&Znode>, is_switch: bool) {
+    fn begin_loop(&mut self, free_opcode: u8, var: Option<&Znode>) {
         let parent = self.current_brk_cont;
         self.current_brk_cont = Some(self.brk_cont.len());
         self.brk_cont.push(BrkCont {
@@ -8568,7 +8686,6 @@ impl ZendCompile {
             cont: 0,
             brk: 0,
             parent,
-            is_switch,
         });
         self.loop_vars.push(match var {
             Some(Znode::Tmp(t)) => LoopVar {
@@ -8681,15 +8798,9 @@ impl ZendCompile {
         if !self.handle_loops_and_finally(depth) {
             return Err(unsup());
         }
-        if !brk {
-            let mut c = cur;
-            for _ in 1..depth {
-                c = self.brk_cont[c].parent.ok_or_else(|| unsup())?;
-            }
-            if self.brk_cont[c].is_switch {
-                return Err(unsup());
-            }
-        }
+        // (`continue` targeting a `switch` is `break`: the switch's
+        // `cont` is its end. "\"continue\" targeting switch is equivalent
+        // to \"break\"" is the old compiler's warning.)
         let at = self.get_next_op(if brk { ZEND_BRK } else { ZEND_CONT });
         let o = &mut self.ops[at];
         o.op1 = cur as u32;
@@ -8934,6 +9045,14 @@ impl ZendCompile {
                     self.emit_delayed_w(delayed);
                     var
                 }
+                // `$this` (`zend_compile_simple_var` for `BP_VAR_W`):
+                // `ZEND_FETCH_THIS` into a `VAR`.
+                ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" && self.this_ok => {
+                    let mut delayed = Vec::new();
+                    let var = self.delayed_compile_var_w(subject, &mut delayed, FETCH_W)?;
+                    self.emit_delayed_w(delayed);
+                    var
+                }
                 ExprKind::Var(_) => return Err(unsup()),
                 // `zend_compile_var(BP_VAR_W, by_ref)` of a static property:
                 // `ZEND_FETCH_STATIC_PROP_W` taking a reference.
@@ -8968,7 +9087,8 @@ impl ZendCompile {
                     self.emit_delayed_w(delayed);
                     var
                 }
-                ExprKind::Prop { .. } => return Err(unsup()),
+                // (A nullsafe chain is no writable variable
+                // (`zend_can_write_to_variable`): its value.)
                 _ => self.compile_expr(subject)?,
             }
         } else {
@@ -8986,7 +9106,7 @@ impl ZendCompile {
             Znode::Unused,
             true,
         );
-        self.begin_loop(op::FE_FREE, Some(&reset), false);
+        self.begin_loop(op::FE_FREE, Some(&reset));
         let opnum_fetch = self.ops.len();
         let fetch = if by_ref {
             op::FE_FETCH_RW
@@ -9593,6 +9713,8 @@ fn const_is_true(v: &Value) -> Option<bool> {
         Kind::Float(f) if f.is_nan() => return None,
         Kind::Float(f) => *f != 0.0,
         Kind::Str(s) => !(s.is_empty() || s.as_bytes() == b"0"),
+        // (`zend_is_true` of an array: whether it has elements.)
+        Kind::Array(a) => !a.is_empty(),
         _ => return None,
     })
 }
@@ -10343,7 +10465,7 @@ fn mark_fetch_for_dim_write(delayed: &mut [DelayedW], var: &Znode) {
 fn mark_fetch_by_ref(delayed: &mut [DelayedW]) {
     if let Some(d) = delayed.last_mut() {
         match d.opcode {
-            op::FETCH_OBJ_W => d.ext |= ZEND_FETCH_REF,
+            op::FETCH_OBJ_W | op::FETCH_STATIC_PROP_W => d.ext |= ZEND_FETCH_REF,
             op::FETCH_DIM_W => d.ext = ZEND_FETCH_DIM_REF,
             _ => {}
         }
