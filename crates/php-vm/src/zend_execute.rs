@@ -11950,10 +11950,11 @@ unsafe fn zend_do_ucall_handler<const OBS: bool>(
             return Ok(Flow::Tail(tc::<DoFcall<OBS>> as Handler));
         }
         let fbc: &OpArray = &*(*call).func.cast::<OpArray>();
-        if (*call).num_args() > fbc.num_args {
-            // `zend_copy_extra_args`, out of the common path.
-            return Ok(Flow::Tail(tc_cold::<DoUcallExtra<OBS>> as Handler));
-        }
+        // More arguments than parameters: C inlines the move of the extra
+        // arguments inside `i_init_func_execute_data` (zend_execute.c).
+        // The operands are already in hand, so the move happens here;
+        // a cold handler would only re-read them.
+        let extra = (*call).num_args() > fbc.num_args;
         (*ex).opline = opline.cast();
         (*ex).call = (*call).prev_execute_data;
         let ret = if (*opline).result_type == IS_UNUSED {
@@ -11962,7 +11963,11 @@ unsafe fn zend_do_ucall_handler<const OBS: bool>(
             ex_var(ex, (*opline).result)
         };
         (*call).prev_execute_data = ex;
-        let first = i_init_func_execute_data::<false>(vm, call, fbc, ret);
+        let first = if extra {
+            i_init_func_execute_data::<true>(vm, call, fbc, ret)
+        } else {
+            i_init_func_execute_data::<false>(vm, call, fbc, ret)
+        };
         if OBS {
             vm.zend_observer_fcall_begin(call);
         }
@@ -13579,31 +13584,6 @@ impl<const T1: u8, const T2: u8, const OPC: u8, const SB: u8> OpBody for Compare
     unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
         // SAFETY: the trait's contract.
         unsafe { zend_compare_handler::<T1, T2, OPC, SB>(vm, ex, opline) }
-    }
-}
-struct DoUcallExtra<const OBS: bool>;
-impl<const OBS: bool> OpBody for DoUcallExtra<OBS> {
-    #[inline(always)]
-    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
-        // SAFETY: the pending call `DO_UCALL` makes, with more arguments
-        // than its function's parameters.
-        unsafe {
-            let call = (*ex).call;
-            let fbc: &OpArray = &*(*call).func.cast::<OpArray>();
-            (*ex).opline = opline.cast();
-            (*ex).call = (*call).prev_execute_data;
-            let ret = if (*opline).result_type == IS_UNUSED {
-                ptr::null_mut()
-            } else {
-                ex_var(ex, (*opline).result)
-            };
-            (*call).prev_execute_data = ex;
-            let first = i_init_func_execute_data::<true>(vm, call, fbc, ret);
-            if OBS {
-                vm.zend_observer_fcall_begin(call);
-            }
-            Ok(Flow::EnterEx(first))
-        }
     }
 }
 struct LeaveFull;
@@ -21378,6 +21358,17 @@ unsafe fn zend_send_array_handler(
         let r = (|| {
             let call = (*ex).call;
             (*ex).call = (*vm.vm_stack).extend_call_frame(call, 0, a.len() as u32);
+            // The frame's function does not change while its arguments are
+            // sent (a named argument's frame move copies the header), so
+            // these two hold for every argument.
+            let call0 = (*ex).call;
+            let tag = *(*call0).func;
+            let prepared = !matches!(tag, ZEND_USER_FUNCTION | ZEND_INTERNAL_FUNCTION);
+            let trampoline = if tag == MAGIC_CALL {
+                true
+            } else {
+                prepared && (&*(*call0).func.cast::<PreparedCall>()).trampoline
+            };
             let mut arg_num = 1u32;
             let mut have_named = false;
             for (k, v) in &a {
@@ -21406,15 +21397,7 @@ unsafe fn zend_send_array_handler(
                         slot
                     }
                 };
-                let call = (*ex).call;
-                let prepared =
-                    !matches!(*(*call).func, ZEND_USER_FUNCTION | ZEND_INTERNAL_FUNCTION);
-                let trampoline = if *(*call).func == MAGIC_CALL {
-                    true
-                } else {
-                    prepared && (&*(*call).func.cast::<PreparedCall>()).trampoline
-                };
-                let (by_ref, msg) = arg_sent_by_ref(vm, call, arg_num);
+                let (by_ref, msg) = arg_sent_by_ref(vm, (*ex).call, arg_num);
                 let v = if by_ref {
                     if !v.is_reference() && msg.is_some() && !prepared {
                         let m = msg.unwrap_or_default().replace(
