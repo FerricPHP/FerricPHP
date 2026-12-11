@@ -57,12 +57,30 @@ fn payload_span(f: &File, len: u64) -> Option<(u64, u64)> {
     Some((start, size))
 }
 
+/// The running executable where `/proc` is not mounted (a bare chroot or
+/// container): `argv0` as a path, or looked up in `PATH` like the shell
+/// did.
+fn find_self(argv0: &[u8]) -> Option<PathBuf> {
+    let name = path_of(argv0);
+    let found = if argv0.contains(&b'/') {
+        name
+    } else {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|dir| dir.join(&name))
+            .find(|p| p.is_file())?
+    };
+    Some(found.canonicalize().unwrap_or(found))
+}
+
 /// The application appended to the running executable, if any.
-pub fn detect() -> Option<App> {
-    let path = std::env::current_exe().ok()?;
-    let f = File::open("/proc/self/exe")
-        .or_else(|_| File::open(&path))
-        .ok()?;
+pub fn detect(argv0: Option<&[u8]>) -> Option<App> {
+    let (f, path) = match File::open("/proc/self/exe") {
+        Ok(f) => (f, std::env::current_exe().ok()?),
+        Err(_) => {
+            let path = find_self(argv0?)?;
+            (File::open(&path).ok()?, path)
+        }
+    };
     let len = f.metadata().ok()?.len();
     let (start, size) = payload_span(&f, len)?;
     let mut image = vec![0u8; usize::try_from(size).ok()?];
@@ -99,10 +117,8 @@ fn assemble(mut runtime: Vec<u8>, image: &[u8]) -> Vec<u8> {
 fn stub_of<'a>(image: &'a [u8], name: &[u8]) -> Result<&'a [u8], String> {
     match php_phar::phar_format::detect(image, name, true)? {
         Detected::Phar(halt) => {
-            let end = usize::try_from(halt)
-                .unwrap_or(usize::MAX)
-                .saturating_add(php_phar::consts::HALT_TOKEN.len())
-                .min(image.len());
+            // `halt` is the offset just past the token.
+            let end = usize::try_from(halt).unwrap_or(usize::MAX).min(image.len());
             Ok(&image[..end])
         }
         _ => Err(format!(
@@ -267,7 +283,12 @@ fn pack(source: &Path, entry: &[u8], tmp: &Path) -> Result<Vec<u8>, i32> {
         ignore: true,
         ..config::Options::default()
     };
-    opts.defines.extend(php_vm::parse_cli_define(b"phar.readonly=0"));
+    opts.defines
+        .extend(php_vm::parse_cli_define(b"phar.readonly=0"));
+    // The archive is assembled in memory: an application may well be
+    // larger than the default limit.
+    opts.defines
+        .extend(php_vm::parse_cli_define(b"memory_limit=-1"));
     let cfg = Config::load(&opts);
     startup::module_startup(&cfg)?;
     let args = [
@@ -300,7 +321,12 @@ pub fn build(args: &[Vec<u8>]) -> i32 {
     };
     let output = match &b.output {
         Some(o) => o.clone(),
-        None => match b.source.canonicalize().ok().and_then(|p| p.file_stem().map(PathBuf::from)) {
+        None => match b
+            .source
+            .canonicalize()
+            .ok()
+            .and_then(|p| p.file_stem().map(PathBuf::from))
+        {
             Some(stem) => stem,
             None => return fail("cannot derive an output name; give one with -o"),
         },
@@ -403,6 +429,18 @@ mod tests {
         let f = File::open(&path).unwrap();
         assert_eq!(payload_span(&f, bad.len() as u64), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finds_itself_without_proc() {
+        // With a slash: the path itself; without: the first hit in PATH.
+        assert_eq!(
+            find_self(b"/bin/sh"),
+            Path::new("/bin/sh").canonicalize().ok()
+        );
+        let sh = find_self(b"sh").unwrap();
+        assert!(sh.is_file());
+        assert_eq!(find_self(b"no-such-program-anywhere"), None);
     }
 
     #[test]

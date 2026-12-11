@@ -91,7 +91,10 @@ fn existing_phar() {
          require 'phar://tool.phar/bin/main.php'; __HALT_COMPILER(); ?>\");",
         phar.display()
     );
-    let o = run(Path::new(PHP), &["-n", "-d", "phar.readonly=0", "-r", &make]);
+    let o = run(
+        Path::new(PHP),
+        &["-n", "-d", "phar.readonly=0", "-r", &make],
+    );
     assert!(o.status.success(), "{}", text(&o.stderr));
     let exe = dir.join("tool");
     let b = build(&[phar.to_str().unwrap(), "-o", exe.to_str().unwrap()]);

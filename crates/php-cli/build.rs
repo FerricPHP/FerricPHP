@@ -55,6 +55,13 @@ fn main() {
     // (measured by preloading them). libm and libgcc_s stay where they are:
     // moved up they cost every other lookup a probe. References into both
     // libraries are versioned, so no symbol binds differently.
+    // A statically linked build (`-C target-feature=+crt-static`,
+    // scripts/build-static.sh) has no dynamic linker to order: nothing here.
+    if std::env::var("CARGO_CFG_TARGET_FEATURE")
+        .is_ok_and(|f| f.split(',').any(|f| f == "crt-static"))
+    {
+        return;
+    }
     println!("cargo:rustc-link-lib=dylib=c");
     // By soname, so no `libstdc++.so` development link is needed. Nothing in
     // Rust refers to it, so `--as-needed` would drop it without the reference

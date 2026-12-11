@@ -114,9 +114,11 @@ fn version_banner() -> String {
 /// 1 900 start-up symbol lookups that resolve to it walked all of them
 /// first. Named here it comes 2nd: about 3 M fewer instructions per start
 /// (`perf/README.md`, "Startup").
+#[cfg(not(target_feature = "crt-static"))]
 #[used]
 static LIBSTDCXX_IS_NEEDED: Demangle = __cxa_demangle;
 
+#[cfg(not(target_feature = "crt-static"))]
 /// `abi::__cxa_demangle` of libstdc++'s `<cxxabi.h>`; declared only for
 /// [`LIBSTDCXX_IS_NEEDED`], never called.
 type Demangle = unsafe extern "C" fn(
@@ -126,6 +128,7 @@ type Demangle = unsafe extern "C" fn(
     *mut std::ffi::c_int,
 ) -> *mut std::ffi::c_char;
 
+#[cfg(not(target_feature = "crt-static"))]
 extern "C" {
     fn __cxa_demangle(
         mangled: *const std::ffi::c_char,
@@ -242,7 +245,7 @@ fn err(bytes: &[u8]) {
 fn do_php_cli(argv: &[Vec<u8>]) -> i32 {
     // An executable that carries an application runs it, whatever its
     // arguments; `--build` writes such an executable.
-    if let Some(app) = embedded::detect() {
+    if let Some(app) = embedded::detect(argv.first().map(Vec::as_slice)) {
         return embedded::run(argv, app);
     }
     if argv.get(1).is_some_and(|a| a == b"--build") {
