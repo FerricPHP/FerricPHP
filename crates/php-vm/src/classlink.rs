@@ -273,7 +273,11 @@ impl Vm {
                     let fake = self.fake_scope.take();
                     // `zend_ast_evaluate_ex`: with a scope, the executed
                     // location is the expression's while it is evaluated.
-                    let over = scope.is_some().then(|| {
+                    // (Not for a bare constant, `ZEND_AST_CONSTANT`: resolved
+                    // by `zval_update_constant_ex` itself.)
+                    // SAFETY: as below.
+                    let bare = unsafe { crate::zend_execute::is_bare_constant_op_array(&*oa) };
+                    let over = (scope.is_some() && !bare).then(|| {
                         // SAFETY: as below.
                         let oa = unsafe { &*oa };
                         (

@@ -2099,8 +2099,9 @@ unsafe fn fetch_dim_w_body<const T1: u8, const T2: u8, const RW: bool>(
                 crate::place::WOp::MakeRef,
             )
         } else {
-            // (`ZEND_FETCH_DIM_OBJ`: a property's container.)
-            vm.fetch_w_slot_as(c, seg, pending, RW, (*opline).extended_value == 3)
+            // (`ZEND_FETCH_DIM_OBJ`: a property's container;
+            // `ZEND_FETCH_DIM_INCDEC`: an increment's.)
+            vm.fetch_w_slot_as(c, seg, pending, RW, (*opline).extended_value)
         };
         let result = ex_var(ex, (*opline).result);
         match r {
@@ -8927,7 +8928,7 @@ unsafe fn zend_fetch_class_name_handler<const T1: u8>(
             let Some(scope) = frame_scope(vm, ex) else {
                 // In a constant expression (`zend_ast_evaluate`'s
                 // `ZEND_AST_CLASS_NAME`): one message for both.
-                if is_const_expr_frame(ex) {
+                if is_const_expr_frame(ex) || (*opline).extended_value & 1 != 0 {
                     return Err(vm.throw_error(
                         "Error",
                         "Cannot use \"self\" when no class scope is active",
@@ -15789,6 +15790,149 @@ impl OpBody for UserOpcode {
     }
 }
 
+/// `ZEND_TYPE_ASSERT`: the value (`op2`) of the type in `extended_value`'s
+/// low byte, else the internal function's (`op1` its name) parameter
+/// `extended_value >> 16` checked against it (`zend_check_type`, no
+/// coercion): its `TypeError` when the value is not of the type ("array_map():
+/// Argument #2 ($array) must be of type array, ArrayIterator given").
+struct TypeAssert;
+impl OpBody for TypeAssert {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract; the op's operands.
+        unsafe {
+            let o = &*opline;
+            let value = (*get_zval_ptr(ex, opline, o.op2_type, o.op2)).deref();
+            #[allow(clippy::cast_possible_truncation)]
+            let expected = (o.extended_value & 0xff) as u8;
+            if value.ty() == expected {
+                return next(opline);
+            }
+            (*ex).opline = opline.cast();
+            let name = (*rt_constant(opline, o.op1))
+                .as_str()
+                .cloned()
+                .unwrap_or_else(ZStr::empty);
+            let argno = (o.extended_value >> 16) as usize;
+            let Some(crate::func::Func::Builtin(b)) = vm.functions.get(name.as_bytes()).cloned()
+            else {
+                return next(opline);
+            };
+            let sig = b.signature();
+            let Some(param) = argno.checked_sub(1).and_then(|i| sig.params.get(i)) else {
+                return next(opline);
+            };
+            let Some(ty) = &param.ty else {
+                return next(opline);
+            };
+            if ty.mask >> value.ty() & 1 != 0 {
+                return next(opline);
+            }
+            let msg = format!(
+                "{}(): Argument #{argno} (${}) must be of type {}, {} given",
+                b.name,
+                param.name,
+                ty.display(None, None, None),
+                crate::typecheck::given_type(&value)
+            );
+            Err(vm.throw_error("TypeError", &msg))
+        }
+    }
+}
+
+/// An op of a constant expression (`zend_ast_evaluate`'s rules, which
+/// its ops keep): a property read only of an enum's case ("Fetching
+/// properties on non-enums in constant expressions is not allowed"), no
+/// dimension read of an object ("Cannot use [] on objects in constant
+/// expression"), only an array unpacked ("Only arrays can be unpacked in
+/// constant expression"); then the op's own handler.
+struct ConstExprCheck;
+impl OpBody for ConstExprCheck {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract; the op's operands.
+        unsafe {
+            let o = &*opline;
+            // A property's name is made a string first
+            // (`try_convert_to_string(&op2)`): an object that cannot be one
+            // is that error, before the object is looked at.
+            if matches!(o.opcode, op::FETCH_OBJ_R | op::FETCH_OBJ_IS) && o.op2_type != IS_CONST {
+                let n = (*get_zval_ptr(ex, opline, o.op2_type, o.op2)).deref();
+                if n.as_object()
+                    .is_some_and(|ob| crate::object::class_of(ob).magic.to_string.is_none())
+                {
+                    (*ex).opline = opline.cast();
+                    if let Err(t) = vm.to_zstr(&n) {
+                        if o.op1_type & (IS_TMP_VAR | crate::zend_op::IS_VAR) != 0 {
+                            drop(ptr::replace(ex_var(ex, o.op1), Value::UNDEF));
+                        }
+                        if o.op2_type & (IS_TMP_VAR | crate::zend_op::IS_VAR) != 0 {
+                            drop(ptr::replace(ex_var(ex, o.op2), Value::UNDEF));
+                        }
+                        return Err(t);
+                    }
+                }
+            }
+            let msg = if o.op1_type == IS_UNUSED {
+                None
+            } else {
+                let c = (*get_zval_ptr(ex, opline, o.op1_type, o.op1)).deref();
+                match o.opcode {
+                    op::FETCH_OBJ_R | op::FETCH_OBJ_IS => c
+                        .as_object()
+                        .filter(|ob| !crate::object::class_of(ob).is_enum())
+                        .map(|_| {
+                            "Fetching properties on non-enums in constant expressions is not allowed"
+                        }),
+                    op::FETCH_DIM_R | op::FETCH_DIM_IS => c
+                        .as_object()
+                        .map(|_| "Cannot use [] on objects in constant expression"),
+                    op::ADD_ARRAY_UNPACK => (c.ty() != ty::ARRAY)
+                        .then_some("Only arrays can be unpacked in constant expression"),
+                    _ => None,
+                }
+            };
+            if let Some(m) = msg {
+                std::hint::cold_path();
+                (*ex).opline = opline.cast();
+                if o.op1_type & (IS_TMP_VAR | crate::zend_op::IS_VAR) != 0 {
+                    drop(ptr::replace(ex_var(ex, o.op1), Value::UNDEF));
+                }
+                if o.opcode != op::ADD_ARRAY_UNPACK
+                    && o.op2_type & (IS_TMP_VAR | crate::zend_op::IS_VAR) != 0
+                {
+                    drop(ptr::replace(ex_var(ex, o.op2), Value::UNDEF));
+                }
+                return Err(vm.throw_error("Error", m));
+            }
+            match zend_vm_get_opcode_handler_func(o) {
+                Some(h) => Ok(Flow::Tail(h)),
+                None => Err(vm.fatal("a constant expression's op has no handler")),
+            }
+        }
+    }
+}
+
+/// The ops of `ops` in a constant expression's ranges (`ranges`) given
+/// its rules: [`ConstExprCheck`] before their reads and unpacks, and the
+/// mark that makes `::class` of `self`/`parent` without a scope
+/// `zend_ast_evaluate`'s error.
+fn const_expr_handlers(ops: &mut [ZendOp], ranges: &[(u32, u32)]) {
+    for &(from, to) in ranges {
+        for o in ops.iter_mut().take(to as usize).skip(from as usize) {
+            match o.opcode {
+                op::FETCH_OBJ_R
+                | op::FETCH_OBJ_IS
+                | op::FETCH_DIM_R
+                | op::FETCH_DIM_IS
+                | op::ADD_ARRAY_UNPACK => o.handler = tc::<ConstExprCheck> as Handler as usize,
+                op::FETCH_CLASS_NAME => o.extended_value |= 1,
+                _ => {}
+            }
+        }
+    }
+}
+
 /// `zend_vm_set_opcode_handler`: the handler of the op, `ZEND_USER_OPCODE`'s
 /// for an opcode with a user handler (`zend_user_opcodes[op->opcode]`), or
 /// `None` for an op not ported yet.
@@ -15926,8 +16070,11 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             IS_CV => Some(h!(FetchListW<IS_CV>)),
             _ => None,
         },
-        op::FE_FETCH_R if matches!(opline.op2_type, IS_CV | IS_VAR) => Some(h!(FeFetchR)),
+        op::FE_FETCH_R if matches!(opline.op2_type, IS_CV | IS_VAR | IS_TMP_VAR) => {
+            Some(h!(FeFetchR))
+        }
         op::FE_FREE => Some(h!(FeFree)),
+        op::TYPE_ASSERT if opline.op1_type == IS_CONST => Some(h!(TypeAssert)),
         op::NEW if matches!(opline.op1_type, IS_CONST | IS_UNUSED | IS_VAR) => Some(h!(New)),
         op::FETCH_STATIC_PROP_R => Some(h!(FetchStaticProp<false>)),
         op::FETCH_STATIC_PROP_IS => Some(h!(FetchStaticProp<true>)),
@@ -17079,6 +17226,40 @@ unsafe fn prev_frame(ex: *mut ExecuteData) -> *mut ExecuteData {
     }
 }
 
+/// `EG(lineno_override)` while a constant expression is evaluated: the
+/// line of the node being evaluated (`zend_ast_evaluate_ex` sets it for
+/// each), the op the innermost constant expression's frame is at.
+///
+/// # Safety
+/// `ex` is a live frame on C's ops, or null.
+pub(crate) unsafe fn innermost_const_expr_line(mut ex: *mut ExecuteData) -> Option<u32> {
+    // SAFETY: the caller's.
+    unsafe {
+        while !ex.is_null() {
+            if is_user_code((*ex).func) && is_const_expr_frame(ex) {
+                if (*ex).opline.is_null() {
+                    return None;
+                }
+                return Some((*(*ex).opline.cast::<ZendOp>()).lineno);
+            }
+            ex = (*ex).prev_execute_data;
+        }
+        None
+    }
+}
+
+/// Whether constant expression `oa` is a bare constant (`ZEND_AST_CONSTANT`,
+/// which `zval_update_constant_ex` resolves without `zend_ast_evaluate_ex`:
+/// no location override is set for it).
+pub(crate) fn is_bare_constant_op_array(oa: &OpArray) -> bool {
+    let ops = oa.block.ops();
+    ops.len() >= 2
+        && ops[0].opcode == op::FETCH_CONSTANT
+        && ops[1].opcode == op::RETURN
+        && ops[1].op1_type == IS_TMP_VAR
+        && ops[1].op1 == ops[0].result
+}
+
 /// The line `EG(lineno_override)` takes for the constant expression `oa`
 /// is (`zend_ast_get_lineno` of the expression): its `ZEND_RETURN`'s, the
 /// op before the op array's closing return.
@@ -17108,7 +17289,7 @@ pub fn fetch_debug_backtrace_from(
     // evaluated), the executed location without it, as the frame
     // `[constant expression]`, unless it is the override's.
     if start == vm.current_execute_data && !start.is_null() {
-        if let Some((over_file, over_line)) = vm.zend_filename_override.clone() {
+        if let Some((over_file, over_line)) = vm.zend_override_location() {
             let mut ex = start;
             // SAFETY: the chain of live frames.
             let at = unsafe {
@@ -17375,8 +17556,11 @@ pub fn fetch_debug_backtrace_from(
                         });
                     }
                     // The extra named arguments under their names (a
-                    // `#[\SensitiveParameter]` variadic's wrapped).
+                    // `#[\SensitiveParameter]` variadic's wrapped); not of
+                    // a function that is not variadic (`__call`,
+                    // `__callStatic`: they are in its second argument).
                     if (*call).call_info() & crate::vm_stack::call_info::HAS_EXTRA_NAMED_PARAMS != 0
+                        && params.last().is_some_and(|p| p.variadic)
                     {
                         let sensitive = params.last().is_some_and(|p| p.variadic && p.sensitive);
                         let extra = extra_named_params(call).clone();
@@ -17977,6 +18161,7 @@ pub fn build_op_array(
         log_unhandled_op(ops, filename);
         return None;
     }
+    const_expr_handlers(ops, &c.const_expr_ranges);
     #[cfg(debug_assertions)]
     verify_operands(ops, last_var, c.t, filename, &c.function_name);
     let live_range = crate::zend_opcode::calc_live_ranges(ops, last_var, c.t);
@@ -18034,6 +18219,31 @@ pub unsafe fn call_function(
     args: &mut [Value],
     closure: Option<php_runtime::Obj>,
 ) -> VmResult<Value> {
+    // SAFETY: the caller's.
+    unsafe { call_function_named(vm, oa, this, called, strict, args, Vec::new(), closure) }
+}
+
+/// [`call_function`] with named arguments (`zend_call_function`'s
+/// `fci->named_params`): each put in its parameter's place
+/// (`zend_handle_named_arg`: an unknown one's error, a variadic's extra
+/// named ones), a parameter taken by reference given a reference (a value
+/// warned about and wrapped), then the arguments left undefined (an
+/// undefined one passed, `ZEND_CALL_MAY_HAVE_UNDEF`) given their
+/// defaults (`zend_handle_undef_args`). An error frees the frame unrun.
+///
+/// # Safety
+/// As [`call_function`].
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn call_function_named(
+    vm: &mut Vm,
+    oa: &OpArray,
+    this: Option<php_runtime::Obj>,
+    called: Option<&std::rc::Rc<crate::class::Class>>,
+    strict: bool,
+    args: &mut [Value],
+    named: Vec<(ZStr, Value)>,
+    closure: Option<php_runtime::Obj>,
+) -> VmResult<Value> {
     use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
     // `zend_call_function`: `zend_call_stack_overflowed()` before user
     // code runs on the native stack again.
@@ -18088,11 +18298,24 @@ pub unsafe fn call_function(
         } else if let Some(c) = called.filter(|_| oa.scope_lc.is_some()) {
             (*ex).this.word = called_scope_word(c);
         }
+        let mut undef = false;
         for (i, a) in args.iter_mut().enumerate() {
+            undef |= a.is_undef();
             ptr::write(
                 ExecuteData::var_num(ex, i),
                 std::mem::replace(a, Value::UNDEF),
             );
+        }
+        let mut ex = ex;
+        if undef {
+            (*ex).add_call_flag(call_info::MAY_HAVE_UNDEF);
+        }
+        if !named.is_empty() || undef {
+            std::hint::cold_path();
+            if let Err(t) = call_named_args(vm, &mut ex, oa, named) {
+                abort_call_frame(ex);
+                return Err(t);
+            }
         }
         let mut ret = Value::Null;
         let prev = vm.current_execute_data;
@@ -18124,6 +18347,82 @@ pub unsafe fn call_function(
         }
         (*stack).free_call_frame(ex);
         r.map(|()| ret)
+    }
+}
+
+/// [`call_function_named`]'s named arguments put in place, then the
+/// undefined ones given their defaults.
+///
+/// # Safety
+/// `*ex` is the pending call frame of `oa`'s function, its positional
+/// arguments written.
+#[cold]
+#[inline(never)]
+unsafe fn call_named_args(
+    vm: &mut Vm,
+    ex: &mut *mut ExecuteData,
+    oa: &OpArray,
+    named: Vec<(ZStr, Value)>,
+) -> VmResult<()> {
+    // SAFETY: the caller's.
+    unsafe {
+        for (name, v) in named {
+            let (slot, arg_num) = zend_handle_named_arg_at(vm, ex, &name)?;
+            // `ARG_SHOULD_BE_SENT_BY_REF(func, arg_num)`.
+            let param = oa
+                .arg_info
+                .get(arg_num as usize - 1)
+                .filter(|p| !p.variadic)
+                .or_else(|| oa.arg_info.last().filter(|p| p.variadic));
+            let v = match param.filter(|p| p.by_ref) {
+                Some(p) if !v.is_reference() => {
+                    // `zend_param_must_be_ref` (unless it may be sent by
+                    // value, `ZEND_ARG_SEND_PREFER_REF`).
+                    if p.promote & crate::opcode::PREFER_REF == 0 {
+                        let pname = if p.variadic {
+                            String::new()
+                        } else {
+                            format!(" (${})", p.name)
+                        };
+                        let fname = func_display_of_op_array(vm, oa);
+                        vm.warning(&format!(
+                            "{fname}(): Argument #{arg_num}{pname} must be passed by reference, value given"
+                        ))?;
+                    }
+                    Value::Reference(php_runtime::PhpRef::new(v))
+                }
+                Some(_) => v,
+                None => v.deref(),
+            };
+            ptr::write(slot, v);
+        }
+        if (**ex).call_info() & crate::vm_stack::call_info::MAY_HAVE_UNDEF != 0 {
+            zend_handle_undef_args_user(vm, *ex)?;
+        }
+        Ok(())
+    }
+}
+
+/// A call frame [`call_function_named`] gives up before it runs: its
+/// arguments and extra named ones freed, its object or closure released,
+/// the frame popped (`zend_vm_stack_free_args`,
+/// `zend_vm_stack_free_call_frame`).
+///
+/// # Safety
+/// `ex` is the innermost frame, not initialised to run.
+unsafe fn abort_call_frame(ex: *mut ExecuteData) {
+    // SAFETY: the caller's; its argument slots hold values.
+    unsafe {
+        for i in 0..(*ex).num_args() as usize {
+            ptr::drop_in_place(ExecuteData::var_num(ex, i));
+        }
+        free_extra_named_params(ex);
+        if (*ex).call_info() & crate::vm_stack::call_info::CLOSURE != 0 {
+            release_closure(ex);
+        } else {
+            release_this(ex);
+        }
+        (*crate::vm_stack::current()).free_call_frame(ex);
     }
 }
 
@@ -18361,9 +18660,9 @@ pub fn run_main_with(
     vm: &mut Vm,
     c: crate::zend_compile::ZendCompile,
     filename: &ZStr,
-    decls: Option<std::rc::Rc<crate::opcode::DeclTable>>,
+    unit: Option<&crate::compiler::CompiledUnit>,
 ) -> Option<VmResult<Value>> {
-    let oa = build_unit_op_array(vm, c, filename, decls)?;
+    let oa = build_unit_op_array(vm, c, filename, unit)?;
     Some(run_code(vm, &oa, false))
 }
 
@@ -18384,6 +18683,7 @@ pub(crate) fn attach_unit_op_arrays(
     let mut functions = Vec::new();
     let mut oa = build_op_array(c, filename, &mut functions)?;
     oa.decls = Some(decls.clone());
+    oa.statics_of = std::rc::Rc::as_ptr(&unit.main);
     for (lc, f) in functions {
         if let Some(idx) = crate::zend_compile::closure_key_index(&lc) {
             attach_closure_body(Some(&decls), idx, f);
@@ -18416,11 +18716,18 @@ pub(crate) fn build_unit_op_array(
     vm: &mut Vm,
     c: crate::zend_compile::ZendCompile,
     filename: &ZStr,
-    decls: Option<std::rc::Rc<crate::opcode::DeclTable>>,
+    unit: Option<&crate::compiler::CompiledUnit>,
 ) -> Option<Box<OpArray>> {
+    let decls = unit.map(|u| u.decls.clone());
     let mut functions = Vec::new();
     let mut oa = build_op_array(c, filename, &mut functions)?;
     oa.decls = decls.clone();
+    // `ZEND_MAP_PTR(static_variables_ptr)` of the file's code: its unit's
+    // main function keeps its static variables (cleared with the unit's
+    // run-time caches each request).
+    if let Some(u) = unit {
+        oa.statics_of = std::rc::Rc::as_ptr(&u.main);
+    }
     // The functions the file declares, compiled again to C's ops: each
     // attached to the declared function (hoisted by the old compiler's
     // unit), whose calls then run it.
@@ -20156,10 +20463,30 @@ unsafe fn zend_handle_named_arg(
     ex: *mut ExecuteData,
     name: &ZStr,
 ) -> VmResult<(*mut Value, u32)> {
-    use crate::vm_stack::call_info;
     // SAFETY: the caller's.
     unsafe {
         let mut call = (*ex).call;
+        let r = zend_handle_named_arg_at(vm, &mut call, name);
+        (*ex).call = call;
+        r
+    }
+}
+
+/// [`zend_handle_named_arg`] of the call frame `*call_ptr` (moved, when it
+/// grows past its page, and `*call_ptr` updated: `zend_handle_named_arg`'s
+/// `call_ptr`).
+///
+/// # Safety
+/// `*call_ptr` is a pending call frame.
+unsafe fn zend_handle_named_arg_at(
+    vm: &mut Vm,
+    call_ptr: &mut *mut ExecuteData,
+    name: &ZStr,
+) -> VmResult<(*mut Value, u32)> {
+    use crate::vm_stack::call_info;
+    // SAFETY: the caller's.
+    unsafe {
+        let mut call = *call_ptr;
         let Some(offset) = zend_get_arg_offset_by_name(call, name) else {
             return Err(vm.throw_error(
                 "Error",
@@ -20200,7 +20527,7 @@ unsafe fn zend_handle_named_arg(
             (*call).set_num_args(new_num);
             let extra = new_num - current;
             call = (*vm.vm_stack).extend_call_frame(call, current, extra);
-            (*ex).call = call;
+            *call_ptr = call;
             for i in current..offset {
                 ptr::write(ExecuteData::var_num(call, i as usize), Value::UNDEF);
             }
@@ -20701,7 +21028,30 @@ unsafe fn zend_check_undef_args_handler(
             return next(opline);
         }
         (*ex).opline = opline.cast();
+        zend_handle_undef_args_user(vm, call)?;
+        next(opline)
+    }
+}
+
+/// `zend_handle_undef_args` of a function on C's ops: each undefined
+/// argument of pending call `call` its parameter's default
+/// (`ZEND_RECV_INIT`'s literal, or its constant expression evaluated in
+/// a fake frame of the callee, `start_fake_frame`, a value without a
+/// reference count cached), a required one the `ArgumentCountError` "not
+/// passed".
+///
+/// # Safety
+/// `call` is a pending call frame of a function on C's ops; its arguments
+/// are written.
+pub(crate) unsafe fn zend_handle_undef_args_user(
+    vm: &mut Vm,
+    call: *mut ExecuteData,
+) -> VmResult<()> {
+    // SAFETY: the caller's; the op array's ops and cache.
+    unsafe {
         let oa: &OpArray = &*(*call).func.cast::<OpArray>();
+        // `init_func_run_time_cache` when the request has not made it.
+        fresh_run_time_cache(oa);
         let ops = oa.block.ops();
         for i in 0..(*call).num_args() as usize {
             let arg = ExecuteData::var_num(call, i);
@@ -20742,15 +21092,10 @@ unsafe fn zend_check_undef_args_handler(
                             .as_ref()
                             .and_then(|lc| vm.classes.get(lc.as_slice()).cloned());
                         match e {
+                            // (Evaluated with the fake frame current:
+                            // the callee is in a backtrace.)
                             Some(e) => {
-                                let saved = std::mem::replace(
-                                    &mut vm.current_execute_data,
-                                    ptr::null_mut(),
-                                );
-                                vm.zend_bridges.push((vm.frames.len(), call));
                                 let r = vm.eval_const_expr(&e, scope.as_ref());
-                                vm.zend_bridges.pop();
-                                vm.current_execute_data = saved;
                                 r.inspect(|v| {
                                     if !v.is_refcounted() && recv.op2 == 0 {
                                         let p = std::ptr::from_ref(v).cast::<u8>();
@@ -20784,7 +21129,7 @@ unsafe fn zend_check_undef_args_handler(
             (*call).prev_execute_data = old_prev;
             ptr::write(arg, r?);
         }
-        next(opline)
+        Ok(())
     }
 }
 

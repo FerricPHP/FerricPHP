@@ -143,8 +143,8 @@ impl Vm {
     /// the executed location is the expression's declaration.
     pub(crate) fn filename_override(&self) -> Option<(ZStr, u32)> {
         // A constant expression on C's ops sets it itself.
-        if let Some(o) = &self.zend_filename_override {
-            return Some(o.clone());
+        if let Some(o) = self.zend_override_location() {
+            return Some(o);
         }
         // The innermost autoload under way began above this many frames.
         let autoload_at = self.autoload_depths.last().copied();
@@ -166,6 +166,17 @@ impl Vm {
             }
         }
         None
+    }
+
+    /// `EG(filename_override)` and `EG(lineno_override)` set by a constant
+    /// expression on C's ops: its class's file, and the line of the node
+    /// being evaluated (the op its innermost frame is at).
+    pub(crate) fn zend_override_location(&self) -> Option<(ZStr, u32)> {
+        let (file, line) = self.zend_filename_override.as_ref()?;
+        // SAFETY: the chain of live frames on C's ops.
+        let at =
+            unsafe { crate::zend_execute::innermost_const_expr_line(self.current_execute_data) };
+        Some((file.clone(), at.unwrap_or(*line)))
     }
 
     /// Whether a constant expression is being evaluated for

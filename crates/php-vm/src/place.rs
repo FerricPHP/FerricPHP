@@ -657,9 +657,15 @@ fn string_container_step(
             WOp::MakeRef | WOp::AssignRef(_) => "Cannot create references to/from string offsets",
             _ => "Cannot use assign-op operators with string offsets",
         }
-    } else if matches!(segs[i + 1], RSeg::Here) && HERE_REF.with(std::cell::Cell::get) {
-        // `ZEND_FETCH_LIST_W`: an element taken by reference.
+    } else if matches!(segs[i + 1], RSeg::Here)
+        && (HERE_REF.with(std::cell::Cell::get) || matches!(wop, WOp::MakeRef | WOp::AssignRef(_)))
+    {
+        // `ZEND_FETCH_LIST_W`, `ZEND_FETCH_DIM_REF`: an element taken by
+        // reference.
         "Cannot create references to/from string offsets"
+    } else if matches!(segs[i + 1], RSeg::Here) && HERE_INCDEC.with(std::cell::Cell::get) {
+        // `ZEND_FETCH_DIM_INCDEC`: an element incremented or decremented.
+        "Cannot increment/decrement string offsets"
     } else if matches!(segs[i + 1], RSeg::Prop(_))
         || (matches!(segs[i + 1], RSeg::Here) && HERE_OBJ.with(std::cell::Cell::get))
     {
@@ -1359,6 +1365,10 @@ thread_local! {
     /// reference): a string offset there is "Cannot create references
     /// to/from string offsets".
     static HERE_REF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A `ZEND_FETCH_DIM_RW` on C's ops marked `ZEND_FETCH_DIM_INCDEC` (its
+    /// element then incremented or decremented): a string offset there is
+    /// "Cannot increment/decrement string offsets".
+    static HERE_INCDEC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The exception an error handler threw at the "Undefined property"
     /// warning (or the dynamic-property deprecation) of `$o->undef++`:
     /// `zend_std_get_property_ptr_ptr` has added the null property by then
@@ -2520,19 +2530,24 @@ impl Vm {
         r
     }
 
-    /// [`Vm::fetch_w_slot`] of a fetch marked `ZEND_FETCH_DIM_OBJ` (`obj`).
+    /// [`Vm::fetch_w_slot`] of a `ZEND_FETCH_DIM_*` whose `extended_value`
+    /// is `kind` (`ZEND_FETCH_DIM_OBJ` 3, `ZEND_FETCH_DIM_INCDEC` 4: what
+    /// its element is then used for, which a string offset's error names,
+    /// `zend_wrong_string_offset_error`).
     pub(crate) unsafe fn fetch_w_slot_as(
         &mut self,
         slot: *mut Value,
         seg: RSeg,
         pending: Option<ZStr>,
         rw: bool,
-        obj: bool,
+        kind: u32,
     ) -> VmResult<Value> {
-        let saved = HERE_OBJ.with(|c| c.replace(obj));
+        let saved = HERE_OBJ.with(|c| c.replace(kind == 3));
+        let saved_incdec = HERE_INCDEC.with(|c| c.replace(kind == 4));
         // SAFETY: the caller's.
         let r = unsafe { self.fetch_w_slot(slot, seg, pending, rw) };
         HERE_OBJ.with(|c| c.set(saved));
+        HERE_INCDEC.with(|c| c.set(saved_incdec));
         r
     }
 

@@ -214,6 +214,18 @@ pub struct ZendCompile {
     /// `__PROPERTY__`. A closure in a hook has none
     /// (`zend_oparray_context_begin`).
     prop_name: Option<ZStr>,
+    /// The op ranges compiled as constant expressions (`zend_ast_evaluate`'s
+    /// rules: [`crate::zend_execute::build_op_array`] gives their property
+    /// and dimension reads, unpacks and `::class` fetches those rules).
+    pub const_expr_ranges: Vec<(u32, u32)>,
+    /// `__FUNCTION__` in a constant expression: the name of the op array it
+    /// is compiled in (`CG(active_op_array)`; the expression's own op array
+    /// stays nameless, which marks its frame).
+    function_const: Option<ZStr>,
+    /// `__METHOD__` in a constant expression: what C's
+    /// `zend_try_ct_eval_magic_const` gives for the op array and class the
+    /// expression is compiled in.
+    method_const: Option<ZStr>,
     /// The class expression compiled next is that of a static property or
     /// a static call: an inner part of a short-circuiting chain
     /// (`zend_short_circuiting_mark_inner(class_ast)`).
@@ -1909,11 +1921,15 @@ impl ZendCompile {
                 // `zend_compile_unary_op` of `!` (constant operands are
                 // folded: not ported yet).
                 let n = self.compile_expr(expr)?;
+                // `zend_try_ct_eval_unary_op` (not of a double:
+                // `zend_unary_op_produces_error`, `ZEND_BOOL_NOT` warns of a
+                // NAN).
                 if let Znode::Const(v) = &n {
-                    // `zend_try_ct_eval_unary_op`.
-                    return const_is_true(v)
-                        .map(|t| Znode::Const(Value::Bool(!t)))
-                        .ok_or_else(|| unsup());
+                    if v.ty() != php_runtime::ty::DOUBLE {
+                        return const_is_true(v)
+                            .map(|t| Znode::Const(Value::Bool(!t)))
+                            .ok_or_else(|| unsup());
+                    }
                 }
                 self.line = e.span.line;
                 Ok(self.emit_op(op::BOOL_NOT, n, Znode::Unused, true).1)
@@ -2092,8 +2108,21 @@ impl ZendCompile {
             // `zend_compile_shell_exec`: `\shell_exec("...")` (the
             // operator's deprecation is the old compiler's).
             ExprKind::ShellExec(parts) => {
-                use php_parser::ast::{Arg, ArgKind, ArgList, Callee, Name, NameKind};
-                let cmd = Expr::new(ExprKind::Interpolated(parts.clone()), e.span);
+                use php_parser::ast::{Arg, ArgKind, ArgList, Callee, InterpPart, Name, NameKind};
+                // (No variable part: `zend_compile_shell_exec`'s argument a
+                // string literal, `ZEND_AST_ZVAL`.)
+                let literal: Option<Vec<u8>> = parts.iter().try_fold(Vec::new(), |mut acc, p| {
+                    if let InterpPart::Literal(b, _) = p {
+                        acc.extend_from_slice(b);
+                        Some(acc)
+                    } else {
+                        None
+                    }
+                });
+                let cmd = match literal {
+                    Some(b) => Expr::new(ExprKind::String(b), e.span),
+                    None => Expr::new(ExprKind::Interpolated(parts.clone()), e.span),
+                };
                 let call = Expr::new(
                     ExprKind::Call {
                         callee: Box::new(Callee::Name(Name {
@@ -4208,6 +4237,7 @@ impl ZendCompile {
                     && fetch_type != ZEND_FETCH_CLASS_STATIC
                     && !self.in_closure
                     && !self.function_name.is_empty()
+                    && !self.const_expr
                 {
                     return Err(unsup());
                 }
@@ -4334,7 +4364,13 @@ impl ZendCompile {
             MagicConst::Dir => Value::Str(ZStr::from(crate::compiler::dirname(
                 self.filename.as_ref()?.as_bytes(),
             ))),
+            MagicConst::Function if self.function_const.is_some() => {
+                Value::Str(self.function_const.clone().unwrap_or_else(ZStr::empty))
+            }
             MagicConst::Function => Value::Str(self.function_name.clone()),
+            MagicConst::Method if self.method_const.is_some() => {
+                Value::Str(self.method_const.clone().unwrap_or_else(ZStr::empty))
+            }
             MagicConst::Method => match &self.class_name {
                 // `Class::method` in a method (a closure's is its own name).
                 Some(c) if !self.function_name.is_empty() && !self.in_closure => {
@@ -5570,6 +5606,9 @@ impl ZendCompile {
     ) -> Option<R<Znode>> {
         use php_parser::ast::ArgKind;
         use php_runtime::ty;
+        if lc == b"array_map" {
+            return self.compile_func_array_map(args);
+        }
         let one = match args.args.as_slice() {
             [a] => match &a.kind {
                 ArgKind::Positional(e) => Some(e),
@@ -6213,6 +6252,8 @@ impl ZendCompile {
         closure_decl: Option<ClosureDeclLookup>,
         in_closure: bool,
         prop_name: Option<ZStr>,
+        function_name: ZStr,
+        method_const: ZStr,
     ) -> R<ZendCompile> {
         let mut f = ZendCompile {
             ns,
@@ -6220,6 +6261,10 @@ impl ZendCompile {
             closure_decl,
             in_closure,
             prop_name,
+            // `CG(active_op_array)`'s name (`__FUNCTION__`), and what
+            // `__METHOD__` is there.
+            function_const: Some(function_name),
+            method_const: Some(method_const),
             const_expr: true,
             filename: Some(filename),
             class_lc: class
@@ -6236,6 +6281,8 @@ impl ZendCompile {
         f.emit_op(op::RETURN, n, Znode::Unused, false);
         f.emit_final_return(false);
         f.resolve_brk_cont()?;
+        #[allow(clippy::cast_possible_truncation)]
+        f.const_expr_ranges.push((0, f.ops.len() as u32));
         Ok(f)
     }
 
@@ -6980,6 +7027,9 @@ impl ZendCompile {
                         let n = self.compile_expr(&c.value);
                         self.const_expr = was;
                         let n = n?;
+                        #[allow(clippy::cast_possible_truncation)]
+                        self.const_expr_ranges
+                            .push((first as u32, self.ops.len() as u32));
                         self.line = c.name.span.line;
                         // (A constructor the value calls: its frame's line
                         // is the declaration's, as C's is.)
@@ -7405,6 +7455,7 @@ impl ZendCompile {
                     if self.class_lc.is_none()
                         && fetch_type != ZEND_FETCH_CLASS_STATIC
                         && !self.function_name.is_empty()
+                        && !self.const_expr
                     {
                         return Err(unsup());
                     }
@@ -7831,6 +7882,7 @@ impl ZendCompile {
             && self.class_lc.is_none()
             && !self.in_closure
             && !self.function_name.is_empty()
+            && !self.const_expr
         {
             return Err(unsup());
         }
@@ -8238,6 +8290,14 @@ impl ZendCompile {
                     .filter(|d| d.opcode == op::FETCH_OBJ_FUNC_ARG)
                 {
                     d.ext |= ZEND_FETCH_REF;
+                }
+                // (`zend_delayed_compile_dim(..., by_ref)`:
+                // `ZEND_FETCH_DIM_REF`.)
+                if let Some(d) = delayed
+                    .last_mut()
+                    .filter(|d| d.opcode == op::FETCH_DIM_FUNC_ARG)
+                {
+                    d.ext = ZEND_FETCH_DIM_REF;
                 }
                 self.emit_delayed_w(delayed);
                 let (at, _) = self.emit_op(op::SEND_FUNC_ARG, n, Znode::Unused, false);
@@ -9290,12 +9350,194 @@ impl ZendCompile {
         Ok(())
     }
 
+    /// `zend_compile_func_array_map`: `array_map(f(...), $array)` (the
+    /// callback a first-class callable, or a partial application with one
+    /// placeholder and literal arguments, of a function or a static
+    /// method) compiled as the loop it is: `ZEND_TYPE_ASSERT` of the array
+    /// (`array_map()`'s own `TypeError` for anything else),
+    /// `ZEND_INIT_ARRAY`, `ZEND_FE_RESET_R`/`ZEND_FE_FETCH_R` of the
+    /// elements, the call with each (`zend_partial_apply`), its result
+    /// added under the element's key. A callee or class that is no literal
+    /// is evaluated once before the loop and copied (`ZEND_COPY_TMP`) for
+    /// each call. `None` for any other `array_map()` (not under
+    /// `strict_types`, which the internal function's calls would not use),
+    /// an ordinary call.
+    #[allow(clippy::cast_possible_truncation)]
+    fn compile_func_array_map(&mut self, args: &php_parser::ast::ArgList) -> Option<R<Znode>> {
+        use php_parser::ast::{ArgKind, Callee, ClassRef, MemberName};
+        if self.strict_types {
+            return None;
+        }
+        let [a, b] = args.args.as_slice() else {
+            return None;
+        };
+        let (ArgKind::Positional(callback), ArgKind::Positional(array)) = (&a.kind, &b.kind) else {
+            return None;
+        };
+        let cargs = match &callback.kind {
+            ExprKind::Call { args, .. } | ExprKind::StaticCall { args, .. } => args,
+            _ => return None,
+        };
+        if !cargs.is_partial() {
+            return None;
+        }
+        // Each argument a placeholder or a literal (`ZEND_AST_ZVAL`): a
+        // pre-bound expression could not be memoized without breaking
+        // pass-by-reference.
+        for arg in &cargs.args {
+            let e = match &arg.kind {
+                ArgKind::Placeholder
+                | ArgKind::VariadicPlaceholder
+                | ArgKind::NamedPlaceholder(_) => continue,
+                ArgKind::Positional(e) | ArgKind::Named { value: e, .. } => e,
+                _ => return None,
+            };
+            if !matches!(
+                e.kind,
+                ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::String(_)
+            ) {
+                return None;
+            }
+        }
+        // (A literal that is no array: `goto fail`, the ordinary call.)
+        if matches!(
+            array.kind,
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::String(_)
+        ) {
+            return None;
+        }
+        let line = self.line;
+        let span = callback.span;
+        Some((|| {
+            // The class (`self`/`parent`/`static` and a name: in the loop as
+            // written; an expression: evaluated now, a temporary).
+            let class_node = match &callback.kind {
+                ExprKind::StaticCall { class, .. } => match &**class {
+                    ClassRef::Expr(ce) => Some(match self.compile_expr(ce)? {
+                        n @ (Znode::Const(_) | Znode::Tmp(_)) => n,
+                        n => self.emit_op(op::QM_ASSIGN, n, Znode::Unused, true).1,
+                    }),
+                    ClassRef::Name(_) => None,
+                },
+                _ => None,
+            };
+            // The function's name (a literal one compiled in the loop as
+            // written: it resolves there like a regular call's).
+            let func_node = match &callback.kind {
+                ExprKind::Call { callee, .. } => match &**callee {
+                    Callee::Expr(fe) if !matches!(fe.kind, ExprKind::String(_)) => {
+                        Some(match self.compile_expr(fe)? {
+                            n @ (Znode::Const(_) | Znode::Tmp(_)) => n,
+                            n => self.emit_op(op::QM_ASSIGN, n, Znode::Unused, true).1,
+                        })
+                    }
+                    _ => None,
+                },
+                ExprKind::StaticCall {
+                    name: MemberName::Expr(me),
+                    ..
+                } => Some(match self.compile_expr(me)? {
+                    n @ (Znode::Const(_) | Znode::Tmp(_)) => n,
+                    n => self.emit_op(op::QM_ASSIGN, n, Znode::Unused, true).1,
+                }),
+                _ => None,
+            };
+            let value = self.get_temporary_variable();
+            let value_expr = self.znode_expr(Znode::Tmp(value), span);
+            let Some(call) = pipe_partial_apply(callback, &value_expr) else {
+                return Err(unsup());
+            };
+            let arr = self.compile_expr(array)?;
+            if let Znode::Const(v) = &arr {
+                if v.ty() != php_runtime::ty::ARRAY {
+                    return Err(unsup());
+                }
+            }
+            // `ZEND_TYPE_ASSERT`: argument 2 of `array_map()` an array.
+            self.line = line;
+            let (at, _) = self.emit_op(
+                op::TYPE_ASSERT,
+                Znode::Const(Value::Str(ZStr::from(&b"array_map"[..]))),
+                arr.clone(),
+                false,
+            );
+            self.ops[at].extended_value = (2 << 16) | u32::from(php_runtime::ty::ARRAY);
+            let (_, result) = self.emit_op(op::INIT_ARRAY, Znode::Unused, Znode::Unused, true);
+            let opnum_reset = self.ops.len();
+            let (_, reset) = self.emit_op(op::FE_RESET_R, arr, Znode::Unused, true);
+            self.begin_loop(op::FE_FREE, Some(&reset));
+            let opnum_fetch = self.ops.len();
+            let (_, key) = self.emit_op(op::FE_FETCH_R, reset.clone(), Znode::Tmp(value), true);
+            // The loop's call, its callee or class a copy of the one
+            // evaluated before the loop.
+            let call = match (call.kind, &func_node, &class_node) {
+                (ExprKind::Call { args, .. }, Some(f), _) => {
+                    let f = match f {
+                        Znode::Const(_) => f.clone(),
+                        _ => self.emit_op(op::COPY_TMP, f.clone(), Znode::Unused, true).1,
+                    };
+                    let fe = self.znode_expr(f, span);
+                    Expr::new(
+                        ExprKind::Call {
+                            callee: Box::new(Callee::Expr(fe)),
+                            args,
+                        },
+                        call.span,
+                    )
+                }
+                (ExprKind::StaticCall { class, name, args }, f, c) => {
+                    let class = match c {
+                        Some(c) => {
+                            let c = match c {
+                                Znode::Const(_) => c.clone(),
+                                _ => self.emit_op(op::COPY_TMP, c.clone(), Znode::Unused, true).1,
+                            };
+                            Box::new(ClassRef::Expr(self.znode_expr(c, span)))
+                        }
+                        None => class,
+                    };
+                    let name = match f {
+                        Some(f) => {
+                            let f = match f {
+                                Znode::Const(_) => f.clone(),
+                                _ => self.emit_op(op::COPY_TMP, f.clone(), Znode::Unused, true).1,
+                            };
+                            MemberName::Expr(Box::new(self.znode_expr(f, span)))
+                        }
+                        None => name,
+                    };
+                    Expr::new(ExprKind::StaticCall { class, name, args }, call.span)
+                }
+                (kind, _, _) => Expr::new(kind, call.span),
+            };
+            let call_result = self.compile_expr(&call)?;
+            let (at, _) = self.emit_op(op::ADD_ARRAY_ELEMENT, call_result, key, false);
+            let Znode::Tmp(r) = result else {
+                return Err(unsup());
+            };
+            (self.ops[at].result_type, self.ops[at].result) = (IS_TMP_VAR, r);
+            self.emit_jump(opnum_fetch);
+            let next = self.ops.len() as u32;
+            self.ops[opnum_reset].op2 = next;
+            self.ops[opnum_fetch].extended_value = next;
+            self.end_loop(opnum_fetch);
+            self.emit_op(op::FE_FREE, reset, Znode::Unused, false);
+            if let Some(f @ (Znode::Tmp(_) | Znode::Var(_))) = func_node {
+                self.emit_op(op::FREE, f, Znode::Unused, false);
+            }
+            if let Some(c @ (Znode::Tmp(_) | Znode::Var(_))) = class_node {
+                self.emit_op(op::FREE, c, Znode::Unused, false);
+            }
+            Ok(result)
+        })())
+    }
+
     /// `zend_compile_static_var`: a function's `static $x = init;`: the
     /// variable's bucket in `static_variables` (the initial value when it
     /// folds to a constant), then `ZEND_BIND_STATIC` of a reference to it;
     /// an initialiser that does not fold runs once, behind
-    /// `ZEND_BIND_INIT_STATIC_OR_JMP`. (A script's main code, whose
-    /// statics have no function to live on here, is not ported.)
+    /// `ZEND_BIND_INIT_STATIC_OR_JMP`. (A file's code has them too: its
+    /// unit's main function keeps them.)
     #[allow(clippy::cast_possible_truncation)]
     fn compile_static_var(&mut self, sv: &php_parser::ast::StaticVar) -> R<()> {
         // `ZEND_BIND_REF`.
@@ -9303,21 +9545,8 @@ impl ZendCompile {
         if &*sv.name.name == b"this" {
             return Err(unsup());
         }
-        if self.function_name.is_empty() || self.is_main {
-            // (A script's main code has no static storage here yet: the
-            // variable is given its initial value where it is not set, for
-            // now.)
-            let cv = Znode::Cv(self.lookup_cv(&sv.name.name));
-            let (_, t) = self.emit_op(op::ISSET_ISEMPTY_CV, cv.clone(), Znode::Unused, true);
-            let jmp = self.emit_cond_jump(op::JMPNZ, t, 0);
-            let v = match &sv.default {
-                Some(e) => self.compile_expr(e)?,
-                None => Znode::Const(Value::Null),
-            };
-            self.emit_op(op::ASSIGN, cv, v, false);
-            self.update_jump_target_to_next(jmp);
-            return Ok(());
-        }
+        // (A file's code has static variables as a function has: its
+        // unit's main function keeps them, `statics_of`.)
         // The bucket's byte offset in `arData` (`sizeof(Bucket)` 32).
         let offset = (self.static_variables.len() * crate::zend_execute::ZEND_BUCKET_SIZE) as u32;
         self.line = sv.span.line;
@@ -11110,6 +11339,9 @@ fn const_to_zstr(v: &Value) -> Option<ZStr> {
         Kind::Int(n) => Some(ZStr::from(n.to_string().as_bytes())),
         Kind::Null | Kind::Bool(false) => Some(ZStr::empty()),
         Kind::Bool(true) => Some(ZStr::from(&b"1"[..])),
+        // `convert_to_string` of an array ("Array to string conversion",
+        // the old compiler's warning).
+        Kind::Array(_) => Some(ZStr::from(&b"Array"[..])),
         _ => None,
     }
 }

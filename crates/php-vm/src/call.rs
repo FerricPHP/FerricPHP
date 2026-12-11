@@ -3116,11 +3116,6 @@ impl Vm {
             return r;
         }
         let mut call = call;
-        // Named arguments of a call a builtin makes: put in their
-        // parameters' places, so that the call is one C's ops take.
-        if call.has_named || call.extra.as_ref().is_some_and(|e| !e.named.is_empty()) {
-            self.zend_place_named_args(&mut call)?;
-        }
         // A `__call`/`__callStatic` trampoline to a user method on C's ops
         // (from code on C's ops, or with no frame running: a shutdown
         // function, a stream closed at the request's end):
@@ -3221,104 +3216,22 @@ impl Vm {
         let oa = unsafe { &*oa };
         // (`$closure->__invoke()` is the closure's own call, a fake
         // closure's function too: the name it carries is only for its
-        // messages. A `__call` standing in for `__invoke` is not.)
+        // messages. A `__call` standing in for `__invoke` is not. Named
+        // arguments and undefined ones are put in place by
+        // `call_function_named`, as `zend_call_function` does.)
         let plain = match &call.extra {
             None => true,
             Some(e) => {
-                e.named.is_empty()
-                    && e.pfa.is_none()
-                    && e.magic_name
-                        .as_ref()
-                        .is_some_and(|m| m.eq_ignore_ascii_case(b"__invoke"))
-                    && !call.is_magic_trampoline()
+                e.pfa.is_none()
+                    && (e.magic_name.is_none()
+                        || (e
+                            .magic_name
+                            .as_ref()
+                            .is_some_and(|m| m.eq_ignore_ascii_case(b"__invoke"))
+                            && !call.is_magic_trampoline()))
             }
         };
-        (plain
-            && !call.has_named
-            // (An undefined argument, an internal caller's "not passed",
-            // is `zend_handle_undef_args`'s: the old protocol has it.)
-            && !call.args.iter().any(Value::is_undef))
-        .then_some(std::ptr::from_ref(oa))
-    }
-
-    /// The named arguments of a call a builtin makes, of a user function
-    /// on C's ops: each put in its parameter's place, the parameters
-    /// skipped given their default values (`zend_handle_named_arg`,
-    /// `zend_handle_undef_args`). Left as it is when a name is no declared
-    /// parameter's or names one already passed (a variadic's extra named
-    /// arguments, and those errors, are not made here yet).
-    fn zend_place_named_args(&mut self, call: &mut PendingCall) -> VmResult<()> {
-        let Func::User(uf) = &call.func else {
-            return Ok(());
-        };
-        if uf.zend_op_array().is_none() || call.magic_name().is_some() || call.pfa().is_some() {
-            return Ok(());
-        }
-        let uf = uf.clone();
-        // The named ones not placed yet: each a declared parameter's, past
-        // the positional ones.
-        let npos = call.args.len();
-        let mut places = Vec::new();
-        for (k, _) in call.named() {
-            let at = uf
-                .params
-                .iter()
-                .position(|p| !p.variadic && p.name.as_bytes() == k.as_bytes());
-            match at {
-                Some(i) if i >= npos && !places.contains(&i) => places.push(i),
-                _ => return Ok(()),
-            }
-        }
-        let named = match call.extra.as_mut() {
-            Some(e) => std::mem::take(&mut e.named),
-            None => Vec::new(),
-        };
-        let mut args: Vec<Value> = call.args.take_vec();
-        if let Some(top) = places.iter().copied().max() {
-            while args.len() <= top {
-                args.push(Value::UNDEF);
-            }
-        }
-        for ((_, v), i) in named.into_iter().zip(places) {
-            args[i] = v;
-        }
-        // The parameters skipped (by this, or by a caller that placed the
-        // named ones itself): their defaults.
-        let mut failed = None;
-        for (i, a) in args.iter_mut().enumerate() {
-            if !a.is_undef() {
-                continue;
-            }
-            let Some(p) = uf.params.get(i) else { break };
-            match &p.default_expr {
-                Some(e) => match self.eval_const_expr(e, call.scope.as_ref()) {
-                    Ok(v) => *a = v,
-                    Err(t) => {
-                        failed = Some(t);
-                        break;
-                    }
-                },
-                None => {
-                    let fname = self.func_display(&call.func, call.scope.as_ref());
-                    failed = Some(self.make_throw(
-                        "ArgumentCountError",
-                        &format!(
-                            "{fname}(): Argument #{} (${}) not passed",
-                            i + 1,
-                            p.name.to_string_lossy()
-                        ),
-                    ));
-                    break;
-                }
-            }
-        }
-        call.args = crate::vm::CallArgs::from(args);
-        if let Some(t) = failed {
-            return Err(t);
-        }
-        call.has_named = false;
-        call.extra = None;
-        Ok(())
+        plain.then_some(std::ptr::from_ref(oa))
     }
 
     /// `BUZZS_CALL_STATS`: why a call from code on C's ops (or a builtin
@@ -3409,6 +3322,12 @@ impl Vm {
                 let mut args: Vec<Value> = Vec::with_capacity(call.args.len());
                 for i in 0..call.args.len() {
                     let v = std::mem::take(&mut call.args[i]);
+                    // (An undefined one is forwarded as it is:
+                    // `ZEND_CALL_MAY_HAVE_UNDEF`.)
+                    if v.is_undef() {
+                        args.push(v);
+                        continue;
+                    }
                     let param = call
                         .func
                         .params()
@@ -3440,6 +3359,8 @@ impl Vm {
                 }
                 let this = call.this.take();
                 let closure = call.closure.take();
+                let named = call.take_named();
+                call.has_named = false;
                 // A property hook imported from a trait runs in the using
                 // class's scope (C copies it with that scope,
                 // `zend_do_traits_property_binding`): the trait's op array
@@ -3459,13 +3380,14 @@ impl Vm {
                         crate::zend_execute::fresh_run_time_cache(&*oa);
                     }
                     let was = hook_scope.map(|s| (*oa).scope_ptr.replace(s));
-                    let r = crate::zend_execute::call_function(
+                    let r = crate::zend_execute::call_function_named(
                         self,
                         &*oa,
                         this,
                         call.called.as_ref(),
                         call.strict,
                         &mut args,
+                        named,
                         closure,
                     );
                     if let Some(was) = was {

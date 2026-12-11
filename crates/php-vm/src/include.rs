@@ -1204,9 +1204,7 @@ impl Vm {
         // `zend_execute` of the file's op array, in the global symbol table.
         let oa = self
             .zend_compile_file(&src, path, &unit, false, None, false)
-            .and_then(|c| {
-                crate::zend_execute::build_unit_op_array(self, c, path, Some(unit.decls.clone()))
-            });
+            .and_then(|c| crate::zend_execute::build_unit_op_array(self, c, path, Some(&unit)));
         let Some(oa) = oa else {
             let msg = format!(
                 "the code of {} does not run on C's ops yet",
@@ -1252,9 +1250,7 @@ impl Vm {
         self.declare_hoisted(unit)?;
         let oa = self
             .zend_compile_file(src, path, unit, false, Some(parsed), false)
-            .and_then(|c| {
-                crate::zend_execute::build_unit_op_array(self, c, path, Some(unit.decls.clone()))
-            });
+            .and_then(|c| crate::zend_execute::build_unit_op_array(self, c, path, Some(unit)));
         let Some(oa) = oa else {
             let msg = format!(
                 "the code of {} does not run on C's ops yet",
@@ -1321,7 +1317,7 @@ impl Vm {
             return Some(crate::zend_execute::run_code(self, unsafe { &*oa }, false));
         }
         let c = self.zend_compile_file(src, path, unit, false, None, is_eval)?;
-        crate::zend_execute::run_main_with(self, c, path, Some(unit.decls.clone()))
+        crate::zend_execute::run_main_with(self, c, path, Some(unit))
     }
 
     /// A file the script cache is about to keep, compiled to C's ops as
@@ -2539,8 +2535,7 @@ impl Vm {
         }
         let parsed = if eval { eval_parse } else { None };
         let c = self.zend_compile_file(&src, &path, &unit, false, parsed, eval)?;
-        let oa =
-            crate::zend_execute::build_unit_op_array(self, c, &path, Some(unit.decls.clone()))?;
+        let oa = crate::zend_execute::build_unit_op_array(self, c, &path, Some(&unit))?;
         let _ = code.zend.set(oa);
         code.zend.get().map(|oa| &raw const **oa)
     }

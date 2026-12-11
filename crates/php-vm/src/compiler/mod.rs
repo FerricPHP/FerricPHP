@@ -1797,6 +1797,41 @@ impl Compiler<'_> {
             imports_const: pairs(&self.const_uses),
         };
         let class = self.classes.last().map(|c| (c.name.clone(), c.is_trait));
+        // `CG(active_op_array)` where the expression is compiled: a
+        // parameter's default is in its function's, a class member's in
+        // the code around the class (`zend_try_ct_eval_magic_const`:
+        // `__FUNCTION__` its name; `__METHOD__` the method's
+        // `Class::name`, a function's or a closure's name, nothing in a
+        // class body outside a method).
+        let (fn_name, method_const) = {
+            let f = self.fns.iter().rev().find(|f| f.kind != FnKind::ConstExpr);
+            let in_class_body = !self.in_param_default && self.classes.last().is_some();
+            match f.map(|f| (f.kind, f)) {
+                Some((FnKind::Method, f)) => {
+                    let m = f.method_name.clone();
+                    let full = match self.classes.last() {
+                        Some(c) if !in_class_body => {
+                            let mut v = c.name.as_bytes().to_vec();
+                            v.extend_from_slice(b"::");
+                            v.extend_from_slice(m.as_bytes());
+                            ZStr::from(v)
+                        }
+                        _ => ZStr::empty(),
+                    };
+                    (m, full)
+                }
+                Some((FnKind::Function | FnKind::Closure, f)) => {
+                    let n = f.func_name.clone();
+                    let m = if in_class_body {
+                        ZStr::empty()
+                    } else {
+                        n.clone()
+                    };
+                    (n, m)
+                }
+                _ => (ZStr::empty(), ZStr::empty()),
+            }
+        };
         crate::zend_compile::reset_unsupported();
         let refused = |what: &str| {
             crate::include::zend_ops_log(&format!(
@@ -1840,6 +1875,8 @@ impl Compiler<'_> {
             self.closure_depth > 0,
             // `CG(context).active_property_info_name` (`__PROPERTY__`).
             self.hook_prop.as_deref().map(ZStr::from),
+            fn_name.clone(),
+            method_const,
         ) else {
             refused(&crate::zend_compile::unsupported_what());
             return None;
