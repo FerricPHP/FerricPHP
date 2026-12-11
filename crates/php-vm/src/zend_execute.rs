@@ -18066,61 +18066,129 @@ unsafe fn zend_frameless_icall_handler<const N: u8>(
     // SAFETY: the op's operands (the third in its `OP_DATA`) and result.
     unsafe {
         (*ex).opline = opline.cast();
+        if N >= 2 && !vm.observer.enabled {
+            if let Some(body) = flf_quick::<N>(vm, ex, opline) {
+                return body;
+            }
+        }
+        flf_copy_path::<N>(vm, ex, opline)
+    }
+}
+
+/// The `i`th operand of a frameless op: its op (the third lives in the
+/// `OP_DATA` op), type and node.
+#[inline(always)]
+unsafe fn flf_opnd(opline: *const ZendOp, i: u32) -> (*const ZendOp, u8, u32) {
+    // SAFETY: the op's operands; the third is the next op's `op1`.
+    unsafe {
+        if i == 2 {
+            let d = opline.add(1);
+            (d, (*d).op1_type, (*d).op1)
+        } else if i == 1 {
+            (opline, (*opline).op2_type, (*opline).op2)
+        } else {
+            (opline, (*opline).op1_type, (*opline).op1)
+        }
+    }
+}
+
+/// The frameless call's hot path: the function's quick id from
+/// [`flf_entry`] and the operands' addresses (`GET_OPn_ZVAL_PTR(BP_VAR_R)`)
+/// worked out once, [`crate::special::quick_eval_n`] answering them where
+/// they are — nothing copied, `ZEND_FLF_HANDLER` on raw pointers, as in
+/// C's frameless handlers — then C's order: the result written, the
+/// temporaries freed, the interrupt checked. `None` when the call is not
+/// answered here (no quick id, an operand an undefined variable or a
+/// reference, or a shape [`crate::special::quick_eval_n`] does not answer)
+/// and [`flf_copy_path`] runs instead.
+#[inline(never)]
+unsafe fn flf_quick<const N: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Option<Body> {
+    // SAFETY: the op's operands (the third in its `OP_DATA`) and result.
+    unsafe {
+        let e = flf_entry((*opline).extended_value);
+        let qid = if N == 2 { e.quick2 } else { e.quick3 };
+        if qid == 0 {
+            return None;
+        }
+        let mut ps: [*mut Value; 3] = [ptr::null_mut(); 3];
+        let mut plain = true;
+        for i in 0..N as usize {
+            let (o, o_ty, node) = flf_opnd(opline, i as u32);
+            let p = get_zval_ptr(ex, o, o_ty, node);
+            ps[i] = p;
+            if (o_ty == IS_CV && (*p).is_undef()) || (*p).ty() == ty::REFERENCE {
+                plain = false;
+            }
+        }
+        if !plain {
+            return None;
+        }
+        // `quick_eval_n` reads the operands, never writes or calls back, so
+        // their pointers stay valid through it.
+        let res = if N == 2 {
+            crate::special::quick_eval_2(qid, &*ps[0], &*ps[1])
+        } else {
+            crate::special::quick_eval_3(qid, &*ps[0], &*ps[1], &*ps[2])
+        };
+        let res = match res {
+            Some(res) => res,
+            None => return None,
+        };
+        // C's order (`ZEND_FRAMELESS_ICALL_2/3`): the function's write to
+        // the result slot, then `FREE_OPn`, then the interrupt check. (The
+        // slot holds `IS_UNDEF`, so the assignment drops nothing.)
+        *ex_var(ex, (*opline).result) = res;
+        for i in 0..N as usize {
+            let (o, o_ty, node) = flf_opnd(opline, i as u32);
+            if o_ty & (IS_TMP_VAR | IS_VAR) != 0 {
+                drop(ptr::replace(get_zval_ptr(ex, o, o_ty, node), Value::UNDEF));
+            }
+        }
+        if let Err(e) = vm.check_interrupt() {
+            return Some(Err(e));
+        }
+        if let Err(e) = poll_oom(vm) {
+            return Some(Err(e));
+        }
+        if let Err(e) = poll_destructors(vm) {
+            return Some(Err(e));
+        }
+        if N == 3 {
+            // Past the `OP_DATA`.
+            return Some(Ok(Flow::Next(opline.add(2))));
+        }
+        Some(next(opline))
+    }
+}
+
+/// The frameless call's copy path: the operands' values copied onto the
+/// stack (`ZVAL_COPY_DEREF`; an undefined variable warned about and `null`),
+/// `class_exists` answered from the class table, the function run on the
+/// copies (or the general call when one needs coercion). [`flf_quick`]
+/// declined the call: no quick id, an operand an undefined variable or a
+/// reference, or a shape it does not answer.
+#[inline(never)]
+unsafe fn flf_copy_path<const N: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: the op's operands (the third in its `OP_DATA`) and result.
+    unsafe {
         let data = opline.add(1);
         let ops: [(*const ZendOp, u8, u32); 3] = [
             (opline, (*opline).op1_type, (*opline).op1),
             (opline, (*opline).op2_type, (*opline).op2),
             (data, (*data).op1_type, (*data).op1),
         ];
-        // The operands' addresses (`GET_OPn_ZVAL_PTR(BP_VAR_R)`) and the
-        // function's quick id from `zend_flf_functions[extended_value]`
-        // (`flf_entry`): both work out once before either path.
-        let mut ps: [*mut Value; 3] = [ptr::null_mut(); 3];
-        let mut qid = 0;
-        if N >= 2 && !vm.observer.enabled {
-            let e = flf_entry((*opline).extended_value);
-            qid = if N == 2 { e.quick2 } else { e.quick3 };
-            if qid != 0 {
-                // C's `zend_frameless_function.h` macros on the raw
-                // pointers.
-                for i in 0..N as usize {
-                    let (o, ty, node) = ops[i];
-                    ps[i] = get_zval_ptr(ex, o, ty, node);
-                }
-            }
-        }
         let result = ex_var(ex, (*opline).result);
         ptr::write(result, Value::Null);
-        if qid != 0 {
-            // The operands are plain (no undefined variable to warn about,
-            // no reference to deref): `quick_eval_n` answers them where
-            // they are, nothing copied (`ZEND_FLF_HANDLER` on raw pointers,
-            // as in C's frameless handlers). Any operand that is not falls
-            // back to the copy path below, which warns and derefs exactly
-            // as today.
-            if (0..N as usize).any(|i| {
-                ops[i].1 == IS_CV && (*ps[i]).is_undef() || (*ps[i]).ty() == ty::REFERENCE
-            }) {
-                qid = 0;
-            }
-        }
         let mut r = Ok(Value::Null);
-        if qid != 0 {
-            // `quick_eval_n` reads the operands, never writes or calls
-            // back, so their pointers stay valid through it.
-            let res = if N == 2 {
-                crate::special::quick_eval_2(qid, &*ps[0], &*ps[1])
-            } else {
-                crate::special::quick_eval_3(qid, &*ps[0], &*ps[1], &*ps[2])
-            };
-            match res {
-                Some(res) => r = vm.check_interrupt().map(|()| res),
-                // `None` (a shape `quick_eval_n` does not answer) keeps the
-                // copy path: its errors are that call's.
-                None => qid = 0,
-            }
-        }
-        if qid == 0 {
+        {
             // The operands' values (`GET_OPn_ZVAL_PTR_DEREF(BP_VAR_R)`), on
             // the stack: copied (`ZVAL_COPY_DEREF`), an undefined variable
             // warned about and `null`.

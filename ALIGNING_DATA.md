@@ -699,6 +699,31 @@ What it costs, against that:
         remaining +89–132 per quick call is the handler's shell —
         the operand pre-pass, the interrupt check and the free loop —
         not the lookup or the copy; that is the next gap.
+      - the handler shell is split (2026-12-12): the frameless quick
+        call was one function that copied the operands, answered them
+        and freed them all in one body — the hot quick path and the
+        cold copy path shared its register allocation, and the
+        compiler's own hot/cold split could not tell them apart
+        inside one function. `zend_frameless_icall_handler` is now a
+        dispatcher: it sets `(*ex).opline`, tries `flf_quick::<N>`
+        (both helpers `#[inline(never)]`; N=1 skips the quick path
+        entirely — no frameless builtin of one argument has a quick
+        id) and tail-calls `flf_copy_path::<N>` when quick declines.
+        `flf_quick` decodes the operands with `flf_opnd` (the third
+        in the `OP_DATA` op), plain-checks each (an undefined CV or a
+        reference declines), answers with `quick_eval_n` on
+        `&*ps[i]`, then C's order: the result written to the slot
+        first, the free loop, the interrupt/OOM/destructor polls.
+        `flf_copy_path` is the committed code verbatim. Measured on
+        the per-builtin probe against C 8.5: `strpos` 363 down to
+        335 (C 231), `max` 312 to 284 (C 188), `substr` 389 to 374
+        (C 300), `in_array` 398 to 383 (C 305), `ord` over `substr`
+        506 to 491 (C 375); `strlen`, `count`, `abs`, `is_int`
+        unchanged. `suite:builtins` 591.5 M down to 565.7 M
+        instructions. The remaining +74–116 per quick call is the
+        shell's own body — the operand decode and plain-check pass,
+        the three polls — against C's handler that compiles to a
+        handful of loads and one indirect call.
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
    C's ops would be a port of `ext/opcache/jit`.
