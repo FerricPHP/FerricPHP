@@ -724,6 +724,23 @@ What it costs, against that:
         shell's own body — the operand decode and plain-check pass,
         the three polls — against C's handler that compiles to a
         handful of loads and one indirect call.
+      - the quick table's eager fill is made cold (2026-12-12):
+        `flf_entry` read the `FLF_ENTRIES` `OnceLock` with
+        `map_or(flf_entries_fill(), …)` — `map_or` evaluates its
+        default eagerly, so every frameless call ran the table's
+        `get_or_init` (an atomic state load and a call into the
+        initializer) instead of only the first. `map_or_else` keeps
+        the fill in the cold branch; the disassembly confirms the
+        unconditional fill call is gone from `flf_quick::<N>`'s hot
+        path. Measured on the per-builtin probe against C 8.5:
+        `strpos` 335 down to 327 (C 231), `max` 284 to 276 (C 188),
+        `substr` 374 to 366 (C 300), `in_array` 383 to 375 (C 305),
+        `ord` over `substr` 491 to 483 (C 375) — the same ~8
+        instructions on every quick builtin, the fill having been on
+        all their hot paths. `strlen`, `count`, `abs` and `is_int`
+        unchanged, as they are not frameless. The remaining +66–108
+        per quick call is the shell's own body and the destructor
+        poll — the next gap.
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
    C's ops would be a port of `ext/opcache/jit`.

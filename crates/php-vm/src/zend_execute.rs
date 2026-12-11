@@ -18019,11 +18019,11 @@ fn flf_entry(i: u32) -> &'static FlfEntry {
     // SAFETY: the table's length is `FLF_FUNCTIONS`'s, the one index the
     // compiler ever puts in an op's `extended_value`.
     unsafe {
-        let e = FLF_ENTRIES
-            .get()
-            .map_or(flf_entries_fill(), |t| t)
-            .get_unchecked(i as usize);
-        &*e
+        // `map_or` would evaluate its default eagerly — a `get_or_init`
+        // (an atomic state load and a call) on *every* frameless call,
+        // not just the first; `map_or_else` keeps the fill cold.
+        let t = FLF_ENTRIES.get().map_or_else(flf_entries_fill, |t| t);
+        &*t.get_unchecked(i as usize)
     }
 }
 
