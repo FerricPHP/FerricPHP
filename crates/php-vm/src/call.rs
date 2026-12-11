@@ -6572,7 +6572,9 @@ impl Vm {
         }
         // SAFETY: the function's (or the closure's) op array, alive with the call.
         let oa = unsafe { &*oa };
-        (!self.called_from_old_code()
+        // (With the old interpreter off nothing runs on the old ops, so no
+        // call is "from old code": an idle old main frame does not count.)
+        ((!self.called_from_old_code() || !crate::zend_execute::old_ops_allowed())
             && call.extra.is_none()
             && !call.has_named
             // (An undefined argument, an internal caller's "not passed",
@@ -6911,9 +6913,9 @@ impl Vm {
             std::hint::cold_path();
             return None;
         };
-        if !self.current_execute_data.is_null() {
-            // Called from C's ops: through `call_pending_ex`, which runs a
-            // method on C's ops there or bridges into the old ones.
+        if !self.current_execute_data.is_null() || !crate::zend_execute::old_ops_allowed() {
+            // Called from C's ops, or the old interpreter is off: through
+            // `call_pending_ex`, which runs a method on C's ops.
             std::hint::cold_path();
             return None;
         }
@@ -7184,7 +7186,10 @@ impl Vm {
             && template.magic_name().is_none();
         // Called from C's ops: through `call_pending_ex` (a callee on C's
         // ops runs there; one on the old ops is bridged into).
+        // (Not with the old interpreter off: these entries are its.)
+        let old_ops = crate::zend_execute::old_ops_allowed();
         let inline = clean
+            && old_ops
             && self.current_execute_data.is_null()
             && match &template.func {
                 // (A plain declaration has no by-reference parameter.)
@@ -7200,6 +7205,7 @@ impl Vm {
         // parameter warns) is the pending call's.
         if !inline
             && clean
+            && old_ops
             && !template.is_ctor
             && self.current_execute_data.is_null()
             && matches!(&template.func, Func::User(_))
@@ -7405,6 +7411,7 @@ impl Vm {
         // Called from C's ops: the pending call bridges into the old ops
         // (the main script's variables handed to the global table).
         if !self.current_execute_data.is_null()
+            || !crate::zend_execute::old_ops_allowed()
             || self.has_observers()
             || n < uf.required as usize
             || (n > uf.params.len() && !plain)

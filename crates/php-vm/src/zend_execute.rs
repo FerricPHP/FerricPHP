@@ -981,8 +981,7 @@ unsafe fn zend_assign_op_handler<const T1: u8, const T2: u8>(
             // `TMP`/`VAR` operand keeps the generic path, which frees it
             // (`FREE_OP2`); only `CV`/`CONST` operands need no free.
             let mut bv;
-            let b: *mut Value = if T2 & (IS_TMP_VAR | IS_VAR) == 0
-                && (*value).ty() == ty::REFERENCE
+            let b: *mut Value = if T2 & (IS_TMP_VAR | IS_VAR) == 0 && (*value).ty() == ty::REFERENCE
             {
                 bv = (*value).deref();
                 &mut bv
@@ -6034,8 +6033,7 @@ unsafe fn arg_sent_by_ref(vm: &Vm, call: *mut ExecuteData, arg_num: u32) -> (boo
             // always-inline test in C — the fast path's clone of the
             // function and the parameter list's build stay for the
             // reference actually taken (its error text).
-            let b: &crate::func::Builtin =
-                &(&(*(*call).func.cast::<InternalFunction>())).builtin;
+            let b: &crate::func::Builtin = &(&(*(*call).func.cast::<InternalFunction>())).builtin;
             let ps = &b.params;
             let n = arg_num as usize - 1;
             if !ps.get(n).is_some_and(|p| p.by_ref)
@@ -7577,6 +7575,50 @@ unsafe fn zend_fetch_this_handler(
                 Err(vm.throw_error("Error", "Using $this when not in object context"))
             }
         }
+    }
+}
+
+/// `ZEND_ISSET_ISEMPTY_THIS`: whether the frame has `$this` (`isset`), or
+/// has none (`empty`).
+#[inline(always)]
+unsafe fn zend_isset_isempty_this_handler(
+    _vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: the frame and the op's result slot.
+    unsafe {
+        let empty = (*opline).extended_value & ZEND_ISEMPTY != 0;
+        let has = frame_this(ex).is_some();
+        ptr::write(ex_var(ex, (*opline).result), Value::Bool(has != empty));
+        next(opline)
+    }
+}
+
+/// `ZEND_UNSET_STATIC_PROP`: the class fetched (a missing one its error),
+/// then `zend_std_unset_static_property`'s error.
+#[cold]
+#[inline(never)]
+unsafe fn zend_unset_static_prop_handler(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: the op's operands.
+    unsafe {
+        (*ex).opline = opline.cast();
+        let cls = static_prop_class(vm, ex, opline, false)?;
+        let name = (*rt_constant(opline, (*opline).op1))
+            .as_str()
+            .map(ZStr::to_string_lossy)
+            .unwrap_or_default();
+        let class = cls.map_or_else(String::new, |c| {
+            crate::object::display_name(&c.name).to_string()
+        });
+        Err(vm.throw_error(
+            "Error",
+            &format!("Attempt to unset static property {class}::${name}"),
+        ))
     }
 }
 
@@ -13786,6 +13828,22 @@ impl OpBody for DeclareAnonClass {
         unsafe { zend_declare_anon_class_handler(vm, ex, opline) }
     }
 }
+struct IssetIsemptyThis;
+impl OpBody for IssetIsemptyThis {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_isset_isempty_this_handler(vm, ex, opline) }
+    }
+}
+struct UnsetStaticProp;
+impl OpBody for UnsetStaticProp {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_unset_static_prop_handler(vm, ex, opline) }
+    }
+}
 struct FetchThis;
 impl OpBody for FetchThis {
     #[inline(always)]
@@ -14876,6 +14934,8 @@ pub fn zend_vm_get_opcode_handler(opline: &ZendOp) -> Option<Handler> {
             _ => None,
         },
         op::FETCH_THIS => Some(h!(FetchThis)),
+        op::ISSET_ISEMPTY_THIS => Some(h!(IssetIsemptyThis)),
+        op::UNSET_STATIC_PROP if opline.op1_type == IS_CONST => Some(h!(UnsetStaticProp)),
         op::DO_FCALL => Some(h!(DoFcall)),
         op::JMP_SET => by_t1!(JmpSet),
         op::FAST_CALL => Some(h!(FastCall)),
@@ -16634,6 +16694,17 @@ impl Vm {
 pub fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("BUZZS_ZEND_OPS").is_none_or(|v| v != "0"))
+}
+
+/// Whether user code may still run on the old interpreter. It is off:
+/// code that does not compile to C's ops is a fatal error naming it
+/// (`Vm::execute`), not a run on the old ops. `BUZZS_OLD_OPS=1` turns the
+/// old interpreter back on, and so does `BUZZS_ZEND_OPS=0` (C's ops off:
+/// everything on the old ones).
+#[must_use]
+pub fn old_ops_allowed() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !enabled() || std::env::var_os("BUZZS_OLD_OPS").is_some_and(|v| v == "1"))
 }
 
 /// An op array that compiled whole but holds an op with no handler yet (it

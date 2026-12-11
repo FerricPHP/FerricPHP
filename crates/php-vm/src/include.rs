@@ -552,8 +552,10 @@ impl Vm {
             // opcache optimizes the scripts it caches (`zend_optimize_script`
             // from `persistent_compile_file`); eval'd code is compiled by
             // `zend_compile_string`, which it does not hook, and runs as
-            // compiled.
-            optimization_level: if is_eval {
+            // compiled. With the old interpreter off, the ops this compile
+            // makes are never run (C's ops are, compiled next): optimizing
+            // them is work nothing uses, so it is not done.
+            optimization_level: if is_eval || !crate::zend_execute::old_ops_allowed() {
                 0
             } else {
                 self.optimization_level()
@@ -1134,7 +1136,8 @@ impl Vm {
         // A script the ported compiler takes whole runs on C's ops
         // (ALIGNING_DATA.md, step 3; `BUZZS_ZEND_OPS=1` while the families
         // are being ported).
-        let zend_src = if !is_eval && crate::zend_execute::enabled() {
+        // (`php -r` code too, `is_eval`: compiled as `eval()`'d code is.)
+        let zend_src = if crate::zend_execute::enabled() {
             src.to_vec()
         } else {
             Vec::new()
@@ -1167,8 +1170,8 @@ impl Vm {
         // A main script the ported compiler takes whole runs on C's ops
         // (ALIGNING_DATA.md, step 3; `BUZZS_ZEND_OPS=1` while the families
         // are being ported), after the old unit declared what it hoists.
-        if !is_eval && crate::zend_execute::enabled() {
-            if let Some(r) = self.try_zend_main(&zend_src, path, &unit) {
+        if crate::zend_execute::enabled() {
+            if let Some(r) = self.try_zend_main(&zend_src, path, &unit, is_eval) {
                 self.frames.truncate(base);
                 return match r {
                     Ok(v) => {
@@ -1228,6 +1231,7 @@ impl Vm {
         src: &[u8],
         path: &ZStr,
         unit: &CompiledUnit,
+        is_eval: bool,
     ) -> Option<VmResult<Value>> {
         // The op array the script cache keeps with the unit (compiled when
         // the script was cached), as opcache serves its persistent script.
@@ -1239,7 +1243,7 @@ impl Vm {
             // SAFETY: the unit (the caller's) holds the op array while it runs.
             return Some(crate::zend_execute::run_code(self, unsafe { &*oa }, false));
         }
-        let c = self.zend_compile_file(src, path, unit, false, None, false)?;
+        let c = self.zend_compile_file(src, path, unit, false, None, is_eval)?;
         crate::zend_execute::run_main_with(self, c, path, Some(unit.decls.clone()))
     }
 
@@ -1498,6 +1502,7 @@ impl Vm {
         env.strict_types = unit.main.code.strict_types;
         // `eval()`'d code (`ZEND_EVAL_CODE`): its end returns null.
         env.is_eval = is_eval;
+        env.halt_offset = p.halt_compiler_offset.and_then(|o| i64::try_from(o).ok());
         env.assertions = Some(self.ini.get_long("zend.assertions"));
         // The methods of the file's classes first, on C's ops where they
         // compile, attached to the old unit's methods (the main script then
@@ -2501,6 +2506,11 @@ impl Vm {
                 .as_os_str()
                 .as_bytes(),
         );
+        let zend_src = if crate::zend_execute::enabled() {
+            src.clone()
+        } else {
+            Vec::new()
+        };
         let unit = match self.compile_read_file(Rc::from(src), &p)? {
             CompileOutcome::Ok(u) => u,
             CompileOutcome::ParseError(e) => return self.handle_top_throw(Throw::Exception(e)),
@@ -2510,8 +2520,18 @@ impl Vm {
         let globals = self.globals.clone();
         let f = Frame::with_vars(unit.main_code_to_run(), FrameKind::Main, globals, None);
         self.frames.push(f);
-        self.observer_begin_top();
         let base = self.frames.len() - 1;
+        // On C's ops when the file compiles whole, as the main script.
+        if crate::zend_execute::enabled() {
+            if let Some(r) = self.try_zend_main(&zend_src, &p, &unit, false) {
+                self.frames.truncate(base);
+                return match r {
+                    Ok(_) => Ok(()),
+                    Err(t) => self.handle_top_throw(t),
+                };
+            }
+        }
+        self.observer_begin_top();
         let r = self.execute(base);
         if let Some(f) = self.frames.get_mut(base) {
             f.attach_symbol_table();

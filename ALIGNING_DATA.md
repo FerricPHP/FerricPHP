@@ -72,8 +72,10 @@ Measured 2026-12-07, at e00d60c0a, with C 8.5 in the same runs.
    so does every method of their classes; at run time, by
    `BUZZS_CALL_STATS`, the pages hand the old interpreter no user code but
    two of MediaWiki's autoloader calls, made before a frame on C's ops is
-   current (Faster, item 3). A file that does not compile whole runs there
-   with everything it includes, a method that does not, there alone.
+   current (Faster, item 3). The old interpreter is now off for user code
+   (2b, item 15): a file or method that does not compile to C's ops stops
+   with a fatal error naming it; `BUZZS_OLD_OPS=1` turns the old
+   interpreter back on.
    Measured 2026-12-08, at the commit of this entry, `timing.py --apps`, 3
    rounds, against C 8.5: first requests 2.13x C (4,203 ms against 1,975
    ms, all 25 pages), cached ones 2.87x C (3,117 ms against 1,086 ms).
@@ -734,7 +736,19 @@ named under "Verified"). Nothing outside this list belongs to 2a.
   `BUZZS_JIT=0 scripts/percall.sh ucall 'function g($x) { return $x; }'
   'g(1)'`), and the full gate passes.
 - **A. Ops not yet compiled to C's ops** (a script containing any of
-  these runs on the old executor):
+  these stops with a fatal error; with `BUZZS_OLD_OPS=1` it runs on the
+  old executor). By the compile log over the full PHPT suite on
+  2026-12-11, before the six constructs of that day (`isset($this)`,
+  `${var}` in strings, `$this` where it is not guaranteed, `unset(A::$p)`,
+  `@$var`, `__halt_compiler()`): 20,064 of the 22,193 tests that run
+  (90.4%) ran whole on C's ops, 937 fell back at the compiler (57 sites),
+  89 in a method or an `eval()`, 10 on an op without a handler; the
+  largest sites were `__halt_compiler()` (151 tests), a call with `...` or
+  `?` (first-class callables and partial application, 131 + 46), a
+  constant whose value is an expression (111), `@$var` (81), nullsafe
+  `?->` (56), `#[\Deprecated]`/`#[\NoDiscard]` functions and
+  by-reference generators (50), `=&` to a static property (32), a
+  generator with `finally` (31).
   1. Delivered: `$$name` (`ZEND_FETCH_*` with `ZEND_FETCH_LOCAL`, on the
      frame's symbol table), `global $$name`.
   2. Delivered: `compact()`, `extract()`, `get_defined_vars()` (the
@@ -773,8 +787,17 @@ named under "Verified"). Nothing outside this list belongs to 2a.
       `EXT_STMT`/`EXT_FCALL_BEGIN`/
       `EXT_FCALL_END`/`EXT_NOP` (debuggers), `USER_OPCODE`.
 - **B. C's ops are not the only executor:**
-  15. A script that does not compile whole to C's ops runs on the old
-      executor (C's ops are the default; `BUZZS_ZEND_OPS=0` turns them off).
+  15. The old executor is off for user code (`Vm::execute` refuses it):
+      a script, method, included file or `eval()`'d code that does not
+      compile whole to C's ops is a fatal error naming it and the
+      compiler's refusal, and a call made with named arguments by a
+      builtin, a rebound closure's and a generator closure's are too.
+      `BUZZS_OLD_OPS=1` turns the old executor back on, and
+      `BUZZS_ZEND_OPS=0` runs everything on it. A constant expression
+      still runs in an old frame (`Vm::eval_const_expr`). The old
+      compiler still compiles every file first (declarations,
+      compile-time errors, constant expressions), without its optimizer
+      while the old executor is off.
   16. Delivered: opcache keeps C's op arrays, in every form it hands a
       script back (Faster, item 2); a script that does not compile whole
       runs on the old ops (item 15).

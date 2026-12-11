@@ -148,6 +148,9 @@ pub struct ZendCompile {
     /// Whether the script is `eval()`'d code (`ZEND_EVAL_CODE`, whose
     /// final return is null, a file's 1).
     pub is_eval: bool,
+    /// The byte offset after the file's `__halt_compiler();`, when it has
+    /// one: what `__COMPILER_HALT_OFFSET__` is in it.
+    pub halt_offset: Option<i64>,
     /// `opcodes`.
     pub ops: Vec<ZendOp>,
     /// `literals`.
@@ -844,8 +847,10 @@ impl ZendCompile {
                     .emit_op(op::FETCH_GLOBALS, Znode::Unused, Znode::Unused, true)
                     .1)
             }
-            ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" && self.this_ok => {
-                // `zend_compile_simple_var` of `$this`: `ZEND_FETCH_THIS`.
+            ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" => {
+                // `zend_compile_simple_var` of `$this`: `ZEND_FETCH_THIS`,
+                // where it is guaranteed or not (a file's or an `eval()`'s
+                // code, a static or free function: the error is the op's).
                 self.line = e.span.line;
                 Ok(self
                     .emit_op(op::FETCH_THIS, Znode::Unused, Znode::Unused, true)
@@ -1132,15 +1137,31 @@ impl ZendCompile {
                 Ok(result)
             }
             ExprKind::Silence(inner) => {
-                // `zend_compile_silence` (`@$var` fetches by name with
-                // `ZEND_FETCH_R`: not ported yet).
-                if matches!(inner.kind, ExprKind::Var(_)) {
-                    return Err(unsup());
-                }
+                // `zend_compile_silence`.
                 self.line = e.span.line;
                 let (_, silence) =
                     self.emit_op(op::BEGIN_SILENCE, Znode::Unused, Znode::Unused, true);
-                let r = self.compile_expr(inner)?;
+                let r = match &inner.kind {
+                    // `@$var` (`zend_compile_simple_var_no_cv`): fetched by
+                    // name with `ZEND_FETCH_R`, so that its "Undefined
+                    // variable" is raised inside the silenced region (a
+                    // compiled variable is read by the op that uses it,
+                    // after `ZEND_END_SILENCE`).
+                    ExprKind::Var(VarName::Name(n))
+                        if &*n.name != b"this" && &*n.name != b"GLOBALS" =>
+                    {
+                        let ext = if is_auto_global(&n.name) {
+                            ZEND_FETCH_GLOBAL
+                        } else {
+                            ZEND_FETCH_LOCAL
+                        };
+                        let name = Znode::Const(Value::Str(ZStr::from(&n.name[..])));
+                        self.compile_var_fetch(name, ext, false, inner.span.line)
+                    }
+                    // (`@$this`, `@$GLOBALS`, `@$$name`: not ported yet.)
+                    ExprKind::Var(_) => return Err(unsup()),
+                    _ => self.compile_expr(inner)?,
+                };
                 self.line = e.span.line;
                 self.emit_op(op::END_SILENCE, silence, Znode::Unused, false);
                 Ok(r)
@@ -1810,10 +1831,16 @@ impl ZendCompile {
         {
             return Ok(Znode::Const(v.clone()));
         }
+        // `__COMPILER_HALT_OFFSET__` in a file that ends in
+        // `__halt_compiler();`: the offset, a literal (`zend_compile_const`).
+        // (In any other file it is an ordinary constant, not ported.)
         if resolved == b"__COMPILER_HALT_OFFSET__"
             || name.name.as_slice() == b"__COMPILER_HALT_OFFSET__"
         {
-            return Err(unsup());
+            return match self.halt_offset {
+                Some(off) => Ok(Znode::Const(Value::Int(off))),
+                None => Err(unsup()),
+            };
         }
         // `zend_emit_fetch_constant` (`zend_add_const_name_literal`: the
         // name; with a namespace part, the name with that part in lower
@@ -2362,6 +2389,15 @@ impl ZendCompile {
             let name = Znode::Const(Value::Str(ZStr::from(&n.name[..])));
             let (at, r) = self.emit_op(op::ISSET_ISEMPTY_VAR, name, Znode::Unused, true);
             self.ops[at].extended_value = ZEND_FETCH_GLOBAL | if empty { ZEND_ISEMPTY } else { 0 };
+            return Ok(r);
+        }
+        // `isset($this)` (`is_this_fetch`): `ZEND_ISSET_ISEMPTY_THIS`.
+        if &*n.name == b"this" {
+            self.line = line;
+            let (at, r) = self.emit_op(op::ISSET_ISEMPTY_THIS, Znode::Unused, Znode::Unused, true);
+            if empty {
+                self.ops[at].extended_value |= ZEND_ISEMPTY;
+            }
             return Ok(r);
         }
         if !is_simple_cv(&n.name) {
@@ -3019,11 +3055,16 @@ impl ZendCompile {
     ) -> R<Znode> {
         if let ExprKind::Var(VarName::Name(n)) = &object.kind {
             if &*n.name == b"this" {
-                return if self.this_ok {
-                    Ok(Znode::Unused)
-                } else {
-                    Err(unsup())
-                };
+                if self.this_ok {
+                    return Ok(Znode::Unused);
+                }
+                // Not guaranteed (`zend_delayed_compile_prop`):
+                // `ZEND_FETCH_THIS` now, into a `VAR` for writing.
+                self.line = object.span.line;
+                let (at, _) = self.emit_op(op::FETCH_THIS, Znode::Unused, Znode::Unused, false);
+                let r = self.get_temporary_variable();
+                (self.ops[at].result_type, self.ops[at].result) = (crate::zend_op::IS_VAR, r);
+                return Ok(Znode::Var(r));
             }
         }
         let var = self.delayed_compile_var_w(object, delayed, mode)?;
@@ -4073,6 +4114,7 @@ impl ZendCompile {
             ns: self.ns.clone(),
             strict_types: self.strict_types,
             assertions: self.assertions,
+            halt_offset: self.halt_offset,
             return_type,
             // `{closure:...}` (`zend_begin_func_decl`), as the declaration
             // names it.
@@ -4281,10 +4323,9 @@ impl ZendCompile {
             {
                 Znode::Unused
             }
-            // `$this[...]`: `ZEND_FETCH_THIS` (`zend_compile_simple_var`).
-            ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" && self.this_ok => {
-                self.compile_expr(cur)?
-            }
+            // `$this[...]`, and `$this->...` where `$this` is not
+            // guaranteed (`zend_delayed_compile_prop`): `ZEND_FETCH_THIS`.
+            ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" => self.compile_expr(cur)?,
             // `A::$p[...]`: `zend_compile_static_prop` delayed, its result
             // numbered now, its op the first emitted.
             ExprKind::StaticProp { class, name, .. } => {
@@ -4434,7 +4475,7 @@ impl ZendCompile {
         parts: &[php_parser::ast::InterpPart],
         line: u32,
     ) -> R<Znode> {
-        use php_parser::ast::{InterpPart, InterpSyntax};
+        use php_parser::ast::InterpPart;
         let mut j = 0u32;
         let mut rope_init = 0usize;
         let mut reserved = 0usize;
@@ -4443,16 +4484,11 @@ impl ZendCompile {
         for part in parts {
             let elem = match part {
                 InterpPart::Literal(b, _) => Znode::Const(Value::Str(ZStr::from(&b[..]))),
-                InterpPart::Expr { expr, syntax } => {
-                    if matches!(
-                        syntax,
-                        InterpSyntax::DollarCurly | InterpSyntax::DollarCurlyExpr
-                    ) {
-                        // Deprecated at compile time: not ported yet.
-                        return Err(unsup());
-                    }
-                    self.compile_expr(expr)?
-                }
+                // (`${name}` and `${expr}`, `ZEND_ENCAPS_VAR_DOLLAR_CURLY*`:
+                // the variable as written any other way. Their compile-time
+                // deprecation is the parser's, raised once the file is
+                // compiled, whichever ops run it.)
+                InterpPart::Expr { expr, .. } => self.compile_expr(expr)?,
             };
             if let Znode::Const(v) = &elem {
                 // `convert_to_string`.
@@ -5308,6 +5344,7 @@ impl ZendCompile {
             ns: self.ns.clone(),
             strict_types: self.strict_types,
             assertions: self.assertions,
+            halt_offset: self.halt_offset,
             return_type,
             function_name: ZStr::from(name),
             declared: self.declared.clone(),
@@ -5392,6 +5429,7 @@ impl ZendCompile {
             declared: self.declared.clone(),
             strict_types: self.strict_types,
             assertions: self.assertions,
+            halt_offset: self.halt_offset,
             ..ZendCompile::default()
         }
     }
@@ -5435,6 +5473,7 @@ impl ZendCompile {
             ns: self.ns.clone(),
             strict_types: self.strict_types,
             assertions: self.assertions,
+            halt_offset: self.halt_offset,
             return_type,
             function_name: ZStr::from(&m.name.name[..]),
             internal: self.internal.clone(),
@@ -5942,6 +5981,16 @@ impl ZendCompile {
                                 self.ops[at].extended_value = slot;
                             }
                         }
+                        // `zend_compile_static_prop` for `BP_VAR_UNSET`
+                        // made `ZEND_UNSET_STATIC_PROP` (its error).
+                        ExprKind::StaticProp { class, name, .. } => {
+                            self.compile_static_prop(
+                                class,
+                                name,
+                                op::UNSET_STATIC_PROP,
+                                v.span.line,
+                            )?;
+                        }
                         _ => return Err(unsup()),
                     }
                 }
@@ -6131,6 +6180,10 @@ impl ZendCompile {
                 self.emit_op(op::RETURN, n, Znode::Unused, false);
                 Ok(())
             }
+            // `__halt_compiler();` (`zend_compile_halt_compiler`): no op.
+            // The file's `__COMPILER_HALT_OFFSET__` is registered when it
+            // is compiled, and nothing after it is code.
+            StmtKind::HaltCompiler { .. } => Ok(()),
             _ => Err(unsup_what(&format!("{:?}", s.kind))),
         }
     }
@@ -6452,10 +6505,10 @@ impl ZendCompile {
             // one is as `$o->m()`.
             php_parser::ast::MemberName::Expr(_) => None,
         };
+        // (`$this` where it exists, `this_guaranteed_exists`: an unused
+        // operand; elsewhere `ZEND_FETCH_THIS`, as any object.)
+        let this = this && self.this_ok;
         let obj = if this {
-            if !self.this_ok {
-                return Err(unsup());
-            }
             Znode::Unused
         } else {
             self.compile_expr(object)?
@@ -7033,9 +7086,7 @@ impl ZendCompile {
             // `$this` (`is_this_fetch`): `ZEND_FETCH_THIS` to a `VAR`, sent
             // by `ZEND_SEND_VAR_EX`, which makes it a reference for a
             // parameter taken by reference.
-            if self.this_ok
-                && matches!(&e.kind, ExprKind::Var(VarName::Name(n)) if &*n.name == b"this")
-            {
+            if matches!(&e.kind, ExprKind::Var(VarName::Name(n)) if &*n.name == b"this") {
                 self.line = e.span.line;
                 let (at, _) = self.emit_op(op::FETCH_THIS, Znode::Unused, Znode::Unused, false);
                 let r = self.get_temporary_variable();

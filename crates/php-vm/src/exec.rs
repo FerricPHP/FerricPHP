@@ -1135,6 +1135,25 @@ impl Vm {
 
     /// Runs the frames from `base` until the base frame returns.
     pub fn execute(&mut self, base: usize) -> VmResult<Value> {
+        // The old interpreter is off for user code (ALIGNING_DATA, one
+        // interpreter): what did not compile to C's ops is a fatal error
+        // naming it, so nothing runs on the old ops unnoticed. A constant
+        // expression's frame still runs here. `BUZZS_OLD_OPS=1` turns the
+        // old interpreter back on.
+        if !crate::zend_execute::old_ops_allowed()
+            && self.frames.get(base).is_some_and(|f| {
+                !matches!(
+                    f.kind(),
+                    crate::vm::FrameKind::ConstExpr | crate::vm::FrameKind::Builtin
+                )
+            })
+        {
+            std::hint::cold_path();
+            let msg = self.old_ops_refusal(base);
+            self.observer_unwind(base, None);
+            self.frames.truncate(base);
+            return Err(self.fatal(&msg));
+        }
         // `zend_call_stack_overflowed()`: nested executions (callbacks,
         // destructors, __clone, ...) use the native stack.
         if self.native_stack_exhausted() || self.past_stack_overflow_mark() {
@@ -1166,6 +1185,44 @@ impl Vm {
         drop(guard);
         self.depth -= 1;
         r
+    }
+
+    /// The fatal error's text for user code that needs the old interpreter
+    /// while it is off: what it is (a function, a file, `eval()`'d code),
+    /// its file, and where the compiler to C's ops last refused.
+    #[cold]
+    #[inline(never)]
+    fn old_ops_refusal(&self, base: usize) -> String {
+        let f = &self.frames[base];
+        let what = match f.kind() {
+            crate::vm::FrameKind::Function => match f.func_ref() {
+                Some(func) => format!("function {}()", func.name().to_string_lossy()),
+                None => "a function".to_string(),
+            },
+            crate::vm::FrameKind::Eval => "eval()'d code".to_string(),
+            crate::vm::FrameKind::Include => "an included file".to_string(),
+            _ => "the script".to_string(),
+        };
+        let site = crate::zend_compile::unsupported_site();
+        let at = if site == 0 {
+            String::new()
+        } else {
+            format!(
+                " (last refusal: line {}, compiler site {}{}{})",
+                crate::zend_compile::unsupported_line(),
+                site,
+                if crate::zend_compile::unsupported_what().is_empty() {
+                    ""
+                } else {
+                    ", "
+                },
+                crate::zend_compile::unsupported_what()
+            )
+        };
+        format!(
+            "{what} in {} does not run on C's ops yet and the old interpreter is off{at}; BUZZS_OLD_OPS=1 turns it on",
+            f.code().filename.to_string_lossy()
+        )
     }
 
     fn execute_inner(&mut self, base: usize) -> VmResult<Value> {
