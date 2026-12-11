@@ -1268,9 +1268,9 @@ impl ZendCompile {
                 let name = self.plain_class_name(n)?;
                 let obj = self.compile_expr(expr)?;
                 if matches!(obj, Znode::Const(_)) {
-                    // "instanceof expects an object instance, constant
-                    // given" (a compile error): not ported yet.
-                    return Err(unsup());
+                    // A literal is an instance of nothing
+                    // (`zend_compile_instanceof`).
+                    return Ok(Znode::Const(Value::Bool(false)));
                 }
                 self.line = e.span.line;
                 let (at, r) = self.emit_op(op::INSTANCEOF, obj, Znode::Unused, true);
@@ -1741,9 +1741,20 @@ impl ZendCompile {
                         php_runtime::Kind::Float(f) => {
                             Ok(Znode::Const(Value::Float(f * sign as f64)))
                         }
-                        // (`zend_try_ct_eval_binary_op` of other constants:
-                        // not ported yet.)
-                        _ => Err(unsup()),
+                        // (Any other constant, a string that is not
+                        // numeric: multiplied at run time, where it warns
+                        // or throws.)
+                        _ => {
+                            self.line = e.span.line;
+                            Ok(self
+                                .emit_op(
+                                    op::MUL,
+                                    Znode::Const(v.clone()),
+                                    Znode::Const(Value::Int(sign)),
+                                    true,
+                                )
+                                .1)
+                        }
                     };
                 }
                 self.line = e.span.line;
@@ -1777,10 +1788,7 @@ impl ZendCompile {
                 ..
             } => {
                 // `zend_compile_conditional` (an unparenthesized nested
-                // ternary is a compile error: not ported yet).
-                if matches!(cond.kind, ExprKind::Conditional { .. }) {
-                    return Err(unsup());
-                }
+                // ternary is a compile error: the old compiler's).
                 let c = self.compile_expr(cond)?;
                 let opnum_jmpz = self.emit_cond_jump(op::JMPZ, c, 0);
                 let t = self.compile_expr(then)?;
@@ -2012,14 +2020,13 @@ impl ZendCompile {
         }
         // `__COMPILER_HALT_OFFSET__` in a file that ends in
         // `__halt_compiler();`: the offset, a literal (`zend_compile_const`).
-        // (In any other file it is an ordinary constant, not ported.)
+        // (In any other file it is an ordinary constant, fetched below.)
         if resolved == b"__COMPILER_HALT_OFFSET__"
             || name.name.as_slice() == b"__COMPILER_HALT_OFFSET__"
         {
-            return match self.halt_offset {
-                Some(off) => Ok(Znode::Const(Value::Int(off))),
-                None => Err(unsup()),
-            };
+            if let Some(off) = self.halt_offset {
+                return Ok(Znode::Const(Value::Int(off)));
+            }
         }
         // `zend_emit_fetch_constant` (`zend_add_const_name_literal`: the
         // name; with a namespace part, the name with that part in lower
@@ -2317,9 +2324,6 @@ impl ZendCompile {
             // Not known at compile time (declared at run time, by an
             // included file or `declare` of another unit): by name
             // (`ZEND_INIT_FCALL_BY_NAME`).
-            if self.internal.is_none() {
-                return Err(unsup());
-            }
             return self.compile_call_by_name(name, lc, None, args);
         };
         // `zend_compile_func_num_args` / `zend_compile_func_get_args`: in a
@@ -2557,9 +2561,9 @@ impl ZendCompile {
             if empty && !matches!(var.kind, ExprKind::Var(_)) && is_not_variable(var) {
                 let n = self.compile_expr(var)?;
                 if let Znode::Const(v) = &n {
-                    return const_is_true(v)
-                        .map(|t| Znode::Const(Value::Bool(!t)))
-                        .ok_or_else(|| unsup());
+                    if let Some(t) = const_is_true(v) {
+                        return Ok(Znode::Const(Value::Bool(!t)));
+                    }
                 }
                 self.line = line;
                 return Ok(self.emit_op(op::BOOL_NOT, n, Znode::Unused, true).1);
@@ -5338,7 +5342,7 @@ impl ZendCompile {
             b"call_user_func_array" if args.args.len() == 2 => {
                 return Some(self.compile_func_cufa(args))
             }
-            _ if is_special_func(lc) => return Some(Err(unsup_what(&String::from_utf8_lossy(lc)))),
+            // (`zend_try_compile_special_func` failing: an ordinary call.)
             _ => return None,
         };
         // `zend_compile_func_typecheck`, `zend_compile_func_is_scalar`.
@@ -9052,46 +9056,6 @@ fn const_is_true(v: &Value) -> Option<bool> {
         Kind::Str(s) => !(s.is_empty() || s.as_bytes() == b"0"),
         _ => return None,
     })
-}
-
-/// The functions `zend_try_compile_special_func_ex` compiles to their own
-/// ops.
-fn is_special_func(lc: &[u8]) -> bool {
-    matches!(
-        lc,
-        b"strlen"
-            | b"count"
-            | b"sizeof"
-            | b"is_null"
-            | b"is_bool"
-            | b"is_int"
-            | b"is_float"
-            | b"is_string"
-            | b"is_array"
-            | b"is_object"
-            | b"is_resource"
-            | b"is_scalar"
-            | b"boolval"
-            | b"intval"
-            | b"floatval"
-            | b"strval"
-            | b"defined"
-            | b"chr"
-            | b"ord"
-            | b"call_user_func"
-            | b"call_user_func_array"
-            | b"in_array"
-            | b"get_class"
-            | b"get_called_class"
-            | b"gettype"
-            | b"func_num_args"
-            | b"func_get_args"
-            | b"array_slice"
-            | b"array_key_exists"
-            | b"array_map"
-            | b"sprintf"
-            | b"printf"
-    )
 }
 
 /// `zend_is_smart_branch`: the ops that can branch on their result.
