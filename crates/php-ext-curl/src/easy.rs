@@ -396,13 +396,21 @@ fn getinfo_all(vm: &mut Vm, c: &Curl) -> VmResult<Value> {
     l!("ssl_verifyresult", CURLINFO_PROXY_SSL_VERIFYRESULT);
     s!("scheme", CURLINFO_SCHEME);
     o!("appconnect_time_us", CURLINFO_APPCONNECT_TIME_T);
-    o!("queue_time_us", CURLINFO_QUEUE_TIME_T);
+    // Keys of a libcurl newer than this one are left out, as php-src's
+    // `#if LIBCURL_VERSION_NUM >= ...` leaves them out of C built here.
+    let linked = php_curl::version::linked_version_num();
+    let since = |name: &str| php_curl::version::min_version(name).is_none_or(|v| linked >= v);
+    if since("CURLINFO_QUEUE_TIME_T") {
+        o!("queue_time_us", CURLINFO_QUEUE_TIME_T);
+    }
     o!("connect_time_us", CURLINFO_CONNECT_TIME_T);
     o!("namelookup_time_us", CURLINFO_NAMELOOKUP_TIME_T);
     o!("pretransfer_time_us", CURLINFO_PRETRANSFER_TIME_T);
     o!("redirect_time_us", CURLINFO_REDIRECT_TIME_T);
     o!("starttransfer_time_us", CURLINFO_STARTTRANSFER_TIME_T);
-    o!("posttransfer_time_us", CURLINFO_POSTTRANSFER_TIME_T);
+    if since("CURLINFO_POSTTRANSFER_TIME_T") {
+        o!("posttransfer_time_us", CURLINFO_POSTTRANSFER_TIME_T);
+    }
     o!("total_time_us", CURLINFO_TOTAL_TIME_T);
     if let Some(h) = c.st.borrow().header_out.clone() {
         r.make_mut()
@@ -411,9 +419,13 @@ fn getinfo_all(vm: &mut Vm, c: &Curl) -> VmResult<Value> {
     s!("effective_method", CURLINFO_EFFECTIVE_METHOD);
     s!("capath", CURLINFO_CAPATH);
     s!("cainfo", CURLINFO_CAINFO);
-    l!("used_proxy", CURLINFO_USED_PROXY);
-    l!("httpauth_used", CURLINFO_HTTPAUTH_USED);
-    l!("proxyauth_used", CURLINFO_PROXYAUTH_USED);
+    if since("CURLINFO_USED_PROXY") {
+        l!("used_proxy", CURLINFO_USED_PROXY);
+    }
+    if since("CURLINFO_HTTPAUTH_USED") {
+        l!("httpauth_used", CURLINFO_HTTPAUTH_USED);
+        l!("proxyauth_used", CURLINFO_PROXYAUTH_USED);
+    }
     o!("conn_id", CURLINFO_CONN_ID);
     Ok(Value::Array(r))
 }

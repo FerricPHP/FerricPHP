@@ -80,6 +80,34 @@ fn s(p: *const c_char) -> Vec<u8> {
     }
 }
 
+/// `version_num` of the libcurl this process runs with
+/// (`curl_version_info(CURLVERSION_NOW)`), 0 when it does not say.
+#[must_use]
+pub fn linked_version_num() -> u32 {
+    // SAFETY: returns a pointer to static data (or NULL).
+    let p = unsafe { ffi::curl_version_info(ffi::CURLVERSION_NOW) };
+    if p.is_null() {
+        return 0;
+    }
+    // SAFETY: a valid static struct of at least the requested age.
+    unsafe { (*p).version_num }
+}
+
+/// The libcurl a constant newer than the headers the table was generated
+/// from ([`crate::LIBCURL_VERSION_NUM`]) needs: php-src defines it, and
+/// fills its `curl_getinfo()` key, only under `#if LIBCURL_VERSION_NUM >=`
+/// that version (`curl.stub.php`, `interface.c`).
+#[must_use]
+pub fn min_version(name: &str) -> Option<u32> {
+    Some(match name {
+        "CURLINFO_QUEUE_TIME_T" => 0x08_06_00,
+        "CURLINFO_USED_PROXY" => 0x08_07_00,
+        "CURLINFO_POSTTRANSFER_TIME_T" => 0x08_0a_00,
+        "CURLINFO_HTTPAUTH_USED" | "CURLINFO_PROXYAUTH_USED" => 0x08_0c_00,
+        _ => return None,
+    })
+}
+
 /// `curl_version_info(CURLVERSION_NOW)`.
 pub fn version_info() -> Option<VersionInfo> {
     // SAFETY: returns a pointer to static data (or NULL).

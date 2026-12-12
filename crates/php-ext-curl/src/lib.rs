@@ -57,7 +57,13 @@ impl Extension for Curl {
             ModifyHandler::None,
             "curl",
         ));
+        let linked = php_curl::version::linked_version_num();
         for &(name, value, deprecated) in php_curl::consts::PHP_CONSTANTS {
+            // `#if LIBCURL_VERSION_NUM >= ...`: a constant of a libcurl
+            // newer than this one is not defined, as in C built here.
+            if php_curl::version::min_version(name).is_some_and(|v| linked < v) {
+                continue;
+            }
             match deprecated {
                 Some((since, msg)) => m.constant_deprecated(name, Value::Int(value), since, msg),
                 None => m.constant(name, Value::Int(value)),
