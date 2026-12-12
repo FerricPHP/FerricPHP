@@ -112,12 +112,12 @@ fn scope(vm: &Vm, name: &[u8]) -> Option<Vec<ZStr>> {
 
 /// Whether `k` is one of `only` (no list: every key).
 fn listed(k: &php_runtime::ArrayKey, only: Option<&[ZStr]>) -> bool {
-    match (only, k) {
+    match (only, k.kind()) {
         (None, _) => true,
-        (Some(keys), php_runtime::ArrayKey::Str(s)) => {
+        (Some(keys), php_runtime::KeyRef::Str(s)) => {
             keys.iter().any(|x| x.as_bytes() == s.as_bytes())
         }
-        (Some(_), php_runtime::ArrayKey::Int(_)) => false,
+        (Some(_), _) => false,
     }
 }
 
