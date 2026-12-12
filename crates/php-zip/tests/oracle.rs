@@ -172,7 +172,9 @@ fn recorded_libzip() -> bool {
     if recorded == ours {
         return true;
     }
-    eprintln!("zip oracle recorded with libzip {recorded:?}, this build links {ours:?}: not compared");
+    eprintln!(
+        "zip oracle recorded with libzip {recorded:?}, this build links {ours:?}: not compared"
+    );
     false
 }
 

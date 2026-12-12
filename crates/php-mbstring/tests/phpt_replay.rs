@@ -344,7 +344,11 @@ fn quiet_panics_here() {
 #[test]
 fn replay_phpt_calls() {
     quiet_panics_here();
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../php-mbstring", "/tests/fixtures/phpt/calls.tsv");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../php-mbstring",
+        "/tests/fixtures/phpt/calls.tsv"
+    );
     let data = std::fs::read(path).expect("fixture");
     let data = String::from_utf8_lossy(&data);
     let mut st = MbState::new();

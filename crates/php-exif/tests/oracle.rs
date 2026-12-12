@@ -42,7 +42,12 @@ fn local_fixture_path(s: &str) -> String {
         return s.to_owned();
     };
     let local = root().join("fixtures");
-    format!("{}{}{}", &s[..start], local.to_string_lossy(), &s[end + TAIL.len()..])
+    format!(
+        "{}{}{}",
+        &s[..start],
+        local.to_string_lossy(),
+        &s[end + TAIL.len()..]
+    )
 }
 
 fn load(name: &str) -> Vec<Case> {
@@ -266,11 +271,7 @@ fn imagetype_and_getimagesize_match_oracle() {
         };
         let got = ser(&v);
         let gd = fmt_diags(&d);
-        let want_diags: Vec<String> = c
-            .diags
-            .iter()
-            .map(|s| local_fixture_path(s))
-            .collect();
+        let want_diags: Vec<String> = c.diags.iter().map(|s| local_fixture_path(s)).collect();
         if got != c.result || gd != want_diags {
             mismatches.push(format!(
                 "{}|\n  want diags {:?}\n  got  diags {:?}\n  want {}\n  got  {}",

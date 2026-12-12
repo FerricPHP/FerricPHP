@@ -320,8 +320,9 @@ fn xpath_generic_channel_warning() {
         .collect();
     // libxml2 2.9.14's wording, then newer releases'.
     assert!(
-        msgs.iter().any(|m| m == "xmlXPathCompOpEval: function test not found"
-            || m == "Unregistered function: foo:test"),
+        msgs.iter()
+            .any(|m| m == "xmlXPathCompOpEval: function test not found"
+                || m == "Unregistered function: foo:test"),
         "{msgs:?}"
     );
 }
