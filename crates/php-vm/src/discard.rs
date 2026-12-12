@@ -46,7 +46,7 @@ impl Vm {
     pub fn discard(self) {
         let Vm {
             mut functions,
-            mut classes,
+            classes,
             mut constants,
             class_order,
             user_constants,

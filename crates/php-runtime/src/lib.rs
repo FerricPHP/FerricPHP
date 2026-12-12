@@ -58,6 +58,6 @@ pub use ops::{GuardKind, RecursionGuard};
 pub use plain::PlainObject;
 pub use string::{InternScope, ZStr};
 pub use value::{
-    set_placeholder_raw, ty, tymask, HandleMut, Kind, KindMut, Kinds, Obj, ObjWeak, Owned, PhpObject,
-    PhpRef, Resource, Slot, TakenHandle, ToKind, Value, ZendValue,
+    set_placeholder_raw, ty, tymask, HandleMut, Kind, KindMut, Kinds, Obj, ObjWeak, Owned,
+    PhpObject, PhpRef, Resource, Slot, TakenHandle, ToKind, Value, ZendValue,
 };

@@ -193,7 +193,7 @@ pub struct UserFunction {
 #[derive(Debug, Default)]
 pub struct CallShape {
     kind: Cell<u8>,
-    /// [`first_op_after_recv`] of the code for `n` arguments, at index `n`
+    /// The first op after the `RECV`s of `n` passed arguments, at index `n`
     /// (`0..=6`, the pending call's inline buffer); filled with `kind`.
     first_ops: [Cell<u32>; FIRST_OPS],
     /// The body as a list of `$this->property = $parameter` steps when it
@@ -291,7 +291,7 @@ impl UserFunction {
         if u32::try_from(self.params.len()).is_err() {
             return CallShape::NOT_PLAIN;
         }
-        // `first_op_after_recv` for each count, in one walk: slot `n` holds
+        // The `RECV`-skip walk for each count, in one walk: slot `n` holds
         // where the walk stood after the first `n` receives.
         let mut first_op: u32 = 0;
         let mut walking = true;
@@ -326,26 +326,6 @@ impl UserFunction {
     pub fn is_closure(&self) -> bool {
         self.flags & flags::CLOSURE != 0
     }
-}
-
-/// The instruction a call of `code` with `n` passed arguments, each bound
-/// into its compiled variable and needing no coercion, starts at: the
-/// `RECV` of an argument that was passed has nothing left to do, so the
-/// call starts after it (after a `RECV_INIT`'s default-value code, at its
-/// `skip` label), in parameter order, up to the first op that is not the
-/// next parameter's receive (`i_init_func_execute_data` skipping the
-/// `RECV`s of passed arguments).
-pub(crate) fn first_op_after_recv(code: &OpArray, n: usize) -> u32 {
-    use crate::opcode::Op;
-    let mut first_op: u32 = 0;
-    for i in 0..n {
-        match code.ops.get(first_op as usize) {
-            Some(Op::Recv { n, .. }) if *n as usize == i => first_op += 1,
-            Some(Op::RecvInit { n, skip, .. }) if *n as usize == i => first_op = *skip,
-            _ => break,
-        }
-    }
-    first_op
 }
 
 /// The handler of a builtin function.

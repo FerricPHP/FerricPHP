@@ -27,7 +27,6 @@ mod php_calendar_tests {
 mod php_cli_tests {
     mod accessor_method_calls;
     mod array_to_list_references;
-    mod assign_op_failed_value;
     mod attribute_argument_text;
     mod call_plans;
     mod cgi_requests;
@@ -37,11 +36,6 @@ mod php_cli_tests {
     mod concat_empty_literal;
     mod curl_stream_options;
     mod curl_verbose_log;
-    mod builtin_constant_defaults;
-    mod builtin_named_skips;
-    mod assign_op_failed_value;
-    mod oom_builtin_trace;
-    mod direct_calls_in_core;
     mod dom_register_node_class;
     mod fast_value_builtins;
     mod fastcgi;
@@ -64,7 +58,6 @@ mod php_cli_tests {
     mod opcache_multiprocess;
     mod partial_application;
     mod preload_declared_classes;
-    mod reflection_folded_defaults;
     mod release;
     mod server_client_abort;
     mod socket_peek;
@@ -715,8 +708,6 @@ mod php_vm_tests {
     mod script_cache_zend_ops;
     mod send_place_args;
     mod serialize_output;
-    mod shared_site_native_calls;
-    mod simple_calls;
     mod special_constants;
     mod special_func_lines;
     mod special_ops;

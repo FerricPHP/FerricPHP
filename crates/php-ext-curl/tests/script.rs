@@ -155,7 +155,8 @@ fn removing_a_running_transfer_runs_its_progress_callback() {
             let mut buf = [0u8; 1024];
             let _ = s.read(&mut buf);
             std::thread::sleep(std::time::Duration::from_millis(1500));
-            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
         }
     });
     let out = run(&format!(
@@ -173,5 +174,8 @@ echo "progress calls during removal: $during\n";
 "#
     ));
     let _ = server.join();
-    assert_eq!(out, "int(0)\narray(0) {\n}\nprogress calls during removal: 1\n");
+    assert_eq!(
+        out,
+        "int(0)\narray(0) {\n}\nprogress calls during removal: 1\n"
+    );
 }
