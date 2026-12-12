@@ -1140,18 +1140,67 @@ unsafe fn assign_op<const T1: u8>(
         // The operand's value now (it may be the variable itself:
         // `$a += $a`).
         let bv = if (*value).is_undef() {
-            // `GET_OP2_ZVAL_PTR(BP_VAR_R)` of an undefined variable.
-            zval_undefined_cv(vm, ex, opline, (*opline).op2)?;
+            // `GET_OP2_ZVAL_PTR(BP_VAR_R)` of an undefined variable: when
+            // the warning throws, C goes on with null, the exception
+            // pending.
+            if let Err(first) = zval_undefined_cv(vm, ex, opline, (*opline).op2) {
+                let lost = vm.diagnostics_lost_begin();
+                let rest = assign_op_value::<T1>(vm, ex, opline, var_ptr, &Value::Null);
+                vm.diagnostics_lost_end(lost);
+                return Err(vm.assign_op_after_failed_read(first, rest));
+            }
             Value::Null
         } else {
             (*value).deref()
         };
-        let b: &Value = &bv;
+        assign_op_value::<T1>(vm, ex, opline, var_ptr, &bv)
+    }
+}
+
+/// [`assign_op`] once the operand's value `b` is read.
+///
+/// # Safety
+/// As [`assign_op`]'s.
+#[inline(always)]
+unsafe fn assign_op_value<const T1: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    var_ptr: *mut Value,
+    b: &Value,
+) -> VmResult<Value> {
+    // SAFETY: the caller's.
+    unsafe {
         if T1 == IS_CV && (*var_ptr).is_undef() {
-            // `_get_zval_ptr_cv_BP_VAR_RW`.
+            // `_get_zval_ptr_cv_BP_VAR_RW`: when the warning throws, C
+            // goes on with the null, the exception pending.
             ptr::write(var_ptr, Value::Null);
-            zval_undefined_cv(vm, ex, opline, (*opline).op1)?;
+            if let Err(first) = zval_undefined_cv(vm, ex, opline, (*opline).op1) {
+                let lost = vm.diagnostics_lost_begin();
+                let rest = assign_op_apply(vm, ex, opline, var_ptr, b);
+                vm.diagnostics_lost_end(lost);
+                return Err(vm.assign_op_after_failed_read(first, rest));
+            }
         }
+        assign_op_apply(vm, ex, opline, var_ptr, b)
+    }
+}
+
+/// [`assign_op_value`] once the variable is defined: the operation, its
+/// result stored.
+///
+/// # Safety
+/// As [`assign_op`]'s.
+#[inline(always)]
+unsafe fn assign_op_apply(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    var_ptr: *mut Value,
+    b: &Value,
+) -> VmResult<Value> {
+    // SAFETY: the caller's.
+    unsafe {
         let opcode = (*opline).extended_value as u8;
         if opcode == op::CONCAT && (*var_ptr).as_str().is_some() && b.deref().as_str().is_some() {
             // Two strings: appended in place when the variable's string is
@@ -2311,6 +2360,7 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
         } else {
             ex_var(ex, (*opline).op1)
         };
+        let mut pending = None;
         let r = (|| {
             let data = opline.add(1);
             let vp = operand::<T3>(ex, data, (*data).op1);
@@ -2332,7 +2382,10 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
             let rhs = if T3 == IS_TMP_VAR {
                 take_tmp(vp)
             } else if T3 == IS_CV && (*vp).is_undef() {
-                zval_undefined_cv(vm, ex, data, (*data).op1)?;
+                if let Err(first) = zval_undefined_cv(vm, ex, data, (*data).op1) {
+                    // C goes on with null, the exception pending.
+                    pending = Some((first, vm.diagnostics_lost_begin()));
+                }
                 Value::Null
             } else {
                 (*vp).deref()
@@ -2411,6 +2464,13 @@ unsafe fn zend_assign_obj_op_handler<const T1: u8, const T3: u8, const DYN: bool
             }
             vm.zend_walk_slot(c, vec![crate::place::RSeg::Prop(name)], None, None, wop)
         })();
+        let r = match pending {
+            Some((first, lost)) => {
+                vm.diagnostics_lost_end(lost);
+                Err(vm.assign_op_after_failed_read(first, r))
+            }
+            None => r,
+        };
         if T1 == IS_VAR {
             free_var_ptr(op1);
         }
@@ -5496,6 +5556,7 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
                 return Err(t);
             }
         };
+        let pending = std::cell::Cell::new(None);
         let r = (|| {
             let Some(cls) = static_prop_class(vm, ex, opline, false)? else {
                 return Ok(Value::Null);
@@ -5520,7 +5581,12 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
                 let v = if T3 == IS_TMP_VAR {
                     take_tmp(vp)
                 } else if T3 == IS_CV && (*vp).is_undef() {
-                    zval_undefined_cv(vm, ex, data, (*data).op1)?;
+                    match zval_undefined_cv(vm, ex, data, (*data).op1) {
+                        // `ASSIGN_STATIC_PROP_OP` goes on with null, the
+                        // exception pending, as C's.
+                        Err(first) if OP => pending.set(Some((first, vm.diagnostics_lost_begin()))),
+                        r => r?,
+                    }
                     Value::Null
                 } else {
                     (*vp).deref()
@@ -5532,6 +5598,13 @@ unsafe fn zend_assign_static_prop_slow<const T3: u8, const OP: bool>(
                 })
             })
         })();
+        let r = match pending.take() {
+            Some((first, lost)) => {
+                vm.diagnostics_lost_end(lost);
+                Err(vm.assign_op_after_failed_read(first, r))
+            }
+            None => r,
+        };
         if T3 == IS_TMP_VAR {
             drop(ptr::replace(vp, Value::UNDEF));
         }

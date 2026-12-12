@@ -3438,6 +3438,18 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn with_diagnostics_lost<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let lost = self.diagnostics_lost_begin();
+        let r = f(self);
+        self.diagnostics_lost_end(lost);
+        r
+    }
+
+    /// [`Vm::with_diagnostics_lost`]'s start, for code that cannot run in
+    /// a closure (an executor handler going on after an exception):
+    /// pair it with [`Vm::diagnostics_lost_end`].
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn diagnostics_lost_begin(&mut self) -> LostDiagnostics {
         let mask = self
             .error_handlers
             .last()
@@ -3449,20 +3461,69 @@ impl Vm {
             .error_handlers
             .last_mut()
             .map(|h| std::mem::replace(&mut h.mask, 0));
-        let last = self.last_error.clone();
-        let r = f(self);
+        LostDiagnostics {
+            mask,
+            reporting,
+            saved,
+            last: self.last_error.clone(),
+        }
+    }
+
+    /// Ends what [`Vm::diagnostics_lost_begin`] started.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn diagnostics_lost_end(&mut self, l: LostDiagnostics) {
         let lost = self
             .last_error
             .as_ref()
-            .is_some_and(|e| e.level & mask != 0);
+            .is_some_and(|e| e.level & l.mask != 0);
         if lost {
-            self.last_error = last;
+            self.last_error = l.last;
         }
-        self.error_reporting = reporting;
-        if let (Some(m), Some(h)) = (saved, self.error_handlers.last_mut()) {
+        self.error_reporting = l.reporting;
+        if let (Some(m), Some(h)) = (l.saved, self.error_handlers.last_mut()) {
             h.mask = m;
         }
-        r
+    }
+
+    /// `place op= value` whose value threw `first` when read (an undefined
+    /// variable's warning turned into an exception by the error handler):
+    /// php-src's `ZEND_ASSIGN_*OP` handlers go on with null for the value
+    /// (what `zval_undefined_cv()` gives back) while the exception is
+    /// pending, so the place gets the result (`$g .= $g` stores `""`).
+    /// `rest` is how that went on (run between
+    /// [`Vm::diagnostics_lost_begin`] and its end). An operand type error
+    /// is not raised (`zend_binop_error()` returns with `EG(exception)`
+    /// set); any other exception of the operation (`DivisionByZeroError`)
+    /// is thrown with `first` as its previous one. Returns the exception
+    /// to throw.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn assign_op_after_failed_read(
+        &mut self,
+        first: Throw,
+        rest: VmResult<Value>,
+    ) -> Throw {
+        let Throw::Exception(prev) = &first else {
+            return first;
+        };
+        match rest {
+            Ok(_) => first,
+            Err(Throw::Exception(new)) => {
+                let operand_types = object::class_of(&new).name.as_bytes() == b"TypeError"
+                    && crate::exceptions::get_base_prop(&new, "message").is_some_and(|m| {
+                        m.as_str()
+                            .is_some_and(|s| s.as_bytes().starts_with(b"Unsupported operand types"))
+                    });
+                if operand_types {
+                    first
+                } else {
+                    crate::exceptions::chain_previous(&new, prev);
+                    Throw::Exception(new)
+                }
+            }
+            Err(other) => other,
+        }
     }
 
     /// The error of an array access on an object without `ArrayAccess`:
@@ -3874,4 +3935,13 @@ fn held_string_step(v: &Value, i: usize) -> Option<Step> {
             Some(Step::Done(Value::Null))
         }
     })
+}
+
+/// What [`Vm::diagnostics_lost_begin`] changed, for
+/// [`Vm::diagnostics_lost_end`] to restore.
+pub(crate) struct LostDiagnostics {
+    mask: i64,
+    reporting: i64,
+    saved: Option<i64>,
+    last: Option<crate::vm::LastError>,
 }
