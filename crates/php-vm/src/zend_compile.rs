@@ -3200,7 +3200,7 @@ impl ZendCompile {
                     }
                     // `$this` (`zend_compile_simple_var` for `BP_VAR_W`:
                     // `ZEND_FETCH_THIS` into a `VAR`).
-                    ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" && self.this_ok => {
+                    ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" => {
                         self.line = item.value.span.line;
                         let (at, _) =
                             self.emit_op(op::FETCH_THIS, Znode::Unused, Znode::Unused, false);
@@ -3450,7 +3450,7 @@ impl ZendCompile {
         // An auto global's element: the auto global fetched for writing
         // (`ZEND_FETCH_W`), as a deeper container is; `$this[...]`
         // (`ZEND_FETCH_THIS` into a `VAR`) too.
-        if is_auto_global(&n.name) || (&*n.name == b"this" && self.this_ok) {
+        if is_auto_global(&n.name) || &*n.name == b"this" {
             return self.compile_assign_dim_nested(base, index, value, line);
         }
         if !is_simple_cv(&n.name) {
@@ -3500,7 +3500,7 @@ impl ZendCompile {
             }
             // `$this` (`zend_compile_simple_var`, not delayed):
             // `ZEND_FETCH_THIS`, an `IS_VAR`.
-            ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" && self.this_ok => {
+            ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" => {
                 self.line = e.span.line;
                 let (at, _) = self.emit_op(op::FETCH_THIS, Znode::Unused, Znode::Unused, false);
                 let r = self.get_temporary_variable();
@@ -4075,7 +4075,11 @@ impl ZendCompile {
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
                 Znode::Cv(self.lookup_cv(&n.name))
             }
-            ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" && self.this_ok => Znode::Unused,
+            // `$this`: unused where it exists, else `ZEND_FETCH_THIS`
+            // (`zend_delayed_compile_prop`).
+            ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" => {
+                self.delayed_prop_container(object, &mut delayed, FETCH_RW)?
+            }
             ExprKind::Var(_) => return Err(unsup()),
             _ => self.delayed_prop_container(object, &mut delayed, FETCH_RW)?,
         };
@@ -5068,7 +5072,11 @@ impl ZendCompile {
             closure_decl: self.closure_decl.clone(),
             func_decl: self.func_decl.clone(),
             anon_class: self.anon_class.clone(),
-            this_ok: !is_static,
+            // `this_guaranteed_exists`: a closure that is not static has the
+            // `$this` of the code around it, walking out through enclosing
+            // closures to a method (`$this` when not static) or to a
+            // function or script (none: `ZEND_FETCH_THIS`, which throws).
+            this_ok: !is_static && self.this_ok,
             in_closure: true,
             in_trait: self.in_trait,
             class_lc: self.class_lc.clone(),
@@ -7038,8 +7046,7 @@ impl ZendCompile {
                                 }
                                 // (`$this`: `ZEND_FETCH_THIS` into a `VAR`.)
                                 ExprKind::Var(VarName::Name(n))
-                                    if !is_auto_global(&n.name)
-                                        && !(&*n.name == b"this" && self.this_ok) =>
+                                    if !is_auto_global(&n.name) && &*n.name != b"this" =>
                                 {
                                     return Err(unsup())
                                 }
@@ -7076,10 +7083,8 @@ impl ZendCompile {
                             // the container (`$o->$name`).
                             let mut delayed = Vec::new();
                             let var = match &object.kind {
-                                ExprKind::Var(VarName::Name(n))
-                                    if &*n.name == b"this" && self.this_ok =>
-                                {
-                                    Znode::Unused
+                                ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" => {
+                                    self.delayed_prop_container(object, &mut delayed, FETCH_UNSET)?
                                 }
                                 ExprKind::Var(VarName::Name(n))
                                     if is_simple_cv(&n.name) && &*n.name != b"this" =>
@@ -7509,7 +7514,7 @@ impl ZendCompile {
             // `&$this` (`zend_compile_simple_var` for `BP_VAR_W`:
             // `ZEND_FETCH_THIS` into a `VAR`): the reference is to the
             // fetched value.
-            ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" && self.this_ok => {
+            ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" => {
                 self.line = value.span.line;
                 let (at, _) = self.emit_op(op::FETCH_THIS, Znode::Unused, Znode::Unused, false);
                 let r = self.get_temporary_variable();
@@ -9825,7 +9830,7 @@ impl ZendCompile {
                 }
                 // `$this` (`zend_compile_simple_var` for `BP_VAR_W`):
                 // `ZEND_FETCH_THIS` into a `VAR`.
-                ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" && self.this_ok => {
+                ExprKind::Var(VarName::Name(n)) if &*n.name == b"this" => {
                     let mut delayed = Vec::new();
                     let var = self.delayed_compile_var_w(subject, &mut delayed, FETCH_W)?;
                     self.emit_delayed_w(delayed);

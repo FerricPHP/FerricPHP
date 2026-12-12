@@ -5594,7 +5594,14 @@ unsafe fn zend_init_method_call_handler<const T1: u8>(
             }
         };
         let v = if T1 == IS_UNUSED {
-            frame_this(ex).map_or(Value::Null, |o| Value::Object(o.clone()))
+            // A `$this` the compiler took as guaranteed that is missing: a
+            // closure nested in one unbound from its object. C master's
+            // handler assumes an object (and crashes); this is 8.3's
+            // `zend_this_not_in_object_context_helper`.
+            let Some(o) = frame_this(ex) else {
+                return Err(vm.throw_error("Error", "Using $this when not in object context"));
+            };
+            Value::Object(o.clone())
         } else {
             let p = operand::<T1>(ex, opline, (*opline).op1);
             let v = if T1 == IS_CV && (*p).is_undef() {
