@@ -7,7 +7,7 @@
 use crate::class::{cflags, Class, InternalKind, PropInfo};
 use crate::exec::scope_display;
 use crate::func::flags;
-use crate::object::{self, oflags};
+use crate::object::{self, oflags, ObjectData};
 use crate::opcode::FetchMode;
 use crate::place::{PropContainer, StaticWrite};
 use crate::typecheck::{given_type, TypeCtx};
@@ -390,12 +390,11 @@ impl Vm {
     /// `zend_get_property_offset`, read without the cell's borrow
     /// counter); `None` re-reads it through the borrow.
     pub(crate) fn plain_property_slot(
-        o: &Obj,
+        data: &ObjectData,
         name: &ZStr,
         write: bool,
         dyn_exists: Option<bool>,
     ) -> Option<usize> {
-        let data = object::data(o);
         let cls = &data.class;
         // The class and object tests first: they decide every object of
         // a class with a parent, hooks or a magic property method (the
@@ -439,13 +438,23 @@ impl Vm {
         // of the ladder's tests and ends it with a miss — so the call
         // is skipped when the table exists, as C's `num_elements == 0`
         // test skips the declared-property lookup.
-        let dyn_exists = unsafe { object::data(o).dynamic_peek().is_some() };
+        //
+        // `data` is resolved once for the whole ladder, where C walks
+        // `zobj->gc`'s `Ast` pointer once per `zend_std_read_property`:
+        // every later test, and the dynamic-table fetch at the end, read
+        // the same `ObjectData`. The handle keeps the object alive and
+        // `ObjectData` lives in it, so the reference stays valid across
+        // user code; only the two rebinding sites below (the lazy target
+        // and a hooked property's backing object) move it, and each
+        // re-derives it from the new handle.
+        let mut data = unsafe { object::data(o) };
+        let dyn_exists = unsafe { data.dynamic_peek().is_some() };
         if !dyn_exists {
-            if let Some(slot) = Self::plain_property_slot(o, name, false, Some(dyn_exists)) {
-                return Ok(object::data(o).slots.borrow()[slot].clone());
+            if let Some(slot) = Self::plain_property_slot(data, name, false, Some(dyn_exists)) {
+                return Ok(data.slots.borrow()[slot].clone());
             }
         }
-        if self.reads_through_magic(o, name, mode) {
+        if self.reads_through_magic(o, data, name, mode) {
             return self.magic_read(o, name, mode);
         }
         // The lazy-object init runs only for objects that can be lazy:
@@ -454,12 +463,12 @@ impl Vm {
         // `lazy_object_for` would only clone the handle and return it —
         // skipping the call is equivalent minus the clone pair.
         let lazy_target;
-        let o: &Obj = if object::data(o).not_lazy() {
+        let o: &Obj = if data.not_lazy() {
             o
         } else {
-            if object::data(o).lazy.borrow().is_some()
-                && !object::class_of(o).prop_map.contains_key(name)
-                && !object::data(o)
+            if data.lazy.borrow().is_some()
+                && !data.class.prop_map.contains_key(name)
+                && !data
                     .dynamic
                     .borrow()
                     .as_ref()
@@ -469,10 +478,11 @@ impl Vm {
                 return self.magic_read(o, name, mode);
             }
             lazy_target = self.lazy_object_for(o, Some(name))?;
+            data = unsafe { object::data(&lazy_target) };
             &lazy_target
         };
         // Borrowed, not cloned: nothing below moves `cls`.
-        let cls = object::class_of(o);
+        let cls = &data.class;
         let ctx = if mode == FetchMode::Is {
             crate::ext::PropCtx::Isset
         } else {
@@ -549,15 +559,16 @@ impl Vm {
                 let backing;
                 let o = if pi.hooks.is_some() {
                     backing = self.lazy_backing(o, &pi)?;
+                    data = unsafe { object::data(&backing) };
                     &backing
                 } else {
                     o
                 };
-                let v = object::data(o).slots.borrow()[pi.slot as usize].clone();
+                let v = data.slots.borrow()[pi.slot as usize].clone();
                 if let Some(v) = v.into_opt() {
                     return Ok(v.deref());
                 }
-                let was_unset = object::data(o).slot_unset(pi.slot as usize);
+                let was_unset = data.slot_unset(pi.slot as usize);
                 if (pi.ty.is_none() || was_unset) && self.has_read_magic(o, name, mode) {
                     let mut v = self.magic_read(o, name, mode)?;
                     if mode != FetchMode::Is {
@@ -603,7 +614,7 @@ impl Vm {
                     self.undeclared_prop_check(cls, name, false, scope.as_ref())?;
                     return Ok(Value::Null);
                 }
-                let v = object::data(o)
+                let v = data
                     .dynamic
                     .borrow()
                     .as_ref()
@@ -631,9 +642,15 @@ impl Vm {
     /// nothing), absent from the object's dynamic properties, with no guard
     /// on it (`zend_std_read_property` reaching `zend_std_call_getter`).
     /// The usual `__get` case gets there after a few lookups instead of
-    /// the property lookup's whole ladder.
-    fn reads_through_magic(&self, o: &Obj, name: &ZStr, mode: FetchMode) -> bool {
-        let data = object::data(o);
+    /// the property lookup's whole ladder. `data` is the caller's hoisted
+    /// [`crate::object::data`] of `o`, resolved once for the whole ladder.
+    fn reads_through_magic(
+        &self,
+        o: &Obj,
+        data: &ObjectData,
+        name: &ZStr,
+        mode: FetchMode,
+    ) -> bool {
         let cls = &data.class;
         if cls.magic.get.is_none() || cls.hooks.is_some() || data.lazy.borrow().is_some() {
             return false;
@@ -1228,10 +1245,17 @@ impl Vm {
             // clause ends its ladder with a miss when the table exists,
             // so the call is skipped entirely — a dynamic table decides
             // the outcome on its own.
-            let dyn_exists = unsafe { object::data(o).dynamic_peek().is_some() };
+            //
+            // `data` is resolved once for the whole ladder, as in
+            // `read_property`: the handle keeps the object alive and
+            // `ObjectData` lives in it, so the reference stays valid
+            // across user code; only the two rebinding sites below (the
+            // lazy target and a hooked property's backing object) move
+            // it, and each re-derives it from the new handle.
+            let mut data = unsafe { object::data(o) };
+            let dyn_exists = unsafe { data.dynamic_peek().is_some() };
             if !dyn_exists {
-                if let Some(slot) = Self::plain_property_slot(o, name, true, Some(dyn_exists)) {
-                    let data = object::data(o);
+                if let Some(slot) = Self::plain_property_slot(data, name, true, Some(dyn_exists)) {
                     let mut slots = data.slots.borrow_mut();
                     if let Some(cell) = slots.get_mut(slot) {
                         let mut old = None;
@@ -1263,16 +1287,18 @@ impl Vm {
         // pair. `fast` also says `lazy_target` does not exist below,
         // which the two `temps` counts reflect.
         let caller = o;
-        let fast = object::data(caller).not_lazy();
+        let mut data = unsafe { object::data(caller) };
+        let fast = data.not_lazy();
         let lazy_target;
         let o: &Obj = if fast {
             caller
         } else {
             lazy_target = self.lazy_object_for_write(caller, name)?;
+            data = unsafe { object::data(&lazy_target) };
             &lazy_target
         };
         // Borrowed, not cloned: nothing below moves `cls`.
-        let cls = object::class_of(o);
+        let cls = &data.class;
         if let Some(f) = cls.hooks.as_ref().and_then(|h| h.write_property) {
             if f(self, o, name, &v)? {
                 return Ok(v);
@@ -1329,13 +1355,14 @@ impl Vm {
                 let backing;
                 let o = if pi.hooks.is_some() {
                     backing = self.lazy_backing(o, &pi)?;
+                    data = unsafe { object::data(&backing) };
                     &backing
                 } else {
                     o
                 };
                 let idx = pi.slot as usize;
-                let cur_defined = object::data(o).slots.borrow()[idx].is_def();
-                let magic_ok = !cur_defined && (pi.ty.is_none() || object::data(o).slot_unset(idx));
+                let cur_defined = data.slots.borrow()[idx].is_def();
+                let magic_ok = !cur_defined && (pi.ty.is_none() || data.slot_unset(idx));
                 if magic_ok && self.has_magic(o, name, G_SET) {
                     return self.magic_write(o, name, v);
                 }
@@ -1357,14 +1384,13 @@ impl Vm {
                         return Err(self.released_while_assigning(&pi));
                     }
                 }
-                object::data(o).set_slot_unset(idx, false);
+                data.set_slot_unset(idx, false);
                 self.consume_reinit(o, &pi);
                 if let Some(r) = typed_ref {
                     return self.assign_ref(&r, v);
                 }
                 let old = {
-                    let d = object::data(o);
-                    let mut slots = d.slots.borrow_mut();
+                    let mut slots = data.slots.borrow_mut();
                     let slot = &mut slots[idx];
                     if let Some(r) = slot.as_php_ref() {
                         Some(r.replace(v.clone()))
@@ -1412,8 +1438,7 @@ impl Vm {
                 // path below, unchanged.
                 let replaced = {
                     let mut old = None;
-                    let d = object::data(o);
-                    let mut dynp = d.dynamic.borrow_mut();
+                    let mut dynp = data.dynamic.borrow_mut();
                     let mut done = false;
                     // The lookup compares the key by identity or content
                     // (`find_str`), under this same borrow with no user code
@@ -1438,7 +1463,7 @@ impl Vm {
                     return Ok(v);
                 }
                 let key = ArrayKey::Str(name.clone());
-                let exists = object::data(o)
+                let exists = data
                     .dynamic
                     .borrow()
                     .as_ref()
@@ -1456,8 +1481,7 @@ impl Vm {
                     return self.assign_ref(&r, v);
                 }
                 let old = {
-                    let d = object::data(o);
-                    let mut dynp = d.dynamic.borrow_mut();
+                    let mut dynp = data.dynamic.borrow_mut();
                     let t = dynp.get_or_insert_with(Box::default);
                     match t.get_mut(&key).map(|v| v.kind()) {
                         Some(Kind::Reference(r)) => Some(r.replace(v.clone())),
@@ -2256,8 +2280,8 @@ impl Vm {
 
     /// `isset($o->name)` / `empty($o->name)`.
     pub(crate) fn has_property(&mut self, o: &Obj, name: &ZStr, empty: bool) -> VmResult<bool> {
-        if let Some(slot) = Self::plain_property_slot(o, name, false, None) {
-            let data = object::data(o);
+        let data = unsafe { object::data(o) };
+        if let Some(slot) = Self::plain_property_slot(data, name, false, None) {
             let slots = data.slots.borrow();
             if let Some(v) = slots.get(slot).and_then(Value::as_opt) {
                 return if empty {

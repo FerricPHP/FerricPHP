@@ -835,6 +835,32 @@ What it costs, against that:
         the one-argument probe (stdout and stderr), the builtin
         semantics gate IDENTICAL on all three, and the prop-isset
         probes still match their C ground truth.
+      - `data(o)` is hoisted to one call per property ladder (2026-12-12):
+        `read_property` and `write_property_ex` dereferenced the object
+        four times each (the class-of check, the magic-flag check, the
+        declared-slot probe) and the `class_of(o)` helper did a fourth;
+        `object::data` is a pure type-check plus offset, so the calls
+        were hoisted into one `let mut data = object::data(o)` at the top
+        of each, with `data` re-derived at the two rebind sites (the lazy
+        target of `lazy_object_for`/`lazy_object_for_write`, the hooked
+        backing of `lazy_backing`), `cls = &data.class`, and the helper
+        signatures narrowed to `&ObjectData` (`plain_property_slot`,
+        `reads_through_magic`; `place.rs`'s `plain_prop_concat` updated).
+        Cross-checked against `/usr/bin/php` (8.3.6) and `/usr/bin/php8.5`
+        (8.5.13): the three prop-isset probes and `dyn_semantic.php` /
+        `dynprop_dep.php` byte-identical, the builtin semantics gate
+        identical on all three engines. `en_dyn2`/`en_dyn4`
+        (`EN::A->dyn = 1;`, `C::K->x = 1;`) differ identically before and
+        after — ours raises the runtime dynamic-property error where C
+        raises the compile-time "Cannot use temporary expression in write
+        context" (the gh10497 family; the rule is not implemented and is
+        unrelated to this change). Measured on the dynamic read+write
+        bench (2 M iterations, the difference method, startup subtracted):
+        2351 down to 2221 instructions an iteration against C 8.5's
+        2390 — 0.984x down to 0.929x. The declared-prop `prop_read.php`
+        bench is unaffected (83 vs C 82, noise): `FETCH_OBJ_R` on a
+        const name hits the prop cache (`prop_cache_read`) and never
+        reaches `read_property`.
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
    C's ops would be a port of `ext/opcache/jit`.

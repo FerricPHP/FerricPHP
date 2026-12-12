@@ -260,13 +260,14 @@ optimization log these came from, with its landed-change tables, is git history:
 - [ ] Arrays: `['id' => $i, 'name' => 'x', 'n' => $i]` 1,858 / 559, `[$i, $i]`
   1,029 / 404, a `foreach` over an array of arrays 370 / 158, over a list of strings
   181 / 140, with keys over a hash 174 / 141 (the general steps of `fe_fetch_into`).
-- [ ] `FetchObjFull`'s cold placement (8.98% of the 12 Dec profile's samples; a
-  separate measured experiment, checked against `perf/bench/prop_read.php`
-  since it affects all non-const-name reads). Optional, no longer an error:
-  hoisting one `data(o)` reference over the whole dyn read/write path
-  (`data_unchecked`, as the 17 executor sites already do) after any
-  user-code-capable point — the dyn read+write bench is under C 8.5
-  (2351 against 2390, 0.98x, 12 Dec), so this is headroom, not a gap.
+- [x] `FetchObjFull`'s cold placement — done 2026-12-12 as headroom, not a
+  gap: one hoisted `data(o)` reference over the dyn read/write path
+  (`read_property`/`write_property_ex`, re-derived at the lazy-target and
+  hooked-backing rebinds; `plain_property_slot`/`reads_through_magic`
+  narrowed to `&ObjectData`). Dyn read+write bench 2351 down to 2221
+  against C 8.5's 2390 — 0.98x down to 0.93x (12 Dec, ALIGNING_DATA
+  §2b). The remaining delta is the handler shell and the declared-slot
+  probe, below profiler resolution.
 - [ ] Strings: `strtoupper()`/`strpos()`/`str_contains()` 3,251 / 1,717
   (`strs::frameless_quick_n` costs about 165 around a two- or three-argument builtin;
   `strtoupper()` & co. are handler calls); `strrpos` 1,803 / 294 and `mb_strrpos`
@@ -472,6 +473,12 @@ optimization log these came from, with its landed-change tables, is git history:
   - `ext/fileinfo` gh25051, hwpx_mime: master's bundled libmagic database (5.48, format
     21; the system libmagic 5.45 reads format 18) gives `font/ttf` for TrueType and
     detects HWPX/NuGet zips; port its entries into `php-fileinfo`'s overlay.
+- [ ] Compile-time "Cannot use temporary expression in write context" (the gh10497
+  family, `Zend/tests/gh10497*.phpt`, `varSyntax/writeToTempExpr`,
+  `pipe_operator/gh22490`): the rule is not implemented anywhere in the compiler
+  (`EN::A->dyn = 1;` and `C::K->x = 1;` reach the runtime and raise "Cannot create
+  dynamic property" instead of the compile error; found 12 Dec while verifying the
+  `data(o)` hoist, mismatch is pre-existing).
 
 ## D. Housekeeping
 
