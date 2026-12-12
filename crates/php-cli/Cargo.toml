@@ -19,7 +19,24 @@ name = "php-fpm"
 path = "src/fpm/main.rs"
 
 [features]
-default = ["zts", "fast"]
+default = ["zts", "fast", "all-extensions"]
+# The extensions that bind a C library or exist for tests are one feature
+# each (all on by default), so that a build can leave out what it cannot
+# or need not link: `scripts/build-static.sh` builds a statically linked
+# `php` from the ones whose libraries exist as static archives.
+all-extensions = ["ext-sodium", "ext-fileinfo", "ext-iconv", "ext-intl", "ext-zip", "ext-gettext", "ext-gmp", "ext-xml", "ext-xsl", "ext-curl", "ext-gd", "ext-zendtest"]
+ext-sodium = ["dep:php-ext-sodium"]
+ext-fileinfo = ["dep:php-ext-fileinfo"]
+ext-iconv = ["dep:php-ext-iconv"]
+ext-intl = ["dep:php-ext-intl"]
+ext-zip = ["dep:php-ext-zip"]
+ext-gettext = ["dep:php-ext-gettext"]
+ext-gmp = ["dep:php-ext-gmp"]
+ext-xml = ["dep:php-ext-xml", "dep:php-ext-soap", "dep:php-ext-xmlreader", "dep:php-ext-simplexml", "dep:php-ext-dom"]
+ext-xsl = ["dep:php-ext-xsl", "ext-xml"]
+ext-curl = ["dep:php-ext-curl"]
+ext-gd = ["dep:php-ext-gd"]
+ext-zendtest = ["dep:php-ext-zendtest"]
 zts = [
     "php-support/zts",
     "php-vm/zts",
@@ -79,36 +96,37 @@ php-ext-pdo = { path = "../php-ext-pdo" }
 php-ext-date = { path = "../php-ext-date" }
 php-ext-session = { path = "../php-ext-session" }
 php-ext-openssl = { path = "../php-ext-openssl" }
-php-ext-sodium = { path = "../php-ext-sodium" }
-php-ext-fileinfo = { path = "../php-ext-fileinfo" }
+php-ext-sodium = { path = "../php-ext-sodium", optional = true }
+php-ext-fileinfo = { path = "../php-ext-fileinfo", optional = true }
 php-ext-posix = { path = "../php-ext-posix" }
-php-ext-iconv = { path = "../php-ext-iconv" }
-php-ext-intl = { path = "../php-ext-intl" }
+php-ext-iconv = { path = "../php-ext-iconv", optional = true }
+php-ext-intl = { path = "../php-ext-intl", optional = true }
 php-ext-exif = { path = "../php-ext-exif" }
 php-ext-uri = { path = "../php-ext-uri" }
 php-ext-zlib = { path = "../php-ext-zlib" }
-php-ext-zip = { path = "../php-ext-zip" }
+php-ext-zip = { path = "../php-ext-zip", optional = true }
 php-ext-ctype = { path = "../php-ext-ctype" }
 php-ext-phar = { path = "../php-ext-phar" }
-php-ext-gettext = { path = "../php-ext-gettext" }
+php-phar = { path = "../php-phar" }
+php-ext-gettext = { path = "../php-ext-gettext", optional = true }
 php-ext-sysv = { path = "../php-ext-sysv" }
 php-ext-pcntl = { path = "../php-ext-pcntl" }
 php-ext-sockets = { path = "../php-ext-sockets" }
 php-ext-calendar = { path = "../php-ext-calendar" }
 php-ext-bcmath = { path = "../php-ext-bcmath" }
 php-ext-mysqli = { path = "../php-ext-mysqli" }
-php-ext-gmp = { path = "../php-ext-gmp" }
-php-ext-xml = { path = "../php-ext-xml" }
-php-ext-soap = { path = "../php-ext-soap" }
-php-ext-xmlreader = { path = "../php-ext-xmlreader" }
-php-ext-simplexml = { path = "../php-ext-simplexml" }
-php-ext-dom = { path = "../php-ext-dom" }
-php-ext-xsl = { path = "../php-ext-xsl" }
+php-ext-gmp = { path = "../php-ext-gmp", optional = true }
+php-ext-xml = { path = "../php-ext-xml", optional = true }
+php-ext-soap = { path = "../php-ext-soap", optional = true }
+php-ext-xmlreader = { path = "../php-ext-xmlreader", optional = true }
+php-ext-simplexml = { path = "../php-ext-simplexml", optional = true }
+php-ext-dom = { path = "../php-ext-dom", optional = true }
+php-ext-xsl = { path = "../php-ext-xsl", optional = true }
 php-ext-tokenizer = { path = "../php-ext-tokenizer" }
 php-ext-ftp = { path = "../php-ext-ftp" }
-php-ext-curl = { path = "../php-ext-curl" }
-php-ext-gd = { path = "../php-ext-gd" }
-php-ext-zendtest = { path = "../php-ext-zendtest", features = ["observer"] }
+php-ext-curl = { path = "../php-ext-curl", optional = true }
+php-ext-gd = { path = "../php-ext-gd", optional = true }
+php-ext-zendtest = { path = "../php-ext-zendtest", optional = true, features = ["observer"] }
 php-ext-opcache = { path = "../php-ext-opcache", default-features = false }
 php-cli-server = { path = "../php-cli-server", default-features = false }
 libc = "0.2"
@@ -146,7 +164,6 @@ php-openssl = { path = "../php-openssl" }
 php-pcntl = { path = "../php-pcntl" }
 php-pcre = { path = "../php-pcre" }
 php-pdo = { path = "../php-pdo" }
-php-phar = { path = "../php-phar" }
 php-random = { path = "../php-random" }
 php-sapi-apache2 = { path = "../php-sapi-apache2" }
 php-session = { path = "../php-session" }

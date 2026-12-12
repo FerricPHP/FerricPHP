@@ -87,6 +87,13 @@ fn lazy_code(lib: &LazyLib<'_>, manifest: &Path) -> Result<String, String> {
     if std::env::var_os("PHPRUST_EAGER_LINK").is_some() {
         return Err("PHPRUST_EAGER_LINK is set".into());
     }
+    // A statically linked build (scripts/build-static.sh) must not depend
+    // on a shared library at run time: it links the archive.
+    if std::env::var("CARGO_CFG_TARGET_FEATURE")
+        .is_ok_and(|f| f.split(',').any(|f| f == "crt-static"))
+    {
+        return Err("the build is statically linked".into());
+    }
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if arch != "x86_64" || os != "linux" {

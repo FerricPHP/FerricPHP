@@ -4,124 +4,114 @@
 //!
 //! Binding crates (`crates/php-ext-*`) add one line here (and a dependency
 //! in `crates/php-cli/Cargo.toml`); see `crates/php-vm/EXTENSIONS.md`.
+//! An extension behind a Cargo feature (`ext-*`) carries the feature's
+//! `cfg` here.
 
 use php_vm::ext::Extension;
 
+/// Hands every linked extension, in registration order, to the macro
+/// `$each`.
+macro_rules! each_extension {
+    ($each:ident) => {
+        $each!(php_ext_stdstr::StdStr);
+        $each!(php_ext_streams::Streams);
+        $each!(php_ext_date::Date);
+        $each!(php_ext_ctype::Ctype);
+        $each!(php_ext_json::Json);
+        $each!(php_ext_hash::Hash);
+        $each!(php_ext_random::Random);
+        $each!(php_ext_filter::Filter);
+        $each!(php_ext_pcre::Pcre);
+        $each!(php_ext_stdarr::StdArray);
+        $each!(php_ext_stdmisc::StdMisc);
+        $each!(php_ext_spl::Spl);
+        $each!(php_ext_mbstring::Mbstring);
+        $each!(php_ext_pdo::Pdo);
+        $each!(php_ext_session::Session);
+        $each!(php_ext_openssl::OpenSsl);
+        #[cfg(feature = "ext-sodium")]
+        $each!(php_ext_sodium::Sodium);
+        #[cfg(feature = "ext-fileinfo")]
+        $each!(php_ext_fileinfo::Fileinfo);
+        $each!(php_ext_posix::PosixExt);
+        #[cfg(feature = "ext-iconv")]
+        $each!(php_ext_iconv::IconvExt);
+        #[cfg(feature = "ext-intl")]
+        $each!(php_ext_intl::Intl);
+        $each!(php_ext_exif::Exif);
+        $each!(php_ext_uri::Uri);
+        $each!(php_ext_zlib::Zlib);
+        $each!(php_ext_zlib::Bz2);
+        #[cfg(feature = "ext-zip")]
+        $each!(php_ext_zip::Zip);
+        $each!(php_ext_phar::Phar);
+        #[cfg(feature = "ext-gettext")]
+        $each!(php_ext_gettext::Gettext);
+        $each!(php_ext_sysv::Sysvmsg);
+        $each!(php_ext_sysv::Sysvsem);
+        $each!(php_ext_sysv::Sysvshm);
+        $each!(php_ext_sysv::Shmop);
+        $each!(php_ext_pcntl::PcntlExt);
+        $each!(php_ext_sockets::SocketsExt);
+        $each!(php_ext_calendar::Calendar);
+        $each!(php_ext_bcmath::Bcmath);
+        $each!(php_ext_mysqli::Mysqli);
+        #[cfg(feature = "ext-gmp")]
+        $each!(php_ext_gmp::Gmp);
+        #[cfg(feature = "ext-xml")]
+        $each!(php_ext_xml::Libxml);
+        #[cfg(feature = "ext-xml")]
+        $each!(php_ext_xml::Xml);
+        #[cfg(feature = "ext-xml")]
+        $each!(php_ext_xml::XmlWriter);
+        #[cfg(feature = "ext-xml")]
+        $each!(php_ext_soap::Soap);
+        #[cfg(feature = "ext-xml")]
+        $each!(php_ext_xmlreader::XmlReaderExt);
+        #[cfg(feature = "ext-xml")]
+        $each!(php_ext_simplexml::SimpleXml);
+        #[cfg(feature = "ext-xml")]
+        $each!(php_ext_dom::Dom);
+        #[cfg(feature = "ext-xsl")]
+        $each!(php_ext_xsl::Xsl);
+        $each!(php_ext_tokenizer::Tokenizer);
+        $each!(php_ext_ftp::Ftp);
+        #[cfg(feature = "ext-curl")]
+        $each!(php_ext_curl::Curl);
+        $each!(php_cli_server::sapi::Rfc1867Constants);
+        #[cfg(feature = "ext-gd")]
+        $each!(php_ext_gd::Gd);
+        #[cfg(feature = "ext-zendtest")]
+        $each!(php_ext_zendtest::ZendTest);
+        $each!(php_ext_opcache::Opcache);
+    };
+}
+
+/// The number of extensions with every feature on.
+const MAX: usize = 53;
+
 /// Runs a closure with borrowed references to all linked extensions, avoiding heap allocations.
 pub fn with_all_extensions<R>(f: impl FnOnce(&[&dyn Extension]) -> R) -> R {
-    let refs: [&dyn Extension; 53] = [
-        &php_ext_stdstr::StdStr,
-        &php_ext_streams::Streams,
-        &php_ext_date::Date,
-        &php_ext_ctype::Ctype,
-        &php_ext_json::Json,
-        &php_ext_hash::Hash,
-        &php_ext_random::Random,
-        &php_ext_filter::Filter,
-        &php_ext_pcre::Pcre,
-        &php_ext_stdarr::StdArray,
-        &php_ext_stdmisc::StdMisc,
-        &php_ext_spl::Spl,
-        &php_ext_mbstring::Mbstring,
-        &php_ext_pdo::Pdo,
-        &php_ext_session::Session,
-        &php_ext_openssl::OpenSsl,
-        &php_ext_sodium::Sodium,
-        &php_ext_fileinfo::Fileinfo,
-        &php_ext_posix::PosixExt,
-        &php_ext_iconv::IconvExt,
-        &php_ext_intl::Intl,
-        &php_ext_exif::Exif,
-        &php_ext_uri::Uri,
-        &php_ext_zlib::Zlib,
-        &php_ext_zlib::Bz2,
-        &php_ext_zip::Zip,
-        &php_ext_phar::Phar,
-        &php_ext_gettext::Gettext,
-        &php_ext_sysv::Sysvmsg,
-        &php_ext_sysv::Sysvsem,
-        &php_ext_sysv::Sysvshm,
-        &php_ext_sysv::Shmop,
-        &php_ext_pcntl::PcntlExt,
-        &php_ext_sockets::SocketsExt,
-        &php_ext_calendar::Calendar,
-        &php_ext_bcmath::Bcmath,
-        &php_ext_mysqli::Mysqli,
-        &php_ext_gmp::Gmp,
-        &php_ext_xml::Libxml,
-        &php_ext_xml::Xml,
-        &php_ext_xml::XmlWriter,
-        &php_ext_soap::Soap,
-        &php_ext_xmlreader::XmlReaderExt,
-        &php_ext_simplexml::SimpleXml,
-        &php_ext_dom::Dom,
-        &php_ext_xsl::Xsl,
-        &php_ext_tokenizer::Tokenizer,
-        &php_ext_ftp::Ftp,
-        &php_ext_curl::Curl,
-        &php_cli_server::sapi::Rfc1867Constants,
-        &php_ext_gd::Gd,
-        &php_ext_zendtest::ZendTest,
-        &php_ext_opcache::Opcache,
-    ];
-    f(&refs)
+    let mut refs: [&dyn Extension; MAX] = [&php_ext_stdstr::StdStr; MAX];
+    let mut n = 0;
+    macro_rules! put {
+        ($e:path) => {
+            refs[n] = &$e;
+            n += 1;
+        };
+    }
+    each_extension!(put);
+    f(&refs[..n])
 }
 
 /// All linked extensions, in registration order.
 pub fn all() -> Vec<Box<dyn Extension>> {
-    vec![
-        Box::new(php_ext_stdstr::StdStr),
-        Box::new(php_ext_streams::Streams),
-        Box::new(php_ext_date::Date),
-        Box::new(php_ext_ctype::Ctype),
-        Box::new(php_ext_json::Json),
-        Box::new(php_ext_hash::Hash),
-        Box::new(php_ext_random::Random),
-        Box::new(php_ext_filter::Filter),
-        Box::new(php_ext_pcre::Pcre),
-        Box::new(php_ext_stdarr::StdArray),
-        Box::new(php_ext_stdmisc::StdMisc),
-        Box::new(php_ext_spl::Spl),
-        Box::new(php_ext_mbstring::Mbstring),
-        Box::new(php_ext_pdo::Pdo),
-        Box::new(php_ext_session::Session),
-        Box::new(php_ext_openssl::OpenSsl),
-        Box::new(php_ext_sodium::Sodium),
-        Box::new(php_ext_fileinfo::Fileinfo),
-        Box::new(php_ext_posix::PosixExt),
-        Box::new(php_ext_iconv::IconvExt),
-        Box::new(php_ext_intl::Intl),
-        Box::new(php_ext_exif::Exif),
-        Box::new(php_ext_uri::Uri),
-        Box::new(php_ext_zlib::Zlib),
-        Box::new(php_ext_zlib::Bz2),
-        Box::new(php_ext_zip::Zip),
-        Box::new(php_ext_phar::Phar),
-        Box::new(php_ext_gettext::Gettext),
-        Box::new(php_ext_sysv::Sysvmsg),
-        Box::new(php_ext_sysv::Sysvsem),
-        Box::new(php_ext_sysv::Sysvshm),
-        Box::new(php_ext_sysv::Shmop),
-        Box::new(php_ext_pcntl::PcntlExt),
-        Box::new(php_ext_sockets::SocketsExt),
-        Box::new(php_ext_calendar::Calendar),
-        Box::new(php_ext_bcmath::Bcmath),
-        Box::new(php_ext_mysqli::Mysqli),
-        Box::new(php_ext_gmp::Gmp),
-        Box::new(php_ext_xml::Libxml),
-        Box::new(php_ext_xml::Xml),
-        Box::new(php_ext_xml::XmlWriter),
-        Box::new(php_ext_soap::Soap),
-        Box::new(php_ext_xmlreader::XmlReaderExt),
-        Box::new(php_ext_simplexml::SimpleXml),
-        Box::new(php_ext_dom::Dom),
-        Box::new(php_ext_xsl::Xsl),
-        Box::new(php_ext_tokenizer::Tokenizer),
-        Box::new(php_ext_ftp::Ftp),
-        Box::new(php_ext_curl::Curl),
-        Box::new(php_cli_server::sapi::Rfc1867Constants),
-        Box::new(php_ext_gd::Gd),
-        Box::new(php_ext_zendtest::ZendTest),
-        Box::new(php_ext_opcache::Opcache),
-    ]
+    let mut all: Vec<Box<dyn Extension>> = Vec::with_capacity(MAX);
+    macro_rules! put {
+        ($e:path) => {
+            all.push(Box::new($e));
+        };
+    }
+    each_extension!(put);
+    all
 }

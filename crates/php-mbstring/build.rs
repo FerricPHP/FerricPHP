@@ -66,6 +66,14 @@ fn link_pkg_config() -> bool {
 
 /// Links from a directory holding `libonig.so` or a runtime soname.
 fn link_from_dir(dir: &Path) -> bool {
+    // A static build (`crt-static`) takes the archive.
+    let crt_static = std::env::var("CARGO_CFG_TARGET_FEATURE")
+        .is_ok_and(|f| f.split(',').any(|f| f == "crt-static"));
+    if crt_static && dir.join("libonig.a").exists() {
+        println!("cargo:rustc-link-search=native={}", dir.display());
+        println!("cargo:rustc-link-lib=static=onig");
+        return true;
+    }
     if dir.join("libonig.so").exists() {
         println!("cargo:rustc-link-search=native={}", dir.display());
         println!("cargo:rustc-link-lib=dylib=onig");

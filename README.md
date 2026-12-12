@@ -124,6 +124,50 @@ thin LTO and one codegen unit, which makes rebuilding test executables expensive
 Keep build directories consistent and avoid `cargo clean` during edit/test loops.
 For multiple affected crates, combine their `-p` selectors in one command.
 
+## Single-file applications
+
+`php --build` writes one executable that carries an application and runs it:
+
+```sh
+php --build app/ -o myapp            # a directory, started at index.php (--entry <file> for another)
+php --build tool.phar -o tool        # an existing phar (native format), started at its stub
+php --build script.php -o script     # one script
+./myapp --any --arguments            # every argument goes to the application as $argv
+```
+
+The output is a copy of the `php` executable (or of `--runtime <php>`) with the
+application appended as a phar archive; started, it runs that archive and reads no
+php.ini. Inside, files have `phar://` paths, with the limits a phar has
+(`realpath()` and `chdir()` into the application do not work; data the application
+writes belongs outside it). `crates/php-cli/src/embedded.rs` has the format.
+
+For an executable that needs nothing installed where it runs (no PHP, no shared
+libraries), build from a statically linked runtime:
+
+```sh
+scripts/build-static.sh              # target/static/x86_64-unknown-linux-gnu/release/php
+target/static/x86_64-unknown-linux-gnu/release/php --build app/ -o myapp
+```
+
+`STATIC_PGO=1 scripts/build-static.sh` makes the static runtime profile-guided, with
+the training `scripts/pgo-build.sh` uses (measured against the plain static build:
+start-up -18%, `perf/bench/suite` page_render -12%, objects -14%, arrays -14%,
+`Zend/bench.php` -3%); `STATIC_TRAIN=<command>` adds a run of your own application
+(`$PGO_PHP` is the instrumented php) to the training. An embedded archive's
+signature is checked when the executable is built, not at every start:
+`composer --version` takes 87 M instructions as a single-file application, 260 M as
+`php composer`.
+
+The static build links the system's static archives (`lib*.a`), so it holds the
+extensions whose libraries have one on Ubuntu: 41 of the 53, among them openssl,
+pdo_sqlite, pcre, mbstring, zlib, bz2, intl, sodium, gmp, fileinfo and mysqli. Left
+out for now: the libxml family (dom, simplexml, xml, xmlreader, xmlwriter, soap, xsl:
+no static libxslt), zip (no static libzip), curl and gd (not tried: large dependency
+trees), iconv and gettext (glibc loads their data from the host). Extensions are Cargo
+features of `php-cli` (`ext-*`); `STATIC_FEATURES` chooses them. What still comes from
+the host at run time: `/etc/resolv.conf` and friends for DNS, CA certificates for TLS,
+and libmagic's database for fileinfo (without it everything is `text/plain`).
+
 ## Performance
 
 The deliverable is one number: run the C implementation and this one side by side on
