@@ -6258,9 +6258,13 @@ unsafe fn zend_call_notices(
             return Ok(());
         };
         (*ex).opline = opline.cast();
-        // The method's class (`fbc->common.scope`); none for a function
-        // or a closure ("Function {closure:...}() is deprecated").
-        let scope = if oa.scope_lc.is_some() && oa.closure_data.is_null() {
+        // `fbc->common.scope`: the method's class; a closure's own scope
+        // (where it was declared or bound: "Method K::{closure:...}() is
+        // deprecated"), none for a function or an unscoped closure
+        // ("Function {closure:...}() is deprecated").
+        let scope = if !oa.closure_data.is_null() {
+            (*oa.closure_data).scope.clone()
+        } else if oa.scope_lc.is_some() {
             frame_scope(vm, call)
         } else {
             None
@@ -16303,9 +16307,30 @@ impl OpBody for TypeAssert {
                 return next(opline);
             };
             let Some(ty) = &param.ty else {
-                return next(opline);
+                // A parameter whose stub leaves the check to the builtin
+                // (`array_map()`'s `$array`): the type the op asserts.
+                let need = match expected {
+                    php_runtime::ty::ARRAY => "array",
+                    php_runtime::ty::STRING => "string",
+                    php_runtime::ty::LONG => "int",
+                    php_runtime::ty::DOUBLE => "float",
+                    _ => return next(opline),
+                };
+                let msg = format!(
+                    "{}(): Argument #{argno} (${}) must be of type {need}, {} given",
+                    b.name,
+                    param.name,
+                    crate::typecheck::given_type(&value)
+                );
+                return Err(vm.throw_error("TypeError", &msg));
             };
-            if ty.mask >> value.ty() & 1 != 0 {
+            // (`crate::types::mask` has a type code's bit one below it:
+            // `MAY_BE_NULL` is bit 0, `IS_NULL` 1.)
+            if value
+                .ty()
+                .checked_sub(1)
+                .is_some_and(|bit| ty.mask >> bit & 1 != 0)
+            {
                 return next(opline);
             }
             let msg = format!(

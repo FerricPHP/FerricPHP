@@ -1073,12 +1073,20 @@ impl ZendCompile {
                 self.fcc = false;
                 r?
             }
+            // (`$this?->m(...)`: `$this` is never null, so no `JMP_NULL` is
+            // emitted and C makes the closure; any other nullsafe call is
+            // "Cannot combine nullsafe operator with Closure creation", the
+            // old compiler's compile error.)
             ExprKind::MethodCall {
                 object,
                 name,
-                nullsafe: false,
+                nullsafe,
                 ..
-            } => self.compile_method_call(object, name, &none, false)?,
+            } if !*nullsafe
+                || matches!(&object.kind, ExprKind::Var(VarName::Name(n)) if &*n.name == b"this") =>
+            {
+                self.compile_method_call(object, name, &none, false)?
+            }
             ExprKind::StaticCall { class, name, .. } => match (&**class, name) {
                 (ClassRef::Name(n), MemberName::Ident(m)) => {
                     self.compile_static_call(n, &m.name, &none, m.span.line)?
@@ -11942,8 +11950,13 @@ mod tests {
 
     #[test]
     fn what_is_not_ported_is_unsupported() {
-        assert_eq!(compile("<?php $a?->b;").err(), Some(Unsupported));
-        assert_eq!(compile("<?php A::$p =& $v;").err(), Some(Unsupported));
+        // `new A(?)`: refused (the declarations compiler raises "Cannot
+        // create Closure for new expression" before this compile).
+        assert_eq!(compile("<?php new A(?);").err(), Some(Unsupported));
+        // Ported since: a nullsafe read, a static property bound by
+        // reference.
+        assert!(compile("<?php $a?->b;").is_ok());
+        assert!(compile("<?php A::$p =& $v;").is_ok());
     }
 
     /// The string literal `op1` of op `o` names.
