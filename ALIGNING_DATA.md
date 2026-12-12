@@ -43,7 +43,7 @@ of "Where each structure stands".
 | Area | Implemented | Not implemented |
 |---|---|---|
 | The executor (2a; 2b, B) | One interpreter: C's `zend_op`s, run by handlers ported from `zend_vm_def.h` that tail-call each other (`become`). Every script, function, method, included file, `eval()`'d code, constant expression and partial application runs on them; a construct the compiler refuses is a fatal error that names it. The old executor, the tape and the trace JIT are deleted. | No JIT. The declarations compiler still compiles every file first and its `Op`s still exist (2b, item 18). |
-| The compiler to C's ops (2a, items 4-14; 2b, A) | Every script of the full PHPT suite but two compiles whole: partial application, nullsafe chains, property hooks, `goto`, `declare(ticks)`, `$$name`, `compact()`/`extract()`, `include` and `eval()` in a function, `$this` where it is not guaranteed included. | `zend_test_forward_reference` (`ext/opcache/tests/func_info.phpt`, compiler site 2851) and a function of `ext/opcache/tests/gh17422/warning.inc` are refused; C's inlining of a call that returns a literal (`f(g(), ?)`); the compile-time "Cannot use temporary expression in write context" (`EN::A->dyn = 1;` throws at run time instead). |
+| The compiler to C's ops (2a, items 4-14; 2b, A) | Every script of the full PHPT suite but one compiles whole: partial application, nullsafe chains, property hooks, `goto`, `declare(ticks)`, `$$name`, `compact()`/`extract()`, `include` and `eval()` in a function, `$this` where it is not guaranteed included. A compile warning whose handler throws no longer stops the conversion (`ext/opcache/tests/gh17422/002`, `compile_source_default` converts to C's ops before the exception propagates, as php-src builds the file's op arrays regardless). | `zend_test_forward_reference` (`ext/opcache/tests/func_info.phpt`, compiler site 2851) is refused; C's inlining of a call that returns a literal (`f(g(), ?)`); the compile-time "Cannot use temporary expression in write context" (`EN::A->dyn = 1;` throws at run time instead). |
 | Handlers (2a, item 16) | 202 of C's 212 opcodes; `HANDLE_EXCEPTION` is `zend_dispatch_try_catch_finally_helper`, reached directly. | `CHECK_VAR`, `DECLARE_CLASS_DELAYED`, `CALL_TRAMPOLINE` (a trampoline runs through `Vm::call_pending_ex`), `FRAMELESS_ICALL_0`, `USER_OPCODE`, `EXT_STMT`, `EXT_FCALL_BEGIN`, `EXT_FCALL_END`, `EXT_NOP`. |
 | `zval`, `Bucket` (step 1) | C's layout, `const`-asserted; the release is `i_zval_ptr_dtor`'s. | A string of up to 7 bytes has no reference count: `debug_zval_dump()` prints `refcount(2)` where C prints 3. |
 | `zend_execute_data`, `zend_vm_stack` (step 2) | C's header and stack; user calls and returns, extra and named arguments, generators, fibers and closures on them. | Builtins: our `Args` protocol, an old `Frame` per call, internal classes' methods through `PreparedCall` and `Vm::call_pending` (2b, items 19-21); observers see internal functions through the old frames (2b, item 17). |
@@ -85,8 +85,10 @@ and its optimizer runs only for `opcache.opt_debug_level`'s dumps.
    - `ext/opcache/tests/array_map_foreach_optimization_008` and `_013`:
      the dump stops before `$_main`'s op array;
      `array_map_foreach_optimization_002` passes since 4e2c86db6;
-   - `ext/opcache/tests/func_info`, `ext/opcache/tests/gh17422/002`: the
-     refusals of "What is implemented";
+   - `ext/opcache/tests/func_info`: the refusal of "What is
+     implemented"; `ext/opcache/tests/gh17422/002` (the throwing-handler
+     case of the same run) passes since the fix in `compile_source_default`
+     that converts to C's ops before a warning's exception propagates;
    - `ext/opcache/tests/jit/closure_001`: `Closure::call()` takes an
      object handle more than C;
    - `ext/opcache/tests/jit/ignored_opcodes`: a user opcode handler sees
@@ -626,7 +628,9 @@ this list belongs to 2a.
   run of "TODO", Faster, item 1, two scripts stop on a refusal:
   `ext/opcache/tests/func_info.phpt` (`zend_test_forward_reference`,
   compiler site 2851) and `ext/opcache/tests/gh17422/002.phpt` (a function
-  of `warning.inc`). Every item below is delivered.
+  of `warning.inc`; the latter now passes — a compile warning whose handler
+  throws converts to C's ops before the exception propagates, as php-src
+  does). Every item below is delivered.
   1. `$$name` (`ZEND_FETCH_*` with `ZEND_FETCH_LOCAL`, on the frame's
      symbol table), `global $$name`.
   2. `compact()`, `extract()`, `get_defined_vars()` (the frame's symbol

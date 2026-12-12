@@ -615,6 +615,9 @@ impl Vm {
             None => &table,
         };
         let kept_src = reuse.then(|| src.clone());
+        // The bytes a warning-time conversion compiles again (below); an
+        // `Rc` clone, so it costs a refcount.
+        let warn_src = src.clone();
         let multibyte = program.multibyte;
         let (compiled, kept) = if multibyte || keep_for_cache || keep_for_zend {
             let unit = compiler::compile_with_functions(&program, src, opts, functions);
@@ -701,8 +704,28 @@ impl Vm {
             for (level, msg, line) in &unit.warnings {
                 self.error_at(*level, msg, filename, *line)?;
             }
-        } else {
-            self.emit_compile_warnings(&unit, filename)?;
+        } else if let Err(t) = self.emit_compile_warnings(&unit, filename) {
+            // A compile warning whose handler throws does not abort the
+            // compilation (Zend/zend.c, `zend_error_zstr_at`): php-src
+            // still builds the file's op arrays and binds its functions,
+            // and the pending exception unwinds to the caller's `catch`,
+            // so the file's functions still run (GH-17422/002). The
+            // conversion below normally runs from `zend_include_op_array`
+            // only after this returns `Ok`, so it happens here too, before
+            // the exception propagates.
+            if matches!(t, Throw::Exception(_)) {
+                let Some(c) =
+                    self.zend_compile_file(&warn_src, filename, &unit, false, None, false)
+                else {
+                    return Err(Throw::Fatal);
+                };
+                if crate::zend_execute::build_unit_op_array(self, c, filename, Some(&unit))
+                    .is_none()
+                {
+                    return Err(Throw::Fatal);
+                }
+            }
+            return Err(t);
         }
         // `opcache.opt_debug_level`: the optimized op arrays, after the
         // compile warnings (php-src dumps from the optimizer, which runs
