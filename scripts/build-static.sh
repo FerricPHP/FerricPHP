@@ -56,12 +56,23 @@ case ${STATIC_PROFILE:-release} in
     *) profile=--release ;;
 esac
 
-# What the system's static libcrypto.a needs besides itself (Ubuntu builds
-# OpenSSL with zstd and the jitter entropy source: libzstd-dev,
-# libjitterentropy3-dev).
+# What the system's static libcrypto.a needs besides itself (Ubuntu 25.04
+# and later build OpenSSL with zstd and the jitter entropy source:
+# libzstd-dev, libjitterentropy3-dev; 24.04's OpenSSL 3.0 needs neither).
+# Only the archives the toolchain finds are named; one that is needed but
+# missing shows up as the link's undefined symbols.
 # Named as archives: rustc ends its link line in dynamic mode, where a plain
 # `-lzstd` would take the shared library.
-EXTRA_LIBS=${STATIC_EXTRA_LIBS:--l:libzstd.a -l:libjitterentropy.a -l:liblzma.a -l:libstdc++.a}
+if [ -n "${STATIC_EXTRA_LIBS+set}" ]; then
+    EXTRA_LIBS=$STATIC_EXTRA_LIBS
+else
+    EXTRA_LIBS=
+    for archive in libzstd.a libjitterentropy.a liblzma.a libstdc++.a; do
+        if [ "$(${CC:-cc} -print-file-name="$archive")" != "$archive" ]; then
+            EXTRA_LIBS="$EXTRA_LIBS -l:$archive"
+        fi
+    done
+fi
 link_args=
 for lib in $EXTRA_LIBS; do
     link_args="$link_args -C link-arg=$lib"
