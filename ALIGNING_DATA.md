@@ -18,7 +18,7 @@
 > costs. A number above C's means the port is not yet C's. (A count
 > below C's counts as exact: no-ops could make it equal.)
 
-Measured 2026-12-13 on the release build of d66b72700 (`perf/bench/timing.py`,
+Measured 2026-12-13 on the release build of 6e33e0afa (`perf/bench/timing.py`,
 3 rounds, the fastest round, against C 8.5 in the same run): the 349
 script inputs (11 suite scripts, 2 of `Zend/`'s benchmarks, 336 op loops)
 take 1.28x C's wall time together, and the 25 WordPress and MediaWiki
@@ -36,7 +36,7 @@ already C's; this is about layout.
 
 ## What is implemented and what is not
 
-At 016873ca4 (2026-12-13). "Implemented" means it is in the code and runs;
+At 3fe9731a1 (2026-12-13). "Implemented" means it is in the code and runs;
 whether it is also C's (rules 1-3 below, in full) is the `Aligned` column
 of "Where each structure stands".
 
@@ -55,7 +55,7 @@ of "Where each structure stands".
 | `zend_array` | — | No step yet (ours 40 bytes, C's 56; "Smaller", item 5). |
 | Opcache (2b, item 16) | C's op arrays kept in every form the cache hands a script back: this thread's cache, the shared segment, the file cache, `file_cache_only`, preloading. | C's optimizer: cached op arrays run unoptimized, but for the removal of a `static` nothing reads. `opcache.opt_debug_level` prints the declarations compiler's ops after its optimizer, not C's ops, and prints nothing for `0x10000` (before the optimizer). |
 | Builtins (2b, C and E) | Frameless calls answered on their operands (`flf_quick`); the by-reference array builtins answered without a frame (`byref_leaf`). | C's `zend_internal_function` handler on the call frame; `fast_eval`, the quick evaluations and the direct functions are ours (2b, item 26). |
-| The gate (2b, F) | The full PHPT suite on the release build of d66b72700: 22,150 pass, 10 fail (Faster, item 1); the 25 pages timed against C. | The 10 failures are not in `phpt-baseline.txt`; `scripts/acceptance.sh`, `scripts/percall.sh` and the workspace's `cargo test` have not been run since the old interpreter was deleted; nor the WordPress A/B against the previous master. |
+| The gate (2b, F) | The full PHPT suite on the release build of 6e33e0afa: 22,150 pass, 10 fail (Faster, item 1); the 25 pages timed against C. | The 10 failures are not in `phpt-baseline.txt`; `scripts/acceptance.sh`, `scripts/percall.sh` and the workspace's `cargo test` have not been run since the old interpreter was deleted; nor the WordPress A/B against the previous master. |
 
 ## TODO
 
@@ -75,7 +75,7 @@ and its optimizer runs only for `opcache.opt_debug_level`'s dumps.
 ### Faster: WordPress and MediaWiki
 
 1. **The failures on the one interpreter.** The full PHPT suite on the
-   release build of d66b72700 (5fb4b8a8b and 016873ca4 since; checked
+   release build of 6e33e0afa (4e2c86db6 and 3fe9731a1 since; checked
    on `Zend/tests`, `ext/opcache/tests`, `tests`, `ext/spl/tests` and
    `ext/reflection/tests` after them): 22,150 pass, 10 fail, 2 warn:
    - `Zend/tests/partial_application/const_arg_opt`: C's optimizer inlines
@@ -84,7 +84,7 @@ and its optimizer runs only for `opcache.opt_debug_level`'s dumps.
      functions in a forked child exceeds the memory limit;
    - `ext/opcache/tests/array_map_foreach_optimization_008` and `_013`:
      the dump stops before `$_main`'s op array;
-     `array_map_foreach_optimization_002` passes since 5fb4b8a8b;
+     `array_map_foreach_optimization_002` passes since 4e2c86db6;
    - `ext/opcache/tests/func_info`, `ext/opcache/tests/gh17422/002`: the
      refusals of "What is implemented";
    - `ext/opcache/tests/jit/closure_001`: `Closure::call()` takes an
@@ -92,7 +92,7 @@ and its optimizer runs only for `opcache.opt_debug_level`'s dumps.
    - `ext/opcache/tests/jit/ignored_opcodes`: a user opcode handler sees
      the call of `test()`, which C's optimizer removed;
    - `sapi/fpm/tests/ghsa-g3vh-838c-65v7`: FPM's warning text.
-   php-vm's own tests at 016873ca4: 544 pass, 8 fail:
+   php-vm's own tests at 3fe9731a1: 544 pass, 8 fail:
    `gc::tests::closure_call_buffers_the_closure`,
    `gc::tests::returning_this_is_buffered_once_and_again_after_a_collection`,
    `gc::tests::this_method_call_buffers_no_root`,
@@ -222,7 +222,7 @@ and its optimizer runs only for `opcache.opt_debug_level`'s dumps.
 1. **One interpreter** (2b, item 18): the executor, the tape and the JIT
    are deleted. The declarations compiler, `Op` and `Frame`/`FrameStack` are
    still to go.
-2. **Code size:** `php`'s text is 33.9 MB (release build of d66b72700).
+2. **Code size:** `php`'s text is 33.9 MB (release build of 6e33e0afa).
 3. **Objects in C's flat layout** (step 5): no `Rc<Class>`, `RefCell` or
    `Box<dyn Any>` in each object.
 4. **Memory per page against C:** not measured yet; the measure of
@@ -362,7 +362,7 @@ equivalent), as measured when this spec was first written.
 
 | # | Area | Structure that becomes C's | Status |
 |---|---|---|---|
-| 1 | the value, and its release | `zval` with its `u2` word; `i_zval_ptr_dtor` inline; with it `Bucket` | landed (a74b61947); not done: one open defect |
+| 1 | the value, and its release | `zval` with its `u2` word; `i_zval_ptr_dtor` inline; with it `Bucket` | landed (82e419c53); not done: one open defect |
 | 2a | calls, returns and dispatch | the completed work listed in section 2a (items 1-34) | complete and committed; not through the gate (2b, F) |
 | 2b | calls, returns and dispatch | the items of section 2b (one executor, internal functions, exact counts, ...) | in part: A, B (but item 18), D and G delivered; C, E, F and H open |
 | 4 | `global` binds | `EG(symbol_table)` with `IS_INDIRECT` | not started |
@@ -383,7 +383,7 @@ equivalent), as measured when this spec was first written.
   C's (`value` at 0, `u1` at 8, `u2` at 12; `Bucket`: `val` at 0, `h` at
   16, `key` at 24); no `drop_glue::<Value>` call on a path where C calls
   `i_zval_ptr_dtor`; the full gate passes.
-- **Status: landed (a74b61947), not done.** `Value` is C's 16 bytes: the
+- **Status: landed (82e419c53), not done.** `Value` is C's 16 bytes: the
   value word at 0, the type byte at 8 (an enum of the codes `IS_UNDEF` to
   `IS_REFERENCE`, whose other byte values make `Option<Value>` 16
   bytes), `type_flags` at 9, `extra` at 10, `u2` at 12; `Bucket` is `val`

@@ -1,6 +1,6 @@
 ==================================================================
 buzzs-rust-php-project - FULL TEST RUN - 04-DEC-2026 (release)
-git commit: b3b92394a6a1212269bbaf43eb5641a839885e26 (plus uncommitted changes)
+git commit: 0cda5ac4a4c7d528b1699798c47c58cc1c2032aa (plus uncommitted changes)
 host: Linux buzz55 7.0.0-44-generic #44~24.04.1-Ubuntu SMP PREEMPT_DYNAMIC Tue Nov 10 20:33:11 UTC 2 x86_64 x86_64 x86_64 GNU/Linux  cpus: 16
 rustc: rustc 1.100.0 (0ef1bc386 2026-11-09)  cargo: cargo 1.100.0 (3acc79c0c 2026-11-05)
 php-src tests: at cb90f9a237757209ecd2e67a7e0c950f36ba6ea1 (php-src master of 22 Nov 2026)

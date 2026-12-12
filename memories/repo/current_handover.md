@@ -1,12 +1,12 @@
 # CURRENT HANDOVER — read first if continuing this work
 
-12 Dec 2026. HEAD `22776126a` on master, 172 commits ahead of `davidbuzz/master`
+12 Dec 2026. HEAD `048b5b497` on master, 172 commits ahead of `davidbuzz/master`
 (**never push**). The uncommitted bundle described below is committed as of this
 writing; everything after it is backlog.
 
 ## Where we are
 - Branch `master`, no push ever.
-- **Committed this session** (the 11-file bundle on top of `22776126a`):
+- **Committed this session** (the 11-file bundle on top of `048b5b497`):
   - `str_repeat` memory-limit parity: bare builtin (`crates/php-vm/src/
     builtins/string.rs`) mirrors C's `zend_string_safe_falloc` shape —
     `try_reserve(len * times + 32, aligned to 8)` refused *before* building,
