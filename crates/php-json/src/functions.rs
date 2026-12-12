@@ -15,7 +15,7 @@ use crate::flags::{INVALID_UTF8_IGNORE, PARTIAL_OUTPUT_ON_ERROR, THROW_ON_ERROR}
 use crate::host::JsonHost;
 use php_runtime::string::ZStrBuilder;
 use php_runtime::Kind;
-use php_runtime::{RtResult, RuntimeError, Value, ZStr};
+use php_runtime::{RtResult, RuntimeError, Value};
 
 /// The per-request JSON state: the details of the last error
 /// (`JSON_G(error_details)`).

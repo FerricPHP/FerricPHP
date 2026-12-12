@@ -4,7 +4,7 @@
 
 use crate::class::Class;
 use crate::opcode::Code;
-use crate::opcode::{OpArray, ParamInfo};
+use crate::opcode::ParamInfo;
 use crate::types::TypeDecl;
 use crate::vm::{Vm, VmResult};
 use php_runtime::{Kind, Owned};
