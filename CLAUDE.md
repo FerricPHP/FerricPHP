@@ -46,7 +46,7 @@ env -u LANGUAGE target/debug/phpt-runner --php target/debug/php -j 6 -q --no-art
 
 The workspace has ~100 crates in strict layers:
 
-1. **Engine pipeline**: `php-lexer` → `php-parser` (AST with exact parse-error messages) → `php-vm` (`zend_compile.rs` compiles the AST to C's `zend_op`s and `zend_execute.rs` runs them with handlers ported from `zend_vm_def.h`: the one interpreter; `compiler/` still compiles every file first for its declarations, compile-time errors and constant expressions; classes, exceptions, generators, fibers, GC, reflection live alongside) → `php-cli` (the `php` binary). `php-cli-server` (`php -S`) and `php-sapi-apache2` (mod_php) are the other SAPIs.
+1. **Engine pipeline**: `php-lexer` → `php-parser` (AST with exact parse-error messages) → `php-vm` (`zend_compile.rs` compiles the AST to C's `zend_op`s and `zend_execute.rs` runs them with handlers ported from `zend_vm_def.h`: the one interpreter; `compiler/`, the declarations compiler, still compiles every file first for its declarations, compile-time errors and constant expressions (its own ops are never run); classes, exceptions, generators, fibers, GC, reflection live alongside) → `php-cli` (the `php` binary). `php-cli-server` (`php -S`) and `php-sapi-apache2` (mod_php) are the other SAPIs.
 2. **`php-runtime`** is the shared vocabulary: `Value` (zval), `ZStr` (zend_string), `ZArray` (ordered hash table), operators and type juggling, var_dump/serialize. Crates coordinate only through its types.
 3. **Library / binding split.** Each PHP extension is two crates:
    - `php-<name>` holds the pure logic. It is VM-independent and has its own oracle-driven test suite.
