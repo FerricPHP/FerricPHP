@@ -63,14 +63,8 @@ Last updated 13 Dec 2026.
     (192 bytes more with the observer on).
 - [ ] **Preloading, found with a Symfony application's preload file** (1,750 classes; it
   preloads and runs since `f81aea0d`). Open:
-  - `get_declared_classes()` in a request does not list what C lists for preloaded
-    code: a class alias made by the preload script (C lists its lowercase key where
-    `class_alias()` ran) and a preloaded anonymous class.
-  - The same list without preloading: C lists an anonymous class from the moment its
-    file is compiled, in the file's order (`class A {} function mk() { return new class {};
-    } class_alias('A', 'X');` gives `A, class@anonymous, x` before `mk()` ever runs); ours
-    lists it only once its `new` has run, and last (`A, x`, then `A, x, class@anonymous`).
-    `Vm::order_unit_classes` (include.rs) leaves anonymous classes out.
+  - `get_declared_classes()` in a request does not list a preloaded anonymous class,
+    which C lists.
   - Preloaded classes are linked again in every request (`install_persistent_declarations`),
     where C links them once at startup: the same result, but a cost per request that grows
     with the preload. Not measured yet.
@@ -123,14 +117,12 @@ Last updated 13 Dec 2026.
   One without that method gets "`V::stream_stat is not implemented!`": C prints it straight
   after `stream_open()`, ours after the read has finished (the warning is raised when the
   call returns to the VM). The text and count match; only the place in the output differs.
-- [ ] **The stack trace of a memory-limit fatal.** With `fatal_error_backtraces` on (the
-  default), C 8.5 prints one frame under "Allowed memory size of N bytes exhausted", then
-  `{main}`: the builtin that was allocating (`#0 t.php(3): range(1, 200000)`,
-  `str_repeat('a', 8000000)`, `array_fill(0, 200000, 1)`) or, when user code allocated,
-  the function it runs in. Ours names the user function that called the builtin instead
-  (`range()`, `array_fill()`: `#0 t.php(4): g()`), or the builtin and then every frame
-  under it (`str_repeat()`). The size a growing array asks for differs too (`$x[] = $i`
-  past the limit: "tried to allocate 2097152 bytes" against C's 2101248).
+- [ ] **The size a growing array asks for when it crosses the memory limit**: `$x[] = $i`
+  in a loop past a 4M limit reports "tried to allocate 2097152 bytes" where C 8.5 reports
+  2101248 (the fatal's frame and trace match C's).
+- [ ] An object of another class as intl's `$timezone`
+  (`IntlDateFormatter::create('en', 0, 0, new stdClass)`): C throws `Error: Object of class
+  stdClass could not be converted to string`, ours a `TypeError` with the argument's prefix.
 - [ ] **Reflection of internal functions against C** (27 Nov;
   `crates/php-cli/tests/differential/refldiff.py` dumps every parameter of every internal
   function and method under both and compares). Of 5,594 parameters both know, 154 differ
@@ -165,10 +157,6 @@ Last updated 13 Dec 2026.
   `c6419b5a` fixed 5 of them (mbstring regex state), 11 of them also in C's own `php -S`;
   the rest: `Zend/tests/gc/bug70805*`, `generators/gh9801`. Run it again after this.
 
-- [ ] `gc_status()["roots"]`: php-src buffers an array that `implode()` releases with
-  `GC_TRY_DTOR_NO_REF` (`$c = explode(",", "a,b,c"); implode(",", $c);` adds a root there,
-  none here). `gc_collect_cycles()` results are not affected (cycles always pass through
-  an object or a reference here).
 - [ ] `$g .= $g` with `$g` undefined and an error handler that throws: C reads the right
   operand first (the handler throws), suppresses the left operand's warning while the
   exception is pending and stores `""`; ours stops at the first warning. (The other
@@ -188,10 +176,6 @@ Last updated 13 Dec 2026.
   newer-libzip paths (seekable streams, torrentzip, zstd).
 - [ ] No test covers (FEATURE_GAP "Missing"): http `ftp://` proxying; ext/zip callbacks
   when a stream closes the last reference.
-- [ ] Compile-time "Cannot use temporary expression in write context" for a write to a
-  property of a constant's object (`EN::A->dyn = 1;`, `C::K->x = 1;`): C raises the
-  compile error; ours reaches the run time and throws "Cannot create dynamic property".
-  (The `gh10497*`, `varSyntax/writeToTempExpr` and `pipe_operator/gh22490` tests pass.)
 
 ## D. Housekeeping
 
