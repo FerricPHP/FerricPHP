@@ -460,11 +460,11 @@ impl Vm {
         if keep_for_cache {
             self.cache_parse = None;
         }
-        // An `eval()` from code on C's ops compiles the code to C's ops
-        // next, from this compile's parse.
-        let keep_for_eval = is_eval && self.zend_including;
-        if keep_for_eval {
-            self.zend_eval_parse = None;
+        // An include or `eval()` from code on C's ops compiles the code to
+        // C's ops next, from this compile's parse.
+        let keep_for_zend = self.zend_including;
+        if keep_for_zend {
+            self.zend_include_parse = None;
         }
         if NUMBER_ON_COMPILE.with(|c| c.replace(false)) && !is_eval {
             let _ = php_runtime::Resource::take_number();
@@ -596,7 +596,7 @@ impl Vm {
         };
         let kept_src = reuse.then(|| src.clone());
         let multibyte = program.multibyte;
-        let (compiled, kept) = if multibyte || keep_for_cache || keep_for_eval {
+        let (compiled, kept) = if multibyte || keep_for_cache || keep_for_zend {
             let unit = compiler::compile_with_functions(&program, src, opts, functions);
             (unit, Some(program))
         } else {
@@ -648,8 +648,8 @@ impl Vm {
             if keep_for_cache {
                 self.cache_parse = Some((filename.clone(), program.clone()));
             }
-            if keep_for_eval {
-                self.zend_eval_parse = Some(program.clone());
+            if keep_for_zend {
+                self.zend_include_parse = Some((filename.clone(), program.clone()));
             }
             if multibyte {
                 self.parsed_sources
@@ -1485,7 +1485,28 @@ impl Vm {
         let _call_graph = crate::zend_compile::CallGraphPass::new(
             for_cache && level & (1 << 5) != 0 && level & (1 << 6) != 0,
         );
-        let classes = if for_cache {
+        // The class table as this compile starts (keyed by lower-case name),
+        // for the lookups below: taken once, asked only for the names the
+        // file uses.
+        let class_table = (!for_cache).then(|| Rc::new(self.classes.clone()));
+        let classes = if let Some(table) = class_table.clone() {
+            let unit_decls: Vec<*const crate::class::ClassDecl> =
+                unit.decls.classes.borrow().iter().map(Rc::as_ptr).collect();
+            crate::zend_compile::ClassLookup(Rc::new(move |lc: &[u8]| {
+                match table.get(lc).map(|c| &c.decl) {
+                    // Bound early from this file: its statement is nothing
+                    // at run time.
+                    Some(Some(d)) if unit_decls.contains(&Rc::as_ptr(d)) => {
+                        crate::zend_compile::CLASS_USER
+                    }
+                    // Another file's: known, but this file's statement of
+                    // the same name still runs (and fails).
+                    Some(Some(_)) => crate::zend_compile::CLASS_USER + 1,
+                    Some(None) => crate::zend_compile::CLASS_INTERNAL,
+                    None => crate::zend_compile::CLASS_NONE,
+                }
+            }))
+        } else {
             // For the script cache, other files' classes are not known
             // (`ZEND_COMPILE_IGNORE_OTHER_FILES`); the internal ones are,
             // unless a file cache may keep the script
@@ -1503,37 +1524,9 @@ impl Vm {
                     crate::zend_compile::CLASS_NONE
                 }
             }))
-        } else {
-            let unit_decls: Vec<*const crate::class::ClassDecl> =
-                unit.decls.classes.borrow().iter().map(Rc::as_ptr).collect();
-            let declared: std::collections::HashMap<Vec<u8>, u8> = self
-                .classes
-                .iter()
-                .map(|(k, c)| {
-                    let kind = match &c.decl {
-                        // Bound early from this file: its statement is
-                        // nothing at run time.
-                        Some(d) if unit_decls.contains(&Rc::as_ptr(d)) => {
-                            crate::zend_compile::CLASS_USER
-                        }
-                        // Another file's: known, but this file's statement
-                        // of the same name still runs (and fails).
-                        Some(_) => crate::zend_compile::CLASS_USER + 1,
-                        None => crate::zend_compile::CLASS_INTERNAL,
-                    };
-                    (k.as_bytes().to_ascii_lowercase(), kind)
-                })
-                .collect();
-            crate::zend_compile::ClassLookup(Rc::new(move |lc: &[u8]| {
-                declared
-                    .get(lc)
-                    .copied()
-                    .unwrap_or(crate::zend_compile::CLASS_NONE)
-            }))
         };
         // (`ZEND_COMPILE_NO_CONSTANT_SUBSTITUTION` for the cache.)
-        let class_const = (!for_cache).then(|| {
-            let table = self.classes.clone();
+        let class_const = class_table.map(|table| {
             crate::zend_compile::ClassConstLookup(Rc::new(move |lc: &[u8], name: &[u8]| {
                 let c = table.get(lc)?;
                 let cc = c.find_const(name)?;
@@ -2617,7 +2610,7 @@ impl Vm {
     /// include read; `None` to run it on the old ops.
     fn zend_include_op_array(&mut self) -> Option<*const crate::zend_execute::OpArray> {
         let stash = self.zend_include_src.take();
-        let eval_parse = self.zend_eval_parse.take();
+        let kept_parse = self.zend_include_parse.take();
         let f = self.frames.last()?;
         // (`eval()`'d code: `zend_compile_string`'s op array.)
         let eval = f.kind() == FrameKind::Eval;
@@ -2635,7 +2628,9 @@ impl Vm {
         if !Rc::ptr_eq(&unit.main.code, &code) {
             return None;
         }
-        let parsed = if eval { eval_parse } else { None };
+        // The parse the include's own compile kept (an autoload between
+        // the two may have compiled another file: only this file's).
+        let parsed = kept_parse.filter(|(name, _)| *name == path).map(|(_, p)| p);
         let c = self.zend_compile_file(&src, &path, &unit, false, parsed, eval)?;
         let oa = crate::zend_execute::build_unit_op_array(self, c, &path, Some(&unit))?;
         let _ = code.zend.set(oa);
