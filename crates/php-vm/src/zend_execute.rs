@@ -17993,6 +17993,9 @@ pub const FLF_FUNCTIONS: [(&str, u8); 37] = [
 /// One frameless function's quick-entry data, indexed by `extended_value`
 /// (`zend_flf_functions[i]`).
 struct FlfEntry {
+    /// [`crate::special::quick_id_n`] of the name with one argument: `0`
+    /// for none (every real id is `0x40` and up, so never `0`).
+    quick1: u8,
     /// [`crate::special::quick_id_n`] of the name with two arguments: `0`
     /// for none (every real id is `0x50` and up, so never `0`).
     quick2: u8,
@@ -18019,6 +18022,7 @@ fn flf_entries_fill() -> &'static [FlfEntry] {
         FLF_FUNCTIONS
             .iter()
             .map(|&(name, _)| FlfEntry {
+                quick1: crate::special::quick_id_n(name.as_bytes(), 1).map_or(0, |(id, _)| id),
                 quick2: crate::special::quick_id_n(name.as_bytes(), 2).map_or(0, |(id, _)| id),
                 quick3: crate::special::quick_id_n(name.as_bytes(), 3).map_or(0, |(id, _)| id),
                 class_exists: name == "class_exists",
@@ -18080,7 +18084,7 @@ unsafe fn zend_frameless_icall_handler<const N: u8>(
     // SAFETY: the op's operands (the third in its `OP_DATA`) and result.
     unsafe {
         (*ex).opline = opline.cast();
-        if N >= 2 && !vm.observer.enabled {
+        if !vm.observer.enabled {
             if let Some(body) = flf_quick::<N>(vm, ex, opline) {
                 return body;
             }
@@ -18124,7 +18128,13 @@ unsafe fn flf_quick<const N: u8>(
     // SAFETY: the op's operands (the third in its `OP_DATA`) and result.
     unsafe {
         let e = flf_entry((*opline).extended_value);
-        let qid = if N == 2 { e.quick2 } else { e.quick3 };
+        let qid = if N == 1 {
+            e.quick1
+        } else if N == 2 {
+            e.quick2
+        } else {
+            e.quick3
+        };
         if qid == 0 {
             return None;
         }
@@ -18143,7 +18153,9 @@ unsafe fn flf_quick<const N: u8>(
         }
         // `quick_eval_n` reads the operands, never writes or calls back, so
         // their pointers stay valid through it.
-        let res = if N == 2 {
+        let res = if N == 1 {
+            crate::special::quick_eval(qid, &*ps[0])
+        } else if N == 2 {
             crate::special::quick_eval_2(qid, &*ps[0], &*ps[1])
         } else {
             crate::special::quick_eval_3(qid, &*ps[0], &*ps[1], &*ps[2])

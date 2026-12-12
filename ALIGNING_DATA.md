@@ -628,12 +628,17 @@ What it costs, against that:
         `array_unshift` on a reference to an array ran the full call
         protocol — frame, argument block, parameter parsing — for one
         in-place mutation. C runs these four through a call frame
-        too: they are not among its frameless functions
-        (`Zend/zend_frameless_function.h` covers only min/max/clamp/
-        in_array/trim-family/implode/strtoupper/strtolower), so the
-        frameless fast path is ours to take when the answer cannot
-        differ. `byref_leaf` answers them where the frame would have
-        been made — the array mutated in place through the reference
+        too: they are not among its frameless functions — the
+        `ZEND_FRAMELESS_FUNCTION` registrations in `ext/standard`
+        cover exactly the 37 name/arity pairs of our `FLF_FUNCTIONS`
+        (min/max/clamp, the in_array/trim-family/implode/strtoupper/
+        strtolower/dirname/strstr/strpos/str_*-family/substr/strtr/
+        str_replace functions, dechex, is_numeric, property_exists,
+        class_exists, preg_match/preg_replace, dl_test_frameless) and
+        no array mutator — so the frameless fast path is ours to take
+        when the answer cannot differ. `byref_leaf` answers them where
+        the frame would have been made — the array mutated in place
+        through the reference
         (the same `php_stdarr::stack` mutators the framed call runs),
         the frame made the caller's again, the arguments released and
         the block popped, the result in the op's result slot if used
@@ -706,9 +711,10 @@ What it costs, against that:
         compiler's own hot/cold split could not tell them apart
         inside one function. `zend_frameless_icall_handler` is now a
         dispatcher: it sets `(*ex).opline`, tries `flf_quick::<N>`
-        (both helpers `#[inline(never)]`; N=1 skips the quick path
-        entirely — no frameless builtin of one argument has a quick
-        id) and tail-calls `flf_copy_path::<N>` when quick declines.
+        (both helpers `#[inline(never)]`; at the time N=1 skipped the
+        quick path entirely — no frameless builtin of one argument had
+        a quick id then; the quick1 bullet below lifts that) and
+        tail-calls `flf_copy_path::<N>` when quick declines.
         `flf_quick` decodes the operands with `flf_opnd` (the third
         in the `OP_DATA` op), plain-checks each (an undefined CV or a
         reference declines), answers with `quick_eval_n` on
@@ -791,6 +797,43 @@ What it costs, against that:
         differing line is the `BcMath\Number` branch, present in our
         build and not loaded by the reference); the frameless sem gate
         is IDENTICAL on 8.5 and 8.3, and the prop-isset scope/write
+        probes still match their C ground truth.
+      - the frameless quick path covers one-argument calls (2026-12-12):
+        `flf_quick::<1>` skipped N=1 entirely, so every one-argument
+        frameless call (`dechex`, one-argument `trim`, `strtoupper`,
+        `is_numeric`, …) ran the whole copy path — operands copied onto
+        the stack args, the function resolved through `flf_func`'s
+        thread-local table, the handler called on the copies, the
+        copies freed — while C's frameless handlers run on the operands
+        themselves (frameless calls landed in 8.4.0, php-src
+        `631bc816072`, so 8.5 runs them there too). Each `FlfEntry` now
+        carries a `quick1` — `quick_id_n` of the name with one
+        argument — the handler's `N >= 2` guard is gone, and
+        `flf_quick::<1>` reads `e.quick1` and answers with `quick_eval`
+        on `&*ps[0]`. (N=0 needs no case: the dispatch table maps only
+        `FRAMELESS_ICALL_1..3`.) The responders are the seven
+        one-argument frameless names `quick_id_n` answers — trim,
+        ltrim, rtrim, strtoupper, strtolower, dechex, is_numeric
+        (`class_exists`, `implode`, `dirname` and `dl_test_frameless`
+        get quick1 = 0; the trim/case arms decline a non-string via
+        `?`, the `QUICK_FAST` arm declines a reference and then
+        delegates to the same `fast_eval` a layer down in
+        `zend_icall_direct_ex`). The copy path's quick retry stays at
+        N≥2: it re-answers dereferenced reference operands, and a
+        one-argument reference operand keeps today's handler path.
+        Measured on the per-builtin probe against C 8.5 (the 2 M/200 K
+        difference method), per call: `dechex` 313 (C 326),
+        `strtoupper` 485 (C 481), `trim` 317 (C 242), `is_numeric` 264
+        (C 171) — the trim/`is_numeric` residuals sit inside the
+        +74–116 handler-shell band of the bullet above, not new cost.
+        The acceptance workload `zend:hash1` (100 K `dechex` results
+        used as array keys) 71.6 M down to 45.7 M instructions,
+        1.49× of the 48,115,041 goal down to 0.95×; `zend:hash2`
+        0.98×; `suite:builtins` 565.7 M down to 546.5 M, still over
+        goal from the Strings item. Byte-identical before and after
+        across `/usr/bin/php8.5`, `/usr/bin/php` and the new binary on
+        the one-argument probe (stdout and stderr), the builtin
+        semantics gate IDENTICAL on all three, and the prop-isset
         probes still match their C ground truth.
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on

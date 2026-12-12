@@ -66,9 +66,10 @@ Last updated 26 Nov 2026.
   (two release builds and a training run instead of one build: about 20 minutes here),
   and what the CI artifact of the item in D is.
 
-- [ ] The two workloads over the 8.5 goal: `suite:builtins` (1.15x: string builtins in a
-  loop, see the Strings item below) and `zend:hash1` (1.12x: string keys built at run time
-  and `isset()` on them); `zend:hash2` is at 1.09x.
+- [ ] The one workload over the 8.5 goal: `suite:builtins` (1.24x: string builtins in a
+  loop, see the Strings item below). `zend:hash1` was fixed 2026-12-12 — the frameless quick
+  path now covers one-argument calls (45.7M against the 48.1M goal, 0.95x; the guide's 1.12x
+  was the 22 Nov build `3fa1dfd7`) — and `zend:hash2` is at 0.98x.
 
 The deliverable is met on the 31 inputs. These are shapes real applications run that the
 inputs do not cover, measured 21 Nov in instructions per loop iteration (ours / C);
