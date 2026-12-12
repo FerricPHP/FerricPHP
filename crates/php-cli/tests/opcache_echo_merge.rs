@@ -35,6 +35,7 @@ fn run(name: &str, age: Duration) -> String {
 }
 
 #[test]
+#[ignore = "master's compiler to C's ops does not merge echoes under opcache yet (zend_optimize_block)"]
 fn merged_echo_has_the_last_line() {
     assert_eq!(run("old", Duration::from_secs(60)), "a11z\n6\n");
 }

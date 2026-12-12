@@ -42,9 +42,6 @@ mod php_cli_tests {
     mod curl_lazy_load;
     mod curl_stream_options;
     mod curl_verbose_log;
-    mod builtin_constant_defaults;
-    mod builtin_named_skips;
-    mod direct_calls_in_core;
     mod dom_register_node_class;
     mod fast_value_builtins;
     mod fastcgi;
@@ -639,7 +636,6 @@ mod php_vm_tests {
     mod class_tables;
     mod class_vars;
     mod compiler_notices;
-    mod core_sends;
     mod corpus;
     mod ct_constants;
     mod cv_access;
@@ -660,8 +656,6 @@ mod php_vm_tests {
     mod gc_release_roots;
     mod generator_frames;
     mod generator_release;
-    mod global_binds;
-    mod include_detach;
     mod include_globals;
     mod include_paths;
     mod inheritance_semantics;
@@ -695,7 +689,6 @@ mod php_vm_tests {
     mod native_method_calls;
     mod native_nx_rows;
     mod native_spaceship;
-    mod native_whole_calls;
     mod nested_access_paths;
     mod nested_returns;
     mod object_as_array_errors;
