@@ -5957,10 +5957,10 @@ pub struct Vm {
     /// what [`Vm::compile_zend_ops_for_cache`] compiles instead of parsing
     /// the source again.
     pub(crate) cache_parse: Option<(ZStr, Rc<php_parser::Program>)>,
-    /// The parse of the code an `eval()` made from code on C's ops
-    /// compiled (`Vm::op_include`): what its compile to C's ops takes
-    /// instead of parsing it again.
-    pub(crate) zend_eval_parse: Option<Rc<php_parser::Program>>,
+    /// The parse of the file or `eval()`'d code an include from code on
+    /// C's ops compiled (`Vm::op_include`), with its file name: what its
+    /// compile to C's ops takes instead of parsing it again.
+    pub(crate) zend_include_parse: Option<(ZStr, Rc<php_parser::Program>)>,
     /// `#[\Deprecated]` suffixes (" since X, msg") of native functions,
     /// by lowercase name.
     pub builtin_deprecations: HashMap<ZStr, Vec<u8>>,

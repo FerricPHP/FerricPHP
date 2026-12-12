@@ -391,7 +391,7 @@ impl Vm {
             parsed_sources: std::cell::RefCell::new(std::collections::HashMap::new()),
             keep_parse_for_cache: false,
             cache_parse: None,
-            zend_eval_parse: None,
+            zend_include_parse: None,
             internal_fn_gen: 0,
             internal_fn_lookup: std::cell::RefCell::new(None),
             internal_class_gen: 0,
