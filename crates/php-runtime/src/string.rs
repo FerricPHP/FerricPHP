@@ -3432,6 +3432,18 @@ impl ZStrFill<'_> {
         self.left -= 1;
     }
 
+    /// Fills the rest of the string with `b` (`memset` of the tail: the
+    /// one-byte input of `str_repeat`).
+    #[inline(always)]
+    pub fn fill_rest(&mut self, b: u8) {
+        // SAFETY: `at` has `left` writable bytes.
+        unsafe {
+            ptr::write_bytes(self.at, b, self.left);
+            self.at = self.at.add(self.left);
+        }
+        self.left = 0;
+    }
+
     /// Appends the decimal text of `n` (`smart_str_append_long`).
     ///
     /// # Panics

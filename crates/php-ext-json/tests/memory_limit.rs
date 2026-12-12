@@ -1,8 +1,12 @@
 // buzzs-rust-php-project - Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // Licensed under the BSD-3-Clause, the license PHP master uses; see LICENSE.
 //! `memory_limit` reservations of `json_encode()`/`json_decode()`, run as
-//! PHP scripts on a VM with the `json` extension. Its own test binary with
-//! a single test: the limit and a pending violation are process-wide.
+//! PHP scripts on a VM with the `json` extension. The limit and a pending
+//! violation are per allocator, and a thread that never attached one shares
+//! the process's [`GLOBAL`](php_memlimit::GLOBAL) allocator with every other such
+//! thread; each test here attaches its own pool allocator (php-src ZTS's
+//! per-thread heap) so the tests are isolated when this file is mounted
+//! beside the rest of the suite.
 
 #![allow(clippy::needless_raw_string_hashes)]
 
@@ -29,6 +33,10 @@ impl Write for Sink {
 }
 
 fn run(code: &str) -> String {
+    // First thing on the thread, before the VM exists: everything the VM
+    // allocates, reserves and records is the thread's own until the guard
+    // drops.
+    let _attached = php_memlimit::attach_thread().expect("a free memlimit slot");
     let sink = Sink::default();
     let ext = php_ext_json::Json;
     let exts: [&dyn Extension; 1] = [&ext];
@@ -41,17 +49,21 @@ fn run(code: &str) -> String {
 }
 
 /// A growth or a string larger than `memory_limit` is refused before it is
-/// allocated, and the VM raises the fatal after the call. (In this test
-/// binary the counting allocator is not installed, so only such single
-/// reservations can exceed the limit; crates/php-cli/tests/json_memory_limit.rs
-/// covers usage that adds up.) Figures from `php8.5 -n -d memory_limit=16M`.
+/// allocated, and the VM raises the fatal after the call. (This test binary
+/// does count usage: `php-cli`'s dev-dependency on `php-sapi-apache2`
+/// installs the counting allocator as the global one, so each reservation
+/// is measured against the baseline the VM started with;
+/// crates/php-cli/tests/json_memory_limit.rs covers usage that adds up
+/// through the real `php` binary.) Figures from `php8.5 -n -d
+/// memory_limit=16M`.
 #[test]
 fn reservations_beyond_memory_limit_are_fatal() {
-    // The encoder's pre-allocation of the string plus its quotes
-    // (`smart_str_falloc(buf, len + 2, 0, true)`), page-rounded.
-    // (8M here: this binary counts no usage, so the reservation alone has
-    // to pass the limit; php8.5 reports the same figure under 16M, where
-    // the string and its encoding add up.)
+    // Under 8M the 9 MiB string's own fallible allocation (`str_repeat`
+    // reserves `len * times + 32` for the result,
+    // ext/standard/string.c) is what fails, reported page-rounded; under
+    // 16M the string fits and the encoder's quote reservation (`len + 2`)
+    // crosses the limit instead. php8.5 reports the same 9441280 under
+    // both.
     let out = run(
         r#"ini_set("memory_limit", "8M"); json_encode(str_repeat("a", 9 << 20)); echo "not reached";"#,
     );

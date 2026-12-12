@@ -378,14 +378,56 @@ fn str_pad(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
 fn str_repeat(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let input = s(a, 0);
     let times = i(a, 1);
-    if times >= 0 && (input.is_empty() || times == 0) {
+    if times < 0 {
+        return Err(vm.std_err(StdError::arg_value(
+            "str_repeat",
+            2,
+            "times",
+            "must be greater than or equal to 0",
+        )));
+    }
+    if input.is_empty() || times == 0 {
         return Ok(Value::Str(ZStr::empty()));
     }
-    if times == 1 {
-        return Ok(Value::Str(input));
+    // No `times == 1` shortcut: php 8.5 builds a new string there too (its
+    // `RETURN_STR_COPY` for `mult == 1` post-dates 8.5), and handing the
+    // input back would keep an interned one interned — `debug_zval_dump`
+    // would show `interned` where php8.5 shows `refcount(1)`.
+    // C's `str_repeat` asks the allocator for the whole result up front,
+    // fallibly: `zend_string_safe_falloc` -> `safe_fpemalloc` reserves the
+    // zstr (`len * times + 32`, aligned to 8), and over `memory_limit` the
+    // huge-block check (`zend_mm_alloc_huge`: `ZEND_MM_ALIGNED_SIZE_EX`,
+    // then `zend_mm_check_limit`) fails it (ext/standard/string.c). Mirror
+    // that shape so the request is refused before the result is built,
+    // reporting the same page-rounded figure C does. The figure is at
+    // least the result's `zend_string_size`, so a request that passes it
+    // cannot fail the limit when the string below is allocated.
+    let total = input
+        .len()
+        .saturating_mul(usize::try_from(times).unwrap_or(usize::MAX));
+    if let Err(over) = php_memlimit::try_reserve(total.saturating_add(32) & !7) {
+        // Handle the recorded violation here so the VM's post-call poll
+        // does not raise it a second time.
+        let _ = php_memlimit::take();
+        return Err(vm.fatal(&over.to_string()));
     }
-    let r = transform::str_repeat(input.as_bytes(), times);
-    Ok(bytes(vm.std(r)?))
+    // One allocation, filled in place (`zend_string_safe_falloc` plus the
+    // `memset`/doubling-`memcpy` fill): building a `Vec` and copying it
+    // into the string would bill the limit twice for one result. The
+    // result carries the input's valid-UTF-8 flag, as C's
+    // `ZSTR_COPY_CONCAT_PROPERTIES` does.
+    let bytes = input.as_bytes();
+    let valid_utf8 = input.is_valid_utf8();
+    let out = ZStr::fill_exact(total, valid_utf8, |w| {
+        if let [b] = bytes {
+            w.fill_rest(*b);
+            return;
+        }
+        while w.remaining() > 0 {
+            w.push(bytes);
+        }
+    });
+    Ok(Value::Str(out))
 }
 
 fn str_split(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
@@ -635,13 +677,11 @@ fn htmlspecialchars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         &mut n,
     );
     vm.std_notices(n)?;
-    // php_escape_html_entities_ex: an empty input is the shared empty
-    // string; unchanged input is returned as is unless ENT_DISALLOWED.
+    // `php_html_entities`: an empty input is the shared empty string
+    // (`RETURN_EMPTY_STRING()`); anything else is a fresh allocation
+    // (`zend_string_alloc(maxlen, 0)`), even when nothing was escaped.
     if input.is_empty() {
         return Ok(Value::Str(ZStr::empty()));
-    }
-    if fl & 128 == 0 && r == input.as_bytes() {
-        return Ok(Value::Str(input));
     }
     Ok(bytes(r))
 }

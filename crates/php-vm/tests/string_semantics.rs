@@ -55,12 +55,14 @@ debug_zval_dump('literal');
 }
 
 #[test]
-fn bare_string_adapters_share_unchanged_storage() {
+fn bare_string_adapters_rebuild_unchanged_results() {
     let mut vm = Vm::new(&VmOptions::default(), Box::new(std::io::sink()));
     for input in [
         ZStr::new(b"binary\0\xff".to_vec()),
-        ZStr::new(b"literal".to_vec()),
-        ZStr::intern(b"literal"),
+        // (Past 7 bytes: a shorter string is kept in its handle, which is
+        // its identity, so a copy of it cannot be told apart from it.)
+        ZStr::new(b"literal string".to_vec()),
+        ZStr::intern(b"literal string"),
     ] {
         let repeated = vm
             .call_function("str_repeat", vec![Value::Str(input.clone()), Value::Int(1)])
@@ -68,8 +70,11 @@ fn bare_string_adapters_share_unchanged_storage() {
         let Owned::Str(repeated) = repeated.into_owned() else {
             panic!("string result");
         };
-        assert!(ZStr::ptr_eq(&input, &repeated));
-        assert_eq!(input.is_interned(), repeated.is_interned());
+        assert_eq!(input.as_bytes(), repeated.as_bytes());
+        // `PHP_FUNCTION(str_repeat)` always allocates (`zend_string_safe_alloc`),
+        // so even `times == 1` hands back a new block, never the input.
+        assert!(!ZStr::ptr_eq(&input, &repeated));
+        assert!(!repeated.is_interned());
         let escaped = vm
             .call_function(
                 "htmlspecialchars",
@@ -83,18 +88,22 @@ fn bare_string_adapters_share_unchanged_storage() {
         let Owned::Str(escaped) = escaped.into_owned() else {
             panic!("string result");
         };
-        assert!(ZStr::ptr_eq(&input, &escaped));
+        assert_eq!(input.as_bytes(), escaped.as_bytes());
+        // `php_escape_html_entities_ex` always allocates
+        // (`zend_string_alloc(maxlen, 0)`), unchanged input included.
+        assert!(!ZStr::ptr_eq(&input, &escaped));
+        assert!(!escaped.is_interned());
     }
 }
 
 #[test]
-fn repeat_empty_and_zero_results_are_interned_but_negative_counts_fail() {
+fn repeat_one_is_a_new_string_and_zero_and_empty_are_interned_but_negative_counts_fail() {
     assert_eq!(
         run(r#"<?php
 debug_zval_dump(str_repeat('abc', 1), str_repeat('abc', 0), str_repeat('', 2));
 try { str_repeat('', -1); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
 "#),
-        "string(3) \"abc\" interned\nstring(0) \"\" interned\nstring(0) \"\" interned\n\
+        "string(3) \"abc\" refcount(1)\nstring(0) \"\" interned\nstring(0) \"\" interned\n\
          str_repeat(): Argument #2 ($times) must be greater than or equal to 0\n"
     );
 }

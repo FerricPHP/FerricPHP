@@ -81,17 +81,18 @@ fn htmlspecialchars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
         &mut out,
     );
     drop(cs);
-    // escape_html_entities() returns the input itself when nothing needs
-    // encoding (`zend_string_copy`), found by its verbatim prefix without
-    // building a copy to compare.
     let res = finish_escaped(r, out, &input);
     emit(vm, n)?;
     Ok(Value::Str(res))
 }
 
+/// `php_html_entities` always allocates a new string (`php_escape_html_entities_ex`
+/// calls `zend_string_alloc(maxlen, 0)`), even when nothing was escaped;
+/// the unchanged input is detected by its verbatim prefix without building a
+/// copy to compare, but the result is still a fresh block.
 fn finish_escaped(r: html::Escaped, out: Out, input: &ZStr) -> ZStr {
     match r {
-        html::Escaped::Unchanged => ZStr::clone(input),
+        html::Escaped::Unchanged => ZStr::new(input.as_bytes()),
         html::Escaped::Written => out.finish(),
         html::Escaped::Empty => ZStr::empty(),
     }

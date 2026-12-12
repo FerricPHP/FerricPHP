@@ -31,6 +31,11 @@ fn run(code: &str) -> String {
 }
 
 fn run_configured(code: &str, configure: impl FnOnce(&mut Vm)) -> String {
+    // First thing on the thread, before the VM exists: the thread's
+    // allocations, limit and pending violation are its own pool
+    // allocator's, not the process-shared `GLOBAL` one, so tests mounted
+    // beside the rest of the suite cannot contaminate each other.
+    let _attached = php_memlimit::attach_thread().expect("a free memlimit slot");
     let sink = Sink::default();
     let ext = php_ext_json::Json;
     let exts: [&dyn Extension; 1] = [&ext];

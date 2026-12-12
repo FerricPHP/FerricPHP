@@ -96,7 +96,9 @@ fn htmlspecialchars(vm: &Vm, args: &[&Value]) -> Option<Value> {
         return None;
     }
     Some(Value::Str(match r {
-        html::Escaped::Unchanged => s.clone(),
+        // `php_escape_html_entities_ex` always allocates the result
+        // (`zend_string_alloc(maxlen, 0)`), even when nothing was escaped.
+        html::Escaped::Unchanged => ZStr::new(s.as_bytes()),
         html::Escaped::Written => out.0.finish(),
         html::Escaped::Empty => ZStr::empty(),
     }))
@@ -523,6 +525,16 @@ fn preg_grep(_vm: &Vm, args: &[&Value]) -> Option<Value> {
 /// `json_encode($value, $flags = 0, $depth = 512)` of a plain value
 /// (the JSON extension's hook declines any other shape).
 fn json_encode(vm: &Vm, args: &[&Value]) -> Option<Value> {
+    // `php_json_encode_array()` runs `php_json_check_stack_limit()` before
+    // encoding any array, an empty one included (ext/json/json_encoder.c):
+    // a leaf answer for an array is only correct while the native stack
+    // provably is not exhausted, so an array takes the framed call — which
+    // runs the check — unless the cached stack state says it is not.
+    if matches!(args.first().map(|v| v.kind()), Some(Kind::Array(_)))
+        && vm.native_stack_exhausted_cached() != Some(false)
+    {
+        return None;
+    }
     crate::ext::json_encode_leaf(args, vm.serialize_precision)
 }
 

@@ -1172,6 +1172,25 @@ impl Vm {
         self.native_stack_exhausted_slow(here)
     }
 
+    /// A read-only [`Vm::native_stack_exhausted`] for a direct (frameless)
+    /// call site: `Some(false)` when the cached stack state says the stack
+    /// is not exhausted, `Some(true)` when it says it is, and `None` while
+    /// the base or the budget is still to be worked out — such a caller must
+    /// then take the route that runs the check itself.
+    #[inline]
+    pub(crate) fn native_stack_exhausted_cached(&self) -> Option<bool> {
+        let marker = 0u8;
+        let here = std::ptr::addr_of!(marker) as usize;
+        let (size, budget) = self.stack_budget?;
+        if size != self.native_stack_size
+            || self.native_stack_base == 0
+            || here > self.native_stack_base
+        {
+            return None;
+        }
+        Some(self.native_stack_base - here > budget)
+    }
+
     /// Whether this nested execution is as deep as one that overflowed this
     /// native stack in the request (`Vm::stack_overflow_mark`).
     #[inline(always)]
@@ -1193,7 +1212,12 @@ impl Vm {
                 // stack whose address range lies outside it).
                 if here <= high && high.saturating_sub(here) <= sz {
                     self.native_stack_base = high;
-                    if self.native_stack_size == (8 << 20) || self.native_stack_size == 0 {
+                    // The default 8 MiB assumes the OS stack: adopt its real
+                    // size. An explicit 0 (`set_native_stack_size(0)`, a
+                    // thread with no stack to speak of) is not "unset": it
+                    // stays 0, so the budget below is 0 and any use of the
+                    // native stack exhausts it.
+                    if self.native_stack_size == (8 << 20) {
                         self.native_stack_size = sz;
                     }
                 } else {

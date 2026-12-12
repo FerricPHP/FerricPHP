@@ -149,8 +149,7 @@ What it costs, against that:
      `typecheck::tests::array_key_exists_namespace_shadow_and_float_fallback`,
      `typecheck::tests::array_key_exists_native_parity_and_side_effects`
      (the last four fail when run alone);
-   - the integration suites: `concat_empty_literal` (2 tests),
-     `str_repeat_one_is_a_new_string_of_the_same_size`;
+   - the integration suites:
      `alloc_count_suite`'s `concat_assign_place` (2 tests) and
      `string_build::concat_assign_on_cv_extends_in_place`,
      `interpolation_converts_parts_in_php_order` (`$s .= $x` allocates a

@@ -1,64 +1,88 @@
 # CURRENT HANDOVER — read first if continuing this work
 
-27-file perf/repair diff is committed as `c3e41e5e` on master. Two test failures
-(one `reinit_for_call`, one `discard`) were diagnosed and fixed; the `discard` fix is
-not yet committed. Full `php-vm` lib suite is green (350/350).
+12 Dec 2026. HEAD `22776126a` on master, 172 commits ahead of `davidbuzz/master`
+(**never push**). The uncommitted bundle described below is committed as of this
+writing; everything after it is backlog.
 
 ## Where we are
-- Branch `master`, no git remote.
-- **`c3e41e5e`** (commit made this session): 27-file repair that restores compilation
-  after the broken `29f444d5`. Includes: `VarStore::find` fast path + resize,
-  `reinit_for_call` slot-reset fix (remove stray `refill_with`), `attach_globals_symbol_table`
-  move from place.rs to vm.rs, `attach_symbol_table` slot-resize fix, `exec/spec` mask fix,
-  optimizer cleanups, `ZStr::from(s.name)` fixes, mbstring/mysqli micro-fixes, and cargo-fmt
-  reflows.
-- **Uncommitted (in flight)**: the `op_return_raw` fix in `exec.rs` that syncs the Main
-  frame's CVs into `self.globals` before releasing the frame at top-level RETURN. Without
-  this, `$g`/`$h` globals are the only holders of their objects and get dropped when
-  `clear_for_reuse` clears the Main frame's CVs — object freed prematurely, causing
-  `discard_releases_the_objects_the_user_tables_hold` to fail ("#2 before discard").
+- Branch `master`, no push ever.
+- **Committed this session** (the 11-file bundle on top of `22776126a`):
+  - `str_repeat` memory-limit parity: bare builtin (`crates/php-vm/src/
+    builtins/string.rs`) mirrors C's `zend_string_safe_falloc` shape —
+    `try_reserve(len * times + 32, aligned to 8)` refused *before* building,
+    `take()` to swallow the recorded violation so the post-call poll does not
+    raise it twice, then one in-place allocation via `ZStr::fill_exact`
+    (`php-runtime/src/string.rs`, new `fill_rest` for the 1-byte memset path);
+    result carries the input's valid-UTF-8 flag (`ZSTR_COPY_CONCAT_PROPERTIES`).
+    Leaf (`direct/misc.rs`) declines >256 bytes. `times < 0` → `vm.std_err`.
+  - `times == 1` shortcuts REMOVED everywhere (leaf + builtin): C 8.5 always
+    allocates; handing the input back would keep an interned one interned.
+  - `htmlspecialchars`/`htmlentities` always allocate: C 8.5
+    `php_escape_html_entities_ex` is `zend_string_alloc(maxlen, 0)` even when
+    nothing is escaped. Three sites build copies (`ZStr::new(input.as_bytes())`):
+    bare builtin, leaf (`direct/extra.rs`), ext (`php-ext-stdstr/src/html.rs
+    ::finish_escaped`). `htmlspecialchars_decode` keeps its `s.clone()` fast
+    path (C has the `memchr('&')` → `zend_string_copy` path).
+  - `native_stack_exhausted_cached()` (`exec.rs`): read-only cached check for
+    frameless call sites + adoption of the real 8 MiB stack size for the
+    default (explicit 0 stays 0).
+  - `json_encode` leaf declines array args unless the cached stack state says
+    it is not exhausted (C's `php_json_check_stack_limit()` runs before any
+    array encode, empty included).
+  - php-ext-json test isolation: `php_memlimit::attach_thread()` at the top of
+    `run()`/`run_configured()` (per-thread pool allocator; a thread that never
+    attached shares the process GLOBAL one) so memory-limit tests do not
+    contaminate each other when mounted beside the suite. Comment updated:
+    under 8M `str_repeat`'s own reservation fails first, php8.5 reports
+    9441280 under both 8M and 16M.
+  - Test updates: `string_semantics.rs` (`bare_string_adapters_rebuild_
+    unchanged_results`, `repeat_one_is_a_new_string_and_zero_and_empty_are_
+    interned_but_negative_counts_fail` — first line `refcount(1)`),
+    `php-ext-stdstr/tests/script.rs` (`unchanged_htmlspecialchars_builds_a_
+    new_string` refcount(2) ×3, `htmlspecialchars_verbatim_prefix` refcount(2)
+    pin — C 8.5 oracle: fresh block + sent arg slot; 8.3's `''` → refcount(1)
+    is a quirk, pin to 8.5).
+  - `ALIGNING_DATA.md`: removed the now-passing baseline entries
+    `concat_empty_literal` (2 tests) + `str_repeat_one_is_a_new_string_of_
+    the_same_size` (lines ~152-153).
+- Verified: targeted suite run 38 passed / 1 failed — the failure is
+  `concat_with_empty_operand_shares_only_for_non_literals`, PRE-EXISTING
+  (fails identically at HEAD via stash), tracked as "string_semantics (1)" in
+  ALIGNING_DATA.md:181. Probes vs oracles byte-identical: `str_repeat_probe`,
+  `html_probe`, `html_probe2`, `verbatim_probe`, and all 9 `memlimit_probe`
+  modes (tried-bytes figures match C exactly: 9441280 / 31461376 / 18878464 /
+  4198400; only diffs are C's `fatal_error_backtraces` frames, which phprust
+  does not print — TODO row ~393, not resolved by this bundle).
 
-## What the discard fix does
-`op_return_raw` (exec.rs): detect `is_main = Rc::ptr_eq(&f.vars, &self.globals)` and,
-when `is_main && fidx <= base`, call `attach_symbol_table()` + `sync_cvs_to_symtab()`
-before `release_top`. This materialises the Main frame's CVs (which hold `$g`, `$h`)
-into `self.globals.slots` **before** `clear_for_reuse` clears them. The static property
-`A::$x` and function static `$s` are not affected (they live in class tables and
-function statics, not the Main frame's CVs).
+## Oracle facts (php8.5.13 -n)
+- Literals interned; `str_repeat($s,1)` → `refcount(1)`;
+  `htmlspecialchars`/`htmlentities` unchanged → `refcount(2)`;
+  `htmlspecialchars_decode` → interned; unchanged-case dumps → `refcount(2)`.
+- 8.3 quirk: `htmlspecialchars('')` → `refcount(1)` not interned — pin to 8.5.
+- ptr_eq assertions only meaningful for block-based inputs (>7 bytes;
+  `INLINE_MAX = 7`).
 
-## Verification status (7 Nov 2026, this session)
-- `cargo test -p php-vm --lib`: **350 passed, 0 failed** ✅ (was 349/1 before the fix)
-- `cargo clippy --all-targets -p php-vm -p php-runtime`: clean (only pre-existing doc_markdown warnings)
-- PHPT Zend/tests: **in progress** (background terminal 6c11e2fa; check with get_terminal_output)
-- Acceptance check: **not yet run**
+## Backlog (in priority order)
+1. **PHPT PFA family — 124 of 207 failures**: placeholder arms of
+   `compile_args_unknown` (`zend_compile.rs:8216-8254`). Correct PFA is `?` or
+   `f(...)` alone. This is the dominant family; biggest single win available.
+2. **wp-mixes** design redo or defer (see memories/).
+3. **MAGIC_CALL v2** (~1.7-2.2× C).
+4. Unexplored: `suite.rs:49 mod json_memory_limit;` (php-cli's own
+   `tests/json_memory_limit.rs` — covers usage that adds up through the real
+   `php` binary; never mounted/run).
+5. Pre-existing `concat_with_empty_operand_shares_only_for_non_literals`:
+   empty non-literal operand should share the other operand, interned stays
+   interned (`php-vm/tests/string_semantics.rs:202`).
 
-## Immediate next steps
-1. Confirm PHPT results from terminal 6c11e2fa.
-2. Run the acceptance check: `scripts/acceptance.sh` (release build in
-   `~/.cache/phprust-perf-acceptance`).
-3. Commit the `op_return_raw` fix:
-   ```sh
-   git add crates/php-vm/src/exec.rs
-   git commit -m "fix(vm): sync Main-frame CVs into globals before frame release
-
-   The implicit top-level RETURN releases the Main frame via
-   clear_for_reuse, which clears its CVs. If the frame's CVs were never
-   synced into self.globals (the normal path for top-level scripts),
-   the only strong references to top-level globals are dropped and
-   objects held solely by those globals are freed prematurely.
-
-   Fix: in op_return_raw, detect the Main frame (vars Rc == self.globals)
-   and call attach_symbol_table() + sync_cvs_to_symtab() before
-   release_top, matching what run_top_level does post-execute but
-   earlier — before the frame is cleared.
-
-   Fixes: discard::tests::discard_releases_the_objects_the_user_tables_hold"
-   ```
-4. Update this handover file with final results.
-
-## Rules (from CLAUDE.md / copilot-instructions)
-- Oracle `/usr/bin/php8.5` ALWAYS with `-d memory_limit=1G`.
-- One build/test at a time; cargo capped at 6 jobs; never `-j` override.
-- `modules/php-src/` read-only; never edit workspace Cargo.toml.
-- Background long runs; don't block turns.
-- clippy pedantic clean; no `unsafe` without justification; doc comments cite php-src refs.
+## Testing
+- `cargo test -p php-cli --test suite -- <filter1> <filter2>` (~19s
+  incremental). php-cli has only 3 test targets: suite, memlimit_suite,
+  alloc_count_suite; php-vm/php-ext-* tests mount via `#[path]` in suite.rs
+  (string_semantics :709, ext-stdstr :231, concat_empty_literal :35,
+  json_memory_limit :49 unexplored).
+- Probes: /tmp/opencode/{str_repeat,memlimit,html,html2,verbatim}_probe.php +
+  `cmp3.py` (strips stack frames / file-line context, compares rust debug php
+  vs php8.5 -n -d extension=mbstring -d memory_limit=1G vs php 8.3).
+- Build check before bench: `pgrep -af "timing.py|cargo|php-server|php -S|
+  ops_bench|rerun"`.
