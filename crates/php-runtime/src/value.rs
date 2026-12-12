@@ -91,6 +91,11 @@ pub mod ty {
     /// `IS_INDIRECT`: a pointer to another zval (a fetch for writing's
     /// result, a symbol table's slot for a compiled variable).
     pub const INDIRECT: u8 = 12;
+    /// `_IS_PLACEHOLDER` (C's value 20): an argument slot a
+    /// `ZEND_SEND_PLACEHOLDER` has marked for partial function
+    /// application — "leave unfilled". No type flags (never counted),
+    /// never otherwise produced.
+    pub const PLACEHOLDER: u8 = 20;
 }
 
 /// Sets of types for [`Value::ty_in`]: one bit per type code
@@ -185,6 +190,7 @@ enum TypeCode {
     Resource = ty::RESOURCE,
     Reference = ty::REFERENCE,
     Indirect = ty::INDIRECT,
+    Placeholder = ty::PLACEHOLDER,
 }
 
 impl TypeCode {
@@ -195,7 +201,7 @@ impl TypeCode {
     #[allow(clippy::inline_always)] // a byte
     const fn of(t: u8) -> TypeCode {
         assert!(
-            t <= ty::REFERENCE || t == ty::INDIRECT,
+            t <= ty::REFERENCE || t == ty::INDIRECT || t == ty::PLACEHOLDER,
             "not a value type code"
         );
         // SAFETY: `t` is one of the discriminants (tested above).
@@ -237,6 +243,23 @@ pub(crate) unsafe fn addref_raw(p: *const u8) {
             debug_assert!(*rc != u32::MAX, "refcount overflow");
             *rc = (*rc).wrapping_add(1);
         }
+    }
+}
+
+/// `Z_TYPE_INFO_P(p) = _IS_PLACEHOLDER` of `ZEND_SEND_PLACEHOLDER`: marks
+/// the argument slot at `p` a partial-function-application placeholder.
+/// Only the type byte is written — the value word is left as it is (the
+/// slot was `IS_UNDEF`, uncounted, so nothing is leaked or dropped).
+///
+/// # Safety
+///
+/// `p` points at a valid `Value` whose slot is empty (`IS_UNDEF`).
+#[cfg_attr(not(debug_assertions), inline(always))]
+#[cfg_attr(debug_assertions, inline)]
+pub unsafe fn set_placeholder_raw(p: *mut u8) {
+    // SAFETY: the caller's; the type byte is at TYPE_OFFSET.
+    unsafe {
+        *p.add(TYPE_OFFSET) = ty::PLACEHOLDER;
     }
 }
 

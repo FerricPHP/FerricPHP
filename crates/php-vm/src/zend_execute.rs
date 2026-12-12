@@ -20876,11 +20876,18 @@ unsafe fn zend_handle_named_arg_at(
         } else {
             let arg = ExecuteData::var_num(call, offset as usize);
             if !(*arg).is_undef() {
+                // (`Z_TYPE_P(arg) == _IS_PLACEHOLDER`: a `?` sent earlier
+                // to the same parameter.)
                 return Err(vm.throw_error(
                     "Error",
                     &format!(
-                        "Named parameter ${} overwrites previous argument",
-                        name.to_string_lossy()
+                        "Named parameter ${} overwrites previous {}",
+                        name.to_string_lossy(),
+                        if (*arg).ty() == php_runtime::ty::PLACEHOLDER {
+                            "placeholder"
+                        } else {
+                            "argument"
+                        }
                     ),
                 ));
             }
