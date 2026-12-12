@@ -202,6 +202,20 @@ impl Sha256 {
         }
     }
 
+    /// The compression function for this CPU: the SHA extensions where
+    /// it has them, else the portable loop.
+    fn transform_fn() -> fn(&mut [u32; 8], &[u8]) {
+        #[cfg(target_arch = "x86_64")]
+        if super::sha256_ni::available() {
+            return |state, block| {
+                // SAFETY: `available()` found the CPU features the
+                // function is compiled for.
+                unsafe { super::sha256_ni::transform(state, block, &K256) }
+            };
+        }
+        Self::transform
+    }
+
     fn transform(state: &mut [u32; 8], block: &[u8]) {
         let mut w = [0u32; 64];
         w[..16].copy_from_slice(&be_words::<16>(block));
@@ -237,8 +251,9 @@ impl Sha256 {
 impl HashState for Sha256 {
     fn update(&mut self, data: &[u8]) {
         let state = &mut self.state;
+        let transform = Self::transform_fn();
         md_update32(&mut self.count, &mut self.buffer, data, |b| {
-            Self::transform(state, b);
+            transform(state, b);
         });
     }
 
@@ -412,5 +427,66 @@ impl HashState for Sha512 {
         r.u64s(&mut self.state);
         r.u64s(&mut self.count);
         r.bytes(&mut self.buffer);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(words: &[u32; 8]) -> String {
+        words.iter().map(|w| format!("{w:08x}")).collect()
+    }
+
+    /// The single padded block of the message "abc".
+    fn abc_block() -> [u8; 64] {
+        let mut block = [0u8; 64];
+        block[..3].copy_from_slice(b"abc");
+        block[3] = 0x80;
+        block[63] = 24;
+        block
+    }
+
+    // The portable loop stays tested on machines where `update` takes
+    // the SHA extensions (FIPS 180-4's "abc" vector).
+    #[test]
+    fn portable_transform() {
+        let mut state = Sha256::new(Sha256Variant::Sha256).state;
+        Sha256::transform(&mut state, &abc_block());
+        assert_eq!(
+            hex(&state),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn sha_extensions_match_the_portable_transform() {
+        if !super::super::sha256_ni::available() {
+            return;
+        }
+        let ni = Sha256::transform_fn();
+        let mut a = Sha256::new(Sha256Variant::Sha256).state;
+        ni(&mut a, &abc_block());
+        assert_eq!(
+            hex(&a),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        // Chained blocks of varied bytes, from every bit pattern of the
+        // state the chain reaches.
+        let mut b = a;
+        let mut x = 0x9e37_79b9_7f4a_7c15_u64;
+        for _ in 0..500 {
+            let mut block = [0u8; 64];
+            for byte in &mut block {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                *byte = x.to_le_bytes()[0];
+            }
+            ni(&mut a, &block);
+            Sha256::transform(&mut b, &block);
+            assert_eq!(a, b);
+        }
     }
 }
