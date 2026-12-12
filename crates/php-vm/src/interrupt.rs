@@ -69,6 +69,17 @@ use crate::vm::{Vm, VmResult};
 /// [`request_interrupt`]), so the executor reads it with one RIP-relative
 /// load instead of going through the GOT.
 static INTERRUPT: AtomicBool = AtomicBool::new(false);
+/// `EG(vm_interrupt)` without ZTS: whether some safe-point work may be due
+/// (see the module docs), and how many threads execute PHP code. Like
+/// [`INTERRUPT`], only touched by the executor's poll and by this crate's
+/// non-inlinable code ("Linkage of the flags" in the module docs), so the
+/// per-instruction poll is a single direct load. Under ZTS the flag is
+/// per thread ([`DUE`]).
+#[cfg(not(feature = "zts"))]
+static SAFE_POINT: SafePoint = SafePoint {
+    due: AtomicBool::new(false),
+    executing: AtomicUsize::new(0),
+};
 
 #[cfg(feature = "zts")]
 thread_local! {
