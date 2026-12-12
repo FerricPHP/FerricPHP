@@ -768,6 +768,30 @@ What it costs, against that:
         `count`, `abs` and `is_int` unchanged, as they are not
         frameless. The remaining +59–101 per quick call is the shell's
         own body — the next gap.
+      - the read path's hook call is gated on the class having hooks
+        (2026-12-12): `read_property` called `native_read_property`
+        unconditionally on every read that reached it — the call, its
+        `hooks.read_property` test and the `prop_ctx` save/restore ran
+        for plain classes too, where the function can only return
+        None. C's `FETCH_OBJ_R` dispatches through the class's handler
+        table, and for a plain class that handler *is*
+        `zend_std_read_property` — the lookup that follows here — so
+        only a hooked class's call can produce a value; hooked classes
+        never reach the slot cache either (`prop_cache_fill_at` bails
+        on a `read_property` hook), so the call is now made only when
+        `cls.hooks` is Some. The save/restore stays as it is: SPL's
+        `read_property` reads `vm.property_context()`, and nested hook
+        calls depend on it. Measured on the dyn-name read probe
+        (dynamic-name reads on a plain class, the reads that reach
+        this path) against the pre-gate binary: 1236 down to 1190
+        instructions per read. The read probes — plain, parent, typed
+        and dynamic reads, `__get`/`__isset`, DateInterval,
+        `__PHP_Incomplete_Class`, ArrayObject, `property_exists` —
+        are byte-identical before and after and match C 8.5 (the one
+        differing line is the `BcMath\Number` branch, present in our
+        build and not loaded by the reference); the frameless sem gate
+        is IDENTICAL on 8.5 and 8.3, and the prop-isset scope/write
+        probes still match their C ground truth.
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
    C's ops would be a port of `ext/opcache/jit`.

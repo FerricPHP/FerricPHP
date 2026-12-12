@@ -478,8 +478,20 @@ impl Vm {
         } else {
             crate::ext::PropCtx::Read
         };
-        if let Some(v) = self.native_read_property(o, name, ctx)? {
-            return Ok(v);
+        // C's `FETCH_OBJ_R` calls `zobj->handlers->read_property` through
+        // the class's handler table, but for a plain class that handler is
+        // `zend_std_read_property` itself — the same lookup that follows
+        // here — so the only classes whose call can produce a value are
+        // the ones with a native `read_property` hook. `native_read_property`
+        // tests exactly that (`hooks.read_property` is None whenever
+        // `cls.hooks` is None), so gate the call on the same test: a plain
+        // class skips it entirely. Hooked classes never reach the slot
+        // cache either (`prop_cache_fill_at` bails on a `read_property`
+        // hook), so this is the whole of their read path.
+        if cls.hooks.is_some() {
+            if let Some(v) = self.native_read_property(o, name, ctx)? {
+                return Ok(v);
+            }
         }
         // The scope is computed only where a value for it can change the
         // outcome. C computes it only on a `properties_info` hit with
