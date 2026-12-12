@@ -857,21 +857,6 @@ impl Vm {
         if let Some(c) = self.bound_decls.get(&key) {
             return Ok(c.clone());
         }
-        // A file loaded again from the script cache declares the same
-        // class under the same generated name: `ZEND_DECLARE_ANON_CLASS`
-        // finds its key in the class table and uses that class
-        // (Zend/tests/bug72594.phpt). A file compiled again numbers its
-        // classes anew, so only a cached copy gets here.
-        let lc = decl.name.to_ascii_lowercase();
-        if let Some(c) = self
-            .classes
-            .get(&lc)
-            .filter(|c| c.flags & cflags::ANON != 0)
-            .cloned()
-        {
-            self.bound_decls.insert(key, c.clone());
-            return Ok(c);
-        }
         let placed = take_order_placeholder(key);
         let cls = self.declare_class(decl, true)?;
         if placed {
