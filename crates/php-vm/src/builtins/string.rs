@@ -669,21 +669,30 @@ fn htmlspecialchars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let cs = opt(a, 2).map(|_| s(a, 2));
     let input = s(a, 0);
     let mut n = Notices::new();
-    let r = html::htmlspecialchars(
+    let r = html::htmlspecialchars_cow(
         input.as_bytes(),
         fl,
         cs.as_ref().map(ZStr::as_bytes),
         de,
         &mut n,
     );
+    let r = match r {
+        std::borrow::Cow::Borrowed(_) => None,
+        std::borrow::Cow::Owned(v) => Some(v),
+    };
     vm.std_notices(n)?;
     // `php_html_entities`: an empty input is the shared empty string
-    // (`RETURN_EMPTY_STRING()`); anything else is a fresh allocation
-    // (`zend_string_alloc(maxlen, 0)`), even when nothing was escaped.
+    // (`RETURN_EMPTY_STRING()`); `escape_html_entities` gives the input
+    // itself back when nothing in it is encoded (`zend_string_copy` once
+    // `html_verbatim_prefix_len()` covers it all; php-src master, where
+    // 8.5 allocates a copy), anything else is a new string.
     if input.is_empty() {
         return Ok(Value::Str(ZStr::empty()));
     }
-    Ok(bytes(r))
+    Ok(match r {
+        None => Value::Str(input),
+        Some(v) => bytes(v),
+    })
 }
 
 fn htmlspecialchars_decode(_vm: &mut Vm, a: &mut Args) -> VmResult<Value> {

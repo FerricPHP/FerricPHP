@@ -260,11 +260,16 @@ impl Vm {
     #[allow(clippy::unnecessary_wraps)]
     pub(crate) fn init_throwable(&mut self, o: &Obj) -> VmResult<()> {
         // `zend_get_executed_filename()`: "[no active file]" when no user
-        // code is running (e.g. `__toString()` of an uncaught exception).
+        // code is running (`__toString()` of an uncaught exception, an
+        // internal function called as a shutdown function).
         let (file, line) = if let Some(o) = self.filename_override() {
             o
-        } else if self.is_executing() {
-            self.current_location()
+        } else if let Some(loc) = self
+            .is_executing()
+            .then(|| self.executed_location())
+            .flatten()
+        {
+            loc
         } else {
             (ZStr::from("[no active file]"), 0)
         };

@@ -895,7 +895,7 @@ fn fiber_body(vm: &mut Vm, s: Suspender, call: PendingCall) {
             if !vm.current_execute_data.is_null() && call.scope.is_none() =>
         {
             // SAFETY: the fiber's bottom frame is current.
-            Some(unsafe { crate::zend_execute::push_internal_call_frame(vm, b) })
+            Some(unsafe { crate::zend_execute::push_internal_call_frame(vm, b, &call.args) })
         }
         _ => None,
     };

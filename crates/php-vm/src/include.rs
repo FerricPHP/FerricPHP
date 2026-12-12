@@ -553,9 +553,16 @@ impl Vm {
             // from `persistent_compile_file`); eval'd code is compiled by
             // `zend_compile_string`, which it does not hook, and runs as
             // compiled. The ops this compile makes are never run (C's ops
-            // are, compiled next): optimizing them is work nothing uses, so
-            // it is not done.
-            optimization_level: 0,
+            // are, compiled next): optimizing them is work nothing uses,
+            // except the dump `opcache.opt_debug_level` asks for, which
+            // shows them as the optimizer left them (`zend_optimize_script`
+            // dumps after its passes: the implicit `RETURN null` after a
+            // final `return` is gone).
+            optimization_level: if !is_eval && self.opcache_dumps() {
+                self.optimization_level()
+            } else {
+                0
+            },
         };
         let anon_base = self.anon_counter;
         let halt_compiler_offset = program.halt_compiler_offset;

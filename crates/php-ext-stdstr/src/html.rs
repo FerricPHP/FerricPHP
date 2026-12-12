@@ -86,13 +86,13 @@ fn htmlspecialchars(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     Ok(Value::Str(res))
 }
 
-/// `php_html_entities` always allocates a new string (`php_escape_html_entities_ex`
-/// calls `zend_string_alloc(maxlen, 0)`), even when nothing was escaped;
-/// the unchanged input is detected by its verbatim prefix without building a
-/// copy to compare, but the result is still a fresh block.
+/// `escape_html_entities()` returns the input itself when nothing needs
+/// encoding (`zend_string_copy` once `html_verbatim_prefix_len()` covers
+/// it all: php-src master, where 8.5 allocates a copy), found without
+/// building a copy to compare; otherwise the string written.
 fn finish_escaped(r: html::Escaped, out: Out, input: &ZStr) -> ZStr {
     match r {
-        html::Escaped::Unchanged => ZStr::new(input.as_bytes()),
+        html::Escaped::Unchanged => ZStr::clone(input),
         html::Escaped::Written => out.finish(),
         html::Escaped::Empty => ZStr::empty(),
     }

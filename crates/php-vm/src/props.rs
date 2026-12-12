@@ -447,7 +447,7 @@ impl Vm {
         // user code; only the two rebinding sites below (the lazy target
         // and a hooked property's backing object) move it, and each
         // re-derives it from the new handle.
-        let mut data = unsafe { object::data(o) };
+        let mut data = object::data(o);
         let dyn_exists = unsafe { data.dynamic_peek().is_some() };
         if !dyn_exists {
             if let Some(slot) = Self::plain_property_slot(data, name, false, Some(dyn_exists)) {
@@ -478,7 +478,7 @@ impl Vm {
                 return self.magic_read(o, name, mode);
             }
             lazy_target = self.lazy_object_for(o, Some(name))?;
-            data = unsafe { object::data(&lazy_target) };
+            data = object::data(&lazy_target);
             &lazy_target
         };
         // Borrowed, not cloned: nothing below moves `cls`.
@@ -514,8 +514,13 @@ impl Vm {
         // scope an interface `cls` implements) can carry no property at
         // all — PHP rejects properties and hook bodies in interfaces. A
         // parentless class with an empty map therefore makes both probes
-        // miss for every possible scope, and computing one is waste.
-        let scope = if cls.prop_map.is_empty() && cls.parent.is_none() {
+        // miss for every possible scope, and computing one is waste. The
+        // map is C's `properties_info`, which holds the static properties
+        // too: a static of the class's own needs the scope for its
+        // visibility ("Accessing static property ... as non static", or
+        // "Cannot access private property", bug #30820).
+        let scope = if cls.prop_map.is_empty() && cls.static_map.is_empty() && cls.parent.is_none()
+        {
             None
         } else {
             self.scope()
@@ -559,7 +564,7 @@ impl Vm {
                 let backing;
                 let o = if pi.hooks.is_some() {
                     backing = self.lazy_backing(o, &pi)?;
-                    data = unsafe { object::data(&backing) };
+                    data = object::data(&backing);
                     &backing
                 } else {
                     o
@@ -716,7 +721,9 @@ impl Vm {
         // no scope) is required for the skip to be sound.
         if cls.prop_map.is_empty()
             && cls.static_map.is_empty()
-            && scope.as_ref().is_none_or(|s| Rc::ptr_eq(s, cls) || s.static_map.is_empty())
+            && scope
+                .as_ref()
+                .is_none_or(|s| Rc::ptr_eq(s, cls) || s.static_map.is_empty())
         {
             return Ok(false);
         }
@@ -1252,7 +1259,7 @@ impl Vm {
             // across user code; only the two rebinding sites below (the
             // lazy target and a hooked property's backing object) move
             // it, and each re-derives it from the new handle.
-            let mut data = unsafe { object::data(o) };
+            let data = object::data(o);
             let dyn_exists = unsafe { data.dynamic_peek().is_some() };
             if !dyn_exists {
                 if let Some(slot) = Self::plain_property_slot(data, name, true, Some(dyn_exists)) {
@@ -1287,14 +1294,14 @@ impl Vm {
         // pair. `fast` also says `lazy_target` does not exist below,
         // which the two `temps` counts reflect.
         let caller = o;
-        let mut data = unsafe { object::data(caller) };
+        let mut data = object::data(caller);
         let fast = data.not_lazy();
         let lazy_target;
         let o: &Obj = if fast {
             caller
         } else {
             lazy_target = self.lazy_object_for_write(caller, name)?;
-            data = unsafe { object::data(&lazy_target) };
+            data = object::data(&lazy_target);
             &lazy_target
         };
         // Borrowed, not cloned: nothing below moves `cls`.
@@ -1307,8 +1314,11 @@ impl Vm {
         // The scope is computed only where a value for it can change the
         // outcome, as in `read_property`: both scope probes require the
         // scope to be a strict ancestor of `cls`, impossible for a
-        // parentless class.
-        let scope = if cls.prop_map.is_empty() && cls.parent.is_none() {
+        // parentless class, and a static property of the class's own
+        // needs it for its visibility (`properties_info` holds the
+        // statics too).
+        let scope = if cls.prop_map.is_empty() && cls.static_map.is_empty() && cls.parent.is_none()
+        {
             None
         } else {
             self.scope()
@@ -1355,7 +1365,7 @@ impl Vm {
                 let backing;
                 let o = if pi.hooks.is_some() {
                     backing = self.lazy_backing(o, &pi)?;
-                    data = unsafe { object::data(&backing) };
+                    data = object::data(&backing);
                     &backing
                 } else {
                     o
@@ -1447,8 +1457,7 @@ impl Vm {
                     // write does one `zend_hash_find`, then assigns in place).
                     if let Some(slot) = dynp.as_mut().and_then(|t| t.get_str_mut(name)) {
                         let cur_ty = slot.ty();
-                        if cur_ty != php_runtime::ty::UNDEF
-                            && cur_ty != php_runtime::ty::REFERENCE
+                        if cur_ty != php_runtime::ty::UNDEF && cur_ty != php_runtime::ty::REFERENCE
                         {
                             old = Some(slot.replace(v.clone()));
                             done = true;
@@ -1765,7 +1774,12 @@ impl Vm {
                 Err(self.inaccessible_error(&cls, &pi, "access"))
             }
             PropLookup::NotFound => {
-                if self.undeclared_prop_check(&cls, name, cls.magic.get.is_some(), scope.as_ref())? {
+                if self.undeclared_prop_check(
+                    &cls,
+                    name,
+                    cls.magic.get.is_some(),
+                    scope.as_ref(),
+                )? {
                     if self.has_magic(o, name, G_GET) {
                         return self.magic_container(o, name);
                     }
@@ -2142,7 +2156,12 @@ impl Vm {
                 Err(self.inaccessible_error(&cls, &pi, "access"))
             }
             PropLookup::NotFound => {
-                if self.undeclared_prop_check(&cls, name, cls.magic.unset.is_some(), scope.as_ref())? {
+                if self.undeclared_prop_check(
+                    &cls,
+                    name,
+                    cls.magic.unset.is_some(),
+                    scope.as_ref(),
+                )? {
                     if self.has_magic(o, name, G_UNSET) {
                         return self.magic_unset(o, name);
                     }
@@ -2280,7 +2299,7 @@ impl Vm {
 
     /// `isset($o->name)` / `empty($o->name)`.
     pub(crate) fn has_property(&mut self, o: &Obj, name: &ZStr, empty: bool) -> VmResult<bool> {
-        let data = unsafe { object::data(o) };
+        let data = object::data(o);
         if let Some(slot) = Self::plain_property_slot(data, name, false, None) {
             let slots = data.slots.borrow();
             if let Some(v) = slots.get(slot).and_then(Value::as_opt) {

@@ -55,7 +55,7 @@ debug_zval_dump('literal');
 }
 
 #[test]
-fn bare_string_adapters_rebuild_unchanged_results() {
+fn bare_str_repeat_rebuilds_and_htmlspecialchars_shares_unchanged_input() {
     let mut vm = Vm::new(&VmOptions::default(), Box::new(std::io::sink()));
     for input in [
         ZStr::new(b"binary\0\xff".to_vec()),
@@ -88,11 +88,10 @@ fn bare_string_adapters_rebuild_unchanged_results() {
         let Owned::Str(escaped) = escaped.into_owned() else {
             panic!("string result");
         };
-        assert_eq!(input.as_bytes(), escaped.as_bytes());
-        // `php_escape_html_entities_ex` always allocates
-        // (`zend_string_alloc(maxlen, 0)`), unchanged input included.
-        assert!(!ZStr::ptr_eq(&input, &escaped));
-        assert!(!escaped.is_interned());
+        // `escape_html_entities()` gives unchanged input back itself
+        // (`zend_string_copy`, php-src master; 8.5 copies).
+        assert!(ZStr::ptr_eq(&input, &escaped));
+        assert_eq!(input.is_interned(), escaped.is_interned());
     }
 }
 

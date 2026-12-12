@@ -305,12 +305,12 @@ fn sprintf_rope_respects_namespaced_and_disabled_functions() {
     );
 }
 
-/// `php_escape_html_entities_ex` always allocates the result
-/// (`zend_string_alloc(maxlen, 0)`), even when nothing was escaped: the
-/// unchanged input is detected by its verbatim prefix, but the result is a
-/// fresh block. Expected output from `/usr/bin/php8.5 -n` (identical on 8.3).
+/// `htmlspecialchars()` returns its argument itself when nothing needs
+/// encoding (php-src master's `escape_html_entities()`: `zend_string_copy`
+/// once `html_verbatim_prefix_len()` covers the input; PHP 8.5 copies), as
+/// ext/standard/tests/strings/htmlspecialchars_unchanged.phpt expects.
 #[test]
-fn unchanged_htmlspecialchars_builds_a_new_string() {
+fn unchanged_htmlspecialchars_preserves_literal_and_dynamic_identity() {
     let out = run(r#"
         $s = str_repeat('abc', 10);
         $s[0] = 'x';
@@ -325,9 +325,9 @@ fn unchanged_htmlspecialchars_builds_a_new_string() {
     "#);
     assert_eq!(
         out,
-        "string(30) \"xbcabcabcabcabcabcabcabcabcabc\" refcount(2)\n\
-         string(5) \"café\" refcount(2)\n\
-         string(28) \"\"it's\" \"it's\" \"it's\" \"it's\" \" refcount(2)\n"
+        "string(30) \"xbcabcabcabcabcabcabcabcabcabc\" refcount(3)\n\
+         string(5) \"café\" interned\n\
+         string(28) \"\"it's\" \"it's\" \"it's\" \"it's\" \" refcount(3)\n"
     );
 }
 
@@ -629,15 +629,13 @@ fn htmlspecialchars_default_charset_follows_ini() {
     );
 }
 
-/// `htmlspecialchars()` always allocates its result (`php_escape_html_entities_ex`:
-/// `zend_string_alloc(maxlen, 0)`), even when nothing needs encoding — the
-/// unchanged input is found by its verbatim prefix, but a fresh block is
-/// built anyway (refcount(2) here: the new block plus the sent argument
-/// slot; `/usr/bin/php8.5 -n` shows the same), the interned empty string
-/// for `''`, and encodes after the verbatim prefix as before: quotes by
-/// flags, UTF-8 kept or substituted, double encoding off, `ENT_DISALLOWED`,
-/// single-byte and partially supported charsets (`/usr/bin/php8.5 -n` for
-/// the encoded results).
+/// `htmlspecialchars()` returns its argument itself when nothing needs
+/// encoding (php-src master's `html_verbatim_prefix_len()` fast path:
+/// `zend_string_copy`, so refcount(3) here; PHP 8.5 copies and shows 2),
+/// the interned empty string for `''`, and encodes after the verbatim
+/// prefix as before: quotes by flags, UTF-8 kept or substituted, double
+/// encoding off, `ENT_DISALLOWED`, single-byte and partially supported
+/// charsets (`/usr/bin/php8.5 -n` for the encoded results).
 #[test]
 fn htmlspecialchars_verbatim_prefix() {
     let out = run(
@@ -651,7 +649,7 @@ fn htmlspecialchars_verbatim_prefix() {
     );
     assert_eq!(
         out,
-        "string(20) \"plain textplain text\" refcount(2)\nstring(0) \"\" interned\n\
+        "string(20) \"plain textplain text\" refcount(3)\nstring(0) \"\" interned\n\
          a&lt;b&gt;&amp;c&quot;d&#039;e|x'y\"z|x'y|caf\u{e9} &amp; t\u{e9}|6f6befbfbd266c743b|ok\u{e9}|\
          &amp; &lt; &amp;bogus;|616263efbfbdefbfbd|e974e9|8140266c743b|it&apos;s"
     );

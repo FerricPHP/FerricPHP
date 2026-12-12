@@ -239,9 +239,14 @@ impl Vm {
         // The message names the constant as declared: the table key's
         // namespace is lowercased (`zend_register_constant()`), `c->name`
         // keeps the declared spelling.
-        let shown = self.const_names.get(name).cloned().unwrap_or_else(|| name.clone());
+        let shown = self
+            .const_names
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.clone());
         if let Some(suffix) = self.deprecated_constants.get(name).cloned() {
-            let mut msg = format!("Constant {} is deprecated", shown.to_string_lossy()).into_bytes();
+            let mut msg =
+                format!("Constant {} is deprecated", shown.to_string_lossy()).into_bytes();
             msg.extend_from_slice(&suffix);
             return self.error_bytes(crate::errors::level::DEPRECATED, &msg);
         }

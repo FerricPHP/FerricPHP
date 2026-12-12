@@ -96,9 +96,9 @@ fn htmlspecialchars(vm: &Vm, args: &[&Value]) -> Option<Value> {
         return None;
     }
     Some(Value::Str(match r {
-        // `php_escape_html_entities_ex` always allocates the result
-        // (`zend_string_alloc(maxlen, 0)`), even when nothing was escaped.
-        html::Escaped::Unchanged => ZStr::new(s.as_bytes()),
+        // `escape_html_entities()`: nothing to encode gives the input
+        // itself (`zend_string_copy`, php-src master).
+        html::Escaped::Unchanged => s.clone(),
         html::Escaped::Written => out.0.finish(),
         html::Escaped::Empty => ZStr::empty(),
     }))

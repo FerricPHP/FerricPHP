@@ -601,7 +601,26 @@ impl Vm {
                 Ok(mut call) => {
                     call.dynamic = true;
                     call.args = args.into_iter().collect();
-                    self.call_pending(call)
+                    // An internal function's frame, with its arguments, is
+                    // the one the code it calls back sees below it
+                    // (`#2 [internal function]: session_write_close()`).
+                    let icall = match &call.func {
+                        crate::func::Func::Builtin(b) if call.scope.is_none() => {
+                            // SAFETY: the request's VM stack is live; no
+                            // frame runs (`EG(current_execute_data)` null).
+                            Some(unsafe {
+                                crate::zend_execute::push_internal_call_frame(self, b, &call.args)
+                            })
+                        }
+                        _ => None,
+                    };
+                    let r = self.call_pending(call);
+                    if let Some(c) = icall {
+                        // SAFETY: pushed above; the frames its callees
+                        // pushed are gone.
+                        unsafe { crate::zend_execute::pop_internal_call_frame(self, c) };
+                    }
+                    r
                 }
                 Err(e) => Err(e),
             };

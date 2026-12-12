@@ -2811,7 +2811,7 @@ impl Vm {
             std::hint::cold_path();
             return None;
         }
-        let data = unsafe { object::data(o) };
+        let data = object::data(o);
         let idx = Self::plain_property_slot(data, name, true, None)?;
         let mut slots = data.slots.borrow_mut();
         let r = match (slots.get_mut(idx).map(Value::kind_mut), rhs.kind()) {

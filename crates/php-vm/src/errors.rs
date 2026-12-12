@@ -91,8 +91,19 @@ fn is_fatal(l: i64) -> bool {
 }
 
 impl Vm {
-    /// The file and line of the currently executing user code.
+    /// The file and line of the currently executing user code ("Unknown"
+    /// on line 0 when none is: `php_error_cb`'s).
     pub fn current_location(&self) -> (ZStr, u32) {
+        // `php_error_cb` with nothing executing.
+        self.executed_location()
+            .unwrap_or_else(|| (ZStr::from("Unknown"), 0))
+    }
+
+    /// `zend_get_executed_filename_ex()` and `zend_get_executed_lineno()`:
+    /// the innermost user code's file and line, `None` when no frame of
+    /// user code is on the stack (an internal function called from the
+    /// engine, as a shutdown function is).
+    pub(crate) fn executed_location(&self) -> Option<(ZStr, u32)> {
         let mut ex = self.current_execute_data;
         if !ex.is_null()
             && self
@@ -116,14 +127,10 @@ impl Vm {
             unsafe {
                 let oa: &crate::zend_execute::OpArray = &*(*ex).func.cast();
                 let op: &crate::zend_op::ZendOp = &*(*ex).opline.cast();
-                return (oa.filename.clone(), op.lineno);
+                return Some((oa.filename.clone(), op.lineno));
             }
         }
-        if let Some(loc) = self.old_frames_location(|f| f.kind() == FrameKind::Builtin) {
-            return loc;
-        }
-        // `php_error_cb` with nothing executing.
-        (ZStr::from("Unknown"), 0)
+        self.old_frames_location(|f| f.kind() == FrameKind::Builtin)
     }
 
     /// The innermost user code's location from the old frames down: the

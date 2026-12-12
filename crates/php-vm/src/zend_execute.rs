@@ -11672,17 +11672,21 @@ fn internal_function(vm: &mut Vm, lc: &ZStr) -> *const InternalFunction {
     })
 }
 
-/// `zend_call_function` of internal function `b` from Rust while code on
-/// C's ops is executing (a fiber's function): its call frame pushed on the
-/// current VM stack (`ZEND_CALL_TOP_FUNCTION`, no arguments) and made
-/// `EG(current_execute_data)`, so the frames its callees push link to it
-/// and backtraces name it. [`pop_internal_call_frame`] undoes it.
+/// `zend_call_function` of internal function `b` from Rust (a fiber's
+/// function, a shutdown function): its call frame pushed on the current
+/// VM stack (`ZEND_CALL_TOP_FUNCTION`, `args` copied in as
+/// `zend_call_function` copies them) and made `EG(current_execute_data)`,
+/// so the frames its callees push link to it and backtraces name it with
+/// its arguments (`#2 [internal function]: session_write_close()`).
+/// [`pop_internal_call_frame`] undoes it.
 ///
 /// # Safety
-/// [`Vm::current_execute_data`] is a live frame.
+/// The current VM stack is live; [`Vm::current_execute_data`] is a live
+/// frame or null.
 pub(crate) unsafe fn push_internal_call_frame(
     vm: &mut Vm,
     b: &std::rc::Rc<crate::func::Builtin>,
+    args: &[Value],
 ) -> *mut ExecuteData {
     use crate::vm_stack::{call_info, CALL_FRAME_SLOT};
     // The record, kept like the function table's (persistent), under a
@@ -11701,30 +11705,39 @@ pub(crate) unsafe fn push_internal_call_frame(
             p
         }),
     };
-    // SAFETY: the caller's; the current stack is live.
+    // SAFETY: the caller's; the current stack is live, the frame sized for
+    // the arguments written into it.
     unsafe {
         let stack = crate::vm_stack::current();
+        #[allow(clippy::cast_possible_truncation)] // an argument count
         let call = (*stack).push_call_frame(
-            CALL_FRAME_SLOT,
+            CALL_FRAME_SLOT + args.len(),
             call_info::TOP | call_info::FUNCTION,
             f.cast(),
-            0,
+            args.len() as u32,
             0,
         );
+        for (i, a) in args.iter().enumerate() {
+            ptr::write(ExecuteData::var_num(call, i), a.clone());
+        }
         (*call).prev_execute_data = vm.current_execute_data;
         vm.current_execute_data = call;
         call
     }
 }
 
-/// Undoes [`push_internal_call_frame`].
+/// Undoes [`push_internal_call_frame`]: the arguments released
+/// (`zend_vm_stack_free_args`), the frame freed.
 ///
 /// # Safety
 /// `call` is the frame it returned, the innermost one.
 pub(crate) unsafe fn pop_internal_call_frame(vm: &mut Vm, call: *mut ExecuteData) {
-    // SAFETY: the caller's.
+    // SAFETY: the caller's; the frame's arguments are the ones written.
     unsafe {
         vm.current_execute_data = (*call).prev_execute_data;
+        for i in 0..(*call).num_args() as usize {
+            ptr::drop_in_place(ExecuteData::var_num(call, i));
+        }
         (*crate::vm_stack::current()).free_call_frame(call);
     }
 }
@@ -11818,7 +11831,10 @@ unsafe fn byref_leaf(
         // (`array_unshift($a, $a)`), whose separation would differ from
         // C's in-place self-reference.
         let k1 = unsafe { (*arg1).kind() };
-        if matches!(k1, php_runtime::Kind::Reference(_) | php_runtime::Kind::Array(_)) {
+        if matches!(
+            k1,
+            php_runtime::Kind::Reference(_) | php_runtime::Kind::Array(_)
+        ) {
             return Ok(None);
         }
         let r = if name == b"array_push" {
