@@ -1351,6 +1351,96 @@ impl Vm {
         }
     }
 
+    /// `zend_accel_compile_pfa` without opcache's script cache
+    /// (`zend_compile_ast(ast, ZEND_USER_FUNCTION, declaring_filename)`):
+    /// the closure a partial application generates (`crate::pfa`), compiled
+    /// from its source as code of the declaring file, the top-level
+    /// closure named `name` (`dynamic_func_defs[0]->function_name`), its
+    /// body on C's ops. `None` when it does not compile to C's ops. A
+    /// compile error in the generated code is the fatal error it reports.
+    pub(crate) fn compile_pfa_closure(
+        &mut self,
+        src: &[u8],
+        filename: &ZStr,
+        name: &ZStr,
+    ) -> VmResult<Option<Rc<crate::func::UserFunction>>> {
+        let src: Rc<[u8]> = Rc::from(src);
+        // (The strings its compile interns stay the request's: the closure
+        // is cached for the request only.)
+        let _gen = ZStr::begin_literal_generation();
+        let program = match self.parse_source(&src, false, false) {
+            Ok(p) => p,
+            Err(e) => {
+                self.report_compile_error(&e.message, filename, e.line, true);
+                return Err(Throw::Fatal);
+            }
+        };
+        let opts = CompileOptions {
+            filename: filename.clone(),
+            is_eval: false,
+            eval_class: None,
+            assertions: self.ini.get_long("zend.assertions"),
+            eval_parent: None,
+            closure_name: Some(name.clone()),
+            strict_types: false,
+            sprintf_builtin: matches!(
+                self.functions.get(b"sprintf".as_slice()),
+                Some(crate::func::Func::Builtin(_))
+            ),
+            array_map_builtin: matches!(
+                self.functions.get(b"array_map".as_slice()),
+                Some(crate::func::Func::Builtin(_))
+            ),
+            strlen_builtin: matches!(
+                self.functions.get(b"strlen".as_slice()),
+                Some(crate::func::Func::Builtin(_))
+            ),
+            special_builtins: self.special_builtins(),
+            anon_base: self.anon_counter,
+            ct_constants: Some(self.ct_constants()),
+            stack_limit: self.compile_stack_limit(),
+            user_opcodes: self.user_opcodes(),
+            optimization_level: 0,
+        };
+        let compiled = {
+            let this: &Vm = self;
+            let table = compiler::TableWithPreloaded(
+                |lc: &[u8]| {
+                    reuse::visible(this, lc, filename.as_bytes(), false)
+                        .map(compiler::FunctionInfo::of)
+                },
+                |lc: &[u8]| match this.functions.get(lc) {
+                    Some(crate::func::Func::User(u)) if Vm::is_preloaded_name(lc) => {
+                        Some(u.clone())
+                    }
+                    _ => None,
+                },
+            );
+            compiler::compile_with_functions(&program, src.clone(), opts, &table)
+        };
+        let unit = match compiled {
+            Ok(u) => u,
+            Err(e) => {
+                self.report_compile_error(&e.message, filename, e.line, e.is_parse);
+                return Err(Throw::Fatal);
+            }
+        };
+        // `zend_emit_recorded_errors()` after the compile.
+        for (level, msg, line) in &unit.warnings {
+            self.error_at(*level, msg, filename, *line)?;
+        }
+        let Some(c) =
+            self.zend_compile_file(&src, filename, &unit, false, Some(Rc::new(program)), false)
+        else {
+            return Ok(None);
+        };
+        if crate::zend_execute::attach_unit_op_arrays(c, filename, &unit).is_none() {
+            return Ok(None);
+        }
+        let f = unit.decls.functions.borrow().first().cloned();
+        Ok(f.filter(|f| f.code.zend.get().is_some()))
+    }
+
     /// The next file compile ([`Vm::compile_source_default`]) keeps its
     /// parse, for [`Vm::compile_zend_ops_for_cache`] to compile the same
     /// file to C's ops from instead of parsing it a second time.
@@ -1389,6 +1479,11 @@ impl Vm {
         let level = self.optimization_level();
         let _dce = crate::zend_compile::DceStatics::new(
             for_cache && level & (1 << 5) != 0 && level & (1 << 13) != 0,
+        );
+        // Its call-graph pass (passes 6 and 7): the partial applications'
+        // constant pre-bound arguments (`zend_dfa_optimize_calls`).
+        let _call_graph = crate::zend_compile::CallGraphPass::new(
+            for_cache && level & (1 << 5) != 0 && level & (1 << 6) != 0,
         );
         let classes = if for_cache {
             // For the script cache, other files' classes are not known

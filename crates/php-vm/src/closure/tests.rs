@@ -234,6 +234,16 @@ fn attribute_closure_error_uses_declaration_line() {
         run("<?php\nfunction g(\n#[A(...)]\n\n$x) {}\n"),
         format!("{msg}5\nStack trace:\n#0 {{main}}\n")
     );
+    // A partial application's argument list is one too
+    // (`ZEND_AST_CALLABLE_CONVERT`), whatever its placeholders.
+    assert_eq!(
+        run("<?php\n#[Attribute(?)]\nclass Foo {\n\n}\n"),
+        format!("{msg}3\nStack trace:\n#0 {{main}}\n")
+    );
+    assert_eq!(
+        run("<?php\n#[Attribute(1, flags: ?)]\nclass Foo {\n\n}\n"),
+        format!("{msg}3\nStack trace:\n#0 {{main}}\n")
+    );
 }
 
 /// `ZEND_ADD_ARRAY_ELEMENT` with an object key raises

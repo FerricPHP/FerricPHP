@@ -1353,9 +1353,36 @@ named under "Verified"). Nothing outside this list belongs to 2a.
       callee is called by `ZEND_DO_FCALL` or `ZEND_DO_FCALL_BY_NAME`,
       never `ZEND_DO_UCALL` (`zend_get_call_op`), and its flags are on
       the op array (`fn_flags`).
-  12. Partial application (`f(?, 1)`, `f(1, ...)`): not compiled
-      (`ZEND_SEND_PLACEHOLDER`, `ZEND_CALLABLE_CONVERT_PARTIAL`). Its run
-      time ran on the old ops and went with them.
+  12. Delivered: partial application (`f(?, 1)`, `f(b: ?)`, `f(1, ...)`)
+      on C's ops. Every call form compiles to its sends,
+      `ZEND_SEND_PLACEHOLDER` for each `?` and `ZEND_CALLABLE_CONVERT_PARTIAL`
+      where the call would be (`zend_compile_args_ex`'s `is_call_partial`,
+      `zend_compile_call_partial`, the PFA's name and `named_positions`
+      literals, two cache slots and the `ZEND_PARTIAL_*` flags), constant
+      expressions included (a static method's `INIT_STATIC_METHOD_CALL`
+      carries `CONST_EXPR_FCC` OR'ed with its count). The op hands the
+      pending call to `Vm::zend_partial_create` (`pfa.rs`, all of
+      `zend_partial.c`): the arguments' check, the parameters' order and
+      required count, `zp_assign_names`, then the closure php-src builds as
+      an AST, rendered as that AST's source (types fully qualified,
+      defaults from `ParamInfo::default_text` in the function's namespace,
+      `#[\SensitiveParameter]` and `#[\NoDiscard]` carried over, the
+      `func_num_args()` split that forwards superfluous arguments) and
+      compiled as code of the declaring file under the PFA's name
+      (`Vm::compile_pfa_closure`, its compile warnings emitted), kept for
+      the request by its source (`EG(partial_function_application_cache)`,
+      cleared at request end); then `zend_create_partial_closure` and
+      `zp_bind` (pre-bound arguments type-checked and coerced under the
+      creating frame's `strict_types`). The targets: functions, methods,
+      closures (`$fn`, rebound with the partial closure), `__call`/
+      `__callStatic` trampolines (`mixed ...$arguments`) and
+      `Closure::__invoke` (no default known). opcache's call-graph DFA
+      pass (passes 6 and 7, the script cache's compile) marks literal
+      positional arguments `const_args`, burned into the closure after
+      their type check. Zend/tests/partial_application: 136 of 138 (debug
+      build); `const_arg_opt` needs C's inlining of a literal-returning
+      call (`f(g(), ?)`), and `map_ptr_last` exceeds the memory limit
+      compiling 4096 functions in a forked child (not PFA's).
   13. Delivered: generator closures run on C's ops, and a generator
       destroyed before it ends runs the `finally` around the yield it is
       suspended at, then the enclosing ones, and nothing else
@@ -1385,8 +1412,7 @@ named under "Verified"). Nothing outside this list belongs to 2a.
       `f(...)`: the call's `INIT` op, then the conversion of its frame,
       `zend_closure_from_frame`; a function called by name has one closure
       a request, `EG(callable_convert_cache)`, remembered at the site).
-      The other opcodes without a handler: `CALLABLE_CONVERT_PARTIAL`
-      and `SEND_PLACEHOLDER` (item 12), `DECLARE_CLASS_DELAYED`,
+      The other opcodes without a handler: `DECLARE_CLASS_DELAYED`,
       `ASSIGN_STATIC_PROP_REF`
       (item 9), `CALL_TRAMPOLINE` (a trampoline's call runs the magic
       method on C's ops through `Vm::call_pending_ex`, not this op),

@@ -1683,7 +1683,9 @@ impl Compiler<'_> {
                 // What `ReflectionAttribute::__toString()` prints for them.
                 let mut texts: Vec<String> = Vec::new();
                 if let Some(al) = &a.args {
-                    if al.is_first_class_callable() {
+                    // `ZEND_AST_CALLABLE_CONVERT`: any placeholder, `(...)`
+                    // or a partial application's (`zend_compile_attributes`).
+                    if al.is_partial() {
                         return self.err(
                             "Cannot create Closure as attribute argument",
                             decl_line.unwrap_or(a.span.line),

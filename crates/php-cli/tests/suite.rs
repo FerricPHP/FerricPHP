@@ -51,6 +51,7 @@ mod php_cli_tests {
     mod memory_size_classes;
     mod multibyte;
     mod opcache_multiprocess;
+    mod partial_application;
     mod release;
     mod server_client_abort;
     mod socket_peek;

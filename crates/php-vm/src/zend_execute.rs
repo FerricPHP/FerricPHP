@@ -6440,6 +6440,279 @@ unsafe fn zend_callable_convert_handler(
     }
 }
 
+/// `ZEND_SEND_PLACEHOLDER`: the argument slot a `?` takes in the pending
+/// call (`result.var`; a named one's, `zend_handle_named_arg`'s, `T2`
+/// `IS_CONST`) made `_IS_PLACEHOLDER` for `ZEND_CALLABLE_CONVERT_PARTIAL`.
+#[inline(never)]
+unsafe fn zend_send_placeholder_handler<const T2: u8>(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    // SAFETY: the pending call's argument slot (or the one
+    // `zend_handle_named_arg` gives), written whole.
+    unsafe {
+        let arg = if T2 == IS_CONST {
+            (*ex).opline = opline.cast();
+            let name = (*rt_constant(opline, (*opline).op2))
+                .as_str()
+                .cloned()
+                .unwrap_or_else(ZStr::empty);
+            zend_handle_named_arg(vm, ex, &name)?.0
+        } else {
+            ex_var((*ex).call, (*opline).result)
+        };
+        // `Z_TYPE_INFO_P(arg) = _IS_PLACEHOLDER` over a clean slot (a
+        // variadic's extra named argument starts as `null`).
+        ptr::write(arg, Value::UNDEF);
+        php_runtime::set_placeholder_raw(arg.cast());
+        next(opline)
+    }
+}
+
+/// The function partial application applies in the pending call `call`
+/// (`call->func`, `call->This`; a closure's call, the closure; a
+/// trampoline, the name it was called by). `None` for a call without one.
+///
+/// # Safety
+/// `call` is a pending call frame; its `func` one of the records.
+#[allow(clippy::cast_ptr_alignment, clippy::too_many_lines)] // the call records' four kinds
+unsafe fn pfa_target(vm: &mut Vm, call: *mut ExecuteData) -> Option<crate::pfa::PfaTarget> {
+    use crate::func::Func;
+    use crate::vm_stack::call_info;
+    // SAFETY: the caller's. A function's op array names the function it
+    // was compiled for (`statics_of`), which its class, the function
+    // table or its closure keeps; a closure's call holds the closure.
+    unsafe {
+        let this = frame_this(call).cloned();
+        let called = if this.is_none() {
+            frame_called_ce(call)
+        } else {
+            None
+        };
+        let user = |oa: &OpArray| {
+            if oa.statics_of.is_null() {
+                return None;
+            }
+            std::rc::Rc::increment_strong_count(oa.statics_of);
+            Some(Func::User(std::rc::Rc::from_raw(oa.statics_of)))
+        };
+        match *(*call).func {
+            ZEND_USER_FUNCTION => {
+                let oa: &OpArray = &*(*call).func.cast::<OpArray>();
+                if (*call).call_info() & call_info::CLOSURE != 0 {
+                    // A closure's call (`&closure->func`): its function and
+                    // scope the closure's. The call's own reference stays
+                    // its, released with the frame.
+                    let o = std::mem::ManuallyDrop::new(
+                        std::mem::transmute::<u64, php_runtime::Obj>(oa.closure_obj),
+                    );
+                    let o: php_runtime::Obj = (*o).clone();
+                    let d = vm.closure_data(&o)?;
+                    return Some(crate::pfa::PfaTarget {
+                        func: d.func,
+                        this,
+                        called,
+                        scope: d.scope,
+                        closure: Some(o),
+                        trampoline: None,
+                        invoke: false,
+                    });
+                }
+                let func = user(oa)?;
+                let scope = if oa.scope_lc.is_some() {
+                    frame_scope(vm, call)
+                } else {
+                    None
+                };
+                Some(crate::pfa::PfaTarget {
+                    func,
+                    this,
+                    called,
+                    scope,
+                    closure: None,
+                    trampoline: None,
+                    invoke: false,
+                })
+            }
+            ZEND_INTERNAL_FUNCTION => Some(crate::pfa::PfaTarget {
+                func: Func::Builtin(
+                    (&(*(*call).func.cast::<InternalFunction>()))
+                        .builtin
+                        .clone(),
+                ),
+                this,
+                called,
+                scope: None,
+                closure: None,
+                trampoline: None,
+                invoke: false,
+            }),
+            MAGIC_CALL => {
+                let rec = &*(*call).func.cast::<MagicCallRec>();
+                let func = user(&*rec.magic_oa)?;
+                Some(crate::pfa::PfaTarget {
+                    func,
+                    this,
+                    called,
+                    scope: frame_scope(vm, call),
+                    closure: None,
+                    trampoline: Some(rec.name.clone()),
+                    invoke: false,
+                })
+            }
+            _ => {
+                let rec = &*(*call).func.cast::<PreparedCall>();
+                let p = rec.call.as_ref()?;
+                // `$closure->__invoke(…)` (`zend_get_closure_invoke_method`):
+                // the internal `Closure::__invoke`, called on the closure.
+                if !p.is_magic_trampoline()
+                    && p.magic_name()
+                        .is_some_and(|m| m.eq_ignore_ascii_case(b"__invoke"))
+                {
+                    if let Some(c) = &p.closure {
+                        return Some(crate::pfa::PfaTarget {
+                            func: p.func.clone(),
+                            this: Some(c.clone()),
+                            called: None,
+                            scope: vm.closure_class(),
+                            closure: None,
+                            trampoline: None,
+                            invoke: true,
+                        });
+                    }
+                }
+                let trampoline = if p.is_magic_trampoline() {
+                    p.magic_name().cloned()
+                } else {
+                    None
+                };
+                Some(crate::pfa::PfaTarget {
+                    func: p.func.clone(),
+                    this: p.this.clone().or(this),
+                    called: p.called.clone().or(called),
+                    scope: p.scope.clone(),
+                    closure: p.closure.clone(),
+                    trampoline,
+                    invoke: false,
+                })
+            }
+        }
+    }
+}
+
+/// `ZEND_CALLABLE_CONVERT_PARTIAL`: the pending call made the Closure of a
+/// partial application (`zend_partial_create`: `op1` the PFA's name,
+/// `op2` the named placeholders' order or the constant arguments,
+/// `extended_value` two cache slots and the `ZEND_PARTIAL_*` flags), its
+/// frame consumed as an internal call's: the arguments taken, the extra
+/// named ones released, a trampoline's record freed, the object or the
+/// closure it held released, the frame freed.
+#[inline(never)]
+#[allow(clippy::too_many_lines, clippy::cast_ptr_alignment)] // C's handler; the call records
+unsafe fn zend_callable_convert_partial_handler(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+) -> Body {
+    use crate::pfa::PfaArg;
+    use crate::vm_stack::call_info;
+    // SAFETY: the pending call, its arguments written; the op's literals
+    // and result slot.
+    unsafe {
+        (*ex).opline = opline.cast();
+        let call = (*ex).call;
+        let oa: &OpArray = &*(*ex).func.cast::<OpArray>();
+        let name = (*rt_constant(opline, (*opline).op1))
+            .as_str()
+            .cloned()
+            .unwrap_or_else(ZStr::empty);
+        let named = if (*opline).op2_type == IS_CONST {
+            (*rt_constant(opline, (*opline).op2)).as_array().cloned()
+        } else {
+            None
+        };
+        // (`Z_EXTRA_P(named_positions)`: an entry of the literal here.)
+        let const_args = if (*opline).op2_type == IS_UNUSED {
+            (*opline).op2
+        } else {
+            named
+                .as_ref()
+                .and_then(|a| a.get_str(crate::zend_compile::PFA_CONST_ARGS_KEY))
+                .and_then(Value::as_int)
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0)
+        };
+        let target = pfa_target(vm, call);
+        // `ZEND_CALL_NUM_ARGS(call)`, `ZEND_CALL_ARG(call, 1)`: taken.
+        let n = (*call).num_args() as usize;
+        let mut argv = Vec::with_capacity(n);
+        for i in 0..n {
+            let p = ExecuteData::var_num(call, i);
+            argv.push(if (*p).ty() == ty::PLACEHOLDER {
+                ptr::write(p, Value::UNDEF);
+                PfaArg::Placeholder
+            } else if (*p).is_undef() {
+                PfaArg::Undef
+            } else {
+                PfaArg::Value(ptr::replace(p, Value::UNDEF))
+            });
+        }
+        (*call).set_num_args(0);
+        let extra = if (*call).call_info() & call_info::HAS_EXTRA_NAMED_PARAMS != 0 {
+            (*call).del_call_flag(call_info::HAS_EXTRA_NAMED_PARAMS);
+            Some(ptr::read(
+                ptr::addr_of!((*call).extra_named_params).cast::<php_runtime::ZArray>(),
+            ))
+        } else {
+            None
+        };
+        let site = crate::pfa::PfaSite {
+            scope: frame_scope(vm, ex),
+            filename: &oa.filename,
+            line: (*opline).lineno,
+            name: &name,
+            flags: (*opline).extended_value & crate::zend_compile::ZEND_PARTIAL_FLAGS,
+            const_args,
+            strict: oa.strict_types,
+        };
+        let r = if let Some(t) = target {
+            vm.zend_partial_create(&site, &t, argv, extra, named.as_ref())
+        } else {
+            drop(argv);
+            drop(extra);
+            Err(vm.throw_error("Error", "Cannot partially apply this callable"))
+        };
+        match *(*call).func {
+            PREPARED_CALL => drop(Box::from_raw(
+                (*call).func.cast_mut().cast::<PreparedCall>(),
+            )),
+            MAGIC_CALL => recycle_magic_rec(
+                vm,
+                Box::from_raw((*call).func.cast_mut().cast::<MagicCallRec>()),
+            ),
+            _ => {}
+        }
+        if (*call).call_info() & call_info::RELEASE_THIS != 0 {
+            release_this(call);
+        } else if (*call).call_info() & call_info::CLOSURE != 0 {
+            release_closure(call);
+        }
+        (*ex).call = (*call).prev_execute_data;
+        (*vm.vm_stack).free_call_frame(call);
+        match r {
+            Ok(v) => {
+                ptr::write(ex_var(ex, (*opline).result), v);
+                next(opline)
+            }
+            Err(e) => {
+                ptr::write(ex_var(ex, (*opline).result), Value::Null);
+                Err(e)
+            }
+        }
+    }
+}
+
 /// `ZEND_DO_FCALL`: the pending call made: a prepared one through the old
 /// frames' protocol with the sent arguments (the call frame
 /// `EG(current_execute_data)` meanwhile), an internal function as
@@ -9268,11 +9541,15 @@ unsafe fn zend_init_static_method_call_const_expr_handler(
             call: Some(pending),
             trampoline: false,
         });
+        // A partial application's arguments are sent to the frame
+        // (`zend_ast_evaluate_arg_list`'s `zend_vm_calc_used_stack` of
+        // them): the count the mark is OR'ed with.
+        let n = (*opline).extended_value & !crate::zend_compile::CONST_EXPR_FCC;
         let frame = (*vm.vm_stack).push_call_frame(
-            CALL_FRAME_SLOT,
+            CALL_FRAME_SLOT + n as usize,
             call_info::FUNCTION,
             Box::into_raw(rec).cast_const().cast(),
-            0,
+            n,
             0,
         );
         (*frame).prev_execute_data = (*ex).call;
@@ -13891,6 +14168,22 @@ impl OpBody for InitFcall {
         unsafe { zend_init_fcall_handler(vm, ex, opline) }
     }
 }
+struct SendPlaceholder<const T2: u8>;
+impl<const T2: u8> OpBody for SendPlaceholder<T2> {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_send_placeholder_handler::<T2>(vm, ex, opline) }
+    }
+}
+struct CallableConvertPartial;
+impl OpBody for CallableConvertPartial {
+    #[inline(always)]
+    unsafe fn body(vm: &mut Vm, ex: *mut ExecuteData, opline: *const ZendOp) -> Body {
+        // SAFETY: the trait's contract.
+        unsafe { zend_callable_convert_partial_handler(vm, ex, opline) }
+    }
+}
 struct SendVal<const T1: u8>;
 impl<const T1: u8> OpBody for SendVal<T1> {
     #[inline(always)]
@@ -16356,6 +16649,11 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
         op::GET_TYPE => by_t1!(GetType),
         op::TICKS => Some(h!(Ticks)),
         op::CALLABLE_CONVERT => Some(h!(CallableConvert)),
+        op::CALLABLE_CONVERT_PARTIAL => Some(h!(CallableConvertPartial)),
+        op::SEND_PLACEHOLDER => match opline.op2_type {
+            IS_CONST => Some(h!(SendPlaceholder<IS_CONST>)),
+            _ => Some(h!(SendPlaceholder<IS_UNUSED>)),
+        },
         op::DECLARE_CONST => match opline.op2_type {
             IS_CONST => Some(h!(DeclareConst<IS_CONST, false>)),
             IS_TMP_VAR | IS_VAR => Some(h!(DeclareConst<IS_TMP_VAR, false>)),
@@ -16552,7 +16850,7 @@ pub fn zend_vm_get_opcode_handler_func(opline: &ZendOp) -> Option<Handler> {
             }
         }
         op::INIT_STATIC_METHOD_CALL
-            if opline.extended_value == crate::zend_compile::CONST_EXPR_FCC =>
+            if opline.extended_value & crate::zend_compile::CONST_EXPR_FCC != 0 =>
         {
             Some(h!(InitStaticMethodCallConstExpr))
         }
@@ -20576,6 +20874,7 @@ unsafe fn unfinished_calls_sent(
                 | op::DO_UCALL
                 | op::DO_FCALL_BY_NAME
                 | op::CALLABLE_CONVERT
+                | op::CALLABLE_CONVERT_PARTIAL
         )
     };
     let mut out = Vec::new();

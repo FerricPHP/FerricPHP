@@ -359,6 +359,8 @@ impl Vm {
         self.bound_decls.clear();
         self.units.clear();
         crate::include::clear_reused_units();
+        // `EG(partial_function_application_cache)`.
+        crate::pfa::clear_request_cache();
         self.parsed_sources.borrow_mut().clear();
         self.anon_counter = 0;
         // The linked classes kept for the next requests may be handed out

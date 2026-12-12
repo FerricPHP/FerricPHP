@@ -1,6 +1,7 @@
 // Derived from php-src Zend/zend_compile.c. Similarity metric to original: 13%
 //   Copyright © Zend Technologies Ltd., a subsidiary company of Perforce Software, Inc., and Contributors.
 //   Authors: Andi Gutmans <andi@php.net>, Zeev Suraski <zeev@php.net>, Nikita Popov <nikic@php.net>
+//   (Zend/zend_partial.h) Authors: Arnaud Le Blanc <arnaud.lb@gmail.com>
 // Rust port: Copyright (c) 2025-2026 David Buzz <davidbuzz@gmail.com>
 // SPDX-License-Identifier: BSD-3-Clause
 
@@ -18,6 +19,10 @@ thread_local! {
     /// dead code elimination (passes 6 and 14 of `opcache.optimization_level`):
     /// [`ZendCompile::dce_unused_statics`].
     static DCE_STATICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the compilation running is opcache's with its call-graph DFA
+    /// pass (passes 6 and 7): `zend_dfa_optimize_calls` marks the literal
+    /// pre-bound arguments of a partial application (`const_args`).
+    static PFA_CONST_ARGS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The line of the innermost statement the last compilation could not
     /// compile (0: none).
     static UNSUPPORTED_LINE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -46,6 +51,31 @@ impl Drop for DceStatics {
         DCE_STATICS.with(|c| c.set(self.0));
     }
 }
+
+/// While alive, the compilations of this thread are opcache's with its
+/// call-graph DFA pass when `on` (the partial applications'
+/// `const_args`, [`ZendCompile::compile_call_partial`]).
+#[derive(Debug)]
+pub struct CallGraphPass(bool);
+
+impl CallGraphPass {
+    /// Sets the mode for the compilations until this is dropped.
+    #[must_use]
+    pub fn new(on: bool) -> Self {
+        CallGraphPass(PFA_CONST_ARGS.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for CallGraphPass {
+    fn drop(&mut self) {
+        PFA_CONST_ARGS.with(|c| c.set(self.0));
+    }
+}
+
+/// The key under which a partial application's `named_positions` literal
+/// carries its `const_args` (C's `Z_EXTRA` of that literal): one no
+/// parameter's name can be.
+pub(crate) const PFA_CONST_ARGS_KEY: &[u8] = b"\0const_args";
 
 /// What the refusal of [`unsupported_site`] was of (empty: not named).
 #[must_use]
@@ -632,6 +662,137 @@ pub struct Internal {
     pub names: Vec<ZStr>,
 }
 
+/// A callee known at compile time, as `zend_compile_args_ex` reads its
+/// `fbc`: each parameter's name (`zend_get_arg_num`) and send mode
+/// (`zend_check_arg_send_type`).
+#[derive(Debug, Clone)]
+struct Fbc {
+    /// `arg_info`: each parameter's name (`None` where this compiler does
+    /// not keep it: a method's), whether it is taken by reference
+    /// (`ZEND_SEND_BY_REF`, or `ZEND_SEND_PREFER_REF` with the next flag)
+    /// and `ZEND_SEND_PREFER_REF`. A variadic parameter is the last.
+    params: Vec<(Option<ZStr>, bool, bool)>,
+    /// `ZEND_ACC_VARIADIC`: the last of `params` is variadic, not counted
+    /// in `num_args`. `None`: not known (an argument past `params` is then
+    /// sent as to a callee not known at compile time, which asks the callee
+    /// when it runs).
+    variadic: Option<bool>,
+    /// A user function's `T`, `last_var` and `num_args`, for
+    /// `zend_vm_calc_used_stack` (`None`: an internal function, whose frame
+    /// is its header and its arguments).
+    user: Option<(u32, u32, u32)>,
+}
+
+impl Fbc {
+    /// A user function of the file, compiled to C's ops: its parameters
+    /// are its first compiled variables (`zend_compile_params`).
+    #[allow(clippy::cast_possible_truncation)] // a few thousand variables at most
+    fn of_user(f: &ZendCompile) -> Fbc {
+        Fbc {
+            params: f
+                .ref_params
+                .iter()
+                .enumerate()
+                .map(|(i, &by_ref)| (f.vars.get(i).cloned(), by_ref, false))
+                .collect(),
+            variadic: Some(f.variadic),
+            user: Some((f.t, f.vars.len() as u32, f.num_args)),
+        }
+    }
+
+    /// An internal function.
+    fn of_internal(info: &Internal) -> Fbc {
+        Fbc {
+            params: info
+                .ref_modes
+                .iter()
+                .enumerate()
+                .map(|(i, &(by_ref, prefer))| (info.names.get(i).cloned(), by_ref, prefer))
+                .collect(),
+            variadic: Some(info.variadic),
+            user: None,
+        }
+    }
+
+    /// A user method: each parameter taken by reference or not, whether
+    /// the last is variadic when that is known; no names.
+    fn of_method(by_ref: &[bool], variadic: Option<bool>) -> Fbc {
+        Fbc {
+            params: by_ref.iter().map(|&r| (None, r, false)).collect(),
+            variadic,
+            user: None,
+        }
+    }
+
+    /// `num_args`: the parameters declared before a variadic one.
+    fn num_args(&self) -> usize {
+        self.params
+            .len()
+            .saturating_sub(usize::from(self.variadic == Some(true)))
+    }
+
+    /// `zend_get_arg_num`: the number of the parameter named `name` (the
+    /// variadic one not included), `Some(None)` for none (`(uint32_t) -1`:
+    /// an unknown name, or one a variadic parameter collects); `None` when
+    /// the parameters' names are not known here.
+    #[allow(clippy::cast_possible_truncation, clippy::option_option)] // known / unknown / none
+    fn arg_num(&self, name: &[u8]) -> Option<Option<u32>> {
+        let declared = &self.params[..self.num_args()];
+        if declared.iter().any(|p| p.0.is_none()) {
+            return None;
+        }
+        Some(
+            declared
+                .iter()
+                .position(|p| p.0.as_ref().is_some_and(|n| n.as_bytes() == name))
+                .map(|i| i as u32 + 1),
+        )
+    }
+
+    /// `zend_check_arg_send_type` of argument `arg_num` (from 1): taken by
+    /// reference, and `ZEND_SEND_PREFER_REF` (past the declared parameters,
+    /// the variadic one's mode, else by value); `None` when it is not known.
+    fn send_mode(&self, arg_num: u32) -> Option<(bool, bool)> {
+        let i = usize::try_from(arg_num.checked_sub(1)?).ok()?;
+        if i < self.num_args() {
+            return self.params.get(i).map(|p| (p.1, p.2));
+        }
+        match self.variadic {
+            Some(true) => self.params.last().map(|p| (p.1, p.2)),
+            Some(false) => Some((false, false)),
+            None => None,
+        }
+    }
+
+    /// `zend_vm_calc_used_stack(num_args, fbc)` in bytes.
+    #[allow(clippy::cast_possible_truncation)]
+    fn used_stack(&self, num_args: u32) -> u32 {
+        let extra = match self.user {
+            Some((t, last_var, fn_num_args)) => t + last_var - fn_num_args.min(num_args),
+            None => 0,
+        };
+        (crate::vm_stack::CALL_FRAME_SLOT as u32 + num_args + extra) * size_of::<Value>() as u32
+    }
+}
+
+/// What `zend_compile_args_ex` gives `zend_compile_call_partial` for the
+/// arguments of a partial application
+/// ([`ZendCompile::compile_args_partial`]).
+#[derive(Debug)]
+struct PartialArgs {
+    /// `arg_count`: the arguments sent by position, placeholders included
+    /// (`...` is not one).
+    arg_count: u32,
+    /// `uses_variadic_placeholder`: `...` is among them.
+    uses_variadic_placeholder: bool,
+    /// `named_positions`: each placeholder sent by name, its ordinal among
+    /// them in syntax order (`None`: `IS_UNDEF`, there is none).
+    named_positions: Option<php_runtime::HashTable>,
+    /// `const_args` (`zend_dfa_optimize_calls`): the positional pre-bound
+    /// arguments (of the first 32) sent as literals.
+    const_args: u32,
+}
+
 type R<T> = Result<T, Unsupported>;
 
 impl ZendCompile {
@@ -883,9 +1044,10 @@ impl ZendCompile {
     /// and `-1` for any other callee. The callee is compiled as a call's,
     /// without the special functions' own ops, a frameless call or
     /// `assert()`'s compile (`zend_compile_call`'s `is_callable_convert`).
-    /// `None` when `e` is not one. (Partial application, `f(?, 1)`, is not
-    /// compiled; `$o?->m(...)` and `new A(...)` are the old compiler's
-    /// compile errors.)
+    /// `None` when `e` is not one. (A partial application, `f(?, 1)`, is
+    /// compiled by its call's own compile, which ends in
+    /// [`Self::compile_call_partial`]; `$o?->m(...)` and `new A(...)` are
+    /// the old compiler's compile errors.)
     fn compile_callable_convert(&mut self, e: &Expr) -> R<Option<Znode>> {
         use php_parser::ast::{ArgList, ClassRef, MemberName};
         let args = match &e.kind {
@@ -2185,8 +2347,13 @@ impl ZendCompile {
     ) -> R<Znode> {
         use php_parser::ast::Callee;
         let fa = std::mem::take(&mut self.call_fa);
-        // A first-class callable's callee (`is_callable_convert`).
+        // A first-class callable's callee, or a partial application (C's
+        // `is_callable_convert`, its arguments `ZEND_AST_CALLABLE_CONVERT`):
+        // the function itself, never `assert()`'s or a special function's
+        // compile.
         let fcc = std::mem::take(&mut self.fcc);
+        let partial = args.is_partial();
+        let cc = fcc || partial;
         // A literal string callee (`'f'()`) is the function's name, fully
         // qualified (`zend_compile_call`: a string `ZEND_AST_ZVAL`, its
         // leading backslash dropped by `zend_resolve_function_name`);
@@ -2213,7 +2380,7 @@ impl ZendCompile {
             let short = name.name.to_ascii_lowercase();
             // `zend_compile_assert` of a call resolved at run time
             // (`ZEND_INIT_NS_FCALL_BY_NAME`).
-            if short == b"assert" && !fcc {
+            if short == b"assert" && !cc {
                 let lc = ZStr::from(resolved.to_ascii_lowercase().as_slice());
                 return self.compile_assert(&resolved, lc, args, Some(short));
             }
@@ -2221,18 +2388,20 @@ impl ZendCompile {
             // references is sent to as an unknown callee is: each send asks
             // the callee, `ARG_SHOULD_BE_SENT_BY_REF`.)
             // (`assert(...)`, a first-class callable, is the function
-            // itself, called as any other.)
+            // itself, called as any other; a partial application calls
+            // nothing here.)
             if self
                 .internal
                 .as_ref()
                 .and_then(|f| (f.0)(&short))
-                .is_some_and(|i| i.refused && !(fcc && short == b"assert"))
+                .is_some_and(|i| i.refused && !partial && !(fcc && short == b"assert"))
             {
                 return Err(unsup());
             }
             let lc = ZStr::from(resolved.to_ascii_lowercase().as_slice());
-            // (No frameless branch for a first-class callable.)
-            return self.compile_ns_call(&resolved, lc, short, args, fa || fcc);
+            // (No frameless branch for a first-class callable or a partial
+            // application.)
+            return self.compile_ns_call(&resolved, lc, short, args, fa || cc);
         }
         let lc = ZStr::from(resolved.to_ascii_lowercase().as_slice());
         let num_args = args.args.len() as u32;
@@ -2247,7 +2416,15 @@ impl ZendCompile {
                 if f.variadic && r.last() == Some(&true) {
                     r.resize(r.len().max(num_args as usize), true);
                 }
-                (f.num_args, f.vars.len() as u32, f.t, r, f.call_notice)
+                let pfa_fbc = partial.then(|| Fbc::of_user(f));
+                (
+                    f.num_args,
+                    f.vars.len() as u32,
+                    f.t,
+                    r,
+                    f.call_notice,
+                    pfa_fbc,
+                )
             })
         else {
             // Declared in the file but not compiled yet (a recursive or
@@ -2264,7 +2441,7 @@ impl ZendCompile {
             }
             return self.compile_call_by_name(&resolved, lc, None, args);
         };
-        let (fn_num_args, fn_last_var, fn_t, ref_params, call_notice) = finalized;
+        let (fn_num_args, fn_last_var, fn_t, ref_params, call_notice, pfa_fbc) = finalized;
         let line = self.line;
         let (init, _) = self.emit_op(
             op::INIT_FCALL,
@@ -2277,6 +2454,9 @@ impl ZendCompile {
             let o = &mut self.ops[init];
             o.result = slot;
             o.lineno = line;
+        }
+        if let Some(pfa_fbc) = pfa_fbc {
+            return self.compile_call_partial(init, args, Some(&pfa_fbc));
         }
         let num_args = self.compile_args_known(args, &ref_params)?;
         // `zend_vm_calc_used_stack(arg_count, fbc)` in bytes, of the
@@ -2531,7 +2711,9 @@ impl ZendCompile {
                 return Ok(false);
             }
             match self.internal.as_ref().and_then(|f| (f.0)(&lc)) {
-                Some(info) if !info.refused => {}
+                // (`assert()` called by name here is a plain call of the
+                // function: a partial application's closure calls it so.)
+                Some(info) if !info.refused || lc.as_slice() == b"assert" => {}
                 Some(_) => return Err(unsup_what(&String::from_utf8_lossy(&lc))),
                 None => return Ok(false),
             }
@@ -2636,9 +2818,12 @@ impl ZendCompile {
     ) -> R<Znode> {
         use php_parser::ast::ArgKind;
         let fa = std::mem::take(&mut self.call_fa);
-        // A first-class callable's callee: the function itself, never its
-        // special compile (`!is_callable_convert`).
+        // A first-class callable's callee, or a partial application: the
+        // function itself, never its special compile
+        // (`!is_callable_convert`).
         let fcc = std::mem::take(&mut self.fcc);
+        let partial = args.is_partial();
+        let cc = fcc || partial;
         let Some(info) = self.internal.as_ref().and_then(|f| (f.0)(lc.as_bytes())) else {
             // Not known at compile time (declared at run time, by an
             // included file or `declare` of another unit): by name
@@ -2647,7 +2832,7 @@ impl ZendCompile {
         };
         // `zend_compile_func_num_args` / `zend_compile_func_get_args`: in a
         // function, without arguments, their own ops.
-        if args.args.is_empty() && !self.function_name.is_empty() && !fcc {
+        if args.args.is_empty() && !self.function_name.is_empty() && !cc {
             let opcode = match lc.as_bytes() {
                 b"func_num_args" => Some(op::FUNC_NUM_ARGS),
                 b"func_get_args" => Some(op::FUNC_GET_ARGS),
@@ -2657,11 +2842,30 @@ impl ZendCompile {
                 return Ok(self.emit_op(opcode, Znode::Unused, Znode::Unused, true).1);
             }
         }
-        if lc.as_bytes() == b"assert" && !std::mem::take(&mut self.in_assert) && !fcc {
+        if lc.as_bytes() == b"assert" && !std::mem::take(&mut self.in_assert) && !cc {
             return self.compile_assert(name, lc, args, None);
         }
-        if info.refused && lc.as_bytes() != b"assert" {
+        // (A partial application calls nothing here: the closure it makes
+        // calls the function, `ZEND_ACC2_FORBID_DYN_CALLS` checked then.)
+        if info.refused && lc.as_bytes() != b"assert" && !partial {
             return Err(unsup_what(&String::from_utf8_lossy(lc.as_bytes())));
+        }
+        // A partial application: `ZEND_INIT_FCALL`, its frame sized when the
+        // arguments are known (`zend_compile_call_partial`).
+        if partial {
+            let pfa_fbc = Fbc::of_internal(&info);
+            let line = self.line;
+            let (init, _) = self.emit_op(
+                op::INIT_FCALL,
+                Znode::Unused,
+                Znode::Const(Value::Str(lc)),
+                false,
+            );
+            let slot = self.alloc_cache_slot();
+            let o = &mut self.ops[init];
+            o.result = slot;
+            o.lineno = line;
+            return self.compile_call_partial(init, args, Some(&pfa_fbc));
         }
         let num_args = args.args.len() as u32;
         // Named arguments passed in the parameters' order are positional
@@ -2724,14 +2928,14 @@ impl ZendCompile {
         }
         // `zend_try_compile_special_func_ex` (`chr()` and `ord()` only
         // for `BP_VAR_R`).
-        if !named && !fcc && !(fa && matches!(lc.as_bytes(), b"chr" | b"ord")) {
+        if !named && !cc && (!fa || !matches!(lc.as_bytes(), b"chr" | b"ord")) {
             if let Some(r) = self.try_compile_special_func(lc.as_bytes(), args) {
                 return r;
             }
         }
         // `find_frameless_function_info`: the first arity that takes the
         // arguments, for a call whose result is read.
-        if let Some(offset) = (!named && !fa && !fcc)
+        if let Some(offset) = (!named && !fa && !cc)
             .then_some(())
             .and_then(|()| frameless_offset(lc.as_bytes(), &info, num_args))
         {
@@ -6058,6 +6262,9 @@ impl ZendCompile {
         let line = self.line;
         let (init, _) = self.emit_op(op::INIT_DYNAMIC_CALL, Znode::Unused, node, false);
         self.ops[init].lineno = line;
+        if args.is_partial() {
+            return self.compile_call_partial(init, args, None);
+        }
         let argc = self.compile_args_unknown(args)?;
         self.ops[init].extended_value = argc;
         self.line = line;
@@ -6102,6 +6309,9 @@ impl ZendCompile {
             let o = &mut self.ops[init];
             o.result = slot;
             o.lineno = line;
+        }
+        if args.is_partial() {
+            return self.compile_call_partial(init, args, None);
         }
         let argc = self.compile_args_unknown(args)?;
         self.ops[init].extended_value = argc;
@@ -7432,6 +7642,12 @@ impl ZendCompile {
         args: &php_parser::ast::ArgList,
         line: u32,
     ) -> R<Znode> {
+        // `new A(...)`, `new A(?)`: "Cannot create Closure for new
+        // expression" (`zend_compile_call_common`), the old compiler's
+        // compile error.
+        if args.is_partial() {
+            return Err(unsup());
+        }
         // `zend_compile_class_ref`: a name (a literal), `self`/`parent`/
         // `static` (an unused `op1` holding the fetch type), or an
         // expression (`ZEND_FETCH_CLASS`, its result an `IS_VAR`).
@@ -7552,6 +7768,8 @@ impl ZendCompile {
         args: &php_parser::ast::ArgList,
         nullsafe: bool,
     ) -> R<Znode> {
+        // `zend_short_circuiting_checkpoint()`.
+        let checkpoint = self.sc_jumps.len();
         let this = matches!(&object.kind, ExprKind::Var(VarName::Name(n)) if &*n.name == b"this");
         let id = match name {
             php_parser::ast::MemberName::Ident(id) => Some(id),
@@ -7629,6 +7847,18 @@ impl ZendCompile {
             (o.op2_type, o.op2) = (IS_CONST, lit);
             o.result = slot;
         }
+        // A partial application (`zend_compile_call_common` returning true),
+        // its arguments sent for the method when it is known (`fbc`,
+        // whatever ops its body is on).
+        if args.is_partial() {
+            // In a nullsafe chain: "Cannot combine nullsafe operator with
+            // Closure creation", the old compiler's compile error.
+            if self.sc_jumps.len() != checkpoint {
+                return Err(unsup());
+            }
+            let fbc = known.map(|(_, (refs, variadic))| Fbc::of_method(&refs, Some(variadic)));
+            return self.compile_call_partial(at, args, fbc.as_ref());
+        }
         // `zend_compile_call_common` with the method known: its arguments
         // sent for it, `ZEND_DO_UCALL` (one whose body is on the old ops:
         // sent for any callee, `ZEND_DO_FCALL`).
@@ -7685,6 +7915,9 @@ impl ZendCompile {
         args: &php_parser::ast::ArgList,
         line: u32,
     ) -> R<Znode> {
+        // `parent::$p::get(...)`, `parent::$p::get(?)`: "Cannot create
+        // Closure for parent property hook call", the old compiler's
+        // compile error.
         if args.is_partial() {
             return Err(unsup());
         }
@@ -7717,9 +7950,6 @@ impl ZendCompile {
         line: u32,
     ) -> R<Znode> {
         let mlc = method.to_ascii_lowercase();
-        if args.is_partial() {
-            return Err(unsup());
-        }
         let v = match self.compile_class_ref_chain(class, line)? {
             ClassNode::Var(v) => v,
             // A constant expression named the class (`(self::class)::m()`,
@@ -7770,6 +8000,9 @@ impl ZendCompile {
             (o.op2_type, o.op2) = op2;
             o.result = slot;
         }
+        if args.is_partial() {
+            return self.compile_call_partial(at, args, None);
+        }
         let argc = self.compile_args_unknown(args)?;
         self.ops[at].extended_value = argc;
         self.line = line;
@@ -7793,9 +8026,6 @@ impl ZendCompile {
         args: &php_parser::ast::ArgList,
         line: u32,
     ) -> R<Znode> {
-        if args.is_partial() {
-            return Err(unsup());
-        }
         // `zend_compile_static_call`: a constant name (`A::{'m'}()`) is the
         // method's name, as an identifier is.
         if let ExprKind::String(s) = &method.kind {
@@ -7830,6 +8060,9 @@ impl ZendCompile {
             (o.op2_type, o.op2) = op2;
             o.result = slot;
         }
+        if args.is_partial() {
+            return self.compile_call_partial(at, args, None);
+        }
         let argc = self.compile_args_unknown(args)?;
         self.ops[at].extended_value = argc;
         self.line = line;
@@ -7855,9 +8088,7 @@ impl ZendCompile {
         line: u32,
     ) -> R<Znode> {
         let mlc = method.to_ascii_lowercase();
-        if args.is_partial() {
-            return Err(unsup());
-        }
+        let partial = args.is_partial();
         // `zend_is_constructor`: the method operand unused (the call runs
         // `ce->constructor`), never bound at compile time.
         let ctor = mlc == b"__construct";
@@ -7936,6 +8167,20 @@ impl ZendCompile {
                 };
             }
         }
+        // A partial application's callee as `zend_get_compatible_func_or_null`
+        // knows it: a method the class being compiled has declared so far
+        // (whatever ops its body is on), or another class's of the file on
+        // C's ops (whether its last parameter is variadic not known here).
+        let pfa_fbc = match (partial, own) {
+            (false, _) => None,
+            (true, true) => self
+                .class_methods
+                .borrow()
+                .iter()
+                .find(|m| m.lc == mlc)
+                .map(|m| Fbc::of_method(&m.ref_params.0, Some(m.ref_params.1))),
+            (true, false) => known.as_deref().map(|r| Fbc::of_method(r, None)),
+        };
         self.line = line;
         let at = self.get_next_op(op::INIT_STATIC_METHOD_CALL);
         let op1 = match &class {
@@ -7967,6 +8212,9 @@ impl ZendCompile {
             (o.op2_type, o.op2) = op2;
             o.result = slot;
         }
+        if partial {
+            return self.compile_call_partial(at, args, pfa_fbc.as_ref());
+        }
         let argc = if let Some(ref_params) = &known {
             self.compile_args_known(args, ref_params)?
         } else {
@@ -7982,6 +8230,302 @@ impl ZendCompile {
         let r = self.get_temporary_variable();
         (self.ops[call].result_type, self.ops[call].result) = (IS_TMP_VAR, r);
         Ok(Znode::Tmp(r))
+    }
+
+    /// `zend_compile_call_common` of a partial application (`f(?, 1)`,
+    /// `$o->m(a: ?, ...)`: arguments of kind `ZEND_AST_CALLABLE_CONVERT`
+    /// that are not a first-class callable's), the call's `INIT` op at
+    /// `init`, the callee `fbc` when it is known at compile time: the
+    /// arguments ([`Self::compile_args_partial`]), then
+    /// `zend_compile_call_partial`: the `INIT` op given the argument count
+    /// (`ZEND_INIT_FCALL` also its frame's size, `zend_vm_calc_used_stack`)
+    /// and `ZEND_CALLABLE_CONVERT_PARTIAL` where the call's op would be,
+    /// its result a temporary: `op1` the closure's name
+    /// ([`Self::partial_name`]), `op2` the `named_positions` array, or
+    /// unused and 0 without one (C's `const_args`, which only its optimizer
+    /// sets), `extended_value` the offset of two cache slots, with
+    /// [`ZEND_PARTIAL_USES_VARIADIC_PLACEHOLDER`] for `...`. No
+    /// `ZEND_CHECK_UNDEF_ARGS`, no `ZEND_EXT_FCALL_BEGIN`/`_END`.
+    ///
+    /// In a constant expression a static method's call is marked
+    /// [`CONST_EXPR_FCC`] (OR'ed with the count), as a first-class
+    /// callable's is: the executor resolves the method as
+    /// `zend_ast_evaluate` does.
+    fn compile_call_partial(
+        &mut self,
+        init: usize,
+        args: &php_parser::ast::ArgList,
+        fbc: Option<&Fbc>,
+    ) -> R<Znode> {
+        use php_parser::ast::ArgKind;
+        // `zend_compile_call_common`.
+        self.ops[init].extended_value = 0;
+        // ("Cannot create Closure for new expression": the old compiler's
+        // compile error.)
+        if self.ops[init].opcode == op::NEW {
+            return Err(unsup());
+        }
+        let pa = self.compile_args_partial(args, fbc)?;
+        // `zend_compile_call_partial`.
+        let init_op = &mut self.ops[init];
+        init_op.extended_value = pa.arg_count;
+        if init_op.opcode == op::INIT_FCALL {
+            // (Emitted for a callee known at compile time only.)
+            let Some(callee) = fbc else {
+                return Err(unsup());
+            };
+            init_op.op1 = callee.used_stack(pa.arg_count);
+        }
+        if self.const_expr
+            && init_op.opcode == op::INIT_STATIC_METHOD_CALL
+            && init_op.op2_type == IS_CONST
+            && init_op.op1_type != crate::zend_op::IS_VAR
+        {
+            init_op.extended_value |= CONST_EXPR_FCC;
+        }
+        let (at, result) = self.emit_op(
+            op::CALLABLE_CONVERT_PARTIAL,
+            Znode::Unused,
+            Znode::Unused,
+            true,
+        );
+        // `zend_alloc_cache_slots(2)`.
+        let slot = self.alloc_cache_slot();
+        self.alloc_cache_slot();
+        // The name's line: the op's (`opline->lineno`); in a constant
+        // expression the `ZEND_AST_CALLABLE_CONVERT` node's, made where the
+        // first placeholder made the arguments one
+        // (`zend_compile_const_expr_fcc`'s `fcc->lineno`).
+        let line = if self.const_expr {
+            args.args
+                .iter()
+                .find(|arg| {
+                    matches!(
+                        arg.kind,
+                        ArgKind::Placeholder
+                            | ArgKind::VariadicPlaceholder
+                            | ArgKind::NamedPlaceholder(_)
+                    )
+                })
+                .map_or(self.ops[at].lineno, |arg| arg.span.line)
+        } else {
+            self.ops[at].lineno
+        };
+        let name = self.partial_name(line);
+        let name = self.add_literal(Value::Str(name));
+        let const_args = pa.const_args;
+        let named = pa.named_positions.map(|mut table| {
+            // (`Z_EXTRA_P(named_positions) = const_args`.)
+            if const_args != 0 {
+                table.insert(
+                    php_runtime::ArrayKey::Str(ZStr::from(PFA_CONST_ARGS_KEY)),
+                    Value::Int(i64::from(const_args)),
+                );
+            }
+            self.add_literal(Value::Array(php_runtime::ZArray::from_table(table)))
+        });
+        let conv = &mut self.ops[at];
+        conv.extended_value = slot;
+        if pa.uses_variadic_placeholder {
+            conv.extended_value |= ZEND_PARTIAL_USES_VARIADIC_PLACEHOLDER;
+        }
+        (conv.op1_type, conv.op1) = (IS_CONST, name);
+        if let Some(named) = named {
+            (conv.op2_type, conv.op2) = (IS_CONST, named);
+        } else {
+            conv.op2 = const_args;
+        }
+        Ok(result)
+    }
+
+    /// `zend_compile_args_ex` with `is_call_partial`: the arguments of a
+    /// partial application. A placeholder is `ZEND_SEND_PLACEHOLDER`, by
+    /// position (`op2` its number, `result` its slot, `EX_NUM_TO_VAR`) or by
+    /// name (`op2` the name, `result` two cache slots; the name added to
+    /// `named_positions` with its ordinal among the named placeholders);
+    /// `...` emits nothing (the conversion's flag). A bound argument is sent
+    /// as a call's: to the parameter the callee declares when it is known
+    /// ([`Self::compile_send_known`]), else as to a callee unknown at
+    /// compile time ([`Self::compile_send_unknown`]). A named argument or
+    /// placeholder that is the known callee's next parameter, none left
+    /// undefined before it, is sent by position ("using named arguments,
+    /// but passing in order"), and is not in `named_positions`. No
+    /// `ZEND_CHECK_UNDEF_ARGS` follows.
+    ///
+    /// The compile errors (argument unpacking, a positional argument after
+    /// a named one, `...` not last or given twice) are the old compiler's.
+    #[allow(clippy::cast_possible_truncation)]
+    fn compile_args_partial(
+        &mut self,
+        args: &php_parser::ast::ArgList,
+        fbc: Option<&Fbc>,
+    ) -> R<PartialArgs> {
+        use php_parser::ast::ArgKind;
+        let mut uses_named_args = false;
+        // Whether arguments may be left undefined (by named ones).
+        let mut may_have_undef = false;
+        let mut uses_variadic_placeholder = false;
+        let mut arg_count = 0u32;
+        let mut named_positions: Option<php_runtime::HashTable> = None;
+        let mut const_args = 0u32;
+        for (i, arg) in args.args.iter().enumerate() {
+            // `arg_num` (`None`: `(uint32_t) -1`) and `arg_name`.
+            let mut arg_num = Some(i as u32 + 1);
+            let mut arg_name: Option<ZStr> = None;
+            // The name written, and the value sent (`None`: a placeholder).
+            let (name, value) = match &arg.kind {
+                // "Cannot use argument unpacking after named arguments",
+                // "Cannot combine partial application and unpacking".
+                ArgKind::Unpack(_) => return Err(unsup()),
+                ArgKind::Named { name, value } => (Some(&name.name[..]), Some(value)),
+                ArgKind::NamedPlaceholder(name) => (Some(&name.name[..]), None),
+                ArgKind::Positional(value) => (None, Some(value)),
+                ArgKind::Placeholder | ArgKind::VariadicPlaceholder => (None, None),
+            };
+            if let Some(name) = name {
+                uses_named_args = true;
+                let name = ZStr::from(name);
+                match fbc.and_then(|callee| callee.arg_num(name.as_bytes())) {
+                    // Using named arguments, but passing in order.
+                    Some(Some(num)) if num == arg_count + 1 && !may_have_undef => {
+                        arg_num = Some(num);
+                        arg_count += 1;
+                    }
+                    Some(num) => {
+                        arg_num = num;
+                        may_have_undef = true;
+                        arg_name = Some(name);
+                    }
+                    // (No callee known, or not its parameters' names.)
+                    None => {
+                        arg_num = None;
+                        may_have_undef = true;
+                        arg_name = Some(name);
+                    }
+                }
+                // ("Variadic placeholder must be last".)
+                if uses_variadic_placeholder {
+                    return Err(unsup());
+                }
+            } else {
+                let variadic = arg.kind == ArgKind::VariadicPlaceholder;
+                // ("Cannot use positional argument after named argument".)
+                if uses_named_args && !variadic {
+                    return Err(unsup());
+                }
+                // ("Variadic placeholder may only appear once", "Variadic
+                // placeholder must be last".)
+                if uses_variadic_placeholder {
+                    return Err(unsup());
+                }
+                // `...`: no op, the conversion's
+                // `ZEND_PARTIAL_USES_VARIADIC_PLACEHOLDER`.
+                if variadic {
+                    uses_variadic_placeholder = true;
+                    continue;
+                }
+                arg_count += 1;
+            }
+            // The argument's slot (from 0) when it is sent by position (one
+            // sent by name has none: wrapping, never read).
+            let slot = arg_num.unwrap_or(arg_count).wrapping_sub(1) as usize;
+            let Some(expr) = value else {
+                // `ZEND_SEND_PLACEHOLDER` (`zend_hash_add`: a name given
+                // twice keeps its first ordinal).
+                if let Some(name) = &arg_name {
+                    let table = named_positions.get_or_insert_with(php_runtime::HashTable::new);
+                    let ordinal = i64::try_from(table.len()).unwrap_or(i64::MAX);
+                    table.add(
+                        php_runtime::ArrayKey::Str(name.clone()),
+                        Value::Int(ordinal),
+                    );
+                }
+                let (at, _) =
+                    self.emit_op(op::SEND_PLACEHOLDER, Znode::Unused, Znode::Unused, false);
+                self.set_send_target(at, arg_name.as_ref(), slot, true);
+                continue;
+            };
+            // A bound argument: sent to the parameter the callee declares
+            // (`fbc && arg_num != (uint32_t) -1`), else as to a callee
+            // unknown at compile time.
+            match fbc
+                .zip(arg_num)
+                .and_then(|(callee, num)| callee.send_mode(num))
+            {
+                Some((by_ref, prefer)) => {
+                    let (opcode, node) = self.compile_send_known(expr, by_ref, prefer)?;
+                    let (at, _) = self.emit_op(opcode, node, Znode::Unused, false);
+                    self.set_send_target(at, arg_name.as_ref(), slot, true);
+                }
+                None => self.compile_send_unknown(expr, arg_name.as_ref(), slot)?,
+            }
+            // `zend_dfa_optimize_calls`: a positional send of a literal.
+            if PFA_CONST_ARGS.with(std::cell::Cell::get) && arg_name.is_none() && slot < 32 {
+                if let Some(o) = self.ops.last() {
+                    if matches!(o.opcode, op::SEND_VAL | op::SEND_VAL_EX)
+                        && o.op1_type == IS_CONST
+                        && o.op2_type != IS_CONST
+                    {
+                        const_args |= 1 << slot;
+                    }
+                }
+            }
+        }
+        Ok(PartialArgs {
+            arg_count,
+            uses_variadic_placeholder,
+            named_positions,
+            const_args,
+        })
+    }
+
+    /// `zend_compile_partial_name`: the name of a partial application's
+    /// closure, `{closure:pfa:<where>:<line>}` (as GH-13550 names closures;
+    /// not unique), after the op array it is declared in: a method's
+    /// `Class::name()`, a function's `name()`, a closure's own name, or the
+    /// file of a script's own code. A constant expression compiled as an op
+    /// array of its own ([`Self::compile_const_expr`]) is named after the op
+    /// array C compiles it in (`CG(active_op_array)`), whose name and
+    /// `__METHOD__` are `function_const` and `method_const`. (A class
+    /// declared inside a method: its constant expressions' are named after
+    /// the method without its class, which neither names.)
+    fn partial_name(&self, line: u32) -> ZStr {
+        let mut out = b"{closure:pfa:".to_vec();
+        let (function, closure) = match &self.function_const {
+            // (A closure's name is `{closure:...}`, no function's can be.)
+            Some(func) => (func, func.as_bytes().starts_with(b"{closure")),
+            None => (&self.function_name, self.in_closure),
+        };
+        if function.is_empty() {
+            // The script's own code: its file.
+            if let Some(file) = &self.filename {
+                out.extend_from_slice(file.as_bytes());
+            }
+        } else if closure {
+            // A closure: its name, without class or parentheses.
+            out.extend_from_slice(function.as_bytes());
+        } else {
+            let method = self
+                .method_const
+                .as_ref()
+                .filter(|method| !method.is_empty());
+            match (&self.function_const, method, &self.class_name) {
+                // `__METHOD__` where the expression is compiled: `Class::name`
+                // in a method, the name in a function.
+                (Some(_), Some(method), _) => out.extend_from_slice(method.as_bytes()),
+                (None, _, Some(class)) => {
+                    out.extend_from_slice(class.as_bytes());
+                    out.extend_from_slice(b"::");
+                    out.extend_from_slice(function.as_bytes());
+                }
+                _ => out.extend_from_slice(function.as_bytes()),
+            }
+            out.extend_from_slice(b"()");
+        }
+        out.push(b':');
+        out.extend_from_slice(line.to_string().as_bytes());
+        out.push(b'}');
+        ZStr::from(out)
     }
 
     /// `zend_compile_args` for a callee known at compile time: each
@@ -8251,102 +8795,142 @@ impl ZendCompile {
                     }
                     continue;
                 }
+                // (A placeholder: a partial application's arguments are
+                // [`Self::compile_args_partial`]'s.)
                 _ => return Err(unsup()),
             };
             let i = arg_count.wrapping_sub(1) as usize;
-            // `$this` (`is_this_fetch`): `ZEND_FETCH_THIS` to a `VAR`, sent
-            // by `ZEND_SEND_VAR_EX`, which makes it a reference for a
-            // parameter taken by reference.
-            if matches!(&e.kind, ExprKind::Var(VarName::Name(n)) if &*n.name == b"this") {
-                self.line = e.span.line;
-                let (at, _) = self.emit_op(op::FETCH_THIS, Znode::Unused, Znode::Unused, false);
-                let r = self.get_temporary_variable();
-                (self.ops[at].result_type, self.ops[at].result) = (crate::zend_op::IS_VAR, r);
-                let (at, _) = self.emit_op(op::SEND_VAR_EX, Znode::Var(r), Znode::Unused, false);
-                self.set_send_target(at, name.as_ref(), i, true);
-                continue;
-            }
-            // An element or property, or an auto global, which the callee
-            // may take by reference: `ZEND_CHECK_FUNC_ARG`, the fetches for
-            // `BP_VAR_FUNC_ARG` (`ZEND_FETCH_*_FUNC_ARG`), `ZEND_SEND_FUNC_ARG`.
-            if matches!(
-                e.kind,
-                ExprKind::Dim { .. }
-                    | ExprKind::Prop {
-                        nullsafe: false,
-                        ..
-                    }
-            ) || is_var_by_name(e)
-            {
-                self.line = e.span.line;
-                let (at, _) = self.emit_op(op::CHECK_FUNC_ARG, Znode::Unused, Znode::Unused, false);
-                self.set_send_target(at, name.as_ref(), i, false);
-                let mut delayed = Vec::new();
-                let n = self.delayed_compile_var_w(e, &mut delayed, FETCH_FUNC_ARG)?;
-                // `zend_compile_var(..., by_ref = 1)`: the property's fetch
-                // makes the reference (`ZEND_FETCH_REF`).
-                if let Some(d) = delayed
-                    .last_mut()
-                    .filter(|d| d.opcode == op::FETCH_OBJ_FUNC_ARG)
-                {
-                    d.ext |= ZEND_FETCH_REF;
-                }
-                // (`zend_delayed_compile_dim(..., by_ref)`:
-                // `ZEND_FETCH_DIM_REF`.)
-                if let Some(d) = delayed
-                    .last_mut()
-                    .filter(|d| d.opcode == op::FETCH_DIM_FUNC_ARG)
-                {
-                    d.ext = ZEND_FETCH_DIM_REF;
-                }
-                self.emit_delayed_w(delayed);
-                let (at, _) = self.emit_op(op::SEND_FUNC_ARG, n, Znode::Unused, false);
-                self.set_send_target(at, name.as_ref(), i, true);
-                continue;
-            }
-            // A static property: `ZEND_CHECK_FUNC_ARG`, then
-            // `ZEND_FETCH_STATIC_PROP_FUNC_ARG` (by reference, `ZEND_FETCH_REF`)
-            // and `ZEND_SEND_FUNC_ARG`.
-            if let ExprKind::StaticProp {
-                class, name: pname, ..
-            } = &e.kind
-            {
-                self.line = e.span.line;
-                let (at, _) = self.emit_op(op::CHECK_FUNC_ARG, Znode::Unused, Znode::Unused, false);
-                self.set_send_target(at, name.as_ref(), i, false);
-                let n = self.compile_static_prop_ref(
-                    class,
-                    pname,
-                    op::FETCH_STATIC_PROP_FUNC_ARG,
-                    e.span.line,
-                )?;
-                let (at, _) = self.emit_op(op::SEND_FUNC_ARG, n, Znode::Unused, false);
-                self.set_send_target(at, name.as_ref(), i, true);
-                continue;
-            }
-            // (A nullsafe property is short-circuited
-            // (`zend_ast_is_short_circuited`): compiled as an expression,
-            // below.)
-            // A call compiled for `BP_VAR_FUNC_ARG`.
-            self.func_arg = matches!(
-                e.kind,
-                ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Pipe { .. }
-            );
-            let n = self.compile_expr(e)?;
-            self.func_arg = false;
-            let opcode = match n {
-                Znode::Cv(_) => op::SEND_VAR_EX,
-                Znode::Var(_) => op::SEND_VAR_NO_REF_EX,
-                _ => op::SEND_VAL_EX,
-            };
-            let (at, _) = self.emit_op(opcode, n, Znode::Unused, false);
-            self.set_send_target(at, name.as_ref(), i, true);
+            self.compile_send_unknown(e, name.as_ref(), i)?;
         }
         if may_have_undef {
             self.emit_op(op::CHECK_UNDEF_ARGS, Znode::Unused, Znode::Unused, false);
         }
         self.extra_named_args = may_have_undef;
         Ok(arg_count)
+    }
+
+    /// `zend_compile_args_ex`'s send of one argument `e` to a callee unknown
+    /// at compile time (no `fbc`, or an argument number it does not know),
+    /// by name (`name`) or as argument `i` (from 0): a send that asks the
+    /// callee when it runs whether the parameter is taken by reference.
+    fn compile_send_unknown(&mut self, e: &Expr, name: Option<&ZStr>, i: usize) -> R<()> {
+        // `$this` (`is_this_fetch`): `ZEND_FETCH_THIS` to a `VAR`, sent
+        // by `ZEND_SEND_VAR_EX`, which makes it a reference for a
+        // parameter taken by reference.
+        if matches!(&e.kind, ExprKind::Var(VarName::Name(n)) if &*n.name == b"this") {
+            self.line = e.span.line;
+            let (at, _) = self.emit_op(op::FETCH_THIS, Znode::Unused, Znode::Unused, false);
+            let r = self.get_temporary_variable();
+            (self.ops[at].result_type, self.ops[at].result) = (crate::zend_op::IS_VAR, r);
+            let (at, _) = self.emit_op(op::SEND_VAR_EX, Znode::Var(r), Znode::Unused, false);
+            self.set_send_target(at, name, i, true);
+            return Ok(());
+        }
+        // An element or property, or an auto global, which the callee
+        // may take by reference: `ZEND_CHECK_FUNC_ARG`, the fetches for
+        // `BP_VAR_FUNC_ARG` (`ZEND_FETCH_*_FUNC_ARG`), `ZEND_SEND_FUNC_ARG`.
+        if matches!(
+            e.kind,
+            ExprKind::Dim { .. }
+                | ExprKind::Prop {
+                    nullsafe: false,
+                    ..
+                }
+        ) || is_var_by_name(e)
+        {
+            self.line = e.span.line;
+            let (at, _) = self.emit_op(op::CHECK_FUNC_ARG, Znode::Unused, Znode::Unused, false);
+            self.set_send_target(at, name, i, false);
+            let mut delayed = Vec::new();
+            let n = self.delayed_compile_var_w(e, &mut delayed, FETCH_FUNC_ARG)?;
+            // `zend_compile_var(..., by_ref = 1)`: the property's fetch
+            // makes the reference (`ZEND_FETCH_REF`).
+            if let Some(d) = delayed
+                .last_mut()
+                .filter(|d| d.opcode == op::FETCH_OBJ_FUNC_ARG)
+            {
+                d.ext |= ZEND_FETCH_REF;
+            }
+            // (`zend_delayed_compile_dim(..., by_ref)`:
+            // `ZEND_FETCH_DIM_REF`.)
+            if let Some(d) = delayed
+                .last_mut()
+                .filter(|d| d.opcode == op::FETCH_DIM_FUNC_ARG)
+            {
+                d.ext = ZEND_FETCH_DIM_REF;
+            }
+            self.emit_delayed_w(delayed);
+            let (at, _) = self.emit_op(op::SEND_FUNC_ARG, n, Znode::Unused, false);
+            self.set_send_target(at, name, i, true);
+            return Ok(());
+        }
+        // A static property: `ZEND_CHECK_FUNC_ARG`, then
+        // `ZEND_FETCH_STATIC_PROP_FUNC_ARG` (by reference, `ZEND_FETCH_REF`)
+        // and `ZEND_SEND_FUNC_ARG`.
+        if let ExprKind::StaticProp {
+            class, name: pname, ..
+        } = &e.kind
+        {
+            self.line = e.span.line;
+            let (at, _) = self.emit_op(op::CHECK_FUNC_ARG, Znode::Unused, Znode::Unused, false);
+            self.set_send_target(at, name, i, false);
+            let n = self.compile_static_prop_ref(
+                class,
+                pname,
+                op::FETCH_STATIC_PROP_FUNC_ARG,
+                e.span.line,
+            )?;
+            let (at, _) = self.emit_op(op::SEND_FUNC_ARG, n, Znode::Unused, false);
+            self.set_send_target(at, name, i, true);
+            return Ok(());
+        }
+        // (A nullsafe property is short-circuited
+        // (`zend_ast_is_short_circuited`): compiled as an expression,
+        // below.)
+        // A call compiled for `BP_VAR_FUNC_ARG`.
+        self.func_arg = matches!(
+            e.kind,
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Pipe { .. }
+        );
+        let n = self.compile_expr(e)?;
+        self.func_arg = false;
+        let opcode = match n {
+            Znode::Cv(_) => op::SEND_VAR_EX,
+            Znode::Var(_) => op::SEND_VAR_NO_REF_EX,
+            _ => op::SEND_VAL_EX,
+        };
+        let (at, _) = self.emit_op(opcode, n, Znode::Unused, false);
+        self.set_send_target(at, name, i, true);
+        Ok(())
+    }
+
+    /// `zend_compile_args_ex`'s send of one argument `e` to a parameter a
+    /// callee known at compile time declares (`fbc && arg_num != -1`),
+    /// taken by reference (`by_ref`: `ARG_SHOULD_BE_SENT_BY_REF`) or not,
+    /// `ZEND_SEND_PREFER_REF` (`prefer`: by reference only when it can be):
+    /// the send's opcode and operand. A call (`zend_is_call`) or `$GLOBALS`
+    /// first, then a variable taken by reference (`ZEND_SEND_REF`), then
+    /// any other expression's value.
+    fn compile_send_known(&mut self, e: &Expr, by_ref: bool, prefer: bool) -> R<(u8, Znode)> {
+        if by_ref {
+            // (`ARG_MUST_BE_SENT_BY_REF` unless `PREFER_REF`.)
+            if let Some(send) = self.compile_call_arg_to_ref(e, !prefer)? {
+                return Ok(send);
+            }
+            if let Some(n) = self.compile_send_ref_var(e)? {
+                return Ok((op::SEND_REF, n));
+            }
+            return self.compile_other_arg_to_ref(e, !prefer);
+        }
+        // By value: a variable or a call's result `ZEND_SEND_VAR`, any
+        // other value (a temporary, a literal) `ZEND_SEND_VAL`.
+        let n = self.compile_expr(e)?;
+        let opcode = if matches!(n, Znode::Cv(_) | Znode::Var(_)) {
+            op::SEND_VAR
+        } else {
+            op::SEND_VAL
+        };
+        Ok((opcode, n))
     }
 
     /// A send's target (and `ZEND_CHECK_FUNC_ARG`'s): a named argument's
@@ -10577,7 +11161,24 @@ pub fn file_functions(stmts: &[Stmt]) -> Vec<(ZStr, u32)> {
 /// a constant expression: the executor then resolves the method as
 /// `zend_ast_evaluate` does (`Vm::const_expr_static_fcc`). C has no such
 /// op: it evaluates the expression's AST.
+///
+/// A partial application's call is marked the same way, the bit OR'ed with
+/// its argument count (`f(?, 1)`: `2 | CONST_EXPR_FCC`): the executor tests
+/// the bit, and the count is `extended_value & !CONST_EXPR_FCC`.
 pub(crate) const CONST_EXPR_FCC: u32 = 1 << 31;
+
+/// `ZEND_PARTIAL_USES_VARIADIC_PLACEHOLDER` (`zend_partial.h`): in
+/// `ZEND_CALLABLE_CONVERT_PARTIAL`'s `extended_value`, the partial
+/// application has a `...` placeholder.
+pub const ZEND_PARTIAL_USES_VARIADIC_PLACEHOLDER: u32 = 1 << 0;
+/// `ZEND_PARTIAL_CACHEABLE_IN_SHM` (`zend_partial.h`): set by opcache's
+/// persistence only, never by the compiler.
+pub const ZEND_PARTIAL_CACHEABLE_IN_SHM: u32 = 1 << 1;
+/// `ZEND_PARTIAL_FLAGS` (`zend_partial.h`): the flags in
+/// `ZEND_CALLABLE_CONVERT_PARTIAL`'s `extended_value`; the rest is the
+/// offset of its two cache slots.
+pub const ZEND_PARTIAL_FLAGS: u32 =
+    ZEND_PARTIAL_USES_VARIADIC_PLACEHOLDER | ZEND_PARTIAL_CACHEABLE_IN_SHM;
 
 /// Whether the callable string `s` names a static method
 /// (`zend_compile_dynamic_call`: its last `:` follows another, not at the
@@ -11343,6 +11944,166 @@ mod tests {
     fn what_is_not_ported_is_unsupported() {
         assert_eq!(compile("<?php $a?->b;").err(), Some(Unsupported));
         assert_eq!(compile("<?php A::$p =& $v;").err(), Some(Unsupported));
+    }
+
+    /// The string literal `op1` of op `o` names.
+    fn literal_str(c: &ZendCompile, o: &ZendOp) -> Vec<u8> {
+        assert_eq!(o.op1_type, IS_CONST);
+        c.literals[o.op1 as usize]
+            .as_str()
+            .expect("a string literal")
+            .as_bytes()
+            .to_vec()
+    }
+
+    #[test]
+    fn a_partial_application_compiles_to_send_placeholder_and_its_conversion() {
+        // `zend_compile_args_ex` and `zend_compile_call_partial` for a
+        // callee not known at compile time.
+        let c = compile("<?php $f = g(1, ?);").expect("compiles");
+        let opcodes: Vec<u8> = c.ops.iter().map(|o| o.opcode).collect();
+        assert_eq!(
+            opcodes,
+            vec![
+                op::INIT_FCALL_BY_NAME,
+                op::SEND_VAL_EX,
+                op::SEND_PLACEHOLDER,
+                op::CALLABLE_CONVERT_PARTIAL,
+                op::ASSIGN,
+                op::RETURN,
+            ]
+        );
+        // The call's two positional arguments.
+        assert_eq!(c.ops[0].extended_value, 2);
+        // The placeholder: argument 2, sent to its slot.
+        let p = &c.ops[2];
+        assert_eq!((p.op1_type, p.op2_type, p.op2), (IS_UNUSED, IS_UNUSED, 2));
+        assert_eq!(p.result, ex_num_to_var(1));
+        // The conversion: a temporary, named after the file's code (no
+        // file name here) and the line, no named placeholders, two cache
+        // slots after the call's one.
+        let conv = &c.ops[3];
+        assert_eq!(conv.result_type, IS_TMP_VAR);
+        assert_eq!(literal_str(&c, conv), b"{closure:pfa::1}".to_vec());
+        assert_eq!((conv.op2_type, conv.op2), (IS_UNUSED, 0));
+        assert_eq!(conv.extended_value, 8);
+        assert_eq!(c.cache_size, 24);
+    }
+
+    #[test]
+    fn named_placeholders_compile_as_c_compiles_them() {
+        // A callee not known: each name sent as written, in
+        // `named_positions` by its order; `...` a flag, no op; no
+        // `ZEND_CHECK_UNDEF_ARGS`.
+        let c = compile("<?php $f = g(?, c: ?, a: 1, b: ?, ...);").expect("compiles");
+        let opcodes: Vec<u8> = c.ops.iter().map(|o| o.opcode).collect();
+        assert_eq!(
+            opcodes,
+            vec![
+                op::INIT_FCALL_BY_NAME,
+                op::SEND_PLACEHOLDER,
+                op::SEND_PLACEHOLDER,
+                op::SEND_VAL_EX,
+                op::SEND_PLACEHOLDER,
+                op::CALLABLE_CONVERT_PARTIAL,
+                op::ASSIGN,
+                op::RETURN,
+            ]
+        );
+        assert_eq!(c.ops[0].extended_value, 1);
+        assert_eq!((c.ops[1].op2_type, c.ops[1].op2), (IS_UNUSED, 1));
+        for at in [2, 3, 4] {
+            assert_eq!(c.ops[at].op2_type, IS_CONST, "op {at} sent by name");
+        }
+        let conv = &c.ops[5];
+        assert_eq!(
+            conv.extended_value & ZEND_PARTIAL_FLAGS,
+            ZEND_PARTIAL_USES_VARIADIC_PLACEHOLDER
+        );
+        assert_eq!(conv.op2_type, IS_CONST);
+        let named = c.literals[conv.op2 as usize]
+            .as_array()
+            .expect("named_positions");
+        assert_eq!(named.len(), 2);
+        assert_eq!(named.get_str("c").and_then(Value::as_int), Some(0));
+        assert_eq!(named.get_str("b").and_then(Value::as_int), Some(1));
+    }
+
+    #[test]
+    fn a_known_callees_named_arguments_in_order_are_positional() {
+        let c = compile(
+            "<?php function g($a, $b, $c) {} $f = g(1, b: ?, c: ?); $h = g(1, c: ?, b: ?);",
+        )
+        .expect("compiles");
+        let g = &c.functions[0].1;
+        // `g(1, b: ?, c: ?)`: in order, all by position, no `named_positions`.
+        assert_eq!(c.ops[0].opcode, op::INIT_FCALL);
+        assert_eq!(c.ops[0].extended_value, 3);
+        // `zend_vm_calc_used_stack(3, g)`.
+        let frame = u32::try_from(CALL_FRAME_SLOT).expect("frame");
+        let last_var = u32::try_from(g.vars.len()).expect("vars");
+        let zval = u32::try_from(size_of::<Value>()).expect("zval");
+        let used = (frame + 3 + g.t + last_var - g.num_args.min(3)) * zval;
+        assert_eq!(c.ops[0].op1, used);
+        assert_eq!(c.ops[1].opcode, op::SEND_VAL);
+        for (at, num) in [(2, 2), (3, 3)] {
+            let o = &c.ops[at];
+            assert_eq!(
+                (o.opcode, o.op2_type, o.op2),
+                (op::SEND_PLACEHOLDER, IS_UNUSED, num)
+            );
+        }
+        assert_eq!(c.ops[4].opcode, op::CALLABLE_CONVERT_PARTIAL);
+        assert_eq!(c.ops[4].op2_type, IS_UNUSED);
+        assert_eq!(c.ops[5].opcode, op::ASSIGN);
+        // `g(1, c: ?, b: ?)`: `c` out of order, then `b` by name too.
+        assert_eq!(c.ops[6].opcode, op::INIT_FCALL);
+        assert_eq!(c.ops[6].extended_value, 1);
+        assert_eq!(c.ops[7].opcode, op::SEND_VAL);
+        for at in [8, 9] {
+            let o = &c.ops[at];
+            assert_eq!((o.opcode, o.op2_type), (op::SEND_PLACEHOLDER, IS_CONST));
+        }
+        let conv = &c.ops[10];
+        assert_eq!(
+            (conv.opcode, conv.op2_type),
+            (op::CALLABLE_CONVERT_PARTIAL, IS_CONST)
+        );
+        let named = c.literals[conv.op2 as usize]
+            .as_array()
+            .expect("named_positions");
+        assert_eq!(named.get_str("c").and_then(Value::as_int), Some(0));
+        assert_eq!(named.get_str("b").and_then(Value::as_int), Some(1));
+    }
+
+    #[test]
+    fn a_partial_application_is_named_after_its_function() {
+        let c = compile("<?php function h() {\n    return g(?);\n}\ng(?);").expect("compiles");
+        let h = &c.functions[0].1;
+        let conv = h
+            .ops
+            .iter()
+            .find(|o| o.opcode == op::CALLABLE_CONVERT_PARTIAL)
+            .expect("the conversion");
+        assert_eq!(literal_str(h, conv), b"{closure:pfa:h():2}".to_vec());
+        // The script's own: an unused result freed.
+        let at = c
+            .ops
+            .iter()
+            .position(|o| o.opcode == op::CALLABLE_CONVERT_PARTIAL)
+            .expect("the conversion");
+        assert_eq!(literal_str(&c, &c.ops[at]), b"{closure:pfa::4}".to_vec());
+        assert_eq!(c.ops[at + 1].opcode, op::FREE);
+    }
+
+    #[test]
+    fn partial_applications_c_refuses_to_compile_are_unsupported() {
+        // "Cannot create Closure for new expression", "Cannot combine
+        // nullsafe operator with Closure creation": the old compiler's
+        // errors. (Unpacking in one is the parser's.)
+        assert_eq!(compile("<?php $f = new A(?);").err(), Some(Unsupported));
+        assert_eq!(compile("<?php $f = $o?->m(?);").err(), Some(Unsupported));
+        assert_eq!(compile("<?php $f = $o?->p->m(?);").err(), Some(Unsupported));
     }
 }
 

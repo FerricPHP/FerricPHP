@@ -33,7 +33,9 @@ pub struct ClosureData {
     pub fake: bool,
     /// `__call` target name for fake closures of magic methods.
     pub magic_name: Option<ZStr>,
-    /// Captured target closure of a partial application, rebound with its wrapper.
+    /// `ZEND_PARTIAL_OF_CLOSURE`: the partial application of a closure, the
+    /// compiled variable of its first bound variable, that closure, which
+    /// a rebinding rebinds with it (`do_closure_bind`).
     pub partial_inner: Option<u32>,
     /// `zend_closure.func` on C's ops: the closure's own copy of its
     /// function's op array, made at its first call there.
@@ -122,7 +124,7 @@ pub(crate) fn zend_closure_call(o: &Obj) -> Option<ZendClosureCall> {
     }
     let internal = data.internal.try_borrow().ok()?;
     let d = internal.as_ref()?.downcast_ref::<ClosureData>()?;
-    if d.fake || d.magic_name.is_some() || d.partial_inner.is_some() {
+    if d.fake || d.magic_name.is_some() {
         return None;
     }
     let Func::User(u) = &d.func else { return None };
@@ -251,7 +253,7 @@ fn init_no_statics() {
 impl Vm {
     /// The `Closure` class (`zend_ce_closure`), looked up by its
     /// lowercase name without building a key.
-    fn closure_class(&self) -> Option<Rc<Class>> {
+    pub(crate) fn closure_class(&self) -> Option<Rc<Class>> {
         self.closure_cls
             .clone()
             .or_else(|| self.classes.get(&b"closure"[..]).cloned())
@@ -319,6 +321,53 @@ impl Vm {
             }
         }
         o
+    }
+
+    /// `zend_create_partial_closure`: the closure of a partial application's
+    /// generated function `f` (`zend_create_closure_ex` with `ZEND_PARTIAL`,
+    /// not fake), bound to `this` unless the function is static, with the
+    /// scope and called scope given; an object without a scope gets the
+    /// dummy scope `Closure`. `partial_of_closure` (`ZEND_PARTIAL_OF_CLOSURE`):
+    /// the partial application of a closure, whose first bound variable is
+    /// that closure, rebound with it (`do_closure_bind`). Its bound
+    /// variables are bound next ([`Vm::zend_closure_bind_var`]).
+    pub(crate) fn zend_create_partial_closure(
+        &mut self,
+        f: &Rc<UserFunction>,
+        scope: Option<Rc<Class>>,
+        called: Option<Rc<Class>>,
+        this: Option<Obj>,
+        partial_of_closure: bool,
+    ) -> Obj {
+        let this = if f.flags & flags::STATIC != 0 {
+            None
+        } else {
+            this
+        };
+        // "use dummy scope if we're binding an object without specifying a
+        // scope".
+        let scope = match scope {
+            None if this.is_some() => self.closure_class(),
+            s => s,
+        };
+        let func = Func::User(f.clone());
+        let data = ClosureData {
+            statics: closure_statics(&func, false, Vec::new()),
+            func,
+            this,
+            scope,
+            called,
+            vars: Vec::new(),
+            fake: false,
+            magic_name: None,
+            partial_inner: if partial_of_closure {
+                f.uses.first().map(|u| u.cv)
+            } else {
+                None
+            },
+            zend: ZendClosureFunc::default(),
+        };
+        self.new_closure_object(data)
     }
 
     /// `zend_closure_bind_var_ex`: bound variable `idx` (its position among
