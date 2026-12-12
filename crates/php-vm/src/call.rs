@@ -2770,6 +2770,14 @@ impl Vm {
         if !self.executor_active || self.frames.len() < 2 {
             return r;
         }
+        // A builtin that ended in a fatal error (or `exit`) bailed out in
+        // C, so `ZEND_VM_FCALL_INTERRUPT_CHECK` never ran: the violation
+        // is not reported a second time (ext/uri's memory model reports
+        // its own, `oom_whatwg_idna_host`).
+        if matches!(r, Err(Throw::Fatal | Throw::Exit)) {
+            let _ = php_memlimit::take();
+            return r;
+        }
         match self.raise_pending_oom() {
             Ok(()) => r,
             Err(e) => Err(e),
