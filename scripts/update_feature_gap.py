@@ -12,9 +12,9 @@ Each row name below maps to one or more path prefixes (relative to the php-src r
 only rewritten when the report contains at least --min-tests tests under its prefixes, so a
 partial run leaves the other rows alone. Rows without a mapping are never touched.
 
-The percentage is passed / total by default (skipped tests count as not passing, since in this
-project a skip usually means a missing extension or SAPI; XFAIL counts as passing); `--denominator ran` excludes skipped
-and borked tests instead.
+The percentage is passed / (total - skipped - borked) by default, as FEATURE_GAP.md defines it (a
+skip is mostly a host without a library, locale or service; XFAIL counts as passing);
+`--denominator all` counts skipped tests as not passing instead.
 
 Out-of-scope tests (status "OUT" in the report, or under a prefix of the scope file,
 default `phpt-scope.txt` at the repository root) are not counted, and rows whose prefixes are
@@ -125,6 +125,7 @@ MAPPING: dict[str, list[str]] = {
         "Zend/tests/is_callable/",
     ],
     "Zend test suite overall": ["Zend/tests/"],
+    "Partial function application": ["Zend/tests/partial_application/"],
     "PHP language test suite overall": [
         "tests/lang/",
         "tests/basic/",
@@ -351,8 +352,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--denominator",
         choices=("all", "ran"),
-        default="all",
-        help="'all': passed/total (default); 'ran': passed/(total - skipped - borked)",
+        default="ran",
+        help="'ran': passed/(total - skipped - borked) (default); 'all': passed/total",
     )
     parser.add_argument(
         "--min-tests", type=int, default=1, help="minimum tests in the report for a row to be updated"
