@@ -435,7 +435,11 @@ mod tests {
     use super::*;
 
     fn hex(words: &[u32; 8]) -> String {
-        words.iter().map(|w| format!("{w:08x}")).collect()
+        use std::fmt::Write;
+        words.iter().fold(String::new(), |mut s, w| {
+            let _ = write!(s, "{w:08x}");
+            s
+        })
     }
 
     /// The single padded block of the message "abc".
