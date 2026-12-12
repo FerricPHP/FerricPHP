@@ -396,10 +396,10 @@ fn getinfo_all(vm: &mut Vm, c: &Curl) -> VmResult<Value> {
     l!("ssl_verifyresult", CURLINFO_PROXY_SSL_VERIFYRESULT);
     s!("scheme", CURLINFO_SCHEME);
     o!("appconnect_time_us", CURLINFO_APPCONNECT_TIME_T);
-    // Keys of a libcurl newer than this one are left out, as php-src's
-    // `#if LIBCURL_VERSION_NUM >= ...` leaves them out of C built here.
-    let linked = php_curl::version::linked_version_num();
-    let since = |name: &str| php_curl::version::min_version(name).is_none_or(|v| linked >= v);
+    // Keys of a libcurl newer than the one built against are left out,
+    // as php-src's `#if LIBCURL_VERSION_NUM >= ...` leaves them out.
+    let built = php_curl::version::build_version_num();
+    let since = |name: &str| php_curl::version::min_version(name).is_none_or(|v| built >= v);
     if since("CURLINFO_QUEUE_TIME_T") {
         o!("queue_time_us", CURLINFO_QUEUE_TIME_T);
     }

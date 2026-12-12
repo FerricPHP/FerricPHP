@@ -80,10 +80,22 @@ fn s(p: *const c_char) -> Vec<u8> {
     }
 }
 
+/// `LIBCURL_VERSION_NUM` as php-src's `#if LIBCURL_VERSION_NUM >= ...`
+/// gates see it: the version of the libcurl headers it is compiled against,
+/// which build.rs takes from pkg-config. Only when pkg-config did not know
+/// libcurl is the loaded library asked, which loads it: libcurl is bound
+/// lazily, and loading it with its dependency tree costs about 6 M
+/// instructions, so the start-up path must not ask.
+#[must_use]
+pub fn build_version_num() -> u32 {
+    option_env!("PHP_LIBCURL_VERSION_NUM")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(loaded_version_num)
+}
+
 /// `version_num` of the libcurl this process runs with
 /// (`curl_version_info(CURLVERSION_NOW)`), 0 when it does not say.
-#[must_use]
-pub fn linked_version_num() -> u32 {
+fn loaded_version_num() -> u32 {
     // SAFETY: returns a pointer to static data (or NULL).
     let p = unsafe { ffi::curl_version_info(ffi::CURLVERSION_NOW) };
     if p.is_null() {
@@ -156,5 +168,18 @@ mod tests {
         assert!(v.age >= 4);
         assert!(v.version.starts_with(b"8."));
         assert!(v.protocols.iter().any(|p| p == b"http"));
+    }
+
+    /// build.rs turns pkg-config's "8.5.0" into `0x080500`, the number the
+    /// library itself reports (the build host runs the libcurl it builds
+    /// against).
+    #[test]
+    fn build_version_is_the_libcurl_built_against() {
+        assert!(
+            option_env!("PHP_LIBCURL_VERSION_NUM").is_some(),
+            "pkg-config knows libcurl"
+        );
+        assert_eq!(build_version_num(), loaded_version_num());
+        assert_eq!(build_version_num() >> 16, 8);
     }
 }

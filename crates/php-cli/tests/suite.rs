@@ -34,6 +34,7 @@ mod php_cli_tests {
     mod closure_constructor;
     mod closure_static_variables;
     mod concat_empty_literal;
+    mod curl_lazy_load;
     mod curl_stream_options;
     mod curl_verbose_log;
     mod dom_register_node_class;
