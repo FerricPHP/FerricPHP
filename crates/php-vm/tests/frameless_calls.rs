@@ -79,29 +79,45 @@ fn only_call_shapes_without_an_error_path_skip_the_frame() {
     let sink = Sink::default();
     let mut vm = Vm::with_extensions(&VmOptions::default(), Box::new(sink.clone()), &[&Probe]);
     let status = vm.run_script(PROBE.as_bytes(), "probe.php");
-    // strpos: offsets outside the haystack throw, "1" is coerced; trim: a
-    // `..` range can warn; dirname: levels below 1 throw; in_array: loose
-    // comparisons with objects (or over long haystacks) and non-scalar
-    // needles; str_replace: growing replacements reserve memory first
-    // (an array of search strings no shorter than the replacement is
-    // frameless), and an array subject is the framed call's;
-    // strtr: a null `$to` is coerced (an array of scalar replacements
-    // without an empty key is frameless);
-    // dynamic calls and named arguments always push the frame. Calls the VM
-    // answers without the handler show the real result instead of a mark:
-    // `chr()` of 0..=255, `ord()` of one byte, `trim()` of one string or
-    // with a character list holding no `..` range, and `strtolower()` of
-    // one string (`frameless_inline`, `quick_eval`, `quick_eval_2`),
-    // `in_array()` of the shapes it accepts (`Vm::frameless_two`: `1` or
-    // nothing where it had no frame), `strpos()` once its name is in the
-    // run-time cache (`1`, and nothing for `false`: the first call, which
-    // fills the cache, has its handler run frameless), and
-    // `is_numeric()` of an array, which is not a frameless shape but takes
-    // the one-argument builtin fast path (`fast_builtin_eval`: `false`,
-    // echoed as ""). Neither pushes a frame.
+    // Each probe line lists, per call, what echoes: a call's real result,
+    // "F" for a frameless handler mark, "B" for a framed one.
+    // `strpos()`: string/string offsets are a quick row (`quick_eval_2`),
+    // in-range offsets real (`1`) and out-of-range ones `false`; offsets
+    // outside the haystack (`4`, `-4`) and a string offset decline to the
+    // frameless handler ("F") or the framed one ("B").
+    // `trim()`: one string and a character list without a `..` range are
+    // quick rows (`quick_eval`, `quick_eval_2`); a string pair whose list
+    // holds no `..` range is a direct leaf (`trim_args`) even when it does
+    // (`trim("a", "a..z")` empties `a` without a notice), and a list that
+    // is not a string coerces to the framed call; `trim("a")` is `a`
+    // either way.
+    // `dirname()`: no quick row, so every call is frameless ("F", levels
+    // below 1 throwing their `ValueError` with the C-verified trace) and a
+    // string level coerces to the framed one.
+    // `in_array()`: quick rows (`in_array_loose`, `in_array_identical`)
+    // answer scalar haystacks and needles of any length -- objects and
+    // nested arrays in the haystack, and an object needle, decline to the
+    // frameless handler; strict mode compares identically (`false` for the
+    // object pair); an int strict flag is not a bool, so the call coerces
+    // to the framed one.
+    // `str_replace()`: scalar arguments are a direct leaf (`replace_values`,
+    // growing replacements included); an array subject declines to the
+    // frameless handler. `strtr()`: no quick row, so every call is
+    // frameless, `null` `$to` included.
+    // `max()`: two ints are a quick row; a string or an array argument
+    // declines to the frameless handler, and a third argument has no row at
+    // all. `strtolower()`: a string is a quick row (`quick_eval`), an int
+    // coerces. `is_numeric()`: a string is a quick row; an array is neither
+    // a frameless shape nor quick, and takes the one-argument builtin fast
+    // path (`fast_builtin_eval`: `false`, echoed as "").
+    // `chr()` of 0..=255 and `ord()` of one byte are quick rows; anything
+    // else (an out-of-range `chr()`, an empty `ord()`) is framed, its
+    // deprecation included. `f()` shows `strpos()`'s offset 9 declining to
+    // the frameless handler inside a real call. Dynamic calls and named
+    // arguments always push the frame.
     assert_eq!(
         output(vm, &sink, status),
-        "F1B1BB\naaaaBB\nFFFBB\n1BB1B1B\nFBFB\nFFB\nFFBB\naBF\nAB65B\nFB\nB\nB\n"
+        "11F1FB\naaaaB\nFFFFB\n1FF1F11B\nxbxxbbxxF\nFFF\n2FFB\naB1\nAB65B\n1F\nB\nB\n"
     );
 }
 

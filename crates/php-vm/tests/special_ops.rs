@@ -362,10 +362,11 @@ echo $f(1), "\n";
     assert_eq!(status, 0, "{output}");
     // Coerced arguments and dynamic calls push the builtin frame. `abs()`
     // of an int or a float is answered without the handler (and without a
-    // frame: `frameless_inline`), so it shows its real result, not "F";
-    // so does `substr()` once its name is in the run-time cache (`x`: the
-    // first call fills the cache, its handler run frameless).
-    assert_eq!(output, "12.5BB\n1B\nF:falsexB:false\nB\n");
+    // frame: `frameless_inline`), so it shows its real result, not "F"; so
+    // are `substr()` with an int offset (and a `null` length) -- a quick
+    // row (`quick_eval_2`, `quick_eval_3`), answered directly on every
+    // call -- while a string offset coerces to the framed call.
+    assert_eq!(output, "12.5BB\n1B\nxxB:false\nB\n");
 }
 
 #[test]

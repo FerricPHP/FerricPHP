@@ -18165,9 +18165,17 @@ unsafe fn flf_quick<const N: u8>(
             None => return None,
         };
         // C's order (`ZEND_FRAMELESS_ICALL_2/3`): the function's write to
-        // the result slot, then `FREE_OPn`, then the interrupt check. (The
-        // slot holds `IS_UNDEF`, so the assignment drops nothing.)
-        *ex_var(ex, (*opline).result) = res;
+        // the result slot, then `FREE_OPn`, then the interrupt check. The
+        // write is raw, as C's is (`ZVAL_NULL(result)` then the handler
+        // writes the result, neither dropping the slot's old value): the
+        // slot may hold a stale duplicate — a `ZEND_ASSIGN` that consumed a
+        // temp source leaves the temp's bits in place (`zend_copy_to_variable`
+        // of `IS_TMP_VAR`: `ZVAL_COPY_VALUE`, no clear, no addref), and the
+        // compiler reuses the slot across statements. Dropping it here would
+        // release the block the consuming variable still owns: the variable's
+        // own release later then decrements a freed block's refcount field —
+        // the free-list link's low half.
+        ptr::write(ex_var(ex, (*opline).result), res);
         for i in 0..N as usize {
             let (o, o_ty, node) = flf_opnd(opline, i as u32);
             if o_ty & (IS_TMP_VAR | IS_VAR) != 0 {

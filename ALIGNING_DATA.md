@@ -861,6 +861,31 @@ What it costs, against that:
         bench is unaffected (83 vs C 82, noise): `FETCH_OBJ_R` on a
         const name hits the prop cache (`prop_cache_read`) and never
         reaches `read_property`.
+      - the frameless quick write is a raw write (2026-12-12):
+        `flf_quick` wrote its result with a Rust dropping assignment,
+        but C's frameless handlers raw-write — `ZVAL_NULL(result)` then
+        the handler's write, neither dropping the slot's old value. The
+        slot can hold a stale duplicate: a `ZEND_ASSIGN` that consumed a
+        temp source leaves the temp's bits in place
+        (`zend_copy_to_variable` of `IS_TMP_VAR` is `ZVAL_COPY_VALUE`,
+        no clear, no addref), and the compiler reuses the slot across
+        statements. The dropping assignment released the block the
+        consuming variable still owns, and the variable's own release
+        later decremented a freed block's refcount field — the
+        free-list link's low half: heap corruption, and on the repro
+        (`foreach` over two strings with `strtolower`/`strtoupper` in
+        the body) a segfault in the allocator. The write is now a raw
+        `ptr::write`, matching C. Verified: the repro runs clean, the
+        five probes (`ccE`, `case_conv`, `cc1`–`cc3`) are byte-identical
+        against `/usr/bin/php8.5` before and after, the crash sweep is
+        clean, and a ~60-shape semantics probe (try/catch,
+        `set_error_handler`, the deprecation and warning texts of
+        `trim`, `in_array`, `dirname`, `strpos`, `chr`, `ord`) is
+        byte-identical on 8.5 and the fixed binary. Two tests pinned
+        pre-quick-path routing and are updated to the verified routing
+        (quick rows, the direct leaves, the frameless handler, the
+        coercion shapes); the trace-fidelity test — C's ground truth for
+        the throwing/warning shapes — is unchanged and still passes.
 7. (Void: the old interpreter is deleted.)
 8. **The JIT:** deleted with the old interpreter (2b, item 31). One on
    C's ops would be a port of `ext/opcache/jit`.
