@@ -173,8 +173,45 @@ and its optimizer runs only for `opcache.opt_debug_level`'s dumps.
    and each area's share of the gap, the costliest functions with calls
    and instructions per call, and `perf stat`'s cycles, instructions per
    cycle and L1 instruction-cache misses. How to run it and read it:
-   "Measuring", "Profiling WordPress and MediaWiki". Not run on the one
-   interpreter yet.
+   "Measuring", "Profiling WordPress and MediaWiki". **Run on the one
+   interpreter 2026-12-13** (release build, all 25 pages, `--profile-only
+   target/release/php`, 926 s): the 25 pages total C 7,637M vs ours
+   15,935M uncached (2.09x) and C 4,836M vs ours 12,756M cached (2.64x).
+   Cached, per request, by area (mean of the pages):
+   - WordPress (13 pages, C 226.9M vs ours 603.0M, gap 376.1M):
+     **VM interpreter/handlers/calls 71.3% of the gap** (ours 406.1M:
+     calls and returns 288.3M, dispatch and other handlers 117.7M,
+     against C's 137.9M); values copies/releases/GC 9.0%; arrays 6.4%;
+     strings and memory copies 5.8%; builtins 4.2%; allocation is
+     *below* C (-1.8%). Objects and properties: 0.9%.
+   - MediaWiki (12 pages, C 157.2M vs ours 409.7M, gap 252.5M): VM
+     51.9%; strings and memory copies 13.0%; other 9.5%; builtins 8.4%;
+     values 6.1%; code loading 4.9%; objects and properties 2.3%;
+     arrays again below C (-1.2%).
+   - The costliest of ours (WP cached, per request):
+     `Frame::sync_cvs_to_symtab` 29.0M (57k calls, 509 instr/call) and
+     `BindGlobal'2` 25.1M (407 instr/call) -- the step 4 mechanism, the
+     values moved between the frame and the global table; then
+     `place::descend` 18.8M + `descend_slot` 13.3M; the builtin call
+     machinery `zend_icall_direct_ex` 15.2M, `zend_leave_full` 13.5M,
+     `DoFcall<false>'2` 7.2M, `DoIcall<false>'2` 5.4M,
+     `call_builtin_impl` 4.2M (2b, C and E); `FeFetchR'2` 12.5M;
+     `drop_counted` 11.5M (1.08M calls); `ZArray::separate` 11.3M;
+     `flush_diags` 8.3M; `is_identical` 8.0M vs C's 4.1M (99 vs 19
+     instr/call -- C's `zend_is_identical` is specialised).
+   - C's own top (WP cached): `execute_ex` 46.2M (15.4M instr per user
+     function call), `zend_hash_find` 8.5M, `zend_array_dup` 7.1M,
+     `zend_hash_lookup` 5.2M; hashing totals are equal in absolute
+     terms (15.3M vs 15.1M) -- not a gap area.
+   - `perf stat` (native, JIT off both, mean of 5): ours runs 2.75x
+     C's cycles on the cached requests with 4.28x the L1 instruction
+     misses (706M vs 165M total) -- the gap is instructions and
+     instruction-fetch footprint, not stalls.
+   The largest share of the gap is the VM's call machinery; within it
+   the largest single structure is the frame/global-table moving of
+   step 4 (54M of the 376M WP gap in two symbols alone, before
+   `descend`'s share). Step 5 (objects) is not indicated: objects and
+   properties are 0.9% of the WP gap.
 6. **Implemented on the property and builtin paths, as fast paths of our
    own design** (they are not C's structures, so none counts toward a
    step: rule 3):
@@ -358,7 +395,15 @@ Each step is one structure, ported whole and exactly. `zval` comes
 first: every other structure in scope holds `zval`s, so none of them can
 be exactly C's before it is. After it, the order is the excess over C in
 a warm WordPress request (instructions, callgrind, ours less C's
-equivalent), as measured when this spec was first written.
+equivalent), as measured when this spec was first written. The fresh
+profile of 2026-12-13 (Faster item 5) re-measures it on the one
+interpreter: the VM's call machinery is the largest share of the gap
+(71.3% of WordPress's cached-request gap), and within it the largest
+single structure is step 4's frame/global-table moving (the two
+costliest symbols of ours are `sync_cvs_to_symtab` and `BindGlobal`,
+54M of the 376M gap); step 5 (objects and properties) is 0.9% of the
+gap and is not indicated next. The order below stands; the profile
+confirms step 4 as the next step and deprioritises step 5.
 
 | # | Area | Structure that becomes C's | Status |
 |---|---|---|---|
