@@ -468,6 +468,14 @@ const ITER_MASK: u32 = 0x3f << ITER_SHIFT;
 const ITER_OVERFLOW: u32 = 0x3f;
 /// The chain heads are reset (`HT_HASH_RESET`): every key lookup misses,
 /// iteration sees the elements ([`ZArray::index_reset`]). A copy relinks.
+/// `HASH_FLAG_HAS_EMPTY_IND`: some `IS_INDIRECT` entry points at a value
+/// now `IS_UNDEF`, so the stored element count is too high until the next
+/// count reads it. C sets this when a symbol is unset through its table
+/// (`zend_hash_del_ind`, `Zend/zend_hash.c`) and recomputes lazily in
+/// `zend_array_count` (its `zend_array_recalc_elements`). Our symbol
+/// tables never shrink their count, so a consumer must not read `count`
+/// past such a table without this check.
+const HAS_EMPTY_IND: u32 = 1 << 13;
 const INDEX_RESET: u32 = 1 << 16;
 /// The size asked for at creation, as a power of two, until the first
 /// element allocates the block.
@@ -1660,6 +1668,159 @@ impl HashTable {
         let h = str_h(&s);
         // SAFETY: the caller's promise.
         unsafe { self.append_str(s, h, value) };
+    }
+
+    // -- indirect entries (`zend_hash_*_ind`: the symbol table's) ----------
+    //
+    // A compiled scope binds its variables into `EG(symbol_table)` as
+    // `IS_INDIRECT` entries pointing at cache slots in the frame
+    // (`BIND_GLOBAL`, `Zend/zend_vm_def.h`): the entry keeps its place in
+    // the table's order, while the value it names lives elsewhere. These
+    // four are the entry-point helpers the C VM handlers call; they are
+    // written for that table, which has no `pDestructor` and so releases
+    // nothing when an entry is replaced or removed.
+
+    /// `zend_hash_find_ind`: the bucket's value, unwrapped when it is an
+    /// `IS_INDIRECT` whose target is defined. `None` when the key is
+    /// absent, or an indirect's target is `IS_UNDEF` (C's `NULL` there);
+    /// the bucket value itself otherwise, indirect or not.
+    #[inline]
+    pub fn find_ind(&self, s: &ZStr) -> Option<*mut Value> {
+        let h = str_h(s);
+        let b = self.find_str(s, h);
+        if b.is_null() {
+            return None;
+        }
+        // SAFETY: a found bucket is live.
+        unsafe {
+            let v = &mut (*b).val;
+            match v.as_indirect() {
+                Some(t) => (!(*t).is_undef()).then_some(t),
+                None => Some(ptr::from_mut(v)),
+            }
+        }
+    }
+
+    /// `_zend_hash_append_ind`: appends the key pointing at `target` —
+    /// `ZVAL_INDIRECT(&p->val, ptr)` — with room for one more element.
+    ///
+    /// The key's handle goes to the bucket (the table's convention: C
+    /// instead addrefs the non-interned key and releases it with the
+    /// bucket; an interned key is uncounted either way, and every
+    /// caller's key here is interned or short).
+    #[inline]
+    pub fn append_ind(&mut self, s: ZStr, target: *mut Value) {
+        debug_assert!(!target.is_null());
+        if self.flags & PACKED != 0 {
+            self.packed_to_hash();
+        }
+        let h = str_h(&s);
+        // SAFETY: the caller knows the key is new.
+        unsafe { self.append_str(s, h, Value::indirect(target)) };
+    }
+
+    /// `zend_hash_update_ind`'s in-place half (`_zend_hash_add_or_update_i`
+    /// with `HASH_UPDATE | HASH_UPDATE_INDIRECT`): the element with this
+    /// string key, unwrapped when it is an `IS_INDIRECT` (the new value is
+    /// written *through* to the target, C's `ZVAL_COPY_VALUE`, which
+    /// releases nothing — a table without a `pDestructor` abandons the old
+    /// value even when it is counted; a plain element is replaced the same
+    /// way and its old value handed back to drop). An absent key is
+    /// appended with the plain value. Returns the written-to value when
+    /// the key was there (an indirect's target, else the bucket's own
+    /// slot), or `None` when it was appended.
+    #[inline]
+    pub fn update_ind(&mut self, s: ZStr, value: Value) -> Option<*mut Value> {
+        let h = str_h(&s);
+        if self.flags & PACKED != 0 {
+            self.packed_to_hash();
+        }
+        let b = self.find_str(&s, h);
+        if !b.is_null() {
+            // SAFETY: a found bucket is live; a reallocation below would
+            // invalidate it, so `b` is not read after `str_add_new`.
+            return unsafe {
+                let v = &mut (*b).val;
+                match v.as_indirect() {
+                    Some(t) => {
+                        // `ZVAL_COPY_VALUE(data, pData)`: overwrite, no
+                        // release of the old — C's contract for this path.
+                        ptr::write(t, value);
+                        Some(t)
+                    }
+                    None => {
+                        // Abandoned, not released (C's `ZVAL_COPY_VALUE`
+                        // with no `pDestructor`): the old value stays the
+                        // caller's to release.
+                        std::mem::forget((*b).val.replace(value));
+                        Some(ptr::from_mut(v))
+                    }
+                }
+            };
+        }
+        self.str_add_new(s, h, value);
+        None
+    }
+
+    /// `zend_hash_del_ind`: unsets one entry.
+    ///
+    /// An `IS_INDIRECT` entry stays in the table, its target set
+    /// `IS_UNDEF` (C's `ZVAL_UNDEF(data)`, no release: the value is owned
+    /// elsewhere) and `HAS_EMPTY_IND` flagged — `count` is *not*
+    /// decremented, as in C, whose `zend_array_count` recomputes lazily
+    /// from the flag. A plain element is unlinked as [`remove`](Self::remove)
+    /// does, but its old value is abandoned without release, C's
+    /// `_zend_hash_del_el_ex` on a table without a `pDestructor`.
+    ///
+    /// Returns whether the entry was unset: `false` when the key is
+    /// absent, or an indirect's target is already `IS_UNDEF`.
+    pub fn del_ind(&mut self, s: &ZStr) -> bool {
+        let h = str_h(s);
+        // SAFETY: a found bucket is live; unlinking it before it becomes a
+        // hole is checked as in `remove`.
+        unsafe {
+            let b = self.find_str(s, h);
+            if b.is_null() {
+                return false;
+            }
+            let v = &(*b).val;
+            if let Some(t) = v.as_indirect() {
+                if (*t).is_undef() {
+                    return false;
+                }
+                ptr::write(t, Value::UNDEF);
+                self.flags |= HAS_EMPTY_IND;
+                return true;
+            }
+            let i = b.offset_from(self.bucket(0)) as u32;
+            let head = self.head(h as u32);
+            if *head == i {
+                *head = *b_next(b);
+            } else {
+                let mut p = self.bucket(*head);
+                while *b_next(p) != i {
+                    p = self.bucket(*b_next(p));
+                }
+                *b_next(p) = *b_next(b);
+            }
+            // `_zend_hash_del_el_ex`: the value taken out and left
+            // `IS_UNDEF` (u2 kept: the chain link is already relinked).
+            // It is abandoned, not released, as above; the symbol table's
+            // values are all owned elsewhere.
+            std::mem::forget((*b).val.take_keep_u2());
+            ptr::drop_in_place(&raw mut (*b).key);
+            *b_h(b) = 0;
+            *b_key(b) = 0;
+            self.count -= 1;
+            if i == self.used - 1 {
+                while self.used > 0 && (*self.bucket(self.used - 1)).val.is_undef() {
+                    self.used -= 1;
+                }
+                self.pos = self.pos.min(self.used);
+                self.iterators_clamp_max();
+            }
+            true
+        }
     }
 
     /// Sets the element with key `key` (`zend_hash_update` /
@@ -6247,5 +6408,119 @@ mod tests {
         assert_eq!(q(&ZStr::new(long.as_bytes())), None);
         assert_eq!(q(&ZStr::from("abd")), Some(None));
         assert_eq!(q(&counted("missing")), Some(None));
+    }
+
+    // -- indirect entries (`find_ind` / `append_ind` / `update_ind` /
+    //    `del_ind`) -------------------------------------------------------
+
+    /// A slot the table points an `IS_INDIRECT` entry at, as `BIND_GLOBAL`
+    /// points one at a frame's cache slot. Its value is the caller's; the
+    /// table never releases it.
+    fn slot(v: Value) -> *mut Value {
+        Box::into_raw(Box::new(v))
+    }
+
+    #[test]
+    fn append_and_find_ind_roundtrip() {
+        let mut t = HashTable::new();
+        let a = slot(Value::Int(11));
+        let b = slot(Value::Null);
+        // Appending through a packed table converts it first, as C's
+        // append paths do when the caller knows the key.
+        t.append_ind(ZStr::from("a"), a);
+        t.append_ind(ZStr::from("b"), b);
+        assert_eq!(t.flags & PACKED, 0);
+        let got = t.find_ind(&ZStr::from("a")).expect("a");
+        // SAFETY: `a` is live and defined.
+        assert_eq!(unsafe { (*got).as_int() }, Some(11));
+        // An indirect's target is what `find_ind` unwraps to.
+        assert_eq!(t.find_ind(&ZStr::from("b")), Some(b));
+        assert!(t.find_ind(&ZStr::from("c")).is_none());
+        // SAFETY: the boxes are freed; the table's entries were indirects,
+        // which the table never releases.
+        drop(unsafe { Box::from_raw(a) });
+        drop(unsafe { Box::from_raw(b) });
+    }
+
+    #[test]
+    fn update_ind_writes_through_an_indirect_even_an_undef_target() {
+        let mut t = HashTable::new();
+        let a = slot(Value::UNDEF);
+        t.append_ind(ZStr::from("a"), a);
+        // A plain element, as an unset-then-rebound key would be.
+        t.insert_str_raw(ZStr::from("p"), Value::Int(7));
+        // The target of an indirect is written through, `IS_UNDEF` and
+        // all: C's `ZVAL_COPY_VALUE` checks nothing (BIND_GLOBAL's
+        // re-bind).
+        let w = t.update_ind(ZStr::from("a"), Value::Int(5)).expect("a");
+        assert_eq!(w, a);
+        // SAFETY: `a` is live.
+        assert_eq!(unsafe { (*a).as_int() }, Some(5));
+        // A plain element is replaced where it stands; the written slot
+        // is the bucket's value, and the old one abandoned, not released.
+        let w = t.update_ind(ZStr::from("p"), Value::Int(9)).expect("p");
+        assert_eq!(unsafe { (*w).as_int() }, Some(9));
+        assert_eq!(t.find_ind(&ZStr::from("p")), Some(w));
+        // An absent key is appended with the plain value, not an indirect.
+        assert!(t.update_ind(ZStr::from("q"), Value::Int(3)).is_none());
+        assert!(!t
+            .find_str(&ZStr::from("q"), str_h(&ZStr::from("q")))
+            .is_null());
+        // SAFETY: the box is freed.
+        drop(unsafe { Box::from_raw(a) });
+    }
+
+    #[test]
+    fn del_ind_keeps_an_indirect_entry_and_flags_the_empty_target() {
+        let mut t = HashTable::new();
+        let a = slot(Value::Int(1));
+        let p = slot(Value::Int(2));
+        t.append_ind(ZStr::from("a"), a);
+        t.append_ind(ZStr::from("p"), p);
+        // A plain element beside them, whose unlink must move the count.
+        t.insert_str_raw(ZStr::from("q"), Value::Int(3));
+        let count = t.count;
+        assert!(t.del_ind(&ZStr::from("a")));
+        // SAFETY: `a` is live.
+        assert!(unsafe { (*a).is_undef() });
+        // The entry stays, the count does not move, and the flag says the
+        // count is stale (C recomputes it lazily in `zend_array_count`).
+        assert_eq!(t.count, count);
+        assert_ne!(t.flags & HAS_EMPTY_IND, 0);
+        // An already-undef target is a failure; the key is still there.
+        assert!(!t.del_ind(&ZStr::from("a")));
+        assert!(t.find_ind(&ZStr::from("a")).is_none());
+        // A plain element unlinks as `remove` does, its old value
+        // abandoned (a counted one here would leak by contract, as C's
+        // would on a table without a `pDestructor`).
+        assert!(t.del_ind(&ZStr::from("q")));
+        assert!(t.find_ind(&ZStr::from("q")).is_none());
+        assert_eq!(t.count, count - 1_u32);
+        // SAFETY: the boxes are freed.
+        drop(unsafe { Box::from_raw(a) });
+        drop(unsafe { Box::from_raw(p) });
+    }
+
+    #[test]
+    fn ind_entries_survive_a_resize_pointing_at_their_targets() {
+        let mut t = HashTable::new();
+        let targets: Vec<*mut Value> = (0..40).map(|i| slot(Value::Int(i))).collect();
+        for i in 0..40 {
+            let key = ZStr::from(format!("k{i}"));
+            t.append_ind(key, targets[i as usize]);
+        }
+        // Growth moved the buckets, not the targets: every entry still
+        // unwraps to its slot, with its value.
+        for i in 0..40 {
+            let key = ZStr::from(format!("k{i}"));
+            let w = t.find_ind(&key).expect("entry");
+            assert_eq!(w, targets[i as usize]);
+            // SAFETY: the slot is live.
+            assert_eq!(unsafe { (*w).as_int() }, Some(i as i64));
+        }
+        // SAFETY: the boxes are freed.
+        for p in targets {
+            drop(unsafe { Box::from_raw(p) });
+        }
     }
 }

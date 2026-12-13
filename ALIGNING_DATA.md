@@ -49,7 +49,7 @@ of "Where each structure stands".
 | `zend_execute_data`, `zend_vm_stack` (step 2) | C's header and stack; user calls and returns, extra and named arguments, generators, fibers and closures on them. | Builtins: our `Args` protocol, an old `Frame` per call, internal classes' methods through `PreparedCall` and `Vm::call_pending` (2b, items 19-21); observers see internal functions through the old frames (2b, item 17). |
 | `zend_op_array` (2a, item 29; 2b, item 25) | Ops, literals, names, `arg_info`, a run-time cache. | Not C's fields or offsets; `return_mask`, `scope_ptr`, `cache_epoch`, `closure_data` and `closure_obj` are ours. |
 | The run-time cache (step 7) | One array of words per `OpArray`, cleared once a request. | C's entries: ours hold values and markers (2b, items 23-24). The declarations compiler's `Code` still carries its per-kind vectors (`fcall_cache`, `method_cache`, `global_binds`, ...), which nothing reads at run time. |
-| `EG(symbol_table)` (step 4) | — | Not started: a `VarStore`, values moved between it and the frame when a table is attached (`include`, `eval()`, `compact()`, `extract()`, `get_defined_vars()`). |
+| `EG(symbol_table)` (step 4) | `HashTable`'s `*_ind` helpers (`find_ind`, `append_ind`, `update_ind`, `del_ind`) and the `HAS_EMPTY_IND` flag. | The table itself is not started: a `VarStore`, values moved between it and the frame when a table is attached (`include`, `eval()`, `compact()`, `extract()`, `get_defined_vars()`). |
 | `zend_object`, `zend_class_entry` (step 5) | — | Not started. |
 | `zend_reference` (step 6) | — | Not started. |
 | `zend_array` | — | No step yet (ours 40 bytes, C's 56; "Smaller", item 5). |
@@ -385,7 +385,7 @@ however much faster its paths have become.
 | the VM stack (`zend_vm_stack`) | `VmStack`: C's pages, push, free, page cache; a fiber's own stack | yes | |
 | `zend_op` (32 bytes) and `zend_vm_execute.h`'s handlers | `ZendOp`, C's 32 bytes at C's offsets; handlers ported from `zend_vm_def.h`, specialised by operand type | the op: yes; the handlers: no | handlers still reach our protocols (builtins through `Args`, prepared calls, callbacks into PHP) and fast paths of our own (TODO, Faster, item 6); the declarations compiler's `Op` still exists (step 2b) |
 | `zend_op_array` | `zend_execute::OpArray`: the block of ops and literals, `last_var`, `T`, the names, `arg_info`, a run-time cache array, and `return_mask`, `scope_ptr`, `cache_epoch`, `closure_data`, `closure_obj` | no | not C's fields or offsets, and fields C does not have; no step names it yet (to decide: step 2b or step 7) |
-| `EG(symbol_table)` with `IS_INDIRECT` entries | `VarStore` of the global scope; a frame's CVs moved into it and back when the table is attached and detached | no | two stores, moved between, not one (step 4) |
+| `EG(symbol_table)` with `IS_INDIRECT` entries | `VarStore` of the global scope; a frame's CVs moved into it and back when the table is attached and detached. The `*_ind` hash helpers are ported (step 4). | no | two stores, moved between, not one; the entry-point helpers landed first (step 4) |
 | `zend_object` (gc, handle, `ce`, handlers, `properties`, `properties_table[]`) | `ObjectData`: handle, `class: Rc<Class>`, inline slots, `dynamic: RefCell<..>`, `internal: RefCell<Box<dyn Any>>`, flags | no | the class a counted `Rc`; no `handlers` pointer; `RefCell`s; freed handles not reused as C reuses them (step 5) |
 | `zend_class_entry` | `Class`, held by `Rc`, with `RefCell`/`ResetCell` state | no | counted handles instead of pointers (step 5) |
 | `zend_reference` | `RefBox`: count, GC info, value, typed sources, a borrow-state word | no | the borrow-state word (step 6) |
@@ -412,7 +412,7 @@ confirms step 4 as the next step and deprioritises step 5.
 | 1 | the value, and its release | `zval` with its `u2` word; `i_zval_ptr_dtor` inline; with it `Bucket` | landed (82e419c53); not done: one open defect |
 | 2a | calls, returns and dispatch | the completed work listed in section 2a (items 1-34) | complete and committed; not through the gate (2b, F) |
 | 2b | calls, returns and dispatch | the items of section 2b (one executor, internal functions, exact counts, ...) | in part: A, B (but item 18), D and G delivered; C, E, F and H open |
-| 4 | `global` binds | `EG(symbol_table)` with `IS_INDIRECT` | not started |
+| 4 | `global` binds | `EG(symbol_table)` with `IS_INDIRECT` | in part: `HashTable`'s `*_ind` helpers ported; the table itself not started |
 | 5 | properties and objects | `zend_object`, `zend_class_entry` by pointer | not started |
 | 6 | references | `zend_reference` without the borrow-state word | not started |
 | 7 | the run-time cache | one `void*` array per op array | not started |
@@ -838,7 +838,16 @@ this list belongs to 2a.
   entries; no code moves values between the table and a frame; `global
   $x` is `ZEND_BIND_GLOBAL` through one run-time-cache slot; the full gate
   passes.
-- **Status: not started.**
+- **Status: in part.** Landed: the four entry-point helpers the VM
+  handlers call — `find_ind`, `append_ind`, `update_ind`, `del_ind`
+  (`zend_hash_find_ind`, `_zend_hash_append_ind`, the
+  `HASH_UPDATE_INDIRECT` update path, `zend_hash_del_ind`,
+  `Zend/zend_hash.c`) — in `php-runtime`'s `HashTable`, with the
+  `HAS_EMPTY_IND` flag (`zend_array_recalc_elements`'s trigger): an
+  indirect entry's target written through without release, an unset
+  entry kept with its target `IS_UNDEF` and the count left stale, as C
+  keeps them; unit-tested. Not started: the table itself, the
+  `BIND_GLOBAL`/`FETCH_GLOBAL` handlers and the deleted moving.
 
 ### 5. Objects (`zend_object`, `zend_class_entry`)
 
