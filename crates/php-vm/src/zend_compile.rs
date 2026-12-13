@@ -10615,6 +10615,10 @@ impl ZendCompile {
                             l.set(s.span.line);
                         }
                     });
+                    // No record: the old compiler adds its table entry
+                    // only after the body compiled (`uf?` before
+                    // `add_function`), and a failed declaration's record
+                    // would be dropped with the whole compilation anyway.
                     return Err(e);
                 }
                 // The old compiler's `add_function` (after the body): the
@@ -12091,6 +12095,10 @@ fn is_simple_cv(name: &[u8]) -> bool {
             | b"_SESSION"
     )
 }
+
+#[cfg(test)]
+#[path = "decl_oracle_tests.rs"]
+mod decl_oracle_tests;
 
 #[cfg(test)]
 mod tests {
