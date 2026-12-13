@@ -1761,7 +1761,8 @@ impl ZendCompile {
                 // `zend_compile_throw` as an expression
                 // (`ZEND_THROW_IS_EXPR`), its value `true`.
                 let n = self.compile_expr(v)?;
-                self.line = e.span.line;
+                // (`zend_ast_create_1` gives the operand's line: keep the
+                // line compiling the operand left, no reset.)
                 let (at, _) = self.emit_op(op::THROW, n, Znode::Unused, false);
                 self.ops[at].extended_value = 1;
                 Ok(Znode::Const(Value::Bool(true)))
@@ -1825,7 +1826,8 @@ impl ZendCompile {
                 // `zend_compile_print`: an `ECHO` flagged as `print`, its
                 // value 1.
                 let n = self.compile_expr(expr)?;
-                self.line = e.span.line;
+                // (`zend_ast_create_1` gives the operand's line: keep the
+                // line compiling the operand left, no reset.)
                 let (at, _) = self.emit_op(op::ECHO, n, Znode::Unused, false);
                 self.ops[at].extended_value = 1;
                 Ok(Znode::Const(Value::Int(1)))
@@ -1841,7 +1843,8 @@ impl ZendCompile {
                         return Ok(Znode::Const(Value::Int(!i)));
                     }
                 }
-                self.line = e.span.line;
+                // (`zend_ast_create_1` gives the operand's line: keep the
+                // line compiling the operand left, no reset.)
                 Ok(self.emit_op(op::BW_NOT, n, Znode::Unused, true).1)
             }
             ExprKind::Dim { .. } | ExprKind::Prop { .. } => self.compile_dim(e, op::FETCH_DIM_R),
@@ -2101,7 +2104,8 @@ impl ZendCompile {
                             .ok_or_else(|| unsup());
                     }
                 }
-                self.line = e.span.line;
+                // (`zend_ast_create_1` gives the operand's line: keep the
+                // line compiling the operand left, no reset.)
                 Ok(self.emit_op(op::BOOL_NOT, n, Znode::Unused, true).1)
             }
             ExprKind::Unary {
@@ -2130,7 +2134,8 @@ impl ZendCompile {
                         // numeric: multiplied at run time, where it warns
                         // or throws.)
                         _ => {
-                            self.line = e.span.line;
+                            // (`zend_ast_create_1` gives the operand's
+                            // line: no reset.)
                             Ok(self
                                 .emit_op(
                                     op::MUL,
@@ -2142,7 +2147,8 @@ impl ZendCompile {
                         }
                     };
                 }
-                self.line = e.span.line;
+                // (`zend_ast_create_1` gives the operand's line: keep the
+                // line compiling the operand left, no reset.)
                 Ok(self
                     .emit_op(op::MUL, n, Znode::Const(Value::Int(sign)), true)
                     .1)
@@ -2151,7 +2157,8 @@ impl ZendCompile {
                 // `zend_compile_cast`.
                 use php_parser::ast::CastKind;
                 let n = self.compile_expr(expr)?;
-                self.line = e.span.line;
+                // (`zend_ast_create_1` gives the operand's line: keep the
+                // line compiling the operand left, no reset.)
                 let ty = match kind {
                     CastKind::Bool => return Ok(self.emit_op(op::BOOL, n, Znode::Unused, true).1),
                     CastKind::Int => 4,
@@ -2234,7 +2241,8 @@ impl ZendCompile {
                     Some(v) => self.compile_expr(v)?,
                     None => Znode::Unused,
                 };
-                self.line = e.span.line;
+                // (`zend_ast_create_1` gives the operand's line: keep the
+                // line compiling the operand left, no reset.)
                 let (at, r) = self.emit_op(op::YIELD, v, k, true);
                 if returns_function {
                     self.ops[at].extended_value = ZEND_RETURNS_FUNCTION;
@@ -2247,7 +2255,8 @@ impl ZendCompile {
                     return Err(unsup());
                 }
                 let n = self.compile_expr(inner)?;
-                self.line = e.span.line;
+                // (`zend_ast_create_1` gives the operand's line: keep the
+                // line compiling the operand left, no reset.)
                 Ok(self.emit_op(op::YIELD_FROM, n, Znode::Unused, true).1)
             }
             ExprKind::VoidCast(inner) => {
@@ -3528,7 +3537,8 @@ impl ZendCompile {
                     return Err(unsup());
                 };
                 let name = self.compile_global_name(index)?;
-                Ok(self.delay_global_fetch(name, delayed, mode, e.span.line))
+                let line = self.line;
+                Ok(self.delay_global_fetch(name, delayed, mode, line))
             }
             ExprKind::Dim { base, index } => {
                 // `zend_delayed_compile_dim`.
@@ -3547,13 +3557,17 @@ impl ZendCompile {
                     op::FETCH_DIM_FUNC_ARG,
                     op::FETCH_DIM_UNSET,
                 ][mode as usize];
+                // The op keeps the line the offset compile left
+                // (`zend_delayed_compile_dim` compiles the offset then
+                // emits).
+                let line = self.line;
                 delayed.push(DelayedW {
                     opcode,
                     op1: var,
                     op2: dim,
                     orig,
                     result,
-                    line: e.span.line,
+                    line,
                     ext: 0,
                     sprop: None,
                 });
@@ -3575,6 +3589,8 @@ impl ZendCompile {
                     k => k,
                 };
                 let result = self.get_temporary_variable();
+                // The op keeps the line the name compile left.
+                let line = self.line;
                 delayed.push(DelayedW {
                     opcode: [
                         op::FETCH_OBJ_W,
@@ -3586,7 +3602,7 @@ impl ZendCompile {
                     op2: key,
                     orig: None,
                     result,
-                    line: e.span.line,
+                    line,
                     ext: 0,
                     sprop: None,
                 });
@@ -3611,7 +3627,11 @@ impl ZendCompile {
                     op2: Znode::Const(Value::Str(ZStr::from(&id.name[..]))),
                     orig: None,
                     result,
-                    line: e.span.line,
+                    // The name is compiled after the object, and the op keeps
+                    // the line that compile left (`zend_compile_var_inner`
+                    // resets to the name's line; `zend_delayed_compile_prop`
+                    // then emits the op there).
+                    line: id.span.line,
                     ext: 0,
                     sprop: None,
                 });
@@ -3970,12 +3990,16 @@ impl ZendCompile {
 
     /// `zend_compile_assign` of `<container>->name = expr` where the
     /// container is fetched for writing (`$a[0]->p = ...`, `$o->a->b = ...`).
+    /// `name_line` is the outer property name's line: the delayed opline is
+    /// pushed right after the name compiles (`zend_delayed_emit_op`), and
+    /// `zend_delayed_compile_end`'s `memcpy` carries that `lineno` through
+    /// the value compile, so the `ZEND_ASSIGN_OBJ` keeps it.
     fn compile_assign_obj_nested(
         &mut self,
         object: &Expr,
         name: &[u8],
         value: AssignSrc<'_>,
-        line: u32,
+        name_line: u32,
     ) -> R<Znode> {
         let mut delayed = Vec::new();
         let var = self.delayed_prop_container(object, &mut delayed, FETCH_W)?;
@@ -3985,7 +4009,7 @@ impl ZendCompile {
             AssignSrc::Expr(v) => self.compile_expr(v)?,
         };
         self.emit_delayed_w(delayed);
-        self.line = line;
+        self.line = name_line;
         let (at, _) = self.emit_op(
             op::ASSIGN_OBJ,
             var,
@@ -4626,17 +4650,17 @@ impl ZendCompile {
         object: &Expr,
         name: &[u8],
         value: AssignSrc<'_>,
-        line: u32,
+        name_line: u32,
     ) -> R<Znode> {
         let ExprKind::Var(VarName::Name(n)) = &object.kind else {
-            return self.compile_assign_obj_nested(object, name, value, line);
+            return self.compile_assign_obj_nested(object, name, value, name_line);
         };
         let var = if &*n.name == b"this" && self.this_ok {
             Znode::Unused
         } else if &*n.name == b"this" {
             // Not guaranteed: `ZEND_FETCH_THIS` into a `VAR`, as any
             // container that is not a compiled variable.
-            return self.compile_assign_obj_nested(object, name, value, line);
+            return self.compile_assign_obj_nested(object, name, value, name_line);
         } else if !is_simple_cv(&n.name) {
             return Err(unsup());
         } else {
@@ -4647,7 +4671,14 @@ impl ZendCompile {
             AssignSrc::Node(n) => n,
             AssignSrc::Expr(value) => self.compile_expr(value)?,
         };
-        self.line = line;
+        // `zend_delayed_compile_prop` compiles the name with
+        // `zend_compile_expr`, then pushes the opline with
+        // `zend_delayed_emit_op`, whose `init_op` stamps `CG(zend_lineno)`
+        // — the name's line. `zend_delayed_compile_end` re-emits it with a
+        // `memcpy` of the whole `zend_op`, so the `ZEND_ASSIGN_OBJ` keeps
+        // the push-time (name's) line even though the value compiled after
+        // the push moved the cursor on.
+        self.line = name_line;
         let (at, _) = self.emit_op(
             op::ASSIGN_OBJ,
             var,
@@ -4707,7 +4738,7 @@ impl ZendCompile {
                 object,
                 name: php_parser::ast::MemberName::Ident(id),
                 nullsafe: false,
-            } => self.compile_assign_obj(object, &id.name, value, line),
+            } => self.compile_assign_obj(object, &id.name, value, id.span.line),
             // `$v->$name = ...` / `$this->{expr} = ...` (a plain container):
             // the name compiled before the value; a constant one the
             // literal with its cache slots.
@@ -4731,12 +4762,17 @@ impl ZendCompile {
                     }
                     k => k,
                 };
+                // `zend_delayed_emit_op` pushes right after the name
+                // compiles, stamping the push-time (name's) line; the
+                // value compiled after the push does not change it.
+                let name_line = self.line;
                 let r = self.get_temporary_variable();
                 let expr = match value {
                     AssignSrc::Node(n) => n,
                     AssignSrc::Expr(value) => self.compile_expr(value)?,
                 };
-                self.line = line;
+                // The op keeps the line the name compile left.
+                self.line = name_line;
                 let slots = matches!(key, Znode::Const(_));
                 let (at, _) = self.emit_op(op::ASSIGN_OBJ, var, key, false);
                 (self.ops[at].result_type, self.ops[at].result) = (IS_TMP_VAR, r);
@@ -4767,13 +4803,17 @@ impl ZendCompile {
                     }
                     k => k,
                 };
+                // `zend_delayed_emit_op` pushes right after the name
+                // compiles, stamping the push-time (name's) line; the
+                // value compiled after the push does not change it.
+                let name_line = self.line;
                 let r = self.get_temporary_variable();
                 let expr = match value {
                     AssignSrc::Node(n) => n,
                     AssignSrc::Expr(value) => self.compile_expr(value)?,
                 };
                 self.emit_delayed_w(delayed);
-                self.line = line;
+                self.line = name_line;
                 let slots = matches!(key, Znode::Const(_));
                 let (at, _) = self.emit_op(op::ASSIGN_OBJ, var, key, false);
                 (self.ops[at].result_type, self.ops[at].result) = (IS_TMP_VAR, r);
@@ -4820,6 +4860,14 @@ impl ZendCompile {
         if !refs && stmt && self.try_compile_list_assign_from_array(items, syntax, value)? {
             return Ok(None);
         }
+        // `zend_compile_list_assign` never moves the cursor: the elements'
+        // fetches stamp it as they compile (a keyed element compiles its key
+        // first, a nested list recurses without a reset), so the cursor when
+        // the RHS starts compiling is the list's recursively-first element's
+        // line — and the first unkeyed element's `FETCH_LIST_R` goes on it.
+        if let Some(l) = list_start_line(items) {
+            self.line = l;
+        }
         let expr = match &value.kind {
             // A list taking references: the value compiled for writing by
             // reference (`zend_compile_var(BP_VAR_W, by_ref = 1)`; a value
@@ -4841,7 +4889,8 @@ impl ZendCompile {
                     ExprKind::Prop { nullsafe: true, .. } => return Err(unsup()),
                     _ => self.compile_send_ref_var(value)?.ok_or_else(|| unsup())?,
                 };
-                self.line = value.span.line;
+                // `zend_compile_list_assign`: no cursor move — `MAKE_REF`
+                // keeps the line the value's compile left.
                 let (at, _) = self.emit_op(op::MAKE_REF, n, Znode::Unused, false);
                 let r = self.get_temporary_variable();
                 (self.ops[at].result_type, self.ops[at].result) = (crate::zend_op::IS_VAR, r);
@@ -4849,7 +4898,10 @@ impl ZendCompile {
             }
             ExprKind::Var(VarName::Name(n)) if is_simple_cv(&n.name) => {
                 let cv = Znode::Cv(self.lookup_cv(&n.name));
-                self.line = value.span.line;
+                // `zend_compile_list_assign`: no cursor move — the `QM_ASSIGN`
+                // keeps the line the target compiles left (the cursor is set
+                // to the list's recursively-first-element line before the
+                // RHS compiles).
                 self.emit_op(op::QM_ASSIGN, cv, Znode::Unused, true).1
             }
             ExprKind::Var(_) => return Err(unsup()),
@@ -5225,7 +5277,7 @@ impl ZendCompile {
     ) -> R<(Znode, usize)> {
         enum Seg<'a> {
             Dim(&'a Expr),
-            Prop(&'a [u8]),
+            Prop(&'a php_parser::ast::Ident),
             PropExpr(&'a Expr),
         }
         let mut chain = Vec::new();
@@ -5245,7 +5297,7 @@ impl ZendCompile {
                     name: php_parser::ast::MemberName::Ident(id),
                     nullsafe,
                 } => {
-                    chain.push((Seg::Prop(&id.name), cur.span.line, *nullsafe));
+                    chain.push((Seg::Prop(id), cur.span.line, *nullsafe));
                     cur = object;
                 }
                 ExprKind::Prop {
@@ -5381,10 +5433,15 @@ impl ZendCompile {
                 self.emit_jmp_null(node.clone(), is);
             }
             first = false;
-            let (opcode, key, slots, orig) = match seg {
+            // The segment's own line: `zend_delayed_compile_prop` and
+            // `zend_delayed_compile_dim` compile the name/offset first and
+            // stamp the delayed fetch with the line that compile left, so
+            // each segment warns of its own line, not the chain's.
+            let (opcode, key, slots, orig, line) = match seg {
                 Seg::Dim(index) => {
                     // `zend_handle_numeric_dim`.
                     let (dim, orig) = numeric_dim(self.compile_expr(index)?);
+                    let line = self.line;
                     (
                         if is {
                             op::FETCH_DIM_IS
@@ -5394,17 +5451,20 @@ impl ZendCompile {
                         dim,
                         false,
                         orig,
+                        line,
                     )
                 }
-                Seg::Prop(name) => (
+                Seg::Prop(id) => (
                     if is {
                         op::FETCH_OBJ_IS
                     } else {
                         op::FETCH_OBJ_R
                     },
-                    Znode::Const(Value::Str(ZStr::from(name))),
+                    Znode::Const(Value::Str(ZStr::from(&id.name[..]))),
                     true,
                     None,
+                    // An identifier name compiles to its own line.
+                    id.span.line,
                 ),
                 // `zend_compile_expr(&prop_node, prop_ast)`: a constant
                 // name is converted to a string and gets the cache slots.
@@ -5416,6 +5476,7 @@ impl ZendCompile {
                         n => n,
                     };
                     let slots = matches!(key, Znode::Const(_));
+                    let line = self.line;
                     (
                         if is {
                             op::FETCH_OBJ_IS
@@ -5425,6 +5486,7 @@ impl ZendCompile {
                         key,
                         slots,
                         None,
+                        line,
                     )
                 }
             };
@@ -5647,8 +5709,9 @@ impl ZendCompile {
 
     /// `zend_compile_func_sprintf` of a format [`Self::sprintf_format`]
     /// accepted: the values compiled first, then a rope of the literal
-    /// parts and the values (`%s` a constant converted at compile time, an
-    /// array cast; `%d` a `ZEND_CAST` to int).
+    /// parts and the values (`%s` a constant folded at compile time, an
+    /// array or a float — whose text depends on `precision` — cast at run
+    /// time; `%d` a `ZEND_CAST` to int).
     #[allow(clippy::cast_possible_truncation)]
     fn compile_func_sprintf(&mut self, fmt: &ZStr, args: &php_parser::ast::ArgList) -> R<Znode> {
         use php_parser::ast::ArgKind;
@@ -5704,7 +5767,20 @@ impl ZendCompile {
                         r
                     }
                     (b's', Znode::Const(v)) => {
-                        Znode::Const(Value::Str(const_to_string(&v).ok_or_else(|| unsup())?))
+                        let folded = const_to_string(&v);
+                        match folded {
+                            Some(s) => Znode::Const(Value::Str(s)),
+                            // A float's text depends on `precision`, which
+                            // the compiler does not fold yet: C's
+                            // `convert_to_string` here, the run-time cast to
+                            // string makes the same text.
+                            None => {
+                                let (at, r) =
+                                    self.emit_op(op::CAST, Znode::Const(v), Znode::Unused, true);
+                                self.ops[at].extended_value = u32::from(php_runtime::ty::STRING);
+                                r
+                            }
+                        }
                     }
                     (b's', e) => e,
                     (_, e) => {
@@ -6848,9 +6924,13 @@ impl ZendCompile {
                 kind: ExprKind::Throw(v),
                 ..
             }) => {
-                // `zend_compile_throw` with no result.
+                // `zend_compile_throw` with no result. The statement case
+                // (`ZEND_AST_THROW` in `zend_compile_stmt`) is
+                // `zend_compile_expr(NULL, ast)`: the operand's compile
+                // leaves the line the op is emitted on (`zend_ast_create_1`
+                // gives the throw node the operand's line), so no reset to
+                // the statement's own line.
                 let n = self.compile_expr(v)?;
-                self.line = s.span.line;
                 self.emit_op(op::THROW, n, Znode::Unused, false);
                 Ok(())
             }
@@ -11357,6 +11437,31 @@ fn list_has_refs(items: &[Option<php_parser::ast::ArrayItem>]) -> bool {
     items.iter().flatten().any(|i| {
         i.by_ref || matches!(&i.value.kind, ExprKind::Array { items, .. } if list_has_refs(items))
     })
+}
+
+/// The line the cursor is on when a list-assign statement's RHS starts
+/// compiling: the list's recursively-first element's line.
+///
+/// `zend_compile_list_assign` never moves the cursor; the elements' fetches
+/// stamp it as they compile — a keyed element compiles its key first
+/// (`zend_compile_expr` on the key), a nested list recurses without a
+/// reset — so the cursor when the RHS starts compiling is the first element
+/// that produces a line (its key's line, or a nested list's own recursively
+/// first element's line). An empty/leading-sparse list has no line of its
+/// own and keeps the cursor it came in with.
+fn list_start_line(items: &[Option<php_parser::ast::ArrayItem>]) -> Option<u32> {
+    for i in items.iter().flatten() {
+        if let Some(k) = &i.key {
+            return Some(k.span.line);
+        }
+        if let ExprKind::Array { items: inner, .. } = &i.value.kind {
+            if let Some(l) = list_start_line(inner) {
+                return Some(l);
+            }
+        }
+        return Some(i.value.span.line);
+    }
+    None
 }
 
 /// `zend_verify_list_assign_target` and `zend_compile_list_assign`'s
