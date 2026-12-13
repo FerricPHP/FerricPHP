@@ -976,6 +976,12 @@ fn buffer_obj_data(s: &mut GcState, o: &Obj, d: &ObjectData) -> Option<usize> {
     if s.protected {
         return None;
     }
+    // An unregistered object (a `Closure::call` temporary) is not in the
+    // store, so no handle names it: never buffered, like C's fake closure
+    // with `GC_NULL`.
+    if d.unregistered() {
+        return None;
+    }
     // php-src reads `GC_INFO` from the object itself; `GC_ROOTED` is it.
     #[cfg(debug_assertions)]
     s.roots.check_rooted(o, d);

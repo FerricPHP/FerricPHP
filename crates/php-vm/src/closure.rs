@@ -269,6 +269,22 @@ impl Vm {
         o
     }
 
+    /// [`new_closure_object`](Self::new_closure_object) for an object that
+    /// stays out of the object store (handle 0,
+    /// [`object::oflags::UNREGISTERED`]): C PHP's `Closure::call` fake
+    /// closure, an `emalloc`'d `zend_closure` never put in the store
+    /// (`zend_closures.c`), so its handle is invisible to `spl_object_id`
+    /// and to the free lists.
+    fn new_unregistered_closure_object(&mut self, data: ClosureData) -> Obj {
+        if self.closure_cls.is_none() {
+            self.closure_cls = self.classes.get(&b"closure"[..]).cloned();
+        }
+        let cls = self.closure_class().expect("Closure class");
+        let o = object::new_unregistered_object(cls, Vec::new());
+        object::set_internal(&o, data);
+        o
+    }
+
     /// `zend_create_closure` for `ZEND_DECLARE_LAMBDA_FUNCTION` on C's ops:
     /// the closure of declaration `f` with the declaring frame's `$this`
     /// (unless static), scope and called scope, its bound variables to come
@@ -932,14 +948,16 @@ fn closure_call_method(vm: &mut Vm, a: &mut Args) -> VmResult<Value> {
     let args: Vec<Value> = a.values.iter().skip(1).cloned().collect();
     // (`zend_closure_call_magic`'s on-stack fake closure is a closure
     // object bound to `$this` here: C's ops run a closure's own binding.)
-    // The call shares the static variables of the closure.
+    // The call shares the static variables of the closure. Unregistered
+    // (handle 0), like C's `emalloc`'d fake closure: `spl_object_id` of
+    // the argument objects does not see it.
     let tmp = ClosureData {
         scope: Some(cls.clone()),
         called: Some(cls),
         this: Some(this),
         ..d
     };
-    let tmp = vm.new_closure_object(tmp);
+    let tmp = vm.new_unregistered_closure_object(tmp);
     let named = std::mem::take(&mut a.named);
     let r = vm.call_value_named(&Value::Object(tmp), args, named)?;
     Ok(r.deref())

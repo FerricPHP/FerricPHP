@@ -94,6 +94,12 @@ pub mod oflags {
     /// `handlers.get_gc == NULL`), so GC traversal and `root_native_state`
     /// on drop are skipped.
     pub const NATIVE_NO_GC: u32 = 1 << 12;
+    /// The object is not in the object store and has no handle (0): it is
+    /// never a GC root buffer entry (`gc::buffer_obj_data`), its free
+    /// returns its handle slot to no one. C PHP's `Closure::call` fake
+    /// closure (an `emalloc`'d `zend_closure` outside the store, with
+    /// `GC_NULL`), so `spl_object_id`/handle reuse never sees it.
+    pub const UNREGISTERED: u32 = 1 << 13;
 }
 
 /// The state of a PHP object: the fixed part of its allocation (the
@@ -141,6 +147,14 @@ thread_local! {
 }
 
 impl ObjectData {
+    /// Whether the object is not in the object store (handle 0,
+    /// [`oflags::UNREGISTERED`]): a `Closure::call` temporary, never a GC
+    /// root buffer entry and returned to no free list on drop.
+    #[must_use]
+    pub fn unregistered(&self) -> bool {
+        self.flags.get() & oflags::UNREGISTERED != 0
+    }
+
     /// Whether the object is not lazy (`zend_object_is_lazy` false) and its
     /// lazy state is not being changed: the property cache's hits apply.
     #[inline(always)]
@@ -1205,6 +1219,48 @@ pub fn copy_slots(defaults: &[Value]) -> Vec<Value> {
 /// the slots moved in after the object's fixed part.
 pub fn new_object(class: Rc<Class>, slots: Vec<Value>) -> Obj {
     create(class, Fill::Values(slots))
+}
+
+/// Creates an object that is NOT in the object store: handle 0, never
+/// registered (`oflags::UNREGISTERED`), so handle numbering, `spl_object_id`
+/// and the free lists never see it. C PHP's `Closure::call` fake closure
+/// (`zend_closures.c`: an `emalloc`'d `zend_closure` with its `std`
+/// `memset`-zeroed, `gc.refcount = 1`, `gc.u.type_info = GC_NULL`, never
+/// given to `zend_objects_store_put`).
+///
+/// The slots move into a buffer of their own (the block has no inline
+/// room); the object frees like any other (`ObjectBlock`'s drop glue,
+/// [`free_object`]), whose store release returns handle 0 to nobody.
+#[inline(never)]
+pub fn new_unregistered_object(class: Rc<Class>, slots: Vec<Value>) -> Obj {
+    let len = slots.len();
+    let buf = if len == 0 {
+        None
+    } else {
+        let raw = Box::into_raw(slots.into_boxed_slice());
+        // SAFETY: `Box::into_raw` never returns null.
+        Some(unsafe { NonNull::new_unchecked(raw.cast::<Value>()) })
+    };
+    // SAFETY: `ObjectBlock` is `repr(C)` with its `ObjectData` first and
+    // aligned like it; the closure initializes the whole block (the fixed
+    // part; the slots, when any, live in the buffer `Slots` points at).
+    unsafe {
+        Obj::new_in_family_with::<ObjectBlock<0>, ObjectData>(|p| {
+            let block = p.as_ptr();
+            let inline = ptr::addr_of_mut!((*block).inline).cast::<Value>();
+            let first = buf.unwrap_or_else(|| NonNull::new_unchecked(inline.cast::<Value>()));
+            ptr::addr_of_mut!((*block).data).write(ObjectData {
+                handle: Cell::new(0),
+                class,
+                slots: Slots::new(first, len),
+                dynamic: RefCell::new(None),
+                internal: RefCell::new(None),
+                flags: Cell::new(oflags::UNREGISTERED),
+                unset_bits: Cell::new(0),
+                lazy: RefCell::new(None),
+            });
+        })
+    }
 }
 
 /// [`new_object`] with the slots copied straight from `defaults`
