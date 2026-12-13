@@ -388,6 +388,75 @@ bool(true)
     );
 }
 
+/// `global` naming an auto global (`global $GLOBALS;`, as WordPress's
+/// `Tests_Link_GetAdjacentPostLink::set_up()` has it, `global $_SERVER;`),
+/// which `zend_try_compile_cv` makes no compiled variable: the global
+/// fetched by name (`ZEND_FETCH_W` with `ZEND_FETCH_GLOBAL_LOCK`, then with
+/// `ZEND_FETCH_GLOBAL`) and made a reference to itself, in functions, a
+/// method and at file scope, by literal and by computed name. `$GLOBALS`,
+/// no variable of the global table, gets a `null` entry there. Expected
+/// output from C 8.5.
+#[test]
+fn global_auto_globals() {
+    let out = run_on_zend_ops(
+        r#"<?php
+$gx = 'top';
+function f() {
+    global $GLOBALS;
+    var_dump(get_defined_vars(), $GLOBALS['gx']);
+}
+var_dump(array_key_exists('GLOBALS', $GLOBALS));
+f();
+var_dump(array_key_exists('GLOBALS', $GLOBALS), $GLOBALS['GLOBALS']);
+function g() {
+    global $_SERVER, $_GET, $x;
+    $_SERVER['FOO'] = 'bar';
+    $_GET['k'] = 'v';
+    $x = 5;
+    var_dump(array_keys(get_defined_vars()));
+}
+g();
+var_dump($_SERVER['FOO'], $_GET['k'], $x);
+class T {
+    function set_up() {
+        global $GLOBALS, $_ENV;
+        $GLOBALS['y'] = 'from method';
+    }
+}
+(new T)->set_up();
+var_dump($y);
+function k() {
+    global ${'_SER' . 'VER'}, ${'GLO' . 'BALS'};
+    var_dump(array_keys(get_defined_vars()));
+}
+k();
+global $GLOBALS, $_COOKIE;
+var_dump(array_key_exists('GLOBALS', get_defined_vars()));
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"bool(false)
+array(0) {
+}
+string(3) "top"
+bool(true)
+NULL
+array(1) {
+  [0]=>
+  string(1) "x"
+}
+string(3) "bar"
+string(1) "v"
+int(5)
+string(11) "from method"
+array(0) {
+}
+bool(true)
+"#
+    );
+}
+
 /// `$cls::method()` (`ZEND_FETCH_CLASS`, `ZEND_INIT_STATIC_METHOD_CALL` on
 /// its `VAR`, cached per class) with its errors; `$GLOBALS` read whole
 /// (`ZEND_FETCH_GLOBALS`) in the table's order, a shared reference kept.

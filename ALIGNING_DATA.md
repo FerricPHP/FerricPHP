@@ -632,7 +632,10 @@ this list belongs to 2a.
   throws converts to C's ops before the exception propagates, as php-src
   does). Every item below is delivered.
   1. `$$name` (`ZEND_FETCH_*` with `ZEND_FETCH_LOCAL`, on the frame's
-     symbol table), `global $$name`.
+     symbol table), `global $$name`, and `global` of an auto global
+     (`global $GLOBALS;`, `global $_SERVER;`: the global fetched by name,
+     `ZEND_FETCH_GLOBAL_LOCK` then `ZEND_FETCH_GLOBAL`, as
+     `zend_compile_global_var` does when `zend_try_compile_cv` fails).
   2. `compact()`, `extract()`, `get_defined_vars()` (the frame's symbol
      table, `zend_rebuild_symbol_table`).
   3. `include`/`require` and `eval()` inside a function, the frame with

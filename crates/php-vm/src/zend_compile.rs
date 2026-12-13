@@ -3876,17 +3876,39 @@ impl ZendCompile {
         }
     }
 
-    /// `zend_compile_global_var` of `global $$name` at file scope: the
-    /// global fetched for writing by the name (`ZEND_FETCH_W` with
-    /// `ZEND_FETCH_GLOBAL_LOCK`, which leaves the name to the next op), then
-    /// `zend_emit_assign_ref_znode`: the variable of that name fetched for
-    /// writing in the frame's symbol table (`ZEND_FETCH_LOCAL`, here the
-    /// global one) and made a reference to it (`ZEND_ASSIGN_REF`, its
-    /// result freed).
+    /// `zend_compile_global_var` of `global $$name`: the name compiled (a
+    /// literal made a string), then [`Self::compile_global_var_by_name`].
     fn compile_global_var_var(&mut self, name: &Expr, line: u32) -> R<()> {
         let name = match self.compile_expr(name)? {
             Znode::Const(v) => Znode::Const(Value::Str(const_to_zstr(&v).ok_or_else(|| unsup())?)),
             n => n,
+        };
+        self.compile_global_var_by_name(name, line)
+    }
+
+    /// `zend_compile_global_var` of a variable that is no compiled variable
+    /// (`zend_try_compile_cv` fails: an auto global, `global $_SERVER` or
+    /// `global $GLOBALS`, or `global $$name`), by its compiled `name`: the
+    /// global fetched for writing by the name (`ZEND_FETCH_W` with
+    /// `ZEND_FETCH_GLOBAL_LOCK`, which leaves the name to the next op), then
+    /// `zend_emit_assign_ref_znode`: the variable of that name fetched for
+    /// writing (`zend_compile_simple_var_no_cv`: `ZEND_FETCH_GLOBAL` for an
+    /// auto global's literal name, else `ZEND_FETCH_LOCAL`, the frame's
+    /// symbol table) and made a reference to it (`ZEND_ASSIGN_REF`, its
+    /// result freed). For `$GLOBALS`, which is no variable of the global
+    /// table, both fetches add a `GLOBALS` entry to it, made a reference to
+    /// `null`.
+    fn compile_global_var_by_name(&mut self, name: Znode, line: u32) -> R<()> {
+        // (`zend_is_auto_global` counts `GLOBALS`, unlike [`is_auto_global`].)
+        let target = match &name {
+            Znode::Const(v)
+                if v.as_str().is_some_and(|s| {
+                    s.as_bytes() == b"GLOBALS" || is_auto_global(s.as_bytes())
+                }) =>
+            {
+                ZEND_FETCH_GLOBAL
+            }
+            _ => ZEND_FETCH_LOCAL,
         };
         self.line = line;
         let fetch = |c: &mut Self, ext: u32| {
@@ -3897,8 +3919,8 @@ impl ZendCompile {
             r
         };
         let global = fetch(self, ZEND_FETCH_GLOBAL_LOCK);
-        let local = fetch(self, ZEND_FETCH_LOCAL);
-        let (at, _) = self.emit_op(op::ASSIGN_REF, Znode::Var(local), Znode::Var(global), false);
+        let var = fetch(self, target);
+        let (at, _) = self.emit_op(op::ASSIGN_REF, Znode::Var(var), Znode::Var(global), false);
         let r = self.get_temporary_variable();
         (self.ops[at].result_type, self.ops[at].result) = (crate::zend_op::IS_VAR, r);
         self.do_free(&Znode::Var(r))
@@ -7236,9 +7258,9 @@ impl ZendCompile {
                 // `zend_compile_global_var` of a plain variable:
                 // `ZEND_BIND_GLOBAL` (the name, a cache slot); at file scope
                 // the variable is the global itself (the table's
-                // `IS_INDIRECT` slot), made a reference. A variable variable
-                // at file scope: [`Self::compile_global_var_var`]; in a
-                // function (its symbol table) not ported yet.
+                // `IS_INDIRECT` slot), made a reference. An auto global or a
+                // variable variable, which `zend_try_compile_cv` makes no
+                // compiled variable: [`Self::compile_global_var_by_name`].
                 for (i, v) in vars.iter().enumerate() {
                     self.tick_between(i);
                     if let ExprKind::Var(VarName::Expr(name)) = &v.kind {
@@ -7248,8 +7270,16 @@ impl ZendCompile {
                     let ExprKind::Var(VarName::Name(n)) = &v.kind else {
                         return Err(unsup());
                     };
-                    if !is_simple_cv(&n.name) {
+                    // (`global $this` is a compile error, "Cannot use $this
+                    // as global variable", which the declarations compiler
+                    // raises first.)
+                    if &*n.name == b"this" {
                         return Err(unsup());
+                    }
+                    if !is_simple_cv(&n.name) {
+                        let name = Znode::Const(Value::Str(ZStr::from(&n.name[..])));
+                        self.compile_global_var_by_name(name, v.span.line)?;
+                        continue;
                     }
                     self.line = v.span.line;
                     let cv = self.lookup_cv(&n.name);
