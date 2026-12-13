@@ -236,6 +236,9 @@ pub struct ZendCompile {
     /// `ZEND_ACC_HAS_RETURN_TYPE`: the declared return type's
     /// `ZEND_TYPE_PURE_MASK`, and whether it names a class.
     return_type: Option<RetType>,
+    /// `ZEND_ACC_HAS_TYPE_HINTS`: any parameter has a type (a return
+    /// type alone does not set it, `zend_compile_params`).
+    param_type_hints: bool,
     /// Compiling a method that is not static (`this_guaranteed_exists`):
     /// `$this` is the frame's object (an unused `op1` for `$this->...`).
     this_ok: bool,
@@ -319,6 +322,11 @@ pub struct ZendCompile {
     /// `ZEND_DO_FCALL_BY_NAME`, which raises the notice
     /// (`zend_get_call_op`).
     pub call_notice: bool,
+    /// `ZEND_ACC_DEPRECATED` alone (`#[\Deprecated]`, not `#[\NoDiscard]`):
+    /// `zend_try_inline_call` never inlines a call of it — the notice stands
+    /// even when the result is used (its `no_discard` only drops
+    /// `ZEND_ACC_NODISCARD`).
+    pub deprecated: bool,
     /// `FC(declarables).ticks`: N of the `declare(ticks=N)` in effect (0:
     /// none); a `ZEND_TICKS` follows each statement compiled under it.
     pub ticks: u32,
@@ -6674,6 +6682,7 @@ impl ZendCompile {
         f.functions = std::mem::take(&mut self.functions);
         f.is_generator = d.is_generator;
         f.call_notice = self.has_call_attribute(&d.attributes);
+        f.deprecated = self.has_deprecated_attribute(&d.attributes);
         f.returns_ref = d.by_ref;
         let r = (|| {
             f.compile_params(&d.params)?;
@@ -7019,6 +7028,9 @@ impl ZendCompile {
         }
         self.num_args = params.len() as u32 - u32::from(self.variadic);
         self.ref_params = params.iter().map(|p| p.by_ref).collect();
+        // `ZEND_ACC_HAS_TYPE_HINTS` is set for a parameter's type only, not
+        // the return type's (`zend_compile_func_decl`).
+        self.param_type_hints = params.iter().any(|p| p.ty.is_some());
         // `$this->prop = $prop` for each promoted property, on its line
         // (`ZEND_ASSIGN_OBJ`, or `ZEND_ASSIGN_OBJ_REF` for a parameter
         // taken by reference; three cache slots, the variable as its
@@ -8826,9 +8838,43 @@ impl ZendCompile {
                 .and_then(|(callee, num)| callee.send_mode(num))
             {
                 Some((by_ref, prefer)) => {
+                    // The first op the argument's own compilation emits (the
+                    // inner call's, when it is a call): what the inlining below
+                    // removes.
+                    let pre = self.ops.len();
                     let (opcode, node) = self.compile_send_known(expr, by_ref, prefer)?;
                     let (at, _) = self.emit_op(opcode, node, Znode::Unused, false);
                     self.set_send_target(at, arg_name.as_ref(), slot, true);
+                    // A call whose result is a literal and whose parameters
+                    // all have defaults may be replaced by that value
+                    // (`PFA 4/n`, `zend_try_inline_call`, run when the partial
+                    // application is optimized); see the method for when. Only
+                    // with the call-graph pass on (`PFA_CONST_ARGS`), the same
+                    // gate as the `const_args` marking below.
+                    if PFA_CONST_ARGS.with(std::cell::Cell::get) {
+                        if let ExprKind::Call { callee, args } = &expr.kind {
+                            if !by_ref && !args.is_partial() {
+                                if let Some(lit) = self.pfa_inline_literal(callee, args) {
+                                    let l = self.add_literal(lit);
+                                    self.ops[at].op1 = l;
+                                    self.ops[at].op1_type = IS_CONST;
+                                    // The inner call's ops (its `INIT_FCALL`,
+                                    // its arguments' sends and its `DO_UCALL`)
+                                    // are now dead: the send carries the literal
+                                    // instead. They are removed whole — sound
+                                    // because [`Self::pfa_inline_literal`]
+                                    // requires every argument of the call to be
+                                    // a literal, so none has a side effect to
+                                    // keep (C's
+                                    // `zend_delete_call_instructions` walks them
+                                    // back one by one, keeping nested calls).
+                                    // The rewritten send is left as the last op
+                                    // for the `const_args` check below.
+                                    self.ops.drain(pre..at);
+                                }
+                            }
+                        }
+                    }
                 }
                 None => self.compile_send_unknown(expr, arg_name.as_ref(), slot)?,
             }
@@ -8850,6 +8896,94 @@ impl ZendCompile {
             named_positions,
             const_args,
         })
+    }
+
+    /// `zend_try_inline_call`'s answer for a bound argument's call, as a
+    /// value to send instead of calling it (`PFA 4/n`: a call whose body is
+    /// `return <literal>;` and whose parameters the call satisfies has its
+    /// call replaced by that literal when the partial application is
+    /// optimized, so its value is no lexical variable of the partial's).
+    /// The literal, or `None` when the callee is not one of those: a method
+    /// or an internal function, a call sending fewer arguments than the
+    /// callee requires, a `#[\Deprecated]` or type-hinted or by-ref-parameter
+    /// callee, an argument that is not a literal, or a parameter a call does
+    /// not send whose default is not a literal. (The callee is found by name
+    /// the way a call resolves it — the resolved name is looked up in the
+    /// file's top-level user functions, case-insensitively; a name that
+    /// resolves to a function not in that table simply misses, a missed
+    /// optimization never a wrong value.)
+    fn pfa_inline_literal(
+        &self,
+        callee: &php_parser::ast::Callee,
+        args: &php_parser::ast::ArgList,
+    ) -> Option<Value> {
+        use php_parser::ast::{ArgKind, Callee};
+        let Callee::Name(name) = callee else {
+            return None;
+        };
+        let (resolved, _fully_qualified) = self.ns.resolve_function_name(name);
+        // The registry holds the file's top-level user functions, in
+        // declaration order, under their lower-case name; the call looks its
+        // callee up by the resolved name, case-insensitively (as a call does
+        // at run time).
+        let lc = resolved.to_ascii_lowercase();
+        let f = &self
+            .functions
+            .iter()
+            .find(|(n, _)| n.as_bytes() == lc.as_slice())?
+            .1;
+        // `zend_try_inline_call`'s eligibility (optimize_func_calls.c:83-108):
+        // a user function without parameter type hints or `#[\Deprecated]`
+        // (`param_type_hints`, `deprecated`), and no by-reference parameter —
+        // the by-ref check spans the variadic slot too, which `ref_params`
+        // covers. (`#[\NoDiscard]` is not excluded: this hook always uses the
+        // result, and C drops `ZEND_ACC_NODISCARD` from its check only when
+        // the result is unused.) A variadic callee is not excluded here: its
+        // `RECV_VARIADIC` sits at `ops[num_args]`, so the return check below
+        // rejects it.
+        if f.param_type_hints || f.deprecated || f.ref_params.iter().any(|&r| r) {
+            return None;
+        }
+        // Every argument of the call is a literal sent by position (a named or
+        // placeholder argument, or one that is not a literal, is not
+        // inlinable: the ops drained below must have no side effect). `sent`
+        // is the number of arguments the call sends.
+        let mut sent = 0usize;
+        for a in &args.args {
+            let ArgKind::Positional(e) = &a.kind else {
+                return None;
+            };
+            if literal_default(e).is_none() {
+                return None;
+            }
+            sent += 1;
+        }
+        // The call must send at least `required_num_args` arguments (C:87, a
+        // lower bound only — extra arguments are fine).
+        if (sent as u32) < f.required_num_args {
+            return None;
+        }
+        // The body is `return <literal>;`: the op right after the receives
+        // (`opcodes[num_args]`, C:88) is a `RETURN` of a constant (C:92). (A
+        // declared return type's `VERIFY_RETURN_TYPE`, or a generator's
+        // `GENERATOR_CREATE`, sits there instead and fails the check.)
+        let ret = f.ops.get(f.num_args as usize)?;
+        if ret.opcode != op::RETURN || ret.op1_type != IS_CONST {
+            return None;
+        }
+        // A parameter the call does not send must have a literal default: its
+        // `RECV_INIT`'s op2 a constant (C:110-119 rejects an `IS_CONSTANT_AST`
+        // default, which here is an unused op2 — only a literal default
+        // compiles to a constant op2).
+        if sent < f.num_args as usize {
+            for o in &f.ops[sent..f.num_args as usize] {
+                if o.opcode != op::RECV_INIT || o.op2_type != IS_CONST {
+                    return None;
+                }
+            }
+        }
+        let lit = f.literals.get(ret.op1 as usize)?;
+        Some(lit.clone())
     }
 
     /// `zend_compile_partial_name`: the name of a partial application's

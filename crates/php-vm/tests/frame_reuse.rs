@@ -4,8 +4,11 @@
 #[allow(unused_imports)]
 use php_runtime::{KeyOwned, KeyRef, Kind, KindMut, Owned};
 use php_runtime::{Value, ZStr};
+use php_support::ini::{Access, IniDirective, ModifyHandler};
+use php_vm::ext::{Extension, ModuleBuilder};
+use php_vm::include::CompileOutcome;
 use php_vm::vm::{Frame, FrameKind};
-use php_vm::{Vm, VmOptions};
+use php_vm::{Vm, VmOptions, VmResult};
 use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
@@ -26,6 +29,81 @@ impl Write for Sink {
 fn run(source: &str) -> String {
     let sink = Sink::default();
     let mut vm = Vm::new(&VmOptions::default(), Box::new(sink.clone()));
+    let status = vm.run_script(source.as_bytes(), "t.php");
+    drop(vm);
+    let output = sink.0.borrow().clone();
+    let output = String::from_utf8(output).expect("UTF-8 output");
+    assert_eq!(status, 0, "{output}");
+    output
+}
+
+/// The INI entries of ext/opcache that decide whether (and with which
+/// passes) the VM optimizes a script, with their php-src defaults; the
+/// opcache extension itself (php-ext-opcache) depends on this crate, so a
+/// bare test VM has to register them itself (mirrors optimizer_parity.rs).
+struct OpcacheSwitches;
+
+impl Extension for OpcacheSwitches {
+    fn name(&self) -> &'static str {
+        "opcache switches"
+    }
+
+    fn register(&self, m: &mut ModuleBuilder<'_>) {
+        let d = |name: &'static str, val: &'static str, handler: ModifyHandler| {
+            IniDirective::new(name, Some(val), Access::SYSTEM, handler, "opcache")
+        };
+        m.ini(d("opcache.enable", "1", ModifyHandler::Bool))
+            .ini(d("opcache.enable_cli", "0", ModifyHandler::Bool))
+            .ini(d("opcache.file_cache_only", "0", ModifyHandler::Bool))
+            .ini(d(
+                "opcache.optimization_level",
+                "0x7FFEBFFF",
+                ModifyHandler::Long,
+            ));
+    }
+}
+
+/// The compile hook php-ext-opcache installs in a real SAPI: a file opcache
+/// caches goes through `zend_compile_file`'s for-cache path, which is where
+/// the optimizer passes (the PFA const-arg burn-in among them) are gated.
+/// A bare test VM registers no extension that installs it, so without this
+/// hook `run_optimized` would compile with `for_cache=false` and the
+/// optimizer would never run (the same shape as
+/// `script_cache_zend_ops.rs`'s `compile_and_keep`, minus the cache image).
+fn compile_for_cache(
+    vm: &mut Vm,
+    src: Rc<[u8]>,
+    filename: &ZStr,
+    skip_shebang: bool,
+) -> VmResult<CompileOutcome> {
+    vm.keep_next_parse_for_cache();
+    let out = vm.with_ignore_other_files(|vm| {
+        vm.compile_source_default(src.clone(), filename, false, skip_shebang)
+    })?;
+    if let CompileOutcome::Ok(unit) = &out {
+        vm.compile_zend_ops_for_cache(unit, &src, filename);
+    }
+    Ok(out)
+}
+
+/// Runs `source` as `t.php` with the optimizer on (`opcache.enable_cli=1`),
+/// the only way the PFA const-arg burn-in (`PFA_CONST_ARGS`) fires: it is a
+/// for-cache pass gated on opcache's optimization level.
+fn run_optimized(source: &str) -> String {
+    Vm::set_compile_hook(compile_for_cache);
+    let sink = Sink::default();
+    let options = VmOptions {
+        ini: vec![
+            ("fatal_error_backtraces".to_string(), "0".to_string()),
+            ("error_reporting".to_string(), "-1".to_string()),
+            ("opcache.enable_cli".to_string(), "1".to_string()),
+        ],
+    };
+    let arrays = php_ext_stdarr::StdArray;
+    let strings = php_ext_stdstr::StdStr;
+    let switches = OpcacheSwitches;
+    let exts: [&dyn Extension; 3] = [&arrays, &strings, &switches];
+    let mut vm = Vm::with_extensions(&options, Box::new(sink.clone()), &exts);
     let status = vm.run_script(source.as_bytes(), "t.php");
     drop(vm);
     let output = sink.0.borrow().clone();
@@ -524,7 +602,8 @@ echo $typedRef, "\n";
 #[test]
 fn pfa_constant_return_optimization_does_not_capture_or_skip_side_effects() {
     assert_eq!(
-        run(r#"<?php
+        run_optimized(
+            r#"<?php
 function constant_value() { return 3; }
 function effect() { echo "effect\n"; return 4; }
 function target($a, $b) { return $a + $b; }
@@ -532,7 +611,8 @@ $a = target(constant_value(), ?); $b = target(effect(), ?);
 var_dump((new ReflectionFunction($a))->getClosureUsedVariables());
 var_dump((new ReflectionFunction($b))->getClosureUsedVariables());
 var_dump($a(2), $b(2));
-"#),
+"#
+        ),
         "effect\narray(0) {\n}\narray(1) {\n  [\"a\"]=>\n  int(4)\n}\nint(5)\nint(6)\n"
     );
 }
