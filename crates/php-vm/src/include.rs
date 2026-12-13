@@ -1670,6 +1670,13 @@ impl Vm {
             class_const,
         );
         let mut env = env;
+        // The request-wide anonymous-class counter: this file's passes
+        // start from the VM's current value (the old compiler has written
+        // its own final value back by here; a merged pass reads the same
+        // field before the file's compile) and the passes' final value
+        // writes back when the file ends (`UnitMeta.anon_end`).
+        env.anon_base = self.anon_counter;
+        env.anon_next = self.anon_counter;
         env.closure_decl = Some(closure_decl);
         // Each function the file declares by lower-case name and line: its
         // index in the file's table, which `ZEND_DECLARE_FUNCTION` of one
@@ -1927,6 +1934,10 @@ impl Vm {
                     // pushes a method body's table to the unit's as it
                     // compiles. Taken before `build_op_array` consumes `mc`.
                     fenv.merge_record(mc.take_record());
+                    // The anonymous-class numbers the method's body
+                    // consumed continue with the next method of the class
+                    // (taken before `build_op_array` consumes `mc`).
+                    menv.anon_next = mc.anon_next;
                     let ref_params = mc.ref_params.clone();
                     let mut none = Vec::new();
                     let Some(mut oa) = crate::zend_execute::build_op_array(mc, path, &mut none)
@@ -2041,6 +2052,9 @@ impl Vm {
                         // (As a method's: the hook's body's own nested
                         // declarations merge into the file's method record.)
                         fenv.merge_record(mc.take_record());
+                        // (As a method's: the numbers its body consumed
+                        // continue with the next hook.)
+                        menv.anon_next = mc.anon_next;
                         let mut none = Vec::new();
                         let Some(mut oa) = crate::zend_execute::build_op_array(mc, path, &mut none)
                         else {
@@ -2067,12 +2081,21 @@ impl Vm {
                         let _ = uf.code.zend.set(oa);
                     }
                 }
+                // The class's methods and hooks are done: the anonymous-class
+                // numbers they consumed continue with the next class.
+                fenv.anon_next = menv.anon_next;
             }
             // The file's method record — every declaration nested in the
             // file's class methods — joins the file's record here, before
             // the top-level statements compile into it (the old compiler's
             // unit table carries a method body's declarations too).
             env.merge_record(fenv.take_record());
+            // The main script's pass continues from the counter the file's
+            // methods consumed: the passes run methods-first, so a method
+            // body's anonymous classes take their numbers before the
+            // top-level statements' (the numbers only need to be unique —
+            // `ZEND_DECLARE_ANON_CLASS` matches by name).
+            env.anon_next = fenv.anon_next;
         }
         let mut env = env;
         env.early_bound = {

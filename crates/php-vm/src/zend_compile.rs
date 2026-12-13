@@ -390,6 +390,16 @@ pub struct ZendCompile {
     /// finishes — the same shape as the old compiler's per-op-array tables
     /// pushed to the unit table.
     record: DeclRecorder,
+    /// The request-wide anonymous-class counter's value when this pass
+    /// started (`Vm::anon_counter`; a child pass inherits its parent's
+    /// current value), and the value the next generated name takes. The
+    /// old compiler's `FC(declarables).anon_counter`: a class expression
+    /// takes its number from here, pre-incremented
+    /// (`{n}@anonymous\0{file}:{line}${x}`, compiler/decl.rs), and the
+    /// final value is written back to the VM when the file ends
+    /// (`UnitMeta.anon_end`).
+    pub(crate) anon_base: u32,
+    pub(crate) anon_next: u32,
 }
 
 /// `zend_try_catch_element`: a `try` block's ops and handlers.
@@ -657,6 +667,12 @@ impl std::fmt::Debug for ClosureDeclLookup {
 pub(crate) struct FnRecord {
     /// The name as declared, lower-cased and namespace-prefixed.
     pub lc: Vec<u8>,
+    /// The name as declared, with its case and namespace prefix kept —
+    /// what the unit's `UserFunction.name` carries (declaration matching
+    /// is case-insensitive; the stored name is for display and
+    /// `closure_body` binding). Empty for a closure, whose name is
+    /// synthesized from its scope and declaration site.
+    pub name: Vec<u8>,
     /// The declaration's first line.
     pub line: u32,
     /// `ZEND_DECLARE_*` operands the emitted op consumed: the index into
@@ -5237,6 +5253,10 @@ impl ZendCompile {
             closure_decl: self.closure_decl.clone(),
             func_decl: self.func_decl.clone(),
             anon_class: self.anon_class.clone(),
+            // The anonymous-class counter: the body takes its numbers
+            // from here (the caller writes the final value back).
+            anon_base: self.anon_base,
+            anon_next: self.anon_next,
             // `this_guaranteed_exists`: a closure that is not static has the
             // `$this` of the code around it, walking out through enclosing
             // closures to a method (`$this` when not static) or to a
@@ -5331,6 +5351,9 @@ impl ZendCompile {
         // and the old compiler's record has it too).
         if let Ok(mut body) = self.compile_closure_body(&uses, &name, ast) {
             self.record.merge_child(std::mem::take(&mut body.record));
+            // The anonymous-class numbers the body consumed continue with
+            // the next declaration of this pass.
+            self.anon_next = body.anon_next;
             self.functions.push((closure_key(idx), body));
         }
         // The closure's own record: its name as the old unit's table
@@ -5341,6 +5364,11 @@ impl ZendCompile {
         let closure_idx = self.record.functions.len();
         self.record.functions.push(FnRecord {
             lc: name.as_bytes().to_vec(),
+            // A closure's host name is synthesized from its scope and
+            // declaration site (the old `closure_name()`); the record's
+            // `lc` carries that synthesized name verbatim, so `name` is
+            // empty and the builder takes the host name from `lc`.
+            name: Vec::new(),
             line,
             idx: Some(idx),
             uses: Some(uses.clone()),
@@ -6611,6 +6639,10 @@ impl ZendCompile {
             closure_decl: self.closure_decl.clone(),
             func_decl: self.func_decl.clone(),
             anon_class: self.anon_class.clone(),
+            // The anonymous-class counter: the body takes its numbers from
+            // here (written back below, next to the record's merge).
+            anon_base: self.anon_base,
+            anon_next: self.anon_next,
             ..ZendCompile::default()
         };
         // The functions declared before it are known in its body too.
@@ -6638,6 +6670,10 @@ impl ZendCompile {
             Ok(())
         })();
         self.functions = std::mem::take(&mut f.functions);
+        // The anonymous-class numbers the body consumed continue with the
+        // next declaration of this pass (also on the error path: the body
+        // may have taken numbers before it failed).
+        self.anon_next = f.anon_next;
         r?;
         // The function body's own nested declarations (a function, class,
         // closure or anonymous class declared inside it) merge into the
@@ -6765,6 +6801,11 @@ impl ZendCompile {
             func_decl: self.func_decl.clone(),
             anon_class: self.anon_class.clone(),
             declared: self.declared.clone(),
+            // The anonymous-class counter: the file's methods take their
+            // numbers from here (each method's write-back folds into this
+            // env, and the main script continues from it).
+            anon_base: self.anon_base,
+            anon_next: self.anon_next,
             strict_types: self.strict_types,
             ticks: self.ticks,
             assertions: self.assertions,
@@ -6826,6 +6867,11 @@ impl ZendCompile {
             func_decl: self.func_decl.clone(),
             anon_class: self.anon_class.clone(),
             declared: self.declared.clone(),
+            // The anonymous-class counter: the method's body takes its
+            // numbers from here (the caller writes the final value back
+            // before `build_op_array` consumes the compiler).
+            anon_base: self.anon_base,
+            anon_next: self.anon_next,
             this_ok: !is_static,
             in_trait: self.in_trait,
             class_lc: Some(class_lc.to_vec()),
@@ -7081,6 +7127,7 @@ impl ZendCompile {
                 self.compile_func_decl_as(d, Some(closure_key(idx)))?;
                 self.record.functions.push(FnRecord {
                     lc,
+                    name: self.ns.prefix_with_ns(&d.name.name),
                     line: d.span.line,
                     idx: Some(idx),
                     uses: None,
@@ -7975,14 +8022,17 @@ impl ZendCompile {
                 (None, e.span.line)
             }
             // `zend_compile_class_decl` of an anonymous class:
-            // `ZEND_DECLARE_ANON_CLASS` (its generated name, its parent's in
-            // lower case, a cache slot), its result the `VAR` `NEW` takes.
+            // `ZEND_DECLARE_ANON_CLASS` (its generated name, its parent's
+            // in lower case, a cache slot), its result the `VAR` `NEW`
+            // takes. The name comes from the `anon_class` lookup while the
+            // unit's declaration table is the source of truth; the merged
+            // pass (no lookup) generates it with the old compiler's scheme
+            // from its own counter.
             php_parser::ast::NewClass::Anonymous(decl) => {
-                let (name, parent) = self
-                    .anon_class
-                    .as_ref()
-                    .and_then(|f| (f.0)(decl.span.start))
-                    .ok_or_else(|| unsup())?;
+                let (name, parent) = match self.anon_class.as_ref() {
+                    Some(f) => (f.0)(decl.span.start).ok_or_else(|| unsup())?,
+                    None => self.anon_class_name(decl)?,
+                };
                 self.line = decl.span.line;
                 let (at, _) = self.emit_op(
                     op::DECLARE_ANON_CLASS,
@@ -7999,8 +8049,7 @@ impl ZendCompile {
                 // The old compiler records the anonymous class as it
                 // compiles it (`compile_class_decl`'s `add_class`, then
                 // `note_anon_class_start` at its `decl.span.start`): the
-                // record here mirrors both, its name the generated one the
-                // `anon_class` lookup resolved.
+                // record here mirrors both, its name the generated one.
                 self.record.classes.push(ClassRecord {
                     name,
                     line: decl.span.line,
@@ -9280,6 +9329,58 @@ impl ZendCompile {
             return Err(unsup());
         }
         Ok(self.ns.resolve_class_name(n))
+    }
+
+    /// The generated name of an anonymous class and its parent's resolved
+    /// name in lower case (the `ZEND_DECLARE_ANON_CLASS` operands), as
+    /// `zend_compile_class_decl` makes them (compiler/decl.rs): the
+    /// `extends` name — a `self`/`parent`/`static` fetch keyword is a
+    /// compile error the old compiler's message channel carries, so this
+    /// pass routes it with `unsup()` — else the first implemented
+    /// interface's resolved name, else `class`; the number from the
+    /// request-wide anonymous-class counter, pre-incremented, then the
+    /// file and the declaration's line.
+    #[allow(clippy::cast_possible_truncation)]
+    fn anon_class_name(&mut self, decl: &php_parser::ast::ClassDecl) -> R<(Vec<u8>, Option<Vec<u8>>)>
+    {
+        let parent = match &decl.extends {
+            Some(n) => {
+                // `Cannot use "self" as class name, as it is reserved` and
+                // `'\static' is an invalid class name`: the old compiler's
+                // compile errors.
+                if n.name.eq_ignore_ascii_case(b"self")
+                    || n.name.eq_ignore_ascii_case(b"parent")
+                    || n.name.eq_ignore_ascii_case(b"static")
+                {
+                    return Err(unsup());
+                }
+                Some(self.ns.resolve_class_name(n))
+            }
+            None => None,
+        };
+        let prefix = parent.as_ref().map_or_else(
+            || {
+                decl.implements.first().map_or_else(
+                    || "class".to_string(),
+                    |i| String::from_utf8_lossy(&self.ns.resolve_class_name(i)).into_owned(),
+                )
+            },
+            |p| String::from_utf8_lossy(p).into_owned(),
+        );
+        let number = self.anon_next;
+        self.anon_next = self.anon_next.wrapping_add(1);
+        let file: &[u8] = self.filename.as_ref().map_or(&[], ZStr::as_bytes);
+        let mut v = format!("{prefix}@anonymous").into_bytes();
+        v.push(0);
+        v.extend_from_slice(
+            format!(
+                "{}:{}${number:x}",
+                String::from_utf8_lossy(file),
+                decl.span.line,
+            )
+            .as_bytes(),
+        );
+        Ok((v, parent.map(|p| p.to_ascii_lowercase())))
     }
 
     /// `zend_compile_try` without `finally`: the block, a jump past the
@@ -10626,8 +10727,10 @@ impl ZendCompile {
                 // (merged in `compile_func_decl_as`). No op is emitted and
                 // no lookup consulted — a top-level function is hoisted,
                 // so `idx` stays `None`.
+                let name = self.ns.prefix_with_ns(&d.name.name);
                 self.record.functions.push(FnRecord {
-                    lc: self.ns.prefix_with_ns(&d.name.name).to_ascii_lowercase(),
+                    lc: name.to_ascii_lowercase(),
+                    name,
                     line: d.span.line,
                     idx: None,
                     uses: None,
