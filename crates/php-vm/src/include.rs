@@ -1744,7 +1744,7 @@ impl Vm {
         let mut parents: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
         {
             let mut fenv = env.method_env();
-            fenv.declared = crate::zend_compile::file_functions(&p.statements);
+            fenv.declared = std::rc::Rc::new(crate::zend_compile::file_functions(&p.statements));
             // The file's class statements, then its anonymous classes
             // (each found by its start byte, as `ZEND_DECLARE_ANON_CLASS`
             // finds it).

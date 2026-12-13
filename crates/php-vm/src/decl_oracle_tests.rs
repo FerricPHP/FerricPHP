@@ -186,7 +186,7 @@ fn oracle(src: &str) -> (CompiledUnit, DeclRecorder) {
     // out — the fixtures declare none — and so is the op-array building
     // and attachment: only the record matters here.)
     let mut fenv = env.method_env();
-    fenv.declared = file_functions(&program.statements);
+    fenv.declared = std::rc::Rc::new(file_functions(&program.statements));
     let anon = file_anon_classes(&program.statements);
     // Each class of the file and its namespace: the file's class
     // statements, the named ones nested in a closure's or method's body

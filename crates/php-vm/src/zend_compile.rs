@@ -216,8 +216,11 @@ pub struct ZendCompile {
     /// The lower-case names and parameter counts of every function the
     /// file declares at its top level (bound before its code runs, so a
     /// call that reaches one before its compilation is done is made by
-    /// name: `fbc_is_finalized`).
-    pub(crate) declared: Vec<(ZStr, u32)>,
+    /// name: `fbc_is_finalized`). Shared with every child pass: the
+    /// table is filled once, before a file's bodies compile, and read
+    /// only — a `Vec` clone per body made a file of N top-level
+    /// functions hold O(N²) of it (`map_ptr_last.phpt`'s 4096).
+    pub(crate) declared: std::rc::Rc<Vec<(ZStr, u32)>>,
     /// The internal functions by lower-case name (`CG(function_table)`'s
     /// entries for them), for the calls bound at compile time.
     internal: Option<InternalLookup>,
@@ -9341,8 +9344,10 @@ impl ZendCompile {
     /// request-wide anonymous-class counter, pre-incremented, then the
     /// file and the declaration's line.
     #[allow(clippy::cast_possible_truncation)]
-    fn anon_class_name(&mut self, decl: &php_parser::ast::ClassDecl) -> R<(Vec<u8>, Option<Vec<u8>>)>
-    {
+    fn anon_class_name(
+        &mut self,
+        decl: &php_parser::ast::ClassDecl,
+    ) -> R<(Vec<u8>, Option<Vec<u8>>)> {
         let parent = match &decl.extends {
             Some(n) => {
                 // `Cannot use "self" as class name, as it is reserved` and
@@ -10674,7 +10679,9 @@ impl ZendCompile {
         // or of a namespace), by their names in their namespaces.
         let declared = file_functions(stmts);
         c.is_main = true;
-        c.declared.extend(declared);
+        // The only site that fills the table, before any child pass has
+        // cloned the `Rc` (so `make_mut` never copies here).
+        std::rc::Rc::make_mut(&mut c.declared).extend(declared);
         for s in stmts {
             c.compile_top_stmt(s)?;
         }
