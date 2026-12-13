@@ -3,6 +3,16 @@
 # is installed; PHP_BIN_DIR names their directory for the later steps). `debug` is the
 # dev profile (debug assertions, overflow checks), the counterpart of --enable-debug;
 # otherwise the release profile.
+#
+# The release profile is fat LTO with one codegen unit: its last step links everything
+# at once, which with GNU ld took enough memory and time to kill the runner (exit 143,
+# "The runner has received a shutdown signal", five LINUX_ARM64_RELEASE builds in a row
+# from 12 Dec 2026). Two changes: link with mold (installed by actions/apt-x64), which
+# needs far less memory and is faster, and keep at most four rustc jobs (the workspace
+# caps six) so the LTO step does not run alongside five more compilations. mold is a
+# drop-in for GNU ld and understands the -z keep-text-section-prefix flag
+# .cargo/config.toml passes on x86_64; the dev profile keeps the default linker, its
+# link is small.
 name: Build
 inputs:
   debug:
@@ -18,6 +28,8 @@ runs:
           cargo build -p php-cli -p phpt-runner
           echo "PHP_BIN_DIR=$PWD/target/debug" >> "$GITHUB_ENV"
         else
-          cargo build --release -p php-cli -p phpt-runner
+          RUSTFLAGS="-C linker=clang -C link-arg=-fuse-ld=mold" \
+          CARGO_BUILD_JOBS=4 \
+            cargo build --release -p php-cli -p phpt-runner
           echo "PHP_BIN_DIR=$PWD/target/release" >> "$GITHUB_ENV"
         fi
