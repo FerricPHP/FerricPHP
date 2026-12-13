@@ -1902,7 +1902,7 @@ impl Vm {
                         }
                     }
                     crate::zend_compile::reset_unsupported();
-                    let Ok(mc) = menv.compile_method(&lc, md) else {
+                    let Ok(mut mc) = menv.compile_method(&lc, md) else {
                         mark_old();
                         // A method that does not compile stays on the old
                         // ops (`BUZZS_ZEND_OPS_LOG` names it; an abstract
@@ -1921,6 +1921,12 @@ impl Vm {
                         ));
                         continue;
                     };
+                    // The method body's own nested declarations (a function,
+                    // class, closure or anonymous class declared inside it)
+                    // merge into the file's method record: the old compiler
+                    // pushes a method body's table to the unit's as it
+                    // compiles. Taken before `build_op_array` consumes `mc`.
+                    fenv.merge_record(mc.take_record());
                     let ref_params = mc.ref_params.clone();
                     let mut none = Vec::new();
                     let Some(mut oa) = crate::zend_execute::build_op_array(mc, path, &mut none)
@@ -2020,7 +2026,7 @@ impl Vm {
                             continue;
                         };
                         crate::zend_compile::reset_unsupported();
-                        let Ok(mc) = menv.compile_method(&lc, &md) else {
+                        let Ok(mut mc) = menv.compile_method(&lc, &md) else {
                             zend_ops_log(&format!(
                                 "{}\tmethod {}::{}\tline {}\tsite {}\t{}",
                                 path.to_string_lossy(),
@@ -2032,6 +2038,9 @@ impl Vm {
                             ));
                             continue;
                         };
+                        // (As a method's: the hook's body's own nested
+                        // declarations merge into the file's method record.)
+                        fenv.merge_record(mc.take_record());
                         let mut none = Vec::new();
                         let Some(mut oa) = crate::zend_execute::build_op_array(mc, path, &mut none)
                         else {
@@ -2059,6 +2068,11 @@ impl Vm {
                     }
                 }
             }
+            // The file's method record — every declaration nested in the
+            // file's class methods — joins the file's record here, before
+            // the top-level statements compile into it (the old compiler's
+            // unit table carries a method body's declarations too).
+            env.merge_record(fenv.take_record());
         }
         let mut env = env;
         env.early_bound = {

@@ -382,6 +382,14 @@ pub struct ZendCompile {
     /// `CG(context).labels`: each `goto` label's name, the loop it is in
     /// (`brk_cont`) and its op (`opline_num`).
     labels: Vec<(Vec<u8>, Option<usize>, u32)>,
+    /// `FC(function_table)` of the declarations this pass sees, recorded
+    /// as it compiles (issue #61's single-compile pass): what the unit's
+    /// [`crate::opcode::DeclTable`] is built from once the second walk is
+    /// gone. A child pass (function/method/closure body) records into its
+    /// own and the parent merges the child's records in when the child
+    /// finishes — the same shape as the old compiler's per-op-array tables
+    /// pushed to the unit table.
+    record: DeclRecorder,
 }
 
 /// `zend_try_catch_element`: a `try` block's ops and handlers.
@@ -627,7 +635,6 @@ pub type ClassConsts = std::rc::Rc<std::cell::RefCell<Vec<ClassConstCt>>>;
 /// binding order.
 #[derive(Clone)]
 #[allow(clippy::type_complexity)]
-#[allow(clippy::type_complexity)]
 pub struct ClosureDeclLookup(
     pub std::rc::Rc<dyn Fn(u32) -> Option<(u32, Vec<(Vec<u8>, bool, bool)>, ZStr)>>,
 );
@@ -635,6 +642,112 @@ pub struct ClosureDeclLookup(
 impl std::fmt::Debug for ClosureDeclLookup {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ClosureDeclLookup")
+    }
+}
+
+/// One function-shaped declaration the C-ops pass compiled
+/// (`ZEND_DECLARE_FUNCTION` / `ZEND_DECLARE_LAMBDA_FUNCTION`): the entry
+/// the unit's `DeclTable.functions` will carry once the second walk is
+/// gone. `lc` is the declaration's name in its namespace, lower-cased;
+/// `line` the declaration's first line; `nested` whether the declaration
+/// sits inside a function, method or block rather than at the top level
+/// (the unit table's `decls.functions` carries the nested ones too — the
+/// old compiler pushed every table's declarations to the unit table).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FnRecord {
+    /// The name as declared, lower-cased and namespace-prefixed.
+    pub lc: Vec<u8>,
+    /// The declaration's first line.
+    pub line: u32,
+    /// `ZEND_DECLARE_*` operands the emitted op consumed: the index into
+    /// the frame's own op-array declaration table. Only set when the op
+    /// was emitted from a lookup; the stage-3 re-indexing fills it in.
+    pub idx: Option<u32>,
+    /// A closure: the `uses` of the `ZEND_BIND_LEXICAL` ops emitted after
+    /// its `ZEND_DECLARE_LAMBDA_FUNCTION` — each bound variable's name,
+    /// by reference (`ZEND_BIND_REF`) and implicit (`ZEND_BIND_IMPLICIT`),
+    /// in binding order. `None` for a named function or method.
+    pub uses: Option<Vec<(Vec<u8>, bool, bool)>>,
+    /// The declaration's first source byte (`closure_starts` /
+    /// `anon_class_starts`' join key, C's `op_array` source offset); the
+    /// start of a named function's `fn` keyword for `line` fidelity.
+    pub start: u32,
+    /// Whether the declaration is nested (not at the file's top level).
+    pub nested: bool,
+}
+
+/// One class-shaped declaration the C-ops pass compiled
+/// (`ZEND_DECLARE_CLASS`): the entry the unit's `DeclTable.classes` will
+/// carry. The `ClassDecl` itself (all its fields, the `Rc` identity the
+/// inheritance cache keys on) is built in stage 3 from these records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ClassRecord {
+    /// The class name as declared, namespace-prefixed (not lower-cased:
+    /// `zend_lookup_class` compares case-insensitively but the table's
+    /// own name keeps the declaration's case).
+    pub name: Vec<u8>,
+    /// The declaration's first line.
+    pub line: u32,
+    /// The declaration's first source byte (`anon_class_starts`' join
+    /// key for an anonymous class; the `class_decl` lookup's disambiguation
+    /// for a named one, C's `zend_compile_file` declaration index).
+    pub start: u32,
+    /// Whether the declaration was early-bound (`zend_do_early_binding`:
+    /// a class extending nothing but `parent`/interfaces already known).
+    pub early_bound: bool,
+}
+
+/// `FC(function_table)` of one compilation pass, recorded as the C-ops
+/// pass compiles: the declarations the pass emitted `ZEND_DECLARE_*` ops
+/// for, in declaration order. The unit's [`crate::opcode::DeclTable`] and
+/// the `Rc<UserFunction>` hosts are built from these records once the
+/// declarations compiler's second AST walk is deleted (issue #61); the
+/// `closure_starts` / `anon_class_starts` maps mirror the table's, joining
+/// a declaration site's source offset to its record.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DeclRecorder {
+    /// Function, method and closure declarations, in declaration order
+    /// (the old compiler's `DeclTable.functions` order: nested tables'
+    /// declarations pushed to the unit table as they are compiled).
+    pub functions: Vec<FnRecord>,
+    /// Class declarations, in declaration order.
+    pub classes: Vec<ClassRecord>,
+    /// One placeholder per attributed `const` statement (the
+    /// `DECLARE_CONST` attributes index into the table's
+    /// `const_attributes`, whose entries are the statement's attribute
+    /// lists): the C-ops pass has no attribute lists of its own, so stage 3
+    /// of the merge sources them from the AST.
+    pub const_attributes: Vec<Vec<u8>>,
+    /// `DeclTable.closure_starts`: each closure declaration's first source
+    /// byte to its index in [`Self::functions`].
+    pub closure_starts: Vec<(u32, usize)>,
+    /// `DeclTable.anon_class_starts`: each anonymous class's first source
+    /// byte to its index in [`Self::classes`].
+    pub anon_class_starts: Vec<(u32, usize)>,
+}
+
+impl DeclRecorder {
+    /// Merge a child pass's record (the declarations a function body, a
+    /// closure body or a method body compiled) into this one: the child's
+    /// declarations join the tables after everything recorded so far — the
+    /// old compiler pushed a nested table's declarations to the unit table
+    /// as the body compiled, before the enclosing declaration's own record
+    /// — and the child's index references (`closure_starts` /
+    /// `anon_class_starts` into `functions` / `classes`) shift by the
+    /// tables' lengths at the merge, the child's indices being local to
+    /// its own record.
+    fn merge_child(&mut self, child: DeclRecorder) {
+        let fbase = self.functions.len();
+        let cbase = self.classes.len();
+        self.functions.extend(child.functions);
+        self.classes.extend(child.classes);
+        self.const_attributes.extend(child.const_attributes);
+        for (start, i) in child.closure_starts {
+            self.closure_starts.push((start, fbase + i));
+        }
+        for (start, i) in child.anon_class_starts {
+            self.anon_class_starts.push((start, cbase + i));
+        }
     }
 }
 
@@ -5057,7 +5170,7 @@ impl ZendCompile {
     fn compile_closure_body(
         &self,
         uses: &[(Vec<u8>, bool, bool)],
-        name: ZStr,
+        name: &ZStr,
         ast: LambdaAst<'_>,
     ) -> R<ZendCompile> {
         // `ZEND_BIND_REF`, `ZEND_BIND_IMPLICIT`, `ZEND_BIND_EXPLICIT`.
@@ -5112,7 +5225,7 @@ impl ZendCompile {
             return_type,
             // `{closure:...}` (`zend_begin_func_decl`), as the declaration
             // names it.
-            function_name: name,
+            function_name: name.clone(),
             declared: self.declared.clone(),
             internal: self.internal.clone(),
             ct_constants: self.ct_constants.clone(),
@@ -5207,10 +5320,34 @@ impl ZendCompile {
             .and_then(|f| (f.0)(decl_start))
             .ok_or_else(|| unsup())?;
         // The body on C's ops where it compiles (else the old unit's), under
-        // its declaration's index.
-        if let Ok(body) = self.compile_closure_body(&uses, name, ast) {
+        // its declaration's index. The body's own nested declarations (a
+        // function, class, closure or anonymous class declared inside it)
+        // merge into the enclosing record first, as the old compiler's
+        // nesting does: `compile_closure` compiles the body before
+        // `add_function`/`note_closure_start`, so a nested declaration
+        // lands before the closure that encloses it. A body that does not
+        // compile on C's ops keeps the old unit's — the declaration is
+        // still recorded (the op is emitted from the lookup either way,
+        // and the old compiler's record has it too).
+        if let Ok(mut body) = self.compile_closure_body(&uses, &name, ast) {
+            self.record.merge_child(std::mem::take(&mut body.record));
             self.functions.push((closure_key(idx), body));
         }
+        // The closure's own record: its name as the old unit's table
+        // carries it (`{closure:...}`, verbatim from the `closure_decl`
+        // lookup), its uses as `(name, by_ref, implicit)` in binding
+        // order, and `closure_starts`' `(decl_start, index)` the old
+        // compiler's `note_closure_start` records.
+        let closure_idx = self.record.functions.len();
+        self.record.functions.push(FnRecord {
+            lc: name.as_bytes().to_vec(),
+            line,
+            idx: Some(idx),
+            uses: Some(uses.clone()),
+            start: decl_start,
+            nested: true,
+        });
+        self.record.closure_starts.push((decl_start, closure_idx));
         if let Some(ex) = explicit {
             if ex.len() != uses.len()
                 || ex
@@ -6502,6 +6639,14 @@ impl ZendCompile {
         })();
         self.functions = std::mem::take(&mut f.functions);
         r?;
+        // The function body's own nested declarations (a function, class,
+        // closure or anonymous class declared inside it) merge into the
+        // enclosing record first: the old compiler compiles the body
+        // before `add_function` (`zend_compile_func_decl`), so a nested
+        // declaration lands before the function that encloses it. A
+        // failed body records nothing — the old compiler's `add_function`
+        // is after the body's compile too, so its `?` drops the record.
+        self.record.merge_child(std::mem::take(&mut f.record));
         self.functions.push((lc, f));
         Ok(())
     }
@@ -6525,6 +6670,21 @@ impl ZendCompile {
             class_const,
             ..ZendCompile::default()
         }
+    }
+
+    /// Take the declaration record out of this pass — the declarations it
+    /// recorded as it compiled — for the merge hub in [`crate::include`]
+    /// to fold into the file's record (a method body's compiler is
+    /// consumed by its `build_op_array`; the record must survive it).
+    pub(crate) fn take_record(&mut self) -> DeclRecorder {
+        std::mem::take(&mut self.record)
+    }
+
+    /// Merge a child pass's record into this one (see
+    /// [`DeclRecorder::merge_child`]): a function, method or closure
+    /// body's declarations join the enclosing pass's.
+    pub(crate) fn merge_record(&mut self, child: DeclRecorder) {
+        self.record.merge_child(child);
     }
 
     /// A constant expression (a class constant's, a property's or
@@ -6913,12 +7073,21 @@ impl ZendCompile {
                 self.line = d.span.line;
                 let (at, _) = self.emit_op(
                     op::DECLARE_FUNCTION,
-                    Znode::Const(Value::Str(ZStr::from(lc))),
+                    Znode::Const(Value::Str(ZStr::from(lc.clone()))),
                     Znode::Unused,
                     false,
                 );
                 self.ops[at].op2 = idx;
-                self.compile_func_decl_as(d, Some(closure_key(idx)))
+                self.compile_func_decl_as(d, Some(closure_key(idx)))?;
+                self.record.functions.push(FnRecord {
+                    lc,
+                    line: d.span.line,
+                    idx: Some(idx),
+                    uses: None,
+                    start: d.span.start,
+                    nested: true,
+                });
+                Ok(())
             }
             StmtKind::Expr(Expr {
                 kind: ExprKind::Throw(v),
@@ -7242,11 +7411,21 @@ impl ZendCompile {
                 };
                 let (at, _) = self.emit_op(
                     op::DECLARE_CLASS,
-                    Znode::Const(Value::Str(ZStr::from(lc))),
+                    Znode::Const(Value::Str(ZStr::from(lc.clone()))),
                     parent,
                     false,
                 );
                 self.ops[at].extended_value = idx;
+                // The record keeps the name as declared (namespace-prefixed,
+                // not lower-cased) as the old unit's `ClassDecl` does: the
+                // op's literal is the lower-case form, the record the
+                // declaration's own.
+                self.record.classes.push(ClassRecord {
+                    name: self.ns.prefix_with_ns(&name.name),
+                    line: s.span.line,
+                    start: s.span.start,
+                    early_bound: false,
+                });
                 Ok(())
             }
             StmtKind::Declare { directives, body } => {
@@ -7297,6 +7476,11 @@ impl ZendCompile {
                 } else {
                     let at = self.const_attrs;
                     self.const_attrs += 1;
+                    // One placeholder entry per attributed `const`
+                    // statement, in statement order — the old compiler's
+                    // `compile_const_stmt` pushes the statement's attribute
+                    // list here (stage 3 sources the lists from the AST).
+                    self.record.const_attributes.push(Vec::new());
                     Some(at)
                 };
                 let declare = if attrs.is_some() {
@@ -7802,7 +7986,7 @@ impl ZendCompile {
                 self.line = decl.span.line;
                 let (at, _) = self.emit_op(
                     op::DECLARE_ANON_CLASS,
-                    Znode::Const(Value::Str(ZStr::from(name))),
+                    Znode::Const(Value::Str(ZStr::from(name.clone()))),
                     parent.map_or(Znode::Unused, |p| Znode::Const(Value::Str(ZStr::from(p)))),
                     false,
                 );
@@ -7812,6 +7996,20 @@ impl ZendCompile {
                 o.extended_value = slot;
                 (o.result_type, o.result) = (crate::zend_op::IS_VAR, r);
                 self.new_class_var = Some(r);
+                // The old compiler records the anonymous class as it
+                // compiles it (`compile_class_decl`'s `add_class`, then
+                // `note_anon_class_start` at its `decl.span.start`): the
+                // record here mirrors both, its name the generated one the
+                // `anon_class` lookup resolved.
+                self.record.classes.push(ClassRecord {
+                    name,
+                    line: decl.span.line,
+                    start: decl.span.start,
+                    early_bound: false,
+                });
+                self.record
+                    .anon_class_starts
+                    .push((decl.span.start, self.record.classes.len() - 1));
                 (None, decl.span.line)
             }
         };
@@ -10419,6 +10617,19 @@ impl ZendCompile {
                     });
                     return Err(e);
                 }
+                // The old compiler's `add_function` (after the body): the
+                // function's own record follows anything nested inside it
+                // (merged in `compile_func_decl_as`). No op is emitted and
+                // no lookup consulted — a top-level function is hoisted,
+                // so `idx` stays `None`.
+                self.record.functions.push(FnRecord {
+                    lc: self.ns.prefix_with_ns(&d.name.name).to_ascii_lowercase(),
+                    line: d.span.line,
+                    idx: None,
+                    uses: None,
+                    start: d.span.start,
+                    nested: false,
+                });
                 Ok(())
             }
             StmtKind::Namespace { name, body } => {
@@ -10469,6 +10680,20 @@ impl ZendCompile {
                         .is_some_and(|f| (f.0)(&lc, s.span.line).is_some())
                 }) =>
             {
+                // The early binding happened at compile time (`zend_try_early_bind`
+                // in the old compiler): the class exists, no op. Recorded with
+                // `early_bound: true` — the C-ops pass never looks up its index.
+                let name = d
+                    .name
+                    .as_ref()
+                    .map(|n| self.ns.prefix_with_ns(&n.name))
+                    .unwrap_or_default();
+                self.record.classes.push(ClassRecord {
+                    name,
+                    line: s.span.line,
+                    start: s.span.start,
+                    early_bound: true,
+                });
                 Ok(())
             }
             // (`zend_compile_class_decl` straight from
