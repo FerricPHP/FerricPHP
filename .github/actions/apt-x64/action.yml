@@ -2,7 +2,10 @@
 # libraries the extension crates link (none of the out-of-scope ones: PostgreSQL,
 # Firebird, ODBC, FreeTDS, LDAP, SNMP, tidy, enchant, ...), the de_DE language pack for
 # setup-x64's locale, strace for the request heap check and valgrind for BENCHMARKING.
-# Also used on the AArch64 runner: the package names are the same.
+# Also used on the AArch64 runner: the package names are the same. The runner images
+# list Microsoft's package repository (packages.microsoft.com), which nothing here
+# installs from; when it answers 403, as it sometimes does, `apt-get update` exits 100
+# and fails the job, so its source is removed first.
 name: apt
 runs:
   using: composite
@@ -11,6 +14,8 @@ runs:
       run: |
         set -x
         export DEBIAN_FRONTEND=noninteractive
+        { sudo grep -rlE 'packages\.microsoft\.com' /etc/apt/sources.list.d/ || true; } \
+          | xargs -r sudo rm -f
         sudo apt-get update -y
         sudo apt-get install -y --no-install-recommends \
           pkg-config \
