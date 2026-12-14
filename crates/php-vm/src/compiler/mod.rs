@@ -4,7 +4,7 @@
 
 pub(crate) mod attrs;
 mod constexpr;
-mod decl;
+pub(crate) mod decl;
 #[cfg(test)]
 mod decl_tree_tests;
 mod expr;

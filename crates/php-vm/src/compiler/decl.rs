@@ -2959,7 +2959,7 @@ enum BodyKind<'a> {
     None,
 }
 
-pub(super) fn is_superglobal_or_globals(n: &[u8]) -> bool {
+pub(crate) fn is_superglobal_or_globals(n: &[u8]) -> bool {
     super::expr::is_superglobal(n) || n == b"GLOBALS"
 }
 
