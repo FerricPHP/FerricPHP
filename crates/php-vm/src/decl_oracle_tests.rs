@@ -540,3 +540,101 @@ class K {
 "#,
     );
 }
+
+/// The stage-3 record-order probe: `assert_oracle` above compares a sorted
+/// multiset, because the harness replica merges a method body's declarations
+/// after the enclosing class's own record, while the old compiler appends a
+/// declaration to the unit table the moment its statement finishes — inside
+/// the class statement, for a method-body one. The declaration builder
+/// (`crate::decl_builder`) has to reproduce the old compiler's table order
+/// exactly: a closure's emitted `ZEND_DECLARE_FUNCTION` operand is the unit
+/// index the C-ops pass looked up, and the builder's `place_table` asserts
+/// each record's `idx` equals its position. This probe prints the two orders
+/// side by side (no sorting) on fixtures that exercise every nesting shape,
+/// so the builder's contract is decided by observation, not assumption.
+fn order_probe(label: &str, src: &str) {
+    let (unit, rec) = oracle(src);
+    let decls = unit.decls.functions.borrow();
+    let old: Vec<String> = decls
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            format!(
+                "{i}: fn {}",
+                String::from_utf8_lossy(&f.name).to_ascii_lowercase()
+            )
+        })
+        .chain(
+            unit.decls
+                .classes
+                .borrow()
+                .iter()
+                .enumerate()
+                .map(|(i, c)| format!("{i}: class {}", String::from_utf8_lossy(&c.name))),
+        )
+        .collect();
+    let new: Vec<String> = rec
+        .functions
+        .iter()
+        .map(|f| format!("fn {}", String::from_utf8_lossy(&f.lc)))
+        .chain(
+            rec.classes
+                .iter()
+                .map(|c| format!("class {}", String::from_utf8_lossy(&c.name))),
+        )
+        .collect();
+    println!("[order:{label}] old unit table:\n  {}", old.join("\n  "));
+    println!("[order:{label}] records:\n  {}", new.join("\n  "));
+    println!(
+        "[order:{label}] closure_starts={:?} anon_class_starts={:?}",
+        rec.closure_starts, rec.anon_class_starts
+    );
+}
+
+#[test]
+fn oracle_record_order_probe() {
+    // Nested functions: post-order (the nested one lands before its
+    // enclosing one, decl.rs's add happens after compile_body).
+    order_probe(
+        "nested",
+        r#"<?php
+function f() { function g() {} }
+"#,
+    );
+    // Method-body declarations: the order discrepancy the harness header
+    // flags. A named class may NOT be declared inside a method (C's
+    // `CG(active_class_entry)` check, zend_compile.c:10031), so this uses the
+    // shapes that are legal there: a nested fn and an anon class.
+    order_probe(
+        "method",
+        r#"<?php
+class K {
+    public function r() {
+        function q() {}
+        return new class {};
+    }
+}
+"#,
+    );
+    // A top-level anon class plus a closure in statement position.
+    order_probe(
+        "anon",
+        r#"<?php
+$a = new class {};
+$f = function () {};
+"#,
+    );
+    // A file-level class with a method containing a closure, plus a
+    // top-level function after it.
+    order_probe(
+        "mixed",
+        r#"<?php
+class K {
+    public function r() {
+        return function () {};
+    }
+}
+function tail() {}
+"#,
+    );
+}

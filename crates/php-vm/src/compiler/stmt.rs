@@ -572,9 +572,13 @@ impl Compiler<'_> {
         *self.seen_symbols.entry(name).or_insert(0) |= kind;
     }
 
-    /// `zend_compile_use` (`Zend/zend_compile.c`) for one imported name.
+    /// `zend_compile_use` (`Zend/zend_compile.c`) for one imported name,
+    /// replayed into the compiler's import tables. The declaration builder
+    /// ([`crate::decl_builder`]) uses it to rebuild a file's namespace/`use`
+    /// state on its throwaway compiler, exactly the way the statement
+    /// compiler did.
     #[allow(clippy::too_many_lines)]
-    fn add_use(
+    pub(crate) fn add_use(
         &mut self,
         kind: ast::UseKind,
         full: &[u8],

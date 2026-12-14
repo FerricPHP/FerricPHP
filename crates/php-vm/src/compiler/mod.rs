@@ -726,6 +726,14 @@ pub(crate) struct Compiler<'f> {
     /// `ReflectionParameter::isDefaultValueConstant()` still sees the
     /// constant.
     pub no_const_subst: bool,
+    /// Single-compile declaration builder ([`crate::decl_builder`]) mode.
+    /// Method bodies compile metadata-only (`BodyKind::None`: signature,
+    /// flags, attributes and validation, but no op emission) because the
+    /// C-ops pass already has the real bodies and attaches them to the
+    /// hosts later. Set only on the throwaway [`Compiler::start_decl_replay`]
+    /// compiler; the real compiler emits full bodies. Property-hook bodies
+    /// keep full emission either way — `uses_backing` reads their ops.
+    pub meta: bool,
     /// Compiling a parameter's default: its magic constants are the
     /// function's (`CG(active_op_array)`).
     pub in_param_default: bool,
@@ -995,6 +1003,7 @@ impl<'f> Compiler<'f> {
             in_global_const: false,
             attr_owner: None,
             no_const_subst: false,
+            meta: true,
         };
         c.strict_types = c.opts.strict_types;
         let mut f = Box::new(FnCtx::new(FnKind::Main));
@@ -1046,6 +1055,7 @@ impl<'f> Compiler<'f> {
             in_global_const: false,
             attr_owner: None,
             no_const_subst: false,
+            meta: false,
         };
         for w in &program.warnings {
             let level = match w.level {

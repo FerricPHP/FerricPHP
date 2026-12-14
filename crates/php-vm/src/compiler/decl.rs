@@ -1405,7 +1405,7 @@ impl Compiler<'_> {
         // Taken at once: a class compiled while this one's body is (an
         // anonymous class in a method) is not the statement's.
         let top_level = std::mem::take(&mut self.class_stmt_top_level) && !is_anon;
-        let decl = self.build_class_decl(cd, is_anon, top_level)?;
+        let decl = self.build_class_decl(cd, is_anon, top_level, None)?;
         Ok(self.add_class(decl))
     }
 
@@ -1415,12 +1415,20 @@ impl Compiler<'_> {
     /// [`Self::compile_class_members`], the method hosts — from the C-ops
     /// pass's records, where [`Self::add_class`] would only index the old
     /// compiler's tables.
+    ///
+    /// `anon_name_override`: for an anonymous class, the name the C-ops
+    /// pass recorded (`ClassRecord::name`); when `Some`, it is used
+    /// verbatim as the class name and the `anon_counter` synthesis is
+    /// skipped, so the builder's table name equals the literal its emitted
+    /// `ZEND_DECLARE_ANON_CLASS` op carries. `None` (the real compiler)
+    /// synthesizes the name as before.
     #[allow(clippy::too_many_lines)]
     pub(crate) fn build_class_decl(
         &mut self,
         cd: &ast::ClassDecl,
         is_anon: bool,
         top_level: bool,
+        anon_name_override: Option<&[u8]>,
     ) -> CResult<ClassDecl> {
         let kind = match cd.kind {
             ast::ClassKind::Class => ClassKind::Class,
@@ -1433,28 +1441,40 @@ impl Compiler<'_> {
             None => None,
         };
         let name: ZStr = if is_anon {
-            self.anon_counter += 1;
-            let prefix = parent.as_ref().map_or_else(
-                || {
-                    cd.implements.first().map_or_else(
-                        || "class".to_string(),
-                        |i| String::from_utf8_lossy(&self.resolve_class_name(i)).into_owned(),
-                    )
-                },
-                ZStr::to_string_lossy,
-            );
-            let mut v = format!("{prefix}@anonymous").into_bytes();
-            v.push(0);
-            v.extend_from_slice(
-                format!(
-                    "{}:{}${:x}",
-                    self.filename,
-                    cd.span.line,
-                    self.anon_counter - 1
-                )
-                .as_bytes(),
-            );
-            ZStr::from(v)
+            match anon_name_override {
+                // The C-ops pass recorded this class under the name its
+                // own synthesis minted; the builder must use that exact
+                // literal so the table name matches the emitted
+                // `ZEND_DECLARE_ANON_CLASS` operand.
+                Some(n) => ZStr::from(n),
+                None => {
+                    self.anon_counter += 1;
+                    let prefix = parent.as_ref().map_or_else(
+                        || {
+                            cd.implements.first().map_or_else(
+                                || "class".to_string(),
+                                |i| {
+                                    String::from_utf8_lossy(&self.resolve_class_name(i))
+                                        .into_owned()
+                                },
+                            )
+                        },
+                        ZStr::to_string_lossy,
+                    );
+                    let mut v = format!("{prefix}@anonymous").into_bytes();
+                    v.push(0);
+                    v.extend_from_slice(
+                        format!(
+                            "{}:{}${:x}",
+                            self.filename,
+                            cd.span.line,
+                            self.anon_counter - 1
+                        )
+                        .as_bytes(),
+                    );
+                    ZStr::from(v)
+                }
+            }
         } else {
             let n = cd.name.as_ref().map(|n| n.name.clone()).unwrap_or_default();
             let lc = n.to_ascii_lowercase();
@@ -2224,9 +2244,17 @@ impl Compiler<'_> {
                         uses: Vec::new(),
                         has_body: md.body.is_some(),
                     };
-                    let body = match &md.body {
-                        Some(b) => BodyKind::Stmts(b),
-                        None => BodyKind::None,
+                    // Single-compile declaration builder mode: method
+                    // bodies compile metadata-only (the C-ops pass has the
+                    // real bodies and attaches them to the host later). The
+                    // real compiler emits them in full.
+                    let body = if self.meta {
+                        BodyKind::None
+                    } else {
+                        match &md.body {
+                            Some(b) => BodyKind::Stmts(b),
+                            None => BodyKind::None,
+                        }
                     };
                     let mut uf = self.compile_body(&spec, body)?;
                     uf.flags |= fl;
