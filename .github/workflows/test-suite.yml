@@ -330,9 +330,15 @@ jobs:
     # hang (amphp/dns's suite never finished, 24 and 25 Nov) is killed, exits 137 and
     # counts as a crash by upstream's "exit status above 128" rule, instead of using up
     # the job's 6 hours and leaving the other projects unrun.
+    # COMPOSER_NO_SECURITY_BLOCKING: Composer 2.9 and later refuse to install a package
+    # version with a known security advisory, and a project installed without a lock file
+    # (Symfony) then cannot resolve when every version its constraint allows has one
+    # (predis/predis ^1.1|^2.0). These projects are only test loads for `php`, never
+    # deployed, so the advisories do not apply.
     env:
       PHP_INI_SCAN_DIR: /etc/php.d
       PROJECT_TIMEOUT: 45m
+      COMPOSER_NO_SECURITY_BLOCKING: 1
     steps:
       - name: git checkout
         uses: actions/checkout@v4
