@@ -1,19 +1,19 @@
 # php-src's actions/configure-x64, `make` and actions/install-linux, as one Cargo step:
-# the `php`, `php-cgi` and `php-fpm` binaries and phpt-runner, built in place (nothing
-# is installed; PHP_BIN_DIR names their directory for the later steps). `debug` is the
-# dev profile (debug assertions, overflow checks), the counterpart of --enable-debug;
-# otherwise the release profile.
+# php-cli's binaries (`php`, `php-cgi`, `php-fpm`, `php-server`) and phpt-runner, built
+# in place (nothing is installed; PHP_BIN_DIR names their directory for the later steps).
+# `debug` is the dev profile (debug assertions, overflow checks), the counterpart of
+# --enable-debug; otherwise the release profile.
 #
-# The release profile is fat LTO with one codegen unit: its last step links everything
-# at once, which took enough memory and time to kill the AArch64 runner (exit 143, "The
-# runner has received a shutdown signal", five LINUX_ARM64_RELEASE builds in a row from
-# 12 Dec 2026, since the fat-LTO commit). On AArch64, where the failures happened, the
-# release build links with mold (installed by actions/apt-x64) and keeps at most four
-# rustc jobs (the workspace caps six), so the LTO step does not run alongside more
-# compilations. x86_64's release builds passed and are left alone: a RUSTFLAGS env here
-# would replace the target rustflags .cargo/config.toml sets for x86_64, losing its hot
-# and cold text split, so the mold link and the job limit are scoped to `uname -m` =
-# aarch64. The dev profile keeps the default linker on both; its link is small.
+# The release profile is fat LTO with one codegen unit: each binary ends in a
+# whole-program LTO inside its own rustc (the linker only gets the one object it
+# produces), and a single `cargo build` runs php-cli's four of them side by side.
+# Together they need more memory than the AArch64 runner has (the build is killed there:
+# exit 143, "The runner has received a shutdown signal"); x86_64's runner copes. On
+# AArch64 the four are therefore built one at a time, then the single build finishes
+# phpt-runner. Each `--bin` build selects the same packages, so Cargo resolves the same
+# features and builds the same units the single build does, each once (the single build
+# then finds the four binaries fresh). vmstat logs the memory every 30 seconds
+# meanwhile, so a build that still runs out shows how close it came.
 name: Build
 inputs:
   debug:
@@ -30,11 +30,12 @@ runs:
           echo "PHP_BIN_DIR=$PWD/target/debug" >> "$GITHUB_ENV"
         else
           if [[ "$(uname -m)" == "aarch64" ]]; then
-            RUSTFLAGS="-C linker=clang -C link-arg=-fuse-ld=mold" \
-            CARGO_BUILD_JOBS=4 \
-              cargo build --release -p php-cli -p phpt-runner
-          else
-            cargo build --release -p php-cli -p phpt-runner
+            vmstat -S M -t 30 &
+            trap "kill $! || true" EXIT
+            for bin in php php-cgi php-fpm php-server; do
+              cargo build --release -p php-cli -p phpt-runner --bin "$bin"
+            done
           fi
+          cargo build --release -p php-cli -p phpt-runner
           echo "PHP_BIN_DIR=$PWD/target/release" >> "$GITHUB_ENV"
         fi

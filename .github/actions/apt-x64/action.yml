@@ -1,12 +1,8 @@
 # php-src's actions/apt-x64: the system packages a build and its tests need. Ours: the C
 # libraries the extension crates link (none of the out-of-scope ones: PostgreSQL,
 # Firebird, ODBC, FreeTDS, LDAP, SNMP, tidy, enchant, ...), the de_DE language pack for
-# setup-x64's locale, strace for the request heap check and valgrind for BENCHMARKING,
-# and mold, the linker actions/build-linux links the AArch64 release build with (less
-# memory and time than the default linker on the fat-LTO release; the package is in the
-# arm64 ports archive too). Also used on the AArch64 runner: the package names are the
-# same; x86_64 installs it but keeps its default linker, so the extra package is unused
-# there and harmless.
+# setup-x64's locale, strace for the request heap check and valgrind for BENCHMARKING.
+# Also used on the AArch64 runner: the package names are the same.
 name: apt
 runs:
   using: composite
@@ -35,5 +31,4 @@ runs:
           libonig-dev \
           libbz2-dev \
           zlib1g-dev \
-          libpcre2-dev \
-          mold
+          libpcre2-dev
