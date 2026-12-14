@@ -1397,7 +1397,6 @@ impl Compiler<'_> {
         Ok(ZStr::from(self.resolve_class_name(name)))
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(crate) fn compile_class_decl(
         &mut self,
         cd: &ast::ClassDecl,
@@ -1406,6 +1405,23 @@ impl Compiler<'_> {
         // Taken at once: a class compiled while this one's body is (an
         // anonymous class in a method) is not the statement's.
         let top_level = std::mem::take(&mut self.class_stmt_top_level) && !is_anon;
+        let decl = self.build_class_decl(cd, is_anon, top_level)?;
+        Ok(self.add_class(decl))
+    }
+
+    /// Builds the `ClassDecl` without registering it in the class table.
+    /// The single-compile declaration builder ([`crate::decl_builder`])
+    /// reuses it to derive the class declaration — and, through
+    /// [`Self::compile_class_members`], the method hosts — from the C-ops
+    /// pass's records, where [`Self::add_class`] would only index the old
+    /// compiler's tables.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn build_class_decl(
+        &mut self,
+        cd: &ast::ClassDecl,
+        is_anon: bool,
+        top_level: bool,
+    ) -> CResult<ClassDecl> {
         let kind = match cd.kind {
             ast::ClassKind::Class => ClassKind::Class,
             ast::ClassKind::Interface => ClassKind::Interface,
@@ -1615,7 +1631,7 @@ impl Compiler<'_> {
             line_start: cd.span.line,
             line_end: cd.end_line,
         };
-        Ok(self.add_class(decl))
+        Ok(decl)
     }
 
     #[allow(clippy::type_complexity, clippy::too_many_lines)]

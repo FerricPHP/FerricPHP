@@ -946,6 +946,64 @@ fn compile_program_inner(
 }
 
 impl<'f> Compiler<'f> {
+    /// A throwaway compiler for the #61 declaration builder
+    /// ([`crate::decl_builder`]): it replays only the parts of compilation
+    /// that affect *declared* metadata — namespaces and uses (which decide
+    /// a class's qualified name), `declare(strict_types=)`, the
+    /// anonymous-class counter and the `static` variables of a body. Same
+    /// seeding as [`Compiler::start`] (anon counter from `opts.anon_base`,
+    /// `strict_types` from the options, the main context open on the file's
+    /// first line), so its generated anonymous-class names match the C-ops
+    /// pass's record names. The parser's diagnostics are not relayed: the
+    /// builder drops warnings (the C-ops pass surfaces them in production).
+    pub(crate) fn start_decl_replay(
+        program: &ast::Program,
+        source: Rc<[u8]>,
+        opts: CompileOptions,
+    ) -> Self {
+        let mut c = Compiler {
+            filename: opts.filename.clone(),
+            namespace: Vec::new(),
+            class_uses: FxMap::default(),
+            fn_uses: FxMap::default(),
+            const_uses: FxMap::default(),
+            seen_symbols: FxMap::default(),
+            strict_types: false,
+            ticks: 0,
+            decls: Rc::new(DeclTable::default()),
+            empty_decls: Rc::new(DeclTable::default()),
+            fns: Vec::new(),
+            in_param_default: false,
+            classes: Vec::new(),
+            hoisted_functions: Vec::new(),
+            hoisted_classes: Vec::new(),
+            class_stmt_top_level: false,
+            warnings: Vec::new(),
+            anon_counter: opts.anon_base,
+            stack: stack::StackModel::new(opts.stack_limit),
+            opts,
+            declared_functions: FxMap::default(),
+            known_functions: FxMap::default(),
+            functions: None,
+            source,
+            multibyte: program.multibyte,
+            hook_prop: None,
+            closure_depth: 0,
+            in_const_default: false,
+            in_const_decl: false,
+            inline_const_depth: 0,
+            in_global_const: false,
+            attr_owner: None,
+            no_const_subst: false,
+        };
+        c.strict_types = c.opts.strict_types;
+        let mut f = Box::new(FnCtx::new(FnKind::Main));
+        f.line = program.statements.first().map_or(1, |s| s.span.line);
+        f.decls = Some(c.decls.clone());
+        c.fns.push(f);
+        c
+    }
+
     /// The compiler state for a new file (`zend_compile_top_stmt` callers):
     /// the main op array is open and the parser's diagnostics are queued.
     fn start(

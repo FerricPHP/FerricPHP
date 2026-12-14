@@ -722,6 +722,13 @@ pub(crate) struct ClassRecord {
     /// Whether the declaration was early-bound (`zend_do_early_binding`:
     /// a class extending nothing but `parent`/interfaces already known).
     pub early_bound: bool,
+    /// Whether the declaration is nested — inside a block, a condition or
+    /// another declaration's body — rather than a top-level statement.
+    /// Only a top-level class can be hoisted and early bound
+    /// (`compiler/decl.rs::compile_class_stmt`: `top_level &&
+    /// can_early_bind`), so this is what the builder's `hoisted_classes`
+    /// rule keys on.
+    pub nested: bool,
 }
 
 /// `FC(function_table)` of one compilation pass, recorded as the C-ops
@@ -7512,11 +7519,24 @@ impl ZendCompile {
                 // not lower-cased) as the old unit's `ClassDecl` does: the
                 // op's literal is the lower-case form, the record the
                 // declaration's own.
+                //
+                // `nested: true`: this is the statement path, reached for a
+                // class inside a block, a condition or another declaration's
+                // body — and for a top-level class the early-binding did not
+                // bind (`early_bound` lookup miss). A top-level class the
+                // old compiler hoisted but `declare_hoisted` could not bind
+                // (its parent, interface or trait never became available)
+                // lands here too: it is in the old unit's `hoisted_classes`,
+                // but the bind loop skips it either way (not bindable), so
+                // the builder leaving it out of `hoisted_classes` is
+                // unobservable. Everything else reaching here is never
+                // hoisted at all (nested classes are not top-level).
                 self.record.classes.push(ClassRecord {
                     name: self.ns.prefix_with_ns(&name.name),
                     line: s.span.line,
                     start: s.span.start,
                     early_bound: false,
+                    nested: true,
                 });
                 Ok(())
             }
@@ -8100,6 +8120,11 @@ impl ZendCompile {
                     line: decl.span.line,
                     start: decl.span.start,
                     early_bound: false,
+                    // An anonymous class is never hoisted (it is declared by
+                    // its `new class` statement, or linked unbound by
+                    // `link_unbound_anon_classes`, neither of which consults
+                    // `hoisted_classes`).
+                    nested: true,
                 });
                 self.record
                     .anon_class_starts
@@ -10971,6 +10996,10 @@ impl ZendCompile {
                     line: s.span.line,
                     start: s.span.start,
                     early_bound: true,
+                    // A top-level class the old unit bound early: the one
+                    // record shape that can be hoisted (the builder's
+                    // `hoisted_classes` = `!nested && can_early_bind`).
+                    nested: false,
                 });
                 Ok(())
             }
