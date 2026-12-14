@@ -35,6 +35,8 @@ pub mod compiler;
 mod configuration;
 pub mod connection;
 mod context;
+#[allow(dead_code)] // issue #61: filling in, stage by stage
+mod decl_builder;
 mod direct;
 mod discard;
 mod enums;
