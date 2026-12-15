@@ -691,7 +691,8 @@ fn assert_builder_oracle(src: &str, check_table_order_against_old: bool) {
     };
     let built = crate::decl_builder::build_decls(&program, Rc::from(src.as_bytes()), opts, &rec)
         .expect("decl_builder::build_decls succeeds");
-    let main = crate::decl_builder::build_main_host(built.table.clone(), ZStr::from("t.php"));
+    let main =
+        crate::decl_builder::build_main_host(built.table.clone(), ZStr::from("t.php"), false);
     let new_unit = crate::decl_builder::build_unit_from_decls(built, main, old_unit.anon_end);
 
     assert!(
@@ -1523,7 +1524,8 @@ fn assert_standalone_c_ops_oracle(src: &str) {
     // Build CompiledUnit purely from C-ops record + AST!
     let built = crate::decl_builder::build_decls(&program, Rc::from(src.as_bytes()), opts, &rec)
         .expect("decl_builder::build_decls succeeds");
-    let main = crate::decl_builder::build_main_host(built.table.clone(), ZStr::from("t.php"));
+    let main =
+        crate::decl_builder::build_main_host(built.table.clone(), ZStr::from("t.php"), false);
     let new_unit = crate::decl_builder::build_unit_from_decls(built, main, anon_end);
 
     // Attach main + top-level/nested/closure op arrays (runs `localize_decls` on all of them!).
@@ -1698,6 +1700,23 @@ namespace App {
         class Cond {
             public function f() { return 3; }
         }
+    }
+}
+"#,
+    );
+}
+
+#[test]
+fn standalone_c_ops_frameless_ns_call_does_not_duplicate_lambda_record() {
+    assert_standalone_c_ops_oracle(
+        r#"<?php
+namespace N;
+class A {
+    public static function f() {
+        return match (true) {
+            isset($_ENV['X']) => 1,
+            default => dirname(array_values(array_filter([1], fn ($p) => $p))[0]),
+        };
     }
 }
 "#,

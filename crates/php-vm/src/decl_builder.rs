@@ -40,7 +40,7 @@ use crate::compiler::{
     CResult, ClassCtx, CompileError, CompileOptions, CompiledUnit, Compiler, FxMap, UnitMeta,
 };
 use crate::func::{self, flags, ClosureUse, UserFunction};
-use crate::opcode::{Code, DeclTable, OpArray, ParamInfo};
+use crate::opcode::{Code, DeclTable, OpArray, ParamInfo, StaticVarDecl};
 use crate::types::mask;
 use crate::zend_compile::{concat_names, DeclRecorder, FnRecord, NsCtx};
 use php_runtime::{Value, ZStr};
@@ -82,6 +82,9 @@ pub(crate) struct BuiltDecls {
     /// `ClassDecl` (the same `Rc`s the unit table carries — pointer identity
     /// is the inheritance cache's key).
     pub classes: Vec<Rc<ClassDecl>>,
+    /// Compile-time warnings (parser diagnostics + declaration/use warnings)
+    /// to surface via `CompiledUnit::warnings`.
+    pub warnings: Vec<(i64, String, u32)>,
 }
 
 /// The name a record's host carries: a named function's declared name
@@ -328,7 +331,50 @@ pub(crate) fn build_fn_host(
     class_name: Option<&ZStr>,
     compiler: &mut Compiler<'_>,
 ) -> CResult<Rc<UserFunction>> {
+    let is_closure = !matches!(node, FnAst::Func(_));
+    if is_closure {
+        compiler.closure_depth += 1;
+    }
+    let result = build_fn_host_inner(record, node, own, class_name, compiler);
+    if is_closure {
+        compiler.closure_depth -= 1;
+    }
+    result
+}
+
+#[allow(clippy::too_many_lines)]
+fn build_fn_host_inner(
+    record: &FnRecord,
+    node: &FnAst<'_>,
+    own: Rc<DeclTable>,
+    class_name: Option<&ZStr>,
+    compiler: &mut Compiler<'_>,
+) -> CResult<Rc<UserFunction>> {
     let line_start = node.line_start();
+    // `zend_begin_func_decl` identifier deprecation + forbidden `assert`.
+    if let FnAst::Func(fd) = node {
+        let unq = &fd.name.name;
+        if unq.eq_ignore_ascii_case(b"readonly")
+            || unq.eq_ignore_ascii_case(b"let")
+            || unq.eq_ignore_ascii_case(b"is")
+        {
+            compiler.warnings.push((
+                8192,
+                format!(
+                    "Calling a function \"{}\" is deprecated since 8.6",
+                    String::from_utf8_lossy(unq)
+                ),
+                fd.span.line,
+            ));
+        }
+        if unq.eq_ignore_ascii_case(b"assert") {
+            return compiler.err(
+                "Defining a custom assert() function is not allowed, as the function has special semantics",
+                fd.span.line,
+            );
+        }
+    }
+    let display_name = String::from_utf8_lossy(host_name(record)).into_owned();
     // Attributes first (`zend_compile_func_decl`). The owner names closures
     // in the attributes' arguments only, and a record is never a method
     // (whose owner is `Class::m()`): a named function's owner is its own
@@ -382,7 +428,7 @@ pub(crate) fn build_fn_host(
             required = u32::try_from(i + 1).unwrap_or(0);
         }
     }
-    for p in params_ast {
+    for (i, p) in params_ast.iter().enumerate() {
         if *p.name.name == *b"this" {
             return compiler.err("Cannot use $this as parameter", p.span.line);
         }
@@ -413,9 +459,9 @@ pub(crate) fn build_fn_host(
         let saved_subst = std::mem::replace(&mut compiler.no_const_subst, true);
         let folded_default = p.default.as_ref().and_then(|d| compiler.try_fold(d));
         compiler.no_const_subst = saved_subst;
-        // Implicit nullable (`Type $p = null`): the mask mutation stays (the
-        // host's type is what reflection and the argument check see); the
-        // 8192 deprecation warning is the C-ops pass's to report.
+        // Implicit nullable (`Type $p = null`): widen mask and emit the 8.4
+        // deprecation warning.
+        let mut forced = false;
         if let (Some(t), Some(true)) = (&mut ty, folded_default.as_ref().map(Value::is_null)) {
             if p.modifiers.is_empty() && p.hooks.is_none() && !t.allows_null() && !t.is_mixed() {
                 if t.mask & mask::VOID != 0 {
@@ -427,6 +473,15 @@ pub(crate) fn build_fn_host(
                 }
                 t.mask |= mask::NULL;
                 t.pure_intersection = false;
+                forced = true;
+                compiler.warnings.push((
+                    8192,
+                    format!(
+                        "{display_name}(): Implicitly marking parameter ${} as nullable is deprecated, the explicit nullable type must be used instead",
+                        p.name.as_str_lossy()
+                    ),
+                    p.span.line,
+                ));
             }
         }
         if let Some(t) = &ty {
@@ -471,6 +526,21 @@ pub(crate) fn build_fn_host(
         let param_line = p.ty.as_ref().map_or(p.name.span.line, |t| t.span.line);
         let attrs = compiler.attributes_at(&p.attributes, Some(param_line))?;
         compiler.validate_attributes(&attrs, target::PARAMETER, 0, None, false)?;
+        if p.default.is_some() && !forced && u32::try_from(i).is_ok_and(|idx| idx < required) {
+            let later = (required as usize)
+                .checked_sub(1)
+                .and_then(|r| params_ast.get(r))
+                .map(|q| q.name.as_str_lossy().into_owned())
+                .unwrap_or_default();
+            compiler.warnings.push((
+                8192,
+                format!(
+                    "{display_name}(): Optional parameter ${} declared before required parameter ${later} is implicitly treated as a required parameter",
+                    p.name.as_str_lossy()
+                ),
+                p.span.line,
+            ));
+        }
         let default_expr = match &p.default {
             Some(d) => {
                 compiler.check_const_expr(d, true)?;
@@ -525,6 +595,15 @@ pub(crate) fn build_fn_host(
         None => None,
     };
     if let Some(rt) = &return_type {
+        if node.by_ref() && rt.is_void() {
+            compiler.warnings.push((
+                8192,
+                format!(
+                    "{display_name}(): Returning by reference from a void function is deprecated"
+                ),
+                line_start,
+            ));
+        }
         if node.is_generator() {
             let ok = rt.mask & (mask::OBJECT | mask::ITERABLE) != 0
                 || rt.is_mixed()
@@ -568,6 +647,16 @@ pub(crate) fn build_fn_host(
     if has(b"NoDiscard") {
         fl |= flags::NODISCARD;
     }
+    let static_vars = match node {
+        FnAst::Func(f) => collect_static_vars(&f.body, compiler),
+        FnAst::Closure(c) => collect_static_vars(&c.body, compiler),
+        FnAst::Arrow(_) => Vec::new(),
+    };
+    let num_statics = u32::try_from(static_vars.len()).unwrap_or(u32::MAX);
+    // `Closure::__debugInfo` and reflection look up parameter / `use` CV names
+    // by CV index (`0..nparams` for params, `nparams..` for `uses`).
+    let mut cv_names: Vec<ZStr> = params.iter().map(|p| p.name.clone()).collect();
+    cv_names.extend(uses.iter().map(|u| u.name.clone()));
     Ok(Rc::new(UserFunction {
         name: ZStr::from(host_name(record)),
         params,
@@ -575,6 +664,10 @@ pub(crate) fn build_fn_host(
         return_type,
         flags: fl,
         code: Code::new(OpArray {
+            cv_names,
+            filename: compiler.filename.clone(),
+            num_statics,
+            static_vars,
             decls: own,
             ..Default::default()
         }),
@@ -590,17 +683,64 @@ pub(crate) fn build_fn_host(
     }))
 }
 
+/// Collects `static $x = init;` declarations directly inside `stmts` (stopping
+/// at nested functions, closures, arrows, and class bodies), mirroring
+/// `compiler/stmt.rs::compile_static` for reflection and `Closure::bindTo`.
+fn collect_static_vars(stmts: &[ast::Stmt], compiler: &Compiler<'_>) -> Vec<StaticVarDecl> {
+    struct StaticCollector<'a, 'src> {
+        compiler: &'a Compiler<'src>,
+        out: Vec<StaticVarDecl>,
+    }
+    impl Visitor for StaticCollector<'_, '_> {
+        fn visit_class(&mut self, _c: &ast::ClassDecl) {}
+        fn visit_expr(&mut self, _e: &ast::Expr) {}
+        fn visit_stmt(&mut self, s: &ast::Stmt) {
+            match &s.kind {
+                ast::StmtKind::Function(_) | ast::StmtKind::Class(_) => {}
+                ast::StmtKind::Static(vars) => {
+                    for sv in vars {
+                        let init = match &sv.default {
+                            Some(e) => self.compiler.try_fold(e),
+                            None => Some(Value::Null),
+                        };
+                        self.out.push(StaticVarDecl {
+                            name: ZStr::from(sv.name.name.as_ref()),
+                            init,
+                        });
+                    }
+                }
+                _ => visit::walk_stmt(self, s),
+            }
+        }
+    }
+    let mut v = StaticCollector {
+        compiler,
+        out: Vec::new(),
+    };
+    for st in stmts {
+        v.visit_stmt(st);
+    }
+    v.out
+}
+
 /// Overwrites a freshly built method or property-hook host's own declaration
-/// table while its `Rc`s are still unique (methods are compiled in meta mode
-/// with empty own tables; hooks compiled on the throwaway replay compiler hold
-/// the replay compiler's own `Rc`s rather than the unit table's).
-fn set_host_own_decls(host: &mut Rc<UserFunction>, own: Rc<DeclTable>) {
+/// table (and, when supplied for meta-mode methods, its `static_vars` /
+/// `num_statics`) while its `Rc`s are still unique.
+fn set_host_own_decls(
+    host: &mut Rc<UserFunction>,
+    own: Rc<DeclTable>,
+    static_vars: Option<Vec<StaticVarDecl>>,
+) {
     let uf = Rc::get_mut(host).expect("freshly built method/hook host must be unique");
     let code = Rc::get_mut(&mut uf.code).expect("freshly built host code must be unique");
     let data = code
         .data_mut()
         .expect("freshly built host op array must be unique");
     data.decls = own;
+    if let Some(sv) = static_vars {
+        data.num_statics = u32::try_from(sv.len()).unwrap_or(u32::MAX);
+        data.static_vars = sv;
+    }
 }
 
 /// Document-order AST walker that joins each declaration site in `program` to
@@ -749,7 +889,7 @@ impl<'a, 'c, 'src> DeclWalker<'a, 'c, 'src> {
                         None
                     };
                     if let Some(host) = slot {
-                        set_host_own_decls(host, own);
+                        set_host_own_decls(host, own, None);
                     }
                 }
             }
@@ -778,9 +918,8 @@ impl<'a, 'c, 'src> DeclWalker<'a, 'c, 'src> {
                 return;
             }
         };
-        // Stage 4-5 owns deprecation warnings at C-ops sites; discard replay
-        // duplicates.
-        self.compiler.warnings.clear();
+        // Keep `compiler.warnings` (class/member/type deprecations) so
+        // standalone single-compile units surface the exact same diagnostics.
 
         self.compiler.classes.push(ClassCtx {
             name: decl.name.clone(),
@@ -851,7 +990,8 @@ impl<'a, 'c, 'src> DeclWalker<'a, 'c, 'src> {
                                 })
                             {
                                 used_methods[idx] = true;
-                                set_host_own_decls(&mut decl.methods[idx].func, own);
+                                let sv = collect_static_vars(body, self.compiler);
+                                set_host_own_decls(&mut decl.methods[idx].func, own, Some(sv));
                             }
                         }
                     }
@@ -872,6 +1012,92 @@ impl<'a, 'c, 'src> DeclWalker<'a, 'c, 'src> {
             parent_own.classes.borrow_mut().push(decl_rc.clone());
         }
         self.built_classes[rec_idx] = Some(decl_rc);
+    }
+
+    /// Mirrors `compiler/stmt.rs::add_use`'s reserved-name check and
+    /// deprecation/non-compound-use warnings for standalone single-compile.
+    fn record_use_diagnostics(
+        &mut self,
+        kind: ast::UseKind,
+        full: &[u8],
+        alias: Option<&[u8]>,
+        line: u32,
+    ) {
+        let full = full.strip_prefix(b"\\").unwrap_or(full);
+        let short = match alias {
+            Some(a) => a.to_vec(),
+            None => {
+                if let Some(p) = full.iter().rposition(|&c| c == b'\\') {
+                    full[p + 1..].to_vec()
+                } else {
+                    if self.ns.current.is_none() {
+                        self.compiler.warnings.push((
+                            2,
+                            format!(
+                                "The use statement with non-compound name '{}' has no effect",
+                                String::from_utf8_lossy(full)
+                            ),
+                            line,
+                        ));
+                    }
+                    full.to_vec()
+                }
+            }
+        };
+        let lc = short.to_ascii_lowercase();
+        match kind {
+            ast::UseKind::Class => {
+                if crate::compiler::decl::is_reserved_class_name(&lc) {
+                    self.error = self
+                        .compiler
+                        .err::<()>(
+                            format!(
+                                "Cannot use {} as {} because '{}' is a special class name",
+                                String::from_utf8_lossy(full),
+                                String::from_utf8_lossy(&short),
+                                String::from_utf8_lossy(&short)
+                            ),
+                            line,
+                        )
+                        .err();
+                    return;
+                }
+                if matches!(lc.as_slice(), b"_" | b"let" | b"is") {
+                    self.compiler.warnings.push((
+                        8192,
+                        format!(
+                            "Using \"{}\" as a class name is deprecated",
+                            String::from_utf8_lossy(&short)
+                        ),
+                        line,
+                    ));
+                }
+            }
+            ast::UseKind::Function => {
+                if matches!(lc.as_slice(), b"let" | b"is") {
+                    self.compiler.warnings.push((
+                        8192,
+                        format!(
+                            "Using \"{}\" as a function name is deprecated since 8.6",
+                            String::from_utf8_lossy(&short)
+                        ),
+                        line,
+                    ));
+                }
+            }
+            ast::UseKind::Const => {
+                if short.len() <= 3 && matches!(lc.as_slice(), b"_" | b"let" | b"is") {
+                    self.compiler.warnings.push((
+                        8192,
+                        format!(
+                            "Using \"{}\" as a constant name is deprecated since 8.6",
+                            String::from_utf8_lossy(&short)
+                        ),
+                        line,
+                    ));
+                }
+            }
+        }
     }
 
     fn finish_fn_host(
@@ -919,20 +1145,24 @@ impl Visitor for DeclWalker<'_, '_, '_> {
             }
             ast::StmtKind::Use { kind, uses } => {
                 for u in uses {
-                    self.ns.add_use(
-                        *kind,
-                        u.name.name.clone(),
-                        u.alias.as_ref().map(|a| &a.name[..]),
-                    );
+                    let alias = u.alias.as_ref().map(|a| &a.name[..]);
+                    self.record_use_diagnostics(*kind, &u.name.name, alias, u.span.line);
+                    if self.error.is_some() {
+                        return;
+                    }
+                    self.ns.add_use(*kind, u.name.name.clone(), alias);
                 }
             }
             ast::StmtKind::GroupUse { kind, prefix, uses } => {
                 for u in uses {
-                    self.ns.add_use(
-                        kind.unwrap_or(u.kind),
-                        concat_names(&prefix.name, &u.name.name),
-                        u.alias.as_ref().map(|a| &a.name[..]),
-                    );
+                    let k = kind.unwrap_or(u.kind);
+                    let full = concat_names(&prefix.name, &u.name.name);
+                    let alias = u.alias.as_ref().map(|a| &a.name[..]);
+                    self.record_use_diagnostics(k, &full, alias, u.span.line);
+                    if self.error.is_some() {
+                        return;
+                    }
+                    self.ns.add_use(k, full, alias);
                 }
             }
             ast::StmtKind::Function(fd) => {
@@ -974,7 +1204,12 @@ impl Visitor for DeclWalker<'_, '_, '_> {
             }
             ast::StmtKind::Const { consts, attributes } => {
                 self.walk_attrs(attributes);
+                self.sync_ns();
                 for c in consts {
+                    if let Err(e) = self.compiler.check_const_expr(&c.value, true) {
+                        self.error = Some(e);
+                        return;
+                    }
                     self.visit_expr(&c.value);
                     if self.error.is_some() {
                         return;
@@ -1097,6 +1332,14 @@ pub(crate) fn build_decls(
     recorder: &DeclRecorder,
 ) -> CResult<BuiltDecls> {
     let mut compiler = Compiler::start_decl_replay(program, source, opts);
+    for w in &program.warnings {
+        let level = match w.level {
+            ast::DiagnosticLevel::CompileWarning => 128,
+            ast::DiagnosticLevel::Deprecated => 8192,
+            ast::DiagnosticLevel::Warning => 2,
+        };
+        compiler.warnings.push((level, w.message.clone(), w.line));
+    }
     let mut walker = DeclWalker::new(recorder, &mut compiler);
     for st in &program.statements {
         walker.visit_stmt(st);
@@ -1148,6 +1391,7 @@ pub(crate) fn build_decls(
     let table = place_table(recorder, &fn_hosts, &classes, &walker.const_attributes);
     let hoisted_functions = hoisted_function_indices(recorder);
     let hoisted_classes = hoisted_class_indices(recorder, &classes);
+    let warnings = std::mem::take(&mut compiler.warnings);
 
     Ok(BuiltDecls {
         table,
@@ -1155,6 +1399,7 @@ pub(crate) fn build_decls(
         hoisted_classes,
         functions,
         classes,
+        warnings,
     })
 }
 
@@ -1163,7 +1408,11 @@ pub(crate) fn build_decls(
 /// table (`Rc::ptr_eq`), empty params/uses/attributes, `line_start: 1`,
 /// `line_end: 0`. The C-ops pass attaches the real Zend op array onto
 /// `main.code.zend`.
-pub(crate) fn build_main_host(decls: Rc<DeclTable>, filename: ZStr) -> Rc<UserFunction> {
+pub(crate) fn build_main_host(
+    decls: Rc<DeclTable>,
+    filename: ZStr,
+    strict_types: bool,
+) -> Rc<UserFunction> {
     Rc::new(UserFunction {
         name: ZStr::empty(),
         params: Vec::new(),
@@ -1171,7 +1420,12 @@ pub(crate) fn build_main_host(decls: Rc<DeclTable>, filename: ZStr) -> Rc<UserFu
         return_type: None,
         flags: 0,
         code: Code::new(OpArray {
+            // `Vm::zend_include` reserves tmp slot 0 on the main frame to
+            // pass back the included file's return value (matching
+            // `Compiler::finish_fn`'s `num_tmps.max(1)` for main).
+            num_tmps: 1,
             filename,
+            strict_types,
             decls,
             ..Default::default()
         }),
@@ -1199,7 +1453,7 @@ pub(crate) fn build_unit_from_decls(
         hoisted_functions: built.hoisted_functions,
         hoisted_classes: built.hoisted_classes,
         decls: built.table,
-        warnings: Vec::new(),
+        warnings: built.warnings,
         anon_end,
         meta: UnitMeta::default(),
         in_script_cache: Cell::new(false),

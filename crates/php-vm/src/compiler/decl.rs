@@ -3028,7 +3028,7 @@ fn is_fetch_keyword(n: &[u8]) -> bool {
         || n.eq_ignore_ascii_case(b"static")
 }
 
-pub(super) fn is_reserved_class_name(lc: &[u8]) -> bool {
+pub(crate) fn is_reserved_class_name(lc: &[u8]) -> bool {
     matches!(
         lc,
         b"self"

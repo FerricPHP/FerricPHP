@@ -870,6 +870,32 @@ fn same_class(a: Option<&Rc<Class>>, b: Option<&Rc<Class>>) -> bool {
 /// `ZEND_ACC_USES_THIS`: whether a user function reads `$this`.
 fn uses_this(f: &Func) -> bool {
     let Func::User(u) = f else { return false };
+    if let Some(oa) = u.code.zend.get() {
+        use crate::zend_op::{op, IS_UNUSED};
+        return oa.block.ops().iter().any(|o| {
+            matches!(o.opcode, op::FETCH_THIS | op::ISSET_ISEMPTY_THIS)
+                || (o.op1_type == IS_UNUSED
+                    && matches!(
+                        o.opcode,
+                        op::INIT_METHOD_CALL
+                            | op::FETCH_OBJ_R
+                            | op::FETCH_OBJ_W
+                            | op::FETCH_OBJ_RW
+                            | op::FETCH_OBJ_IS
+                            | op::FETCH_OBJ_UNSET
+                            | op::FETCH_OBJ_FUNC_ARG
+                            | op::ASSIGN_OBJ
+                            | op::ASSIGN_OBJ_OP
+                            | op::ASSIGN_OBJ_REF
+                            | op::PRE_INC_OBJ
+                            | op::PRE_DEC_OBJ
+                            | op::POST_INC_OBJ
+                            | op::POST_DEC_OBJ
+                            | op::UNSET_OBJ
+                            | op::ISSET_ISEMPTY_PROP_OBJ
+                    ))
+        });
+    }
     u.code.ops.iter().any(|op| {
         matches!(
             op,

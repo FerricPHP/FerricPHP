@@ -1242,7 +1242,12 @@ impl ZendCompile {
             } if !*nullsafe
                 || matches!(&object.kind, ExprKind::Var(VarName::Name(n)) if &*n.name == b"this") =>
             {
-                self.compile_method_call(object, name, &none, false)?
+                let checkpoint = self.sc_jumps.len();
+                let r = self.compile_method_call(object, name, &none, false)?;
+                if self.sc_jumps.len() != checkpoint {
+                    return Err(unsup());
+                }
+                r
             }
             ExprKind::StaticCall { class, name, .. } => match (&**class, name) {
                 (ClassRef::Name(n), MemberName::Ident(m)) => {
@@ -5426,6 +5431,51 @@ impl ZendCompile {
         line: u32,
         ast: LambdaAst<'_>,
     ) -> R<Znode> {
+        // When `ZEND_JMP_FRAMELESS` compiles a call's arguments twice (fallback
+        // + frameless branch), a lambda inside the arguments was already
+        // compiled and recorded on the first branch: reuse its index and uses
+        // instead of emitting a duplicate `FnRecord` for the same AST node.
+        if self.closure_decl.is_none() {
+            if let Some(&(_, existing_local)) = self
+                .record
+                .closure_starts
+                .iter()
+                .find(|&&(s, _)| s == decl_start)
+            {
+                let rec = &self.record.functions[existing_local];
+                let idx = rec.idx.unwrap_or(
+                    u32::try_from(self.fn_idx_base + existing_local).map_err(|_| unsup())?,
+                );
+                let uses = rec.uses.clone().unwrap_or_default();
+                self.line = line;
+                let (at, closure) = self.emit_op(
+                    op::DECLARE_LAMBDA_FUNCTION,
+                    Znode::Unused,
+                    Znode::Unused,
+                    true,
+                );
+                self.ops[at].op2 = idx;
+                self.ops[at].extended_value = if cacheable
+                    && uses.is_empty()
+                    && !self.is_main
+                    && !self.function_name.is_empty()
+                {
+                    let slot = self.alloc_cache_slot();
+                    self.alloc_cache_slot();
+                    slot
+                } else {
+                    0
+                };
+                for (name, by_ref, implicit) in &uses {
+                    let cv = self.lookup_cv(name);
+                    let (bind, _) =
+                        self.emit_op(op::BIND_LEXICAL, closure.clone(), Znode::Cv(cv), false);
+                    self.ops[bind].extended_value =
+                        if *by_ref { 1 } else { 0 } | if *implicit { 2 } else { 0 };
+                }
+                return Ok(closure);
+            }
+        }
         let (preset_idx, uses, name) = match self.closure_decl.as_ref() {
             Some(f) => {
                 let (idx, uses, name) = (f.0)(decl_start).ok_or_else(|| unsup())?;
@@ -6973,7 +7023,6 @@ impl ZendCompile {
     #[must_use]
     /// Current global declaration counts `(functions, classes)` for setting
     /// child-pass index bases in standalone mode.
-    #[allow(dead_code)] // issue #61 stage 4b wires this into include.rs
     pub(crate) fn record_counts(&self) -> (usize, usize) {
         (
             self.fn_idx_base + self.record.functions.len(),
@@ -8284,20 +8333,29 @@ impl ZendCompile {
                 // compiles it (`compile_class_decl`'s `add_class`, then
                 // `note_anon_class_start` at its `decl.span.start`): the
                 // record here mirrors both, its name the generated one.
-                self.record.classes.push(ClassRecord {
-                    name,
-                    line: decl.span.line,
-                    start: decl.span.start,
-                    early_bound: false,
-                    // An anonymous class is never hoisted (it is declared by
-                    // its `new class` statement, or linked unbound by
-                    // `link_unbound_anon_classes`, neither of which consults
-                    // `hoisted_classes`).
-                    nested: true,
-                });
-                self.record
+                // Skip duplicate record on the second branch of
+                // `ZEND_JMP_FRAMELESS` (same `decl.span.start`).
+                if !self
+                    .record
                     .anon_class_starts
-                    .push((decl.span.start, self.record.classes.len() - 1));
+                    .iter()
+                    .any(|&(s, _)| s == decl.span.start)
+                {
+                    self.record.classes.push(ClassRecord {
+                        name,
+                        line: decl.span.line,
+                        start: decl.span.start,
+                        early_bound: false,
+                        // An anonymous class is never hoisted (it is declared by
+                        // its `new class` statement, or linked unbound by
+                        // `link_unbound_anon_classes`, neither of which consults
+                        // `hoisted_classes`).
+                        nested: true,
+                    });
+                    self.record
+                        .anon_class_starts
+                        .push((decl.span.start, self.record.classes.len() - 1));
+                }
                 (None, decl.span.line)
             }
         };
@@ -9706,44 +9764,10 @@ impl ZendCompile {
         &mut self,
         decl: &php_parser::ast::ClassDecl,
     ) -> R<(Vec<u8>, Option<Vec<u8>>)> {
-        let parent = match &decl.extends {
-            Some(n) => {
-                // `Cannot use "self" as class name, as it is reserved` and
-                // `'\static' is an invalid class name`: the old compiler's
-                // compile errors.
-                if n.name.eq_ignore_ascii_case(b"self")
-                    || n.name.eq_ignore_ascii_case(b"parent")
-                    || n.name.eq_ignore_ascii_case(b"static")
-                {
-                    return Err(unsup());
-                }
-                Some(self.ns.resolve_class_name(n))
-            }
-            None => None,
-        };
-        let prefix = parent.as_ref().map_or_else(
-            || {
-                decl.implements.first().map_or_else(
-                    || "class".to_string(),
-                    |i| String::from_utf8_lossy(&self.ns.resolve_class_name(i)).into_owned(),
-                )
-            },
-            |p| String::from_utf8_lossy(p).into_owned(),
-        );
-        let number = self.anon_next;
-        self.anon_next = self.anon_next.wrapping_add(1);
         let file: &[u8] = self.filename.as_ref().map_or(&[], ZStr::as_bytes);
-        let mut v = format!("{prefix}@anonymous").into_bytes();
-        v.push(0);
-        v.extend_from_slice(
-            format!(
-                "{}:{}${number:x}",
-                String::from_utf8_lossy(file),
-                decl.span.line,
-            )
-            .as_bytes(),
-        );
-        Ok((v, parent.map(|p| p.to_ascii_lowercase())))
+        let res = mint_anon_class_name(decl, &self.ns, file, self.anon_next)?;
+        self.anon_next = self.anon_next.wrapping_add(1);
+        Ok(res)
     }
 
     /// `zend_compile_try` without `finally`: the block, a jump past the
@@ -11705,6 +11729,50 @@ fn collect_arrow_uses(a: &php_parser::ast::ArrowFn) -> Vec<(Vec<u8>, bool, bool)
     };
     v.visit_expr(&a.body);
     v.out
+}
+
+/// Mints the generated runtime name and lower-cased parent name of an
+/// anonymous class (`{prefix}@anonymous\0{file}:{line}${number:x}`), matching
+/// `compiler/decl.rs`. Shared between `ZendCompile::anon_class_name` and
+/// `include.rs`'s standalone single-compile pre-minting.
+pub(crate) fn mint_anon_class_name(
+    decl: &php_parser::ast::ClassDecl,
+    ns: &NsCtx,
+    file: &[u8],
+    number: u32,
+) -> R<(Vec<u8>, Option<Vec<u8>>)> {
+    let parent = match &decl.extends {
+        Some(n) => {
+            if n.name.eq_ignore_ascii_case(b"self")
+                || n.name.eq_ignore_ascii_case(b"parent")
+                || n.name.eq_ignore_ascii_case(b"static")
+            {
+                return Err(unsup());
+            }
+            Some(ns.resolve_class_name(n))
+        }
+        None => None,
+    };
+    let prefix = parent.as_ref().map_or_else(
+        || {
+            decl.implements.first().map_or_else(
+                || "class".to_string(),
+                |i| String::from_utf8_lossy(&ns.resolve_class_name(i)).into_owned(),
+            )
+        },
+        |p| String::from_utf8_lossy(p).into_owned(),
+    );
+    let mut v = format!("{prefix}@anonymous").into_bytes();
+    v.push(0);
+    v.extend_from_slice(
+        format!(
+            "{}:{}${number:x}",
+            String::from_utf8_lossy(file),
+            decl.span.line
+        )
+        .as_bytes(),
+    );
+    Ok((v, parent.map(|p| p.to_ascii_lowercase())))
 }
 
 /// The anonymous classes of a file (`new class {...}` anywhere: at the top
