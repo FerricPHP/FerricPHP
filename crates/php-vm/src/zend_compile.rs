@@ -411,6 +411,16 @@ pub struct ZendCompile {
     /// (`UnitMeta.anon_end`).
     pub(crate) anon_base: u32,
     pub(crate) anon_next: u32,
+    /// Standalone declaration-index bases (issue #61 stage 4): when the
+    /// pass runs without pre-existing old-unit lookups (`closure_decl`,
+    /// `func_decl`, `class_decl` are `None`), each emitted `DECLARE_*` op's
+    /// index is `base + self.record.{functions,classes}.len()`, which equals
+    /// the record's final unit-table position after all child merges.
+    pub(crate) fn_idx_base: usize,
+    pub(crate) class_idx_base: usize,
+    /// Explicit closure name override for a top-level lambda (e.g.
+    /// `compile_pfa_closure`'s `{closure:fn}`), cleared in child scopes.
+    pub(crate) closure_name_override: Option<ZStr>,
 }
 
 /// `zend_try_catch_element`: a `try` block's ops and handlers.
@@ -5297,6 +5307,8 @@ impl ZendCompile {
             // from here (the caller writes the final value back).
             anon_base: self.anon_base,
             anon_next: self.anon_next,
+            fn_idx_base: self.fn_idx_base + self.record.functions.len(),
+            class_idx_base: self.class_idx_base + self.record.classes.len(),
             // `this_guaranteed_exists`: a closure that is not static has the
             // `$this` of the code around it, walking out through enclosing
             // closures to a method (`$this` when not static) or to a
@@ -5360,6 +5372,46 @@ impl ZendCompile {
         Ok(f)
     }
 
+    /// Synthesizes a closure's `{closure:...}` host name matching
+    /// `compiler/decl.rs::closure_name`, used when running standalone without
+    /// a pre-built `closure_decl` lookup.
+    fn closure_name(&self, line: u32) -> ZStr {
+        if let Some(n) = &self.closure_name_override {
+            return n.clone();
+        }
+        let (scope, name, call): (&[u8], &[u8], bool) = if self.in_closure {
+            (b"", self.function_name.as_bytes(), false)
+        } else if !self.is_main && !self.function_name.is_empty() {
+            match &self.class_name {
+                Some(c) => (c.as_bytes(), self.function_name.as_bytes(), true),
+                None => (b"", self.function_name.as_bytes(), true),
+            }
+        } else {
+            (
+                b"",
+                self.filename
+                    .as_ref()
+                    .map_or(b"".as_slice(), ZStr::as_bytes),
+                false,
+            )
+        };
+        let line = line.to_string();
+        let mut s = Vec::with_capacity(16 + scope.len() + name.len() + line.len());
+        s.extend_from_slice(b"{closure:");
+        if !scope.is_empty() {
+            s.extend_from_slice(scope);
+            s.extend_from_slice(b"::");
+        }
+        s.extend_from_slice(name);
+        if call {
+            s.extend_from_slice(b"()");
+        }
+        s.push(b':');
+        s.extend_from_slice(line.as_bytes());
+        s.push(b'}');
+        ZStr::from(s)
+    }
+
     /// `zend_compile_func_decl` of a closure (`FUNC_DECL_LEVEL_NESTED`):
     /// `ZEND_DECLARE_LAMBDA_FUNCTION` (the declaration's index; a cache slot
     /// pair for a static closure with no bound or static variables in a
@@ -5374,11 +5426,37 @@ impl ZendCompile {
         line: u32,
         ast: LambdaAst<'_>,
     ) -> R<Znode> {
-        let (idx, uses, name) = self
-            .closure_decl
-            .as_ref()
-            .and_then(|f| (f.0)(decl_start))
-            .ok_or_else(|| unsup())?;
+        let (preset_idx, uses, name) = match self.closure_decl.as_ref() {
+            Some(f) => {
+                let (idx, uses, name) = (f.0)(decl_start).ok_or_else(|| unsup())?;
+                (Some(idx), uses, name)
+            }
+            None => {
+                let uses = match ast {
+                    LambdaAst::Closure(_) => explicit
+                        .unwrap_or(&[])
+                        .iter()
+                        .map(|&(n, r)| (n.to_vec(), r, false))
+                        .collect(),
+                    LambdaAst::Arrow(a) => collect_arrow_uses(a),
+                };
+                let name = self.closure_name(line);
+                (None, uses, name)
+            }
+        };
+        if let Some(ex) = explicit {
+            if ex.len() != uses.len()
+                || ex
+                    .iter()
+                    .zip(&uses)
+                    .any(|((n, r), (un, ur, _))| *n != un.as_slice() || r != ur)
+            {
+                return Err(unsup());
+            }
+        }
+        if uses.iter().any(|(n, _, _)| !is_simple_cv(n)) {
+            return Err(unsup());
+        }
         // The body on C's ops where it compiles (else the old unit's), under
         // its declaration's index. The body's own nested declarations (a
         // function, class, closure or anonymous class declared inside it)
@@ -5388,20 +5466,31 @@ impl ZendCompile {
         // lands before the closure that encloses it. A body that does not
         // compile on C's ops keeps the old unit's — the declaration is
         // still recorded (the op is emitted from the lookup either way,
-        // and the old compiler's record has it too).
-        if let Ok(mut body) = self.compile_closure_body(&uses, &name, ast) {
-            self.record.merge_child(std::mem::take(&mut body.record));
-            // The anonymous-class numbers the body consumed continue with
-            // the next declaration of this pass.
-            self.anon_next = body.anon_next;
+        // and the old compiler's record has it too). In standalone mode
+        // (`preset_idx.is_none()`), there is no old unit to fall back to, so
+        // body failure fails the pass.
+        let body_opt = match self.compile_closure_body(&uses, &name, ast) {
+            Ok(mut body) => {
+                self.record.merge_child(std::mem::take(&mut body.record));
+                // The anonymous-class numbers the body consumed continue with
+                // the next declaration of this pass.
+                self.anon_next = body.anon_next;
+                Some(body)
+            }
+            Err(e) if preset_idx.is_none() => return Err(e),
+            Err(_) => None,
+        };
+        // The closure's own record: its name as the unit table carries it
+        // (`{closure:...}`), its uses as `(name, by_ref, implicit)` in binding
+        // order, and `closure_starts`' `(decl_start, index)`.
+        let closure_idx = self.record.functions.len();
+        let idx = match preset_idx {
+            Some(i) => i,
+            None => u32::try_from(self.fn_idx_base + closure_idx).map_err(|_| unsup())?,
+        };
+        if let Some(body) = body_opt {
             self.functions.push((closure_key(idx), body));
         }
-        // The closure's own record: its name as the old unit's table
-        // carries it (`{closure:...}`, verbatim from the `closure_decl`
-        // lookup), its uses as `(name, by_ref, implicit)` in binding
-        // order, and `closure_starts`' `(decl_start, index)` the old
-        // compiler's `note_closure_start` records.
-        let closure_idx = self.record.functions.len();
         self.record.functions.push(FnRecord {
             lc: name.as_bytes().to_vec(),
             // A closure's host name is synthesized from its scope and
@@ -5416,19 +5505,6 @@ impl ZendCompile {
             nested: true,
         });
         self.record.closure_starts.push((decl_start, closure_idx));
-        if let Some(ex) = explicit {
-            if ex.len() != uses.len()
-                || ex
-                    .iter()
-                    .zip(&uses)
-                    .any(|((n, r), (un, ur, _))| *n != un.as_slice() || r != ur)
-            {
-                return Err(unsup());
-            }
-        }
-        if uses.iter().any(|(n, _, _)| !is_simple_cv(n)) {
-            return Err(unsup());
-        }
         self.line = line;
         let (at, closure) = self.emit_op(
             op::DECLARE_LAMBDA_FUNCTION,
@@ -6683,6 +6759,8 @@ impl ZendCompile {
             // here (written back below, next to the record's merge).
             anon_base: self.anon_base,
             anon_next: self.anon_next,
+            fn_idx_base: self.fn_idx_base + self.record.functions.len(),
+            class_idx_base: self.class_idx_base + self.record.classes.len(),
             ..ZendCompile::default()
         };
         // The functions declared before it are known in its body too.
@@ -6747,6 +6825,71 @@ impl ZendCompile {
             class_const,
             ..ZendCompile::default()
         }
+    }
+
+    /// Compiles a function declaration's body, merging its nested records into
+    /// `self.record` and returning the compiled child without pushing it onto
+    /// `self.functions` yet (lets standalone nested-function compilation assign
+    /// `idx` after nested declarations take their slots).
+    fn compile_func_decl_body(&mut self, d: &php_parser::ast::FunctionDecl) -> R<ZendCompile> {
+        let return_type = match &d.return_type {
+            Some(_) if d.is_generator => None,
+            Some(t) => Some(ret_type_of(t).ok_or_else(|| unsup())?),
+            None => None,
+        };
+        let name = self.ns.prefix_with_ns(&d.name.name);
+        let mut f = ZendCompile {
+            ns: self.ns.clone(),
+            strict_types: self.strict_types,
+            ticks: self.ticks,
+            assertions: self.assertions,
+            halt_offset: self.halt_offset,
+            return_type,
+            function_name: ZStr::from(name),
+            declared: self.declared.clone(),
+            internal: self.internal.clone(),
+            ct_constants: self.ct_constants.clone(),
+            filename: self.filename.clone(),
+            class_decl: self.class_decl.clone(),
+            declared_class: self.declared_class.clone(),
+            class_const: self.class_const.clone(),
+            method_on_zend: self.method_on_zend.clone(),
+            closure_decl: self.closure_decl.clone(),
+            func_decl: self.func_decl.clone(),
+            anon_class: self.anon_class.clone(),
+            anon_base: self.anon_base,
+            anon_next: self.anon_next,
+            fn_idx_base: self.fn_idx_base + self.record.functions.len(),
+            class_idx_base: self.class_idx_base + self.record.classes.len(),
+            ..ZendCompile::default()
+        };
+        f.functions = std::mem::take(&mut self.functions);
+        f.is_generator = d.is_generator;
+        f.call_notice = self.has_call_attribute(&d.attributes);
+        f.deprecated = self.has_deprecated_attribute(&d.attributes);
+        f.returns_ref = d.by_ref;
+        let r = (|| {
+            f.compile_params(&d.params)?;
+            if f.is_generator {
+                if d.params.is_empty() {
+                    f.line = d.name.span.line;
+                }
+                f.emit_op(op::GENERATOR_CREATE, Znode::Unused, Znode::Unused, false);
+            }
+            for s in &d.body {
+                f.compile_stmt(s)?;
+            }
+            f.line = d.end_line;
+            f.emit_final_return(false);
+            f.resolve_brk_cont()?;
+            f.dce_unused_statics();
+            Ok(())
+        })();
+        self.functions = std::mem::take(&mut f.functions);
+        self.anon_next = f.anon_next;
+        r?;
+        self.record.merge_child(std::mem::take(&mut f.record));
+        Ok(f)
     }
 
     /// Take the declaration record out of this pass — the declarations it
@@ -6828,6 +6971,16 @@ impl ZendCompile {
     /// A compiler for the methods of a file whose main script compiled: the
     /// same environment, the file's functions known by name.
     #[must_use]
+    /// Current global declaration counts `(functions, classes)` for setting
+    /// child-pass index bases in standalone mode.
+    #[allow(dead_code)] // issue #61 stage 4b wires this into include.rs
+    pub(crate) fn record_counts(&self) -> (usize, usize) {
+        (
+            self.fn_idx_base + self.record.functions.len(),
+            self.class_idx_base + self.record.classes.len(),
+        )
+    }
+
     pub fn method_env(&self) -> ZendCompile {
         ZendCompile {
             ns: self.ns.clone(),
@@ -6847,6 +7000,8 @@ impl ZendCompile {
             // env, and the main script continues from it).
             anon_base: self.anon_base,
             anon_next: self.anon_next,
+            fn_idx_base: self.fn_idx_base + self.record.functions.len(),
+            class_idx_base: self.class_idx_base + self.record.classes.len(),
             strict_types: self.strict_types,
             ticks: self.ticks,
             assertions: self.assertions,
@@ -6913,6 +7068,8 @@ impl ZendCompile {
             // before `build_op_array` consumes the compiler).
             anon_base: self.anon_base,
             anon_next: self.anon_next,
+            fn_idx_base: self.fn_idx_base,
+            class_idx_base: self.class_idx_base,
             this_ok: !is_static,
             in_trait: self.in_trait,
             class_lc: Some(class_lc.to_vec()),
@@ -7148,17 +7305,13 @@ impl ZendCompile {
                 // `zend_compile_func_decl` of a function declared inside a
                 // block or a function (`FUNC_DECL_LEVEL_NESTED`):
                 // `ZEND_DECLARE_FUNCTION` on the declaration's line, its
-                // lower-case name a literal and `op2` its declaration (the
-                // old unit's, `dynamic_func_defs`), then its body compiled
-                // and kept by that declaration. It is bound when the op
-                // runs: calls are by name until then.
+                // lower-case name a literal and `op2` its declaration, then
+                // its body compiled and kept by that declaration. It is bound
+                // when the op runs: calls are by name until then.
                 let lc = self.ns.prefix_with_ns(&d.name.name).to_ascii_lowercase();
-                let Some(idx) = self
-                    .func_decl
-                    .as_ref()
-                    .and_then(|f| (f.0)(&lc, d.span.line))
-                else {
-                    return Err(unsup());
+                let preset_idx = match self.func_decl.as_ref() {
+                    Some(f) => Some((f.0)(&lc, d.span.line).ok_or_else(|| unsup())?),
+                    None => None,
                 };
                 self.line = d.span.line;
                 let (at, _) = self.emit_op(
@@ -7167,8 +7320,26 @@ impl ZendCompile {
                     Znode::Unused,
                     false,
                 );
-                self.ops[at].op2 = idx;
-                self.compile_func_decl_as(d, Some(closure_key(idx)))?;
+                let idx = if let Some(idx) = preset_idx {
+                    self.ops[at].op2 = idx;
+                    self.compile_func_decl_as(d, Some(closure_key(idx)))?;
+                    idx
+                } else {
+                    let f = self.compile_func_decl_body(d)?;
+                    let idx = u32::try_from(self.fn_idx_base + self.record.functions.len())
+                        .map_err(|_| unsup())?;
+                    let key = closure_key(idx);
+                    if self
+                        .functions
+                        .iter()
+                        .any(|(n, _)| n.as_bytes() == key.as_bytes())
+                    {
+                        return Err(unsup());
+                    }
+                    self.ops[at].op2 = idx;
+                    self.functions.push((key, f));
+                    idx
+                };
                 self.record.functions.push(FnRecord {
                     lc,
                     name: self.ns.prefix_with_ns(&d.name.name),
@@ -7497,12 +7668,10 @@ impl ZendCompile {
                     return Err(unsup());
                 };
                 let lc = self.ns.prefix_with_ns(&name.name).to_ascii_lowercase();
-                let Some(idx) = self
-                    .class_decl
-                    .as_ref()
-                    .and_then(|f| (f.0)(&lc, s.span.line))
-                else {
-                    return Err(unsup());
+                let idx = match self.class_decl.as_ref() {
+                    Some(f) => (f.0)(&lc, s.span.line).ok_or_else(|| unsup())?,
+                    None => u32::try_from(self.class_idx_base + self.record.classes.len())
+                        .map_err(|_| unsup())?,
                 };
                 let parent = match &d.extends {
                     Some(p) => Znode::Const(Value::Str(ZStr::from(self.plain_class_name(p)?))),
@@ -11007,8 +11176,17 @@ impl ZendCompile {
             // `zend_compile_top_stmt`: no tick after it.)
             StmtKind::Class(_) => {
                 let ticks = std::mem::take(&mut self.ticks);
+                let before = self.record.classes.len();
                 let r = self.compile_stmt(s);
                 self.ticks = ticks;
+                if r.is_ok() && self.class_decl.is_none() && self.record.classes.len() > before {
+                    // Standalone mode: top-level classes are not nested, so
+                    // `hoisted_class_indices` can select every early-bindable
+                    // one (`!record.nested && can_early_bind(decl)`).
+                    if let Some(rec) = self.record.classes.last_mut() {
+                        rec.nested = false;
+                    }
+                }
                 r
             }
             _ => self.compile_stmt(s),
@@ -11464,6 +11642,69 @@ impl NsCtx {
             UseKind::Const => self.imports_const.push((short, name)),
         }
     }
+}
+
+/// Collects the implicit by-value variable captures of an arrow function
+/// (`fn(...) => expr`) in evaluation order, excluding its own parameters,
+/// `$this`, auto-globals, and variables scoped inside nested non-arrow
+/// closures, functions, or class bodies.
+fn collect_arrow_uses(a: &php_parser::ast::ArrowFn) -> Vec<(Vec<u8>, bool, bool)> {
+    use php_parser::ast::{ClassDecl, Expr, ExprKind, Stmt, StmtKind, VarName};
+    use php_parser::visit::{walk_expr, Visitor};
+
+    struct ArrowUses<'a> {
+        shadowed: Vec<&'a [u8]>,
+        out: Vec<(Vec<u8>, bool, bool)>,
+    }
+    impl<'a> ArrowUses<'a> {
+        fn record(&mut self, name: &[u8]) {
+            if name == b"this"
+                || crate::compiler::decl::is_superglobal_or_globals(name)
+                || self.shadowed.contains(&name)
+                || self.out.iter().any(|(n, _, _)| n.as_slice() == name)
+            {
+                return;
+            }
+            self.out.push((name.to_vec(), false, true));
+        }
+    }
+    impl Visitor for ArrowUses<'_> {
+        fn visit_class(&mut self, _c: &ClassDecl) {
+            // Class member bodies have their own variable scope; `new class($x)`
+            // constructor arguments are still visited by `walk_expr`.
+        }
+        fn visit_stmt(&mut self, s: &Stmt) {
+            if matches!(s.kind, StmtKind::Function(_) | StmtKind::Class(_)) {
+                return;
+            }
+            php_parser::visit::walk_stmt(self, s);
+        }
+        fn visit_expr(&mut self, e: &Expr) {
+            match &e.kind {
+                ExprKind::Var(VarName::Name(id)) => self.record(&id.name),
+                ExprKind::Closure(c) => {
+                    for u in &c.uses {
+                        self.record(&u.name.name);
+                    }
+                }
+                ExprKind::ArrowFn(inner) => {
+                    // Collect nested arrow captures with its own param shadows
+                    // and propagate any unshadowed ones to the enclosing arrow.
+                    for (name, _, _) in collect_arrow_uses(inner) {
+                        self.record(&name);
+                    }
+                }
+                _ => walk_expr(self, e),
+            }
+        }
+    }
+
+    let mut v = ArrowUses {
+        shadowed: a.params.iter().map(|p| p.name.name.as_ref()).collect(),
+        out: Vec::new(),
+    };
+    v.visit_expr(&a.body);
+    v.out
 }
 
 /// The anonymous classes of a file (`new class {...}` anywhere: at the top

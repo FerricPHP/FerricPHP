@@ -1329,3 +1329,377 @@ fn builder_rejects_attributes_on_multiple_constants() {
     );
     assert_eq!(err.line, 3);
 }
+
+// -- Stage 4a: Standalone C-ops pass (ZERO old compiler!) + decl_builder --
+
+/// Compiles `src` purely through the C-ops pass with NO pre-existing old unit
+/// (`closure_decl = None`, `func_decl = None`, `class_decl = None`,
+/// `anon_class = None`, `early_bound = None`), builds the `CompiledUnit` via
+/// `decl_builder`, attaches all op arrays (`attach_unit_op_arrays` + methods
+/// + property hooks with `localize_decls`), and compares against the old
+/// compiler's `CompiledUnit`.
+fn assert_standalone_c_ops_oracle(src: &str) {
+    let program =
+        php_parser::parse(src.as_bytes(), &php_parser::ParseOptions::default()).expect("parses");
+    let opts = CompileOptions {
+        filename: "t.php".into(),
+        ..CompileOptions::default()
+    };
+    let old_unit =
+        compiler::compile(&program, Rc::from(src.as_bytes()), opts.clone()).expect("old compiler");
+
+    // Standalone C-ops pass: NO lookups from `old_unit`!
+    let mut env = ZendCompile::env(None, None, Some(ZStr::from("t.php")), None, None, None);
+    env.anon_base = 0;
+    env.anon_next = 0;
+
+    let mut method_oas: Vec<(
+        Vec<u8>,
+        Option<u32>,
+        Vec<u8>,
+        Box<crate::zend_execute::OpArray>,
+        Vec<(ZStr, Box<crate::zend_execute::OpArray>)>,
+    )> = Vec::new();
+    let mut fenv = env.method_env();
+    fenv.declared = std::rc::Rc::new(file_functions(&program.statements));
+    let anon = file_anon_classes(&program.statements);
+    let mut classes: Vec<(php_parser::ast::ClassDecl, NsCtx, Option<u32>)> = Vec::new();
+    let known: Vec<usize> = file_classes(&program.statements)
+        .iter()
+        .filter_map(|(st, ..)| match &st.kind {
+            php_parser::ast::StmtKind::Class(d) => {
+                Some(std::ptr::from_ref::<php_parser::ast::ClassDecl>(&**d) as usize)
+            }
+            _ => None,
+        })
+        .collect();
+    for (st, ns, _top) in file_classes(&program.statements) {
+        if let php_parser::ast::StmtKind::Class(d) = &st.kind {
+            classes.push(((**d).clone(), ns, None));
+        }
+    }
+    for (d, ns) in file_inner_classes(&program.statements, &known) {
+        classes.push((d, ns, None));
+    }
+    for (d, ns) in anon {
+        let start = d.span.start;
+        classes.push((d, ns, Some(start)));
+    }
+    for (d, ns, anon_start) in classes {
+        let is_trait = d.kind == php_parser::ast::ClassKind::Trait;
+        let full = if anon_start.is_some() {
+            // Standalone method pass doesn't need the final anon counter yet
+            // for method compilation; we match anon classes by `anon_start`!
+            b"class@anonymous".to_vec()
+        } else {
+            let Some(name) = d.name.as_ref() else {
+                continue;
+            };
+            ns.prefix_with_ns(&name.name)
+        };
+        let lc = full.to_ascii_lowercase();
+        let mut menv = fenv.method_env();
+        menv.ns = ns;
+        menv.class_name = Some(ZStr::from(full.clone()));
+        menv.in_trait = is_trait;
+        menv.ticks = file_ticks_at(&program.statements, d.span.start);
+        let class_methods = ClassMethods::default();
+        menv.class_methods = class_methods.clone();
+        let class_consts = ClassConsts::default();
+        menv.class_consts = class_consts.clone();
+        let mut hooked: Vec<(
+            &[u8],
+            Option<&php_parser::ast::Type>,
+            &[php_parser::ast::PropertyHook],
+        )> = Vec::new();
+        for m in &d.members {
+            match &m.kind {
+                php_parser::ast::ClassMemberKind::Const(_) if is_trait => continue,
+                php_parser::ast::ClassMemberKind::Const(g) => {
+                    let deprecated = menv.has_deprecated_attribute(&g.attributes);
+                    for c in &g.consts {
+                        let value = menv.class_const_value(&c.value);
+                        class_consts.borrow_mut().push(ClassConstCt {
+                            name: c.name.name.to_vec(),
+                            value,
+                            deprecated,
+                        });
+                    }
+                    continue;
+                }
+                php_parser::ast::ClassMemberKind::EnumCase(ec) => {
+                    class_consts.borrow_mut().push(ClassConstCt {
+                        name: ec.name.name.to_vec(),
+                        value: None,
+                        deprecated: false,
+                    });
+                    continue;
+                }
+                php_parser::ast::ClassMemberKind::Property(pg) => {
+                    for p in &pg.props {
+                        if let Some(h) = &p.hooks {
+                            hooked.push((&p.name.name[..], pg.ty.as_ref(), h));
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let php_parser::ast::ClassMemberKind::Method(md) = &m.kind else {
+                continue;
+            };
+            for p in &md.params {
+                if let Some(h) = &p.hooks {
+                    hooked.push((&p.name.name[..], p.ty.as_ref(), h));
+                }
+            }
+            let call_notice = menv.has_call_attribute(&md.attributes);
+            class_methods.borrow_mut().push(ClassMethod {
+                lc: md.name.name.to_ascii_lowercase(),
+                bound: md.modifiers.intersects(
+                    php_parser::ast::Modifiers::PRIVATE | php_parser::ast::Modifiers::FINAL,
+                ),
+                ref_params: (
+                    md.params.iter().map(|p| p.by_ref).collect(),
+                    md.params.last().is_some_and(|p| p.variadic),
+                ),
+                on_zend: !call_notice,
+            });
+            if md.body.is_none() {
+                continue;
+            }
+            let (fn_base, cls_base) = fenv.record_counts();
+            menv.fn_idx_base = fn_base;
+            menv.class_idx_base = cls_base;
+            reset_unsupported();
+            let mut mc = menv.compile_method(&lc, md).unwrap_or_else(|_| {
+                panic!(
+                    "standalone method {}::{} failed",
+                    String::from_utf8_lossy(&full),
+                    md.name.as_str_lossy()
+                )
+            });
+            fenv.merge_record(mc.take_record());
+            menv.anon_next = mc.anon_next;
+            let mut nested = Vec::new();
+            let oa = crate::zend_execute::build_op_array(mc, &ZStr::from("t.php"), &mut nested)
+                .expect("build_op_array method");
+            method_oas.push((full.clone(), anon_start, md.name.name.to_vec(), oa, nested));
+        }
+        for (pname, ty, hooks) in hooked {
+            for h in hooks {
+                let Some(md) = hook_as_method(pname, ty, h) else {
+                    continue;
+                };
+                let (fn_base, cls_base) = fenv.record_counts();
+                menv.fn_idx_base = fn_base;
+                menv.class_idx_base = cls_base;
+                reset_unsupported();
+                let mut mc = menv.compile_method(&lc, &md).unwrap_or_else(|_| {
+                    panic!(
+                        "standalone hook {}::{} failed",
+                        String::from_utf8_lossy(&full),
+                        md.name.as_str_lossy()
+                    )
+                });
+                fenv.merge_record(mc.take_record());
+                menv.anon_next = mc.anon_next;
+                let mut nested = Vec::new();
+                let oa = crate::zend_execute::build_op_array(mc, &ZStr::from("t.php"), &mut nested)
+                    .expect("build_op_array hook");
+                method_oas.push((full.clone(), anon_start, md.name.name.to_vec(), oa, nested));
+            }
+        }
+        fenv.anon_next = menv.anon_next;
+    }
+    env.merge_record(fenv.take_record());
+    env.anon_next = fenv.anon_next;
+
+    let mut c = ZendCompile::compile_script_env(&program.statements, env)
+        .expect("standalone C-ops compile_script_env succeeds");
+    let rec = c.take_record();
+    let anon_end = c.anon_next;
+
+    // Build CompiledUnit purely from C-ops record + AST!
+    let built = crate::decl_builder::build_decls(&program, Rc::from(src.as_bytes()), opts, &rec)
+        .expect("decl_builder::build_decls succeeds");
+    let main = crate::decl_builder::build_main_host(built.table.clone(), ZStr::from("t.php"));
+    let new_unit = crate::decl_builder::build_unit_from_decls(built, main, anon_end);
+
+    // Attach main + top-level/nested/closure op arrays (runs `localize_decls` on all of them!).
+    assert!(
+        crate::zend_execute::attach_unit_op_arrays(c, &ZStr::from("t.php"), &new_unit).is_some(),
+        "attach_unit_op_arrays must succeed on standalone CompiledUnit"
+    );
+    assert!(
+        new_unit.main.code.zend.get().is_some(),
+        "main op array attached"
+    );
+
+    // Attach method + hook op arrays and their nested closures via `localize_decls`!
+    {
+        let new_cls = new_unit.decls.classes.borrow();
+        let anon_starts = new_unit.decls.anon_class_starts.borrow();
+        for (cls_name, anon_start, m_name, mut oa, nested) in method_oas {
+            for (key, f) in nested {
+                if let Some(idx) = closure_key_index(&key) {
+                    crate::zend_execute::attach_closure_body(Some(&new_unit.decls), idx, f);
+                }
+            }
+            let cls = if let Some(start) = anon_start {
+                let idx = anon_starts
+                    .iter()
+                    .find(|(s, _)| *s == start)
+                    .map(|(_, i)| *i as usize)
+                    .expect("anon class start found");
+                &new_cls[idx]
+            } else {
+                new_cls
+                    .iter()
+                    .find(|c| c.name.as_bytes() == cls_name.as_slice())
+                    .expect("named class found")
+            };
+            let host = if let Some(m) = cls
+                .methods
+                .iter()
+                .find(|m| m.name.as_bytes().eq_ignore_ascii_case(&m_name))
+            {
+                &m.func
+            } else {
+                let rest = m_name.strip_prefix(b"$").expect("hook name");
+                let mut parts = rest.splitn(2, |&b| b == b':');
+                let pname = parts.next().unwrap_or_default();
+                let kind = parts
+                    .next()
+                    .and_then(|s| s.strip_prefix(b":"))
+                    .unwrap_or_default();
+                let p = cls
+                    .props
+                    .iter()
+                    .find(|p| p.name.as_bytes() == pname)
+                    .expect("hooked prop");
+                let ph = p.hooks.as_ref().expect("hooks");
+                if kind.eq_ignore_ascii_case(b"set") {
+                    ph.set.as_ref().expect("set hook")
+                } else {
+                    ph.get.as_ref().expect("get hook")
+                }
+            };
+            assert!(
+                crate::zend_execute::localize_decls(&mut oa, &new_unit.decls, &host.code.decls)
+                    .is_some(),
+                "standalone localize_decls failed for {}::{}",
+                String::from_utf8_lossy(&cls_name),
+                String::from_utf8_lossy(&m_name)
+            );
+            let _ = host.code.zend.set(oa);
+        }
+    }
+
+    // Verify EVERY function host in the unit table got its Zend OpArray attached!
+    for (i, f) in new_unit.decls.functions.borrow().iter().enumerate() {
+        assert!(
+            f.code.zend.get().is_some(),
+            "fn[{i}] ({}) missing attached Zend OpArray",
+            f.name.to_string_lossy()
+        );
+    }
+
+    // Compare declaration sets & hoisted sets against the old compiler.
+    assert_eq!(
+        new_unit.decls.functions.borrow().len(),
+        old_unit.decls.functions.borrow().len(),
+        "function count"
+    );
+    assert_eq!(
+        new_unit.decls.classes.borrow().len(),
+        old_unit.decls.classes.borrow().len(),
+        "class count"
+    );
+    let old_hf: Vec<_> = old_unit
+        .hoisted_functions
+        .iter()
+        .map(|&i| old_unit.decls.functions.borrow()[i as usize].name.clone())
+        .collect();
+    let new_hf: Vec<_> = new_unit
+        .hoisted_functions
+        .iter()
+        .map(|&i| new_unit.decls.functions.borrow()[i as usize].name.clone())
+        .collect();
+    assert_eq!(new_hf, old_hf, "hoisted_functions");
+    let old_hc: Vec<_> = old_unit
+        .hoisted_classes
+        .iter()
+        .map(|&i| old_unit.decls.classes.borrow()[i as usize].name.clone())
+        .collect();
+    let new_hc: Vec<_> = new_unit
+        .hoisted_classes
+        .iter()
+        .map(|&i| new_unit.decls.classes.borrow()[i as usize].name.clone())
+        .collect();
+    assert_eq!(new_hc, old_hc, "hoisted_classes");
+    assert_eq!(
+        new_unit.decls.const_attributes.borrow().len(),
+        old_unit.decls.const_attributes.borrow().len(),
+        "const_attributes count"
+    );
+}
+
+#[test]
+fn standalone_c_ops_produces_full_attached_unit_without_old_compiler() {
+    assert_standalone_c_ops_oracle(
+        r#"<?php
+namespace App {
+    use Ext\Tag;
+
+    #[Tag(1)]
+    const VER = 1;
+
+    function outer(int $x) {
+        function inner($y) { return $y + 1; }
+        $a = 10;
+        $arrow = fn($z) => $x + $a + $z;
+        $nested_arrow = fn($p) => fn($q) => $a + $p + $q;
+        $cl = function ($u) use ($a, &$x) {
+            return fn($v) => $u + $a + $v;
+        };
+        return $arrow(inner(1));
+    }
+
+    class Base {
+        public function m() {
+            function in_method() { return 7; }
+            $k = 2;
+            $c = function () use ($k) { return $k; };
+            return new class($k) {
+                public function __construct(public int $v) {}
+                public function getV() { return fn() => $this->v; }
+            };
+        }
+    }
+
+    class Child extends Base {}
+
+    trait Tr { public function t() { return 1; } }
+    class UsesT { use Tr; }
+
+    class WithHooks {
+        private int $v = 0;
+        public int $prop {
+            get => (fn() => $this->v)();
+            set(int $x) {
+                $f = function () use ($x) { return $x; };
+                $this->v = $f();
+            }
+        }
+    }
+
+    if (true) {
+        class Cond {
+            public function f() { return 3; }
+        }
+    }
+}
+"#,
+    );
+}
