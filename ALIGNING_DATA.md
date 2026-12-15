@@ -18,14 +18,14 @@
 > costs. A number above C's means the port is not yet C's. (A count
 > below C's counts as exact: no-ops could make it equal.)
 
-Measured 2026-12-13 on the release build of 6e33e0afa (`perf/bench/timing.py`,
-3 rounds, the fastest round, against C 8.5 in the same run): the 349
-script inputs (11 suite scripts, 2 of `Zend/`'s benchmarks, 336 op loops)
-take 1.28x C's wall time together, and the 25 WordPress and MediaWiki
-pages 1.67x C on their first request and 2.46x C on the request right
-after it, C with its JIT on (2.12x on the first request with no JIT on
-either side). Every page answers as C's does. The work is the same as
-C's; each step of it costs
+Measured 2026-12-15 on the release build of 50554e10e (`15-DEC-2026.full-test-run.log`,
+`perf/bench/timing.py`, 3 rounds, the fastest round, against C 8.5 in the same run):
+the 349 script inputs (11 suite scripts, 2 of `Zend/`'s benchmarks, 336 op loops)
+take 1.27x C's wall time together (`25.62 s` vs `20.16 s`, 154 within 1.10x), and the
+25 WordPress and MediaWiki pages 1.59x C on their first request and 2.42x C on the
+request right after it, C with its JIT on (1.96x on the first request with no JIT on
+either side; down from 1.73x / 2.13x / 2.57x on 2026-12-13). Every page answers as C's
+does. The work is the same as C's; each step of it costs
 more, because the executor's data is shaped differently from C's and every
 operation pays for the difference.
 
@@ -36,7 +36,7 @@ already C's; this is about layout.
 
 ## What is implemented and what is not
 
-At 3fe9731a1 (2026-12-13). "Implemented" means it is in the code and runs;
+At ab25c395d (2026-12-15). "Implemented" means it is in the code and runs;
 whether it is also C's (rules 1-3 below, in full) is the `Aligned` column
 of "Where each structure stands".
 
@@ -49,13 +49,13 @@ of "Where each structure stands".
 | `zend_execute_data`, `zend_vm_stack` (step 2) | C's header and stack; user calls and returns, extra and named arguments, generators, fibers and closures on them. | Builtins: our `Args` protocol, an old `Frame` per call, internal classes' methods through `PreparedCall` and `Vm::call_pending` (2b, items 19-21); observers see internal functions through the old frames (2b, item 17). |
 | `zend_op_array` (2a, item 29; 2b, item 25) | Ops, literals, names, `arg_info`, a run-time cache. | Not C's fields or offsets; `return_mask`, `scope_ptr`, `cache_epoch`, `closure_data` and `closure_obj` are ours. |
 | The run-time cache (step 7) | One array of words per `OpArray`, cleared once a request. | C's entries: ours hold values and markers (2b, items 23-24). The declarations compiler's `Code` still carries its per-kind vectors: only `class_cache` is read at run time (`Vm::resolve_class_spec`, `FETCH_CLASS` & co.); `fcall_cache`, `method_cache`, `prop_cache` and `global_binds` are cleared and never read — the C-ops executor caches in the op's raw run-time cache slot instead. |
-| `EG(symbol_table)` (step 4) | `HashTable`'s `*_ind` helpers (`find_ind`, `append_ind`, `update_ind`, `del_ind`) and the `HAS_EMPTY_IND` flag. | The table itself is not started: a `VarStore`, values moved between it and the frame when a table is attached (`include`, `eval()`, `compact()`, `extract()`, `get_defined_vars()`). |
+| `EG(symbol_table)` (step 4) | `EG(symbol_table)` (`Vm::globals`) is one `HashTable` with `IS_INDIRECT` entries pointing directly at the attached frame's CV slots (`attach_symbol_table` / `detach_symbol_table`); `EX(symbol_table)` is `*mut HashTable`; `ZEND_BIND_GLOBAL` uses 1-slot `CACHED_PTR` (`symtab_bind_cached` + `ZEND_VM_REPEAT_OPCODE`) over interned `OpArray::vars`; `VarStore` and all CV↔symtab copying/moving are deleted (`80448976c`, `50554e10e`, `ab25c395d`). | `HashTable` itself is 40 bytes vs C's 56-byte `zend_array` (tracked in the `zend_array` row below). |
 | `zend_object`, `zend_class_entry` (step 5) | — | Not started. |
 | `zend_reference` (step 6) | — | Not started. |
 | `zend_array` | — | No step yet (ours 40 bytes, C's 56; "Smaller", item 5). |
 | Opcache (2b, item 16) | C's op arrays kept in every form the cache hands a script back: this thread's cache, the shared segment, the file cache, `file_cache_only`, preloading. | C's optimizer: cached op arrays run unoptimized, but for the removal of a `static` nothing reads. `opcache.opt_debug_level` prints the declarations compiler's ops after its optimizer, not C's ops, and prints nothing for `0x10000` (before the optimizer). |
 | Builtins (2b, C and E) | Frameless calls answered on their operands (`flf_quick`); the by-reference array builtins answered without a frame (`byref_leaf`). | C's `zend_internal_function` handler on the call frame; `fast_eval`, the quick evaluations and the direct functions are ours (2b, item 26). |
-| The gate (2b, F) | The full PHPT suite on the release build of 6e33e0afa: 22,150 pass, 10 fail (Faster, item 1); the 25 pages timed against C. | The 10 failures are not in `phpt-baseline.txt`; `scripts/acceptance.sh`, `scripts/percall.sh` and the workspace's `cargo test` have not been run since the old interpreter was deleted; nor the WordPress A/B against the previous master. |
+| The gate (2b, F) | The full PHPT suite on the release build of 50554e10e (`15-DEC-2026.full-test-run.log`): 22,156 pass, 4 fail, 0 warn (Faster, item 1); the 25 pages timed against C. | The 4 `ext/opcache` failures are not in `phpt-baseline.txt`; `scripts/acceptance.sh` has not been run on the one interpreter; 8 pre-existing `php-vm --lib` unit tests from `69e916133` remain failing. |
 
 ## TODO
 
@@ -77,29 +77,19 @@ declaration metadata replay, constant expressions, `eval()`, reuse, and
 ### Faster: WordPress and MediaWiki
 
 1. **The failures on the one interpreter.** The full PHPT suite on the
-   release build of 6e33e0afa (4e2c86db6 and 3fe9731a1 since; checked
-   on `Zend/tests`, `ext/opcache/tests`, `tests`, `ext/spl/tests` and
-   `ext/reflection/tests` after them): 22,150 pass, 10 fail, 2 warn:
-   - `Zend/tests/partial_application/const_arg_opt`: C's optimizer inlines
-     a call of a function that returns a literal (`f(g(), ?)`); passes
-     since the fix in `compile_args_partial` that replaces such a call by
-     its literal (`pfa_inline_literal`, a port of `zend_try_inline_call`);
-   - `Zend/tests/partial_application/map_ptr_last`: compiling 4,096
-     functions in a forked child exceeds the memory limit; passes
-     since the declared-function table is shared by `Rc` (1b22558c6);
+   release build of 50554e10e (`15-DEC-2026.full-test-run.log`): 22,156
+   pass, **4 fail, 0 warn** (`Zend/tests` and `sapi/fpm` both have 0
+   failures — `partial_application/const_arg_opt`, `map_ptr_last`,
+   `gh17422/002`, `jit/closure_001` (`cb26e182b`), and
+   `sapi/fpm/tests/ghsa-g3vh-838c-65v7` all pass):
    - `ext/opcache/tests/array_map_foreach_optimization_008` and `_013`:
      the dump stops before `$_main`'s op array;
-     `array_map_foreach_optimization_002` passes since 4e2c86db6;
    - `ext/opcache/tests/func_info`: the refusal of "What is
-     implemented"; `ext/opcache/tests/gh17422/002` (the throwing-handler
-     case of the same run) passes since the fix in `compile_source_default`
-     that converts to C's ops before a warning's exception propagates;
-   - `ext/opcache/tests/jit/closure_001`: `Closure::call()` takes an
-     object handle more than C;
+     implemented" (`zend_test_forward_reference`);
    - `ext/opcache/tests/jit/ignored_opcodes`: a user opcode handler sees
-     the call of `test()`, which C's optimizer removed;
-   - `sapi/fpm/tests/ghsa-g3vh-838c-65v7`: FPM's warning text.
-   php-vm's own tests at 3fe9731a1: 544 pass, 8 fail:
+     the call of `test()`, which C's optimizer removed.
+   php-vm's own `--lib` tests: 566 pass, 8 fail (pre-existing from
+   `69e916133`):
    `gc::tests::closure_call_buffers_the_closure`,
    `gc::tests::returning_this_is_buffered_once_and_again_after_a_collection`,
    `gc::tests::this_method_call_buffers_no_root`,
@@ -108,7 +98,6 @@ declaration metadata replay, constant expressions, `eval()`, reuse, and
    `place::tests::throwing_handler_stops_the_walk_where_php_src_does`,
    `typecheck::tests::array_key_exists_namespace_shadow_and_float_fallback`,
    `typecheck::tests::array_key_exists_native_parity_and_side_effects`.
-   The workspace's integration suites have not been run on this tree.
 2. **Opcache keeps C's op arrays** (2b, item 16; delivered). A script the
    script cache takes in is compiled to C's ops as it is cached, from the
    parse the declarations compiler's compile of it kept
@@ -215,10 +204,26 @@ declaration metadata replay, constant expressions, `eval()`, reuse, and
      misses (706M vs 165M total) -- the gap is instructions and
      instruction-fetch footprint, not stalls.
    The largest share of the gap is the VM's call machinery; within it
-   the largest single structure is the frame/global-table moving of
+   the largest single structure was the frame/global-table moving of
    step 4 (54M of the 376M WP gap in two symbols alone, before
    `descend`'s share). Step 5 (objects) is not indicated: objects and
    properties are 0.9% of the WP gap.
+
+   **Post-Step-4 + #61 re-profile on `apps/wordpress/home` (2026-12-15,
+   `ab25c395d`):** uncached C 1,995.1M vs ours 2,145.1M (**1.08x**),
+   cached C 235.3M vs ours 550.7M (**2.34x**; `perf stat` 2.46x cycles,
+   4.48x L1i misses). Both top-2 Step-4 symbols disappeared:
+   `Frame::sync_cvs_to_symtab` 29.0M -> **0** (deleted) and `BindGlobal'2`
+   25.1M -> **2.45M** (-90.2%, `symtab_bind_cached_slow` 21k / 0.00%).
+   The new top own-instruction symbols on `wordpress/home` cached:
+   - `place::descend` 17.3M + `descend_slot` 12.4M + `drop_glue::<Vec<RSeg>>`
+     5.6M + `place::key_of` 4.1M (**39.3M** total, plus `isset_dim` 11.3M +
+     `IssetIsemptyDim` 6.1M = **56.7M** on dim/place ops);
+   - builtin call machinery: `zend_icall_direct_ex` 15.7M + `DoFcall` 7.6M +
+     `DoIcall` 6.0M + `call_builtin_impl` 5.3M (**34.6M**; 2b, C and E);
+   - `FeFetchR'2` 13.5M, `zend_leave_full` 13.4M, `gc::released_array` 11.9M,
+     `drop_counted` 11.5M, `ZArray::separate` 10.6M, `is_identical` 9.3M,
+     `ArrayKey::from_zstr` 9.2M, `flush_diags` 8.2M.
 6. **Implemented on the property and builtin paths, as fast paths of our
    own design** (they are not C's structures, so none counts toward a
    step: rule 3):
@@ -390,7 +395,7 @@ however much faster its paths have become.
 | the VM stack (`zend_vm_stack`) | `VmStack`: C's pages, push, free, page cache; a fiber's own stack | yes | |
 | `zend_op` (32 bytes) and `zend_vm_execute.h`'s handlers | `ZendOp`, C's 32 bytes at C's offsets; handlers ported from `zend_vm_def.h`, specialised by operand type | the op: yes; the handlers: no | handlers still reach our protocols (builtins through `Args`, prepared calls, callbacks into PHP) and fast paths of our own (TODO, Faster, item 6); the declarations compiler's `Op` still exists (step 2b) |
 | `zend_op_array` | `zend_execute::OpArray`: the block of ops and literals, `last_var`, `T`, the names, `arg_info`, a run-time cache array, and `return_mask`, `scope_ptr`, `cache_epoch`, `closure_data`, `closure_obj` | no | not C's fields or offsets, and fields C does not have; no step names it yet (to decide: step 2b or step 7) |
-| `EG(symbol_table)` with `IS_INDIRECT` entries | `VarStore` of the global scope; a frame's CVs moved into it and back when the table is attached and detached. The `*_ind` hash helpers are ported (step 4). | no | two stores, moved between, not one; the entry-point helpers landed first (step 4) |
+| `EG(symbol_table)` with `IS_INDIRECT` entries | `Vm::globals` (`HashTable`) and `EX(symbol_table)` (`*mut HashTable`), attached/detached via `IS_INDIRECT` entries pointing directly at CV slots; `ZEND_BIND_GLOBAL` uses 1-slot `CACHED_PTR` over interned `OpArray::vars`; `VarStore` deleted (`80448976c`, `50554e10e`, `ab25c395d`). | yes | `HashTable` itself is 40 bytes vs C's 56-byte `zend_array` (tracked in the `zend_array` row above) |
 | `zend_object` (gc, handle, `ce`, handlers, `properties`, `properties_table[]`) | `ObjectData`: handle, `class: Rc<Class>`, inline slots, `dynamic: RefCell<..>`, `internal: RefCell<Box<dyn Any>>`, flags | no | the class a counted `Rc`; no `handlers` pointer; `RefCell`s; freed handles not reused as C reuses them (step 5) |
 | `zend_class_entry` | `Class`, held by `Rc`, with `RefCell`/`ResetCell` state | no | counted handles instead of pointers (step 5) |
 | `zend_reference` | `RefBox`: count, GC info, value, typed sources, a borrow-state word | no | the borrow-state word (step 6) |
@@ -417,7 +422,7 @@ confirms step 4 as the next step and deprioritises step 5.
 | 1 | the value, and its release | `zval` with its `u2` word; `i_zval_ptr_dtor` inline; with it `Bucket` | landed (82e419c53); not done: one open defect |
 | 2a | calls, returns and dispatch | the completed work listed in section 2a (items 1-34) | complete and committed; not through the gate (2b, F) |
 | 2b | calls, returns and dispatch | the items of section 2b (one executor, internal functions, exact counts, ...) | in part: A, B (but item 18), D and G delivered; C, E, F and H open |
-| 4 | `global` binds | `EG(symbol_table)` with `IS_INDIRECT` | in part: `HashTable`'s `*_ind` helpers ported; the table itself not started |
+| 4 | `global` binds | `EG(symbol_table)` with `IS_INDIRECT` | landed (`80448976c`, `50554e10e`, `ab25c395d`) |
 | 5 | properties and objects | `zend_object`, `zend_class_entry` by pointer | not started |
 | 6 | references | `zend_reference` without the borrow-state word | not started |
 | 7 | the run-time cache | one `void*` array per op array | not started |
@@ -850,16 +855,24 @@ this list belongs to 2a.
   entries; no code moves values between the table and a frame; `global
   $x` is `ZEND_BIND_GLOBAL` through one run-time-cache slot; the full gate
   passes.
-- **Status: in part.** Landed: the four entry-point helpers the VM
-  handlers call — `find_ind`, `append_ind`, `update_ind`, `del_ind`
-  (`zend_hash_find_ind`, `_zend_hash_append_ind`, the
-  `HASH_UPDATE_INDIRECT` update path, `zend_hash_del_ind`,
-  `Zend/zend_hash.c`) — in `php-runtime`'s `HashTable`, with the
-  `HAS_EMPTY_IND` flag (`zend_array_recalc_elements`'s trigger): an
-  indirect entry's target written through without release, an unset
-  entry kept with its target `IS_UNDEF` and the count left stale, as C
-  keeps them; unit-tested. Not started: the table itself, the
-  `BIND_GLOBAL`/`FETCH_GLOBAL` handlers and the deleted moving.
+- **Status: landed (`80448976c`, `50554e10e`, `ab25c395d`).**
+  `EG(symbol_table)` (`Vm::globals`) is one `HashTable` with `IS_INDIRECT`
+  entries pointing directly at the attached frame's CV slots
+  (`attach_symbol_table` / `detach_symbol_table`), and `EX(symbol_table)` is
+  `*mut HashTable`. `VarStore`, `VarNames`, `SharedNames`, `Frame::vars_store`,
+  `FrameStack::global_top`, and all CV↔symtab copying/moving are deleted
+  (-2,314 net lines in `80448976c`). Every write through a symbol-table bucket
+  pointer preserves `Bucket` `u2` (`b_next`) via `Slot::from_mut`.
+  `ZEND_BIND_GLOBAL` uses C's 1-slot `CACHED_PTR` (`symtab_bind_cached` with
+  `ZEND_VM_REPEAT_OPCODE` and C's `zend_vm_def.h:8797` fallback) over interned
+  `OpArray::vars` (`lookup_cv` + `bytecode_cache` decode).
+  Measured (`ab25c395d`): `percall.sh` `symtab_bind_cached_slow` = 0/call
+  (`bind_global` 328 vs C 180, `bind_global_long` 327 vs C 180, `bind_global_3`
+  1049 vs C 483, `fetch_global` 282 vs C 197 — remaining excess is call/return
+  and `zend_leave_full` / `arith`); on `apps/wordpress/home` cached,
+  `Frame::sync_cvs_to_symtab` 29.0M -> 0 and `BindGlobal'2` 25.1M -> 2.45M
+  (-90.2%, `symtab_bind_cached_slow` 21k / 0.00%). Note: `HashTable` itself
+  remains 40 bytes vs C's 56-byte `zend_array` (tracked separately).
 
 ### 5. Objects (`zend_object`, `zend_class_entry`)
 

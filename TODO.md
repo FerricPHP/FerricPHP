@@ -7,7 +7,7 @@ column is refreshed from a PHPT run by `scripts/update_feature_gap.py`. The work
 makes the executor's data C's is planned in `ALIGNING_DATA.md`, not here.
 
 Status: [ ] open · [~] in progress · [-] blocked/awaiting.
-Last updated 13 Dec 2026.
+Last updated 15 Dec 2026.
 
 ## A. Next
 
@@ -55,19 +55,16 @@ Last updated 13 Dec 2026.
     (`opcache_get_status()['jit']['buffer_free']` does not shrink in the parent after a
     forked child compiled), `jit/preload_restart_function_jit` and
     `jit/preload_restart_hot_counters` ("Call to undefined function preloaded_sum()" after
-    an opcache restart: preloading is wired for the CLI only, not for `php -S`, php-cgi or
-    FPM). All three are skipped in the default run.
+    an opcache restart). All three are skipped in the default run.
   - the observer variant (`-d zend_test.observer.enabled=1 -d
     zend_test.observer.show_output=0`): `ext/openssl/tests/bug79881` and
     `ext/standard/tests/serialize/bug81142` compare `memory_get_usage()` before and after
     (192 bytes more with the observer on).
 - [ ] **Preloading, found with a Symfony application's preload file** (1,750 classes; it
-  preloads and runs since `f81aea0d`). Open:
+  preloads and runs since `f81aea0d`, and `997fbbadb` caches the installed preload image per
+  thread: ~2.2 ms -> ~0.36 ms per request for 1,000 classes). Open:
   - `get_declared_classes()` in a request does not list a preloaded anonymous class,
     which C lists.
-  - Preloaded classes are linked again in every request (`install_persistent_declarations`),
-    where C links them once at startup: the same result, but a cost per request that grows
-    with the preload. Not measured yet.
   - Not ours to fix: php-src master warns that a class implementing
     `SessionHandlerInterface` lacks `create_sid()` (8.5 does not), and a Symfony 8.1
     application in debug mode turns that warning into an exception.
@@ -131,18 +128,9 @@ Last updated 13 Dec 2026.
   `SplFileInfo::setFileClass()` incompatibly and ended a framework's test run (the
   `X::class` defaults are fixed).
   - (8 Dec: SPL, Phar, intl, sysv, `mkdir`, `extract`, `debug_backtrace`, `openBlob` done;
-    150 -> 80 differing parameters. Found on the way: `IDNA_DEFAULT` was 0, C has ICU's
-    `UIDNA_DEFAULT` (0x30 since ICU 76), so `idn_to_ascii("faß.de")` gave `fass.de`; fixed.
-    Left of the defaults: `SplTempFileObject`'s `2 * 1024 * 1024` (the VM's builtin default
-    evaluator takes no arithmetic), `"\""` quote styles, and `trim()`'s `\f`, which is
-    php-src master's stub, so ours is right.)
-    77 defaults shown as their value where C shows the stub's text (`int $flags = 0` for
-    `= SORT_REGULAR`, `= 4096` for `= FilesystemIterator::KEY_AS_PATHNAME |
-    FilesystemIterator::CURRENT_AS_FILEINFO | ...`), with `isDefaultValueConstant()` false:
-    the SPL binding (`php-ext-spl/src/dispatch.rs`, `signature()`) evaluates each stub
-    default and writes the literal back. Passing the stub's text through needs the VM's
-    signature parser checked for quoted commas and escapes (`","`, `"\\"`), and `A|B`
-    printed as gen_stub prints it (`A | B`: Phar's too).
+    150 -> 80 differing parameters; subsequent commits `6c5446877`, `1691c3c50`, `d9d121db7`
+    fixed `SplTempFileObject`'s `2 * 1024 * 1024`, constant/octal stub default texts, and
+    `IDNA_DEFAULT`. Re-run `refldiff.py` to recount what remains.)
   - Types (8 Dec: 51 -> 15; arginfo types written as `@unchecked T` where the builtin checks
     its argument itself). Left on purpose: intl's `$timezone` stays `object|string|null`
     (the VM's check of it gives C's TypeError for an array), `getPartsIterator(int)` is
@@ -160,9 +148,6 @@ Last updated 13 Dec 2026.
   `SapiModule` trait after `sapi_module_struct`. `crates/php-vm/src/include.rs` still
   resolves include paths with `std::fs::canonicalize`, not the realpath cache
   (`tsrm_realpath`); measure before changing it, it is on the include path.
-- [ ] Startup warnings in php-cgi: an invalid INI value given with `-d` (`pcre.backtrack_limit
-  =xyz`) is reported before the output and as text; php-cgi 8.5 prints it after the output
-  and as HTML (`html_errors=1` in CGI).
 - [ ] A long-running `php -S` dies (`_exit(137)` from the memory limit's hard-limit path)
   after scripts that exhaust a lowered `memory_limit` (`Zend/tests/oom_*`,
   `json_decode_oom_utf8_substitute`); C ends only the request with "Allowed memory size
@@ -170,22 +155,11 @@ Last updated 13 Dec 2026.
   `php -S`), which otherwise showed 19 differences against fresh servers before
   `c6419b5a` fixed 5 of them (mbstring regex state), 11 of them also in C's own `php -S`;
   the rest: `Zend/tests/gc/bug70805*`, `generators/gh9801`. Run it again after this.
-
-- [ ] `$g .= $g` with `$g` undefined and an error handler that throws: C reads the right
-  operand first (the handler throws), suppresses the left operand's warning while the
-  exception is pending and stores `""`; ours stops at the first warning. (The other
-  compound assignments now store their result before throwing, as php-src does.)
-
-- [ ] `php -S` (CLI built-in web server row): its "Missing" note (session cookies, the
-  header callback when output sends the headers, the "output started at" location, the
-  `ignore_user_abort` bailout) dates from 3 Nov, and every run `sapi/cli` test passes;
-  check each and fix or remove it.
-- [ ] Two `#[ignore]`d server tests fail on this branch before and after 8 Dec's header work
-  (run: `TEST_PHP_EXECUTABLE=<debug php> cargo test -p php-cli --test suite
-  php_cli_server_tests::server -- --ignored`): `filter_default_reaches_a_jit_server` (the
-  list of input sources now has `_ENV`) and `header_callback_exception_reaches_the_script`
-  (an exception the header callback throws at the first `echo` lets the script go on to the
-  next `echo` before the fatal error; php8.5 stops at once).
+- [ ] One `#[ignore]`d server test (`TEST_PHP_EXECUTABLE=<debug php> cargo test -p php-cli
+  --test suite php_cli_server_tests::server -- --ignored`):
+  `header_callback_exception_reaches_the_script` (an exception the header callback throws at
+  the first `echo` lets the script go on to the next `echo` before the fatal error; php8.5
+  stops at once). (`filter_default_reaches_a_jit_server` was fixed in `b17f52ab8`.)
 - [ ] opcache's own JIT (`opcache.jit=tracing|function`) reports "JIT is not available",
   so 5 `ext/opcache/tests/jit` tests skip (bug80426, gh13400, gh21710,
   preload_restart_function_jit, preload_restart_hot_counters). C's CLI default has it
