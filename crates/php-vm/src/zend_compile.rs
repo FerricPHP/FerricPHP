@@ -972,7 +972,7 @@ impl ZendCompile {
                 return ex_num_to_var(i as u32);
             }
             let i = self.vars.len();
-            self.vars.push(ZStr::from(name));
+            self.vars.push(ZStr::from(name).into_interned());
             return ex_num_to_var(i as u32);
         }
         if self.var_index.len() != self.vars.len() {
@@ -986,7 +986,7 @@ impl ZendCompile {
         let i = match self.var_index.get(name) {
             Some(&i) => i as usize,
             None => {
-                self.vars.push(ZStr::from(name));
+                self.vars.push(ZStr::from(name).into_interned());
                 self.var_index
                     .insert(name.to_vec(), (self.vars.len() - 1) as u32);
                 self.vars.len() - 1

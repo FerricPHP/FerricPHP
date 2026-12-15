@@ -844,7 +844,10 @@ impl<'r, 'a> Decoder<'r, 'a> {
             v.set_extra(extra);
             literals.push(v);
         }
-        let vars: Vec<php_runtime::ZStr> = Vec::decode(self.r)?;
+        let mut vars: Vec<php_runtime::ZStr> = Vec::decode(self.r)?;
+        for v in &mut vars {
+            *v = std::mem::take(v).into_interned();
+        }
         let last_var = self.r.u32()?;
         let t = self.r.u32()?;
         let filename = self.r.zstr()?;

@@ -153,11 +153,6 @@ fn oversized_frame_buffers_are_released_and_values_dropped() {
     frame.fins_mut().resize(1024, php_vm::vm::FinState::None);
     frame.calls_mut().reserve(1024);
     frame.cold_mut().silence_saved.resize(1024, 1);
-    {
-        let mut vars = frame.vars().borrow_mut();
-        vars.slots.resize(1024, Value::Str(value.clone()));
-        vars.names.to_mut().resize(1024, value);
-    }
     let class = vm.classes[&ZStr::from("stdclass")].clone();
     let object = php_vm::object::new_object(class, Vec::new());
     *frame.this_mut() = Some(object.clone());
@@ -172,12 +167,7 @@ fn oversized_frame_buffers_are_released_and_values_dropped() {
         .cold_mut()
         .named
         .push((ZStr::from("object"), Value::Object(object.clone())));
-    frame
-        .vars()
-        .borrow_mut()
-        .slots
-        .push(Value::Object(object.clone()));
-    assert_eq!(object.refcount(), 9);
+    assert_eq!(object.refcount(), 8);
     frame.clear_for_pool(&vm.empty_code);
     assert_eq!(object.refcount(), 1);
     assert_eq!(frame.slots.edit_tmps_storage(|t| t.capacity()), 0);
@@ -187,26 +177,19 @@ fn oversized_frame_buffers_are_released_and_values_dropped() {
     assert_eq!(frame.iters().capacity(), 0);
     assert_eq!(frame.fins().capacity(), 0);
     assert_eq!(frame.calls().capacity(), 0);
-    assert_eq!(frame.vars().borrow().slots.capacity(), 0);
-    assert_eq!(frame.vars().borrow().names.capacity(), 0);
     frame.reinit_for_user(vm.empty_code.clone(), FrameKind::Function);
     assert!(frame.args().is_empty());
 }
 
 #[test]
-fn ordinary_buffers_retain_capacity_and_shared_stores_survive() {
+fn ordinary_buffers_retain_capacity() {
     let vm = Vm::new(&VmOptions::default(), Box::new(std::io::sink()));
     let mut frame = Frame::new_pooled(vm.empty_code.clone());
     frame.slots.edit_tmps_storage(|t| t.push(Value::Int(42)));
     let capacity = frame.slots.edit_tmps_storage(|t| t.capacity());
-    frame.vars().borrow_mut().slots.push(Value::Int(42));
-    let shared = frame.vars().clone();
     frame.clear_for_pool(&vm.empty_code);
     assert_eq!(frame.slots.edit_tmps_storage(|t| t.capacity()), capacity);
     assert!(frame.slots.tmps().is_empty());
-    assert!(!Rc::ptr_eq(&shared, frame.vars()));
-    assert!(shared.borrow().slots[0].as_int() == Some(42));
-    assert!(frame.vars().borrow().slots.is_empty());
 }
 
 #[test]

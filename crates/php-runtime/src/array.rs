@@ -1960,8 +1960,19 @@ impl HashTable {
             // bytes), so word equality implies identical string content.
             unsafe {
                 let b = self.bucket(idx as u32);
+                let key = *b_key(b);
                 let name_word = *ptr::from_ref(name).cast::<usize>();
-                if crate::hint::expected(*b_key(b) == name_word && !(*b).val.is_undef()) {
+                // `EXPECTED(p->key == varname) || (p->h == ZSTR_H(varname) && p->key && equal_content)`
+                // (`Zend/zend_vm_def.h:8797`). Both `oa.vars` and `BIND_GLOBAL`
+                // literals are interned, so `key == name_word` hits in one
+                // compare; the fallback handles buckets created dynamically
+                // with a non-interned key.
+                if (crate::hint::expected(key == name_word)
+                    || (crate::hint::unexpected(key != 0)
+                        && *b_h(b) == str_h(name)
+                        && &*b_key(b).cast::<ZStr>() == name))
+                    && crate::hint::expected(!(*b).val.is_undef())
+                {
                     let v = &mut (*b).val;
                     return match v.as_indirect() {
                         Some(t) => {
