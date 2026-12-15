@@ -1446,6 +1446,74 @@ impl Vm {
             user_opcodes: self.user_opcodes(),
             optimization_level: 0,
         };
+        // Single-compile path (issue #61): compile the generated PFA closure
+        // directly to C's ops without pre-running the old declarations
+        // compiler, then build its `UserFunction` host via `decl_builder`.
+        let standalone = {
+            let class_table = Rc::new(self.classes.clone());
+            let ct_for_const = class_table.clone();
+            let classes = crate::zend_compile::ClassLookup(Rc::new(move |lc: &[u8]| {
+                match class_table.get(lc).map(|c| &c.decl) {
+                    Some(Some(_)) => crate::zend_compile::CLASS_USER + 1,
+                    Some(None) => crate::zend_compile::CLASS_INTERNAL,
+                    None => crate::zend_compile::CLASS_NONE,
+                }
+            }));
+            let class_const =
+                crate::zend_compile::ClassConstLookup(Rc::new(move |lc: &[u8], cname: &[u8]| {
+                    let c = ct_for_const.get(lc)?;
+                    let cc = c.find_const(cname)?;
+                    if cc.flags & crate::func::flags::VISIBILITY != crate::func::flags::PUBLIC
+                        || cc.is_case
+                        || !cc.attributes.is_empty()
+                    {
+                        return None;
+                    }
+                    let v = cc.value.try_borrow().ok()?.clone()?;
+                    v.ty_in(
+                        php_runtime::tymask::NULL
+                            | php_runtime::tymask::BOOL
+                            | php_runtime::tymask::LONG
+                            | php_runtime::tymask::DOUBLE
+                            | php_runtime::tymask::STRING,
+                    )
+                    .then(|| v.clone())
+                }));
+            let mut env = crate::zend_compile::ZendCompile::env(
+                Some(self.zend_internal_lookup()),
+                Some(self.ct_constants()),
+                Some(filename.clone()),
+                Some(classes),
+                None,
+                Some(class_const),
+            );
+            env.anon_base = self.anon_counter;
+            env.anon_next = self.anon_counter;
+            env.assertions = Some(self.ini.get_long("zend.assertions"));
+            env.closure_name_override = Some(name.clone());
+            crate::zend_compile::ZendCompile::compile_script_env(&program.statements, env).ok()
+        };
+        if let Some(mut c) = standalone {
+            let rec = c.take_record();
+            let anon_end = c.anon_next;
+            let built = match crate::decl_builder::build_decls(&program, src.clone(), opts, &rec) {
+                Ok(b) => b,
+                Err(e) => {
+                    self.report_compile_error(&e.message, filename, e.line, e.is_parse);
+                    return Err(Throw::Fatal);
+                }
+            };
+            self.anon_counter = anon_end;
+            let main = crate::decl_builder::build_main_host(built.table.clone(), filename.clone());
+            let unit = crate::decl_builder::build_unit_from_decls(built, main, anon_end);
+            if crate::zend_execute::attach_unit_op_arrays(c, filename, &unit).is_none() {
+                return Ok(None);
+            }
+            let f = unit.decls.functions.borrow().first().cloned();
+            return Ok(f.filter(|f| f.code.zend.get().is_some()));
+        }
+        // Fallback when C-ops refuses the generated PFA snippet (e.g. an
+        // unsupported expression or a compile error the old compiler reports).
         let compiled = {
             let this: &Vm = self;
             let table = compiler::TableWithPreloaded(
