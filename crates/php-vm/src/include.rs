@@ -1678,9 +1678,14 @@ impl Vm {
             for_cache && level & (1 << 5) != 0 && level & (1 << 6) != 0,
         );
 
-        let class_table = (!for_cache).then(|| Rc::new(self.classes.clone()));
-        let classes = if let Some(table) = class_table.clone() {
+        // SAFETY: `compile_source_standalone` only reads `self.classes` and
+        // drops `env` (holding these lookup closures) before returning.
+        let classes_ptr: *const crate::class::NameMap<Rc<crate::class::Class>> =
+            std::ptr::from_ref(&*self.classes);
+        let classes = if !for_cache {
             crate::zend_compile::ClassLookup(Rc::new(move |lc: &[u8]| {
+                // SAFETY: `self.classes` is unchanged for the lifetime of `env`.
+                let table = unsafe { &*classes_ptr };
                 match table.get(lc).map(|c| &c.decl) {
                     Some(Some(_)) => crate::zend_compile::CLASS_USER + 1,
                     Some(None) => crate::zend_compile::CLASS_INTERNAL,
@@ -1701,8 +1706,10 @@ impl Vm {
                 }
             }))
         };
-        let class_const = class_table.map(|table| {
+        let class_const = (!for_cache).then(|| {
             crate::zend_compile::ClassConstLookup(Rc::new(move |lc: &[u8], name: &[u8]| {
+                // SAFETY: `self.classes` is unchanged for the lifetime of `env`.
+                let table = unsafe { &*classes_ptr };
                 let c = table.get(lc)?;
                 let cc = c.find_const(name)?;
                 if cc.flags & crate::func::flags::VISIBILITY != crate::func::flags::PUBLIC
@@ -1723,14 +1730,17 @@ impl Vm {
             }))
         });
 
+        // Single borrowing AST pre-scan: collects top-level functions, named
+        // classes, inner classes, and anonymous classes with zero AST clones.
+        let scanned = crate::zend_compile::scan_file_decls(&program.statements);
+
         // Pre-mint anonymous class names in document order so both the method
         // pass (`menv.class_name`, `__CLASS__`, `__METHOD__`, closure names)
         // and the main/body passes (`DECLARE_ANON_CLASS`) share identical names.
-        let anon_decls = crate::zend_compile::file_anon_classes(&program.statements);
         let mut anon_counter = self.anon_counter;
         let mut anon_table: Vec<(u32, Vec<u8>, Option<Vec<u8>>)> =
-            Vec::with_capacity(anon_decls.len());
-        for (cd, ns) in &anon_decls {
+            Vec::with_capacity(scanned.anon_classes.len());
+        for (cd, ns) in &scanned.anon_classes {
             let Ok((name, parent)) =
                 crate::zend_compile::mint_anon_class_name(cd, ns, path.as_bytes(), anon_counter)
             else {
@@ -1789,35 +1799,25 @@ impl Vm {
 
         {
             let mut fenv = env.method_env();
-            fenv.declared =
-                std::rc::Rc::new(crate::zend_compile::file_functions(&program.statements));
-            let file_cls = crate::zend_compile::file_classes(&program.statements);
-            let known: Vec<usize> = file_cls
-                .iter()
-                .filter_map(|(st, ..)| match &st.kind {
-                    php_parser::ast::StmtKind::Class(d) => {
-                        Some(std::ptr::from_ref::<php_parser::ast::ClassDecl>(&**d) as usize)
-                    }
-                    _ => None,
-                })
-                .collect();
+            fenv.declared = std::rc::Rc::new(scanned.functions);
             let mut work: Vec<(
-                php_parser::ast::ClassDecl,
+                &php_parser::ast::ClassDecl,
                 crate::zend_compile::NsCtx,
                 u32,
                 Option<u32>,
                 bool,
-            )> = Vec::new();
-            for (st, ns, top) in file_cls {
-                if let php_parser::ast::StmtKind::Class(d) = &st.kind {
-                    work.push(((**d).clone(), ns, st.span.line, Some(st.span.start), top));
-                }
+            )> = Vec::with_capacity(
+                scanned.file_classes.len()
+                    + scanned.inner_classes.len()
+                    + scanned.anon_classes.len(),
+            );
+            for (d, ns, line, start, top) in scanned.file_classes {
+                work.push((d, ns, line, Some(start), top));
             }
-            for (d, ns) in crate::zend_compile::file_inner_classes(&program.statements, &known) {
-                let line = d.span.line;
+            for (d, ns, line) in scanned.inner_classes {
                 work.push((d, ns, line, None, false));
             }
-            for (d, ns) in anon_decls {
+            for (d, ns) in scanned.anon_classes {
                 let line = d.span.line;
                 let start = d.span.start;
                 work.push((d, ns, line, Some(start), false));

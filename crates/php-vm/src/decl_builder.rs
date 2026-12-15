@@ -763,12 +763,17 @@ struct DeclWalker<'a, 'c, 'src> {
     const_attributes: Vec<Rc<Vec<AttributeInfo>>>,
     /// Current namespace and `use` imports (mirrored from `zend_compile.rs`).
     ns: NsCtx,
+    /// Set whenever `ns` changes so `sync_ns` avoids rebuilding the replay
+    /// compiler's `FxMap`s before every declaration in the same namespace.
+    ns_dirty: bool,
     /// Enclosing declaration bodies' own tables; empty at file/namespace top
     /// level (where the unit table itself is the scope).
     scopes: Vec<Rc<DeclTable>>,
     /// True only for statements directly at file top level or directly inside
     /// a `namespace { ... }` body (controls `cflags::TOP_LEVEL`).
     at_top_level: bool,
+    /// Shared empty own-table for decl-free method bodies.
+    empty_decls: Rc<DeclTable>,
     /// First compile error encountered during host/class/const-attr replay.
     error: Option<CompileError>,
 }
@@ -792,8 +797,10 @@ impl<'a, 'c, 'src> DeclWalker<'a, 'c, 'src> {
             built_classes: (0..recorder.classes.len()).map(|_| None).collect(),
             const_attributes: Vec::with_capacity(recorder.const_attributes.len()),
             ns: NsCtx::default(),
+            ns_dirty: false,
             scopes: Vec::new(),
             at_top_level: true,
+            empty_decls: Rc::new(DeclTable::default()),
             error: None,
         }
     }
@@ -807,21 +814,37 @@ impl<'a, 'c, 'src> DeclWalker<'a, 'c, 'src> {
     }
 
     /// Mirrors `self.ns` into the replay compiler's namespace and import maps
-    /// (the reverse of `Compiler::zend_const_expr`'s `pairs` helper).
+    /// only when `self.ns` changed since the last sync.
     fn sync_ns(&mut self) {
+        if !self.ns_dirty {
+            return;
+        }
+        self.ns_dirty = false;
         self.compiler.namespace = self.ns.current.clone().unwrap_or_default();
         self.compiler.class_uses.clear();
-        for (k, v) in &self.ns.imports {
+        for (k, v) in self.ns.imports.iter() {
             self.compiler.class_uses.insert(k.clone(), v.clone());
         }
         self.compiler.fn_uses.clear();
-        for (k, v) in &self.ns.imports_function {
+        for (k, v) in self.ns.imports_function.iter() {
             self.compiler.fn_uses.insert(k.clone(), v.clone());
         }
         self.compiler.const_uses.clear();
-        for (k, v) in &self.ns.imports_const {
+        for (k, v) in self.ns.imports_const.iter() {
             self.compiler.const_uses.insert(k.clone(), v.clone());
         }
+    }
+
+    fn has_decl_in_span(&self, lo: u32, hi: u32) -> bool {
+        self.recorder
+            .functions
+            .iter()
+            .any(|r| r.start >= lo && r.start <= hi)
+            || self
+                .recorder
+                .classes
+                .iter()
+                .any(|r| r.start >= lo && r.start <= hi)
     }
 
     fn walk_attrs(&mut self, attrs: &[ast::AttributeGroup]) {
@@ -973,15 +996,22 @@ impl<'a, 'c, 'src> DeclWalker<'a, 'c, 'src> {
                         }
                     }
                     if let Some(body) = &md.body {
-                        let own = Rc::new(DeclTable::default());
-                        self.scopes.push(own.clone());
-                        for st in body {
-                            self.visit_stmt(st);
-                            if self.error.is_some() {
-                                break;
+                        let lo = u32::try_from(md.span.lo()).unwrap_or(u32::MAX);
+                        let hi = u32::try_from(md.span.hi()).unwrap_or(u32::MAX);
+                        let own = if self.has_decl_in_span(lo, hi) {
+                            let own = Rc::new(DeclTable::default());
+                            self.scopes.push(own.clone());
+                            for st in body {
+                                self.visit_stmt(st);
+                                if self.error.is_some() {
+                                    break;
+                                }
                             }
-                        }
-                        self.scopes.pop();
+                            self.scopes.pop();
+                            own
+                        } else {
+                            self.empty_decls.clone()
+                        };
                         if self.error.is_none() {
                             if let Some(idx) =
                                 decl.methods.iter().enumerate().position(|(i, dm)| {
@@ -1133,6 +1163,7 @@ impl Visitor for DeclWalker<'_, '_, '_> {
                     current: name.as_ref().map(|n| n.name.clone()),
                     ..NsCtx::default()
                 };
+                self.ns_dirty = true;
                 if let Some(b) = body {
                     for st in b {
                         self.visit_stmt(st);
@@ -1141,6 +1172,7 @@ impl Visitor for DeclWalker<'_, '_, '_> {
                         }
                     }
                     self.ns = NsCtx::default();
+                    self.ns_dirty = true;
                 }
             }
             ast::StmtKind::Use { kind, uses } => {
@@ -1152,6 +1184,7 @@ impl Visitor for DeclWalker<'_, '_, '_> {
                     }
                     self.ns.add_use(*kind, u.name.name.clone(), alias);
                 }
+                self.ns_dirty = true;
             }
             ast::StmtKind::GroupUse { kind, prefix, uses } => {
                 for u in uses {
@@ -1164,6 +1197,7 @@ impl Visitor for DeclWalker<'_, '_, '_> {
                     }
                     self.ns.add_use(k, full, alias);
                 }
+                self.ns_dirty = true;
             }
             ast::StmtKind::Function(fd) => {
                 let Some(rec_idx) = self.take_fn_record(fd.span.start) else {

@@ -1864,8 +1864,8 @@ impl Compiler<'_> {
     /// ([`crate::zend_compile::ZendCompile::compile_const_expr`]) with the
     /// names in effect here; `None` when it uses what is not ported yet.
     fn zend_const_expr(&self, e: &ast::Expr) -> Option<Box<crate::zend_execute::OpArray>> {
-        let pairs = |m: &FxMap<Vec<u8>, Vec<u8>>| -> Vec<(Vec<u8>, Vec<u8>)> {
-            m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+        let pairs = |m: &FxMap<Vec<u8>, Vec<u8>>| -> Rc<Vec<(Vec<u8>, Vec<u8>)>> {
+            Rc::new(m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
         };
         let ns = crate::zend_compile::NsCtx {
             current: (!self.namespace.is_empty()).then(|| self.namespace.clone()),

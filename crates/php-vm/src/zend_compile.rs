@@ -11530,16 +11530,20 @@ fn is_smart_branch(opcode: u8) -> bool {
 
 /// A file's compile state for names (`zend_file_context`):
 /// `FC(current_namespace)` and the import tables `use` fills.
+///
+/// The three import lists are `Rc`-shared so cloning `NsCtx` into every
+/// method, function and closure of a file is an O(1) refcount bump rather
+/// than cloning all `use` imports per method (`Rc::make_mut` in `add_use`).
 #[derive(Debug, Default, Clone)]
 pub struct NsCtx {
     /// The namespace, as written (`None`: the global one).
     pub current: Option<Vec<u8>>,
     /// `FC(imports)`: lower-case alias, imported name.
-    pub imports: Vec<(Vec<u8>, Vec<u8>)>,
+    pub imports: std::rc::Rc<Vec<(Vec<u8>, Vec<u8>)>>,
     /// `FC(imports_function)`: lower-case alias, imported name.
-    pub imports_function: Vec<(Vec<u8>, Vec<u8>)>,
+    pub imports_function: std::rc::Rc<Vec<(Vec<u8>, Vec<u8>)>>,
     /// `FC(imports_const)`: alias (case-sensitive), imported name.
-    pub imports_const: Vec<(Vec<u8>, Vec<u8>)>,
+    pub imports_const: std::rc::Rc<Vec<(Vec<u8>, Vec<u8>)>>,
 }
 
 impl NsCtx {
@@ -11659,13 +11663,524 @@ impl NsCtx {
             <[u8]>::to_vec,
         );
         match kind {
-            UseKind::Class => self.imports.push((short.to_ascii_lowercase(), name)),
-            UseKind::Function => self
-                .imports_function
-                .push((short.to_ascii_lowercase(), name)),
-            UseKind::Const => self.imports_const.push((short, name)),
+            UseKind::Class => {
+                std::rc::Rc::make_mut(&mut self.imports).push((short.to_ascii_lowercase(), name));
+            }
+            UseKind::Function => {
+                std::rc::Rc::make_mut(&mut self.imports_function)
+                    .push((short.to_ascii_lowercase(), name));
+            }
+            UseKind::Const => {
+                std::rc::Rc::make_mut(&mut self.imports_const).push((short, name));
+            }
         }
     }
+}
+
+/// Result of a single borrowing AST pre-scan for standalone compilation:
+/// top-level functions (matching `file_functions`), plus borrowed references
+/// to every named class (file-level/stmt-level, then inner) and anonymous
+/// class, with its `Rc`-cheap [`NsCtx`] — zero `ClassDecl::clone()` and one
+/// walk instead of four.
+pub(crate) struct FileDecls<'a> {
+    pub functions: Vec<(ZStr, u32)>,
+    /// `(decl, ns, line, join_start, top_level)` for file-level/stmt-level named classes.
+    pub file_classes: Vec<(&'a php_parser::ast::ClassDecl, NsCtx, u32, u32, bool)>,
+    /// `(decl, ns, line)` for named classes nested inside closures/methods.
+    pub inner_classes: Vec<(&'a php_parser::ast::ClassDecl, NsCtx, u32)>,
+    /// `(decl, ns)` for anonymous classes in document order.
+    pub anon_classes: Vec<(&'a php_parser::ast::ClassDecl, NsCtx)>,
+}
+
+/// Scans `stmts` once, borrowing `&'a ClassDecl` references instead of cloning
+/// AST nodes, producing the exact same sets and orders as `file_functions`,
+/// `file_classes`, `file_inner_classes`, and `file_anon_classes`.
+pub(crate) fn scan_file_decls<'a>(stmts: &'a [Stmt]) -> FileDecls<'a> {
+    use php_parser::ast::{ClassDecl, ClassMemberKind, Expr, ExprKind, HookBody, NewClass};
+
+    struct Scanner<'a> {
+        ns: NsCtx,
+        out: FileDecls<'a>,
+    }
+    impl<'a> Scanner<'a> {
+        fn walk_top(&mut self, stmts: &'a [Stmt]) {
+            for s in stmts {
+                match &s.kind {
+                    StmtKind::Function(d) => {
+                        let lc = self.ns.prefix_with_ns(&d.name.name).to_ascii_lowercase();
+                        self.out
+                            .functions
+                            .push((ZStr::from(lc.as_slice()), d.span.line));
+                        self.scan_attrs(&d.attributes);
+                        for p in &d.params {
+                            self.scan_attrs(&p.attributes);
+                            if let Some(def) = &p.default {
+                                self.scan_expr(def);
+                            }
+                        }
+                        self.walk_nested(&d.body, false);
+                    }
+                    StmtKind::Class(d) => {
+                        self.out.file_classes.push((
+                            d,
+                            self.ns.clone(),
+                            s.span.line,
+                            s.span.start,
+                            true,
+                        ));
+                        self.scan_class_inner(d);
+                    }
+                    StmtKind::Namespace { name, body } => {
+                        self.ns = NsCtx {
+                            current: name.as_ref().map(|n| n.name.clone()),
+                            ..NsCtx::default()
+                        };
+                        if let Some(b) = body {
+                            self.walk_top(b);
+                            self.ns = NsCtx::default();
+                        }
+                    }
+                    StmtKind::Use { kind, uses } => {
+                        for u in uses {
+                            self.ns.add_use(
+                                *kind,
+                                u.name.name.clone(),
+                                u.alias.as_ref().map(|a| &a.name[..]),
+                            );
+                        }
+                    }
+                    StmtKind::GroupUse { kind, prefix, uses } => {
+                        for u in uses {
+                            self.ns.add_use(
+                                kind.unwrap_or(u.kind),
+                                concat_names(&prefix.name, &u.name.name),
+                                u.alias.as_ref().map(|a| &a.name[..]),
+                            );
+                        }
+                    }
+                    _ => self.walk_stmt(s, false),
+                }
+            }
+        }
+
+        fn walk_nested(&mut self, stmts: &'a [Stmt], in_inner: bool) {
+            for s in stmts {
+                self.walk_stmt(s, in_inner);
+            }
+        }
+
+        #[allow(clippy::too_many_lines)]
+        fn walk_stmt(&mut self, s: &'a Stmt, in_inner: bool) {
+            match &s.kind {
+                StmtKind::Class(d) => {
+                    if in_inner {
+                        self.out
+                            .inner_classes
+                            .push((d, self.ns.clone(), d.span.line));
+                    } else {
+                        self.out.file_classes.push((
+                            d,
+                            self.ns.clone(),
+                            s.span.line,
+                            s.span.start,
+                            false,
+                        ));
+                    }
+                    self.scan_class_inner(d);
+                }
+                StmtKind::Function(d) => {
+                    self.scan_attrs(&d.attributes);
+                    for p in &d.params {
+                        self.scan_attrs(&p.attributes);
+                        if let Some(def) = &p.default {
+                            self.scan_expr(def);
+                        }
+                    }
+                    self.walk_nested(&d.body, in_inner);
+                }
+                StmtKind::Block(b) | StmtKind::Namespace { body: Some(b), .. } => {
+                    self.walk_nested(b, in_inner);
+                }
+                StmtKind::If {
+                    branches,
+                    else_branch,
+                } => {
+                    for b in branches {
+                        self.scan_expr(&b.cond);
+                        self.walk_stmt(&b.body, in_inner);
+                    }
+                    if let Some(e) = else_branch {
+                        self.walk_stmt(e, in_inner);
+                    }
+                }
+                StmtKind::While { cond, body } | StmtKind::DoWhile { body, cond } => {
+                    self.scan_expr(cond);
+                    self.walk_stmt(body, in_inner);
+                }
+                StmtKind::For {
+                    init,
+                    cond,
+                    step,
+                    body,
+                } => {
+                    for e in init {
+                        self.scan_expr(e);
+                    }
+                    for e in cond {
+                        self.scan_expr(e);
+                    }
+                    for e in step {
+                        self.scan_expr(e);
+                    }
+                    self.walk_stmt(body, in_inner);
+                }
+                StmtKind::Foreach {
+                    subject,
+                    key,
+                    value,
+                    body,
+                    ..
+                } => {
+                    self.scan_expr(subject);
+                    if let Some(k) = key {
+                        self.scan_expr(k);
+                    }
+                    self.scan_expr(value);
+                    self.walk_stmt(body, in_inner);
+                }
+                StmtKind::Switch { subject, cases } => {
+                    self.scan_expr(subject);
+                    for c in cases {
+                        if let Some(v) = &c.cond {
+                            self.scan_expr(v);
+                        }
+                        self.walk_nested(&c.body, in_inner);
+                    }
+                }
+                StmtKind::Try {
+                    body,
+                    catches,
+                    finally,
+                } => {
+                    self.walk_nested(body, in_inner);
+                    for c in catches {
+                        self.walk_nested(&c.body, in_inner);
+                    }
+                    if let Some(f) = finally {
+                        self.walk_nested(f, in_inner);
+                    }
+                }
+                StmtKind::Declare { directives, body } => {
+                    for d in directives {
+                        self.scan_expr(&d.value);
+                    }
+                    if let Some(b) = body {
+                        self.walk_stmt(b, in_inner);
+                    }
+                }
+                StmtKind::Expr(e)
+                | StmtKind::Return(Some(e))
+                | StmtKind::Break(Some(e))
+                | StmtKind::Continue(Some(e)) => self.scan_expr(e),
+                StmtKind::Echo(es) | StmtKind::Unset(es) | StmtKind::Global(es) => {
+                    for e in es {
+                        self.scan_expr(e);
+                    }
+                }
+                StmtKind::Static(vars) => {
+                    for sv in vars {
+                        if let Some(d) = &sv.default {
+                            self.scan_expr(d);
+                        }
+                    }
+                }
+                StmtKind::Const { consts, attributes } => {
+                    self.scan_attrs(attributes);
+                    for c in consts {
+                        self.scan_expr(&c.value);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn scan_class_inner(&mut self, c: &'a ClassDecl) {
+            self.scan_attrs(&c.attributes);
+            for m in &c.members {
+                match &m.kind {
+                    ClassMemberKind::Property(g) => {
+                        self.scan_attrs(&g.attributes);
+                        for p in &g.props {
+                            if let Some(d) = &p.default {
+                                self.scan_expr(d);
+                            }
+                            if let Some(hooks) = &p.hooks {
+                                self.scan_hooks(hooks);
+                            }
+                        }
+                    }
+                    ClassMemberKind::Const(g) => {
+                        self.scan_attrs(&g.attributes);
+                        for c in &g.consts {
+                            self.scan_expr(&c.value);
+                        }
+                    }
+                    ClassMemberKind::EnumCase(ec) => {
+                        self.scan_attrs(&ec.attributes);
+                        if let Some(v) = &ec.value {
+                            self.scan_expr(v);
+                        }
+                    }
+                    ClassMemberKind::Method(md) => {
+                        self.scan_attrs(&md.attributes);
+                        for p in &md.params {
+                            self.scan_attrs(&p.attributes);
+                            if let Some(d) = &p.default {
+                                self.scan_expr(d);
+                            }
+                            if let Some(hooks) = &p.hooks {
+                                self.scan_hooks(hooks);
+                            }
+                        }
+                        if let Some(b) = &md.body {
+                            self.walk_nested(b, true);
+                        }
+                    }
+                    ClassMemberKind::TraitUse(_) => {}
+                }
+            }
+        }
+
+        fn scan_hooks(&mut self, hooks: &'a [php_parser::ast::PropertyHook]) {
+            for h in hooks {
+                self.scan_attrs(&h.attributes);
+                if let Some(ps) = &h.params {
+                    for p in ps {
+                        self.scan_attrs(&p.attributes);
+                        if let Some(d) = &p.default {
+                            self.scan_expr(d);
+                        }
+                    }
+                }
+                match &h.body {
+                    HookBody::None => {}
+                    HookBody::Block(b) => self.walk_nested(b, true),
+                    HookBody::Expr(e) => self.scan_expr(e),
+                }
+            }
+        }
+
+        fn scan_attrs(&mut self, attrs: &'a [php_parser::ast::AttributeGroup]) {
+            for g in attrs {
+                for a in &g.attributes {
+                    if let Some(al) = &a.args {
+                        self.scan_args(al);
+                    }
+                }
+            }
+        }
+
+        fn scan_args(&mut self, al: &'a php_parser::ast::ArgList) {
+            for a in &al.args {
+                match &a.kind {
+                    php_parser::ast::ArgKind::Positional(e)
+                    | php_parser::ast::ArgKind::Unpack(e)
+                    | php_parser::ast::ArgKind::Named { value: e, .. } => self.scan_expr(e),
+                    _ => {}
+                }
+            }
+        }
+
+        #[allow(clippy::too_many_lines)]
+        fn scan_expr(&mut self, e: &'a Expr) {
+            match &e.kind {
+                ExprKind::Int(_)
+                | ExprKind::Float(_)
+                | ExprKind::String(_)
+                | ExprKind::Const(_)
+                | ExprKind::MagicConst(_) => {}
+                ExprKind::New { class, args } => {
+                    self.scan_args(args);
+                    match class.as_ref() {
+                        NewClass::Name(_) => {}
+                        NewClass::Expr(x) => self.scan_expr(x),
+                        NewClass::Anonymous(c) => {
+                            self.out.anon_classes.push((c, self.ns.clone()));
+                            self.scan_class_inner(c);
+                        }
+                    }
+                }
+                ExprKind::Closure(c) => {
+                    self.scan_attrs(&c.attributes);
+                    for p in &c.params {
+                        self.scan_attrs(&p.attributes);
+                        if let Some(d) = &p.default {
+                            self.scan_expr(d);
+                        }
+                    }
+                    self.walk_nested(&c.body, true);
+                }
+                ExprKind::ArrowFn(a) => {
+                    self.scan_attrs(&a.attributes);
+                    for p in &a.params {
+                        self.scan_attrs(&p.attributes);
+                        if let Some(d) = &p.default {
+                            self.scan_expr(d);
+                        }
+                    }
+                    self.scan_expr(&a.body);
+                }
+                ExprKind::Interpolated(parts) | ExprKind::ShellExec(parts) => {
+                    for p in parts {
+                        if let php_parser::ast::InterpPart::Expr { expr, .. } = p {
+                            self.scan_expr(expr);
+                        }
+                    }
+                }
+                ExprKind::Array { items, .. } => {
+                    for it in items.iter().flatten() {
+                        if let Some(k) = &it.key {
+                            self.scan_expr(k);
+                        }
+                        self.scan_expr(&it.value);
+                    }
+                }
+                ExprKind::ClassConst { class, name } => {
+                    if let php_parser::ast::ClassRef::Expr(x) = class.as_ref() {
+                        self.scan_expr(x);
+                    }
+                    if let php_parser::ast::MemberName::Expr(x) = name {
+                        self.scan_expr(x);
+                    }
+                }
+                ExprKind::ClassName(class) => {
+                    if let php_parser::ast::ClassRef::Expr(x) = class.as_ref() {
+                        self.scan_expr(x);
+                    }
+                }
+                ExprKind::Var(n) => {
+                    if let php_parser::ast::VarName::Expr(x) = n {
+                        self.scan_expr(x);
+                    }
+                }
+                ExprKind::Dim { base, index } => {
+                    self.scan_expr(base);
+                    if let Some(i) = index {
+                        self.scan_expr(i);
+                    }
+                }
+                ExprKind::Prop { object, name, .. } => {
+                    self.scan_expr(object);
+                    if let php_parser::ast::MemberName::Expr(x) = name {
+                        self.scan_expr(x);
+                    }
+                }
+                ExprKind::StaticProp { class, name, .. } => {
+                    if let php_parser::ast::ClassRef::Expr(x) = class.as_ref() {
+                        self.scan_expr(x);
+                    }
+                    if let php_parser::ast::VarName::Expr(x) = name {
+                        self.scan_expr(x);
+                    }
+                }
+                ExprKind::Call { callee, args } => {
+                    if let php_parser::ast::Callee::Expr(c) = callee.as_ref() {
+                        self.scan_expr(c);
+                    }
+                    self.scan_args(args);
+                }
+                ExprKind::MethodCall {
+                    object, name, args, ..
+                } => {
+                    self.scan_expr(object);
+                    if let php_parser::ast::MemberName::Expr(x) = name {
+                        self.scan_expr(x);
+                    }
+                    self.scan_args(args);
+                }
+                ExprKind::StaticCall { class, name, args } => {
+                    if let php_parser::ast::ClassRef::Expr(x) = class.as_ref() {
+                        self.scan_expr(x);
+                    }
+                    if let php_parser::ast::MemberName::Expr(x) = name {
+                        self.scan_expr(x);
+                    }
+                    self.scan_args(args);
+                }
+                ExprKind::Assign { target, value }
+                | ExprKind::AssignOp { target, value, .. }
+                | ExprKind::AssignRef { target, value } => {
+                    self.scan_expr(target);
+                    self.scan_expr(value);
+                }
+                ExprKind::Binary { left, right, .. } | ExprKind::Pipe { left, right } => {
+                    self.scan_expr(left);
+                    self.scan_expr(right);
+                }
+                ExprKind::Unary { expr, .. }
+                | ExprKind::Cast { expr, .. }
+                | ExprKind::Include { expr, .. }
+                | ExprKind::VoidCast(expr)
+                | ExprKind::Empty(expr)
+                | ExprKind::Silence(expr)
+                | ExprKind::Print(expr)
+                | ExprKind::YieldFrom(expr)
+                | ExprKind::Throw(expr) => self.scan_expr(expr),
+                ExprKind::IncDec { var, .. } => self.scan_expr(var),
+                ExprKind::Isset(vars) => {
+                    for x in vars {
+                        self.scan_expr(x);
+                    }
+                }
+                ExprKind::Instanceof { expr, class } => {
+                    self.scan_expr(expr);
+                    if let php_parser::ast::ClassRef::Expr(x) = class.as_ref() {
+                        self.scan_expr(x);
+                    }
+                }
+                ExprKind::Conditional {
+                    cond, then, else_, ..
+                } => {
+                    self.scan_expr(cond);
+                    if let Some(t) = then {
+                        self.scan_expr(t);
+                    }
+                    self.scan_expr(else_);
+                }
+                ExprKind::Yield { key, value } => {
+                    if let Some(k) = key {
+                        self.scan_expr(k);
+                    }
+                    if let Some(x) = value {
+                        self.scan_expr(x);
+                    }
+                }
+                ExprKind::Match { subject, arms } => {
+                    self.scan_expr(subject);
+                    for a in arms {
+                        if let Some(c) = &a.conds {
+                            for x in c {
+                                self.scan_expr(x);
+                            }
+                        }
+                        self.scan_expr(&a.body);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut scanner = Scanner {
+        ns: NsCtx::default(),
+        out: FileDecls {
+            functions: Vec::new(),
+            file_classes: Vec::new(),
+            inner_classes: Vec::new(),
+            anon_classes: Vec::new(),
+        },
+    };
+    scanner.walk_top(stmts);
+    scanner.out
 }
 
 /// Collects the implicit by-value variable captures of an arrow function
