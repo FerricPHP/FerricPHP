@@ -210,20 +210,25 @@ declaration metadata replay, constant expressions, `eval()`, reuse, and
    properties are 0.9% of the WP gap.
 
    **Post-Step-4 + #61 re-profile on `apps/wordpress/home` (2026-12-15,
-   `ab25c395d`):** uncached C 1,995.1M vs ours 2,145.1M (**1.08x**),
-   cached C 235.3M vs ours 550.7M (**2.34x**; `perf stat` 2.46x cycles,
-   4.48x L1i misses). Both top-2 Step-4 symbols disappeared:
-   `Frame::sync_cvs_to_symtab` 29.0M -> **0** (deleted) and `BindGlobal'2`
-   25.1M -> **2.45M** (-90.2%, `symtab_bind_cached_slow` 21k / 0.00%).
-   The new top own-instruction symbols on `wordpress/home` cached:
-   - `place::descend` 17.3M + `descend_slot` 12.4M + `drop_glue::<Vec<RSeg>>`
-     5.6M + `place::key_of` 4.1M (**39.3M** total, plus `isset_dim` 11.3M +
-     `IssetIsemptyDim` 6.1M = **56.7M** on dim/place ops);
-   - builtin call machinery: `zend_icall_direct_ex` 15.7M + `DoFcall` 7.6M +
-     `DoIcall` 6.0M + `call_builtin_impl` 5.3M (**34.6M**; 2b, C and E);
-   - `FeFetchR'2` 13.5M, `zend_leave_full` 13.4M, `gc::released_array` 11.9M,
-     `drop_counted` 11.5M, `ZArray::separate` 10.6M, `is_identical` 9.3M,
-     `ArrayKey::from_zstr` 9.2M, `flush_diags` 8.2M.
+   `ab25c395d` → `274fb9906`):**
+   - `ab25c395d` (Step 4 + `lookup_cv` interning): uncached C 1,995.1M vs ours
+     2,145.1M (1.08x), cached C 235.3M vs ours 550.7M (2.34x; `perf stat`
+     2.46x cycles, 4.48x L1i misses); `Frame::sync_cvs_to_symtab` 29.0M -> 0,
+     `BindGlobal'2` 25.1M -> 2.45M (`symtab_bind_cached_slow` 21k / 0.00%).
+   - `274fb9906` (direct dim/isset/foreach/identical/leave/single-pass array
+     release + builtin/flush_diags): uncached C 1,995.1M vs ours **2,021.6M
+     (1.01x)**, cached C 235.3M vs ours **427.9M (1.82x, -122.8M Ir / -22.3%)**;
+     `perf stat` 2.07x cycles (356.8 vs 172.2 Mcycles), 3.77x L1i misses (21.6M
+     vs 5.7M). All 9 prior top-25 symbols (`place::descend`, `descend_slot`,
+     `gc::released_array`, `isset_dim`, `is_identical`, `ArrayKey::from_zstr`,
+     `flush_diags`, `drop_glue::<Vec<RSeg>>`, `place::key_of`) dropped out of
+     the top 25; `zend_leave_full` 13.4M -> 5.73M, `drop_counted` 11.5M -> 5.49M,
+     `FeFetchR` 13.5M -> 10.79M.
+   - New top own-instruction symbols on `wordpress/home` cached (`274fb9906`):
+     `zend_icall_direct_ex` 14.9M, `FeFetchR` 10.8M, `ZArray::separate` 10.2M,
+     `free_array_with::<EngineRelease>` 8.1M + 4.4M, `DoFcall` 7.6M,
+     `DoIcall` 6.0M, `zend_leave_full` 5.7M, `drop_counted` 5.5M,
+     `IssetIsemptyDim<8,8>` 5.4M, `call_builtin_impl` 5.3M.
 6. **Implemented on the property and builtin paths, as fast paths of our
    own design** (they are not C's structures, so none counts toward a
    step: rule 3):
