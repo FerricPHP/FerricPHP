@@ -511,7 +511,12 @@ impl Compiler<'_> {
             }
         }
         let _ = delayed;
-        let mut f = Box::new(FnCtx::new(spec.kind));
+        let meta_none = self.meta && matches!(body, BodyKind::None);
+        let mut f = Box::new(if meta_none {
+            FnCtx::empty(spec.kind)
+        } else {
+            FnCtx::new(spec.kind)
+        });
         f.line = spec.line_start;
         f.func_name = spec.name.clone();
         f.method_name = spec.method_name.clone();
@@ -532,7 +537,15 @@ impl Compiler<'_> {
         let r = self.compile_body_inner(spec, body);
         let f = self.fns.pop().expect("fn ctx");
         let (params, required, return_type, ctx_uses) = r?;
-        let code = self.finish_fn(f)?;
+        let code = if meta_none {
+            crate::opcode::Code::new(crate::opcode::OpArray {
+                cv_names: params.iter().map(|p| p.name.clone()).collect(),
+                filename: self.filename.clone(),
+                ..Default::default()
+            })
+        } else {
+            crate::opcode::Code::shared(self.finish_fn(f)?)
+        };
         let mut fl = 0;
         if spec.kind == FnKind::Closure {
             fl |= flags::CLOSURE;
@@ -574,7 +587,7 @@ impl Compiler<'_> {
             required,
             return_type,
             flags: fl,
-            code: crate::opcode::Code::shared(code),
+            code,
             line_start: spec.line_start,
             line_end: spec.line_end,
             doc_comment: spec.doc_comment.map(|d| ZStr::from(d.as_slice())),
@@ -593,6 +606,7 @@ impl Compiler<'_> {
         spec: &BodySpec<'_>,
         body: BodyKind<'_>,
     ) -> CResult<(Vec<ParamInfo>, u32, Option<TypeDecl>, Vec<ClosureUse>)> {
+        let meta_none = self.meta && matches!(body, BodyKind::None);
         // Parameters occupy the first CVs.
         let mut params = Vec::with_capacity(spec.params.len());
         // Required count: up to the last required parameter.
@@ -624,14 +638,19 @@ impl Compiler<'_> {
                     p.span.line,
                 );
             }
-            let param_cv = self.cv(&p.name.name);
-            self.f().bound_cvs.push((param_cv, p.by_ref));
-            self.note_cv_write(&p.name.name);
+            let param_cv = if meta_none {
+                u32::try_from(i).unwrap_or(0)
+            } else {
+                let param_cv = self.cv(&p.name.name);
+                self.f().bound_cvs.push((param_cv, p.by_ref));
+                self.note_cv_write(&p.name.name);
+                param_cv
+            };
             let mut ty = match &p.ty {
                 Some(t) => Some(self.resolve_type(t)?),
                 None => None,
             };
-            if !p.by_ref && !p.variadic && ty.as_ref().is_some_and(is_scalar_only) {
+            if !meta_none && !p.by_ref && !p.variadic && ty.as_ref().is_some_and(is_scalar_only) {
                 self.f().scalar_params.push(param_cv);
             }
             // `zend_compile_params` compiles the default without constant
@@ -825,6 +844,9 @@ impl Compiler<'_> {
                     );
                 }
             }
+        }
+        if meta_none {
+            return Ok((params, required, return_type, uses));
         }
         {
             let f = self.f();

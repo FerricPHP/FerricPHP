@@ -306,7 +306,7 @@ pub struct ZendCompile {
     /// `ZEND_JMP_FRAMELESS` branch are being compiled (no branch nests).
     in_jmp_frameless_branch: bool,
     /// The compiled variables by name ([`ZendCompile::lookup_cv`]).
-    var_index: std::collections::HashMap<Vec<u8>, u32>,
+    var_index: rustc_hash::FxHashMap<Vec<u8>, u32>,
     /// `ZEND_ACC_GENERATOR`: its `RETURN`s become `ZEND_GENERATOR_RETURN`
     /// (`pass_two`).
     pub is_generator: bool,
@@ -957,9 +957,17 @@ impl ZendCompile {
     /// new.
     #[allow(clippy::cast_possible_truncation)] // a few thousand variables at most
     fn lookup_cv(&mut self, name: &[u8]) -> u32 {
-        // `lookup_cv` (php-src hashes the name and compares with each
-        // variable's hash first): a name index, so a function of thousands
-        // of parameters is not quadratic to compile.
+        // Linear scan for small functions (avoids allocating/hashing a map
+        // for the >95% of PHP functions with <= 16 compiled variables);
+        // switches to FxHashMap above 16 so large functions are not quadratic.
+        if self.vars.len() <= 16 && self.var_index.is_empty() {
+            if let Some(i) = self.vars.iter().position(|v| v.as_bytes() == name) {
+                return ex_num_to_var(i as u32);
+            }
+            let i = self.vars.len();
+            self.vars.push(ZStr::from(name));
+            return ex_num_to_var(i as u32);
+        }
         if self.var_index.len() != self.vars.len() {
             self.var_index = self
                 .vars

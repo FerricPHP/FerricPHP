@@ -772,6 +772,11 @@ struct DeclWalker<'a, 'c, 'src> {
     /// True only for statements directly at file top level or directly inside
     /// a `namespace { ... }` body (controls `cflags::TOP_LEVEL`).
     at_top_level: bool,
+    /// Sorted start bytes of every recorded function/closure/arrow/class for
+    /// O(log N) subtree pruning.
+    decl_starts: Vec<u32>,
+    /// Number of recorded function/class entries not yet joined.
+    remaining_decls: usize,
     /// Shared empty own-table for decl-free method bodies.
     empty_decls: Rc<DeclTable>,
     /// First compile error encountered during host/class/const-attr replay.
@@ -781,13 +786,19 @@ struct DeclWalker<'a, 'c, 'src> {
 impl<'a, 'c, 'src> DeclWalker<'a, 'c, 'src> {
     fn new(recorder: &'a DeclRecorder, compiler: &'c mut Compiler<'src>) -> Self {
         let mut fn_by_start: FxMap<u32, VecDeque<usize>> = FxMap::default();
+        let mut decl_starts = Vec::with_capacity(recorder.functions.len() + recorder.classes.len());
         for (i, r) in recorder.functions.iter().enumerate() {
             fn_by_start.entry(r.start).or_default().push_back(i);
+            decl_starts.push(r.start);
         }
         let mut class_by_start: FxMap<u32, VecDeque<usize>> = FxMap::default();
         for (i, r) in recorder.classes.iter().enumerate() {
             class_by_start.entry(r.start).or_default().push_back(i);
+            decl_starts.push(r.start);
         }
+        decl_starts.sort_unstable();
+        decl_starts.dedup();
+        let remaining_decls = recorder.functions.len() + recorder.classes.len();
         Self {
             recorder,
             compiler,
@@ -800,17 +811,23 @@ impl<'a, 'c, 'src> DeclWalker<'a, 'c, 'src> {
             ns_dirty: false,
             scopes: Vec::new(),
             at_top_level: true,
+            decl_starts,
+            remaining_decls,
             empty_decls: Rc::new(DeclTable::default()),
             error: None,
         }
     }
 
     fn take_fn_record(&mut self, start: u32) -> Option<usize> {
-        self.fn_by_start.get_mut(&start)?.pop_front()
+        let idx = self.fn_by_start.get_mut(&start)?.pop_front()?;
+        self.remaining_decls -= 1;
+        Some(idx)
     }
 
     fn take_class_record(&mut self, start: u32) -> Option<usize> {
-        self.class_by_start.get_mut(&start)?.pop_front()
+        let idx = self.class_by_start.get_mut(&start)?.pop_front()?;
+        self.remaining_decls -= 1;
+        Some(idx)
     }
 
     /// Mirrors `self.ns` into the replay compiler's namespace and import maps
@@ -836,15 +853,11 @@ impl<'a, 'c, 'src> DeclWalker<'a, 'c, 'src> {
     }
 
     fn has_decl_in_span(&self, lo: u32, hi: u32) -> bool {
-        self.recorder
-            .functions
-            .iter()
-            .any(|r| r.start >= lo && r.start <= hi)
-            || self
-                .recorder
-                .classes
-                .iter()
-                .any(|r| r.start >= lo && r.start <= hi)
+        if self.remaining_decls == 0 {
+            return false;
+        }
+        let idx = self.decl_starts.partition_point(|&s| s < lo);
+        self.decl_starts.get(idx).is_some_and(|&s| s <= hi)
     }
 
     fn walk_attrs(&mut self, attrs: &[ast::AttributeGroup]) {
@@ -1281,6 +1294,9 @@ impl Visitor for DeclWalker<'_, '_, '_> {
                 }
             }
             _ => {
+                if self.remaining_decls == 0 {
+                    return;
+                }
                 let saved_top = std::mem::replace(&mut self.at_top_level, false);
                 visit::walk_stmt(self, s);
                 self.at_top_level = saved_top;
@@ -1289,7 +1305,12 @@ impl Visitor for DeclWalker<'_, '_, '_> {
     }
 
     fn visit_expr(&mut self, e: &ast::Expr) {
-        if self.error.is_some() {
+        if self.error.is_some() || self.remaining_decls == 0 {
+            return;
+        }
+        let lo = u32::try_from(e.span.lo()).unwrap_or(u32::MAX);
+        let hi = u32::try_from(e.span.hi()).unwrap_or(u32::MAX);
+        if !self.has_decl_in_span(lo, hi) {
             return;
         }
         match &e.kind {

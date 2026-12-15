@@ -646,6 +646,58 @@ impl FnCtx {
             implicit_binds: false,
         }
     }
+
+    /// Zero-allocation context used in meta-only method compilation
+    /// (`Compiler::meta` with `BodyKind::None`), where no ops or literals are
+    /// emitted.
+    pub(crate) fn empty(kind: FnKind) -> Self {
+        FnCtx {
+            kind,
+            ops: Vec::new(),
+            lines: Vec::new(),
+            literals: Vec::new(),
+            lit_strs: LitStrs {
+                small: Vec::new(),
+                map: None,
+            },
+            places: Vec::new(),
+            place_lines: None,
+            cv_names: Vec::new(),
+            cv_map: None,
+            num_tmps: 0,
+            num_iters: 0,
+            num_finally: 0,
+            num_statics: 0,
+            static_vars: Vec::new(),
+            try_table: Vec::new(),
+            loops: Vec::new(),
+            finally_stack: Vec::new(),
+            labels: FxMap::default(),
+            gotos: Vec::new(),
+            loop_ids: Vec::new(),
+            iter_starts: FxMap::default(),
+            next_loop_id: 0,
+            line: 1,
+            is_generator: false,
+            returns_ref: false,
+            has_return_type: false,
+            return_type: None,
+            func_name: ZStr::empty(),
+            method_name: ZStr::empty(),
+            is_static: false,
+            sc_jumps: Vec::new(),
+            sc_quiet: false,
+            live_tmps: Vec::new(),
+            in_finally: 0,
+            fast_calls: Vec::new(),
+            http_response_header_assigned: false,
+            in_frameless_branch: false,
+            decls: None,
+            bound_cvs: Vec::new(),
+            scalar_params: Vec::new(),
+            implicit_binds: false,
+        }
+    }
 }
 
 /// The compiler for one file.
