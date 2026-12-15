@@ -1660,6 +1660,15 @@ impl Vm {
         opts: &CompileOptions,
         for_cache: bool,
     ) -> Option<compiler::CResult<CompiledUnit>> {
+        // `$http_response_header` has per-op-array read-before-write
+        // deprecation tracking in the declarations compiler; fall back for
+        // the rare files that reference it.
+        if src
+            .windows(b"http_response_header".len())
+            .any(|w| w == b"http_response_header")
+        {
+            return None;
+        }
         let strict_types = match Self::file_strict_types(&program.statements) {
             Ok(v) => v,
             Err(e) => return Some(Err(e)),

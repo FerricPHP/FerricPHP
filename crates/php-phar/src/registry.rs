@@ -1230,6 +1230,14 @@ pub fn load_cache_list(list: &[u8]) -> bool {
         return true;
     }
     let saved = with(|s| {
+        // Clear any previous cache-list entries so calling `load_cache_list`
+        // more than once (e.g. `php-cgi` startup preload VM + worker VM)
+        // parses every archive cleanly instead of hitting the old cache and
+        // replacing `cached_phars` with an empty map.
+        s.cached_phars.clear();
+        s.cached_alias.clear();
+        s.manifest_cached = false;
+        s.last = None;
         (
             std::mem::take(&mut s.fname_map),
             std::mem::take(&mut s.alias_map),

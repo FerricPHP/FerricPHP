@@ -1950,31 +1950,28 @@ impl HashTable {
     ///
     /// # Safety
     /// Any `IS_INDIRECT` entry in `self` points to a live CV slot.
-    #[inline]
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
     pub unsafe fn symtab_bind_cached(&mut self, name: &ZStr, cache: &mut usize) -> *mut Value {
         let idx = (*cache).wrapping_sub(1);
-        if idx < self.used as usize && (self.flags & PACKED) == 0 {
-            // SAFETY: `idx < self.used` and table is in hash mode.
+        if crate::hint::expected(idx < self.used as usize && (self.flags & PACKED) == 0) {
+            // SAFETY: `idx < self.used` and table is in hash mode; `ZStr` is a
+            // single non-zero word (interned/counted pointer or tagged short
+            // bytes), so word equality implies identical string content.
             unsafe {
                 let b = self.bucket(idx as u32);
-                let (bits, same) = name.identity();
-                if *b_key(b) != 0 && !(*b).val.is_undef() {
-                    let matched = ((*b_key(b) ^ bits) & same == 0)
-                        || (*b_h(b) == str_h(name)
-                            && same == usize::MAX
-                            && *b_key(b).cast::<ZStr>() == *name);
-                    if matched {
-                        let v = &mut (*b).val;
-                        return match v.as_indirect() {
-                            Some(t) => {
-                                if (*t).is_undef() {
-                                    ptr::write(t, Value::Null);
-                                }
-                                t
+                let name_word = *ptr::from_ref(name).cast::<usize>();
+                if crate::hint::expected(*b_key(b) == name_word && !(*b).val.is_undef()) {
+                    let v = &mut (*b).val;
+                    return match v.as_indirect() {
+                        Some(t) => {
+                            if crate::hint::unexpected((*t).is_undef()) {
+                                ptr::write(t, Value::Null);
                             }
-                            None => ptr::from_mut(v),
-                        };
-                    }
+                            t
+                        }
+                        None => ptr::from_mut(v),
+                    };
                 }
             }
         }

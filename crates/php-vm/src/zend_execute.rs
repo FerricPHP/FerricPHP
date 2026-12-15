@@ -9051,35 +9051,85 @@ unsafe fn zend_make_ref_handler<const T1: u8>(
 unsafe fn zend_bind_global_handler(
     vm: &mut Vm,
     ex: *mut ExecuteData,
-    opline: *const ZendOp,
+    mut opline: *const ZendOp,
 ) -> Body {
     // SAFETY: the op's operands; `EG(symbol_table)`'s `IS_INDIRECT` entries
     // point directly at the live attached global frame's CV slots.
+    // `ZEND_VM_REPEATABLE_OPCODE`: consecutive `global $a, $b, ...;` binds
+    // run in one loop without per-op dispatch (`Zend/zend_vm_def.h:8788`).
     unsafe {
-        (*ex).opline = opline.cast();
-        // The name, borrowed from the literal (the op array's block
-        // outlives the op): no per-execution clone.
+        loop {
+            let name = (*rt_constant(opline, (*opline).op2)).as_str();
+            let Some(name) = name else {
+                return bind_global_slow(vm, ex, opline, None);
+            };
+            // `CACHED_PTR(opline->extended_value)`: bucket index + 1 in
+            // `EG(symbol_table)`.
+            let cache = (*ex)
+                .run_time_cache
+                .cast::<u8>()
+                .add((*opline).extended_value as usize)
+                .cast::<usize>();
+            let s = vm.globals.symtab_bind_cached(name, &mut *cache);
+            let var = ex_var(ex, (*opline).op1);
+            if php_runtime::hint::expected((*s).ty() == ty::REFERENCE)
+                && php_runtime::hint::expected(!(*var).is_refcounted())
+            {
+                // `GC_ADDREF(ref); ZVAL_REF(variable_ptr, ref);`
+                ptr::write(var, (*s).clone());
+            } else {
+                bind_global_slow_write(vm, ex, opline, s, var)?;
+            }
+            opline = opline.add(1);
+            if php_runtime::hint::expected((*opline).opcode != op::BIND_GLOBAL) {
+                return Ok(Flow::Next(opline));
+            }
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn bind_global_slow(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    _unused: Option<()>,
+) -> Body {
+    // SAFETY: fallback when op2 is unexpectedly not a string literal.
+    unsafe {
         let empty = ZStr::empty();
-        let name = (*rt_constant(opline, (*opline).op2))
-            .as_str()
-            .unwrap_or(&empty);
-        // `CACHED_PTR(opline->extended_value)`: bucket index + 1 in
-        // `EG(symbol_table)`.
         let cache = (*ex)
             .run_time_cache
             .cast::<u8>()
             .add((*opline).extended_value as usize)
             .cast::<usize>();
-        let s = vm.globals.symtab_bind_cached(name, &mut *cache);
-        // `ZVAL_MAKE_REF_EX` (keeps `u2` when `s` is a symbol-table bucket).
-        let r = php_runtime::Slot::from_mut(&mut *s).make_ref();
+        let s = vm.globals.symtab_bind_cached(&empty, &mut *cache);
         let var = ex_var(ex, (*opline).op1);
+        bind_global_slow_write(vm, ex, opline, s, var)?;
+        next(opline)
+    }
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn bind_global_slow_write(
+    vm: &mut Vm,
+    ex: *mut ExecuteData,
+    opline: *const ZendOp,
+    s: *mut Value,
+    var: *mut Value,
+) -> VmResult<()> {
+    // SAFETY: `s` is a live global slot (bucket or CV), `var` is the frame's CV.
+    unsafe {
+        let r = php_runtime::Slot::from_mut(&mut *s).make_ref();
         let old = ptr::replace(var, Value::Reference(r));
         if old.is_refcounted() {
+            (*ex).opline = opline.cast();
             zval_ptr_dtor(old);
             poll_destructors(vm)?;
         }
-        next(opline)
+        Ok(())
     }
 }
 
